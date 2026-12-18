@@ -126,8 +126,11 @@ struct WebBotAuthServiceConfig {
   bool telemetry = false;
   GoogleString verified_bots;
   GoogleString key_directory_file;
+  // One or more fetched key directories (webbotauth::ParseKeyDirectoryList).
   GoogleString key_directory_url;
   GoogleString key_directory_allowlist;
+  // The source name of a single fetched directory; empty names each
+  // directory by its URL's host.
   GoogleString directory_host;
 };
 
@@ -163,11 +166,21 @@ class WebBotAuthService {
   static webbotauth::FileKeyDirectoryCache* key_file_cache();
 
   // The names of the key sources a feature is configured with: "file" when
-  // its local key file is set, and the directory host when its fetched
-  // directory is fully configured (URL, allowlist and host).
+  // its local key file is set, then, when its fetched directories are
+  // configured (URLs and allowlist), the source name of each directory on
+  // the allowlist, in list order: `host` for a single directory when set,
+  // else each URL's host. A list that does not parse adds no source. When
+  // two directories publish one keyid with different keys, the key of the
+  // first listed is used.
   static std::vector<GoogleString> ConfiguredKeySources(
       const GoogleString& file, const GoogleString& url,
       const GoogleString& allowlist, const GoogleString& host);
+
+  // The source names of the fetched key directories, as above without the
+  // local file: what Classify() reads from the metadata cache.
+  static std::vector<GoogleString> FetchedKeySources(
+      const GoogleString& url, const GoogleString& allowlist,
+      const GoogleString& host);
 
   // The verdict for one request. Thread-safe, synchronous, never fetches.
   // Unsigned requests return before any allocation.
@@ -218,6 +231,9 @@ class WebBotAuthService {
   MessageHandler* const handler_;
   CacheInterface* const metadata_cache_;
   Statistics* const statistics_;
+  // The source names of the fetched key directories, fixed for the life of
+  // the service.
+  const std::vector<GoogleString> fetched_sources_;
   webbotauth::VerifiedBotRegistry registry_;
 };
 

@@ -45,6 +45,7 @@
 #include "pagespeed/kernel/thread/libevent_dispatcher.h"
 #include "pagespeed/kernel/thread/pthread_shared_mem.h"
 #include "pagespeed/system/curl_url_async_fetcher.h"
+#include "pagespeed/system/key_directory_fetch.h"
 #include "pagespeed/system/optimization_thread_policy.h"
 #include "pagespeed/system/system_rewrite_options.h"
 #include "pagespeed/system/webbotauth_service.h"
@@ -291,6 +292,9 @@ void ApacheRewriteDriverFactory::InitStats(Statistics* statistics) {
   CurlUrlAsyncFetcher::InitStats(statistics);
   ApacheServerContext::InitStats(statistics);
   WebBotAuthService::InitStats(statistics);
+  // The statistic the key-directory warmers set when a server's fetch
+  // settings turn key-directory fetches off.
+  InitKeyDirectoryFetchStats(statistics);
 }
 
 void ApacheRewriteDriverFactory::Terminate() {

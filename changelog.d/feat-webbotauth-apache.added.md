@@ -6,4 +6,4 @@
   `unknown`) or `<name>, ed25519-verified`, for use in `LogFormat`
   (`%{X_VERIFIED_BOT}e`) and `mod_headers`. `ModPagespeedWebBotAuthBotDetection`
   works as on nginx. Off by default; nothing changes for servers that leave it
-  off. Fetched key directories are not supported on Apache yet.
+  off.

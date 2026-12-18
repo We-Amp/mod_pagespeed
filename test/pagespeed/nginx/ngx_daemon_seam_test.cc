@@ -481,24 +481,28 @@ TEST_F(NgxDaemonSeamTest, KeyDirectoryWarmersStartOnlyInAServingProcess) {
       << "ps_init_child_process was renamed; this pin needs updating";
   const size_t gated = cc.find(
       "if(ngx_process==NGX_PROCESS_WORKER||ngx_process==NGX_PROCESS_SINGLE){"
-      "if(opt!=nullptr&&opt->web_bot_auth()){MaybeStartKeyDirectoryWarmer(",
+      "if(opt!=nullptr&&opt->web_bot_auth()){MaybeStartKeyDirectoryWarmers(",
       fn);
   EXPECT_NE(GoogleString::npos, gated)
-      << "the Web Bot Auth key-directory warmer is not gated to a serving "
+      << "the Web Bot Auth key-directory warmers are not gated to a serving "
          "process";
   const size_t rsl = cc.find(
-      "&warmer_seen);}if(opt!=nullptr&&opt->rsl_cap_enforcement()){"
-      "MaybeStartKeyDirectoryWarmer(",
+      "if(opt!=nullptr&&opt->rsl_cap_enforcement()&&!opt->rsl_cap_directory_"
+      "host().empty()){MaybeStartKeyDirectoryWarmers(",
       fn);
-  EXPECT_NE(GoogleString::npos, rsl)
-      << "the RSL key-directory warmer no longer follows the Web Bot Auth "
-         "one inside the serving-process block";
+  EXPECT_NE(GoogleString::npos, rsl);
   const size_t fn_end = cc.find("}//namespacenet_instaweb", fn);
   ASSERT_NE(GoogleString::npos, fn_end);
+  EXPECT_LT(gated, rsl)
+      << "the RSL key-directory warmers no longer follow the Web Bot Auth "
+         "ones inside the serving-process block";
+  EXPECT_EQ(GoogleString::npos,
+            cc.substr(gated + 1, rsl - gated - 1).find("if(ngx_process"))
+      << "the RSL key-directory warmers left the serving-process block";
   int calls = 0;
-  for (size_t at = cc.find("MaybeStartKeyDirectoryWarmer(", fn);
+  for (size_t at = cc.find("MaybeStartKeyDirectoryWarmers(", fn);
        at != GoogleString::npos && at < fn_end;
-       at = cc.find("MaybeStartKeyDirectoryWarmer(", at + 1)) {
+       at = cc.find("MaybeStartKeyDirectoryWarmers(", at + 1)) {
     ++calls;
   }
   EXPECT_EQ(2, calls) << "a key-directory warmer start was added or removed "
@@ -509,24 +513,35 @@ TEST_F(NgxDaemonSeamTest, KeyDirectoryWarmersStartOnlyInAServingProcess) {
 TEST_F(NgxDaemonSeamTest, KeyDirectoryWarmersUseTheirOwnCheckedTransport) {
   // A warmer fetches over a dedicated curl transport, whichever fetcher
   // serves origin fetches, and only for a server whose fetch settings pass
-  // the startup check; the master logs that check once per server.
+  // the startup check; the master logs that check once per server. nginx
+  // hands its server's settings to the shared warmers.
   const GoogleString cc = StripWhitespace(ReadSource(kNgxPagespeedCc));
-  const size_t fn = cc.find("voidMaybeStartKeyDirectoryWarmer(");
+  const size_t fn = cc.find("voidMaybeStartKeyDirectoryWarmers(");
   ASSERT_NE(GoogleString::npos, fn)
-      << "MaybeStartKeyDirectoryWarmer was renamed; this pin needs updating";
-  const size_t fn_end = cc.find("g_key_directory_transports.push_back(", fn);
+      << "MaybeStartKeyDirectoryWarmers was renamed; this pin needs updating";
+  const size_t fn_end = cc.find("g_key_directory_warmers->Start(", fn);
   ASSERT_NE(GoogleString::npos, fn_end);
   const GoogleString body = cc.substr(fn, fn_end - fn);
-  EXPECT_NE(GoogleString::npos, body.find("CheckKeyDirectoryFetch("));
-  EXPECT_NE(GoogleString::npos, body.find(".allowed()"));
   EXPECT_NE(GoogleString::npos,
-            body.find("RecordKeyDirectoryFetchCheck(fetch_check,"
-                      "server_context->statistics());"));
-  EXPECT_NE(GoogleString::npos, body.find("newCurlKeyDirectoryTransport("));
+            body.find("site.statistics=server_context->statistics();"));
+  EXPECT_NE(GoogleString::npos,
+            body.find("site.fetch_https=opt->https_options();"));
+  EXPECT_NE(GoogleString::npos,
+            body.find("site.lock_manager=factory->caches()->GetLockManager("
+                      "opt);"));
+  const GoogleString shared =
+      StripWhitespace(ReadSource("pagespeed/system/key_directory_warmers.cc"));
+  EXPECT_NE(GoogleString::npos, shared.find("CheckKeyDirectoryFetch("));
+  EXPECT_NE(GoogleString::npos, shared.find(".allowed()"));
+  EXPECT_NE(GoogleString::npos,
+            shared.find("RecordKeyDirectoryFetchCheck(fetch_check,"
+                        "site.statistics);"));
+  EXPECT_NE(GoogleString::npos,
+            shared.find("std::make_unique<CurlKeyDirectoryTransport>("));
   // Name lookups go through the resolver that bounds them in time.
-  EXPECT_NE(GoogleString::npos, body.find("std::make_unique<webbotauth::"
-                                          "BoundedKeyDirectoryResolver>("));
-  EXPECT_EQ(GoogleString::npos, body.find("DefaultSystemFetcher("))
+  EXPECT_NE(GoogleString::npos, shared.find("std::make_unique<webbotauth::"
+                                            "BoundedKeyDirectoryResolver>("));
+  EXPECT_EQ(GoogleString::npos, shared.find("DefaultSystemFetcher("))
       << "key-directory fetches must not use the origin fetcher";
   const size_t init = cc.find("ngx_int_tps_init_module(");
   ASSERT_NE(GoogleString::npos, init);
@@ -541,10 +556,8 @@ TEST_F(NgxDaemonSeamTest, TheMasterNeverOpensTheVolumeHandle) {
   const size_t fn = cc.find("ngx_int_tps_init_module(");
   ASSERT_NE(GoogleString::npos, fn)
       << "ps_init_module was renamed; this pin needs updating";
-  const size_t fn_end = cc.find(
-      "std::vector<std::unique_ptr<webbotauth::KeyDirectoryWarmer>>"
-      "g_key_directory_warmers;",
-      fn);
+  const size_t fn_end =
+      cc.find("KeyDirectoryWarmers*g_key_directory_warmers=nullptr;", fn);
   ASSERT_NE(GoogleString::npos, fn_end)
       << "the marker after ps_init_module moved; this pin needs updating";
   const GoogleString body = cc.substr(fn, fn_end - fn);

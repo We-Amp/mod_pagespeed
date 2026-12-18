@@ -88,6 +88,39 @@ TEST(NormalizeAuthorityTest, Rejects) {
   EXPECT_TRUE(Rejected("[::1]:x"));
 }
 
+// The request target as sent, split the same way on every port that receives
+// the target raw.
+TEST(SplitRequestTargetTest, RawAuthorityAndWirePath) {
+  // Absolute-form: the target's authority, port kept, user information
+  // dropped, over any Host line.
+  EXPECT_EQ(
+      "Example.com:8443",
+      RawRequestAuthority("http://u:p@Example.com:8443/a?b", "other.example"));
+  StringPiece authority;
+  StringPiece wire_path;
+  EXPECT_TRUE(SplitRequestTarget("http://u:p@Example.com:8443/a?b", &authority,
+                                 &wire_path));
+  EXPECT_EQ("Example.com:8443", authority);
+  EXPECT_EQ("/a?b", wire_path);
+  EXPECT_EQ("[::1]:80", RawRequestAuthority("https://[::1]:80?q", ""));
+  EXPECT_TRUE(SplitRequestTarget("https://[::1]:80?q", &authority, &wire_path));
+  EXPECT_EQ("?q", wire_path);
+  EXPECT_TRUE(SplitRequestTarget("http://example.com", &authority, &wire_path));
+  EXPECT_EQ("", wire_path);
+  // Origin-form and asterisk-form: the Host line as sent, port included.
+  EXPECT_EQ("example.com:8080", RawRequestAuthority("/x", "example.com:8080"));
+  EXPECT_FALSE(SplitRequestTarget("/x//y?z", &authority, &wire_path));
+  EXPECT_EQ("", authority);
+  EXPECT_EQ("/x//y?z", wire_path);
+  EXPECT_EQ("example.com", RawRequestAuthority("*", "example.com"));
+  // A path that only looks like a scheme is not absolute-form.
+  EXPECT_FALSE(SplitRequestTarget("/http://a/b", &authority, &wire_path));
+  EXPECT_EQ("/http://a/b", wire_path);
+  EXPECT_EQ("h", RawRequestAuthority("/http://a/b", "h"));
+  // No authority at all.
+  EXPECT_EQ("", RawRequestAuthority("/x", StringPiece()));
+}
+
 }  // namespace
 }  // namespace webbotauth
 }  // namespace net_instaweb

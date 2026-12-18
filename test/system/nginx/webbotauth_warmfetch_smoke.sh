@@ -35,6 +35,12 @@
 #      shared-memory locks on, one worker fetches the directory per refresh;
 #      the others read the keys it cached (the stub sees one fetch, not one
 #      per worker).
+#   6. TWO DIRECTORIES: WebBotAuthKeyDirectoryUrl lists two directories on two
+#      hosts (no WebBotAuthDirectoryHost), one with a kid and one without:
+#      each is fetched once by its own warmer, keys from both verify, each
+#      directory is named by its host in WebBotAuthVerifiedBots, and the
+#      kid-less key is matched by its thumbprint. The same list written as
+#      two directives works the same.
 #
 # Key-directory fetches only go to public addresses and always verify the
 # certificate and host name. The remote directory is therefore an HTTPS stub
@@ -74,6 +80,10 @@ STUB_ADDR="${STUB_ADDR:-1.2.3.4}"
 DIR_HOST="$STUB_ADDR"
 STUB_ORIGIN="https://$STUB_ADDR:$STUBPORT"
 STUB_URL="$STUB_ORIGIN/jwks.json"
+# The second directory of scenario 6, on a second address.
+STUB2_ADDR="${STUB2_ADDR:-1.2.3.5}"
+STUB2_ORIGIN="https://$STUB2_ADDR:$STUBPORT"
+STUB2_URL="$STUB2_ORIGIN/.well-known/http-message-signatures-directory"
 
 for f in "$TOOL" "$MOD" "$NGINX"; do
   [ -x "$f" ] || [ -f "$f" ] || { echo "MISSING: $f (build it first)"; exit 2; }
@@ -89,12 +99,16 @@ command -v ip >/dev/null || { echo "MISSING: ip"; exit 2; }
 # need the stub are skipped, unless STUB_ADDR is already configured.
 STUB_OK=""
 ADDED_ADDR=""
+ADDED_ADDR2=""
 if ip -o addr show | grep -q " $STUB_ADDR/"; then
   STUB_OK=1
 elif [ -f /.dockerenv ] || [ "${WBA_SMOKE_ISOLATED_NETNS:-}" = "1" ]; then
   if ip addr add "$STUB_ADDR/32" dev lo 2>/dev/null; then
     STUB_OK=1
     ADDED_ADDR=1
+    if ! ip -o addr show | grep -q " $STUB2_ADDR/"; then
+      ip addr add "$STUB2_ADDR/32" dev lo && ADDED_ADDR2=1
+    fi
   else
     echo "MISSING: cannot add $STUB_ADDR to lo in this namespace (needs"
     echo "         CAP_NET_ADMIN: docker run --cap-add=NET_ADMIN as root)"
@@ -138,6 +152,19 @@ sign_as() {  # $1 = --key number, $2 = keyid, $3 = output prefix
 sign_as 1 "$KID" same_kid      # the directory's key under the file's kid
 sign_as 1 "$DIR_KID" own_kid   # the directory's key under its own kid
 sign_as 1 "$TP2" thumbprint    # the directory's key, keyid = its thumbprint
+sign_as 0 "a-key" a_key        # the first key under scenario 6's kid
+
+# Scenario 6 directories: the first key under kid "a-key", and the second key
+# without a kid.
+"$TOOL" --emit=jwks --kid="a-key" > "$BASE/dir_a.json"
+python3 - "$BASE/dir_own_kid.json" "$BASE/dir_b.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+keys = d["keys"] if "keys" in d else [d]
+for k in keys:
+    k.pop("kid", None)
+json.dump({"keys": keys}, open(sys.argv[2], "w"))
+PY
 
 # A test CA, and the stub's certificate from it with an IP SAN for STUB_ADDR;
 # nginx trusts the CA through SslCertFile.
@@ -146,7 +173,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
   -subj "/CN=wba smoke test CA" >/dev/null 2>&1
 openssl req -newkey rsa:2048 -nodes -keyout "$BASE/stub.key" \
   -out "$BASE/stub.csr" -subj "/CN=$STUB_ADDR" >/dev/null 2>&1
-printf 'subjectAltName=IP:%s\n' "$STUB_ADDR" > "$BASE/stub.ext"
+printf 'subjectAltName=IP:%s,IP:%s\n' "$STUB_ADDR" "$STUB2_ADDR" > "$BASE/stub.ext"
 openssl x509 -req -in "$BASE/stub.csr" -CA "$BASE/ca.crt" -CAkey "$BASE/ca.key" \
   -CAcreateserial -days 1 -extfile "$BASE/stub.ext" \
   -out "$BASE/stub.crt" >/dev/null 2>&1
@@ -160,7 +187,8 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         with open(log, "a") as f:
             f.write(self.path + "\n")
-        if self.path == "/jwks.json":
+        if self.path in ("/jwks.json",
+                         "/.well-known/http-message-signatures-directory"):
             with open(jwks, "rb") as f:
                 body = f.read()
             self.send_response(200)
@@ -180,11 +208,14 @@ httpd.serve_forever()
 PY
 
 STUB_PID=""
+STUB2_PID=""
 NGINX_RUNNING=""
 cleanup() {
   [ -n "$NGINX_RUNNING" ] && "$NGINX" -c "$BASE/nginx.conf" -p "$BASE" -s stop 2>/dev/null || true
   [ -n "$STUB_PID" ] && kill "$STUB_PID" 2>/dev/null || true
+  [ -n "$STUB2_PID" ] && kill "$STUB2_PID" 2>/dev/null || true
   [ -n "$ADDED_ADDR" ] && ip addr del "$STUB_ADDR/32" dev lo 2>/dev/null || true
+  [ -n "$ADDED_ADDR2" ] && ip addr del "$STUB2_ADDR/32" dev lo 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -200,20 +231,36 @@ start_stub() {
   echo "stub did not come up"; return 1
 }
 
+# The second directory's stub, on STUB2_ADDR, serving dir_b.json.
+start_stub2() {
+  python3 "$BASE/stub.py" "$BASE/dir_b.json" "$BASE/stub.crt" "$BASE/stub.key" \
+    "$STUB2_ADDR" "$STUBPORT" "$BASE/stub2_requests.log" &
+  STUB2_PID=$!
+  for _ in $(seq 1 20); do
+    if curl -fsS --cacert "$BASE/ca.crt" "$STUB2_URL" >/dev/null 2>&1; then return 0; fi
+    sleep 0.25
+  done
+  echo "second stub did not come up"; return 1
+}
+
 # Render an nginx config. $1 = allowlist origin (use a wrong origin to force
 # the fail-closed/off-allowlist path). $2 = optional local key file; without
 # it warm-fetch is the ONLY key source. $3 = optional WebBotAuthVerifiedBots
 # value (default "$KID=$BOT"). $4 = optional FetchHttps value (default
 # "enable"). CONF_WORKERS (default 1) is worker_processes; CONF_EXTRA is
-# added to the http block.
+# added to the http block. CONF_DIRECTORIES, when set, replaces the
+# WebBotAuthDirectoryHost and WebBotAuthKeyDirectoryUrl lines.
 CONF_WORKERS=1
 CONF_EXTRA=""
+CONF_DIRECTORIES=""
 render_conf() {
   local allowlist="$1"
   local keyfile="${2:-}"
   local bots="${3:-$KID=$BOT}"
   local fetch_https="${4:-enable}"
   local keyfile_directive=""
+  local directories="${CONF_DIRECTORIES:-pagespeed WebBotAuthDirectoryHost $DIR_HOST;
+  pagespeed WebBotAuthKeyDirectoryUrl $STUB_URL;}"
   if [ -n "$keyfile" ]; then
     keyfile_directive="pagespeed WebBotAuthKeyDirectoryFile $keyfile;"
   fi
@@ -247,8 +294,7 @@ http {
   $keyfile_directive
   # A2 warm-fetch: remote HTTPS JWKS. Refresh floor is 60s; the initial fetch
   # fires (1 + pid%30)s after worker start.
-  pagespeed WebBotAuthDirectoryHost $DIR_HOST;
-  pagespeed WebBotAuthKeyDirectoryUrl $STUB_URL;
+  $directories
   pagespeed WebBotAuthKeyDirectoryAllowlist $allowlist;
   pagespeed WebBotAuthKeyDirectoryRefreshSec 60;
   $CONF_EXTRA
@@ -521,6 +567,62 @@ if [ -n "$STUB_OK" ]; then
   CONF_EXTRA=""
 else
   echo "SKIP  scenario 5 skipped: needs an isolated network namespace"
+fi
+
+echo "=== Scenario 6: TWO DIRECTORIES (a list, each named by its host) ==="
+if [ -n "$STUB_OK" ] && ip -o addr show | grep -q " $STUB2_ADDR/"; then
+  cp "$BASE/dir_a.json" "$BASE/dir.json"
+  start_stub2
+  TWO_BOTS="a-key@$STUB_ADDR=BotA,$TP2=BotB,a-key@$STUB2_ADDR=WrongSource"
+  for form in comma directives; do
+    echo "--- 6 ($form) ---"
+    if [ "$form" = comma ]; then
+      CONF_DIRECTORIES="pagespeed WebBotAuthKeyDirectoryUrl \"$STUB_URL, $STUB2_URL\";"
+    else
+      CONF_DIRECTORIES="pagespeed WebBotAuthKeyDirectoryUrl $STUB_URL;
+  pagespeed WebBotAuthKeyDirectoryUrl $STUB2_URL;"
+    fi
+    : > "$BASE/stub_requests.log"
+    : > "$BASE/stub2_requests.log"
+    render_conf "$STUB_ORIGIN,$STUB2_ORIGIN" "" "$TWO_BOTS"
+    start_nginx
+    # Wait until both directories are warm.
+    for _ in $(seq 1 "$WARM_TIMEOUT_S"); do
+      [ "$(verdict_of thumbprint || true)" = "BotB, ed25519-verified" ] &&
+        [ "$(verdict_of a_key || true)" = "BotA, ed25519-verified" ] && break
+      sleep 1
+    done
+    expect_verdict "kid-less key from the second directory, by thumbprint" thumbprint "BotB, ed25519-verified"
+    expect_verdict "key from the first directory, entry names its host" a_key "BotA, ed25519-verified"
+    expect_verdict "a kid only the first directory has" own_kid "unknown"
+    n1=$(grep -c "jwks.json" "$BASE/stub_requests.log" || true)
+    n2=$(grep -c "http-message-signatures-directory" "$BASE/stub2_requests.log" || true)
+    if [ "$n1" = "1" ] && [ "$n2" = "1" ]; then
+      echo "PASS  each directory was fetched once"
+    else
+      echo "FAIL  directory fetches: first $n1, second $n2 (want 1 and 1)"
+      echo "----- error.log tail -----"; tail -n 30 "$BASE/logs/error.log" 2>/dev/null || true
+      fail=1
+    fi
+    stop_nginx
+  done
+
+  echo "--- 6 (refused at load) ---"
+  CONF_DIRECTORIES="pagespeed WebBotAuthDirectoryHost $DIR_HOST;
+  pagespeed WebBotAuthKeyDirectoryUrl \"$STUB_URL,$STUB_URL\";"
+  render_conf "$STUB_ORIGIN"
+  if "$NGINX" -t -c "$BASE/nginx.conf" -p "$BASE" >"$BASE/t.log" 2>&1; then
+    echo "FAIL  a list with one host twice was accepted"
+    fail=1
+  elif grep -q "lists two directories on host" "$BASE/t.log"; then
+    echo "PASS  a list with one host twice is refused at load"
+  else
+    echo "FAIL  refused without the reason: $(tail -1 "$BASE/t.log")"
+    fail=1
+  fi
+  CONF_DIRECTORIES=""
+else
+  echo "SKIP  scenario 6 skipped: needs an isolated network namespace"
 fi
 
 [ "$fail" -eq 0 ] && echo "WEBBOTAUTH WARM-FETCH SMOKE: PASS" || { echo "WEBBOTAUTH WARM-FETCH SMOKE: FAIL"; exit 1; }

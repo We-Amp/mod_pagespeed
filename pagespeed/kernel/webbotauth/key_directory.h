@@ -214,6 +214,29 @@ class ChainedKeyDirectoryProvider : public KeyDirectoryProvider {
   std::vector<KeyDirectoryProvider*> providers_;  // not owned
 };
 
+// Merges several fetched key directories for lookup. Each directory's keys
+// are cached under its source name, so GetKey() ignores the host it is
+// given and asks `inner` once per source, in the order of `sources`. The
+// first source that has the keyid answers, with its source name; every
+// later source that holds the same key bytes under that keyid is listed in
+// the result's other_sources. A later source with other key bytes under the
+// same keyid is not used. If no source has the key the result is kNotFound
+// when any source reported kNotFound, else kError (also for no sources).
+// Does NOT own `inner`.
+class MultiSourceKeyDirectoryProvider : public KeyDirectoryProvider {
+ public:
+  MultiSourceKeyDirectoryProvider(KeyDirectoryProvider* inner,
+                                  std::vector<GoogleString> sources)
+      : inner_(inner), sources_(std::move(sources)) {}
+
+  KeyLookupResult GetKey(StringPiece host, StringPiece keyid,
+                         int64_t now_unix_sec) override;
+
+ private:
+  KeyDirectoryProvider* inner_;  // not owned
+  std::vector<GoogleString> sources_;
+};
+
 // Layers the operator-local key file over a fetched key directory with a
 // fixed precedence:
 //

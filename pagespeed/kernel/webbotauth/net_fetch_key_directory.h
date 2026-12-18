@@ -40,6 +40,7 @@
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/webbotauth/key_directory.h"
+#include "pagespeed/kernel/webbotauth/key_directory_list.h"
 
 namespace net_instaweb {
 
@@ -125,15 +126,7 @@ class KeyDirectoryTransport {
                            MessageHandler* handler, AsyncFetch* fetch) = 0;
 };
 
-// Sets *ascii to `url` with its host in ASCII (punycode) form. Returns false
-// when the URL is not a valid http(s) URL or its host has no ASCII form.
-bool AsciiKeyDirectoryUrl(StringPiece url, GoogleString* ascii);
-
-// Returns true iff `url` is an https URL whose origin is in `allow`, both
-// taken in their ASCII form (case-insensitive; a default port compares equal
-// to no port).
-bool IsAllowlistedHttpsUrl(StringPiece url,
-                           const std::set<GoogleString>& allow);
+// AsciiKeyDirectoryUrl and IsAllowlistedHttpsUrl: key_directory_list.h.
 
 // Steps 1-3 above, waiting at most `timeout_ms` for the name lookup. On
 // success sets *ascii_url to the URL to fetch and *addresses to the

@@ -11,8 +11,10 @@
 #include <cstring>
 #include <ctime>
 #include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "pagespeed/kernel/base/statistics.h"
@@ -20,6 +22,7 @@
 #include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/kernel/http/response_headers.h"
 #include "pagespeed/kernel/webbotauth/authority.h"
+#include "pagespeed/kernel/webbotauth/key_directory_list.h"
 #include "pagespeed/kernel/webbotauth/verifier.h"
 #include "pagespeed/kernel/webbotauth/webbotauth_counter_store.h"
 
@@ -381,7 +384,10 @@ WebBotAuthService::WebBotAuthService(const WebBotAuthServiceConfig& config,
       timer_(timer),
       handler_(handler),
       metadata_cache_(metadata_cache),
-      statistics_(statistics) {
+      statistics_(statistics),
+      fetched_sources_(FetchedKeySources(config.key_directory_url,
+                                         config.key_directory_allowlist,
+                                         config.directory_host)) {
   // With more than one key source a name is applied only to the key or the
   // source its entry is bound to (see ClassifyVerified). The configuration is
   // fixed for the life of the service, so this is parsed once.
@@ -422,8 +428,30 @@ std::vector<GoogleString> WebBotAuthService::ConfiguredKeySources(
   if (!file.empty()) {
     sources.push_back(webbotauth::kKeySourceFile);
   }
-  if (!url.empty() && !allowlist.empty() && !host.empty()) {
-    sources.push_back(host);
+  for (GoogleString& source : FetchedKeySources(url, allowlist, host)) {
+    sources.push_back(std::move(source));
+  }
+  return sources;
+}
+
+std::vector<GoogleString> WebBotAuthService::FetchedKeySources(
+    const GoogleString& url, const GoogleString& allowlist,
+    const GoogleString& host) {
+  std::vector<GoogleString> sources;
+  std::vector<webbotauth::KeyDirectoryEntry> directories;
+  GoogleString error;
+  if (url.empty() || allowlist.empty() ||
+      !webbotauth::ParseKeyDirectoryList(url, host, &directories, &error)) {
+    return sources;
+  }
+  // Only directories the warmers fetch: a URL off the allowlist names no
+  // key source, as its keys are never cached here.
+  const std::set<GoogleString> allowed =
+      webbotauth::ParseKeyDirectoryAllowlist(allowlist);
+  for (const webbotauth::KeyDirectoryEntry& directory : directories) {
+    if (webbotauth::IsAllowlistedHttpsUrl(directory.url, allowed)) {
+      sources.push_back(directory.source);
+    }
   }
   return sources;
 }
@@ -492,23 +520,25 @@ webbotauth::WbaOutcome WebBotAuthService::Classify(
       key_file_cache(), file_system_, timer_, handler_,
       config_.key_directory_file);
 
-  // With a fetched key directory configured, keys are also read cache-only
-  // from the cache the background warmer fills; this read never fetches.
-  // Precedence: a keyid that names a key in the local file (by kid or
-  // thumbprint), then the fetched directory, then the local file's single
-  // key without a kid (see LocalFirstKeyDirectoryProvider).
+  // With fetched key directories configured, keys are also read cache-only
+  // from the blocking metadata cache the background warmers fill; this read
+  // never fetches. Each directory's keys are cached under its source name,
+  // and the directories are merged in list order (see
+  // MultiSourceKeyDirectoryProvider). Precedence: a keyid that names a key
+  // in the local file (by kid or thumbprint), then the fetched directories,
+  // then the local file's single key without a kid (see
+  // LocalFirstKeyDirectoryProvider).
   webbotauth::KeyDirectoryProvider* provider = &local_provider;
   webbotauth::CachedKeyDirectoryProvider cache_only(
       nullptr, metadata_cache_, /*realm=*/"wba", /*read_through=*/false);
+  webbotauth::MultiSourceKeyDirectoryProvider fetched(&cache_only,
+                                                      fetched_sources_);
   webbotauth::LocalFirstKeyDirectoryProvider layered(
-      config_.key_directory_file.empty() ? nullptr : &local_provider,
-      &cache_only);
-  if (!config_.key_directory_url.empty() &&
-      !config_.key_directory_allowlist.empty() &&
-      !config_.directory_host.empty() && metadata_cache_ != nullptr) {
-    // The cache key is (directory host, keyid); the warmer writes under the
-    // same operator-configured host.
-    req.directory_host = config_.directory_host;
+      config_.key_directory_file.empty() ? nullptr : &local_provider, &fetched);
+  if (!fetched_sources_.empty() && metadata_cache_ != nullptr) {
+    // The source names, not this host, select the cache entries; it is
+    // only passed along.
+    req.directory_host = fetched_sources_.front();
     provider = &layered;
   }
 

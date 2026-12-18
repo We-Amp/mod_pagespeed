@@ -20,12 +20,21 @@
 #include "pagespeed/kernel/base/null_message_handler.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/kernel/base/thread_system.h"
+#include "pagespeed/kernel/base/timer.h"
+#include "pagespeed/kernel/cache/lru_cache.h"
+#include "pagespeed/kernel/util/platform.h"
+#include "pagespeed/kernel/webbotauth/authority.h"
 #include "pagespeed/kernel/webbotauth/classifier.h"
+#include "pagespeed/kernel/webbotauth/key_directory.h"
 #include "pagespeed/kernel/webbotauth/webbotauth_counter_store.h"
 #include "pagespeed/system/webbotauth_service.h"
 #include "test/pagespeed/apache/mock_apache.h"
 #include "test/pagespeed/kernel/base/gtest.h"
+#include "test/pagespeed/kernel/base/mem_file_system.h"
+#include "test/pagespeed/kernel/base/mock_timer.h"
 #include "test/pagespeed/system/webbotauth_conformance.h"
+#include "test/pagespeed/system/webbotauth_test_signer.h"
 // httpd after the module's own headers (see apache_httpd_includes.h).
 #include "httpd.h"  // NOLINT
 
@@ -100,9 +109,10 @@ TEST_F(ApacheWebBotAuthTest, VectorsThroughTheApacheView) {
     SCOPED_TRACE(v.name);
     request_rec r;
     Prepare(v, &r);
+    const char* host = apr_table_get(r.headers_in, "Host");
     EXPECT_EQ(v.authority,
-              ApacheWebBotAuthRawAuthority(
-                  r.unparsed_uri, apr_table_get(r.headers_in, "Host")));
+              webbotauth::RawRequestAuthority(
+                  r.unparsed_uri, host == nullptr ? StringPiece() : host));
     ApacheWebBotAuthClassify(&r, &harness_->service());
     const webbotauth::WbaOutcome* outcome = ApacheWebBotAuthOutcome(&r);
     ASSERT_NE(nullptr, outcome);
@@ -115,27 +125,69 @@ TEST_F(ApacheWebBotAuthTest, VectorsThroughTheApacheView) {
   }
 }
 
-TEST_F(ApacheWebBotAuthTest, RawAuthorityAndWirePath) {
-  // Absolute-form: the target's authority, port kept, user information
-  // dropped, over any Host line.
-  EXPECT_EQ("Example.com:8443",
-            ApacheWebBotAuthRawAuthority("http://u:p@Example.com:8443/a?b",
-                                         "other.example"));
-  EXPECT_EQ("/a?b",
-            ApacheWebBotAuthWirePath("http://u:p@Example.com:8443/a?b"));
-  EXPECT_EQ("[::1]:80", ApacheWebBotAuthRawAuthority("https://[::1]:80?q", ""));
-  EXPECT_EQ("?q", ApacheWebBotAuthWirePath("https://[::1]:80?q"));
-  EXPECT_EQ("", ApacheWebBotAuthWirePath("http://example.com"));
-  // Origin-form and asterisk-form: the Host line as sent, port included.
-  EXPECT_EQ("example.com:8080",
-            ApacheWebBotAuthRawAuthority("/x", "example.com:8080"));
-  EXPECT_EQ("/x//y?z", ApacheWebBotAuthWirePath("/x//y?z"));
-  EXPECT_EQ("example.com", ApacheWebBotAuthRawAuthority("*", "example.com"));
-  // A path that only looks like a scheme is not absolute-form.
-  EXPECT_EQ("/http://a/b", ApacheWebBotAuthWirePath("/http://a/b"));
-  EXPECT_EQ("h", ApacheWebBotAuthRawAuthority("/http://a/b", "h"));
-  // No authority at all.
-  EXPECT_EQ("", ApacheWebBotAuthRawAuthority("/x", nullptr));
+// Keys from fetched directories, read from the metadata cache the warmers
+// fill, through the Apache request view: a key from either directory
+// verifies, a kid-less one by its thumbprint, and nothing is fetched on the
+// request path (the service has no fetcher at all).
+TEST_F(ApacheWebBotAuthTest, ClassifiesWithWarmedKeys) {
+  const int64_t now = 1765000000;
+  std::unique_ptr<ThreadSystem> thread_system(Platform::CreateThreadSystem());
+  MockTimer timer(thread_system->NewMutex(), now * Timer::kSecondMs);
+  MemFileSystem file_system(thread_system.get(), &timer);
+  NullMessageHandler handler;
+  LRUCache cache(1 << 16);
+  const WbaTestSigner signer_a(0x31);
+  const WbaTestSigner signer_b(0x32);
+  webbotauth::WarmKeyDirectoryCache(&cache, "wba", "dir-a.test",
+                                    signer_a.Jwks("a-key"), now, 3600);
+  webbotauth::WarmKeyDirectoryCache(&cache, "wba", "dir-b.test",
+                                    signer_b.Jwks(""), now, 3600);
+  WebBotAuthServiceConfig config;
+  config.key_directory_url =
+      "https://dir-a.test/.well-known/http-message-signatures-directory,"
+      "https://dir-b.test/.well-known/http-message-signatures-directory";
+  config.key_directory_allowlist = "https://dir-a.test,https://dir-b.test";
+  config.verified_bots =
+      StrCat("a-key@dir-a.test=BotA,", signer_b.Thumbprint(), "=BotB");
+  WebBotAuthService service(config, &file_system, &timer, &handler, &cache,
+                            nullptr);
+
+  struct Case {
+    const WbaTestSigner* signer;
+    GoogleString keyid;
+    const char* label;
+  };
+  const Case cases[] = {
+      {&signer_a, "a-key", "BotA, ed25519-verified"},
+      {&signer_b, signer_b.Thumbprint(), "BotB, ed25519-verified"},
+      {&signer_a, signer_a.Thumbprint(), "signed-agent"},
+      {&signer_b, "a-key", "unknown"},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.keyid);
+    GoogleString signature_input;
+    GoogleString signature;
+    c.signer->Sign("www.site.test", c.keyid, now - 5, &signature_input,
+                   &signature);
+    request_rec r;
+    memset(&r, 0, sizeof(r));
+    MockApache::PrepareRequest(&r);
+    apr_table_add(r.headers_in, "Host", "www.site.test");
+    apr_table_add(r.headers_in, "Signature-Input", signature_input.c_str());
+    apr_table_add(r.headers_in, "Signature", signature.c_str());
+    r.method = "GET";
+    r.unparsed_uri = apr_pstrdup(r.pool, "/page.html");
+    ApacheWebBotAuthClassify(&r, &service);
+    ASSERT_NE(nullptr, Env(r));
+    EXPECT_STREQ(c.label, Env(r));
+    MockApache::CleanupRequest(&r);
+  }
+}
+
+// A child with no server that fetches key directories starts no warmer.
+TEST_F(ApacheWebBotAuthTest, NoWarmersWithoutFetchedDirectories) {
+  ApacheWebBotAuthStartWarmers(nullptr, {}, nullptr);
+  EXPECT_EQ(0u, ApacheWebBotAuthWarmerCount());
 }
 
 // The view reads what the service's join reads on nginx: empty leading

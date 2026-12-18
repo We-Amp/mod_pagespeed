@@ -18,6 +18,7 @@
 #ifndef PAGESPEED_APACHE_APACHE_WEBBOTAUTH_H_
 #define PAGESPEED_APACHE_APACHE_WEBBOTAUTH_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -26,11 +27,14 @@
 #include "pagespeed/system/daemon_html_agent_class.h"
 #include "pagespeed/system/webbotauth_service.h"
 
+struct apr_pool_t;
 struct apr_table_t;
 struct request_rec;
 
 namespace net_instaweb {
 
+class ApacheRewriteDriverFactory;
+class ApacheServerContext;
 class MessageHandler;
 class ResponseHeaders;
 class RewriteDriver;
@@ -54,17 +58,6 @@ class ApacheWebBotAuthHeaderView : public webbotauth::HeaderView {
  private:
   const apr_table_t* const table_;
 };
-
-// The authority the request named, as received: the authority of an
-// absolute-form request target (`unparsed_uri`, r->unparsed_uri), without
-// any user information, else the Host header (`host`), port included.
-// httpd's r->hostname is not used: it has lost the port.
-StringPiece ApacheWebBotAuthRawAuthority(StringPiece unparsed_uri,
-                                         const char* host);
-
-// The request target's path as sent: `unparsed_uri` without the scheme and
-// authority of an absolute-form target. The service drops any query.
-StringPiece ApacheWebBotAuthWirePath(StringPiece unparsed_uri);
 
 // Classifies `r` and counts it, once per client request: only for a request
 // that is neither a subrequest nor an internal redirect, and only when no
@@ -107,12 +100,31 @@ bool ApacheWebBotAuthCounterResponse(const request_rec* r,
                                      int64_t now_ms, ResponseHeaders* headers,
                                      GoogleString* body);
 
-// Logs a warning for each server that has Web Bot Auth on with a fetched key
-// directory configured (WebBotAuthKeyDirectoryUrl): Apache does not fetch
-// key directories yet, so only WebBotAuthKeyDirectoryFile supplies keys.
-void ApacheWebBotAuthWarnUnsupported(
+// Logs, once per distinct line, what the startup check of fetched key
+// directories finds for the servers that have Web Bot Auth on with
+// WebBotAuthKeyDirectoryUrl and WebBotAuthKeyDirectoryAllowlist set: a list
+// that does not parse, a URL off the allowlist, fetch settings that turn
+// key-directory fetches off, a refresh setting above the longest supported
+// interval. Called in the parent, where nothing is fetched.
+void ApacheWebBotAuthCheckKeyFetch(
     const std::vector<const SystemRewriteOptions*>& options,
     MessageHandler* handler);
+
+// Starts the background key-directory warmers of this child process: one
+// per fetched key directory and cache path, for each of `contexts` that has
+// Web Bot Auth on with fetched directories configured, after the factory's
+// ChildInit (the caches and the lock managers exist then). They are stopped
+// and joined when `child_pool`, the child process's pool, is destroyed at
+// child exit, before the factory goes. Children on one cache path take
+// turns through each directory's lease in that path's lock manager, so a
+// directory is fetched once per refresh for the cache path; the root
+// process never fetches. Call once per child.
+void ApacheWebBotAuthStartWarmers(
+    ApacheRewriteDriverFactory* factory,
+    const std::vector<ApacheServerContext*>& contexts, apr_pool_t* child_pool);
+
+// The number of warmers running in this process (for tests).
+size_t ApacheWebBotAuthWarmerCount();
 
 // Maps the counter file at `path` in the parent before children start.
 // A later configuration pass with the same path keeps the mapping; one with

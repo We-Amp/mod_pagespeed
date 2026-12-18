@@ -110,6 +110,19 @@ pagespeed_cc_test(
     ],
 )
 
+# The list of fetched key directories: source names, the host override, the
+# cap and what is refused.
+pagespeed_cc_test(
+    name = "key_directory_list_test",
+    size = "small",
+    srcs = ["key_directory_list_test.cc"],
+    shard_count = 1,
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/webbotauth:key_directory_list",
+    ],
+)
+
 # Key-directory fetch flow: ASCII URL form, allowlist, the address checks on
 # the resolver's answer, the pinned address and the response rules, with a
 # fake resolver and a fake transport. No network.

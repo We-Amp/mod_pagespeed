@@ -591,4 +591,73 @@ TEST_F(SystemRewriteOptionsTest, WebBotAuthOptionsDefaultsParseAndScope) {
   EXPECT_EQ("600", options_.web_bot_auth_key_directory_refresh_sec());
 }
 
+// WebBotAuthKeyDirectoryUrl takes a list: comma-separated, and repeating
+// the directive adds to the list. A bad list is refused where it is written.
+TEST_F(SystemRewriteOptionsTest, WebBotAuthKeyDirectoryUrlIsAList) {
+  GoogleString msg;
+  ASSERT_EQ(
+      RewriteOptions::kOptionOk,
+      options_.ParseAndSetOptionFromName1(
+          "WebBotAuthKeyDirectoryUrl",
+          " https://a.example/jwks , https://b.example/d", &msg, &handler_))
+      << msg;
+  EXPECT_EQ("https://a.example/jwks , https://b.example/d",
+            options_.web_bot_auth_key_directory_url());
+  ASSERT_EQ(RewriteOptions::kOptionOk,
+            options_.ParseAndSetOptionFromName1("WebBotAuthKeyDirectoryUrl",
+                                                "https://c.example:8443/k",
+                                                &msg, &handler_))
+      << msg;
+  EXPECT_EQ(
+      "https://a.example/jwks , https://b.example/d,"
+      "https://c.example:8443/k",
+      options_.web_bot_auth_key_directory_url());
+
+  // A copy keeps the list; a block that sets it replaces what it inherits.
+  SystemRewriteOptions child("child", &thread_system_);
+  ASSERT_EQ(
+      RewriteOptions::kOptionOk,
+      child.ParseAndSetOptionFromName1("WebBotAuthKeyDirectoryUrl",
+                                       "https://d.example/k", &msg, &handler_));
+  SystemRewriteOptions merged("merged", &thread_system_);
+  merged.Merge(options_);
+  merged.Merge(child);
+  EXPECT_EQ("https://d.example/k", merged.web_bot_auth_key_directory_url());
+
+  const char* const kRefused[][2] = {
+      {"http://a.example/jwks", "is not an https URL"},
+      {"https://a.example/k,,https://b.example/k", "has an empty entry"},
+      {"https://u@a.example/k", "names user information"},
+      {"https://a.example/k https://b.example/k", "contains a space"},
+      {"https://a.example/k,https://A.example:444/j", "two directories"},
+      {"https:///k", "has no host"},
+  };
+  for (const auto& refused : kRefused) {
+    SystemRewriteOptions one("one", &thread_system_);
+    msg.clear();
+    EXPECT_EQ(RewriteOptions::kOptionValueInvalid,
+              one.ParseAndSetOptionFromName1("WebBotAuthKeyDirectoryUrl",
+                                             refused[0], &msg, &handler_))
+        << refused[0];
+    EXPECT_NE(GoogleString::npos, msg.find(refused[1])) << msg;
+    EXPECT_EQ("", one.web_bot_auth_key_directory_url());
+  }
+
+  // The cap counts the whole list, also across repeated directives.
+  SystemRewriteOptions capped("capped", &thread_system_);
+  for (int i = 0; i < 16; ++i) {
+    ASSERT_EQ(RewriteOptions::kOptionOk,
+              capped.ParseAndSetOptionFromName1(
+                  "WebBotAuthKeyDirectoryUrl",
+                  StrCat("https://k", IntegerToString(i), ".example/j"), &msg,
+                  &handler_))
+        << i << ": " << msg;
+  }
+  EXPECT_EQ(RewriteOptions::kOptionValueInvalid,
+            capped.ParseAndSetOptionFromName1("WebBotAuthKeyDirectoryUrl",
+                                              "https://k16.example/j", &msg,
+                                              &handler_));
+  EXPECT_NE(GoogleString::npos, msg.find("more than 16")) << msg;
+}
+
 }  // namespace net_instaweb

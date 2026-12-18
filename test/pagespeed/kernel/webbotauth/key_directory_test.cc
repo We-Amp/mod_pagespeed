@@ -543,6 +543,93 @@ TEST(LocalFirstKeyDirectoryProviderTest, MissesAndAbsentProviders) {
   EXPECT_EQ(KeyLookupResult::kNotFound, mixed.GetKey("h", "nope", 1000).status);
 }
 
+// ---- MultiSourceKeyDirectoryProvider --------------------------------------
+
+// Two directories warmed into one cache, each under its own source name: a
+// keyid of either resolves cache-only from the directory that has it, named
+// by that directory, a kid-less key by its thumbprint, and nothing is fetched.
+TEST(MultiSourceKeyDirectoryProviderTest, MergesWarmedDirectories) {
+  LRUCache cache(1 << 16);
+  const int64_t now = 1000;
+  const GoogleString kid_a = StrCat(
+      "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":"
+      "\"a1\",\"x\":\"",
+      kX, "\"}]}");
+  const GoogleString kidless_b = StrCat(
+      "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"", kX2, "\"}]}");
+  EXPECT_EQ(1,
+            WarmKeyDirectoryCache(&cache, "wba", "a.test", kid_a, now, 3600));
+  EXPECT_EQ(
+      1, WarmKeyDirectoryCache(&cache, "wba", "b.test", kidless_b, now, 3600));
+
+  CountingProvider trap(KeyLookupResult::Error());
+  CachedKeyDirectoryProvider cache_only(&trap, &cache, "wba",
+                                        /*read_through=*/false);
+  MultiSourceKeyDirectoryProvider merged(&cache_only, {"a.test", "b.test"});
+
+  // The host the caller passes does not pick the directory.
+  KeyLookupResult a = merged.GetKey("ignored", "a1", now);
+  ASSERT_EQ(KeyLookupResult::kFound, a.status);
+  EXPECT_EQ(Raw(kX), a.raw_key_32);
+  EXPECT_EQ("a.test", a.source);
+  EXPECT_TRUE(a.other_sources.empty());
+
+  KeyLookupResult b = merged.GetKey("", Ed25519JwkThumbprint(kX2), now);
+  ASSERT_EQ(KeyLookupResult::kFound, b.status);
+  EXPECT_EQ(Raw(kX2), b.raw_key_32);
+  EXPECT_EQ("b.test", b.source);
+
+  EXPECT_EQ(KeyLookupResult::kNotFound,
+            merged.GetKey("", "unknown", now).status);
+  EXPECT_EQ(0, trap.calls());
+
+  // No directories: fail closed.
+  MultiSourceKeyDirectoryProvider none(&cache_only, {});
+  EXPECT_EQ(KeyLookupResult::kError, none.GetKey("", "a1", now).status);
+}
+
+// The same key in two directories belongs to both; another key under the
+// same keyid in a later directory is not used: the list order decides.
+TEST(MultiSourceKeyDirectoryProviderTest, ListOrderAndSharedKeys) {
+  LRUCache cache(1 << 16);
+  const int64_t now = 1000;
+  auto doc = [](const char* kid, const char* x) {
+    return StrCat(
+        "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\","
+        "\"kid\":\"",
+        kid, "\",\"x\":\"", x, "\"}]}");
+  };
+  WarmKeyDirectoryCache(&cache, "wba", "a.test", doc("k", kX), now, 3600);
+  WarmKeyDirectoryCache(&cache, "wba", "b.test", doc("k", kX2), now, 3600);
+  WarmKeyDirectoryCache(&cache, "wba", "c.test", doc("k", kX), now, 3600);
+  CachedKeyDirectoryProvider cache_only(nullptr, &cache, "wba",
+                                        /*read_through=*/false);
+
+  MultiSourceKeyDirectoryProvider abc(&cache_only,
+                                      {"a.test", "b.test", "c.test"});
+  KeyLookupResult r = abc.GetKey("", "k", now);
+  ASSERT_EQ(KeyLookupResult::kFound, r.status);
+  EXPECT_EQ(Raw(kX), r.raw_key_32);
+  EXPECT_EQ("a.test", r.source);
+  EXPECT_EQ(std::vector<GoogleString>({"c.test"}), r.other_sources);
+
+  MultiSourceKeyDirectoryProvider ba(&cache_only, {"b.test", "a.test"});
+  r = ba.GetKey("", "k", now);
+  ASSERT_EQ(KeyLookupResult::kFound, r.status);
+  EXPECT_EQ(Raw(kX2), r.raw_key_32);
+  EXPECT_EQ("b.test", r.source);
+  EXPECT_TRUE(r.other_sources.empty());
+
+  // Layered under the local file, a fetched key that is also the file's
+  // carries every directory that holds it.
+  StaticKeyDirectory file_dir(doc("k", kX));
+  LocalFirstKeyDirectoryProvider layered(&file_dir, &abc);
+  r = layered.GetKey("", "k", now);
+  ASSERT_EQ(KeyLookupResult::kFound, r.status);
+  EXPECT_EQ(GoogleString(kKeySourceFile), r.source);
+  EXPECT_EQ(std::vector<GoogleString>({"a.test", "c.test"}), r.other_sources);
+}
+
 }  // namespace
 }  // namespace webbotauth
 }  // namespace net_instaweb

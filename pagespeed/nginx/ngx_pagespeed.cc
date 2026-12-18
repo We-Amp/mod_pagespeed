@@ -92,6 +92,7 @@
 #include "pagespeed/kernel/thread/pthread_shared_mem.h"
 #include "pagespeed/kernel/util/gzip_inflater.h"
 #include "pagespeed/kernel/util/statistics_logger.h"
+#include "pagespeed/kernel/webbotauth/key_directory_list.h"
 #include "pagespeed/kernel/webbotauth/key_directory_warmer.h"
 #include "pagespeed/kernel/webbotauth/webbotauth_counter_store.h"
 #include "pagespeed/system/admin_site.h"
@@ -106,6 +107,7 @@
 #include "pagespeed/system/ipro_record_gate.h"
 #include "pagespeed/system/ipro_recorder.h"
 #include "pagespeed/system/key_directory_fetch.h"
+#include "pagespeed/system/key_directory_warmers.h"
 #include "pagespeed/system/module_entity_tags.h"
 #include "pagespeed/system/optimization_thread_policy.h"
 #include "pagespeed/system/serve_host_names.h"
@@ -8267,34 +8269,19 @@ ngx_int_t ps_init_module(ngx_cycle_t* cycle) {
   return NGX_OK;
 }
 
-// This worker's background key-directory warmers (one per configured
-// remote directory). Each forked nginx worker has its own copy (fork semantics);
-// stopped+joined in ps_exit_child_process BEFORE the factory tears down the
-// fetcher/cache they borrow. Populated in ps_init_child_process.
-std::vector<std::unique_ptr<webbotauth::KeyDirectoryWarmer>>
-    g_key_directory_warmers;
-// The dedicated transports those warmers fetch over, one per warmer; shut
-// down after the warmers are stopped.
-std::vector<std::unique_ptr<CurlKeyDirectoryTransport>>
-    g_key_directory_transports;
-// Shared by every warmer of this worker, created with the first one. Name
-// lookups run on a helper thread with a time limit, so stopping a warmer
-// never waits on a slow name server.
-std::unique_ptr<webbotauth::BoundedKeyDirectoryResolver>
-    g_key_directory_resolver;
+// This worker's background key-directory warmers (one per fetched key
+// directory and cache path). Each forked nginx worker has its own (fork
+// semantics); stopped and joined in ps_exit_child_process BEFORE the factory
+// tears down the caches they write into. Populated in ps_init_child_process.
+KeyDirectoryWarmers* g_key_directory_warmers = nullptr;
 
 void ps_exit_child_process(ngx_cycle_t* cycle) {
   ps_main_conf_t* cfg_m = static_cast<ps_main_conf_t*>(
       ngx_http_cycle_get_module_main_conf(cycle, ngx_pagespeed));
   // Stop+join the warmer threads BEFORE the factory tears down the
-  // fetcher/cache they borrow. Each Stop() signals quit and joins.
-  for (const auto& g_key_directory_warmer : g_key_directory_warmers) {
-    g_key_directory_warmer->Stop();
-  }
-  g_key_directory_warmers.clear();
-  g_key_directory_transports.clear();
-  // A lookup still running keeps what it needs on its own thread.
-  g_key_directory_resolver.reset();
+  // caches they write into.
+  delete g_key_directory_warmers;
+  g_key_directory_warmers = nullptr;
   // The serve reads first: the one running read finishes, the queued ones
   // are cancelled, and a read handed back from here on resumes nothing (the
   // event loop is over).  Before the event channel closes and before the
@@ -8417,124 +8404,50 @@ void ps_exit_child_process(ngx_cycle_t* cycle) {
   log_message_handler::ShutDown();
 }
 
-// Parse the operator refresh-seconds string. Empty/invalid -> 3600; clamped to
-// a sane [60s, 86400s] window.
-// A setting above the longest safe interval is lowered to it; the master
-// logs that once (ps_webbotauth_check_key_fetch).
-int64_t ParseWarmRefreshSec(const GoogleString& s) {
-  return webbotauth::KeyDirectoryWarmer::ParseRefreshSec(s, nullptr);
-}
-
-// Parse a comma-separated SSRF allowlist of https origins.
-std::set<GoogleString> ParseWarmAllowlist(StringPiece spec) {
-  std::set<GoogleString> out;
-  StringPieceVector parts;
-  SplitStringPieceToVector(spec, ",", &parts, true /* omit_empty */);
-  for (auto p : parts) {
-    TrimWhitespace(&p);
-    if (!p.empty()) {
-      out.insert(GoogleString(p.data(), p.size()));
-    }
-  }
-  return out;
-}
-
-// If a feature's remote key directory is fully configured, create + start a
-// warmer for (realm,host,url). No-op when not configured (default-off). Dedups
-// by (realm, cache-storage, host, url) within this worker via *seen. The
-// warmer fetches over a dedicated curl transport of its own, whichever
-// fetcher serves origin fetches, and needs a blocking metadata cache (the
-// cache-only request reader can only read a blocking cache). A server whose
-// fetch settings the startup check refuses gets no warmer; the master logged
-// why (ps_webbotauth_check_key_fetch).
-void MaybeStartKeyDirectoryWarmer(
-    NgxRewriteDriverFactory* factory, NgxServerContext* server_context,
-    const GoogleString& realm, const GoogleString& host,
-    const GoogleString& url, const GoogleString& allowlist_spec,
-    const GoogleString& refresh_spec, std::set<GoogleString>* seen) {
-  if (host.empty() || url.empty() || allowlist_spec.empty()) {
+// If a feature's remote key directories are configured, start a warmer for
+// each (realm, directory) in this worker. No-op when not configured
+// (default-off). The warmers fetch over dedicated curl transports of their
+// own, whichever fetcher serves origin fetches, and need a blocking metadata
+// cache. A server whose fetch settings the startup check refuses gets no
+// warmer; the master logged why (ps_webbotauth_check_key_fetch).
+void MaybeStartKeyDirectoryWarmers(NgxRewriteDriverFactory* factory,
+                                   NgxServerContext* server_context,
+                                   const GoogleString& realm,
+                                   const GoogleString& host,
+                                   const GoogleString& urls,
+                                   const GoogleString& allowlist_spec,
+                                   const GoogleString& refresh_spec) {
+  NgxRewriteOptions* opt = server_context->config();
+  if (opt == nullptr || urls.empty() || allowlist_spec.empty()) {
     return;  // default-off: warm-fetch not configured
   }
-  MessageHandler* handler = factory->message_handler();
-  NgxRewriteOptions* opt = server_context->config();
-  if (opt == nullptr) {
+  std::vector<webbotauth::KeyDirectoryEntry> directories;
+  GoogleString error;
+  if (!webbotauth::ParseKeyDirectoryList(urls, host, &directories, &error)) {
+    // The master logged it (ps_webbotauth_check_key_fetch).
     return;
   }
-  const KeyDirectoryFetchCheck fetch_check =
-      CheckKeyDirectoryFetch(opt->https_options(), opt->fetcher_proxy(),
-                             opt->ssl_cert_file(), opt->ssl_cert_directory());
-  if (!fetch_check.allowed()) {
-    // Off for this server; the statistic shows it beyond the startup line.
-    RecordKeyDirectoryFetchCheck(fetch_check, server_context->statistics());
-    return;
-  }
-  CacheInterface* cache = server_context->metadata_cache();
-  if (cache == nullptr) {
-    return;
-  }
-  // The cache-only request reader only consults a BLOCKING cache; on a
-  // non-blocking metadata cache (e.g. an external memcached/redis backend) the
-  // warmed keys would never be read, so skip rather than fetch uselessly.
-  if (!cache->IsBlocking()) {
-    if (handler != nullptr) {
-      handler->Message(
-          kWarning,
-          "webbotauth A2: key-directory warm-fetch needs a blocking "
-          "metadata cache; skipping %s",
-          url.c_str());
-    }
-    return;
-  }
-  // Dedup per (realm, cache storage, host, url): vhosts that share a
-  // FileCachePath share the metadata cache so one warmer suffices, while vhosts
-  // with distinct cache paths each get their own (otherwise a second vhost's
-  // cache would never be warmed).
-  const GoogleString cache_id = opt->file_cache_path();
-  const GoogleString dedup_key =
-      StrCat(realm, "\n", cache_id, "\n", host, "\n", url);
-  if (!seen->insert(dedup_key).second) {
-    return;  // already warming this directory into this cache in this worker
-  }
-
-  webbotauth::KeyDirectoryWarmer::Config warmer_config;
-  warmer_config.realm = realm;
-  warmer_config.host = host;
-  warmer_config.url = url;
-  warmer_config.allowlist = ParseWarmAllowlist(allowlist_spec);
-  warmer_config.refresh_sec = ParseWarmRefreshSec(refresh_spec);
-  // The entry TTL must outlast a full refresh cycle (interval + jitter + fetch
-  // latency) so keys written this cycle are still valid when the next cycle
-  // refreshes them -- otherwise the cache-only path fails closed in the gap.
-  // WarmKeyDirectoryCache clamps this to [kTtlMinSec, kTtlMaxSec].
-  warmer_config.positive_ttl_sec =
-      webbotauth::KeyDirectoryWarmer::PositiveTtlSec(warmer_config.refresh_sec);
-  // Per-worker jitter so workers don't stampede the directory simultaneously.
-  warmer_config.jitter_sec = static_cast<int64_t>(ngx_pid) % 30;
-
-  std::unique_ptr<CurlKeyDirectoryTransport> transport(
-      new CurlKeyDirectoryTransport(
-          server_context->thread_system(), server_context->timer(), handler,
-          opt->ssl_cert_file(), opt->ssl_cert_directory()));
-  if (g_key_directory_resolver == nullptr) {
-    g_key_directory_resolver =
-        std::make_unique<webbotauth::BoundedKeyDirectoryResolver>(
-            std::make_shared<webbotauth::SystemKeyDirectoryResolver>(),
-            server_context->thread_system(), handler,
-            warmer_config.fetch_timeout_ms);
-  }
-  std::unique_ptr<webbotauth::KeyDirectoryWarmer> warmer(
-      new webbotauth::KeyDirectoryWarmer(
-          warmer_config, transport.get(), g_key_directory_resolver.get(), cache,
-          server_context->thread_system(), server_context->timer(), handler));
+  KeyDirectoryWarmerSite site;
+  site.cache = server_context->metadata_cache();
   // Worker processes on this FileCachePath share one lease per directory,
-  // so only one of them fetches it per refresh interval. The lock manager is
-  // this server's cache path's, as the dedup key above.
-  warmer->set_lock_manager(factory->caches()->GetLockManager(opt));
-  if (!warmer->Start()) {
-    return;  // unique_ptrs clean up; never started so no Join needed
+  // so only one of them fetches it per refresh interval.
+  site.lock_manager = factory->caches()->GetLockManager(opt);
+  site.statistics = server_context->statistics();
+  site.thread_system = server_context->thread_system();
+  site.timer = server_context->timer();
+  site.handler = factory->message_handler();
+  site.fetch_https = opt->https_options();
+  site.fetcher_proxy = opt->fetcher_proxy();
+  site.ssl_cert_file = opt->ssl_cert_file();
+  site.ssl_cert_dir = opt->ssl_cert_directory();
+  site.cache_path = opt->file_cache_path();
+  if (g_key_directory_warmers == nullptr) {
+    g_key_directory_warmers = new KeyDirectoryWarmers;
   }
-  g_key_directory_warmers.push_back(std::move(warmer));
-  g_key_directory_transports.push_back(std::move(transport));
+  // Per-worker jitter so workers don't stampede the directory at once.
+  g_key_directory_warmers->Start(site, realm, directories, allowlist_spec,
+                                 refresh_spec,
+                                 static_cast<int64_t>(ngx_pid) % 30);
 }
 
 // Called when nginx forks worker processes.  No threads should be started
@@ -8578,7 +8491,6 @@ ngx_int_t ps_init_child_process(ngx_cycle_t* cycle) {
 
   // Iterate over all configured server{} blocks, and find our context in it,
   // so we can create and set a ProxyFetchFactory for it.
-  std::set<GoogleString> warmer_seen;  // Dedup (host,url) per worker
   bool any_daemon_ready = false;
   bool any_daemon_retryable = false;
   bool any_classic_record = false;
@@ -8657,19 +8569,22 @@ ngx_int_t ps_init_child_process(ngx_cycle_t* cycle) {
       if (ngx_process == NGX_PROCESS_WORKER ||
           ngx_process == NGX_PROCESS_SINGLE) {
         if (opt != nullptr && opt->web_bot_auth()) {
-          MaybeStartKeyDirectoryWarmer(
+          MaybeStartKeyDirectoryWarmers(
               cfg_m->driver_factory, cfg_s->server_context, "wba",
               opt->web_bot_auth_directory_host(),
               opt->web_bot_auth_key_directory_url(),
               opt->web_bot_auth_key_directory_allowlist(),
-              opt->web_bot_auth_key_directory_refresh_sec(), &warmer_seen);
+              opt->web_bot_auth_key_directory_refresh_sec());
         }
-        if (opt != nullptr && opt->rsl_cap_enforcement()) {
-          MaybeStartKeyDirectoryWarmer(
+        // The RSL-CAP validator reads keys under RslCapDirectoryHost, so its
+        // directory is fetched only with that host set.
+        if (opt != nullptr && opt->rsl_cap_enforcement() &&
+            !opt->rsl_cap_directory_host().empty()) {
+          MaybeStartKeyDirectoryWarmers(
               cfg_m->driver_factory, cfg_s->server_context, "rsl",
               opt->rsl_cap_directory_host(), opt->rsl_cap_key_directory_url(),
               opt->rsl_cap_key_directory_allowlist(),
-              opt->rsl_cap_key_directory_refresh_sec(), &warmer_seen);
+              opt->rsl_cap_key_directory_refresh_sec());
         }
       }
     }

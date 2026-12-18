@@ -1442,6 +1442,19 @@ pagespeed_cc_test_library(
     ],
 )
 
+# A test signer: a fixed Ed25519 keypair, its JWK and thumbprint, and signed
+# Web Bot Auth headers.
+pagespeed_cc_test_library(
+    name = "webbotauth_test_signer",
+    srcs = ["webbotauth_test_signer.cc"],
+    hdrs = ["webbotauth_test_signer.h"],
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/webbotauth:webbotauth_core",
+        "@ed25519",
+    ],
+)
+
 # The Web Bot Auth service through a plain header view: the conformance
 # vectors, the one counter writer, the label and the agent-class mapping.
 pagespeed_cc_test(
@@ -1450,8 +1463,11 @@ pagespeed_cc_test(
     shard_count = 1,
     deps = [
         ":webbotauth_conformance",
+        ":webbotauth_test_signer",
         "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/cache",
         "//pagespeed/kernel/util",
+        "//pagespeed/kernel/webbotauth:webbotauth_core",
         "//pagespeed/kernel/webbotauth:webbotauth_counter",
         "//pagespeed/system:webbotauth_service",
         "//test/pagespeed/kernel/base:kernel_test_util",

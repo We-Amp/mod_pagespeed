@@ -50,6 +50,19 @@ cc_library(
     ],
 )
 
+# The list of fetched key directories a feature is configured with: pure
+# parsing, no crypto and no fetch, so the option parser can validate it on
+# every platform.
+cc_library(
+    name = "key_directory_list",
+    srcs = ["key_directory_list.cc"],
+    hdrs = ["key_directory_list.h"],
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/http:google_url",
+    ],
+)
+
 # Web Bot Auth opt-in counter store (EXPERIMENTAL, default off):
 # a fixed-layout, memory-mapped, cross-process counter file (per-signer slot
 # table + coarse verify-latency histogram + a boot identity) that the nginx
@@ -76,6 +89,7 @@ cc_library(
     srcs = ["net_fetch_key_directory.cc"],
     hdrs = ["net_fetch_key_directory.h"],
     deps = [
+        ":key_directory_list",
         ":webbotauth_core",
         "//net/instaweb/http:http",
         "//pagespeed/kernel/base:pagespeed_base",

@@ -347,6 +347,7 @@ pagespeed_cc_test(
     data = [
         "//pagespeed/nginx:nginx_sources",
         "//pagespeed/nginx:ngx_pagespeed_src",
+        "//pagespeed/system:system_sources",
     ],
     shard_count = 1,
     deps = [

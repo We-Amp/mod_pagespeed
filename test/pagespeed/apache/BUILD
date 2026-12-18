@@ -96,7 +96,11 @@ pagespeed_cc_test(
         "//test/pagespeed/apache:test_base",
         "//test/pagespeed/kernel/http:agent_vectors",
         "//test/pagespeed/kernel/http:url_backend_testing",
+        "//pagespeed/kernel/cache",
+        "//pagespeed/kernel/webbotauth:webbotauth_core",
+        "//test/pagespeed/kernel/base:kernel_test_util",
         "//test/pagespeed/system:webbotauth_conformance",
+        "//test/pagespeed/system:webbotauth_test_signer",
     ],
 )
 
