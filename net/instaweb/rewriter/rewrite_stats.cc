@@ -119,6 +119,17 @@ const char kIproDaemonFallthroughCss[] = "ipro_daemon_fallthrough_css";
 const char kIproDaemonFallthroughJs[] = "ipro_daemon_fallthrough_js";
 const char kIproDaemonFallthroughImage[] = "ipro_daemon_fallthrough_image";
 
+// The per-type split of ipro_daemon_served_original, by the stored entry's
+// content class.  Unlike the served split above it is a partition of its
+// total: a class that is not css, js or image (html included) counts as
+// other, so the four always add up to ipro_daemon_served_original.
+const char kIproDaemonServedOriginalCss[] = "ipro_daemon_served_original_css";
+const char kIproDaemonServedOriginalJs[] = "ipro_daemon_served_original_js";
+const char kIproDaemonServedOriginalImage[] =
+    "ipro_daemon_served_original_image";
+const char kIproDaemonServedOriginalOther[] =
+    "ipro_daemon_served_original_other";
+
 // NOT PART OF THE PARTITION ABOVE, and deliberately so.  This counts the
 // worker re-notifies sent on FALLBACK HITS -- serves of a variant that is not
 // the one the client's mask names on the viewport, density, Save-Data or
@@ -729,6 +740,10 @@ void RewriteStats::InitStats(Statistics* statistics) {
   statistics->AddVariable(kIproDaemonFallthroughCss);
   statistics->AddVariable(kIproDaemonFallthroughJs);
   statistics->AddVariable(kIproDaemonFallthroughImage);
+  statistics->AddVariable(kIproDaemonServedOriginalCss);
+  statistics->AddVariable(kIproDaemonServedOriginalJs);
+  statistics->AddVariable(kIproDaemonServedOriginalImage);
+  statistics->AddVariable(kIproDaemonServedOriginalOther);
   // A gauge, not a counter: the console reads it raw and never differences
   // it (it rides stats_json's gauges list).
   statistics->AddUpDownCounter(kProcessStartMs);
@@ -823,6 +838,14 @@ RewriteStats::RewriteStats(bool has_waveforms, Statistics* stats,
       ipro_daemon_fallthrough_js_(stats->GetVariable(kIproDaemonFallthroughJs)),
       ipro_daemon_fallthrough_image_(
           stats->GetVariable(kIproDaemonFallthroughImage)),
+      ipro_daemon_served_original_css_(
+          stats->GetVariable(kIproDaemonServedOriginalCss)),
+      ipro_daemon_served_original_js_(
+          stats->GetVariable(kIproDaemonServedOriginalJs)),
+      ipro_daemon_served_original_image_(
+          stats->GetVariable(kIproDaemonServedOriginalImage)),
+      ipro_daemon_served_original_other_(
+          stats->GetVariable(kIproDaemonServedOriginalOther)),
       ipro_daemon_fallback_notified_(
           stats->GetVariable(kIproDaemonFallbackNotified)),
       ipro_daemon_fallback_notify_failed_(

@@ -63,9 +63,9 @@
 #include "pagespeed/system/daemon_abi.h"
 #include "pagespeed/system/daemon_record_arm.h"
 #include "pagespeed/system/siphash.h"
-#include "test/pagespeed/system/recording_daemon_abi.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/kernel/base/mock_timer.h"
+#include "test/pagespeed/system/recording_daemon_abi.h"
 
 namespace net_instaweb {
 
@@ -4533,7 +4533,8 @@ const char kOtherSite[] =
 TEST_F(DaemonServeArmTest, ARequestWithoutASiteMakesNoCallAtAll) {
   UseStylesheetFamily();
   for (const char* site :
-       {"", "abc", "2007F4B98AF3E43F6C81272C8606EA77A35978DD7A5C0EE623F15036EDAC5831",
+       {"", "abc",
+        "2007F4B98AF3E43F6C81272C8606EA77A35978DD7A5C0EE623F15036EDAC5831",
         "2007f4b98af3e43f6c81272c8606ea77a35978dd7a5c0ee623f15036edac583",
         "site:896d7b6145f1c83a9a4528fb99321bf8"}) {
     RecordingDaemonAbi recording(abi_.get());
@@ -4836,6 +4837,57 @@ TEST_F(DaemonServedSizesTest, AStoredOriginalIsNotCounted) {
   Record(decision, Sent());
   EXPECT_EQ(0, AllSizes());
   EXPECT_EQ(1, Value("ipro_daemon_served_original"));
+}
+
+// The per-type split of stored-original serves adds up to its total, a 304
+// and a HEAD count as they do in the total, and an optimized serve moves
+// none of it.
+TEST_F(DaemonServedSizesTest, StoredOriginalServesSplitByType) {
+  auto original = [](int ps_content_type) {
+    DaemonServeDecision decision = Optimized(ps_content_type);
+    decision.verdict = DaemonServeVerdict::kServeOriginal;
+    decision.serve_class = kPsServeClassOriginalPending;
+    return decision;
+  };
+  auto split_sum = [this]() {
+    return Value("ipro_daemon_served_original_css") +
+           Value("ipro_daemon_served_original_js") +
+           Value("ipro_daemon_served_original_image") +
+           Value("ipro_daemon_served_original_other");
+  };
+  Record(original(kPsContentCss), Sent());
+  Record(original(kPsContentJs), Sent());
+  Record(original(kPsContentImage), Sent());
+  Record(original(kPsContentOther), Sent());
+  // A class with no counter of its own counts as other.
+  Record(original(kPsContentHtml), Sent());
+  EXPECT_EQ(1, Value("ipro_daemon_served_original_css"));
+  EXPECT_EQ(1, Value("ipro_daemon_served_original_js"));
+  EXPECT_EQ(1, Value("ipro_daemon_served_original_image"));
+  EXPECT_EQ(2, Value("ipro_daemon_served_original_other"));
+  EXPECT_EQ(5, Value("ipro_daemon_served_original"));
+  EXPECT_EQ(split_sum(), Value("ipro_daemon_served_original"));
+
+  // A 304: counted in the total, so in the split too.
+  DaemonServeDecision not_modified = original(kPsContentImage);
+  not_modified.not_modified = true;
+  DaemonServeSent no_body = Sent();
+  no_body.body_sent = false;
+  Record(not_modified, no_body);
+  EXPECT_EQ(2, Value("ipro_daemon_served_original_image"));
+  // A HEAD: likewise.
+  DaemonServeSent head = Sent();
+  head.get_request = false;
+  head.body_sent = false;
+  Record(original(kPsContentCss), head);
+  EXPECT_EQ(2, Value("ipro_daemon_served_original_css"));
+  EXPECT_EQ(7, Value("ipro_daemon_served_original"));
+  EXPECT_EQ(split_sum(), Value("ipro_daemon_served_original"));
+
+  // An optimized serve moves neither the total nor its split.
+  Record(Optimized(kPsContentCss), Sent());
+  EXPECT_EQ(7, Value("ipro_daemon_served_original"));
+  EXPECT_EQ(split_sum(), Value("ipro_daemon_served_original"));
 }
 
 TEST_F(DaemonServedSizesTest, AnEntryTheOptimizerDidNotProduceIsNotCounted) {

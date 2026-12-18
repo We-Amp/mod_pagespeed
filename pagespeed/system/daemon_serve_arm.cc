@@ -1961,6 +1961,26 @@ void RecordDaemonServedClass(RewriteStats* stats, int ps_content_type) {
 
 namespace {
 
+// The per-type split of a durable-original serve: css, js and image move
+// their own counter, anything else moves other, so the four add up to
+// ipro_daemon_served_original.
+void RecordDaemonServedOriginalClass(RewriteStats* stats, int ps_content_type) {
+  switch (ps_content_type) {
+    case kPsContentCss:
+      stats->ipro_daemon_served_original_css()->Add(1);
+      break;
+    case kPsContentJs:
+      stats->ipro_daemon_served_original_js()->Add(1);
+      break;
+    case kPsContentImage:
+      stats->ipro_daemon_served_original_image()->Add(1);
+      break;
+    default:
+      stats->ipro_daemon_served_original_other()->Add(1);
+      break;
+  }
+}
+
 ServedSavings::CachedType ServedSizesType(int ps_content_type) {
   switch (ps_content_type) {
     case kPsContentImage:
@@ -2016,6 +2036,7 @@ void RecordDaemonServeCounters(RewriteStats* stats,
     RecordDaemonServedSizes(stats, decision, sent);
   } else if (decision.verdict == DaemonServeVerdict::kServeOriginal) {
     stats->ipro_daemon_served_original()->Add(1);
+    RecordDaemonServedOriginalClass(stats, decision.ps_content_type);
     if (decision.original_only_family) {
       stats->ipro_daemon_served_original_only()->Add(1);
     }
