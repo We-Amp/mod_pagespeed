@@ -875,7 +875,7 @@ test.describe("full-width tables whose columns stay together", () => {
 // order of the reader's questions; with a host selected its section leads.
 test.describe("Savings rows", () => {
   const WIDE = { width: 1440, height: 900 };
-  const ORDER = ["savings-how-much", "savings-chart-card", "savings-by-host-section", "files-answered", "savings-holding-back", "savings-counted"];
+  const ORDER = ["savings-how-much", "savings-chart-card", "savings-by-host-section", "files-answered", "holding-back-card", "savings-counted"];
   const withoutPerHostFigures = (): ReturnType<typeof wholeServerReplies> => {
     const stats = JSON.parse(F.OPT_STATS_PAGE_BYTES) as Record<string, unknown>;
     delete stats.serve_savings_by_host;

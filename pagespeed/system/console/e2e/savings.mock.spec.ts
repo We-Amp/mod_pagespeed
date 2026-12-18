@@ -956,7 +956,7 @@ test("lists why content was not optimized, with the fix and the setting's curren
     /Nothing to do \(already good\): Recompressed image was not smaller: 4/,
   );
   // The card is its own, with its title.
-  await expect(page.getByTestId("savings-holding-back").getByRole("heading", { level: 2 })).toHaveText("What is holding savings back");
+  await expect(page.getByTestId("holding-back-card").getByRole("heading", { level: 2 })).toHaveText("What is holding savings back");
 });
 
 test("a link to a reason opens Savings at its row", async ({ page }) => {

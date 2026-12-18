@@ -433,7 +433,7 @@ test.describe("Overview verdict and tiles", () => {
 
   test("one reason holding savings back, under the findings, with a link to its fix", async ({ page }) => {
     await open(page, "pagespeed_global_admin", steady({ stats_json: F.statsDelivered(26 * HOUR, { resource_url_domain_rejections: 36, num_resource_fetch_failures: 3 }) }));
-    const line = page.getByTestId("holding-back");
+    const line = page.getByTestId("overview-next-step");
     await expect(line).toHaveText("36 resources skipped: their host is not authorized. How to fix");
     await expect(page.getByTestId("holding-back-link")).toHaveAttribute("href", "#/savings?section=holding-back&reason=domain");
     // The unusable-resources tile leads to the row that counts failed fetches.

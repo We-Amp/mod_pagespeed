@@ -633,7 +633,7 @@
       />
     </div>
     {#if holding && !serverDown}
-      <p class="note holding-back" data-testid="holding-back">
+      <p class="note holding-back" data-testid="overview-next-step">
         {holding.text} <a href={reasonHref(holding.reason)} data-testid="holding-back-link">How to fix</a>
       </p>
     {/if}
