@@ -100,14 +100,16 @@ struct WebBotAuthCounterStats {
   uint64_t unknown_signer_total;
   // Unknown-signer requests without a Signature-Agent field.
   uint64_t unknown_signer_no_claimed_host;
-  // Unknown-signer requests whose claimed host did not fit in the slots, or
-  // that named no host this table can hold (see ClaimedSignatureAgentHost).
+  // Unknown-signer requests whose claimed host has no slot (now or any
+  // more), or that named no host this table can hold (see
+  // ClaimedSignatureAgentHost).
   uint64_t unknown_signer_other_hosts;
   // One per claimed host: the FNV-1a-64 of the host (see
   // HashWebBotAuthKeyid), its count, and the host bytes. host_hash == 0 means
   // the slot is empty. The claiming writer copies the host and then
-  // publishes host_len (release); a reader that sees host_len == 0 skips the
-  // slot.
+  // publishes host_len (release); a reader that sees host_len == 0, or host
+  // bytes that do not hash to host_hash (a slot being taken over by a new
+  // host), skips the slot.
   struct ClaimedHostSlot {
     uint64_t host_hash;
     uint64_t count;
@@ -195,7 +197,10 @@ void RecordWebBotAuthVerifiedSigner(WebBotAuthCounterStats* stats,
 // ClaimedSignatureAgentHost returns it, empty when the request has no
 // Signature-Agent, and `host_ok` false when the field named no host the
 // table holds. Finds-or-claims the host's slot lock-free; when every slot is
-// taken by other hosts, or !host_ok, counts unknown_signer_other_hosts.
+// taken by other hosts, the new host takes over the slot with the lowest
+// count and that count moves to unknown_signer_other_hosts. With !host_ok,
+// or a lost race for a slot, counts unknown_signer_other_hosts. A request
+// racing a takeover may be counted under the new host.
 // stats == nullptr is a no-op. Callers also count the request as invalid
 // (RecordWebBotAuthSigned(stats, false)).
 void RecordWebBotAuthUnknownSigner(WebBotAuthCounterStats* stats,

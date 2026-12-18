@@ -239,15 +239,19 @@ std::string BuildCounterDoc(bool exact,
     unknown_no_host = CounterLoad(s->unknown_signer_no_claimed_host);
     unknown_other_hosts = CounterLoad(s->unknown_signer_other_hosts);
     for (auto& slot : s->claimed_hosts) {
-      // A slot whose writer has not published the host yet is skipped.
+      // A slot whose writer has not published the host yet, or that a new
+      // host is taking over (its bytes do not hash to its hash), is skipped.
+      const uint64_t hash = std::atomic_ref<uint64_t>(slot.host_hash)
+                                .load(std::memory_order_acquire);
       const uint64_t len = std::atomic_ref<uint64_t>(slot.host_len)
                                .load(std::memory_order_acquire);
-      if (len == 0 ||
+      if (hash == 0 || len == 0 ||
           len > webbotauth::WebBotAuthCounterStats::kClaimedHostBytes) {
         continue;
       }
-      claimed_hosts.push_back(
-          {std::string(slot.host, len), CounterLoad(slot.count)});
+      std::string host(slot.host, len);
+      if (webbotauth::HashWebBotAuthKeyid(host) != hash) continue;
+      claimed_hosts.push_back({std::move(host), CounterLoad(slot.count)});
     }
   }
 
