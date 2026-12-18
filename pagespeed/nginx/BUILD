@@ -79,6 +79,21 @@ cc_library(
         "//pagespeed/system:daemon_html_agent_class",
         "//pagespeed/system:daemon_html_engine",
         "//pagespeed/system:module_entity_tags",
+        "//pagespeed/system:webbotauth_service",
+    ],
+)
+
+# The request's header lines as the Web Bot Auth service's header view.
+# Header-only and nginx-free (a template over the list types), so the
+# conformance vectors run through it standalone
+# (//test/pagespeed/nginx:ngx_webbotauth_conformance_test).
+cc_library(
+    name = "ngx_webbotauth_header_view",
+    hdrs = ["ngx_webbotauth_header_view.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/system:webbotauth_service",
     ],
 )
 
@@ -398,6 +413,7 @@ cc_library(
         "ngx_static_asset_path.h",
         "ngx_url_async_fetcher.h",
         "ngx_webbotauth_handler.h",
+        "ngx_webbotauth_header_view.h",
     ],
     copts = NGINX_COPTS,
     visibility = ["//visibility:public"],
@@ -430,6 +446,7 @@ cc_library(
         "//pagespeed/kernel/webbotauth:webbotauth_counter",
         "//pagespeed/kernel/webbotauth:webbotauth_warmer",
         "//pagespeed/system:key_directory_fetch",
+        "//pagespeed/system:webbotauth_service",
         "@nginx//:nginx",
     ],
 )
@@ -577,6 +594,7 @@ cc_library(
         "ngx_static_asset_path.h",
         "ngx_url_async_fetcher.h",
         "ngx_webbotauth_handler.h",
+        "ngx_webbotauth_header_view.h",
     ],
     copts = NGINX_COPTS,
     # Force static linking to create a self-contained archive
@@ -609,6 +627,7 @@ cc_library(
         "//pagespeed/kernel/webbotauth:webbotauth_counter",
         "//pagespeed/kernel/webbotauth:webbotauth_warmer",
         "//pagespeed/system:key_directory_fetch",
+        "//pagespeed/system:webbotauth_service",
         "@nginx//:nginx",
     ],
 )

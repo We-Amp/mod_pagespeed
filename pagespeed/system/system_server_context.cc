@@ -411,6 +411,25 @@ void SystemServerContext::ChildInit(SystemRewriteDriverFactory* factory) {
       daemon_html_latency_histograms_ =
           std::make_unique<const DaemonHtmlLatencyHistograms>(statistics());
     }
+    // Only a server type that verifies Web Bot Auth builds the service; on
+    // the others the WebBotAuth* options stay inert.
+    const SystemRewriteOptions* system_options =
+        global_system_rewrite_options();
+    if (factory->SupportsWebBotAuth() && system_options->web_bot_auth()) {
+      WebBotAuthServiceConfig config;
+      config.telemetry = system_options->web_bot_auth_telemetry();
+      config.verified_bots = system_options->web_bot_auth_verified_bots();
+      config.key_directory_file =
+          system_options->web_bot_auth_key_directory_file();
+      config.key_directory_url =
+          system_options->web_bot_auth_key_directory_url();
+      config.key_directory_allowlist =
+          system_options->web_bot_auth_key_directory_allowlist();
+      config.directory_host = system_options->web_bot_auth_directory_host();
+      web_bot_auth_service_ = std::make_unique<const WebBotAuthService>(
+          config, file_system(), factory->timer(), message_handler(),
+          metadata_cache(), statistics());
+    }
   }
 }
 

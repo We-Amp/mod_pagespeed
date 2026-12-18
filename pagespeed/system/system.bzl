@@ -102,6 +102,7 @@ SYSTEM_CORE_DEPS = [
     ":rule_pack_signature",
     ":serve_host_names",
     ":system_rewrite_options",
+    ":webbotauth_service",
     "//net/instaweb/http",
     "//net/instaweb/rewriter",
     "//net/instaweb/rewriter:rule_packs",

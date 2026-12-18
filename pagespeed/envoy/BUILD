@@ -15,6 +15,16 @@ package(default_visibility = ["//visibility:public"])
 # --config=envoy-filter (see CLAUDE.md in this directory).
 _MANUAL = ["manual"]
 
+# Every source here, read by the Envoy build of
+# test/pagespeed/system/webbotauth_options_inert_pin_test.cc to pin that the
+# filter does not act on the WebBotAuth* options yet.
+filegroup(
+    name = "envoy_port_sources",
+    srcs = glob(["*.cc", "*.h"]),
+    tags = _MANUAL,
+    visibility = ["//visibility:public"],
+)
+
 # Common compiler options for Envoy integration code.
 # These suppress warnings from Envoy headers and PageSpeed/Envoy interface code.
 ENVOY_COPTS = [

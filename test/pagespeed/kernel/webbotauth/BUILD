@@ -2,6 +2,13 @@ load("//bazel:pagespeed_test.bzl", "pagespeed_cc_test")
 
 licenses(["notice"])
 
+# The Web Bot Auth conformance vectors, run by every port's adapter test
+# through //test/pagespeed/system:webbotauth_conformance.
+exports_files(
+    ["testdata/wba_conformance.json"],
+    visibility = ["//test/pagespeed:__subpackages__"],
+)
+
 # Web-Bot-Auth (RFC 9421) unit tests -- relocated here from
 # //pagespeed/kernel/webbotauth so the CI //test/pagespeed/kernel/... build and
 # test globs in CI actually COMPILE and RUN them across

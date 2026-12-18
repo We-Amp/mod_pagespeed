@@ -33,6 +33,7 @@
 #include "pagespeed/system/admin_site.h"
 #include "pagespeed/system/daemon_html_agent_class.h"
 #include "pagespeed/system/daemon_html_latency.h"
+#include "pagespeed/system/webbotauth_service.h"
 
 namespace net_instaweb {
 
@@ -139,6 +140,12 @@ class SystemServerContext : public ServerContext {
   // off.
   const DaemonHtmlLatencyHistograms* daemon_html_latency_histograms() const {
     return daemon_html_latency_histograms_.get();
+  }
+
+  // Web Bot Auth for this server: built at ChildInit() when the factory
+  // SupportsWebBotAuth() and WebBotAuth is on, else null.
+  const WebBotAuthService* web_bot_auth_service() const {
+    return web_bot_auth_service_.get();
   }
 
   // Called by SystemRewriteDriverFactory::ChildInit.  See documentation there.
@@ -269,6 +276,7 @@ class SystemServerContext : public ServerContext {
   std::unique_ptr<const DaemonHtmlAgentClassCounters> agent_class_counters_;
   std::unique_ptr<const DaemonHtmlLatencyHistograms>
       daemon_html_latency_histograms_;
+  std::unique_ptr<const WebBotAuthService> web_bot_auth_service_;
 
   bool initialized_;
   bool use_per_vhost_statistics_;

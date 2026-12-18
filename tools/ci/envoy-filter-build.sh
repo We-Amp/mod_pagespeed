@@ -76,7 +76,8 @@ docker run --rm --init "${EXTRA_DOCKER[@]}" \
       //test/pagespeed/envoy:envoy_html_rewriter_test \
       //test/pagespeed/envoy:envoy_server_context_test \
       //test/pagespeed/envoy:envoy_process_context_test \
-      //test/pagespeed/envoy:http_filter_test
+      //test/pagespeed/envoy:http_filter_test \
+      //test/pagespeed/envoy:webbotauth_options_inert_pin_test
     if [ -n "${ENVOY_FILTER_DEPS_OUT}" ]; then
       # The build flags of the test above.
       # shellcheck disable=SC2086

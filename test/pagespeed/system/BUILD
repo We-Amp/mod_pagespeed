@@ -17,6 +17,13 @@ exports_files(
     ],
 )
 
+# Built again with the Envoy sources (test/pagespeed/envoy), which only the
+# Envoy filter build can load.
+exports_files(
+    ["webbotauth_options_inert_pin_test.cc"],
+    visibility = ["//test/pagespeed/envoy:__pkg__"],
+)
+
 # The live runner's tests compare its key sets with this schema check's.
 exports_files(
     ["daemon_html_conformance_cases_test.cc"],
@@ -1418,9 +1425,44 @@ pagespeed_cc_test(
     ],
 )
 
+# The Web Bot Auth conformance suite: the vectors every port's adapter test
+# runs through its own request view, and the service they expect.
+pagespeed_cc_test_library(
+    name = "webbotauth_conformance",
+    srcs = ["webbotauth_conformance.cc"],
+    hdrs = ["webbotauth_conformance.h"],
+    data = ["//test/pagespeed/kernel/webbotauth:testdata/wba_conformance.json"],
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/webbotauth:webbotauth_core",
+        "//pagespeed/system:webbotauth_service",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+        "//test/pagespeed/kernel/base:pagespeed_gtest",
+        "@jsoncpp",
+    ],
+)
+
+# The Web Bot Auth service through a plain header view: the conformance
+# vectors, the one counter writer, the label and the agent-class mapping.
+pagespeed_cc_test(
+    name = "webbotauth_service_test",
+    srcs = ["webbotauth_service_test.cc"],
+    shard_count = 1,
+    deps = [
+        ":webbotauth_conformance",
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/util",
+        "//pagespeed/kernel/webbotauth:webbotauth_counter",
+        "//pagespeed/system:webbotauth_service",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
 # The WebBotAuth* options are parsed on every port but only nginx acts on
-# them: a source pin that Apache and IIS do not read them and that nginx
-# reports support. Text only; links nothing from the ports.
+# them: a source pin that Apache and IIS do not read them, that the shared
+# code builds the Web Bot Auth service only for a server type that supports
+# it, and that nginx reports support. Text only; links nothing from the
+# ports. The Envoy build of the same source is in test/pagespeed/envoy.
 pagespeed_cc_test(
     name = "webbotauth_options_inert_pin_test",
     srcs = ["webbotauth_options_inert_pin_test.cc"],
@@ -1428,6 +1470,7 @@ pagespeed_cc_test(
         "//pagespeed/apache:apache_port_sources",
         "//pagespeed/iis:iis_module_srcs",
         "//pagespeed/nginx:nginx_sources",
+        "//pagespeed/system:system_sources",
     ],
     shard_count = 1,
     deps = [

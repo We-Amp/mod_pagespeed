@@ -220,6 +220,20 @@ pagespeed_cc_test(
     ],
 )
 
+# The Web Bot Auth conformance vectors through the nginx adapter's header
+# view, on structs laid out like nginx's header list.
+pagespeed_cc_test(
+    name = "ngx_webbotauth_conformance_test",
+    srcs = ["ngx_webbotauth_conformance_test.cc"],
+    shard_count = 1,
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/nginx:ngx_webbotauth_header_view",
+        "//pagespeed/system:webbotauth_service",
+        "//test/pagespeed/system:webbotauth_conformance",
+    ],
+)
+
 # The HTML cache's agent class on nginx: the verifier's verdicts and the
 # shared vectors through the nginx-free half, and where the module computes
 # and keeps the class, pinned by reading its source.

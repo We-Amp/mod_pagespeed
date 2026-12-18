@@ -24,6 +24,8 @@
 //       [--field=signature-agent="https://..."] [--tamper]
 //   --emit=all prints labeled lines for jwks + headers.
 //   --key=N (any emit mode) uses the N-th fixed keypair instead of the first.
+//   --seed=B64URL (any emit mode) derives the keypair from that 32-byte seed
+//   instead, e.g. the private key "d" of a published test key.
 //
 // --components selects the covered components (comma-separated; lowercase
 // names are RFC 9421 field components). --field (repeatable, name=value)
@@ -54,6 +56,7 @@
 #include "ed25519.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/kernel/webbotauth/base64.h"
 #include "pagespeed/kernel/webbotauth/signature_base.h"
 
 namespace net_instaweb {
@@ -162,8 +165,9 @@ int Run(int argc, char** argv) {
   GoogleString sub = "agent";
   GoogleString lic_csv;
   GoogleString scope_csv;
-  GoogleString exp_in_str;  // seconds from now until expiry (default 3600)
-  int key_number = 0;       // --key=N selects one of several fixed keypairs
+  GoogleString exp_in_str;   // seconds from now until expiry (default 3600)
+  int key_number = 0;        // --key=N selects one of several fixed keypairs
+  GoogleString seed_b64url;  // --seed=B64URL overrides the fixed keypairs
 
   for (int i = 1; i < argc; ++i) {
     GoogleString v;
@@ -204,6 +208,8 @@ int Run(int argc, char** argv) {
       scope_csv = v;
     } else if (FlagValue(argv[i], "--exp-in=", &v)) {
       exp_in_str = v;
+    } else if (FlagValue(argv[i], "--seed=", &v)) {
+      seed_b64url = v;
     } else if (FlagValue(argv[i], "--key=", &v)) {
       key_number = atoi(v.c_str());
     } else if (strcmp(argv[i], "--tamper") == 0) {
@@ -220,6 +226,15 @@ int Run(int argc, char** argv) {
   unsigned char seed[32];
   for (int i = 0; i < 32; ++i) {
     seed[i] = static_cast<unsigned char>(i + 1 + key_number);
+  }
+  if (!seed_b64url.empty()) {
+    GoogleString decoded;
+    if (!webbotauth::Base64UrlDecode(seed_b64url, &decoded) ||
+        decoded.size() != sizeof(seed)) {
+      fprintf(stderr, "--seed expects base64url of 32 bytes\n");
+      return 2;
+    }
+    memcpy(seed, decoded.data(), sizeof(seed));
   }
   unsigned char public_key[32];
   unsigned char private_key[64];
