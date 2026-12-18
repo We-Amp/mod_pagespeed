@@ -69,7 +69,7 @@
     servedOptimizedText,
     splitSummaryText,
   } from "$lib/utils/savings";
-  import { COLUMNS, DEFINITIONS, REWRITE_TIME_NOTE, TERMS, capitalize } from "$lib/data/terms";
+  import { COLUMNS, REWRITE_TIME_NOTE, TERMS, capitalize } from "$lib/data/terms";
   import { LEAD_QUALIFIER, leadSavings, SAVINGS_QUALIFIER, serveSavingsView, togetherText, unsplitText, UNSPLIT_SHOWN_BYTES } from "$lib/utils/serve-savings";
   import { SPLIT_TEXT } from "$lib/data/split-text";
   import SavingsSplitLine from "$lib/SavingsSplitLine.svelte";
@@ -396,7 +396,9 @@
         <div class="families">
           {#each delivered as family (family.key)}
             <div class="family" data-testid="savings-delivered-{family.key}">
-              <h3 class="minor-title" title={DEFINITIONS[family.key === "module" ? "savedByModule" : "savedByOptimizerCache"]}>{family.label}</h3>
+              <h3 class="minor-title">{family.label}</h3>
+              <!-- The definition is text, not a tooltip: keyboard and touch readers see it too. -->
+              <p class="note" data-testid="savings-delivered-{family.key}-definition">{family.definition}</p>
               {#if !family.reported}
                 <p class="note" data-testid="savings-delivered-{family.key}-unreported">This module version does not count these sizes.</p>
               {:else if !family.total.counted}

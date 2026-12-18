@@ -21,7 +21,7 @@
  */
 
 import { num } from "$lib/alerts";
-import { TERMS } from "$lib/data/terms";
+import { DEFINITIONS, TERMS } from "$lib/data/terms";
 import { formatBytes, formatHistorySpan, formatPercent } from "./format";
 import type { GraphsView } from "./graphs-view";
 
@@ -39,6 +39,8 @@ interface TypeDef {
 export interface DeliveredFamilyDef {
   key: DeliveredFamilyKey;
   label: string;
+  /** What the figure counts, shown under its name. */
+  definition: string;
   types: readonly TypeDef[];
 }
 
@@ -46,6 +48,7 @@ export const DELIVERED_FAMILIES: readonly DeliveredFamilyDef[] = [
   {
     key: "module",
     label: TERMS.savedByModule,
+    definition: DEFINITIONS.savedByModule,
     types: [
       { key: "css", label: "CSS", noun: "stylesheets", original: "css_served_original_bytes", optimized: "css_served_optimized_bytes" },
       {
@@ -61,6 +64,7 @@ export const DELIVERED_FAMILIES: readonly DeliveredFamilyDef[] = [
   {
     key: "optimizer-cache",
     label: TERMS.savedByOptimizerCache,
+    definition: DEFINITIONS.savedByOptimizerCache,
     types: [
       {
         key: "css",
@@ -120,6 +124,7 @@ export interface DeliveredRow extends DeliveredFigure {
 export interface DeliveredFamily {
   key: DeliveredFamilyKey;
   label: string;
+  definition: string;
   /** False when the module reports none of the family's variables (an older module). */
   reported: boolean;
   rows: DeliveredRow[];
@@ -160,6 +165,7 @@ function familyOf(def: DeliveredFamilyDef, vars: unknown): DeliveredFamily {
   return {
     key: def.key,
     label: def.label,
+    definition: def.definition,
     reported: def.types.some((t) => num(vars, t.original) !== undefined || num(vars, t.optimized) !== undefined),
     rows,
     total: figure(

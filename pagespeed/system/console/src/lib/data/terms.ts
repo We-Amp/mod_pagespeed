@@ -62,10 +62,6 @@ export const COLUMNS = {
 export const DEFINITIONS = {
   savedByModule: "Bytes not sent because the module rewrote the resource. Counted on every response.",
   savedByOptimizerCache: "Bytes not sent because the response came from the optimizer cache. Counted on every response.",
-  optimization: "Smaller files: recompressed images, minified CSS and JavaScript.",
-  compression: "Stored gzip or brotli copies sent instead of uncompressed ones.",
-  rewriteTimeSavings:
-    "Counted once when a resource is first optimized, not per response. Not comparable with the two figures above.",
 } as const;
 
 /**

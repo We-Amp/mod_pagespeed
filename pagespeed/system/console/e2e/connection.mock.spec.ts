@@ -49,6 +49,18 @@ test.describe("Connection", () => {
     await expect(page.getByTestId("refresh-notice")).toHaveCount(0);
   });
 
+  test("down before the first figures: two Try again buttons, each described by its own message", async ({ page }) => {
+    await mockAdmin(page, "pagespeed_admin", { config: F.CONFIG_VHOST, stats_json: F.STATS_VHOST }, { down: () => true });
+    await openConsole(page, "pagespeed_admin", "#/statistics");
+    const banner = page.getByTestId("connection-banner");
+    const pageError = page.getByTestId("load-error");
+    await expect(banner).toBeVisible();
+    await expect(pageError).toBeVisible();
+    await expect(banner.getByRole("button", { name: "Try again" })).toHaveAccessibleDescription(/^Cannot reach the web server\./);
+    const title = await pageError.locator(".notice-title").innerText();
+    await expect(pageError.getByRole("button", { name: "Try again" })).toHaveAccessibleDescription(title);
+  });
+
   test("Try again works on a page that does not poll", async ({ page }) => {
     let down = false;
     // `down` covers every leaf (via MockOptions.down below), not just the two

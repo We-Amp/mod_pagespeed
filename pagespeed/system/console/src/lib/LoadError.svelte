@@ -29,6 +29,7 @@
     onretry?: (() => unknown) | null;
     testid?: string;
   } = $props();
+  const uid = $props.id();
 
   let text = $derived(describeLoadError(error, noun));
   let trying = $state(false);
@@ -62,11 +63,12 @@
 </script>
 
 <div class="notice notice-error load-error" role="alert" data-testid={testid}>
-  <p class="notice-title">{text.title}</p>
+  <p class="notice-title" id="{uid}-title">{text.title}</p>
   <p class="load-error-cause">{text.cause}</p>
   <p class="load-error-actions">
     {#if onretry !== null}
-      <button bind:this={button} type="button" class="btn btn-secondary" aria-disabled={trying} onclick={retry}>
+      <!-- Described by this notice's title, apart from the connection banner's "Try again". -->
+      <button bind:this={button} type="button" class="btn btn-secondary" aria-describedby="{uid}-title" aria-disabled={trying} onclick={retry}>
         {trying ? "Trying again…" : TERMS.tryAgain}
       </button>
     {/if}

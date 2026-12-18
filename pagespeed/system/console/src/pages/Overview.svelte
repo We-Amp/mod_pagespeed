@@ -48,7 +48,7 @@
   import { formatBytes, formatCount, formatDuration, formatPercent, formatSignedBytes } from "$lib/utils/format";
   import { sizesText, smallerText } from "$lib/utils/delivered";
   import { moduleSavingsByType, optimizedCopyHitRate, perViewRowKey, servedOptimizedText } from "$lib/utils/savings";
-  import { COLUMNS, DEFINITIONS, PER_VIEW_NOTE, TERMS, UNUSABLE_RESOURCES } from "$lib/data/terms";
+  import { COLUMNS, PER_VIEW_NOTE, TERMS, UNUSABLE_RESOURCES } from "$lib/data/terms";
   import { serveSavingsView } from "$lib/utils/serve-savings";
   import { AGENT_TRAFFIC_NOTE, agentTrafficView } from "$lib/utils/agent-traffic";
   import { consoleHostName, hostSavingsView, siteRow } from "$lib/utils/host-savings";
@@ -487,7 +487,7 @@
           {#if summary.delivered !== null}
             <!-- What visitors received from this server's own rewriting: the sizes of the optimized responses sent,
                  from the cache as well. Responses answered from the optimizer cache are not in it. -->
-            <h2 class="stat-tile-label" id="tile-rewriting-label" title={DEFINITIONS.savedByModule}>{TERMS.savedByModule}</h2>
+            <h2 class="stat-tile-label" id="tile-rewriting-label">{TERMS.savedByModule}</h2>
             <div data-testid="module-bytes-saved">
               <p class="stat-tile-value" data-testid={optimizerLeads ? undefined : "overview-lead-figure"}>
                 {summary.delivered.counted ? formatSignedBytes(summary.delivered.saved) : "—"}

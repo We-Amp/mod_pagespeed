@@ -975,6 +975,11 @@ test("delivered savings: per type, original, sent and how much smaller, for this
 
   const own = page.getByTestId("savings-delivered-module");
   await expect(own.getByRole("heading")).toHaveText("Saved by the module");
+  // The definition is on the page as text, for keyboard and touch readers too.
+  await expect(page.getByTestId("savings-delivered-module-definition")).toHaveText(
+    "Bytes not sent because the module rewrote the resource. Counted on every response.",
+  );
+  await expect(own.getByRole("heading")).not.toHaveAttribute("title", /.*/);
   await expect(page.getByTestId("savings-delivered-module-total")).toContainText("38.5 MB");
   await expect(page.getByTestId("savings-delivered-module-total")).toContainText("68% smaller · 57.0 MB → 18.5 MB");
   const table = page.getByRole("table", { name: "Saved by the module, by type" });
@@ -996,6 +1001,7 @@ test("delivered savings: the optimizer cache's responses are a family of their o
 
   const cache = page.getByTestId("savings-delivered-optimizer-cache");
   await expect(cache.getByRole("heading")).toHaveText("Saved by the optimizer cache");
+  await expect(page.getByTestId("savings-delivered-optimizer-cache-definition")).toContainText("came from the optimizer cache");
   await expect(page.getByTestId("savings-delivered-optimizer-cache-total")).toContainText("4.08 MB");
   await expect(page.getByTestId("savings-delivered-optimizer-cache-total")).toContainText("64% smaller · 6.39 MB → 2.31 MB");
   const table = page.getByRole("table", { name: "Saved by the optimizer cache, by type" });

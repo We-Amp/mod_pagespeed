@@ -2,6 +2,7 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 import { describe, expect, it } from "vitest";
+import { DEFINITIONS } from "$lib/data/terms";
 import {
   DELIVERED_VARIABLES,
   deliveredFamilies,
@@ -44,6 +45,7 @@ describe("deliveredFamilies", () => {
   it("gives original, sent, saved and the share per type, for this server's own rewriting", () => {
     const [module] = deliveredFamilies({ ...MODULE, ...OPTIMIZER_CACHE });
     expect(module).toMatchObject({ key: "module", label: "Saved by the module", reported: true, anyLarger: false });
+    expect(module.definition).toBe(DEFINITIONS.savedByModule);
     expect(module.rows.map((r) => r.label)).toEqual(["CSS", "JavaScript", "Images"]);
     expect(module.rows[0]).toMatchObject({ original: 200_000, sent: 150_000, saved: 50_000, percent: 25, direction: "smaller" });
     expect(module.rows[1]).toMatchObject({ original: 1_000_000, sent: 600_000, saved: 400_000, percent: 40 });
