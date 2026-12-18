@@ -175,7 +175,7 @@ export const DAEMON_STATS_EMPTY = ok({
 /**
  * The sizes of the optimized responses sent, per type: this server's own
  * rewriting (`*_served_*_bytes`) and the responses answered from the
- * optimizer's cache (`ipro_daemon_served_*_bytes`), with the counters of the
+ * optimizer cache (`ipro_daemon_served_*_bytes`), with the counters of the
  * requests that inlining and combining took away.
  */
 export const DELIVERED_VARS = {
@@ -910,7 +910,7 @@ export const ACL_TEMPLATE =
   "Restrict access at the web-server layer (Apache: <Location> Require local; nginx: allow N.N.N.N; deny all; " +
   "IIS: InfoUrlsLocalOnly). See URL";
 
-/** The module's refusal to open the optimizer's cache after a layout change. */
+/** The module's refusal to open the optimizer cache after a layout change. */
 export const VOLUME_TEMPLATE =
   "in-place optimization is OFF: the optimizer worker publishes cache directory generation N (cache_dir_generation) " +
   "and this module is built for generation N. The two cache layouts share nothing; nothing was opened and nothing " +

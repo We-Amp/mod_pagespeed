@@ -43,7 +43,7 @@ describe("deliveredFamilies", () => {
 
   it("gives original, sent, saved and the share per type, for this server's own rewriting", () => {
     const [module] = deliveredFamilies({ ...MODULE, ...OPTIMIZER_CACHE });
-    expect(module).toMatchObject({ key: "module", label: "Optimized by this server", reported: true, anyLarger: false });
+    expect(module).toMatchObject({ key: "module", label: "Saved by the module", reported: true, anyLarger: false });
     expect(module.rows.map((r) => r.label)).toEqual(["CSS", "JavaScript", "Images"]);
     expect(module.rows[0]).toMatchObject({ original: 200_000, sent: 150_000, saved: 50_000, percent: 25, direction: "smaller" });
     expect(module.rows[1]).toMatchObject({ original: 1_000_000, sent: 600_000, saved: 400_000, percent: 40 });
@@ -55,7 +55,7 @@ describe("deliveredFamilies", () => {
 
   it("keeps the optimizer cache's responses in a family of their own, never added to the first", () => {
     const [module, cache] = deliveredFamilies({ ...MODULE, ...OPTIMIZER_CACHE });
-    expect(cache).toMatchObject({ key: "optimizer-cache", label: "Answered from the optimizer cache", reported: true });
+    expect(cache).toMatchObject({ key: "optimizer-cache", label: "Saved by the optimizer cache", reported: true });
     expect(cache.total).toMatchObject({ original: 950_000, sent: 340_000, saved: 610_000 });
     // Neither total holds the other's bytes.
     expect(module.total.original + cache.total.original).toBe(6_150_000);

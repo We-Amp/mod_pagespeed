@@ -46,7 +46,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   // In-place optimization (ipro)
   // ---------------------------------------------------------------------
   ipro_served:
-    "In-place requests answered under the original URL. It counts the serve, not the improvement: an unoptimized original served in place, and a not-modified response, are both counted here too.",
+    "In-place requests answered under the original URL. It counts the response, not the improvement: an unoptimized original served in place, and a not-modified response, are both counted here too.",
   ipro_not_in_cache:
     "In-place requests that found nothing cached for the URL, so the origin response is fetched and recorded for next time. Steady growth means cold or churning content.",
   ipro_not_rewritable:
@@ -387,7 +387,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_markdown_fallthrough_no_acceptable_encoding:
     "Markdown requests that fell through to the origin page because they accept no coding the Markdown copy is stored in (for example identity;q=0 with no compressed copy ready).",
   daemon_markdown_fallthrough_fresh:
-    "Expected to stay at zero. Fresh is the reason the optimizer gives with a serve answer; this counter exists so every serve reason has one. A count means the library said fresh without serving the Markdown copy.",
+    "Expected to stay at zero. Fresh is the reason the optimizer gives with an answer to serve; this counter exists so every reason to serve has one. A count means the library said fresh without serving the Markdown copy.",
   daemon_markdown_fallthrough_mode:
     "Expected to stay at zero: the optimizer did not read the request as asking for Markdown although the module did. Requests not served because of the mode or because serving is not active are not counted here (see the serving-unavailable counter).",
   daemon_markdown_fallthrough_auth_request:
@@ -454,35 +454,35 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   ipro_daemon_served:
     "In-place requests answered with an optimized variant from the optimizer's shared cache, including not-modified revalidations. This is the hit count for optimizer output.",
   ipro_daemon_served_original:
-    "In-place requests answered with the stored original's own bytes: the volume held no optimized variant yet, which is every serve while the optimizer is down or still working on the URL. The response carries the origin's own weak ETag, not the optimizer's.",
+    "In-place requests answered with the stored original's own bytes: the volume held no optimized variant yet, which is every response while the optimizer is down or still working on the URL. The response carries the origin's own weak ETag, not the optimizer's.",
   ipro_daemon_fallthrough:
     "In-place requests the optimizer declined (nothing cached, or only a stale variant) or could not be asked because this process had no usable handle on its cache volume; the ordinary path serves them.",
   ipro_daemon_served_css:
-    "In-place CSS requests answered from the optimizer's cache since the module started.",
+    "In-place CSS requests answered from the optimizer cache since the web server started.",
   ipro_daemon_served_js:
-    "In-place JavaScript requests answered from the optimizer's cache since the module started.",
+    "In-place JavaScript requests answered from the optimizer cache since the web server started.",
   ipro_daemon_served_image:
-    "In-place image requests answered from the optimizer's cache since the module started.",
+    "In-place image requests answered from the optimizer cache since the web server started.",
   ipro_daemon_served_image_original_bytes:
-    "Bytes of the originals behind the optimized images answered from the optimizer's cache, per response sent. For a stored compressed copy: the original's approximate size in that compression. HEAD and range requests and 304 responses are not counted.",
+    "Bytes of the originals behind the optimized images answered from the optimizer cache, per response sent. For a stored compressed copy: the original's approximate size in that compression. HEAD and range requests and 304 responses are not counted.",
   ipro_daemon_served_image_optimized_bytes:
-    "Bytes of the optimized images answered from the optimizer's cache, as sent, per response sent. Subtract it from the original bytes for the saving in delivery, which can be negative. Counted apart from what this server optimized itself.",
+    "Bytes of the optimized images answered from the optimizer cache, as sent, per response sent. Subtract it from the original bytes for the saving in delivery, which can be negative. Counted apart from what this server optimized itself.",
   ipro_daemon_served_css_original_bytes:
-    "Bytes of the originals behind the optimized stylesheets answered from the optimizer's cache, per response sent. For a stored compressed copy: the original's approximate size in that compression. HEAD and range requests and 304 responses are not counted.",
+    "Bytes of the originals behind the optimized stylesheets answered from the optimizer cache, per response sent. For a stored compressed copy: the original's approximate size in that compression. HEAD and range requests and 304 responses are not counted.",
   ipro_daemon_served_css_optimized_bytes:
-    "Bytes of the optimized stylesheets answered from the optimizer's cache, as sent, per response sent. Subtract it from the original bytes for the saving in delivery, which can be negative. Counted apart from what this server optimized itself.",
+    "Bytes of the optimized stylesheets answered from the optimizer cache, as sent, per response sent. Subtract it from the original bytes for the saving in delivery, which can be negative. Counted apart from what this server optimized itself.",
   ipro_daemon_served_js_original_bytes:
-    "Bytes of the originals behind the optimized scripts answered from the optimizer's cache, per response sent. For a stored compressed copy: the original's approximate size in that compression. HEAD and range requests and 304 responses are not counted.",
+    "Bytes of the originals behind the optimized scripts answered from the optimizer cache, per response sent. For a stored compressed copy: the original's approximate size in that compression. HEAD and range requests and 304 responses are not counted.",
   ipro_daemon_served_js_optimized_bytes:
-    "Bytes of the optimized scripts answered from the optimizer's cache, as sent, per response sent. Subtract it from the original bytes for the saving in delivery, which can be negative. Counted apart from what this server optimized itself.",
+    "Bytes of the optimized scripts answered from the optimizer cache, as sent, per response sent. Subtract it from the original bytes for the saving in delivery, which can be negative. Counted apart from what this server optimized itself.",
   ipro_daemon_served_other:
-    "In-place requests of other optimizable types answered from the optimizer's cache since the module started.",
+    "In-place requests of other optimizable types answered from the optimizer cache since the web server started.",
   ipro_daemon_fallthrough_css:
-    "CSS requests the optimizer's cache declined; counted per class once the origin response names the type, so a decline whose type is never learned stays only in the total.",
+    "CSS requests the optimizer cache declined; counted per class once the origin response names the type, so a decline whose type is never learned stays only in the total.",
   ipro_daemon_fallthrough_js:
-    "JavaScript requests the optimizer's cache declined; counted per class once the origin response names the type, so a decline whose type is never learned stays only in the total.",
+    "JavaScript requests the optimizer cache declined; counted per class once the origin response names the type, so a decline whose type is never learned stays only in the total.",
   ipro_daemon_fallthrough_image:
-    "Image requests the optimizer's cache declined; counted per class once the origin response names the type, so a decline whose type is never learned stays only in the total.",
+    "Image requests the optimizer cache declined; counted per class once the origin response names the type, so a decline whose type is never learned stays only in the total.",
   process_start_ms:
     "When the module's shared statistics started counting, in milliseconds since the epoch: the window every module-side number on the console covers.",
   daemon_html_latency_since_ms:
@@ -492,7 +492,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   ipro_daemon_refresh_notify_failed:
     "Refresh signals that could not be delivered to the optimizer. Sustained growth points at a broken notification socket, leaving stale variants unhealed.",
   ipro_daemon_served_original_only:
-    "Stored-original serves with no optimized copy of any kind cached (stylesheets and scripts once per URL per time window, images on every serve). Climbing while the optimizer is healthy means it makes no copies for those URLs.",
+    "Stored-original responses with no optimized copy of any kind cached (stylesheets and scripts once per URL per time window, images on every response). Climbing while the optimizer is healthy means it makes no copies for those URLs.",
   ipro_daemon_heal_notified:
     "Requests to the optimizer to remake a missing optimized copy, sent after serving the stored original. Counts asks, not repairs.",
   ipro_daemon_heal_notify_failed:
@@ -507,7 +507,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Variant-request notifications that failed to send. Non-zero while near-match serves continue means variant sets will not converge; check the optimizer's notification socket.",
 
   ipro_recorder_resources:
-    "In-place recordings started, that is origin responses the server began capturing for future optimization. Each finished recording also lands in exactly one outcome counter, so the outcomes trail this one by whatever is still in flight.",
+    "In-place recordings started, that is origin responses the server began capturing for future optimization. Each finished recording also lands in exactly one outcome counter, so the outcomes trail this one by whatever is still in progress.",
   ipro_recorder_inserted_into_cache:
     "Recordings that completed and stored the resource, so later requests for that URL can be optimized and served in place.",
   ipro_recorder_not_cacheable:
@@ -536,15 +536,15 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   // Zero-copy serving
   // ---------------------------------------------------------------------
   zerocopy_serve_aliased:
-    "Cached optimized responses sent straight out of the shared memory region instead of being copied first, counted once per serve. Which requests qualify differs by server, so compare it against the other counters in this family rather than against total traffic.",
+    "Cached optimized responses sent straight out of the shared memory region instead of being copied first, counted once per response. Which requests qualify differs by server, so compare it with the other counters in this family rather than with total traffic.",
   zerocopy_serve_copied_out:
-    "Serves that copied the body rather than sending it in place. Structural on nginx (compression, HTTP/2 or 3, ranges, subrequests) and on IIS (always the last block of an aliased serve), so a near-total count is normal on both. Degradation only on Apache.",
+    "Responses that copied the body rather than sending it in place. Structural on nginx (compression, HTTP/2 or 3, ranges, subrequests) and on IIS (always the last block of an aliased response), so a near-total count is normal on both. Degradation only on Apache.",
   zerocopy_serve_renew_fail_reset:
     "Serves reset because the shared region was overwritten while the response was still being sent, so no correct body could be delivered. Any sustained rate warrants cache tuning.",
   zerocopy_serve_ineligible:
-    "On Apache, serves that could not send in place at all: any output filter outside a short allowlist -- TLS and HTTP/2 are outside it, so an HTTPS site always lands here -- plus buffered fetches, non-200 responses, subrequests, header-only and range requests.",
+    "On Apache, responses not sent in place at all: any output filter outside a short allowlist -- TLS and HTTP/2 are outside it, so an HTTPS site always lands here -- plus buffered fetches, non-200 responses, subrequests, header-only and range requests.",
   zerocopy_serve_aborted:
-    "On IIS, serves abandoned for reasons other than an overwritten region, namely memory allocation or submission failures. Non-zero indicates resource pressure in the serving path. Always zero on other servers.",
+    "On IIS, sends abandoned for reasons other than an overwritten region, namely memory allocation or submission failures. Non-zero indicates resource pressure in the serving path. Always zero on other servers.",
   zerocopy_serve_ring_refills:
     "On nginx, body windows handed to the client while streaming a large cached response over HTTP/2 or HTTP/3, counted once per window rather than once per response. Normal activity. Always zero on other servers, and on a site with no HTTP/2 or HTTP/3 traffic.",
   zerocopy_serve_stall_timeouts:
@@ -805,7 +805,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Purges to that downstream cache that were answered with success. A large gap below the attempt count means your proxy or CDN is rejecting them.",
 
   stdio_fs_outstanding_ops:
-    "Filesystem operations in flight right now. This can fall as well as rise; a value stuck high means input and output are blocked or stalled.",
+    "Filesystem operations in progress right now. This can fall as well as rise; a value stuck high means input and output are blocked or stalled.",
   stdio_fs_slow_ops:
     "Filesystem operations that took longer than the configured slow threshold; each also logs an error. Non-zero points to a slow or contended disk.",
   stdio_fs_total_ops:
@@ -821,9 +821,9 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   curl_fetch_time_duration_ms:
     "Total milliseconds spent on completed outgoing fetches. Divide by the request count for average origin latency; it grows faster than requests when origins slow down.",
   curl_fetch_cancel_count:
-    "Outgoing fetches cancelled before they finished, most often fetches still queued or in flight when a server process shuts down. Counted as neither a success nor a failure; a steady rise tracks process recycling, not origin trouble.",
+    "Outgoing fetches cancelled before they finished, most often fetches still queued or in progress when a server process shuts down. Counted as neither a success nor a failure; a steady rise tracks process recycling, not origin trouble.",
   curl_fetch_active_count:
-    "Outgoing fetches in flight right now. A persistently high value means fetches are piling up against a slow or unresponsive origin.",
+    "Outgoing fetches in progress right now. A persistently high value means fetches are piling up against a slow or unresponsive origin.",
   curl_fetch_timeout_count:
     "Outgoing fetches that hit the configured fetch timeout. A rising value points at an origin that is too slow or unreachable, or a timeout set too tight.",
   curl_fetch_failure_count:
@@ -1223,7 +1223,7 @@ export const STAT_FAMILY_DESCRIPTIONS: ReadonlyArray<readonly [string, string]> 
     ],
     [
       "ipro_recorder_",
-      "The recorder that captures an origin response the first time an in-place URL misses the cache. Each finished recording is counted in exactly one outcome, so the outcomes trail the recordings started by whatever is in flight. Where the optimizer owns the cache it records separately and moves none of these.",
+      "The recorder that captures an origin response the first time an in-place URL misses the cache. Each finished recording is counted in exactly one outcome, so the outcomes trail the recordings started by whatever is in progress. Where the optimizer owns the cache it records separately and moves none of these.",
     ],
     [
       "zerocopy_serve_",
@@ -1284,7 +1284,7 @@ export const STAT_FAMILY_DESCRIPTIONS: ReadonlyArray<readonly [string, string]> 
     ],
     [
       "stdio_fs_",
-      "Filesystem activity performed through the server's file layer, counted only while latency tracking is configured. It shows operations in flight, operations in total, and those over the slow threshold.",
+      "Filesystem activity performed through the server's file layer, counted only while latency tracking is configured. It shows operations in progress, operations in total, and those over the slow threshold.",
     ],
 
     [
@@ -1318,7 +1318,7 @@ export const STAT_FAMILY_DESCRIPTIONS: ReadonlyArray<readonly [string, string]> 
 
     [
       "image_",
-      "Image optimization: recompression, format conversion, resizing, inlining and spriting. These counters cover successful rewrites, bytes saved, work in flight, and every reason a rewrite was abandoned.",
+      "Image optimization: recompression, format conversion, resizing, inlining and spriting. These counters cover successful rewrites, bytes saved, work in progress, and every reason a rewrite was abandoned.",
     ],
     [
       "image_rewrites_dropped_",

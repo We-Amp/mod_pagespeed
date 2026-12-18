@@ -177,7 +177,7 @@ const SENTINEL_LABELS: Record<string, string> = {
   llms_txt: "llms.txt record",
   llms_txt_meta: "llms.txt metadata record",
   negative_verdict: "Negative verdict record",
-  decline_tombstone: "Decline tombstone record",
+  decline_tombstone: "Decline record",
 };
 
 /**

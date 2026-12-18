@@ -9,7 +9,7 @@ const BASE = LIVE_BASE;
 // Helper: navigate to a hash route and wait for content to load.
 async function navigateTo(page, hash: string) {
   await page.goto(`${BASE}${hash}`);
-  // Wait for the "Loading..." text to disappear (or never appear).
+  // Wait for the "Loading…" text to disappear (or never appear).
   await expect(page.locator("main")).toBeVisible();
 }
 

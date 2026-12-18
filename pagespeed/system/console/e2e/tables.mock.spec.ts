@@ -133,8 +133,8 @@ test.describe("Table semantics", () => {
   test("Savings: each table has a name and each row a type or host as its header", async ({ page }) => {
     await mockAdmin(page, "pagespeed_global_admin", rigWholeServerReplies());
     await openConsole(page, "pagespeed_global_admin", "#/savings");
-    await expect(page.getByRole("table", { name: "Saved at rewrite time, by type" })).toBeVisible();
-    const optimizer = page.getByRole("table", { name: "Optimizer cache serves, by type" });
+    await expect(page.getByRole("table", { name: "Rewrite-time savings, by type" })).toBeVisible();
+    const optimizer = page.getByRole("table", { name: "Counted by the optimizer, by type" });
     await expect(optimizer).toBeVisible();
     await expect(optimizer.getByRole("rowheader", { name: "CSS" })).toBeVisible();
     const byHost = page.getByTestId("savings-by-host");
@@ -164,7 +164,7 @@ test.describe("A filter's result count", () => {
       hash: "#/statistics",
       box: (page: Page) => page.getByRole("searchbox", { name: "Search statistics" }),
       status: "statistics-count-status",
-      text: /^\d+ of \d+ variables$/,
+      text: /^\d+ of \d+ counters$/,
       admin: "pagespeed_admin",
     },
     {

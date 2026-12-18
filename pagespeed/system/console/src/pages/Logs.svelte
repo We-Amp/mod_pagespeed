@@ -36,7 +36,7 @@
   // Per-sample bookkeeping (both cursors and buffers) lives INSIDE the
   // fetcher, never in an $effect (polling-discipline.test.ts).
   //
-  // The optimizer's log is whole-server only: once /config has settled the
+  // The optimizer log is whole-server only: once /config has settled the
   // scope a per-vhost console never asks for it, and a real 403 before that
   // switches it off for this page's lifetime.
   //
@@ -182,7 +182,7 @@
       // retries soon; a failure with nothing at all to show is the page's.
       if (isBusyAnswer(err)) throw err;
       // Turned off on purpose: the page's state, but only when the
-      // optimizer's log is no help either (the poller then stops for good);
+      // optimizer log is no help either (the poller then stops for good);
       // otherwise the optimizer's entries keep refreshing.
       const optimizerGone =
         opt.status === "rejected" && (isUnavailable(opt.reason) || errorCode(asError(opt.reason)) === "whole_server_console_only");
@@ -356,16 +356,16 @@
 
   <p class="note" data-testid="logs-scope-note">
     {#if raw}
-      The optimizer's own recent log, oldest to newest; the list follows
+      The optimizer log, oldest to newest; the list follows
       the newest entry until you scroll up.
     {:else if perVhost}
-      The module's messages (every virtual host of this server), newest first.
+      The module log (every virtual host of this server), newest first.
     {:else}
-      The module's messages (every virtual host of this server) and the
-      optimizer's own recent log, newest first.
+      The module log (every virtual host of this server) and the
+      optimizer log, newest first.
     {/if}
   </p>
-  <p class="note" data-testid="logs-zone">Times are in your time zone ({localZoneText(Date.now())}); the module's messages are to the second.</p>
+  <p class="note" data-testid="logs-zone">Times are in your time zone ({localZoneText(Date.now())}); the module log is to the second.</p>
 
   {#if lensHost !== null}
     <p class="note" data-testid="logs-lens">
@@ -385,7 +385,7 @@
   {/if}
 
   {#if poll.loading}
-    <p class="loading">Loading logs...</p>
+    <p class="loading">Loading logs…</p>
   {:else if isUnavailable(poll.error)}
     <UnavailableCard testid="logs-unavailable" />
   {:else if poll.error && allEntries.length === 0}
@@ -395,15 +395,15 @@
 
     {#if isUnavailable(moduleError) && source !== "optimizer"}
       <p class="notice source-note" data-testid="logs-module-off">
-        The module's messages are turned off on this console.
+        The module log is turned off on this console.
       </p>
     {:else if moduleError && source !== "optimizer"}
       <ReadFailure title="Could not read the module log." error={moduleError} testid="logs-module-error" />
     {/if}
     {#if perVhost}
       <p class="notice source-note" data-testid="logs-per-vhost">
-        The optimizer's log covers every virtual host on this server, so this
-        per-host console shows the module's messages only.
+        The optimizer log covers every virtual host on this server, so this
+        per-host console shows the module log only.
         {#if globalHref !== null}
           See both on the <a href={globalHref}>whole-server console</a>.
         {/if}
@@ -411,11 +411,11 @@
     {:else if source !== "module" && optimizerError}
       {#if isUnavailable(optimizerError)}
         <p class="notice source-note" data-testid="logs-optimizer-off">
-          The optimizer's log is turned off on this console.
+          The optimizer log is turned off on this console.
         </p>
       {:else if optimizerError instanceof ApiError && optimizerError.status === 404}
         <p class="notice source-note" data-testid="logs-no-support">
-          This module version cannot show the optimizer's log; the module's messages are below.
+          This module version cannot show the optimizer log; the module log is below.
         </p>
       {:else if optimizerError instanceof ApiError && optimizerError.status === 501}
         <p class="notice source-note" data-testid="logs-no-support">
@@ -428,7 +428,7 @@
         </p>
       {:else if isDaemonUnavailable(optimizerError)}
         <p class="notice source-note" data-testid="logs-unreachable">
-          The optimizer's log is not shown. {optimizerUnavailableNote(optimizerError).detail}
+          The optimizer log is not shown. {optimizerUnavailableNote(optimizerError).detail}
         </p>
       {:else}
         <ReadFailure title="Could not read the optimizer log." error={optimizerError} testid="logs-optimizer-error" />

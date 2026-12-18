@@ -47,7 +47,7 @@ const GO_NAMES: Readonly<Record<string, string>> = {
   v: "Savings",
   u: "URLs",
   l: "Logs",
-  m: "Module messages (Logs)",
+  m: "Module log (Logs)",
   s: "Statistics",
   g: "Graphs (Statistics)",
   h: "Histograms",

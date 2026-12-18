@@ -98,7 +98,7 @@ test.describe("Caches", () => {
     await page.getByRole("tab", { name: "Purge" }).click();
     const alert = page.getByTestId("purge-set-error");
     await expect(alert).toHaveAttribute("role", "alert");
-    await expect(alert).toContainText(/^Could not read the purged URLs\. The server/);
+    await expect(alert).toContainText(/^Could not read the purged URLs\. The web server/);
     await expect(alert.locator("details")).toContainText("boom");
   });
 });

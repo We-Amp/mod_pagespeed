@@ -47,7 +47,7 @@
   import { formatBytes, formatCount, formatDuration, formatPercent, formatSignedBytes } from "$lib/utils/format";
   import { sizesText, smallerText } from "$lib/utils/delivered";
   import { moduleSavingsByType, optimizedCopyHitRate, perViewRowKey, servedOptimizedText } from "$lib/utils/savings";
-  import { PER_VIEW_NOTE, TERMS, UNUSABLE_RESOURCES } from "$lib/data/terms";
+  import { COLUMNS, DEFINITIONS, PER_VIEW_NOTE, TERMS, UNUSABLE_RESOURCES } from "$lib/data/terms";
   import { serveSavingsView } from "$lib/utils/serve-savings";
   import { AGENT_TRAFFIC_NOTE, agentTrafficView } from "$lib/utils/agent-traffic";
   import { consoleHostName, hostSavingsView, siteRow } from "$lib/utils/host-savings";
@@ -236,14 +236,14 @@
   let serveSavings = $derived(daemonServeSavings(daemonView?.daemonStats ?? null));
   // What the optimizer's figure leads with: optimization where it splits its savings.
   let serveLead = $derived(leadSavings(serveSavings));
-  // A per-host console: what the optimizer's cache served for this site (its per-host figures).
+  // A per-host console: what the optimizer cache served for this site (its per-host figures).
   let siteServes = $derived.by(() => {
     if (scope.isGlobal || daemonView?.daemon !== "ok") return null;
     const view = hostSavingsView(daemonView.daemonStats?.serve_savings_by_host);
     const site = siteRow(view, consoleHostName(scope.host));
     return site.row === null ? null : site.row;
   });
-  let serveLeadLabel = $derived(serveLead?.kind === "optimization" ? SPLIT_TEXT.rewriteLabel : TERMS.savedByOptimizerCache);
+  let serveLeadLabel = $derived(serveLead?.kind === "optimization" ? SPLIT_TEXT.rewriteLabel : TERMS.countedByOptimizer);
   // This sample's module read failed (the server answered, or not at all):
   // the figures on the page, if any, are the last good ones.
   let moduleStale = $derived(moduleError !== null);
@@ -341,7 +341,7 @@
   {/if}
   <p class="note scope-line" data-testid="overview-scope">{scopeLine}</p>
   {#if poll.loading}
-    <p class="loading">Loading overview...</p>
+    <p class="loading">Loading overview…</p>
   {:else}
     <!-- The answer first: the state in a word, the figures behind it, the findings' count. -->
     <div
@@ -380,7 +380,7 @@
     {#snippet since(base: TimeBase, testid: string)}
       <span data-testid={testid} title={base.iso ?? undefined}>{base.text}</span>{#if base.warming}{" "}<span
           class="badge badge-outline-warning"
-          data-testid="warming-pill">warming up</span
+          data-testid="warming-pill">{TERMS.tooEarly}</span
         >{/if}
     {/snippet}
 
@@ -415,7 +415,7 @@
       {/if}
     {/snippet}
 
-    <!-- What the module counted as served from the optimizer's cache, with its share. -->
+    <!-- What the module counted as served from the optimizer cache, with its share. -->
     {#snippet servedShare(hero: boolean)}
       {#if summary}
         <div data-testid="module-served">
@@ -486,7 +486,7 @@
           {#if summary.delivered !== null}
             <!-- What visitors received from this server's own rewriting: the sizes of the optimized responses sent,
                  from the cache as well. Responses answered from the optimizer cache are not in it. -->
-            <h2 class="stat-tile-label" id="tile-rewriting-label">{TERMS.savedInDeliveryOwn}</h2>
+            <h2 class="stat-tile-label" id="tile-rewriting-label" title={DEFINITIONS.savedByModule}>{TERMS.savedByModule}</h2>
             <div data-testid="module-bytes-saved">
               <p class="stat-tile-value" data-testid={optimizerLeads ? undefined : "overview-lead-figure"}>
                 {summary.delivered.counted ? formatSignedBytes(summary.delivered.saved) : "—"}
@@ -503,7 +503,7 @@
               </p>
             </div>
           {:else}
-            <h2 class="stat-tile-label" id="tile-rewriting-label">{TERMS.savedByRewriting}</h2>
+            <h2 class="stat-tile-label" id="tile-rewriting-label">{TERMS.rewriteTimeSavings}</h2>
             <div data-testid="module-bytes-saved">
               <p class="stat-tile-value" data-testid={optimizerLeads ? undefined : "overview-lead-figure"}>
                 {formatBytes(summary.bytesSaved)}
@@ -528,13 +528,13 @@
               {@render optimizerSavings(true)}
               <p class="stat-tile-context" data-testid="savings-relation">{SAVINGS_RELATION}</p>
             {:else if siteServes !== null}
-              <!-- A per-host console: what the optimizer's cache saved for this site. Its
+              <!-- A per-host console: what the optimizer cache saved for this site. Its
                    per-host figures do not split compression out, so the label says so. -->
-              <h2 class="stat-tile-label" id="tile-cache-label">{TERMS.savedByOptimizerCache}</h2>
+              <h2 class="stat-tile-label" id="tile-cache-label">{TERMS.countedByOptimizer}</h2>
               <div data-testid="site-optimizer-savings">
                 <p class="stat-tile-value">{formatBytes(siteServes.saved)}</p>
                 <p class="stat-tile-context">
-                  {formatCount(siteServes.hits)} {siteServes.hits === 1 ? "response" : "responses"} for {siteServes.host}, compression included
+                  saved on {formatCount(siteServes.hits)} {siteServes.hits === 1 ? "response" : "responses"} for {siteServes.host}, compression included
                 </p>
                 {#if cacheRate && cacheRate.percent !== null && !moduleBase.warming}
                   <p class="stat-tile-context">{TERMS.servedOptimized}: {formatPercent(cacheRate.percent, cacheRate.served)} of {formatCount(cacheRate.total)} {servedOptimizedText(cacheRate.mode).of}</p>
@@ -609,17 +609,17 @@
           {/if}
           {#if summary.active && rows}
             <table class="data-inline breakdown reads-across card-table" data-testid="module-by-type">
-              <caption>{TERMS.savedByRewriting}, by type</caption>
+              <caption>{TERMS.rewriteTimeSavings}, by type</caption>
               <thead>
-                <tr><th scope="col">Type</th><th scope="col">Saved</th><th scope="col">Of original</th><th scope="col">Saved %</th></tr>
+                <tr><th scope="col">Type</th><th scope="col">Saved</th><th scope="col">{COLUMNS.original}</th><th scope="col">Saved %</th></tr>
               </thead>
               <tbody>
                 {#each rows as row (row.key)}
                   <tr>
                     <th scope="row" data-label="Type">{row.label}</th>
                     <td class="num" data-label="Saved">{formatBytes(row.saved)}{#if row.regressed} <span class="note">(no net savings)</span>{/if}</td>
-                    <td class="num" data-label="Of original">{formatBytes(row.original)}</td>
-                    <td class="num" data-label="Saved %">{moduleBase.warming ? "warming up" : formatPercent(row.percent, row.saved)}</td>
+                    <td class="num" data-label={COLUMNS.original}>{formatBytes(row.original)}</td>
+                    <td class="num" data-label="Saved %">{moduleBase.warming ? "too early" : formatPercent(row.percent, row.saved)}</td>
                   </tr>
                 {/each}
               </tbody>
@@ -716,9 +716,9 @@
           {/if}
           {#if scope.isGlobal && serveRows.length > 0}
             <table class="data-inline breakdown reads-across card-table" data-testid="optimizer-by-type">
-              <caption>Served from the optimizer's cache, by type</caption>
+              <caption>{TERMS.countedByOptimizer}, by type</caption>
               <thead>
-                <tr><th scope="col">Type</th><th scope="col">Responses</th><th scope="col">Saved</th><th scope="col">Of original</th><th scope="col">Saved %</th></tr>
+                <tr><th scope="col">Type</th><th scope="col">Responses</th><th scope="col">Saved</th><th scope="col">{COLUMNS.original}</th><th scope="col">Saved %</th></tr>
               </thead>
               <tbody>
                 {#each serveRows as row (row.key)}
@@ -726,8 +726,8 @@
                     <th scope="row" data-label="Type">{row.label}</th>
                     <td class="num" data-label="Responses">{formatCount(row.hits)}</td>
                     <td class="num" data-label="Saved">{formatSignedBytes(row.saved)}</td>
-                    <td class="num" data-label="Of original">{formatBytes(row.original)}</td>
-                    <td class="num" data-label="Saved %">{optimizerBase.warming ? "warming up" : formatPercent(row.percent, row.saved)}</td>
+                    <td class="num" data-label={COLUMNS.original}>{formatBytes(row.original)}</td>
+                    <td class="num" data-label="Saved %">{optimizerBase.warming ? "too early" : formatPercent(row.percent, row.saved)}</td>
                   </tr>
                 {/each}
               </tbody>
@@ -744,7 +744,7 @@
           {/if}
           {#if daemonView.daemonStatsUnsupported}
             <p class="note" data-testid="optimizer-outdated">
-              This optimizer version does not provide statistics, so its savings and the alerts
+              This optimizer version does not provide statistics, so its savings and the findings
               that need them are unavailable. Update the optimizer package.
             </p>
           {/if}

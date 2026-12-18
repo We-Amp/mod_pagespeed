@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2024-2026 We-Amp B.V.
 
-// Logs: the module's messages and the optimizer's log on one timeline,
+// Logs: the module's messages and the optimizer log on one timeline,
 // every state mocked end to end. Data states run on the whole-server
 // console unless a case says otherwise; on the per-vhost console the
 // optimizer's leaf answers 403 (allReplies()). Live-ring cases use
@@ -259,15 +259,15 @@ test.describe("links and inert text", () => {
   });
 });
 
-test.describe("the optimizer's log as a source", () => {
-  test("per-vhost console: the module's messages, and the whole-server console for the optimizer's log", async ({ page }) => {
+test.describe("the optimizer log as a source", () => {
+  test("per-vhost console: the module's messages, and the whole-server console for the optimizer log", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), message_history: F.MESSAGES });
     await openConsole(page, "pagespeed_admin", "#/logs?level=error");
     await ready(page);
     await expect(page.getByTestId("logs-per-vhost")).toBeVisible();
-    // The subtitle follows the scope: it does not promise the optimizer's log the note below says is elsewhere.
+    // The subtitle follows the scope: it does not promise the optimizer log the note below says is elsewhere.
     await expect(page.getByTestId("logs-scope-note")).toHaveText(
-      "The module's messages (every virtual host of this server), newest first.",
+      "The module log (every virtual host of this server), newest first.",
     );
     await expect(page.getByRole("link", { name: "whole-server console" })).toHaveAttribute(
       "href",
@@ -279,7 +279,7 @@ test.describe("the optimizer's log as a source", () => {
     await expect(page.getByRole("link", { name: "Logs", exact: true })).toBeVisible();
   });
 
-  test("a per-vhost console stops asking the optimizer's log after its one whole_server_console_only answer", async ({ page }) => {
+  test("a per-vhost console stops asking the optimizer log after its one whole_server_console_only answer", async ({ page }) => {
     const mock = await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), message_history: F.MESSAGES });
     await openConsole(page, "pagespeed_admin", "#/logs");
     await ready(page);
@@ -289,7 +289,7 @@ test.describe("the optimizer's log as a source", () => {
     expect(mock.calls("message_history")).toBeGreaterThanOrEqual(2);
   });
 
-  test("a console that already knows it is per-vhost never asks the optimizer's log", async ({ page }) => {
+  test("a console that already knows it is per-vhost never asks the optimizer log", async ({ page }) => {
     const mock = await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/overview");
     await expect.poll(() => mock.calls("config")).toBeGreaterThan(0);
@@ -324,7 +324,7 @@ test.describe("the optimizer's log as a source", () => {
     await openConsole(page, "pagespeed_global_admin", "#/logs");
     await ready(page);
     await expect(page.getByTestId("logs-scope-note")).toHaveText(
-      "The module's messages (every virtual host of this server) and the optimizer's own recent log, newest first.",
+      "The module log (every virtual host of this server) and the optimizer log, newest first.",
     );
   });
 
@@ -334,7 +334,7 @@ test.describe("the optimizer's log as a source", () => {
     await ready(page);
     const note = page.getByTestId("logs-unreachable");
     await expect(note).toHaveText(
-      "The optimizer's log is not shown. The optimizer did not answer this refresh; the next refresh tries again.",
+      "The optimizer log is not shown. The optimizer did not answer this refresh; the next refresh tries again.",
     );
     await expect(note).not.toContainText(/unreachable/i);
   });
@@ -344,7 +344,7 @@ test.describe("the optimizer's log as a source", () => {
     await openConsole(page, "pagespeed_global_admin", "#/logs?level=info");
     await ready(page);
     await expect(page.getByTestId("logs-unreachable")).toHaveText(
-      "The optimizer's log is not shown. The optimizer is configured but not answering. Its data appears here once it answers.",
+      "The optimizer log is not shown. The optimizer is configured but not answering. Its data appears here once it answers.",
     );
     await expect(page.getByText("CycloneCache enabled", { exact: false })).toBeVisible();
   });
@@ -440,7 +440,7 @@ test.describe("the optimizer's log as a source", () => {
 });
 
 test.describe("the raw optimizer stream (source=optimizer, group=0)", () => {
-  test("reads only the optimizer's log, lists it oldest to newest, and polls every 3 s", async ({ page }) => {
+  test("reads only the optimizer log, lists it oldest to newest, and polls every 3 s", async ({ page }) => {
     const mock = await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.logsStream(), F.MESSAGES));
     await openConsole(page, "pagespeed_global_admin", RAW);
     await ready(page);

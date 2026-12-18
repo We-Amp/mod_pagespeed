@@ -29,7 +29,7 @@ export const HTML_CACHE_TEXT = {
     "Serve variants: where this server, the optimizer library (C API 1.15 or newer) and the optimizer support it and AgentOptimize is on, pages the policy allows are stored and requests that prefer Markdown are answered from the stored copy. Whether that is happening shows in the counters below and in the list of reasons serving may be off; otherwise the numbers are the report.",
   inferred: "(inferred from the counters)",
   decisionLog: "Per-request decisions are in the decision log under LogDir/daemon-html on the server.",
-  unavailableSince: "requests could not use serving since the server started",
+  unavailableSince: "requests could not use serving since the web server started",
   mode: "Mode",
   introCached:
     "Serve cached HTML: where this server, the optimizer library (C API 1.15 or newer) and the optimizer support it and AgentOptimize is on, a stored page the origin marked fresh is answered to the requests the scope admits, after the page's own rewriting, and Markdown preferences are answered as in serve-variants. Whether that is happening shows in the counters below.",
@@ -65,7 +65,7 @@ export const HTML_CACHE_TEXT = {
   degraded: "Serving is not active",
   degradedIntro:
     "The module is not serving, so it runs as report-only. Usually one of these holds; the server log names which one:",
-  degradedHistory: "Serving was not active at some point since the server started. If you have since fixed the cause, this count stops growing. Possible causes:",
+  degradedHistory: "Serving was not active at some point since the web server started. If you have since fixed the cause, this count stops growing. Possible causes:",
   degradedCauses: [
     "optimizer library below 1.15",
     "worker not in a markdown mode",
@@ -76,7 +76,7 @@ export const HTML_CACHE_TEXT = {
   variantsOnlyIntro:
     "The mode is serve-cached-html but the optimizer library is older than C API 1.15, so this server runs report-only: nothing is stored or served from the HTML cache, Markdown copies included. Update the optimizer library to serve.",
   variantsOnlyHistory:
-    "HTML responses or Markdown requests were seen with the optimizer library below 1.15 at some point since the server started: nothing was stored or served then. If you have since updated the library, this count stops growing.",
+    "HTML responses or Markdown requests were seen with the optimizer library below 1.15 at some point since the web server started: nothing was stored or served then. If you have since updated the library, this count stops growing.",
   settings: "Settings in force",
   settingScope: "Scope",
   settingScopeNote: {
@@ -115,7 +115,7 @@ export const HTML_CACHE_TEXT = {
   shadowWouldServeShare: "Would-serve share of the sample",
   shadowDiffers: "Of those, the origin then answered with another body",
   shadowReasons: "Would have fallen through, by reason",
-  invalidated: "Unsafe-method invalidations",
+  invalidated: "Purged after an unsafe method",
   invalidatedNote: "Unsafe requests (POST, PUT, DELETE and similar) the origin answered without an error, which fenced the page they name and asked for its removal",
   freshBodyChanged: "Stored again with another body while still fresh",
   freshBodyChangedNote: "Information only: a sign of a page that varies in ways the policy did not see.",
@@ -274,7 +274,7 @@ export const HTML_CACHE_WARNINGS: ReadonlyArray<readonly [string, string]> = [
   ["daemon_html_hit_recorded", "A recording started for a request the stored page answered. Must stay at zero."],
   ["daemon_html_hit_forbidden_header", "A stored header block held a line a hit never carries (a cookie, a validator, a coding or a range); the hit was refused. Must stay at zero."],
   ["daemon_html_unexpected_validate", "A validation was asked for although the request ruled it out. Must stay at zero."],
-  ["daemon_html_served_credentialed_refused", "A serve the credentialed policy forbids was refused at the last step. Must stay at zero."],
+  ["daemon_html_served_credentialed_refused", "A response the credentialed policy forbids was refused at the last step. Must stay at zero."],
   ["daemon_html_would_serve_body_differs", "A page the shadow sample says scope all would have served was answered by the origin with another body while still fresh. Expected near zero on pages that do not vary within their lifetime; read it, next to the would-serve count, before widening the scope to all."],
   ["daemon_html_invalidate_failed", "A stored page could not be removed after an unsafe request."],
   ["daemon_html_serve_cached_html_unavailable", "HTML responses and Markdown requests while the optimizer library is below 1.15: serve-cached-html runs report-only on every server, so nothing is stored or served."],
@@ -372,7 +372,7 @@ export interface HtmlCacheView {
   modeInferred: boolean;
   /** True in serve-variants while serving is blocked now: the counter rose since the previous sample. */
   servingBlocked: boolean;
-  /** HTML responses that could not use serving since the server started. */
+  /** HTML responses that could not use serving since the web server started. */
   servingUnavailableTotal: number;
   /** Warning counters that moved. */
   warnings: HtmlCacheWarning[];
@@ -680,7 +680,7 @@ export const HTML_CACHE_BREAKER_TEXT = {
     "This server process tripped the breaker and could not write its record yet; it stays tripped and tries again at every breaker tick.",
   notPersisted: "The record is kept in this process's memory only: no volume path is configured.",
   rearm: "Re-arm",
-  rearming: "Re-arming...",
+  rearming: "Re-arming…",
   rearmContent: "Re-arming also purges this site's stored pages, so none stored before the trip is served again.",
   rearmFailed: "Re-arm failed",
   /** On a console public by configuration Re-arm is not offered: a visitor could undo a safety trip. */

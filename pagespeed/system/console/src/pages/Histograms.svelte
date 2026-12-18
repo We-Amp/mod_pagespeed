@@ -103,7 +103,7 @@
       <input
         type="text"
         class="search-input field field-search"
-        placeholder="Filter histograms by name..."
+        placeholder="Filter histograms by name…"
         aria-label="Filter histograms by name"
         bind:value={search}
         oninput={() => announceCount(() => `${filteredIndices.length} of ${rows.length} histograms`)}
@@ -113,7 +113,7 @@
   </PageHeader>
 
   {#if histograms.loading}
-    <p class="loading">Loading histograms...</p>
+    <p class="loading">Loading histograms…</p>
   {:else if histograms.error && !histograms.data}
     <LoadError error={histograms.error} noun="the histograms" onretry={() => histograms.refresh()} />
   {:else if rows.length === 0}

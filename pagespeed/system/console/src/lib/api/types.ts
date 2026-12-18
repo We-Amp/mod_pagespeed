@@ -322,7 +322,7 @@ export interface DaemonCacheUrlEntry {
   [key: string]: unknown;
 }
 
-/** GET /v1/daemon/cache/urls — one page of the cached-URL index. */
+/** GET /v1/daemon/cache/urls — one page of the URL index. */
 export interface DaemonCacheUrlsResponse {
   urls?: DaemonCacheUrlEntry[];
   offset?: number;
@@ -409,7 +409,7 @@ export interface DaemonLogEntry {
   [key: string]: unknown;
 }
 
-/** A page of the optimizer's log ring (ascending seq), plus poll cursors. */
+/** A page of the optimizer log ring (ascending seq), plus poll cursors. */
 export interface DaemonLogsResponse {
   entries?: DaemonLogEntry[];
   /** The cursor the next poll passes as `since`. */

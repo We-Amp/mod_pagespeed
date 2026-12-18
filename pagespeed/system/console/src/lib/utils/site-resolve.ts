@@ -2,7 +2,7 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 /**
- * The optimizer's cache may be partitioned by site: an entry is stored under
+ * The optimizer cache may be partitioned by site: an entry is stored under
  * its URL, host, scheme and a per-site key. A pasted URL carries no site, so
  * its lookup misses on such a server. The URL index lists each host's rows
  * with their site, so one row of the host's list (limit 1) names it. Each

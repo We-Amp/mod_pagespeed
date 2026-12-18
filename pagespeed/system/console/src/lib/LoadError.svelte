@@ -66,7 +66,7 @@
   <p class="load-error-actions">
     {#if onretry !== null}
       <button bind:this={button} type="button" class="btn btn-secondary" aria-disabled={trying} onclick={retry}>
-        {trying ? "Trying again..." : "Try again"}
+        {trying ? "Trying again…" : "Try again"}
       </button>
     {/if}
     <a href={DOCS_URL}>About the admin console</a>

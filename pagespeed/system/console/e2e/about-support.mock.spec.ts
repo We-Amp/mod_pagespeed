@@ -38,7 +38,7 @@ test.describe("About and Support", () => {
     await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/about");
     const section = page.getByTestId("about-old-console");
-    await expect(section.getByRole("heading", { level: 2 })).toHaveText("Coming from the old console?");
+    await expect(section.getByRole("heading", { level: 2 })).toHaveText("Coming from the old console");
     await expect(section.locator("dt")).toHaveText(["Console (graphs)", "Message History"]);
     await expect(section.getByRole("link", { name: "Statistics, Graphs view" })).toHaveAttribute("href", "#/graphs");
     await section.getByRole("link", { name: "Logs, Module source" }).click();
@@ -153,7 +153,7 @@ test.describe("About and Support", () => {
     expect(text).toContain("Configuration SHA-256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n");
     expect(text).toMatch(/^(Findings \(\d+, from one reading\):|Findings: none in one reading)$/m);
     expect(text).toMatch(/^Optimizer checks/m);
-    expect(text).toContain("Key counters (since the module started):\n  page_load_count: ");
+    expect(text).toContain("Key counters (since the web server started):\n  page_load_count: ");
     expect(text).toMatch(/^Caches/m);
     expect(text).toMatch(/^Purging: /m);
     expect(text).toContain("[error] [Sat, 26 Sep 2026 10:04:00 GMT] [Error] [531] Fetch of https://www.example.test/a.css failed\n");

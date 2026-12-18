@@ -59,7 +59,7 @@ test("a cooldown banner separates its reason and remaining time", async ({ page 
   );
   await openConsole(page, "pagespeed_global_admin", DETAIL_HASH);
   await ready(page);
-  await expect(page.getByTestId("url-detail-cooldown")).toHaveText("In cooldown (Processing), 42 s remaining.");
+  await expect(page.getByTestId("url-detail-cooldown")).toHaveText("On hold (Processing), 42 s remaining.");
 });
 
 test("renders the variants, badges and image previews", async ({ page }) => {
@@ -334,7 +334,7 @@ test("a busy index is never 'no record': the page keeps looking, then says it co
   });
   await openConsole(page, "pagespeed_global_admin", DETAIL_HASH);
   await expect(page.getByRole("heading", { level: 1, name: "URL Detail" })).toBeVisible();
-  await expect(page.locator("main .loading")).toHaveText("Looking up this URL...");
+  await expect(page.locator("main .loading")).toHaveText("Looking up this URL…");
   await expect(page.getByTestId("url-verdict")).toHaveCount(0);
   // Each refresh asks once more; after three busy answers the page says so.
   await expect(async () => {

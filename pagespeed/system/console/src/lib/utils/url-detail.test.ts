@@ -174,7 +174,7 @@ describe("sentinelLabel", () => {
     expect(sentinelLabel("llms_txt")).toBe("llms.txt record");
     expect(sentinelLabel("llms_txt_meta")).toBe("llms.txt metadata record");
     expect(sentinelLabel("negative_verdict")).toBe("Negative verdict record");
-    expect(sentinelLabel("decline_tombstone")).toBe("Decline tombstone record");
+    expect(sentinelLabel("decline_tombstone")).toBe("Decline record");
   });
 
   it("never shows an unknown name's raw code; an absent name is a pending entry", () => {

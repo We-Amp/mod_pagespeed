@@ -115,7 +115,7 @@ export function formatIsoTitle(ms: number): string {
   return new Date(ms).toISOString();
 }
 
-/** "12s" / "41m 9s" / "5h 3m" / "2d 5h 3m". */
+/** The one duration format, the two largest units: "12 s" / "41 min 9 s" / "12 h 58 min" / "2 h" / "3 d 7 h". */
 export function formatDuration(seconds: number | null | undefined): string {
   if (seconds === null || seconds === undefined || !Number.isFinite(seconds) || seconds < 0) {
     return "—";
@@ -125,10 +125,12 @@ export function formatDuration(seconds: number | null | undefined): string {
   const h = Math.floor((total % 86400) / 3600);
   const m = Math.floor((total % 3600) / 60);
   const s = total % 60;
-  if (d > 0) return `${d}d ${h}h ${m}m`;
-  if (h > 0) return `${h}h ${m}m`;
-  if (m > 0) return `${m}m ${s}s`;
-  return `${s}s`;
+  const two = (big: number, bigUnit: string, small: number, smallUnit: string) =>
+    small > 0 ? `${big} ${bigUnit} ${small} ${smallUnit}` : `${big} ${bigUnit}`;
+  if (d > 0) return two(d, "d", h, "h");
+  if (h > 0) return two(h, "h", m, "min");
+  if (m > 0) return two(m, "min", s, "s");
+  return `${s} s`;
 }
 
 /** The display unit implied by a counter suffix, or null when none is known. */

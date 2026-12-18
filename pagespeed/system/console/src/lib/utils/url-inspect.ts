@@ -153,7 +153,7 @@ export function cooldownFor(cooldowns: readonly DaemonCooldownEntry[], key: Cach
 /** A reason code the console has no words for is printed as it is (a short code, never free text). */
 const REASON_CODE = /^[a-z][a-z0-9_]{0,40}$/;
 
-/** "In cooldown (Processing), 2 min remaining." A missing reason or time is left out, never guessed. */
+/** "On hold (Processing), 2 min remaining." A missing reason or time is left out, never guessed. */
 export function cooldownText(entry: DaemonCooldownEntry): string {
   const reason =
     cooldownReasonLabel(entry.reason) ??
@@ -162,7 +162,7 @@ export function cooldownText(entry: DaemonCooldownEntry): string {
     typeof entry.remaining_seconds === "number" && Number.isFinite(entry.remaining_seconds)
       ? `, ${formatSpan(Math.round(entry.remaining_seconds))} remaining`
       : "";
-  return `In cooldown${reason !== null ? ` (${reason})` : ""}${remaining}.`;
+  return `On hold${reason !== null ? ` (${reason})` : ""}${remaining}.`;
 }
 
 // ── The verdict ──────────────────────────────────────────────────────

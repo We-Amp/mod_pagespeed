@@ -259,7 +259,7 @@ test.describe("Overview verdict and tiles", () => {
     );
     // The two figures are related in words, never added up.
     await expect(page.getByTestId("savings-relation")).toHaveText(
-      "Separate from this server's figure: these are responses served from the optimizer's cache.",
+      "Separate from the module's figure: these are responses served from the optimizer cache.",
     );
     await expect(page.getByTestId("tile-rewriting").getByTestId("module-bytes-saved")).toContainText("12.3 MB");
     const main = await page.locator("main").innerText();
@@ -317,10 +317,10 @@ test.describe("Overview verdict and tiles", () => {
     await expect(card).toHaveClass(/card-muted/);
     await expect(card.getByTestId("optimizer-savings")).toContainText("673 KB");
     await expect(card.getByTestId("optimizer-scope-note")).toContainText("Server-wide numbers");
-    // This site's own count of serves from the optimizer's cache is a tile, with how to read a low share.
+    // This site's own count of serves from the optimizer cache is a tile, with how to read a low share.
     await expect(page.getByTestId("tile-cache").getByTestId("module-served")).toContainText("of 1,651 requests of every type");
     await expect(page.getByTestId("serve-share-judgement")).toHaveText(
-      "Normal when most requests are pages: the optimizer's cache answers CSS, JavaScript and images.",
+      "Normal when most requests are pages: the optimizer cache answers CSS, JavaScript and images.",
     );
     await expect(page.getByTestId("tile-optimizer").locator(".scope-chip")).toHaveText("whole server");
   });
@@ -332,14 +332,14 @@ test.describe("Overview verdict and tiles", () => {
       "v1/daemon/stats": F.NOT_CONFIGURED,
     }));
     await expect(page.getByTestId("health-summary")).toHaveText(
-      "Working. 38.5 MB saved in delivery by this server since the web server started 1 d ago. No findings.",
+      "Working. 38.5 MB saved by the module since the web server started 1 d ago. No findings.",
     );
     const tile = page.getByTestId("tile-rewriting");
-    await expect(tile.getByRole("heading")).toHaveText("Saved in delivery by this server");
+    await expect(tile.getByRole("heading")).toHaveText("Saved by the module");
     await expect(page.getByTestId("overview-lead-figure")).toHaveText("38.5 MB");
     await expect(tile).toContainText("68% smaller · 57.0 MB → 18.5 MB");
     // The rewrite-time figures stay on the page under their own name.
-    await expect(page.getByTestId("module-by-type")).toContainText("Saved at rewrite time, by type");
+    await expect(page.getByTestId("module-by-type")).toContainText("Rewrite-time savings, by type");
   });
 
   test("just restarted with a warm cache: the first tile says nothing was sent yet, not a zero saving", async ({ page }) => {
@@ -349,12 +349,12 @@ test.describe("Overview verdict and tiles", () => {
       "v1/daemon/stats": F.NOT_CONFIGURED,
     }));
     const tile = page.getByTestId("tile-rewriting");
-    await expect(tile.getByRole("heading")).toHaveText("Saved in delivery by this server");
+    await expect(tile.getByRole("heading")).toHaveText("Saved by the module");
     await expect(tile.locator(".stat-tile-value")).toHaveText("—");
     await expect(tile).toContainText("no optimized response sent yet");
     await expect(tile).not.toContainText("%");
     await expect(tile).not.toContainText("0 B");
-    await expect(page.getByTestId("health-summary")).toContainText("Warming up.");
+    await expect(page.getByTestId("health-summary")).toContainText("Too early for figures.");
   });
 
   test("module only: the rewriting figure leads, there is no optimizer-cache tile, and the optimizer can be added", async ({ page }) => {
@@ -379,7 +379,7 @@ test.describe("Overview verdict and tiles", () => {
   test("warm-up applies per source: a restarted optimizer does not hide the module's figure", async ({ page }) => {
     await open(page, "pagespeed_global_admin", steady({ "v1/daemon/stats": optimizerStarted(4 * 60_000) }));
     await expect(page.getByTestId("health-summary")).toContainText(
-      "Working. 12.3 MB saved by rewriting since the web server started 1 d ago. Optimizer restarted 4 min ago; its figures are not meaningful yet.",
+      "Working. 12.3 MB saved by rewriting since the web server started 1 d ago. Optimizer restarted 4 min ago; too early for its figures.",
     );
     // No share is printed for the warming source, and no bare dash stands in for it.
     const savings = page.getByTestId("optimizer-savings");
@@ -398,7 +398,7 @@ test.describe("Overview verdict and tiles", () => {
       "v1/daemon/stats": optimizerStarted(4 * 60_000),
     }));
     const verdict = page.getByTestId("health-summary");
-    await expect(verdict).toContainText("Warming up. Counters restarted 4 min ago; figures are not meaningful yet.");
+    await expect(verdict).toContainText("Too early for figures. Counters restarted 4 min ago; percentages show after 15 min.");
     await expect(verdict).not.toContainText(/KB|MB/);
     await expect(page.getByTestId("health-strip")).toHaveClass(/health-strip-info/);
   });
@@ -462,7 +462,7 @@ test.describe("Overview verdict and tiles", () => {
     await open(page, "pagespeed_global_admin", steady({ stats_json: statsStarted(F.STATS_EMPTY, 20_000) }));
     await expect(page.getByTestId("health-summary")).toContainText(
       "Working. The optimizer counted 242 optimized responses served from its cache, 673 KB saved since the optimizer started 3 h ago. " +
-        "Web server restarted less than a minute ago; the module's figures are not meaningful yet.",
+        "Web server restarted less than a minute ago; too early for the module's figures.",
     );
     // The page agrees with the sentence: the tiles and the leading figure are there.
     await expect(page.getByTestId("overview-tiles")).toBeVisible();
@@ -573,7 +573,7 @@ test.describe("Overview time bases and scope", () => {
     await expect(served).not.toContainText(/cacheable|in-place|HEAD/);
     await expect(served.locator("[title]")).toHaveAttribute(
       "title",
-      "Requests for CSS, JavaScript and images that were answered with an optimized copy from the optimizer's cache. " +
+      "Requests for CSS, JavaScript and images that were answered with an optimized copy from the optimizer cache. " +
         "Conditional and HEAD requests count as served.",
     );
     await expect(served.getByRole("link")).toHaveCount(0);
@@ -858,7 +858,7 @@ test.describe("Overview since your last visit", () => {
     await expect(page.getByTestId("health-summary")).toContainText("Status unknown");
     expect(await stored(page)).toEqual({});
     down = false;
-    await page.getByRole("button", { name: "Retry now" }).click();
+    await page.getByTestId("connection-banner").getByRole("button", { name: "Try again" }).click();
     await expect(page.getByTestId("overview-scope")).toContainText("www.example.test:80");
     // Only the key a healthy open of this console uses: never the admin path's guess.
     await expect.poll(async () => Object.keys(await stored(page))).toEqual([
@@ -1001,7 +1001,7 @@ test("a private console shows no public intro", async ({ page }) => {
   await expect(page.getByTestId("public-intro")).toHaveCount(0);
 });
 
-test("a per-site console shows what the optimizer's cache saved for its site, labelled as including compression", async ({ page }) => {
+test("a per-site console shows what the optimizer cache saved for its site, labelled as including compression", async ({ page }) => {
   const daemon = F.OPT_STATS_PAGE.body as Record<string, unknown>;
   const byHost = daemon.serve_savings_by_host as Record<string, unknown>;
   await mockAdmin(page, "pagespeed_admin", {
@@ -1012,9 +1012,9 @@ test("a per-site console shows what the optimizer's cache saved for its site, la
   const site = page.getByTestId("site-optimizer-savings");
   await expect(site).toContainText("391 KB");
   await expect(site).toContainText("2 responses for static.example.com, compression included");
-  await expect(page.getByTestId("tile-cache").getByRole("heading")).toHaveText("Saved by the optimizer's cache");
+  await expect(page.getByTestId("tile-cache").getByRole("heading")).toHaveText("Counted by the optimizer");
   await expect(page.getByTestId("health-summary")).toContainText(
-    "The optimizer's cache saved 391 KB more on 2 responses for static.example.com",
+    "The optimizer cache saved 391 KB more on 2 responses for static.example.com",
   );
 });
 

@@ -99,7 +99,7 @@ export const routes: Route[] = [
     hostAware: true,
     component: () => import("../pages/UrlDetail.svelte"),
   },
-  // The module's messages and the optimizer's log in one place: with the pages every reader starts from.
+  // The module's messages and the optimizer log in one place: with the pages every reader starts from.
   {
     path: "#/logs",
     label: "Logs",

@@ -67,7 +67,7 @@
     servedOptimizedText,
     splitSummaryText,
   } from "$lib/utils/savings";
-  import { REWRITE_TIME_NOTE, TERMS } from "$lib/data/terms";
+  import { COLUMNS, DEFINITIONS, REWRITE_TIME_NOTE, TERMS } from "$lib/data/terms";
   import { LEAD_QUALIFIER, leadSavings, SAVINGS_QUALIFIER, serveSavingsView, togetherText, unsplitText, UNSPLIT_SHOWN_BYTES } from "$lib/utils/serve-savings";
   import { SPLIT_TEXT } from "$lib/data/split-text";
   import SavingsSplitLine from "$lib/SavingsSplitLine.svelte";
@@ -276,14 +276,14 @@
 
   // A share of a counter that restarted minutes ago says nothing yet: the
   // figure stays, the percentage gives way to these words.
-  const TOO_EARLY = "too early for a percentage";
+  const TOO_EARLY = TERMS.tooEarly;
 
   // A family whose counters all read zero has sent nothing yet: said in
   // words, never as a row of zeros or a 0%.
   const NOTHING_SENT: Record<DeliveredFamilyKey, string> = {
     module:
       "No optimized image, stylesheet or script sent yet. These counters start again from zero when the web server restarts or reloads, and grow with the first optimized responses sent.",
-    "optimizer-cache": "Nothing answered from the optimizer cache yet.",
+    "optimizer-cache": "Nothing sent from the optimizer cache yet.",
   };
   // Without an optimizer nothing is ever answered from its cache: "yet" would promise something.
   const NO_OPTIMIZER = "No optimizer is connected to this server, so nothing is answered from an optimizer cache and this stays empty.";
@@ -295,7 +295,7 @@
   const SIZES_BASIS: Record<DeliveredFamilyKey, string> = {
     module: "Sizes before compression.",
     "optimizer-cache":
-      "Where a stored compressed copy was sent, both sizes are after compression and the original's is approximate. The optimizer's own figures for these responses are under Optimizer cache serves; the two are not added together.",
+      `Where a stored compressed copy was sent, both sizes are after compression and the original's is approximate. The optimizer's own figures for these responses are under ${TERMS.countedByOptimizer}; the two are not added together.`,
   };
 
   const NO_TRAFFIC: Record<string, string> = {
@@ -310,8 +310,8 @@
   }
 
   const CHART_LABELS: Record<string, string> = {
-    "module.bytes_saved": TERMS.savedByRewriting,
-    "optimizer.bytes_saved": TERMS.savedByOptimizerCache,
+    "module.bytes_saved": TERMS.rewriteTimeSavings,
+    "optimizer.bytes_saved": TERMS.countedByOptimizer,
   };
 
   function latestSeriesValue(data: ReadonlyArray<number | null>): string {
@@ -349,7 +349,7 @@
         // while responses go out larger than their originals; a cumulative
         // saving would lose those intervals as counter resets.
         {
-          label: TERMS.savedInDeliveryOwn,
+          label: TERMS.savedByModule,
           data: difference(rate("module.delivered_original"), rate("module.delivered_sent")),
         },
       ],
@@ -372,13 +372,13 @@
   />
   <p class="note scope-line" data-testid="savings-scope">{scopeLine}</p>
   {#if poll.loading}
-    <p class="loading">Loading savings...</p>
+    <p class="loading">Loading savings…</p>
   {:else}
     <!-- Two columns where the per-host table fills the space under the
          module card; without it the two cards stack, each as wide as the page. -->
     {#if delivered}
       <section class="card delivered-card reads-across-container" data-testid="savings-delivered-card" aria-labelledby="savings-delivered-heading">
-        <h2 class="card-title" id="savings-delivered-heading">Delivered savings <ScopeChip label={moduleScopeLabel} shown={moduleChip} /></h2>
+        <h2 class="card-title" id="savings-delivered-heading">What visitors received <ScopeChip label={moduleScopeLabel} shown={moduleChip} /></h2>
         <p class="note" data-testid="savings-delivered-intro">
           The sizes of optimized images, stylesheets and scripts, counted each time one is sent, from the cache as well.
           A response answered by a browser cache or by a cache in front of this server is not counted.
@@ -386,7 +386,7 @@
         <div class="families">
           {#each delivered as family (family.key)}
             <div class="family" data-testid="savings-delivered-{family.key}">
-              <h3 class="minor-title">{family.label}</h3>
+              <h3 class="minor-title" title={DEFINITIONS[family.key === "module" ? "savedByModule" : "savedByOptimizerCache"]}>{family.label}</h3>
               {#if !family.reported}
                 <p class="note" data-testid="savings-delivered-{family.key}-unreported">This module version does not count these sizes.</p>
               {:else if !family.total.counted}
@@ -394,7 +394,7 @@
               {:else}
                 <dl class="figures">
                   <div class="figure">
-                    <dt class="metric-label">{TERMS.savedInDelivery}</dt>
+                    <dt class="metric-label">{COLUMNS.saved}</dt>
                     <dd class="metric-value num" data-testid="savings-delivered-{family.key}-total">
                       {formatSignedBytes(family.total.saved)}
                       <span class="detail metric-context"
@@ -413,7 +413,7 @@
                 <div class="table-scroll" role="region" aria-label="Sizes, {family.label}" tabindex="0">
                 <table class="data-inline breakdown reads-across" data-testid="savings-delivered-{family.key}-table" aria-label="{family.label}, by type">
                   <thead>
-                    <tr><th scope="col">Type</th><th scope="col">Original</th><th scope="col">Sent</th><th scope="col">Saved</th><th scope="col">Change</th></tr>
+                    <tr><th scope="col">Type</th><th scope="col">Original</th><th scope="col">Sent</th><th scope="col">Saved</th><th scope="col">{COLUMNS.savedPercent}</th></tr>
                   </thead>
                   <tbody>
                     {#each family.rows as row (row.key)}
@@ -441,8 +441,8 @@
           {/each}
         </div>
         <p class="since" data-testid="since-delivered" title={moduleSince?.iso ?? undefined}>
-          {sinceSentence(moduleSince, "web server restart or reload", sampleAt ?? Date.now())}
-          {#if moduleSince?.warming}<span class="badge badge-outline-warning" data-testid="warming-pill">warming up</span>{/if}
+          {sinceSentence(moduleSince, "web server", sampleAt ?? Date.now())}
+          {#if moduleSince?.warming}<span class="badge badge-outline-warning" data-testid="warming-pill">{TERMS.tooEarly}</span>{/if}
         </p>
         <!-- The history is read beside the poll, so it arrives after the card
              paints. While that first read is in flight its space is held: an
@@ -490,16 +490,16 @@
     {/if}
     <div class="cards" class:paired={hostTable !== null}>
       <section class="card reads-across-container" data-testid="savings-module-card" aria-labelledby="savings-module-heading">
-        <h2 class="card-title" id="savings-module-heading">{TERMS.savedByRewriting} <ScopeChip label={moduleScopeLabel} shown={moduleChip} /></h2>
+        <h2 class="card-title" id="savings-module-heading">{TERMS.rewriteTimeSavings} <ScopeChip label={moduleScopeLabel} shown={moduleChip} /></h2>
         {#if rows && total && summary}
           <RefreshNotice error={moduleError} {updatedAt} nextAt={poll.nextAt} />
           <p class="note" data-testid="savings-module-note">
-            {REWRITE_TIME_NOTE}{#if rows.some((r) => r.key === "js_inline")}{" "}Here inline scripts have their own row.{/if} What visitors received is under Delivered savings.
+            {REWRITE_TIME_NOTE}{#if rows.some((r) => r.key === "js_inline")}{" "}Here inline scripts have their own row.{/if} What visitors received is under {TERMS.savedByModule}.
           </p>
           {#if summary.active || total.saved > 0}
             <dl class="figures">
               <div class="figure">
-                <dt class="metric-label">{TERMS.savedByRewriting}</dt>
+                <dt class="metric-label">{TERMS.rewriteTimeSavings}</dt>
                 <dd class="metric-value num" data-testid="savings-module-total">
                   {formatBytes(total.saved)}
                   {#if total.percent !== null}
@@ -511,8 +511,8 @@
               </div>
             </dl>
             <p class="since" data-testid="since-module" title={moduleSince?.iso ?? undefined}>
-              {sinceSentence(moduleSince, "web server restart or reload", sampleAt ?? Date.now())}
-              {#if moduleSince?.warming}<span class="badge badge-outline-warning" data-testid="warming-pill">warming up</span>{/if}
+              {sinceSentence(moduleSince, "web server", sampleAt ?? Date.now())}
+              {#if moduleSince?.warming}<span class="badge badge-outline-warning" data-testid="warming-pill">{TERMS.tooEarly}</span>{/if}
             </p>
             {#if rows.some((row) => row.regressed)}
               <p class="note" data-testid="savings-module-regression">
@@ -520,9 +520,9 @@
                 count as no net savings above.
               </p>
             {/if}
-            <table class="data-inline breakdown reads-across" data-testid="savings-module-table" aria-label="{TERMS.savedByRewriting}, by type">
+            <table class="data-inline breakdown reads-across" data-testid="savings-module-table" aria-label="{TERMS.rewriteTimeSavings}, by type">
               <thead>
-                <tr><th scope="col">Type</th><th scope="col">Saved</th><th scope="col">Of original</th><th scope="col">Saved %</th></tr>
+                <tr><th scope="col">Type</th><th scope="col">Saved</th><th scope="col">{COLUMNS.original}</th><th scope="col">Saved %</th></tr>
               </thead>
               <tbody>
                 {#each rows as row (row.key)}
@@ -561,8 +561,8 @@
           {:else}
             <div class="onboarding" data-testid="savings-empty">
               <p class="onboarding-title">No traffic yet.</p>
-              <p>Once this server serves pages, this page shows what the module's
-                rewriting and the optimizer's cache save.</p>
+              <p>Once this web server serves pages, this page shows what the module's
+                rewriting and the optimizer cache save.</p>
             </div>
           {/if}
         {:else if moduleError}
@@ -582,7 +582,7 @@
         data-testid="savings-optimizer-card"
         aria-labelledby="savings-optimizer-heading"
       >
-        <h2 class="card-title" id="savings-optimizer-heading">Optimizer cache serves <ScopeChip label="whole server" shown={optimizerChip} /></h2>
+        <h2 class="card-title" id="savings-optimizer-heading">{TERMS.countedByOptimizer} <ScopeChip label="whole server" shown={optimizerChip} /></h2>
         {#if !scope.isGlobal && focusRow === null}
           <p class="note" data-testid="optimizer-scope-note">
             Server-wide numbers. The per-host view is on the
@@ -594,11 +594,11 @@
             {#if byHost === null}
               <p class="note" data-testid="savings-host-unsupported">This optimizer version does not report savings per host.</p>
             {:else if focusRow === null}
-              <p class="note" data-testid="savings-host-none">No serves recorded for {focusHost} since the optimizer started.</p>
+              <p class="note" data-testid="savings-host-none">No responses counted for {focusHost} since the optimizer started.</p>
             {:else}
               <dl class="figures">
                 <div class="figure">
-                  <dt class="metric-label">{TERMS.savedByOptimizerCache} for {focusRow.host} <ScopeChip label="this host" /></dt>
+                  <dt class="metric-label">{COLUMNS.saved} for {focusRow.host} <ScopeChip label="this host" /></dt>
                   <dd class="metric-value num">
                     {formatBytes(focusRow.saved)}
                     <span class="detail metric-context"
@@ -627,7 +627,7 @@
             <!-- The headline figures: side by side once the card is wide. -->
             <div class="headlines">
             <div class="headline">
-            <h3 class="minor-title muted window-heading" data-testid="window-heading-optimizer">Optimizer counters (since optimizer restart)</h3>
+            <h3 class="minor-title muted window-heading" data-testid="window-heading-optimizer">Optimizer counters (since the optimizer started)</h3>
             {#if lead?.kind === "optimization"}
               <!-- Optimization leads; compression is its own labelled figure, never added in. -->
               <dl class="figures">
@@ -657,7 +657,7 @@
             {:else}
               <dl class="figures">
                 <div class="figure">
-                  <dt class="metric-label">{TERMS.savedByOptimizerCache}</dt>
+                  <dt class="metric-label">{COLUMNS.saved}</dt>
                   <dd class="metric-value num" data-testid="savings-optimizer-total">
                     {formatSignedBytes(serveView.total.saved)}
                     <span class="detail metric-context"
@@ -672,19 +672,19 @@
               <SavingsSplitLine split={serveView.total.split} />
             {/if}
             <p class="since" data-testid="since-optimizer" title={optimizerSince?.iso ?? undefined}>
-              {sinceSentence(optimizerSince, "optimizer restart", sampleAt ?? Date.now())}
-              {#if optimizerSince?.warming}<span class="badge badge-outline-warning" data-testid="warming-pill">warming up</span>{/if}
+              {sinceSentence(optimizerSince, "optimizer", sampleAt ?? Date.now())}
+              {#if optimizerSince?.warming}<span class="badge badge-outline-warning" data-testid="warming-pill">{TERMS.tooEarly}</span>{/if}
             </p>
             </div>
             {#if hitRate && hitRate.percent !== null}
               <div class="headline">
               <!-- Computed from module counters, so it carries the module's time base. -->
-              <h3 class="minor-title muted window-heading" data-testid="window-heading-module">Module counters (since web server restart or reload)</h3>
+              <h3 class="minor-title muted window-heading" data-testid="window-heading-module">Module counters (since the web server started)</h3>
               <dl class="figures">
                 <div class="figure">
                   <dt class="metric-label" title={servedOptimizedText(hitRate.mode).tooltip}>{TERMS.servedOptimized}</dt>
                   <dd class="metric-value num" data-testid="savings-hit-rate">
-                    {#if moduleSince?.warming}<span class="too-early">Too early for a percentage</span>{:else}{formatPercent(hitRate.percent, hitRate.served)}{/if}
+                    {#if moduleSince?.warming}<span class="too-early">Too early for figures</span>{:else}{formatPercent(hitRate.percent, hitRate.served)}{/if}
                     <span class="detail metric-context"
                       >{formatCount(hitRate.served)} of {formatCount(hitRate.total)} {servedOptimizedText(hitRate.mode).of}</span
                     >
@@ -692,8 +692,8 @@
                 </div>
               </dl>
               <p class="since" data-testid="since-hit-rate" title={moduleSince?.iso ?? undefined}>
-                {sinceSentence(moduleSince, "web server restart or reload", sampleAt ?? Date.now())}
-                {#if moduleSince?.warming}<span class="badge badge-outline-warning" data-testid="warming-pill">warming up</span>{/if}
+                {sinceSentence(moduleSince, "web server", sampleAt ?? Date.now())}
+                {#if moduleSince?.warming}<span class="badge badge-outline-warning" data-testid="warming-pill">{TERMS.tooEarly}</span>{/if}
               </p>
               </div>
             {/if}
@@ -713,10 +713,10 @@
               </p>
             {/if}
             <!-- The optimizer's own figures again: not the module counters of the headline beside them. -->
-            <h3 class="minor-title muted window-heading" data-testid="window-heading-optimizer-types">Optimizer counters by type (since optimizer restart)</h3>
-            <table class="data-inline breakdown reads-across" data-testid="savings-optimizer-table" aria-label="Optimizer cache serves, by type">
+            <h3 class="minor-title muted window-heading" data-testid="window-heading-optimizer-types">Optimizer counters by type (since the optimizer started)</h3>
+            <table class="data-inline breakdown reads-across" data-testid="savings-optimizer-table" aria-label="{TERMS.countedByOptimizer}, by type">
               <thead>
-                <tr><th scope="col">Type</th><th scope="col">Saved</th><th scope="col">Of original</th><th scope="col">Saved %</th></tr>
+                <tr><th scope="col">Type</th><th scope="col">Saved</th><th scope="col">{COLUMNS.original}</th><th scope="col">Saved %</th></tr>
               </thead>
               <tbody>
                 {#each serveView.served as row (row.key)}
@@ -819,13 +819,13 @@
            on a wide window it lies under the module card. -->
       {#if hostTable}
         <section class="card reads-across-container" data-testid="savings-by-host-card" aria-labelledby="savings-by-host-heading">
-          <h2 class="card-title" id="savings-by-host-heading">{TERMS.savedByOptimizerCache}, by host</h2>
+          <h2 class="card-title" id="savings-by-host-heading">{TERMS.countedByOptimizer}, by host</h2>
           <!-- A table that may scroll sideways is a named region that takes keyboard focus (WCAG 2.1.1). -->
           <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
           <div class="table-scroll" role="region" aria-label="Savings by host" tabindex="0">
             <table class="data-inline breakdown reads-across" data-testid="savings-by-host" aria-labelledby="savings-by-host-heading">
               <thead>
-                <tr><th scope="col">Host</th><th scope="col">Responses</th><th scope="col">Saved</th><th scope="col">Of original</th><th scope="col">Saved %</th></tr>
+                <tr><th scope="col">Host</th><th scope="col">Responses</th><th scope="col">Saved</th><th scope="col">{COLUMNS.original}</th><th scope="col">Saved %</th></tr>
               </thead>
               <tbody>
                 {#each hostTable.hosts as row (row.host)}
@@ -839,7 +839,7 @@
                 {/each}
                 {#if hostTable.other}
                   <tr data-testid="savings-by-host-other">
-                    <th scope="row" class="host-cell">Other hosts and serves without a host</th>
+                    <th scope="row" class="host-cell">Other hosts and responses without a host</th>
                     <td class="num">{formatCount(hostTable.other.hits)}</td>
                     <td class="num">{formatSignedBytes(hostTable.other.saved)}</td>
                     <td class="num">{formatBytes(hostTable.other.original)}</td>
@@ -851,8 +851,8 @@
           </div>
           <p class="note">{SAVINGS_QUALIFIER}</p>
           <p class="since" data-testid="since-by-host" title={optimizerSince?.iso ?? undefined}>
-            {sinceSentence(optimizerSince, "optimizer restart", sampleAt ?? Date.now())}
-            {#if optimizerSince?.warming}<span class="badge badge-outline-warning" data-testid="warming-pill">warming up</span>{/if}
+            {sinceSentence(optimizerSince, "optimizer", sampleAt ?? Date.now())}
+            {#if optimizerSince?.warming}<span class="badge badge-outline-warning" data-testid="warming-pill">{TERMS.tooEarly}</span>{/if}
           </p>
         </section>
       {/if}

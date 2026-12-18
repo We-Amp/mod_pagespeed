@@ -158,7 +158,7 @@
           <input
             type="search"
             class="field field-search config-search"
-            placeholder="Filter lines..."
+            placeholder="Filter lines…"
             aria-label="Filter configuration lines"
             data-testid="config-search"
             bind:value={query}
@@ -183,7 +183,7 @@
   {:else if error}
     <LoadError {error} noun="the configuration" onretry={fetchConfig} />
   {:else if loading && !data}
-    <p class="loading">Loading configuration...</p>
+    <p class="loading">Loading configuration…</p>
   {:else if configText.trim()}
     {#if hasEffectiveConfig}
       <Tabs

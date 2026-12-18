@@ -43,7 +43,7 @@ export function refreshResultText(outcome: RefreshOutcome): string {
     case "partial":
       return "Partly refreshed; see the notice";
     case "busy":
-      return "Server busy; not refreshed";
+      return "Server busy, try again";
     default:
       return "Refresh failed";
   }

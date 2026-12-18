@@ -157,7 +157,7 @@
   </p>
 
   {#if poll.loading}
-    <p class="loading">Loading the rule packs...</p>
+    <p class="loading">Loading the rule packs…</p>
   {:else if isUnavailable(poll.error)}
     <UnavailableCard testid="rule-packs-unavailable" />
   {:else if poll.error && view === null}

@@ -553,7 +553,7 @@
   {#if view === null && graphs.error}
     <LoadError error={graphs.error} noun="the graphs" onretry={() => { logRequested = true; return graphs.refresh(); }} />
   {:else if view === null}
-    <p class="loading">Loading graphs...</p>
+    <p class="loading">Loading graphs…</p>
   {:else if view.names.length === 0}
     {#if !showAll}
       <!-- The default view with nothing pinned: the curated section above is the page. -->

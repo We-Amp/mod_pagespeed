@@ -4,7 +4,7 @@
 /**
  * The optimizer's serve savings, per content class. In this console's
  * deployment the optimizer serves no page responses: the web server's module
- * serves optimized responses from the optimizer's cache and records each one
+ * serves optimized responses from the optimizer cache and records each one
  * (content class, original bytes, bytes served) in the statistics the
  * optimizer reports. A class with nothing recorded is named as "not served",
  * not shown as a row of zeros. The optimizer is untrusted: every figure is

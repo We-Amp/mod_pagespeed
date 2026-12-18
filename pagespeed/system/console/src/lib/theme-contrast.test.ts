@@ -46,7 +46,7 @@ const TOPBAR_PAIRS: ReadonlyArray<readonly [fg: string, bg: string]> = [
   ["--ps-topbar-fg", "--ps-topbar-bg"],
   ["--ps-topbar-fg-muted", "--ps-topbar-bg"],
 ];
-// One level palette shared by the module's messages and the optimizer's log.
+// One level palette shared by the module's messages and the optimizer log.
 // Every pairing is an existing token pair; this pins it in both schemes.
 const LEVEL_BADGE_PAIRS: ReadonlyArray<readonly [fg: string, bg: string]> = [
   ["--ps-text-inverse", "--ps-error"],
@@ -394,7 +394,7 @@ describe("level badges", () => {
     expect(css).toMatch(/\.level-badge-info,\s*\.level-badge-debug/);
   });
   it("no page ships its own level colours", () => {
-    // Logs shows the module's messages and the optimizer's log alike.
+    // Logs shows the module's messages and the optimizer log alike.
     for (const page of ["Logs"]) {
       const src = readFileSync(join(SRC, "pages", `${page}.svelte`), "utf8");
       expect(src, page).toContain("level-badge");

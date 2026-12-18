@@ -394,7 +394,7 @@ function counterRise(cur: CounterSample, prev: CounterSample, name: string): num
 
 /**
  * CSS/JS/image fall-throughs over the last VOLUME_WINDOW_MS when nothing at
- * all was served from the optimizer's cache in that time; 0 when something
+ * all was served from the optimizer cache in that time; 0 when something
  * was served; undefined unless the optimizer answers, BOTH the optimizer and
  * the module process started at least WARMUP_MS ago (each side falls through
  * legitimately while it warms up), a sample at least VOLUME_WINDOW_MS old
@@ -449,7 +449,7 @@ export const ALERT_RULES: readonly AlertRule[] = [
       const names = failedChecks(cur.health);
       return `Optimizer health ${names.length === 1 ? "check" : "checks"} failing: ${names.map(checkLabel).join(", ")}.`;
     },
-    fix: "Optimizer status shows each check; the optimizer's log usually names the cause.",
+    fix: "Optimizer status shows each check; the optimizer log usually names the cause.",
     doc: DOC_DIAGNOSE,
   },
   {
@@ -464,7 +464,7 @@ export const ALERT_RULES: readonly AlertRule[] = [
         "optimized variant",
         "optimized variants",
       )} (${fmt(num(cur.daemonStats, "alternates.write_failures") ?? 0)} since it started).`,
-    fix: "Check the free disk space and the permissions of the optimizer's cache directory.",
+    fix: "Check the free disk space and the permissions of the optimizer cache directory.",
     doc: DOC_DIAGNOSE,
   },
   {
@@ -486,7 +486,7 @@ export const ALERT_RULES: readonly AlertRule[] = [
     message: (cur, _prev, history) => {
       if ((loggedGroups(cur, isGenerationRefusal) ?? []).length > 0) {
         return (
-          "The web server is not using the optimizer's cache: the module logged that the module and optimizer " +
+          "The web server is not using the optimizer cache: the module logged that the module and optimizer " +
           "packages use different cache layouts, so it opened nothing."
         );
       }
@@ -498,7 +498,7 @@ export const ALERT_RULES: readonly AlertRule[] = [
     // The module's own line, as logged, behind the written sentence.
     details: (cur) => (loggedGroups(cur, isGenerationRefusal) ?? []).slice(0, 1).map((g) => capText(g.template, 400)),
     // The path fix fits the counters; a logged refusal names the packages, and so does its fix.
-    fix: "Point the web server's DaemonVolumePath at the optimizer's cache directory (--cache-dir) followed by /cache.",
+    fix: "Point the web server's DaemonVolumePath at the optimizer cache directory (--cache-dir) followed by /cache.",
     // The packaged default. Apache and nginx only: this cause is found while the
     // optimizer answers through the module, which the IIS module does not offer.
     snippets: {
@@ -632,7 +632,7 @@ export const ALERT_RULES: readonly AlertRule[] = [
         "resource",
         "resources",
       )} for optimization: a failed fetch, or an answer that could not be cached, remembered ones included ` +
-      `(${fmt(num(cur.module, "num_resource_fetch_failures") ?? 0)} since the server started); ` +
+      `(${fmt(num(cur.module, "num_resource_fetch_failures") ?? 0)} since the web server started); ` +
       "those are served as the origin sent them.",
     fix: "Check that the web server itself can reach the origin for these URLs, and that they are sent with caching headers that allow storing them; Logs lists them.",
   },
@@ -648,7 +648,7 @@ export const ALERT_RULES: readonly AlertRule[] = [
       return b.enabled === true && b.chrome_running === false;
     },
     message: () =>
-      "Browser analysis is enabled but the browser is not running; the optimizer falls back to heuristic analysis.",
+      "Browser analysis is on but the browser is not running; the optimizer falls back to heuristic analysis.",
     fix: "Restart the optimizer; if the browser keeps stopping, its log says why it exits.",
   },
   {
@@ -664,7 +664,7 @@ export const ALERT_RULES: readonly AlertRule[] = [
     },
     message: (cur) =>
       `All ${fmt(num(cur.daemonStats, "thread_pool.size") ?? 0)} optimizer threads are busy ` +
-      `(${fmt(num(cur.daemonStats, "thread_pool.inflight") ?? 0)} in flight); new work waits until current jobs finish.`,
+      `(${fmt(num(cur.daemonStats, "thread_pool.inflight") ?? 0)} in progress); new work waits until current jobs finish.`,
     fix: "If this persists, give the optimizer more threads or a machine with more cores.",
   },
   {
@@ -820,8 +820,8 @@ export function healthSummary(
   const noted = notes === 0 ? "" : notes === 1 ? " · 1 note" : ` · ${notes} notes`;
   if (alerts.length === 0) {
     if (!moduleOk) return { text: "Module statistics unavailable", level: "warning" };
-    if (logOff) return { text: "Findings from the message log are not available on this console", level: "info" };
-    if (logUnavailable) return { text: "Findings unavailable: the message log could not be read", level: "info" };
+    if (logOff) return { text: "No findings from the module log: it is turned off on this console", level: "info" };
+    if (logUnavailable) return { text: "Findings unavailable: the module log could not be read", level: "info" };
   }
   if (action === 0) return { text: `No findings${noted}${warnings}${acked}`, level: notes > 0 ? "info" : "healthy" };
   const head = action === 1 ? "1 finding needs action" : `${action} findings need action`;

@@ -530,7 +530,7 @@ table.reads-across {
   border: 0;
 }
 
-/* One level palette for the module's messages and the optimizer's log:
+/* One level palette for the module's messages and the optimizer log:
  * same colours, same shape, wherever a level appears. */
 .level-badge {
   display: inline-block;

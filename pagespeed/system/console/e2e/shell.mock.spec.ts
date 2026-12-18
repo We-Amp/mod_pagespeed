@@ -259,7 +259,7 @@ test.describe("Console shell", () => {
     await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/statistics");
     await ready(page);
-    const search = page.getByPlaceholder("Search name or description...");
+    const search = page.getByPlaceholder("Search name or description…");
     await tabTo(page, search);
     await expectVisibleFocus(search);
     // Statistics renders one table per family, so the "Name" sort button
@@ -278,10 +278,10 @@ test.describe("Console shell", () => {
     await expectVisibleFocus(structureTab);
   });
 
-  test("focus is visible on the connection banner's Retry now button", async ({ page }) => {
+  test("focus is visible on the connection banner's Try again button", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), config: NETWORK_ERROR, stats_json: NETWORK_ERROR });
     await openConsole(page, "pagespeed_admin", "#/statistics");
-    const retry = page.getByRole("button", { name: "Retry now" });
+    const retry = page.getByTestId("connection-banner").getByRole("button", { name: "Try again" });
     await expect(retry).toBeVisible();
     await tabTo(page, retry);
     await expectVisibleFocus(retry);

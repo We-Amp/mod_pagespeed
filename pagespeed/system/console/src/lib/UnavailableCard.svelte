@@ -13,8 +13,8 @@
 </script>
 
 <EmptyState
-  title="Not available on this console."
-  detail="The server administrator has turned this view off."
+  title="This view is turned off."
+  detail="The web server, or a proxy in front of it, refuses this view. Access rules in the server configuration decide who may open it."
   action={{ label: "About the admin console", href: DOCS_URL }}
   {testid}
 />

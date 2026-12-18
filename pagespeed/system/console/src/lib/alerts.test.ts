@@ -84,7 +84,7 @@ describe("ALERT_RULES", () => {
       expect(rule.fix, rule.id).not.toMatch(/Daemon status|Optimizer Logs|\bMessages\b/i);
     }
     const fix = (id: string) => ALERT_RULES.find((r) => r.id === id)?.fix;
-    expect(fix("daemon-check-failed")).toBe("Optimizer status shows each check; the optimizer's log usually names the cause.");
+    expect(fix("daemon-check-failed")).toBe("Optimizer status shows each check; the optimizer log usually names the cause.");
     expect(fix("error-rate")).toBe("Logs (the optimizer's entries) lists the errors; most name the URL and the step that failed.");
     expect(fix("fetch-failures")).toBe("Check that the web server itself can reach the origin for these URLs, and that they are sent with caching headers that allow storing them; Logs lists them.");
     expect(fix("recent-warnings")).toBe("See Logs, grouped by kind. Kinds that need action get their own finding.");
@@ -380,9 +380,9 @@ describe("healthSummary", () => {
     );
   });
 
-  it("never says 'No findings' when the message log could not be read", () => {
+  it("never says 'No findings' when the module log could not be read", () => {
     expect(healthSummary([], true, [], true)).toEqual({
-      text: "Findings unavailable: the message log could not be read",
+      text: "Findings unavailable: the module log could not be read",
       level: "info",
     });
     expect(healthSummary([], false, [], true)).toEqual({ text: "Module statistics unavailable", level: "warning" });
@@ -523,7 +523,7 @@ describe("findings from the module's message log", () => {
       expect(out[0].severity).toBe("error");
       // A written sentence; the module's own line waits in the details.
       expect(out[0].message).toBe(
-        "The web server is not using the optimizer's cache: the module logged that the module and optimizer " +
+        "The web server is not using the optimizer cache: the module logged that the module and optimizer " +
           "packages use different cache layouts, so it opened nothing.",
       );
       expect(out[0].message).not.toContain("in-place optimization is OFF");
@@ -833,7 +833,7 @@ describe("volume-not-opened from the counters", () => {
     );
     // Nothing in the log names the packages: the two paths are what to check.
     expect(out[0].fix).toBe(
-      "Point the web server's DaemonVolumePath at the optimizer's cache directory (--cache-dir) followed by /cache.",
+      "Point the web server's DaemonVolumePath at the optimizer cache directory (--cache-dir) followed by /cache.",
     );
     // The path fix comes with the path directive to paste.
     expect(out[0].snippets?.nginx).toBe("pagespeed DaemonVolumePath /var/cache/pagespeed-optimizer/v3/cache;");

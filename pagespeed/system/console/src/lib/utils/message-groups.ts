@@ -38,7 +38,7 @@ export interface MessageDigest {
 /**
  * The window a count over `windowMs` honestly covers: "in the last 15 min"
  * when the retained log reaches back that far (or its start is unknown), and
- * "in the retained messages since HH:MM" when the log is younger than the
+ * "in the log kept since HH:MM" when the log is younger than the
  * window, so a 4-minute buffer never reads as 15 minutes.
  */
 export function coveredWindowText(
@@ -49,7 +49,7 @@ export function coveredWindowText(
   longUnit = false,
 ): string {
   if (firstMs !== null && firstMs > 0 && nowMs - firstMs < windowMs) {
-    return `in the retained messages since ${clock(firstMs)}`;
+    return `in the log kept since ${clock(firstMs)}`;
   }
   return `in the last ${windowMs / 60_000} ${longUnit ? "minutes" : "min"}`;
 }

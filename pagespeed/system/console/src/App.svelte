@@ -152,7 +152,7 @@
     }),
   );
   let neutral = $derived(!autoOn || checking);
-  let stateWord = $derived(!autoOn ? "Paused" : checking ? "Checking…" : connected ? "Connected" : "Reconnecting…");
+  let stateWord = $derived(!autoOn ? "Paused" : checking ? "Checking…" : connected ? "Connected" : "Not connected");
   // The console's scope, in the top bar and at the head of the drawer.
   let scopeLabel = $derived(scope.isGlobal ? "Whole server" : scope.host || "This host");
   // A server without an optimizer: its pages stay listed, under a muted heading.
@@ -450,7 +450,7 @@
       {@const Page = loadedComponent}
       <Page />
     {:else}
-      <p class="loading">Loading...</p>
+      <p class="loading">Loading…</p>
     {/if}
   </main>
   <ShortcutHelp open={helpOpen} onclose={() => (helpOpen = false)} isGlobal={scope.isGlobal} on={keysOn} onchange={setKeysOn} />

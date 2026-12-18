@@ -83,7 +83,7 @@
   </section>
 
   <section class="about-section" aria-labelledby="about-old-console" data-testid="about-old-console">
-    <h2 class="section-title" id="about-old-console">Coming from the old console?</h2>
+    <h2 class="section-title" id="about-old-console">Coming from the old console</h2>
     <p class="note">Two pages of the earlier admin console have a new place. The others kept their names.</p>
     <dl class="old-console">
       {#each OLD_CONSOLE_PAGES as row (row.old)}

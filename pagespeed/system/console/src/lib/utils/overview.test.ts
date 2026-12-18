@@ -296,10 +296,10 @@ describe("texts", () => {
     expect(overviewScopeLine(false, { scope: "global", host: "" })).toBe("All virtual hosts (the whole server)");
     expect(overviewScopeLine(true, null)).toBe("All virtual hosts (the whole server)");
     expect(overviewScopeLine(true, { scope: "vhost", host: "www.example.test:80" })).toBe(
-      "This virtual host (www.example.test:80): separate from other hosts only when per-virtual-host statistics are enabled",
+      "This virtual host (www.example.test:80): separate from other hosts only when per-virtual-host statistics are on",
     );
     expect(overviewScopeLine(false, null)).toBe(
-      "This virtual host: separate from other hosts only when per-virtual-host statistics are enabled",
+      "This virtual host: separate from other hosts only when per-virtual-host statistics are on",
     );
   });
 
@@ -308,7 +308,7 @@ describe("texts", () => {
       "Filtered to www.example.com; figures marked whole server are not filtered",
     );
     expect(overviewScopeLine(false, { scope: "vhost", host: "" }, "www.example.com")).toBe(
-      "This virtual host: separate from other hosts only when per-virtual-host statistics are enabled",
+      "This virtual host: separate from other hosts only when per-virtual-host statistics are on",
     );
   });
 });
@@ -479,14 +479,14 @@ describe("overviewVerdict", () => {
     // The optimizer restarted 4 minutes ago; the module has been up for a day.
     const optimizerWarm = overviewVerdict(input({ optimizer: optimizer({ startMs: NOW - 4 * MIN }) }));
     expect(optimizerWarm.text).toBe(
-      "Working. 281 KB saved by rewriting since the web server started 1 d ago. Optimizer restarted 4 min ago; its figures are not meaningful yet.",
+      "Working. 281 KB saved by rewriting since the web server started 1 d ago. Optimizer restarted 4 min ago; too early for its figures.",
     );
     expect(optimizerWarm.state).toBe("working");
     // The mirror: the web server reloaded 4 minutes ago; the optimizer has been up for hours.
     const moduleWarm = overviewVerdict(input({ module: { summary: active, startMs: NOW - 4 * MIN } }));
     expect(moduleWarm.text).toBe(
       "Working. The optimizer counted 242 optimized responses served from its cache, 673 KB saved since the optimizer started 3 h ago. " +
-        "Web server restarted 4 min ago; the module's figures are not meaningful yet.",
+        "Web server restarted 4 min ago; too early for the module's figures.",
     );
     expect(moduleWarm.state).toBe("working");
   });
@@ -505,17 +505,17 @@ describe("overviewVerdict", () => {
     );
     expect(v).toMatchObject({
       state: "warming",
-      word: "Warming up",
-      text: "Warming up. Counters restarted 4 min ago; figures are not meaningful yet.",
+      word: "Too early for figures",
+      text: "Too early for figures. Counters restarted 4 min ago; percentages show after 15 min.",
     });
     expect(v.text).not.toMatch(/KB|MB|242/);
     // Module-only: the module is the one source.
     expect(overviewVerdict(input({ module: { summary: active, startMs: NOW - 30_000 }, optimizer: moduleOnly })).text).toBe(
-      "Warming up. Counters restarted less than a minute ago; figures are not meaningful yet.",
+      "Too early for figures. Counters restarted less than a minute ago; percentages show after 15 min.",
     );
     // Per-host: the site's counters, and the optimizer still by state only.
     expect(overviewVerdict(input({ wholeServer: false, module: { summary: active, startMs: NOW - 9 * MIN } })).text).toBe(
-      "Warming up. This site's counters restarted 9 min ago; figures are not meaningful yet. Optimizer (whole server): running.",
+      "Too early for figures. This site's counters restarted 9 min ago; percentages show after 15 min. Optimizer (whole server): running.",
     );
   });
 
@@ -573,7 +573,7 @@ describe("overviewVerdict", () => {
     expect(v).toMatchObject({ state: "working", lead: "optimizer" });
     expect(v.text).toBe(
       "Working. The optimizer counted 242 optimized responses served from its cache, 673 KB saved since the optimizer started 3 h ago. " +
-        "Web server restarted less than a minute ago; the module's figures are not meaningful yet.",
+        "Web server restarted less than a minute ago; too early for the module's figures.",
     );
     // Past the warm-up with still nothing rewritten, the optimizer's figures stand alone.
     expect(overviewVerdict(input({ module: { summary: idle, startMs: NOW - 2 * HOUR } }))).toMatchObject({
@@ -629,9 +629,9 @@ describe("overviewVerdict", () => {
       // No page flushed and no rewrite counted: the optimized responses sent are the traffic.
       expect(moduleSummary(warm)).toMatchObject({ active: true, bytesSaved: 0 });
       expect(moduleSummary(warm).delivered).toMatchObject({ saved: 3_000_000, counted: true });
-      expect(at(warm).text).toBe("Working. 2.86 MB saved in delivery by this server since the web server started 2 h ago.");
+      expect(at(warm).text).toBe("Working. 2.86 MB saved by the module since the web server started 2 h ago.");
       expect(at(warm, { wholeServer: false }).text).toBe(
-        "Working. This site: 2.86 MB saved in delivery by this server since the web server started 2 h ago.",
+        "Working. This site: 2.86 MB saved by the module since the web server started 2 h ago.",
       );
       expect(at(warm).text).not.toContain("Nothing saved");
     });
@@ -645,9 +645,9 @@ describe("overviewVerdict", () => {
     it("optimized responses that were larger are said so, not shown as a saving", () => {
       const larger = { ...rewriteTime, ...sentZero, css_served_original_bytes: 1000, css_served_optimized_bytes: 1512, num_flushes: 4 };
       expect(at(larger).text).toBe(
-        "Working. This server's optimized responses were sent 512 B larger than their originals since the web server started 2 h ago.",
+        "Working. The module's optimized responses were sent 512 B larger than their originals since the web server started 2 h ago.",
       );
-      expect(at(larger, { wholeServer: false }).text).toContain("This site: this server's optimized responses were sent 512 B larger");
+      expect(at(larger, { wholeServer: false }).text).toContain("This site: the module's optimized responses were sent 512 B larger");
     });
 
     it("a module that does not report the sizes keeps the rewrite-time sentence", () => {

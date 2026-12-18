@@ -255,7 +255,7 @@
     errorCode(altError) === "daemon_not_configured" ||
       ["not-configured", "module-unsupported"].includes(optimizerAbsence(healthError) ?? ""),
   );
-  // The optimizer's log is the whole-server console's, and only where an optimizer is connected.
+  // The optimizer log is the whole-server console's, and only where an optimizer is connected.
   let optimizerLogShown = $derived(
     altData !== null || (altError !== null && !perVhost && !noOptimizer && !isUnavailable(altError)),
   );
@@ -342,7 +342,7 @@
     </div>
     <InspectUrlForm />
   {:else if poll.loading || siteCheck === "checking"}
-    <p class="loading">Looking up this URL...</p>
+    <p class="loading">Looking up this URL…</p>
   {:else if poll.data}
     <p class="detail-url" data-testid="url-detail-url"><code>{shown}</code></p>
     <!-- The answer first, in words; the evidence follows. -->
@@ -437,7 +437,7 @@
         <div class="empty-state" data-testid="url-detail-no-support">
           <p class="empty-title">The URL index is not available here</p>
           <p class="empty-detail">
-            This module version cannot show the optimizer's cached-URL
+            This module version cannot show the optimizer's URL
             index; the rest of the console works as before.
           </p>
         </div>
@@ -485,7 +485,7 @@
             <th scope="col">Type</th>
             <SortableHeader label="Size" active={sort.key === "size"} ascending={sort.asc} onsort={() => onsort("size")} align="right" />
             <SortableHeader label="Quality" active={sort.key === "quality"} ascending={sort.asc} onsort={() => onsort("quality")} align="right" />
-            <SortableHeader label="Hits" active={sort.key === "hits"} ascending={sort.asc} onsort={() => onsort("hits")} align="right" />
+            <SortableHeader label="Responses" active={sort.key === "hits"} ascending={sort.asc} onsort={() => onsort("hits")} align="right" />
             <SortableHeader label="Last access" active={sort.key === "lastAccess"} ascending={sort.asc} onsort={() => onsort("lastAccess")} align="right" />
             <th scope="col" class="num">Cached</th>
           </tr>
@@ -517,7 +517,7 @@
                   —
                 {/if}
               </td>
-              <td class="num" data-label="Hits">{formatCount(row.hits)}</td>
+              <td class="num" data-label="Responses">{formatCount(row.hits)}</td>
               <td class="num" data-label="Last access">
                 {#if row.lastAccessMs !== null}
                   <time

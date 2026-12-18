@@ -136,15 +136,15 @@
       <input
         type="search"
         class="search-input field field-search"
-        placeholder="Search name or description..."
+        placeholder="Search name or description…"
         aria-label="Search statistics"
         bind:value={search}
         oninput={() => {
           groupToggled = {};
-          announceCount(() => `${entries.length} of ${totalCount} variables`);
+          announceCount(() => `${entries.length} of ${totalCount} counters`);
         }}
       />
-      <span class="count field-text">{entries.length} of {totalCount} variables</span>
+      <span class="count field-text">{entries.length} of {totalCount} counters</span>
       <span class="visually-hidden" role="status" data-testid="statistics-count-status">{countStatus}</span>
       </div>
       <div class="control-group">
@@ -169,7 +169,7 @@
   />
 
   {#if stats.loading}
-    <p class="loading">Loading statistics...</p>
+    <p class="loading">Loading statistics…</p>
   {:else if stats.error && !stats.data}
     <LoadError error={stats.error} noun="the statistics" onretry={() => stats.refresh()} />
   {:else}
@@ -232,14 +232,14 @@
                   {/if}
                 </tr>
               {:else}
-                <tr><td colspan={showDelta ? 3 : 2} class="empty">No matching variables found.</td></tr>
+                <tr><td colspan={showDelta ? 3 : 2} class="empty">No matching counters found.</td></tr>
               {/each}
             </tbody>
           </table>
         </div>
       </details>
     {:else}
-      <p class="empty">No matching variables found.</p>
+      <p class="empty">No matching counters found.</p>
     {/each}
     </div>
   {/if}

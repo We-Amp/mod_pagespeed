@@ -77,7 +77,7 @@ test.describe("Statistics page - detailed checks", () => {
   test("search with no results shows an empty message", async ({ page }) => {
     await navigateToStats(page);
     await search(page).fill("zzzznonexistent_stat_name_xyzzy");
-    await expect(page.getByText("No matching variables found.")).toBeVisible();
+    await expect(page.getByText("No matching counters found.")).toBeVisible();
     await expect(page.locator(ROWS)).toHaveCount(0);
   });
 

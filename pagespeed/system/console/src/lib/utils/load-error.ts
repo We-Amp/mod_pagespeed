@@ -72,16 +72,16 @@ export function loadErrorKind(error: unknown): LoadErrorKind {
 }
 
 const CAUSES: Record<LoadErrorKind, string> = {
-  "no-answer": "The server did not answer. It may be stopped or restarting, or the connection to it is down.",
+  "no-answer": "The web server did not answer. It may be stopped or restarting, or the connection to it is down.",
   "not-found":
-    "The server does not know this view. The module on this server may be older than this console, or the view is not served at this address.",
-  unauthorized: "The server refused this request. This view may need a sign-in, or be restricted for this address.",
-  refused: "The server refused this request. Access to the admin pages may be restricted for this address or this view.",
-  rejected: "The server did not accept this request.",
-  server: "The server, or a proxy in front of it, reported an error while answering. The web server's error log may say why.",
+    "The web server does not know this view. The module on this web server may be older than this console, or the view is not served at this address.",
+  unauthorized: "The web server refused this request. This view may need a sign-in, or be restricted for this address.",
+  refused: "The web server, or a proxy in front of it, refuses this view. Access rules in the server configuration decide who may open it.",
+  rejected: "The web server did not accept this request.",
+  server: "The web server, or a proxy in front of it, reported an error while answering. The web server's error log may say why.",
   unreadable:
-    "The server answered, but not with the data this view expects. Something between this console and the server may have changed the answer.",
-  other: "Something went wrong while loading. The technical details have the message.",
+    "The web server answered, but not with the data this view expects. Something between this console and the web server may have changed the answer.",
+  other: "The load failed for a reason this console does not recognize. See Technical details.",
 };
 
 /**

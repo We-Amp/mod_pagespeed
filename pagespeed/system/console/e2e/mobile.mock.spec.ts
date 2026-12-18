@@ -341,7 +341,7 @@ test.describe("card tables", () => {
     await expect(hero).toBeVisible();
     await expect(hero.locator("[data-label='Host']")).toHaveText("www.example.test");
     await expect(hero.locator("[data-label='Stored entries']")).toHaveText("2");
-    await expect(hero.locator("[data-label='Cooldown']")).toHaveText("—");
+    await expect(hero.locator("[data-label='On hold']")).toHaveText("—");
     expect(
       await page.evaluate(
         () => document.scrollingElement!.scrollWidth <= document.scrollingElement!.clientWidth + 1,
@@ -374,6 +374,6 @@ test.describe("card tables", () => {
     await expect(table.locator("thead").first()).toHaveCSS("position", "absolute");
     const webp = table.locator("tbody tr", { hasText: "webp" });
     await expect(webp.locator("[data-label='Size']")).toContainText("KB");
-    await expect(webp.locator("[data-label='Hits']")).toHaveText("1,042");
+    await expect(webp.locator("[data-label='Responses']")).toHaveText("1,042");
   });
 });

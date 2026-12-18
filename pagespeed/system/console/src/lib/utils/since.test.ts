@@ -54,16 +54,16 @@ describe("sinceLabel", () => {
 });
 
 describe("sinceSentence", () => {
-  it("reads as English, to the minute: how long, then since what", () => {
+  it("is the one since sentence, to the minute", () => {
     const now = Date.UTC(2026, 11, 10, 10, 0, 0);
-    expect(sinceSentence(sinceLabel(now - (6 * 60 + 50) * 60_000, now), "web server restart or reload", now)).toBe(
-      "For 6 h 50 min, since the web server restart or reload",
+    expect(sinceSentence(sinceLabel(now - (6 * 60 + 50) * 60_000, now), "web server", now)).toBe(
+      "Since the web server started 6 h 50 min ago",
     );
-    expect(sinceSentence(sinceLabel(now - (6 * 60 + 59) * 60_000 - 20_000, now), "optimizer restart", now)).toBe(
-      "For about 7 h, since the optimizer restart",
+    expect(sinceSentence(sinceLabel(now - (6 * 60 + 59) * 60_000 - 20_000, now), "optimizer", now)).toBe(
+      "Since the optimizer started about 7 h ago",
     );
-    expect(sinceSentence(sinceLabel(now - 20_000, now), "optimizer restart", now)).toBe("For under 1 min, since the optimizer restart");
-    expect(sinceSentence(sinceLabel(null, now), "optimizer restart", now)).toBe("Since the last optimizer restart");
-    expect(sinceSentence(null, "optimizer restart", now)).toBe("Since the last optimizer restart");
+    expect(sinceSentence(sinceLabel(now - 20_000, now), "optimizer", now)).toBe("Since the optimizer started under 1 min ago");
+    expect(sinceSentence(sinceLabel(null, now), "optimizer", now)).toBe("Since the optimizer last started");
+    expect(sinceSentence(null, "web server", now)).toBe("Since the web server last started");
   });
 });

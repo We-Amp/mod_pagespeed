@@ -20,8 +20,8 @@ const DETAIL_HASH = "#/urls/detail?url=%2Fhero.png&host=www.example.test&scheme=
 const unknownPage = (leaf: string): Reply => ({ status: 404, body: { error: `Unknown admin page: ${leaf}` } });
 const SERVER_ERROR: Reply = { status: 500, body: { error: "boom" } };
 
-const NOT_FOUND = "The server does not know this view.";
-const SERVER = "The server, or a proxy in front of it, reported an error while answering.";
+const NOT_FOUND = "The web server does not know this view.";
+const SERVER = "The web server, or a proxy in front of it, reported an error while answering.";
 
 interface Case {
   name: string;
@@ -281,7 +281,7 @@ test("a refused read names the refusal", async ({ page }) => {
   await openConsole(page, "pagespeed_admin", "#/histograms");
   const notice = page.getByTestId("load-error");
   await expect(notice.locator(".notice-title")).toHaveText("Could not load the histograms.");
-  await expect(notice.locator(".load-error-cause")).toContainText("The server refused this request.");
+  await expect(notice.locator(".load-error-cause")).toContainText("The web server, or a proxy in front of it, refuses this view.");
   expect(await textOutsideDetails(page)).not.toMatch(/HTTP \d{3}/);
 });
 

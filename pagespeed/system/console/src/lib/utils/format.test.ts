@@ -170,12 +170,15 @@ describe("formatIsoTitle", () => {
 });
 
 describe("formatDuration", () => {
-  it("composes d/h/m/s", () => {
-    expect(formatDuration(0)).toBe("0s");
-    expect(formatDuration(12)).toBe("12s");
-    expect(formatDuration(41 * 60 + 9)).toBe("41m 9s");
-    expect(formatDuration(5 * 3600 + 3 * 60)).toBe("5h 3m");
-    expect(formatDuration(2 * 86400 + 5 * 3600 + 3 * 60)).toBe("2d 5h 3m");
+  it("names the two largest units", () => {
+    expect(formatDuration(0)).toBe("0 s");
+    expect(formatDuration(12)).toBe("12 s");
+    expect(formatDuration(41 * 60 + 9)).toBe("41 min 9 s");
+    expect(formatDuration(5 * 60)).toBe("5 min");
+    expect(formatDuration(12 * 3600 + 58 * 60 + 30)).toBe("12 h 58 min");
+    expect(formatDuration(2 * 3600)).toBe("2 h");
+    expect(formatDuration(3 * 86400 + 7 * 3600 + 3 * 60)).toBe("3 d 7 h");
+    expect(formatDuration(2 * 86400 + 3 * 60)).toBe("2 d");
   });
   it("renders missing and nonsense input as an em dash", () => {
     expect(formatDuration(undefined)).toBe("—");

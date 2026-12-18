@@ -16,8 +16,8 @@ test.use({ locale: "en-US", timezoneId: "UTC" });
 
 const ADMIN = "pagespeed_global_admin";
 const FORBIDDEN: Reply = { status: 403, body: "Forbidden" };
-const TITLE = "Not available on this console.";
-const DETAIL = "The server administrator has turned this view off.";
+const TITLE = "This view is turned off.";
+const DETAIL = "The web server, or a proxy in front of it, refuses this view. Access rules in the server configuration decide who may open it.";
 const DOCS = "https://modpagespeed.com/docs/admin-console/";
 
 function watch(page: Page) {
@@ -90,7 +90,7 @@ for (const scheme of ["light", "dark"] as const) {
       expect(problems).toEqual([]);
     });
 
-    test("Logs, with only the optimizer's log off", async ({ page }) => {
+    test("Logs, with only the optimizer log off", async ({ page }) => {
       const problems = watch(page);
       await mockAdmin(page, ADMIN, replies(["v1/daemon/logs"], { message_history: F.MESSAGES }));
       await openConsole(page, ADMIN, "#/logs");
@@ -125,7 +125,7 @@ for (const scheme of ["light", "dark"] as const) {
       await openConsole(page, ADMIN, "#/overview");
       await expectCard(page, "overview-log-unavailable");
       await expect(page.getByTestId("findings-summary")).toHaveText(
-        "Findings from the message log are not available on this console",
+        "No findings from the module log: it is turned off on this console",
       );
       await expectNoViolations(page);
       expect(problems).toEqual([]);

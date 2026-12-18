@@ -36,10 +36,10 @@ describe("seriesSummary", () => {
   it("reports the latest non-null value and the point count per series", () => {
     const text = seriesSummary("Savings rate (per second)", [
       { label: "Module rewrites", data: [3, 5, null] },
-      { label: "Optimizer cache serves", data: [null, null] },
+      { label: "Counted by the optimizer", data: [null, null] },
     ]);
     expect(text).toBe(
-      "Savings rate (per second): Module rewrites latest 5, 2 points, Optimizer cache serves latest no data, 0 points",
+      "Savings rate (per second): Module rewrites latest 5, 2 points, Counted by the optimizer latest no data, 0 points",
     );
   });
 

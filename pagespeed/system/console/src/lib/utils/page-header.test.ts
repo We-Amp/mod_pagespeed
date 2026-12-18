@@ -45,7 +45,7 @@ describe("refreshResultText", () => {
     expect(refreshResultText("off")).toBe("Refreshed");
     expect(refreshResultText("partial")).toBe("Partly refreshed; see the notice");
     expect(refreshResultText("failed")).toBe("Refresh failed");
-    expect(refreshResultText("busy")).toBe("Server busy; not refreshed");
+    expect(refreshResultText("busy")).toBe("Server busy, try again");
   });
 });
 

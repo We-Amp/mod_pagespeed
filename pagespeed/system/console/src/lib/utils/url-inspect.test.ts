@@ -126,16 +126,16 @@ describe("the optimizer's half", () => {
   });
 
   it("says a cooldown with what it knows, and nothing it does not", () => {
-    expect(cooldownText(COOLDOWNS[2])).toBe("In cooldown (Processing), 42 s remaining.");
+    expect(cooldownText(COOLDOWNS[2])).toBe("On hold (Processing), 42 s remaining.");
     // A code the console has no words for is printed as it is; anything else is left out.
-    expect(cooldownText({ reason: "made_up", remaining_seconds: Number.NaN })).toBe("In cooldown (made_up).");
-    expect(cooldownText({ reason: "Not a code!" })).toBe("In cooldown.");
-    expect(cooldownText({ remaining_seconds: -3 })).toBe("In cooldown, 0 s remaining.");
+    expect(cooldownText({ reason: "made_up", remaining_seconds: Number.NaN })).toBe("On hold (made_up).");
+    expect(cooldownText({ reason: "Not a code!" })).toBe("On hold.");
+    expect(cooldownText({ remaining_seconds: -3 })).toBe("On hold, 0 s remaining.");
   });
 
   it("says a long cooldown in minutes or hours, as the console's other sentences do", () => {
-    expect(cooldownText({ reason: "write_failure", remaining_seconds: 125 })).toBe("In cooldown (Write failed), 2 min remaining.");
-    expect(cooldownText({ remaining_seconds: 7300 })).toBe("In cooldown, 2 h remaining.");
+    expect(cooldownText({ reason: "write_failure", remaining_seconds: 125 })).toBe("On hold (Write failed), 2 min remaining.");
+    expect(cooldownText({ remaining_seconds: 7300 })).toBe("On hold, 2 h remaining.");
   });
 
   it("a page without the optimizer's record says what the whole-server console adds, or that there is no optimizer", () => {
@@ -174,7 +174,7 @@ describe("the reasons", () => {
 
   it("variants none of which is smaller are evidence the URL was tried and kept: that reason comes first", () => {
     const reasons = urlReasons({ reason: "made_up", remaining_seconds: 42 }, NONE_SMALLER);
-    expect(reasons[0]).toMatchObject({ id: "original-kept", evidence: "In cooldown (made_up), 42 s remaining." });
+    expect(reasons[0]).toMatchObject({ id: "original-kept", evidence: "On hold (made_up), 42 s remaining." });
     expect(reasons).toHaveLength(4);
     expect(reasons.slice(1).every((r) => r.evidence === null)).toBe(true);
     expect(urlReasons(null, NONE_SMALLER)[0]).toMatchObject({
@@ -328,7 +328,7 @@ describe("the verdict", () => {
     expect(line({ cooldown: { reason: "write_failure" } })[1]).toBe("On hold. The optimizer could not store the result.");
     // Any other reason: the plain cooldown, its code printed.
     expect(line({ cooldown: { reason: "made_up", remaining_seconds: 60 } })[1]).toBe(
-      "Not optimized yet. In cooldown (made_up), 1 min remaining.",
+      "Not optimized yet. On hold (made_up), 1 min remaining.",
     );
   });
 

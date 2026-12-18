@@ -20,7 +20,7 @@ test.describe("Daemon panels", () => {
     await expect(table.getByRole("rowheader")).toHaveText(["CSS", "Images", "Total"]);
     await expect(table).toContainText("648 KB (72%)");
     await expect(page.getByTestId("serve-savings-not-served")).toHaveText(
-      "Not served from the optimizer's cache on this server so far: HTML, JavaScript.",
+      "Not served from the optimizer cache on this server so far: HTML, JavaScript.",
     );
     // The raw counters sit behind a collapsed disclosure, out of the default view.
     const raw = page.getByTestId("serve-savings-raw");

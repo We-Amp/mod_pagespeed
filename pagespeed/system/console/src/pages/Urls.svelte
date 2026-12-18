@@ -7,7 +7,7 @@
   import { hostSavingsView } from "$lib/utils/host-savings";
   import { wholeServerReach } from "$lib/whole-server-reach.svelte";
   import { openHref } from "$lib/utils/whole-server-reach";
-  // URLs: the optimizer's cached-URL index, one page at a time — the
+  // URLs: the optimizer's URL index, one page at a time — the
   // index-level answer to "what happened to URL X?". Whole-server console
   // only: the module gates the leaves (403 on a per-vhost console) and a
   // module without them answers 404; both render as explanations.
@@ -185,7 +185,7 @@
     const dir = state.asc ? "ascending" : "descending";
     switch (state.key) {
       case "traffic":
-        return hostServes.size > 0 ? "most-served hosts first, then by URL" : "by host, then by URL (no serves per host reported yet)";
+        return hostServes.size > 0 ? "most-served hosts first, then by URL" : "by host, then by URL (no responses per host reported yet)";
       case "url":
         return `by URL, ${dir}`;
       case "host":
@@ -240,7 +240,7 @@
   <InspectUrlForm />
 
   {#if poll.loading}
-    <p class="loading">Loading the URL index...</p>
+    <p class="loading">Loading the URL index…</p>
   {:else if urlsError && !urlsData}
     {#if errorCode(urlsError) === "whole_server_console_only"}
       <div class="empty-state" data-testid="urls-per-vhost">
@@ -260,10 +260,10 @@
         <p class="empty-title">The URL index is not available here</p>
         <p class="empty-detail">
           {#if urlsError.status === 404}
-            This module version cannot show the optimizer's cached-URL
+            This module version cannot show the optimizer's URL
             index; the rest of the console works as before.
           {:else}
-            The connected optimizer does not serve the cached-URL index.
+            The connected optimizer does not serve the URL index.
           {/if}
           {#if belowFloor && typeof healthData?.version === "string"}
             The optimizer is {healthData.version}, below the minimum
@@ -307,7 +307,7 @@
               <SortableHeader label="URL" active={sort.key === "url"} ascending={sort.asc} onsort={() => onsort("url")} />
               <SortableHeader label="Host" active={sort.key === "host"} ascending={sort.asc} onsort={() => onsort("host")} />
               <SortableHeader label="Stored entries" active={sort.key === "variants"} ascending={sort.asc} onsort={() => onsort("variants")} align="right" />
-              <th scope="col">Cooldown</th>
+              <th scope="col">On hold</th>
             </tr>
           </thead>
           <tbody>
@@ -323,9 +323,9 @@
                 </th>
                 <td data-label="Host">{row.host}</td>
                 <td class="num" data-label="Stored entries">{formatCount(row.variants)}</td>
-                <td data-label="Cooldown">
+                <td data-label="On hold">
                   {#if row.cooldown}
-                    <span class="badge badge-tint-warning">{cooldownReasonLabel(row.cooldown.reason) ?? "In cooldown"}</span>
+                    <span class="badge badge-tint-warning">{cooldownReasonLabel(row.cooldown.reason) ?? "On hold"}</span>
                   {:else}
                     —
                   {/if}

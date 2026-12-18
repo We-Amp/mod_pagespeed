@@ -2,7 +2,7 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 /**
- * Delivered savings: the sizes of optimized images, stylesheets and scripts,
+ * What visitors received: the sizes of optimized images, stylesheets and scripts,
  * counted each time one is sent, from the cache as well. Two families of
  * module variables, shown side by side and never added together:
  *
@@ -21,6 +21,7 @@
  */
 
 import { num } from "$lib/alerts";
+import { TERMS } from "$lib/data/terms";
 import { formatBytes, formatHistorySpan, formatPercent } from "./format";
 import type { GraphsView } from "./graphs-view";
 
@@ -44,7 +45,7 @@ export interface DeliveredFamilyDef {
 export const DELIVERED_FAMILIES: readonly DeliveredFamilyDef[] = [
   {
     key: "module",
-    label: "Optimized by this server",
+    label: TERMS.savedByModule,
     types: [
       { key: "css", label: "CSS", noun: "stylesheets", original: "css_served_original_bytes", optimized: "css_served_optimized_bytes" },
       {
@@ -59,7 +60,7 @@ export const DELIVERED_FAMILIES: readonly DeliveredFamilyDef[] = [
   },
   {
     key: "optimizer-cache",
-    label: "Answered from the optimizer cache",
+    label: TERMS.savedByOptimizerCache,
     types: [
       {
         key: "css",

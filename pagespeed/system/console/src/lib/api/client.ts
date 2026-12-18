@@ -420,7 +420,7 @@ export class AdminApiClient {
   // cap — all render as explanations, not raw errors.
 
   /**
-   * A page of the optimizer's log ring: at most 500 entries (the daemon's
+   * A page of the optimizer log ring: at most 500 entries (the daemon's
    * maximum page, which it also bounds in bytes). `since` is the last
    * page's `next_since`, passed back verbatim; absent, the newest entries.
    */

@@ -134,7 +134,7 @@
   <section class="daemon-section" id="optimizer-health" aria-labelledby="optimizer-health-heading">
     <h2 class="section-title" id="optimizer-health-heading" data-page-focus={section === "health" ? "" : undefined}>Health</h2>
     {#if poll.loading}
-      <p class="loading">Loading the optimizer's health...</p>
+      <p class="loading">Loading the optimizer's health…</p>
     {:else if view.health}
       <div class="card status-card">
         <div class="status-row">
@@ -212,7 +212,7 @@
         <h3 class="card-title">Browser analysis</h3>
         <div class="info-grid card">
           <div class="info-item">
-            <span class="info-label metric-label">Enabled</span>
+            <span class="info-label metric-label">On</span>
             <span class="info-value metric-value num">{fieldValue(browser.enabled)}</span>
           </div>
           {#if browser.enabled}
@@ -249,7 +249,7 @@
   <section class="daemon-section" id="optimizer-load" aria-labelledby="optimizer-load-heading">
     <h2 class="section-title" id="optimizer-load-heading" data-page-focus={section === "load" ? "" : undefined}>Load</h2>
     {#if poll.loading}
-      <p class="loading">Loading the optimizer's load...</p>
+      <p class="loading">Loading the optimizer's load…</p>
     {:else if view.stats}
       <div class="info-grid card">
         <div class="info-item">
@@ -271,7 +271,7 @@
         <div class="info-item">
           <span class="info-label metric-label">Skipped (duplicate)</span>
           <span class="info-value metric-value num">{fieldValue(view.stats.notifications?.skipped_dedup)}</span>
-          <span class="info-hint">Notifications for URLs the optimizer had already handled, or is holding back for a while (for example after a failed write). Not an error; the optimizer's log names the reason for each.</span>
+          <span class="info-hint">Notifications for URLs the optimizer had already handled, or is holding back for a while (for example after a failed write). Not an error; the optimizer log names the reason for each.</span>
         </div>
         <div class="info-item">
           <span class="info-label metric-label">Skipped (in-flight)</span>
@@ -280,15 +280,15 @@
         </div>
       </div>
 
-      <h3 class="card-title">Cache cooldowns</h3>
+      <h3 class="card-title">URLs on hold</h3>
       {#if view.cooldowns === null}
-        <p class="muted">The cooldown list is unavailable on this optimizer.</p>
+        <p class="muted">The on-hold list is not available on this optimizer.</p>
       {:else if cooldownEntries.length === 0}
-        <p class="muted">No URLs in cooldown.</p>
+        <p class="muted">No URLs on hold.</p>
       {:else}
         <!-- A table that may scroll sideways is a named region that takes keyboard focus (WCAG 2.1.1). -->
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <div class="table-frame" role="region" aria-label="Cache cooldowns" tabindex="0">
+        <div class="table-frame" role="region" aria-label="URLs on hold" tabindex="0">
           <table class="data">
             <thead>
               <tr>
@@ -329,7 +329,7 @@
   <section class="daemon-section" id="optimizer-cache" aria-labelledby="optimizer-cache-heading">
     <h2 class="section-title" id="optimizer-cache-heading" data-page-focus={section === "cache" ? "" : undefined}>Cache</h2>
     {#if poll.loading}
-      <p class="loading">Loading the optimizer's cache statistics...</p>
+      <p class="loading">Loading the optimizer cache statistics…</p>
     {:else if view.stats}
       <div class="info-grid card">
         <div class="info-item">
@@ -342,10 +342,10 @@
         </div>
       </div>
 
-      <h3 class="card-title" id="serve-savings-heading">{TERMS.savedByOptimizerCache}</h3>
+      <h3 class="card-title" id="serve-savings-heading">{TERMS.countedByOptimizer}</h3>
       <p class="note" data-testid="serve-savings-source">
         Recorded by this web server's module each time it serves an optimized
-        response from the optimizer's cache. {SAVINGS_QUALIFIER}
+        response from the optimizer cache. {SAVINGS_QUALIFIER}
       </p>
       {#if savings === null}
         <p class="muted" data-testid="serve-savings-absent">This optimizer version does not report what its cache saved.</p>
@@ -353,14 +353,14 @@
         {#if savings.served.length > 0}
           <!-- A table that may scroll sideways is a named region that takes keyboard focus (WCAG 2.1.1). -->
           <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-          <div class="table-frame" role="region" aria-label={TERMS.savedByOptimizerCache} tabindex="0">
+          <div class="table-frame" role="region" aria-label={TERMS.countedByOptimizer} tabindex="0">
             <table class="data" data-testid="serve-savings-table" aria-labelledby="serve-savings-heading">
               <thead>
                 <tr>
                   <th scope="col">Content</th>
                   <th scope="col" class="num">Responses</th>
                   <th scope="col" class="num">Original</th>
-                  <th scope="col" class="num">Served</th>
+                  <th scope="col" class="num">Sent</th>
                   <th scope="col" class="num">Saved</th>
                   {#if savings.total?.split?.available}
                     <th scope="col" class="num">{SPLIT_TEXT.encodingLabel}</th>
@@ -418,11 +418,11 @@
           {/if}
         {:else}
           <p class="muted" data-testid="serve-savings-none">
-            No optimized responses have been served from the optimizer's cache yet.
+            No optimized responses have been served from the optimizer cache yet.
           </p>
         {/if}
         {#if savings.notServed.length > 0}
-          <p class="note" data-testid="serve-savings-not-served">Not served from the optimizer's cache on this server so far: {savings.notServed.join(", ")}.</p>
+          <p class="note" data-testid="serve-savings-not-served">Not served from the optimizer cache on this server so far: {savings.notServed.join(", ")}.</p>
         {/if}
         <details class="raw" data-testid="serve-savings-raw">
           <summary>Raw counters</summary>

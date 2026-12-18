@@ -127,7 +127,7 @@ test.describe("Caches page", () => {
 
     const purged = page.getByTestId("purged-urls");
     await expect(purged.getByRole("button", { name: "Refresh", exact: true })).toBeVisible({ timeout: 10000 });
-    await expect(page.getByText("Loading purged URLs...")).toHaveCount(0, { timeout: 10000 });
+    await expect(page.getByText("Loading purged URLs…")).toHaveCount(0, { timeout: 10000 });
 
     const text = (await purged.textContent()) ?? "";
     expect(text).not.toContain("[object Object]");

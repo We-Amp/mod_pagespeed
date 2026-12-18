@@ -69,7 +69,7 @@
     setAutoRefresh(on);
   }
 
-  // The refresh shortcut and "Retry now" refresh every poller on screen:
+  // The refresh shortcut and "Try again" refresh every poller on screen:
   // through this member they get the same feedback as the button.
   const unregister = pollers.add({ refresh: refreshNow });
   onDestroy(() => {
@@ -94,7 +94,7 @@
             type="button"
             class="btn refresh-toggle"
             aria-pressed={refresh.autoRefresh}
-            title={refresh.autoRefresh ? "Pause on every page, also after a reload" : "Refresh automatically again"}
+            title={refresh.autoRefresh ? "Pause auto-refresh on every page. Stays paused after a reload." : "Turn auto-refresh back on"}
             onclick={toggle}
           >
             <span class="refresh-dot" aria-hidden="true"></span>Auto-refresh<span aria-hidden="true"

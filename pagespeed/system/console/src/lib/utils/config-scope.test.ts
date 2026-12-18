@@ -26,7 +26,7 @@ describe("statisticsScopeLine", () => {
   it("names the vhost for a per-vhost console", () => {
     expect(statisticsScopeLine(false)).toBe(
       "Statistics of this virtual host. They are separate from other hosts only " +
-      "when per-virtual-host statistics are enabled");
+      "when per-virtual-host statistics are on");
   });
 });
 
@@ -79,7 +79,7 @@ describe("statisticsScopeLine with a host", () => {
   it("names the host of a per-vhost console", () => {
     expect(statisticsScopeLine(false, "www.example.test")).toBe(
       "Statistics of this virtual host (www.example.test). They are separate from other hosts only " +
-      "when per-virtual-host statistics are enabled");
+      "when per-virtual-host statistics are on");
   });
   it("ignores the host on the global console", () => {
     expect(statisticsScopeLine(true, "www.example.test")).toBe(

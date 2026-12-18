@@ -119,7 +119,7 @@ describe("coveredWindowText", () => {
   it("states the real window when the buffer is younger than the claim (a 4-minute buffer, a 15-minute claim)", () => {
     const now = Date.UTC(2026, 9, 29, 16, 23, 37);
     const first = Date.UTC(2026, 9, 29, 16, 19, 46);
-    expect(coveredWindowText(first, now, 15 * MIN, clock)).toBe("in the retained messages since 16:19");
+    expect(coveredWindowText(first, now, 15 * MIN, clock)).toBe("in the log kept since 16:19");
   });
   it("keeps the claim when the buffer reaches back past the window or its start is unknown", () => {
     const now = Date.UTC(2026, 9, 29, 16, 23, 37);

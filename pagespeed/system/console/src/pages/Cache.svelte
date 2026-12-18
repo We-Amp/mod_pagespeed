@@ -233,7 +233,7 @@
     {#if shownTab === "structure"}
       <div class="section">
         {#if cacheStructure.loading}
-          <p class="loading">Loading cache structure...</p>
+          <p class="loading">Loading cache structure…</p>
         {:else if cacheStructure.error && !cacheStructure.data}
           <LoadError error={cacheStructure.error} noun="the cache structure" onretry={() => cacheStructure.refresh()} />
         {:else if caches}
@@ -362,7 +362,7 @@
             bind:value={lookupUrl}
           />
           <button class="btn btn-primary" type="submit" disabled={lookupLoading || !lookupUrl.trim()}>
-            {lookupLoading ? "Looking up..." : "Look up"}
+            {lookupLoading ? "Looking up…" : "Look up"}
           </button>
         </form>
 
@@ -405,7 +405,7 @@
           />
           <span class="hint field-text" id="purge-url-hint" data-testid="purge-url-hint">{PURGE_FIELD_HINT}</span>
           <button class="btn btn-primary" type="submit" disabled={purgeLoading || !purgeUrl.trim()}>
-            {purgeLoading ? "Purging..." : "Purge URL"}
+            {purgeLoading ? "Purging…" : "Purge URL"}
           </button>
         </form>
 
@@ -445,7 +445,7 @@
           <div class="section-header">
             <h2 class="card-title" id="purged-title">Purged URLs</h2>
             <button class="btn btn-secondary btn-compact" onclick={fetchPurgeSet} disabled={purgeSetLoading}>
-              {purgeSetLoading ? "Loading..." : "Refresh"}
+              {purgeSetLoading ? "Loading…" : "Refresh"}
             </button>
           </div>
           {#if purgeSetError}
@@ -488,7 +488,7 @@
               <p class="muted" data-testid="purged-empty">No URLs purged.</p>
             {/if}
           {:else if purgeSetLoading}
-            <p class="loading">Loading purged URLs...</p>
+            <p class="loading">Loading purged URLs…</p>
           {/if}
         </section>
       </div>

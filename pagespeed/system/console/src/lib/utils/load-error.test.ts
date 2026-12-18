@@ -110,7 +110,7 @@ describe("refreshNoticeText", () => {
   it("says how old the figures are and when it tries again, with the cause in words", () => {
     const text = refreshNoticeText(new ApiError(502, "Bad Gateway"), at, now + 20_000, now);
     expect(text.line).toBe("Could not refresh. Showing figures from 14:02:10. Trying again in 20 s.");
-    expect(text.cause).toMatch(/^The server, or a proxy in front of it, reported an error/);
+    expect(text.cause).toMatch(/^The web server, or a proxy in front of it, reported an error/);
     expect(text.raw).toBe("HTTP 502: Bad Gateway");
   });
 

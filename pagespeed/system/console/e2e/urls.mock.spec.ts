@@ -217,7 +217,7 @@ test("a row that is not in cooldown says so instead of showing nothing", async (
   await openConsole(page, "pagespeed_global_admin", "#/urls");
   await ready(page);
   const firstRow = page.getByTestId("urls-table").locator("tbody tr").first();
-  await expect(firstRow.locator("[data-label='Cooldown']")).toHaveText("—");
+  await expect(firstRow.locator("[data-label='On hold']")).toHaveText("—");
 });
 
 test("a row opens the entry's detail view, carrying its site to the lookups", async ({ page }) => {

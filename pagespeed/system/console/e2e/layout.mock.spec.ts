@@ -1150,7 +1150,7 @@ test.describe("a 320 px window", () => {
 
   test("Statistics shows the whole fixture, so the reflow is of a real page", async ({ page }) => {
     await open(page, "pagespeed_global_admin", consoles[0].replies(), "#/statistics");
-    await expect(page.locator("main")).toContainText(/of 3\d\d variables/);
+    await expect(page.locator("main")).toContainText(/of 3\d\d counters/);
   });
 
   for (const { admin, replies } of consoles) {

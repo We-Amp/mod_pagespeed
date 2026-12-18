@@ -195,7 +195,7 @@ export function toSnapshot(s: OverviewSample, prev: AlertSnapshot | null = null,
 export interface ModuleSummary {
   /** Any traffic or optimization recorded at all. */
   active: boolean;
-  /** Saved at rewrite time: counted once per resource, when it is first optimized. */
+  /** Rewrite-time savings: counted once per resource, when it is first optimized. */
   bytesSaved: number | null;
   /**
    * What this server's own rewriting saved in delivery: the sizes of the
@@ -334,7 +334,7 @@ export function unusableResourcesText(
 
 export type ServeSavings = ServeSavingsTotal;
 
-/** Bytes saved on the responses served from the optimizer's cache, over all classes. */
+/** Bytes saved on the responses served from the optimizer cache, over all classes. */
 export function daemonServeSavings(stats: DaemonStatsResponse | null): ServeSavings | null {
   return serveSavingsView(stats?.serve_savings)?.total ?? null;
 }
@@ -427,7 +427,7 @@ export function overviewScopeLine(isGlobal: boolean, cfg: ConfigScope | null, le
   if (global && lensHost !== null) return `Filtered to ${lensHost}; figures marked whole server are not filtered`;
   if (global) return "All virtual hosts (the whole server)";
   const host = cfg?.host ? ` (${cfg.host})` : "";
-  return `This virtual host${host}: separate from other hosts only when per-virtual-host statistics are enabled`;
+  return `This virtual host${host}: separate from other hosts only when per-virtual-host statistics are on`;
 }
 
 /**
@@ -646,12 +646,12 @@ function sampleVerdict(
     const restarted = optimizer.warming && optimizer.ago !== null ? `, restarted ${optimizer.ago}` : "";
     return ` Optimizer (whole server): ${state}${restarted}.`;
   };
-  // A per-host console names what the optimizer's cache saved for this site,
+  // A per-host console names what the optimizer cache saved for this site,
   // labelled as including compression: its per-host figures are not split.
   const siteServes = (): string => {
     const s = input.optimizer.site;
     if (input.wholeServer || !answers || s === null || s === undefined || s.hits <= 0 || s.saved <= 0) return "";
-    return ` The optimizer's cache saved ${formatBytes(s.saved)} more on ${formatCount(s.hits)} ${s.hits === 1 ? "response" : "responses"} for ${s.host} ${optimizerSince} (transfer bytes, compression included).`;
+    return ` The optimizer cache saved ${formatBytes(s.saved)} more on ${formatCount(s.hits)} ${s.hits === 1 ? "response" : "responses"} for ${s.host} ${optimizerSince} (transfer bytes, compression included).`;
   };
   const optimizerNote = (): string => {
     if (!input.wholeServer) return `${siteServes()}${optimizerState()}`;
@@ -676,8 +676,8 @@ function sampleVerdict(
     const whose = input.wholeServer ? "Counters" : "This site's counters";
     return {
       state: "warming",
-      word: "Warming up",
-      text: `Warming up. ${whose} restarted ${agoText(latest, input.at)}; figures are not meaningful yet.${optimizerNote()}`,
+      word: "Too early for figures",
+      text: `Too early for figures. ${whose} restarted ${agoText(latest, input.at)}; percentages show after 15 min.${optimizerNote()}`,
       lead,
     };
   }
@@ -690,10 +690,10 @@ function sampleVerdict(
   const rewriting =
     sent !== null && sent.counted
       ? sent.saved < 0
-        ? `${site}${site ? "this server's" : "This server's"} optimized responses were sent ${formatBytes(-sent.saved)} larger than their originals ${moduleSince}.`
+        ? `${site}${site ? "the module's" : "The module's"} optimized responses were sent ${formatBytes(-sent.saved)} larger than their originals ${moduleSince}.`
         : sent.saved === 0
-          ? `${site}${site ? "nothing" : "Nothing"} saved in delivery by this server ${moduleSince}.`
-          : `${site}${formatBytes(sent.saved)} saved in delivery by this server ${moduleSince}.`
+          ? `${site}${site ? "nothing" : "Nothing"} saved by the module ${moduleSince}.`
+          : `${site}${formatBytes(sent.saved)} saved by the module ${moduleSince}.`
       : saved === null
       ? `${site}${site ? "no" : "No"} rewrite savings are reported ${moduleSince}.`
       : saved === 0
@@ -703,7 +703,7 @@ function sampleVerdict(
 
   if (!optimizerFigures) return working(`${rewriting}${optimizerNote()}`);
   if (optimizer.warming) {
-    return working(`${rewriting} Optimizer restarted ${optimizer.ago}; its figures are not meaningful yet.`);
+    return working(`${rewriting} Optimizer restarted ${optimizer.ago}; too early for its figures.`);
   }
   // The optimizer's own count: full answers whose saving it could measure. The
   // module counts more (SERVED_COUNTS_RELATION), so whose count it is is said.
@@ -717,29 +717,29 @@ function sampleVerdict(
     : serves.saved > 0
       ? `The optimizer counted ${responses} served from its cache, ${formatBytes(serves.saved)} saved ${optimizerSince}.`
       : `The optimizer counted ${responses} served from its cache ${optimizerSince}.`;
-  const webServer = module.warming ? ` Web server restarted ${module.ago}; the module's figures are not meaningful yet.` : "";
+  const webServer = module.warming ? ` Web server restarted ${module.ago}; too early for the module's figures.` : "";
   return working(`${served}${webServer}`);
 }
 
-/** The share of requests the optimizer's cache answered, below which the tile says how to read it. */
+/** The share of requests the optimizer cache answered, below which the tile says how to read it. */
 export const LOW_SERVE_SHARE_PERCENT = 10;
 
 /**
- * How to read a low share of serves from the optimizer's cache, once the
+ * How to read a low share of serves from the optimizer cache, once the
  * counters are past their warm-up; null when the share needs no comment or
  * is not known. Over all in-place requests a low share is ordinary (pages
- * are requests too, and the optimizer's cache answers CSS, JavaScript and
+ * are requests too, and the optimizer cache answers CSS, JavaScript and
  * images); over the cacheable requests alone it is worth a look.
  */
 export function serveShareJudgement(rate: OptimizedCopyHitRate | null, warming: boolean): string | null {
   if (rate === null || rate.percent === null || warming || rate.percent >= LOW_SERVE_SHARE_PERCENT) return null;
   return rate.mode === "all-in-place"
-    ? "Normal when most requests are pages: the optimizer's cache answers CSS, JavaScript and images."
+    ? "Normal when most requests are pages: the optimizer cache answers CSS, JavaScript and images."
     : "A low share for CSS, JavaScript and images; Savings shows what was not served from the cache.";
 }
 
 /**
- * Why the module's count of serves from the optimizer's cache is higher
+ * Why the module's count of serves from the optimizer cache is higher
  * than the optimizer's own (the verdict's): the module also counts its
  * answers to conditional requests, and serves whose saving is not known.
  */
@@ -748,7 +748,7 @@ export const SERVED_COUNTS_RELATION =
 
 /** The one line that relates the two savings figures, which are never added up. */
 export const SAVINGS_RELATION =
-  "Separate from this server's figure: these are responses served from the optimizer's cache.";
+  "Separate from the module's figure: these are responses served from the optimizer cache.";
 
 /** The colour of the strip's rule and dot: "neutral" has none. */
 export type VerdictLevel = "ok" | "info" | "warning" | "error" | "neutral";
