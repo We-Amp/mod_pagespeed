@@ -39,8 +39,8 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# EVERY .cc and .h in the port, for the pin that asserts the port does not
-# read the WebBotAuth* options yet
+# EVERY .cc and .h in the port, for the pin that asserts the port reads the
+# WebBotAuth* options only through its Web Bot Auth adapter
 # (test/pagespeed/system/webbotauth_options_inert_pin_test.cc).
 filegroup(
     name = "apache_port_sources",
@@ -114,6 +114,7 @@ cc_library(
         "apache_slurp.cc",
         "apache_static_asset_path.cc",
         "apache_thread_system.cc",
+        "apache_webbotauth.cc",
         "apache_writer.cc",
         "apr_timer.cc",
         "header_util.cc",
@@ -140,6 +141,7 @@ cc_library(
         "apache_server_context.h",
         "apache_static_asset_path.h",
         "apache_thread_system.h",
+        "apache_webbotauth.h",
         "apache_writer.h",
         "apr_timer.h",
         "header_util.h",
@@ -191,6 +193,11 @@ cc_library(
         "//pagespeed/system:optimization_thread_policy",
         "//pagespeed/system:serve_host_names",
         "//pagespeed/system:site_cache_fragment",
+        # Web Bot Auth: the shared service and the verifier's verdicts
+        # (apache_webbotauth.cc).
+        "//pagespeed/kernel/webbotauth:webbotauth_core",
+        "//pagespeed/kernel/webbotauth:webbotauth_counter",
+        "//pagespeed/system:webbotauth_service",
         # @aprutil supplies the bucket-brigade glue (apr_brigade_create in
         # instaweb_context.cc) and the httpd util_filter API; it is no longer
         # for memcached. Declared here because apache_apr no longer pulls it.

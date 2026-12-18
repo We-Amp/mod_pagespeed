@@ -35,6 +35,7 @@
 #include "net/instaweb/rewriter/public/server_context.h"
 #include "net/instaweb/util/public/property_cache.h"
 #include "pagespeed/apache/apache_server_context.h"
+#include "pagespeed/apache/apache_webbotauth.h"
 #include "pagespeed/apache/header_util.h"
 #include "pagespeed/apache/instaweb_handler.h"
 #include "pagespeed/apache/mod_instaweb.h"
@@ -205,6 +206,9 @@ InstawebContext::InstawebContext(
 
   // Make the entire request headers available to filters.
   rewrite_driver_->SetRequestHeaders(*request_headers_.get());
+  // After SetRequestHeaders, which would discard it.
+  ApacheApplyWebBotAuthVerdict(request, server_context_->global_config(),
+                               rewrite_driver_);
 
   response_headers_ = std::make_unique<ResponseHeaders>(
       rewrite_driver_->options()->ComputeHttpOptions());

@@ -49,6 +49,7 @@
 #include "pagespeed/apache/apache_rewrite_driver_factory.h"
 #include "pagespeed/apache/apache_server_context.h"
 #include "pagespeed/apache/apache_static_asset_path.h"
+#include "pagespeed/apache/apache_webbotauth.h"
 #include "pagespeed/apache/apache_writer.h"
 #include "pagespeed/apache/apr_timer.h"
 #include "pagespeed/apache/header_util.h"
@@ -80,6 +81,7 @@
 #include "pagespeed/system/ipro_recorder.h"
 #include "pagespeed/system/serve_host_names.h"
 #include "pagespeed/system/site_cache_fragment.h"
+#include "pagespeed/system/webbotauth_service.h"
 #include "util_filter.h"
 
 namespace net_instaweb {
@@ -248,6 +250,9 @@ ApacheFetch* InstawebHandler::MakeFetch(const GoogleString& url, bool buffered,
                            request_headers, request_context_, options_,
                            server_context_->message_handler());
   fetch_->set_buffered(buffered || options_->force_buffering());
+  // The fetch set the driver's request headers, which would discard it.
+  ApacheApplyWebBotAuthVerdict(request_, server_context_->global_config(),
+                               rewrite_driver_);
   return fetch_;
 }
 
@@ -2014,6 +2019,21 @@ apr_status_t InstawebHandler::instaweb_handler_impl(request_rec* request) {
       if (!gurl.IsWebValid()) {
         ap_log_rerror(APLOG_MARK, APLOG_DEBUG, APR_SUCCESS, request,
                       "Ignoring invalid URL: %s", gurl.spec_c_str());
+      } else if (WebBotAuthService::CounterEndpointOn(
+                     global_config->web_bot_auth_public_counter()) &&
+                 request->main == nullptr && request->method_number == M_GET &&
+                 gurl.PathSansQuery() == WebBotAuthService::kCounterPath) {
+        // The opt-in Web Bot Auth counter (GET and HEAD; httpd sends no body
+        // for a HEAD). Hidden, it is left to httpd and answered as any
+        // missing file is.
+        ResponseHeaders response_headers(global_config->ComputeHttpOptions());
+        GoogleString body;
+        if (ApacheWebBotAuthCounterResponse(
+                request, global_config, server_context->web_bot_auth_service(),
+                AprTimer().NowMs(), &response_headers, &body)) {
+          send_out_headers_and_body(request, response_headers, body);
+          ret = APACHE_OK;
+        }
       } else if (IsBeaconUrl(global_config->beacon_url(), gurl)) {
         ret = instaweb_beacon_handler(request, server_context);
         // For the beacon accept any method; for all others only allow GETs.

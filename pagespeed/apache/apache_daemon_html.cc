@@ -16,6 +16,7 @@
 #include "pagespeed/apache/apache_config.h"
 #include "pagespeed/apache/apache_rewrite_driver_factory.h"
 #include "pagespeed/apache/apache_server_context.h"
+#include "pagespeed/apache/apache_webbotauth.h"
 #include "pagespeed/apache/instaweb_context.h"
 #include "pagespeed/apache/mod_instaweb.h"
 #include "pagespeed/kernel/base/statistics.h"
@@ -394,8 +395,16 @@ DaemonHtmlAgentClassSlot* AgentClassSlot(request_rec* r) {
   if (memory == nullptr) return nullptr;
   // Trivially destructible: the pool's own release frees it.
   DaemonHtmlAgentClassSlot* slot = new (memory) DaemonHtmlAgentClassSlot();
+  // The Web Bot Auth verdict the post_read_request hook stored for the
+  // client request (apache_webbotauth.h); none when Web Bot Auth is off.
+  ApacheServerContext* context =
+      client->server == nullptr
+          ? nullptr
+          : InstawebContext::ServerContextFromServerRec(client->server);
   slot->Resolve(user_agent == nullptr ? "" : user_agent,
-                DaemonHtmlAgentSignature::kNone);
+                ApacheWebBotAuthAgentSignature(
+                    client, context != nullptr &&
+                                context->web_bot_auth_service() != nullptr));
   apr_pool_userdata_setn(slot, kAgentClassKey, apr_pool_cleanup_null, pool);
   return slot;
 }

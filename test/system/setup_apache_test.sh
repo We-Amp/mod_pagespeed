@@ -2902,6 +2902,61 @@ EOF
     provide_fixture strip_echo
 }
 
+# Lane fixture "webbotauth": Web Bot Auth on Apache
+# (system/test_webbotauth_apache.py). webbotauth.example.com verifies
+# signatures against a local key file and sends the verdict back from
+# X_VERIFIED_BOT, and serves the counter endpoint in public mode;
+# webbotauth-bd.example.com adds WebBotAuthBotDetection instead;
+# webbotauth-off.example.com is the same without Web Bot Auth. All three
+# inject the instrumentation beacon. The key file holds the public halves of
+# the two fixed test keys the test signs with: test-key-1 (a verified bot)
+# and unreg-kid (in no verified-bot entry).
+configure_webbotauth_vhosts() {
+    log_info "Configuring the Web Bot Auth vhosts on port $APACHE_SECONDARY_PORT..."
+    sudo mkdir -p /var/www/html/webbotauth
+    printf '<html><head><title>w</title></head><body>probe</body></html>\n' \
+        | sudo tee /var/www/html/webbotauth/page.html > /dev/null
+    local keys="$APACHE_CONF_DIR/pagespeed-test-webbotauth-keys.json"
+    printf '%s\n' '{"keys":[{"kty":"OKP","crv":"Ed25519","kid":"test-key-1","x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"},{"kty":"OKP","crv":"Ed25519","kid":"unreg-kid","x":"A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg"}]}' \
+        | sudo tee "$keys" > /dev/null
+    sudo chmod 644 "$keys"
+    local conf="$APACHE_CONF_DIR/sites-available/pagespeed-test-webbotauth.conf"
+    local host wba
+    for host in webbotauth webbotauth-bd webbotauth-off; do
+        wba="  ModPagespeedWebBotAuth on
+  ModPagespeedWebBotAuthTelemetry on
+  ModPagespeedWebBotAuthKeyDirectoryFile \"$keys\"
+  ModPagespeedWebBotAuthVerifiedBots \"test-key-1=testbot\""
+        case "$host" in
+            webbotauth) wba="$wba
+  ModPagespeedWebBotAuthPublicCounter public" ;;
+            webbotauth-bd) wba="$wba
+  ModPagespeedWebBotAuthBotDetection on" ;;
+            webbotauth-off) wba="" ;;
+        esac
+        cat << EOF
+<VirtualHost *:$APACHE_SECONDARY_PORT>
+  ServerName $host.example.com
+  DocumentRoot "/var/www/html"
+  ModPagespeed on
+  ModPagespeedFileCachePath "/var/cache/mod_pagespeed"
+  ModPagespeedRewriteLevel PassThrough
+  ModPagespeedEnableFilters add_instrumentation
+$wba
+  Header always set X-Verified-Bot "%{X_VERIFIED_BOT}e" env=X_VERIFIED_BOT
+  <Directory "/var/www/html/webbotauth">
+    RewriteEngine on
+    RewriteRule ^redirect\.html\$ page.html [L]
+    ErrorDocument 404 /webbotauth/page.html
+  </Directory>
+</VirtualHost>
+
+EOF
+    done | sudo tee "$conf" > /dev/null
+    sudo a2ensite pagespeed-test-webbotauth 2>/dev/null || true
+    provide_fixture webbotauth
+}
+
 # Lane fixture "daemon_html_conformance": the state the provider writes each
 # row's virtual host into (document root, file cache, password file, the
 # access log it settles on, the Lua filters the third-party-filter knobs use),
@@ -3417,6 +3472,7 @@ EOF
     configure_remote_config_vhosts
     configure_site_identity_vhosts
     configure_strip_tags_vhosts
+    configure_webbotauth_vhosts
 
     # Enable required modules (including ssl for HTTPS)
     # reqtimeout is explicit so test_zerocopy_serve.py always exercises

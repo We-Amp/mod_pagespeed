@@ -156,6 +156,13 @@ KNOWN_LANE_FIXTURES = frozenset({
     # starts on PAGESPEED_STRIP_ECHO_PORT, and /strip_tags/plain.txt in their
     # document root (system/test_module_entity_tags.py)
     "strip_echo",
+    # webbotauth.example.com (Web Bot Auth on, a local key file, the verdict
+    # sent back as X-Verified-Bot, the public counter endpoint),
+    # webbotauth-bd.example.com (plus
+    # WebBotAuthBotDetection) and webbotauth-off.example.com, each with the
+    # instrumentation beacon and an internal redirect under /webbotauth/
+    # (system/test_webbotauth_apache.py)
+    "webbotauth",
     # the self-fetch-access.example.com virtual host on
     # PAGESPEED_SELF_FETCH_ACCESS_PORT: a location under
     # install/mod_pagespeed_test/self_fetch_access/ open to local clients only

@@ -2,14 +2,16 @@
 // Copyright (c) 2026 We-Amp B.V.
 
 // The WebBotAuth* options are shared system options, parsed on every port,
-// but only nginx acts on them so far. On Apache, IIS and Envoy they must stay
-// inert: no source in those ports reads them or uses the Web Bot Auth
+// but only nginx and Apache act on them so far. On IIS and Envoy they must
+// stay inert: no source in those ports reads them or uses the Web Bot Auth
 // service, and their factories keep the default SupportsWebBotAuth() of
 // false, so SystemRewriteDriverFactory logs the "not active on this server
 // type" notice instead. The shared code in pagespeed/system reads them only
 // where it defines them, logs that notice, or builds the service, and builds
-// the service only for a factory that SupportsWebBotAuth(). nginx, the one
-// port that verifies signatures, must report true.
+// the service only for a factory that SupportsWebBotAuth(). nginx and
+// Apache, the ports that verify signatures, must report true; Apache reads
+// the options only in its adapter and where it hands the adapter the
+// service.
 //
 // Neither httpd nor the IIS runtime can be linked into a unit test, so this
 // reads the sources as text, the same idiom as the other source pins
@@ -140,9 +142,44 @@ const std::regex& ServiceConstruction() {
   return *pattern;
 }
 
-TEST(WebBotAuthOptionsInertPinTest, ApacheDoesNotReadTheOptions) {
-  EXPECT_GT(ExpectNoReaderIn("pagespeed/apache"), 20)
+// Apache reads the options and uses the service only in its adapter and in
+// the places that hand the adapter the service or the verdict.
+TEST(WebBotAuthOptionsInertPinTest, ApacheReadsThemInItsAdapterOnly) {
+  const char* const kAllowed[] = {
+      "apache_webbotauth.h",
+      "apache_webbotauth.cc",
+      "apache_rewrite_driver_factory.h",
+      "apache_rewrite_driver_factory.cc",
+      "apache_daemon_html.cc",
+      "mod_instaweb.cc",
+      "instaweb_handler.cc",
+  };
+  const int scanned = ForEachSource(
+      "pagespeed/apache",
+      [&kAllowed](const GoogleString& path, const GoogleString& source) {
+        const GoogleString base = BaseName(path);
+        for (const char* allowed : kAllowed) {
+          if (base == allowed) return;
+        }
+        for (const char* reader : kWebBotAuthReaders) {
+          EXPECT_EQ(GoogleString::npos, source.find(reader))
+              << path << " mentions " << reader
+              << ": Apache acts on the WebBotAuth* options only through "
+                 "apache_webbotauth.h. Update this pin with the change.";
+        }
+      });
+  EXPECT_GT(scanned, 20)
       << "too few Apache sources scanned; is the data dependency missing?";
+}
+
+TEST(WebBotAuthOptionsInertPinTest, ApacheReportsSupport) {
+  const GoogleString source =
+      ReadSource("pagespeed/apache/apache_rewrite_driver_factory.h");
+  EXPECT_NE(GoogleString::npos,
+            Stripped(source).find(
+                "boolSupportsWebBotAuth()constoverride{returntrue;}"))
+      << "Apache verifies Web Bot Auth signatures and must not log the "
+         "inert-options notice";
 }
 
 TEST(WebBotAuthOptionsInertPinTest, IisDoesNotReadTheOptions) {

@@ -666,10 +666,8 @@ TEST_F(ApacheConfigTest, Auth) {
 }
 
 // Apache accepts every WebBotAuth* option (ModPagespeedWebBotAuth on, ...)
-// and stores it, but does not act on it yet: no Apache source reads them
-// (test/pagespeed/system/webbotauth_options_inert_pin_test.cc), and the
-// factory logs a notice instead.
-TEST_F(ApacheConfigTest, WebBotAuthOptionsParseButAreInert) {
+// and stores it.
+TEST_F(ApacheConfigTest, WebBotAuthOptionsParse) {
   // name, value: every WebBotAuth* option, set to a value other than its
   // default.
   const char* const kWebBotAuthOptions[][2] = {

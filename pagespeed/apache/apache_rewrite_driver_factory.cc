@@ -47,6 +47,7 @@
 #include "pagespeed/system/curl_url_async_fetcher.h"
 #include "pagespeed/system/optimization_thread_policy.h"
 #include "pagespeed/system/system_rewrite_options.h"
+#include "pagespeed/system/webbotauth_service.h"
 
 namespace net_instaweb {
 
@@ -289,6 +290,7 @@ void ApacheRewriteDriverFactory::InitStats(Statistics* statistics) {
   // Init Apache-specific stats.
   CurlUrlAsyncFetcher::InitStats(statistics);
   ApacheServerContext::InitStats(statistics);
+  WebBotAuthService::InitStats(statistics);
 }
 
 void ApacheRewriteDriverFactory::Terminate() {
