@@ -116,9 +116,9 @@ describe("deliveredFamilies", () => {
     });
   });
 
-  it("a real saving under half a percent reads <1%, and no change reads same size", () => {
+  it("a real saving under 1% reads under 1%, and no change reads same size", () => {
     const tiny = deliveredFamily({ image_served_original_bytes: 100_000, image_served_optimized_bytes: 99_900 }, "module");
-    expect(smallerText(tiny.rows[2])).toBe("<1% smaller");
+    expect(smallerText(tiny.rows[2])).toBe("under 1% smaller");
     const same = deliveredFamily({ image_served_original_bytes: 500, image_served_optimized_bytes: 500 }, "module");
     expect(same.rows[2]).toMatchObject({ saved: 0, direction: "same", counted: true });
     expect(smallerText(same.rows[2])).toBe("same size");
@@ -126,7 +126,7 @@ describe("deliveredFamilies", () => {
 
   it("never reads 100% smaller while bytes were sent", () => {
     const nearly = deliveredFamily({ image_served_original_bytes: 1_000_000, image_served_optimized_bytes: 1_200 }, "module");
-    expect(smallerText(nearly.rows[2])).toBe("more than 99% smaller");
+    expect(smallerText(nearly.rows[2])).toBe("over 99% smaller");
     expect(smallerText(nearly.rows[2])).not.toContain("100%");
     const below = deliveredFamily({ image_served_original_bytes: 1_000_000, image_served_optimized_bytes: 10_000 }, "module");
     expect(smallerText(below.rows[2])).toBe("99% smaller");

@@ -181,7 +181,7 @@ test.describe("Connection", () => {
     const age = Number(/updated (\d+) s ago/.exec((await stamp.textContent()) ?? "")?.[1]);
     expect(age).toBeGreaterThanOrEqual(20);
 
-    await expect(health).toHaveText(/^Status unknown\. Last answer \d/);
+    await expect(health).toHaveText(/^Status unknown\. The web server has not answered since \d/);
     // The banner and the verdict say it; no third notice repeats it above the tiles.
     await expect(page.locator("main .refresh-notice")).toHaveCount(0);
     // No figure from before the outage, and no findings count either.
@@ -191,10 +191,10 @@ test.describe("Connection", () => {
     expect(await borderColour()).not.toBe(verdictBorder);
     expect(await stripDotColour()).not.toBe(green);
     // The value stays the state word; that it is the last known state is a line of context.
-    await expect(optimizer.locator(".stat-tile-value")).toHaveText("Running");
+    await expect(optimizer.locator(".metric-value")).toHaveText("Running");
     await expect(optimizer).toHaveText(/^Running\s*Last known state$/);
     await expect(page.getByTestId("optimizer-last-known")).toHaveText("Last known state");
-    expect((await optimizer.locator(".stat-tile-value").boundingBox())!.height, "the state word is one line").toBeLessThan(45);
+    expect((await optimizer.locator(".metric-value").boundingBox())!.height, "the state word is one line").toBeLessThan(45);
     await expect(dot).not.toHaveClass(/status-dot-ok|status-dot-warning/);
     expect(await dotColour()).not.toBe(green);
     // The last figures stay on screen.
@@ -216,7 +216,7 @@ test.describe("Connection", () => {
     await mockAdmin(page, "pagespeed_admin", F.allReplies(), { down: () => true });
     await openConsole(page, "pagespeed_admin");
     await expect(page.getByTestId("connection-banner")).toBeVisible();
-    await expect(page.getByTestId("health-summary")).toHaveText("Status unknown. The server has not answered.");
+    await expect(page.getByTestId("health-summary")).toHaveText("Status unknown. The web server has not answered.");
     await expect(page.getByTestId("page-updated")).toHaveText("not updated yet");
   });
 
@@ -240,8 +240,8 @@ test.describe("Connection", () => {
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
     await expect(page.getByTestId("connection-banner")).toBeVisible();
     // The server did answer before it went down, so the line carries that time.
-    await expect(health).toHaveText(/^Status unknown\. Last answer \d/);
-    await expect(health).not.toContainText("has not answered");
+    await expect(health).toHaveText(/^Status unknown\. The web server has not answered since \d/);
+    await expect(health).not.toHaveText("Status unknown. The web server has not answered.");
     await expect(page.getByTestId("page-updated")).toHaveText("not updated yet");
   });
 

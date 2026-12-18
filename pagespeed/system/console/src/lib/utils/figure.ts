@@ -28,7 +28,7 @@ export interface Ratio {
   whole: number;
   /** part / whole as 0..100; null when the whole is 0 (nothing to divide by). */
   percent: number | null;
-  /** What the whole counts: "requests for CSS, JavaScript and images". */
+  /** What the whole counts: "CSS, JavaScript and image requests". */
   base: string;
   window: string;
   source: FigureSource;

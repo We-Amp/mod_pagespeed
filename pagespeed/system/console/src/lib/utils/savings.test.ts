@@ -225,7 +225,7 @@ describe("optimizedCopyHitRate", () => {
 
 describe("servedOptimizedText", () => {
   it("says what the share is a share of, for both counter sets", () => {
-    expect(servedOptimizedText("optimizable").of).toBe("requests for CSS, JavaScript and images");
+    expect(servedOptimizedText("optimizable").of).toBe("CSS, JavaScript and image requests");
     expect(servedOptimizedText("all-in-place").of).toBe("requests of every type");
   });
 

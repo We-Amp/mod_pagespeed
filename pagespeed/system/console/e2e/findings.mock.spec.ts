@@ -156,10 +156,10 @@ test.describe("Overview findings", () => {
     });
     await expect(page.getByTestId("alert-recent-warnings")).toHaveCount(1);
     await expect(page.getByTestId("alert-volume-not-opened")).toHaveCount(0);
-    await expect(page.getByTestId("findings-summary")).toHaveText("No findings · 1 note · 1 warning in the last 15 min");
+    await expect(page.getByTestId("findings-summary")).toHaveText("Nothing needs action · 1 note · 1 warning in the last 15 min");
   });
 
-  test("a log that cannot be read is never \"No findings\"", async ({ page }) => {
+  test("a log that cannot be read is never \"Nothing needs action\"", async ({ page }) => {
     await open(page, { message_history: { status: 500, body: { success: false, error: "internal" } } });
     await expect(page.getByTestId("findings-summary")).toHaveText("Findings unavailable: the module log could not be read");
     // The strip's colour is the verdict's; the findings clause says in words that it has no findings to show.
@@ -172,7 +172,7 @@ test.describe("Overview findings", () => {
     await open(page, { message_history: F.messageGroups([aclRow()]) });
     await page.getByRole("button", { name: "Acknowledge Admin console reachable from the network" }).click();
     await expect(page.getByTestId("alert-admin-exposed")).toHaveCount(0);
-    await expect(page.getByTestId("findings-summary")).toHaveText("No findings · 1 acknowledged");
+    await expect(page.getByTestId("findings-summary")).toHaveText("Nothing needs action · 1 acknowledged");
     const group = page.getByTestId("findings-acknowledged");
     await expect(group).toBeVisible();
     await group.locator("summary").click();
@@ -218,7 +218,7 @@ test.describe("Overview findings", () => {
       "×12 Slow origin response for URL",
       "×2 Fetch of URL failed",
     ]);
-    await expect(page.getByTestId("findings-summary")).toHaveText("No findings · 1 note · 14 warnings and errors in the last 15 min");
+    await expect(page.getByTestId("findings-summary")).toHaveText("Nothing needs action · 1 note · 14 warnings and errors in the last 15 min");
     // A note: in the closed Notes list, under the findings.
     await expect(finding).toBeHidden();
     await page.getByTestId("notes-list").locator(":scope > summary").click();
@@ -268,11 +268,11 @@ test.describe("Overview findings", () => {
         { level: "warning", template: "Slow origin response for URL", count: 30, recent: 15, last_ms: now - 60_000 },
       ]),
     });
-    await expect(page.getByTestId("findings-summary")).toHaveText("No findings · 1 note · 15 warnings in the last 15 min");
+    await expect(page.getByTestId("findings-summary")).toHaveText("Nothing needs action · 1 note · 15 warnings in the last 15 min");
     await page.getByTestId("notes-list").locator(":scope > summary").click();
     await page.getByRole("button", { name: "Acknowledge Warnings in the log" }).click();
     await expect(page.getByTestId("findings-summary")).toHaveText(
-      "No findings · 15 warnings in the last 15 min · 1 acknowledged",
+      "Nothing needs action · 15 warnings in the last 15 min · 1 acknowledged",
     );
   });
 
@@ -282,7 +282,7 @@ test.describe("Overview findings", () => {
       stats_json: () => withBody(F.STATS_GLOBAL, { variables: { ...vars, process_start_ms: Date.now() - 3 * 3_600_000 } }),
       "v1/daemon/stats": () => withBody(F.DAEMON_STATS, { started_at_ms: Date.now() - 2 * 3_600_000 }),
     });
-    await expect(page.getByTestId("findings-summary")).toHaveText("No findings");
+    await expect(page.getByTestId("findings-summary")).toHaveText("Nothing needs action");
     // Each source's time base is stated once, in its tile, in the sentence's words.
     await expect(page.getByTestId("since-module")).toHaveText("since the web server started 3 h ago");
     await expect(page.getByTestId("since-optimizer")).toHaveText("since the optimizer started 2 h ago");
@@ -303,14 +303,14 @@ test.describe("Overview findings", () => {
     const recovered = page.getByTestId("alert-daemon-recovered");
     await expect(recovered).toContainText("did not answer at", { timeout: 12_000 });
     await expect(page.getByTestId("alert-daemon-unreachable")).toHaveCount(0);
-    await expect(page.getByTestId("findings-summary")).toHaveText("No findings · 1 note");
+    await expect(page.getByTestId("findings-summary")).toHaveText("Nothing needs action · 1 note");
   });
 
   test("a recently started optimizer is an info finding, not an action", async ({ page }) => {
     await open(page, { "v1/daemon/stats": () => withBody(F.DAEMON_STATS, { started_at_ms: Date.now() - 120_000 }) });
     const finding = page.getByTestId("alert-optimizer-restarted");
     await expect(finding).toContainText("The optimizer started 2 min ago");
-    await expect(page.getByTestId("findings-summary")).toHaveText("No findings · 1 note");
+    await expect(page.getByTestId("findings-summary")).toHaveText("Nothing needs action · 1 note");
     await expect(page.getByTestId("notes-list").locator(":scope > summary")).toHaveText("Notes (1)");
     await page.getByTestId("notes-list").locator(":scope > summary").click();
     await expect(finding.locator(".level-badge-info")).toHaveText("Note");
@@ -334,10 +334,10 @@ test.describe("Overview findings", () => {
       ]),
     });
     await expect(page.getByTestId("public-intro")).toBeVisible();
-    await expect(page.getByTestId("findings-summary")).toHaveText("No findings");
+    await expect(page.getByTestId("findings-summary")).toHaveText("Nothing needs action");
     await expect(page.getByTestId("alert-admin-public")).toHaveCount(0);
     await page.getByTestId("public-intro-hide").click();
-    await expect(page.getByTestId("findings-summary")).toHaveText("No findings · 1 note");
+    await expect(page.getByTestId("findings-summary")).toHaveText("Nothing needs action · 1 note");
     await page.getByTestId("notes-list").locator(":scope > summary").click();
     const note = page.getByTestId("alert-admin-public");
     await expect(note).toContainText("PublicAdminAccess is on, so anyone who can reach this address can open the console.");

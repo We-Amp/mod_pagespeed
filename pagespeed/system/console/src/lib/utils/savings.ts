@@ -216,7 +216,7 @@ export function optimizedCopyHitRate(vars: Record<string, unknown>): OptimizedCo
 
 /** The words around a "Served optimized" figure: what it is a share of, and the caveat behind it. */
 export interface ServedOptimizedText {
-  /** What the total counts, after "of N": "requests for CSS, JavaScript and images". */
+  /** What the total counts, after "of N": "CSS, JavaScript and image requests". */
   of: string;
   /** The longer explanation, for a tooltip; it keeps the conditional / HEAD caveat. */
   tooltip: string;
@@ -230,7 +230,7 @@ export interface ServedOptimizedText {
 export function servedOptimizedText(mode: OptimizedCopyHitRate["mode"]): ServedOptimizedText {
   return mode === "optimizable"
     ? {
-        of: "requests for CSS, JavaScript and images",
+        of: "CSS, JavaScript and image requests",
         tooltip:
           "Requests for CSS, JavaScript and images that were answered with an optimized copy from the optimizer's cache. " +
           "Conditional and HEAD requests count as served.",

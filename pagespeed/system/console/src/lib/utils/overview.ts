@@ -16,10 +16,11 @@ import { TERMS, capitalize } from "$lib/data/terms";
 import { PER_HOST_STATISTICS_OFF, type ConfigScope } from "$lib/utils/config-scope";
 import { errorCode, NO_OPTIMIZER_CONFIGURED, OPTIMIZER_NOT_ANSWERING } from "$lib/utils/daemon";
 import { MESSAGE_WINDOW_MS, MESSAGE_WINDOW_SECONDS, toMessageDigest, type MessageDigest } from "$lib/utils/message-groups";
-import { formatBytes, formatClock, formatCount, formatRelative } from "$lib/utils/format";
-import type { OptimizedCopyHitRate } from "$lib/utils/savings";
+import { formatBytes, formatClock, formatCount, formatRelative, formatSignedBytes } from "$lib/utils/format";
+import { ratioOf, type Ratio } from "$lib/utils/figure";
+import { servedOptimizedText, type OptimizedCopyHitRate } from "$lib/utils/savings";
 import { leadSavings, serveSavingsView, type ServeSavingsTotal } from "$lib/utils/serve-savings";
-import { deliveredFamily, type DeliveredFigure } from "$lib/utils/delivered";
+import { deliveredFamily, smallerText, type DeliveredFigure } from "$lib/utils/delivered";
 import { sinceLabel } from "$lib/utils/since";
 
 export type Fetched<T> = { ok: true; data: T } | { ok: false; error: Error };
@@ -204,6 +205,13 @@ export interface ModuleSummary {
    * does not count them; `counted` is false until one was sent.
    */
   delivered: DeliveredFigure | null;
+  /**
+   * What responses answered from the optimizer's cache saved in delivery,
+   * counted by the module on the same time base. Never added to `delivered`:
+   * a request is answered by one of the two. Null from a module that does not
+   * count them.
+   */
+  cacheDelivered: DeliveredFigure | null;
   originalBytes: number | null;
   savedPercent: number | null;
   servedByOptimizer: number | null;
@@ -274,11 +282,13 @@ export function moduleSummary(vars: Record<string, number>): ModuleSummary {
       ? Math.min(100, Math.round((bytesSaved / original) * 100))
       : null;
   const sent = deliveredFamily(vars, "module");
+  const fromCache = deliveredFamily(vars, "optimizer-cache");
   return {
     // An optimized response sent is traffic, also when nothing was optimized anew.
-    active: ACTIVITY.some((name) => (vars[name] ?? 0) > 0) || sent.total.counted,
+    active: ACTIVITY.some((name) => (vars[name] ?? 0) > 0) || sent.total.counted || fromCache.total.counted,
     bytesSaved,
     delivered: sent.reported ? sent.total : null,
+    cacheDelivered: fromCache.reported ? fromCache.total : null,
     originalBytes: original,
     savedPercent,
     servedByOptimizer: sumOf(vars, ["ipro_daemon_served"]),
@@ -386,8 +396,8 @@ export function unknownHealth(
   return {
     text:
       lastAnsweredAt === null
-        ? "Status unknown. The server has not answered"
-        : `Status unknown. Last answer ${timeText(lastAnsweredAt)}`,
+        ? "Status unknown. The web server has not answered"
+        : `Status unknown. The web server has not answered since ${timeText(lastAnsweredAt)}`,
     level: "unknown",
   };
 }
@@ -436,20 +446,19 @@ export function overviewScopeLine(isGlobal: boolean, cfg: ConfigScope | null, le
 
 /**
  * The verdict: the one sentence the overview opens with. It states the state
- * in a word and backs it with the figures of the sources that have one, each
- * with the scope and the time base of its own source:
+ * in a word and backs it with one figure sentence: what visitors received,
+ * from the module's delivered counters, since the web server started. Those
+ * are two figures that are never added up (one is sized before compression,
+ * the other after; see delivered.ts): what the module's own rewriting saved,
+ * led by its percentage, and what responses from the optimizer's cache
+ * saved. A request is answered by one of the two. Where the module does not
+ * count delivered sizes, the sentence falls back to the optimizer's own
+ * figure (whole server, since the optimizer started), then to rewrite-time
+ * savings, each named as such.
  *
- *  - the module's rewrite savings cover the console's scope (this site on a
- *    per-host console) since the web server started;
- *  - the optimizer's figures cover the whole server since the optimizer
- *    started, so a per-host console names the optimizer's state and never
- *    states its figures as this site's.
- *
- * A source that started less than WARMUP_MS ago is warming up: its figures
- * are left out and the sentence says so, for that source only. A number from
- * a failed read is never stated. The two savings figures are measured on
- * different bases and are never added up; `lead` names the one the page
- * leads with.
+ * While the web server started less than WARMUP_MS ago the sentence says
+ * when percentages show. A number from a failed read is never stated;
+ * `lead` names the figure the page leads with.
  */
 export type VerdictState = "working" | "warming" | "idle" | "attention" | "unknown";
 
@@ -466,7 +475,12 @@ export interface VerdictFinding {
   degraded?: boolean;
 }
 
-export type LeadFigure = "optimizer" | "module";
+/**
+ * The figure the page leads with: what visitors received ("delivered"), or,
+ * where the module does not count it, the optimizer's own figure or the
+ * module's rewrite-time savings.
+ */
+export type LeadFigure = "delivered" | "optimizer" | "module";
 
 /** What the optimizer's statistics say it served: responses from its cache and the transfer bytes saved on them. */
 export interface OptimizerServes {
@@ -505,14 +519,14 @@ export interface VerdictInput {
   staleFiguresAt?: number | null;
   optimizer: {
     availability: DaemonAvailability;
-    /** The optimizer's own state word ("Running", "Status: degraded"); used when it answers. */
-    stateWord: string;
+    /** The optimizer's own figure; stated only on the whole-server console. */
     serves: OptimizerServes | null;
     startMs: number | null;
     /**
      * A per-host console: the optimizer's serves for this site, from its
      * per-host figures (which do not split compression from optimization).
-     * Null or absent when it reports none for the site.
+     * Null or absent when it reports none for the site. Stated only where
+     * the module does not count delivered sizes.
      */
     site?: { host: string; saved: number; hits: number } | null;
   };
@@ -636,93 +650,114 @@ function sampleVerdict(
   const module = timeBase("module", input.module.startMs, input.at);
   const optimizer = timeBase("optimizer", input.optimizer.startMs, input.at);
   const answers = availability === "ok";
-  const moduleSince = module.text;
-  const optimizerSince = optimizer.text;
-  // The optimizer's figures are a source of the sentence on the whole-server console only.
-  const optimizerFigures = input.wholeServer && answers && serves !== null;
-  const lead: LeadFigure | null = optimizerFigures ? "optimizer" : summary.active && summary.bytesSaved !== null ? "module" : null;
+  // An optimizer that does not answer is said in every state but unknown.
+  const optimizerNote = availability === "unreachable" ? " The optimizer is not answering." : "";
 
-  // What a per-host console says about the optimizer: its state, never its figures.
-  const optimizerState = (): string => {
-    if (availability === "unreachable") return " Optimizer (whole server): not answering.";
-    if (!answers) return "";
-    const state = input.optimizer.stateWord === "Running" ? "running" : input.optimizer.stateWord;
-    const restarted = optimizer.warming && optimizer.ago !== null ? `, restarted ${optimizer.ago}` : "";
-    return ` Optimizer (whole server): ${state}${restarted}.`;
-  };
-  // A per-host console names what the optimizer's cache saved for this site,
-  // labelled as including compression: its per-host figures are not split.
-  const siteServes = (): string => {
-    const s = input.optimizer.site;
-    if (input.wholeServer || !answers || s === null || s === undefined || s.hits <= 0 || s.saved <= 0) return "";
-    return ` The optimizer's cache saved ${formatBytes(s.saved)} more on ${formatCount(s.hits)} ${s.hits === 1 ? "response" : "responses"} for ${s.host} ${optimizerSince} (transfer bytes, compression included).`;
-  };
-  const optimizerNote = (): string => {
-    if (!input.wholeServer) return `${siteServes()}${optimizerState()}`;
-    if (availability === "unreachable") return " The optimizer is not answering.";
-    return "";
-  };
-
-  // No traffic in this console's scope. The optimizer's serves are the whole server's.
-  if (!summary.active && (!input.wholeServer || serves === null || serves.responses === 0)) {
-    return {
-      state: "idle",
-      word: "Running",
-      text: `Running, no traffic seen yet ${moduleSince}.${optimizerNote()}`,
-      lead: null,
-    };
+  // The optimizer's own figure waits for its own warm-up; until then the next fallback leads.
+  const head = headlineOf(summary, input.wholeServer && answers && !optimizer.warming ? serves : null);
+  // On the whole-server console an optimizer that served is traffic, also
+  // right after a web server restart zeroed the module's counters.
+  if (!summary.active && head.lead !== "optimizer") {
+    return { state: "idle", word: "Running", text: `Running. No traffic seen yet.${optimizerNote}`, lead: null };
   }
-
-  const warmSources = [module, ...(optimizerFigures ? [optimizer] : [])];
-  if (warmSources.every((source) => source.warming)) {
-    // The most recent restart is the one the figures wait for.
-    const latest = Math.max(input.module.startMs ?? 0, optimizerFigures ? (input.optimizer.startMs ?? 0) : 0);
-    const whose = input.wholeServer ? "Counters" : "This host's counters";
+  // Too early for percentages: the web server started less than WARMUP_MS
+  // ago. The optimizer's own figure has its own time base, so a web server
+  // restart does not make it early.
+  if (head.lead !== "optimizer" && module.warming) {
+    const started = module.ago === null ? "The web server just started." : `The web server started ${module.ago}.`;
     return {
       state: "warming",
-      word: capitalize(TERMS.tooEarly),
-      text: `${capitalize(TERMS.tooEarly)}. ${whose} restarted ${agoText(latest, input.at)}; percentages show once 15 min have passed.${optimizerNote()}`,
-      lead,
+      word: "Running",
+      text: `Running. ${started} Percentages show after 15 min.${optimizerNote}`,
+      lead: head.lead,
     };
   }
+  const working = (rest: string): OverviewVerdict => ({ state: "working", word: "Working", text: `Working. ${rest}`, lead: head.lead });
 
-  const site = input.wholeServer ? "" : "This host: ";
-  const saved = summary.bytesSaved;
-  const sent = summary.delivered;
-  // What was delivered leads once an optimized response was sent: the
-  // rewrite-time figure stands still on a warm cache and says nothing then.
-  const rewriting =
-    sent !== null && sent.counted
-      ? sent.saved < 0
-        ? `${site}${site ? "the module's" : "The module's"} optimized responses were sent ${formatBytes(-sent.saved)} larger than their originals ${moduleSince}.`
-        : sent.saved === 0
-          ? `${site}${site ? "nothing" : "Nothing"} saved by the module ${moduleSince}.`
-          : `${site}${formatBytes(sent.saved)} saved by the module ${moduleSince}.`
-      : saved === null
-      ? `${site}${site ? "no" : "No"} rewrite savings are reported ${moduleSince}.`
-      : saved === 0
-        ? `${site}${site ? "nothing" : "Nothing"} saved by rewriting ${moduleSince}.`
-        : `${site}${formatBytes(saved)} saved by rewriting ${moduleSince}.`;
-  const working = (rest: string): OverviewVerdict => ({ state: "working", word: "Working", text: `Working. ${rest}`, lead });
-
-  if (!optimizerFigures) return working(`${rewriting}${optimizerNote()}`);
-  if (optimizer.warming) {
-    return working(`${rewriting} Optimizer restarted ${optimizer.ago}; too early for its figures.`);
+  switch (head.lead) {
+    case "delivered":
+      return working(`${deliveredSentence(head.module, head.cache, module.text)}${optimizerNote}`);
+    case "optimizer":
+      return working(optimizerSentence(head.serves, optimizer.text));
+    case "module":
+    case null:
+      return working(`${rewriteTimeSentence(summary, module.text)}${siteSentence(input, optimizer)}${optimizerNote}`);
   }
-  // The optimizer's own count: full answers whose saving it could measure. The
-  // module counts more (SERVED_COUNTS_RELATION), so whose count it is is said.
+}
+
+/** The figures the headline is made of, in the fallback order (see overviewVerdict). */
+type Headline =
+  | { lead: "delivered"; module: DeliveredFigure | null; cache: DeliveredFigure | null }
+  | { lead: "optimizer"; serves: OptimizerServes }
+  | { lead: "module" | null };
+
+/**
+ * What the headline states. What visitors received leads once the module
+ * counted an optimized response sent, from its own rewriting or from the
+ * optimizer's cache. Without delivered sizes (or before the first one was
+ * sent), the optimizer's own figure (`serves`, passed only where it may be
+ * stated: on the whole-server console, from an optimizer that answers), then
+ * the rewrite-time figure.
+ */
+export function headlineOf(summary: ModuleSummary, serves: OptimizerServes | null): Headline {
+  const sent = summary.delivered !== null && summary.delivered.counted ? summary.delivered : null;
+  const fromCache = summary.cacheDelivered !== null && summary.cacheDelivered.counted ? summary.cacheDelivered : null;
+  if (sent !== null || fromCache !== null) return { lead: "delivered", module: sent, cache: fromCache };
+  if (serves !== null && serves.responses > 0) return { lead: "optimizer", serves };
+  return { lead: summary.active && summary.bytesSaved !== null ? "module" : null };
+}
+
+/**
+ * "The module sent optimized responses 96% smaller (21.5 MB saved) and the
+ * optimizer's cache saved 4.3 MB, since the web server started 5 h ago." The
+ * sentence carries one percentage, the module's; the tiles carry both.
+ */
+function deliveredSentence(module: DeliveredFigure | null, cache: DeliveredFigure | null, since: string): string {
+  const cachePart = cache === null ? null : cache.saved < 0 ? `responses from ${TERMS.optimizerCache} were sent ${formatBytes(-cache.saved)} larger` : `${TERMS.optimizerCache} saved ${formatBytes(cache.saved)}`;
+  if (module === null) return `${capitalize(cachePart ?? "")} ${since}.`;
+  const modulePart =
+    module.direction === "larger"
+      ? `The module sent optimized responses ${formatBytes(-module.saved)} larger than their originals`
+      : module.direction === "same"
+        ? "The module sent optimized responses the same size as their originals"
+        : `The module sent optimized responses ${smallerText(module)} (${formatBytes(module.saved)} saved)`;
+  return cachePart === null ? `${modulePart} ${since}.` : `${modulePart} and ${cachePart}, ${since}.`;
+}
+
+/** The optimizer's own count: full answers whose saving it could measure, on its own time base. */
+function optimizerSentence(serves: OptimizerServes, since: string): string {
+  // The module counts more (SERVED_COUNTS_RELATION), so whose count it is is said.
   const responses = serves.responses === 1 ? "1 optimized response" : `${formatCount(serves.responses)} optimized responses`;
   // Optimization leads; compression is named apart, never added in (see leadSavings).
-  const split = serves.optimization !== undefined && serves.compression !== undefined;
-  const served = split
-    ? `The optimizer counted ${responses} served from its cache ${optimizerSince}: ${
-        (serves.optimization ?? 0) > 0 ? formatBytes(serves.optimization ?? 0) : "nothing"
-      } saved by optimization, and ${formatBytes(Math.max(0, serves.compression ?? 0))} by compression.`
-    : serves.saved > 0
-      ? `The optimizer counted ${responses} served from its cache, ${formatBytes(serves.saved)} saved ${optimizerSince}.`
-      : `The optimizer counted ${responses} served from its cache ${optimizerSince}.`;
-  const webServer = module.warming ? ` Web server restarted ${module.ago}; too early for the module's figures.` : "";
-  return working(`${served}${webServer}`);
+  if (serves.optimization !== undefined && serves.compression !== undefined) {
+    return `The optimizer counted ${responses} served from its cache ${since}: ${
+      serves.optimization > 0 ? formatBytes(serves.optimization) : "nothing"
+    } saved by optimization, and ${formatBytes(Math.max(0, serves.compression))} by compression.`;
+  }
+  return serves.saved > 0
+    ? `The optimizer counted ${responses} served from its cache, ${formatBytes(serves.saved)} saved ${since}.`
+    : `The optimizer counted ${responses} served from its cache ${since}.`;
+}
+
+/**
+ * A per-host console of a module that does not count delivered sizes: what
+ * the optimizer's cache saved for this site, on the optimizer's time base,
+ * labelled as including compression (its per-host figures are not split).
+ */
+function siteSentence(input: VerdictInput, optimizer: TimeBase): string {
+  const s = input.optimizer.site;
+  if (input.wholeServer || input.optimizer.availability !== "ok" || optimizer.warming) return "";
+  if (s === null || s === undefined || s.hits <= 0 || s.saved <= 0) return "";
+  const responses = s.hits === 1 ? "response" : "responses";
+  return ` The optimizer's cache saved ${formatBytes(s.saved)} more on ${formatCount(s.hits)} ${responses} for ${s.host} ${optimizer.text} (transfer bytes, compression included).`;
+}
+
+/** The module's rewrite-time figure, named as such. */
+function rewriteTimeSentence(summary: ModuleSummary, since: string): string {
+  const saved = summary.bytesSaved;
+  if (saved === null) return `No rewrite savings are reported ${since}.`;
+  if (saved === 0) return `Nothing saved by rewriting ${since}.`;
+  return `${formatBytes(saved)} saved by rewriting ${since}.`;
 }
 
 /** The share of requests the optimizer's cache answered, below which the tile says how to read it. */
@@ -733,14 +768,18 @@ export const LOW_SERVE_SHARE_PERCENT = 10;
  * counters are past their warm-up; null when the share needs no comment or
  * is not known. Over all in-place requests a low share is ordinary (pages
  * are requests too, and the optimizer's cache answers CSS, JavaScript and
- * images); over the cacheable requests alone it is worth a look.
+ * images); over CSS, JavaScript and image requests alone it is worth a look,
+ * and Savings says why.
  */
 export function serveShareJudgement(rate: OptimizedCopyHitRate | null, warming: boolean): string | null {
   if (rate === null || rate.percent === null || warming || rate.percent >= LOW_SERVE_SHARE_PERCENT) return null;
   return rate.mode === "all-in-place"
     ? "Normal when most requests are pages: the optimizer's cache answers CSS, JavaScript and images."
-    : "A low share for CSS, JavaScript and images; Savings shows what was not served from the cache.";
+    : LOW_SERVE_SHARE;
 }
+
+/** The line under a low "Served optimized" share. */
+export const LOW_SERVE_SHARE = "Low for CSS, JavaScript and images. Savings shows why.";
 
 /**
  * Why the module's count of serves from the optimizer's cache is higher
@@ -750,9 +789,51 @@ export function serveShareJudgement(rate: OptimizedCopyHitRate | null, warming: 
 export const SERVED_COUNTS_RELATION =
   'It also counts answers to conditional requests ("not modified"), so its count can be higher than the optimizer\'s.';
 
-/** The one line that relates the two savings figures, which are never added up. */
-export const SAVINGS_RELATION =
-  "Separate from the module's figure: these are responses served from the optimizer's cache.";
+/** "Not included in Saved by the module.": the one line that keeps two savings figures apart. */
+export function notIncludedIn(label: string): string {
+  return `Not included in ${label}.`;
+}
+
+/**
+ * The one line that keeps the two savings figures apart: they are never
+ * added up. It stands once, under the second tile.
+ */
+export const SAVINGS_RELATION = notIncludedIn(TERMS.savedByModule);
+
+/** A delivered figure as its tile shows it: the share leads, then what was saved of what. */
+export interface DeliveredTileText {
+  value: string;
+  context: string;
+}
+
+/**
+ * The tile text of a delivered figure. The share leads ("96% smaller") and
+ * the bytes follow ("21.5 MB of 22.4 MB"); while the counters are warming
+ * up there is no share, only the bytes so far. `empty` is said while
+ * nothing was sent.
+ */
+export function deliveredTileText(f: DeliveredFigure, warming: boolean, empty: string): DeliveredTileText {
+  if (!f.counted) return { value: "—", context: empty };
+  if (warming) return { value: formatSignedBytes(f.saved), context: `saved of ${formatBytes(f.original)} so far,` };
+  if (f.direction === "larger") return { value: smallerText(f), context: `${formatBytes(-f.saved)} more than ${formatBytes(f.original)}` };
+  return { value: smallerText(f), context: `${formatBytes(Math.max(0, f.saved))} of ${formatBytes(f.original)}` };
+}
+
+/** The share a delivered tile states, with its base and window; null when it states none. */
+export function deliveredRatio(f: DeliveredFigure, window: string): Ratio | null {
+  if (!f.counted || f.direction !== "smaller") return null;
+  return ratioOf({ source: "module", window, data: f }, (d) => d.saved, (d) => d.original, "bytes of the originals");
+}
+
+/** The share the "Served optimized" tile states, with its base and window. */
+export function servedRatio(rate: OptimizedCopyHitRate, window: string): Ratio {
+  return ratioOf({ source: "module", window, data: rate }, (r) => r.served, (r) => r.total, servedOptimizedText(rate.mode).of);
+}
+
+/** "206 of 274 requests by their original URL": the base of the served share, printed because it can be narrow. */
+export function servedBaseText(rate: OptimizedCopyHitRate): string {
+  return `${formatCount(rate.served)} of ${formatCount(rate.total)} requests by their original URL`;
+}
 
 /** The colour of the strip's rule and dot: "neutral" has none. */
 export type VerdictLevel = "ok" | "info" | "warning" | "error" | "neutral";

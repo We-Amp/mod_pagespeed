@@ -263,7 +263,7 @@ test("shows the served share on the optimizer card with the excluded rest", asyn
   const card = page.getByTestId("savings-optimizer-card");
   await expect(card.getByTestId("savings-hit-rate")).toContainText("%");
   await expect(card).toContainText("Served optimized");
-  await expect(card.getByTestId("savings-hit-rate")).toContainText("requests for CSS, JavaScript and images");
+  await expect(card.getByTestId("savings-hit-rate")).toContainText("CSS, JavaScript and image requests");
   await expect(card).not.toContainText(/hit rate|in-place|cacheable resource/);
   // The counter caveat stays, one hover away on the label.
   await expect(card.getByText("Served optimized", { exact: true })).toHaveAttribute(
@@ -612,7 +612,7 @@ test("a web server restarted minutes ago: the module's shares are a sentence, no
   // The hit rate is counted by the module, so it waits too, and keeps its counts.
   const rate = page.getByTestId("savings-hit-rate");
   await expect(rate).toContainText("Too early for figures");
-  await expect(rate.locator(".detail")).toHaveText(/^[\d,]+ of [\d,]+ requests for CSS, JavaScript and images$/);
+  await expect(rate.locator(".detail")).toHaveText(/^[\d,]+ of [\d,]+ CSS, JavaScript and image requests$/);
   await expect(rate).not.toContainText("%");
   await expect(rate).not.toContainText("—");
   // The optimizer's own base is a day old: its percentage stays.

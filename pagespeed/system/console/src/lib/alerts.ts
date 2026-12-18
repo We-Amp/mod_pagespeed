@@ -802,7 +802,7 @@ export interface HealthSummary {
  * present (listed or acknowledged), and how many are acknowledged. Notes
  * (info items) are never counted as findings. Missing data never reads as
  * health: an unreadable message log is "Findings unavailable", never
- * "No findings".
+ * "Nothing needs action".
  */
 export function healthSummary(
   alerts: readonly ActiveAlert[],
@@ -825,7 +825,7 @@ export function healthSummary(
     if (logOff) return { text: "No findings from the module log: it is turned off on this console", level: "info" };
     if (logUnavailable) return { text: "Findings unavailable: the module log could not be read", level: "info" };
   }
-  if (action === 0) return { text: `No findings${noted}${warnings}${acked}`, level: notes > 0 ? "info" : "healthy" };
+  if (action === 0) return { text: `Nothing needs action${noted}${warnings}${acked}`, level: notes > 0 ? "info" : "healthy" };
   const head = action === 1 ? "1 finding needs action" : `${action} findings need action`;
   const level = alerts.some((a) => a.severity === "error") ? "error" : "warning";
   return { text: `${head}${noted}${warnings}${acked}`, level };

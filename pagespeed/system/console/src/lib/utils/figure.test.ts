@@ -17,7 +17,7 @@ const read = (data: Counters): FigureRead<Counters> => ({
 
 describe("ratioOf", () => {
   it("takes the part and the whole from one read, with that read's window and source", () => {
-    const r = ratioOf(read({ served: 206, total: 274 }), (d) => d.served, (d) => d.total, "requests for CSS, JavaScript and images");
+    const r = ratioOf(read({ served: 206, total: 274 }), (d) => d.served, (d) => d.total, "CSS, JavaScript and image requests");
     expect(r).toMatchObject({ part: 206, whole: 274, source: "module", window: "since the web server started 5 h ago" });
     expect(r.percent).toBeCloseTo(75.18, 2);
     expect(ratioText(r)).toBe("75%");

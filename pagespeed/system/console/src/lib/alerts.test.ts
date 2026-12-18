@@ -346,14 +346,14 @@ describe("healthSummary", () => {
     countNoun: withErrors ? { one: "warning or error", many: "warnings and errors" } : { one: "warning", many: "warnings" },
   });
   it("counts only what needs action as findings; info items are notes", () => {
-    expect(healthSummary([], true)).toEqual({ text: "No findings", level: "healthy" });
-    expect(healthSummary([], true, [a("warning"), a("error")])).toEqual({ text: "No findings · 2 acknowledged", level: "healthy" });
+    expect(healthSummary([], true)).toEqual({ text: "Nothing needs action", level: "healthy" });
+    expect(healthSummary([], true, [a("warning"), a("error")])).toEqual({ text: "Nothing needs action · 2 acknowledged", level: "healthy" });
     expect(healthSummary([], false)).toEqual({ text: "Module statistics unavailable", level: "warning" });
     expect(healthSummary([a("warning")], true)).toEqual({ text: "1 finding needs action", level: "warning" });
     expect(healthSummary([a("warning"), a("error")], true)).toEqual({ text: "2 findings need action", level: "error" });
     // A healthy server with two notes: nothing needs action.
-    expect(healthSummary([a("info")], true)).toEqual({ text: "No findings · 1 note", level: "info" });
-    expect(healthSummary([a("info"), a("info")], true)).toEqual({ text: "No findings · 2 notes", level: "info" });
+    expect(healthSummary([a("info")], true)).toEqual({ text: "Nothing needs action · 1 note", level: "info" });
+    expect(healthSummary([a("info"), a("info")], true)).toEqual({ text: "Nothing needs action · 2 notes", level: "info" });
     expect(healthSummary([a("error"), a("info"), a("info")], true, [a("warning")])).toEqual({
       text: "1 finding needs action · 2 notes · 1 acknowledged",
       level: "error",
@@ -361,12 +361,12 @@ describe("healthSummary", () => {
   });
 
   it("states the recent-warning count whenever that finding is present, listed or acknowledged", () => {
-    expect(healthSummary([warnings(15)], true)).toEqual({ text: "No findings · 1 note · 15 warnings in the last 15 min", level: "info" });
+    expect(healthSummary([warnings(15)], true)).toEqual({ text: "Nothing needs action · 1 note · 15 warnings in the last 15 min", level: "info" });
     expect(healthSummary([a("error"), a("warning"), warnings(15)], true).text).toBe(
       "2 findings need action · 1 note · 15 warnings in the last 15 min",
     );
     expect(healthSummary([], true, [warnings(15)])).toEqual({
-      text: "No findings · 15 warnings in the last 15 min · 1 acknowledged",
+      text: "Nothing needs action · 15 warnings in the last 15 min · 1 acknowledged",
       level: "healthy",
     });
     expect(healthSummary([a("warning")], true, [warnings(1)]).text).toBe(
@@ -375,13 +375,13 @@ describe("healthSummary", () => {
   });
 
   it("says warnings and errors when the recent count includes errors", () => {
-    expect(healthSummary([warnings(14, true)], true).text).toBe("No findings · 1 note · 14 warnings and errors in the last 15 min");
+    expect(healthSummary([warnings(14, true)], true).text).toBe("Nothing needs action · 1 note · 14 warnings and errors in the last 15 min");
     expect(healthSummary([], true, [warnings(1, true)]).text).toBe(
-      "No findings · 1 warning or error in the last 15 min · 1 acknowledged",
+      "Nothing needs action · 1 warning or error in the last 15 min · 1 acknowledged",
     );
   });
 
-  it("never says 'No findings' when the module log could not be read", () => {
+  it("never says 'Nothing needs action' when the module log could not be read", () => {
     expect(healthSummary([], true, [], true)).toEqual({
       text: "Findings unavailable: the module log could not be read",
       level: "info",
@@ -654,7 +654,7 @@ describe("findings from the module's message log", () => {
 
     const alone = new AlertTracker().evaluate(withLog([group(ownRead, { recent: 1 })]), T1);
     expect(ids(alone)).toEqual([]);
-    expect(healthSummary(alone, true).text).toBe("No findings");
+    expect(healthSummary(alone, true).text).toBe("Nothing needs action");
     const both = new AlertTracker().evaluate(withLog([group(ownRead, { recent: 3 }), group(other, { recent: 1 })]), T1);
     expect(ids(both)).toEqual(["recent-warnings"]);
     expect(both[0].count).toBe(1);

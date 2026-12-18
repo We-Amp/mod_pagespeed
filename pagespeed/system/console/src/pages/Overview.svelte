@@ -45,8 +45,8 @@
   import { introFacts, introHidden } from "$lib/utils/public-intro";
   import RefreshNotice from "$lib/RefreshNotice.svelte";
   import ScopeChip from "$lib/ScopeChip.svelte";
-  import { formatBytes, formatCount, formatDuration, formatPercent, formatSignedBytes } from "$lib/utils/format";
-  import { sizesText, smallerText } from "$lib/utils/delivered";
+  import { formatBytes, formatCount, formatDuration, formatPercent, formatShare, formatSignedBytes } from "$lib/utils/format";
+  import StatTile from "$lib/StatTile.svelte";
   import { moduleSavingsByType, optimizedCopyHitRate, perViewRowKey, servedOptimizedText } from "$lib/utils/savings";
   import { COLUMNS, PER_VIEW_NOTE, TERMS, UNUSABLE_RESOURCES } from "$lib/data/terms";
   import { serveSavingsView } from "$lib/utils/serve-savings";
@@ -71,7 +71,11 @@
     overviewScopeLine,
     overviewVerdict,
     RESPONSE_HEADER_CHECK,
-    SAVINGS_RELATION,
+    deliveredRatio,
+    deliveredTileText,
+    notIncludedIn,
+    servedBaseText,
+    servedRatio,
     SERVED_COUNTS_RELATION,
     serveShareJudgement,
     timeBase,
@@ -267,12 +271,29 @@
   // or the optimizer's serves right after a web server restart. Without one
   // (no traffic yet, or no module figures at all) the two cards carry the page.
   let tiles = $derived(summary !== null && (summary.active || optimizerFigures));
-  let optimizerLeads = $derived(tiles && optimizerFigures);
   // No traffic in this console's scope: the first-run steps.
   let idle = $derived(summary !== null && !tiles);
-  let cacheTile = $derived(
-    optimizerLeads || !(daemonView?.daemon === "not-configured" || summary === null || summary.inPlaceRequests === 0),
-  );
+  let optimizerConfigured = $derived(daemonView?.daemon !== "not-configured");
+  // The second tile: what responses from the optimizer's cache saved, as the
+  // module counts it on the first tile's time base. A module that does not
+  // count it falls back to the optimizer's own figure (whole server), or on a
+  // per-host console to the optimizer's figure for this site.
+  let cacheTile = $derived.by((): "delivered" | "optimizer" | "site" | null => {
+    if (summary === null || !tiles) return null;
+    if (summary.cacheDelivered !== null) return summary.cacheDelivered.counted || optimizerConfigured ? "delivered" : null;
+    if (optimizerFigures) return "optimizer";
+    return siteServes !== null ? "site" : null;
+  });
+  // The optimizer's own figure is in a tile: the card below does not repeat it.
+  let optimizerLeads = $derived(cacheTile === "optimizer");
+  // The third tile: the share of requests answered with an optimized copy.
+  let servedTile = $derived(optimizerConfigured && summary !== null && summary.inPlaceRequests !== 0);
+  // The tile whose figure the sentence states first carries the page's one lead figure.
+  let leadTile = $derived.by((): "module" | "cache" => {
+    if (verdict.lead === "optimizer" && cacheTile === "optimizer") return "cache";
+    if (verdict.lead === "delivered" && summary?.delivered?.counted !== true && cacheTile === "delivered") return "cache";
+    return "module";
+  });
   let judgement = $derived(serveShareJudgement(cacheRate, moduleBase.warming));
   // The verdict reads this sample only: a failed module read states no figure.
   let verdict = $derived(
@@ -285,7 +306,6 @@
       staleFiguresAt: lastModule !== null ? updatedAt : null,
       optimizer: {
         availability: daemonView?.daemon ?? "transient",
-        stateWord: optimizer?.word ?? "",
         serves: daemonView?.daemon === "ok" ? optimizerServes(daemonView.daemonStats) : null,
         startMs: optimizerStart,
         site: siteServes === null ? null : { host: siteServes.host, saved: siteServes.saved, hits: siteServes.hits },
@@ -443,8 +463,8 @@
       {/if}
     {/snippet}
 
-    <!-- The optimizer's state: the fourth tile, or the optimizer card when there
-         are no tiles. The value is the state word alone; "last known" is context. -->
+    <!-- The optimizer's state, in the optimizer card. The value is the state word
+         alone; "last known" is context. -->
     {#snippet optimizerState(valueClass: string, contextClass: string)}
       {#if optimizer && daemonView}
         <div class="state" data-testid="optimizer-state">
@@ -483,70 +503,107 @@
            is down the connection banner and the verdict already say it. -->
       <RefreshNotice error={serverDown ? null : moduleError} {updatedAt} nextAt={poll.nextAt} />
       <div class="stat-tiles" data-testid="overview-tiles">
-        <section class="card stat-tile" data-testid="tile-rewriting" aria-labelledby="tile-rewriting-label">
-          {#if summary.delivered !== null}
-            <!-- What visitors received from this server's own rewriting: the sizes of the optimized responses sent,
-                 from the cache as well. Responses answered from the optimizer's cache are not in it. -->
-            <h2 class="stat-tile-label" id="tile-rewriting-label">{TERMS.savedByModule}</h2>
-            <div data-testid="module-bytes-saved">
-              <p class="stat-tile-value" data-testid={optimizerLeads ? undefined : "overview-lead-figure"}>
-                {summary.delivered.counted ? formatSignedBytes(summary.delivered.saved) : "—"}
-              </p>
-              <p class="stat-tile-context">
-                {#if !summary.delivered.counted}
-                  no optimized response sent yet
-                {:else if moduleBase.warming}
-                  {sizesText(summary.delivered)} so far,
-                {:else}
-                  {smallerText(summary.delivered)} · {sizesText(summary.delivered)}
-                {/if}
-                {@render since(moduleBase, "since-module")}
-              </p>
-            </div>
-          {:else}
+        {#if summary.delivered !== null}
+          <!-- What visitors received from this server's own rewriting: the sizes of the optimized responses sent,
+               from the cache as well. Responses answered from the optimizer's cache are the next tile. -->
+          {@const shown = deliveredTileText(summary.delivered, moduleBase.warming, "no optimized response sent yet")}
+          <StatTile
+            testid="tile-rewriting"
+            label={TERMS.savedByModule}
+            value={shown.value}
+            ratio={deliveredRatio(summary.delivered, moduleBase.text)}
+            lead={leadTile === "module"}
+            href="#/savings"
+            link="Savings"
+          >
+            <p class="stat-tile-context" data-testid="module-bytes-saved">
+              {shown.context}{" "}{@render since(moduleBase, "since-module")}
+            </p>
+          </StatTile>
+        {:else}
+          <section class="card stat-tile" data-testid="tile-rewriting" aria-labelledby="tile-rewriting-label">
             <h2 class="stat-tile-label" id="tile-rewriting-label">{TERMS.rewriteTimeSavings}</h2>
             <div data-testid="module-bytes-saved">
-              <p class="stat-tile-value" data-testid={optimizerLeads ? undefined : "overview-lead-figure"}>
+              <p class="stat-tile-value" data-testid={leadTile === "module" ? "overview-lead-figure" : undefined}>
                 {formatBytes(summary.bytesSaved)}
               </p>
               <p class="stat-tile-context">
                 {#if summary.savedPercent !== null && summary.originalBytes !== null}
                   {moduleBase.warming
                     ? `of ${formatBytes(summary.originalBytes)} so far,`
-                    : `${formatPercent(summary.savedPercent, summary.bytesSaved ?? 0)} of ${formatBytes(summary.originalBytes)}`}
+                    : `${formatShare(summary.savedPercent)} of ${formatBytes(summary.originalBytes)}`}
                 {/if}
                 {@render since(moduleBase, "since-module")}
               </p>
             </div>
-          {/if}
-          <a class="stat-tile-link" href="#/savings">Savings</a>
-        </section>
+            <a class="stat-tile-link" href="#/savings">Savings</a>
+          </section>
+        {/if}
 
-        {#if cacheTile}
+        {#if cacheTile === "delivered" && summary.cacheDelivered !== null}
+          <!-- Responses answered from the optimizer's cache, counted by the module on the same time base. -->
+          {@const shown = deliveredTileText(summary.cacheDelivered, moduleBase.warming, "no response from the optimizer's cache yet")}
+          <StatTile
+            testid="tile-cache"
+            label={TERMS.savedByOptimizerCache}
+            value={shown.value}
+            ratio={deliveredRatio(summary.cacheDelivered, moduleBase.text)}
+            lead={leadTile === "cache"}
+            href="#/savings"
+            link="Savings"
+            linkTestid="module-served-link"
+          >
+            <p class="stat-tile-context" data-testid="cache-bytes-saved">
+              {shown.context}{" "}{@render since(moduleBase, "since-cache")}
+            </p>
+            <p class="stat-tile-context" data-testid="savings-relation">{notIncludedIn(TERMS.savedByModule)}</p>
+          </StatTile>
+        {:else if cacheTile === "optimizer"}
+          <!-- A module that does not count delivered sizes: the optimizer's own figure, named as such. -->
           <section class="card stat-tile" data-testid="tile-cache" aria-labelledby="tile-cache-label">
-            {#if optimizerLeads}
-              <h2 class="stat-tile-label" id="tile-cache-label">{serveLeadLabel}</h2>
-              {@render optimizerSavings(true)}
-              <p class="stat-tile-context" data-testid="savings-relation">{SAVINGS_RELATION}</p>
-            {:else if siteServes !== null}
-              <!-- A per-host console: what the optimizer's cache saved for this site. Its
-                   per-host figures do not split compression out, so the label says so. -->
-              <h2 class="stat-tile-label" id="tile-cache-label">{TERMS.countedByOptimizer}</h2>
-              <div data-testid="site-optimizer-savings">
-                <p class="stat-tile-value">{formatBytes(siteServes.saved)}</p>
-                <p class="stat-tile-context">
-                  saved on {formatCount(siteServes.hits)} {siteServes.hits === 1 ? "response" : "responses"} for {siteServes.host}, compression included
-                </p>
-                {#if cacheRate && cacheRate.percent !== null && !moduleBase.warming}
-                  <p class="stat-tile-context">{TERMS.servedOptimized}: {formatPercent(cacheRate.percent, cacheRate.served)} of {formatCount(cacheRate.total)} {servedOptimizedText(cacheRate.mode).of}</p>
-                {/if}
-              </div>
-            {:else}
-              <h2 class="stat-tile-label" id="tile-cache-label">{TERMS.servedOptimized}</h2>
-              {@render servedShare(true)}
-            {/if}
+            <h2 class="stat-tile-label" id="tile-cache-label">{serveLeadLabel}</h2>
+            {@render optimizerSavings(leadTile === "cache")}
+            <p class="stat-tile-context" data-testid="savings-relation">{notIncludedIn(TERMS.rewriteTimeSavings)}</p>
             <a class="stat-tile-link" href="#/savings" data-testid="module-served-link">Savings</a>
           </section>
+        {:else if cacheTile === "site" && siteServes !== null}
+          <!-- A per-host console of a module that does not count delivered sizes: what the optimizer's
+               cache saved for this site. Its per-host figures do not split compression out, so the label says so. -->
+          <section class="card stat-tile" data-testid="tile-cache" aria-labelledby="tile-cache-label">
+            <h2 class="stat-tile-label" id="tile-cache-label">{TERMS.countedByOptimizer}</h2>
+            <div data-testid="site-optimizer-savings">
+              <p class="stat-tile-value">{formatBytes(siteServes.saved)}</p>
+              <p class="stat-tile-context">
+                saved on {formatCount(siteServes.hits)} {siteServes.hits === 1 ? "response" : "responses"} for {siteServes.host}, compression included
+              </p>
+            </div>
+            <a class="stat-tile-link" href="#/savings" data-testid="module-served-link">Savings</a>
+          </section>
+        {/if}
+
+        {#if servedTile && cacheRate && cacheRate.percent !== null}
+          <!-- Optimized copies only: the Cache page's share of files served counts stored originals too. -->
+          {@const words = servedOptimizedText(cacheRate.mode)}
+          <StatTile
+            testid="tile-served"
+            label={TERMS.servedOptimized}
+            value={moduleBase.warming ? formatCount(cacheRate.served) : formatShare(cacheRate.percent)}
+            ratio={moduleBase.warming ? null : servedRatio(cacheRate, moduleBase.text)}
+            href="#/savings"
+            link="Savings"
+          >
+            <div data-testid="served-share" title={words.tooltip}>
+              <p class="stat-tile-context">
+                {moduleBase.warming ? `of ${formatCount(cacheRate.total)} ${words.of} so far,` : `of ${words.of}`}
+              </p>
+              {#if !moduleBase.warming}
+                <p class="stat-tile-context" data-testid="served-base">{servedBaseText(cacheRate)}</p>
+              {/if}
+            </div>
+            {#if judgement}
+              <p class="stat-tile-context" data-testid="serve-share-judgement">{judgement}</p>
+            {/if}
+          </StatTile>
         {/if}
 
         <section class="card stat-tile" data-testid="tile-fetch-failures" aria-labelledby="tile-failures-label">
@@ -566,15 +623,6 @@
           <a class="stat-tile-link" href="#/logs?source=module&level=warning" data-testid="module-fetch-failures-link"
             >Module log</a
           >
-        </section>
-
-        <!-- Named apart from the Optimizer card below: two landmarks, two names. -->
-        <section class="card stat-tile" data-testid="tile-optimizer" aria-label="Optimizer state">
-          <h2 class="stat-tile-label">
-            Optimizer <ScopeChip label="whole server" shown={optimizerChip} />
-          </h2>
-          {@render optimizerState("stat-tile-value", "stat-tile-context")}
-          <a class="stat-tile-link" href="#/optimizer">Optimizer status</a>
         </section>
       </div>
     {/if}
@@ -698,9 +746,7 @@
             {#if wholeServerHref}<a href={wholeServerHref}>whole-server console</a>{:else}whole-server console{/if}.
           </p>
         {/if}
-        {#if !tiles}
-          {@render optimizerState("metric-value figure", "note")}
-        {/if}
+        {@render optimizerState("metric-value figure", "note")}
         {#if optimizer && daemonView}
           {#if serveSavings && !optimizerLeads}
             <p class="metric-label">{serveLeadLabel}</p>

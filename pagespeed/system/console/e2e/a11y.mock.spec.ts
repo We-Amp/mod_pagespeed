@@ -145,8 +145,8 @@ for (const scheme of ["light", "dark"] as const) {
       await openConsole(page, "pagespeed_admin");
       await ready(page);
       await expect(page.getByTestId("alert-daemon-unreachable")).toBeVisible();
-      // The tile and the card are two landmarks with two names.
-      await expect(page.getByRole("region", { name: "Optimizer state" })).toHaveAttribute("data-testid", "tile-optimizer");
+      // The optimizer's state is in its card, one landmark with one name.
+      await expect(page.getByRole("region", { name: "Optimizer state" })).toHaveCount(0);
       await expect(page.getByRole("region", { name: /^Optimizer(?! state)/ })).toHaveAttribute(
         "data-testid",
         "optimizer-card",

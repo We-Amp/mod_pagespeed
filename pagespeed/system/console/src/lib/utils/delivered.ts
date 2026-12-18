@@ -22,7 +22,7 @@
 
 import { num } from "$lib/alerts";
 import { DEFINITIONS, TERMS } from "$lib/data/terms";
-import { formatBytes, formatHistorySpan, formatPercent } from "./format";
+import { formatBytes, formatHistorySpan, formatShare } from "./format";
 import type { GraphsView } from "./graphs-view";
 
 export type DeliveredFamilyKey = "module" | "optimizer-cache";
@@ -196,9 +196,9 @@ export function smallerText(f: DeliveredFigure): string {
   if (!f.counted || f.direction === null || f.percent === null) return "—";
   if (f.direction === "same") return "same size";
   if (f.percentOver) return `more than 100% ${f.direction}`;
-  // Bytes were sent, so it was not 100% smaller, whatever the rounding says.
-  if (f.direction === "smaller" && f.sent > 0 && f.percent >= 99.5) return "more than 99% smaller";
-  return `${formatPercent(f.percent, Math.abs(f.saved))} ${f.direction}`;
+  // A share in the console's one form (formatShare): bytes were sent, so
+  // it is never "100% smaller", and a real difference is never "0%".
+  return `${formatShare(f.percent)} ${f.direction}`;
 }
 
 /** "1.2 MB → 310 KB": the originals and what was sent for them. */
