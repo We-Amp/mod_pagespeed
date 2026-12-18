@@ -167,10 +167,10 @@ test.describe("Caches page", () => {
     await navigateTo(page, "#/caches");
     await page.getByRole("tab", { name: "Cache lookup" }).click();
     await expect(page.locator("#lookup-url")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Lookup", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Look up", exact: true })).toBeVisible();
   });
 
-  test("Purge tab has URL input and Purge All button", async ({ page }) => {
+  test("Purge tab has URL input and Purge entire cache button", async ({ page }) => {
     await navigateTo(page, "#/caches");
     const purge = page.getByRole("tab", { name: "Purge", exact: true });
     await expect(page.getByRole("tab", { name: "Cache structure" })).toBeVisible({ timeout: 10000 });
@@ -179,7 +179,7 @@ test.describe("Caches page", () => {
     test.skip((await purge.count()) === 0, "purging is not enabled on this server");
     await purge.click();
     await expect(page.getByRole("button", { name: "Purge URL" })).toBeVisible();
-    await expect(page.getByRole("button", { name: /^Purge All/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Purge entire cache" })).toBeVisible();
   });
 });
 

@@ -14,7 +14,7 @@ test.describe("Caches", () => {
     await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), cache: F.CACHE_STRUCTURE_PURGE_ON });
     await openConsole(page, "pagespeed_admin", "#/caches");
     const tabs = page.getByRole("tablist", { name: "Cache views" }).getByRole("tab");
-    await expect(tabs).toHaveText(["Cache structure", "Cache lookup", "Purge", "Purge set"]);
+    await expect(tabs).toHaveText(["Cache structure", "Cache lookup", "Purge"]);
     await expect(tabs.nth(0)).toHaveAttribute("aria-selected", "true");
     await tabs.nth(0).focus();
     await page.keyboard.press("ArrowRight");
@@ -22,7 +22,7 @@ test.describe("Caches", () => {
     await expect(tabs.nth(1)).toHaveAttribute("aria-selected", "true");
     await expect(page.getByRole("tabpanel", { name: "Cache lookup" })).toBeVisible();
     await page.keyboard.press("End");
-    await expect(tabs.nth(3)).toBeFocused();
+    await expect(tabs.nth(2)).toBeFocused();
     await page.keyboard.press("Home");
     await expect(tabs.nth(0)).toBeFocused();
   });
@@ -34,7 +34,10 @@ test.describe("Caches", () => {
       "Cache structure",
       "Cache lookup",
     ]);
-    await expect(page.getByTestId("purge-disabled-note")).toContainText("EnableCachePurge");
+    const off = page.getByTestId("purge-disabled-note");
+    await expect(off.locator("p").first()).toHaveText("Purging is off. Turn it on with EnableCachePurge on.");
+    await expect(off.getByTestId("snippet-code")).toContainText("EnableCachePurge on");
+    await expect(page.getByText("Purging off", { exact: true })).toBeVisible();
   });
 
   test("layers are described in words; their icons are hidden from screen readers", async ({ page }) => {
@@ -80,20 +83,132 @@ test.describe("Caches", () => {
     );
     await openConsole(page, "pagespeed_admin", "#/caches");
     await page.getByRole("tab", { name: "Cache lookup" }).click();
-    await page.getByLabel("URL to look up:").fill("https://example.test/x.jpg");
-    await page.getByRole("button", { name: "Lookup" }).click();
+    await page.getByLabel("URL to look up", { exact: true }).fill("https://example.test/x.jpg");
+    await page.getByRole("button", { name: "Look up", exact: true }).click();
     const alert = page.getByRole("alert").filter({ hasText: "not found in cache" });
     await expect(alert).toBeVisible();
   });
 
-  test("a failed purge-set read is announced", async ({ page }) => {
+  test("a failed read of the purged URLs is announced with its cause", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), cache: F.CACHE_STRUCTURE_PURGE_ON });
     await page.route(/\/cache\?new_set=/, (route) =>
       route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "boom" }) }),
     );
     await openConsole(page, "pagespeed_admin", "#/caches");
-    await page.getByRole("tab", { name: "Purge set" }).click();
-    const alert = page.getByRole("alert").filter({ hasText: "boom" });
-    await expect(alert).toBeVisible();
+    await page.getByRole("tab", { name: "Purge" }).click();
+    const alert = page.getByTestId("purge-set-error");
+    await expect(alert).toHaveAttribute("role", "alert");
+    await expect(alert).toContainText(/^Could not read the purged URLs\. The server/);
+    await expect(alert.locator("details")).toContainText("boom");
+  });
+});
+
+test.describe("Caches: purge", () => {
+  const PURGE_SET =
+    "Global@Tue, 15 Dec 2026 10:00:00 GMT\n" +
+    "https://example.test/old.css@Tue, 15 Dec 2026 11:00:00 GMT\n" +
+    "https://example.test/new.js@Tue, 15 Dec 2026 12:30:00 GMT\n";
+
+  async function openPurge(page: import("@playwright/test").Page, purge: (url: string) => { status: number; body: unknown }) {
+    await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), cache: F.CACHE_STRUCTURE_PURGE_ON });
+    const purged: string[] = [];
+    let setReads = 0;
+    await page.route(/\/cache\?new_set=/, (route) => {
+      setReads++;
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ purge_set: PURGE_SET }) });
+    });
+    await page.route(/\/cache\?purge=/, (route) => {
+      const url = new URL(route.request().url()).searchParams.get("purge") ?? "";
+      purged.push(url);
+      const reply = purge(url);
+      return route.fulfill({ status: reply.status, contentType: "application/json", body: JSON.stringify(reply.body) });
+    });
+    await openConsole(page, "pagespeed_admin", "#/caches");
+    await expect(page.getByText("Purging on", { exact: true })).toBeVisible();
+    await page.getByRole("tab", { name: "Purge" }).click();
+    return { purged, setReads: () => setReads };
+  }
+
+  for (const typed of ["*", "https://example.test/*"]) {
+    test(`"${typed}" asks first, like Purge entire cache, and sends nothing on cancel`, async ({ page }) => {
+      const { purged } = await openPurge(page, () => ({ status: 200, body: { success: true } }));
+      const dialogs: string[] = [];
+      page.on("dialog", (d) => {
+        dialogs.push(d.message());
+        void d.dismiss();
+      });
+      await page.getByLabel("URL to purge", { exact: true }).fill(typed);
+      await page.getByRole("button", { name: "Purge URL" }).click();
+      await expect.poll(() => dialogs).toEqual([
+        `"${typed}" ends in *, which purges the entire cache, not only matching URLs. Continue?`,
+      ]);
+      await page.waitForTimeout(300);
+      expect(purged).toEqual([]);
+      await expect(page.getByTestId("purge-result")).toHaveCount(0);
+    });
+  }
+
+  test("Purge entire cache asks first and sends nothing on cancel", async ({ page }) => {
+    const { purged } = await openPurge(page, () => ({ status: 200, body: { success: true } }));
+    const dialogs: string[] = [];
+    page.on("dialog", (d) => {
+      dialogs.push(d.message());
+      void d.dismiss();
+    });
+    await expect(page.getByText("Every cached resource is fetched and optimized again. Expect extra load on the origin while the cache refills.")).toBeVisible();
+    await page.getByRole("button", { name: "Purge entire cache" }).click();
+    await expect.poll(() => dialogs).toEqual([
+      "Purge the entire cache? Every cached resource is fetched and optimized again, which adds load on the origin until the cache refills.",
+    ]);
+    await page.waitForTimeout(300);
+    expect(purged).toEqual([]);
+  });
+
+  test("a purge says what was purged and when, and the purged URLs are read again, with their times", async ({ page }) => {
+    const { purged, setReads } = await openPurge(page, () => ({ status: 200, body: { success: true } }));
+    await expect(page.getByTestId("purge-url-hint")).toHaveText(
+      "Purges one URL from the module's cache. A URL ending in * purges the entire cache.",
+    );
+    const table = page.getByTestId("purged-table");
+    await expect(table.locator("thead th")).toHaveText(["URL", "Purged"]);
+    // Newest first.
+    await expect(table.locator("tbody td.url-cell")).toHaveText(["https://example.test/new.js", "https://example.test/old.css"]);
+    await expect(table.locator("tbody time").first()).toHaveAttribute("title", "2026-12-15T12:30:00.000Z");
+    await expect(page.getByTestId("purge-global")).toContainText("Entire cache last purged:");
+    await expect.poll(setReads).toBe(1);
+    await page.getByLabel("URL to purge", { exact: true }).fill("https://example.test/a.css");
+    await page.getByRole("button", { name: "Purge URL" }).click();
+    await expect(page.getByTestId("purge-result")).toHaveText(
+      /^Purged https:\/\/example\.test\/a\.css at \d\d:\d\d:\d\d\. It is fetched again on the next request\.$/,
+    );
+    expect(purged).toEqual(["https://example.test/a.css"]);
+    await expect.poll(setReads).toBe(2);
+  });
+
+  test("a purge the module refuses says so, with its reason; a failed request says why", async ({ page }) => {
+    let fail = false;
+    await openPurge(page, () =>
+      fail ? { status: 502, body: "Bad Gateway" } : { status: 200, body: { success: false, error: "Purging not enabled." } },
+    );
+    await page.getByLabel("URL to purge", { exact: true }).fill("https://example.test/a.css");
+    await page.getByRole("button", { name: "Purge URL" }).click();
+    await expect(page.getByTestId("purge-result")).toHaveText("Could not purge. Purging not enabled.");
+    await expect(page.getByTestId("purge-result")).toHaveAttribute("role", "alert");
+    fail = true;
+    await page.getByRole("button", { name: "Purge URL" }).click();
+    const error = page.getByTestId("purge-error");
+    await expect(error).toContainText(/^Could not purge\. /);
+    await expect(error).toHaveAttribute("role", "alert");
+  });
+
+  test("an empty purge history says so, and a whole-cache purge that never happened says never", async ({ page }) => {
+    await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), cache: F.CACHE_STRUCTURE_PURGE_ON });
+    await page.route(/\/cache\?new_set=/, (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ purge_set: "" }) }),
+    );
+    await openConsole(page, "pagespeed_admin", "#/caches");
+    await page.getByRole("tab", { name: "Purge" }).click();
+    await expect(page.getByTestId("purged-empty")).toHaveText("No URLs purged.");
+    await expect(page.getByTestId("purge-global")).toHaveText(/^Entire cache last purged:\s+never$/);
   });
 });

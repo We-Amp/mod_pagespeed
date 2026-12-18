@@ -26,6 +26,15 @@
     parseCacheSummary,
   } from "$lib/utils/cache-summary";
   import { formatIsoTitle, formatRelative } from "$lib/utils/format";
+  import {
+    PURGE_ALL_CONFIRM,
+    PURGE_ALL_HINT,
+    PURGE_FIELD_HINT,
+    purgedText,
+    purgesEntireCache,
+    wildcardConfirmText,
+  } from "$lib/utils/purge";
+  import SnippetBlock from "$lib/SnippetBlock.svelte";
   import { detailHref, entryKeyFromAbsoluteUrl } from "$lib/utils/urls-api";
 
   const { api } = useConsole();
@@ -40,7 +49,7 @@
     30000,
   );
 
-  type CacheTab = "structure" | "lookup" | "purge" | "purgeset";
+  type CacheTab = "structure" | "lookup" | "purge";
 
   let activeTab = $state<CacheTab>("structure");
 
@@ -73,48 +82,43 @@
 
   // -- Purge state --
   let purgeUrl = $state("");
-  let purgeResult = $state<PurgeResponse | null>(null);
-  let purgeError = $state<string | null>(null);
+  /** The last purge: what was typed, when, and the module's answer. */
+  let purgeDone = $state<{ text: string; at: number; result: PurgeResponse } | null>(null);
+  let purgeError = $state.raw<unknown>(null);
   let purgeLoading = $state(false);
 
-  async function doPurge() {
-    if (!purgeUrl.trim()) return;
+  async function purge(text: string) {
     purgeLoading = true;
     purgeError = null;
-    purgeResult = null;
+    purgeDone = null;
     try {
-      purgeResult = await api.purgeUrl(purgeUrl.trim());
+      const result = await api.purgeUrl(text);
+      purgeDone = { text, at: Date.now(), result };
+      // The list below shows the purge just made.
+      if (result.success && !result.error) void fetchPurgeSet();
     } catch (err) {
-      purgeError = err instanceof Error ? err.message : String(err);
+      purgeError = err;
     } finally {
       purgeLoading = false;
     }
+  }
+
+  async function doPurge() {
+    const text = purgeUrl.trim();
+    if (!text) return;
+    // A URL that ends in * purges everything: the same question as the button.
+    if (purgesEntireCache(text) && !window.confirm(wildcardConfirmText(text))) return;
+    await purge(text);
   }
 
   async function doPurgeAll() {
-    if (
-      !window.confirm(
-        "Purge the ENTIRE cache? This invalidates every cached resource and can " +
-          "cause a load spike on your origin as the cache refills.",
-      )
-    ) {
-      return;
-    }
-    purgeLoading = true;
-    purgeError = null;
-    purgeResult = null;
-    try {
-      purgeResult = await api.purgeUrl("*");
-    } catch (err) {
-      purgeError = err instanceof Error ? err.message : String(err);
-    } finally {
-      purgeLoading = false;
-    }
+    if (!window.confirm(PURGE_ALL_CONFIRM)) return;
+    await purge("*");
   }
 
-  // -- Purge Set state --
+  // -- Purged URLs --
   let purgeSetData = $state<PurgeSetResponse | null>(null);
-  let purgeSetError = $state<string | null>(null);
+  let purgeSetError = $state.raw<unknown>(null);
   let purgeSetLoading = $state(false);
 
   async function fetchPurgeSet() {
@@ -123,11 +127,17 @@
     try {
       purgeSetData = await api.getPurgeSet();
     } catch (err) {
-      purgeSetError = err instanceof Error ? err.message : String(err);
+      purgeSetError = err;
     } finally {
       purgeSetLoading = false;
     }
   }
+
+  /** The option that turns purging on, in each server's syntax. */
+  const PURGE_SNIPPETS = {
+    apache: "ModPagespeedEnableCachePurge on",
+    nginx: "pagespeed EnableCachePurge on;",
+  };
 
   let caches = $derived.by(() => {
     const d = cacheStructure.data;
@@ -146,7 +156,6 @@
     { id: "structure", label: "Cache structure", needsPurge: false },
     { id: "lookup", label: "Cache lookup", needsPurge: false },
     { id: "purge", label: "Purge", needsPurge: true },
-    { id: "purgeset", label: "Purge set", needsPurge: true },
   ];
 
   // The purge views are offered only where purging can work.
@@ -167,11 +176,11 @@
       (d as Record<string, unknown>)?.raw ?? "";
   });
 
-  // The purge set is read when its tab is opened (and on its Refresh
-  // button), from the click handler -- not from an effect.
+  // The purged URLs are read when the Purge tab is opened (and on their
+  // Refresh button, and after a purge), from the handler -- not from an effect.
   function selectTab(tab: CacheTab) {
     activeTab = tab;
-    if (tab === "purgeset") void fetchPurgeSet();
+    if (tab === "purge") void fetchPurgeSet();
   }
 
   function toggleAutoRefresh() {
@@ -198,17 +207,17 @@
     {#snippet toolbar()}
       {#if purgeEnabled !== undefined}
         <span class="badge" class:badge-tint-ok={purgeEnabled} class:badge-tint-warning={!purgeEnabled}>
-          {purgeEnabled ? "Purge enabled" : "Purge disabled"}
+          {purgeEnabled ? "Purging on" : "Purging off"}
         </span>
       {/if}
     {/snippet}
   </PageHeader>
 
   {#if purgeEnabled === false}
-    <p class="note" data-testid="purge-disabled-note">
-      Purging is off on this server, so the purge views are hidden. Turn it on with
-      the EnableCachePurge option in the server's PageSpeed configuration.
-    </p>
+    <div class="note purge-off" data-testid="purge-disabled-note">
+      <p>Purging is off. Turn it on with <code>EnableCachePurge on</code>.</p>
+      <SnippetBlock id="enable-cache-purge" snippets={PURGE_SNIPPETS} />
+    </div>
   {/if}
 
   <Tabs
@@ -344,7 +353,7 @@
     {:else if shownTab === "lookup"}
       <div class="section">
         <form class="form-row" onsubmit={(e) => { e.preventDefault(); doLookup(); }}>
-          <label class="form-label" for="lookup-url">URL to look up:</label>
+          <label class="form-label" for="lookup-url">URL to look up</label>
           <input
             id="lookup-url"
             type="text"
@@ -353,7 +362,7 @@
             bind:value={lookupUrl}
           />
           <button class="btn btn-primary" type="submit" disabled={lookupLoading || !lookupUrl.trim()}>
-            {lookupLoading ? "Looking up..." : "Lookup"}
+            {lookupLoading ? "Looking up..." : "Look up"}
           </button>
         </form>
 
@@ -385,14 +394,16 @@
     {:else if shownTab === "purge"}
       <div class="section">
         <form class="form-row" onsubmit={(e) => { e.preventDefault(); doPurge(); }}>
-          <label class="form-label" for="purge-url">URL to purge:</label>
+          <label class="form-label" for="purge-url">URL to purge</label>
           <input
             id="purge-url"
             type="text"
             class="form-input field"
             placeholder="https://example.com/image.jpg"
+            aria-describedby="purge-url-hint"
             bind:value={purgeUrl}
           />
+          <span class="hint field-text" id="purge-url-hint" data-testid="purge-url-hint">{PURGE_FIELD_HINT}</span>
           <button class="btn btn-primary" type="submit" disabled={purgeLoading || !purgeUrl.trim()}>
             {purgeLoading ? "Purging..." : "Purge URL"}
           </button>
@@ -400,79 +411,86 @@
 
         <div class="purge-all-row control-group">
           <button class="btn btn-danger" onclick={doPurgeAll} disabled={purgeLoading}>
-            Purge All (*)
+            Purge entire cache
           </button>
-          <span class="hint field-text">This invalidates the entire cache.</span>
+          <span class="hint field-text">{PURGE_ALL_HINT}</span>
         </div>
 
         {#if purgeError}
-          <div class="notice notice-error result-box">
-            <strong>Error:</strong> {purgeError}
+          <div class="result-box">
+            <ReadFailure title="Could not purge." error={purgeError} tone="error" testid="purge-error" />
           </div>
         {/if}
 
-        {#if purgeResult}
-          <div class="notice result-box" class:notice-ok={purgeResult.success} class:notice-error={!purgeResult.success}>
+        {#if purgeDone}
+          {@const ok = purgeDone.result.success && !purgeDone.result.error}
+          <div
+            class="notice result-box"
+            class:notice-ok={ok}
+            class:notice-error={!ok}
+            role={ok ? "status" : "alert"}
+            data-testid="purge-result"
+          >
             <p>
-              {#if purgeResult.error}
-                Purge failed. {purgeResult.error}
-              {:else if purgeResult.message}
-                {purgeResult.message}
-              {:else if purgeResult.success}
-                Purge successful.
+              {#if ok}
+                {purgedText(purgeDone.text, purgeDone.at)}
               {:else}
-                Purge failed.
+                Could not purge.{purgeDone.result.error ? ` ${purgeDone.result.error}` : purgeDone.result.message ? ` ${purgeDone.result.message}` : ""}
               {/if}
             </p>
           </div>
         {/if}
-      </div>
 
-    {:else if shownTab === "purgeset"}
-      <div class="section">
-        <div class="section-header">
-          <button class="btn btn-secondary" onclick={fetchPurgeSet} disabled={purgeSetLoading}>
-            {purgeSetLoading ? "Loading..." : "Refresh"}
-          </button>
-        </div>
-
-        {#if purgeSetError}
-          <p class="error" role="alert">{purgeSetError}</p>
-        {:else if purgeSetData}
-          {#if purgeSetData.global_invalidation_timestamp_ms}
-            <p class="note">
-              Global invalidation timestamp:
-              <time title={formatIsoTitle(purgeSetData.global_invalidation_timestamp_ms)}>{formatRelative(purgeSetData.global_invalidation_timestamp_ms, Date.now())}</time>
+        <section class="purged" aria-labelledby="purged-title" data-testid="purged-urls">
+          <div class="section-header">
+            <h2 class="card-title" id="purged-title">Purged URLs</h2>
+            <button class="btn btn-secondary btn-compact" onclick={fetchPurgeSet} disabled={purgeSetLoading}>
+              {purgeSetLoading ? "Loading..." : "Refresh"}
+            </button>
+          </div>
+          {#if purgeSetError}
+            <ReadFailure title="Could not read the purged URLs." error={purgeSetError} tone="error" testid="purge-set-error" />
+          {:else if purgeSetData}
+            <p class="note" data-testid="purge-global">
+              Entire cache last purged:
+              {#if purgeSetData.global_invalidation_timestamp_ms}
+                <time title={formatIsoTitle(purgeSetData.global_invalidation_timestamp_ms)}>{formatRelative(purgeSetData.global_invalidation_timestamp_ms, Date.now())}</time>
+              {:else}
+                never
+              {/if}
             </p>
-          {/if}
-
-          {#if purgeSetData.purge_set && purgeSetData.purge_set.length > 0}
-            <div class="table-frame">
-              <table class="data">
-                <thead>
-                  <tr>
-                    <th scope="col">#</th>
-                    <th scope="col">Purged URL</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {#each purgeSetData.purge_set as url, i}
+            {#if purgeSetData.purged && purgeSetData.purged.length > 0}
+              <div class="table-frame">
+                <table class="data" data-testid="purged-table">
+                  <thead>
                     <tr>
-                      <td class="row-num">{i + 1}</td>
-                      <td class="url-cell">{url}</td>
+                      <th scope="col">URL</th>
+                      <th scope="col">Purged</th>
                     </tr>
-                  {/each}
-                </tbody>
-              </table>
-            </div>
-          {:else if purgeSetData.purge_enabled === false}
-            <p class="muted">Cache purging is disabled. Enable it with <code>EnableCachePurge on</code> in your configuration.</p>
-          {:else}
-            <p class="muted">Purge set is empty.</p>
+                  </thead>
+                  <tbody>
+                    {#each purgeSetData.purged as row, i (i)}
+                      <tr>
+                        <td class="url-cell">{row.url}</td>
+                        <td class="time-cell">
+                          {#if row.atMs !== null}
+                            <time title={formatIsoTitle(row.atMs)}>{formatRelative(row.atMs, Date.now())}</time>
+                          {:else}
+                            —
+                          {/if}
+                        </td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+            {:else}
+              <p class="muted" data-testid="purged-empty">No URLs purged.</p>
+            {/if}
+          {:else if purgeSetLoading}
+            <p class="loading">Loading purged URLs...</p>
           {/if}
-        {:else if purgeSetLoading}
-          <p class="loading">Loading purge set...</p>
-        {/if}
+        </section>
       </div>
     {/if}
   </div>
@@ -491,7 +509,9 @@
 
   .section-header {
     display: flex;
-    justify-content: flex-end;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--ps-space-md);
   }
 
   .form-row {
@@ -769,9 +789,18 @@
     background: var(--ps-bg-secondary);
   }
 
-  .row-num {
-    width: 50px;
-    color: var(--ps-text-secondary);
+  .time-cell {
+    white-space: nowrap;
+  }
+
+  .purged {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ps-space-sm);
+  }
+
+  .purge-off p {
+    margin: 0 0 var(--ps-space-sm);
   }
 
   .url-cell {

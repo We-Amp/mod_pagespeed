@@ -611,8 +611,8 @@ test("the Cache lookup result links to the detail view with path, host and schem
   await mockAdmin(page, "pagespeed_admin", F.allReplies());
   await openConsole(page, "pagespeed_admin", "#/caches");
   await page.getByRole("tab", { name: "Cache lookup" }).click();
-  await page.getByLabel("URL to look up:").fill("https://www.example.test/hero.png");
-  await page.getByRole("button", { name: "Lookup" }).click();
+  await page.getByLabel("URL to look up", { exact: true }).fill("https://www.example.test/hero.png");
+  await page.getByRole("button", { name: "Look up", exact: true }).click();
   const link = page.getByRole("link", { name: "Inspect in the optimizer's URL index" });
   await expect(link).toHaveAttribute("href", DETAIL_HASH);
 });

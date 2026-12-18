@@ -28,6 +28,7 @@ import type {
 } from "./types";
 
 import { noteServer } from "$lib/utils/dialect";
+import { parsePurgeSet } from "$lib/utils/purge";
 import { NetworkError, connection } from "./connection";
 import { UNAVAILABLE_STATUSES, leafKey, rememberable, unavailable } from "./unavailable";
 
@@ -262,50 +263,7 @@ export class AdminApiClient {
 
   async getPurgeSet(): Promise<PurgeSetResponse> {
     const raw = await this.get<RawPurgeSetResponse>("/cache?new_set=");
-    return AdminApiClient.parsePurgeSet(raw);
-  }
-
-  /**
-   * Parse the raw purge_set string from the backend into the structured
-   * format expected by the UI.
-   *
-   * Raw format: "Global@datestring\nurl1@datestring\nurl2@datestring\n..."
-   * Parsed:
-   *   - global_invalidation_timestamp_ms: unix-ms from the "Global@" line
-   *   - purge_set: array of URL strings from non-Global lines
-   */
-  private static parsePurgeSet(raw: RawPurgeSetResponse): PurgeSetResponse {
-    const result: PurgeSetResponse = {};
-    const rawStr = raw.purge_set;
-    if (typeof rawStr !== "string" || rawStr.length === 0) {
-      return result;
-    }
-
-    const lines = rawStr.split("\n").filter((l) => l.length > 0);
-    const urls: string[] = [];
-
-    for (const line of lines) {
-      const atIdx = line.lastIndexOf("@");
-      if (atIdx === -1) continue;
-
-      const key = line.substring(0, atIdx);
-      const dateStr = line.substring(atIdx + 1);
-
-      if (key === "Global") {
-        const ts = Date.parse(dateStr);
-        if (!isNaN(ts)) {
-          result.global_invalidation_timestamp_ms = ts;
-        }
-      } else {
-        urls.push(key);
-      }
-    }
-
-    if (urls.length > 0) {
-      result.purge_set = urls;
-    }
-
-    return result;
+    return parsePurgeSet(raw);
   }
 
   // ── Console ────────────────────────────────────────────────

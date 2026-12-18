@@ -65,7 +65,7 @@ test.describe("Caches page", () => {
     await expect(input).toBeVisible();
     await expect(input).toHaveAttribute("type", "text");
 
-    const button = page.getByRole("button", { name: "Lookup", exact: true });
+    const button = page.getByRole("button", { name: "Look up", exact: true });
     await expect(button).toBeVisible();
     // The button is disabled while the input is empty and enabled once it has a URL.
     await expect(button).toBeDisabled();
@@ -77,7 +77,7 @@ test.describe("Caches page", () => {
     await navigateToCaches(page);
     await tab(page, "Cache lookup").click();
     await page.locator("#lookup-url").fill(OWN_URL.href);
-    await page.getByRole("button", { name: "Lookup", exact: true }).click();
+    await page.getByRole("button", { name: "Look up", exact: true }).click();
 
     const result = page.locator(".result-box");
     await expect(result).toBeVisible({ timeout: 10000 });
@@ -93,7 +93,7 @@ test.describe("Caches page", () => {
       await navigateToCaches(page);
       await tab(page, "Cache lookup").click();
       await page.locator("#lookup-url").fill(foreign);
-      await page.getByRole("button", { name: "Lookup", exact: true }).click();
+      await page.getByRole("button", { name: "Look up", exact: true }).click();
 
       const result = page.locator(".result-box");
       await expect(result).toBeVisible({ timeout: 10000 });
@@ -116,35 +116,33 @@ test.describe("Caches page", () => {
     const purgeBtn = page.getByRole("button", { name: "Purge URL" });
     await expect(purgeBtn).toBeVisible();
     await expect(purgeBtn).toBeDisabled();
-    await expect(page.getByRole("button", { name: /^Purge All/ })).toBeVisible();
-    await expect(page.getByText("This invalidates the entire cache.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Purge entire cache" })).toBeVisible();
+    await expect(page.getByText("Every cached resource is fetched and optimized again.", { exact: false })).toBeVisible();
   });
 
-  test("Purge set tab loads", async ({ page }) => {
+  test("the Purge tab lists the purged URLs", async ({ page }) => {
     await navigateToCaches(page);
     test.skip(!(await purgeEnabled(page)), "purging is not enabled on this server");
-    await tab(page, "Purge set").click();
+    await tab(page, "Purge").click();
 
-    await expect(page.getByRole("button", { name: "Refresh", exact: true }).last()).toBeVisible({ timeout: 10000 });
-    await expect(page.getByText("Loading purge set...")).toHaveCount(0, { timeout: 10000 });
+    const purged = page.getByTestId("purged-urls");
+    await expect(purged.getByRole("button", { name: "Refresh", exact: true })).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText("Loading purged URLs...")).toHaveCount(0, { timeout: 10000 });
 
-    const panel = page.getByRole("tabpanel");
-    const text = (await panel.textContent()) ?? "";
+    const text = (await purged.textContent()) ?? "";
     expect(text).not.toContain("[object Object]");
     expect(text).not.toContain('"caches"');
-    expect(
-      text.includes("Purge set is empty") || text.includes("Purged URL") || text.includes("Global invalidation"),
-    ).toBe(true);
+    expect(text).toContain("Entire cache last purged:");
   });
 
   test("the purge views are offered only when purging is enabled", async ({ page }) => {
     await navigateToCaches(page);
     if (await purgeEnabled(page)) {
       await expect(page.getByTestId("purge-disabled-note")).toHaveCount(0);
-      await expect(tab(page, "Purge set")).toBeVisible();
+      await expect(tab(page, "Purge")).toBeVisible();
     } else {
       await expect(page.getByTestId("purge-disabled-note")).toContainText("EnableCachePurge");
-      await expect(tab(page, "Purge set")).toHaveCount(0);
+      await expect(tab(page, "Purge")).toHaveCount(0);
     }
   });
 
@@ -158,8 +156,7 @@ test.describe("Caches page", () => {
     if (await purgeEnabled(page)) {
       await tab(page, "Purge").click();
       await expect(page.locator("#purge-url")).toBeVisible();
-      await tab(page, "Purge set").click();
-      await expect(page.getByRole("button", { name: "Refresh", exact: true }).last()).toBeVisible();
+      await expect(page.getByTestId("purged-urls").getByRole("button", { name: "Refresh", exact: true })).toBeVisible();
     }
     await tab(page, "Cache structure").click();
     await expect(page.getByRole("heading", { name: "HTTP cache" })).toBeVisible();
@@ -179,8 +176,6 @@ test.describe("Caches page", () => {
       await tab(page, "Purge").click();
       await expect(tab(page, "Purge")).toHaveAttribute("aria-selected", "true");
       await expect(page.locator("#purge-url")).toBeVisible();
-      await tab(page, "Purge set").click();
-      await expect(tab(page, "Purge set")).toHaveAttribute("aria-selected", "true");
     }
 
     await tab(page, "Cache structure").click();

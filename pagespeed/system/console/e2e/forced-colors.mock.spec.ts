@@ -149,9 +149,10 @@ for (const scheme of ["light", "dark"] as const) {
 
     test("tabs: the selected tab is filled, the other tabs are not", async ({ page }) => {
       await open(page, scheme, "#/caches");
-      const selected = page.getByRole("tab", { selected: true });
+      const views = page.getByRole("tablist", { name: "Cache views" });
+      const selected = views.getByRole("tab", { selected: true });
       await expect(selected).toHaveCount(1);
-      expect(await fillOf(page, selected)).not.toBe(await fillOf(page, page.getByRole("tab", { selected: false }).first()));
+      expect(await fillOf(page, selected)).not.toBe(await fillOf(page, views.getByRole("tab", { selected: false }).first()));
     });
 
     test("view switch: the current view is filled, the other view is not", async ({ page }) => {
@@ -217,7 +218,7 @@ for (const scheme of ["light", "dark"] as const) {
       // [page, the item, how far inside the item's edge the middle of its ring lies]
       for (const [hash, item, inset] of [
         ["#/overview", () => page.getByRole("navigation", { name: "Console pages" }).locator('a[aria-current="page"]'), 1],
-        ["#/caches", () => page.getByRole("tab", { selected: true }), 3],
+        ["#/caches", () => page.getByRole("tablist", { name: "Cache views" }).getByRole("tab", { selected: true }), 3],
       ] as const) {
         await open(page, scheme, hash);
         const expected = await highlightText();

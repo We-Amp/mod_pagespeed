@@ -149,6 +149,8 @@ export interface RawPurgeSetResponse {
 /** Parsed purge-set data used by the UI. */
 export interface PurgeSetResponse {
   purge_set?: string[];
+  /** The purged URLs with their times, newest first. */
+  purged?: Array<{ url: string; atMs: number | null }>;
   global_invalidation_timestamp_ms?: number;
   purge_enabled?: boolean;
   [key: string]: unknown;
