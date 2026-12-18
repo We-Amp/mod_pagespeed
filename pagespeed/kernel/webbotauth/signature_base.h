@@ -41,7 +41,7 @@ struct HeaderField {
 // A minimal view of the request fields needed to derive component values.
 struct BaseRequestView {
   StringPiece method;  // already upper-cased (RFC 9421 derives @method as-is)
-  StringPiece authority;  // Host header value (lower-cased authority)
+  StringPiece authority;  // RFC 9421 @authority, see authority.h
   StringPiece path;       // absolute path of the request target
   // The HTTP fields the binding exposes as coverable components, in wire
   // order (repeated field lines appear as repeated entries). A covered field

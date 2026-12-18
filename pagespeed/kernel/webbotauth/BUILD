@@ -10,6 +10,7 @@ package(default_visibility = ["//visibility:public"])
 cc_library(
     name = "webbotauth_core",
     srcs = [
+        "authority.cc",
         "base64.cc",
         "classifier.cc",
         "file_key_directory_cache.cc",
@@ -24,6 +25,7 @@ cc_library(
         "verifier.cc",
     ],
     hdrs = [
+        "authority.h",
         "base64.h",
         "classifier.h",
         "file_key_directory_cache.h",

@@ -62,8 +62,12 @@ class HeaderView {
 // duration of one call.
 struct WbaRequest {
   StringPiece method;
-  // The authority "@authority" is bound to. Empty when the request named
-  // none, which gives kUnknown for signed requests.
+  // The authority the request named, exactly as received: the request
+  // line's authority for an absolute-form target, else the Host header or
+  // the HTTP/2 and HTTP/3 ":authority". The service normalises it into
+  // "@authority" (webbotauth::NormalizeAuthority). Empty when the request
+  // named none, and then a signed request is kUnknown ("no-authority"); one
+  // that does not parse is kUnknown too ("bad-authority").
   StringPiece authority;
   // The request-target path as sent on the wire, not decoded or merged.
   // A query, if present, is dropped here.
@@ -83,10 +87,10 @@ struct WbaOutcome {
   bool other_signature = false;
   // Time spent verifying, in microseconds; zero when nothing was verified.
   uint64_t verify_us = 0;
-  // Why the verdict is what it is: "no-signature" and "no-authority" from
-  // the service, else the verifier's reason ("verified", "key-not-found",
-  // "stale-or-future-signature", ...). Diagnostic only, never a trust
-  // assertion.
+  // Why the verdict is what it is: "no-signature", "no-authority" and
+  // "bad-authority" from the service, else the verifier's reason
+  // ("verified", "key-not-found", "stale-or-future-signature", ...).
+  // Diagnostic only, never a trust assertion.
   GoogleString reason = "no-signature";
 };
 

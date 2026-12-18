@@ -31,7 +31,15 @@ namespace net_instaweb {
 struct WbaConformanceVector {
   GoogleString name;
   GoogleString method;
+  // The authority the request named, as received (WbaRequest::authority).
   GoogleString authority;
+  // Where the request carried it, for a port's adapter test to build its
+  // native request: "host" (the Host header line among `headers`),
+  // "h2-authority" (an HTTP/2 ":authority" a server turns into a Host line,
+  // not among `headers`), "h3-authority" (an HTTP/3 ":authority" a server
+  // keeps apart from the header lines, not among `headers`) or
+  // "absolute-form" (the request target; `headers` may name another Host).
+  GoogleString authority_source = "host";
   GoogleString wire_path;
   // Every header line, in wire order: (name, value).
   std::vector<std::pair<GoogleString, GoogleString>> headers;

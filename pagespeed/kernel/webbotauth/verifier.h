@@ -32,7 +32,7 @@ namespace webbotauth {
 // from RequestHeaders + the request line; the unit test fills them directly.
 struct RequestView {
   StringPiece method;     // e.g. "GET" (caller upper-cases)
-  StringPiece authority;  // Host header value (RFC 9421 @authority)
+  StringPiece authority;  // RFC 9421 @authority, see authority.h
   StringPiece path;       // request target path (RFC 9421 @path)
   StringPiece
       signature_input;     // raw Signature-Input header value (may be empty)

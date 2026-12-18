@@ -36,7 +36,10 @@
 #      page -- each telemetry counter ticks EXACTLY ONCE per client
 #      transaction across the whole run (internal redirects and repeated
 #      phase entries never double-count).
-#  12. the WebBotAuthBotDetection gate (default off). A signed request
+#  12. "@authority": a non-default port and a trailing dot are part of it,
+#      the default ports 80 and 443 are not, the host is lower-cased, and
+#      an absolute-form request target wins over Host
+#  13. the WebBotAuthBotDetection gate (default off). A signed request
 #      presenting a stock browser User-Agent -- the case no user-agent list
 #      can detect -- gets the instrumentation beacon on the DEFAULT server
 #      (gate off: observe-only preserved) and does NOT get it on the
@@ -66,7 +69,7 @@ TOOL="${TOOL:-$WORKSPACE/bazel-bin/pagespeed/kernel/webbotauth/webbotauth_sign_t
 MOD="${MOD:-$WORKSPACE/bazel-bin/pagespeed/nginx/ngx_pagespeed_module.so}"
 NGINX="${NGINX:-/usr/local/src/nginx/objs/nginx}"
 PORT="${PORT:-8999}"
-# Second server, identical except for `WebBotAuthBotDetection on` (check 12).
+# Second server, identical except for `WebBotAuthBotDetection on` (check 13).
 PORT2="${PORT2:-$((PORT + 10))}"
 KID="${KID:-test-key-1}"
 BOT="${BOT:-testbot}"
@@ -304,6 +307,37 @@ V_COUNT=$(stat web_bot_auth_verified_signed_requests)
 O_COUNT=$(stat web_bot_auth_other_signature_requests)
 check "verified-counter" "7" "${V_COUNT:-unreadable}"
 check "other-counter   " "1" "${O_COUNT:-unreadable}"
+
+# "@authority" (RFC 9421 section 2.2.3), after the counters were read: the
+# host lower-cased, the default ports 80 and 443 dropped, any other port
+# and a trailing dot kept as sent. nginx picks the server by host alone, so
+# every Host below reaches the same server.
+signed_for() {  # signed_for <authority>: "<Signature-Input>|<Signature>"
+  "$TOOL" --emit=headers --kid="$KID" --method=GET --authority="$1" \
+    --path=/wba-probe > "$BASE/authority.txt"
+  echo "$(sed -n 's/^SIGINPUT=//p' "$BASE/authority.txt")|$(sed -n 's/^SIG=//p' "$BASE/authority.txt")"
+}
+authority_verdict() {  # authority_verdict <signed authority> [curl args...]
+  local pair; pair=$(signed_for "$1"); shift
+  verdict -H "User-Agent: TestBot/1.0" -H "Signature-Input: ${pair%%|*}" \
+    -H "Signature: ${pair#*|}" "$@"
+}
+a1=$(authority_verdict "localhost:8443" -H "Host: localhost:8443")
+a2=$(authority_verdict "localhost"      -H "Host: localhost:8443")
+a3=$(authority_verdict "localhost"      -H "Host: localhost:443")
+a4=$(authority_verdict "localhost:8443" -H "Host: LocalHost:8443")
+a5=$(authority_verdict "localhost."     -H "Host: localhost.")
+a6=$(authority_verdict "localhost"      -H "Host: localhost.")
+# Absolute-form request target: its authority wins over Host.
+a7=$(authority_verdict "localhost:8443" -H "Host: other.example" \
+     --request-target "http://localhost:8443/wba-probe")
+check "authority-port      " "$BOT, ed25519-verified" "$a1"
+check "authority-no-port   " "unknown"                 "$a2"
+check "authority-443       " "$BOT, ed25519-verified" "$a3"
+check "authority-case      " "$BOT, ed25519-verified" "$a4"
+check "authority-dot       " "$BOT, ed25519-verified" "$a5"
+check "authority-no-dot    " "unknown"                 "$a6"
+check "authority-absolute  " "$BOT, ed25519-verified" "$a7"
 
 # WebBotAuthBotDetection gate. All three requests present the SAME stock
 # browser User-Agent, so the user-agent heuristic alone classifies every one of

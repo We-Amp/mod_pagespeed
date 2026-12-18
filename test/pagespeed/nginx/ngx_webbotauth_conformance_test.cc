@@ -5,13 +5,18 @@
 // view, on structs laid out like ngx_list_t, ngx_list_part_t and
 // ngx_table_elt_t (nginx itself cannot be linked into a test). Each vector's
 // header lines are spread over list parts the way ngx_list_push spreads
-// them, so the walk across parts is exercised too.
+// them, so the walk across parts is exercised too. Each vector's authority
+// reaches the service the way nginx holds it: a Host header line, the line
+// nginx makes from an HTTP/2 ":authority", an HTTP/3 ":authority" held in
+// r->host_start and r->host_end, or an absolute-form request line.
 
 #include <cstddef>
+#include <cstring>
 #include <memory>
 #include <vector>
 
 #include "pagespeed/kernel/base/string.h"
+#include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/nginx/ngx_webbotauth_header_view.h"
 #include "pagespeed/system/webbotauth_service.h"
 #include "test/pagespeed/kernel/base/gtest.h"
@@ -78,6 +83,23 @@ class FakeHeaderList {
     e->lowcase_key = nullptr;
   }
 
+  // The first line named `name` (ASCII case-insensitive), as nginx keeps
+  // r->headers_in.host; null when there is none.
+  const Elt* Find(StringPiece name) const {
+    for (const Part* part = &list_.part; part != nullptr; part = part->next) {
+      const Elt* e = static_cast<const Elt*>(part->elts);
+      for (size_t i = 0; i < part->nelts; ++i) {
+        if (StringCaseEqual(
+                StringPiece(reinterpret_cast<const char*>(e[i].key.data),
+                            e[i].key.len),
+                name)) {
+          return &e[i];
+        }
+      }
+    }
+    return nullptr;
+  }
+
   const List* list() const { return &list_; }
   size_t parts() const { return parts_.size() + 1; }
 
@@ -101,17 +123,59 @@ class FakeHeaderList {
   std::vector<std::unique_ptr<GoogleString>> bytes_;
 };
 
+// Where nginx's request line parser leaves r->host_end for `authority`:
+// after an IP literal's ']', else at the port's ':' or the end.
+size_t HostEnd(StringPiece authority) {
+  const StringPiece::size_type end =
+      authority[0] == '[' ? authority.find(']') + 1 : authority.find(':');
+  return end == StringPiece::npos ? authority.size() : end;
+}
+
 webbotauth::WbaOutcome ClassifyThroughNginxView(
     const WebBotAuthService& service, const WbaConformanceVector& v,
     size_t nalloc) {
   FakeHeaderList list(nalloc);
+  // HTTP/2 and HTTP/3: nginx turns ":authority" into a Host header line,
+  // ahead of the regular fields.
+  if (v.authority_source == "h2-authority") {
+    list.Push("host", v.authority);
+  }
   for (const auto& [name, value] : v.headers) {
     list.Push(name, value);
   }
+  // The request line, and r->host_start and r->host_end the way nginx
+  // leaves them: for an absolute-form target, pointing into the request
+  // line, the host ending before the port (older nginx's parser); for an
+  // HTTP/3 ":authority", bounding the value in its own buffer, port
+  // included, with nothing readable after it.
+  const bool absolute_form = v.authority_source == "absolute-form";
+  const GoogleString request_line =
+      absolute_form
+          ? StrCat(v.method, " http://", v.authority, v.wire_path, " HTTP/1.1")
+          : StrCat(v.method, " ", v.wire_path, " HTTP/1.1");
+  const auto* line =
+      reinterpret_cast<const unsigned char*>(request_line.data());
+  std::unique_ptr<unsigned char[]> h3_value;
+  const unsigned char* host_start = nullptr;
+  const unsigned char* host_end = nullptr;
+  if (absolute_form) {
+    host_start = line + v.method.size() + strlen(" http://");
+    host_end = host_start + HostEnd(v.authority);
+  } else if (v.authority_source == "h3-authority") {
+    // Exactly the value's bytes: no NUL or other byte follows it.
+    h3_value = std::make_unique<unsigned char[]>(v.authority.size());
+    memcpy(h3_value.get(), v.authority.data(), v.authority.size());
+    host_start = h3_value.get();
+    host_end = host_start + v.authority.size();
+  }
+  const StringPiece authority = NgxWebBotAuthRawAuthority(
+      host_start, host_end, line, request_line.size(), list.Find("Host"));
+  EXPECT_EQ(v.authority, authority) << v.name;
+
   HeaderView headers(list.list());
   webbotauth::WbaRequest request;
   request.method = v.method;
-  request.authority = v.authority;
+  request.authority = authority;
   request.wire_path = v.wire_path;
   request.headers = &headers;
   return service.Classify(request);
@@ -130,6 +194,36 @@ TEST(NgxWebBotAuthConformanceTest, VectorsThroughTheNginxHeaderView) {
           v, ClassifyThroughNginxView(harness.service(), v, nalloc));
     }
   }
+}
+
+// The port is read after host_end only inside the request line, and never
+// past its end.
+TEST(NgxWebBotAuthRawAuthorityTest, ReadsStayInBounds) {
+  const Elt* no_host = nullptr;
+  // An ":authority" value followed by bytes that look like more port: only
+  // the value counts.
+  const GoogleString buffer = "example.com:8443:1234";
+  const auto* value = reinterpret_cast<const unsigned char*>(buffer.data());
+  const GoogleString other_line = "GET / HTTP/3";
+  const auto* other = reinterpret_cast<const unsigned char*>(other_line.data());
+  EXPECT_EQ("example.com:8443",
+            NgxWebBotAuthRawAuthority(value, value + 16, other,
+                                      other_line.size(), no_host));
+  // A value that stops at a ':' outside the request line gets no port.
+  EXPECT_EQ("example.com",
+            NgxWebBotAuthRawAuthority(value, value + 11, other,
+                                      other_line.size(), no_host));
+  // In the request line, the port's digits stop at the line's end.
+  const GoogleString line = "GET http://example.com:8443";
+  const auto* l = reinterpret_cast<const unsigned char*>(line.data());
+  EXPECT_EQ("example.com:84", NgxWebBotAuthRawAuthority(
+                                  l + 11, l + 22, l, line.size() - 2, no_host));
+  // A host that ends at the line's end reads nothing after it.
+  EXPECT_EQ("example.com",
+            NgxWebBotAuthRawAuthority(l + 11, l + 22, l, 22, no_host));
+  // Newer nginx ends an absolute-form host after its port.
+  EXPECT_EQ("example.com:8443",
+            NgxWebBotAuthRawAuthority(l + 11, l + 27, l, line.size(), no_host));
 }
 
 TEST(NgxWebBotAuthHeaderViewTest, ProbeAndCollect) {
