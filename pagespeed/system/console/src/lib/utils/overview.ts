@@ -416,6 +416,9 @@ export function countText(n: number | null): string {
   return n === null ? "—" : n.toLocaleString();
 }
 
+/** On a per-host console: what its figures are when the server does not count per host. */
+export const PER_HOST_STATISTICS_OFF = "With per-host statistics off, these figures cover the whole server.";
+
 /**
  * Which statistics the overview shows. The configuration's own scope wins;
  * the admin path is the fallback (a renamed global admin path cannot be
@@ -424,10 +427,10 @@ export function countText(n: number | null): string {
  */
 export function overviewScopeLine(isGlobal: boolean, cfg: ConfigScope | null, lensHost: string | null = null): string {
   const global = cfg?.scope !== undefined ? cfg.scope === "global" : isGlobal;
-  if (global && lensHost !== null) return `Filtered to ${lensHost}; figures marked whole server are not filtered`;
-  if (global) return "All virtual hosts (the whole server)";
+  if (global && lensHost !== null) return `Filtered to ${lensHost}. Cards marked whole server are not filtered.`;
+  if (global) return "Whole server (all hosts)";
   const host = cfg?.host ? ` (${cfg.host})` : "";
-  return `This virtual host${host}: separate from other hosts only when per-virtual-host statistics are on`;
+  return `This host${host}. ${PER_HOST_STATISTICS_OFF}`;
 }
 
 /**
@@ -673,7 +676,7 @@ function sampleVerdict(
   if (warmSources.every((source) => source.warming)) {
     // The most recent restart is the one the figures wait for.
     const latest = Math.max(input.module.startMs ?? 0, optimizerFigures ? (input.optimizer.startMs ?? 0) : 0);
-    const whose = input.wholeServer ? "Counters" : "This site's counters";
+    const whose = input.wholeServer ? "Counters" : "This host's counters";
     return {
       state: "warming",
       word: "Too early for figures",
@@ -682,7 +685,7 @@ function sampleVerdict(
     };
   }
 
-  const site = input.wholeServer ? "" : "This site: ";
+  const site = input.wholeServer ? "" : "This host: ";
   const saved = summary.bytesSaved;
   const sent = summary.delivered;
   // What was delivered leads once an optimized response was sent: the

@@ -102,7 +102,7 @@ test("Configuration has the shared Refresh button and no auto-refresh; it and r 
   await page.locator("main h1").click();
   await page.keyboard.press("r");
   await expect.poll(() => mock.calls("config")).toBe(loaded + 2);
-  await expect(header).toContainText("this virtual host");
+  await expect(header).toContainText("this host");
 });
 
 test("Refresh says what it came to, and a timer's refresh says nothing", async ({ page }) => {

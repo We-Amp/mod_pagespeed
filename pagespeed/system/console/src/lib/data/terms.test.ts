@@ -176,6 +176,12 @@ const RETIRED: readonly { use: string; banned: readonly RegExp[] }[] = [
   { use: "purge", banned: [/\binvalidat(e|es|ed|ion|ions)\b/i, /\bflush(es|ed)?\b/i] },
   { use: TERMS.tryAgain, banned: [/\bRetry now\b/i] },
   { use: "…", banned: [/[A-Za-z]\.\.\.(?![\w(])/] },
+  // Scope has two terms. The word "site" itself stays ("this site's pages", the optimizer's per-site partition).
+  {
+    use: "whole server",
+    banned: [/\bserver-wide\b/i, /\baggregate\b/i, /\bprocess-wide\b/i, /\ball virtual hosts\b/i, /\bGlobal\b|\bglobal (console|configuration|statistics|figures)\b/],
+  },
+  { use: "this host", banned: [/\bvirtual hosts?\b/i, /^This site$/, /\bthis site's (configuration|counters|text)\b/i, /\bThis site: /] },
 ];
 
 describe("the console's vocabulary", () => {
@@ -199,7 +205,7 @@ describe("the console's vocabulary", () => {
   }
 
   it("lists the retired names it holds", () => {
-    expect(RETIRED.flatMap((r) => r.banned)).toHaveLength(40);
+    expect(RETIRED.flatMap((r) => r.banned)).toHaveLength(49);
   });
 
   it("calls the optimizer by one name", () => {

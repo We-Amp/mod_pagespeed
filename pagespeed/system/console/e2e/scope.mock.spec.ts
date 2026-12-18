@@ -16,18 +16,18 @@ test.describe("Console scope", () => {
   test("a nameless configured host falls back to the request host", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", { config: F.CONFIG_VHOST_NAMELESS, stats_json: F.STATS_VHOST, ...daemon });
     await openConsole(page, "pagespeed_admin");
-    await expect(page.getByTestId("overview-scope")).toContainText("This virtual host (console.test)");
+    await expect(page.getByTestId("overview-scope")).toContainText("This host (console.test)");
     await expect(page.getByTestId("overview-scope")).not.toContainText(":0");
     await openConsole(page, "pagespeed_admin", "#/statistics");
-    await expect(page.getByText("Statistics of this virtual host (console.test)")).toBeVisible();
+    await expect(page.getByText("Statistics of this host (console.test)")).toBeVisible();
     await openConsole(page, "pagespeed_admin", "#/configuration");
-    await expect(page.getByText("Configuration of this virtual host (console.test)")).toBeVisible();
+    await expect(page.getByText("Configuration of this host (console.test)")).toBeVisible();
   });
 
   test("a renamed global admin path is labelled by the configuration", async ({ page }) => {
     await mockAdmin(page, "renamed_admin", { config: F.CONFIG_GLOBAL, stats_json: F.STATS_GLOBAL, ...daemon });
     await openConsole(page, "renamed_admin", "#/statistics");
-    await expect(page.getByText("Aggregate statistics across all virtual hosts (process-wide)")).toBeVisible();
+    await expect(page.getByText("Whole-server statistics")).toBeVisible();
     await expect(page.getByTestId("console-scope")).toHaveText("Scope: Whole server");
   });
 

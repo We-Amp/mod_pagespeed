@@ -10,10 +10,10 @@ export interface ConfigScope {
 /** A one-line description of which configuration scope is being shown. */
 export function scopeLine(r: ConfigScope): string {
   if (r.scope === "vhost") {
-    return `Configuration of this virtual host (${r.host ?? "unknown host"})`;
+    return `Configuration of this host (${r.host ?? "unknown host"})`;
   }
   if (r.scope === "global") {
-    return "Server-wide configuration (all virtual hosts)";
+    return "Whole-server configuration";
   }
   return "Configuration";
 }
@@ -21,13 +21,10 @@ export function scopeLine(r: ConfigScope): string {
 /** A one-line description of which statistics scope is being shown. */
 export function statisticsScopeLine(isGlobal: boolean, host = ""): string {
   if (isGlobal) {
-    return "Aggregate statistics across all virtual hosts (process-wide)";
+    return "Whole-server statistics";
   }
   const named = host ? ` (${host})` : "";
-  return (
-    `Statistics of this virtual host${named}. They are separate from other hosts only ` +
-    "when per-virtual-host statistics are on"
-  );
+  return `Statistics of this host${named}. With per-host statistics off, they cover the whole server.`;
 }
 
 /**

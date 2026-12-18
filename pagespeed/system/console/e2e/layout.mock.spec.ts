@@ -743,13 +743,13 @@ test.describe("tables read across", () => {
 
 test.describe("a wrapped toolbar", () => {
   test("stays flush right under the Host selector", async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.setViewportSize({ width: 1280, height: 900 });
     await mockAdmin(page, "pagespeed_global_admin", wholeServerReplies());
     await openConsole(page, "pagespeed_global_admin", "#/statistics");
     await pageReady(page);
     const title = await box(page.locator("main .page-title"));
     const toolbar = await box(page.locator("main .page-toolbar"));
-    expect(toolbar.top, "the Statistics toolbar wraps below the title at 1440").toBeGreaterThanOrEqual(title.bottom - 1);
+    expect(toolbar.top, "the Statistics toolbar wraps below the title at 1280").toBeGreaterThanOrEqual(title.bottom - 1);
     const lens = await box(page.getByTestId("host-lens"));
     const last = await box(page.locator("main .page-toolbar > :last-child"));
     expect(Math.abs(last.right - lens.right), `toolbar ends at ${last.right}, the Host selector at ${lens.right}`).toBeLessThanOrEqual(1);

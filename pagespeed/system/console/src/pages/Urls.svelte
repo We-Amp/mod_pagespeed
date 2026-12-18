@@ -246,7 +246,7 @@
       <div class="empty-state" data-testid="urls-per-vhost">
         <p class="empty-title">Whole-server console only</p>
         <p class="empty-detail">
-          The URL index is shared by every virtual host on this server, so
+          The URL index covers the whole server, so
           this per-host console does not show it.
           {#if globalHref !== null}
             View it on the <a href={globalHref}>whole-server console</a>.

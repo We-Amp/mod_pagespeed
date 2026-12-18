@@ -32,10 +32,10 @@ test.describe("Configuration tabs", () => {
     await openConsole(page, "pagespeed_admin", "#/configuration");
     const tabs = page.getByRole("tablist", { name: "Configuration view" });
     await expect(tabs).toBeVisible();
-    const site = page.getByRole("tab", { name: "This site" });
+    const site = page.getByRole("tab", { name: "This host" });
     const effective = page.getByRole("tab", { name: "Effective" });
     await expect(site).toHaveAttribute("aria-selected", "true");
-    await expect(page.getByRole("tabpanel", { name: "This site" })).toBeVisible();
+    await expect(page.getByRole("tabpanel", { name: "This host" })).toBeVisible();
     await site.focus();
     await page.keyboard.press("ArrowRight");
     await expect(effective).toHaveAttribute("aria-selected", "true");

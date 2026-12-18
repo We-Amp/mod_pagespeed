@@ -159,10 +159,10 @@ test.describe("Configuration", () => {
 
   test("a per-host console names its first text this site's", async ({ page }) => {
     await open(page, F.ok({ ...rigConfig, scope: "vhost", host: "site-a.test:80" }), "pagespeed_admin");
-    await expect(page.getByRole("tab")).toHaveText(["This site", "Effective"]);
-    await expect(page.getByRole("region", { name: "This site's configuration" })).toBeVisible();
+    await expect(page.getByRole("tab")).toHaveText(["This host", "Effective"]);
+    await expect(page.getByRole("region", { name: "Configuration of this host" })).toBeVisible();
     await expect(page.getByTestId("config-same")).toHaveText(
-      "This site's text and the text in effect for this request are the same.",
+      "This host's text and the text in effect for this request are the same.",
     );
   });
 
@@ -173,7 +173,7 @@ test.describe("Configuration", () => {
     await expect(page.getByTestId("config-count")).toHaveText("4 lines");
     await page.getByRole("tab", { name: "Effective" }).click();
     await expect(page.getByTestId("config-count")).toHaveText("5 lines");
-    await expect(page.getByTestId("config-differs")).toHaveText('1 line not in this site\'s text, marked "differs".');
+    await expect(page.getByTestId("config-differs")).toHaveText('1 line not in this host\'s text, marked "differs".');
     await expect(page.getByTestId("config-text")).toContainText("ModPagespeedStatistics on differs");
     await page.getByRole("searchbox", { name: "Filter configuration lines" }).fill("cache");
     await expect(page.getByTestId("config-count")).toHaveText("1 of 5 lines");

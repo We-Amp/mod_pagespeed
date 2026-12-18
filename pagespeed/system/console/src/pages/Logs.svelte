@@ -359,9 +359,9 @@
       The optimizer log, oldest to newest; the list follows
       the newest entry until you scroll up.
     {:else if perVhost}
-      The module log (every virtual host of this server), newest first.
+      The module log, which covers the whole server, newest first.
     {:else}
-      The module log (every virtual host of this server) and the
+      The module log and the
       optimizer log, newest first.
     {/if}
   </p>
@@ -402,7 +402,7 @@
     {/if}
     {#if perVhost}
       <p class="notice source-note" data-testid="logs-per-vhost">
-        The optimizer log covers every virtual host on this server, so this
+        The optimizer log covers the whole server, so this
         per-host console shows the module log only.
         {#if globalHref !== null}
           See both on the <a href={globalHref}>whole-server console</a>.

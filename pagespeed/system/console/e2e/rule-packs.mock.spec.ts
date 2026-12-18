@@ -105,9 +105,9 @@ test.describe("the whole-server page and the virtual hosts", () => {
     await ready(page);
     // Not the contradictory "No rule pack is configured" while a host has one.
     await expect(page.getByTestId("rp-none-configured")).toHaveCount(0);
-    await expect(page.getByTestId("rp-per-vhost-only")).toContainText("one virtual host configures its own");
+    await expect(page.getByTestId("rp-per-vhost-only")).toContainText("one host configures its own");
     const headings = await page.locator("main h2").allTextContents();
-    expect(headings).toEqual(["Configuration", "Packs", "Virtual hosts", "Counters", "Decisions"]);
+    expect(headings).toEqual(["Configuration", "Packs", "Hosts", "Counters", "Decisions"]);
     const vhost = page.getByTestId("rp-vhost");
     await expect(vhost).toHaveCount(1);
     await expect(vhost).toContainText("demo.example.test:80");

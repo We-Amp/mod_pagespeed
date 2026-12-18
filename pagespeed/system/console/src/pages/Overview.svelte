@@ -693,7 +693,7 @@
         </h2>
         {#if !scope.isGlobal}
           <p class="note" data-testid="optimizer-scope-note">
-            Server-wide numbers. The per-host view is on the
+            The optimizer serves all hosts, so these are whole-server figures. Per-host figures are on the
             {#if wholeServerHref}<a href={wholeServerHref}>whole-server console</a>{:else}whole-server console{/if}.
           </p>
         {/if}

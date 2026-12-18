@@ -34,11 +34,11 @@
   let view = $state<ConfigView>("server");
   let site = $derived(data?.scope === "vhost");
   let configTabs = $derived([
-    { id: "server", label: site ? "This site" : "Whole server" },
+    { id: "server", label: site ? "This host" : "Whole server" },
     { id: "effective", label: "Effective" },
   ]);
   // The first text, as the sentences name it.
-  let serverNoun = $derived(site ? "this site's text" : "the whole-server text");
+  let serverNoun = $derived(site ? "this host's text" : "the whole-server text");
   const EFFECTIVE_NOUN = "the text in effect for this request";
 
   let query = $state("");
@@ -93,7 +93,7 @@
     hasEffectiveConfig && view === "effective"
       ? "Effective configuration"
       : site
-        ? "This site's configuration"
+        ? "Configuration of this host"
         : "Whole-server configuration",
   );
 
@@ -206,7 +206,7 @@
       {#if hasEffectiveConfig}
         <div class="config-compare">
           {#if differing.size === 0}
-            <p class="note" data-testid="config-same">{site ? "This site's" : "The whole-server"} text and {EFFECTIVE_NOUN} are the same.</p>
+            <p class="note" data-testid="config-same">{site ? "This host's" : "The whole-server"} text and {EFFECTIVE_NOUN} are the same.</p>
           {:else}
             <p class="note" data-testid="config-differs">
               {differing.size} {differing.size === 1 ? "line" : "lines"} not in {view === "effective" ? serverNoun : EFFECTIVE_NOUN},

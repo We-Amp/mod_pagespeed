@@ -64,7 +64,7 @@ test("shows the vhost's own figures on a per-vhost console", async ({ page }) =>
     "v1/daemon/stats": DAEMON_STATS,
   });
   await openConsole(page, "pagespeed_admin", "#/savings");
-  await expect(page.getByTestId("savings-scope")).toContainText("This virtual host");
+  await expect(page.getByTestId("savings-scope")).toContainText("This host");
   await expect(page.getByTestId("savings-module-total")).toContainText("281 KB");
   await expect(page.getByTestId("savings-module-total")).toContainText("19% of 1.46 MB");
   // 7 of 1651 in-place requests reads as "<1%", never a bare "0%".
@@ -625,7 +625,7 @@ test("the per-host console mutes the server-wide optimizer card and links on", a
   });
   await openConsole(page, "pagespeed_admin", "#/savings");
   const note = page.getByTestId("optimizer-scope-note");
-  await expect(note).toContainText("Server-wide numbers");
+  await expect(note).toContainText("The optimizer serves all hosts, so these are whole-server figures.");
   await expect(note.locator("a")).toHaveAttribute("href", /pagespeed_global_admin\/#\/savings$/);
   await expect(page.getByTestId("savings-optimizer-card")).toHaveClass(/card-muted/);
   await expect(page.getByTestId("savings-module-card").locator(".scope-chip")).toHaveCount(0);
@@ -767,10 +767,10 @@ test.describe("serve savings per host", () => {
     await expect(page.getByTestId("host-lens-note")).toHaveCount(0);
     // The scope line names the filter, and which figures it leaves alone.
     await expect(page.getByTestId("savings-scope")).toHaveText(
-      "Filtered to static.example.com; figures marked whole server are not filtered",
+      "Filtered to static.example.com. Cards marked whole server are not filtered.",
     );
     await page.getByTestId("host-lens").getByRole("combobox", { name: "Host" }).selectOption("");
-    await expect(page.getByTestId("savings-scope")).toHaveText("All virtual hosts (the whole server)");
+    await expect(page.getByTestId("savings-scope")).toHaveText("Whole server (all hosts)");
   });
 
   test("a lens host the optimizer has not served says so", async ({ page }) => {

@@ -267,7 +267,7 @@ test.describe("the optimizer log as a source", () => {
     await expect(page.getByTestId("logs-per-vhost")).toBeVisible();
     // The subtitle follows the scope: it does not promise the optimizer log the note below says is elsewhere.
     await expect(page.getByTestId("logs-scope-note")).toHaveText(
-      "The module log (every virtual host of this server), newest first.",
+      "The module log, which covers the whole server, newest first.",
     );
     await expect(page.getByRole("link", { name: "whole-server console" })).toHaveAttribute(
       "href",
@@ -324,7 +324,7 @@ test.describe("the optimizer log as a source", () => {
     await openConsole(page, "pagespeed_global_admin", "#/logs");
     await ready(page);
     await expect(page.getByTestId("logs-scope-note")).toHaveText(
-      "The module log (every virtual host of this server) and the optimizer log, newest first.",
+      "The module log and the optimizer log, newest first.",
     );
   });
 

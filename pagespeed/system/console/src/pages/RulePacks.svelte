@@ -149,9 +149,9 @@
 
   <p class="note" data-testid="rp-scope-note">
     {#if scope.isGlobal}
-      The rule packs of the whole-server configuration, and the decisions every virtual host logged.
+      The rule packs of the whole-server configuration, and the decisions every host logged.
     {:else}
-      The rule packs of this virtual host{scope.host ? ` (${scope.host})` : ""}, and the decisions it logged.
+      The rule packs of this host{scope.host ? ` (${scope.host})` : ""}, and the decisions it logged.
     {/if}
     <a href={pageHref} data-testid="rp-server-page">Server page</a>
   </p>
@@ -199,7 +199,7 @@
       <h2 class="section-title" id="rp-packs-heading">Packs</h2>
       {#if view.vhosts.length > 0 && view.packs.length === 0}
         <p class="notice source-note" data-testid="rp-per-vhost-only">
-          No rule pack is configured for the server as a whole; {view.vhosts.length === 1 ? "one virtual host configures its own" : `${view.vhosts.length} virtual hosts configure their own`}, listed below.
+          No rule pack is configured for the whole server; {view.vhosts.length === 1 ? "one host configures its own" : `${view.vhosts.length} hosts configure their own`}, listed below.
         </p>
       {:else if view.noneConfigured}
         <EmptyState
@@ -270,7 +270,7 @@
 
     {#if view.vhosts.length > 0}
       <section class="block" aria-labelledby="rp-vhosts-heading" data-testid="rp-vhosts">
-        <h2 class="section-title" id="rp-vhosts-heading">Virtual hosts</h2>
+        <h2 class="section-title" id="rp-vhosts-heading">Hosts</h2>
         <ul class="vhost-list">
           {#each view.vhosts as vhost, v (v)}
             <li class="card pack-card" data-testid="rp-vhost" data-host={vhost.host}>

@@ -49,7 +49,7 @@ test.describe("Overview", () => {
 
   test("global admin: whole-server scope, module and optimizer figures", async ({ page }) => {
     await open(page, "pagespeed_global_admin", healthy());
-    await expect(page.getByTestId("overview-scope")).toHaveText("All virtual hosts (the whole server)");
+    await expect(page.getByTestId("overview-scope")).toHaveText("Whole server (all hosts)");
     await expect(page.getByTestId("module-bytes-saved")).toContainText("12.3 MB");
     await expect(page.getByTestId("module-bytes-saved")).toContainText("47% of 26.4 MB");
     await expect(page.getByTestId("module-served")).toContainText("3,122");
@@ -61,7 +61,7 @@ test.describe("Overview", () => {
 
   test("per-vhost admin: names the host and shows its own figures", async ({ page }) => {
     await open(page, "pagespeed_admin", healthy({ config: F.CONFIG_VHOST, stats_json: F.STATS_VHOST }));
-    await expect(page.getByTestId("overview-scope")).toContainText("This virtual host (www.example.test:80)");
+    await expect(page.getByTestId("overview-scope")).toContainText("This host (www.example.test:80)");
     await expect(page.getByTestId("module-bytes-saved")).toContainText("281 KB");
     await expect(page.getByTestId("module-served")).toHaveText(/^7/);
     await expect(page.getByTestId("module-served")).toContainText("of 1,651 requests of every type");
@@ -95,7 +95,7 @@ test.describe("Overview", () => {
 
   test("scope falls back to the admin path when the configuration cannot be read", async ({ page }) => {
     await open(page, "pagespeed_global_admin", healthy({ config: { status: 500, body: { error: "x" } } }));
-    await expect(page.getByTestId("overview-scope")).toHaveText("All virtual hosts (the whole server)");
+    await expect(page.getByTestId("overview-scope")).toHaveText("Whole server (all hosts)");
   });
 
   test("daemon absent (unreachable): the module card keeps working", async ({ page }) => {
@@ -305,7 +305,7 @@ test.describe("Overview verdict and tiles", () => {
     await open(page, "pagespeed_admin", steady({ config: F.CONFIG_VHOST, stats_json: statsStarted(F.STATS_VHOST, 26 * HOUR) }));
     const verdict = page.getByTestId("health-summary");
     await expect(verdict).toHaveText(
-      "Working. This site: 281 KB saved by rewriting since the web server started 1 d ago. Optimizer (whole server): running. No findings.",
+      "Working. This host: 281 KB saved by rewriting since the web server started 1 d ago. Optimizer (whole server): running. No findings.",
     );
     // The optimizer's whole-server figures are not in the sentence and not in a tile.
     await expect(verdict).not.toContainText("673 KB");
@@ -316,7 +316,7 @@ test.describe("Overview verdict and tiles", () => {
     const card = page.getByTestId("optimizer-card");
     await expect(card).toHaveClass(/card-muted/);
     await expect(card.getByTestId("optimizer-savings")).toContainText("673 KB");
-    await expect(card.getByTestId("optimizer-scope-note")).toContainText("Server-wide numbers");
+    await expect(card.getByTestId("optimizer-scope-note")).toContainText("The optimizer serves all hosts, so these are whole-server figures.");
     // This site's own count of serves from the optimizer cache is a tile, with how to read a low share.
     await expect(page.getByTestId("tile-cache").getByTestId("module-served")).toContainText("of 1,651 requests of every type");
     await expect(page.getByTestId("serve-share-judgement")).toHaveText(

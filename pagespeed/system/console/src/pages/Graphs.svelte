@@ -469,7 +469,7 @@
     </p>
     {#if scope.isGlobal && vhostHref !== null}
       <p class="note" data-testid="graphs-global-idle">
-        This is the aggregate console. A virtual host with traffic has its own view:
+        These graphs cover the whole server. Each host has its own:
         <a href={vhostHref}>per-host graphs</a>.
       </p>
     {/if}
@@ -478,7 +478,7 @@
       <p class="note">No logged samples in this time range; the charts below draw the live poll.</p>
       {#if scope.isGlobal && vhostHref !== null}
         <p class="note" data-testid="graphs-global-idle">
-          This is the aggregate console. A virtual host with traffic has its own view:
+          These graphs cover the whole server. Each host has its own:
           <a href={vhostHref}>per-host graphs</a>.
         </p>
       {/if}
