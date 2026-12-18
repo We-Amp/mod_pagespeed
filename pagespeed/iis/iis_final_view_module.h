@@ -9,7 +9,7 @@
 // before they go out, and the only one that sees them as the client will.
 // The main registration's send runs well before those stages, so it cannot.
 //
-// For DaemonHtmlCache it does two things there:
+// For DaemonHtmlCache it does three things there:
 //
 //   * for an HTML response the module records, it reads that view for the
 //     HTML cache engine and changes nothing;
@@ -19,14 +19,19 @@
 //     exact header set, removing every other line IIS and other modules
 //     added, and only while the response is still that untouched error
 //     response.  Without this registration the client gets the error,
-//     never an unfinished Markdown answer.
+//     never an unfinished Markdown answer;
+//   * at the send that ends the main request's response, it takes the HTML
+//     cache latency sample (IisRecordDaemonHtmlLatencyAtSend), the
+//     response being complete there.
 //
 // What it shares with the main registration it reads only through the
 // main registration's own module context (IisModuleRequestContext, keyed by
 // the main registration's module id), never through a header or a server
 // variable a client could set.  Its send can run on the thread that resumes
 // a request the rewriter held, inside that thread's IndicateCompletion, so it
-// reads nothing a thread set earlier for itself and takes no lock.  (A
+// reads nothing a thread set earlier for itself and takes no lock of its own
+// (the latency sample's histogram takes its own mutex, a leaf held only
+// inside its Add, as every statistic's is).  (A
 // Markdown answer is never held: it is finalised on the thread that made
 // it.)
 //

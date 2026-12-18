@@ -997,6 +997,15 @@ DaemonHtmlLatencyOutcome DaemonHtmlLatencyOutcomeOf(
   return DaemonHtmlLatencyOutcomeOfFallThrough(result.reason);
 }
 
+bool DaemonHtmlLatencyLookedUp(const DaemonHtmlRequestFacts& facts,
+                               bool serves_page) {
+  if (serves_page) return true;
+  for (const GoogleString& line : facts.accept_lines) {
+    if (FindIgnoreCase(line, "markdown") != StringPiece::npos) return true;
+  }
+  return false;
+}
+
 bool DaemonHtmlHasCachingLine(const DaemonHtmlHeaderLines& lines) {
   for (const auto& line : lines) {
     if (DaemonHtmlIsCachingLine(line.first)) return true;

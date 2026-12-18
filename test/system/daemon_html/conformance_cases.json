@@ -20589,7 +20589,7 @@
       "runners": ["live"],
       "pending": "serve-cached-html",
       "why": "latency histograms: one sample per counted page, by what the HTML cache did",
-      "ports": ["apache"],
+      "ports": ["apache", "nginx"],
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
@@ -20628,7 +20628,7 @@
       "runners": ["live"],
       "pending": "serve-cached-html",
       "why": "latency histograms: an unidentified visitor's miss and hit under scope all",
-      "ports": ["apache"],
+      "ports": ["apache", "nginx"],
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
@@ -20657,7 +20657,7 @@
       "id": "live-latency-histograms-uncached-baseline",
       "runners": ["live"],
       "why": "latency histograms: below serve-cached-html a page is never looked up",
-      "ports": ["apache"],
+      "ports": ["apache", "nginx"],
       "live": {
         "mode": "serve-variants",
         "agent_optimize": true,

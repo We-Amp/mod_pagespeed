@@ -173,6 +173,17 @@ GoogleString IisVaryWithoutDuplicates(StringPiece existing) {
   return out;
 }
 
+bool IisRecordDaemonHtmlLatencyAtSend(
+    DaemonHtmlAgentClassSlot* slot,
+    const DaemonHtmlLatencyHistograms* histograms, bool main_request,
+    bool more_data, bool connected) {
+  if (slot == nullptr || histograms == nullptr || !main_request || more_data ||
+      !connected || !slot->counted() || slot->latency_start_us() <= 0) {
+    return false;
+  }
+  return slot->RecordLatencyOnce(histograms, DaemonHtmlLatencyNowUs());
+}
+
 IisMarkdownFinalPlan PlanIisMarkdownFinal(int status, int substatus,
                                           size_t entity_chunks,
                                           const DaemonHtmlHeaderLines& current,
