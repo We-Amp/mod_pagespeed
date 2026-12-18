@@ -39,7 +39,6 @@ export function knownSite(host: string): string | undefined {
 /** For tests: forget every host. */
 export function forgetSites(): void {
   known.clear();
-  resolved.clear();
 }
 
 /**
@@ -68,21 +67,6 @@ export async function resolveSite(key: CacheEntryKey, read: ListReader): Promise
 /** The key with its site, when resolution found one; else the key as it was. */
 export function withSite(key: CacheEntryKey, resolution: SiteResolution): CacheEntryKey {
   return resolution.kind === "site" ? { ...key, site: resolution.site } : key;
-}
-
-/**
- * Addresses whose site this console filled in from the host (not from the
- * index row of the URL itself): such a key says nothing about whether the
- * index lists the URL. Kept for the session, like the host map.
- */
-const resolved = new Set<string>();
-
-export function markResolved(href: string): void {
-  resolved.add(href);
-}
-
-export function wasResolved(href: string): boolean {
-  return resolved.has(href);
 }
 
 /**

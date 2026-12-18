@@ -239,7 +239,8 @@ test("a row opens the entry's detail view, carrying its site to the lookups", as
   await openConsole(page, "pagespeed_global_admin", "#/urls");
   await ready(page);
   await page.getByRole("link", { name: "https://www.example.test/hero.png" }).click();
-  expect(page.url()).toContain(`#/urls/detail?url=%2Fhero.png&host=www.example.test&scheme=https&site=${F.HERO_SITE}`);
+  // The row's link carries its site, and marks the address as the index's own row.
+  expect(page.url()).toContain(`#/urls/detail?url=%2Fhero.png&host=www.example.test&scheme=https&site=${F.HERO_SITE}&from=index`);
   await expect(page.getByTestId("url-detail-url")).toHaveText("https://www.example.test/hero.png");
   await expect(page.getByTestId("variants-table")).toBeVisible();
   expect(sites.length).toBeGreaterThan(0);

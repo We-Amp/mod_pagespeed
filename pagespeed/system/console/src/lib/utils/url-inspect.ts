@@ -270,7 +270,8 @@ function holdVerdict(
       return say(
         "On hold.",
         `The optimizer could not store the result.${when === "" ? "" : ` It tries again${when}.`}`,
-        { logLink: true },
+        // The reason is known and the log names it; the general list would guess.
+        { logLink: true, reasons: false },
       );
     case "revalidation":
       return say("Being rechecked.", "The optimizer is checking the stored copy against the origin.", { reasons: false });

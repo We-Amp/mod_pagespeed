@@ -15,7 +15,7 @@
   import { useConsole } from "$lib/api/context";
   import { router } from "$lib/router.svelte";
   import { inspectTarget } from "$lib/utils/url-inspect";
-  import { markResolved, resolveSite, withSite } from "$lib/utils/site-resolve";
+  import { resolveSite, withSite } from "$lib/utils/site-resolve";
   import { detailHref } from "$lib/utils/urls-api";
 
   const { api, scope } = useConsole();
@@ -40,9 +40,8 @@
     resolving = true;
     try {
       const resolution = await resolveSite(target.key, (host) => api.daemonCacheUrls(0, 1, host));
-      const href = detailHref(withSite(target.key, resolution));
-      if (resolution.kind === "site") markResolved(href);
-      router.navigate(href);
+      // No index marker: the site came from the host, not from this URL's own row.
+      router.navigate(detailHref(withSite(target.key, resolution)));
     } finally {
       resolving = false;
     }

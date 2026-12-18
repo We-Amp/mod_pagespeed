@@ -332,9 +332,9 @@ describe("the verdict", () => {
     );
   });
 
-  it("only a stored result that failed links to the optimizer log; work in progress lists no reasons", () => {
+  it("only a stored result that failed links to the optimizer log; no hold with a known reason lists the general reasons", () => {
     const v = (reason: string) => urlVerdict(input({ cooldown: { reason, remaining_seconds: 5 } }));
-    expect(v("write_failure")).toMatchObject({ logLink: true, reasons: true, level: "info" });
+    expect(v("write_failure")).toMatchObject({ logLink: true, reasons: false, level: "info" });
     expect(v("processing")).toMatchObject({ logLink: false, reasons: false, level: "info" });
     expect(v("revalidation")).toMatchObject({ logLink: false, reasons: false });
   });

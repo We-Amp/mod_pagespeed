@@ -57,7 +57,7 @@
   import { findMatchingOriginal, formatSavingsPercent } from "$lib/utils/quality";
   import { createLimiter, PREVIEW_CONCURRENCY } from "$lib/utils/image-queue";
   import type { DiffMode } from "$lib/utils/image-diff";
-  import { detailHref, displayUrl, globalConsoleHref, parseDetailKey } from "$lib/utils/urls-api";
+  import { detailHref, displayUrl, globalConsoleHref, isFromIndex, parseDetailKey } from "$lib/utils/urls-api";
   import {
     cooldownFor,
     cooldownText,
@@ -70,7 +70,7 @@
     wholeServerLine,
   } from "$lib/utils/url-inspect";
   import type { CacheEntryResponse } from "$lib/api/types";
-  import { markResolved, resolveSite, stashUrlBack, takeUrlBack, wasResolved, withSite } from "$lib/utils/site-resolve";
+  import { resolveSite, stashUrlBack, takeUrlBack, withSite } from "$lib/utils/site-resolve";
   import {
     DEFAULT_VARIANT_SORT,
     nextVariantSortState,
@@ -120,20 +120,22 @@
   // rewrites its own address and mounts again with the sited key. Only an
   // unsited key on the whole-server console asks, so this cannot loop. A
   // busy index (one read at a time on the server) is asked again at the
-  // next poll, three times at most, and is never read as "no record".
+  // next poll, three times at most, and is never read as "no record"; a
+  // failed read is "could not check" at once. Refresh asks again after
+  // either.
   const SITE_TRIES = 3;
   let siteTries = 0;
   let siteCheck = $state<"checking" | "unresolved" | "could-not-check" | "complete" | null>(null);
-  // The key came from the URL index's own row for this URL (a list link),
-  // not from an address the console completed from the host.
-  const listed = key !== null && key.site !== undefined && !wasResolved(detailHref(key));
+  // The key came from the URL index's own row for this URL: the list link
+  // marks its address, so the fact holds across a reload and in a shared
+  // link. An address the console completed from the host has no marker.
+  const listed = key !== null && key.site !== undefined && isFromIndex(router.params);
 
   async function checkSite(sitelessKey: NonNullable<typeof key>): Promise<void> {
     if (siteCheck === "unresolved" || siteCheck === "could-not-check" || siteCheck === "complete") return;
     const resolution = await resolveSite(sitelessKey, (host) => api.daemonCacheUrls(0, 1, host));
     if (resolution.kind === "site") {
       const sited = detailHref(withSite(sitelessKey, resolution));
-      markResolved(sited);
       stashUrlBack(cameFrom);
       siteCheck = "checking";
       location.replace(`${location.pathname}${location.search}${sited}`);
@@ -144,8 +146,19 @@
       siteCheck = siteTries >= SITE_TRIES ? "could-not-check" : "checking";
       return;
     }
-    // The host's rows carry no site: the cache is not partitioned, the key was complete.
-    siteCheck = resolution.kind === "unpartitioned" ? "complete" : "unresolved";
+    // The host's rows carry no site: the cache is not partitioned, the key
+    // was complete. No row for the host: unresolved. A read that failed
+    // says nothing about the index.
+    siteCheck = resolution.kind === "unpartitioned" ? "complete" : resolution.kind === "none" ? "unresolved" : "could-not-check";
+  }
+
+  /** Refresh: after "could not check", the index is asked again. */
+  function refresh() {
+    if (siteCheck === "could-not-check") {
+      siteTries = 0;
+      siteCheck = "checking";
+    }
+    return poll.refresh();
   }
   let lastLookup: PromiseSettledResult<CacheEntryResponse> | undefined;
   let finalLookup: PromiseSettledResult<CacheEntryResponse> | undefined;
@@ -189,6 +202,8 @@
         ) {
           return checkSite(key).then(() => data);
         }
+        // A check that was asked again is settled by this answer.
+        if (siteCheck === "checking") siteCheck = null;
         return data;
       });
     },
@@ -284,7 +299,7 @@
   // The reasons follow when the verdict leaves the question open.
   let reasonsShown = $derived(verdict.reasons);
   // This URL's page on the whole-server console (null when the admin path is renamed).
-  let globalHref = $derived(key === null ? null : openHref(globalConsoleHref(api.basePath, detailHref(key)), wholeServerReach.state));
+  let globalHref = $derived(key === null ? null : openHref(globalConsoleHref(api.basePath, detailHref(key, { fromIndex: listed })), wholeServerReach.state));
 
   function onsort(sortKey: VariantSortState["key"]) {
     sort = nextVariantSortState(sort, sortKey);
@@ -322,7 +337,7 @@
             autoRefresh: poll.autoRefresh,
             intervalMs: 10000,
             onToggle: () => (poll.autoRefresh ? poll.stop() : poll.start()),
-            onRefresh: () => poll.refresh(),
+            onRefresh: refresh,
             failedParts: () => [
               healthError,
               altError,

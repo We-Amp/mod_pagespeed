@@ -31,6 +31,8 @@ const globalDetail = (alternates: Responder | undefined, content: Responder = F.
 
 // A cache partitioned by site: the optimizer answers only for HERO_SITE.
 const SITED_HASH = `${DETAIL_HASH}&site=${F.HERO_SITE}`;
+/** The address a URL index row links to: the sited key, marked as the index's own row. */
+const LISTED_HASH = `${SITED_HASH}&from=index`;
 const onlyWithSite =
   (reply: Responder, sites: Array<string | null> = []): Responder =>
   (call, request) => {
@@ -232,7 +234,7 @@ test("whole-server console, a URL the optimizer does not hold: both halves and t
   await expect(page.getByRole("navigation").locator("a[aria-current='page']")).toHaveText(/URLs/);
 });
 
-test("a URL on hold after a failed store says so, links its optimizer log, and claims no try", async ({ page }) => {
+test("a URL on hold after a failed store says so and links its optimizer log, without the general reasons", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", {
     ...globalDetail(F.ALTERNATES_NOT_IN_INDEX),
     cache: F.cacheWithLookup(),
@@ -251,9 +253,8 @@ test("a URL on hold after a failed store says so, links its optimizer log, and c
     "href",
     `#/logs?source=optimizer&level=debug&${CSS_LOGS}`,
   );
-  // A cooldown alone is no evidence the original was kept.
-  await expect(page.getByTestId("url-reasons")).toBeVisible();
-  await expect(page.getByTestId("url-reason-evidence")).toHaveCount(0);
+  // The verdict names the reason and links the log: no list of usual reasons under it.
+  await expect(page.getByTestId("url-reasons")).toHaveCount(0);
 });
 
 test("a URL whose stored copy is being rechecked says so, without the reasons", async ({ page }) => {
@@ -327,7 +328,7 @@ test("an unsited deep link ends on the sited address, and the way back survives 
   await expect(page.getByRole("heading", { level: 1, name: "Logs" })).toBeVisible();
 });
 
-test("a busy index is never 'no record': the page keeps looking, then says it could not check", async ({ page }) => {
+test("a busy index is never 'no record': the page keeps looking, says it could not check, and Refresh asks again", async ({ page }) => {
   const mock = await mockAdmin(page, "pagespeed_global_admin", {
     ...globalDetail(onlyWithSite(F.ALTERNATES_HERO)),
     "v1/daemon/cache/urls": { status: 429, body: { error: "busy" } },
@@ -341,12 +342,33 @@ test("a busy index is never 'no record': the page keeps looking, then says it co
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
     await expect(page.getByTestId("url-verdict")).toHaveText("Unknown. Could not check the URL index. Try again.", { timeout: 1_000 });
   }).toPass({ timeout: 15_000 });
-  // Three reads of the index, then no more.
+  // Three reads of the index, then no more on its own.
   expect(mock.calls("v1/daemon/cache/urls")).toBe(3);
+  await page.waitForTimeout(500);
+  expect(mock.calls("v1/daemon/cache/urls")).toBe(3);
+  // "Try again" means Refresh: it asks the index again, without a reload.
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
-  await expect.poll(() => mock.calls("v1/daemon/cache/alternates")).toBeGreaterThan(3);
-  expect(mock.calls("v1/daemon/cache/urls")).toBe(3);
-  await expect(page.getByTestId("url-verdict")).not.toContainText("No record");
+  await expect.poll(() => mock.calls("v1/daemon/cache/urls")).toBe(4);
+  // Still busy: the page is looking again, and never says "no record".
+  await expect(page.locator("main .loading")).toHaveText("Looking up this URL…");
+  await expect(page.getByTestId("url-verdict")).toHaveCount(0);
+});
+
+test("a failed read of the index is 'could not check', never 'no record found'", async ({ page }) => {
+  let fail = true;
+  await mockAdmin(page, "pagespeed_global_admin", {
+    ...globalDetail(onlyWithSite(F.ALTERNATES_HERO), onlyWithSite(F.CONTENT_HERO)),
+    "v1/daemon/cache/urls": (call, request) =>
+      fail ? { status: 403, body: { error: "forbidden" } } : F.URLS_HERO_SITED(call, request),
+  });
+  await openConsole(page, "pagespeed_global_admin", DETAIL_HASH);
+  await ready(page);
+  await expect(page.getByTestId("url-verdict")).toHaveText("Unknown. Could not check the URL index. Try again.");
+  // Try again: Refresh resolves the site and the page lands on the sited address.
+  fail = false;
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(page.getByTestId("url-verdict")).toHaveText(/^Optimized\./);
+  expect(new URL(page.url()).hash).toBe(SITED_HASH);
 });
 
 test("a pasted URL whose host the index does not list: no record found, never 'not optimized yet'", async ({ page }) => {
@@ -364,7 +386,7 @@ test("a pasted URL whose host the index does not list: no record found, never 'n
 
 test("a listed URL whose record is gone says so in neutral words, without reasons", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", globalDetail(F.ALTERNATES_NOT_IN_INDEX));
-  await openConsole(page, "pagespeed_global_admin", SITED_HASH);
+  await openConsole(page, "pagespeed_global_admin", LISTED_HASH);
   await ready(page);
   const verdict = page.getByTestId("url-verdict");
   await expect(verdict).toHaveText(
@@ -373,6 +395,40 @@ test("a listed URL whose record is gone says so in neutral words, without reason
   await expect(verdict).not.toHaveClass(/health-strip-(ok|info)/);
   await expect(page.getByTestId("url-reasons")).toHaveCount(0);
   await expect(page.getByTestId("url-detail-not-found")).toHaveCount(0);
+  // The list's marker is in the address, so a reload says the same.
+  await page.reload();
+  await ready(page);
+  await expect(verdict).toHaveText(/^No record returned\. /);
+});
+
+test("a pasted URL the console completed and the optimizer never stored stays 'not optimized yet' after a reload and as a shared link", async ({
+  page,
+  context,
+}) => {
+  const replies = {
+    ...globalDetail(F.ALTERNATES_NOT_IN_INDEX),
+    "v1/daemon/cache/urls": F.URLS_HERO_SITED,
+  };
+  await mockAdmin(page, "pagespeed_global_admin", replies);
+  await openConsole(page, "pagespeed_global_admin", "#/overview");
+  await page.getByTestId("inspect-url").fill("https://www.example.test/never.png");
+  await page.getByTestId("inspect-url").press("Enter");
+  await ready(page);
+  const said = "Not optimized yet. The optimizer has no record of it.";
+  await expect(page.getByTestId("url-verdict")).toHaveText(said);
+  // The site came from the host, not from this URL's row: the address carries no index marker.
+  const hash = new URL(page.url()).hash;
+  expect(hash).toContain(`site=${F.HERO_SITE}`);
+  expect(hash).not.toContain("from=index");
+  await page.reload();
+  await ready(page);
+  await expect(page.getByTestId("url-verdict")).toHaveText(said);
+  // The same address opened by someone else.
+  const other = await context.newPage();
+  await mockAdmin(other, "pagespeed_global_admin", replies);
+  await openConsole(other, "pagespeed_global_admin", hash);
+  await ready(other);
+  await expect(other.getByTestId("url-verdict")).toHaveText(said);
 });
 
 test("an optimized URL shows the module's half too, without the reasons", async ({ page }) => {

@@ -7,11 +7,9 @@ import type { CacheEntryKey } from "$lib/api/types";
 import {
   forgetSites,
   knownSite,
-  markResolved,
   resolveSite,
   stashUrlBack,
   takeUrlBack,
-  wasResolved,
   withSite,
 } from "./site-resolve";
 
@@ -59,14 +57,6 @@ describe("withSite", () => {
     expect(withSite(KEY, { kind: "site", site: SITE })).toEqual({ ...KEY, site: SITE });
     expect(withSite(KEY, { kind: "none" })).toBe(KEY);
     expect(withSite(KEY, { kind: "busy" })).toBe(KEY);
-  });
-});
-
-describe("addresses the console completed", () => {
-  it("remembers which sited addresses came from the host, not from the URL's own row", () => {
-    expect(wasResolved("#/urls/detail?url=%2Fhero.png")).toBe(false);
-    markResolved("#/urls/detail?url=%2Fhero.png");
-    expect(wasResolved("#/urls/detail?url=%2Fhero.png")).toBe(true);
   });
 });
 

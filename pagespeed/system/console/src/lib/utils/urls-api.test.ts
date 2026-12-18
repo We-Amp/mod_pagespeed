@@ -12,6 +12,7 @@ import {
   entryKeyFromAbsoluteUrl,
   globalConsoleHref,
   globalConsoleUrlsHref,
+  isFromIndex,
   isValidEntryPath,
   nextUrlSortState,
   pageWindow,
@@ -77,6 +78,14 @@ describe("detailHref / parseDetailKey", () => {
     expect(href.startsWith("#/urls/detail?")).toBe(true);
     const params = new URLSearchParams(href.split("?").slice(1).join("?"));
     expect(parseDetailKey(params)).toEqual(key);
+  });
+  it("marks a link from the index's own row, and only that link", () => {
+    const key = { url: "/hero.png", host: "www.example.test", scheme: "https", site: "0123456789abcdef".repeat(4) } as const;
+    const listed = new URLSearchParams(detailHref(key, { fromIndex: true }).split("?")[1]);
+    expect(isFromIndex(listed)).toBe(true);
+    expect(parseDetailKey(listed)).toEqual(key);
+    expect(isFromIndex(new URLSearchParams(detailHref(key).split("?")[1]))).toBe(false);
+    expect(isFromIndex(new URLSearchParams("from=elsewhere"))).toBe(false);
   });
   it("rejects a missing part, an absolute url, or bad values", () => {
     expect(parseDetailKey(new URLSearchParams())).toBeNull();

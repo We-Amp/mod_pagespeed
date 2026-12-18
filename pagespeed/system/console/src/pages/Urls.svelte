@@ -315,7 +315,7 @@
               <tr>
                 <th scope="row" class="url-cell" data-label="URL">
                   {#if row.key !== null}
-                    <a class="url-text" href={detailHref(row.key)}>{row.display}</a>
+                    <a class="url-text" href={detailHref(row.key, { fromIndex: true })}>{row.display}</a>
                   {:else}
                     {row.display}
                     <span class="url-note">(cannot be opened: incomplete entry)</span>

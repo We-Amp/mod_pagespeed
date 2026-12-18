@@ -83,11 +83,24 @@ export function displayUrl(key: CacheEntryKey): string {
   return `${key.scheme}://${key.host}${key.url}`;
 }
 
-/** The detail route for an entry: path + query, host and scheme (and the site, when known) as hash parameters. */
-export function detailHref(key: CacheEntryKey): string {
+/**
+ * The detail route for an entry: path + query, host and scheme (and the
+ * site, when known) as hash parameters. `fromIndex` marks a link written
+ * from the URL index's own row for the URL (`from=index`): the address then
+ * says, across a reload or when shared, that the index lists this URL under
+ * this key. A key the console completed, or an address someone typed, has
+ * no marker.
+ */
+export function detailHref(key: CacheEntryKey, options: { fromIndex?: boolean } = {}): string {
   const params = new URLSearchParams({ url: key.url, host: key.host, scheme: key.scheme });
   if (key.site !== undefined) params.set("site", key.site);
+  if (options.fromIndex === true) params.set("from", "index");
   return `#/urls/detail?${params.toString()}`;
+}
+
+/** The detail address came from the URL index's own row for the URL (see detailHref). */
+export function isFromIndex(params: URLSearchParams): boolean {
+  return params.get("from") === "index";
 }
 
 /** The detail route's entry, or null when any of the three is missing or invalid. */
