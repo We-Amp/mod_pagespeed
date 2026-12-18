@@ -29,7 +29,6 @@
 #include "pagespeed/kernel/base/thread.h"
 #include "pagespeed/kernel/base/thread_system.h"
 #include "pagespeed/kernel/base/timer.h"
-#include "pagespeed/kernel/http/google_url.h"
 #include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/kernel/http/http_options.h"
 #include "pagespeed/kernel/http/response_headers.h"
@@ -39,27 +38,6 @@
 
 namespace net_instaweb {
 namespace webbotauth {
-
-namespace {
-
-bool IsAscii(StringPiece s) {
-  for (char c : s) {
-    if (static_cast<unsigned char>(c) >= 0x80) return false;
-  }
-  return true;
-}
-
-// The ASCII origin ("https://host[:port]") of `url`, or false.
-bool AsciiOrigin(StringPiece url, GoogleString* origin) {
-  GoogleString ascii;
-  if (!AsciiKeyDirectoryUrl(url, &ascii)) return false;
-  GoogleUrl gurl(ascii);
-  if (!gurl.IsWebValid()) return false;
-  gurl.Origin().CopyToString(origin);
-  return true;
-}
-
-}  // namespace
 
 KeyDirectoryResolver::~KeyDirectoryResolver() = default;
 KeyDirectoryTransport::~KeyDirectoryTransport() = default;
@@ -227,31 +205,6 @@ void BoundedKeyDirectoryResolver::LogStillRunning(int64_t timeout_ms) {
                       "until it ends.",
                       static_cast<int>(timeout_ms));
   }
-}
-
-bool AsciiKeyDirectoryUrl(StringPiece url, GoogleString* ascii) {
-  GoogleUrl gurl(url);
-  if (!gurl.IsWebValid()) return false;
-  // The URL parser gives the host in punycode when it can convert it; a host
-  // it leaves non-ASCII is refused here, and the address policy refuses one
-  // too.
-  if (!IsAscii(gurl.Host())) return false;
-  gurl.Spec().CopyToString(ascii);
-  return IsAscii(*ascii);
-}
-
-bool IsAllowlistedHttpsUrl(StringPiece url,
-                           const std::set<GoogleString>& allow) {
-  GoogleString origin;
-  if (!AsciiOrigin(url, &origin)) return false;
-  if (!StringCaseStartsWith(origin, "https://")) return false;
-  for (const GoogleString& entry : allow) {
-    GoogleString allowed;
-    if (AsciiOrigin(entry, &allowed) && StringCaseEqual(allowed, origin)) {
-      return true;
-    }
-  }
-  return false;
 }
 
 bool PrepareKeyDirectoryFetch(StringPiece url,

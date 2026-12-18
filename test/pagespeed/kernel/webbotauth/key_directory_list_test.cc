@@ -3,6 +3,7 @@
 
 #include "pagespeed/kernel/webbotauth/key_directory_list.h"
 
+#include <set>
 #include <vector>
 
 #include "pagespeed/kernel/base/string.h"
@@ -93,6 +94,47 @@ TEST(KeyDirectoryListTest, RefusesTwoDirectoriesOnOneHost) {
   EXPECT_NE(GoogleString::npos,
             Refusal("https://a.test/one,https://A.TEST:8443/two")
                 .find("two directories on host \"a.test\""));
+}
+
+TEST(KeyDirectoryListTest, AFinalDotNamesTheSameHost) {
+  EXPECT_EQ(std::vector<GoogleString>({"a.test", "b.test"}),
+            Sources("https://a.test./k,https://B.test.:8443/k"));
+  EXPECT_NE(GoogleString::npos,
+            Refusal("https://a.test/k,https://a.test./j")
+                .find("two directories on host \"a.test\""));
+  EXPECT_NE(GoogleString::npos, Refusal("https://./k").find("has no host"));
+}
+
+// The allowlist is matched against the URL as written: a final dot in the
+// host has to be on the allowlist too.
+TEST(KeyDirectoryListTest, TheAllowlistMatchesTheHostAsWritten) {
+  const std::set<GoogleString> plain = {"https://a.test"};
+  const std::set<GoogleString> dotted = {"https://a.test."};
+  EXPECT_TRUE(IsAllowlistedHttpsUrl("https://A.test/k", plain));
+  EXPECT_TRUE(IsAllowlistedHttpsUrl("https://a.test:443/k", plain));
+  EXPECT_FALSE(IsAllowlistedHttpsUrl("https://a.test:8443/k", plain));
+  EXPECT_FALSE(IsAllowlistedHttpsUrl("http://a.test/k", {"http://a.test"}));
+  EXPECT_FALSE(IsAllowlistedHttpsUrl("https://a.test./k", plain));
+  EXPECT_TRUE(IsAllowlistedHttpsUrl("https://a.test./k", dotted));
+  EXPECT_FALSE(IsAllowlistedHttpsUrl("https://a.test/k", dotted));
+}
+
+TEST(KeyDirectoryListTest, APortIsOneTo65535) {
+  EXPECT_EQ(std::vector<GoogleString>({"a.test", "b.test"}),
+            Sources("https://a.test:1/k,https://b.test:65535/k"));
+  for (const char* url :
+       {"https://a.test:/k", "https://a.test:0/k", "https://a.test:65536/k",
+        "https://a.test:99999/k", "https://[::1]:/k", "https://a.test:+1/k"}) {
+    EXPECT_NE(GoogleString::npos, Refusal(url).find("has no valid port"))
+        << url;
+  }
+}
+
+TEST(KeyDirectoryListTest, ParsesTheAllowlist) {
+  EXPECT_EQ(std::set<GoogleString>({"https://a.test", "https://b.test:8443"}),
+            ParseKeyDirectoryAllowlist(
+                " https://a.test ,, https://b.test:8443,https://a.test"));
+  EXPECT_TRUE(ParseKeyDirectoryAllowlist(" , ").empty());
 }
 
 TEST(KeyDirectoryListTest, CapsTheNumberOfDirectories) {

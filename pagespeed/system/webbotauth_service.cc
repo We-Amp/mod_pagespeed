@@ -11,6 +11,7 @@
 #include <cstring>
 #include <ctime>
 #include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -503,8 +504,14 @@ std::vector<GoogleString> WebBotAuthService::FetchedKeySources(
       !webbotauth::ParseKeyDirectoryList(url, host, &directories, &error)) {
     return sources;
   }
+  // Only directories the warmers fetch: a URL off the allowlist names no
+  // key source, as its keys are never cached here.
+  const std::set<GoogleString> allowed =
+      webbotauth::ParseKeyDirectoryAllowlist(allowlist);
   for (const webbotauth::KeyDirectoryEntry& directory : directories) {
-    sources.push_back(directory.source);
+    if (webbotauth::IsAllowlistedHttpsUrl(directory.url, allowed)) {
+      sources.push_back(directory.source);
+    }
   }
   return sources;
 }

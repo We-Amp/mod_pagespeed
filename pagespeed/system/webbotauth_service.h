@@ -188,9 +188,11 @@ class WebBotAuthService {
 
   // The names of the key sources a feature is configured with: "file" when
   // its local key file is set, then, when its fetched directories are
-  // configured (URLs and allowlist), the source name of each, in list order:
-  // `host` for a single directory when set, else each URL's host. A list
-  // that does not parse adds no source.
+  // configured (URLs and allowlist), the source name of each directory on
+  // the allowlist, in list order: `host` for a single directory when set,
+  // else each URL's host. A list that does not parse adds no source. When
+  // two directories publish one keyid with different keys, the key of the
+  // first listed is used.
   static std::vector<GoogleString> ConfiguredKeySources(
       const GoogleString& file, const GoogleString& url,
       const GoogleString& allowlist, const GoogleString& host);

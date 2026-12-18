@@ -3,9 +3,11 @@
 
 #include "pagespeed/kernel/webbotauth/key_directory_list.h"
 
+#include <set>
 #include <vector>
 
 #include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/kernel/http/google_url.h"
 
 namespace net_instaweb {
 namespace webbotauth {
@@ -25,6 +27,13 @@ bool IsHostChar(char c) {
 }
 
 bool IsIpLiteralChar(char c) { return IsHostChar(c) || c == ':'; }
+
+bool IsAscii(StringPiece s) {
+  for (char c : s) {
+    if (static_cast<unsigned char>(c) >= 0x80) return false;
+  }
+  return true;
+}
 
 // The source name of `url`: its host, lower-cased. False when `url` is not
 // an https URL with a host and an optional numeric port, or names user
@@ -75,21 +84,28 @@ bool UrlSourceName(StringPiece url, GoogleString* source, GoogleString* why) {
       }
     }
   }
-  if (host.empty()) {
+  // A fully qualified name's final dot names the same host.
+  if (host.size() > 1 && host[0] != '[' && host[host.size() - 1] == '.') {
+    host.remove_suffix(1);
+  }
+  if (host.empty() || host == ".") {
     *why = "has no host";
     return false;
   }
   if (!rest.empty()) {
-    // ":" and then a port of digits, possibly empty.
-    if (rest[0] != ':' || rest.size() > 6) {
+    // ":" and then a port, 1 to 65535.
+    int port = 0;
+    const StringPiece digits = rest.substr(1);
+    bool valid = rest[0] == ':' && !digits.empty() && digits.size() <= 5;
+    for (char c : digits) {
+      valid = valid && IsDigit(c);
+    }
+    if (valid) {
+      for (char c : digits) port = port * 10 + (c - '0');
+    }
+    if (!valid || port < 1 || port > 65535) {
       *why = "has no valid port";
       return false;
-    }
-    for (char c : rest.substr(1)) {
-      if (!IsDigit(c)) {
-        *why = "has no valid port";
-        return false;
-      }
     }
   }
   host.CopyToString(source);
@@ -154,6 +170,58 @@ bool ParseKeyDirectoryList(StringPiece urls, StringPiece host_override,
     host_override.CopyToString(&out->front().source);
   }
   return true;
+}
+
+std::set<GoogleString> ParseKeyDirectoryAllowlist(StringPiece spec) {
+  std::set<GoogleString> out;
+  StringPieceVector parts;
+  SplitStringPieceToVector(spec, ",", &parts, /*omit_empty_strings=*/true);
+  for (StringPiece part : parts) {
+    TrimWhitespace(&part);
+    if (!part.empty()) {
+      out.insert(GoogleString(part.data(), part.size()));
+    }
+  }
+  return out;
+}
+
+namespace {
+
+// The ASCII origin ("https://host[:port]") of `url`, or false.
+bool AsciiOrigin(StringPiece url, GoogleString* origin) {
+  GoogleString ascii;
+  if (!AsciiKeyDirectoryUrl(url, &ascii)) return false;
+  GoogleUrl gurl(ascii);
+  if (!gurl.IsWebValid()) return false;
+  gurl.Origin().CopyToString(origin);
+  return true;
+}
+
+}  // namespace
+
+bool AsciiKeyDirectoryUrl(StringPiece url, GoogleString* ascii) {
+  GoogleUrl gurl(url);
+  if (!gurl.IsWebValid()) return false;
+  // The URL parser gives the host in punycode when it can convert it; a host
+  // it leaves non-ASCII is refused here, and the address policy refuses one
+  // too.
+  if (!IsAscii(gurl.Host())) return false;
+  gurl.Spec().CopyToString(ascii);
+  return IsAscii(*ascii);
+}
+
+bool IsAllowlistedHttpsUrl(StringPiece url,
+                           const std::set<GoogleString>& allow) {
+  GoogleString origin;
+  if (!AsciiOrigin(url, &origin)) return false;
+  if (!StringCaseStartsWith(origin, "https://")) return false;
+  for (const GoogleString& entry : allow) {
+    GoogleString allowed;
+    if (AsciiOrigin(entry, &allowed) && StringCaseEqual(allowed, origin)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 }  // namespace webbotauth
