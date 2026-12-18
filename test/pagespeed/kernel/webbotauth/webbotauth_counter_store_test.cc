@@ -14,8 +14,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <set>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -241,9 +243,8 @@ TEST_F(WebBotAuthCounterStoreTest, SlotClaimAndOverflow) {
 }
 
 // The claimed-host table of unknown signers is fixed in size: kMaxClaimedHosts
-// hosts; a new host then takes the lowest-count slot and that count moves to
-// unknown_signer_other_hosts. No Signature-Agent and an uncountable one have
-// their own buckets.
+// hosts; a new host then takes the lowest-count slot and continues from its
+// count. No Signature-Agent and an uncountable one have their own buckets.
 TEST_F(WebBotAuthCounterStoreTest, ClaimedHostTableCapAndOverflow) {
   WebBotAuthCounterStats* stats = OpenOrCreateWebBotAuthCounter(path_);
   ASSERT_NE(stats, nullptr);
@@ -269,17 +270,21 @@ TEST_F(WebBotAuthCounterStoreTest, ClaimedHostTableCapAndOverflow) {
   EXPECT_EQ(stats->unknown_signer_other_hosts, 0u);
 
   // The table is full: one-more takes agent-0's slot (the first of the
-  // lowest, 2, which moves to the overflow); and-another then takes
-  // one-more's (1).
+  // lowest, 2) and counts on from it, to 3; and-another then takes the next
+  // lowest, agent-1's. Nothing moves to the overflow.
   RecordWebBotAuthUnknownSigner(stats, "one-more.example", true);
   RecordWebBotAuthUnknownSigner(stats, "and-another.example", true);
   EXPECT_EQ(std::string(stats->claimed_hosts[0].host,
                         stats->claimed_hosts[0].host_len),
-            "and-another.example");
+            "one-more.example");
   EXPECT_EQ(stats->claimed_hosts[0].host_hash,
-            HashWebBotAuthKeyid("and-another.example"));
-  EXPECT_EQ(stats->claimed_hosts[0].count, 1u);
-  EXPECT_EQ(stats->unknown_signer_other_hosts, 3u);
+            HashWebBotAuthKeyid("one-more.example"));
+  EXPECT_EQ(stats->claimed_hosts[0].count, 3u);
+  EXPECT_EQ(std::string(stats->claimed_hosts[1].host,
+                        stats->claimed_hosts[1].host_len),
+            "and-another.example");
+  EXPECT_EQ(stats->claimed_hosts[1].count, 3u);
+  EXPECT_EQ(stats->unknown_signer_other_hosts, 0u);
   // Counted where it was claimed, not in the overflow.
   RecordWebBotAuthUnknownSigner(stats, "agent-3.example", true);
   RecordWebBotAuthUnknownSigner(stats, "", true);
@@ -287,7 +292,7 @@ TEST_F(WebBotAuthCounterStoreTest, ClaimedHostTableCapAndOverflow) {
   RecordWebBotAuthUnknownSigner(
       stats, std::string(WebBotAuthCounterStats::kClaimedHostBytes + 1, 'a'),
       true);
-  EXPECT_EQ(stats->unknown_signer_other_hosts, 5u);
+  EXPECT_EQ(stats->unknown_signer_other_hosts, 2u);
   EXPECT_EQ(stats->unknown_signer_no_claimed_host, 1u);
   EXPECT_EQ(stats->claimed_hosts[3].count, 3u);
   EXPECT_EQ(stats->unknown_signer_total, static_cast<uint64_t>(2 * kHosts + 6));
@@ -304,9 +309,11 @@ TEST_F(WebBotAuthCounterStoreTest, ClaimedHostTableCapAndOverflow) {
   CloseWebBotAuthCounter(stats);
 }
 
-// Hosts sent once cannot keep the table from a host that keeps coming back:
-// with every slot taken at count 1, a returning host takes a slot, climbs
-// above 1, and later one-off hosts take the other lowest slots instead.
+// Hosts sent once cannot push out a host that keeps coming back: once the
+// table is full, a newcomer takes the lowest slot and counts on from it, so
+// one-off hosts take turns on the low slots while a host with more than
+// 1/kMaxClaimedHosts of the requests keeps its own. ReadClaimedHosts lists
+// what the slots hold.
 TEST_F(WebBotAuthCounterStoreTest, ClaimedHostsSentOnceGiveWay) {
   WebBotAuthCounterStats* stats = OpenOrCreateWebBotAuthCounter(path_);
   ASSERT_NE(stats, nullptr);
@@ -315,28 +322,112 @@ TEST_F(WebBotAuthCounterStoreTest, ClaimedHostsSentOnceGiveWay) {
     RecordWebBotAuthUnknownSigner(stats, "once-" + std::to_string(i) + ".test",
                                   true);
   }
-  RecordWebBotAuthUnknownSigner(stats, "returning.example", true);
-  RecordWebBotAuthUnknownSigner(stats, "returning.example", true);
-  for (int i = 0; i < 3 * kHosts; ++i) {
-    RecordWebBotAuthUnknownSigner(stats, "later-" + std::to_string(i) + ".test",
-                                  true);
+  // A returning host, 1 in 8 of the requests from here on.
+  int returning = 0;
+  for (int i = 0; i < 8 * kHosts; ++i) {
+    if (i % 8 == 0) {
+      RecordWebBotAuthUnknownSigner(stats, "returning.example", true);
+      ++returning;
+    } else {
+      RecordWebBotAuthUnknownSigner(
+          stats, "later-" + std::to_string(i) + ".test", true);
+    }
   }
-  RecordWebBotAuthUnknownSigner(stats, "returning.example", true);
   int found = 0;
   uint64_t in_slots = 0;
+  std::set<std::string> later_hosts;
   for (const auto& slot : stats->claimed_hosts) {
     const std::string host(slot.host, slot.host_len);
     EXPECT_EQ(slot.host_hash, HashWebBotAuthKeyid(host));
     in_slots += slot.count;
     if (host == "returning.example") {
       ++found;
-      EXPECT_EQ(slot.count, 3u);
+      // Its own requests, plus at most the count it took over.
+      EXPECT_GE(slot.count, static_cast<uint64_t>(returning));
+    } else if (host.rfind("later-", 0) == 0) {
+      later_hosts.insert(host);
     }
   }
   EXPECT_EQ(found, 1);
-  EXPECT_EQ(stats->unknown_signer_total, static_cast<uint64_t>(4 * kHosts + 3));
-  EXPECT_EQ(in_slots + stats->unknown_signer_other_hosts,
+  // The one-off hosts spread over the other slots instead of churning one.
+  EXPECT_EQ(later_hosts.size(), static_cast<size_t>(kHosts - 1));
+  EXPECT_EQ(stats->unknown_signer_total, static_cast<uint64_t>(9 * kHosts));
+  EXPECT_EQ(stats->unknown_signer_other_hosts, 0u);
+  EXPECT_EQ(in_slots, stats->unknown_signer_total);
+
+  const std::vector<std::pair<std::string, uint64_t>> read =
+      ReadClaimedHosts(stats);
+  ASSERT_EQ(read.size(), static_cast<size_t>(kHosts));
+  uint64_t read_total = 0;
+  for (const auto& host : read) read_total += host.second;
+  EXPECT_EQ(read_total, in_slots);
+  CloseWebBotAuthCounter(stats);
+}
+
+// Writers on several threads, a full table and a reader running alongside:
+// every slot the reader is shown holds a host whose hash is the slot's, and
+// at rest every request is in exactly one count.
+TEST_F(WebBotAuthCounterStoreTest, ClaimedHostTableUnderConcurrentWriters) {
+  WebBotAuthCounterStats* stats = OpenOrCreateWebBotAuthCounter(path_);
+  ASSERT_NE(stats, nullptr);
+  constexpr int kThreads = 4;
+  constexpr int kPerThread = 20000;
+  std::atomic<bool> writing{true};
+  std::atomic<int> bad_reads{0};
+  std::atomic<int> reads{0};
+  std::thread reader([&] {
+    while (writing.load()) {
+      for (const auto& host : ReadClaimedHosts(stats)) {
+        if (host.first.empty() ||
+            host.first.size() > WebBotAuthCounterStats::kClaimedHostBytes ||
+            (host.first.rfind("t", 0) != 0 &&
+             host.first.rfind("hot", 0) != 0)) {
+          bad_reads.fetch_add(1);
+        }
+      }
+      reads.fetch_add(1);
+    }
+  });
+  std::vector<std::thread> writers;
+  for (int t = 0; t < kThreads; ++t) {
+    writers.emplace_back([stats, t] {
+      constexpr int kHot =
+          static_cast<int>(WebBotAuthCounterStats::kMaxClaimedHosts) / 2;
+      for (int i = 0; i < kPerThread; ++i) {
+        // Mostly hosts sent once, so the table stays full and slots are
+        // taken over all the time; a few hot hosts come back.
+        const std::string host =
+            i % 4 == 0
+                ? "hot-" + std::to_string(i % kHot) + ".test"
+                : "t" + std::to_string(t) + "-" + std::to_string(i) + ".test";
+        RecordWebBotAuthUnknownSigner(stats, host, true);
+      }
+    });
+  }
+  for (auto& w : writers) w.join();
+  writing.store(false);
+  reader.join();
+  EXPECT_EQ(bad_reads.load(), 0);
+  EXPECT_GT(reads.load(), 0);
+
+  // At rest: no slot is left busy, every slot's bytes hash to its hash, and
+  // nothing was lost or counted twice.
+  uint64_t in_slots = 0;
+  for (const auto& slot : stats->claimed_hosts) {
+    ASSERT_NE(slot.host_hash, WebBotAuthCounterStats::kClaimedHostBusy);
+    ASSERT_NE(slot.host_hash, 0u);
+    const std::string host(slot.host, slot.host_len);
+    EXPECT_EQ(slot.host_hash, HashWebBotAuthKeyid(host)) << host;
+    in_slots += slot.count;
+  }
+  EXPECT_EQ(stats->unknown_signer_total,
+            static_cast<uint64_t>(kThreads) * kPerThread);
+  EXPECT_EQ(in_slots + stats->unknown_signer_other_hosts +
+                stats->unknown_signer_no_claimed_host,
             stats->unknown_signer_total);
+  uint64_t read_total = 0;
+  for (const auto& host : ReadClaimedHosts(stats)) read_total += host.second;
+  EXPECT_EQ(read_total, in_slots);
   CloseWebBotAuthCounter(stats);
 }
 

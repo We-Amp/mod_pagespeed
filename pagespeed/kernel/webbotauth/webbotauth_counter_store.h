@@ -28,6 +28,8 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace net_instaweb {
 namespace webbotauth {
@@ -56,6 +58,8 @@ struct WebBotAuthCounterStats {
   static constexpr size_t kMaxClaimedHosts = 32;
   // The longest claimed host a slot holds (webbotauth::kMaxClaimedHostLength).
   static constexpr size_t kClaimedHostBytes = 64;
+  // The host_hash of a claimed-host slot while a writer fills it.
+  static constexpr uint64_t kClaimedHostBusy = ~uint64_t{0};
 
   uint32_t magic;
   uint32_t version;
@@ -100,16 +104,19 @@ struct WebBotAuthCounterStats {
   uint64_t unknown_signer_total;
   // Unknown-signer requests without a Signature-Agent field.
   uint64_t unknown_signer_no_claimed_host;
-  // Unknown-signer requests whose claimed host has no slot (now or any
-  // more), or that named no host this table can hold (see
-  // ClaimedSignatureAgentHost).
+  // Unknown-signer requests whose claimed host found no slot (a slot was
+  // being written at the time), or that named no host this table can hold
+  // (see ClaimedSignatureAgentHost). At rest, unknown_signer_total equals
+  // unknown_signer_no_claimed_host + unknown_signer_other_hosts + the sum
+  // of the claimed-host counts.
   uint64_t unknown_signer_other_hosts;
   // One per claimed host: the FNV-1a-64 of the host (see
-  // HashWebBotAuthKeyid), its count, and the host bytes. host_hash == 0 means
-  // the slot is empty. The claiming writer copies the host and then
-  // publishes host_len (release); a reader that sees host_len == 0, or host
-  // bytes that do not hash to host_hash (a slot being taken over by a new
-  // host), skips the slot.
+  // HashWebBotAuthKeyid; a host that would hash to kClaimedHostBusy is
+  // remapped), its count, and the host bytes. host_hash == 0 means the slot
+  // is empty. A writer that claims or takes over a slot first sets host_hash
+  // to kClaimedHostBusy (CAS), then writes the host, host_len and count, and
+  // then publishes the host's hash (release). Readers skip a busy slot, and
+  // one whose hash changed while they read it (ReadClaimedHosts).
   struct ClaimedHostSlot {
     uint64_t host_hash;
     uint64_t count;
@@ -196,15 +203,24 @@ void RecordWebBotAuthVerifiedSigner(WebBotAuthCounterStats* stats,
 // host its Signature-Agent claims: `claimed_host` is that host as
 // ClaimedSignatureAgentHost returns it, empty when the request has no
 // Signature-Agent, and `host_ok` false when the field named no host the
-// table holds. Finds-or-claims the host's slot lock-free; when every slot is
-// taken by other hosts, the new host takes over the slot with the lowest
-// count and that count moves to unknown_signer_other_hosts. With !host_ok,
-// or a lost race for a slot, counts unknown_signer_other_hosts. A request
-// racing a takeover may be counted under the new host.
+// table holds. Finds-or-claims the host's slot lock-free. When every slot
+// holds another host, the new host takes over the slot with the lowest
+// count and continues from that count (Space-Saving): a slot's count is at
+// most its host's requests plus the count it took over, and a host with
+// more than 1/kMaxClaimedHosts of these requests keeps its slot. With
+// !host_ok, or when a slot is being written at the time, counts
+// unknown_signer_other_hosts. Each request adds one to exactly one count; a
+// request racing a takeover may be counted under the new host.
 // stats == nullptr is a no-op. Callers also count the request as invalid
 // (RecordWebBotAuthSigned(stats, false)).
 void RecordWebBotAuthUnknownSigner(WebBotAuthCounterStats* stats,
                                    std::string_view claimed_host, bool host_ok);
+
+// The claimed hosts the table holds, with their counts, in slot order; a
+// host held by two slots is listed once with both counts. Skips a slot a
+// writer is filling or took over while it was read. Safe while writers run.
+std::vector<std::pair<std::string, uint64_t>> ReadClaimedHosts(
+    WebBotAuthCounterStats* stats);
 
 }  // namespace webbotauth
 }  // namespace net_instaweb

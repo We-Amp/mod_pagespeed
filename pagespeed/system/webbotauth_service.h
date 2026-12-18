@@ -263,6 +263,9 @@ class WebBotAuthService {
   // The source names of the fetched key directories, fixed for the life of
   // the service.
   const std::vector<GoogleString> fetched_sources_;
+  // Their keys, as the metadata cache holds them; null without fetched
+  // directories or without a metadata cache.
+  std::unique_ptr<webbotauth::KeyDirectoryIndex> fetched_index_;
   // The hosts of the fetched key directories' URLs and their source names,
   // lower-cased: a Signature-Agent naming one of them is ours, not an
   // unknown signer.

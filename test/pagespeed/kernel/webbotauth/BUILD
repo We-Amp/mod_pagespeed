@@ -96,8 +96,10 @@ pagespeed_cc_test(
     ],
 )
 
-# Real in-memory single-threaded blocking LRUCache (no TSan surface) + CountingProvider
-# trap fakes; explicit unix-second clocks. No @ed25519. Needs cache for lru_cache.h.
+# Real in-memory blocking LRUCache + CountingProvider trap fakes; explicit
+# unix-second clocks. No @ed25519. Needs cache for lru_cache.h. The
+# KeyDirectoryIndex tests run lookups on several threads against a locked
+# LRUCache while the index is replaced (a TSan surface).
 pagespeed_cc_test(
     name = "key_directory_test",
     size = "small",

@@ -127,9 +127,12 @@ int64_t KeyDirectoryWarmer::RefreshIntervalMs() const {
 
 GoogleString KeyDirectoryWarmer::LeaseName() const {
   // The realm is a short fixed word; host and URL are hashed so the name
-  // stays short whatever their length.
+  // stays short whatever their length. "warm2": processes of a version that
+  // writes no directory manifest hold the earlier name, so while both
+  // versions run on one cache path (an upgrade), each elects its own
+  // refresher and the new processes get a manifest at once.
   MD5Hasher hasher(22);  // all 128 bits, base64-encoded
-  return StrCat("webbotauth-warm/", config_.realm, "/",
+  return StrCat("webbotauth-warm2/", config_.realm, "/",
                 hasher.Hash(StrCat(config_.host, "\n", config_.url)));
 }
 

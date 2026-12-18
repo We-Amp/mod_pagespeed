@@ -20,6 +20,8 @@
 #include <random>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace net_instaweb {
 namespace webbotauth {
@@ -292,6 +294,39 @@ void RecordWebBotAuthVerifiedSigner(WebBotAuthCounterStats* stats,
   RelaxedAdd(stats->other_verified_bots, 1);
 }
 
+namespace {
+
+using ClaimedHostSlot = WebBotAuthCounterStats::ClaimedHostSlot;
+
+// The slot hash of a claimed host: HashWebBotAuthKeyid, never the busy
+// value.
+uint64_t ClaimedHostHash(std::string_view host) {
+  const uint64_t h = HashWebBotAuthKeyid(host);
+  return h == WebBotAuthCounterStats::kClaimedHostBusy ? 0x9e3779b97f4a7c13ULL
+                                                       : h;
+}
+
+// Writes `host` into `slot`, whose hash this writer set to busy, adds this
+// request to the count the slot already holds, then publishes `hash`. A
+// reader that sees `hash` (acquire) sees the host it names.
+void PublishClaimedHost(ClaimedHostSlot* slot, std::string_view host,
+                        uint64_t hash) {
+  // Orders the busy hash before the writes below, for a reader that checks
+  // the hash again after reading the slot.
+  std::atomic_thread_fence(std::memory_order_release);
+  for (size_t i = 0; i < host.size(); ++i) {
+    std::atomic_ref<char>(slot->host[i])
+        .store(host[i], std::memory_order_relaxed);
+  }
+  std::atomic_ref<uint64_t>(slot->host_len)
+      .store(host.size(), std::memory_order_relaxed);
+  RelaxedAdd(slot->count, 1);
+  std::atomic_ref<uint64_t>(slot->host_hash)
+      .store(hash, std::memory_order_release);
+}
+
+}  // namespace
+
 void RecordWebBotAuthUnknownSigner(WebBotAuthCounterStats* stats,
                                    std::string_view claimed_host,
                                    bool host_ok) {
@@ -306,61 +341,108 @@ void RecordWebBotAuthUnknownSigner(WebBotAuthCounterStats* stats,
     RelaxedAdd(stats->unknown_signer_other_hosts, 1);
     return;
   }
-  const uint64_t h = HashWebBotAuthKeyid(claimed_host);
+  constexpr uint64_t kBusy = WebBotAuthCounterStats::kClaimedHostBusy;
+  const uint64_t h = ClaimedHostHash(claimed_host);
+  // The host's own slot.
+  bool busy_seen = false;
   for (auto& slot : stats->claimed_hosts) {
-    std::atomic_ref<uint64_t> hash(slot.host_hash);
-    uint64_t cur = hash.load(std::memory_order_relaxed);
+    const uint64_t cur = std::atomic_ref<uint64_t>(slot.host_hash)
+                             .load(std::memory_order_relaxed);
     if (cur == h) {
       RelaxedAdd(slot.count, 1);
       return;
     }
-    if (cur == 0) {
-      uint64_t expected = 0;
-      if (hash.compare_exchange_strong(expected, h,
-                                       std::memory_order_relaxed)) {
-        // This writer owns the slot: copy the host, then publish its length.
-        std::memcpy(slot.host, claimed_host.data(), claimed_host.size());
-        std::atomic_ref<uint64_t>(slot.host_len)
-            .store(claimed_host.size(), std::memory_order_release);
-        RelaxedAdd(slot.count, 1);
-        return;
-      }
-      if (expected == h) {
-        RelaxedAdd(slot.count, 1);
-        return;
-      }
-    }
+    busy_seen = busy_seen || cur == kBusy;
   }
-  // Every slot holds another host: the new host takes the slot with the
-  // lowest count, whose count moves to unknown_signer_other_hosts, so hosts
-  // sent once cannot keep the table. Whoever wins the CAS on the hash owns
-  // the slot; a loser counts the request in the overflow. A writer that read
-  // the old hash just before the swap may add one request to the new host,
-  // and a reader skips a slot whose bytes do not match its hash.
-  WebBotAuthCounterStats::ClaimedHostSlot* victim = nullptr;
+  // A slot another writer is filling may be this host's: rather than give
+  // the host a second slot, count the request in the overflow.
+  if (busy_seen) {
+    RelaxedAdd(stats->unknown_signer_other_hosts, 1);
+    return;
+  }
+  // A free slot. The writer whose CAS sets the hash to busy owns the slot
+  // until it publishes; a writer that loses the CAS counts in the overflow.
+  for (auto& slot : stats->claimed_hosts) {
+    std::atomic_ref<uint64_t> hash(slot.host_hash);
+    uint64_t expected = hash.load(std::memory_order_relaxed);
+    if (expected != 0) continue;
+    if (hash.compare_exchange_strong(expected, kBusy,
+                                     std::memory_order_acq_rel)) {
+      PublishClaimedHost(&slot, claimed_host, h);
+    } else {
+      RelaxedAdd(stats->unknown_signer_other_hosts, 1);
+    }
+    return;
+  }
+  // Every slot holds another host. Space-Saving: the new host takes the slot
+  // with the lowest count and continues from that count, plus this request.
+  // Nothing moves to the overflow, and a host whose share of the requests is
+  // above 1/kMaxClaimedHosts keeps its slot, so a stream of hosts sent once
+  // cannot push it out.
+  ClaimedHostSlot* victim = nullptr;
+  uint64_t victim_hash = 0;
   uint64_t lowest = 0;
   for (auto& slot : stats->claimed_hosts) {
+    const uint64_t cur = std::atomic_ref<uint64_t>(slot.host_hash)
+                             .load(std::memory_order_relaxed);
+    if (cur == 0 || cur == kBusy) continue;
     const uint64_t count =
         std::atomic_ref<uint64_t>(slot.count).load(std::memory_order_relaxed);
     if (victim == nullptr || count < lowest) {
       victim = &slot;
+      victim_hash = cur;
       lowest = count;
     }
   }
-  std::atomic_ref<uint64_t> hash(victim->host_hash);
-  uint64_t expected = hash.load(std::memory_order_relaxed);
-  if (expected == 0 || expected == h ||
-      !hash.compare_exchange_strong(expected, h, std::memory_order_acq_rel)) {
+  if (victim == nullptr || victim_hash == h ||
+      !std::atomic_ref<uint64_t>(victim->host_hash)
+           .compare_exchange_strong(victim_hash, kBusy,
+                                    std::memory_order_acq_rel)) {
     RelaxedAdd(stats->unknown_signer_other_hosts, 1);
     return;
   }
-  std::atomic_ref<uint64_t> host_len(victim->host_len);
-  host_len.store(0, std::memory_order_release);
-  std::memcpy(victim->host, claimed_host.data(), claimed_host.size());
-  host_len.store(claimed_host.size(), std::memory_order_release);
-  const uint64_t moved = std::atomic_ref<uint64_t>(victim->count)
-                             .exchange(1, std::memory_order_relaxed);
-  RelaxedAdd(stats->unknown_signer_other_hosts, moved);
+  PublishClaimedHost(victim, claimed_host, h);
+}
+
+std::vector<std::pair<std::string, uint64_t>> ReadClaimedHosts(
+    WebBotAuthCounterStats* stats) {
+  std::vector<std::pair<std::string, uint64_t>> hosts;
+  if (stats == nullptr) return hosts;
+  constexpr uint64_t kBusy = WebBotAuthCounterStats::kClaimedHostBusy;
+  for (auto& slot : stats->claimed_hosts) {
+    std::atomic_ref<uint64_t> hash(slot.host_hash);
+    const uint64_t before = hash.load(std::memory_order_acquire);
+    if (before == 0 || before == kBusy) continue;
+    const uint64_t len = std::atomic_ref<uint64_t>(slot.host_len)
+                             .load(std::memory_order_relaxed);
+    if (len == 0 || len > WebBotAuthCounterStats::kClaimedHostBytes) continue;
+    std::string host(len, '\0');
+    for (size_t i = 0; i < len; ++i) {
+      host[i] =
+          std::atomic_ref<char>(slot.host[i]).load(std::memory_order_relaxed);
+    }
+    const uint64_t count =
+        std::atomic_ref<uint64_t>(slot.count).load(std::memory_order_relaxed);
+    // A writer that took the slot over meanwhile changed the hash first:
+    // seen here, the slot is skipped.
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (hash.load(std::memory_order_relaxed) != before ||
+        ClaimedHostHash(host) != before) {
+      continue;
+    }
+    // Two slots can name one host (two writers took two slots for it at
+    // once): one line, with both counts.
+    bool merged = false;
+    for (auto& known : hosts) {
+      if (known.first == host) {
+        known.second += count;
+        merged = true;
+        break;
+      }
+    }
+    if (!merged) hosts.emplace_back(std::move(host), count);
+  }
+  return hosts;
 }
 
 }  // namespace webbotauth
