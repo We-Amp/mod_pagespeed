@@ -63,6 +63,10 @@ describe("the pasted URL", () => {
     expect(inspectHrefForLink("mailto:someone@example.test")).toBeNull();
     // The product's own website (the documentation link in a message) is never the operator's URL.
     expect(inspectHrefForLink(`${WEBSITE}/docs/admin-console/#access-control`)).toBeNull();
+    // Its www. name too.
+    const www = new URL(WEBSITE);
+    www.hostname = `www.${www.hostname.replace(/^www\./, "")}`;
+    expect(inspectHrefForLink(`${www.origin}/docs/admin-console/`)).toBeNull();
     expect(inspectHrefForLink("not a url")).toBeNull();
   });
 });

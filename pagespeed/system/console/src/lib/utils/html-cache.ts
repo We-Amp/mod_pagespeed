@@ -683,6 +683,8 @@ export const HTML_CACHE_BREAKER_TEXT = {
   rearming: "Re-arming...",
   rearmContent: "Re-arming also purges this site's stored pages, so none stored before the trip is served again.",
   rearmFailed: "Re-arm failed",
+  /** On a console public by configuration Re-arm is not offered: a visitor could undo a safety trip. */
+  rearmPublic: "Re-arm from a console that is not public.",
   counters: {
     daemon_html_hit_forbidden_header: "a stored page held a header line a cached answer never carries",
     daemon_html_served_credentialed_refused: "the optimizer library allowed an answer the credential policy forbids",

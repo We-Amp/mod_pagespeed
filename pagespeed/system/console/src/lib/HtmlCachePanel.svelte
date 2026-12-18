@@ -34,7 +34,7 @@
   import { latencySinceMs } from "$lib/utils/html-cache-latency";
   import HtmlCacheLatencyCard from "$lib/HtmlCacheLatencyCard.svelte";
 
-  const { api } = useConsole();
+  const { api, scope } = useConsole();
   let mode: HtmlCacheMode = null;
   let settings: HtmlCacheSettings | null = null;
   let configFailures = 0;
@@ -72,7 +72,7 @@
       unconditional: markdownUnconditionalView(variables),
       latencySince: latencySinceMs(variables),
     };
-  });
+  }, 15_000);
   const view = $derived(poll.data?.result);
   const gaps: HtmlCacheGaps | null = $derived(poll.data?.gaps ?? null);
   const breaker = $derived(poll.data?.breaker ?? null);
@@ -104,7 +104,10 @@
       {/if}
       {#if breaker.writePending}<p class="note">{breakerText.pending}</p>{/if}
       {#if !breaker.persisted}<p class="note">{breakerText.notPersisted}</p>{/if}
-      {#if breaker.rearmable}
+      {#if breaker.rearmable && scope.publicByConfig}
+        <!-- Public by configuration: anyone who opens the console could press it. The state stays. -->
+        <p class="note" data-testid="html-cache-breaker-rearm-public">{breakerText.rearmPublic}</p>
+      {:else if breaker.rearmable}
         {#if breaker.state === "content"}<p class="note">{breakerText.rearmContent}</p>{/if}
         <button type="button" class="btn btn-secondary" data-testid="html-cache-breaker-rearm" disabled={rearming} onclick={() => rearm(breaker)}>
           {rearming ? breakerText.rearming : breakerText.rearm}

@@ -129,7 +129,7 @@ test("the last minutes come from two reads, and start over when the statistics d
     // First read: the baseline; second: 10 more served agent pages at 900 µs; then a restart.
     histograms: (n) => (n === 0 ? histograms() : n === 1 ? histograms(10) : histograms(0, true)),
   });
-  // The card reads the histograms every 10 s; the page clock is paused and driven by hand.
+  // The card reads the histograms every 60 s; the page clock is paused and driven by hand.
   await page.clock.install({ time: SINCE_MS + 3_600_000 });
   await page.clock.pauseAt(SINCE_MS + 3_600_000 + 1_000);
   await openConsole(page, "pagespeed_admin", "#/optimizer");
@@ -139,8 +139,8 @@ test("the last minutes come from two reads, and start over when the statistics d
   await expect(card.getByRole("button", { name: "Last 5 minutes" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByTestId("html-cache-latency-window")).toHaveText("The window starts at the next refresh: two reads are needed.");
 
-  await page.clock.runFor(10_000);
-  await expect(page.getByTestId("html-cache-latency-window")).toHaveText(/^Over the last \d+ s\.$/);
+  await page.clock.runFor(60_000);
+  await expect(page.getByTestId("html-cache-latency-window")).toHaveText(/^Over the last (\d+ s|1 min)\.$/);
   const row = (key: string) => page.getByTestId(`html-cache-latency-row-${key}`);
   // Only the ten pages added between the reads: all in [900, 910).
   await expect(row("servedAgent").locator("td").first()).toHaveText("10");
@@ -151,7 +151,7 @@ test("the last minutes come from two reads, and start over when the statistics d
   await expect(row("servedAgent").locator("td").first()).toHaveText("110");
 
   await card.getByRole("button", { name: "Last 5 minutes" }).click();
-  await page.clock.runFor(10_000);
+  await page.clock.runFor(60_000);
   await expect(page.getByTestId("html-cache-latency-window")).toHaveText("The statistics started over; the window starts again.");
   await expect(page.getByTestId("html-cache-latency-row-servedAgent").locator("td")).toHaveText(["no samples"]);
 });
@@ -194,7 +194,7 @@ test("a later read that fails keeps the last figures and says so", async ({ page
   await ready(page);
   await expect(page.getByTestId("html-cache-latency-row-servedAgent").locator("td").first()).toHaveText("100");
   await expect(page.getByTestId("html-cache-latency-stale")).toHaveCount(0);
-  await page.clock.runFor(10_000);
+  await page.clock.runFor(60_000);
   await expect(page.getByTestId("html-cache-latency-stale")).toContainText("could not be read");
   await expect(page.getByTestId("html-cache-latency-row-servedAgent").locator("td").first()).toHaveText("100");
 });

@@ -52,7 +52,7 @@
       windowSpanS: state.base === null ? 0 : (at - state.base.at) / 1000,
       reset: state.reset,
     };
-  }, 10000);
+  }, 60_000);
 
   let view: "all" | "window" = $state("all");
   let picked: LatencyRowKey | null = $state(null);

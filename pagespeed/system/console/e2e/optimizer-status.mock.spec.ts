@@ -415,3 +415,32 @@ test("a tripped circuit breaker: what tripped it, when, the mode and generation,
   expect(posts).toEqual(["?rearm=3%3A1790000000"]);
   await expect(breaker).toHaveCount(0);
 });
+
+test("a console public by configuration shows the tripped breaker but offers no Re-arm", async ({ page }) => {
+  const config = "Version: 14: on\n\nOptions\n  DaemonHtmlCache (dhc)   serve-variants\n  PublicAdminAccess (paa)   True\n";
+  const posts: string[] = [];
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    config: F.ok({ config, effective_config: config }),
+    stats_json: F.ok({ variables: {}, maxlength: 60, timestamp_ms: 1_790_000_000_000 }),
+    html_cache_breaker: (_n: number, request: MockRequest): Reply => {
+      if (request.method === "POST") posts.push(request.url.search);
+      return F.ok({
+      available: true,
+      persisted: true,
+      state: "content",
+      mode: "report-only",
+      unreadable: false,
+      record: { generation: "3", state: "content", counter: "daemon_html_hit_forbidden_header", trip_time_s: 1790000000 },
+      write_pending: false,
+      });
+    },
+  });
+  await openConsole(page, "pagespeed_admin", "#/optimizer");
+  await ready(page);
+  const breaker = page.getByTestId("html-cache-breaker");
+  await expect(breaker).toContainText("Circuit breaker: Tripped");
+  await expect(page.getByTestId("html-cache-breaker-rearm-public")).toHaveText("Re-arm from a console that is not public.");
+  await expect(page.getByTestId("html-cache-breaker-rearm")).toHaveCount(0);
+  expect(posts).toEqual([]);
+});

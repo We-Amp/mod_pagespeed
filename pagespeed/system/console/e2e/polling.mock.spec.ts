@@ -105,6 +105,29 @@ test.describe("Polling", () => {
     await expect.poll(() => mock.calls("stats_json")).toBeGreaterThanOrEqual(before + 1);
   });
 
+  test("the HTML cache panel reads every 15 s, its latency card every 60 s", async ({ page }) => {
+    const config = "Version: 15: on\n\nOptions\n  DaemonHtmlCache (dhc)   serve-cached-html\n";
+    const base = F.STATS_VHOST.body as { variables: Record<string, number> };
+    await page.clock.install();
+    const mock = await mockAdmin(page, "pagespeed_admin", {
+      ...F.allReplies(),
+      config: F.ok({ config, effective_config: config }),
+      stats_json: F.ok({ ...base, variables: { ...base.variables, daemon_html_stored: 4, daemon_html_latency_since_ms: Date.now() - 3_600_000 } }),
+      histograms: F.ok({ histograms: [] }),
+    });
+    await openConsole(page, "pagespeed_admin", "#/optimizer");
+    await expect(page.getByTestId("html-cache-mode")).toBeVisible();
+    await settle(page);
+    const breaker = mock.calls("html_cache_breaker");
+    const histograms = mock.calls("histograms");
+    await runFor(page, 60_000);
+    // Bounds, not exact counts: the page clock also moves during the real-time settles.
+    expect(mock.calls("html_cache_breaker") - breaker).toBeGreaterThanOrEqual(3);
+    expect(mock.calls("html_cache_breaker") - breaker).toBeLessThanOrEqual(5);
+    expect(mock.calls("histograms") - histograms).toBeGreaterThanOrEqual(1);
+    expect(mock.calls("histograms") - histograms).toBeLessThanOrEqual(2);
+  });
+
   test("another tab's busy read is invisible on the optimizer's Cache panel", async ({ page }) => {
     let busy = false;
     await mockAdmin(page, "pagespeed_admin", {

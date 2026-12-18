@@ -55,7 +55,9 @@ export function logsHrefFor(key: CacheEntryKey, source: "module" | "optimizer"):
  */
 export function inspectHrefForLink(href: string): string | null {
   const key = entryKeyFromAbsoluteUrl(href);
-  return key === null || key.host === WEBSITE_HOST ? null : detailHref(key);
+  // The website answers at both its name and www.: compare without the www.
+  const bare = (host: string) => host.toLowerCase().replace(/^www\./, "");
+  return key === null || bare(key.host) === bare(WEBSITE_HOST) ? null : detailHref(key);
 }
 
 /**
