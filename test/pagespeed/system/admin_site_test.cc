@@ -4334,6 +4334,22 @@ TEST_F(AdminSiteDaemonTest, VhostPurgeWholeCacheSpellingsAreGlobalOnly) {
   }
 }
 
+TEST_F(AdminSiteDaemonTest, VhostPurgeRefusesEveryTargetEndingInStar) {
+  // Any target ending in '*' purges the whole cache, not a prefix of it:
+  // the bare star, a host's root, and a path prefix alike.  A per-host
+  // console refuses each of them and points at the global admin console.
+  for (const char* target :
+       {"*", "https://example.com/*", "https://example.com/a*"}) {
+    GoogleString body;
+    auto fetch = FetchAdminPage(
+        daemon_site_.get(),
+        StrCat("http://example.com/pagespeed_admin/cache?purge=", target),
+        RequestHeaders::kPost, &body, false /* vhost */, "XMLHttpRequest");
+    EXPECT_EQ(403, fetch->response_headers()->status_code()) << target;
+    EXPECT_THAT(body, ::testing::HasSubstr("global admin")) << target;
+  }
+}
+
 TEST_F(AdminSiteDaemonTest, VhostPurgeOwnHostSingleUrlStillReachesPurgeGate) {
   // An ordinary purge of a same-host URL still passes the scope gates, in
   // both spellings; with purging disabled it lands on the "not enabled"

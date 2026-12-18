@@ -1915,6 +1915,38 @@ TEST_F(SystemCachesTest, PurgeReachesEveryObserverAndFailsWithOne) {
   EXPECT_TRUE(cache_path->purge_observers().empty());
 }
 
+// A purge target ending in '*' is a purge of the whole cache, whatever comes
+// before the star: observers hear each one as global.  Only a target without
+// a trailing star is a single-URL purge.
+TEST_F(SystemCachesTest, PurgeTargetEndingInStarIsGlobal) {
+  options_->set_enable_cache_purge(true);
+  SystemServerContext* server_context = PopulateCacheForPurgeTest();
+  server_context->PostInitHook();
+  RequestContextPtr request_context(
+      RequestContext::NewTestRequestContext(thread_system_.get()));
+  RecordingPurgeObserver observer(true);
+  SystemCachePath* cache_path = server_context->cache_path();
+  cache_path->AddPurgeObserver(&observer);
+
+  const char* const kTargets[] = {"*", "https://example.com/*",
+                                  "https://example.com/a*",
+                                  "https://example.com/a.css"};
+  for (const char* target : kTargets) {
+    StringAsyncFetch fetch(request_context);
+    server_context->admin_site()->PurgeHandler(target, cache_path, &fetch);
+    ASSERT_TRUE(fetch.done()) << target;
+    EXPECT_THAT(fetch.buffer(), ::testing::HasSubstr("\"success\":true"))
+        << target;
+  }
+  ASSERT_EQ(4u, observer.globals.size());
+  EXPECT_TRUE(observer.globals[0]);
+  EXPECT_TRUE(observer.globals[1]);
+  EXPECT_TRUE(observer.globals[2]);
+  EXPECT_FALSE(observer.globals[3]);
+
+  cache_path->RemovePurgeObserver(&observer);
+}
+
 TEST_F(SystemCachesTest, InvalidateWithPurgeDisabled) {
   options_->set_enable_cache_purge(false);
   SystemServerContext* server_context = PopulateCacheForPurgeTest();
