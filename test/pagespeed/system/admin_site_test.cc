@@ -1099,7 +1099,8 @@ class AdminSiteExpensiveReadsTest : public AdminSiteTest {
     StringAsyncFetch fetch(rewrite_driver()->request_context(), &answer.body);
     admin_site_->PrintConfig(AdminSite::kPageSpeedAdmin, &fetch,
                              *(rewrite_driver()->options()),
-                             *(rewrite_driver()->options()), true, "host");
+                             *(rewrite_driver()->options()), true, "host",
+                             false /* per_host_statistics */);
     answer.status = fetch.response_headers()->status_code();
     return answer;
   }
@@ -4506,6 +4507,27 @@ TEST_F(AdminSiteDaemonTest, ConfigLeafCarriesScopeHostAndEffectiveOptions) {
       daemon_site_.get(), "http://example.com/pagespeed_global_admin/config",
       RequestHeaders::kGet, &body, true /* global */);
   EXPECT_THAT(body, ::testing::HasSubstr("\"scope\":\"global\""));
+}
+
+TEST_F(AdminSiteDaemonTest, ConfigLeafSaysWhetherStatisticsArePerHost) {
+  SystemServerContext* system_server_context =
+      static_cast<SystemServerContext*>(server_context_.get());
+  for (bool per_host : {true, false}) {
+    system_server_context->set_use_per_vhost_statistics_for_testing(per_host);
+    const GoogleString expected =
+        StrCat("\"per_host_statistics\":", per_host ? "true" : "false", "}");
+    for (bool is_global : {true, false}) {
+      GoogleString body;
+      auto fetch = FetchAdminPage(
+          daemon_site_.get(),
+          is_global ? "http://example.com/pagespeed_global_admin/config"
+                    : "http://example.com/pagespeed_admin/config",
+          RequestHeaders::kGet, &body, is_global);
+      EXPECT_EQ(200, fetch->response_headers()->status_code());
+      EXPECT_THAT(body, ::testing::EndsWith(expected))
+          << "per_host=" << per_host << " global=" << is_global;
+    }
+  }
 }
 
 TEST_F(AdminSiteDaemonTest, StatsJsonCarriesScopeHostTimestampAndGauges) {

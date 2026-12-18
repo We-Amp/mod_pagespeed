@@ -528,7 +528,7 @@ void SystemServerContext::PrintConfig(AdminSite::AdminSource source,
                                       AsyncFetch* fetch) {
   admin_site_->PrintConfig(source, fetch, *global_system_rewrite_options(),
                            *global_system_rewrite_options(), false,
-                           display_host());
+                           display_host(), use_per_vhost_statistics_);
 }
 
 void SystemServerContext::MessageHistoryHandler(const RewriteOptions& options,

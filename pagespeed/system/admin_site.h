@@ -278,12 +278,13 @@ class AdminSite {
   // Print details for configuration as JSON: the server-wide configuration
   // (`server_config`), the options actually in effect for this request/vhost
   // (`effective_options`), which scope this view is showing ("global" for
-  // /pagespeed_global_admin/*, "vhost" otherwise), and the host this
-  // instance identifies as.
+  // /pagespeed_global_admin/*, "vhost" otherwise), the host this
+  // instance identifies as, and whether the server keeps statistics per host
+  // (`per_host_statistics`).
   void PrintConfig(AdminSource source, AsyncFetch* fetch,
                    const RewriteOptions& server_config,
                    const RewriteOptions& effective_options, bool is_global,
-                   StringPiece host);
+                   StringPiece host, bool per_host_statistics);
 
   // Print statistics about the caches as JSON. Cache-entry deletion (via
   // url=...&Delete) and cache purge (via purge=...) are state-changing

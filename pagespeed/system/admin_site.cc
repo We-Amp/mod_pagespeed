@@ -1055,18 +1055,20 @@ void AdminSite::PrintCaches(
 void AdminSite::PrintConfig(AdminSource source, AsyncFetch* fetch,
                             const RewriteOptions& server_config,
                             const RewriteOptions& effective_options,
-                            bool is_global, StringPiece host) {
+                            bool is_global, StringPiece host,
+                            bool per_host_statistics) {
   ExpensiveSlot slot(this, ExpensiveLeaf::kConfig);
   if (!slot.held()) {
     WriteJsonBusy(fetch, message_handler_);
     return;
   }
-  GoogleString json =
-      StrCat("{\"config\":\"", JsonEscape(server_config.OptionsToString()),
-             "\",\"effective_config\":\"",
-             JsonEscape(effective_options.OptionsToString()), "\",\"scope\":\"",
-             is_global ? "global" : "vhost", "\",\"host\":\"", JsonEscape(host),
-             "\"}");
+  GoogleString json = StrCat(
+      "{\"config\":\"", JsonEscape(server_config.OptionsToString()),
+      "\",\"effective_config\":\"",
+      JsonEscape(effective_options.OptionsToString()), "\",\"scope\":\"",
+      is_global ? "global" : "vhost", "\",\"host\":\"", JsonEscape(host),
+      "\",\"per_host_statistics\":", per_host_statistics ? "true" : "false",
+      "}");
   WriteJsonResponse(fetch, json, timer_, message_handler_);
 }
 
@@ -1519,10 +1521,11 @@ void AdminSite::AdminPage(
     } else if (leaf == "graphs") {
       GraphsHandler(*options, kPageSpeedAdmin, query_params, fetch, statistics);
     } else if (leaf == "config") {
-      PrintConfig(
-          kPageSpeedAdmin, fetch, *global_system_rewrite_options, *options,
-          is_global,
-          static_cast<SystemServerContext*>(server_context)->display_host());
+      SystemServerContext* system_server_context =
+          static_cast<SystemServerContext*>(server_context);
+      PrintConfig(kPageSpeedAdmin, fetch, *global_system_rewrite_options,
+                  *options, is_global, system_server_context->display_host(),
+                  system_server_context->use_per_vhost_statistics());
     } else if (leaf == "rule_packs") {
       RulePacksPage(is_global, stripped_gurl.Host(), *options, query_params,
                     fetch, server_context, stats);
@@ -1565,9 +1568,11 @@ void AdminSite::StatisticsPage(
   if (query_params.Has("json")) {
     ConsoleJsonHandler(query_params, fetch, statistics);
   } else if (query_params.Has("config")) {
-    PrintConfig(
-        kStatistics, fetch, *global_system_rewrite_options, *options, is_global,
-        static_cast<SystemServerContext*>(server_context)->display_host());
+    SystemServerContext* system_server_context =
+        static_cast<SystemServerContext*>(server_context);
+    PrintConfig(kStatistics, fetch, *global_system_rewrite_options, *options,
+                is_global, system_server_context->display_host(),
+                system_server_context->use_per_vhost_statistics());
   } else if (query_params.Has("histograms")) {
     PrintHistograms(kStatistics, query_params, fetch, stats);
   } else if (query_params.Has("graphs")) {
