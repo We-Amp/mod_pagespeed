@@ -26,9 +26,19 @@
 //                                           agent
 //   daemon_html_latency_miss_browser_us     looked up, nothing servable,
 //                                           other
-//   daemon_html_latency_ineligible_us       kept from the cache, any class
+//   daemon_html_latency_ineligible_us       not eligible for the cache, any
+//                                           class
 //   daemon_html_latency_uncached_us         never looked up, any class
 //   daemon_html_latency_markdown_served_us  Markdown answer from the store
+//
+// A sample that goes to daemon_html_latency_ineligible_us or
+// daemon_html_latency_uncached_us also goes to that histogram's twin for its
+// class, so these two stay the totals and the twins split them:
+//
+//   daemon_html_latency_ineligible_agent_us    not eligible, agent
+//   daemon_html_latency_ineligible_browser_us  not eligible, other
+//   daemon_html_latency_uncached_agent_us      never looked up, agent
+//   daemon_html_latency_uncached_browser_us    never looked up, other
 //
 // The histograms are registered by RewriteStats::InitStats with
 // two-significant-digit buckets up to 10^7 us (10 s).  Like every module
@@ -54,8 +64,15 @@ extern const char kDaemonHtmlLatencyMissBrowserUs[];
 extern const char kDaemonHtmlLatencyIneligibleUs[];
 extern const char kDaemonHtmlLatencyUncachedUs[];
 extern const char kDaemonHtmlLatencyMarkdownServedUs[];
-// The seven names above, in that order, then null.
+// The seven names above, in that order, then null: one sample per counted
+// response lands in exactly one of them.
 extern const char* const kDaemonHtmlLatencyHistogramNames[];
+extern const char kDaemonHtmlLatencyIneligibleAgentUs[];
+extern const char kDaemonHtmlLatencyIneligibleBrowserUs[];
+extern const char kDaemonHtmlLatencyUncachedAgentUs[];
+extern const char kDaemonHtmlLatencyUncachedBrowserUs[];
+// The four class twins above, in that order, then null.
+extern const char* const kDaemonHtmlLatencyClassHistogramNames[];
 // The histograms' bucket layout (Histogram::SetTwoDigitBuckets).
 constexpr int kDaemonHtmlLatencyMaxPowerOfTen = 7;
 
@@ -90,6 +107,10 @@ struct DaemonHtmlLatencyHistograms {
   Histogram* ineligible = nullptr;
   Histogram* uncached = nullptr;
   Histogram* markdown_served = nullptr;
+  Histogram* ineligible_agent = nullptr;
+  Histogram* ineligible_browser = nullptr;
+  Histogram* uncached_agent = nullptr;
+  Histogram* uncached_browser = nullptr;
 };
 
 // The histogram a sample with `outcome` from a request of `agent_class`
@@ -98,9 +119,17 @@ Histogram* DaemonHtmlLatencyHistogramFor(
     const DaemonHtmlLatencyHistograms* histograms,
     DaemonHtmlLatencyOutcome outcome, int agent_class);
 
-// Adds end_us - start_us to the outcome's histogram.  Records nothing, and
-// returns false, without a start (start_us <= 0), for a negative interval (a
-// clock that went backwards), or with no histogram.
+// The class twin a sample with `outcome` from a request of `agent_class`
+// also goes to: for kIneligible and kUncached only, else null; null too when
+// `histograms` is null or the twin is not resolved.
+Histogram* DaemonHtmlLatencyClassHistogramFor(
+    const DaemonHtmlLatencyHistograms* histograms,
+    DaemonHtmlLatencyOutcome outcome, int agent_class);
+
+// Adds end_us - start_us to the outcome's histogram, and to its class twin
+// when it has one.  Records nothing, and returns false, without a start
+// (start_us <= 0), for a negative interval (a clock that went backwards), or
+// with no histogram.
 bool RecordDaemonHtmlLatency(const DaemonHtmlLatencyHistograms* histograms,
                              DaemonHtmlLatencyOutcome outcome, int agent_class,
                              int64 start_us, int64 end_us);

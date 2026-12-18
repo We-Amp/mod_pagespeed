@@ -664,7 +664,11 @@ void RewriteStats::InitStats(Statistics* statistics) {
         "daemon_html_latency_miss_agent_us",
         "daemon_html_latency_miss_browser_us",
         "daemon_html_latency_ineligible_us", "daemon_html_latency_uncached_us",
-        "daemon_html_latency_markdown_served_us"}) {
+        "daemon_html_latency_markdown_served_us",
+        "daemon_html_latency_ineligible_agent_us",
+        "daemon_html_latency_ineligible_browser_us",
+        "daemon_html_latency_uncached_agent_us",
+        "daemon_html_latency_uncached_browser_us"}) {
     statistics->AddHistogram(name)->SetTwoDigitBuckets(
         kLatencyUsHistogramMaxPowerOfTen);
   }
