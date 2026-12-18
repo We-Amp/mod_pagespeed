@@ -90,7 +90,7 @@ export const COLUMNS = {
 /** What each savings figure counts, in one sentence or two. */
 export const DEFINITIONS = {
   savedByModule: "Bytes not sent because the module rewrote the resource. Counted on every response.",
-  savedByOptimizerCache: "Bytes not sent because the response came from the optimizer's cache. Counted on every response.",
+  savedByOptimizerCache: "Bytes saved on CSS, JavaScript and image responses that were sent as an optimized copy from the optimizer's cache.",
   htmlPagesAnswered: "Complete HTML responses with status 200.",
 } as const;
 

@@ -133,6 +133,7 @@ test.describe("Table semantics", () => {
   test("Savings: each table has a name and each row a type or host as its header", async ({ page }) => {
     await mockAdmin(page, "pagespeed_global_admin", rigWholeServerReplies());
     await openConsole(page, "pagespeed_global_admin", "#/savings");
+    await page.getByTestId("savings-counted").locator("summary").click();
     await expect(page.getByRole("table", { name: "Rewrite-time savings, by type" })).toBeVisible();
     const optimizer = page.getByRole("table", { name: "Counted by the optimizer, by type" });
     await expect(optimizer).toBeVisible();

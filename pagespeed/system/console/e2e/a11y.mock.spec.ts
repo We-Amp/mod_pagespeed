@@ -206,7 +206,9 @@ for (const scheme of ["light", "dark"] as const) {
       });
       await openConsole(page, "pagespeed_global_admin", "#/savings");
       await ready(page);
+      await page.getByTestId("savings-counted").locator("summary").click();
       await expect(page.getByTestId("savings-split-css")).toBeVisible();
+      await expect(page.getByTestId("savings-request-classes")).toBeVisible();
       await expectNoViolations(page);
     });
 

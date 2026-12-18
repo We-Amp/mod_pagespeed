@@ -59,6 +59,7 @@ test.describe("Scope chips and the console label", () => {
     await expect(page.getByTestId("module-card")).toHaveAccessibleName(/whole server/);
     await expect(page.getByTestId("optimizer-card")).toHaveAccessibleName(/whole server/);
     await openConsole(page, "pagespeed_global_admin", "#/savings");
+    await page.getByTestId("savings-counted").locator("summary").click();
     await expect(page.getByTestId("savings-module-card")).toBeVisible();
     await expect(page.locator("main .scope-chip")).toHaveCount(0);
     await expect(page.getByTestId("savings-module-card")).toHaveAccessibleName(/whole server/);
@@ -85,6 +86,7 @@ test.describe("Scope chips and the console label", () => {
     await expect(page.getByTestId("module-card")).toHaveAccessibleName(/this host/);
     await expect(page.getByTestId("optimizer-card").locator(".scope-chip")).toHaveText("whole server");
     await openConsole(page, "pagespeed_admin", "#/savings");
+    await page.getByTestId("savings-counted").locator("summary").click();
     await expect(page.getByTestId("savings-module-card")).toBeVisible();
     await expect(page.getByTestId("savings-module-card").locator(".scope-chip")).toHaveCount(0);
     await expect(page.getByTestId("savings-module-card")).toHaveAccessibleName(/this host/);

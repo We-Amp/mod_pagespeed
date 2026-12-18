@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 We-Amp B.V.
+
+import { describe, expect, it } from "vitest";
+import { deliveredFamily } from "./delivered";
+import { optimizedCopyHitRate } from "./savings";
+import {
+  BYTES_PART,
+  filesAnswered,
+  optimizerTableOf,
+  REQUEST_CLASSES,
+  requestClasses,
+  savedByCacheTable,
+  shareOf,
+} from "./savings-cards";
+import { serveSavingsView } from "./serve-savings";
+
+const sum = (parts: ReadonlyArray<{ bytes: number }>) => parts.reduce((s, p) => s + p.bytes, 0);
+
+describe("savedByCacheTable", () => {
+  const vars = {
+    ipro_daemon_served_image_original_bytes: 4_790_000,
+    ipro_daemon_served_image_optimized_bytes: 246_000,
+    ipro_daemon_served_css_original_bytes: 1_110_000,
+    ipro_daemon_served_css_optimized_bytes: 1_109_428,
+    ipro_daemon_served_js_original_bytes: 0,
+    ipro_daemon_served_js_optimized_bytes: 0,
+  };
+
+  it("draws two parts per type, sent and saved, each summing to its original", () => {
+    const table = savedByCacheTable(deliveredFamily(vars, "optimizer-cache"))!;
+    expect(table.legend).toEqual(["sent", "saved"]);
+    // A type that sent nothing has no row.
+    expect(table.rows.map((r) => r.key)).toEqual(["css", "image"]);
+    for (const r of [...table.rows, table.total]) {
+      expect(r.parts.map((p) => p.key)).toEqual(["sent", "saved"]);
+      expect(sum(r.parts)).toBe(r.original);
+    }
+    expect(table.total.original).toBe(5_900_000);
+    expect(table.total.sent).toBe(1_355_428);
+    expect(table.rows.find((r) => r.key === "css")!.smallerBy).toBe("under 1%");
+  });
+
+  it("has no responses column: a row carries sizes only", () => {
+    const row = savedByCacheTable(deliveredFamily(vars, "optimizer-cache"))!.total;
+    expect(Object.keys(row).sort()).toEqual(["key", "label", "original", "parts", "saved", "sent", "smallerBy"]);
+  });
+
+  it("is null while nothing was sent, and from a module that does not count it", () => {
+    expect(savedByCacheTable(deliveredFamily({ ipro_daemon_served_css_original_bytes: 0 }, "optimizer-cache"))).toBeNull();
+    expect(savedByCacheTable(deliveredFamily({}, "optimizer-cache"))).toBeNull();
+  });
+
+  it("never draws a negative part for a type sent larger", () => {
+    const table = savedByCacheTable(
+      deliveredFamily({ ipro_daemon_served_css_original_bytes: 100, ipro_daemon_served_css_optimized_bytes: 120 }, "optimizer-cache"),
+    )!;
+    expect(table.total.saved).toBe(-20);
+    expect(table.total.parts.find((p) => p.key === "saved")!.bytes).toBe(0);
+    expect(table.total.smallerBy).toBe("20% larger");
+  });
+});
+
+describe("optimizerTable", () => {
+  const split = (original: number, compressed: number, optimized: number) => ({
+    original_bytes: original,
+    compressed_original_bytes: compressed,
+    optimized_bytes: optimized,
+  });
+  const block = {
+    image: { hits: 10, original_bytes: 16_700_000, optimized_bytes: 558_000, split: split(16_700_000, 16_400_000, 558_000) },
+    css: { hits: 5, original_bytes: 14_300_000, optimized_bytes: 2_410_000, split: split(14_300_000, 2_500_000, 2_410_000) },
+    js: { hits: 2, original_bytes: 52_600, optimized_bytes: 20_800, split: split(52_600, 21_000, 20_800) },
+  };
+
+  it("splits each type from its own split block, and the parts sum to that block's original", () => {
+    const table = optimizerTableOf(block)!;
+    expect(table.split).toBe(true);
+    expect(table.legend).toEqual(["sent", "optimization", "compression"]);
+    expect(table.rows.map((r) => r.label)).toEqual(["Images", "CSS", "JavaScript"]);
+    for (const r of table.rows) {
+      const own = block[r.key as keyof typeof block].split;
+      expect(r.original).toBe(own.original_bytes);
+      expect(sum(r.parts)).toBe(own.original_bytes);
+      expect(r.parts.find((p) => p.key === "compression")!.bytes).toBe(own.original_bytes - own.compressed_original_bytes);
+    }
+    expect(sum(table.total.parts)).toBe(table.total.original);
+    expect(table.optimization! + table.compression!).toBe(table.total.saved);
+    expect(table.coverage).toBeNull();
+  });
+
+  it("says what share of the bytes the split covers when it covers less than all", () => {
+    const partial = { ...block, css: { ...block.css, split: split(7_150_000, 1_250_000, 1_205_000) } };
+    const table = optimizerTableOf(partial)!;
+    const all = serveSavingsView(partial)!.total!.original;
+    expect(table.total.original).toBeLessThan(all);
+    expect(table.coverage).toBe(`Split known for ${Math.round(((16_700_000 + 7_150_000 + 52_600) / all) * 100)}% of these bytes.`);
+  });
+
+  it("draws two parts and no coverage line from an optimizer that does not split", () => {
+    const table = optimizerTableOf({ css: { hits: 3, original_bytes: 1000, optimized_bytes: 400 } })!;
+    expect(table.split).toBe(false);
+    expect(table.legend).toEqual(["sent", "saved"]);
+    expect(table.total.parts.map((p) => [p.key, p.bytes])).toEqual([
+      ["sent", 400],
+      ["saved", 600],
+    ]);
+    expect(table.coverage).toBeNull();
+    expect(table.optimization).toBeNull();
+  });
+
+  it("is null before the optimizer served anything", () => {
+    expect(optimizerTableOf({ css: { hits: 0, original_bytes: 0, optimized_bytes: 0 } })).toBeNull();
+    expect(optimizerTableOf(undefined)).toBeNull();
+  });
+
+  it("draws sent as an outline, optimization solid and compression hatched", () => {
+    expect(BYTES_PART.sent).toBe("part-neutral");
+    expect(BYTES_PART.optimization).toBe("part-1");
+    expect(BYTES_PART.compression).toBe("part-compression");
+  });
+});
+
+describe("requestClasses", () => {
+  it("reads the five classes in order, labelled", () => {
+    const rows = requestClasses({
+      serve_classes: { optimized: 206, original_pending: 30, original_declined: 4, original_cold: 120, original_skew: 1, notify_suppressed: 9 },
+    })!;
+    expect(rows.map((r) => r.count)).toEqual([206, 30, 4, 120, 1]);
+    expect(rows.map((r) => r.label)).toEqual(REQUEST_CLASSES.map((c) => c.label));
+    expect(rows[0].label).toBe("Optimized copy sent");
+    expect(rows[4].label).toBe("Version mismatch");
+  });
+
+  it("is null from an optimizer without the classes, and a missing class reads 0", () => {
+    expect(requestClasses({})).toBeNull();
+    expect(requestClasses({ serve_classes: { optimized: 3 } })!.map((r) => r.count)).toEqual([3, 0, 0, 0, 0]);
+  });
+});
+
+describe("filesAnswered", () => {
+  // Snapshot shape: 206 optimized, 32 stored originals, 36 from the origin, plus
+  // requests of other types the share does not count.
+  const vars = {
+    ipro_daemon_served: 206,
+    ipro_daemon_served_original: 32,
+    ipro_daemon_fallthrough: 50,
+    ipro_daemon_fallthrough_css: 10,
+    ipro_daemon_fallthrough_js: 6,
+    ipro_daemon_fallthrough_image: 20,
+  };
+
+  it("has three rows that sum to the base of Served optimized", () => {
+    const files = filesAnswered(vars)!;
+    expect(files.mode).toBe("optimizable");
+    expect(files.rows.map((r) => [r.key, r.count])).toEqual([
+      ["optimized", 206],
+      ["original", 32],
+      ["origin", 36],
+    ]);
+    expect(files.total).toBe(274);
+    expect(files.rows.reduce((s, r) => s + r.count, 0)).toBe(files.total);
+    // Served optimized over the same requests: other-type serves are not in the base.
+    const rate = optimizedCopyHitRate(vars);
+    expect(rate.total).toBe(files.total);
+    expect(rate.served).toBe(files.rows[0].count);
+    expect(shareOf(files.rows[0].count, files.total)).toBe("75%");
+  });
+
+  it("from a module that does not count the types apart: the same rows over requests of every type", () => {
+    const older = { ipro_daemon_served: 5, ipro_daemon_served_original: 1, ipro_daemon_fallthrough: 3 };
+    const files = filesAnswered(older)!;
+    expect(files.mode).toBe("all-in-place");
+    expect(files.rows.map((r) => r.count)).toEqual([5, 1, 3]);
+    expect(files.total).toBe(optimizedCopyHitRate(older).total);
+  });
+
+  it("is null before any request", () => {
+    expect(filesAnswered({ ...vars, ipro_daemon_served: 0, ipro_daemon_served_original: 0, ipro_daemon_fallthrough_css: 0, ipro_daemon_fallthrough_js: 0, ipro_daemon_fallthrough_image: 0 })).toBeNull();
+  });
+});

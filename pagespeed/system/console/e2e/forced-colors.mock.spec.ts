@@ -180,6 +180,7 @@ for (const scheme of ["light", "dark"] as const) {
 
     test("savings bar: every share is painted, each in its own pattern, and its swatch matches it", async ({ page }) => {
       await open(page, scheme, "#/savings", twoShareReplies());
+      await page.getByTestId("savings-counted").locator("summary").click();
       const split = page.getByTestId("savings-split-css");
       const bar = split.locator(".split-bar");
       const shares = bar.locator(".bar-fill");
@@ -208,6 +209,42 @@ for (const scheme of ["light", "dark"] as const) {
       // A gap still keeps two shares apart, and a share is not the colour of the card it lies on.
       expect(gap).not.toBe(firstFill);
       expect(firstFill).not.toBe(await fillOf(page, split));
+    });
+
+    test("Savings' bar tables and the answered-from bar: each part its own pattern, each swatch its part's", async ({ page }) => {
+      const stats = JSON.parse(F.OPT_STATS_PAGE_BYTES) as { serve_savings: Record<string, Record<string, unknown>> };
+      stats.serve_savings.css.split = { original_bytes: 200_000, compressed_original_bytes: 120_000, optimized_bytes: 100_000 };
+      stats.serve_savings.image.split = { original_bytes: 500_000, compressed_original_bytes: 480_000, optimized_bytes: 100_000 };
+      await open(page, scheme, "#/savings", { ...wholeServerReplies(), "v1/daemon/stats": F.ok(stats) });
+      // Sent an outline, optimization solid, compression a hatch: three parts in the total row.
+      await expect(page.locator('[data-testid="savings-optimizer-table-total"] .bar-fill')).toHaveCount(3);
+      await expect(page.getByTestId("files-answered").locator(".files-bar .bar-fill")).not.toHaveCount(0);
+      // How a mark looks once the palette is forced: its fill, its pattern and its outline.
+      const looks = (fills: Locator) =>
+        fills.evaluateAll((els) =>
+          els.map((el) => {
+            const cs = getComputedStyle(el);
+            const part = [...el.classList].find((c) => c.startsWith("part-")) ?? "";
+            return { look: `${cs.backgroundColor} ${cs.backgroundImage} ${cs.boxShadow}`, adjust: cs.forcedColorAdjust, part };
+          }),
+        );
+      const bars = page.locator('[data-testid$="-table"] .bytes-bar, [data-testid="files-answered"] .files-bar');
+      for (const bar of await bars.all()) {
+        const parts = await looks(bar.locator(".bar-fill"));
+        for (const p of parts) expect(p.adjust).toBe("none");
+        expect(new Set(parts.map((p) => p.look)).size).toBe(parts.length);
+      }
+      // Each swatch looks like the part it names: the legend over a bar table, the row heads of the answered-from table.
+      for (const [scopeId, bar] of [
+        ["savings-optimizer-card", '[data-testid="savings-optimizer-table-total"] .bar-fill'],
+        ["files-answered", ".files-bar .bar-fill"],
+      ] as const) {
+        const scope = page.getByTestId(scopeId);
+        for (const own of await looks(scope.locator(bar))) {
+          const [swatch] = await looks(scope.locator(`.split-swatch.${own.part}`).first());
+          expect(swatch.look, own.part).toBe(own.look);
+        }
+      }
     });
 
     test("focus on a filled item: the ring is the fill's text colour", async ({ page }) => {

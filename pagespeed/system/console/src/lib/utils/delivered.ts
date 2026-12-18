@@ -134,7 +134,8 @@ export interface DeliveredFamily {
   anyLarger: boolean;
 }
 
-function figure(original: number, sent: number): DeliveredFigure {
+/** One pair of sizes as a figure: see DeliveredFigure. */
+export function figure(original: number, sent: number): DeliveredFigure {
   const counted = original > 0 || sent > 0;
   const saved = original - sent;
   const share = original > 0 ? (Math.abs(saved) / original) * 100 : null;
