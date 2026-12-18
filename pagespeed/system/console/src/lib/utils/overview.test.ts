@@ -666,7 +666,7 @@ describe("overviewVerdict", () => {
   // colour; an error or a degraded warning says "Needs attention".
   describe("with findings", () => {
     const warning = { id: "admin-exposed", label: "Admin console reachable from the network", severity: "warning" as const };
-    const degraded = { ...warning, id: "daemon-outdated", label: "Optimizer version", degraded: true };
+    const degraded = { ...warning, id: "daemon-outdated", label: "Optimizer outdated", degraded: true };
     const error = { id: "write-failures", label: "Optimizer write failures", severity: "error" as const };
     const unreachable = { id: "daemon-unreachable", label: "Optimizer not answering", severity: "warning" as const, degraded: true };
     const states: [string, Partial<VerdictInput>][] = [
@@ -698,7 +698,7 @@ describe("overviewVerdict", () => {
       expect(v).toMatchObject({ state: "attention", word: "Needs attention", attention: "warning" });
       // The figure sentence follows; "Working. " goes, "Running, no traffic ..." stays whole.
       const rest = plain.text.startsWith(`${plain.word}. `) ? plain.text.slice(plain.word.length + 2) : plain.text;
-      expect(v.text).toBe(`Needs attention. Optimizer version. ${rest}`);
+      expect(v.text).toBe(`Needs attention. Optimizer outdated. ${rest}`);
       expect(verdictLevel(v.state, v.attention ?? null)).toBe("warning");
     });
 
@@ -846,6 +846,12 @@ describe("unusableResourcesText", () => {
     expect(unusableResourcesText({ ...all, rememberedUncacheable: 1 }).remembered).toBe("Of these, 1 is remembered as not cacheable.");
     // Nothing unusable: no "of these"; the network counter is its own.
     expect(unusableResourcesText({ ...all, fetchFailures: 0, rememberedUncacheable: 0 })).toMatchObject({ remembered: null });
+    expect(unusableResourcesText({ ...all, fetchFailures: 0, rememberedUncacheable: 0 }).network).toBe(
+      "Fetches that failed at the network level: 5.",
+    );
+    // A healthy tile carries no line about failures; a 0 beside unusable resources still says they were not network failures.
+    expect(unusableResourcesText({ ...all, fetchFailures: 0, rememberedUncacheable: 0, failedFetches: 0 }).network).toBeNull();
+    expect(unusableResourcesText({ ...all, failedFetches: 0 }).network).toBe("Fetches that failed at the network level: 0.");
   });
   it("the scale only where the fetch count is reported", () => {
     expect(unusableResourcesText({ ...all, resourceFetches: null }).scale).toBeNull();

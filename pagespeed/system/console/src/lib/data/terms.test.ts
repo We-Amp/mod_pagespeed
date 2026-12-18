@@ -33,7 +33,7 @@ import { optimizerAbsenceText, type OptimizerAbsence } from "$lib/utils/daemon";
 import { CURATED_CHARTS } from "$lib/utils/graphs-curated";
 import { DOCS, DOCS_BASE, DOCS_URL, WEBSITE } from "./product-facts-console";
 import { SPLIT_TEXT } from "./split-text";
-import { COLUMNS, TERMS } from "./terms";
+import { COLUMNS, TERMS, UNUSABLE_RESOURCES } from "./terms";
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -160,6 +160,7 @@ const RETIRED: readonly { use: string; banned: readonly RegExp[] }[] = [
   { use: TERMS.savedByOptimizerCache, banned: [/Optimizer cache serves/i, /Answered from the optimizer cache/i, /Saved by the optimizer's cache/i] },
   { use: TERMS.rewriteTimeSavings, banned: [/Saved at rewrite time/i] },
   { use: TERMS.servedOptimized, banned: [/Optimized and served/i] },
+  { use: UNUSABLE_RESOURCES, banned: [/Resources not usable for optimization/i] },
   { use: "Original / Sent / Saved / Saved %", banned: [/^(Of original|Served|Change)$/] },
   { use: "response, request", banned: [/\b(a|one|per|every|each|no) serves?\b(?!-)/i, /\bserves (recorded|counted|per host|without)\b/i, /^Hits$/] },
   { use: "counter", banned: [/\bvariables?\b/i] },
@@ -205,7 +206,7 @@ describe("the console's vocabulary", () => {
   }
 
   it("lists the retired names it holds", () => {
-    expect(RETIRED.flatMap((r) => r.banned)).toHaveLength(49);
+    expect(RETIRED.flatMap((r) => r.banned)).toHaveLength(50);
   });
 
   it("calls the optimizer by one name", () => {

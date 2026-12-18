@@ -30,6 +30,7 @@
 
 import type { DaemonHealthResponse, DaemonStatsResponse } from "$lib/api/types";
 import { DOCS } from "$lib/data/product-facts-console";
+import { UNUSABLE_RESOURCES } from "$lib/data/terms";
 import { checkLabel, OPTIMIZER_NOT_ANSWERING, OPTIMIZER_NOT_ANSWERING_FIX } from "$lib/utils/daemon";
 import { memoryAckStore, type AckStore } from "$lib/utils/finding-acks";
 import type { Dialect } from "$lib/utils/dialect";
@@ -440,14 +441,15 @@ const NGINX_LOCAL = "{ allow 127.0.0.1; allow ::1; deny all; }";
 export const ALERT_RULES: readonly AlertRule[] = [
   {
     id: "daemon-check-failed",
-    label: "Optimizer health check",
+    label: "Optimizer health check failing",
     severity: "error",
     kind: "state",
     link: "#/optimizer",
     check: (cur) => (cur.health === null ? undefined : failedChecks(cur.health).length > 0),
     message: (cur) => {
       const names = failedChecks(cur.health);
-      return `Optimizer health ${names.length === 1 ? "check" : "checks"} failing: ${names.map(checkLabel).join(", ")}.`;
+      // The label says "failing"; the sentence names which.
+      return `${names.length === 1 ? "Failing check" : "Failing checks"}: ${names.map(checkLabel).join(", ")}.`;
     },
     fix: "Optimizer status shows each check; the optimizer log usually names the cause.",
     doc: DOC_DIAGNOSE,
@@ -525,7 +527,7 @@ export const ALERT_RULES: readonly AlertRule[] = [
   },
   {
     id: "daemon-outdated",
-    label: "Optimizer version",
+    label: "Optimizer outdated",
     severity: "warning",
     kind: "state",
     degraded: true,
@@ -621,7 +623,7 @@ export const ALERT_RULES: readonly AlertRule[] = [
   },
   {
     id: "fetch-failures",
-    label: "Resources not usable for optimization",
+    label: UNUSABLE_RESOURCES,
     severity: "warning",
     kind: "rate",
     link: "#/logs?source=module&level=warning",

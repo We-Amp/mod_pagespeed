@@ -431,7 +431,7 @@ test.describe("Overview verdict and tiles", () => {
   test("one signal: an error says Needs attention in red; findings are marked in words where they are counted", async ({ page }) => {
     await open(page, "pagespeed_global_admin", steady({ "v1/daemon/health": F.HEALTH_CHECK_FAILING }));
     await expect(page.getByTestId("health-summary")).toContainText(
-      /^Needs attention\. Optimizer health check\. .* Error 1 finding needs action\.$/,
+      /^Needs attention\. Optimizer health check failing\. .* Error 1 finding needs action\.$/,
     );
     // The dot and the rule follow the word: an error is red.
     await expect(page.getByTestId("health-strip")).toHaveClass(/health-strip-error/);

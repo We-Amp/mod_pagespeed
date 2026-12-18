@@ -12,6 +12,7 @@
  * warms up, and a counter the module does not report is left out, never 0.
  */
 
+import { UNUSABLE_RESOURCES } from "$lib/data/terms";
 import { WARMUP_MS } from "./since";
 
 export interface Reason {
@@ -34,7 +35,7 @@ export const NOT_OPTIMIZED: readonly Reason[] = [
   {
     counter: "num_cache_control_not_rewritable_resources",
     label: "Not safe to optimize",
-    fix: "Send these resources with caching headers that allow storing them, without no-transform. Failed fetches count here too; see Resources not usable for optimization.",
+    fix: `Send these resources with caching headers that allow storing them, without no-transform. Failed fetches count here too; see ${UNUSABLE_RESOURCES}.`,
   },
   {
     counter: "css_filter_parse_failures",

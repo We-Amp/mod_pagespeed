@@ -303,7 +303,8 @@ export interface UnusableResourcesText {
   remembered: string | null;
   /**
    * "Fetches that failed at the network level: 5.": a counter of its own,
-   * never said to be part of the tile's number; null where it is absent.
+   * never said to be part of the tile's number; null where it is absent,
+   * and when both it and the tile are 0.
    */
   network: string | null;
 }
@@ -328,7 +329,9 @@ export function unusableResourcesText(
       ? null
       : `Of these, ${formatCount(r)} ${r === 1 ? "is" : "are"} remembered as not cacheable.`;
   const f = summary.failedFetches;
-  const network = f === null ? null : `Fetches that failed at the network level: ${formatCount(f)}.`;
+  // A healthy tile (nothing unusable, no network failure) carries no line about failures.
+  const network =
+    f === null || (f <= 0 && (total === null || total <= 0)) ? null : `Fetches that failed at the network level: ${formatCount(f)}.`;
   return { scale, remembered, network };
 }
 
