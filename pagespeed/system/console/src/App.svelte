@@ -84,7 +84,7 @@
   // compares with the last visit; no other read is made for it.
   function loadConfig(): void {
     api.getConfig().then(
-      (r) => scope.apply({ scope: r.scope, host: r.host }, r.config, r.effective_config),
+      (r) => scope.apply({ scope: r.scope, host: r.host, perHostStatistics: r.per_host_statistics }, r.config, r.effective_config),
       () => {},
     );
   }

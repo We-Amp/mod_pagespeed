@@ -62,11 +62,8 @@ test.describe("Overview", () => {
   test("per-vhost admin: names the host and shows its own figures", async ({ page }) => {
     await open(page, "pagespeed_admin", healthy({ config: F.CONFIG_VHOST, stats_json: F.STATS_VHOST }));
     await expect(page.getByTestId("overview-scope")).toContainText("This host (www.example.test:80)");
-    // The console cannot read the setting: the line is a condition, with the option named in mono.
-    await expect(page.getByTestId("overview-scope")).toHaveText(
-      "This host (www.example.test:80). If per-host statistics are off (UsePerVHostStatistics), these figures cover the whole server.",
-    );
-    await expect(page.getByTestId("overview-scope").locator("code")).toHaveText("UsePerVHostStatistics");
+    // Per-host statistics are on: the line names the host and adds nothing.
+    await expect(page.getByTestId("overview-scope")).toHaveText("This host (www.example.test:80)");
     await expect(page.getByTestId("module-bytes-saved")).toContainText("281 KB");
     await expect(page.getByTestId("tile-served").getByTestId("served-share")).toContainText("of requests of every type");
     await expect(page.getByTestId("served-base")).toHaveText("7 of 1,651 requests by their original URL");

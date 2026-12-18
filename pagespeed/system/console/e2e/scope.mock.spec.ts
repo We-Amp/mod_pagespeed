@@ -93,6 +93,34 @@ test.describe("Scope chips and the console label", () => {
     await expect(page.getByTestId("savings-optimizer-card").locator(".scope-chip")).toHaveText("whole server");
   });
 
+  for (const on of [true, false]) {
+    test(`a per-host console with per-host statistics ${on ? "on" : "off"} ${on ? "names its host only" : "says its figures cover the whole server"}`, async ({ page }) => {
+      const config = F.ok({ ...(F.CONFIG_VHOST.body as Record<string, unknown>), per_host_statistics: on });
+      await mockAdmin(page, "pagespeed_admin", { ...perHost(), config });
+      const off = "Per-host statistics are off, so these figures cover the whole server.";
+      const lines: Array<[string, string, string]> = [
+        ["#/overview", "overview-scope", "This host (www.example.test:80)"],
+        ["#/savings", "savings-scope", "This host (www.example.test:80)"],
+      ];
+      for (const [hash, id, line] of lines) {
+        await openConsole(page, "pagespeed_admin", hash);
+        await expect(page.getByTestId(id)).toHaveText(on ? line : `${line}. ${off}`);
+      }
+      await openConsole(page, "pagespeed_admin", "#/statistics");
+      const statistics = page.getByText(/^Statistics of this host/);
+      await expect(statistics).toHaveText(on ? "Statistics of this host (www.example.test:80)" : `Statistics of this host (www.example.test:80). ${off}`);
+      await expect(page.getByText(off)).toHaveCount(on ? 0 : 1);
+    });
+  }
+
+  test("the whole-server console never says per-host statistics are off", async ({ page }) => {
+    const config = F.ok({ ...(F.CONFIG_GLOBAL.body as Record<string, unknown>), per_host_statistics: false });
+    await mockAdmin(page, "pagespeed_global_admin", { ...wholeServer(), config });
+    await openConsole(page, "pagespeed_global_admin", "#/overview");
+    await expect(page.getByTestId("overview-scope")).toHaveText("Whole server (all hosts)");
+    await expect(page.getByText(/Per-host statistics are off/)).toHaveCount(0);
+  });
+
   test("a per-host console names its host in the top bar", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", perHost());
     await openConsole(page, "pagespeed_admin", "#/overview");

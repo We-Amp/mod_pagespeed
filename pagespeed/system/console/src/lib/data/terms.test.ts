@@ -298,6 +298,7 @@ const RETIRED: readonly { use: string; banned: readonly RegExp[] }[] = [
     use: "whole server",
     banned: [/\bserver-wide\b/i, /\baggregate\b/i, /\bprocess-wide\b/i, /\ball virtual hosts\b/i, /\bGlobal\b|\bglobal (console|configuration|statistics|figures)\b/],
   },
+  { use: "Per-host statistics are off, so", banned: [/\bIf per-host statistics are off\b/i] },
   { use: "this host", banned: [/\bvirtual hosts?\b/i, /^This site$/, /\bthis site's (configuration|counters|text)\b/i, /\bThis site: /] },
 ];
 
@@ -342,7 +343,7 @@ describe("the console's vocabulary", () => {
   }
 
   it("lists the retired names it holds", () => {
-    expect(RETIRED.flatMap((r) => r.banned)).toHaveLength(51);
+    expect(RETIRED.flatMap((r) => r.banned)).toHaveLength(52);
   });
 
   it("calls the optimizer by one name", () => {

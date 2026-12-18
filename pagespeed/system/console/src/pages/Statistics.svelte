@@ -122,7 +122,7 @@
   <PageHeader
     title="Statistics"
     sticky
-    subtitle={statisticsScopeLine(scope.isGlobal, scope.host)}
+    subtitle={statisticsScopeLine(scope.isGlobal, scope.host, scope.config?.perHostStatistics)}
     updatedAt={updatedAt}
     refresh={{
       autoRefresh: stats.autoRefresh,

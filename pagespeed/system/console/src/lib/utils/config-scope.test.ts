@@ -24,8 +24,7 @@ describe("statisticsScopeLine", () => {
       "Whole-server statistics");
   });
   it("names the vhost for a per-vhost console", () => {
-    expect(statisticsScopeLine(false)).toBe(
-      "Statistics of this host. If per-host statistics are off (`UsePerVHostStatistics`), these figures cover the whole server.");
+    expect(statisticsScopeLine(false)).toBe("Statistics of this host");
   });
 });
 
@@ -76,8 +75,13 @@ describe("knownPerVhostScope", () => {
 
 describe("statisticsScopeLine with a host", () => {
   it("names the host of a per-vhost console", () => {
-    expect(statisticsScopeLine(false, "www.example.test")).toBe(
-      "Statistics of this host (www.example.test). If per-host statistics are off (`UsePerVHostStatistics`), these figures cover the whole server.");
+    expect(statisticsScopeLine(false, "www.example.test")).toBe("Statistics of this host (www.example.test)");
+    expect(statisticsScopeLine(false, "www.example.test", true)).toBe("Statistics of this host (www.example.test)");
+  });
+  it("says the figures are the whole server's exactly when per-host statistics are off", () => {
+    expect(statisticsScopeLine(false, "www.example.test", false)).toBe(
+      "Statistics of this host (www.example.test). Per-host statistics are off, so these figures cover the whole server.");
+    expect(statisticsScopeLine(true, "", false)).toBe("Whole-server statistics");
   });
   it("ignores the host on the global console", () => {
     expect(statisticsScopeLine(true, "www.example.test")).toBe(

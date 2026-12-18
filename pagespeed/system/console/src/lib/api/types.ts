@@ -32,6 +32,8 @@ export interface ConfigResponse {
   effective_config?: string;
   scope?: "global" | "vhost";
   host?: string;
+  /** Whether the server keeps statistics for each host (UsePerVHostStatistics). */
+  per_host_statistics: boolean;
   [key: string]: unknown;
 }
 

@@ -13,7 +13,7 @@ import type { DaemonHealthResponse, DaemonStatsResponse, StatsResponse } from "$
 import type { AlertSnapshot, DaemonAvailability, HealthSummary } from "$lib/alerts";
 import { DOCS } from "$lib/data/product-facts-console";
 import { TERMS, capitalize } from "$lib/data/terms";
-import { PER_HOST_STATISTICS_OFF, type ConfigScope } from "$lib/utils/config-scope";
+import { perHostLine, type ConfigScope } from "$lib/utils/config-scope";
 import { errorCode, NO_OPTIMIZER_CONFIGURED, OPTIMIZER_NOT_ANSWERING } from "$lib/utils/daemon";
 import { MESSAGE_WINDOW_MS, MESSAGE_WINDOW_SECONDS, toMessageDigest, type MessageDigest } from "$lib/utils/message-groups";
 import { formatBytes, formatClock, formatCount, formatRelative, formatSignedBytes } from "$lib/utils/format";
@@ -441,7 +441,7 @@ export function overviewScopeLine(isGlobal: boolean, cfg: ConfigScope | null, le
   if (global && lensHost !== null) return `Filtered to ${lensHost}. Cards marked whole server are not filtered.`;
   if (global) return "Whole server (all hosts)";
   const host = cfg?.host ? ` (${cfg.host})` : "";
-  return `This host${host}. ${PER_HOST_STATISTICS_OFF}`;
+  return perHostLine(`This host${host}`, cfg?.perHostStatistics);
 }
 
 /**

@@ -629,7 +629,7 @@ describe("configHash", () => {
 describe("collectDiagnostics", () => {
   const ctx = { build: "v1.16.0", userAgent: "UA/1", server: "nginx" as const };
   const api = (over: Partial<DiagnosticsApi> = {}): DiagnosticsApi => ({
-    getConfig: async () => ({ config: "", effective_config: "abc" }),
+    getConfig: async () => ({ config: "", effective_config: "abc", per_host_statistics: true }),
     getStats: async () => ({ variables: { page_load_count: 7, process_start_ms: AT - 60_000 }, maxlength: 60 }),
     daemonHealth: async () => ({ status: "ok", version: "2.1.0", git_commit: "affafd3", checks: { cache_open: { pass: true } } }),
     daemonStats: async () => ({ started_at_ms: AT - 120_000 }),
@@ -683,7 +683,7 @@ describe("collectDiagnostics", () => {
   it("never includes the configuration text by default, only its fingerprint", async () => {
     const marker = "pagespeed-config-marker-7f3a";
     const d = await collectDiagnostics(
-      api({ getConfig: async () => ({ config: `ModPagespeedDomain ${marker}-a`, effective_config: `DownstreamCachePurgeLocationPrefix ${marker}-b` }) }),
+      api({ getConfig: async () => ({ config: `ModPagespeedDomain ${marker}-a`, effective_config: `DownstreamCachePurgeLocationPrefix ${marker}-b`, per_host_statistics: true }) }),
       ctx,
       () => AT,
     );

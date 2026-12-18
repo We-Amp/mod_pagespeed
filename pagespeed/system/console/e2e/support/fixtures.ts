@@ -85,11 +85,11 @@ export const MESSAGES = ok({
   ],
 });
 
-export const CONFIG_GLOBAL = ok({ config: "", effective_config: "", scope: "global", host: "" });
-export const CONFIG_VHOST = ok({ config: "", effective_config: "", scope: "vhost", host: "www.example.test:80" });
+export const CONFIG_GLOBAL = ok({ config: "", effective_config: "", scope: "global", host: "", per_host_statistics: true });
+export const CONFIG_VHOST = ok({ config: "", effective_config: "", scope: "vhost", host: "www.example.test:80", per_host_statistics: true });
 
 /** A per-vhost console whose server context has no name (the main server on a stock install). */
-export const CONFIG_VHOST_NAMELESS = ok({ config: "", effective_config: "", scope: "vhost", host: ":0" });
+export const CONFIG_VHOST_NAMELESS = ok({ config: "", effective_config: "", scope: "vhost", host: ":0", per_host_statistics: true });
 
 /** A vhost console whose config leaves carry text, so the Configuration
  *  tabs and their tabpanel content render (the stock fixtures ship
@@ -108,6 +108,7 @@ export const CONFIG_VHOST_WITH_TEXT = ok({
     "ModPagespeedStatistics on",
   scope: "vhost",
   host: "www.example.test:80",
+  per_host_statistics: true,
 });
 
 export const HEALTH_OK = ok({
@@ -707,7 +708,7 @@ export const OPT_STATS_SITE_UNUSABLE: Reply = ok({
 });
 
 /** A per-vhost console for the golden capture's second host. */
-export const CONFIG_VHOST_STATIC = ok({ config: "", effective_config: "", scope: "vhost", host: "static.example.com:80" });
+export const CONFIG_VHOST_STATIC = ok({ config: "", effective_config: "", scope: "vhost", host: "static.example.com:80", per_host_statistics: true });
 
 /**
  * A real stats_json body, byte for byte: a copy of the module's committed

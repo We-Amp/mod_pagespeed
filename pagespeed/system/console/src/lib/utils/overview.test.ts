@@ -303,21 +303,24 @@ describe("texts", () => {
   it("overviewScopeLine prefers the configuration's own scope over the admin path", () => {
     expect(overviewScopeLine(false, { scope: "global", host: "" })).toBe("Whole server (all hosts)");
     expect(overviewScopeLine(true, null)).toBe("Whole server (all hosts)");
-    expect(overviewScopeLine(true, { scope: "vhost", host: "www.example.test:80" })).toBe(
-      "This host (www.example.test:80). If per-host statistics are off (`UsePerVHostStatistics`), these figures cover the whole server.",
+    expect(overviewScopeLine(true, { scope: "vhost", host: "www.example.test:80", perHostStatistics: true })).toBe(
+      "This host (www.example.test:80)",
     );
-    expect(overviewScopeLine(false, null)).toBe(
-      "This host. If per-host statistics are off (`UsePerVHostStatistics`), these figures cover the whole server.",
+    expect(overviewScopeLine(false, null)).toBe("This host");
+  });
+
+  it("overviewScopeLine says a per-host console's figures are the whole server's exactly when per-host statistics are off", () => {
+    expect(overviewScopeLine(false, { scope: "vhost", host: "www.example.test:80", perHostStatistics: false })).toBe(
+      "This host (www.example.test:80). Per-host statistics are off, so these figures cover the whole server.",
     );
+    expect(overviewScopeLine(true, { scope: "global", host: "", perHostStatistics: false })).toBe("Whole server (all hosts)");
   });
 
   it("overviewScopeLine names the host filter on the whole server, and only there", () => {
     expect(overviewScopeLine(true, null, "www.example.com")).toBe(
       "Filtered to www.example.com. Cards marked whole server are not filtered.",
     );
-    expect(overviewScopeLine(false, { scope: "vhost", host: "" }, "www.example.com")).toBe(
-      "This host. If per-host statistics are off (`UsePerVHostStatistics`), these figures cover the whole server.",
-    );
+    expect(overviewScopeLine(false, { scope: "vhost", host: "" }, "www.example.com")).toBe("This host");
   });
 });
 
