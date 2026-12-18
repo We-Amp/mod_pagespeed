@@ -427,22 +427,24 @@ test.describe("Overview verdict and tiles", () => {
     await expectNoJunk(page);
   });
 
-  test("one signal: the dot and the rule follow the word; findings are marked in words where they are counted", async ({ page }) => {
+  test("one signal: an error says Needs attention in red; findings are marked in words where they are counted", async ({ page }) => {
     await open(page, "pagespeed_global_admin", steady({ "v1/daemon/health": F.HEALTH_CHECK_FAILING }));
-    await expect(page.getByTestId("health-summary")).toContainText(/^Working\. .* Error 1 finding · 1 needs action\.$/);
-    // "Working" keeps the working colour: the dot never says something the word does not.
-    await expect(page.getByTestId("health-strip")).toHaveClass(/health-strip-ok/);
-    await expect(page.getByTestId("health-dot")).toHaveClass(/status-dot-ok/);
-    await expect(page.getByTestId("health-dot")).not.toHaveClass(/status-dot-(error|warning)/);
+    await expect(page.getByTestId("health-summary")).toContainText(
+      /^Needs attention\. Optimizer health check\. .* Error 1 finding needs action\.$/,
+    );
+    // The dot and the rule follow the word: an error is red.
+    await expect(page.getByTestId("health-strip")).toHaveClass(/health-strip-error/);
+    await expect(page.getByTestId("health-dot")).toHaveClass(/status-dot-error/);
+    await expect(page.getByTestId("health-dot")).not.toHaveClass(/status-dot-ok/);
     // The findings' level is a word beside the count, not a colour alone.
     const mark = page.getByTestId("findings-mark");
     await expect(mark).toHaveText("Error");
     await expect(mark).toHaveClass(/level-badge-error/);
-    await expect(page.getByTestId("findings-summary")).toHaveText("1 finding · 1 needs action");
+    await expect(page.getByTestId("findings-summary")).toHaveText("1 finding needs action");
     // The count is a link to the findings: it scrolls there and takes focus, and the page stays.
     await page.setViewportSize({ width: 390, height: 844 });
     const link = page.getByTestId("findings-link");
-    await expect(link).toHaveText("1 finding · 1 needs action");
+    await expect(link).toHaveText("1 finding needs action");
     await link.click();
     await expect(page.getByTestId("findings-anchor")).toBeFocused();
     await expect(page.getByTestId("alert-daemon-check-failed")).toBeInViewport();
@@ -637,6 +639,14 @@ test.describe("Overview alerts", () => {
     ]);
   };
 
+  test("a plain warning keeps Working, in the warning colour, and the count says what needs action", async ({ page }) => {
+    await open(page, "pagespeed_admin", healthy({ message_history: F.plainMessages([{ severity: "warning", message: F.ACL_LINE }]) }));
+    await expect(page.getByTestId("alert-admin-exposed")).toBeVisible();
+    await expect(page.getByTestId("health-summary")).toContainText(/^Working\. .* Warning 1 finding needs action\.$/);
+    await expect(page.getByTestId("health-strip")).toHaveClass(/health-strip-warning/);
+    await expect(page.getByTestId("health-dot")).toHaveClass(/status-dot-warning/);
+  });
+
   test("healthy: no alerts, a healthy summary", async ({ page }) => {
     await open(page, "pagespeed_admin", healthy());
     await expect(page.getByTestId("findings-summary")).toHaveText("No findings");
@@ -653,7 +663,12 @@ test.describe("Overview alerts", () => {
     await expect(page.getByTestId("alerts")).toHaveAttribute("role", "status");
     await expect(page.getByTestId("alerts")).toHaveAttribute("aria-live", "polite");
     await expect(alert).not.toHaveAttribute("role", "alert");
-    await expect(page.getByTestId("findings-summary")).toHaveText("1 finding · 1 needs action");
+    await expect(page.getByTestId("findings-summary")).toHaveText("1 finding needs action");
+    // The product works at part strength: the word says so, in the warning colour.
+    await expect(page.getByTestId("health-summary")).toContainText(
+      /^Needs attention\. The optimizer is not answering\. The module keeps rewriting on its own/,
+    );
+    await expect(page.getByTestId("health-strip")).toHaveClass(/health-strip-warning/);
     await alert.getByRole("link", { name: "Details" }).click();
     await expect(page).toHaveURL(/#\/optimizer$/);
   });
@@ -711,7 +726,7 @@ test.describe("Overview alerts", () => {
     const alerts = page.getByTestId("alerts").locator('[data-testid^="alert-"]');
     await expect(alerts).toHaveCount(2);
     await expect(alerts.first()).toHaveAttribute("data-testid", "alert-daemon-check-failed");
-    await expect(page.getByTestId("findings-summary")).toHaveText("2 findings · 2 need action");
+    await expect(page.getByTestId("findings-summary")).toHaveText("2 findings need action");
   });
 
   // Weakly ordered by design: a regular 5 s refresh can consume a responder
@@ -935,7 +950,7 @@ test.describe("Inspect a URL", () => {
   });
 });
 
-test("a console marked public says what it is, links only to pages with data, and can be hidden", async ({ page }) => {
+test("a console marked public says what it is in one line under the tiles, links only to pages with data, and can be hidden", async ({ page }) => {
   const text = "Version: 18: on\n\nOptions\n  PublicAdminAccess (paa)                True\n";
   await mockAdmin(page, "pagespeed_global_admin", {
     ...F.allReplies(),
@@ -943,11 +958,15 @@ test("a console marked public says what it is, links only to pages with data, an
   });
   await openConsole(page, "pagespeed_global_admin", "#/overview");
   const intro = page.getByTestId("public-intro");
-  await expect(intro).toContainText("This is the mod_pagespeed admin console for this web server. Its operator has marked it as public (PublicAdminAccess).");
-  await expect(intro).toContainText("most reset when the server restarts");
-  // The cache leaf says purging is off (as the Caches page reads it); nothing more is claimed.
-  await expect(intro).toContainText("Cache purging is off.");
-  await expect(intro).not.toContainText("Nothing can be changed");
+  await expect(intro.getByTestId("public-intro-links")).toHaveText(
+    "Public console of a live web server. Figures are real. Most restart from zero when the web server restarts. " +
+      "Start with Savings or Optimizer status.",
+  );
+  await expect(intro).not.toContainText("purging");
+  // The verdict comes first: the line sits under the tiles.
+  const verdictBox = (await page.getByTestId("health-strip").boundingBox())!;
+  const introBox = (await intro.boundingBox())!;
+  expect(introBox.y).toBeGreaterThan(verdictBox.y + verdictBox.height);
   // No statistics log configured: no Graphs link. An optimizer answers: Optimizer status.
   await expect(intro.getByRole("link", { name: "Savings" })).toHaveAttribute("href", "#/savings");
   await expect(intro.getByRole("link", { name: "Graphs" })).toHaveCount(0);
@@ -959,7 +978,7 @@ test("a console marked public says what it is, links only to pages with data, an
   await expect(page.getByTestId("public-intro")).toHaveCount(0);
 });
 
-test("a public console with purging on says nothing about purging; with a statistics log it offers Graphs; without an optimizer, no Optimizer status", async ({ page }) => {
+test("a public console with a statistics log offers Graphs; without an optimizer, no Optimizer status", async ({ page }) => {
   const text = "Options\n  PublicAdminAccess (paa)   True\n  StatisticsLogging (asle)   True\n";
   await mockAdmin(page, "pagespeed_global_admin", {
     ...F.allReplies(),
@@ -970,9 +989,8 @@ test("a public console with purging on says nothing about purging; with a statis
   });
   await openConsole(page, "pagespeed_global_admin", "#/overview");
   const intro = page.getByTestId("public-intro");
+  await expect(intro.getByTestId("public-intro-links")).toContainText("Start with Savings or Graphs.");
   await expect(intro.getByRole("link", { name: "Graphs" })).toBeVisible();
-  await expect(intro.getByRole("link", { name: "Savings" })).toBeVisible();
-  await expect(intro).not.toContainText("purging");
   await expect(intro.getByRole("link", { name: "Optimizer status" })).toHaveCount(0);
 });
 
@@ -1000,7 +1018,7 @@ test("a per-site console shows what the optimizer's cache saved for its site, la
   );
 });
 
-test("the unusable-resources tile says what it counts: failed fetches and answers remembered as uncacheable", async ({ page }) => {
+test("the unusable-resources tile says what the counters know: a part of its number, and a counter of its own", async ({ page }) => {
   const stats = F.STATS_VHOST.body as { variables: Record<string, number> };
   await mockAdmin(page, "pagespeed_admin", {
     ...F.allReplies(),
@@ -1008,13 +1026,38 @@ test("the unusable-resources tile says what it counts: failed fetches and answer
       status: 200,
       body: {
         ...stats,
-        variables: { ...stats.variables, num_resource_fetch_failures: 10, url_input_resource_recent_uncacheable_failure: 7, curl_fetch_ultimate_failure: 3 },
+        variables: {
+          ...stats.variables,
+          num_resource_fetch_successes: 1194,
+          num_resource_fetch_failures: 10,
+          url_input_resource_recent_uncacheable_failure: 7,
+          curl_fetch_ultimate_failure: 3,
+        },
       },
     },
   });
   await openConsole(page, "pagespeed_admin", "#/overview");
   const tile = page.getByTestId("tile-fetch-failures");
-  await expect(tile.getByRole("heading")).toHaveText("Resources not usable for optimization");
-  await expect(tile.getByTestId("module-fetch-failures")).toHaveText("10");
-  await expect(tile.getByTestId("module-fetch-failures-parts")).toHaveText("3 failed fetches · 7 remembered as uncacheable");
+  await expect(tile.getByRole("heading")).toHaveText("Resources the module could not use");
+  await expect(tile.getByTestId("module-fetch-failures")).toHaveText("10 of 1,204 fetched");
+  await expect(tile.getByTestId("module-fetch-failures-remembered")).toHaveText("Of these, 7 are remembered as not cacheable.");
+  await expect(tile.getByTestId("module-fetch-failures-network")).toHaveText("Fetches that failed at the network level: 3.");
+  await expect(tile).not.toContainText("includ");
+});
+
+test("an address that names no page says so on the Overview; a known or retired one does not", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", F.allReplies());
+  await openConsole(page, "pagespeed_admin", "#/nope");
+  const notice = page.getByTestId("unknown-address");
+  await expect(notice.locator("p")).toHaveText("No page at that address. This is the Overview.");
+  await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
+  await notice.getByRole("button", { name: "Dismiss" }).click();
+  await expect(page.getByTestId("unknown-address")).toHaveCount(0);
+  await page.evaluate(() => (window.location.hash = "#/overview"));
+  await expect(page.getByTestId("health-summary")).toBeVisible();
+  await expect(page.getByTestId("unknown-address")).toHaveCount(0);
+  // A retired address goes to its new home, with no notice.
+  await page.evaluate(() => (window.location.hash = "#/messages"));
+  await expect(page).toHaveURL(/#\/logs\?source=module$/);
+  await expect(page.getByTestId("unknown-address")).toHaveCount(0);
 });

@@ -667,10 +667,12 @@ test.describe("findings", () => {
     });
     await openConsole(page, "pagespeed_global_admin", "#/overview");
     await pageReady(page);
-    const findings = page.locator('[data-testid="alerts"] li.finding');
+    const findings = page.locator("main li.finding");
     await expect(findings.first()).toBeVisible();
+    // The warnings in the log are a note: open the notes too.
+    await page.getByTestId("notes-list").locator(":scope > summary").click();
     // The log lines are folded; the geometry is pinned with every one of them open.
-    const folds = page.locator('[data-testid="alerts"] details.finding-log');
+    const folds = page.locator("main details.finding-log");
     await expect(folds).toHaveCount(2);
     for (const fold of await folds.all()) await fold.locator("summary").click();
     const cards = await box(page.locator("main .cards"));

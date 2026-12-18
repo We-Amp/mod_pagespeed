@@ -32,7 +32,7 @@
   import { ApiError, isUnavailable } from "$lib/api/client";
   import UnavailableCard from "$lib/UnavailableCard.svelte";
   import type { StatsResponse } from "$lib/api/types";
-  import { healthSummary, num, type ActiveAlert, type AlertSnapshot } from "$lib/alerts";
+  import { healthSummary, needsAction, num, type ActiveAlert, type AlertSnapshot } from "$lib/alerts";
   import EmptyState from "$lib/EmptyState.svelte";
   import LoadError from "$lib/LoadError.svelte";
   import SavingsSplitLine from "$lib/SavingsSplitLine.svelte";
@@ -40,7 +40,8 @@
   import InspectUrlForm from "$lib/InspectUrlForm.svelte";
   import PageHeader from "$lib/PageHeader.svelte";
   import PublicIntro from "$lib/PublicIntro.svelte";
-  import { introFacts } from "$lib/utils/public-intro";
+  import { router } from "$lib/router.svelte";
+  import { introFacts, introHidden } from "$lib/utils/public-intro";
   import RefreshNotice from "$lib/RefreshNotice.svelte";
   import ScopeChip from "$lib/ScopeChip.svelte";
   import { formatBytes, formatCount, formatDuration, formatPercent, formatSignedBytes } from "$lib/utils/format";
@@ -61,6 +62,7 @@
     daemonServeSavings,
     MIN_OPTIMIZER_VERSION,
     moduleSummary,
+    unusableResourcesText,
     findingsMark,
     optimizerServes,
     optimizerStateText,
@@ -96,6 +98,14 @@
   tracker.resetBaseline();
   let alerts = $state<ActiveAlert[]>(tracker.visible());
   let acknowledged = $state<ActiveAlert[]>(tracker.acknowledged());
+  // Read once at mount: the address that brought the reader here named no page.
+  let unknownAddress = $state(router.unknownAddress);
+  // The public intro says what the "public by configuration" note says, so
+  // the note waits while the intro is shown (and the viewer has not hidden it).
+  let introDismissed = $state(introHidden(api.basePath));
+  let shownAlerts = $derived(
+    scope.publicByConfig && !introDismissed ? alerts.filter((a) => a.id !== "admin-public") : alerts,
+  );
   // The last sample's message-log read failed (404, 5xx, junk): the summary
   // must then say the findings are unavailable, never "No findings".
   let logUnavailable = $state(false);
@@ -196,6 +206,9 @@
   });
   let vars = $derived(lastModule ? variablesOf(lastModule) : null);
   let summary = $derived(vars ? moduleSummary(vars) : null);
+  let unusable = $derived(
+    summary === null ? { scale: null, remembered: null, network: null } : unusableResourcesText(summary),
+  );
   let cacheRate = $derived(vars ? optimizedCopyHitRate(vars) : null);
   // Each card states its own time base (a start of 0 or less is unknown).
   let sampleAt = $derived(poll.data?.at ?? null);
@@ -235,10 +248,10 @@
   // the figures on the page, if any, are the last good ones.
   let moduleStale = $derived(moduleError !== null);
   // The findings' count line; it closes the verdict sentence.
-  let findings = $derived(healthSummary(alerts, lastModule !== null && !moduleStale, acknowledged, logUnavailable, logOff));
+  let findings = $derived(healthSummary(shownAlerts, lastModule !== null && !moduleStale, acknowledged, logUnavailable, logOff));
   // A finding that needs action is marked in words next to the count; the
   // strip's own colour stays with the verdict's word.
-  let mark = $derived(findingsMark(findings.level, alerts.some((a) => a.severity !== "info")));
+  let mark = $derived(findingsMark(findings.level, shownAlerts.some(needsAction)));
   // The module's figures by type, and the optimizer's serves by type (whole server).
   let rows = $derived(vars ? moduleSavingsByType(vars) : null);
   // HTML pages by agent class (AgentClassCounters, on by default): null
@@ -276,12 +289,19 @@
         startMs: optimizerStart,
         site: siteServes === null ? null : { host: siteServes.host, saved: siteServes.saved, hits: siteServes.hits },
       },
+      // Only active findings that need action weigh in; notes never do.
+      findings: shownAlerts.filter(needsAction).map((a) => ({
+        id: a.id,
+        label: a.label,
+        severity: a.severity === "error" ? "error" : "warning",
+        degraded: a.degraded,
+      })),
     }),
   );
-  let level = $derived(verdictLevel(verdict.state));
+  let level = $derived(verdictLevel(verdict.state, verdict.attention ?? null));
   // The verdict of a failed module read already says the statistics could
   // not be read: the findings count would only say it again.
-  let findingsSaid = $derived(moduleStale && lastModule !== null && alerts.length === 0);
+  let findingsSaid = $derived(moduleStale && lastModule !== null && shownAlerts.length === 0);
 
   // The findings count is a link to the findings, which follow the tiles
   // (two screens down on a phone): it scrolls there and moves focus.
@@ -313,31 +333,38 @@
       failedParts: () => [moduleError, daemonView?.daemon === "unreachable"],
     }}
   />
-  <p class="note scope-line" data-testid="overview-scope">{scopeLine}</p>
-  {#if scope.publicByConfig}
-    <!-- A console public by configuration says what a visitor is looking at. -->
-    <PublicIntro
-      facts={introFacts(scope.configText)}
-      optimizerConfigured={daemonView !== null && daemonView.daemon !== "not-configured"}
-      basePath={api.basePath}
-    />
+  {#if unknownAddress}
+    <div class="notice notice-info unknown-address" role="status" data-testid="unknown-address">
+      <p>No page at that address. This is the Overview.</p>
+      <button type="button" class="btn btn-secondary btn-compact" onclick={() => (unknownAddress = false)}>Dismiss</button>
+    </div>
   {/if}
+  <p class="note scope-line" data-testid="overview-scope">{scopeLine}</p>
   {#if poll.loading}
     <p class="loading">Loading overview...</p>
   {:else}
     <!-- The answer first: the state in a word, the figures behind it, the findings' count. -->
-    <div class="health-strip" class:health-strip-ok={level === "ok"} class:health-strip-info={level === "info"} data-testid="health-strip">
+    <div
+      class="health-strip"
+      class:health-strip-ok={level === "ok"}
+      class:health-strip-info={level === "info"}
+      class:health-strip-warning={level === "warning"}
+      class:health-strip-error={level === "error"}
+      data-testid="health-strip"
+    >
       <p class="verdict" data-testid="health-summary">
         <span
           class="status-dot"
           class:status-dot-ok={level === "ok"}
           class:status-dot-info={level === "info"}
+          class:status-dot-warning={level === "warning"}
+          class:status-dot-error={level === "error"}
           data-testid="health-dot"
         ></span><strong class="verdict-word">{verdict.word}</strong>{verdict.text.slice(verdict.word.length)}{#if !serverDown && !findingsSaid}{" "}{#if mark}<span
               class="level-badge level-badge-{mark.level}"
               data-testid="findings-mark">{mark.word}</span
             >{" "}{/if}<span data-testid="findings-summary" role="status"
-            >{#if alerts.length > 0}<a href="#/overview" data-testid="findings-link" onclick={showFindings}>{findings.text}</a
+            >{#if shownAlerts.length > 0}<a href="#/overview" data-testid="findings-link" onclick={showFindings}>{findings.text}</a
               >{:else}{findings.text}{/if}</span
           >.{/if}
       </p>
@@ -522,19 +549,18 @@
         {/if}
 
         <section class="card stat-tile" data-testid="tile-fetch-failures" aria-labelledby="tile-failures-label">
-          <!-- Fetches that ended without usable content: failed, uncacheable, or remembered
-               as uncacheable. Their parts, where the module counts them, say which. -->
+          <!-- Fetches that ended without usable content. The remembered answers are a part
+               of the number; the network-level failures are a counter of their own, said
+               apart and never added in. -->
           <h2 class="stat-tile-label" id="tile-failures-label">{UNUSABLE_RESOURCES}</h2>
-          <p class="stat-tile-value" data-testid="module-fetch-failures">{countText(summary.fetchFailures)}</p>
-          {#if (summary.fetchFailures ?? 0) > 0 && (summary.rememberedUncacheable !== null || summary.failedFetches !== null)}
-            <p class="stat-tile-context" data-testid="module-fetch-failures-parts">
-              {[
-                summary.failedFetches === null ? null : `${formatCount(summary.failedFetches)} failed ${summary.failedFetches === 1 ? "fetch" : "fetches"}`,
-                summary.rememberedUncacheable === null ? null : `${formatCount(summary.rememberedUncacheable)} remembered as uncacheable`,
-              ]
-                .filter((x) => x !== null)
-                .join(" · ")}
-            </p>
+          <p class="stat-tile-value" data-testid="module-fetch-failures">
+            {countText(summary.fetchFailures)}{#if unusable.scale}{" "}<span class="stat-tile-scale" data-testid="module-fetch-failures-scale">{unusable.scale}</span>{/if}
+          </p>
+          {#if unusable.remembered}
+            <p class="stat-tile-context" data-testid="module-fetch-failures-remembered">{unusable.remembered}</p>
+          {/if}
+          {#if unusable.network}
+            <p class="stat-tile-context" data-testid="module-fetch-failures-network">{unusable.network}</p>
           {/if}
           <a class="stat-tile-link" href="#/logs?source=module&level=warning" data-testid="module-fetch-failures-link"
             >Module log</a
@@ -552,12 +578,22 @@
       </div>
     {/if}
 
+    {#if scope.publicByConfig}
+      <!-- A console public by configuration says what a visitor is looking at, under the answer. -->
+      <PublicIntro
+        facts={introFacts(scope.configText)}
+        optimizerConfigured={daemonView !== null && daemonView.daemon !== "not-configured"}
+        basePath={api.basePath}
+        onhide={() => (introDismissed = true)}
+      />
+    {/if}
+
     <!-- "Why is this URL not optimized?" starts here, on every console. -->
     <InspectUrlForm />
 
     <div class="findings-anchor" bind:this={findingsEl} data-testid="findings-anchor">
       <FindingsPanel
-        findings={alerts}
+        findings={shownAlerts}
         {acknowledged}
         onAcknowledge={acknowledge}
         onUnacknowledge={unacknowledge}
@@ -838,4 +874,15 @@
     overflow-wrap: anywhere;
   }
 
+  .unknown-address {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--ps-space-md);
+    margin-bottom: var(--ps-space-md);
+  }
+
+  .unknown-address p {
+    margin: 0;
+  }
 </style>

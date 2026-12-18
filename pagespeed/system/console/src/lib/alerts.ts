@@ -116,6 +116,11 @@ export interface AlertRule {
   link?: string;
   /** A documentation page about it, when one exists. */
   doc?: string;
+  /**
+   * While it fires the product works at part strength (not a mere warning):
+   * the overview's first word is "Needs attention" instead of "Working".
+   */
+  degraded?: boolean;
   /** At most three lines of log text behind the written message (render as text; the page keeps them folded). */
   details?: (cur: AlertSnapshot, prev: AlertSnapshot | null) => string[];
   /** A count the overview's summary line states (recent-warnings only). */
@@ -150,6 +155,8 @@ export interface ActiveAlert {
   countWindow?: string;
   /** Epoch ms when the finding started firing (kept while it keeps firing). */
   since: number;
+  /** The rule's `degraded` mark (see AlertRule). */
+  degraded?: boolean;
 }
 
 /** How long a rate finding stays up after the last time it fired. */
@@ -312,10 +319,28 @@ function hasOwnFinding(s: AlertSnapshot, g: MessageGroup): boolean {
   return isAdminExposure(g) && !s.messages?.groups.some(isAdminPublic);
 }
 
+/** A note's fix that is no fix: the note says what is so, and nothing needs doing if it is meant. */
+export const NOTHING_TO_DO_IF_INTENDED = "Nothing to do if that is intended.";
+
+const SLOW_READ = /^Slow read operation on file (\S+?):? /;
+
+/**
+ * The module's "slow read" line for its own statistics log (base name
+ * stats_log_...). The log is read when this console draws its history, so
+ * the line is the console's own doing, not a server problem: it is not
+ * counted as a warning (Logs still lists it).
+ */
+export function isStatisticsLogSlowRead(g: Pick<MessageGroup, "template">): boolean {
+  const file = SLOW_READ.exec(g.template)?.[1];
+  if (file === undefined) return false;
+  const base = file.split(/[\\/]/).pop() ?? "";
+  return base.startsWith("stats_log_");
+}
+
 /** Warning-or-worse groups seen within the window, with or without a finding of their own. */
 function allRecentWarnings(s: AlertSnapshot): MessageGroup[] | undefined {
   if (s.messages === undefined || s.messages === null) return undefined;
-  return s.messages.groups.filter((g) => g.level !== "info" && g.recent > 0);
+  return s.messages.groups.filter((g) => g.level !== "info" && g.recent > 0 && !isStatisticsLogSlowRead(g));
 }
 
 /**
@@ -490,6 +515,7 @@ export const ALERT_RULES: readonly AlertRule[] = [
     label: "Optimizer not answering",
     severity: "warning",
     kind: "state",
+    degraded: true,
     link: "#/optimizer",
     check: (cur) => (cur.daemon === "transient" ? undefined : cur.daemon === "unreachable"),
     message: () => OPTIMIZER_NOT_ANSWERING,
@@ -502,6 +528,7 @@ export const ALERT_RULES: readonly AlertRule[] = [
     label: "Optimizer version",
     severity: "warning",
     kind: "state",
+    degraded: true,
     link: "#/optimizer",
     check: (cur) =>
       cur.daemon === "transient"
@@ -560,8 +587,8 @@ export const ALERT_RULES: readonly AlertRule[] = [
       return groups === undefined ? undefined : groups.length > 0;
     },
     // Not the label again: what it means for whoever opens the address.
-    message: () => "PublicAdminAccess is on: the operator declared this console reachable from the network on purpose.",
-    fix: "Nothing to do: PublicAdminAccess is on, so the module does not warn about remote admin requests.",
+    message: () => "PublicAdminAccess is on, so anyone who can reach this address can open the console.",
+    fix: NOTHING_TO_DO_IF_INTENDED,
   },
   {
     id: "error-rate",
@@ -678,7 +705,7 @@ export const ALERT_RULES: readonly AlertRule[] = [
       const when = minutes < 1 ? "less than a minute ago" : `${minutes} min ago`;
       return `The optimizer started ${when}; its statistics cover only the time since then.`;
     },
-    fix: "Nothing to do after an update or a planned restart; if it restarts on its own, its log says why.",
+    fix: "Expected after an update or a planned restart. If it restarts on its own, the optimizer log says why.",
   },
   {
     id: "daemon-recovered",
@@ -735,7 +762,7 @@ export const ALERT_RULES: readonly AlertRule[] = [
     count: (cur) => (recentWarnings(cur) ?? []).reduce((n, g) => n + g.recent, 0),
     countNoun: (cur) => recentNoun(recentWarnings(cur) ?? []),
     countWindow: (cur) => recentWindow(cur),
-    fix: "Logs lists them grouped by kind, newest first; the kinds that need action have their own findings here.",
+    fix: "See Logs, grouped by kind. Kinds that need action get their own finding.",
   },
   {
     id: "image-work-dropped",
@@ -759,16 +786,20 @@ export function rankAlerts(alerts: readonly ActiveAlert[]): ActiveAlert[] {
   return [...alerts].sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
 }
 
+/** A finding needs action (warning or error); an info item is a note, never counted as a finding. */
+export const needsAction = (a: Pick<ActiveAlert, "severity">): boolean => a.severity !== "info";
+
 export interface HealthSummary {
   text: string;
   level: "healthy" | "info" | "warning" | "error";
 }
 
 /**
- * One line for the top of the overview: how many findings, how many need
- * action, the recent-warning count whenever that finding is present (listed
- * or acknowledged), and how many are acknowledged. Missing data never reads
- * as health: an unreadable message log is "Findings unavailable", never
+ * One line for the top of the overview: how many findings need action, how
+ * many notes there are, the recent-warning count whenever that note is
+ * present (listed or acknowledged), and how many are acknowledged. Notes
+ * (info items) are never counted as findings. Missing data never reads as
+ * health: an unreadable message log is "Findings unavailable", never
  * "No findings".
  */
 export function healthSummary(
@@ -784,17 +815,18 @@ export function healthSummary(
   const window = recent?.countWindow ?? "in the last 15 min";
   const warnings = n === undefined ? "" : ` · ${n.toLocaleString()} ${n === 1 ? noun.one : noun.many} ${window}`;
   const acked = acknowledged.length > 0 ? ` · ${acknowledged.length} acknowledged` : "";
+  const action = alerts.filter(needsAction).length;
+  const notes = alerts.length - action;
+  const noted = notes === 0 ? "" : notes === 1 ? " · 1 note" : ` · ${notes} notes`;
   if (alerts.length === 0) {
     if (!moduleOk) return { text: "Module statistics unavailable", level: "warning" };
     if (logOff) return { text: "Findings from the message log are not available on this console", level: "info" };
     if (logUnavailable) return { text: "Findings unavailable: the message log could not be read", level: "info" };
-    return { text: `No findings${warnings}${acked}`, level: "healthy" };
   }
-  const action = alerts.filter((a) => a.severity !== "info").length;
-  const head = alerts.length === 1 ? "1 finding" : `${alerts.length} findings`;
-  const needs = action === 0 ? "" : action === 1 ? " · 1 needs action" : ` · ${action} need action`;
-  const level = alerts.some((a) => a.severity === "error") ? "error" : action > 0 ? "warning" : "info";
-  return { text: `${head}${needs}${warnings}${acked}`, level };
+  if (action === 0) return { text: `No findings${noted}${warnings}${acked}`, level: notes > 0 ? "info" : "healthy" };
+  const head = action === 1 ? "1 finding needs action" : `${action} findings need action`;
+  const level = alerts.some((a) => a.severity === "error") ? "error" : "warning";
+  return { text: `${head}${noted}${warnings}${acked}`, level };
 }
 
 interface RuleState {
@@ -917,6 +949,7 @@ export class AlertTracker {
         countNoun: st.countNoun,
         countWindow: st.countWindow,
         since: st.since,
+        ...(rule.degraded === true ? { degraded: true } : {}),
       });
     }
     return out;

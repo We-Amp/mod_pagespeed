@@ -16,6 +16,7 @@ import {
   VOLUME_WINDOW_MS,
   failedChecks,
   healthSummary,
+  isStatisticsLogSlowRead,
   num,
   rankAlerts,
   type ActiveAlert,
@@ -86,9 +87,7 @@ describe("ALERT_RULES", () => {
     expect(fix("daemon-check-failed")).toBe("Optimizer status shows each check; the optimizer's log usually names the cause.");
     expect(fix("error-rate")).toBe("Logs (the optimizer's entries) lists the errors; most name the URL and the step that failed.");
     expect(fix("fetch-failures")).toBe("Check that the web server itself can reach the origin for these URLs, and that they are sent with caching headers that allow storing them; Logs lists them.");
-    expect(fix("recent-warnings")).toBe(
-      "Logs lists them grouped by kind, newest first; the kinds that need action have their own findings here.",
-    );
+    expect(fix("recent-warnings")).toBe("See Logs, grouped by kind. Kinds that need action get their own finding.");
   });
 });
 
@@ -345,35 +344,37 @@ describe("healthSummary", () => {
     count,
     countNoun: withErrors ? { one: "warning or error", many: "warnings and errors" } : { one: "warning", many: "warnings" },
   });
-  it("says what needs attention, and stays calm when nothing does", () => {
+  it("counts only what needs action as findings; info items are notes", () => {
     expect(healthSummary([], true)).toEqual({ text: "No findings", level: "healthy" });
     expect(healthSummary([], true, [a("warning"), a("error")])).toEqual({ text: "No findings · 2 acknowledged", level: "healthy" });
     expect(healthSummary([], false)).toEqual({ text: "Module statistics unavailable", level: "warning" });
-    expect(healthSummary([a("warning")], true)).toEqual({ text: "1 finding · 1 needs action", level: "warning" });
-    expect(healthSummary([a("warning"), a("error")], true)).toEqual({ text: "2 findings · 2 need action", level: "error" });
-    expect(healthSummary([a("info")], true)).toEqual({ text: "1 finding", level: "info" });
+    expect(healthSummary([a("warning")], true)).toEqual({ text: "1 finding needs action", level: "warning" });
+    expect(healthSummary([a("warning"), a("error")], true)).toEqual({ text: "2 findings need action", level: "error" });
+    // A healthy server with two notes: nothing needs action.
+    expect(healthSummary([a("info")], true)).toEqual({ text: "No findings · 1 note", level: "info" });
+    expect(healthSummary([a("info"), a("info")], true)).toEqual({ text: "No findings · 2 notes", level: "info" });
     expect(healthSummary([a("error"), a("info"), a("info")], true, [a("warning")])).toEqual({
-      text: "3 findings · 1 needs action · 1 acknowledged",
+      text: "1 finding needs action · 2 notes · 1 acknowledged",
       level: "error",
     });
   });
 
   it("states the recent-warning count whenever that finding is present, listed or acknowledged", () => {
-    expect(healthSummary([warnings(15)], true)).toEqual({ text: "1 finding · 15 warnings in the last 15 min", level: "info" });
+    expect(healthSummary([warnings(15)], true)).toEqual({ text: "No findings · 1 note · 15 warnings in the last 15 min", level: "info" });
     expect(healthSummary([a("error"), a("warning"), warnings(15)], true).text).toBe(
-      "3 findings · 2 need action · 15 warnings in the last 15 min",
+      "2 findings need action · 1 note · 15 warnings in the last 15 min",
     );
     expect(healthSummary([], true, [warnings(15)])).toEqual({
       text: "No findings · 15 warnings in the last 15 min · 1 acknowledged",
       level: "healthy",
     });
     expect(healthSummary([a("warning")], true, [warnings(1)]).text).toBe(
-      "1 finding · 1 needs action · 1 warning in the last 15 min · 1 acknowledged",
+      "1 finding needs action · 1 warning in the last 15 min · 1 acknowledged",
     );
   });
 
   it("says warnings and errors when the recent count includes errors", () => {
-    expect(healthSummary([warnings(14, true)], true).text).toBe("1 finding · 14 warnings and errors in the last 15 min");
+    expect(healthSummary([warnings(14, true)], true).text).toBe("No findings · 1 note · 14 warnings and errors in the last 15 min");
     expect(healthSummary([], true, [warnings(1, true)]).text).toBe(
       "No findings · 1 warning or error in the last 15 min · 1 acknowledged",
     );
@@ -386,7 +387,7 @@ describe("healthSummary", () => {
     });
     expect(healthSummary([], false, [], true)).toEqual({ text: "Module statistics unavailable", level: "warning" });
     // Findings that did fire are still counted.
-    expect(healthSummary([a("warning")], true, [], true)).toEqual({ text: "1 finding · 1 needs action", level: "warning" });
+    expect(healthSummary([a("warning")], true, [], true)).toEqual({ text: "1 finding needs action", level: "warning" });
   });
 });
 
@@ -479,7 +480,8 @@ describe("findings from the module's message log", () => {
     const out = new AlertTracker().evaluate(withLog([group(PUBLIC_LINE, { level: "info" })]), T1);
     expect(ids(out)).toEqual(["admin-public"]);
     expect(out[0].severity).toBe("info");
-    expect(out[0].message).toBe("PublicAdminAccess is on: the operator declared this console reachable from the network on purpose.");
+    expect(out[0].message).toBe("PublicAdminAccess is on, so anyone who can reach this address can open the console.");
+    expect(out[0].fix).toBe("Nothing to do if that is intended.");
     // The message says something the label does not (it repeated the label before).
     expect(out[0].message).not.toContain(out[0].label);
     // A warning logged before the option was turned on does not raise the exposure finding beside it.
@@ -623,13 +625,13 @@ describe("findings from the module's message log", () => {
       if (a.id !== "admin-exposed") expect(a.details.join("\n"), a.id).not.toContain("admin handler");
       if (a.id !== "volume-not-opened") expect(a.details.join("\n"), a.id).not.toContain("in-place optimization is OFF");
     }
-    expect(healthSummary(out, true).text).toBe("3 findings · 2 need action · 3 warnings in the last 15 min");
+    expect(healthSummary(out, true).text).toBe("2 findings need action · 1 note · 3 warnings in the last 15 min");
   });
 
   it("one cause is one finding: with nothing else in the log there is no warnings finding at all", () => {
     const out = new AlertTracker().evaluate(withLog([group(ACL, { recent: 4 }), group(VOLUME, { recent: 1 })]), T1);
     expect(ids(out)).toEqual(["volume-not-opened", "admin-exposed"]);
-    expect(healthSummary(out, true).text).toBe("2 findings · 2 need action");
+    expect(healthSummary(out, true).text).toBe("2 findings need action");
   });
 
   it("the admin warning stays an ordinary warning on a console that is public by configuration", () => {
@@ -637,6 +639,25 @@ describe("findings from the module's message log", () => {
     expect(ids(out)).toEqual(["admin-public", "recent-warnings"]);
     expect(out[1].count).toBe(2);
     expect(out[1].message).toBe("2 warnings in the last 15 minutes, of 1 kind.");
+  });
+
+  it("the console's own read of the statistics log is not a server warning; any other slow file still is", () => {
+    // The module's slow-read line, as the grouped log carries it (figures replaced by N).
+    const ownRead = "Slow read operation on file /var/log/pagespeed/stats_log_global: N.Nms; configure SlowFileLatencyUs to change threshold";
+    const other = "Slow read operation on file /var/cache/pagespeed/index.dat: N.Nms; configure SlowFileLatencyUs to change threshold";
+    expect(isStatisticsLogSlowRead({ template: ownRead })).toBe(true);
+    expect(isStatisticsLogSlowRead({ template: "Slow read operation on file C:\\logs\\stats_log_42: N.Nms" })).toBe(true);
+    expect(isStatisticsLogSlowRead({ template: other })).toBe(false);
+    expect(isStatisticsLogSlowRead({ template: "Slow write operation on file /var/log/pagespeed/stats_log_global: N.Nms" })).toBe(false);
+    expect(isStatisticsLogSlowRead({ template: "stats_log_global could not be opened" })).toBe(false);
+
+    const alone = new AlertTracker().evaluate(withLog([group(ownRead, { recent: 1 })]), T1);
+    expect(ids(alone)).toEqual([]);
+    expect(healthSummary(alone, true).text).toBe("No findings");
+    const both = new AlertTracker().evaluate(withLog([group(ownRead, { recent: 3 }), group(other, { recent: 1 })]), T1);
+    expect(ids(both)).toEqual(["recent-warnings"]);
+    expect(both[0].count).toBe(1);
+    expect(both[0].message).toBe("1 warning in the last 15 minutes, of 1 kind.");
   });
 
   it("recent-warnings: details carry template text verbatim (rendered as text by the page)", () => {
@@ -954,7 +975,6 @@ describe("a fix that names a setting comes with the setting to paste", () => {
     expect(ALERT_RULES.filter((r) => NAMES_SETTING.test(r.fix)).map((r) => r.id)).toEqual([
       "volume-not-opened",
       "daemon-unreachable",
-      "admin-public",
       "image-work-dropped",
     ]);
     // The access rule's fix is a block per server, so its sentence names none of them.

@@ -741,6 +741,13 @@ p.note {
   overflow-wrap: anywhere;
 }
 
+/* "of 1,204 fetched": the scale beside a tile's number, in the context size. */
+.stat-tile-scale {
+  font-size: 0.8125rem;
+  font-weight: normal;
+  color: var(--ps-text-secondary);
+}
+
 /* The drill-down sits at the tile's foot, at least 24 px tall. */
 .stat-tile-link {
   display: inline-flex;

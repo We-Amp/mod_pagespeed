@@ -21,6 +21,7 @@ import {
   timeBase,
   verdictLevel,
   findingsMark,
+  unusableResourcesText,
   sampleOverview,
   toSnapshot,
   unknownHealth,
@@ -659,6 +660,80 @@ describe("overviewVerdict", () => {
     const v = overviewVerdict(input({ optimizer: optimizer({ serves: null }) }));
     expect(v).toMatchObject({ text: "Working. 281 KB saved by rewriting since the web server started 1 d ago.", lead: "module" });
   });
+
+  // The verdict x findings matrix: notes never weigh in (the page passes only
+  // findings that need action); a plain warning keeps "Working" with its
+  // colour; an error or a degraded warning says "Needs attention".
+  describe("with findings", () => {
+    const warning = { id: "admin-exposed", label: "Admin console reachable from the network", severity: "warning" as const };
+    const degraded = { ...warning, id: "daemon-outdated", label: "Optimizer version", degraded: true };
+    const error = { id: "write-failures", label: "Optimizer write failures", severity: "error" as const };
+    const unreachable = { id: "daemon-unreachable", label: "Optimizer not answering", severity: "warning" as const, degraded: true };
+    const states: [string, Partial<VerdictInput>][] = [
+      ["working", {}],
+      ["warming", { module: { summary: active, startMs: NOW - 2 * MIN }, optimizer: optimizer({ startMs: NOW - 2 * MIN }) }],
+      ["idle", { module: { summary: idle, startMs: NOW - 26 * HOUR }, optimizer: optimizer({ serves: null }) }],
+    ];
+
+    it.each(states)("%s: none keeps the words and colour of the sample", (state, patch) => {
+      const plain = overviewVerdict(input(patch));
+      const v = overviewVerdict(input({ ...patch, findings: [] }));
+      expect(v).toEqual(plain);
+      expect(v.state).toBe(state);
+      expect(verdictLevel(v.state, v.attention ?? null)).toBe(state === "working" ? "ok" : "info");
+    });
+
+    it.each(states)("%s: a plain warning keeps the word, in the warning colour", (state, patch) => {
+      const plain = overviewVerdict(input(patch));
+      const v = overviewVerdict(input({ ...patch, findings: [warning] }));
+      expect(v.state).toBe(state);
+      expect(v.text).toBe(plain.text);
+      expect(v.attention).toBe("warning");
+      expect(verdictLevel(v.state, v.attention ?? null)).toBe("warning");
+    });
+
+    it.each(states)("%s: a degraded warning says Needs attention, with the finding's title", (_state, patch) => {
+      const plain = overviewVerdict(input(patch));
+      const v = overviewVerdict(input({ ...patch, findings: [warning, degraded] }));
+      expect(v).toMatchObject({ state: "attention", word: "Needs attention", attention: "warning" });
+      // The figure sentence follows; "Working. " goes, "Running, no traffic ..." stays whole.
+      const rest = plain.text.startsWith(`${plain.word}. `) ? plain.text.slice(plain.word.length + 2) : plain.text;
+      expect(v.text).toBe(`Needs attention. Optimizer version. ${rest}`);
+      expect(verdictLevel(v.state, v.attention ?? null)).toBe("warning");
+    });
+
+    it.each(states)("%s: an error says Needs attention, in red", (_state, patch) => {
+      const v = overviewVerdict(input({ ...patch, findings: [warning, error] }));
+      expect(v).toMatchObject({ state: "attention", word: "Needs attention", attention: "error" });
+      expect(v.text.startsWith("Needs attention. Optimizer write failures. ")).toBe(true);
+      expect(verdictLevel(v.state, v.attention ?? null)).toBe("error");
+    });
+
+    it("an optimizer that does not answer: the module keeps rewriting, with its own figure", () => {
+      const delivered = moduleSummary({
+        css_filter_total_bytes_saved: 1024 * 503,
+        css_filter_total_original_bytes: 1024 * 1500,
+        num_flushes: 40,
+      });
+      const v = overviewVerdict(
+        input({
+          module: { summary: delivered, startMs: NOW - 5 * HOUR },
+          optimizer: optimizer({ availability: "unreachable", serves: null }),
+          findings: [unreachable],
+        }),
+      );
+      expect(v.text).toBe(
+        "Needs attention. The optimizer is not answering. The module keeps rewriting on its own: 503 KB saved since the web server started 5 h ago.",
+      );
+      expect(verdictLevel(v.state, v.attention ?? null)).toBe("warning");
+    });
+
+    it("an unknown state stays unknown and colourless, whatever the findings", () => {
+      const v = overviewVerdict(input({ down: true, findings: [error] }));
+      expect(v.state).toBe("unknown");
+      expect(verdictLevel(v.state, v.attention ?? null)).toBe("neutral");
+    });
+  });
 });
 
 describe("optimizerServes", () => {
@@ -734,7 +809,7 @@ describe("timeBase", () => {
 });
 
 describe("verdictLevel and findingsMark", () => {
-  it("the strip's colour repeats the verdict's word, whatever the findings", () => {
+  it("the strip's colour repeats the verdict's word when nothing needs action", () => {
     expect(verdictLevel("working")).toBe("ok");
     expect(verdictLevel("warming")).toBe("info");
     expect(verdictLevel("idle")).toBe("info");
@@ -747,5 +822,34 @@ describe("verdictLevel and findingsMark", () => {
     expect(findingsMark("healthy", false)).toBeNull();
     // "Module statistics unavailable" is a warning level without a finding: no mark.
     expect(findingsMark("warning", false)).toBeNull();
+  });
+});
+
+describe("unusableResourcesText", () => {
+  const all = { fetchFailures: 24, rememberedUncacheable: 24, failedFetches: 5, resourceFetches: 1204 };
+  it("says the part and the separate counter in two sentences, never a sum", () => {
+    expect(unusableResourcesText(all)).toEqual({
+      scale: "of 1,204 fetched",
+      remembered: "Of these, 24 are remembered as not cacheable.",
+      network: "Fetches that failed at the network level: 5.",
+    });
+    for (const line of Object.values(unusableResourcesText(all))) {
+      expect(line ?? "").not.toMatch(/includ|total|29/);
+    }
+  });
+  it("either sentence can be absent on its own", () => {
+    expect(unusableResourcesText({ ...all, failedFetches: null })).toMatchObject({ network: null, remembered: "Of these, 24 are remembered as not cacheable." });
+    expect(unusableResourcesText({ ...all, rememberedUncacheable: null })).toMatchObject({
+      remembered: null,
+      network: "Fetches that failed at the network level: 5.",
+    });
+    expect(unusableResourcesText({ ...all, rememberedUncacheable: 1 }).remembered).toBe("Of these, 1 is remembered as not cacheable.");
+    // Nothing unusable: no "of these"; the network counter is its own.
+    expect(unusableResourcesText({ ...all, fetchFailures: 0, rememberedUncacheable: 0 })).toMatchObject({ remembered: null });
+  });
+  it("the scale only where the fetch count is reported", () => {
+    expect(unusableResourcesText({ ...all, resourceFetches: null }).scale).toBeNull();
+    expect(unusableResourcesText({ ...all, fetchFailures: null }).scale).toBeNull();
+    expect(unusableResourcesText({ ...all, fetchFailures: 0 }).scale).toBeNull();
   });
 });

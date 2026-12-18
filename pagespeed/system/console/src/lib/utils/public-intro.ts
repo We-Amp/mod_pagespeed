@@ -2,13 +2,11 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 /**
- * The intro card of a console its operator marked public
+ * The intro line of a console its operator marked public
  * (PublicAdminAccess). The option declares intent and controls no access,
- * so the card claims nothing about who can reach the console, nor that
- * nothing can be changed from it (other controls, such as the HTML cache
- * breaker's re-arm, do not depend on purging). It says "Cache purging is
- * off" where the cache leaf says so, and offers a page only where that page
- * has something to show.
+ * so the line claims nothing about who can reach the console, nor that
+ * nothing can be changed from it. It offers a page only where that page has
+ * something to show.
  */
 
 /** What the configuration text says that the card depends on (it lists the options set away from their defaults). */

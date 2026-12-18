@@ -74,7 +74,7 @@ test.describe("Overview findings", () => {
     );
     await expect(finding.getByRole("link", { name: "Documentation" })).toHaveAttribute("rel", "noopener noreferrer");
     await expect(finding.getByRole("link", { name: "Details" })).toHaveAttribute("href", "#/logs?source=module&level=warning");
-    await expect(page.getByTestId("findings-summary")).toHaveText("1 finding · 1 needs action");
+    await expect(page.getByTestId("findings-summary")).toHaveText("1 finding needs action");
     expect(errors).toEqual([]);
   });
 
@@ -93,7 +93,7 @@ test.describe("Overview findings", () => {
     // So no path is offered to paste; the access finding below it has its snippet.
     await expect(findings.first().getByTestId("snippet")).toHaveCount(0);
     await expect(findings.nth(1).getByTestId("snippet")).toBeVisible();
-    await expect(page.getByTestId("findings-summary")).toHaveText("2 findings · 2 need action");
+    await expect(page.getByTestId("findings-summary")).toHaveText("2 findings need action");
   });
 
   test("one cause is one finding, and the log's own line is folded behind the written sentence", async ({ page }) => {
@@ -106,12 +106,14 @@ test.describe("Overview findings", () => {
       ]),
     });
     const all = page.getByTestId("alerts");
-    await expect(all.locator('[data-testid^="alert-"]')).toHaveCount(3);
+    // Two findings need action; the warnings in the log are a note, listed apart.
+    await expect(all.locator('[data-testid^="alert-"]')).toHaveCount(2);
+    await expect(page.getByTestId("notes-list").locator('[data-testid^="alert-"]')).toHaveCount(1);
     // Each cause once: the admin warning and the refusal are not repeated under "Warnings in the log".
     const warnings = page.getByTestId("alert-recent-warnings");
     await expect(warnings).toContainText("3 warnings in the last 15 minutes, of 1 kind, besides those with a finding of their own.");
     await expect(warnings.getByTestId("finding-details").locator("li")).toHaveText(["×3 Slow origin response for URL"]);
-    await expect(page.getByTestId("findings-summary")).toHaveText("3 findings · 2 need action · 3 warnings in the last 15 min");
+    await expect(page.getByTestId("findings-summary")).toHaveText("2 findings need action · 1 note · 3 warnings in the last 15 min");
     const count = (text: string, needle: string) => text.split(needle).length - 1;
     const folded = await all.evaluate((el) => {
       const clone = el.cloneNode(true) as HTMLElement;
@@ -152,9 +154,9 @@ test.describe("Overview findings", () => {
         },
       ]),
     });
-    await expect(page.getByTestId("alert-recent-warnings")).toBeVisible();
+    await expect(page.getByTestId("alert-recent-warnings")).toHaveCount(1);
     await expect(page.getByTestId("alert-volume-not-opened")).toHaveCount(0);
-    await expect(page.getByTestId("findings-summary")).toHaveText("1 finding · 1 warning in the last 15 min");
+    await expect(page.getByTestId("findings-summary")).toHaveText("No findings · 1 note · 1 warning in the last 15 min");
   });
 
   test("a log that cannot be read is never \"No findings\"", async ({ page }) => {
@@ -166,7 +168,7 @@ test.describe("Overview findings", () => {
     await expect(page.getByTestId("alerts")).toHaveCount(0);
   });
 
-  test("acknowledge moves a finding to the acknowledged group, and un-acknowledge brings it back", async ({ page }) => {
+  test("acknowledge moves a finding to the acknowledged group, and Restore brings it back", async ({ page }) => {
     await open(page, { message_history: F.messageGroups([aclRow()]) });
     await page.getByRole("button", { name: "Acknowledge Admin console reachable from the network" }).click();
     await expect(page.getByTestId("alert-admin-exposed")).toHaveCount(0);
@@ -175,7 +177,7 @@ test.describe("Overview findings", () => {
     await expect(group).toBeVisible();
     await group.locator("summary").click();
     await expect(page.getByTestId("acknowledged-admin-exposed")).toContainText("Admin console reachable from the network");
-    await page.getByRole("button", { name: "Un-acknowledge Admin console reachable from the network" }).click();
+    await page.getByRole("button", { name: "Restore Admin console reachable from the network" }).click();
     await expect(page.getByTestId("alert-admin-exposed")).toBeVisible();
     await expect(group).toHaveCount(0);
   });
@@ -216,7 +218,11 @@ test.describe("Overview findings", () => {
       "×12 Slow origin response for URL",
       "×2 Fetch of URL failed",
     ]);
-    await expect(page.getByTestId("findings-summary")).toHaveText("1 finding · 14 warnings and errors in the last 15 min");
+    await expect(page.getByTestId("findings-summary")).toHaveText("No findings · 1 note · 14 warnings and errors in the last 15 min");
+    // A note: in the closed Notes list, under the findings.
+    await expect(finding).toBeHidden();
+    await page.getByTestId("notes-list").locator(":scope > summary").click();
+    await expect(finding.getByTestId("finding-fix")).toHaveText("Note: See Logs, grouped by kind. Kinds that need action get their own finding.");
     await finding.getByRole("link", { name: "Details" }).click();
     await expect(page).toHaveURL(/#\/logs\?source=module&level=warning$/);
   });
@@ -251,7 +257,7 @@ test.describe("Overview findings", () => {
       "1 warning in the last 15 minutes, of 1 kind.",
     );
     await expect(page.getByTestId("findings-summary")).toHaveText(
-      "2 findings · 1 needs action · 1 warning in the last 15 min",
+      "1 finding needs action · 1 note · 1 warning in the last 15 min",
     );
   });
 
@@ -262,7 +268,8 @@ test.describe("Overview findings", () => {
         { level: "warning", template: "Slow origin response for URL", count: 30, recent: 15, last_ms: now - 60_000 },
       ]),
     });
-    await expect(page.getByTestId("findings-summary")).toHaveText("1 finding · 15 warnings in the last 15 min");
+    await expect(page.getByTestId("findings-summary")).toHaveText("No findings · 1 note · 15 warnings in the last 15 min");
+    await page.getByTestId("notes-list").locator(":scope > summary").click();
     await page.getByRole("button", { name: "Acknowledge Warnings in the log" }).click();
     await expect(page.getByTestId("findings-summary")).toHaveText(
       "No findings · 15 warnings in the last 15 min · 1 acknowledged",
@@ -296,15 +303,46 @@ test.describe("Overview findings", () => {
     const recovered = page.getByTestId("alert-daemon-recovered");
     await expect(recovered).toContainText("did not answer at", { timeout: 12_000 });
     await expect(page.getByTestId("alert-daemon-unreachable")).toHaveCount(0);
-    await expect(page.getByTestId("findings-summary")).toHaveText("1 finding");
+    await expect(page.getByTestId("findings-summary")).toHaveText("No findings · 1 note");
   });
 
   test("a recently started optimizer is an info finding, not an action", async ({ page }) => {
     await open(page, { "v1/daemon/stats": () => withBody(F.DAEMON_STATS, { started_at_ms: Date.now() - 120_000 }) });
     const finding = page.getByTestId("alert-optimizer-restarted");
     await expect(finding).toContainText("The optimizer started 2 min ago");
-    await expect(finding.locator(".level-badge-info")).toBeVisible();
-    await expect(page.getByTestId("findings-summary")).toHaveText("1 finding");
+    await expect(page.getByTestId("findings-summary")).toHaveText("No findings · 1 note");
+    await expect(page.getByTestId("notes-list").locator(":scope > summary")).toHaveText("Notes (1)");
+    await page.getByTestId("notes-list").locator(":scope > summary").click();
+    await expect(finding.locator(".level-badge-info")).toHaveText("Note");
+    await expect(finding.getByTestId("finding-fix")).toHaveText(
+      "Note: Expected after an update or a planned restart. If it restarts on its own, the optimizer log says why.",
+    );
+    await expect(page.getByTestId("alerts")).toHaveCount(0);
+  });
+
+  test("the public-by-configuration note waits while the public intro says the same", async ({ page }) => {
+    const text = "Options\n  PublicAdminAccess (paa)   True\n";
+    await open(page, {
+      config: { status: 200, body: { config: text, effective_config: text, scope: "global", host: "" } },
+      message_history: F.messageGroups([
+        {
+          level: "info",
+          template: "mod_pagespeed: This console is public by configuration (PublicAdminAccess on).",
+          count: 1,
+          last_ms: Date.now() - 60_000,
+        },
+      ]),
+    });
+    await expect(page.getByTestId("public-intro")).toBeVisible();
+    await expect(page.getByTestId("findings-summary")).toHaveText("No findings");
+    await expect(page.getByTestId("alert-admin-public")).toHaveCount(0);
+    await page.getByTestId("public-intro-hide").click();
+    await expect(page.getByTestId("findings-summary")).toHaveText("No findings · 1 note");
+    await page.getByTestId("notes-list").locator(":scope > summary").click();
+    const note = page.getByTestId("alert-admin-public");
+    await expect(note).toContainText("PublicAdminAccess is on, so anyone who can reach this address can open the console.");
+    // "Nothing to do if that is intended." stands alone, without a label.
+    await expect(note.getByTestId("finding-fix")).toHaveText("Nothing to do if that is intended.");
   });
 
   test("one log read per sample", async ({ page }) => {

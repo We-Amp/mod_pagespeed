@@ -217,6 +217,12 @@ export interface ModuleSummary {
   rememberedUncacheable: number | null;
   /** Fetches with no usable outcome at the transport (curl_fetch_ultimate_failure); null where that fetcher is not used. */
   failedFetches: number | null;
+  /**
+   * Resource fetches for optimization in all, usable or not
+   * (num_resource_fetch_successes + num_resource_fetch_failures); null when
+   * the module does not report the successes.
+   */
+  resourceFetches: number | null;
 }
 
 // The rewrite-time families, inline scripts included where the module counts
@@ -283,7 +289,47 @@ export function moduleSummary(vars: Record<string, number>): ModuleSummary {
     fetchFailures: sumOf(vars, ["num_resource_fetch_failures"]),
     rememberedUncacheable: sumOf(vars, ["url_input_resource_recent_uncacheable_failure"]),
     failedFetches: sumOf(vars, ["curl_fetch_ultimate_failure"]),
+    resourceFetches:
+      sumOf(vars, ["num_resource_fetch_successes"]) === null
+        ? null
+        : sumOf(vars, ["num_resource_fetch_successes", "num_resource_fetch_failures"]),
   };
+}
+
+export interface UnusableResourcesText {
+  /** "of 1,204 fetched": the scale of the tile's number; null when the fetch count is not reported. */
+  scale: string | null;
+  /** "Of these, 24 are remembered as not cacheable."; null when the counter is absent or nothing is counted. */
+  remembered: string | null;
+  /**
+   * "Fetches that failed at the network level: 5.": a counter of its own,
+   * never said to be part of the tile's number; null where it is absent.
+   */
+  network: string | null;
+}
+
+/**
+ * The tile's context lines. The two sentences are independent: the
+ * remembered answers are a part of the tile's number, the network failures
+ * are a separate counter, and no sentence adds them up.
+ */
+export function unusableResourcesText(
+  summary: Pick<ModuleSummary, "fetchFailures" | "rememberedUncacheable" | "failedFetches" | "resourceFetches">,
+): UnusableResourcesText {
+  const total = summary.fetchFailures;
+  // A zero stays a plain zero.
+  const scale =
+    total === null || total <= 0 || summary.resourceFetches === null || summary.resourceFetches <= 0
+      ? null
+      : `of ${formatCount(summary.resourceFetches)} fetched`;
+  const r = summary.rememberedUncacheable;
+  const remembered =
+    total === null || total <= 0 || r === null || r <= 0
+      ? null
+      : `Of these, ${formatCount(r)} ${r === 1 ? "is" : "are"} remembered as not cacheable.`;
+  const f = summary.failedFetches;
+  const network = f === null ? null : `Fetches that failed at the network level: ${formatCount(f)}.`;
+  return { scale, remembered, network };
 }
 
 export type ServeSavings = ServeSavingsTotal;
@@ -401,7 +447,20 @@ export function overviewScopeLine(isGlobal: boolean, cfg: ConfigScope | null, le
  * different bases and are never added up; `lead` names the one the page
  * leads with.
  */
-export type VerdictState = "working" | "warming" | "idle" | "unknown";
+export type VerdictState = "working" | "warming" | "idle" | "attention" | "unknown";
+
+/**
+ * An active finding that needs action, as the verdict weighs it. `degraded`
+ * marks one under which the product works at part strength (the optimizer
+ * configured but not answering, an outdated optimizer): the answer to "is
+ * it working" is then "needs attention", not "working".
+ */
+export interface VerdictFinding {
+  id: string;
+  label: string;
+  severity: "warning" | "error";
+  degraded?: boolean;
+}
 
 export type LeadFigure = "optimizer" | "module";
 
@@ -453,10 +512,17 @@ export interface VerdictInput {
      */
     site?: { host: string; saved: number; hits: number } | null;
   };
+  /** Active findings that need action, worst first; absent or empty when none. */
+  findings?: readonly VerdictFinding[];
 }
 
 export interface OverviewVerdict {
   state: VerdictState;
+  /**
+   * The findings' level when a finding needs action ("warning", "error"):
+   * the strip's colour follows it, also while the word stays "Working".
+   */
+  attention?: "warning" | "error" | null;
   /** The state in a word or two: the start of `text`. */
   word: string;
   /** The whole sentence, `word` included. */
@@ -511,6 +577,43 @@ export function timeBase(source: FigureSource, startMs: number | null, at: numbe
 export function overviewVerdict(
   input: VerdictInput,
   timeText: (ms: number) => string = (ms) => new Date(ms).toLocaleTimeString(),
+): OverviewVerdict {
+  const base = sampleVerdict(input, timeText);
+  const findings = input.findings ?? [];
+  if (base.state === "unknown" || findings.length === 0) return base;
+  const attention = findings.some((f) => f.severity === "error") ? "error" : "warning";
+  // An error, or a finding under which the product works at part strength:
+  // the first word says so. A plain warning keeps "Working." (the answer to
+  // "is it working" is yes) with the warning's colour; the findings clause
+  // that follows says what to do.
+  const first = findings.find((f) => f.severity === "error") ?? findings.find((f) => f.degraded === true);
+  if (first === undefined) return { ...base, attention };
+  const word = "Needs attention";
+  if (first.id === "daemon-unreachable" && input.module !== null) {
+    return { ...base, state: "attention", attention, word, text: `${word}. ${OPTIMIZER_NOT_ANSWERING_ALONE} ${moduleAlone(input)}` };
+  }
+  // The finding's title, then the sentence the page would have said.
+  const rest = base.text.startsWith(`${base.word}. `) ? base.text.slice(base.word.length + 2) : base.text;
+  return { ...base, state: "attention", attention, word, text: `${word}. ${first.label}. ${rest}` };
+}
+
+const OPTIMIZER_NOT_ANSWERING_ALONE = "The optimizer is not answering.";
+
+/** "The module keeps rewriting on its own: 503 KB saved since the web server started 5 h ago." */
+function moduleAlone(input: VerdictInput): string {
+  const summary = input.module?.summary;
+  const since = timeBase("module", input.module?.startMs ?? null, input.at).text;
+  const sent = summary?.delivered;
+  const saved = sent !== null && sent !== undefined && sent.counted ? sent.saved : (summary?.bytesSaved ?? null);
+  return saved !== null && saved > 0
+    ? `The module keeps rewriting on its own: ${formatBytes(saved)} saved ${since}.`
+    : "The module keeps rewriting on its own.";
+}
+
+/** The verdict of one sample, before findings weigh in. */
+function sampleVerdict(
+  input: VerdictInput,
+  timeText: (ms: number) => string,
 ): OverviewVerdict {
   const unknown = (text: string): OverviewVerdict => ({ state: "unknown", word: "Status unknown", text, lead: null });
   if (input.down) return unknown(`${unknownHealth(input.lastAnswerAt, timeText).text}.`);
@@ -648,17 +751,19 @@ export const SAVINGS_RELATION =
   "Separate from this server's figure: these are responses served from the optimizer's cache.";
 
 /** The colour of the strip's rule and dot: "neutral" has none. */
-export type VerdictLevel = "ok" | "info" | "neutral";
+export type VerdictLevel = "ok" | "info" | "warning" | "error" | "neutral";
 
 /**
  * The colour that repeats the verdict's word on the strip's rule and dot:
  * working is the ok colour, warming up and idle are information, unknown
- * has no colour. Findings do not change it: their level is stated with the
- * findings count, in words.
+ * has no colour. A finding that needs action gives its own colour (amber
+ * for a warning, red for an error), also while the word stays "Working".
  */
-export function verdictLevel(state: VerdictState): VerdictLevel {
+export function verdictLevel(state: VerdictState, attention: "warning" | "error" | null = null): VerdictLevel {
+  if (state === "unknown") return "neutral";
+  if (attention !== null) return attention;
   if (state === "working") return "ok";
-  return state === "unknown" ? "neutral" : "info";
+  return "info";
 }
 
 /**

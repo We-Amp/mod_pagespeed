@@ -39,4 +39,4 @@ export const PER_VIEW_NOTE = {
 } as const;
 
 /** num_resource_fetch_failures in words: fetches for optimization without usable content, not only failed fetches. */
-export const UNUSABLE_RESOURCES = "Resources not usable for optimization";
+export const UNUSABLE_RESOURCES = "Resources the module could not use";
