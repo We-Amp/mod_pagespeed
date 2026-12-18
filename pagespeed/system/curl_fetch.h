@@ -58,6 +58,13 @@ class CurlFetch : public PoolElement<CurlFetch> {
     path.CopyToString(&unix_socket_path_);
   }
 
+  // Connect to `address` (a bare IPv4 or IPv6 address) for the URL's host
+  // and port, with the restrictions CurlUrlAsyncFetcher::FetchPinned()
+  // describes.  Must be called before InitCurl.
+  void set_pinned_address(StringPiece address) {
+    address.CopyToString(&pinned_address_);
+  }
+
   // When set, Done() stores true here if curl ended the transfer with
   // CURLE_OPERATION_TIMEDOUT, before completing the async fetch.  The flag
   // must outlive the fetch's Done() call.  Must be called before InitCurl.
@@ -105,6 +112,7 @@ class CurlFetch : public PoolElement<CurlFetch> {
   int64 fetch_end_ms_;
   bool fetch_finished_;
   GoogleString unix_socket_path_;
+  GoogleString pinned_address_;  // FetchPinned(); empty otherwise
   bool* timed_out_flag_ = nullptr;
   int64 timeout_ms_ = 0;                     // 0: use the fetcher's timeout
   size_t max_response_body_bytes_ = 0;       // 0: use the compile-time cap

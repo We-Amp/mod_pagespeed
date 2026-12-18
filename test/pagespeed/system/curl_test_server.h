@@ -33,6 +33,7 @@
 //   GET  /gzip         -> 200, gzip-encoded JSON body ("{...}")
 //   GET  /status/204   -> 204, no body
 //   GET  /get          -> 200, small JSON body
+//   GET  /redirect     -> 302 to https://169.254.169.254/latest/
 //   GET  /delay/<n>    -> sleeps long enough to outlast the fetcher timeout
 //                         (used by the timeout test), then 200
 //   GET  /interim/<n>  -> an interim "<n>" response (n in 100..199, with a
@@ -58,6 +59,7 @@
 #define TEST_PAGESPEED_SYSTEM_CURL_TEST_SERVER_H_
 
 #include <atomic>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -94,6 +96,14 @@ class CurlTestServer : public ThreadSystem::Thread {
   // loopback.
   void set_ipv6(bool ipv6) { ipv6_ = ipv6; }
 
+  // Listen on the IPv4 address `address` (host byte order, e.g. 127.0.0.2)
+  // and on `port` instead of 127.0.0.1 and an ephemeral port. Must be called
+  // before StartAndWait(); host_port() still names 127.0.0.1.
+  void set_ipv4_listen(uint32_t address, int port) {
+    ipv4_address_ = address;
+    fixed_port_ = port;
+  }
+
   // Starts the accept loop and blocks until the listening port is known.
   // Returns false on setup failure.
   bool StartAndWait();
@@ -113,6 +123,9 @@ class CurlTestServer : public ThreadSystem::Thread {
 
   // kHttpProxy: the number of CONNECT tunnels opened so far.
   int tunnels() const { return tunnels_; }
+
+  // The number of connections accepted so far.
+  int connections() const { return connections_; }
 
  private:
   // Per-connection worker thread (defined in the .cc).
@@ -140,7 +153,10 @@ class CurlTestServer : public ThreadSystem::Thread {
   int listen_port_;
   std::atomic<bool> terminating_;
   std::atomic<int> tunnels_{0};
+  std::atomic<int> connections_{0};
   bool ipv6_ = false;
+  uint32_t ipv4_address_ = 0x7f000001;  // 127.0.0.1
+  int fixed_port_ = 0;                  // 0: ephemeral
   bool listen_failed_ = false;
   bool started_;
   bool shut_down_;

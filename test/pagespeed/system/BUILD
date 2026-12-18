@@ -119,6 +119,26 @@ pagespeed_cc_test_library(
 # ephemeral ports, so it passes with the public internet unreachable. No
 # "external"/"requires-network" tags -- it is part of the default test run and
 # the release gate.
+# Key-directory fetches on the server side: the startup check of the fetch
+# settings and the dedicated curl transport, against the local test server.
+pagespeed_cc_test(
+    name = "key_directory_fetch_test",
+    srcs = ["key_directory_fetch_test.cc"],
+    shard_count = 1,
+    size = "medium",
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//net/instaweb/http",
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/http",
+        "//pagespeed/kernel/util",
+        "//pagespeed/kernel/webbotauth:webbotauth_netfetch",
+        "//pagespeed/system:key_directory_fetch",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+        "//test/pagespeed/system:curl_test_server",
+    ],
+)
+
 pagespeed_cc_test(
     name = "curl_url_async_fetcher_test",
     srcs = [
@@ -194,6 +214,24 @@ pagespeed_cc_test(
     deps = [
         "//test/net/instaweb/rewriter:test_base",
         "//test/pagespeed/system:test_base_core",
+    ],
+)
+
+# The circuit-breaker fetcher wrapper: what it passes through to the fetcher
+# it wraps (shutdown, timeout, HTTPS support), and its open/half-open/closed
+# cycle.
+pagespeed_cc_test(
+    name = "circuit_breaker_fetcher_test",
+    srcs = ["circuit_breaker_fetcher_test.cc"],
+    shard_count = 1,
+    deps = [
+        "//net/instaweb/http",
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/http",
+        "//pagespeed/opt/http",
+        "//pagespeed/system:circuit_breaker",
+        "//pagespeed/system:circuit_breaker_fetcher",
+        "//test/pagespeed/kernel/base:kernel_test_util",
     ],
 )
 
@@ -1066,6 +1104,23 @@ pagespeed_cc_test(
     ],
 )
 
+# The HTML cache latency histograms: the fall-through reason table, the
+# record helper, the once-per-request slot and the bucket layout.
+pagespeed_cc_test(
+    name = "daemon_html_latency_test",
+    srcs = ["daemon_html_latency_test.cc"],
+    shard_count = 1,
+    deps = [
+        "//net/instaweb/rewriter",
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/sharedmem",
+        "//pagespeed/kernel/util",
+        "//pagespeed/system:daemon_html_agent_class",
+        "//pagespeed/system:daemon_html_engine",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
 # Every notification the in-place arms send, through the one builder: never
 # HTML, flags exactly from-module, never an agent request, never the llms.txt
 # mask, always the request's site.
@@ -1251,6 +1306,18 @@ pagespeed_cc_test(
     shard_count = 1,
     deps = [
         "//pagespeed/system:optimization_thread_policy",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
+# FetchHttps keyword parsing shared by every fetcher, IIS included.
+pagespeed_cc_test(
+    name = "https_fetch_options_test",
+    srcs = ["https_fetch_options_test.cc"],
+    shard_count = 1,
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/system:https_fetch_options",
         "//test/pagespeed/kernel/base:kernel_test_util",
     ],
 )

@@ -40,6 +40,9 @@ class TestCriticalImagesFinder : public CriticalImagesFinder {
       : CriticalImagesFinder(cohort, stats), available_(kAvailable) {}
   ~TestCriticalImagesFinder() override;
   Availability Available(RewriteDriver* driver) override { return available_; }
+  bool DisabledByConfiguration(const RewriteDriver* driver) const override {
+    return available_ == kDisabled;
+  }
   void set_available(Availability available) { available_ = available; }
   void ComputeCriticalImages(RewriteDriver* driver) override {}
 

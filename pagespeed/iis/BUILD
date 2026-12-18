@@ -216,6 +216,7 @@ cc_library(
         "//pagespeed/system:daemon_html_tick_runner",
         "//pagespeed/system:daemon_record_arm",
         "//pagespeed/system:daemon_serve_arm",
+        "//pagespeed/system:https_fetch_options",
         "//pagespeed/system:module_entity_tags",
         "//pagespeed/system:site_cache_fragment",
         "//pagespeed/system:system_windows",
@@ -374,6 +375,7 @@ cc_library(
     deps = [
         "//pagespeed/kernel/base:pagespeed_base",
         "//pagespeed/kernel/http",
+        "//pagespeed/system:daemon_html_agent_class",
         "//pagespeed/system:daemon_html_engine",
     ],
 )

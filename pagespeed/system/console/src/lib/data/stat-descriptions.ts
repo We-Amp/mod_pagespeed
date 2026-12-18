@@ -485,6 +485,8 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Image requests the optimizer's cache declined; counted per class once the origin response names the type, so a decline whose type is never learned stays only in the total.",
   process_start_ms:
     "When the module's shared statistics started counting, in milliseconds since the epoch: the window every module-side number on the console covers.",
+  daemon_html_latency_since_ms:
+    "When the HTML cache serving latency histograms started counting, in milliseconds since the epoch; they start over with the module's statistics.",
   ipro_daemon_refresh_notified:
     "Refresh signals sent to the optimizer after it offered a variant that was past its freshness lifetime, asking it to discard and rebuild that variant set.",
   ipro_daemon_refresh_notify_failed:

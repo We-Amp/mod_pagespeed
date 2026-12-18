@@ -20,6 +20,7 @@
 #include "pagespeed/kernel/util/platform.h"
 #include "pagespeed/kernel/util/simple_stats.h"
 #include "pagespeed/system/daemon_html_agent_class.h"
+#include "pagespeed/system/daemon_html_latency.h"
 #include "test/pagespeed/apache/mock_apache.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/kernel/http/agent_vectors.h"
@@ -225,6 +226,145 @@ TEST_F(ApacheDaemonHtmlAgentClassTest, ASubrequestFirstKeepsItForTheMain) {
   EXPECT_EQ(1, Classified());
 }
 
+// The HTML cache latency histograms: the request hook's start, what the
+// cache did, and one sample at the page's end of stream, only for a page the
+// counters counted.
+class ApacheDaemonHtmlLatencyTest : public ApacheDaemonHtmlAgentClassTest {
+ protected:
+  ApacheDaemonHtmlLatencyTest() {
+    histograms_ = std::make_unique<DaemonHtmlLatencyHistograms>(&stats_);
+  }
+
+  double Samples(const char* name) {
+    return stats_.GetHistogram(name)->Count();
+  }
+
+  double AllSamples() {
+    double total = 0;
+    for (const char* const* name = kDaemonHtmlLatencyHistogramNames;
+         *name != nullptr; ++name) {
+      total += Samples(*name);
+    }
+    return total;
+  }
+
+  // The request hook, as pagespeed_modify_request runs it.
+  void RequestHook(request_rec* r) {
+    const int64 start_us = DaemonHtmlLatencyNowUs() - 100;
+    ApacheDaemonHtmlAgentClass(r, true);
+    ApacheDaemonHtmlStampLatencyStart(r, start_us);
+  }
+
+  std::unique_ptr<DaemonHtmlLatencyHistograms> histograms_;
+};
+
+TEST_F(ApacheDaemonHtmlLatencyTest, AMissIsSampledOnceAtTheEndOfStream) {
+  apr_table_set(request_.headers_in, "User-Agent", kGptBot);
+  RequestHook(&request_);
+  DaemonHtmlServeResult result;
+  result.reason = "absent";
+  ApacheDaemonHtmlLatencyAfterServe(&request_, result, 0, histograms_.get());
+  EXPECT_EQ(0, AllSamples());
+  // The output filter counts the page, then its end of stream samples it.
+  ApacheCountDaemonHtmlAgentPage(&request_, counters_.get());
+  ApacheRecordDaemonHtmlLatencyPage(&request_, histograms_.get());
+  ApacheRecordDaemonHtmlLatencyPage(&request_, histograms_.get());
+  EXPECT_EQ(1, Samples(kDaemonHtmlLatencyMissAgentUs));
+  EXPECT_EQ(1, AllSamples());
+  EXPECT_EQ(Classified(), AllSamples());
+}
+
+TEST_F(ApacheDaemonHtmlLatencyTest, ABrowserNeverLookedUpIsTheBaseline) {
+  apr_table_set(request_.headers_in, "User-Agent", "Mozilla/5.0");
+  RequestHook(&request_);
+  ApacheCountDaemonHtmlAgentPage(&request_, counters_.get());
+  ApacheRecordDaemonHtmlLatencyPage(&request_, histograms_.get());
+  EXPECT_EQ(1, Samples(kDaemonHtmlLatencyUncachedUs));
+  EXPECT_EQ(Classified(), AllSamples());
+}
+
+TEST_F(ApacheDaemonHtmlLatencyTest, AMarkdownAnswerIsSampledWhenItCounts) {
+  apr_table_set(request_.headers_in, "User-Agent", kGptBot);
+  RequestHook(&request_);
+  DaemonHtmlRequestFacts facts;
+  facts.method = "GET";
+  facts.options_enabled_and_allowed = true;
+  DaemonHtmlServeResult result;
+  result.kind = DaemonHtmlServeResult::kFinal;
+  result.status = 200;
+  ApacheCountDaemonHtmlAgentAnswer(&request_, facts, result, counters_.get());
+  ApacheDaemonHtmlLatencyAfterServe(&request_, result,
+                                    DaemonHtmlLatencyNowUs(),
+                                    histograms_.get());
+  EXPECT_EQ(1, Samples(kDaemonHtmlLatencyMarkdownServedUs));
+  EXPECT_EQ(Classified(), AllSamples());
+}
+
+TEST_F(ApacheDaemonHtmlLatencyTest, A304AnswerIsNeitherCountedNorSampled) {
+  apr_table_set(request_.headers_in, "User-Agent", kGptBot);
+  RequestHook(&request_);
+  DaemonHtmlRequestFacts facts;
+  facts.method = "GET";
+  facts.options_enabled_and_allowed = true;
+  DaemonHtmlServeResult result;
+  result.kind = DaemonHtmlServeResult::kFinal;
+  result.status = 304;
+  ApacheCountDaemonHtmlAgentAnswer(&request_, facts, result, counters_.get());
+  ApacheDaemonHtmlLatencyAfterServe(&request_, result,
+                                    DaemonHtmlLatencyNowUs(),
+                                    histograms_.get());
+  EXPECT_EQ(0, Classified());
+  EXPECT_EQ(0, AllSamples());
+}
+
+// Without a start (the hook did not stamp: no engine reads the class), or
+// for a page the counters did not count, nothing is sampled.
+TEST_F(ApacheDaemonHtmlLatencyTest, NoStartOrNoCountSamplesNothing) {
+  apr_table_set(request_.headers_in, "User-Agent", kGptBot);
+  ApacheRecordDaemonHtmlLatencyPage(&request_, histograms_.get());
+  ApacheCountDaemonHtmlAgentPage(&request_, counters_.get());
+  ApacheRecordDaemonHtmlLatencyPage(&request_, histograms_.get());
+  EXPECT_EQ(1, Classified());
+  EXPECT_EQ(0, AllSamples());
+}
+
+// An internal redirect runs the hook again: the client request's start is
+// kept, and the redirect's end of stream samples the page once.
+TEST_F(ApacheDaemonHtmlLatencyTest, AnInternalRedirectKeepsTheFirstStart) {
+  apr_table_set(request_.headers_in, "User-Agent", kGptBot);
+  ApacheDaemonHtmlAgentClass(&request_, true);
+  ApacheDaemonHtmlStampLatencyStart(&request_, 1);
+  request_rec redirected;
+  memset(&redirected, 0, sizeof(redirected));
+  redirected.pool = request_.pool;
+  redirected.headers_in = request_.headers_in;
+  redirected.prev = &request_;
+  ApacheDaemonHtmlStampLatencyStart(&redirected, DaemonHtmlLatencyNowUs());
+  ApacheCountDaemonHtmlAgentPage(&redirected, counters_.get());
+  ApacheRecordDaemonHtmlLatencyPage(&redirected, histograms_.get());
+  ApacheRecordDaemonHtmlLatencyPage(&request_, histograms_.get());
+  EXPECT_EQ(1, Samples(kDaemonHtmlLatencyUncachedUs));
+  EXPECT_EQ(1, AllSamples());
+}
+
+// A subrequest's end of stream samples nothing.
+TEST_F(ApacheDaemonHtmlLatencyTest, ASubrequestSamplesNothing) {
+  apr_table_set(request_.headers_in, "User-Agent", kGptBot);
+  RequestHook(&request_);
+  ApacheCountDaemonHtmlAgentPage(&request_, counters_.get());
+  apr_pool_t* sub_pool = nullptr;
+  ASSERT_EQ(APR_SUCCESS, apr_pool_create(&sub_pool, request_.pool));
+  request_rec sub;
+  memset(&sub, 0, sizeof(sub));
+  sub.pool = sub_pool;
+  sub.headers_in = apr_table_make(sub_pool, 4);
+  sub.main = &request_;
+  ApacheRecordDaemonHtmlLatencyPage(&sub, histograms_.get());
+  EXPECT_EQ(0, AllSamples());
+  ApacheRecordDaemonHtmlLatencyPage(&request_, histograms_.get());
+  EXPECT_EQ(1, AllSamples());
+}
+
 GoogleString StrippedSource(const char* file_name) {
   StdioFileSystem file_system;
   NullMessageHandler handler;
@@ -320,6 +460,51 @@ TEST(ApacheDaemonHtmlAgentClassPinTest, TheOutputFilterCountsThePage) {
 // The HTML cache's serve point counts a Markdown answer through the one
 // helper, with the server context's counters, right after the engine
 // answered.
+// The latency sample's three touch points, which need a live httpd: the
+// request hook stamps the start before anything else it does, after the
+// unplugged check; the output filter samples the page at its end of stream,
+// before passing it on; and the serve point keeps what the cache did right
+// after counting a Markdown answer.
+TEST(ApacheDaemonHtmlAgentClassPinTest, TheLatencyTouchPoints) {
+  const GoogleString src = StrippedModInstaweb();
+  const size_t hook = src.find("intpagespeed_modify_request(request_rec*r){");
+  ASSERT_NE(GoogleString::npos, hook);
+  const size_t unplugged = src.find("unplugged()", hook);
+  const size_t stamp = src.find("DaemonHtmlLatencyNowUs()", hook);
+  const size_t self_fetch = src.find("ApacheTreatSelfFetchAsRemote(r);", hook);
+  const size_t keep = src.find(
+      "if(start_us!=0)ApacheDaemonHtmlStampLatencyStart(r,start_us);", hook);
+  ASSERT_NE(GoogleString::npos, stamp);
+  ASSERT_NE(GoogleString::npos, keep);
+  EXPECT_LT(unplugged, stamp);
+  EXPECT_LT(stamp, self_fetch);
+  EXPECT_LT(self_fetch, keep);
+
+  const size_t eos = src.find("}elseif(APR_BUCKET_IS_EOS(bucket)){");
+  ASSERT_NE(GoogleString::npos, eos);
+  const size_t record = src.find(
+      "ApacheRecordDaemonHtmlLatencyPage(request,context->apache_server_"
+      "context()->daemon_html_latency_histograms());",
+      eos);
+  const size_t pass = src.find(
+      "*return_code=ap_pass_brigade(filter->next,context_bucket_brigade);",
+      eos);
+  ASSERT_NE(GoogleString::npos, record);
+  ASSERT_NE(GoogleString::npos, pass);
+  EXPECT_LT(record, pass);
+
+  const GoogleString handler = StrippedSource("instaweb_handler.cc");
+  const size_t count = handler.find(
+      "ApacheCountDaemonHtmlAgentAnswer(request_,facts,result,"
+      "server_context_->agent_class_counters());");
+  const size_t after = handler.find(
+      "ApacheDaemonHtmlLatencyAfterServe(request_,result,port.answer_end_us(),"
+      "server_context_->daemon_html_latency_histograms());");
+  ASSERT_NE(GoogleString::npos, count);
+  ASSERT_NE(GoogleString::npos, after);
+  EXPECT_LT(count, after);
+}
+
 TEST(ApacheDaemonHtmlAgentClassPinTest, TheServePointCountsAMarkdownAnswer) {
   const GoogleString src = StrippedSource("instaweb_handler.cc");
   const size_t serve = src.find(

@@ -15,6 +15,7 @@ here -- everything is portable.
 | `http/` | HTTP primitives: `ContentType`, `GoogleUrl`, `RequestHeaders`, `ResponseHeaders`, `CachingHeaders`, `BotChecker` |
 | `image/` | Image codec wrappers: GIF, PNG, JPEG, WebP readers/optimizers; scanline-based processing pipeline |
 | `js/` | JavaScript tokenizer, minifier (`JsMinify`), keyword tables |
+| `net/` | Outbound address policy (`ssrf_guard`): private/reserved range classifier, URL and host-literal checks; canonical copy, vendored byte for byte elsewhere |
 | `packs/` | Rule packs: pack model, strict JSON loader, matcher, templates, decision records, and the streaming `RulePackFilter` (an `HtmlParse` filter; the rewriter runs it as `rule_packs`) |
 | `sharedmem/` | Shared-memory abstractions: `InProcessSharedMem`, `SharedCircularBuffer`, `SharedMemStatistics`, `SharedMemLockManager` |
 | `thread/` | Threading primitives: `PthreadSharedMem`, `SchedulerThread`, `EventScheduler`, `EventDispatcher`, `QueuedWorkerPool` |

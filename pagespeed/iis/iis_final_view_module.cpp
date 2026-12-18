@@ -95,6 +95,24 @@ void FinalizeIisMarkdownAnswer(IHttpContext* http_context,
   DisarmResponseCaches(response);
 }
 
+// The HTML cache latency sample of the request's response
+// (IisRecordDaemonHtmlLatencyAtSend), at this send when it ends the
+// response.
+void RecordIisDaemonHtmlLatency(IHttpContext* http_context,
+                                ISendResponseProvider* provider,
+                                IisInnerRequestContext* inner) {
+  IisServerContext* server_context = inner->server_context();
+  IHttpConnection* connection = http_context->GetConnection();
+  IisRecordDaemonHtmlLatencyAtSend(
+      inner->agent_class_slot(),
+      server_context == nullptr
+          ? nullptr
+          : server_context->daemon_html_latency_histograms(),
+      http_context->GetParentContext() == nullptr,
+      (provider->GetFlags() & HTTP_SEND_RESPONSE_FLAG_MORE_DATA) != 0,
+      connection != nullptr && connection->IsConnected());
+}
+
 // Drops the repeats of a token in the response's Vary line.  Touches the
 // response only when there is a repeat.
 void DeduplicateVaryHeader(IHttpContext* http_context) {
@@ -158,8 +176,12 @@ REQUEST_NOTIFICATION_STATUS IisFinalViewModule::OnSendResponse(
     if (pProvider->GetHeadersBeingSent()) {
       FinalizeIisMarkdownAnswer(pHttpContext, inner);
     }
+    RecordIisDaemonHtmlLatency(pHttpContext, pProvider, inner);
     return RQ_NOTIFICATION_CONTINUE;
   }
+  // The response is complete at its last send: the capture below only reads
+  // it.
+  RecordIisDaemonHtmlLatency(pHttpContext, pProvider, inner);
   IisDaemonHtmlCapture* capture = inner->daemon_html_capture();
   if (capture == nullptr) return RQ_NOTIFICATION_CONTINUE;
 

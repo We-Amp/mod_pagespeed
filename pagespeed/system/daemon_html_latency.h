@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 We-Amp B.V.
+//
+// How long an HTML page response takes, for the HTML cache's histograms.
+//
+// The interval runs from the port's first request hook (a monotonic
+// microsecond stamp, DaemonHtmlLatencyNowUs) to the moment the complete
+// response leaves the module's last output stage for the server to send:
+// the final write is not part of it.  A page larger than one output window
+// is passed on in parts before its end, so for such a page the earlier
+// parts' writes (and a slow client's) are.  An aborted response is not
+// recorded.
+//
+// The population is the one the agent-class counters count
+// (daemon_html_agent_class.h: c1 + c3 + c4), once per client request, on a
+// server whose HTML cache is on in any mode (the port stamps the start where
+// the cache engine reads the class), so there the seven histograms together
+// hold one sample per counted response that ran to its end.  Each
+// sample goes to one histogram by what the HTML cache did with the request
+// (DaemonHtmlLatencyOutcome) and, for a served page and a miss, by whether
+// the request came from an identified agent (class 1 or 3) or not (class 0):
+//
+//   daemon_html_latency_served_agent_us     stored page served, agent
+//   daemon_html_latency_served_browser_us   stored page served, other
+//   daemon_html_latency_miss_agent_us       looked up, nothing servable,
+//                                           agent
+//   daemon_html_latency_miss_browser_us     looked up, nothing servable,
+//                                           other
+//   daemon_html_latency_ineligible_us       kept from the cache, any class
+//   daemon_html_latency_uncached_us         never looked up, any class
+//   daemon_html_latency_markdown_served_us  Markdown answer from the store
+//
+// The histograms are registered by RewriteStats::InitStats with
+// two-significant-digit buckets up to 10^7 us (10 s).  Like every module
+// statistic they count from the moment the statistics segment was created;
+// daemon_html_latency_since_ms (RewriteStats::kDaemonHtmlLatencySinceMs)
+// holds that moment, in Unix milliseconds.
+
+#ifndef PAGESPEED_SYSTEM_DAEMON_HTML_LATENCY_H_
+#define PAGESPEED_SYSTEM_DAEMON_HTML_LATENCY_H_
+
+#include "pagespeed/kernel/base/basictypes.h"
+#include "pagespeed/kernel/base/string_util.h"
+
+namespace net_instaweb {
+
+class Histogram;
+class Statistics;
+
+extern const char kDaemonHtmlLatencyServedAgentUs[];
+extern const char kDaemonHtmlLatencyServedBrowserUs[];
+extern const char kDaemonHtmlLatencyMissAgentUs[];
+extern const char kDaemonHtmlLatencyMissBrowserUs[];
+extern const char kDaemonHtmlLatencyIneligibleUs[];
+extern const char kDaemonHtmlLatencyUncachedUs[];
+extern const char kDaemonHtmlLatencyMarkdownServedUs[];
+// The seven names above, in that order, then null.
+extern const char* const kDaemonHtmlLatencyHistogramNames[];
+// The histograms' bucket layout (Histogram::SetTwoDigitBuckets).
+constexpr int kDaemonHtmlLatencyMaxPowerOfTen = 7;
+
+// What the HTML cache did with the request.
+enum class DaemonHtmlLatencyOutcome {
+  kUncached,        // never looked up (the default)
+  kServed,          // the stored page was served
+  kMiss,            // looked up, nothing servable; or a capacity/error case
+  kIneligible,      // kept from the cache before or by the request guard
+  kMarkdownServed,  // a Markdown answer from the store
+};
+
+// A monotonic clock, in microseconds.
+int64 DaemonHtmlLatencyNowUs();
+
+// The outcome of a fall-through with `reason` (DaemonHtmlServeResult::
+// reason): kUncached for the empty reason (the request was not looked up),
+// else the reason's row of the table.  Sets *known to whether the reason has
+// a row; a reason without one is a miss.
+DaemonHtmlLatencyOutcome DaemonHtmlLatencyOutcomeOfFallThrough(
+    StringPiece reason, bool* known = nullptr);
+
+// The histograms, resolved once per server (like the agent-class counters),
+// so recording a sample needs no name lookup.  Null statistics, or a name
+// that is not registered, leaves that histogram null and unrecorded.
+struct DaemonHtmlLatencyHistograms {
+  explicit DaemonHtmlLatencyHistograms(Statistics* statistics);
+  Histogram* served_agent = nullptr;
+  Histogram* served_browser = nullptr;
+  Histogram* miss_agent = nullptr;
+  Histogram* miss_browser = nullptr;
+  Histogram* ineligible = nullptr;
+  Histogram* uncached = nullptr;
+  Histogram* markdown_served = nullptr;
+};
+
+// The histogram a sample with `outcome` from a request of `agent_class`
+// goes to; null when `histograms` is null or the histogram is not resolved.
+Histogram* DaemonHtmlLatencyHistogramFor(
+    const DaemonHtmlLatencyHistograms* histograms,
+    DaemonHtmlLatencyOutcome outcome, int agent_class);
+
+// Adds end_us - start_us to the outcome's histogram.  Records nothing, and
+// returns false, without a start (start_us <= 0), for a negative interval (a
+// clock that went backwards), or with no histogram.
+bool RecordDaemonHtmlLatency(const DaemonHtmlLatencyHistograms* histograms,
+                             DaemonHtmlLatencyOutcome outcome, int agent_class,
+                             int64 start_us, int64 end_us);
+
+}  // namespace net_instaweb
+
+#endif  // PAGESPEED_SYSTEM_DAEMON_HTML_LATENCY_H_

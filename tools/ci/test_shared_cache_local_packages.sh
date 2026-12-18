@@ -44,6 +44,7 @@ case "$1" in
   build)
     ctx="${@: -1}"
     echo "CONTEXT $(cd "$ctx/pkgs" && ls | tr '\n' ' ')" >> "${STUB_LOG}"
+    if [ -f "$ctx/apt-robust.sh" ]; then echo "CONTEXT-HELPER yes" >> "${STUB_LOG}"; fi
     ;;
   run)
     # The first cache container ends run.sh right after the origin is up.
@@ -78,6 +79,9 @@ if [ "${rc}" -eq 2 ] && grep -q -- '--build-arg PACKAGES=local' "${LOG}" \
    && grep -q '^exec .* grep .*modpagespeed /etc/apt' "${LOG}"; then
   ok "local mode builds from the staged module and optimizer packages and checks the image for a repository source"
 else bad "local mode builds from the staged packages (rc=${rc}): $(cat "${LOG}" "${LOG}.out")"; fi
+# The Dockerfiles run apt through the CI apt helper, which run.sh stages.
+if grep -qx 'CONTEXT-HELPER yes' "${LOG}"; then ok "the build context carries tools/ci/apt-robust.sh"
+else bad "run.sh must stage tools/ci/apt-robust.sh into the build context: $(cat "${LOG}")"; fi
 
 pkgs "${T}/n" nginx-module-pagespeed
 run PACKAGE_DIR="${T}/n" bash "${SC}/run.sh" nginx
@@ -145,12 +149,18 @@ for f in apache:mod-pagespeed nginx:nginx-module-pagespeed; do
   df="${SC}/Dockerfile.${f%%:*}"; pk="${f#*:}"
   flat="$(tr -d '\\\n' < "${df}" | tr -s ' ')"
   local_branch="$(sed -n 's/.*if \[ "\$PACKAGES" = local \]; then \(.*\); else .*/\1/p' <<< "${flat}")"
-  pub_branch="$(sed -n 's/.*; else \(.*\); fi$/\1/p' <<< "${flat}")"
+  pub_branch="$(sed -n 's/.*; else \(.*\); fi \&\& rm -f \/tmp\/apt-robust\.sh \/etc\/apt\/apt\.conf\.d\/80-ci-retries$/\1/p' <<< "${flat}")"
   local_branch="$(sed -e 's/^ *//' -e 's/ *$//' <<< "${local_branch}")"
-  if [ "${local_branch}" = 'apt-get install -y /pkgs/*.deb' ]; then
-    ok "Dockerfile.${f%%:*}: local branch is exactly: apt-get install -y /pkgs/*.deb"
-  else bad "Dockerfile.${f%%:*}: local branch must be exactly 'apt-get install -y /pkgs/*.deb', got '${local_branch}'"; fi
+  want_local='bash /tmp/apt-robust.sh install --install-recommends /pkgs/*.deb'
+  if [ "${local_branch}" = "${want_local}" ]; then
+    ok "Dockerfile.${f%%:*}: local branch is exactly: ${want_local}"
+  else bad "Dockerfile.${f%%:*}: local branch must be exactly '${want_local}', got '${local_branch}'"; fi
+  if grep -q '^COPY apt-robust.sh /tmp/apt-robust.sh$' "${df}" \
+     && grep -qF 'fi && rm -f /tmp/apt-robust.sh /etc/apt/apt.conf.d/80-ci-retries' <<< "${flat}"; then
+    ok "Dockerfile.${f%%:*}: copies the apt helper in and removes it and its config at the end"
+  else bad "Dockerfile.${f%%:*}: must COPY apt-robust.sh to /tmp/apt-robust.sh and end the step with: fi && rm -f /tmp/apt-robust.sh /etc/apt/apt.conf.d/80-ci-retries"; fi
   if grep -q 'curl -fsSL https://packages.modpagespeed.com/install.sh | sh' <<< "${pub_branch}" \
+     && grep -qF 'bash /tmp/apt-robust.sh update && bash /tmp/apt-robust.sh install --install-recommends' <<< "${pub_branch}" \
      && grep -q "\"${pk}=\${PAIR_VERSION}-\*\" \"pagespeed-optimizer=\${PAIR_VERSION}\"" <<< "${pub_branch}"; then
     ok "Dockerfile.${f%%:*}: published branch installs the pinned pair from the repository"
   else bad "Dockerfile.${f%%:*}: published branch must install ${pk} and pagespeed-optimizer at the pair version from the repository"; fi

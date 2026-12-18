@@ -31,6 +31,8 @@
     type HtmlCacheSettings,
   } from "$lib/utils/html-cache";
   import { MARKDOWN_UNCONDITIONAL_TEXT as mdText, markdownUnconditionalView } from "$lib/utils/markdown-unconditional";
+  import { latencySinceMs } from "$lib/utils/html-cache-latency";
+  import HtmlCacheLatencyCard from "$lib/HtmlCacheLatencyCard.svelte";
 
   const { api } = useConsole();
   let mode: HtmlCacheMode = null;
@@ -68,12 +70,15 @@
       breaker,
       gaps: htmlCacheGaps(variables, stats.timestamp_ms ?? Date.now()),
       unconditional: markdownUnconditionalView(variables),
+      latencySince: latencySinceMs(variables),
     };
   });
   const view = $derived(poll.data?.result);
   const gaps: HtmlCacheGaps | null = $derived(poll.data?.gaps ?? null);
   const breaker = $derived(poll.data?.breaker ?? null);
   const unconditional = $derived(poll.data?.unconditional ?? null);
+  // undefined: a module without the latency histograms, so no card.
+  const latencySince = $derived(poll.data?.latencySince);
   let rearmNote: string | null = $state(null);
   let rearming = $state(false);
   async function rearm(b: HtmlCacheBreakerView) {
@@ -326,6 +331,9 @@
         </table>
         <p class="note" data-testid="html-cache-lookup-note">{text.lookupReasonsNote}</p>
       {/if}
+    {/if}
+    {#if latencySince !== undefined}
+      <HtmlCacheLatencyCard sinceMs={latencySince} />
     {/if}
   </section>
 {/if}
