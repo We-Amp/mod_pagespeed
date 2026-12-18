@@ -130,7 +130,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_stored:
     "HTML responses stored for Markdown serving: entries written and kept. A store removed again because of a purge is counted as a store refused after a purge instead.",
   daemon_html_refused_budget:
-    "Store refusals: the buffer budget for HTML bodies, shared by the whole web server process, was exhausted.",
+    "Store refusals: the buffer budget for HTML bodies, one per web server process and shared by its sites, was exhausted.",
   daemon_html_refused_url_disagree:
     "Store refusals: the server and the module disagree about the request's URL. Shown as a warning.",
   daemon_html_refused_request_header:
@@ -654,13 +654,13 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   cache_inserts:
     "Responses written into the HTTP cache after passing cacheability checks. Near zero alongside heavy traffic means responses are being judged uncacheable.",
   cache_deletes:
-    "Explicit removals of entries from the HTTP cache. Normally low; a spike indicates purge activity.",
+    "Explicit removals of entries from the HTTP cache. A purge does not delete entries, so this normally stays at zero.",
   cache_time_us:
     "Total microseconds spent in HTTP cache operations. Dominated by lookups -- it is added to once per cache level per lookup, and again on each write -- so a rising total tracks cache latency, not write volume.",
   cache_flush_count:
     "Cache purges observed and applied. Not one per purge: a purge is counted once per configured site and once per worker process that applies it, so a single purge can move this by a large step.",
   cache_flush_timestamp_ms:
-    "When the most recently applied cache purge took effect, in milliseconds since 1970. A value, not a rate.",
+    "When the most recently applied cache purge took effect, in milliseconds since 1970. A value, not a rate. Set only when the cache is cleared by touching the cache.flush file; purges from this console do not change it.",
 
   cache_batcher_coalesced_gets:
     "Lookups merged into a request already in progress for the same key instead of hitting the cache again. High values mean the batcher is effectively suppressing duplicate work.",

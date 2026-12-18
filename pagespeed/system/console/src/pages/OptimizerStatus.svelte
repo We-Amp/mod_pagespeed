@@ -213,7 +213,7 @@
         <h3 class="card-title">Browser analysis</h3>
         <div class="info-grid card">
           <div class="info-item">
-            <span class="info-label metric-label">Browser analysis</span>
+            <span class="info-label metric-label">State</span>
             <span class="info-value metric-value">{onOffText(browser.enabled)}</span>
           </div>
           {#if browser.enabled}

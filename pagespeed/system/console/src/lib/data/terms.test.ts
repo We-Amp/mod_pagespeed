@@ -289,7 +289,8 @@ const RETIRED: readonly { use: string; banned: readonly RegExp[] }[] = [
   { use: "on / off", banned: [/\b(is|are|was|not) (enabled|disabled)\b/i, /^(Enabled|Disabled)$/] },
   { use: TERMS.tooEarly, banned: [/\bwarming up\b/i, /\bnot meaningful yet\b/i] },
   { use: "module log, optimizer log", banned: [/\bmodule's messages\b/i, /\bModule messages\b/, /\bretained messages\b/i, /\boptimizer's log\b/i] },
-  { use: "purge", banned: [/\binvalidat(e|es|ed|ion|ions)\b/i, /\bflush(es|ed)?\b/i] },
+  // The cache.flush file is named as it is: a file name is the product's own, never translated.
+  { use: "purge", banned: [/\binvalidat(e|es|ed|ion|ions)\b/i, /(?<!cache\.)\bflush(es|ed)?\b/i] },
   { use: TERMS.tryAgain, banned: [/\bRetry now\b/i] },
   { use: "…", banned: [/[A-Za-z]\.\.\.(?![\w(])/] },
   // Scope has two terms. The word "site" itself stays ("this site's pages", the optimizer's per-site partition).

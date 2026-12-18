@@ -27,7 +27,10 @@ test("health, load and cache on one page, every leaf read once per refresh", asy
   await expect(page.getByText("Notifications received")).toBeVisible();
   await expect(page.getByText("Cache entries")).toBeVisible();
   // A switch reads as a state, and work under way is "in progress".
-  await expect(page.locator(".info-item", { hasText: "Browser analysis" }).locator(".info-value")).toHaveText("on");
+  // The card names browser analysis once, in its heading; its first row is the state.
+  await expect(page.getByText("Browser analysis", { exact: true })).toHaveCount(1);
+  await expect(page.getByRole("heading", { level: 3, name: "Browser analysis" })).toBeVisible();
+  await expect(page.locator(".info-item", { hasText: "State" }).locator(".info-value")).toHaveText("on");
   await expect(page.locator(".info-item", { hasText: "Requests in progress" }).locator(".info-value")).toHaveText("0");
   await expect(page.getByText("Skipped (in progress)")).toBeVisible();
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
