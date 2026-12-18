@@ -14,19 +14,6 @@
 
 namespace net_instaweb {
 
-std::set<GoogleString> ParseKeyDirectoryAllowlist(StringPiece spec) {
-  std::set<GoogleString> out;
-  StringPieceVector parts;
-  SplitStringPieceToVector(spec, ",", &parts, /*omit_empty_strings=*/true);
-  for (StringPiece part : parts) {
-    TrimWhitespace(&part);
-    if (!part.empty()) {
-      out.insert(GoogleString(part.data(), part.size()));
-    }
-  }
-  return out;
-}
-
 void CheckKeyDirectoryList(StringPiece url_option, StringPiece urls,
                            StringPiece host, StringPiece allowlist,
                            std::vector<GoogleString>* lines) {
@@ -38,7 +25,8 @@ void CheckKeyDirectoryList(StringPiece url_option, StringPiece urls,
         StrCat(url_option, " ", error, "; no key directory is fetched"));
     return;
   }
-  const std::set<GoogleString> allowed = ParseKeyDirectoryAllowlist(allowlist);
+  const std::set<GoogleString> allowed =
+      webbotauth::ParseKeyDirectoryAllowlist(allowlist);
   for (const webbotauth::KeyDirectoryEntry& directory : directories) {
     if (!webbotauth::IsAllowlistedHttpsUrl(directory.url, allowed)) {
       lines->push_back(StrCat("key directory ", directory.url,
@@ -96,7 +84,7 @@ int KeyDirectoryWarmers::Start(
     return 0;
   }
   const std::set<GoogleString> allowlist =
-      ParseKeyDirectoryAllowlist(allowlist_spec);
+      webbotauth::ParseKeyDirectoryAllowlist(allowlist_spec);
   int started = 0;
   for (const webbotauth::KeyDirectoryEntry& directory : directories) {
     if (!webbotauth::IsAllowlistedHttpsUrl(directory.url, allowlist)) {

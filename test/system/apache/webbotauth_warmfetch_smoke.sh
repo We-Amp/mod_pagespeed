@@ -17,6 +17,8 @@
 #      cached keys and requests keep verifying.
 #   4. OFF: with an allow_* token in FetchHttps nothing is fetched, the
 #      startup line says why, and a signed request stays "unknown".
+#   5. ONE LINE PER DIRECTORY: the same two directories written as two
+#      WebBotAuthKeyDirectoryUrl lines verify the same, each fetched once.
 #
 # Key-directory fetches only go to public addresses and always verify the
 # certificate and host name, so the directories are HTTPS stubs on
@@ -173,7 +175,15 @@ start_stub() {  # $1 = address, $2 = JWKS file, $3 = request log
   echo "stub on $1 did not come up"; return 1
 }
 
+# The directory list as one comma-separated line, or with LIST_FORM=lines as
+# one directive per directory.
+LIST_FORM=comma
 render_conf() {  # $1 = FetchHttps value
+  local urls="ModPagespeedWebBotAuthKeyDirectoryUrl \"$STUB_ORIGIN$DIR_PATH, $STUB2_ORIGIN$DIR_PATH\""
+  if [ "$LIST_FORM" = lines ]; then
+    urls="ModPagespeedWebBotAuthKeyDirectoryUrl \"$STUB_ORIGIN$DIR_PATH\"
+ModPagespeedWebBotAuthKeyDirectoryUrl \"$STUB2_ORIGIN$DIR_PATH\""
+  fi
   rm -rf "$BASE/cache"
   mkdir -p "$BASE/cache"
   chown -R "$RUN_USER" "$BASE/cache"
@@ -214,7 +224,7 @@ ModPagespeedFetchHttps "$1"
 ModPagespeedSslCertFile "$BASE/ca.crt"
 ModPagespeedWebBotAuth on
 ModPagespeedWebBotAuthTelemetry on
-ModPagespeedWebBotAuthKeyDirectoryUrl "$STUB_ORIGIN$DIR_PATH, $STUB2_ORIGIN$DIR_PATH"
+$urls
 ModPagespeedWebBotAuthKeyDirectoryAllowlist "$STUB_ORIGIN,$STUB2_ORIGIN"
 ModPagespeedWebBotAuthVerifiedBots "a-key@$STUB_ADDR=BotA,$TP_B=BotB"
 ModPagespeedWebBotAuthKeyDirectoryRefreshSec 600
@@ -327,6 +337,20 @@ else
   fail=1
 fi
 stop_httpd
+
+echo "=== Scenario 5: ONE LINE PER DIRECTORY ==="
+: > "$BASE/stub_a.log"
+: > "$BASE/stub_b.log"
+LIST_FORM=lines
+render_conf enable
+start_httpd
+wait_warm || true
+expect_verdict "directory A's key" a_key "BotA, ed25519-verified"
+expect_verdict "directory B's kid-less key, by thumbprint" b_thumb "BotB, ed25519-verified"
+sleep "${SHARED_WAIT_S:-35}"
+expect_fetches "one line per directory" 1
+stop_httpd
+LIST_FORM=comma
 
 [ "$fail" -eq 0 ] && echo "WEBBOTAUTH APACHE WARM-FETCH SMOKE: PASS"
 exit "$fail"

@@ -513,7 +513,8 @@ void SystemRewriteOptions::AddProperties() {
       "fetched off-request by a background thread and cached under its "
       "host; the request path reads cache-only and never fetches. Requires "
       "WebBotAuthKeyDirectoryAllowlist, which must list each URL's origin. "
-      "Default empty (no network fetch).",
+      "When two directories publish one key id with different keys, the "
+      "first listed is used. Default empty (no network fetch).",
       false);
   NotForSignature(system_properties_);
   AddSystemProperty(

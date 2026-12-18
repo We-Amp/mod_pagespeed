@@ -3,6 +3,7 @@
 
 #include "pagespeed/kernel/webbotauth/key_directory_list.h"
 
+#include <set>
 #include <vector>
 
 #include "pagespeed/kernel/base/string_util.h"
@@ -75,21 +76,28 @@ bool UrlSourceName(StringPiece url, GoogleString* source, GoogleString* why) {
       }
     }
   }
-  if (host.empty()) {
+  // A fully qualified name's final dot names the same host.
+  if (host.size() > 1 && host[0] != '[' && host[host.size() - 1] == '.') {
+    host.remove_suffix(1);
+  }
+  if (host.empty() || host == ".") {
     *why = "has no host";
     return false;
   }
   if (!rest.empty()) {
-    // ":" and then a port of digits, possibly empty.
-    if (rest[0] != ':' || rest.size() > 6) {
+    // ":" and then a port, 1 to 65535.
+    int port = 0;
+    const StringPiece digits = rest.substr(1);
+    bool valid = rest[0] == ':' && !digits.empty() && digits.size() <= 5;
+    for (char c : digits) {
+      valid = valid && IsDigit(c);
+    }
+    if (valid) {
+      for (char c : digits) port = port * 10 + (c - '0');
+    }
+    if (!valid || port < 1 || port > 65535) {
       *why = "has no valid port";
       return false;
-    }
-    for (char c : rest.substr(1)) {
-      if (!IsDigit(c)) {
-        *why = "has no valid port";
-        return false;
-      }
     }
   }
   host.CopyToString(source);
@@ -154,6 +162,19 @@ bool ParseKeyDirectoryList(StringPiece urls, StringPiece host_override,
     host_override.CopyToString(&out->front().source);
   }
   return true;
+}
+
+std::set<GoogleString> ParseKeyDirectoryAllowlist(StringPiece spec) {
+  std::set<GoogleString> out;
+  StringPieceVector parts;
+  SplitStringPieceToVector(spec, ",", &parts, /*omit_empty_strings=*/true);
+  for (StringPiece part : parts) {
+    TrimWhitespace(&part);
+    if (!part.empty()) {
+      out.insert(GoogleString(part.data(), part.size()));
+    }
+  }
+  return out;
 }
 
 }  // namespace webbotauth

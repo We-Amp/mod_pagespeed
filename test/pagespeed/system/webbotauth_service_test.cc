@@ -176,7 +176,7 @@ TEST(WebBotAuthServiceKeySourcesTest, ConfiguredKeySources) {
                                                     "h"));
   EXPECT_EQ(std::vector<GoogleString>({"file", "h"}),
             WebBotAuthService::ConfiguredKeySources("/k.json", "https://h/",
-                                                    "h", "h"));
+                                                    "https://h", "h"));
   // Without a host override a directory is named by its URL's host.
   EXPECT_EQ(std::vector<GoogleString>({"file", "keys.test"}),
             WebBotAuthService::ConfiguredKeySources(
@@ -190,7 +190,8 @@ TEST(WebBotAuthServiceKeySourcesTest, AListOfDirectories) {
                 "https://a.test,https://b.test:8443", ""));
   EXPECT_EQ(std::vector<GoogleString>({"a.test", "b.test"}),
             WebBotAuthService::FetchedKeySources(
-                "https://a.test/d,https://b.test/d", "https://a.test", ""));
+                "https://a.test/d,https://b.test/d",
+                "https://a.test,https://b.test", ""));
   // A list that does not parse adds no source: a host override with two
   // directories, two directories on one host.
   EXPECT_EQ(std::vector<GoogleString>({"file"}),
@@ -304,6 +305,53 @@ TEST_F(WebBotAuthServiceFetchedTest, VerifiedBotsPerSource) {
       NewService(StrCat(signer_b_.Thumbprint(), "@b.test=BotB"), &cache_);
   EXPECT_EQ(Verdict::kVerifiedBot,
             Classify(*thumb, signer_b_, signer_b_.Thumbprint()).verdict);
+}
+
+// A listed directory that is off the allowlist is never fetched here, so it
+// names no key source, and keys another server warmed under its name in a
+// shared cache are not read.
+TEST_F(WebBotAuthServiceFetchedTest, OffAllowlistDirectoryIsNotASource) {
+  EXPECT_EQ(std::vector<GoogleString>({"a.test"}),
+            WebBotAuthService::FetchedKeySources(
+                "https://a.test/d,https://b.test/d", "https://a.test", ""));
+  EXPECT_EQ(std::vector<GoogleString>({"b.test"}),
+            WebBotAuthService::FetchedKeySources(
+                "https://a.test:8443/d,https://b.test/d",
+                "https://a.test,https://b.test:443", ""));
+  EXPECT_TRUE(WebBotAuthService::FetchedKeySources("http://a.test/d",
+                                                   "http://a.test", "")
+                  .empty());
+
+  Warm();
+  WebBotAuthServiceConfig config;
+  config.verified_bots = StrCat(signer_b_.Thumbprint(), "=BotB");
+  config.key_directory_url = "https://a.test/d,https://b.test/d";
+  config.key_directory_allowlist = "https://a.test";
+  WebBotAuthService service(config, &file_system_, &timer_, &handler_, &cache_,
+                            nullptr);
+  WbaOutcome b = Classify(service, signer_b_, signer_b_.Thumbprint());
+  EXPECT_EQ(Verdict::kUnknown, b.verdict);
+  EXPECT_EQ("key-not-found", b.reason);
+  EXPECT_EQ(Verdict::kSignedAgent, Classify(service, signer_a_, "ka").verdict);
+}
+
+// Two directories publish one keyid with different keys: the key of the
+// first listed is used, whichever order they were warmed in.
+TEST_F(WebBotAuthServiceFetchedTest, FirstListedDirectoryWinsAKeyid) {
+  webbotauth::WarmKeyDirectoryCache(&cache_, "wba", "b.test",
+                                    signer_b_.Jwks("shared"), kNow, 3600);
+  webbotauth::WarmKeyDirectoryCache(&cache_, "wba", "a.test",
+                                    signer_a_.Jwks("shared"), kNow, 3600);
+  std::unique_ptr<WebBotAuthService> service =
+      NewService("shared@a.test=BotA,shared@b.test=BotB", &cache_);
+  WbaOutcome a = Classify(*service, signer_a_, "shared");
+  EXPECT_EQ(Verdict::kVerifiedBot, a.verdict) << a.reason;
+  EXPECT_EQ("BotA", a.bot_name);
+  // Signer B's signature is checked against directory A's key.
+  EXPECT_EQ(Verdict::kUnknown, Classify(*service, signer_b_, "shared").verdict);
+  // By its thumbprint, signer B's key is found in its own directory.
+  EXPECT_EQ(Verdict::kSignedAgent,
+            Classify(*service, signer_b_, signer_b_.Thumbprint()).verdict);
 }
 
 TEST_F(WebBotAuthServiceFetchedTest, NothingWarmedOrNoCacheIsUnknown) {

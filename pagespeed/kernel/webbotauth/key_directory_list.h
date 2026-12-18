@@ -9,6 +9,7 @@
 #define PAGESPEED_KERNEL_WEBBOTAUTH_KEY_DIRECTORY_LIST_H_
 
 #include <cstddef>
+#include <set>
 #include <vector>
 
 #include "pagespeed/kernel/base/string.h"
@@ -32,7 +33,8 @@ struct KeyDirectoryEntry {
 };
 
 // Parses `urls`, a comma-separated list of https URLs (space around each one
-// is ignored). An empty or all-space `urls` is an empty list. `host_override`,
+// is ignored). A host's final dot is dropped: "a.example." and "a.example"
+// name the same directory. A port, when written, is 1 to 65535. An empty or all-space `urls` is an empty list. `host_override`,
 // when not empty, is the source name of the only URL, and is an error with
 // more than one.
 //
@@ -44,6 +46,10 @@ struct KeyDirectoryEntry {
 bool ParseKeyDirectoryList(StringPiece urls, StringPiece host_override,
                            std::vector<KeyDirectoryEntry>* out,
                            GoogleString* error);
+
+// Parses a comma-separated allowlist of https origins (space around each
+// one is ignored, empty entries are skipped).
+std::set<GoogleString> ParseKeyDirectoryAllowlist(StringPiece spec);
 
 }  // namespace webbotauth
 }  // namespace net_instaweb

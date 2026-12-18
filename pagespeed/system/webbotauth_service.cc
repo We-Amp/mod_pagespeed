@@ -11,6 +11,7 @@
 #include <cstring>
 #include <ctime>
 #include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -22,6 +23,7 @@
 #include "pagespeed/kernel/http/response_headers.h"
 #include "pagespeed/kernel/webbotauth/authority.h"
 #include "pagespeed/kernel/webbotauth/key_directory_list.h"
+#include "pagespeed/kernel/webbotauth/net_fetch_key_directory.h"
 #include "pagespeed/kernel/webbotauth/verifier.h"
 #include "pagespeed/kernel/webbotauth/webbotauth_counter_store.h"
 
@@ -443,8 +445,14 @@ std::vector<GoogleString> WebBotAuthService::FetchedKeySources(
       !webbotauth::ParseKeyDirectoryList(url, host, &directories, &error)) {
     return sources;
   }
+  // Only directories the warmers fetch: a URL off the allowlist names no
+  // key source, as its keys are never cached here.
+  const std::set<GoogleString> allowed =
+      webbotauth::ParseKeyDirectoryAllowlist(allowlist);
   for (const webbotauth::KeyDirectoryEntry& directory : directories) {
-    sources.push_back(directory.source);
+    if (webbotauth::IsAllowlistedHttpsUrl(directory.url, allowed)) {
+      sources.push_back(directory.source);
+    }
   }
   return sources;
 }

@@ -68,9 +68,6 @@ struct KeyDirectoryWarmerSite {
   GoogleString cache_path;
 };
 
-// Parses a comma-separated allowlist of https origins.
-std::set<GoogleString> ParseKeyDirectoryAllowlist(StringPiece spec);
-
 // Checks a feature's fetched key directories as configured (`urls`, the
 // directory host override `host`, `allowlist`), for the startup log: appends
 // one line per problem to *lines. A list that does not parse names
