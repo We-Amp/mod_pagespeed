@@ -389,6 +389,7 @@ TEST_F(WebBotAuthCounterStoreTest, ClaimedHostTableUnderConcurrentWriters) {
     }
   });
   std::vector<std::thread> writers;
+  writers.reserve(kThreads);
   for (int t = 0; t < kThreads; ++t) {
     writers.emplace_back([stats, t] {
       constexpr int kHot =

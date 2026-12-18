@@ -861,6 +861,7 @@ TEST(KeyDirectoryIndexTest, LookupsWhileTheIndexIsReplaced) {
   const GoogleString key1 = Raw(kX);
   const GoogleString key2 = Raw(kX2);
   std::vector<std::thread> readers;
+  readers.reserve(4);
   for (int t = 0; t < 4; ++t) {
     readers.emplace_back([&] {
       while (running.load()) {
