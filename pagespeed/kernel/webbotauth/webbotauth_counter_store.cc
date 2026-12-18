@@ -292,5 +292,47 @@ void RecordWebBotAuthVerifiedSigner(WebBotAuthCounterStats* stats,
   RelaxedAdd(stats->other_verified_bots, 1);
 }
 
+void RecordWebBotAuthUnknownSigner(WebBotAuthCounterStats* stats,
+                                   std::string_view claimed_host,
+                                   bool host_ok) {
+  if (stats == nullptr) return;
+  RelaxedAdd(stats->unknown_signer_total, 1);
+  if (host_ok && claimed_host.empty()) {
+    RelaxedAdd(stats->unknown_signer_no_claimed_host, 1);
+    return;
+  }
+  if (!host_ok ||
+      claimed_host.size() > WebBotAuthCounterStats::kClaimedHostBytes) {
+    RelaxedAdd(stats->unknown_signer_other_hosts, 1);
+    return;
+  }
+  const uint64_t h = HashWebBotAuthKeyid(claimed_host);
+  for (auto& slot : stats->claimed_hosts) {
+    std::atomic_ref<uint64_t> hash(slot.host_hash);
+    uint64_t cur = hash.load(std::memory_order_relaxed);
+    if (cur == h) {
+      RelaxedAdd(slot.count, 1);
+      return;
+    }
+    if (cur == 0) {
+      uint64_t expected = 0;
+      if (hash.compare_exchange_strong(expected, h,
+                                       std::memory_order_relaxed)) {
+        // This writer owns the slot: copy the host, then publish its length.
+        std::memcpy(slot.host, claimed_host.data(), claimed_host.size());
+        std::atomic_ref<uint64_t>(slot.host_len)
+            .store(claimed_host.size(), std::memory_order_release);
+        RelaxedAdd(slot.count, 1);
+        return;
+      }
+      if (expected == h) {
+        RelaxedAdd(slot.count, 1);
+        return;
+      }
+    }
+  }
+  RelaxedAdd(stats->unknown_signer_other_hosts, 1);
+}
+
 }  // namespace webbotauth
 }  // namespace net_instaweb

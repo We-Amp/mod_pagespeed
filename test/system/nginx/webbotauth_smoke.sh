@@ -48,6 +48,13 @@
 #      keys on the signature and not on the directive alone. A fourth probe
 #      signs with the UNREGISTERED kid ("signed-agent" rather than
 #      "<bot>, ed25519-verified") to cover the reader's other verdict branch.
+#  14. WebBotAuthAcceptUnknownSigners (default off). A complete, current
+#      signature whose kid no key source holds reads "unknown" on the default
+#      server and "unverified" on the server that accepts unknown signers;
+#      a tampered signature over a key we hold stays "unknown" there. With
+#      WebBotAuthBotDetection on as well, the accepted unknown signer keeps
+#      the beacon: acceptance grants nothing that needs a proven identity.
+#      Both are counted in web_bot_auth_unknown_signer.
 #
 # Signatures are produced by //pagespeed/kernel/webbotauth:webbotauth_sign_tool,
 # which uses the SAME serializer the verifier checks, so the bytes are
@@ -71,6 +78,7 @@ NGINX="${NGINX:-/usr/local/src/nginx/objs/nginx}"
 PORT="${PORT:-8999}"
 # Second server, identical except for `WebBotAuthBotDetection on` (check 13).
 PORT2="${PORT2:-$((PORT + 10))}"
+PORT3="${PORT3:-$((PORT + 20))}"
 KID="${KID:-test-key-1}"
 BOT="${BOT:-testbot}"
 BASE="${BASE:-/tmp/wba_smoke}"
@@ -142,6 +150,17 @@ E_SIG=$(sed -n 's/^SIG=//p' "$BASE/escaped.txt")
 U_SIGINPUT=$(sed -n 's/^SIGINPUT=//p' "$BASE/unreg.txt")
 U_SIG=$(sed -n 's/^SIG=//p' "$BASE/unreg.txt")
 
+# A signer whose kid no configured key source holds (the same keypair, but
+# neither its kid nor its thumbprint is "stranger-kid"); its Signature-Agent
+# claims a host we do not know.
+STRANGER_AGENT='"https://Stranger.Example/.well-known/http-message-signatures-directory"'
+"$TOOL" --emit=headers --kid=stranger-kid --authority=localhost \
+  --components=@authority,signature-agent \
+  --field=signature-agent="$STRANGER_AGENT" \
+  --created="$NOW" --expires=$((NOW + 300)) --tag=web-bot-auth > "$BASE/stranger.txt"
+X_SIGINPUT=$(sed -n 's/^SIGINPUT=//p' "$BASE/stranger.txt")
+X_SIG=$(sed -n 's/^SIG=//p' "$BASE/stranger.txt")
+
 cat > "$BASE/nginx.conf" <<CONF
 load_module $MOD;
 worker_processes 1;
@@ -197,6 +216,23 @@ http {
     root $BASE/www;
     pagespeed WebBotAuthBotDetection on;
     add_header X-Verified-Bot \$x_verified_bot always;
+    location = /beacon-probe.html {
+      pagespeed EnableFilters add_instrumentation;
+      try_files \$uri =404;
+    }
+    location / { try_files \$uri =404; }
+  }
+
+  # Accepts unknown signers, with bot detection on as well.
+  server {
+    listen 127.0.0.1:$PORT3;
+    server_name localhost;
+    root $BASE/www;
+    pagespeed WebBotAuthBotDetection on;
+    pagespeed WebBotAuthAcceptUnknownSigners on;
+    add_header X-Verified-Bot \$x_verified_bot always;
+    # Statistics are per server block (UsePerVHostStatistics).
+    location /ngx_pagespeed_statistics { }
     location = /beacon-probe.html {
       pagespeed EnableFilters add_instrumentation;
       try_files \$uri =404;
@@ -374,5 +410,48 @@ check "gate-off-signed " "present" "$b1"
 check "gate-on-signed  " "absent"  "$b2"
 check "gate-on-unsigned" "present" "$b3"
 check "gate-on-unregkid" "absent"  "$b4"
+
+# --- 14. WebBotAuthAcceptUnknownSigners --------------------------------------
+verdict_port() {  # verdict_port <port> [curl args...]
+  local port="$1"; shift
+  curl -fsS -D - -o /dev/null "$@" "http://127.0.0.1:$port/wba-probe" \
+    | awk -F': ' 'tolower($1)=="x-verified-bot"{print $2}' | tr -d '\r'
+}
+stat_port() {  # stat_port <port> <name>
+  curl -fsS "http://127.0.0.1:$1/ngx_pagespeed_statistics" \
+    | tr ',' '\n' | sed -n "s/.*\"$2\": *\([0-9][0-9]*\).*/\1/p" | head -1
+}
+UNKNOWN_BEFORE=$(stat web_bot_auth_unknown_signer)
+UNKNOWN3_BEFORE=$(stat_port "$PORT3" web_bot_auth_unknown_signer)
+x1=$(verdict_port "$PORT" -H "Host: localhost" -H "User-Agent: StrangerBot/1.0" \
+     -H "Signature-Agent: $STRANGER_AGENT" -H "Signature-Input: $X_SIGINPUT" -H "Signature: $X_SIG")
+x2=$(verdict_port "$PORT3" -H "Host: localhost" -H "User-Agent: StrangerBot/1.0" \
+     -H "Signature-Agent: $STRANGER_AGENT" -H "Signature-Input: $X_SIGINPUT" -H "Signature: $X_SIG")
+x3=$(verdict_port "$PORT3" -H "Host: localhost" -H "User-Agent: TestBot/1.0" \
+     -H "Signature-Input: $T_SIGINPUT" -H "Signature: $T_SIG")
+x4=$(verdict_port "$PORT3" -H "Host: localhost" -H "User-Agent: TestBot/1.0" \
+     -H "Signature-Input: $V_SIGINPUT" -H "Signature: $V_SIG")
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  [ "$(beacon "$PORT3" -H "Host: localhost" -H "User-Agent: $CHROME_UA")" = present ] && break
+  sleep 1
+done
+b5=$(beacon "$PORT3" -H "Host: localhost" -H "User-Agent: $CHROME_UA" \
+     -H "Signature-Agent: $STRANGER_AGENT" -H "Signature-Input: $X_SIGINPUT" -H "Signature: $X_SIG")
+b6=$(beacon "$PORT3" -H "Host: localhost" -H "User-Agent: $CHROME_UA" \
+     -H "Signature-Agent: $SIG_AGENT" -H "Signature-Input: $S_SIGINPUT" -H "Signature: $S_SIG")
+UNKNOWN_AFTER=$(stat web_bot_auth_unknown_signer)
+UNKNOWN3_AFTER=$(stat_port "$PORT3" web_bot_auth_unknown_signer)
+
+check "unknown-signer-off      " "unknown"                "$x1"
+check "unknown-signer-accepted " "unverified"             "$x2"
+check "accept-tampered         " "unknown"                "$x3"
+check "accept-valid            " "$BOT, ed25519-verified" "$x4"
+check "accept-no-bot-detection " "present"                "$b5"
+check "accept-verified-detected" "absent"                 "$b6"
+# Counted with the option off (x1) and on (x2, b5).
+check "unknown-signer-count-off" "1" \
+  "$(( ${UNKNOWN_AFTER:-0} - ${UNKNOWN_BEFORE:-0} ))"
+check "unknown-signer-count-on " "2" \
+  "$(( ${UNKNOWN3_AFTER:-0} - ${UNKNOWN3_BEFORE:-0} ))"
 
 [ "$fail" -eq 0 ] && echo "WEBBOTAUTH SMOKE: PASS" || { echo "WEBBOTAUTH SMOKE: FAIL"; exit 1; }

@@ -129,6 +129,23 @@ TEST_F(DaemonHtmlAgentClassTest, AFailedSignatureDropsToTheUserAgentsClass) {
 }
 
 // Without statistics every handle is null and counting is a no-op.
+// An unknown signer that WebBotAuthAcceptUnknownSigners accepts is served as
+// a known agent by claim, whatever its User-Agent: class 3, counted in c3,
+// never class 1 or c1.
+TEST_F(DaemonHtmlAgentClassTest, AnUnverifiedSignerIsClassThreeNeverOne) {
+  for (const char* ua : {kBrowser, kGptBot, ""}) {
+    const DaemonHtmlAgentClass result =
+        ClassifyDaemonHtmlAgent(ua, DaemonHtmlAgentSignature::kUnverified);
+    EXPECT_EQ(kDaemonHtmlAgentClassToken, result.agent_class) << ua;
+    EXPECT_FALSE(result.c1_not_ready);
+    EXPECT_FALSE(result.signature_failed);
+    CountDaemonHtmlAgentClass(result, counters_.get());
+  }
+  EXPECT_EQ(3, Count(kDaemonHtmlAgentClassC3));
+  EXPECT_EQ(0, Count(kDaemonHtmlAgentClassC1));
+  EXPECT_EQ(0, Count(kDaemonHtmlAgentClassC4));
+}
+
 TEST_F(DaemonHtmlAgentClassTest, CountersFromNullStatistics) {
   const DaemonHtmlAgentClassCounters none(nullptr);
   EXPECT_EQ(nullptr, none.c1);

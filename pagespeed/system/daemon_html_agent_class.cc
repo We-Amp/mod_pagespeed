@@ -24,6 +24,10 @@ DaemonHtmlAgentClass ClassifyDaemonHtmlAgent(StringPiece user_agent,
     result.agent_class = kDaemonHtmlAgentClassSigned;
     return result;
   }
+  if (signature == DaemonHtmlAgentSignature::kUnverified) {
+    result.agent_class = kDaemonHtmlAgentClassToken;
+    return result;
+  }
   result.c1_not_ready = signature == DaemonHtmlAgentSignature::kNotReady;
   result.signature_failed = signature == DaemonHtmlAgentSignature::kFailed;
   if (matcher == nullptr) matcher = &KnownAgentMatcher::Default();

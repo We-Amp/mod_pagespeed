@@ -7,6 +7,7 @@
 #include "pagespeed/system/webbotauth_service.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -16,9 +17,11 @@
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/timer.h"
 #include "pagespeed/kernel/cache/lru_cache.h"
+#include "pagespeed/kernel/http/response_headers.h"
 #include "pagespeed/kernel/util/simple_stats.h"
 #include "pagespeed/kernel/webbotauth/key_directory.h"
 #include "pagespeed/kernel/webbotauth/webbotauth_counter_store.h"
+#include "pagespeed/system/daemon_html_agent_class.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/kernel/base/mem_file_system.h"
 #include "test/pagespeed/kernel/base/mock_timer.h"
@@ -164,6 +167,33 @@ TEST(WebBotAuthServiceAgentSignatureTest, Mapping) {
             WebBotAuthService::AgentSignature(true, &verified));
   EXPECT_EQ(DaemonHtmlAgentSignature::kFailed,
             WebBotAuthService::AgentSignature(true, &unknown));
+}
+
+TEST(WebBotAuthServiceAgentSignatureTest, UnknownSignerOutcomes) {
+  const Verdict unverified = Verdict::kUnknownSigner;
+  const Verdict not_ready = Verdict::kKeyNotReady;
+  EXPECT_EQ(DaemonHtmlAgentSignature::kUnverified,
+            WebBotAuthService::AgentSignature(true, &unverified));
+  EXPECT_EQ(DaemonHtmlAgentSignature::kNotReady,
+            WebBotAuthService::AgentSignature(true, &not_ready));
+  EXPECT_EQ(DaemonHtmlAgentSignature::kNone,
+            WebBotAuthService::AgentSignature(false, &unverified));
+  WbaOutcome outcome;
+  outcome.verdict = Verdict::kUnknownSigner;
+  outcome.bot_name = "Never Shown";
+  EXPECT_EQ("unverified", WebBotAuthService::Label(outcome));
+  outcome.verdict = Verdict::kKeyNotReady;
+  EXPECT_EQ("key-not-ready", WebBotAuthService::Label(outcome));
+}
+
+// The one test for a proven identity.
+TEST(WebBotAuthServiceSignatureVerifiedTest, OnlyAVerifiedSignature) {
+  EXPECT_TRUE(WebBotAuthService::SignatureVerified(Verdict::kSignedAgent));
+  EXPECT_TRUE(WebBotAuthService::SignatureVerified(Verdict::kVerifiedBot));
+  EXPECT_FALSE(WebBotAuthService::SignatureVerified(Verdict::kHuman));
+  EXPECT_FALSE(WebBotAuthService::SignatureVerified(Verdict::kUnknown));
+  EXPECT_FALSE(WebBotAuthService::SignatureVerified(Verdict::kUnknownSigner));
+  EXPECT_FALSE(WebBotAuthService::SignatureVerified(Verdict::kKeyNotReady));
 }
 
 TEST(WebBotAuthServiceKeySourcesTest, ConfiguredKeySources) {
@@ -404,6 +434,396 @@ TEST_F(WebBotAuthServiceRecordTest, NoStoreNoCount) {
   outcome.verdict = Verdict::kUnknown;
   service->Record(outcome);
   EXPECT_EQ(0u, store_->invalid_total);
+}
+
+// Signers whose keyid names no key in any configured key source: the local
+// key file holds the "known" key, the fetched directory a.test holds "ka".
+// Nothing is ever fetched to find a key.
+class WebBotAuthServiceUnknownSignerTest : public testing::Test {
+ protected:
+  static constexpr int64_t kNow = 1765000000;
+  static constexpr char kAuthority[] = "site.test";
+  static constexpr char kKeyFile[] = "/keys.json";
+  static constexpr char kStrangerAgent[] =
+      "\"https://Stranger.Example/.well-known/"
+      "http-message-signatures-directory\"";
+  static constexpr char kOwnDirectoryAgent[] =
+      "\"https://a.test/.well-known/http-message-signatures-directory\"";
+
+  WebBotAuthServiceUnknownSignerTest()
+      : timer_(thread_system_.NewMutex(), kNow * Timer::kSecondMs),
+        file_system_(&thread_system_, &timer_),
+        cache_(1 << 16),
+        stats_(&thread_system_),
+        known_(0x41),
+        dir_a_(0x42),
+        stranger_(0x43) {
+    WebBotAuthService::InitStats(&stats_);
+  }
+
+  void SetUp() override {
+    ASSERT_TRUE(
+        file_system_.WriteFile(kKeyFile, known_.Jwks("known"), &handler_));
+    webbotauth::WarmKeyDirectoryCache(&cache_, "wba", "a.test",
+                                      dir_a_.Jwks("ka"), kNow, 3600);
+    counter_path_ = StrCat(GTestTempDir(), "/wba_unknown_signer_counter");
+    std::remove(counter_path_.c_str());
+    store_ = webbotauth::OpenOrCreateWebBotAuthCounter(counter_path_);
+    ASSERT_NE(nullptr, store_);
+    WebBotAuthService::SetCounterStore(store_);
+  }
+
+  void TearDown() override {
+    WebBotAuthService::SetCounterStore(nullptr);
+    webbotauth::CloseWebBotAuthCounter(store_);
+  }
+
+  // `verified_bots` names the stranger's keyid too: a name never applies to
+  // a key no source holds.
+  std::unique_ptr<WebBotAuthService> NewService(bool accept) {
+    WebBotAuthServiceConfig config;
+    config.telemetry = true;
+    config.accept_unknown_signers = accept;
+    config.verified_bots = "known@file=KnownBot,stranger=StrangerBot";
+    config.key_directory_file = kKeyFile;
+    config.key_directory_url = "https://a.test/d";
+    config.key_directory_allowlist = "https://a.test";
+    return std::make_unique<WebBotAuthService>(config, &file_system_, &timer_,
+                                               &handler_, &cache_, &stats_);
+  }
+
+  // A request signed by `signer` with `keyid`, `age` seconds ago. With an
+  // `agent`, the signature covers it and the request sends it, unless
+  // `drop_agent`.
+  WbaOutcome Classify(const WebBotAuthService& service,
+                      const WbaTestSigner& signer, StringPiece keyid,
+                      StringPiece agent = StringPiece(), int64_t age = 5,
+                      bool drop_agent = false) {
+    GoogleString signature_input;
+    GoogleString signature;
+    const int64_t created = kNow - age;
+    if (agent.empty()) {
+      signer.Sign(kAuthority, keyid, created, &signature_input, &signature);
+    } else {
+      signer.SignWithAgent(kAuthority, agent, keyid, created, &signature_input,
+                           &signature);
+    }
+    lines_ = {{"Host", kAuthority},
+              {"User-Agent", kBrowserUa},
+              {"Signature-Input", signature_input},
+              {"Signature", signature}};
+    if (!agent.empty() && !drop_agent) {
+      lines_.emplace_back("Signature-Agent", GoogleString(agent));
+    }
+    return ClassifyLines(service);
+  }
+
+  WbaOutcome ClassifyLines(const WebBotAuthService& service) {
+    LinesHeaderView headers(&lines_);
+    WbaRequest request;
+    request.method = "GET";
+    request.authority = kAuthority;
+    request.wire_path = "/";
+    request.headers = &headers;
+    return service.Classify(request);
+  }
+
+  // The agent class a port would compute for the outcome.
+  static int AgentClass(const WbaOutcome& outcome) {
+    return ClassifyDaemonHtmlAgent(
+               kBrowserUa,
+               WebBotAuthService::AgentSignature(true, &outcome.verdict))
+        .agent_class;
+  }
+
+  int64 Stat(const char* name) { return stats_.GetVariable(name)->Get(); }
+
+  static constexpr char kBrowserUa[] =
+      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like "
+      "Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+  NullThreadSystem thread_system_;
+  MockTimer timer_;
+  MemFileSystem file_system_;
+  NullMessageHandler handler_;
+  LRUCache cache_;
+  SimpleStats stats_;
+  WbaTestSigner known_;
+  WbaTestSigner dir_a_;
+  WbaTestSigner stranger_;
+  std::vector<std::pair<GoogleString, GoogleString>> lines_;
+  GoogleString counter_path_;
+  webbotauth::WebBotAuthCounterStats* store_ = nullptr;
+};
+
+// An unknown keyid: with the option off, exactly today's unknown; with it on,
+// "unverified", served as a known agent by claim (class 3). Counted either
+// way, under the host its Signature-Agent claims.
+TEST_F(WebBotAuthServiceUnknownSignerTest, UnknownKid) {
+  std::unique_ptr<WebBotAuthService> off = NewService(false);
+  WbaOutcome o = Classify(*off, stranger_, "stranger", kStrangerAgent);
+  EXPECT_EQ(Verdict::kUnknown, o.verdict);
+  EXPECT_EQ("key-not-found", o.reason);
+  EXPECT_EQ("unknown", WebBotAuthService::Label(o));
+  EXPECT_EQ(DaemonHtmlAgentSignature::kFailed,
+            WebBotAuthService::AgentSignature(true, &o.verdict));
+  EXPECT_TRUE(o.unknown_signer);
+  EXPECT_EQ("stranger.example", o.claimed_host);
+
+  std::unique_ptr<WebBotAuthService> on = NewService(true);
+  WbaOutcome a = Classify(*on, stranger_, "stranger", kStrangerAgent);
+  EXPECT_EQ(Verdict::kUnknownSigner, a.verdict);
+  EXPECT_EQ("signed-unknown-signer", a.reason);
+  EXPECT_EQ("unverified", WebBotAuthService::Label(a));
+  EXPECT_TRUE(a.bot_name.empty());
+  EXPECT_TRUE(a.counter_key.empty());
+  EXPECT_TRUE(a.unknown_signer);
+  EXPECT_EQ("stranger.example", a.claimed_host);
+  EXPECT_EQ(DaemonHtmlAgentSignature::kUnverified,
+            WebBotAuthService::AgentSignature(true, &a.verdict));
+  EXPECT_FALSE(WebBotAuthService::SignatureVerified(a.verdict));
+
+  // Without a Signature-Agent: still an unknown signer, with no host.
+  WbaOutcome bare = Classify(*on, stranger_, "stranger");
+  EXPECT_EQ(Verdict::kUnknownSigner, bare.verdict);
+  EXPECT_TRUE(bare.unknown_signer);
+  EXPECT_TRUE(bare.claimed_host.empty());
+  EXPECT_TRUE(bare.claimed_host_ok);
+}
+
+// Signature-Agent names one of the configured directories but the kid is not
+// cached (rotation, a cold cache): not an unknown signer. With the option on
+// it is the not-ready outcome; off, today's unknown.
+TEST_F(WebBotAuthServiceUnknownSignerTest, ConfiguredHostWithAMissingKid) {
+  std::unique_ptr<WebBotAuthService> on = NewService(true);
+  WbaOutcome a = Classify(*on, dir_a_, "rotated", kOwnDirectoryAgent);
+  EXPECT_EQ(Verdict::kKeyNotReady, a.verdict);
+  EXPECT_EQ("key-not-ready", WebBotAuthService::Label(a));
+  EXPECT_FALSE(a.unknown_signer);
+  EXPECT_EQ(DaemonHtmlAgentSignature::kNotReady,
+            WebBotAuthService::AgentSignature(true, &a.verdict));
+  const DaemonHtmlAgentClass klass = ClassifyDaemonHtmlAgent(
+      kBrowserUa, WebBotAuthService::AgentSignature(true, &a.verdict));
+  EXPECT_TRUE(klass.c1_not_ready);
+  EXPECT_EQ(kDaemonHtmlAgentClassUnknown, klass.agent_class);
+
+  std::unique_ptr<WebBotAuthService> off = NewService(false);
+  WbaOutcome o = Classify(*off, dir_a_, "rotated", kOwnDirectoryAgent);
+  EXPECT_EQ(Verdict::kUnknown, o.verdict);
+  EXPECT_EQ("key-not-found", o.reason);
+  EXPECT_FALSE(o.unknown_signer);
+
+  // The cached kid itself verifies as before.
+  EXPECT_EQ(Verdict::kSignedAgent,
+            Classify(*on, dir_a_, "ka", kOwnDirectoryAgent).verdict);
+}
+
+// A signature that fails against a key we hold, malformed material, an
+// expired signature and a missing covered component stay unknown, are never
+// accepted and are not unknown signers.
+TEST_F(WebBotAuthServiceUnknownSignerTest, FailuresStayUnknown) {
+  for (bool accept : {false, true}) {
+    SCOPED_TRACE(accept);
+    std::unique_ptr<WebBotAuthService> service = NewService(accept);
+    // The stranger signs with the keyid of the key in the local file.
+    WbaOutcome bad = Classify(*service, stranger_, "known", kStrangerAgent);
+    EXPECT_EQ(Verdict::kUnknown, bad.verdict);
+    EXPECT_EQ("signature-verify-failed", bad.reason);
+    EXPECT_FALSE(bad.unknown_signer);
+    // And with the keyid of a fetched one.
+    WbaOutcome bad_fetched = Classify(*service, stranger_, "ka");
+    EXPECT_EQ(Verdict::kUnknown, bad_fetched.verdict);
+    EXPECT_FALSE(bad_fetched.unknown_signer);
+
+    WbaOutcome expired =
+        Classify(*service, stranger_, "stranger", kStrangerAgent, 36000);
+    EXPECT_EQ(Verdict::kUnknown, expired.verdict);
+    EXPECT_EQ("stale-or-future-signature", expired.reason);
+    EXPECT_FALSE(expired.unknown_signer);
+
+    WbaOutcome future =
+        Classify(*service, stranger_, "stranger", kStrangerAgent, -36000);
+    EXPECT_EQ(Verdict::kUnknown, future.verdict);
+    EXPECT_FALSE(future.unknown_signer);
+
+    WbaOutcome missing = Classify(*service, stranger_, "stranger",
+                                  kStrangerAgent, 5, /*drop_agent=*/true);
+    EXPECT_EQ(Verdict::kUnknown, missing.verdict);
+    EXPECT_FALSE(missing.unknown_signer);
+
+    lines_ = {{"Host", kAuthority},
+              {"Signature-Input", "sig1=(((("},
+              {"Signature", "sig1=:!!!!:"}};
+    WbaOutcome malformed = ClassifyLines(*service);
+    EXPECT_EQ(Verdict::kUnknown, malformed.verdict);
+    EXPECT_FALSE(malformed.unknown_signer);
+
+    for (const WbaOutcome* o :
+         {&bad, &bad_fetched, &expired, &future, &missing, &malformed}) {
+      EXPECT_EQ(DaemonHtmlAgentSignature::kFailed,
+                WebBotAuthService::AgentSignature(true, &o->verdict));
+      EXPECT_EQ("unknown", WebBotAuthService::Label(*o));
+    }
+  }
+}
+
+// With the option off every request classifies exactly as without it: the
+// verdict, label, reason and agent signature of an off service are the ones
+// a service never configured for it gives.
+TEST_F(WebBotAuthServiceUnknownSignerTest, OptionOffIsUnchanged) {
+  std::unique_ptr<WebBotAuthService> off = NewService(false);
+  WebBotAuthServiceConfig plain_config;
+  plain_config.verified_bots = "known@file=KnownBot,stranger=StrangerBot";
+  plain_config.key_directory_file = kKeyFile;
+  plain_config.key_directory_url = "https://a.test/d";
+  plain_config.key_directory_allowlist = "https://a.test";
+  WebBotAuthService plain(plain_config, &file_system_, &timer_, &handler_,
+                          &cache_, nullptr);
+  struct Case {
+    const WbaTestSigner* signer;
+    const char* keyid;
+    const char* agent;
+  };
+  const Case cases[] = {
+      {&known_, "known", ""},
+      {&dir_a_, "ka", kOwnDirectoryAgent},
+      {&stranger_, "stranger", ""},
+      {&stranger_, "stranger", kStrangerAgent},
+      {&dir_a_, "rotated", kOwnDirectoryAgent},
+      {&stranger_, "known", ""},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.keyid);
+    const WbaOutcome a = Classify(*off, *c.signer, c.keyid, c.agent);
+    const WbaOutcome b = Classify(plain, *c.signer, c.keyid, c.agent);
+    EXPECT_EQ(b.verdict, a.verdict);
+    EXPECT_EQ(b.reason, a.reason);
+    EXPECT_EQ(b.bot_name, a.bot_name);
+    EXPECT_EQ(WebBotAuthService::Label(b), WebBotAuthService::Label(a));
+    EXPECT_EQ(WebBotAuthService::AgentSignature(true, &b.verdict),
+              WebBotAuthService::AgentSignature(true, &a.verdict));
+    EXPECT_NE(Verdict::kUnknownSigner, a.verdict);
+    EXPECT_NE(Verdict::kKeyNotReady, a.verdict);
+  }
+}
+
+// With the option on, an unknown signer is served as an agent the way a
+// known agent is: the HTML cache serve scope takes classes 1 to 3 alike.
+// It is the claim-based class of a known User-Agent, never the signed 1.
+TEST_F(WebBotAuthServiceUnknownSignerTest, OptionOnServesLikeAKnownAgent) {
+  std::unique_ptr<WebBotAuthService> on = NewService(true);
+  const WbaOutcome known = Classify(*on, known_, "known");
+  ASSERT_EQ(Verdict::kVerifiedBot, known.verdict);
+  const WbaOutcome stranger = Classify(*on, stranger_, "stranger");
+  ASSERT_EQ(Verdict::kUnknownSigner, stranger.verdict);
+  EXPECT_EQ(kDaemonHtmlAgentClassSigned, AgentClass(known));
+  EXPECT_EQ(kDaemonHtmlAgentClassToken, AgentClass(stranger));
+  // The same class a request whose User-Agent names a known agent gets.
+  EXPECT_EQ(ClassifyDaemonHtmlAgent("Mozilla/5.0 (compatible; GPTBot/1.2; "
+                                    "+https://openai.com/gptbot)",
+                                    DaemonHtmlAgentSignature::kNone)
+                .agent_class,
+            AgentClass(stranger));
+  // Off, the same request keeps the User-Agent's own class.
+  std::unique_ptr<WebBotAuthService> off = NewService(false);
+  EXPECT_EQ(kDaemonHtmlAgentClassUnknown,
+            AgentClass(Classify(*off, stranger_, "stranger")));
+}
+
+// Anyone can attach signature headers, so acceptance grants nothing that
+// needs a proven identity: no verified count, no per-signer slot, no
+// registered name, no WebBotAuthBotDetection, whatever the registry says
+// about the keyid.
+TEST_F(WebBotAuthServiceUnknownSignerTest, OptionOnGrantsNoProvenIdentity) {
+  std::unique_ptr<WebBotAuthService> on = NewService(true);
+  const WbaOutcome a = Classify(*on, stranger_, "stranger", kStrangerAgent);
+  ASSERT_EQ(Verdict::kUnknownSigner, a.verdict);
+  EXPECT_TRUE(on->registry().HasKeyid("stranger"));
+  EXPECT_TRUE(a.bot_name.empty());
+  EXPECT_EQ(StringPiece::npos, WebBotAuthService::Label(a).find(
+                                   WebBotAuthService::kVerifiedBotSuffix));
+  EXPECT_FALSE(WebBotAuthService::SignatureVerified(a.verdict));
+  EXPECT_NE(DaemonHtmlAgentSignature::kVerified,
+            WebBotAuthService::AgentSignature(true, &a.verdict));
+  EXPECT_NE(kDaemonHtmlAgentClassSigned, AgentClass(a));
+  on->Record(a);
+  EXPECT_EQ(0u, store_->verified_total);
+  EXPECT_EQ(0u, store_->other_verified_bots);
+  for (const auto& slot : store_->signers) EXPECT_EQ(0u, slot.kid_hash);
+  EXPECT_EQ(0, Stat(WebBotAuthService::kVerifiedSignedRequests));
+  EXPECT_EQ(1u, store_->invalid_total);
+  EXPECT_EQ(1u, store_->unknown_signer_total);
+  EXPECT_EQ(1, Stat(WebBotAuthService::kUnknownSignerRequests));
+}
+
+// Counting does not depend on the option: the global count, the statistic
+// and the claimed-host table. A configured directory's missing kid is not
+// counted as an unknown signer.
+TEST_F(WebBotAuthServiceUnknownSignerTest, CountedWithTheOptionOffOrOn) {
+  for (bool accept : {false, true}) {
+    std::unique_ptr<WebBotAuthService> service = NewService(accept);
+    service->Record(Classify(*service, stranger_, "stranger", kStrangerAgent));
+    service->Record(Classify(*service, stranger_, "stranger"));
+    service->Record(Classify(*service, dir_a_, "rotated", kOwnDirectoryAgent));
+    service->Record(Classify(*service, stranger_, "known"));
+  }
+  EXPECT_EQ(4u, store_->unknown_signer_total);
+  EXPECT_EQ(2u, store_->unknown_signer_no_claimed_host);
+  EXPECT_EQ(0u, store_->unknown_signer_other_hosts);
+  EXPECT_EQ(8u, store_->invalid_total);
+  EXPECT_EQ(4, Stat(WebBotAuthService::kUnknownSignerRequests));
+  EXPECT_EQ(2u, store_->claimed_hosts[0].count);
+  EXPECT_EQ("stranger.example",
+            GoogleString(store_->claimed_hosts[0].host,
+                         store_->claimed_hosts[0].host_len));
+  EXPECT_EQ(0u, store_->claimed_hosts[1].host_hash);
+}
+
+// The counter document lists the claimed hosts, named as claims, in the
+// exact document only; the coarse one has the total's tier and no host.
+TEST_F(WebBotAuthServiceUnknownSignerTest, CounterDocumentClaimedHosts) {
+  setenv("PAGESPEED_WEB_BOT_AUTH_COUNTER_TOKEN", "unknown-signer-token", 1);
+  WebBotAuthService::ReadCounterToken();
+  std::unique_ptr<WebBotAuthService> service = NewService(false);
+  service->Record(Classify(*service, stranger_, "stranger", kStrangerAgent));
+  lines_ = {{"Host", kAuthority},
+            {"Signature-Agent", "\"https://user@elsewhere.example/\""}};
+  GoogleString signature_input;
+  GoogleString signature;
+  stranger_.SignWithAgent(kAuthority, "\"https://user@elsewhere.example/\"",
+                          "stranger", kNow - 5, &signature_input, &signature);
+  lines_.emplace_back("Signature-Input", signature_input);
+  lines_.emplace_back("Signature", signature);
+  service->Record(ClassifyLines(*service));
+
+  ResponseHeaders headers;
+  GoogleString exact;
+  ASSERT_TRUE(WebBotAuthService::CounterResponse(
+      "private", "Bearer unknown-signer-token", service->registry(),
+      int64_t{1} << 40, &headers, &exact));
+  EXPECT_NE(GoogleString::npos, exact.find("\"unknown_signer_total\":2"))
+      << exact;
+  EXPECT_NE(GoogleString::npos,
+            exact.find("\"unknown_signer_claimed_hosts\":[{\"claimed_host\":"
+                       "\"stranger.example\",\"count\":1}]"))
+      << exact;
+  EXPECT_NE(GoogleString::npos, exact.find("\"unknown_signer_other_hosts\":1"))
+      << exact;
+  EXPECT_NE(GoogleString::npos,
+            exact.find("\"unknown_signer_no_claimed_host\":0"))
+      << exact;
+  EXPECT_NE(GoogleString::npos, exact.find("\"verified_total\":0")) << exact;
+
+  ResponseHeaders coarse_headers;
+  GoogleString coarse;
+  ASSERT_TRUE(WebBotAuthService::CounterResponse(
+      "public", "", service->registry(), int64_t{1} << 41, &coarse_headers,
+      &coarse));
+  EXPECT_NE(GoogleString::npos,
+            coarse.find("\"unknown_signer_total\":\"1-99\""))
+      << coarse;
+  EXPECT_EQ(GoogleString::npos, coarse.find("claimed_host")) << coarse;
+  EXPECT_EQ(GoogleString::npos, coarse.find("stranger")) << coarse;
 }
 
 }  // namespace

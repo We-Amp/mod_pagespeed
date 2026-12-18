@@ -418,6 +418,8 @@ void SystemServerContext::ChildInit(SystemRewriteDriverFactory* factory) {
     if (factory->SupportsWebBotAuth() && system_options->web_bot_auth()) {
       WebBotAuthServiceConfig config;
       config.telemetry = system_options->web_bot_auth_telemetry();
+      config.accept_unknown_signers =
+          system_options->web_bot_auth_accept_unknown_signers();
       config.verified_bots = system_options->web_bot_auth_verified_bots();
       config.key_directory_file =
           system_options->web_bot_auth_key_directory_file();

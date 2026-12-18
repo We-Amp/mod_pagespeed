@@ -240,10 +240,58 @@ TEST_F(WebBotAuthCounterStoreTest, SlotClaimAndOverflow) {
   CloseWebBotAuthCounter(stats);
 }
 
+// The claimed-host table of unknown signers is fixed in size: kMaxClaimedHosts
+// hosts, then everything else in unknown_signer_other_hosts; no
+// Signature-Agent and an uncountable one have their own buckets.
+TEST_F(WebBotAuthCounterStoreTest, ClaimedHostTableCapAndOverflow) {
+  WebBotAuthCounterStats* stats = OpenOrCreateWebBotAuthCounter(path_);
+  ASSERT_NE(stats, nullptr);
+  const int kHosts = static_cast<int>(WebBotAuthCounterStats::kMaxClaimedHosts);
+  for (int rep = 0; rep < 2; ++rep) {
+    for (int i = 0; i < kHosts; ++i) {
+      RecordWebBotAuthUnknownSigner(
+          stats, "agent-" + std::to_string(i) + ".example", true);
+    }
+  }
+  int used = 0;
+  for (const auto& slot : stats->claimed_hosts) {
+    ASSERT_NE(slot.host_hash, 0u);
+    ++used;
+    EXPECT_EQ(slot.count, 2u);
+    const std::string host(slot.host, slot.host_len);
+    EXPECT_EQ(slot.host_hash, HashWebBotAuthKeyid(host));
+  }
+  EXPECT_EQ(used, kHosts);
+  EXPECT_EQ(std::string(stats->claimed_hosts[0].host,
+                        stats->claimed_hosts[0].host_len),
+            "agent-0.example");
+  EXPECT_EQ(stats->unknown_signer_other_hosts, 0u);
+
+  RecordWebBotAuthUnknownSigner(stats, "one-more.example", true);
+  RecordWebBotAuthUnknownSigner(stats, "and-another.example", true);
+  // Counted where it was claimed, not in the overflow.
+  RecordWebBotAuthUnknownSigner(stats, "agent-3.example", true);
+  RecordWebBotAuthUnknownSigner(stats, "", true);
+  RecordWebBotAuthUnknownSigner(stats, "", false);
+  RecordWebBotAuthUnknownSigner(
+      stats, std::string(WebBotAuthCounterStats::kClaimedHostBytes + 1, 'a'),
+      true);
+  EXPECT_EQ(stats->unknown_signer_other_hosts, 4u);
+  EXPECT_EQ(stats->unknown_signer_no_claimed_host, 1u);
+  EXPECT_EQ(stats->claimed_hosts[3].count, 3u);
+  EXPECT_EQ(stats->unknown_signer_total, static_cast<uint64_t>(2 * kHosts + 6));
+  // Nothing here is a verified count.
+  EXPECT_EQ(stats->verified_total, 0u);
+  EXPECT_EQ(stats->other_verified_bots, 0u);
+  for (const auto& slot : stats->signers) EXPECT_EQ(slot.kid_hash, 0u);
+  CloseWebBotAuthCounter(stats);
+}
+
 TEST_F(WebBotAuthCounterStoreTest, NullStatsNoCrash) {
   RecordWebBotAuthSigned(nullptr, true);
   RecordWebBotAuthOtherSignature(nullptr);
   RecordWebBotAuthVerifiedSigner(nullptr, "kid", 100);
+  RecordWebBotAuthUnknownSigner(nullptr, "agent.example", true);
   CloseWebBotAuthCounter(nullptr);
   SUCCEED();
 }

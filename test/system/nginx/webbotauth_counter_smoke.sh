@@ -18,6 +18,10 @@
 #   * mode private, valid token  -> EXACT doc (200, no-store, since present)
 #   * HEAD                        -> headers only, no body
 #   * non-GET/HEAD method         -> not served (404, normal handling)
+#   * a signer no key source knows -> counted in unknown_signer_total, and
+#                                   its claimed Signature-Agent host listed
+#                                   under unknown_signer_claimed_hosts in the
+#                                   EXACT doc only
 #
 # Unlike 2.0's worker-less t/105, mod_pagespeed 1.15's nginx module IS the
 # counter writer, so this smoke ALSO sends a real verified signed request first
@@ -61,6 +65,15 @@ echo "ok" > "$BASE/www/wba-probe"
   --path=/wba-probe > "$BASE/valid.txt"
 V_SIGINPUT=$(sed -n 's/^SIGINPUT=//p' "$BASE/valid.txt")
 V_SIG=$(sed -n 's/^SIG=//p' "$BASE/valid.txt")
+# A signature whose kid no key source holds, claiming a host by Signature-Agent.
+STRANGER_AGENT='"https://Stranger.Example/.well-known/http-message-signatures-directory"'
+NOW=$(date +%s)
+"$TOOL" --emit=headers --kid=stranger-kid --authority=localhost \
+  --components=@authority,signature-agent \
+  --field=signature-agent="$STRANGER_AGENT" \
+  --created="$NOW" --expires=$((NOW + 300)) --tag=web-bot-auth > "$BASE/stranger.txt"
+X_SIGINPUT=$(sed -n 's/^SIGINPUT=//p' "$BASE/stranger.txt")
+X_SIG=$(sed -n 's/^SIG=//p' "$BASE/stranger.txt")
 
 cat > "$BASE/nginx.conf" <<CONF
 load_module $MOD;
@@ -145,6 +158,12 @@ dump() {
 curl -s -o /dev/null -H "Host: localhost" -H "User-Agent: TestBot/1.0" \
   -H "Signature-Input: $V_SIGINPUT" -H "Signature: $V_SIG" \
   "http://127.0.0.1:$PORT_PUB/wba-probe"
+# And one from a signer no key source knows (counted whatever
+# WebBotAuthAcceptUnknownSigners says; it is off here).
+curl -s -o /dev/null -H "Host: localhost" -H "User-Agent: StrangerBot/1.0" \
+  -H "Signature-Agent: $STRANGER_AGENT" \
+  -H "Signature-Input: $X_SIGINPUT" -H "Signature: $X_SIG" \
+  "http://127.0.0.1:$PORT_PUB/wba-probe"
 
 # --- Mode gating + hardening -------------------------------------------------
 check "off-404          " "404" "$(code http://127.0.0.1:$PORT$CTR)"
@@ -177,6 +196,15 @@ echo "$pub_exact" | grep -q '\\u003cscript\\u003ebot' \
   && check "exact-name-escaped" "y" "y" || check "exact-name-escaped" "y" "n"
 echo "$pub_exact" | grep -q '<script>' \
   && check "exact-no-raw-html" "y" "n" || check "exact-no-raw-html" "y" "y"
+# The unknown signer: counted, with its claimed host, in the exact doc only.
+echo "$pub_exact" | grep -Eq '"unknown_signer_total":[1-9]' \
+  && check "exact-unknown>=1  " "y" "y" || check "exact-unknown>=1  " "y" "n"
+echo "$pub_exact" | grep -q '"unknown_signer_claimed_hosts":\[{"claimed_host":"stranger.example","count":1}\]' \
+  && check "exact-claimed-host" "y" "y" || check "exact-claimed-host" "y" "n"
+echo "$pub_coarse" | grep -q '"unknown_signer_total":"1-99"' \
+  && check "coarse-unknown    " "y" "y" || check "coarse-unknown    " "y" "n"
+echo "$pub_coarse" | grep -Eq 'claimed_host|stranger' \
+  && check "coarse-no-hosts   " "y" "n" || check "coarse-no-hosts   " "y" "y"
 
 # Wrong token on the public server -> falls back to the coarse doc, not exact.
 pub_wrong=$(dump "http://127.0.0.1:$PORT_PUB$CTR" -H "Authorization: Bearer nope")

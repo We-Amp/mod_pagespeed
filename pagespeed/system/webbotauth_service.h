@@ -13,6 +13,13 @@
 // once per client request. The verdict is observe-only: it never grants or
 // refuses anything.
 //
+// Only kSignedAgent and kVerifiedBot are proven identities
+// (SignatureVerified()). With WebBotAuthAcceptUnknownSigners on, a signer no
+// configured key source knows is kUnknownSigner, labelled "unverified", and
+// served like an agent whose User-Agent names it (agent class 3); anyone can
+// attach signature headers, so nothing that needs a proven identity may
+// accept it.
+//
 // A server context builds one service at child init, and only when its
 // factory SupportsWebBotAuth() and WebBotAuth is on.
 
@@ -86,6 +93,17 @@ struct WbaOutcome {
   // Signature material with no web-bot-auth member: classified as kHuman
   // and counted separately.
   bool other_signature = false;
+  // Complete, current signature material whose keyid names no key in any
+  // configured key source, and whose Signature-Agent does not name one of
+  // the configured key directories. Set whatever
+  // WebBotAuthAcceptUnknownSigners says (the verdict is kUnknownSigner with
+  // it on, kUnknown with it off), so these requests are always counted.
+  bool unknown_signer = false;
+  // For an unknown signer: the host its Signature-Agent claims
+  // (webbotauth::ClaimedSignatureAgentHost), empty without one; and whether
+  // the field named a host that can be counted. Never proven.
+  GoogleString claimed_host;
+  bool claimed_host_ok = true;
   // Time spent verifying, in microseconds; zero when nothing was verified.
   uint64_t verify_us = 0;
   // Why the verdict is what it is: "no-signature", "no-authority" and
@@ -124,6 +142,8 @@ class LazyFileKeyDirectory : public KeyDirectoryProvider {
 // The WebBotAuth* settings the service reads.
 struct WebBotAuthServiceConfig {
   bool telemetry = false;
+  // WebBotAuthAcceptUnknownSigners.
+  bool accept_unknown_signers = false;
   GoogleString verified_bots;
   GoogleString key_directory_file;
   // One or more fetched key directories (webbotauth::ParseKeyDirectoryList).
@@ -139,6 +159,7 @@ class WebBotAuthService {
   // Statistics written when WebBotAuthTelemetry is on.
   static const char kVerifiedSignedRequests[];
   static const char kOtherSignatureRequests[];
+  static const char kUnknownSignerRequests[];
   // Appended to a verified bot's name in its label (see Label()).
   static const char kVerifiedBotSuffix[];
 
@@ -193,9 +214,17 @@ class WebBotAuthService {
   // for a verified bot.
   static GoogleString Label(const webbotauth::WbaOutcome& outcome);
 
+  // True only for a signature verified with a key a configured source holds
+  // (kSignedAgent, kVerifiedBot). The one test for anything that needs a
+  // proven identity, such as WebBotAuthBotDetection.
+  static bool SignatureVerified(webbotauth::Verdict verdict);
+
   // What a verdict means for the request's agent class
   // (daemon_html_agent_class.h): none when Web Bot Auth is off, not ready
-  // when it is on and there is no verdict for the request yet.
+  // when it is on and there is no verdict for the request yet, or the keys
+  // of the directory its Signature-Agent names are not cached yet; verified
+  // only for SignatureVerified(); unverified (class 3) for an accepted
+  // unknown signer.
   static DaemonHtmlAgentSignature AgentSignature(
       bool enabled, const webbotauth::Verdict* verdict);
 
@@ -232,7 +261,16 @@ class WebBotAuthService {
   // The source names of the fetched key directories, fixed for the life of
   // the service.
   const std::vector<GoogleString> fetched_sources_;
+  // The hosts of the fetched key directories' URLs and their source names,
+  // lower-cased: a Signature-Agent naming one of them is ours, not an
+  // unknown signer.
+  std::vector<GoogleString> directory_hosts_;
   webbotauth::VerifiedBotRegistry registry_;
+
+  // Classify()'s answer for complete signature material whose keyid no key
+  // source holds.
+  void ClassifyKeyNotHeld(const webbotauth::HeaderView& headers,
+                          webbotauth::WbaOutcome* outcome) const;
 };
 
 }  // namespace net_instaweb

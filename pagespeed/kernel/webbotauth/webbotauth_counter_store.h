@@ -40,12 +40,22 @@ namespace webbotauth {
 // case under a misconfiguration is cosmetic double-counting, never a torn read.
 struct WebBotAuthCounterStats {
   static constexpr uint32_t kMagic = 0x57424143;  // 'W''B''A''C'
-  static constexpr uint32_t kVersion = 1;
-  static constexpr size_t kFileSize = 512;
+  // Version 2 added the unknown-signer counts; a version 1 file is replaced
+  // by a fresh one (see OpenOrCreateWebBotAuthCounter).
+  static constexpr uint32_t kVersion = 2;
+  static constexpr size_t kFileSize = 4096;
 
   // Maximum number of distinct verified signer identities tracked by keyid; the
   // (N+1)-th and beyond fall into other_verified_bots.
   static constexpr size_t kMaxCountedBots = 8;
+
+  // Maximum number of distinct claimed Signature-Agent hosts tracked for
+  // unknown signers; the (N+1)-th and beyond fall into
+  // unknown_signer_other_hosts. The requester chooses the host, so the table
+  // is fixed in size.
+  static constexpr size_t kMaxClaimedHosts = 32;
+  // The longest claimed host a slot holds (webbotauth::kMaxClaimedHostLength).
+  static constexpr size_t kClaimedHostBytes = 64;
 
   uint32_t magic;
   uint32_t version;
@@ -82,6 +92,29 @@ struct WebBotAuthCounterStats {
   uint64_t verify_latency_lt1ms;
   uint64_t verify_latency_lt10ms;
   uint64_t verify_latency_ge10ms;
+
+  // Requests whose signature material was complete but whose keyid names no
+  // key in any configured key source (the service's unknown-signer outcome),
+  // with the host each one's Signature-Agent claims. These requests are also
+  // in invalid_total. A claimed host is the requester's word, never proven.
+  uint64_t unknown_signer_total;
+  // Unknown-signer requests without a Signature-Agent field.
+  uint64_t unknown_signer_no_claimed_host;
+  // Unknown-signer requests whose claimed host did not fit in the slots, or
+  // that named no host this table can hold (see ClaimedSignatureAgentHost).
+  uint64_t unknown_signer_other_hosts;
+  // One per claimed host: the FNV-1a-64 of the host (see
+  // HashWebBotAuthKeyid), its count, and the host bytes. host_hash == 0 means
+  // the slot is empty. The claiming writer copies the host and then
+  // publishes host_len (release); a reader that sees host_len == 0 skips the
+  // slot.
+  struct ClaimedHostSlot {
+    uint64_t host_hash;
+    uint64_t count;
+    uint64_t host_len;
+    char host[kClaimedHostBytes];
+  };
+  ClaimedHostSlot claimed_hosts[kMaxClaimedHosts];
 
   // Days since the Unix epoch when this counting file was first created fresh
   // ("since" date). Minted in the create-fresh path only; PRESERVED across
@@ -156,6 +189,17 @@ void RecordWebBotAuthOtherSignature(WebBotAuthCounterStats* stats);
 void RecordWebBotAuthVerifiedSigner(WebBotAuthCounterStats* stats,
                                     std::string_view keyid,
                                     uint64_t latency_us);
+
+// Atomically record one request with the unknown-signer outcome, under the
+// host its Signature-Agent claims: `claimed_host` is that host as
+// ClaimedSignatureAgentHost returns it, empty when the request has no
+// Signature-Agent, and `host_ok` false when the field named no host the
+// table holds. Finds-or-claims the host's slot lock-free; when every slot is
+// taken by other hosts, or !host_ok, counts unknown_signer_other_hosts.
+// stats == nullptr is a no-op. Callers also count the request as invalid
+// (RecordWebBotAuthSigned(stats, false)).
+void RecordWebBotAuthUnknownSigner(WebBotAuthCounterStats* stats,
+                                   std::string_view claimed_host, bool host_ok);
 
 }  // namespace webbotauth
 }  // namespace net_instaweb

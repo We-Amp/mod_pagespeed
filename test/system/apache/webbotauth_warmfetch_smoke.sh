@@ -17,6 +17,9 @@
 #      cached keys and requests keep verifying.
 #   4. OFF: with an allow_* token in FetchHttps nothing is fetched, the
 #      startup line says why, and a signed request stays "unknown".
+#   5. UNKNOWN SIGNERS: with WebBotAuthAcceptUnknownSigners on, a keyid no
+#      directory has reads "unverified" (scenario 1 shows "unknown" with it
+#      off), and the directories' own keys still verify.
 #
 # Key-directory fetches only go to public addresses and always verify the
 # certificate and host name, so the directories are HTTPS stubs on
@@ -173,7 +176,7 @@ start_stub() {  # $1 = address, $2 = JWKS file, $3 = request log
   echo "stub on $1 did not come up"; return 1
 }
 
-render_conf() {  # $1 = FetchHttps value
+render_conf() {  # $1 = FetchHttps value, $2 = an extra directive (optional)
   rm -rf "$BASE/cache"
   mkdir -p "$BASE/cache"
   chown -R "$RUN_USER" "$BASE/cache"
@@ -218,6 +221,7 @@ ModPagespeedWebBotAuthKeyDirectoryUrl "$STUB_ORIGIN$DIR_PATH, $STUB2_ORIGIN$DIR_
 ModPagespeedWebBotAuthKeyDirectoryAllowlist "$STUB_ORIGIN,$STUB2_ORIGIN"
 ModPagespeedWebBotAuthVerifiedBots "a-key@$STUB_ADDR=BotA,$TP_B=BotB"
 ModPagespeedWebBotAuthKeyDirectoryRefreshSec 600
+${2:-}
 
 Header always set X-Verified-Bot "%{X_VERIFIED_BOT}e" env=X_VERIFIED_BOT
 CONF
@@ -326,6 +330,14 @@ else
   echo "FAIL  no startup line naming the option"
   fail=1
 fi
+stop_httpd
+
+echo "=== Scenario 5: UNKNOWN SIGNERS ACCEPTED ==="
+render_conf enable "ModPagespeedWebBotAuthAcceptUnknownSigners on"
+start_httpd
+wait_warm || true
+expect_verdict "directory A's key, unchanged" a_key "BotA, ed25519-verified"
+expect_verdict "a keyid no directory has" b_kid "unverified"
 stop_httpd
 
 [ "$fail" -eq 0 ] && echo "WEBBOTAUTH APACHE WARM-FETCH SMOKE: PASS"

@@ -39,6 +39,10 @@ const char WebBotAuthService::kVerifiedSignedRequests[] =
 // opt-in counter's invalid bucket.
 const char WebBotAuthService::kOtherSignatureRequests[] =
     "web_bot_auth_other_signature_requests";
+// Requests with the unknown-signer outcome (see WbaOutcome::unknown_signer),
+// whatever WebBotAuthAcceptUnknownSigners says.
+const char WebBotAuthService::kUnknownSignerRequests[] =
+    "web_bot_auth_unknown_signer";
 const char WebBotAuthService::kVerifiedBotSuffix[] = ", ed25519-verified";
 const char WebBotAuthService::kCounterPath[] =
     "/.well-known/webbotauth-counter";
@@ -207,12 +211,18 @@ std::string BuildCounterDoc(bool exact,
       g_counter_store.load(std::memory_order_acquire);
 
   uint64_t verified = 0, invalid = 0, other = 0, other_bots = 0, since_day = 0;
+  uint64_t unknown = 0, unknown_no_host = 0, unknown_other_hosts = 0;
   uint8_t boot[16] = {0};
   struct Sig {
     uint64_t hash;
     uint64_t count;
   };
   std::vector<Sig> sigs;
+  struct ClaimedHost {
+    std::string host;
+    uint64_t count;
+  };
+  std::vector<ClaimedHost> claimed_hosts;
   if (s != nullptr) {
     verified = CounterLoad(s->verified_total);
     invalid = CounterLoad(s->invalid_total);
@@ -223,6 +233,20 @@ std::string BuildCounterDoc(bool exact,
     for (auto& slot : s->signers) {
       uint64_t h = CounterLoad(slot.kid_hash);
       if (h != 0) sigs.push_back({h, CounterLoad(slot.count)});
+    }
+    unknown = CounterLoad(s->unknown_signer_total);
+    unknown_no_host = CounterLoad(s->unknown_signer_no_claimed_host);
+    unknown_other_hosts = CounterLoad(s->unknown_signer_other_hosts);
+    for (auto& slot : s->claimed_hosts) {
+      // A slot whose writer has not published the host yet is skipped.
+      const uint64_t len = std::atomic_ref<uint64_t>(slot.host_len)
+                               .load(std::memory_order_acquire);
+      if (len == 0 ||
+          len > webbotauth::WebBotAuthCounterStats::kClaimedHostBytes) {
+        continue;
+      }
+      claimed_hosts.push_back(
+          {std::string(slot.host, len), CounterLoad(slot.count)});
     }
   }
 
@@ -310,6 +334,29 @@ std::string BuildCounterDoc(bool exact,
   }
   doc += "]";
   count_field("other_verified_bots", other_bots);
+  // Signers no configured key source knows. Appended after the fields the
+  // document has always had. The hosts are what each request's
+  // Signature-Agent claims, unproven and chosen by the requester, so they
+  // are in the exact document only.
+  count_field("unknown_signer_total", unknown);
+  if (exact) {
+    count_field("unknown_signer_no_claimed_host", unknown_no_host);
+    sep();
+    doc += "\"unknown_signer_claimed_hosts\":[";
+    bool first_host = true;
+    for (const ClaimedHost& claimed : claimed_hosts) {
+      if (!first_host) doc += ",";
+      first_host = false;
+      doc += "{\"claimed_host\":\"";
+      doc += CounterJsonEscape(
+          claimed.host, webbotauth::WebBotAuthCounterStats::kClaimedHostBytes);
+      doc += "\",\"count\":";
+      doc += std::to_string(claimed.count);
+      doc += "}";
+    }
+    doc += "]";
+    count_field("unknown_signer_other_hosts", unknown_other_hosts);
+  }
   doc += "}";
   return doc;
 }
@@ -387,6 +434,18 @@ WebBotAuthService::WebBotAuthService(const WebBotAuthServiceConfig& config,
       fetched_sources_(FetchedKeySources(config.key_directory_url,
                                          config.key_directory_allowlist,
                                          config.directory_host)) {
+  // The configured directories' hosts: their source names, and, when a
+  // directory host renames a single directory, its URL's host too.
+  for (const std::vector<GoogleString>& names :
+       {fetched_sources_,
+        FetchedKeySources(config.key_directory_url,
+                          config.key_directory_allowlist, "")}) {
+    for (const GoogleString& name : names) {
+      GoogleString host = name;
+      LowerString(&host);
+      directory_hosts_.push_back(std::move(host));
+    }
+  }
   // With more than one key source a name is applied only to the key or the
   // source its entry is bound to (see ClassifyVerified). The configuration is
   // fixed for the life of the service, so this is parsed once.
@@ -403,6 +462,7 @@ WebBotAuthService::~WebBotAuthService() = default;
 void WebBotAuthService::InitStats(Statistics* statistics) {
   statistics->AddVariable(kVerifiedSignedRequests);
   statistics->AddVariable(kOtherSignatureRequests);
+  statistics->AddVariable(kUnknownSignerRequests);
 }
 
 void WebBotAuthService::SetCounterStore(
@@ -551,13 +611,50 @@ webbotauth::WbaOutcome WebBotAuthService::Classify(
   // path in the verifier cannot miscount (see the classifier.h note).
   outcome.other_signature = result.verdict == Verdict::kHuman &&
                             outcome.reason == "no-web-bot-auth-signature";
+  if (result.key_not_held) {
+    ClassifyKeyNotHeld(headers, &outcome);
+  }
   return outcome;
+}
+
+void WebBotAuthService::ClassifyKeyNotHeld(
+    const webbotauth::HeaderView& headers,
+    webbotauth::WbaOutcome* outcome) const {
+  using webbotauth::Verdict;
+  // No key source holds the keyid; nothing is fetched to find it. The
+  // Signature-Agent host is only a claim: it never selects a key source.
+  std::vector<StringPiece> agents;
+  headers.Collect("Signature-Agent", &agents);
+  GoogleString host;
+  bool host_ok = true;
+  if (!agents.empty()) {
+    host_ok = webbotauth::ClaimedSignatureAgentHost(agents.front(), &host);
+    if (!host_ok) host.clear();
+  }
+  if (host_ok && !host.empty()) {
+    for (const GoogleString& directory_host : directory_hosts_) {
+      if (host == directory_host) {
+        // One of our own directories, whose keys are not cached (yet): the
+        // warmers will have them. Neither an unknown signer nor accepted.
+        if (config_.accept_unknown_signers) {
+          outcome->verdict = Verdict::kKeyNotReady;
+        }
+        return;
+      }
+    }
+  }
+  outcome->unknown_signer = true;
+  outcome->claimed_host = std::move(host);
+  outcome->claimed_host_ok = host_ok;
+  if (config_.accept_unknown_signers) {
+    outcome->verdict = Verdict::kUnknownSigner;
+    outcome->reason = "signed-unknown-signer";
+  }
 }
 
 void WebBotAuthService::Record(const webbotauth::WbaOutcome& outcome) const {
   using webbotauth::Verdict;
-  const bool verified = outcome.verdict == Verdict::kSignedAgent ||
-                        outcome.verdict == Verdict::kVerifiedBot;
+  const bool verified = SignatureVerified(outcome.verdict);
   // The opt-in counter counts whenever Web Bot Auth is on, whatever
   // WebBotAuthTelemetry and the counter's publication mode say. It counts
   // every verified keyid, keyed on the classifier's counter key, so a count
@@ -571,9 +668,18 @@ void WebBotAuthService::Record(const webbotauth::WbaOutcome& outcome) const {
           std::string_view(outcome.counter_key.data(),
                            outcome.counter_key.size()),
           outcome.verify_us);
-    } else if (outcome.verdict == Verdict::kUnknown) {
-      // Signature material that failed closed: the invalid bucket.
+    } else if (outcome.verdict != Verdict::kHuman) {
+      // Signature material that did not verify: the invalid bucket. An
+      // unknown signer is counted there too, accepted or not, and also on
+      // its own under the host it claims.
       webbotauth::RecordWebBotAuthSigned(store, false);
+      if (outcome.unknown_signer) {
+        webbotauth::RecordWebBotAuthUnknownSigner(
+            store,
+            std::string_view(outcome.claimed_host.data(),
+                             outcome.claimed_host.size()),
+            outcome.claimed_host_ok);
+      }
     } else if (outcome.other_signature) {
       webbotauth::RecordWebBotAuthOtherSignature(store);
     }
@@ -585,6 +691,8 @@ void WebBotAuthService::Record(const webbotauth::WbaOutcome& outcome) const {
       name = kVerifiedSignedRequests;
     } else if (outcome.other_signature) {
       name = kOtherSignatureRequests;
+    } else if (outcome.unknown_signer) {
+      name = kUnknownSignerRequests;
     }
     if (name != nullptr) {
       Variable* v = statistics_->GetVariable(name);
@@ -602,6 +710,11 @@ GoogleString WebBotAuthService::Label(const webbotauth::WbaOutcome& outcome) {
   return webbotauth::VerdictToken(outcome.verdict);
 }
 
+bool WebBotAuthService::SignatureVerified(webbotauth::Verdict verdict) {
+  return verdict == webbotauth::Verdict::kSignedAgent ||
+         verdict == webbotauth::Verdict::kVerifiedBot;
+}
+
 DaemonHtmlAgentSignature WebBotAuthService::AgentSignature(
     bool enabled, const webbotauth::Verdict* verdict) {
   if (!enabled) return DaemonHtmlAgentSignature::kNone;
@@ -612,6 +725,13 @@ DaemonHtmlAgentSignature WebBotAuthService::AgentSignature(
       return DaemonHtmlAgentSignature::kVerified;
     case webbotauth::Verdict::kUnknown:
       return DaemonHtmlAgentSignature::kFailed;
+    case webbotauth::Verdict::kUnknownSigner:
+      // Served like a known agent by claim (class 3), never as verified.
+      return DaemonHtmlAgentSignature::kUnverified;
+    case webbotauth::Verdict::kKeyNotReady:
+      // A configured directory whose keys are not cached yet: as if the
+      // verifier had no verdict.
+      return DaemonHtmlAgentSignature::kNotReady;
     case webbotauth::Verdict::kHuman:
       break;
   }

@@ -60,6 +60,28 @@ void WbaTestSigner::Sign(StringPiece authority, StringPiece keyid,
              ";keyid=\"", keyid, "\";alg=\"ed25519\";tag=\"web-bot-auth\"");
   const GoogleString base = StrCat("\"@authority\": ", authority,
                                    "\n\"@signature-params\": ", params);
+  SignBase(base, params, signature_input, signature);
+}
+
+void WbaTestSigner::SignWithAgent(StringPiece authority,
+                                  StringPiece signature_agent,
+                                  StringPiece keyid, int64_t created_unix_sec,
+                                  GoogleString* signature_input,
+                                  GoogleString* signature) const {
+  const GoogleString params =
+      StrCat("(\"@authority\" \"signature-agent\");created=",
+             Integer64ToString(created_unix_sec),
+             ";expires=", Integer64ToString(created_unix_sec + 300),
+             ";keyid=\"", keyid, "\";alg=\"ed25519\";tag=\"web-bot-auth\"");
+  const GoogleString base = StrCat("\"@authority\": ", authority,
+                                   "\n\"signature-agent\": ", signature_agent,
+                                   "\n\"@signature-params\": ", params);
+  SignBase(base, params, signature_input, signature);
+}
+
+void WbaTestSigner::SignBase(StringPiece base, StringPiece params,
+                             GoogleString* signature_input,
+                             GoogleString* signature) const {
   unsigned char sig[64];
   ed25519_sign(sig, reinterpret_cast<const unsigned char*>(base.data()),
                base.size(),

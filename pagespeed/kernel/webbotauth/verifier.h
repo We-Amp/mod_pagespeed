@@ -61,6 +61,12 @@ struct VerifyResult {
   // populated when the signature verified.
   GoogleString counter_key;
   GoogleString reason;  // diagnostic only; NEVER a trust assertion
+  // True only for a kUnknown "key-not-found" result whose signature material
+  // was otherwise complete: it parsed, passed the profile and freshness
+  // checks, every covered component was present and the signature has the
+  // Ed25519 length. The key simply is not one the provider holds. Nothing
+  // was verified, so this says nothing about who signed.
+  bool key_not_held = false;
 };
 
 // The single entry point. `provider` resolves keys (injectable; the test uses a

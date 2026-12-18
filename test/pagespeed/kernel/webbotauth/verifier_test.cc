@@ -602,6 +602,83 @@ TEST_F(VerifierTest, KeyNotFoundIsUnknown) {
   EXPECT_EQ(Verdict::kUnknown, r.verdict) << "reason=" << r.reason;
 }
 
+// key_not_held marks only complete signature material whose keyid the
+// provider does not hold: the verdict and reason stay "unknown" /
+// "key-not-found", and every other failure leaves it false.
+TEST_F(VerifierTest, KeyNotHeldOnlyForCompleteMaterial) {
+  VerifiedBotRegistry registry;
+  FakeKeyDirectoryProvider other_key(kTestHost, "some-other-key", pub_);
+  {
+    RequestView req;
+    GoogleString si, s;
+    BuildScannerShapedRequest(now_, &req, &si, &s);
+    VerifyResult r = VerifyAndClassify(req, &other_key, registry, now_);
+    EXPECT_EQ(Verdict::kUnknown, r.verdict);
+    EXPECT_EQ("key-not-found", r.reason);
+    EXPECT_TRUE(r.key_not_held);
+    EXPECT_TRUE(r.bot_name.empty());
+  }
+  {
+    // A covered field that never arrived, key not held either.
+    RequestView req;
+    GoogleString si, s;
+    BuildScannerShapedRequest(now_, &req, &si, &s);
+    req.fields.clear();
+    VerifyResult r = VerifyAndClassify(req, &other_key, registry, now_);
+    EXPECT_EQ(Verdict::kUnknown, r.verdict);
+    EXPECT_FALSE(r.key_not_held);
+  }
+  {
+    // Expired, key not held.
+    RequestView req;
+    GoogleString si, s;
+    BuildSignedRequest(now_ - 36000, &req, &si, &s);
+    VerifyResult r = VerifyAndClassify(req, &other_key, registry, now_);
+    EXPECT_EQ("stale-or-future-signature", r.reason);
+    EXPECT_FALSE(r.key_not_held);
+  }
+  {
+    // Malformed Signature-Input.
+    RequestView req;
+    req.method = "GET";
+    req.authority = kAuthority;
+    req.path = "/";
+    req.directory_host = kTestHost;
+    req.signature_input = "sig1=((((";
+    req.signature = "sig1=:!!!!:";
+    VerifyResult r = VerifyAndClassify(req, &other_key, registry, now_);
+    EXPECT_EQ(Verdict::kUnknown, r.verdict);
+    EXPECT_FALSE(r.key_not_held);
+  }
+  {
+    // A signature that fails against a key the provider DOES hold.
+    RequestView req;
+    GoogleString si, s;
+    BuildSignedRequest(now_, &req, &si, &s);
+    GoogleString b64 = s.substr(s.find(':') + 1);
+    b64.resize(b64.size() - 1);
+    GoogleString raw;
+    ASSERT_TRUE(Base64Decode(b64, &raw));
+    raw[10] = static_cast<char>(raw[10] ^ 0x01);
+    const GoogleString tampered = StrCat("sig1=:", Base64Encode(raw), ":");
+    req.signature = tampered;
+    FakeKeyDirectoryProvider held(kTestHost, kTestKeyId, pub_);
+    VerifyResult r = VerifyAndClassify(req, &held, registry, now_);
+    EXPECT_EQ("signature-verify-failed", r.reason);
+    EXPECT_FALSE(r.key_not_held);
+  }
+  {
+    // A provider that could not answer is not "not held".
+    RequestView req;
+    GoogleString si, s;
+    BuildSignedRequest(now_, &req, &si, &s);
+    req.directory_host = "elsewhere.example";
+    VerifyResult r = VerifyAndClassify(req, &other_key, registry, now_);
+    EXPECT_EQ("key-lookup-error", r.reason);
+    EXPECT_FALSE(r.key_not_held);
+  }
+}
+
 // A directory with two keys and no `kid` members: a request signed by either
 // key with keyid = that key's RFC 7638 thumbprint verifies, and the thumbprint
 // works as a verified-bot registry key. A keyid that matches no thumbprint and

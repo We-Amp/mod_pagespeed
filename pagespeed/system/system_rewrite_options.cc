@@ -43,6 +43,7 @@ const int64 kDefaultRedisTTLSec = -1;
 const char kWebBotAuth[] = "WebBotAuth";
 const char kWebBotAuthTelemetry[] = "WebBotAuthTelemetry";
 const char kWebBotAuthBotDetection[] = "WebBotAuthBotDetection";
+const char kWebBotAuthAcceptUnknownSigners[] = "WebBotAuthAcceptUnknownSigners";
 const char kWebBotAuthPublicCounter[] = "WebBotAuthPublicCounter";
 const char kWebBotAuthDirectoryHost[] = "WebBotAuthDirectoryHost";
 const char kWebBotAuthVerifiedBots[] = "WebBotAuthVerifiedBots";
@@ -441,8 +442,9 @@ void SystemRewriteOptions::AddProperties() {
       kWebBotAuthTelemetry, kServerScope,
       "Count verified/signed-agent requests in the opt-in "
       "web_bot_auth_verified_signed_requests statistic (and non-web-bot-auth "
-      "signature material in web_bot_auth_other_signature_requests). "
-      "Default off.",
+      "signature material in web_bot_auth_other_signature_requests, and "
+      "signers no configured key source knows in "
+      "web_bot_auth_unknown_signer). Default off.",
       false);
   NotForSignature(system_properties_);
   // The one directive that lets the Web-Bot-Auth verdict change behaviour.
@@ -458,6 +460,24 @@ void SystemRewriteOptions::AddProperties() {
       "the measurement beacons and lazyload for that request; never blocks it. "
       "Requires WebBotAuth. Default off (verdict stays observe-only).",
       false);
+  // Lets an agent that signs with a key no configured source holds be served
+  // as an agent. Kept out of the signature like WebBotAuth itself: it only
+  // widens which requests the HTML cache serve scope considers agents (agent
+  // class 3), and changes nothing PageSpeed produces.
+  AddSystemProperty(
+      false, &SystemRewriteOptions::web_bot_auth_accept_unknown_signers_,
+      "wbaus", kWebBotAuthAcceptUnknownSigners, kServerScope,
+      "Treat a request with complete, current signature material whose key "
+      "id names no key in any configured key source (the key is never "
+      "fetched) as a known agent for serving, like a request whose "
+      "User-Agent names a known agent: $x_verified_bot / X_VERIFIED_BOT reads "
+      "\"unverified\". Anyone can attach signature headers, so this grants "
+      "nothing that needs a proven identity: such a request never counts as "
+      "verified, never gets a WebBotAuthVerifiedBots name and never feeds "
+      "WebBotAuthBotDetection. Unknown signers are counted whether this is on "
+      "or off. Requires WebBotAuth. Default off.",
+      false);
+  NotForSignature(system_properties_);
   // Experimental: opt-in verified-crawl counter mode. One of
   // off (default) | private | public; gates the well-known counter endpoint
   // /.well-known/webbotauth-counter. NON-secret; the gating bearer token is a
@@ -848,6 +868,7 @@ bool SystemRewriteOptions::AllowDomain(const GoogleUrl& url,
 bool SystemRewriteOptions::AnyWebBotAuthOptionSet() const {
   return web_bot_auth_.was_set() || web_bot_auth_telemetry_.was_set() ||
          web_bot_auth_bot_detection_.was_set() ||
+         web_bot_auth_accept_unknown_signers_.was_set() ||
          web_bot_auth_public_counter_.was_set() ||
          web_bot_auth_directory_host_.was_set() ||
          web_bot_auth_verified_bots_.was_set() ||

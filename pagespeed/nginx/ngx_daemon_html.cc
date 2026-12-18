@@ -271,6 +271,10 @@ DaemonHtmlAgentSignature NgxDaemonHtmlAgentSignature(
     parsed = Verdict::kVerifiedBot;
   } else if (*verdict == VerdictToken(Verdict::kUnknown)) {
     parsed = Verdict::kUnknown;
+  } else if (*verdict == VerdictToken(Verdict::kUnknownSigner)) {
+    parsed = Verdict::kUnknownSigner;
+  } else if (*verdict == VerdictToken(Verdict::kKeyNotReady)) {
+    parsed = Verdict::kKeyNotReady;
   }
   return WebBotAuthService::AgentSignature(enabled, &parsed);
 }

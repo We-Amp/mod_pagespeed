@@ -46,6 +46,15 @@ TEST(NgxDaemonHtmlAgentClassTest, TheVerifiersVerdicts) {
   EXPECT_EQ(DaemonHtmlAgentSignature::kNone,
             Read(true, VerdictToken(Verdict::kHuman)));
   EXPECT_EQ(DaemonHtmlAgentSignature::kNotReady, Read(true, nullptr));
+  // WebBotAuthAcceptUnknownSigners: an accepted unknown signer is
+  // unverified, never verified; a configured directory's missing key is not
+  // ready.
+  EXPECT_EQ(DaemonHtmlAgentSignature::kUnverified,
+            Read(true, VerdictToken(Verdict::kUnknownSigner)));
+  EXPECT_EQ(DaemonHtmlAgentSignature::kUnverified, Read(true, "unverified"));
+  EXPECT_EQ(DaemonHtmlAgentSignature::kNotReady,
+            Read(true, VerdictToken(Verdict::kKeyNotReady)));
+  EXPECT_EQ(DaemonHtmlAgentSignature::kNone, Read(false, "unverified"));
   // Off: no verifier, whatever a slot holds.
   EXPECT_EQ(DaemonHtmlAgentSignature::kNone, Read(false, nullptr));
   EXPECT_EQ(DaemonHtmlAgentSignature::kNone,
@@ -82,6 +91,9 @@ TEST(NgxDaemonHtmlAgentClassTest, EverySharedVectorUnderEachVerdict) {
     EXPECT_EQ(kDaemonHtmlAgentClassSigned,
               ClassifyDaemonHtmlAgent(ua, Read(true, "signed-agent"))
                   .agent_class)
+        << v.line;
+    EXPECT_EQ(kDaemonHtmlAgentClassToken,
+              ClassifyDaemonHtmlAgent(ua, Read(true, "unverified")).agent_class)
         << v.line;
   }
 }
@@ -275,6 +287,33 @@ TEST(NgxDaemonHtmlAgentClassTest, TheVerifierRunsFirst) {
             src.find("ngx_array_push(&cmcf->phases[phase].handlers));if(wba_h"));
   EXPECT_NE(GoogleString::npos,
             src.find("ngx_array_push(&cmcf->phases[phase].handlers));if(h=="));
+}
+
+// WebBotAuthBotDetection needs a proven identity: the bot-detection read of
+// the stored verdict is the agent-class read's "verified" answer, which an
+// accepted unknown signer ("unverified") never is.
+TEST(NgxDaemonHtmlAgentClassTest, BotDetectionReadsOnlyAVerifiedSignature) {
+  const GoogleString body =
+      Body(ReadStripped("ngx_webbotauth_handler.cc"),
+           "boolps_webbotauth_signature_verified(ngx_http_request_t*r)");
+  ASSERT_FALSE(body.empty());
+  EXPECT_NE(GoogleString::npos,
+            body.find("returnNgxDaemonHtmlAgentSignature(/*enabled=*/true,&"
+                      "value,kVerifiedBotSuffix)==DaemonHtmlAgentSignature::"
+                      "kVerified;"));
+  EXPECT_NE(DaemonHtmlAgentSignature::kVerified, Read(true, "unverified"));
+  EXPECT_NE(DaemonHtmlAgentSignature::kVerified, Read(true, "key-not-ready"));
+  EXPECT_NE(DaemonHtmlAgentSignature::kVerified, Read(true, "unknown"));
+  EXPECT_EQ(DaemonHtmlAgentSignature::kVerified,
+            Read(true, "Lane Bot, ed25519-verified"));
+  // And the bot detection hook consults nothing else.
+  const GoogleString apply =
+      Body(ReadStripped("ngx_pagespeed.cc"),
+           "voidps_apply_webbotauth_verdict(ngx_http_request_t*r,");
+  ASSERT_FALSE(apply.empty());
+  EXPECT_NE(GoogleString::npos,
+            apply.find("if(ps_webbotauth_signature_verified(r)){driver->"
+                       "SetWebBotAuthVerdict(true);}"));
 }
 
 // The verdict is read from the main request's slot and never computed here.
