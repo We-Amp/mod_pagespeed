@@ -36,6 +36,7 @@
 #include "pagespeed/kernel/base/file_writer.h"
 #include "pagespeed/kernel/base/message_handler.h"
 #include "pagespeed/kernel/base/statistics.h"
+#include "pagespeed/kernel/base/stdio_file_system.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/timer.h"
@@ -503,8 +504,19 @@ void StatisticsLogger::DumpJSON(bool dump_for_graphs,
                                 int64 end_time, int64 granularity_ms,
                                 Writer* writer,
                                 MessageHandler* message_handler) const {
+  // The admin console reads the whole log for its graphs.  A server's
+  // StdioFileSystem times every operation and logs a warning for a slow one,
+  // and reading a large log is expected to take a while: that warning would
+  // land in the message buffer the console then shows.  Read through an
+  // untimed StdioFileSystem instead; the writes and the trim keep the timed
+  // one.
+  StdioFileSystem untimed_file_system;
+  FileSystem* file_system = file_system_;
+  if (dynamic_cast<StdioFileSystem*>(file_system_) != nullptr) {
+    file_system = &untimed_file_system;
+  }
   FileSystem::InputFile* log_file =
-      file_system_->OpenInputFile(logfile_name_.c_str(), message_handler);
+      file_system->OpenInputFile(logfile_name_.c_str(), message_handler);
   if (log_file == nullptr) {
     // If logfile_name_ represents a file that doesn't exist, OpenInputFile
     // logged an error and log_file will be null.  Return an empty json object.
@@ -522,7 +534,7 @@ void StatisticsLogger::DumpJSON(bool dump_for_graphs,
                         &parsed_var_data);
   }
   PrintJSON(list_of_timestamps, parsed_var_data, writer, message_handler);
-  file_system_->Close(log_file, message_handler);
+  file_system->Close(log_file, message_handler);
 }
 
 void StatisticsLogger::ParseDataFromReader(const StringSet& var_titles,
