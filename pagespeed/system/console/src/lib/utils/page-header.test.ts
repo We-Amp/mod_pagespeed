@@ -22,19 +22,19 @@ describe("updatedText", () => {
   });
   it("says a refresh is overdue once the stamp has missed three intervals", () => {
     expect(updatedText(now - 15_000, now, true, 5000)).toBe("updated 15 s ago");
-    expect(updatedText(now - 15_001, now, true, 5000)).toBe("refresh overdue · updated 15 s ago");
-    expect(updatedText(now - 2 * 60_000, now, true, 5000)).toBe("refresh overdue · updated 2 min ago");
+    expect(updatedText(now - 15_001, now, true, 5000)).toBe("not updating · last updated 15 s ago");
+    expect(updatedText(now - 2 * 60_000, now, true, 5000)).toBe("not updating · last updated 2 min ago");
     // A slower page is not overdue at the same age.
     expect(updatedText(now - 60_000, now, true, 30_000)).toBe("updated 1 min ago");
-    expect(updatedText(now - 91_000, now, true, 30_000)).toBe("refresh overdue · updated 1 min ago");
+    expect(updatedText(now - 91_000, now, true, 30_000)).toBe("not updating · last updated 1 min ago");
   });
   it("is never overdue while paused or without an interval", () => {
     expect(updatedText(now - 10 * 60_000, now, false, 5000)).toBe("paused · updated 10 min ago");
     expect(updatedText(now - 10 * 60_000, now, true)).toBe("updated 10 min ago");
   });
   it("admits it has never updated", () => {
-    expect(updatedText(null, now, true)).toBe("updated —");
-    expect(updatedText(null, now, false)).toBe("updated —");
+    expect(updatedText(null, now, true)).toBe("not updated yet");
+    expect(updatedText(null, now, false)).toBe("not updated yet");
   });
 });
 

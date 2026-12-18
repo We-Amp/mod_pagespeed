@@ -23,6 +23,8 @@
   import type { TimeRangeParams } from "$lib/api/types";
   import PageHeader from "$lib/PageHeader.svelte";
   import RefreshNotice from "$lib/RefreshNotice.svelte";
+  import LoadError from "$lib/LoadError.svelte";
+  import { describeLoadError } from "$lib/utils/load-error";
   import TimeSeriesChart from "$lib/TimeSeriesChart.svelte";
   import { bytesRateTicks } from "$lib/utils/chart-summary";
   import ViewSwitch from "$lib/ViewSwitch.svelte";
@@ -110,6 +112,8 @@
   /** The module's gauge names; null while (and when) the reply omits the list. */
   let gaugeNames = $state<string[] | null>(null);
   let logView = $state<GraphsView | null>(null);
+  /** The last history read failed (not "absent"): the charts draw only the live samples. */
+  let logFailure = $state.raw<unknown>(null);
   /** The savings families the latest live sample reports (the history sums the same ones). */
   let liveFamilies = $state<Set<string> | undefined>(undefined);
 
@@ -187,6 +191,7 @@
       try {
         const params = buildParams(probing ? RANGE_MINUTES[RANGE_MINUTES.length - 1] : undefined);
         logView = graphsView(await api.getGraphs(params, names));
+        logFailure = null;
         const widest = (params.end ?? 0) - (params.start ?? 0) >= RANGE_MINUTES[RANGE_MINUTES.length - 1] * 60_000;
         logOldest = nextLogOldest(logOldest, logView, params.start ?? 0, widest);
         if (probing) {
@@ -195,8 +200,16 @@
           if (minutes !== null && !rangeChosen) timeRange = String(minutes);
         }
       } catch (e) {
-        if (!(e instanceof Error) || !isGraphsAbsent(e)) throw e;
-        logView = { kind: "absent", detail: "" };
+        if (e instanceof Error && isGraphsAbsent(e)) {
+          logView = { kind: "absent", detail: "" };
+          logFailure = null;
+        } else {
+          // The live sample above stands: the charts draw what this page
+          // sampled, under one notice. The history is asked again on the
+          // next Refresh or at the normal cadence, not on every poll.
+          logView = null;
+          logFailure = e;
+        }
       }
     }
     updatedAt = Date.now();
@@ -425,7 +438,9 @@
       { label: "Graphs", href: "#/graphs", current: true },
     ]}
   />
-  <RefreshNotice error={graphs.error} />
+  {#if graphs.data !== null}
+    <RefreshNotice error={graphs.error} {updatedAt} nextAt={graphs.nextAt} />
+  {/if}
   {#if cadenceText}
     <p class="note" data-testid="graphs-cadence">{cadenceText}</p>
   {/if}
@@ -433,7 +448,17 @@
     <p class="note" data-testid="graphs-held-span">{heldText}</p>
   {/if}
 
-  {#if logView !== null && logView.kind === "absent"}
+  {#if logFailure !== null}
+    <div class="notice notice-warning" role="status" data-testid="graphs-history-failed">
+      <p>The logged history could not be read. The graphs below show only what this page has sampled.</p>
+      {#if describeLoadError(logFailure, "").raw !== null}
+        <details class="graphs-history-details">
+          <summary>Technical details</summary>
+          <p><code>{describeLoadError(logFailure, "").raw}</code></p>
+        </details>
+      {/if}
+    </div>
+  {:else if logView !== null && logView.kind === "absent"}
     <p class="note" data-testid="graphs-absent">
       This build does not serve graphs data{logView.detail === "" ? "." : `: ${logView.detail}.`}
     </p>
@@ -525,7 +550,9 @@
     <p class="note"><a href="#/graphs" data-testid="graphs-show-default">Back to the default charts</a></p>
   {/if}
 
-  {#if view === null}
+  {#if view === null && graphs.error}
+    <LoadError error={graphs.error} noun="the graphs" onretry={() => { logRequested = true; return graphs.refresh(); }} />
+  {:else if view === null}
     <p class="loading">Loading graphs...</p>
   {:else if view.names.length === 0}
     {#if !showAll}
@@ -605,6 +632,10 @@
 </div>
 
 <style>
+  .graphs-history-details summary {
+    cursor: pointer;
+  }
+
   .curated {
     margin-bottom: var(--ps-space-lg);
   }

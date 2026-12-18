@@ -163,7 +163,7 @@
   {:else if poll.error && view === null}
     <LoadError error={poll.error} noun="the rule packs" onretry={() => poll.refresh()} />
   {:else if view !== null}
-    <RefreshNotice error={poll.error} />
+    <RefreshNotice error={poll.error} {updatedAt} nextAt={poll.nextAt} />
 
     <section class="block" aria-labelledby="rp-config-heading" data-testid="rp-config">
       <h2 class="section-title" id="rp-config-heading">Configuration</h2>

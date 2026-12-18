@@ -66,6 +66,11 @@ export function formatCount(n: number | null | undefined): string {
   return countFormat.format(n);
 }
 
+/** A count with its noun in the right number: "1 request", "1,204 requests". */
+export function formatCountOf(n: number, one: string, many: string): string {
+  return `${formatCount(n)} ${n === 1 ? one : many}`;
+}
+
 /** A span of time in the console's sentences: "12 s" / "5 min" / "3 h" / "2 d" (rounded down). */
 export function formatSpan(seconds: number): string {
   const s = Math.floor(Math.max(0, seconds));

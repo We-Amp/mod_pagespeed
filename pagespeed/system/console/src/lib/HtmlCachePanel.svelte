@@ -301,7 +301,7 @@
       {/if}
       <ul class="report-list" data-testid="html-cache-totals">
         <li>{text.evaluated}: {formatCount(view.evaluated)}</li>
-        <li>{text.wouldStore}: {formatCount(view.wouldStore)}{#if view.wouldStorePercent !== null} ({view.wouldStorePercent}%){/if}</li>
+        <li>{text.wouldStore}: {formatCount(view.wouldStore)}{#if view.wouldStorePercent !== null}{" "}({view.wouldStorePercent}%){/if}</li>
         <li>{text.refused}: {formatCount(view.refused)}</li>
         {#if view.unavailable > 0}<li>{text.unavailableCount}: {formatCount(view.unavailable)}</li>{/if}
       </ul>

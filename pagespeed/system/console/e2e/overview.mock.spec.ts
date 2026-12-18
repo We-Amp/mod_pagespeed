@@ -502,8 +502,8 @@ test.describe("Overview verdict and tiles", () => {
     await expect(page.getByTestId("module-bytes-saved")).toContainText("12.3 MB");
     const notice = page.locator("main .refresh-notice");
     await expect(notice).toHaveCount(1);
-    await expect(notice).toContainText("Last refresh failed");
-    await expect(notice).toContainText("Showing the most recent data");
+    await expect(notice).toContainText(/Could not refresh\. Showing figures from \d\d:\d\d:\d\d\./);
+    await expect(notice).not.toContainText("most recent data");
     const noticeBox = (await notice.boundingBox())!;
     const tilesBox = (await page.getByTestId("overview-tiles").boundingBox())!;
     expect(noticeBox.y + noticeBox.height, "the notice is above the tiles").toBeLessThanOrEqual(tilesBox.y);

@@ -188,7 +188,7 @@ test("a busy (429) refresh keeps the table and the pager", async ({ page }) => {
   await expect(page.getByText("https://www.example.test/hero.png")).toBeVisible();
   await expect(page.getByTestId("urls-pager")).toContainText("1–2 of 3");
   await expect(page.locator("main [role='alert']")).toHaveCount(0);
-  await expect(page.getByText("Last refresh failed")).toHaveCount(0);
+  await expect(page.getByTestId("refresh-notice")).toHaveCount(0);
   // A busy answer is not a failure: the next refresh recovers on its own.
   busy = false;
   await page.getByRole("button", { name: "Refresh", exact: true }).click();

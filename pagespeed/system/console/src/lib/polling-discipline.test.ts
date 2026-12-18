@@ -42,10 +42,12 @@ describe("the console's polling discipline", () => {
   });
 
   // The ticking clock (lib/now.svelte.ts) ages text on screen and nothing
-  // else: only the page header reads it, so no fetch can hang off a tick.
-  it("lets only the page header read the ticking clock", () => {
+  // else: only the page header's stamp and the refresh notice's "trying
+  // again in" read it, neither of which fetches, so no fetch can hang off a
+  // tick.
+  it("lets only the page header and the refresh notice read the ticking clock", () => {
     const readers = offenders(sourceFiles(SRC), /from\s+["'][^"']*\bnow\.svelte(\.ts)?["']/);
-    expect(readers).toEqual(["lib/PageHeader.svelte"]);
+    expect(readers.sort()).toEqual(["lib/PageHeader.svelte", "lib/RefreshNotice.svelte"]);
   });
 
   it("refreshes every data page through usePolling", () => {

@@ -453,7 +453,7 @@
     {#if tiles && summary}
       <!-- Stale figures say so above them, with the reason. While the server
            is down the connection banner and the verdict already say it. -->
-      <RefreshNotice error={serverDown ? null : moduleError} />
+      <RefreshNotice error={serverDown ? null : moduleError} {updatedAt} nextAt={poll.nextAt} />
       <div class="stat-tiles" data-testid="overview-tiles">
         <section class="card stat-tile" data-testid="tile-rewriting" aria-labelledby="tile-rewriting-label">
           {#if summary.delivered !== null}
@@ -569,7 +569,7 @@
         <h2 class="card-title" id="module-heading">Module <span class="version">{moduleVersion}</span> <ScopeChip label={moduleScopeLabel} shown={moduleChip} /></h2>
         {#if summary}
           {#if !tiles}
-            <RefreshNotice error={serverDown ? null : moduleError} />
+            <RefreshNotice error={serverDown ? null : moduleError} {updatedAt} nextAt={poll.nextAt} />
           {/if}
           {#if summary.active && rows}
             <table class="data-inline breakdown reads-across card-table" data-testid="module-by-type">

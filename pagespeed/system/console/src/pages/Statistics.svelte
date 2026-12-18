@@ -173,7 +173,7 @@
   {:else if stats.error && !stats.data}
     <LoadError error={stats.error} noun="the statistics" onretry={() => stats.refresh()} />
   {:else}
-    <RefreshNotice error={stats.error} />
+    <RefreshNotice error={stats.error} {updatedAt} nextAt={stats.nextAt} />
 
     <!-- On a wide window the groups flow into columns; with descriptions
          shown each column needs more room to stay readable. -->

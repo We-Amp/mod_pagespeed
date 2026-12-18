@@ -192,6 +192,8 @@ test("the HTML cache report keeps the store reasons under the Refused total and 
   });
   await openConsole(page, "pagespeed_admin", "#/optimizer");
   await ready(page);
+  // The share keeps its space: "Would store: 1,200 (24%)".
+  await expect(page.getByTestId("html-cache-totals")).toContainText("Would store: 1,200 (24%)");
   const store = page.getByTestId("html-cache-reasons");
   await expect(store).toContainText("no_lifetime");
   await expect(store).not.toContainText("cookie_request");

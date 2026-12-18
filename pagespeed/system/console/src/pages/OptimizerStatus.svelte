@@ -118,7 +118,7 @@
       failedParts: () => [view.healthError, view.statsError],
     }}
   />
-  <RefreshNotice error={poll.error} />
+  <RefreshNotice error={poll.error} {updatedAt} nextAt={poll.nextAt} />
 
   {#if absence !== null && absenceText !== null}
     <div data-testid="optimizer-absent" data-reason={absence}>

@@ -285,6 +285,66 @@ test("a refused read names the refusal", async ({ page }) => {
   expect(await textOutsideDetails(page)).not.toMatch(/HTTP \d{3}/);
 });
 
+test("a failed refresh over figures on screen says how old they are, the cause in words, and when it tries again", async ({ page }) => {
+  let fail = false;
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    stats_json: () => (fail ? SERVER_ERROR : F.STATS_VHOST),
+  });
+  await openConsole(page, "pagespeed_admin", "#/statistics");
+  await expect(page.locator(".stat-group").first()).toBeVisible();
+  fail = true;
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  const notice = page.getByTestId("refresh-notice");
+  await expect(notice).toContainText(/Could not refresh\. Showing figures from \d\d:\d\d:\d\d\. Trying again in \d+ s\./);
+  await expect(notice).toContainText(SERVER);
+  // The figures stay, and the transport message is only under Technical details.
+  await expect(page.locator(".stat-group").first()).toBeVisible();
+  expect(await textOutsideDetails(page)).not.toMatch(/HTTP \d{3}/);
+  await notice.getByText("Technical details").click();
+  await expect(notice.locator("details code")).toHaveText("HTTP 500: boom");
+});
+
+test("Logs names the log it could not read, with the cause in words", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", {
+    ...F.allReplies(),
+    config: F.CONFIG_GLOBAL,
+    message_history: F.MESSAGES,
+    "v1/daemon/logs": SERVER_ERROR,
+  });
+  await openConsole(page, "pagespeed_global_admin", "#/logs");
+  const note = page.getByTestId("logs-optimizer-error");
+  await expect(note).toContainText(`Could not read the optimizer log. ${SERVER}`);
+  expect(await textOutsideDetails(page)).not.toMatch(/HTTP \d{3}/);
+});
+
+test("Logs says the module log could not be read when only that read fails", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", {
+    ...F.allReplies(),
+    config: F.CONFIG_GLOBAL,
+    message_history: SERVER_ERROR,
+    "v1/daemon/logs": F.LOGS_LEVELS,
+  });
+  await openConsole(page, "pagespeed_global_admin", "#/logs");
+  await expect(page.getByTestId("logs-module-error")).toContainText(`Could not read the module log. ${SERVER}`);
+  expect(await textOutsideDetails(page)).not.toMatch(/HTTP \d{3}/);
+});
+
+test("a failed cache lookup says so in words, the transport message folded away", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", F.allReplies());
+  await page.route(/\/cache\?url=/, (route) =>
+    route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "boom" }) }),
+  );
+  await openConsole(page, "pagespeed_admin", "#/caches");
+  await page.getByRole("tab", { name: "Cache lookup" }).click();
+  await page.getByLabel("URL to look up").fill("https://example.test/x.jpg");
+  await page.getByRole("button", { name: /^Look ?up$/ }).click();
+  const failure = page.getByTestId("cache-lookup-error");
+  await expect(failure).toContainText(`Could not look up this URL. ${SERVER}`);
+  await expect(failure).toHaveAttribute("role", "alert");
+  expect(await textOutsideDetails(page)).not.toMatch(/HTTP \d{3}/);
+});
+
 test("Configuration without any text says so, with a way on", async ({ page }) => {
   await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), config: F.CONFIG_VHOST });
   await openConsole(page, "pagespeed_admin", "#/configuration");

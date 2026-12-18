@@ -55,6 +55,7 @@
   import LoadError from "$lib/LoadError.svelte";
   import PageHeader from "$lib/PageHeader.svelte";
   import RefreshNotice from "$lib/RefreshNotice.svelte";
+  import ReadFailure from "$lib/ReadFailure.svelte";
   import { knownPerVhostScope } from "$lib/utils/config-scope";
   import { errorCode, isDaemonUnavailable, optimizerUnavailableNote, wholeServerConsoleOnlyError } from "$lib/utils/daemon";
   import { TERMS } from "$lib/data/terms";
@@ -390,14 +391,14 @@
   {:else if poll.error && allEntries.length === 0}
     <LoadError error={poll.error} noun="the logs" onretry={() => poll.refresh()} />
   {:else}
-    <RefreshNotice error={poll.error} />
+    <RefreshNotice error={poll.error} {updatedAt} nextAt={poll.nextAt} />
 
     {#if isUnavailable(moduleError) && source !== "optimizer"}
       <p class="notice source-note" data-testid="logs-module-off">
         The module's messages are turned off on this console.
       </p>
     {:else if moduleError && source !== "optimizer"}
-      <p class="notice source-note" data-testid="logs-module-error">The module's messages could not be read: {moduleError.message}</p>
+      <ReadFailure title="Could not read the module log." error={moduleError} testid="logs-module-error" />
     {/if}
     {#if perVhost}
       <p class="notice source-note" data-testid="logs-per-vhost">
@@ -430,7 +431,7 @@
           The optimizer's log is not shown. {optimizerUnavailableNote(optimizerError).detail}
         </p>
       {:else}
-        <p class="notice source-note" data-testid="logs-optimizer-error">The optimizer's log could not be read: {optimizerError.message}</p>
+        <ReadFailure title="Could not read the optimizer log." error={optimizerError} testid="logs-optimizer-error" />
       {/if}
     {/if}
     {#if source !== "module" && !raw}

@@ -358,6 +358,28 @@ test("a type's saving is stated once, under its bar, and matches the table", asy
   expect(await css.innerText()).not.toMatch(/\([^)]*\(/);
 });
 
+test("a row with one request says request, not requests", async ({ page }) => {
+  const golden = JSON.parse(F.OPT_STATS_PAGE_BYTES) as Record<string, Record<string, unknown>>;
+  await mockAdmin(page, "pagespeed_global_admin", {
+    ...goldenReplies(),
+    "v1/daemon/stats": F.ok({
+      ...golden,
+      serve_savings: {
+        ...golden.serve_savings,
+        css: {
+          by_encoding: { br: { bytes: 50_741, hits: 1 }, identity: { bytes: 0, hits: 0 } },
+          hits: 1,
+          optimized_bytes: 50_741,
+          original_bytes: 442_368,
+        },
+      },
+    }),
+  });
+  await openConsole(page, "pagespeed_global_admin", "#/savings");
+  const rows = page.getByTestId("savings-split-css").locator(".split-figures dd");
+  await expect(rows.nth(2)).toHaveText("1 request · 49.6 KB sent");
+});
+
 test("the already-optimal row separates its figures like the other rows", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", goldenReplies());
   await openConsole(page, "pagespeed_global_admin", "#/savings");
@@ -998,6 +1020,20 @@ test("the rewrite-time figures are labelled for what they are, not as delivered 
   await expect(card).not.toContainText("delivery");
 });
 
+test("the rewrite-time note keeps the space before its inline-scripts sentence", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", {
+    ...DELIVERED,
+    stats_json: F.statsDelivered(26 * 3_600_000, {
+      javascript_inline_total_bytes_saved: 300,
+      javascript_inline_total_original_bytes: 900,
+    }),
+  });
+  await openConsole(page, "pagespeed_global_admin", "#/savings");
+  await expect(page.getByTestId("savings-module-note")).toContainText(
+    "so their figure grows with traffic. Here inline scripts have their own row.",
+  );
+});
+
 test("right after a restart: empty counters read as nothing sent yet, never as 0% saved", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", {
     stats_json: F.STATS_JUST_RESTARTED,
@@ -1099,6 +1135,16 @@ test("the history span is rounded to the nearest unit and says so: 1 h 39 min is
   await expect(page.getByTestId("savings-delivered-window").getByRole("heading")).toHaveText(
     "About 1 h 40 min of recorded history",
   );
+});
+
+test("a failed history read says the chart starts now, and the figures stay", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", { ...DELIVERED, graphs: { status: 500, body: { error: "boom" } } });
+  await openConsole(page, "pagespeed_global_admin", "#/savings");
+  await expect(page.getByTestId("savings-chart-history-failed")).toHaveText(
+    "The logged history could not be read, so the chart starts now.",
+  );
+  await expect(page.getByTestId("savings-delivered-card")).toBeVisible();
+  await expect(page.getByTestId("refresh-notice")).toHaveCount(0);
 });
 
 // The history read runs beside the poll, so it answers after the card has

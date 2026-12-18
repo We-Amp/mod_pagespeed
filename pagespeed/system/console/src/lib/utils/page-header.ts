@@ -20,11 +20,11 @@ export function updatedText(
   autoRefresh: boolean,
   intervalMs?: number,
 ): string {
-  if (updatedAt === null) return "updated —";
+  if (updatedAt === null) return "not updated yet";
   const rel = formatRelative(updatedAt, now);
   if (!autoRefresh) return `paused · updated ${rel}`;
   const overdue = intervalMs !== undefined && intervalMs > 0 && now - updatedAt > OVERDUE_INTERVALS * intervalMs;
-  return overdue ? `refresh overdue · updated ${rel}` : `updated ${rel}`;
+  return overdue ? `not updating · last updated ${rel}` : `updated ${rel}`;
 }
 
 /** How long the result of a refresh the viewer asked for stays next to the stamp. */

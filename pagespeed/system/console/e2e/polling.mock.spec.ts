@@ -119,7 +119,7 @@ test.describe("Polling", () => {
       page.getByRole("button", { name: "Refresh", exact: true }).click(),
     ]);
     await settle(page);
-    await expect(page.getByText("Last refresh failed")).toHaveCount(0);
+    await expect(page.getByTestId("refresh-notice")).toHaveCount(0);
     await expect(page.getByText("Cache entries")).toBeVisible();
   });
 
@@ -252,7 +252,7 @@ test.describe("Polling", () => {
     await openConsole(page, "pagespeed_admin", "#/caches");
     await expect(page.getByRole("heading", { name: "HTTP cache" })).toBeVisible();
     await runFor(page, 30_000);
-    await expect(page.getByText("Last refresh failed")).toBeVisible();
+    await expect(page.getByTestId("refresh-notice")).toBeVisible();
     await expect(page.getByRole("heading", { name: "HTTP cache" })).toBeVisible();
   });
 });

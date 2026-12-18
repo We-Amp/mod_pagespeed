@@ -7,6 +7,7 @@ import {
   formatBytesRate,
   formatClock,
   formatCount,
+  formatCountOf,
   formatDuration,
   formatHistorySpan,
   formatIsoTitle,
@@ -61,6 +62,16 @@ describe("formatPercent", () => {
     expect(formatPercent(0, 0)).toBe("0%");
     expect(formatPercent(12, 512)).toBe("12%");
     expect(formatPercent(null, 512)).toBe("—");
+  });
+});
+
+describe("formatCountOf", () => {
+  it("uses the singular noun for exactly one", () => {
+    expect(formatCountOf(1, "request", "requests")).toBe("1 request");
+  });
+  it("uses the plural noun otherwise, with grouped thousands", () => {
+    expect(formatCountOf(0, "request", "requests")).toBe("0 requests");
+    expect(formatCountOf(1204, "request", "requests")).toBe("1,204 requests");
   });
 });
 

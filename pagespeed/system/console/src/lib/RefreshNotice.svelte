@@ -4,29 +4,49 @@
 -->
 
 <script lang="ts">
-  // Inline "last refresh failed" banner. Shown above stale data when a poll
-  // fails but we still have previously-fetched data to display, so a transient
-  // backend blip no longer blanks the whole page (only the very first fetch,
-  // with no data yet, falls back to a full-page error).
-  let { error }: { error: Error | string | null } = $props();
+  // Inline "this refresh failed" notice. Shown above figures already on
+  // screen when a poll fails, so a transient backend blip does not blank the
+  // page (a first load with nothing to show is the page's LoadError). It says
+  // how old the figures are and when the next attempt is; the transport
+  // message stays under "Technical details".
+  import { clock } from "$lib/now.svelte";
+  import { refreshNoticeText } from "$lib/utils/load-error";
 
-  let message = $derived(
-    error == null ? "" : typeof error === "string" ? error : error.message,
-  );
+  let {
+    error,
+    updatedAt = null,
+    nextAt = null,
+  }: {
+    error: unknown;
+    /** Epoch ms of the figures on screen, when the page knows it. */
+    updatedAt?: number | null;
+    /** Epoch ms of the next attempt (the poller's nextAt); null while paused. */
+    nextAt?: number | null;
+  } = $props();
+
+  let text = $derived(error ? refreshNoticeText(error, updatedAt, nextAt, nextAt === null ? 0 : clock.now) : null);
 </script>
 
-{#if error}
-  <div class="notice notice-warning refresh-notice" role="status">
+{#if text}
+  <div class="notice notice-warning refresh-notice" role="status" data-testid="refresh-notice">
     <span class="refresh-notice-icon" aria-hidden="true">⚠</span>
-    <span>Last refresh failed: {message}. Showing the most recent data.</span>
+    <div class="refresh-notice-body">
+      <p>{text.line} {text.cause}</p>
+      {#if text.raw !== null}
+        <details class="refresh-notice-details">
+          <summary>Technical details</summary>
+          <p><code>{text.raw}</code></p>
+        </details>
+      {/if}
+    </div>
   </div>
 {/if}
 
 <style>
-  /* The frame and colours are the shared .notice; the icon sits beside the line. */
+  /* The frame and colours are the shared .notice; the icon sits beside the text. */
   .refresh-notice {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: var(--ps-space-sm);
     margin-bottom: var(--ps-space-md);
   }
@@ -38,5 +58,13 @@
   .refresh-notice-icon {
     flex-shrink: 0;
     color: var(--ps-warning-text);
+  }
+
+  .refresh-notice-details summary {
+    cursor: pointer;
+  }
+
+  .refresh-notice-details code {
+    font-family: var(--ps-font-mono);
   }
 </style>

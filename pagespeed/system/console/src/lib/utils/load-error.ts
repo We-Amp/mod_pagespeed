@@ -28,6 +28,8 @@ export interface LoadErrorText {
   raw: string | null;
 }
 
+import { formatClock, formatSpan } from "./format";
+
 const STATUS_PREFIX = /^HTTP (\d{3})\b/;
 
 /** The message of an error or a string; null for anything without one. */
@@ -89,4 +91,36 @@ const CAUSES: Record<LoadErrorKind, string> = {
 export function describeLoadError(error: unknown, noun: string): LoadErrorText {
   const kind = loadErrorKind(error);
   return { kind, title: `Could not load ${noun}.`, cause: CAUSES[kind], raw: rawMessage(error) };
+}
+
+export interface RefreshNoticeText {
+  /** "Could not refresh. Showing figures from 14:02:10. Trying again in 20 s." */
+  line: string;
+  /** The likely cause in words (describeLoadError). */
+  cause: string;
+  /** The transport message, for "Technical details" only. */
+  raw: string | null;
+}
+
+/**
+ * The words of a failed refresh above figures already on screen: how old the
+ * figures are (`updatedAt`, epoch ms of the last answer, when the page knows
+ * it) and when the next attempt is (`nextAt`, the poller's schedule; none
+ * while auto-refresh is paused). Never claims data the page does not have.
+ */
+export function refreshNoticeText(
+  error: unknown,
+  updatedAt: number | null,
+  nextAt: number | null,
+  now: number,
+): RefreshNoticeText {
+  const parts = ["Could not refresh."];
+  if (updatedAt !== null && Number.isFinite(updatedAt) && updatedAt > 0) {
+    parts.push(`Showing figures from ${formatClock(updatedAt)}.`);
+  }
+  if (nextAt !== null && Number.isFinite(nextAt) && nextAt > now) {
+    parts.push(`Trying again in ${formatSpan(Math.ceil((nextAt - now) / 1000))}.`);
+  }
+  const text = describeLoadError(error, "");
+  return { line: parts.join(" "), cause: text.cause, raw: text.raw };
 }

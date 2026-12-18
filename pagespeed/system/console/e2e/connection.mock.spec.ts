@@ -40,13 +40,13 @@ test.describe("Connection", () => {
     await expect(banner).toContainText("the figures below are from");
     await expect(page.getByTestId("connection-state")).toHaveText("Reconnecting…");
     await expect(page.getByText("css_filter_total_bytes_saved")).toBeVisible();
-    await expect(page.getByText("Last refresh failed: cannot reach the server.")).toBeVisible();
+    await expect(page.getByTestId("refresh-notice")).toContainText("Could not refresh. Showing figures from");
 
     down = false;
     await banner.getByRole("button", { name: "Retry now" }).click();
     await expect(banner).toHaveCount(0);
     await expect(page.getByTestId("connection-state")).toHaveText("Connected");
-    await expect(page.getByText("Last refresh failed")).toHaveCount(0);
+    await expect(page.getByTestId("refresh-notice")).toHaveCount(0);
   });
 
   test("Retry now works on a page that does not poll", async ({ page }) => {
@@ -165,7 +165,7 @@ test.describe("Connection", () => {
     down = true;
     await runFor(page, 20_000);
     await expect(page.getByTestId("connection-banner")).toBeVisible();
-    await expect(stamp).toHaveText(/^refresh overdue · updated \d+ s ago$/);
+    await expect(stamp).toHaveText(/^not updating · last updated \d+ s ago$/);
     const age = Number(/updated (\d+) s ago/.exec((await stamp.textContent()) ?? "")?.[1]);
     expect(age).toBeGreaterThanOrEqual(20);
 
@@ -205,7 +205,7 @@ test.describe("Connection", () => {
     await openConsole(page, "pagespeed_admin");
     await expect(page.getByTestId("connection-banner")).toBeVisible();
     await expect(page.getByTestId("health-summary")).toHaveText("Status unknown. The server has not answered.");
-    await expect(page.getByTestId("page-updated")).toHaveText("updated —");
+    await expect(page.getByTestId("page-updated")).toHaveText("not updated yet");
   });
 
   test("a server that answered with an error and then went down still has a last answer", async ({ page }) => {
@@ -222,7 +222,7 @@ test.describe("Connection", () => {
     await expect(health).toHaveText("Status unknown. Module statistics unavailable.");
     await expect(page.getByTestId("health-strip")).not.toHaveClass(/health-strip-(ok|info)/);
     // No figures were ever read: the stamp has nothing to age.
-    await expect(page.getByTestId("page-updated")).toHaveText("updated —");
+    await expect(page.getByTestId("page-updated")).toHaveText("not updated yet");
 
     down = true;
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
@@ -230,7 +230,7 @@ test.describe("Connection", () => {
     // The server did answer before it went down, so the line carries that time.
     await expect(health).toHaveText(/^Status unknown\. Last answer \d/);
     await expect(health).not.toContainText("has not answered");
-    await expect(page.getByTestId("page-updated")).toHaveText("updated —");
+    await expect(page.getByTestId("page-updated")).toHaveText("not updated yet");
   });
 
   test("a gateway 5xx on every Overview leaf keeps the banner steady and the Overview backs off", async ({ page }) => {

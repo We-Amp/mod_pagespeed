@@ -422,7 +422,7 @@ test.describe("the optimizer's log as a source", () => {
     await page.waitForTimeout(150);
     await expect(page.getByText("stream entry 0", { exact: true })).toBeVisible();
     await expect(page.locator("main [role='alert']")).toHaveCount(0);
-    await expect(page.getByText("Last refresh failed")).toHaveCount(0);
+    await expect(page.getByTestId("refresh-notice")).toHaveCount(0);
   });
 
   test("the overview's optimizer-errors alert links to the optimizer's error entries", async ({ page }) => {

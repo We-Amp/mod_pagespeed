@@ -34,7 +34,7 @@
   import { mergeSavings, SAVINGS_LOG_VARIABLES, savingsFromLog } from "$lib/utils/savings-history";
   import { dashArray, seriesToken } from "$lib/utils/chart-style";
   import { bytesRateTicks, chartWindowLabel } from "$lib/utils/chart-summary";
-  import { formatBytes, formatCount, formatIsoTitle, formatPercent, formatSignedBytes, formatSignedBytesRate } from "$lib/utils/format";
+  import { formatBytes, formatCount, formatCountOf, formatIsoTitle, formatPercent, formatSignedBytes, formatSignedBytesRate } from "$lib/utils/format";
   import {
     deliveredFamilies,
     deliveredFamily,
@@ -101,6 +101,8 @@
   // False until the first history read has answered, however it answered:
   // only that first read's space is held on the card.
   let logSettled = $state(false);
+  /** The last history read failed for a reason other than "off" or "absent". */
+  let logFailed = $state(false);
 
   async function readLog(): Promise<void> {
     if (Date.now() - logFetchedAt < LOG_REFETCH_MS) return;
@@ -108,12 +110,14 @@
     logFetchedAt = Date.now();
     try {
       logView = graphsView(await api.getGraphs({ end: Date.now() }, SAVINGS_LOG_VARIABLES));
+      logFailed = false;
     } catch (e) {
       // The module refuses the read while it writes no statistics log (the
       // default): say how to get one. No endpoint at all: say nothing. Any
-      // other failure keeps what was read before.
+      // other failure keeps what was read before and says so under the chart.
       if (e instanceof Error && isStatisticsLogOff(e)) logView = { kind: "no-log" };
       else if (e instanceof Error && isGraphsAbsent(e)) logView = { kind: "absent", detail: "" };
+      else logFailed = logView?.kind !== "data";
     } finally {
       logSettled = true;
     }
@@ -488,9 +492,9 @@
       <section class="card reads-across-container" data-testid="savings-module-card" aria-labelledby="savings-module-heading">
         <h2 class="card-title" id="savings-module-heading">{TERMS.savedByRewriting} <ScopeChip label={moduleScopeLabel} shown={moduleChip} /></h2>
         {#if rows && total && summary}
-          <RefreshNotice error={moduleError} />
+          <RefreshNotice error={moduleError} {updatedAt} nextAt={poll.nextAt} />
           <p class="note" data-testid="savings-module-note">
-            {REWRITE_TIME_NOTE}{#if rows.some((r) => r.key === "js_inline")} Here inline scripts have their own row.{/if} What visitors received is under Delivered savings.
+            {REWRITE_TIME_NOTE}{#if rows.some((r) => r.key === "js_inline")}{" "}Here inline scripts have their own row.{/if} What visitors received is under Delivered savings.
           </p>
           {#if summary.active || total.saved > 0}
             <dl class="figures">
@@ -752,7 +756,7 @@
                       <div>
                         <dt><span class="split-swatch split-{s.segments[0].key}" aria-hidden="true"></span>{s.segments[0].label}</dt>
                         <dd class="num">
-                          <span class="split-count">{formatCount(s.segments[0].count)} requests</span>{#if s.verdict}{" · "}{formatCount(
+                          <span class="split-count">{formatCountOf(s.segments[0].count, "request", "requests")}</span>{#if s.verdict}{" · "}{formatCount(
                               s.verdict.count,
                             )}
                             {s.verdict.count === 1 ? "resource" : "resources"}, {formatBytes(s.verdict.bytes)} original{/if}
@@ -761,13 +765,13 @@
                       <div>
                         <dt><span class="split-swatch split-{s.segments[1].key}" aria-hidden="true"></span>{s.segments[1].label}</dt>
                         <dd class="num">
-                          <span class="split-count">{formatCount(s.segments[1].count)} requests</span>
+                          <span class="split-count">{formatCountOf(s.segments[1].count, "request", "requests")}</span>
                         </dd>
                       </div>
                       <div>
                         <dt><span class="split-swatch split-{s.segments[2].key}" aria-hidden="true"></span>{s.segments[2].label}</dt>
                         <dd class="num">
-                          <span class="split-count">{formatCount(s.segments[2].count)} requests</span>{#if s.segments[2].bytes > 0}{" · "}{formatBytes(
+                          <span class="split-count">{formatCountOf(s.segments[2].count, "request", "requests")}</span>{#if s.segments[2].bytes > 0}{" · "}{formatBytes(
                               s.segments[2].bytes,
                             )} sent{/if}
                         </dd>
@@ -884,6 +888,9 @@
         <p class="note" data-testid="savings-chart-warming">
           The chart fills in as samples arrive, one per refresh.
         </p>
+      {/if}
+      {#if logFailed}
+        <p class="note" data-testid="savings-chart-history-failed">The logged history could not be read, so the chart starts now.</p>
       {/if}
     </section>
   {/if}

@@ -286,6 +286,50 @@ test("no graphs endpoint: the absent notice shows and the live charts still draw
   await expect(page.getByTestId("graph-live-only").first()).toBeVisible();
 });
 
+test("a failed history read: the live charts draw under one notice, never 'Loading'", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", {
+    config: F.CONFIG_VHOST,
+    stats_json: F.STATS_VHOST,
+    graphs: { status: 500, body: { error: "boom" } },
+  });
+  await openConsole(page, "pagespeed_admin", "#/graphs?counters=all");
+  const notice = page.getByTestId("graphs-history-failed");
+  await expect(notice).toContainText(
+    "The logged history could not be read. The graphs below show only what this page has sampled.",
+  );
+  await expect(page.getByRole("img").first()).toBeVisible();
+  await expect(page.getByText("Loading graphs")).toHaveCount(0);
+  // Not the "refresh failed" notice: the page's own read worked.
+  await expect(page.getByTestId("refresh-notice")).toHaveCount(0);
+  await notice.getByText("Technical details").click();
+  await expect(notice.locator("details code")).toHaveText("HTTP 500: boom");
+});
+
+test("the default charts also draw when the history read fails", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", {
+    config: F.CONFIG_VHOST,
+    stats_json: F.STATS_VHOST,
+    graphs: { status: 500, body: { error: "boom" } },
+  });
+  await openConsole(page, "pagespeed_admin", "#/graphs");
+  await expect(page.getByTestId("graphs-history-failed")).toBeVisible();
+  await expect(page.locator("main .loading")).toHaveCount(0);
+});
+
+test("statistics and history both failing: the page says what failed, with Try again", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", {
+    config: F.CONFIG_VHOST,
+    stats_json: { status: 500, body: { error: "boom" } },
+    graphs: { status: 500, body: { error: "boom" } },
+  });
+  await openConsole(page, "pagespeed_admin", "#/graphs");
+  const error = page.getByTestId("load-error");
+  await expect(error.locator(".notice-title")).toHaveText("Could not load the graphs.");
+  await expect(error.getByRole("button", { name: "Try again" })).toBeVisible();
+  await expect(page.getByText("Loading graphs")).toHaveCount(0);
+  await expect(page.getByTestId("refresh-notice")).toHaveCount(0);
+});
+
 test("an empty log and an empty range are different sentences, and the live charts still draw", async ({ page }) => {
   await mockAdmin(page, "pagespeed_admin", {
     config: F.CONFIG_VHOST,

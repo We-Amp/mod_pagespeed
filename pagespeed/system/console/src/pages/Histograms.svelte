@@ -119,7 +119,7 @@
   {:else if rows.length === 0}
     <p class="muted">No histogram data available.</p>
   {:else}
-    <RefreshNotice error={histograms.error} />
+    <RefreshNotice error={histograms.error} {updatedAt} nextAt={histograms.nextAt} />
 
     {#if filteredIndices.length === 0}
       <p class="muted">No histograms match your filter.</p>

@@ -9,6 +9,7 @@
   import LoadError from "$lib/LoadError.svelte";
   import PageHeader from "$lib/PageHeader.svelte";
   import RefreshNotice from "$lib/RefreshNotice.svelte";
+  import ReadFailure from "$lib/ReadFailure.svelte";
   import Tabs from "$lib/Tabs.svelte";
   import type {
     CacheEntryResponse,
@@ -46,7 +47,7 @@
   // -- Cache Lookup state --
   let lookupUrl = $state("");
   let lookupResult = $state<CacheEntryResponse | null>(null);
-  let lookupError = $state<string | null>(null);
+  let lookupError = $state.raw<unknown>(null);
   let lookupLoading = $state(false);
 
   // The optimizer names an entry by path + host + scheme: split the
@@ -64,7 +65,7 @@
     try {
       lookupResult = await api.getCacheEntry(lookupUrl.trim());
     } catch (err) {
-      lookupError = err instanceof Error ? err.message : String(err);
+      lookupError = err;
     } finally {
       lookupLoading = false;
     }
@@ -227,7 +228,7 @@
         {:else if cacheStructure.error && !cacheStructure.data}
           <LoadError error={cacheStructure.error} noun="the cache structure" onretry={() => cacheStructure.refresh()} />
         {:else if caches}
-          <RefreshNotice error={cacheStructure.error} />
+          <RefreshNotice error={cacheStructure.error} {updatedAt} nextAt={cacheStructure.nextAt} />
           <div class="cache-list">
             {#each caches as cache}
               {@const cohorts = parseCacheCohorts(cache.summary)}
@@ -357,8 +358,8 @@
         </form>
 
         {#if lookupError}
-          <div class="notice notice-error result-box">
-            <strong>Error:</strong> {lookupError}
+          <div class="result-box">
+            <ReadFailure title="Could not look up this URL." error={lookupError} tone="error" testid="cache-lookup-error" />
           </div>
         {/if}
 
