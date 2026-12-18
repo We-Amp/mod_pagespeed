@@ -5,6 +5,9 @@
 
 <script module lang="ts">
   import { LIVE_POLL_SECONDS, liveSeries, pushSample, SAVINGS_GROUP, SAVINGS_SERIES } from "$lib/utils/live-series";
+  import { tick } from "svelte";
+  import { router } from "$lib/router.svelte";
+  import SnippetBlock from "$lib/SnippetBlock.svelte";
 
   // Registered once per tab: the store survives navigating between console
   // pages; a reload starts afresh. Nothing is persisted.
@@ -138,6 +141,18 @@
   // contract as the Overview page): each sample appends to the live series
   // and throws exactly when the module read itself lost the connection.
   // This page shows no findings, so its sample leaves the message log alone.
+  // A section= link names the holding-back card, and reason= one of its rows:
+  // brought into view once the first answer has rendered.
+  const linkedSection = router.params.get("section");
+  const linkedReason = router.params.get("reason");
+  let scrollPending = linkedSection === "holding-back";
+  async function scrollToReasonWhenRendered(): Promise<void> {
+    for (let i = 0; i < 3 && poll.loading; i++) await tick();
+    await tick();
+    const row = linkedReason === null ? null : document.getElementById(`reason-${linkedReason}`);
+    (row ?? document.getElementById("savings-holding-back"))?.scrollIntoView({ block: "start" });
+  }
+
   const poll = usePolling(
     () =>
       sampleOverview(api, Date.now, { messages: false }).then((sample) => {
@@ -150,6 +165,10 @@
         if (sample.module.ok) {
           lastModule = sample.module.data;
           updatedAt = sample.at;
+          if (scrollPending) {
+            scrollPending = false;
+            void scrollToReasonWhenRendered();
+          }
           const v = variablesOf(lastModule);
           if (!configAsked && NOT_OPTIMIZED.some((r) => r.option && (reasonCount(v, r.counter) ?? 0) > 0)) {
             configAsked = true;
@@ -548,29 +567,6 @@
                 {/each}
               </tbody>
             </table>
-            {#if reasons}
-              <h3 class="minor-title">Not optimized, by reason</h3>
-              {#if reasons.length > 0}
-                <ul class="reasons" data-testid="savings-reasons">
-                  {#each reasons as { reason, count } (reason.counter)}
-                    <li>
-                      <span class="reason">{reason.label} <span class="num">{formatCount(count)}</span></span>
-                      <span class="note"
-                        >{reason.fix}{#if reason.option && config}{" "}Now: {reason.option[0]}
-                          {optionValue(config, reason.option[0]) ?? `${reason.option[1]} (default)`}.{/if}</span
-                      >
-                    </li>
-                  {/each}
-                </ul>
-              {:else}
-                <p class="note" data-testid="savings-reasons-none">None counted since the web server started.</p>
-              {/if}
-              {#if good.length > 0}
-                <p class="note" data-testid="savings-reasons-good">
-                  Nothing to do (already good): {good.map((g) => `${g.reason.label}: ${formatCount(g.count)}`).join(" · ")}
-                </p>
-              {/if}
-            {/if}
           {:else}
             <div class="onboarding" data-testid="savings-empty">
               <p class="onboarding-title">No traffic yet.</p>
@@ -588,6 +584,41 @@
         {/if}
         <p class="more"><a href="#/statistics">All statistics</a></p>
       </section>
+
+      <!-- What is holding savings back: one row per reason, with its fix. A
+           section= link (the Overview's line, the unusable-resources tile)
+           brings it, or one of its rows, into view. -->
+      {#if reasons}
+        <section class="card reads-across-container" id="savings-holding-back" data-testid="savings-holding-back" aria-labelledby="savings-holding-back-heading">
+          <h2 class="card-title" id="savings-holding-back-heading" data-page-focus={linkedSection === "holding-back" ? "" : undefined}>What is holding savings back</h2>
+          {#if reasons.length > 0}
+            <ul class="reasons" data-testid="savings-reasons">
+              {#each reasons as { reason, count } (reason.counter)}
+                <li id="reason-{reason.id}" data-testid="reason-{reason.id}">
+                  <span class="reason">{reason.label} <span class="num">{formatCount(count)}</span></span>
+                  <span class="note"
+                    >{reason.fix}{#if reason.option && config}{" "}Now: {reason.option[0]}
+                      {optionValue(config, reason.option[0]) ?? `${reason.option[1]} (default)`}.{/if}</span
+                  >
+                  {#if reason.snippets}
+                    <SnippetBlock id="reason-fix-{reason.id}" snippets={reason.snippets} />
+                  {/if}
+                  {#if reason.logs}
+                    <a href="#/logs?source=module&level=warning&q={encodeURIComponent(reason.logs)}" data-testid="reason-logs-{reason.id}">Which resources</a>
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+          {:else}
+            <p class="note" data-testid="savings-reasons-none">None counted since the web server started.</p>
+          {/if}
+          {#if good.length > 0}
+            <p class="note" data-testid="savings-reasons-good">
+              Nothing to do (already good): {good.map((g) => `${g.reason.label}: ${formatCount(g.count)}`).join(" · ")}
+            </p>
+          {/if}
+        </section>
+      {/if}
 
       <section
         class="card optimizer-card reads-across-container"

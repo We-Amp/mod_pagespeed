@@ -46,6 +46,7 @@
   import ScopeChip from "$lib/ScopeChip.svelte";
   import { formatBytes, formatCount, formatDuration, formatPercent, formatShare, formatSignedBytes } from "$lib/utils/format";
   import StatTile from "$lib/StatTile.svelte";
+  import { holdingBack, NOT_OPTIMIZED, reasonHref } from "$lib/utils/not-optimized";
   import { deliveredFamily, smallerByText } from "$lib/utils/delivered";
   import { moduleSavingsByType, optimizedCopyHitRate, perViewRowKey, servedOptimizedText } from "$lib/utils/savings";
   import { COLUMNS, PER_VIEW_NOTE, TERMS, UNUSABLE_RESOURCES } from "$lib/data/terms";
@@ -296,6 +297,12 @@
     return "module";
   });
   let judgement = $derived(serveShareJudgement(cacheRate, moduleBase.warming));
+  // The one reason holding savings back, under the findings while none needs action.
+  let holding = $derived(
+    vars === null || shownAlerts.some(needsAction) ? null : holdingBack(vars, sampleAt ?? undefined),
+  );
+  // Failed fetches are counted with the resources not safe to optimize: the tile's "Why" leads there.
+  const NOT_SAFE = NOT_OPTIMIZED.find((r) => r.id === "not-safe")!;
   // The verdict reads this sample only: a failed module read states no figure.
   let verdict = $derived(
     overviewVerdict({
@@ -596,9 +603,13 @@
           {#if unusable.network}
             <p class="stat-tile-context" data-testid="module-fetch-failures-network">{unusable.network}</p>
           {/if}
-          <a class="stat-tile-link" href="#/logs?source=module&level=warning" data-testid="module-fetch-failures-link"
-            >Module log</a
-          >
+          <span class="tile-links">
+            <a class="stat-tile-link" href="#/logs?source=module&level=warning" data-testid="module-fetch-failures-link"
+              >Module log</a
+            >{#if (summary.fetchFailures ?? 0) > 0}<a class="stat-tile-link" href={reasonHref(NOT_SAFE)} data-testid="module-fetch-failures-why"
+                >Why</a
+              >{/if}
+          </span>
         </section>
       </div>
     {/if}
@@ -621,6 +632,11 @@
         onUnacknowledge={unacknowledge}
       />
     </div>
+    {#if holding && !serverDown}
+      <p class="note holding-back" data-testid="holding-back">
+        {holding.text} <a href={reasonHref(holding.reason)} data-testid="holding-back-link">How to fix</a>
+      </p>
+    {/if}
 
     <div class="cards">
       <section class="card reads-across-container" data-testid="module-card" aria-labelledby="module-heading">
@@ -861,6 +877,17 @@
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 30rem), 1fr));
     gap: var(--ps-space-md);
     /* The two cards are of a size: they share one height. */
+  }
+
+  /* A tile's links side by side at its foot. */
+  .tile-links {
+    display: flex;
+    gap: var(--ps-space-md);
+    margin-top: auto;
+  }
+
+  .holding-back {
+    margin-top: 0;
   }
 
   .version {

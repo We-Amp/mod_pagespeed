@@ -404,6 +404,17 @@ test.describe("Overview verdict and tiles", () => {
     expect(Math.abs(count.x + count.width - (sentence.x + sentence.width))).toBeLessThanOrEqual(1);
   });
 
+  test("one reason holding savings back, under the findings, with a link to its fix", async ({ page }) => {
+    await open(page, "pagespeed_global_admin", steady({ stats_json: F.statsDelivered(26 * HOUR, { resource_url_domain_rejections: 36, num_resource_fetch_failures: 3 }) }));
+    const line = page.getByTestId("holding-back");
+    await expect(line).toHaveText("36 resources skipped: their host is not authorized. How to fix");
+    await expect(page.getByTestId("holding-back-link")).toHaveAttribute("href", "#/savings?section=holding-back&reason=domain");
+    // The unusable-resources tile leads to the row that counts failed fetches.
+    await expect(page.getByTestId("module-fetch-failures-why")).toHaveAttribute("href", "#/savings?section=holding-back&reason=not-safe");
+    await page.getByTestId("holding-back-link").click();
+    await expect(page.getByTestId("reason-domain")).toBeInViewport();
+  });
+
   test("just restarted with a warm cache: the first tile says nothing was sent yet, not a zero saving", async ({ page }) => {
     await open(page, "pagespeed_admin", healthy({
       stats_json: F.STATS_JUST_RESTARTED,

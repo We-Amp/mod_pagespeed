@@ -4,7 +4,15 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { ALERT_RULES, AlertTracker, RATE_ALERT_HOLD_MS, type AlertSnapshot } from "$lib/alerts";
-import { ALREADY_GOOD, DUE_TO_LOAD, NOT_OPTIMIZED, reasonRows } from "./not-optimized";
+import {
+  ALREADY_GOOD,
+  DUE_TO_LOAD,
+  HOLDING_BACK_CANDIDATES,
+  holdingBack,
+  NOT_OPTIMIZED,
+  reasonHref,
+  reasonRows,
+} from "./not-optimized";
 import { WARMUP_MS } from "./since";
 
 const AT = 2_000_000_000_000;
@@ -79,5 +87,47 @@ describe("not-optimized findings", () => {
     expect(t.evaluate(at(14, STEADY, later), later).some((a) => a.id === "image-work-dropped")).toBe(false);
     const again = later + 5_000;
     expect(t.evaluate(at(15, STEADY, again), again).some((a) => a.id === "image-work-dropped")).toBe(true);
+  });
+});
+
+describe("what is holding savings back, on the Overview", () => {
+  const steady = (vars: Record<string, number>) => ({ process_start_ms: STEADY, ...vars });
+
+  it("names the largest of the safe candidates, all counted in resources, with a link to its row", () => {
+    const pick = holdingBack(
+      steady({ resource_url_domain_rejections: 36, css_filter_parse_failures: 5, [DUE_TO_LOAD]: 12, javascript_minification_failures: 900 }),
+      AT,
+    )!;
+    expect(pick.reason.id).toBe("domain");
+    expect(pick.text).toBe("36 resources skipped: their host is not authorized.");
+    expect(reasonHref(pick.reason)).toBe("#/savings?section=holding-back&reason=domain");
+    // Only reasons with a fix that is safe to recommend are candidates.
+    expect(HOLDING_BACK_CANDIDATES.map((c) => c.counter)).toEqual([
+      "resource_url_domain_rejections",
+      "num_cache_control_not_rewritable_resources",
+      "css_filter_parse_failures",
+      DUE_TO_LOAD,
+    ]);
+    expect(holdingBack(steady({ [DUE_TO_LOAD]: 1 }), AT)!.text).toBe("1 image skipped under load.");
+  });
+
+  it("never names an HTML cache refusal: those are the safe default, counted per request", () => {
+    const refusals = Object.fromEntries(NAMES.filter((n) => n.startsWith("daemon_html_refused")).map((n) => [n, 1_000_000]));
+    expect(Object.keys(refusals).length).toBeGreaterThan(0);
+    expect(holdingBack(steady(refusals), AT)).toBeNull();
+    const pick = holdingBack(steady({ ...refusals, css_filter_parse_failures: 2 }), AT)!;
+    expect(pick.text).toBe("2 stylesheets skipped: their CSS could not be parsed.");
+    for (const c of HOLDING_BACK_CANDIDATES) expect(c.counter).not.toMatch(/html/);
+  });
+
+  it("says nothing while warming up, or when no candidate counts", () => {
+    expect(holdingBack({ process_start_ms: AT - 60_000, resource_url_domain_rejections: 36 }, AT)).toBeNull();
+    expect(holdingBack(steady({ resource_url_domain_rejections: 0 }), AT)).toBeNull();
+    expect(holdingBack(null, AT)).toBeNull();
+  });
+
+  it("gives every reason its own row address", () => {
+    const ids = [...NOT_OPTIMIZED, ...ALREADY_GOOD].map((r) => r.id);
+    expect(new Set(ids).size).toBe(ids.length);
   });
 });

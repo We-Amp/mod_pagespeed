@@ -929,12 +929,37 @@ test("lists why content was not optimized, with the fix and the setting's curren
   const reasons = page.getByTestId("savings-reasons").getByRole("listitem");
   await expect(reasons).toHaveCount(2);
   await expect(reasons.nth(0)).toContainText("Domain not authorized 96");
-  await expect(reasons.nth(1)).toContainText("Image work dropped under load 12");
+  await expect(reasons.nth(1)).toContainText("Images skipped under load 12");
   // The value in effect, not the whole-server text's.
   await expect(reasons.nth(1)).toContainText("Now: ImageMaxRewritesAtOnce 4.");
+  // A fix that is a setting comes as a configuration line for each web server.
+  const fix = page.getByTestId("reason-load");
+  await expect(fix.getByRole("tab")).toHaveText(["Apache", "nginx", "IIS"]);
   // No saving to be had is not a reason to act.
   await expect(page.getByTestId("savings-reasons-good")).toHaveText(
-    /Nothing to do \(already good\): Recompressed image no smaller: 4/,
+    /Nothing to do \(already good\): Recompressed image was not smaller: 4/,
+  );
+  // The card is its own, with its title.
+  await expect(page.getByTestId("savings-holding-back").getByRole("heading", { level: 2 })).toHaveText("What is holding savings back");
+});
+
+test("a link to a reason opens Savings at its row", async ({ page }) => {
+  const golden = JSON.parse(F.STATS_JSON_GLOBAL_BYTES);
+  const variables = { ...golden.variables, css_filter_parse_failures: 7 };
+  await mockAdmin(page, "pagespeed_global_admin", {
+    ...goldenReplies(),
+    stats_json: () => F.ok({ ...golden, variables: { ...variables, process_start_ms: Date.now() - 26 * 3_600_000 } }),
+  });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await openConsole(page, "pagespeed_global_admin", "#/savings?section=holding-back&reason=css-parse");
+  const row = page.getByTestId("reason-css-parse");
+  await expect(row).toContainText("CSS that could not be parsed 7");
+  await expect(row).toContainText("Logs lists the files.");
+  await expect(row).toBeInViewport();
+  // "Which resources" opens the module log on the files' message.
+  await expect(row.getByRole("link", { name: "Which resources" })).toHaveAttribute(
+    "href",
+    "#/logs?source=module&level=warning&q=CSS%20parsing%20error",
   );
 });
 
