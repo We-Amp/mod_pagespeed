@@ -189,7 +189,8 @@ TEST(WebBotAuthOptionsInertPinTest, IisDoesNotReadTheOptions) {
 
 // The shared code mentions the options only where they are defined, where
 // the notice for a server type without support is logged, and where the
-// service is built or lives.
+// service is built or lives. key_directory_fetch.cc only names the statistic
+// of key-directory fetches turned off; it reads no option.
 TEST(WebBotAuthOptionsInertPinTest, SharedCodeReadsThemInKnownPlacesOnly) {
   const char* const kAllowed[] = {
       "system_rewrite_options.h",
@@ -200,6 +201,7 @@ TEST(WebBotAuthOptionsInertPinTest, SharedCodeReadsThemInKnownPlacesOnly) {
       "system_server_context.cc",
       "webbotauth_service.h",
       "webbotauth_service.cc",
+      "key_directory_fetch.cc",
   };
   const int scanned = ForEachSource(
       "pagespeed/system",
@@ -237,7 +239,7 @@ TEST(WebBotAuthOptionsInertPinTest, SharedCodeBuildsTheServiceWhenSupported) {
   ASSERT_NE(GoogleString::npos, build);
   EXPECT_EQ(GoogleString::npos, src.find(kBuild, build + 1));
   // The build, and every web_bot_auth read, sit inside the gate's block.
-  const GoogleString::size_type block_end = src.find("}", build);
+  const GoogleString::size_type block_end = src.find('}', build);
   ASSERT_NE(GoogleString::npos, block_end);
   EXPECT_LT(gate, build);
   for (GoogleString::size_type at = src.find("web_bot_auth");

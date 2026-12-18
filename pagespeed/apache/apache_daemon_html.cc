@@ -23,6 +23,7 @@
 #include "pagespeed/kernel/http/google_url.h"
 #include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/system/daemon_html_agent_class.h"
+#include "pagespeed/system/daemon_html_latency.h"
 #include "pagespeed/system/inplace_url_agreement.h"
 #include "pagespeed/system/site_cache_fragment.h"
 // httpd after the module's own headers (see apache_httpd_includes.h).
@@ -408,6 +409,16 @@ DaemonHtmlAgentClassSlot* AgentClassSlot(request_rec* r) {
   return slot;
 }
 
+// The client request's slot when one was made, else null; never makes one.
+DaemonHtmlAgentClassSlot* ExistingAgentClassSlot(request_rec* r) {
+  void* data = nullptr;
+  if (apr_pool_userdata_get(&data, kAgentClassKey, ClientRequest(r)->pool) ==
+      APR_SUCCESS) {
+    return static_cast<DaemonHtmlAgentClassSlot*>(data);
+  }
+  return nullptr;
+}
+
 }  // namespace
 
 bool ApacheDaemonHtmlAgentClassAtRequest(ApacheServerContext* context) {
@@ -439,6 +450,47 @@ void ApacheCountDaemonHtmlAgentAnswer(
     return;
   }
   ApacheCountDaemonHtmlAgentPage(r, counters);
+}
+
+void ApacheDaemonHtmlStampLatencyStart(request_rec* r, int64 start_us) {
+  if (r == nullptr) return;
+  DaemonHtmlAgentClassSlot* slot = AgentClassSlot(r);
+  if (slot != nullptr) slot->StampLatencyStart(start_us);
+}
+
+void ApacheDaemonHtmlLatencyAfterServe(
+    request_rec* r, const DaemonHtmlServeResult& result, int64 answer_end_us,
+    const DaemonHtmlLatencyHistograms* histograms) {
+  if (r == nullptr || histograms == nullptr) return;
+  DaemonHtmlAgentClassSlot* slot = ExistingAgentClassSlot(r);
+  if (slot == nullptr) return;
+  switch (result.kind) {
+    case DaemonHtmlServeResult::kFallThrough:
+      // The origin's page follows; its end of stream records it.
+      slot->set_latency_outcome(DaemonHtmlLatencyOutcomeOf(result));
+      break;
+    case DaemonHtmlServeResult::kFinal:
+      // A Markdown answer: recorded only when it counted as a page, with
+      // the end stamped before it was handed over (this runs after, still
+      // before the request's log line).
+      slot->set_latency_outcome(DaemonHtmlLatencyOutcome::kMarkdownServed);
+      slot->RecordLatencyOnce(histograms, answer_end_us);
+      break;
+    case DaemonHtmlServeResult::kAsOrigin:
+      // Kept by EmitAsOrigin, and already recorded at the replay's end.
+      break;
+  }
+}
+
+void ApacheRecordDaemonHtmlLatencyPage(
+    request_rec* r, const DaemonHtmlLatencyHistograms* histograms) {
+  if (r == nullptr || r->main != nullptr || histograms == nullptr) return;
+  DaemonHtmlAgentClassSlot* slot = ExistingAgentClassSlot(r);
+  // The clock is read only for a sample that will be recorded.
+  if (slot == nullptr || !slot->counted() || slot->latency_start_us() <= 0) {
+    return;
+  }
+  slot->RecordLatencyOnce(histograms, DaemonHtmlLatencyNowUs());
 }
 
 void SetApacheDaemonHtmlSslVarLookupForTesting(
@@ -691,6 +743,9 @@ bool ApacheDaemonHtmlPort::ClearAndEmitAllowlisted(
                                    nullptr, alloc));
   }
   APR_BRIGADE_INSERT_TAIL(bb, apr_bucket_eos_create(alloc));
+  // The latency histograms' end: the answer is complete and handed over; the
+  // network write that follows is not the server's time.
+  answer_end_us_ = DaemonHtmlLatencyNowUs();
   // Once the headers are in the chain the answer is this one, whatever the
   // network does with it: a failed write is a client that went away.
   ap_pass_brigade(r_->output_filters, bb);
@@ -736,6 +791,12 @@ bool ApacheDaemonHtmlPort::EmitAsOrigin(const DaemonHtmlServeResult& result) {
   // The mark first: every recording start reads it.  (The caller holds the
   // in-flight count for the whole serve.)
   apr_table_setn(r_->notes, kServedFromCacheNote, "1");
+  // The latency sample's outcome, before the replay: the rewriter records it
+  // at the replay's end of stream, inside the ap_pass_brigade below.
+  DaemonHtmlAgentClassSlot* slot = ExistingAgentClassSlot(r_);
+  if (slot != nullptr) {
+    slot->set_latency_outcome(DaemonHtmlLatencyOutcome::kServed);
+  }
   for (const auto& [name, value] : result.headers) {
     if (StringCaseEqual(name, HttpAttributes::kContentType)) continue;
     if (StringCaseEqual(name, HttpAttributes::kContentLength)) {

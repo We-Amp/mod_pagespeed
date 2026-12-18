@@ -3,8 +3,11 @@
 # Copyright (c) 2024-2026 We-Amp B.V.
 
 # Build the admin console SPA into a single index.html file.
-# This script is run OUTSIDE of Bazel (before `bazel build`).
-# The output dist/index.html is checked into the repo for hermeticity.
+# This script is run OUTSIDE of Bazel (before `bazel build`): Bazel embeds
+# admin_console.html as a plain file, so no node is needed inside Bazel.
+# CI runs it on every run and builds the module with that fresh bundle; the
+# copy committed on master is a snapshot for builds from a git checkout,
+# refreshed at each release freeze. Feature changes do not commit it.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -27,23 +30,32 @@ if [ ! -d "node_modules" ]; then
   pnpm install --frozen-lockfile
 fi
 
-# Stamp the version into the SPA. Release builds set VITE_APP_VERSION
-# explicitly (to the release tag, e.g. v1.1.0-beta.6) so the stamp is exact
-# instead of being derived from `git describe` (which can produce a stale or
-# `-dirty` stamp when the SPA is built on a working tree that doesn't exactly
-# match a tag). For developer workflows we fall back to `git describe`, then
-# to "dev" if we're outside a git checkout. Picked up by Vite via
-# import.meta.env.VITE_APP_VERSION.
+# Stamp the version into the SPA (picked up by Vite via
+# import.meta.env.VITE_APP_VERSION). The first of these that is set wins:
 #
-# "-dirty" is decided like `git describe --dirty` (tracked changes against
+#   1. VITE_APP_VERSION: the exact stamp. The release lane sets it to the
+#      release tag (e.g. v2.13.0), so a released console names its release.
+#   2. CONSOLE_VERSION_STAMP: a literal stamp, or "describe" for a stamp from
+#      `git describe` (see below).
+#   3. Otherwise the fixed stamp "source". CI builds the bundle with it on
+#      every run, and the snapshot committed on master carries it. It does not
+#      change from commit to commit, so two branches that build the same
+#      console source produce the same bundle.
+#
+# The "describe" stamp is for a developer who wants to see the commit in the
+# console. It is decided like `git describe --dirty` (tracked changes against
 # HEAD), except that this script's own outputs do not count: rebuilding after
 # a previous build left them modified would otherwise always stamp "-dirty".
-# A "-dirty" bundle must not be committed (check-bundle-stamp.sh rejects it in
-# CI); the build still runs, so the edit-build-test loop keeps working.
+# Outside a git checkout it falls back to "dev". A "-dirty" bundle must not be
+# committed (check-bundle-stamp.sh rejects it); the build still runs, so the
+# edit-build-test loop keeps working.
 if [ -z "${VITE_APP_VERSION:-}" ]; then
+  stamp="${CONSOLE_VERSION_STAMP:-source}"
+  if [ "$stamp" != "describe" ]; then
+    VITE_APP_VERSION="$stamp"
   # Release commits carry both vX.Y.Z and module-vX.Y.Z; match the module tag
   # only (a deterministic pick) and strip the prefix, so the stamp reads vX.Y.Z.
-  if VITE_APP_VERSION="$(git describe --tags --always --match 'module-v*' 2>/dev/null)"; then
+  elif VITE_APP_VERSION="$(git describe --tags --always --match 'module-v*' 2>/dev/null)"; then
     VITE_APP_VERSION="${VITE_APP_VERSION#module-}"
     if ! git diff --quiet HEAD -- ':/' \
         ":(exclude)admin_console.html" \
@@ -62,11 +74,8 @@ if [[ "$VITE_APP_VERSION" == *-dirty ]]; then
 WARNING: the working tree has uncommitted changes, so this bundle is stamped
 "-dirty" and the console will show a "Development build" finding. Fine for
 local testing, but do NOT commit this admin_console.html: CI rejects it
-(check-bundle-stamp.sh). To produce a committable bundle:
-  1. commit the console source changes (without the bundle);
-  2. commit or stash everything else, so the tree is clean;
-  3. re-run pagespeed/system/console/build.sh and commit
-     admin_console.html + admin_console.html.srchash.
+(check-bundle-stamp.sh). Feature changes do not commit the bundle at all;
+the snapshot refresh builds it with the default "source" stamp.
 ################################################################################
 WARN
 fi

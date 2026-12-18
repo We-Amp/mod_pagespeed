@@ -59,6 +59,7 @@
 #include "pagespeed/system/daemon_adapter_pool.h"
 #include "pagespeed/system/daemon_html_path_rules.h"
 #include "pagespeed/system/daemon_html_engine.h"
+#include "pagespeed/system/daemon_html_latency.h"
 // clang-format on
 #include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/message_handler.h"
@@ -765,6 +766,11 @@ bool process_bucket(ap_filter_t* filter, request_rec* request,
     }
     // Insert the EOS bucket to the new brigade.
     APR_BRIGADE_INSERT_TAIL(context_bucket_brigade, bucket);
+    // The page is complete: the HTML cache latency sample ends here, before
+    // the network write (a stored page's replay and a miss alike).
+    ApacheRecordDaemonHtmlLatencyPage(
+        request,
+        context->apache_server_context()->daemon_html_latency_histograms());
     // OK, we have seen the EOS. Time to pass it along down the chain.
     *return_code = ap_pass_brigade(filter->next, context_bucket_brigade);
     return false;
@@ -1602,6 +1608,11 @@ int pagespeed_modify_request(request_rec* r) {
   if (server_context->global_config()->unplugged()) {
     return APACHE_OK;
   }
+  // The HTML cache latency histograms' start, first: where the HTML cache
+  // engine reads the class (below), the request's interval starts here.
+  const int64 start_us = ApacheDaemonHtmlAgentClassAtRequest(server_context)
+                             ? DaemonHtmlLatencyNowUs()
+                             : 0;
   ApacheTreatSelfFetchAsRemote(r);
   // The Web Bot Auth verdict, once per client request and before the agent
   // class, which reads it; an internal redirect only gets X_VERIFIED_BOT.
@@ -1612,6 +1623,7 @@ int pagespeed_modify_request(request_rec* r) {
   // reads it; counting waits for the HTML page response (instaweb_out_filter).
   ApacheDaemonHtmlAgentClass(
       r, ApacheDaemonHtmlAgentClassAtRequest(server_context));
+  if (start_us != 0) ApacheDaemonHtmlStampLatencyStart(r, start_us);
   return APACHE_OK;
 }
 

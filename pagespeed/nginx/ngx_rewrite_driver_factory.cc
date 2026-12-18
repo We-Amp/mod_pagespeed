@@ -49,6 +49,7 @@
 #include "pagespeed/kernel/thread/scheduler_thread.h"
 #include "pagespeed/system/curl_url_async_fetcher.h"
 #include "pagespeed/system/in_place_resource_recorder.h"
+#include "pagespeed/system/key_directory_fetch.h"
 #include "pagespeed/system/system_caches.h"
 #include "pagespeed/system/system_rewrite_options.h"
 #include "pagespeed/system/webbotauth_service.h"
@@ -277,6 +278,7 @@ void NgxRewriteDriverFactory::InitStats(Statistics* statistics) {
   InPlaceResourceRecorder::InitStats(statistics);
   CurlUrlAsyncFetcher::InitStats(statistics);
   WebBotAuthService::InitStats(statistics);
+  InitKeyDirectoryFetchStats(statistics);
   // The daemon record arm's drop counter.  Registration has to live HERE,
   // run for every statistics object before that object is initialised:
   // adding a variable to an already-frozen shared-memory segment is fatal.

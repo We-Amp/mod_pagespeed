@@ -30,11 +30,17 @@ import subprocess
 import pytest
 
 from pagespeed_test_framework import daemon_html_conformance as conf
+from pagespeed_test_framework.client import _read_fetch_until_retries, _read_timeout_multiplier
 
 CASES = conf.load_cases()
 # The rows this lane runs: a row pending on its port is not collected.
 LANE_PORT = conf.lane_port(os.environ.get("PAGESPEED_SERVER_TYPE", "auto"))
 ROWS = conf.live_rows(CASES, LANE_PORT)
+# A row's own ceiling: its reload waits (up to 120 s each, sized to ride out
+# a stall of the whole host) and its settle (up to 90 s) must report their
+# own errors before pytest-timeout's 120 s default stops the row. Never below
+# the ceiling conftest scales for a slow lane.
+ROW_TIMEOUT_S = max(300, int(120 * _read_timeout_multiplier() * (1 + _read_fetch_until_retries())))
 
 
 def _port(server_config):
@@ -136,6 +142,7 @@ def provider(server_config):
     return p
 
 
+@pytest.mark.timeout(ROW_TIMEOUT_S)
 @pytest.mark.parametrize("row", ROWS, ids=[r["id"] for r in ROWS])
 def test_live_row(provider, row):
     reason = conf.skip_reason(row, provider.port)
@@ -158,6 +165,7 @@ def test_live_row(provider, row):
 AUDIT_ROWS = conf.mode_audit_rows(ROWS, LANE_PORT)
 
 
+@pytest.mark.timeout(ROW_TIMEOUT_S)
 @pytest.mark.parametrize("row", AUDIT_ROWS, ids=[r["id"] for r in AUDIT_ROWS])
 def test_live_row_mode_audit(provider, row):
     reason = conf.skip_reason(row, provider.port)

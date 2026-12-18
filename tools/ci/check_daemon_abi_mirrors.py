@@ -63,6 +63,7 @@ DEFINES = {
     "kPsCcOriginNoCacheQualified": "PS_CC_ORIGIN_NO_CACHE_QUALIFIED",
     "kPsCcOriginNoCacheBare": "PS_CC_ORIGIN_NO_CACHE_BARE",
     "kPsCcOriginSMaxageRepeated": "PS_CC_ORIGIN_S_MAXAGE_REPEATED",
+    "kPsCcOriginNoCacheVerified": "PS_CC_ORIGIN_NO_CACHE_VERIFIED",
     "kPsSidecarUnpaired": "PS_SIDECAR_UNPAIRED",
     "kPsSidecarPaired": "PS_SIDECAR_PAIRED",
     "kPsHtmlStoreActionRefuse": "PS_HTML_STORE_ACTION_REFUSE",

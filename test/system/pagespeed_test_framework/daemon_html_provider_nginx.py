@@ -112,7 +112,38 @@ ADMIN_BREAKER = "/pagespeed_admin/html_cache_breaker"
 HTPASSWD_USER = ("lane", "lane-password")
 
 SETTLE_TIMEOUT_S = 90.0
-RELOAD_TIMEOUT_S = 30.0
+# A healthy reload serves the new generation in well under a second. A
+# stall of the whole host (every process held for a minute or more on a
+# loaded machine) is what the reload wait ran into; the budget now outlasts
+# such a stall rather than detecting a slow reload. A reload that never
+# serves the new generation still fails, and says what the last probe saw
+# and how loaded the host was.
+RELOAD_TIMEOUT_S = 120.0
+
+
+def generation_timeout_message(name: str, generation: int, elapsed_s: float,
+                               last_gen: Optional[str], accepting: Optional[int],
+                               last_error: Optional[str], host_load: str) -> str:
+    """The error of a reload wait that ran out: which instance and
+    generation, how long it waited, what the most recent probe saw (the
+    generation it answered with and how many workers accepted, or the error
+    it failed with) and the host load read when it gave up. Starts "nginx
+    <name> did not serve generation <n>" so log searches for that text keep
+    matching."""
+    if last_error:
+        probe = f"last probe failed: {last_error}"
+    elif last_gen is None:
+        probe = "no probe sent"
+    else:
+        probe = f"last probe answered generation {last_gen or '(none)'}"
+        if accepting is not None:
+            probe += f" with {accepting} accepting worker(s)"
+    msg = (f"nginx {name} did not serve generation {generation} "
+           f"(after {elapsed_s:.1f} s: {probe})")
+    if host_load:
+        msg += f"; host load: {host_load}"
+    return msg
+
 
 # The C API's exact-id alternates (pagespeed/system/daemon_abi.h).
 ORIGINAL_ID = 0x0C
@@ -972,29 +1003,37 @@ class NginxProvider(conf.Provider):
         return n
 
     def _wait_generation(self, inst: _Instance) -> None:
-        deadline = time.monotonic() + RELOAD_TIMEOUT_S
-        last = ""
+        start = time.monotonic()
+        deadline = start + RELOAD_TIMEOUT_S
+        last_gen: Optional[str] = None
+        accepting: Optional[int] = None
+        last_error: Optional[str] = None
         while time.monotonic() < deadline:
+            # What the most recent probe saw, and nothing an earlier one did.
+            last_gen = accepting = last_error = None
             try:
                 conn = http.client.HTTPConnection("127.0.0.1", inst.ports["probe"], timeout=5)
                 conn.request("GET", "/__dhc_probe", headers={"Host": "localhost"})
                 r = conn.getresponse()
                 r.read()
                 conn.close()
-                last = r.getheader("X-Dhc-Gen", "")
+                last_gen = r.getheader("X-Dhc-Gen", "")
                 # The new generation answers, but a worker of an older one
                 # keeps accepting on the shared listeners until it starts to
                 # exit (closes them and retitles itself "... is shutting
                 # down"); a row request it took would run the previous row's
                 # configuration. So the new generation counts only once it is
                 # the one accepting worker left.
-                if last == str(inst.generation) and self._accepting_workers(inst) == 1:
-                    return
+                if last_gen == str(inst.generation):
+                    accepting = self._accepting_workers(inst)
+                    if accepting == 1:
+                        return
             except OSError as e:
-                last = repr(e)
+                last_error = repr(e)
             time.sleep(0.05)
-        raise conf.ProviderUnsupported(
-            f"nginx {inst.name} did not serve generation {inst.generation} ({last})")
+        raise conf.ProviderUnsupported(generation_timeout_message(
+            inst.name, inst.generation, time.monotonic() - start, last_gen, accepting,
+            last_error, conf.host_load_snapshot()))
 
     def _reload(self) -> None:
         self._write_configs(self.row)
@@ -2023,13 +2062,16 @@ http {{
             raise AssertionError(f"nginx {inst.name}: a worker crashed: {crashed[-1]}")
 
     def _stats(self, inst: _Instance) -> Dict[str, int]:
+        return parse_statistics(self._global_statistics(inst, GLOBAL_STATISTICS_PATH))
+
+    def _global_statistics(self, inst: _Instance, target: str) -> str:
         # A worker of the previous generation that is closing after a reload
         # may drop a connection it had accepted; that is transport, so the
         # read is retried a few times (an assertion never is).
         for attempt in range(5):
             c = http.client.HTTPConnection("127.0.0.1", inst.ports["probe"], timeout=30)
             try:
-                c.request("GET", GLOBAL_STATISTICS_PATH, headers={"Host": "localhost"})
+                c.request("GET", target, headers={"Host": "localhost"})
                 r = c.getresponse()
                 text = r.read().decode("utf-8", "replace")
                 break
@@ -2044,7 +2086,7 @@ http {{
                 c.close()
         if r.status != 200:
             raise conf.ProviderUnsupported(f"global statistics of {inst.name}: {r.status}")
-        return parse_statistics(text)
+        return text
 
     def commits(self) -> Dict[str, Tuple[int, int]]:
         """(posted, finished) per instance."""
@@ -2235,6 +2277,19 @@ http {{
             for name, value in self._stats(inst).items():
                 if name.startswith("daemon_"):
                     total[name] = total.get(name, 0) + value
+        return total
+
+    def latency_histograms(self) -> Dict[str, int]:
+        # The global statistics' histograms (the JSON the admin histograms
+        # page serves, which leaves out a histogram with no samples), summed
+        # over the instances as counters() sums their counters: the same
+        # statistics, so the samples compare with the agent-class counters.
+        total: Dict[str, int] = {}
+        for inst in self.instances.values():
+            text = self._global_statistics(inst, f"{GLOBAL_STATISTICS_PATH}?histograms")
+            for h in json.loads(text)["histograms"]:
+                if h["name"].startswith("daemon_html_latency_"):
+                    total[h["name"]] = total.get(h["name"], 0) + int(h["count"])
         return total
 
     def origin_requests(self) -> List[HeaderLines]:

@@ -51,8 +51,20 @@ public:
 
 	void set_fetcher_supports_https(bool val) { fetcher_supports_https_ = val; }
 
-	// FetchHttps allow_self_signed: when set, the WinHTTP fetcher relaxes TLS
-	// cert validation for https sub-resource fetches (off by default).
+	// Applies a FetchHttps directive, parsed as whole comma-separated
+	// keywords by the parser every fetcher shares (HttpsFetchOptions), with
+	// the meaning the curl fetcher gives them: https URLs are fetched only
+	// when "enable" is in effect, and allow_self_signed or
+	// allow_unknown_certificate_authority accept self-signed or untrusted
+	// certificates while the host name is still verified.
+	// allow_certificate_not_yet_valid has no WinHTTP equivalent on its own
+	// and is ignored with a warning. An unparsable directive turns https
+	// fetching off. Returns false, after logging an error, in that case.
+	bool SetHttpsOptions(StringPiece directive, MessageHandler* handler);
+
+	// When set, the WinHTTP fetcher accepts self-signed or untrusted
+	// certificates on https fetches; the host name is still verified (off by
+	// default).
 	bool allow_self_signed() const { return allow_self_signed_; }
 	void set_allow_self_signed(bool val) { allow_self_signed_ = val; }
 

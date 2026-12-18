@@ -6,30 +6,87 @@
 #include <algorithm>
 #include <cstdint>
 
-#include "net/instaweb/http/public/async_fetch.h"
-#include "net/instaweb/http/public/sync_fetcher_adapter_callback.h"
 #include "pagespeed/kernel/base/abstract_mutex.h"
 #include "pagespeed/kernel/base/condvar.h"
-#include "pagespeed/kernel/base/string_writer.h"
+#include "pagespeed/kernel/base/function.h"
+#include "pagespeed/kernel/base/md5_hasher.h"
+#include "pagespeed/kernel/base/named_lock_manager.h"
 #include "pagespeed/kernel/base/timer.h"
-#include "pagespeed/kernel/http/http_names.h"
-#include "pagespeed/kernel/http/http_options.h"
-#include "pagespeed/kernel/http/response_headers.h"
 #include "pagespeed/kernel/webbotauth/key_directory.h"
 #include "pagespeed/kernel/webbotauth/net_fetch_key_directory.h"
-#include "pagespeed/opt/http/request_context.h"
 
 namespace net_instaweb {
 namespace webbotauth {
 
+// The answer to one attempt to take the lease. Shared with the lock
+// callback, which may run after the warmer stopped waiting for it.
+class KeyDirectoryWarmer::LeaseAttempt
+    : public RefCounted<KeyDirectoryWarmer::LeaseAttempt> {
+ public:
+  explicit LeaseAttempt(ThreadSystem* thread_system)
+      : mutex_(thread_system->NewMutex()), condvar_(mutex_->NewCondvar()) {}
+
+  void Answer(bool granted) {
+    ScopedMutex lock(mutex_.get());
+    answered_ = true;
+    granted_ = granted;
+    condvar_->Broadcast();
+  }
+
+  bool answered() {
+    ScopedMutex lock(mutex_.get());
+    return answered_;
+  }
+
+  // Waits up to `wait_ms` on `timer`'s monotonic clock for the answer.
+  // Returns true only when the lease was granted.
+  bool WaitForGrant(Timer* timer, int64_t wait_ms) {
+    ScopedMutex lock(mutex_.get());
+    const int64_t deadline_ms = timer->NowMonotonicMs() + wait_ms;
+    while (!answered_) {
+      const int64_t remaining_ms = deadline_ms - timer->NowMonotonicMs();
+      if (remaining_ms <= 0) {
+        break;
+      }
+      condvar_->TimedWait(remaining_ms);
+    }
+    return answered_ && granted_;
+  }
+
+ private:
+  friend class RefCounted<LeaseAttempt>;
+  ~LeaseAttempt() = default;
+
+  std::unique_ptr<ThreadSystem::CondvarCapableMutex> mutex_;
+  std::unique_ptr<ThreadSystem::Condvar> condvar_;
+  bool answered_ = false;
+  bool granted_ = false;
+};
+
+// Passes the lock manager's answer to a LeaseAttempt.
+class KeyDirectoryWarmer::LeaseCallback : public Function {
+ public:
+  explicit LeaseCallback(const RefCountedPtr<LeaseAttempt>& attempt)
+      : attempt_(attempt) {}
+
+ protected:
+  void Run() override { attempt_->Answer(true); }
+  void Cancel() override { attempt_->Answer(false); }
+
+ private:
+  RefCountedPtr<LeaseAttempt> attempt_;
+};
+
 KeyDirectoryWarmer::KeyDirectoryWarmer(const Config& config,
-                                       UrlAsyncFetcher* fetcher,
+                                       KeyDirectoryTransport* transport,
+                                       KeyDirectoryResolver* resolver,
                                        CacheInterface* cache,
                                        ThreadSystem* thread_system,
                                        Timer* timer, MessageHandler* handler)
     : Thread(thread_system, "webbotauth_key_warmer", ThreadSystem::kJoinable),
       config_(config),
-      fetcher_(fetcher),
+      transport_(transport),
+      resolver_(resolver),
       cache_(cache),
       thread_system_(thread_system),
       timer_(timer),
@@ -38,6 +95,8 @@ KeyDirectoryWarmer::KeyDirectoryWarmer(const Config& config,
       condvar_(mutex_->NewCondvar()),
       quit_(false) {}
 
+// Stop() joins the thread first; then lease_ is destroyed, which releases
+// the lease if it is still held.
 KeyDirectoryWarmer::~KeyDirectoryWarmer() { Stop(); }
 
 void KeyDirectoryWarmer::Stop() {
@@ -66,6 +125,82 @@ int64_t KeyDirectoryWarmer::RefreshIntervalMs() const {
   return sec * Timer::kSecondMs;
 }
 
+GoogleString KeyDirectoryWarmer::LeaseName() const {
+  // The realm is a short fixed word; host and URL are hashed so the name
+  // stays short whatever their length.
+  MD5Hasher hasher(22);  // all 128 bits, base64-encoded
+  return StrCat("webbotauth-warm/", config_.realm, "/",
+                hasher.Hash(StrCat(config_.host, "\n", config_.url)));
+}
+
+int64_t KeyDirectoryWarmer::LeaseMs() const {
+  const int64_t refresh_sec = std::max<int64_t>(config_.refresh_sec, 1);
+  return (refresh_sec + kLeaseSlackSec) * Timer::kSecondMs +
+         config_.fetch_timeout_ms;
+}
+
+bool KeyDirectoryWarmer::TakeLease() {
+  RefCountedPtr<LeaseAttempt> attempt(new LeaseAttempt(thread_system_));
+  // A zero wait: one try, taking over a lease older than LeaseMs().
+  lease_->LockTimedWaitStealOld(0, LeaseMs(), new LeaseCallback(attempt));
+  if (attempt->WaitForGrant(timer_, config_.lock_decision_wait_ms)) {
+    return true;
+  }
+  if (!attempt->answered()) {
+    // Remember it: a lock with an attempt in flight must not be asked again
+    // until it answers. If it is granted later, the next cycle fetches.
+    unanswered_attempt_ = attempt;
+  }
+  return false;
+}
+
+int KeyDirectoryWarmer::MaybeRefresh() {
+  if (lock_manager_ == nullptr) {
+    return RefreshOnce();
+  }
+  if (lease_ == nullptr) {
+    lease_.reset(lock_manager_->CreateNamedLock(LeaseName()));
+  }
+  bool granted_late = false;
+  if (unanswered_attempt_.get() != nullptr) {
+    if (!unanswered_attempt_->answered()) {
+      return kRefreshSkipped;
+    }
+    unanswered_attempt_.clear();
+    granted_late = lease_->Held();  // a late grant is a fresh lease
+  }
+  if (!granted_late) {
+    // Renew: the lock API has no way to refresh a held lock's age, so
+    // release and take it again at once. Another process may take it in
+    // between; that costs at most one extra fetch.
+    if (lease_->Held()) {
+      lease_->Unlock();
+    }
+    if (!TakeLease()) {
+      return kRefreshSkipped;
+    }
+  }
+  const int written = RefreshOnce();
+  if (written <= 0) {
+    // Nothing fetched: let another process try at its own next cycle
+    // instead of leaving every process without keys for a whole interval.
+    lease_->Unlock();
+  }
+  return written;
+}
+
+int64_t KeyDirectoryWarmer::ParseRefreshSec(StringPiece spec, bool* above_max) {
+  int64_t sec = 0;
+  if (spec.empty() || !StringToInt64(spec, &sec) || sec <= 0) {
+    sec = 3600;
+  }
+  const bool high = sec > kMaxRefreshSec;
+  if (above_max != nullptr) {
+    *above_max = high;
+  }
+  return std::min(std::max<int64_t>(sec, 60), kMaxRefreshSec);
+}
+
 void KeyDirectoryWarmer::Run() {
   // Warm shortly after startup, then once per (jittered) refresh interval. Every
   // wait is interruptible by Stop().
@@ -73,7 +208,7 @@ void KeyDirectoryWarmer::Run() {
     return;
   }
   while (true) {
-    RefreshOnce();
+    MaybeRefresh();
     if (WaitMsOrQuit(RefreshIntervalMs())) {
       return;
     }
@@ -135,55 +270,15 @@ int KeyDirectoryWarmer::RefreshOnce() {
 }
 
 bool KeyDirectoryWarmer::FetchJwksBody(GoogleString* body) {
-  if (fetcher_ == nullptr) {
-    return false;
-  }
-  // SSRF guard: an empty allowlist disables the feature (fail-closed); otherwise
-  // https-only + the operator origin allowlist (reused from NetFetchKeyDirectory).
-  if (config_.allowlist.empty()) {
-    return false;
-  }
-  if (!IsAllowlistedHttpsUrl(config_.url, config_.allowlist)) {
-    return false;
-  }
-
-  HttpOptions http_options;
-  http_options.respect_vary = false;
-  RequestContextPtr request_ctx(
-      new RequestContext(http_options, thread_system_->NewMutex(), timer_));
-
-  GoogleString out;
-  StringWriter writer(&out);
-  // Released after the blocking wait; the callback owns the writer until then so
-  // a late Done() (after timeout) cannot write to freed memory.
-  SyncFetcherAdapterCallback* cb =
-      new SyncFetcherAdapterCallback(thread_system_, &writer, request_ctx);
-  fetcher_->Fetch(config_.url, handler_, cb);
-
-  bool done = false;
-  int status_code = 0;
-  if (cb->LockIfNotReleased()) {
-    int64_t now_ms = timer_->NowMonotonicMs();
-    for (int64_t end_ms = now_ms + config_.fetch_timeout_ms;
-         !cb->IsDoneLockHeld() && now_ms < end_ms;
-         now_ms = timer_->NowMonotonicMs()) {
-      cb->TimedWait(std::max(static_cast<int64_t>(0), end_ms - now_ms));
-    }
-    done = cb->IsDoneLockHeld();
-    if (done) {
-      status_code = cb->response_headers()->status_code();
-    }
-    cb->Unlock();
-  }
-
-  bool ok = false;
-  if (done && cb->success() && status_code == HttpStatus::kOK &&
-      out.size() <= config_.max_response_bytes) {
-    *body = out;
-    ok = true;
-  }
-  cb->Release();
-  return ok;
+  KeyDirectoryFetchContext context;
+  context.transport = transport_;
+  context.resolver = resolver_;
+  context.thread_system = thread_system_;
+  context.timer = timer_;
+  context.handler = handler_;
+  return FetchKeyDirectory(config_.url, config_.allowlist,
+                           config_.fetch_timeout_ms, config_.max_response_bytes,
+                           context, body);
 }
 
 }  // namespace webbotauth

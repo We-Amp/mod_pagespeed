@@ -110,6 +110,25 @@ SCRIPTDIR="$(cd "$(dirname "$0")" && pwd)"
 SRCDIR="$(cd "${SCRIPTDIR}/../.." && pwd)"
 OUT_SO="${SRCDIR}/bazel-bin/pagespeed/nginx/ngx_pagespeed_module.so"
 
+# apt through the CI apt helper (tools/ci/apt-robust.sh) when the tree carries
+# it: apt_update retries an index that could not be downloaded or caught the
+# archive mid-sync, and apt_install ARGS... (apt-get install -y
+# --no-install-recommends ARGS...) refreshes the index and retries when a
+# package could not be fetched, for example a 404 on a package the archive
+# replaced after the update. Anything else fails as before. Without the helper
+# (this script copied on its own) plain apt-get runs. pinned_keyring,
+# add_llvm_apt_repo, add_toolchain_ppa and install_llvm_clang keep plain
+# apt-get: the toolchain image build and its test take those four functions
+# out of this file and run them without the helper.
+export APT_RETRY_ATTEMPTS="${APT_RETRY_ATTEMPTS:-4}" APT_RETRY_DELAY="${APT_RETRY_DELAY:-30 90 180}"
+if [ -f "${SRCDIR}/tools/ci/apt-robust.sh" ]; then
+  # shellcheck source=tools/ci/apt-robust.sh
+  . "${SRCDIR}/tools/ci/apt-robust.sh"
+else
+  apt_update() { apt-get update -qq; }
+  apt_install() { apt-get install -y --no-install-recommends "$@"; }
+fi
+
 while getopts ":o:h" opt; do
   case $opt in
     o) OUT_SO="$OPTARG" ;;
@@ -358,8 +377,8 @@ install_bazelisk() {
 
 install_deps_noble() {
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq
-  apt-get install -y --no-install-recommends \
+  apt_update
+  apt_install \
     ca-certificates curl wget gnupg lsb-release \
     build-essential g++-13 gcc-13 \
     clang lld llvm \
@@ -377,8 +396,8 @@ install_deps_resolute() {
   # default gcc-15, and the release load and runtime gates are what prove that mix.
   # libpcre3 is gone; nginx uses PCRE2.
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq
-  apt-get install -y --no-install-recommends \
+  apt_update
+  apt_install \
     ca-certificates curl wget gnupg lsb-release \
     build-essential g++-13 gcc-13 \
     clang lld llvm \
@@ -550,8 +569,8 @@ install_deps_focal() {
   # headers/libs the clang-libstdcxx13 bazel config expects at /usr/{include/c++,
   # lib/gcc/<triple>}/13).
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq
-  apt-get install -y --no-install-recommends \
+  apt_update
+  apt_install \
     ca-certificates curl wget gnupg lsb-release software-properties-common \
     build-essential \
     zlib1g-dev libpcre2-dev libssl-dev \
@@ -562,13 +581,13 @@ install_deps_focal() {
   if ! use_baked_toolchain focal; then
     # g++-13 / libstdc++-13 from the Ubuntu toolchain PPA (focal ships g++-9).
     add_toolchain_ppa
-    apt-get install -y --no-install-recommends g++-13 gcc-13 libstdc++-13-dev >/dev/null
+    apt_install g++-13 gcc-13 libstdc++-13-dev >/dev/null
     # clang/lld/llvm 18. focal's stock clang predates C++20/23 support. apt.llvm.org
     # is added for it, but on focal the candidate apt picks is Ubuntu's own
     # focal-updates/focal-security build (1:18.1.8-11~20.04.2, priority 500 like
     # apt.llvm.org's, newer version); build-info.json records what was used.
     add_llvm_apt_repo "${CLANG_VER}"
-    apt-get install -y --no-install-recommends \
+    apt_install \
       clang-${CLANG_VER} lld-${CLANG_VER} llvm-${CLANG_VER} >/dev/null
   fi
   # The clang-libstdcxx13 bazel config + nginx make invoke clang/clang++/ld.lld by
@@ -649,8 +668,8 @@ install_deps_el10() {
 # the per-distro function adds the C++23 toolchain (sources differ per distro).
 install_deps_debian_common() {
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq
-  apt-get install -y --no-install-recommends \
+  apt_update
+  apt_install \
     ca-certificates curl wget gnupg lsb-release \
     build-essential make \
     zlib1g-dev libssl-dev \
@@ -659,9 +678,9 @@ install_deps_debian_common() {
   # PCRE dev headers for nginx. Older distros (bullseye/bookworm/jammy) ship the
   # legacy libpcre3-dev (PCRE 8.x); trixie DROPPED it and ships only libpcre2-dev
   # (nginx >= 1.21.5 prefers PCRE2 anyway). Install whichever the distro provides.
-  if apt-get install -y --no-install-recommends libpcre3-dev >/dev/null 2>&1; then
+  if apt_install libpcre3-dev >/dev/null 2>&1; then
     echo "    PCRE: libpcre3-dev"
-  elif apt-get install -y --no-install-recommends libpcre2-dev >/dev/null 2>&1; then
+  elif apt_install libpcre2-dev >/dev/null 2>&1; then
     echo "    PCRE: libpcre2-dev"
   else
     echo "ERROR: neither libpcre3-dev nor libpcre2-dev is installable on ${DISTRO}" >&2
@@ -686,7 +705,7 @@ enable_deb_src() {
     sed -nE 's/^[[:space:]]*deb[[:space:]]+(.*)$/deb-src \1/p' /etc/apt/sources.list \
       >> /etc/apt/sources.list
   fi
-  apt-get update -qq
+  apt_update
 }
 
 # Install a modern clang (C++23-capable) from apt.llvm.org and alias the bare
@@ -828,7 +847,7 @@ install_deps_trixie() {
   # debian:13 — stock g++-13 (13.3.0) + stock clang-19 are both C++23-capable and
   # already lay libstdc++-13 down at the standard paths. The simplest target.
   install_deps_debian_common
-  apt-get install -y --no-install-recommends \
+  apt_install \
     g++-13 gcc-13 libstdc++-13-dev \
     clang lld llvm >/dev/null
   install_bazelisk
@@ -875,7 +894,7 @@ install_deps_jammy() {
   # clang/clang++/ld.lld names set up (use_baked_toolchain checks them).
   if ! use_baked_toolchain jammy; then
     add_toolchain_ppa
-    apt-get install -y --no-install-recommends g++-13 gcc-13 libstdc++-13-dev >/dev/null
+    apt_install g++-13 gcc-13 libstdc++-13-dev >/dev/null
     install_llvm_clang 18
   fi
   install_bazelisk

@@ -38,9 +38,11 @@
 #include "pagespeed/kernel/http/response_headers.h"
 #include "pagespeed/kernel/webbotauth/classifier.h"
 #include "pagespeed/kernel/webbotauth/key_directory.h"
+#include "pagespeed/kernel/webbotauth/key_directory_warmer.h"
 #include "pagespeed/kernel/webbotauth/rsl_cap_token.h"
 #include "pagespeed/kernel/webbotauth/rsl_cap_validator.h"
 #include "pagespeed/kernel/webbotauth/webbotauth_counter_store.h"
+#include "pagespeed/system/key_directory_fetch.h"
 #include "pagespeed/system/webbotauth_service.h"
 
 namespace net_instaweb {
@@ -427,6 +429,53 @@ void WarnIfDirectoryHostIsFile(ngx_log_t* log, const char* host_directive,
 }
 
 }  // namespace
+
+void ps_webbotauth_check_key_fetch(const NgxRewriteOptions* options,
+                                   ngx_log_t* log) {
+  if (options == nullptr || log == nullptr) {
+    return;
+  }
+  const bool wba_remote =
+      options->web_bot_auth() &&
+      !options->web_bot_auth_directory_host().empty() &&
+      !options->web_bot_auth_key_directory_url().empty() &&
+      !options->web_bot_auth_key_directory_allowlist().empty();
+  const bool rsl_remote = options->rsl_cap_enforcement() &&
+                          !options->rsl_cap_directory_host().empty() &&
+                          !options->rsl_cap_key_directory_url().empty() &&
+                          !options->rsl_cap_key_directory_allowlist().empty();
+  if (!wba_remote && !rsl_remote) {
+    return;
+  }
+  const KeyDirectoryFetchCheck check = CheckKeyDirectoryFetch(
+      options->https_options(), options->fetcher_proxy(),
+      options->ssl_cert_file(), options->ssl_cert_directory());
+  for (const GoogleString& line : check.StartupLines()) {
+    ngx_log_error(NGX_LOG_WARN, log, 0, "pagespeed: %s", line.c_str());
+  }
+  struct RefreshSetting {
+    bool remote;
+    const char* name;
+    const GoogleString& value;
+  };
+  const RefreshSetting settings[] = {
+      {wba_remote, "WebBotAuthKeyDirectoryRefreshSec",
+       options->web_bot_auth_key_directory_refresh_sec()},
+      {rsl_remote, "RslCapKeyDirectoryRefreshSec",
+       options->rsl_cap_key_directory_refresh_sec()},
+  };
+  for (const RefreshSetting& setting : settings) {
+    bool above_max = false;
+    const int64_t sec = webbotauth::KeyDirectoryWarmer::ParseRefreshSec(
+        setting.value, &above_max);
+    if (setting.remote && above_max) {
+      ngx_log_error(NGX_LOG_WARN, log, 0,
+                    "pagespeed: %s %s is above the longest supported "
+                    "interval; using %d seconds",
+                    setting.name, setting.value.c_str(), static_cast<int>(sec));
+    }
+  }
+}
 
 void ps_webbotauth_check_key_sources(const NgxRewriteOptions* options,
                                      ngx_log_t* log) {

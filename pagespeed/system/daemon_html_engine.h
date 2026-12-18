@@ -94,6 +94,7 @@
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/system/daemon_html_agent_class.h"
 #include "pagespeed/system/daemon_html_breaker.h"
+#include "pagespeed/system/daemon_html_latency.h"
 #include "pagespeed/system/daemon_html_path_rules.h"
 #include "pagespeed/system/daemon_html_purge_observer.h"
 #include "pagespeed/system/daemon_html_serve_gaps.h"
@@ -328,6 +329,14 @@ uint64 DaemonHtmlStampOtherThanBoth(uint64 derived, uint64 stamp, uint64 other);
 bool DaemonHtmlIsCachingLine(StringPiece name);
 bool DaemonHtmlHasCachingLine(const DaemonHtmlHeaderLines& lines);
 
+// The origin Cache-Control flags a stored page keeps from its two views (the
+// store view and the final view): the more restrictive reading.  A widening
+// bit (public, immutable, s-maxage) is kept only when both views carry it,
+// every restricting bit when either does.  kPsCcOriginNoCacheVerified, which
+// lets a Set-Cookie-only no-cache be reused while fresh, is kept only when
+// every view with any no-cache carries a verified field-qualified one.
+uint16_t DaemonHtmlMergeCcFlags(uint16_t a, uint16_t b);
+
 // The request target as the client sent it, for DaemonHtmlRequestFacts::
 // raw_path: path and query, with the scheme and authority of an
 // absolute-form target taken off; "/" for an empty one.
@@ -395,6 +404,23 @@ bool DaemonHtmlAgentAnswerMayCount(const DaemonHtmlRequestFacts& facts);
 // Whether `result` is a Markdown answer that counts: kFinal with status 200
 // (never a 304).
 bool DaemonHtmlAgentAnswerCounts(const DaemonHtmlServeResult& result);
+
+// What the HTML cache did with a request it answered `result` to, for the
+// latency histograms (daemon_html_latency.h): kServed for the stored page,
+// kMarkdownServed for a Markdown answer, else the fall-through reason's group
+// (DaemonHtmlLatencyOutcomeOfFallThrough).
+DaemonHtmlLatencyOutcome DaemonHtmlLatencyOutcomeOf(
+    const DaemonHtmlServeResult& result);
+
+// Whether the HTML cache looks a request with `facts` up at all, for the
+// outcome a port keeps for its latency sample: always where the port serves
+// the stored page (`serves_page`: serve-cached-html on a port that answers
+// with it), else only when an Accept line names Markdown, the one answer
+// the cache has there.  A request it does not look up keeps kUncached
+// whatever its fall-through reason says, as on Apache, which skips the
+// engine for it.
+bool DaemonHtmlLatencyLookedUp(const DaemonHtmlRequestFacts& facts,
+                               bool serves_page);
 
 // A unit of blocking volume I/O.  Runs at most once.
 class DaemonHtmlCommit {

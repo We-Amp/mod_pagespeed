@@ -65,6 +65,9 @@ class DisabledCriticalImagesFinder : public MockCriticalImagesFinder {
   explicit DisabledCriticalImagesFinder(Statistics* stats)
       : MockCriticalImagesFinder(stats) {}
   Availability Available(RewriteDriver* driver) override { return kDisabled; }
+  bool DisabledByConfiguration(const RewriteDriver* driver) const override {
+    return true;
+  }
 
  private:
   DisabledCriticalImagesFinder(const DisabledCriticalImagesFinder&) = delete;
