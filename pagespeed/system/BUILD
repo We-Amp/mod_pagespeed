@@ -357,7 +357,6 @@ cc_library(
         "//pagespeed/kernel/webbotauth:key_directory_list",
         "//pagespeed/kernel/webbotauth:webbotauth_core",
         "//pagespeed/kernel/webbotauth:webbotauth_counter",
-        "//pagespeed/kernel/webbotauth:webbotauth_netfetch",
     ],
 )
 

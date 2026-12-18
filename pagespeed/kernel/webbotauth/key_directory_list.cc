@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/kernel/http/google_url.h"
 
 namespace net_instaweb {
 namespace webbotauth {
@@ -26,6 +27,13 @@ bool IsHostChar(char c) {
 }
 
 bool IsIpLiteralChar(char c) { return IsHostChar(c) || c == ':'; }
+
+bool IsAscii(StringPiece s) {
+  for (char c : s) {
+    if (static_cast<unsigned char>(c) >= 0x80) return false;
+  }
+  return true;
+}
 
 // The source name of `url`: its host, lower-cased. False when `url` is not
 // an https URL with a host and an optional numeric port, or names user
@@ -175,6 +183,45 @@ std::set<GoogleString> ParseKeyDirectoryAllowlist(StringPiece spec) {
     }
   }
   return out;
+}
+
+namespace {
+
+// The ASCII origin ("https://host[:port]") of `url`, or false.
+bool AsciiOrigin(StringPiece url, GoogleString* origin) {
+  GoogleString ascii;
+  if (!AsciiKeyDirectoryUrl(url, &ascii)) return false;
+  GoogleUrl gurl(ascii);
+  if (!gurl.IsWebValid()) return false;
+  gurl.Origin().CopyToString(origin);
+  return true;
+}
+
+}  // namespace
+
+bool AsciiKeyDirectoryUrl(StringPiece url, GoogleString* ascii) {
+  GoogleUrl gurl(url);
+  if (!gurl.IsWebValid()) return false;
+  // The URL parser gives the host in punycode when it can convert it; a host
+  // it leaves non-ASCII is refused here, and the address policy refuses one
+  // too.
+  if (!IsAscii(gurl.Host())) return false;
+  gurl.Spec().CopyToString(ascii);
+  return IsAscii(*ascii);
+}
+
+bool IsAllowlistedHttpsUrl(StringPiece url,
+                           const std::set<GoogleString>& allow) {
+  GoogleString origin;
+  if (!AsciiOrigin(url, &origin)) return false;
+  if (!StringCaseStartsWith(origin, "https://")) return false;
+  for (const GoogleString& entry : allow) {
+    GoogleString allowed;
+    if (AsciiOrigin(entry, &allowed) && StringCaseEqual(allowed, origin)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 }  // namespace webbotauth

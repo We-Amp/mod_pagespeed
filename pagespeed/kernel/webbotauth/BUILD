@@ -59,6 +59,7 @@ cc_library(
     hdrs = ["key_directory_list.h"],
     deps = [
         "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/http:google_url",
     ],
 )
 
@@ -88,6 +89,7 @@ cc_library(
     srcs = ["net_fetch_key_directory.cc"],
     hdrs = ["net_fetch_key_directory.h"],
     deps = [
+        ":key_directory_list",
         ":webbotauth_core",
         "//net/instaweb/http:http",
         "//pagespeed/kernel/base:pagespeed_base",

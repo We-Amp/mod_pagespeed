@@ -23,7 +23,6 @@
 #include "pagespeed/kernel/http/response_headers.h"
 #include "pagespeed/kernel/webbotauth/authority.h"
 #include "pagespeed/kernel/webbotauth/key_directory_list.h"
-#include "pagespeed/kernel/webbotauth/net_fetch_key_directory.h"
 #include "pagespeed/kernel/webbotauth/verifier.h"
 #include "pagespeed/kernel/webbotauth/webbotauth_counter_store.h"
 
