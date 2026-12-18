@@ -305,6 +305,46 @@ test("a failed history read: the live charts draw under one notice, never 'Loadi
   await expect(notice.locator("details code")).toHaveText("HTTP 500: boom");
 });
 
+for (const [what, later] of [
+  ["busy (429)", { status: 429, body: { error: "busy" } }],
+  ["failed (500)", { status: 500, body: { error: "boom" } }],
+] as const) {
+  test(`a later history read that is ${what} keeps the history already drawn`, async ({ page }) => {
+    const history = F.graphsReply(["num_flushes"]);
+    const mock = await mockAdmin(page, "pagespeed_admin", {
+      config: F.CONFIG_VHOST,
+      stats_json: (n: number) => flushing(100 + n * 10),
+      graphs: (n: number) => (n === 0 ? history : later),
+    });
+    await openConsole(page, "pagespeed_admin", "#/graphs?counters=all");
+    const card = page.getByTestId("graph-card-num_flushes");
+    await expect(card).toBeVisible();
+    await expect(card.getByTestId("graph-live-only")).toHaveCount(0);
+    // Refresh asks for the history again; this time it does not answer.
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await expect.poll(() => mock.calls("graphs")).toBe(2);
+    // One more live sample after the unanswered read: the page has drawn again since.
+    await expect.poll(() => mock.calls("stats_json"), { timeout: 15_000 }).toBeGreaterThanOrEqual(3);
+    await expect(card.getByTestId("graph-live-only")).toHaveCount(0);
+    await expect(page.getByTestId("graphs-history-failed")).toHaveCount(0);
+  });
+}
+
+test("a busy first history read is no answer yet: no failure notice, and the next poll asks again", async ({ page }) => {
+  const history = F.graphsReply(["num_flushes"]);
+  const mock = await mockAdmin(page, "pagespeed_admin", {
+    config: F.CONFIG_VHOST,
+    stats_json: (n: number) => flushing(100 + n * 10),
+    graphs: (n: number) =>
+      n === 0 ? { status: 429, body: { error: "busy" } } : history,
+  });
+  await openConsole(page, "pagespeed_admin", "#/graphs?counters=all");
+  const card = page.getByTestId("graph-card-num_flushes");
+  await expect.poll(() => mock.calls("graphs"), { timeout: 15_000 }).toBe(2);
+  await expect(card.getByTestId("graph-live-only")).toHaveCount(0);
+  await expect(page.getByTestId("graphs-history-failed")).toHaveCount(0);
+});
+
 test("the default charts also draw when the history read fails", async ({ page }) => {
   await mockAdmin(page, "pagespeed_admin", {
     config: F.CONFIG_VHOST,

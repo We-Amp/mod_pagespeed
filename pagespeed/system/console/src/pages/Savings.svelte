@@ -22,6 +22,7 @@
   // labelled for what it is and never silently added together, plus a live
   // chart accumulated from the poll this page already runs.
   import { usePolling } from "$lib/api/polling.svelte";
+  import { isBusyAnswer } from "$lib/api/poller";
   import LoadError from "$lib/LoadError.svelte";
   import { isConnectionFailure } from "$lib/api/connection";
   import { ApiError } from "$lib/api/client";
@@ -108,18 +109,26 @@
     if (Date.now() - logFetchedAt < LOG_REFETCH_MS) return;
     // Recorded before the read: a missing endpoint is not asked again on every poll.
     logFetchedAt = Date.now();
+    let answered = true;
     try {
       logView = graphsView(await api.getGraphs({ end: Date.now() }, SAVINGS_LOG_VARIABLES));
       logFailed = false;
     } catch (e) {
       // The module refuses the read while it writes no statistics log (the
-      // default): say how to get one. No endpoint at all: say nothing. Any
-      // other failure keeps what was read before and says so under the chart.
+      // default): say how to get one. No endpoint at all: say nothing. Busy
+      // (another reader holds it) is no answer yet, not a failure: with no
+      // history yet the next poll asks again. Any other failure keeps what
+      // was read before and says so under the chart.
       if (e instanceof Error && isStatisticsLogOff(e)) logView = { kind: "no-log" };
       else if (e instanceof Error && isGraphsAbsent(e)) logView = { kind: "absent", detail: "" };
-      else logFailed = logView?.kind !== "data";
+      else if (e instanceof Error && isBusyAnswer(e)) {
+        if (logView === null) {
+          answered = false;
+          logFetchedAt = 0;
+        }
+      } else logFailed = logView?.kind !== "data";
     } finally {
-      logSettled = true;
+      if (answered) logSettled = true;
     }
   }
 

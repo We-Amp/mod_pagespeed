@@ -94,8 +94,10 @@ export function describeLoadError(error: unknown, noun: string): LoadErrorText {
 }
 
 export interface RefreshNoticeText {
-  /** "Could not refresh. Showing figures from 14:02:10. Trying again in 20 s." */
+  /** "Could not refresh. Showing figures from 14:02:10." Fixed while the failure lasts. */
   line: string;
+  /** "Trying again in 20 s.", or null when no attempt is scheduled. Changes every second. */
+  retry: string | null;
   /** The likely cause in words (describeLoadError). */
   cause: string;
   /** The transport message, for "Technical details" only. */
@@ -107,6 +109,8 @@ export interface RefreshNoticeText {
  * figures are (`updatedAt`, epoch ms of the last answer, when the page knows
  * it) and when the next attempt is (`nextAt`, the poller's schedule; none
  * while auto-refresh is paused). Never claims data the page does not have.
+ * The countdown is apart from `line` so a page can announce the fixed words
+ * once and show the countdown outside its live region.
  */
 export function refreshNoticeText(
   error: unknown,
@@ -118,9 +122,10 @@ export function refreshNoticeText(
   if (updatedAt !== null && Number.isFinite(updatedAt) && updatedAt > 0) {
     parts.push(`Showing figures from ${formatClock(updatedAt)}.`);
   }
-  if (nextAt !== null && Number.isFinite(nextAt) && nextAt > now) {
-    parts.push(`Trying again in ${formatSpan(Math.ceil((nextAt - now) / 1000))}.`);
-  }
+  const retry =
+    nextAt !== null && Number.isFinite(nextAt) && nextAt > now
+      ? `Trying again in ${formatSpan(Math.ceil((nextAt - now) / 1000))}.`
+      : null;
   const text = describeLoadError(error, "");
-  return { line: parts.join(" "), cause: text.cause, raw: text.raw };
+  return { line: parts.join(" "), retry, cause: text.cause, raw: text.raw };
 }

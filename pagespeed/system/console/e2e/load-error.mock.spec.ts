@@ -296,8 +296,16 @@ test("a failed refresh over figures on screen says how old they are, the cause i
   fail = true;
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   const notice = page.getByTestId("refresh-notice");
-  await expect(notice).toContainText(/Could not refresh\. Showing figures from \d\d:\d\d:\d\d\. Trying again in \d+ s\./);
+  await expect(notice).toContainText(/Could not refresh\. Showing figures from \d\d:\d\d:\d\d\./);
   await expect(notice).toContainText(SERVER);
+  // The countdown is shown, but outside the live region: a screen reader hears the
+  // fixed words once, not a new announcement every second.
+  await expect(notice.getByTestId("refresh-notice-retry")).toHaveText(/^Trying again in \d+ s\.$/);
+  const status = notice.getByRole("status");
+  await expect(status).toHaveCount(1);
+  await expect(status).toContainText(SERVER);
+  await expect(status).not.toContainText("Trying again");
+  await expect(notice.getByTestId("refresh-notice-retry").locator("xpath=ancestor::*[@role='status' or @aria-live]")).toHaveCount(0);
   // The figures stay, and the transport message is only under Technical details.
   await expect(page.locator(".stat-group").first()).toBeVisible();
   expect(await textOutsideDetails(page)).not.toMatch(/HTTP \d{3}/);

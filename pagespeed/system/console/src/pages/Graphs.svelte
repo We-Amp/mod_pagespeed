@@ -20,6 +20,7 @@
   // second once the module names its gauges (or the viewer asks); gauges
   // are always raw, and a counter reset (a restart or a configuration reload) is a gap, not a spike.
   import { usePolling } from "$lib/api/polling.svelte";
+  import { isBusyAnswer } from "$lib/api/poller";
   import type { TimeRangeParams } from "$lib/api/types";
   import PageHeader from "$lib/PageHeader.svelte";
   import RefreshNotice from "$lib/RefreshNotice.svelte";
@@ -114,6 +115,7 @@
   let logView = $state<GraphsView | null>(null);
   /** The last history read failed (not "absent"): the charts draw only the live samples. */
   let logFailure = $state.raw<unknown>(null);
+  let logFailureRaw = $derived(logFailure === null ? null : describeLoadError(logFailure, "").raw);
   /** The savings families the latest live sample reports (the history sums the same ones). */
   let liveFamilies = $state<Set<string> | undefined>(undefined);
 
@@ -203,13 +205,19 @@
         if (e instanceof Error && isGraphsAbsent(e)) {
           logView = { kind: "absent", detail: "" };
           logFailure = null;
-        } else {
+        } else if (e instanceof Error && isBusyAnswer(e)) {
+          // Another reader holds the history read: no answer this round,
+          // not a failure. What is drawn stays drawn and the normal cadence
+          // asks again; with nothing drawn yet, the next poll asks.
+          if (logView?.kind !== "data") logRequested = true;
+        } else if (logView?.kind !== "data") {
           // The live sample above stands: the charts draw what this page
           // sampled, under one notice. The history is asked again on the
           // next Refresh or at the normal cadence, not on every poll.
           logView = null;
           logFailure = e;
         }
+        // A later read that fails keeps the history already drawn.
       }
     }
     updatedAt = Date.now();
@@ -449,12 +457,12 @@
   {/if}
 
   {#if logFailure !== null}
-    <div class="notice notice-warning" role="status" data-testid="graphs-history-failed">
+    <div class="notice notice-warning graphs-history-failed" role="status" data-testid="graphs-history-failed">
       <p>The logged history could not be read. The graphs below show only what this page has sampled.</p>
-      {#if describeLoadError(logFailure, "").raw !== null}
+      {#if logFailureRaw !== null}
         <details class="graphs-history-details">
           <summary>Technical details</summary>
-          <p><code>{describeLoadError(logFailure, "").raw}</code></p>
+          <p><code>{logFailureRaw}</code></p>
         </details>
       {/if}
     </div>
@@ -632,6 +640,10 @@
 </div>
 
 <style>
+  .graphs-history-failed {
+    margin-bottom: var(--ps-space-md);
+  }
+
   .graphs-history-details summary {
     cursor: pointer;
   }

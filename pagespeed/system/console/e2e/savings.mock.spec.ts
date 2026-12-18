@@ -1147,6 +1147,18 @@ test("a failed history read says the chart starts now, and the figures stay", as
   await expect(page.getByTestId("refresh-notice")).toHaveCount(0);
 });
 
+test("a busy history read is no answer yet: no failure line, and the next poll reads it", async ({ page }) => {
+  const history = F.graphsDeliveredHistory();
+  const mock = await mockAdmin(page, "pagespeed_global_admin", {
+    ...DELIVERED,
+    graphs: (n: number) => (n === 0 ? { status: 429, body: { error: "busy" } } : history),
+  });
+  await openConsole(page, "pagespeed_global_admin", "#/savings");
+  await expect.poll(() => mock.calls("graphs"), { timeout: 15_000 }).toBe(2);
+  await expect(page.getByTestId("savings-delivered-window")).toBeVisible();
+  await expect(page.getByTestId("savings-chart-history-failed")).toHaveCount(0);
+});
+
 // The history read runs beside the poll, so it answers after the card has
 // painted. While that first read is in flight the card holds the history's
 // space; once it has answered, the stand-in is gone.

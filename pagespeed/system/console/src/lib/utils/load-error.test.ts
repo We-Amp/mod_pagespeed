@@ -109,7 +109,9 @@ describe("refreshNoticeText", () => {
 
   it("says how old the figures are and when it tries again, with the cause in words", () => {
     const text = refreshNoticeText(new ApiError(502, "Bad Gateway"), at, now + 20_000, now);
-    expect(text.line).toBe("Could not refresh. Showing figures from 14:02:10. Trying again in 20 s.");
+    expect(text.line).toBe("Could not refresh. Showing figures from 14:02:10.");
+    // The countdown is apart, so the announced line does not change every second.
+    expect(text.retry).toBe("Trying again in 20 s.");
     expect(text.cause).toMatch(/^The web server, or a proxy in front of it, reported an error/);
     expect(text.raw).toBe("HTTP 502: Bad Gateway");
   });
@@ -117,14 +119,18 @@ describe("refreshNoticeText", () => {
   it("claims no figures and no retry it does not have", () => {
     expect(refreshNoticeText(new NetworkError(), null, null, now).line).toBe("Could not refresh.");
     // Paused: no next attempt is scheduled.
-    expect(refreshNoticeText(new NetworkError(), at, null, now).line).toBe("Could not refresh. Showing figures from 14:02:10.");
+    expect(refreshNoticeText(new NetworkError(), at, null, now)).toMatchObject({
+      line: "Could not refresh. Showing figures from 14:02:10.",
+      retry: null,
+    });
     // A schedule already due is not "in 0 s".
-    expect(refreshNoticeText(new NetworkError(), at, now, now).line).toBe("Could not refresh. Showing figures from 14:02:10.");
+    expect(refreshNoticeText(new NetworkError(), at, now, now).retry).toBeNull();
   });
 
   it("never puts the transport message in the line", () => {
     const text = refreshNoticeText("HTTP 500: Internal Server Error", at, now + 5_000, now);
     expect(text.line).not.toContain("HTTP");
+    expect(text.retry).not.toContain("HTTP");
     expect(text.raw).toBe("HTTP 500: Internal Server Error");
   });
 });

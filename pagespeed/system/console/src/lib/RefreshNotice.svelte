@@ -7,7 +7,8 @@
   // Inline "this refresh failed" notice. Shown above figures already on
   // screen when a poll fails, so a transient backend blip does not blank the
   // page (a first load with nothing to show is the page's LoadError). It says
-  // how old the figures are and when the next attempt is; the transport
+  // how old the figures are and when the next attempt is (outside the live
+  // region, which announces the fixed words once); the transport
   // message stays under "Technical details".
   import { clock } from "$lib/now.svelte";
   import { refreshNoticeText } from "$lib/utils/load-error";
@@ -28,10 +29,17 @@
 </script>
 
 {#if text}
-  <div class="notice notice-warning refresh-notice" role="status" data-testid="refresh-notice">
+  <!-- Only the fixed words are a live region: the countdown changes every
+       second and would be announced again each time. -->
+  <div class="notice notice-warning refresh-notice" data-testid="refresh-notice">
     <span class="refresh-notice-icon" aria-hidden="true">⚠</span>
     <div class="refresh-notice-body">
-      <p>{text.line} {text.cause}</p>
+      <p>
+        <span role="status" data-testid="refresh-notice-status">{text.line} {text.cause}</span>
+        {#if text.retry !== null}
+          <span data-testid="refresh-notice-retry">{text.retry}</span>
+        {/if}
+      </p>
       {#if text.raw !== null}
         <details class="refresh-notice-details">
           <summary>Technical details</summary>
