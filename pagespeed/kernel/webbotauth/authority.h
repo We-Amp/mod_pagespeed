@@ -55,8 +55,9 @@ constexpr size_t kMaxClaimedHostLength = 64;
 // itself; any "http://" or "https://" scheme, the port, the path and one
 // trailing dot are dropped and the host is lower-cased. Returns false, with
 // *host unspecified, when there is no host, when it names user information
-// or an IP literal, when it holds a character other than a letter, digit,
-// '-' or '.', or when it is longer than kMaxClaimedHostLength.
+// or a bracketed IPv6 literal, when it holds a character other than a
+// letter, digit, '-' or '.', or when it is longer than kMaxClaimedHostLength.
+// A dotted IPv4 address is a host like any other.
 bool ClaimedSignatureAgentHost(StringPiece value, GoogleString* host);
 
 }  // namespace webbotauth

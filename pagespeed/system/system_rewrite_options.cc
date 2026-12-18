@@ -474,8 +474,14 @@ void SystemRewriteOptions::AddProperties() {
       "\"unverified\". Anyone can attach signature headers, so this grants "
       "nothing that needs a proven identity: such a request never counts as "
       "verified, never gets a WebBotAuthVerifiedBots name and never feeds "
-      "WebBotAuthBotDetection. Unknown signers are counted whether this is on "
-      "or off. Requires WebBotAuth. Default off.",
+      "WebBotAuthBotDetection. With it on, a key id missing from a "
+      "configured directory that the request's Signature-Agent names reads "
+      "\"key-not-ready\" instead. A single key without a key id in "
+      "WebBotAuthKeyDirectoryFile answers every key id, so with one no "
+      "signer is unknown. Unknown signers are counted whether this is on or "
+      "off; the counter document keeps up to 32 claimed hosts, and a new host "
+      "replaces the one with the lowest count, so hosts that keep sending can "
+      "hold every place. Requires WebBotAuth. Default off.",
       false);
   NotForSignature(system_properties_);
   // Experimental: opt-in verified-crawl counter mode. One of
