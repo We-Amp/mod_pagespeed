@@ -40,6 +40,18 @@
 //   daemon_html_latency_uncached_agent_us      never looked up, agent
 //   daemon_html_latency_uncached_browser_us    never looked up, other
 //
+// Beside the four served and miss histograms, one counter each counts the
+// samples its histogram takes, so a reader of the counters alone (the
+// statistics JSON) has the lookups by class without reading histograms:
+//
+//   daemon_html_lookup_served_agent    daemon_html_latency_served_agent_us
+//   daemon_html_lookup_served_browser  daemon_html_latency_served_browser_us
+//   daemon_html_lookup_miss_agent      daemon_html_latency_miss_agent_us
+//   daemon_html_lookup_miss_browser    daemon_html_latency_miss_browser_us
+//
+// Like the histograms they count only counted requests, and stay at zero
+// with the agent-class counters off.
+//
 // The histograms are registered by RewriteStats::InitStats with
 // two-significant-digit buckets up to 10^7 us (10 s).  Like every module
 // statistic they count from the moment the statistics segment was created;
@@ -56,6 +68,7 @@ namespace net_instaweb {
 
 class Histogram;
 class Statistics;
+class Variable;
 
 extern const char kDaemonHtmlLatencyServedAgentUs[];
 extern const char kDaemonHtmlLatencyServedBrowserUs[];
@@ -73,6 +86,12 @@ extern const char kDaemonHtmlLatencyUncachedAgentUs[];
 extern const char kDaemonHtmlLatencyUncachedBrowserUs[];
 // The four class twins above, in that order, then null.
 extern const char* const kDaemonHtmlLatencyClassHistogramNames[];
+extern const char kDaemonHtmlLookupServedAgent[];
+extern const char kDaemonHtmlLookupServedBrowser[];
+extern const char kDaemonHtmlLookupMissAgent[];
+extern const char kDaemonHtmlLookupMissBrowser[];
+// The four lookup counters above, in that order, then null.
+extern const char* const kDaemonHtmlLookupCounterNames[];
 // The histograms' bucket layout (Histogram::SetTwoDigitBuckets).
 constexpr int kDaemonHtmlLatencyMaxPowerOfTen = 7;
 
@@ -95,9 +114,10 @@ int64 DaemonHtmlLatencyNowUs();
 DaemonHtmlLatencyOutcome DaemonHtmlLatencyOutcomeOfFallThrough(
     StringPiece reason, bool* known = nullptr);
 
-// The histograms, resolved once per server (like the agent-class counters),
-// so recording a sample needs no name lookup.  Null statistics, or a name
-// that is not registered, leaves that histogram null and unrecorded.
+// The histograms and the lookup counters, resolved once per server (like the
+// agent-class counters), so recording a sample needs no name lookup.  Null
+// statistics, or a name that is not registered, leaves that histogram or
+// counter null and unrecorded.
 struct DaemonHtmlLatencyHistograms {
   explicit DaemonHtmlLatencyHistograms(Statistics* statistics);
   Histogram* served_agent = nullptr;
@@ -111,6 +131,10 @@ struct DaemonHtmlLatencyHistograms {
   Histogram* ineligible_browser = nullptr;
   Histogram* uncached_agent = nullptr;
   Histogram* uncached_browser = nullptr;
+  Variable* lookup_served_agent = nullptr;
+  Variable* lookup_served_browser = nullptr;
+  Variable* lookup_miss_agent = nullptr;
+  Variable* lookup_miss_browser = nullptr;
 };
 
 // The histogram a sample with `outcome` from a request of `agent_class`
@@ -126,8 +150,17 @@ Histogram* DaemonHtmlLatencyClassHistogramFor(
     const DaemonHtmlLatencyHistograms* histograms,
     DaemonHtmlLatencyOutcome outcome, int agent_class);
 
+// The lookup counter that counts the samples of the histogram a sample with
+// `outcome` from a request of `agent_class` goes to: for kServed and kMiss
+// only, else null; null too when `histograms` is null or the counter is not
+// resolved.
+Variable* DaemonHtmlLookupCounterFor(
+    const DaemonHtmlLatencyHistograms* histograms,
+    DaemonHtmlLatencyOutcome outcome, int agent_class);
+
 // Adds end_us - start_us to the outcome's histogram, and to its class twin
-// when it has one.  Records nothing, and returns false, without a start
+// when it has one, and adds one to the histogram's lookup counter when it
+// has one.  Records nothing, and returns false, without a start
 // (start_us <= 0), for a negative interval (a clock that went backwards), or
 // with no histogram.
 bool RecordDaemonHtmlLatency(const DaemonHtmlLatencyHistograms* histograms,

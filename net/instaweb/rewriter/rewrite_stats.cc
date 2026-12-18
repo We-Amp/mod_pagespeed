@@ -672,6 +672,12 @@ void RewriteStats::InitStats(Statistics* statistics) {
     statistics->AddHistogram(name)->SetTwoDigitBuckets(
         kLatencyUsHistogramMaxPowerOfTen);
   }
+  // One counter beside each served and miss histogram, counting its samples.
+  for (const char* name :
+       {"daemon_html_lookup_served_agent", "daemon_html_lookup_served_browser",
+        "daemon_html_lookup_miss_agent", "daemon_html_lookup_miss_browser"}) {
+    statistics->AddVariable(name);
+  }
   statistics->AddVariable(kFallbackResponsesServed);
   statistics->AddVariable(kProactivelyFreshenUserFacingRequest);
   statistics->AddVariable(kFallbackResponsesServedWhileRevalidate);
