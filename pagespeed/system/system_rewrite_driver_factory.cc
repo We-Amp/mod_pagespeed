@@ -454,12 +454,22 @@ void SystemRewriteDriverFactory::PostConfig(
   // per process.  IIS loads its configuration once per process, so its
   // per-process latching is already once per load.
   RewriteOptions::ResetDeprecatedFilterWarnings();
+  bool web_bot_auth_notice_logged = false;
   for (int i = 0, n = server_contexts.size(); i < n; ++i) {
     server_contexts[i]->CollapseConfigOverlaysAndComputeSignatures();
     SystemRewriteOptions* options =
         server_contexts[i]->global_system_rewrite_options();
     if (options->unplugged()) {
       continue;
+    }
+
+    if (!web_bot_auth_notice_logged && !SupportsWebBotAuth() &&
+        options->AnyWebBotAuthOptionSet()) {
+      message_handler()->MessageS(
+          kWarning,
+          "WebBotAuth options are set, but Web Bot Auth is not active on "
+          "this server type yet; they are ignored.");
+      web_bot_auth_notice_logged = true;
     }
 
     if (options->enabled()) {

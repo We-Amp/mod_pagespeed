@@ -162,6 +162,12 @@ class SystemRewriteDriverFactory : public RewriteDriverFactory {
   // Hook so implementations may disable the property cache.
   virtual bool enable_property_cache() const { return true; }
 
+  // Whether this server type acts on the WebBotAuth* options. They are
+  // parsed on every port; a port that does not act on them yet leaves this
+  // false, and PostConfig() then logs one notice per configuration load
+  // when any of them is set, and otherwise ignores them.
+  virtual bool SupportsWebBotAuth() const { return false; }
+
   GoogleString hostname_identifier() { return hostname_identifier_; }
 
   // Release all the resources. It also calls the base class ShutDown to release

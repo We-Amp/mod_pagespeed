@@ -1418,6 +1418,23 @@ pagespeed_cc_test(
     ],
 )
 
+# The WebBotAuth* options are parsed on every port but only nginx acts on
+# them: a source pin that Apache and IIS do not read them and that nginx
+# reports support. Text only; links nothing from the ports.
+pagespeed_cc_test(
+    name = "webbotauth_options_inert_pin_test",
+    srcs = ["webbotauth_options_inert_pin_test.cc"],
+    data = [
+        "//pagespeed/apache:apache_port_sources",
+        "//pagespeed/iis:iis_module_srcs",
+        "//pagespeed/nginx:nginx_sources",
+    ],
+    shard_count = 1,
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+    ],
+)
+
 # Configurations written for 1.13, 1.14 and ngx_pagespeed keep loading: a
 # corpus of their directives (testdata/legacy_config/) applied the way each
 # port applies them. One source, built once per port: option registration is

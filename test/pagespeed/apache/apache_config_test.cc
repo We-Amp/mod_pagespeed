@@ -665,4 +665,85 @@ TEST_F(ApacheConfigTest, Auth) {
   EXPECT_STREQ("http://example.com/url2", redirect);
 }
 
+// Apache accepts every WebBotAuth* option (ModPagespeedWebBotAuth on, ...)
+// and stores it, but does not act on it yet: no Apache source reads them
+// (test/pagespeed/system/webbotauth_options_inert_pin_test.cc), and the
+// factory logs a notice instead.
+TEST_F(ApacheConfigTest, WebBotAuthOptionsParseButAreInert) {
+  // name, value: every WebBotAuth* option, set to a value other than its
+  // default.
+  const char* const kWebBotAuthOptions[][2] = {
+      {"WebBotAuth", "on"},
+      {"WebBotAuthTelemetry", "on"},
+      {"WebBotAuthBotDetection", "on"},
+      {"WebBotAuthPublicCounter", "public"},
+      {"WebBotAuthDirectoryHost", "keys.example.com"},
+      {"WebBotAuthVerifiedBots", "k1=ExampleBot"},
+      {"WebBotAuthKeyDirectoryFile", "/etc/pagespeed/keys.json"},
+      {"WebBotAuthKeyDirectoryUrl", "https://keys.example.com/jwks"},
+      {"WebBotAuthKeyDirectoryAllowlist", "https://keys.example.com"},
+      {"WebBotAuthKeyDirectoryRefreshSec", "600"},
+  };
+
+  for (const auto& option : kWebBotAuthOptions) {
+    GoogleString msg;
+    NullMessageHandler handler;
+    EXPECT_EQ(RewriteOptions::kOptionOk,
+              config_.ParseAndSetOptionFromName1(option[0], option[1], &msg,
+                                                 &handler))
+        << option[0] << ": " << msg;
+  }
+  EXPECT_TRUE(config_.AnyWebBotAuthOptionSet());
+  EXPECT_TRUE(config_.web_bot_auth());
+  EXPECT_EQ("https://keys.example.com/jwks",
+            config_.web_bot_auth_key_directory_url());
+}
+
+// Turning the observe-only WebBotAuth* options on must not rename the
+// configuration: the optimizer would otherwise file this server's work under
+// a second context, and the classic cache would start cold. The same holds on
+// every port, because the options are registered once, in
+// SystemRewriteOptions. WebBotAuthBotDetection is the exception: it can
+// change the page (a verified bot gets no beacons and no lazyload), so it is
+// part of the signature.
+TEST_F(ApacheConfigTest, WebBotAuthOptionsDoNotRenameTheConfiguration) {
+  GoogleString context_off, signature_off, context_on, signature_on;
+  ASSERT_EQ(OptionContextStatus::kOk,
+            OptionContext::Compute(config_, &context_off, &signature_off));
+  // name, value: every observe-only WebBotAuth* option.
+  const char* const kObserveOnlyOptions[][2] = {
+      {"WebBotAuth", "on"},
+      {"WebBotAuthTelemetry", "on"},
+      {"WebBotAuthPublicCounter", "public"},
+      {"WebBotAuthDirectoryHost", "keys.example.com"},
+      {"WebBotAuthVerifiedBots", "k1=ExampleBot"},
+      {"WebBotAuthKeyDirectoryFile", "/etc/pagespeed/keys.json"},
+      {"WebBotAuthKeyDirectoryUrl", "https://keys.example.com/jwks"},
+      {"WebBotAuthKeyDirectoryAllowlist", "https://keys.example.com"},
+      {"WebBotAuthKeyDirectoryRefreshSec", "600"},
+  };
+  for (const auto& option : kObserveOnlyOptions) {
+    GoogleString msg;
+    NullMessageHandler handler;
+    ASSERT_EQ(RewriteOptions::kOptionOk,
+              config_.ParseAndSetOptionFromName1(option[0], option[1], &msg,
+                                                 &handler))
+        << option[0] << ": " << msg;
+  }
+  ASSERT_EQ(OptionContextStatus::kOk,
+            OptionContext::Compute(config_, &context_on, &signature_on));
+  EXPECT_EQ(context_off, context_on);
+  EXPECT_EQ(signature_off, signature_on);
+
+  GoogleString context_bot, signature_bot, msg;
+  NullMessageHandler handler;
+  ASSERT_EQ(RewriteOptions::kOptionOk,
+            config_.ParseAndSetOptionFromName1("WebBotAuthBotDetection", "on",
+                                               &msg, &handler))
+      << msg;
+  ASSERT_EQ(OptionContextStatus::kOk,
+            OptionContext::Compute(config_, &context_bot, &signature_bot));
+  EXPECT_NE(signature_on, signature_bot);
+}
+
 }  // namespace net_instaweb

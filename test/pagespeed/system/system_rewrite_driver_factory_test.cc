@@ -40,6 +40,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <vector>
 
 #include "net/instaweb/rewriter/public/process_context.h"
 #include "net/instaweb/rewriter/public/rewrite_options.h"
@@ -58,8 +59,11 @@
 #include "pagespeed/system/optimization_thread_policy.h"
 #include "pagespeed/system/system_cache_path.h"
 #include "pagespeed/system/system_caches.h"
+#include "pagespeed/system/system_rewrite_options.h"
+#include "pagespeed/system/system_server_context.h"
 #include "pagespeed/system/system_thread_system.h"
 #include "test/pagespeed/kernel/base/gtest.h"
+#include "test/pagespeed/kernel/base/mock_message_handler.h"
 
 namespace net_instaweb {
 namespace {
@@ -502,6 +506,132 @@ TEST(SystemCachesSharedStats, DiskCacheCountersVisibleInPerHostView) {
   EXPECT_EQ(4096, split.GetVariable(CycloneCache::kBytesRead)->Get());
   EXPECT_EQ(5, split.GetVariable(file_hits)->Get());
   EXPECT_EQ(2, split.GetVariable(small_hits)->Get());
+}
+
+// ---------------------------------------------------------------------------
+// The WebBotAuth* notice: on a port whose factory does not act on the
+// options, PostConfig logs one notice per configuration load when any server
+// sets one of them, and none otherwise.
+// ---------------------------------------------------------------------------
+
+class WebBotAuthNoticeFactory : public ThreadCountTestFactory {
+ public:
+  WebBotAuthNoticeFactory(const ProcessContext& process_context,
+                          SystemThreadSystem* thread_system)
+      : ThreadCountTestFactory(process_context, thread_system) {
+    // NewRewriteOptions() is overridden: rebuild the defaults with it.
+    InitializeDefaultOptions();
+  }
+
+  void set_supports_web_bot_auth(bool x) { supports_web_bot_auth_ = x; }
+  bool SupportsWebBotAuth() const override { return supports_web_bot_auth_; }
+
+  // SystemServerContext needs SystemRewriteOptions as its global options.
+  RewriteOptions* NewRewriteOptions() override {
+    return new SystemRewriteOptions(thread_system());
+  }
+
+  MessageHandler* DefaultMessageHandler() override {
+    recorder_ = new MockMessageHandler(thread_system()->NewMutex());
+    recorder_->set_quiet();
+    return recorder_;
+  }
+
+  // The warnings logged so far.
+  int Warnings() {
+    message_handler();  // Creates recorder_ on first use.
+    return recorder_->MessagesOfType(kWarning);
+  }
+
+ private:
+  bool supports_web_bot_auth_ = false;
+  MockMessageHandler* recorder_ = nullptr;  // Owned by the factory.
+};
+
+class SystemWebBotAuthNoticeTest : public testing::Test {
+ protected:
+  void SetUp() override {
+    SystemRewriteOptions::Initialize();
+    process_context_ = std::make_unique<ProcessContext>();
+    factory_ = std::make_unique<WebBotAuthNoticeFactory>(
+        *process_context_, new SystemThreadSystem);
+    for (const char* host : {"a.example.com", "b.example.com"}) {
+      contexts_.push_back(
+          std::make_unique<SystemServerContext>(factory_.get(), host, 80));
+      SystemRewriteOptions* options =
+          contexts_.back()->global_system_rewrite_options();
+      // Nothing else in PostConfig: no cache path check, no shared-memory
+      // statistics.
+      options->set_enabled(RewriteOptions::kEnabledOff);
+      options->set_statistics_enabled(false);
+    }
+  }
+
+  void TearDown() override {
+    contexts_.clear();
+    factory_.reset();
+    process_context_.reset();
+    SystemRewriteOptions::Terminate();
+  }
+
+  void Set(int index, const char* name, const char* value) {
+    GoogleString msg;
+    NullMessageHandler handler;
+    ASSERT_EQ(RewriteOptions::kOptionOk,
+              contexts_[index]
+                  ->global_system_rewrite_options()
+                  ->ParseAndSetOptionFromName1(name, value, &msg, &handler))
+        << name << ": " << msg;
+  }
+
+  // One configuration load.
+  void PostConfig() {
+    std::vector<SystemServerContext*> contexts;
+    for (const auto& context : contexts_) {
+      contexts.push_back(context.get());
+    }
+    GoogleString error_message;
+    int error_index = -1;
+    Statistics* global_statistics = nullptr;
+    factory_->PostConfig(contexts, &error_message, &error_index,
+                         &global_statistics);
+    ASSERT_EQ(-1, error_index) << error_message;
+  }
+
+  std::unique_ptr<ProcessContext> process_context_;
+  std::unique_ptr<WebBotAuthNoticeFactory> factory_;
+  std::vector<std::unique_ptr<SystemServerContext>> contexts_;
+};
+
+TEST_F(SystemWebBotAuthNoticeTest, NoOptionSetLogsNothing) {
+  PostConfig();
+  EXPECT_EQ(0, factory_->Warnings());
+}
+
+// Two servers set options: still one notice for the load, and one more for
+// the next load.
+TEST_F(SystemWebBotAuthNoticeTest, OncePerConfigurationLoad) {
+  Set(0, "WebBotAuth", "on");
+  Set(1, "WebBotAuthKeyDirectoryFile", "/etc/pagespeed/keys.json");
+  PostConfig();
+  EXPECT_EQ(1, factory_->Warnings());
+  PostConfig();
+  EXPECT_EQ(2, factory_->Warnings());
+}
+
+// Any of the options, set to any value (here its default), counts as set.
+TEST_F(SystemWebBotAuthNoticeTest, AnyOptionSetToAnyValue) {
+  Set(1, "WebBotAuthTelemetry", "off");
+  PostConfig();
+  EXPECT_EQ(1, factory_->Warnings());
+}
+
+// A port that acts on the options (nginx) logs no notice.
+TEST_F(SystemWebBotAuthNoticeTest, NoNoticeWhereTheOptionsAreSupported) {
+  factory_->set_supports_web_bot_auth(true);
+  Set(0, "WebBotAuth", "on");
+  PostConfig();
+  EXPECT_EQ(0, factory_->Warnings());
 }
 
 }  // namespace

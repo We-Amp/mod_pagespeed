@@ -1723,4 +1723,44 @@ TEST_F(IisConfigurationTest, DaemonHtmlCacheSessionShapedIgnoreCookieWarns) {
   }
 }
 
+// IIS accepts every WebBotAuth* option from pagespeed.config, with no
+// warning, and stores it, but does not act on it yet: no IIS source reads
+// them (test/pagespeed/system/webbotauth_options_inert_pin_test.cc), and the
+// factory logs a notice instead.
+TEST_F(IisConfigurationTest, WebBotAuthOptionsParseButAreInert) {
+  // name, value: every WebBotAuth* option, set to a value other than its
+  // default.
+  const char* const kWebBotAuthOptions[][2] = {
+      {"WebBotAuth", "on"},
+      {"WebBotAuthTelemetry", "on"},
+      {"WebBotAuthBotDetection", "on"},
+      {"WebBotAuthPublicCounter", "public"},
+      {"WebBotAuthDirectoryHost", "keys.example.com"},
+      {"WebBotAuthVerifiedBots", "k1=ExampleBot"},
+      {"WebBotAuthKeyDirectoryFile", "/etc/pagespeed/keys.json"},
+      {"WebBotAuthKeyDirectoryUrl", "https://keys.example.com/jwks"},
+      {"WebBotAuthKeyDirectoryAllowlist", "https://keys.example.com"},
+      {"WebBotAuthKeyDirectoryRefreshSec", "600"},
+  };
+
+  std::string config_text;
+  for (const auto& option : kWebBotAuthOptions) {
+    config_text +=
+        std::string("pagespeed ") + option[0] + " " + option[1] + "\n";
+  }
+  RecordingMessageHandler recorder;
+  ConfigurationFile* cf =
+      CreateTestConfigFile(config_text, &recorder, global_config_, nullptr);
+  std::map<std::string, std::string> input;
+  input["config"] = "base";
+  IisRewriteOptions rwo(nullptr);
+  TestConfigFileGetConfig(cf, input, rwo);
+  TestConfigFileRelease(cf);
+
+  EXPECT_EQ(0, recorder.CountContaining("Failed to set option"));
+  EXPECT_TRUE(rwo.AnyWebBotAuthOptionSet());
+  EXPECT_TRUE(rwo.web_bot_auth());
+  EXPECT_EQ("600", rwo.web_bot_auth_key_directory_refresh_sec());
+}
+
 }  // namespace

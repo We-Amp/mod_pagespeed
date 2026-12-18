@@ -1005,4 +1005,35 @@ TEST_F(EnvoyVHostConfigTest, DuplicatePatterns) {
   EXPECT_EQ("/admin_third", options->admin_path());
 }
 
+// Envoy accepts every WebBotAuth* option as a per-vhost custom option, with
+// no warning, and stores it, but does not act on it yet: no Envoy source
+// reads them, and the factory logs a notice instead.
+TEST_F(EnvoyVHostConfigTest, WebBotAuthOptionsParseButAreInert) {
+  // name, value: every WebBotAuth* option, set to a value other than its
+  // default.
+  const char* const kWebBotAuthOptions[][2] = {
+      {"WebBotAuth", "on"},
+      {"WebBotAuthTelemetry", "on"},
+      {"WebBotAuthBotDetection", "on"},
+      {"WebBotAuthPublicCounter", "public"},
+      {"WebBotAuthDirectoryHost", "keys.example.com"},
+      {"WebBotAuthVerifiedBots", "k1=ExampleBot"},
+      {"WebBotAuthKeyDirectoryFile", "/etc/pagespeed/keys.json"},
+      {"WebBotAuthKeyDirectoryUrl", "https://keys.example.com/jwks"},
+      {"WebBotAuthKeyDirectoryAllowlist", "https://keys.example.com"},
+      {"WebBotAuthKeyDirectoryRefreshSec", "600"},
+  };
+
+  RecordingHandler rec;
+  EnvoyRewriteOptions options(&thread_system_);
+  for (const auto& option : kWebBotAuthOptions) {
+    EXPECT_TRUE(ApplyVHostCustomOption(&options, "example.com", option[0],
+                                       option[1], &rec))
+        << option[0];
+  }
+  EXPECT_EQ(0, rec.Count("Failed"));
+  EXPECT_TRUE(options.AnyWebBotAuthOptionSet());
+  EXPECT_TRUE(options.web_bot_auth());
+}
+
 }  // namespace net_instaweb

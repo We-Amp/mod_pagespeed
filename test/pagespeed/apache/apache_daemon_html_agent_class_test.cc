@@ -519,5 +519,49 @@ TEST(ApacheDaemonHtmlAgentClassPinTest, TheServePointCountsAMarkdownAnswer) {
   EXPECT_LT(call - serve, 300u);
 }
 
+// Apache does not verify Web Bot Auth signatures yet: the WebBotAuth*
+// options parse on Apache (apache_config_test.cc), but nothing on the
+// request path reads them, and the class takes no option. A request that
+// carries a web-bot-auth signature is classed and counted exactly as the
+// same request without one, never as a signed agent, and no signature
+// counter moves.
+TEST_F(ApacheDaemonHtmlAgentClassTest, ASignedRequestIsClassedAsUnsigned) {
+  const char* const kAgents[] = {
+      kGptBot, "Mozilla/5.0 (X11; Linux x86_64) Firefox/133.0"};
+  for (const char* user_agent : kAgents) {
+    request_rec plain;
+    memset(&plain, 0, sizeof(plain));
+    MockApache::PrepareRequest(&plain);
+    apr_table_set(plain.headers_in, HttpAttributes::kUserAgent, user_agent);
+    request_rec signed_request;
+    memset(&signed_request, 0, sizeof(signed_request));
+    MockApache::PrepareRequest(&signed_request);
+    apr_table_set(signed_request.headers_in, HttpAttributes::kUserAgent,
+                  user_agent);
+    apr_table_set(signed_request.headers_in, "Signature-Agent",
+                  "\"https://agent.example.com\"");
+    apr_table_set(signed_request.headers_in, "Signature-Input",
+                  "sig1=(\"@authority\" \"signature-agent\");"
+                  "created=1700000000;expires=4102444800;keyid=\"k1\";"
+                  "tag=\"web-bot-auth\"");
+    apr_table_set(signed_request.headers_in, "Signature",
+                  "sig1=:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=:");
+
+    EXPECT_EQ(ApacheDaemonHtmlAgentClass(&plain, true),
+              ApacheDaemonHtmlAgentClass(&signed_request, true))
+        << user_agent;
+    EXPECT_NE(1, ApacheDaemonHtmlAgentClass(&signed_request, true))
+        << user_agent;
+    ApacheCountDaemonHtmlAgentPage(&signed_request, counters_.get());
+    MockApache::CleanupRequest(&signed_request);
+    MockApache::CleanupRequest(&plain);
+  }
+  EXPECT_EQ(1, Count(kDaemonHtmlAgentClassC3));
+  EXPECT_EQ(1, Count(kDaemonHtmlAgentClassC4));
+  EXPECT_EQ(0, Count(kDaemonHtmlAgentClassC1));
+  EXPECT_EQ(0, Count(kDaemonHtmlAgentClassC1NotReady));
+  EXPECT_EQ(0, Count(kDaemonHtmlAgentClassSignatureFailed));
+}
+
 }  // namespace
 }  // namespace net_instaweb

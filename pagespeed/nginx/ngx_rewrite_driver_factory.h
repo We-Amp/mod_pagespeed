@@ -125,6 +125,8 @@ class NgxRewriteDriverFactory : public SystemRewriteDriverFactory {
   // the core module's defaults, has been read -- after this factory's Init()
   // in ps_create_main_conf.  ps_init_module resolves the counts instead.
   bool ThreadCountsKnownAtInit() override { return false; }
+  // nginx verifies Web Bot Auth signatures (ngx_webbotauth_handler.cc).
+  bool SupportsWebBotAuth() const override { return true; }
   int ConcurrentProcessCount() override { return worker_process_count_; }
 
   // Informational unless the minimum counts had to be used: nginx's default

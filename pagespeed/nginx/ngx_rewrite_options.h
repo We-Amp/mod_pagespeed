@@ -155,51 +155,6 @@ class NgxRewriteOptions : public SystemRewriteOptions {
   const GoogleString& console_path() const { return console_path_.value(); }
   const GoogleString& messages_path() const { return messages_path_.value(); }
 
-  // Web-Bot-Auth (default off; observe-only unless
-  // WebBotAuthBotDetection is also on -- see that accessor below).
-  bool web_bot_auth() const { return web_bot_auth_.value(); }
-  bool web_bot_auth_telemetry() const {
-    return web_bot_auth_telemetry_.value();
-  }
-  // Default off: only with this on does a verified signature feed PageSpeed's
-  // bot detection (RequestProperties::IsBot). Everything WebBotAuth does
-  // otherwise stays observe-only.
-  bool web_bot_auth_bot_detection() const {
-    return web_bot_auth_bot_detection_.value();
-  }
-  // Opt-in counter mode (experimental): "off" (default/empty) |
-  // "private" | "public". Gates the /.well-known/webbotauth-counter endpoint.
-  const GoogleString& web_bot_auth_public_counter() const {
-    return web_bot_auth_public_counter_.value();
-  }
-  const GoogleString& web_bot_auth_directory_host() const {
-    return web_bot_auth_directory_host_.value();
-  }
-  const GoogleString& web_bot_auth_verified_bots() const {
-    return web_bot_auth_verified_bots_.value();
-  }
-  // Path to a local JWKS file (the signer's published key directory, copied
-  // locally by the operator). A1 v1 verifies against this file; automatic
-  // network refresh is a follow-up.
-  const GoogleString& web_bot_auth_key_directory_file() const {
-    return web_bot_auth_key_directory_file_.value();
-  }
-  // Network warm-fetch (all default empty => off; the local-file behavior is
-  // preserved exactly when unset). The operator maps the signer's directory_host
-  // to a JWKS `Url` that a background thread fetches off-request, SSRF-guarded by
-  // the `Allowlist` of https origins; resolved keys are cached and read
-  // cache-only on the request path. Warm-fetch is active only when the url AND
-  // the allowlist AND web_bot_auth_directory_host are all non-empty.
-  const GoogleString& web_bot_auth_key_directory_url() const {
-    return web_bot_auth_key_directory_url_.value();
-  }
-  const GoogleString& web_bot_auth_key_directory_allowlist() const {
-    return web_bot_auth_key_directory_allowlist_.value();
-  }
-  const GoogleString& web_bot_auth_key_directory_refresh_sec() const {
-    return web_bot_auth_key_directory_refresh_sec_.value();
-  }
-
   // RSL-CAP enforcement (PAID, default OFF / empty). The nginx layer
   // maps the validator verdict to an inline 401/402; it NEVER settles/meters
   // money. All inputs are operator config (plane-split), never request-derived.
@@ -230,7 +185,7 @@ class NgxRewriteOptions : public SystemRewriteOptions {
   // may serve more than one issuer.
   const GoogleString& rsl_cap_issuer() const { return rsl_cap_issuer_.value(); }
   // Network warm-fetch for the RSL-CAP issuer directory (mirrors the
-  // web_bot_auth_* options above; default empty => off, v1 static-file behavior).
+  // web_bot_auth_* system options; default empty => off, v1 static-file behavior).
   const GoogleString& rsl_cap_key_directory_url() const {
     return rsl_cap_key_directory_url_.value();
   }
@@ -334,19 +289,6 @@ class NgxRewriteOptions : public SystemRewriteOptions {
   Option<GoogleString> daemon_api_socket_path_;
   Option<bool> daemon_serve_stored_encodings_;
   Option<bool> daemon_serve_honor_request_freshness_;
-
-  // Web-Bot-Auth options (default off / empty).
-  Option<bool> web_bot_auth_;
-  Option<bool> web_bot_auth_telemetry_;
-  Option<bool> web_bot_auth_bot_detection_;
-  Option<GoogleString> web_bot_auth_public_counter_;
-  Option<GoogleString> web_bot_auth_directory_host_;
-  Option<GoogleString> web_bot_auth_verified_bots_;
-  Option<GoogleString> web_bot_auth_key_directory_file_;
-  // Network warm-fetch options (default empty / off).
-  Option<GoogleString> web_bot_auth_key_directory_url_;
-  Option<GoogleString> web_bot_auth_key_directory_allowlist_;
-  Option<GoogleString> web_bot_auth_key_directory_refresh_sec_;
 
   // RSL-CAP enforcement options (PAID, default off / empty).
   Option<bool> rsl_cap_enforcement_;
