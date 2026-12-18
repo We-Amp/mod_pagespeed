@@ -73,6 +73,17 @@ class SyncCollector : public CacheInterface::Callback {
   }
 };
 
+// True only for a JWKS document whose key set is explicitly empty,
+// {"keys":[]} give or take whitespace: a directory that publishes no keys.
+// Anything else without keys (a document that does not parse) is not.
+bool IsEmptyKeySet(StringPiece jwks_body) {
+  GoogleString compact;
+  for (const char c : jwks_body) {
+    if (c != ' ' && c != '\t' && c != '\r' && c != '\n') compact.push_back(c);
+  }
+  return compact == "{\"keys\":[]}";
+}
+
 // A simple textual codec for the cache entry:
 //   "<status>\n<fetched_at>\n<expires_at>\n<keylen>\n<raw_key_bytes>"
 // status: 0=found 1=not_found. raw bytes follow verbatim (binary-safe because
@@ -153,7 +164,7 @@ int WarmKeyDirectoryCache(CacheInterface* cache, StringPiece realm,
       written_kids->insert(keyid);
     }
   }
-  if (!entries.empty()) {
+  if (!entries.empty() || IsEmptyKeySet(jwks_body)) {
     KeyDirectoryManifest manifest;
     manifest.fetched_at = now_unix_sec;
     manifest.expires_at = now_unix_sec + ttl_sec;
@@ -441,7 +452,7 @@ KeyLookupResult KeyDirectoryIndex::GetKey(StringPiece /*host*/,
   // Time decides when the manifests are read again, never the keyid. A
   // clock that went back reads them at once.
   int64_t due = next_read_sec_.load(std::memory_order_relaxed);
-  if ((now_unix_sec >= due || due - now_unix_sec > kRereadSec) &&
+  if ((now_unix_sec >= due || due - now_unix_sec > kRereadSec + 1) &&
       next_read_sec_.compare_exchange_strong(due, now_unix_sec + kRereadSec,
                                              std::memory_order_relaxed)) {
     Reread(now_unix_sec);

@@ -286,11 +286,16 @@ expect_fetches() {  # $1 = label, $2 = wanted per directory
     fail=1
   fi
 }
+# Two answers may come from two child processes; each child reads the cached
+# keys again within KeyDirectoryIndex::kRereadSec (5 s), so once one child has
+# them, wait that long for every child to have them too.
 wait_warm() {
   for _ in $(seq 1 "$WARM_TIMEOUT_S"); do
-    [ "$(verdict_of a_key || true)" = "BotA, ed25519-verified" ] &&
-      [ "$(verdict_of b_thumb || true)" = "BotB, ed25519-verified" ] &&
+    if [ "$(verdict_of a_key || true)" = "BotA, ed25519-verified" ] &&
+       [ "$(verdict_of b_thumb || true)" = "BotB, ed25519-verified" ]; then
+      sleep 6
       return 0
+    fi
     sleep 1
   done
   return 1

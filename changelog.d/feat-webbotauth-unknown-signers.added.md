@@ -3,9 +3,10 @@
   `WebBotAuthTelemetry` on) and in the counter document, whose exact form also
   lists up to 32 hosts their `Signature-Agent` claims under
   `unknown_signer_claimed_hosts`. These hosts are the requester's claim, not
-  verified. When all 32 places are taken, a new host replaces the one with
-  the lowest count, whose requests move to `unknown_signer_other_hosts`, so
-  hosts that keep sending requests can hold every place. The counter
+  verified. When all 32 places are taken, a new host takes the place with
+  the lowest count and continues from that count, so a count can include
+  requests of hosts that held the place before, and a host that sends more
+  than 1 in 32 of these requests keeps its place. The counter
   document starts counting afresh after the upgrade.
 - Web Bot Auth: the new `WebBotAuthAcceptUnknownSigners` option (default off)
   serves such requests as a known agent, like a request whose User-Agent

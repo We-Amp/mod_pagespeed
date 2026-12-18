@@ -144,7 +144,10 @@ bool DeserializeCacheEntry(StringPiece blob, KeyLookupResult::Status* status,
 // When it writes any key it also writes the directory's manifest (every
 // keyid with its key and their common expiry, under
 // KeyDirectoryManifestCacheKey), which replaces the previous one; a
-// KeyDirectoryIndex reads it.
+// KeyDirectoryIndex reads it. A document whose key set is explicitly empty
+// ({"keys":[]}) writes an empty manifest, so the index drops the
+// directory's keys; a document that does not parse leaves the manifest as
+// it was.
 int WarmKeyDirectoryCache(CacheInterface* cache, StringPiece realm,
                           StringPiece host, StringPiece jwks_body,
                           int64_t now_unix_sec, int64_t ttl_sec,

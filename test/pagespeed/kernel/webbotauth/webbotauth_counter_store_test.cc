@@ -364,6 +364,42 @@ TEST_F(WebBotAuthCounterStoreTest, ClaimedHostsSentOnceGiveWay) {
   CloseWebBotAuthCounter(stats);
 }
 
+// A slot left busy (its writer's process died while writing it) is passed
+// over: new hosts still get the other slots, nothing is counted in the
+// overflow for it, and readers do not list it.
+TEST_F(WebBotAuthCounterStoreTest, BusySlotDoesNotBlockNewHosts) {
+  WebBotAuthCounterStats* stats = OpenOrCreateWebBotAuthCounter(path_);
+  ASSERT_NE(stats, nullptr);
+  const int kHosts = static_cast<int>(WebBotAuthCounterStats::kMaxClaimedHosts);
+  stats->claimed_hosts[0].host_hash = WebBotAuthCounterStats::kClaimedHostBusy;
+  stats->claimed_hosts[5].host_hash = WebBotAuthCounterStats::kClaimedHostBusy;
+  for (int i = 0; i < kHosts; ++i) {
+    RecordWebBotAuthUnknownSigner(stats, "new-" + std::to_string(i) + ".test",
+                                  true);
+  }
+  // 30 free slots took the first 30 hosts; the last 2 took over the lowest
+  // non-busy slots, 1 and 2.
+  EXPECT_EQ(stats->unknown_signer_other_hosts, 0u);
+  EXPECT_EQ(stats->claimed_hosts[0].host_hash,
+            WebBotAuthCounterStats::kClaimedHostBusy);
+  EXPECT_EQ(std::string(stats->claimed_hosts[1].host,
+                        stats->claimed_hosts[1].host_len),
+            "new-30.test");
+  const std::vector<std::pair<std::string, uint64_t>> read =
+      ReadClaimedHosts(stats);
+  EXPECT_EQ(read.size(), static_cast<size_t>(kHosts - 2));
+  uint64_t in_slots = 0;
+  for (const auto& host : read) in_slots += host.second;
+  EXPECT_EQ(in_slots, static_cast<uint64_t>(kHosts));
+  RecordWebBotAuthUnknownSigner(stats, "new-31.test", true);
+  bool found = false;
+  for (const auto& host : ReadClaimedHosts(stats)) {
+    found = found || host.first == "new-31.test";
+  }
+  EXPECT_TRUE(found);
+  CloseWebBotAuthCounter(stats);
+}
+
 // Writers on several threads, a full table and a reader running alongside:
 // every slot the reader is shown holds a host whose hash is the slot's, and
 // at rest every request is in exactly one count.

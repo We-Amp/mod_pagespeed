@@ -255,7 +255,9 @@ int KeyDirectoryWarmer::RefreshOnce() {
   // Only when this refresh produced a non-empty directory: a transient empty or
   // garbage 200 then cannot wipe all keys (those still lapse on their own TTL,
   // preserving D4). Runs only on a successful fetch, so a failed refresh touches
-  // nothing.
+  // nothing. (A directory whose key set is explicitly empty does replace the
+  // manifest with an empty one, which the key index follows; see
+  // WarmKeyDirectoryCache.)
   if (written > 0) {
     for (const auto& last_kid : last_kids_) {
       if (current_kids.find(last_kid) == current_kids.end()) {

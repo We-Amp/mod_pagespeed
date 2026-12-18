@@ -693,13 +693,22 @@ TEST(KeyDirectoryManifestTest, RoundTripsAndRejectsDamage) {
   EXPECT_FALSE(ParseKeyDirectoryManifest(StrCat(blob, "x"), &parsed));
   EXPECT_FALSE(
       ParseKeyDirectoryManifest(StrCat("m2", blob.substr(2)), &parsed));
-  // An empty directory writes no manifest.
+  // A directory that publishes no keys any more writes an empty manifest:
+  // its keys are gone at the next read. A document that does not parse
+  // leaves the manifest as it was.
   CountingCache cache;
-  EXPECT_EQ(0, WarmKeyDirectoryCache(&cache, "wba", "a.test", "{\"keys\":[]}",
-                                     1000, 3600));
+  WarmKeyDirectoryCache(&cache, "wba", "a.test", TwoKeyDoc(), 1000, 3600);
   KeyDirectoryIndex index(&cache, "wba", {"a.test"});
   index.Reread(1000);
-  EXPECT_EQ(KeyLookupResult::kNotFound, index.GetKey("", "k1", 1000).status);
+  EXPECT_EQ(KeyLookupResult::kFound, index.GetKey("", "k1", 1000).status);
+  EXPECT_EQ(0, WarmKeyDirectoryCache(&cache, "wba", "a.test", "not json", 1001,
+                                     3600));
+  index.Reread(1001);
+  EXPECT_EQ(KeyLookupResult::kFound, index.GetKey("", "k1", 1001).status);
+  EXPECT_EQ(0, WarmKeyDirectoryCache(&cache, "wba", "a.test",
+                                     " { \"keys\" : [ ] }\n", 1002, 3600));
+  index.Reread(1002);
+  EXPECT_EQ(KeyLookupResult::kNotFound, index.GetKey("", "k1", 1002).status);
 }
 
 // The cost of a lookup: an index lookup reads no cache entry, for a keyid

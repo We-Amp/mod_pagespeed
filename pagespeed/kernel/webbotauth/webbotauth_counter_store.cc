@@ -344,7 +344,6 @@ void RecordWebBotAuthUnknownSigner(WebBotAuthCounterStats* stats,
   constexpr uint64_t kBusy = WebBotAuthCounterStats::kClaimedHostBusy;
   const uint64_t h = ClaimedHostHash(claimed_host);
   // The host's own slot.
-  bool busy_seen = false;
   for (auto& slot : stats->claimed_hosts) {
     const uint64_t cur = std::atomic_ref<uint64_t>(slot.host_hash)
                              .load(std::memory_order_relaxed);
@@ -352,15 +351,11 @@ void RecordWebBotAuthUnknownSigner(WebBotAuthCounterStats* stats,
       RelaxedAdd(slot.count, 1);
       return;
     }
-    busy_seen = busy_seen || cur == kBusy;
   }
-  // A slot another writer is filling may be this host's: rather than give
-  // the host a second slot, count the request in the overflow.
-  if (busy_seen) {
-    RelaxedAdd(stats->unknown_signer_other_hosts, 1);
-    return;
-  }
-  // A free slot. The writer whose CAS sets the hash to busy owns the slot
+  // Busy slots are never candidates below: a slot another writer is
+  // filling, or one a process left busy when it died, is passed over. A
+  // writer filling a slot for this same host may give it a second slot;
+  // ReadClaimedHosts lists the two as one. A free slot. The writer whose CAS sets the hash to busy owns the slot
   // until it publishes; a writer that loses the CAS counts in the overflow.
   for (auto& slot : stats->claimed_hosts) {
     std::atomic_ref<uint64_t> hash(slot.host_hash);
