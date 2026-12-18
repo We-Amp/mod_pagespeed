@@ -3238,11 +3238,12 @@ TEST_F(AdminSiteDaemonTest, AlternatesIsWholeServerConsoleOnly) {
   EXPECT_EQ(0, fake_reader_->call_count_);
 }
 
-TEST_F(AdminSiteDaemonTest, AlternatesUpstream404BecomesNotInIndex) {
+TEST_F(AdminSiteDaemonTest, AlternatesUpstream404BecomesNoRecordReturned) {
   // "No alternates found for URL" is the per-URL answer (every supported
-  // optimizer serves the route).  The module answers with its OWN reason
-  // code and drops the daemon's body: the console never decides a state
-  // from text an untrusted socket peer controls.
+  // optimizer serves the route): the optimizer returned no record.  The
+  // module answers with its OWN reason code, which does not claim the URL
+  // was never stored, and drops the daemon's body: the console never
+  // decides a state from text an untrusted socket peer controls.
   fake_reader_->hold_path_ =
       "/v1/cache/alternates?url=%2fnone.png"
       "&hostname=www.example.test&scheme=https";
@@ -3259,13 +3260,44 @@ TEST_F(AdminSiteDaemonTest, AlternatesUpstream404BecomesNotInIndex) {
       404, "{\"error\":\"No alternates found for URL Unknown\"}");
   ASSERT_TRUE(fetch->done());
   EXPECT_EQ(HttpStatus::kNotFound, fetch->response_headers()->status_code());
-  EXPECT_EQ("{\"error\":\"not_in_index\"}", buffer);
+  EXPECT_EQ("{\"error\":\"no_record_returned\"}", buffer);
   EXPECT_THAT(buffer, ::testing::Not(::testing::HasSubstr("No alternates")));
   EXPECT_STREQ("application/json", fetch->response_headers()->Lookup1(
                                        HttpAttributes::kContentType));
   EXPECT_EQ("no-store, private", fetch->response_headers()->LookupJoined(
                                      HttpAttributes::kCacheControl));
   EXPECT_FALSE(fetch->response_headers()->Has("X-Upstream-Only"));
+}
+
+TEST_F(AdminSiteDaemonTest, PerUrlUpstream404AnswerIgnoresTheDaemonBody) {
+  // Whatever the optimizer's 404 body says on a per-URL leaf -- its
+  // "not found" for a missing entry, a lookup that failed another way, or
+  // no body at all -- the module's answer is the same reason code: the
+  // optimizer returned no record.  Nothing of the body reaches the client,
+  // and no answer says the URL is absent from the index.
+  for (const char* body :
+       {"{\"error\":\"No alternates found for URL\"}",
+        "{\"error\":\"not_in_index\"}", "{\"error\":\"Not found\"}",
+        ""}) {
+    fake_reader_->held_fetch_ = nullptr;
+    fake_reader_->hold_path_ =
+        "/v1/cache/alternates?url=%2fnone.png"
+        "&hostname=www.example.test&scheme=https";
+    GoogleString buffer;
+    auto fetch = FetchAdminPage(
+        daemon_site_.get(),
+        StrCat("http://localhost/pagespeed_global_admin/v1/daemon/cache/"
+               "alternates?url=%2Fnone.png",
+               kHeroEntry),
+        RequestHeaders::kGet, &buffer);
+    ASSERT_FALSE(fetch->done()) << body;
+    ASSERT_TRUE(fake_reader_->held_fetch_ != nullptr) << body;
+    fake_reader_->CompleteWithStatus(404, body);
+    ASSERT_TRUE(fetch->done()) << body;
+    EXPECT_EQ(HttpStatus::kNotFound, fetch->response_headers()->status_code())
+        << body;
+    EXPECT_EQ("{\"error\":\"no_record_returned\"}", buffer) << body;
+  }
 }
 
 TEST_F(AdminSiteDaemonTest, JsonLeavesStateTheJsonCap) {
@@ -3568,7 +3600,7 @@ TEST_F(AdminSiteDaemonTest, ContentErrorResponsesCarryHardeningHeaders) {
                                   RequestHeaders::kGet, &buffer404);
   EXPECT_EQ(HttpStatus::kNotFound,
             not_found->response_headers()->status_code());
-  EXPECT_EQ("{\"error\":\"not_in_index\"}", buffer404);
+  EXPECT_EQ("{\"error\":\"no_record_returned\"}", buffer404);
   ExpectContentHardening(*not_found, "404");
 
   fake_reader_->fail_ = true;

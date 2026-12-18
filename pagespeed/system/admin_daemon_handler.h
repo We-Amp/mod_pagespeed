@@ -94,7 +94,9 @@ class ResponseHeaders;
 //    over-cap answer -> 502 "content_too_large" on cache/content,
 //    "response_too_large" on logs, "daemon_unreachable" elsewhere;
 //    upstream 404 on a per-URL cache leaf (a route every supported
-//    optimizer serves) -> 404 "not_in_index", the daemon's body dropped;
+//    optimizer serves) -> 404 "no_record_returned" (the optimizer
+//    returned no record; not a statement that the URL was never
+//    stored), the daemon's body dropped;
 //    upstream 404 on any other table endpoint (the running optimizer
 //    predates it) -> 501 "endpoint_unsupported_by_daemon";
 //    query-parameter violations -> 400 with a reason code naming the
