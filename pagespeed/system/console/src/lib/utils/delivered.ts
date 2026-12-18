@@ -187,10 +187,10 @@ export function deliveredFamily(vars: unknown, key: DeliveredFamilyKey): Deliver
 }
 
 /**
- * How much smaller, in words: "82% smaller", "<1% smaller", "4% larger",
+ * How much smaller, in words: "82% smaller", "under 1% smaller", "4% larger",
  * "same size"; "—" while nothing was sent. Never a bare "0%": a pair that
- * reads 0 / 0 has no percentage, and a real difference under half a percent
- * reads "<1%".
+ * reads 0 / 0 has no percentage, and a real difference under 1% reads
+ * "under 1%".
  */
 export function smallerText(f: DeliveredFigure): string {
   if (!f.counted || f.direction === null || f.percent === null) return "—";
@@ -199,6 +199,15 @@ export function smallerText(f: DeliveredFigure): string {
   // A share in the console's one form (formatShare): bytes were sent, so
   // it is never "100% smaller", and a real difference is never "0%".
   return `${formatShare(f.percent)} ${f.direction}`;
+}
+
+/**
+ * The "Smaller by" cell of a delivered row: the share alone when the copy
+ * was smaller ("96%"), else the direction in words ("5% larger", "same size").
+ */
+export function smallerByText(f: DeliveredFigure): string {
+  if (f.counted && f.direction === "smaller" && !f.percentOver) return formatShare(f.percent);
+  return smallerText(f);
 }
 
 /** "1.2 MB → 310 KB": the originals and what was sent for them. */

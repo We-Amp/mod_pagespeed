@@ -1072,7 +1072,6 @@ test.describe("the Overview's by-type tables", () => {
       await pageReady(page);
       await widenText(page);
       await expect(page.getByTestId("module-by-type")).toBeVisible();
-      if (admin === "pagespeed_global_admin") await expect(page.getByTestId("optimizer-by-type")).toBeVisible();
       for (let width = 769; width <= 1440; width += 8) {
         await page.setViewportSize({ width, height: 800 });
         const overruns = await page.evaluate(() =>

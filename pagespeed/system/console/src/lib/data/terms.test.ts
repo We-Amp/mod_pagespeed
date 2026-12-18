@@ -460,9 +460,9 @@ describe("the console's vocabulary", () => {
   });
 
   it("writes every table of sizes with one column set", () => {
-    expect(Object.values(COLUMNS)).toEqual(["Type", "Responses", "Original", "Sent", "Saved", "Saved %"]);
+    expect(Object.values(COLUMNS)).toEqual(["Type", "Responses", "Original", "Sent", "Saved", "Saved %", "Smaller by"]);
     // A size table's headers come from COLUMNS, so a renamed column moves every table.
-    const spelled = /<th scope="col"(?: class="num")?>(Type|Responses|Original|Sent|Saved|Saved %)<\/th>|data-label="(Responses|Original|Sent|Saved|Saved %)"/;
+    const spelled = /<th scope="col"(?: class="num")?>(Type|Responses|Original|Sent|Saved|Saved %|Smaller by)<\/th>|data-label="(Responses|Original|Sent|Saved|Saved %|Smaller by)"/;
     // URL detail's variant table is not a table of sizes: its "Type" is the MIME type.
     expect(uses(spelled, ["pages/UrlDetail.svelte"])).toEqual([]);
   });

@@ -84,6 +84,7 @@ export const COLUMNS = {
   sent: "Sent",
   saved: "Saved",
   savedPercent: "Saved %",
+  smallerBy: "Smaller by",
 } as const;
 
 /** What each savings figure counts, in one sentence or two. */

@@ -52,7 +52,7 @@ test.describe("Overview", () => {
     await expect(page.getByTestId("overview-scope")).toHaveText("Whole server (all hosts)");
     await expect(page.getByTestId("module-bytes-saved")).toContainText("12.3 MB");
     await expect(page.getByTestId("module-bytes-saved")).toContainText("47% of 26.4 MB");
-    await expect(page.getByTestId("module-served")).toContainText("3,122");
+    await expect(page.getByTestId("served-base")).toHaveText("3,122 of 12,006 requests by their original URL");
     await expect(page.getByTestId("optimizer-state")).toHaveText("Running");
     await expect(page.getByTestId("optimizer-card")).toContainText("2.0.41");
     await expect(page.getByTestId("optimizer-savings")).toContainText("673 KB");
@@ -260,9 +260,8 @@ test.describe("Overview verdict and tiles", () => {
     // One line of context in the tile; how the figure is measured sits with the by-type table.
     await expect(page.getByTestId("tile-cache").getByTestId("optimizer-savings").locator("p")).toHaveCount(2);
     await expect(page.getByTestId("tile-cache").getByTestId("savings-qualifier")).toHaveCount(0);
-    await expect(page.getByTestId("optimizer-card").getByTestId("savings-qualifier")).toHaveText(
-      "Measured in transfer bytes, includes compression.",
-    );
+    // The optimizer card states the optimizer's state; its own figures are on Savings.
+    await expect(page.getByTestId("optimizer-card").getByTestId("savings-qualifier")).toHaveCount(0);
     // The two figures are kept apart in words, never added up.
     await expect(page.getByTestId("savings-relation")).toHaveText("Not included in Rewrite-time savings.");
     await expect(page.getByTestId("tile-rewriting").getByTestId("module-bytes-saved")).toContainText("12.3 MB");
@@ -274,16 +273,10 @@ test.describe("Overview verdict and tiles", () => {
     // Once per source: the other module tile does not repeat it.
     await expect(page.getByTestId("since-module")).toHaveCount(1);
     await expect(page.getByTestId("tile-fetch-failures").locator(".stat-tile-context")).toHaveCount(0);
-    // Below the tiles: both sources by type.
+    // Below the tiles: one table by type, and no second one.
     await expect(page.getByTestId("module-by-type").locator("tbody tr")).toHaveCount(3);
-    await expect(page.getByTestId("optimizer-by-type").locator("tbody tr")).toHaveText([/CSS\s*197/, /Images\s*45/]);
-    // The verdict's count is the optimizer's; the card's is the module's, and it says why the two differ.
-    const card = page.getByTestId("optimizer-card");
-    await expect(card.getByTestId("module-served")).toContainText(/The module counted 3,122 responses served optimized: 26% of 12,006/);
-    await expect(card.getByTestId("served-counts-relation")).toHaveText(
-      'It also counts answers to conditional requests ("not modified"), so its count can be higher than the optimizer\'s.',
-    );
-    await expect(page.getByTestId("tile-cache").getByTestId("served-counts-relation")).toHaveCount(0);
+    await expect(page.getByTestId("optimizer-by-type")).toHaveCount(0);
+    await expect(page.locator("main table")).toHaveCount(1);
     await expectNoJunk(page);
   });
 
@@ -314,11 +307,11 @@ test.describe("Overview verdict and tiles", () => {
     await expect(verdict).not.toContainText("242");
     await expect(page.getByTestId("tile-rewriting").getByTestId("overview-lead-figure")).toHaveText("281 KB");
     await expect(page.getByTestId("overview-tiles").getByTestId("optimizer-savings")).toHaveCount(0);
-    // They stay in the muted whole-server card, labelled as such.
+    // The muted whole-server card states the optimizer's state only, labelled as the whole server's.
     const card = page.getByTestId("optimizer-card");
     await expect(card).toHaveClass(/card-muted/);
-    await expect(card.getByTestId("optimizer-savings")).toContainText("673 KB");
-    await expect(card.getByTestId("optimizer-scope-note")).toContainText("The optimizer serves all hosts, so these are whole-server figures.");
+    await expect(card.getByTestId("optimizer-savings")).toHaveCount(0);
+    await expect(card.getByTestId("optimizer-scope-note")).toContainText("The optimizer serves all hosts, so its state is the whole server's.");
     // This site's own count of serves from the optimizer's cache is a tile, with its base and how to read a low share.
     await expect(page.getByTestId("tile-served").getByTestId("served-share")).toContainText("of requests of every type");
     await expect(page.getByTestId("tile-served").getByTestId("served-base")).toHaveText(/^[\d,]+ of 1,651 requests by their original URL$/);
@@ -345,8 +338,8 @@ test.describe("Overview verdict and tiles", () => {
     await expect(tile).toContainText("38.5 MB of 57.0 MB since the web server started 1 d ago");
     // No optimizer and nothing from its cache: no second savings tile.
     await expect(page.getByTestId("tile-cache")).toHaveCount(0);
-    // The rewrite-time figures stay on the page under their own name.
-    await expect(page.getByTestId("module-by-type")).toContainText("Rewrite-time savings, by type");
+    // The table by type is the same figure, on the same time base.
+    await expect(page.getByTestId("module-by-type")).toContainText("Saved by the module, by type, since the web server started 1 d ago");
   });
 
   test("one saved answer: two figures on one time base, each led by its share, never added up", async ({ page }) => {
@@ -382,6 +375,33 @@ test.describe("Overview verdict and tiles", () => {
     await expect(module).toHaveAttribute("data-source", "module");
     // The served share prints its base: optimized copies, by their original URL.
     await expect(page.getByTestId("tile-served").getByTestId("served-base")).toHaveText(/^[\d,]+ of [\d,]+ requests by their original URL$/);
+  });
+
+  test("in reading order: verdict, tiles, findings, one table by type, then Inspect a URL", async ({ page }) => {
+    await open(page, "pagespeed_global_admin", steady({ stats_json: F.statsDelivered(26 * HOUR) }));
+    const ids = ["health-strip", "overview-tiles", "findings-anchor", "module-card", "inspect-url-form"];
+    await expect(page.getByTestId("health-summary")).toContainText("Working.");
+    await expect(page.getByTestId("module-by-type")).toBeVisible();
+    // One read of the layout, so nothing moves between two measurements.
+    const tops = await page.evaluate(
+      (ids) => ids.map((id) => document.querySelector(`[data-testid="${id}"]`)!.getBoundingClientRect().top),
+      ids,
+    );
+    // An empty findings list takes no height, so its neighbour may start where it does.
+    for (let i = 1; i < tops.length; i++) expect(tops[i], ids[i]).toBeGreaterThanOrEqual(tops[i - 1]);
+    expect(tops[4]).toBeGreaterThan(tops[3]);
+    // The one table is what visitors received, by type, on the first tile's time base.
+    const table = page.getByTestId("module-by-type");
+    await expect(page.locator("main table")).toHaveCount(1);
+    await expect(table.locator("caption")).toHaveText("Saved by the module, by type, since the web server started 1 d ago");
+    await expect(table.locator("thead th")).toHaveText(["Type", "Original", "Sent", "Saved", "Smaller by"]);
+    await expect(table.locator("tbody")).toContainText("75%");
+    // The findings count sits at the right of the sentence, on one line.
+    const findings = page.locator(".verdict-findings");
+    expect(await findings.evaluate((el) => getComputedStyle(el).whiteSpace)).toBe("nowrap");
+    const sentence = (await page.getByTestId("health-summary").boundingBox())!;
+    const count = (await findings.boundingBox())!;
+    expect(Math.abs(count.x + count.width - (sentence.x + sentence.width))).toBeLessThanOrEqual(1);
   });
 
   test("just restarted with a warm cache: the first tile says nothing was sent yet, not a zero saving", async ({ page }) => {
