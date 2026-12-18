@@ -1813,7 +1813,7 @@ void WarnIfNonLoopbackAdminAccess(StringPiece client_ip,
       "intended for loopback. Restrict access at the web-server layer "
       "(Apache: <Location> Require local; nginx: allow 127.0.0.1; deny all; "
       "IIS: InfoUrlsLocalOnly). See "
-      "https://www.modpagespeed.com/1.1/docs/admin-console/"
+      "https://modpagespeed.com/docs/admin-console/"
       "#url-path-acls-are-brittle",
       name_for_log.c_str(), ip_for_log.c_str());
 }

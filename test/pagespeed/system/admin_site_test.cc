@@ -1590,6 +1590,20 @@ TEST_F(AdminExposureWarningTest, WarningMentionsHandlerAndIp) {
   EXPECT_THAT(dump, ::testing::HasSubstr("loopback"));
 }
 
+// The warning links the documentation page's section on web-server access
+// rules at its current address.
+TEST_F(AdminExposureWarningTest, WarningLinksTheAccessRulesSection) {
+  WarnIfNonLoopbackAdminAccess("10.20.30.40", AdminHandlerFamily::kAdmin,
+                               "pagespeed_admin", handler_.get());
+  GoogleString dump;
+  StringWriter writer(&dump);
+  handler_->Dump(&writer);
+  EXPECT_THAT(dump,
+              ::testing::HasSubstr("See https://modpagespeed.com/docs/"
+                                   "admin-console/#url-path-acls-are-brittle"));
+  EXPECT_THAT(dump, ::testing::Not(::testing::HasSubstr("/1.1/docs/")));
+}
+
 TEST_F(AdminExposureWarningTest, ConsolePublicOffStillWarns) {
   WarnIfNonLoopbackAdminAccess("192.168.1.5", AdminHandlerFamily::kAdmin,
                                "pagespeed_admin", handler_.get(),
