@@ -62,6 +62,7 @@
 #include "pagespeed/system/daemon_reader.h"
 #include "pagespeed/system/rule_pack_decision_log.h"
 #include "pagespeed/system/rule_pack_store.h"
+#include "pagespeed/system/system_caches.h"
 #include "pagespeed/system/system_rewrite_options.h"
 #include "pagespeed/system/system_server_context.h"
 #include "test/net/instaweb/rewriter/custom_rewrite_test_base.h"
@@ -4670,6 +4671,29 @@ TEST_F(AdminSiteDaemonTest, HistogramsLeafIsStructuredJson) {
               ::testing::HasSubstr("{\"start\":20,\"limit\":30,\"count\":1}"));
   EXPECT_THAT(bucket_body,
               ::testing::HasSubstr("{\"start\":30,\"limit\":40,\"count\":1}"));
+}
+
+TEST(AppendCacheFilesJsonTest, OneObjectPerCacheFile) {
+  GoogleString json = "{";
+  AppendCacheFilesJson({}, &json);
+  EXPECT_EQ("{,\"cache_files\":[]", json);
+
+  std::vector<CycloneCacheFileStats> files(2);
+  files[0].path = "/var/cache/a\"b/cyclone.dat";
+  files[0].stats.configured_size_bytes = 104857600;
+  files[0].stats.reported_size_bytes = 5242880;
+  files[0].stats.write_buffer_wraps = 3;
+  files[1].path = "/var/cache/c/cyclone.dat";
+  json.clear();
+  AppendCacheFilesJson(files, &json);
+  EXPECT_EQ(
+      ",\"cache_files\":["
+      "{\"path\":\"/var/cache/a\\\"b/cyclone.dat\","
+      "\"configured_size_bytes\":104857600,"
+      "\"reported_size_bytes\":5242880,\"write_buffer_wraps\":3},"
+      "{\"path\":\"/var/cache/c/cyclone.dat\",\"configured_size_bytes\":0,"
+      "\"reported_size_bytes\":0,\"write_buffer_wraps\":0}]",
+      json);
 }
 
 TEST_F(AdminSiteDaemonTest, HistogramsLeafNamesParameterSelectsHistograms) {

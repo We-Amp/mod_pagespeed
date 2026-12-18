@@ -888,4 +888,35 @@ void SystemCaches::PrintCachePathStats(SystemCachePath* cache_path,
   }
 }
 
+namespace {
+
+void AddCycloneFileStats(CycloneCache* cyclone_cache,
+                         std::vector<CycloneCacheFileStats>* out) {
+  if (cyclone_cache == nullptr || !cyclone_cache->IsHealthy()) {
+    return;
+  }
+  CycloneCacheFileStats file;
+  if (cyclone_cache->GetFileStats(&file.stats)) {
+    file.path = cyclone_cache->config().cache_path;
+    out->push_back(file);
+  }
+}
+
+}  // namespace
+
+void SystemCaches::CollectCycloneFileStats(
+    std::vector<CycloneCacheFileStats>* out) {
+  for (auto& p : path_cache_map_) {
+    AddCycloneFileStats(p.second->cyclone_cache(), out);
+  }
+}
+
+void SystemCaches::CollectCachePathCycloneFileStats(
+    SystemCachePath* cache_path, std::vector<CycloneCacheFileStats>* out) {
+  if (cache_path == nullptr) {
+    return;
+  }
+  AddCycloneFileStats(cache_path->cyclone_cache(), out);
+}
+
 }  // namespace net_instaweb

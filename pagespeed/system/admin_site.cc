@@ -805,6 +805,23 @@ void AdminSite::PrintHistograms(AdminSource source,
   WriteJsonResponse(fetch, json, timer_, message_handler_);
 }
 
+void AppendCacheFilesJson(const std::vector<CycloneCacheFileStats>& files,
+                          GoogleString* json) {
+  StrAppend(json, ",\"cache_files\":[");
+  const char* separator = "";
+  for (const CycloneCacheFileStats& file : files) {
+    StrAppend(json, separator, "{\"path\":\"", JsonEscape(file.path),
+              "\",\"configured_size_bytes\":",
+              Integer64ToString(file.stats.configured_size_bytes),
+              ",\"reported_size_bytes\":",
+              Integer64ToString(file.stats.reported_size_bytes),
+              ",\"write_buffer_wraps\":",
+              Integer64ToString(file.stats.write_buffer_wraps), "}");
+    separator = ",";
+  }
+  StrAppend(json, "]");
+}
+
 void AdminSite::PrintCaches(
     bool is_global, AdminSource source, const GoogleUrl& stripped_gurl,
     const QueryParams& query_params, const RewriteOptions* options,
@@ -1026,6 +1043,7 @@ void AdminSite::PrintCaches(
     // Backend stats
     if (system_caches != nullptr) {
       GoogleString backend_stats;
+      std::vector<CycloneCacheFileStats> cache_files;
       if (is_global) {
         int flags =
             SystemCaches::kDefaultStatFlags | SystemCaches::kGlobalView |
@@ -1034,13 +1052,17 @@ void AdminSite::PrintCaches(
         // query; only the aggregate console pays for it.
         system_caches->PrintCacheStats(
             static_cast<SystemCaches::StatFlags>(flags), &backend_stats);
+        system_caches->CollectCycloneFileStats(&cache_files);
       } else if (cache_path != nullptr) {
         // Per-vhost: only this vhost's own cache path. Never enumerate the
         // full set of declared caches here (see SystemCaches::PrintCacheStats).
         system_caches->PrintCachePathStats(cache_path, &backend_stats);
+        system_caches->CollectCachePathCycloneFileStats(cache_path,
+                                                        &cache_files);
       }
       StrAppend(&json, ",\"backend_stats\":\"", JsonEscape(backend_stats),
                 "\"");
+      AppendCacheFilesJson(cache_files, &json);
     }
 
     // Purge enabled
