@@ -67,7 +67,7 @@
     min-width: 0;
     height: var(--ps-control-height-compact);
     padding: 0 var(--ps-space-sm);
-    border: 1px solid var(--ps-border);
+    border: 1px solid var(--ps-border-control);
     border-radius: var(--ps-border-radius);
     background: var(--ps-bg);
     color: var(--ps-text);

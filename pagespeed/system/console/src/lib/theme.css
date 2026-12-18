@@ -4,6 +4,10 @@
  */
 
 :root {
+  /* Native controls (checkboxes, select popups, scrollbars) follow the
+     scheme: the dark block below changes the tokens only. */
+  color-scheme: light dark;
+
   /* Colors */
   --ps-primary: #1d4ed8;
   --ps-primary-hover: #1e40af;
@@ -55,6 +59,10 @@
   /* Borders */
   --ps-border: #e7e5e4;
   --ps-border-light: #f5f5f4;
+  /* The edge of a control (field, select, unpressed button): 3:1 on the
+     page and card planes (theme-contrast.test.ts). --ps-border stays for
+     cards and dividers. */
+  --ps-border-control: #8f8984;
 
   /* A card whose numbers cover more than the page's scope (the per-host
      console's whole-server optimizer card): dashed outline, and dimmed only
@@ -191,6 +199,7 @@
 
     --ps-border: #4c4743;
     --ps-border-light: #34302d;
+    --ps-border-control: #827b76;
 
     /* The muted card is a step darker than a card and dimmed as well; at
        0.8 every text colour on it stays above 4.5:1. */
@@ -367,7 +376,7 @@ main p {
   gap: var(--ps-space-xs);
   min-height: var(--ps-control-height);
   padding: 0 var(--ps-space-md);
-  border: 1px solid var(--ps-border);
+  border: 1px solid var(--ps-border-control);
   border-radius: var(--ps-border-radius);
   background: var(--ps-bg);
   color: var(--ps-text);
@@ -432,7 +441,7 @@ main p {
   height: var(--ps-control-height);
   min-width: 0;
   padding: var(--ps-space-sm) var(--ps-space-md);
-  border: 1px solid var(--ps-border);
+  border: 1px solid var(--ps-border-control);
   border-radius: var(--ps-border-radius);
   background: var(--ps-bg);
   color: var(--ps-text);

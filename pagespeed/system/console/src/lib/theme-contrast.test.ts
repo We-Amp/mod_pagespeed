@@ -197,6 +197,11 @@ describe("theme tokens", () => {
         expect(contrastRatio(t[fg], t[bg]), `${fg} on ${bg}`).toBeGreaterThanOrEqual(AA);
       }
     });
+    it(`${scheme}: a control's edge is visible (3:1) on the page and card planes and on its own fill`, () => {
+      for (const bg of SURFACES) {
+        expect(contrastRatio(t["--ps-border-control"], t[bg]), `--ps-border-control on ${bg}`).toBeGreaterThanOrEqual(3);
+      }
+    });
     it(`${scheme}: text passes AA on a hovered row or control`, () => {
       for (const fg of ["--ps-text", "--ps-text-secondary"]) {
         expect(contrastRatio(t[fg], t["--ps-surface-hover"]), fg).toBeGreaterThanOrEqual(AA);
