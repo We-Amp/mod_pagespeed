@@ -33,6 +33,7 @@
     isDaemonUnavailable,
     normalizeCooldowns,
     objectEntries,
+    onOffText,
     optimizerAbsence,
     optimizerAbsenceText,
   } from "$lib/utils/daemon";
@@ -170,7 +171,7 @@
             </span>
           </div>
           <div class="info-item">
-            <span class="info-label metric-label">In-flight requests</span>
+            <span class="info-label metric-label">Requests in progress</span>
             <span class="info-value metric-value num">{fieldValue(view.health.inflight)}</span>
           </div>
         </div>
@@ -212,8 +213,8 @@
         <h3 class="card-title">Browser analysis</h3>
         <div class="info-grid card">
           <div class="info-item">
-            <span class="info-label metric-label">On</span>
-            <span class="info-value metric-value num">{fieldValue(browser.enabled)}</span>
+            <span class="info-label metric-label">Browser analysis</span>
+            <span class="info-value metric-value">{onOffText(browser.enabled)}</span>
           </div>
           {#if browser.enabled}
             {#if browser.chrome_running !== undefined}
@@ -274,7 +275,7 @@
           <span class="info-hint">Notifications for URLs the optimizer had already handled, or is holding back for a while (for example after a failed write). Not an error; the optimizer log names the reason for each.</span>
         </div>
         <div class="info-item">
-          <span class="info-label metric-label">Skipped (in-flight)</span>
+          <span class="info-label metric-label">Skipped (in progress)</span>
           <span class="info-value metric-value num">{fieldValue(view.stats.notifications?.skipped_inflight)}</span>
           <span class="info-hint">Notifications for URLs the optimizer was already working on.</span>
         </div>
@@ -344,8 +345,8 @@
 
       <h3 class="card-title" id="serve-savings-heading">{TERMS.countedByOptimizer}</h3>
       <p class="note" data-testid="serve-savings-source">
-        Recorded by this web server's module each time it serves an optimized
-        response from the optimizer cache. {SAVINGS_QUALIFIER}
+        The optimizer's own tally. The module adds to it each time it serves an
+        optimized response from the optimizer cache. {SAVINGS_QUALIFIER}
       </p>
       {#if savings === null}
         <p class="muted" data-testid="serve-savings-absent">This optimizer version does not report what its cache saved.</p>

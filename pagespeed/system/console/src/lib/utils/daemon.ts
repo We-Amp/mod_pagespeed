@@ -223,6 +223,11 @@ export function fieldValue(value: unknown): string {
   return JSON.stringify(value) ?? "\u2014";
 }
 
+/** A switch's state as a value: "on" / "off"; anything but a boolean as fieldValue shows it. */
+export function onOffText(value: unknown): string {
+  return typeof value === "boolean" ? (value ? "on" : "off") : fieldValue(value);
+}
+
 /**
  * Normalize the cooldowns response into a flat list. The daemon may return a
  * bare array or an object wrapping one; anything else (or absent) is an empty

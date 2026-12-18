@@ -38,6 +38,7 @@
   import SavingsSplitLine from "$lib/SavingsSplitLine.svelte";
   import FindingsPanel from "$lib/FindingsPanel.svelte";
   import InspectUrlForm from "$lib/InspectUrlForm.svelte";
+  import CopyText from "$lib/CopyText.svelte";
   import PageHeader from "$lib/PageHeader.svelte";
   import PublicIntro from "$lib/PublicIntro.svelte";
   import { router } from "$lib/router.svelte";
@@ -339,7 +340,7 @@
       <button type="button" class="btn btn-secondary btn-compact" onclick={() => (unknownAddress = false)}>Dismiss</button>
     </div>
   {/if}
-  <p class="note scope-line" data-testid="overview-scope">{scopeLine}</p>
+  <p class="note scope-line" data-testid="overview-scope"><CopyText text={scopeLine} /></p>
   {#if poll.loading}
     <p class="loading">Loading overview…</p>
   {:else}
@@ -406,8 +407,8 @@
             </p>
             <p class={lead ? "stat-tile-context" : "note figure-context"}>
               {optimizerBase.warming
-                ? `of ${formatBytes(serveSavings.original)} so far,`
-                : `${formatPercent(serveSavings.percent, serveSavings.saved)} of ${formatBytes(serveSavings.original)}`}
+                ? `saved of ${formatBytes(serveSavings.original)} so far,`
+                : `saved, ${formatPercent(serveSavings.percent, serveSavings.saved)} of ${formatBytes(serveSavings.original)}`}
               {@render since(optimizerBase, "since-optimizer")}
             </p>
           {/if}
@@ -691,7 +692,7 @@
           {#if typeof daemonView?.health?.version === "string" && daemonView.health.version}<span class="version">{daemonView.health.version}</span>{/if}
           <ScopeChip label="whole server" shown={optimizerChip} />
         </h2>
-        {#if !scope.isGlobal}
+        {#if !scope.isGlobal && optimizer}
           <p class="note" data-testid="optimizer-scope-note">
             The optimizer serves all hosts, so these are whole-server figures. Per-host figures are on the
             {#if wholeServerHref}<a href={wholeServerHref}>whole-server console</a>{:else}whole-server console{/if}.

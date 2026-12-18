@@ -12,7 +12,7 @@ import { ApiError } from "$lib/api/client";
 import type { DaemonHealthResponse, DaemonStatsResponse, StatsResponse } from "$lib/api/types";
 import type { AlertSnapshot, DaemonAvailability, HealthSummary } from "$lib/alerts";
 import { DOCS } from "$lib/data/product-facts-console";
-import type { ConfigScope } from "$lib/utils/config-scope";
+import { PER_HOST_STATISTICS_OFF, type ConfigScope } from "$lib/utils/config-scope";
 import { errorCode, NO_OPTIMIZER_CONFIGURED, OPTIMIZER_NOT_ANSWERING } from "$lib/utils/daemon";
 import { MESSAGE_WINDOW_MS, MESSAGE_WINDOW_SECONDS, toMessageDigest, type MessageDigest } from "$lib/utils/message-groups";
 import { formatBytes, formatClock, formatCount, formatRelative } from "$lib/utils/format";
@@ -419,9 +419,6 @@ export function countText(n: number | null): string {
   return n === null ? "—" : n.toLocaleString();
 }
 
-/** On a per-host console: what its figures are when the server does not count per host. */
-export const PER_HOST_STATISTICS_OFF = "With per-host statistics off, these figures cover the whole server.";
-
 /**
  * Which statistics the overview shows. The configuration's own scope wins;
  * the admin path is the fallback (a renamed global admin path cannot be
@@ -683,7 +680,7 @@ function sampleVerdict(
     return {
       state: "warming",
       word: "Too early for figures",
-      text: `Too early for figures. ${whose} restarted ${agoText(latest, input.at)}; percentages show after 15 min.${optimizerNote()}`,
+      text: `Too early for figures. ${whose} restarted ${agoText(latest, input.at)}; percentages show once 15 min have passed.${optimizerNote()}`,
       lead,
     };
   }

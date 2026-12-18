@@ -53,6 +53,9 @@ function sourceFiles(dir: string): string[] {
  */
 const QUOTED_LOG_LINE = /export const VOLUME_GENERATION_TEMPLATE =[\s\S]*?;\n/;
 
+/** About's map of the earlier console's page names ("Message History"): quoted to say where each went. */
+const OLD_PAGE_NAMES = /const OLD_CONSOLE_PAGES\b[\s\S]*?\];\n/;
+
 /** The text with every match of a pattern removed, again until none is left. */
 function stripAll(text: string, pattern: RegExp): string {
   let previous: string;
@@ -65,7 +68,7 @@ function stripAll(text: string, pattern: RegExp): string {
 
 /** A file's copy: its text without comments, so only what can reach the page is read. */
 function copyOf(path: string): string {
-  const text = readFileSync(path, "utf8").replace(QUOTED_LOG_LINE, "");
+  const text = readFileSync(path, "utf8").replace(QUOTED_LOG_LINE, "").replace(OLD_PAGE_NAMES, "");
   return stripAll(stripAll(text, /<!--[\s\S]*?-->/g), /\/\*[\s\S]*?\*\//g)
     .replace(/^\s*\/\/.*$/gm, "")
     .replace(/\s\/\/ .*$/gm, "");
@@ -88,14 +91,21 @@ function uses(pattern: RegExp, skip: readonly string[] = []): string[] {
 const COPY_MODULES = [
   "lib/alerts.ts",
   "lib/data/split-text.ts",
+  "lib/data/stat-descriptions.ts",
   "lib/data/terms.ts",
+  "lib/shortcuts.ts",
+  "lib/utils/config-scope.ts",
+  "lib/utils/daemon.ts",
   "lib/utils/delivered.ts",
   "lib/utils/format.ts",
   "lib/utils/html-cache.ts",
   "lib/utils/load-error.ts",
+  "lib/utils/message-groups.ts",
   "lib/utils/not-optimized.ts",
   "lib/utils/overview.ts",
   "lib/utils/page-header.ts",
+  "lib/utils/savings.ts",
+  "lib/utils/serve-savings.ts",
   "lib/utils/since.ts",
   "lib/utils/url-detail.ts",
   "lib/utils/url-inspect.ts",
@@ -168,7 +178,7 @@ const RETIRED: readonly { use: string; banned: readonly RegExp[] }[] = [
   { use: "variant", banned: [/\b(an|the|optimized|stored) alternates?\b/i] },
   { use: "record", banned: [/\bsentinels?\b/i, /\btombstones?\b/i] },
   { use: TERMS.onHold, banned: [/\bcooldowns?\b/i] },
-  { use: "in progress", banned: [/\bin flight\b/i] },
+  { use: "in progress", banned: [/\bin[- ]flight\b/i] },
   { use: TERMS.notConnected, banned: [/\bReconnecting\b/] },
   { use: "This view is turned off.", banned: [/Not available on this console/i] },
   { use: "on / off", banned: [/\b(is|are|was|not) (enabled|disabled)\b/i, /^(Enabled|Disabled)$/] },
@@ -196,12 +206,14 @@ describe("the console's vocabulary", () => {
     for (const name of COPY_MODULES) expect(names, name).toContain(name);
     expect(COPY.filter((f) => f.name.endsWith(".svelte")).length).toBeGreaterThan(40);
     expect(says(/^Savings$/)).not.toEqual([]);
+    // About is read like every page; only its map of the old page names is left out.
+    expect(readFileSync(join(SRC, "pages/About.svelte"), "utf8")).toMatch(OLD_PAGE_NAMES);
+    expect(says(/^What this console shows$/)).toContain("pages/About.svelte: What this console shows");
   });
 
   for (const { use, banned } of RETIRED) {
     it(`says "${use}"`, () => {
-      // About names the module's pages of old ("Message History") to say where each went.
-      for (const pattern of banned) expect(says(pattern, ["pages/About.svelte"]), String(pattern)).toEqual([]);
+      for (const pattern of banned) expect(says(pattern), String(pattern)).toEqual([]);
     });
   }
 

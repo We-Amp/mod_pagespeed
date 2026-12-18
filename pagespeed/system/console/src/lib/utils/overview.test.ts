@@ -296,10 +296,10 @@ describe("texts", () => {
     expect(overviewScopeLine(false, { scope: "global", host: "" })).toBe("Whole server (all hosts)");
     expect(overviewScopeLine(true, null)).toBe("Whole server (all hosts)");
     expect(overviewScopeLine(true, { scope: "vhost", host: "www.example.test:80" })).toBe(
-      "This host (www.example.test:80). With per-host statistics off, these figures cover the whole server.",
+      "This host (www.example.test:80). If per-host statistics are off (`UsePerVHostStatistics`), these figures cover the whole server.",
     );
     expect(overviewScopeLine(false, null)).toBe(
-      "This host. With per-host statistics off, these figures cover the whole server.",
+      "This host. If per-host statistics are off (`UsePerVHostStatistics`), these figures cover the whole server.",
     );
   });
 
@@ -308,7 +308,7 @@ describe("texts", () => {
       "Filtered to www.example.com. Cards marked whole server are not filtered.",
     );
     expect(overviewScopeLine(false, { scope: "vhost", host: "" }, "www.example.com")).toBe(
-      "This host. With per-host statistics off, these figures cover the whole server.",
+      "This host. If per-host statistics are off (`UsePerVHostStatistics`), these figures cover the whole server.",
     );
   });
 });
@@ -506,16 +506,16 @@ describe("overviewVerdict", () => {
     expect(v).toMatchObject({
       state: "warming",
       word: "Too early for figures",
-      text: "Too early for figures. Counters restarted 4 min ago; percentages show after 15 min.",
+      text: "Too early for figures. Counters restarted 4 min ago; percentages show once 15 min have passed.",
     });
     expect(v.text).not.toMatch(/KB|MB|242/);
     // Module-only: the module is the one source.
     expect(overviewVerdict(input({ module: { summary: active, startMs: NOW - 30_000 }, optimizer: moduleOnly })).text).toBe(
-      "Too early for figures. Counters restarted less than a minute ago; percentages show after 15 min.",
+      "Too early for figures. Counters restarted less than a minute ago; percentages show once 15 min have passed.",
     );
     // Per-host: the site's counters, and the optimizer still by state only.
     expect(overviewVerdict(input({ wholeServer: false, module: { summary: active, startMs: NOW - 9 * MIN } })).text).toBe(
-      "Too early for figures. This host's counters restarted 9 min ago; percentages show after 15 min. Optimizer (whole server): running.",
+      "Too early for figures. This host's counters restarted 9 min ago; percentages show once 15 min have passed. Optimizer (whole server): running.",
     );
   });
 

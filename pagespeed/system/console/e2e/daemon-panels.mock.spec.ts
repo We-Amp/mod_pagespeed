@@ -15,7 +15,7 @@ test.describe("Daemon panels", () => {
   test("serve savings: recorded by the module, per class, with unserved classes named instead of zero rows", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", { config: F.CONFIG_VHOST, "v1/daemon/stats": F.DAEMON_STATS });
     await openConsole(page, "pagespeed_admin", "#/daemon/cache");
-    await expect(page.getByTestId("serve-savings-source")).toContainText("Recorded by this web server's module");
+    await expect(page.getByTestId("serve-savings-source")).toContainText("The optimizer's own tally. The module adds to it");
     const table = page.getByTestId("serve-savings-table");
     await expect(table.getByRole("rowheader")).toHaveText(["CSS", "Images", "Total"]);
     await expect(table).toContainText("648 KB (72%)");

@@ -62,6 +62,11 @@ test.describe("Overview", () => {
   test("per-vhost admin: names the host and shows its own figures", async ({ page }) => {
     await open(page, "pagespeed_admin", healthy({ config: F.CONFIG_VHOST, stats_json: F.STATS_VHOST }));
     await expect(page.getByTestId("overview-scope")).toContainText("This host (www.example.test:80)");
+    // The console cannot read the setting: the line is a condition, with the option named in mono.
+    await expect(page.getByTestId("overview-scope")).toHaveText(
+      "This host (www.example.test:80). If per-host statistics are off (UsePerVHostStatistics), these figures cover the whole server.",
+    );
+    await expect(page.getByTestId("overview-scope").locator("code")).toHaveText("UsePerVHostStatistics");
     await expect(page.getByTestId("module-bytes-saved")).toContainText("281 KB");
     await expect(page.getByTestId("module-served")).toHaveText(/^7/);
     await expect(page.getByTestId("module-served")).toContainText("of 1,651 requests of every type");
@@ -251,7 +256,7 @@ test.describe("Overview verdict and tiles", () => {
     await expect(lead).toHaveCount(1);
     await expect(lead).toHaveText("673 KB");
     await expect(page.getByTestId("tile-cache").getByTestId("overview-lead-figure")).toHaveCount(1);
-    await expect(page.getByTestId("tile-cache").getByTestId("optimizer-savings")).toContainText("3% of 21.4 MB");
+    await expect(page.getByTestId("tile-cache").getByTestId("optimizer-savings")).toContainText("saved, 3% of 21.4 MB");
     // One line of context in the tile; how the figure is measured sits with the by-type table.
     await expect(page.getByTestId("tile-cache").getByTestId("optimizer-savings").locator("p")).toHaveCount(2);
     await expect(page.getByTestId("tile-cache").getByTestId("savings-qualifier")).toHaveCount(0);
@@ -377,6 +382,17 @@ test.describe("Overview verdict and tiles", () => {
     await expect(add).toHaveAttribute("rel", "noopener noreferrer");
   });
 
+  test("per-host console without an optimizer: no note about the optimizer's whole-server figures", async ({ page }) => {
+    await open(page, "pagespeed_admin", healthy({
+      config: F.CONFIG_VHOST,
+      stats_json: F.STATS_VHOST,
+      "v1/daemon/health": F.NOT_CONFIGURED,
+      "v1/daemon/stats": F.NOT_CONFIGURED,
+    }));
+    await expect(page.getByTestId("optimizer-card")).toContainText("No optimizer is configured for this server");
+    await expect(page.getByTestId("optimizer-scope-note")).toHaveCount(0);
+  });
+
   test("warm-up applies per source: a restarted optimizer does not hide the module's figure", async ({ page }) => {
     await open(page, "pagespeed_global_admin", steady({ "v1/daemon/stats": optimizerStarted(4 * 60_000) }));
     await expect(page.getByTestId("health-summary")).toContainText(
@@ -384,7 +400,7 @@ test.describe("Overview verdict and tiles", () => {
     );
     // No share is printed for the warming source, and no bare dash stands in for it.
     const savings = page.getByTestId("optimizer-savings");
-    await expect(savings).toContainText("of 21.4 MB so far, since the optimizer started 4 min ago");
+    await expect(savings).toContainText("saved of 21.4 MB so far, since the optimizer started 4 min ago");
     await expect(savings).not.toContainText("%");
     await expect(savings).not.toContainText("—");
     await expect(page.getByTestId("tile-cache").getByTestId("warming-pill")).toHaveCount(1);
@@ -399,7 +415,7 @@ test.describe("Overview verdict and tiles", () => {
       "v1/daemon/stats": optimizerStarted(4 * 60_000),
     }));
     const verdict = page.getByTestId("health-summary");
-    await expect(verdict).toContainText("Too early for figures. Counters restarted 4 min ago; percentages show after 15 min.");
+    await expect(verdict).toContainText("Too early for figures. Counters restarted 4 min ago; percentages show once 15 min have passed.");
     await expect(verdict).not.toContainText(/KB|MB/);
     await expect(page.getByTestId("health-strip")).toHaveClass(/health-strip-info/);
   });

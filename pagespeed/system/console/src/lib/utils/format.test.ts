@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  codeSegments,
   formatBytes,
   formatBytesRate,
   formatClock,
@@ -250,5 +251,21 @@ describe("formatBytesRate", () => {
     for (const v of [null, undefined, Number.NaN, -1, Number.POSITIVE_INFINITY]) {
       expect(formatBytesRate(v)).toBe("—");
     }
+  });
+});
+
+describe("codeSegments", () => {
+  it("cuts a sentence where it names an option", () => {
+    expect(codeSegments("If it is off (`UsePerVHostStatistics`), see.")).toEqual([
+      { text: "If it is off (", code: false },
+      { text: "UsePerVHostStatistics", code: true },
+      { text: "), see.", code: false },
+    ]);
+    expect(codeSegments("Whole server (all hosts)")).toEqual([{ text: "Whole server (all hosts)", code: false }]);
+    expect(codeSegments("`A` and `B`")).toEqual([
+      { text: "A", code: true },
+      { text: " and ", code: false },
+      { text: "B", code: true },
+    ]);
   });
 });

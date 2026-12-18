@@ -5,6 +5,7 @@
   import { onDestroy, type Snippet } from "svelte";
   import { setAutoRefresh } from "./api/auto-refresh";
   import { pollers, type RefreshOutcome } from "./api/poller";
+  import CopyText from "./CopyText.svelte";
   import { clock } from "./now.svelte";
   import { formatIsoTitle } from "./utils/format";
   import { REFRESH_RESULT_MS, pageOutcome, refreshResultText, updatedText } from "./utils/page-header";
@@ -81,7 +82,7 @@
 <header class="page-header" class:sticky>
   <div class="page-title">
     <h1>{title}</h1>
-    {#if subtitle}<p class="page-subtitle">{subtitle}</p>{/if}
+    {#if subtitle}<p class="page-subtitle"><CopyText text={subtitle} /></p>{/if}
   </div>
   {#if refresh || toolbar}
     <div class="page-toolbar control-row">

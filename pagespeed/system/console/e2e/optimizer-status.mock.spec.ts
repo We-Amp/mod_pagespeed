@@ -26,6 +26,10 @@ test("health, load and cache on one page, every leaf read once per refresh", asy
   await expect(page.locator(".status-word")).toHaveText("OK");
   await expect(page.getByText("Notifications received")).toBeVisible();
   await expect(page.getByText("Cache entries")).toBeVisible();
+  // A switch reads as a state, and work under way is "in progress".
+  await expect(page.locator(".info-item", { hasText: "Browser analysis" }).locator(".info-value")).toHaveText("on");
+  await expect(page.locator(".info-item", { hasText: "Requests in progress" }).locator(".info-value")).toHaveText("0");
+  await expect(page.getByText("Skipped (in progress)")).toBeVisible();
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await expect.poll(() => mock.calls("v1/daemon/stats")).toBeGreaterThanOrEqual(2);
   await page.waitForTimeout(300);

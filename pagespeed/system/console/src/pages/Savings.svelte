@@ -28,6 +28,7 @@
   import { ApiError } from "$lib/api/client";
   import type { StatsResponse } from "$lib/api/types";
   import { num, type AlertSnapshot } from "$lib/alerts";
+  import CopyText from "$lib/CopyText.svelte";
   import PageHeader from "$lib/PageHeader.svelte";
   import ScopeChip from "$lib/ScopeChip.svelte";
   import RefreshNotice from "$lib/RefreshNotice.svelte";
@@ -379,7 +380,7 @@
       failedParts: () => [moduleError, daemonView?.daemon === "unreachable"],
     }}
   />
-  <p class="note scope-line" data-testid="savings-scope">{scopeLine}</p>
+  <p class="note scope-line" data-testid="savings-scope"><CopyText text={scopeLine} /></p>
   {#if poll.loading}
     <p class="loading">Loading savings…</p>
   {:else}

@@ -150,3 +150,14 @@ export function formatClock(ms: number): string {
   const pad = (n: number) => n.toString().padStart(2, "0");
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
+
+/**
+ * A sentence cut where it names an option: the parts between backticks are
+ * option names, set in mono (CopyText). Text without backticks is one part.
+ */
+export function codeSegments(text: string): { text: string; code: boolean }[] {
+  return text
+    .split("`")
+    .map((part, i) => ({ text: part, code: i % 2 === 1 }))
+    .filter((part) => part.text !== "");
+}

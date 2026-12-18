@@ -18,13 +18,21 @@ export function scopeLine(r: ConfigScope): string {
   return "Configuration";
 }
 
+/**
+ * On a per-host console: what its figures are when the server does not count
+ * per host. The console cannot read the setting, so this is a condition, not
+ * a statement. The option name is between backticks: CopyText sets it in mono.
+ */
+export const PER_HOST_STATISTICS_OFF =
+  "If per-host statistics are off (`UsePerVHostStatistics`), these figures cover the whole server.";
+
 /** A one-line description of which statistics scope is being shown. */
 export function statisticsScopeLine(isGlobal: boolean, host = ""): string {
   if (isGlobal) {
     return "Whole-server statistics";
   }
   const named = host ? ` (${host})` : "";
-  return `Statistics of this host${named}. With per-host statistics off, they cover the whole server.`;
+  return `Statistics of this host${named}. ${PER_HOST_STATISTICS_OFF}`;
 }
 
 /**

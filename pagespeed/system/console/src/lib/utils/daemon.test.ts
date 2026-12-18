@@ -16,6 +16,7 @@ import {
   daemonUnavailableReason,
   errorCode,
   fieldValue,
+  onOffText,
   isDaemonUnavailable,
   normalizeCooldowns,
   objectEntries,
@@ -190,6 +191,15 @@ describe("objectEntries", () => {
     expect(objectEntries(null)).toEqual([]);
     expect(objectEntries("ok")).toEqual([]);
     expect(objectEntries([1, 2])).toEqual([]);
+  });
+});
+
+describe("onOffText", () => {
+  it("reads a switch as on or off, anything else as fieldValue does", () => {
+    expect(onOffText(true)).toBe("on");
+    expect(onOffText(false)).toBe("off");
+    expect(onOffText(undefined)).toBe("\u2014");
+    expect(onOffText("maybe")).toBe("maybe");
   });
 });
 
