@@ -124,9 +124,15 @@
   // isConnectionFailure covers no answer at all and a gateway's 502/503/504
   // in front of the module -- so the poller counts a failure and backs off
   // the same way every single-leaf page does.
+  // The breaker is read beside the sample; on the first one it waits for the
+  // configuration's answer within the sample, so the first verdict has it.
+  function sampleWithBreaker() {
+    const sampling = sampleOverview(api);
+    return Promise.all([sampling, findingsService.readBreaker(api, sampling)]);
+  }
   const poll = usePolling(
     () =>
-      Promise.all([sampleOverview(api), findingsService.readBreaker(api)]).then(([sample, breaker]) => {
+      sampleWithBreaker().then(([sample, breaker]) => {
         const snap = findingsService.record(sample, moduleVersion, RATE_ALERT_HOLD_MS, daemonView, breaker);
         // The stamp is the age of the module figures: a sample whose module
         // read failed does not move it.

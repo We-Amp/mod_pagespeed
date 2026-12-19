@@ -14,6 +14,10 @@ test.use({ locale: "en-US", timezoneId: "UTC" });
 /** Let the page handle replies it already has (real time; the page clock may be paused). */
 const settle = (page: Page) => page.waitForTimeout(150);
 
+const HTML_CACHE_CONFIG = "Version: 14: on\n\nOptions\n  DaemonHtmlCache (dhc)   serve-variants\n";
+const HTML_CACHE_ON = F.ok({ config: HTML_CACHE_CONFIG, effective_config: HTML_CACHE_CONFIG });
+const ARMED = F.ok({ available: true, persisted: true, state: "armed", mode: "serve-variants", unreadable: false, write_pending: false });
+
 async function runFor(page: Page, ms: number) {
   for (let t = 0; t < ms; t += 5_000) {
     await page.clock.runFor(5_000);
@@ -77,7 +81,7 @@ test.describe("Polling", () => {
     await expect(page.getByTestId("optimizer-state")).toHaveText(/^Running\s*Last known state$/);
   });
 
-  test("the savings page reads the message log only for the findings, once per 30 s", async ({ page }) => {
+  test("the savings page reads the message log only for the findings, at most twice in 30 s", async ({ page }) => {
     await page.clock.install();
     const mock = await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/savings");
@@ -118,6 +122,34 @@ test.describe("Polling", () => {
     await runFor(page, 60_000);
     expect(mock.calls("stats_json") - stats).toBeLessThanOrEqual(2);
     expect(mock.calls("v1/daemon/health") - health).toBeLessThanOrEqual(2);
+  });
+
+  test("off the Overview every leaf the findings read costs at most one read per 30 s", async ({ page }) => {
+    await page.clock.install();
+    const mock = await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), config: HTML_CACHE_ON, html_cache_breaker: ARMED });
+    // About reads none of these leaves itself: every read below is the findings'.
+    await openConsole(page, "pagespeed_admin", "#/about");
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    await settle(page);
+    const leaves = ["stats_json", "v1/daemon/health", "v1/daemon/stats", "message_history", "html_cache_breaker"] as const;
+    const before = leaves.map((leaf) => mock.calls(leaf));
+    await runFor(page, 60_000);
+    leaves.forEach((leaf, i) => expect(mock.calls(leaf) - before[i], leaf).toBeLessThanOrEqual(2));
+    expect(mock.calls("html_cache_breaker") - before[4]).toBeGreaterThanOrEqual(1);
+  });
+
+  test("on the Overview the breaker is read at most once per 30 s", async ({ page }) => {
+    await page.clock.install();
+    const mock = await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), config: HTML_CACHE_ON, html_cache_breaker: ARMED });
+    await openConsole(page, "pagespeed_admin");
+    await expect(page.getByTestId("module-card")).toBeVisible();
+    await settle(page);
+    const breaker = mock.calls("html_cache_breaker");
+    const stats = mock.calls("stats_json");
+    await runFor(page, 60_000);
+    // Twelve samples, two breaker reads.
+    expect(mock.calls("stats_json") - stats).toBeGreaterThanOrEqual(10);
+    expect(mock.calls("html_cache_breaker") - breaker).toBeLessThanOrEqual(2);
   });
 
   test("a hidden tab makes no requests and refreshes at once when shown", async ({ page }) => {

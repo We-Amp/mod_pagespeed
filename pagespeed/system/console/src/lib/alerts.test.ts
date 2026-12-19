@@ -1147,7 +1147,7 @@ describe("the HTML cache breaker findings", () => {
     expect(r.check(snap({}), null, [])).toBe(false);
     expect(r.check(snap({ breaker: null }), null, [])).toBeUndefined();
     expect(r.message(snap({ breaker: view }), null, [])).toBe(
-      `The HTML cache stopped serving stored pages for this host (tripped at ${formatClock(1_790_000_000_000)} by daemon_html_hit_forbidden_header).`,
+      `The HTML cache stopped serving stored pages for this host (tripped at 2026-09-21 14:13:20 UTC by daemon_html_hit_forbidden_header).`,
     );
     expect(r.link).toBe("#/optimizer?section=html-cache");
     expect(r.doc).toBe("https://modpagespeed.com/docs/html-cache/#the-breaker");
@@ -1169,6 +1169,6 @@ describe("the HTML cache breaker findings", () => {
     expect(r.check(at(5, 5), null, [])).toBe(false);
     expect(r.check(at(7, 5), null, [])).toBe(true);
     expect(r.check(at(7, null), null, [])).toBeUndefined();
-    expect(r.message(at(7, 5), null, [])).toBe("2 HTML requests could not use the HTML cache's serving since this console was opened.");
+    expect(r.message(at(7, 5), null, [])).toBe("2 HTML requests could not be answered from the HTML cache since this console was opened.");
   });
 });

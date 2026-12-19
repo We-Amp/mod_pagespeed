@@ -740,8 +740,9 @@ test.describe("The HTML cache breaker as a finding", () => {
   test("a tripped breaker is a warning that marks the product degraded, with the report one click away", async ({ page }) => {
     await open(page, { config: F.ok({ config: SERVE, effective_config: SERVE, scope: "global", host: "" }), html_cache_breaker: tripped });
     const finding = page.getByTestId("alert-html-cache-tripped");
-    // The breaker is read once the configuration has said the HTML cache is on: by the next sample.
-    await expect(finding).toContainText("The HTML cache stopped serving stored pages for this host (tripped at", { timeout: 10_000 });
+    // The first sample waits for the configuration's answer before it reads the breaker,
+    // so the first verdict already has the finding.
+    await expect(finding).toContainText("The HTML cache stopped serving stored pages for this host (tripped at 2026-09-21 14:13:20 UTC");
     await expect(finding).toContainText("by daemon_html_hit_forbidden_header).");
     await expect(finding.getByTestId("finding-fix")).toHaveText("Fix: Open the HTML cache report to see why. Re-arm after the cause is fixed.");
     await expect(finding.getByRole("link", { name: "Details" })).toHaveAttribute("href", "#/optimizer?section=html-cache");

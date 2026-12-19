@@ -75,7 +75,7 @@ export class Findings {
   /** The last snapshot, whoever took it (a transient read carries its blocks forward). */
   last: AlertSnapshot | null = null;
   /** What the console knows of its configuration (the shell's scope); unset in a bare service. */
-  private console: { configText: string | null; publicByConfig: boolean } | null = null;
+  private console: { configText: string | null; publicByConfig: boolean; configRead?: Promise<void> } | null = null;
   /** daemon_html_serve_unavailable at the first sample that had it. */
   private serveUnavailableAtOpen: number | null = null;
 
@@ -85,18 +85,24 @@ export class Findings {
     this.acknowledged = tracker.acknowledged();
   }
 
-  /** Book one sample; returns its snapshot. */
-  /** Read the configuration from here on (the shell's scope: its text and whether it is public). */
-  bind(console: { configText: string | null; publicByConfig: boolean }): void {
+  /** Read the configuration from here on (the shell's scope: its text, whether it is public, and its first answer). */
+  bind(console: { configText: string | null; publicByConfig: boolean; configRead?: Promise<void> }): void {
     this.console = console;
   }
 
   /**
    * The HTML cache breaker for the findings: read only while the configured
    * HTML cache mode is not off, and at most once per findings interval
-   * (a page's answer within it is reused). A failed read is null.
+   * (a page's answer within it is reused). A failed read is null. While
+   * the configuration has not answered yet, it waits for that answer, but no
+   * longer than `within` (the rest of the sample), so the first verdict is
+   * not given without the breaker.
    */
-  async readBreaker(api: AdminApiClient): Promise<BreakerReading> {
+  async readBreaker(api: AdminApiClient, within?: Promise<unknown>): Promise<BreakerReading> {
+    const read = this.console?.configRead;
+    if (this.console?.configText === null && read !== undefined && within !== undefined) {
+      await Promise.race([read, within.then(() => undefined, () => undefined)]);
+    }
     const mode = htmlCacheMode({ effective_config: this.console?.configText ?? null });
     if (mode === null || mode === "off") return undefined;
     const hit = api.recentReply<unknown>("/html_cache_breaker", FINDINGS_INTERVAL_MS);
@@ -107,6 +113,7 @@ export class Findings {
     );
   }
 
+  /** Book one sample; returns its snapshot. */
   record(
     sample: OverviewSample,
     buildStamp: string,
@@ -180,10 +187,12 @@ export class Findings {
         return null;
       }
       if (onOverview()) return null;
-      const [sample, breaker] = await Promise.all([sampleOverview(sharedReads(api, FINDINGS_INTERVAL_MS)), this.readBreaker(api)]);
+      const sampling = sampleOverview(sharedReads(api, FINDINGS_INTERVAL_MS));
+      const [sample, breaker] = await Promise.all([sampling, this.readBreaker(api, sampling)]);
       this.record(sample, buildStamp, RATE_ALERT_HOLD_SLOW_MS, this.last, breaker);
-      // A failing server is asked less often: the poller backs off.
-      if (!sample.module.ok) throw sample.module.error;
+      // A failing server is asked less often: the poller backs off. A leaf
+      // the server has turned off is not a failure: the sampler keeps going.
+      if (!sample.module.ok && !isUnavailable(sample.module.error)) throw sample.module.error;
       return null;
     }, { intervalMs: FINDINGS_INTERVAL_MS });
     const start = (): void => {

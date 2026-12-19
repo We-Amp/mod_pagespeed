@@ -225,7 +225,8 @@ export const BREAKER_FIX_PUBLIC =
   "Open the HTML cache report to see why. Re-arm from the server itself after the cause is fixed; the documentation gives the steps.";
 
 function breakerMessage(b: HtmlCacheBreakerView): string {
-  const when = b.sinceMs === null ? "" : ` at ${formatClock(b.sinceMs)}`;
+  // The panel's form, date and time zone included: a trip can stay for days.
+  const when = b.since === null ? "" : ` at ${b.since}`;
   const by = b.counter === "" || b.counter === "none" ? "" : ` by ${b.counter}`;
   const how = when === "" && by === "" ? "" : ` (tripped${when}${by})`;
   return `The HTML cache stopped serving stored pages for this host${how}.`;
@@ -853,7 +854,7 @@ export const ALERT_RULES: readonly AlertRule[] = [
     },
     message: (cur) => {
       const n = (num(cur.module, "daemon_html_serve_unavailable") ?? 0) - (cur.serveUnavailableAtOpen ?? 0);
-      return `${plural(n, "HTML request", "HTML requests")} could not use the HTML cache's serving since this console was opened.`;
+      return `${plural(n, "HTML request", "HTML requests")} could not be answered from the HTML cache since this console was opened.`;
     },
     fix: "The HTML cache report lists the causes.",
   },

@@ -678,7 +678,7 @@
     visibility: visible;
   }
 
-  /* A page the server has turned off: still listed, quieter. */
+  /* The count of findings that need action, beside a page's link. */
   .nav-count {
     margin-inline-start: 0.5em;
     padding: 0 0.45em;
@@ -690,6 +690,7 @@
     font-weight: 600;
   }
 
+  /* A page the server has turned off: still listed, quieter. */
   .nav-off {
     position: absolute;
     top: 50%;
