@@ -16,7 +16,7 @@
   // draws the module's statistics log for that range (reread at most once
   // a minute) and merges the live ring buffer this page's statistics poll
   // feeds into the same series: short ranges gain a dense live tail, wide
-  // ranges get their last hour densified. Counters are drawn as rates per
+  // ranges get their last hour densified. Counters are graphed as rates per
   // second once the module names its gauges (or the viewer asks); gauges
   // are always raw, and a counter reset (a restart or a configuration reload) is a gap, not a spike.
   import { usePolling } from "$lib/api/polling.svelte";
@@ -29,7 +29,7 @@
   import TimeSeriesChart from "$lib/TimeSeriesChart.svelte";
   import { bytesRateTicks } from "$lib/utils/chart-summary";
   import ViewSwitch from "$lib/ViewSwitch.svelte";
-  import { formatBytesRate, formatCount, formatIsoTitle, formatPercent } from "$lib/utils/format";
+  import { formatCount, formatIsoTitle, formatPercent, formatSignedBytesRate } from "$lib/utils/format";
   import {
     formatRate,
     graphTitle,
@@ -69,6 +69,7 @@
     CURATED_LOG_VARIABLES,
     CURATED_SERIES,
     countersHref,
+    restartIntervals,
     curatedCharts,
     curatedFocus,
     curatedFromLog,
@@ -270,6 +271,8 @@
     isRate: boolean;
     /** Web server restarts inside the card's span (epoch seconds). */
     markers: number[];
+    /** Samples in the range (values read, not values plotted). */
+    samples: number;
   }
 
   interface GraphsPage {
@@ -330,43 +333,45 @@
       const merged = mergeSeries(log.timestamps, log.values, live.timestamps, live.values);
       if (merged.timestamps.length === 0) continue;
       const gauge = gauges.has(name);
+      // A gauge goes down by itself: only the current start marks a restart on it.
+      const markers = restartTimes(merged.timestamps, gauge ? [] : [merged.values], processStartSec);
+      const isRate = deltaView && !gauge;
+      // A rate breaks at a restart: the interval that holds one is no value.
+      const breaks = isRate ? restartIntervals(merged.timestamps, markers) : new Set<number>();
       charts.push({
         name,
         title: graphTitle(name, deltaView, gauge),
         timestamps: merged.timestamps,
-        series: seriesForDisplay(merged.timestamps, merged.values, deltaView, gauge),
+        series: seriesForDisplay(merged.timestamps, merged.values, deltaView, gauge).map((v, i) => (breaks.has(i) ? null : v)),
         liveSince: merged.liveSince,
         // Live-only whenever the log contributed no points to this series;
         // when the log is absent, unwritten or range-empty the page-level
         // notice above the grid says why.
         liveOnly: merged.liveOnly,
-        isRate: deltaView && !gauge,
-        // A gauge goes down by itself: only the current start marks a restart on it.
-        markers: restartTimes(merged.timestamps, gauge ? [] : [merged.values], processStartSec),
+        isRate,
+        markers,
+        samples: merged.values.filter((v) => v !== null && Number.isFinite(v)).length,
       });
     }
     return { names: listed, charts };
   });
 
-  // The default charts over the selected range: the statistics log's module
-  // history merged with the live tail. The optimizer savings chart plots
+  // The key graphs over the selected range: the statistics log's module
+  // history merged with the live tail. The optimizer savings graph plots
   // only the samples read for the current focus host: after a change of
-  // host it shows a gap and starts again. Charts without a value are listed
-  // in one empty state instead of drawn empty.
+  // host it shows a gap and starts again. A graph with neither a value nor
+  // two samples is listed in one empty state instead of drawn empty; a graph
+  // counted in the whole server's statistics only is left out of a per-host
+  // console, where it would wait for ever.
   let curated = $derived.by(() => {
     const sampled = graphs.data;
     if (showAll || sampled === undefined || sampled === null) return null;
     const sinceSec = sampled - rangeMinutesOf(timeRange) * 60;
     const merged = mergeCurated(curatedFromLog(logView), liveSeries.get(CURATED_GROUP), sinceSec);
-    const charts = curatedCharts(merged.timestamps, keepFocus(merged.timestamps, merged.raw, curatedFocus, focusHost));
-    // The module's counters restart with the web server; the optimizer's charts are not the web server's.
-    const r = merged.raw;
-    const markers = restartTimes(
-      merged.timestamps,
-      [r.requests, r.hit_total, r.reuse_total, r.http_total, r.shm_total, r.delivered_original, r.fetch_failures],
-      processStartSec,
-    );
-    return { shown: charts.filter((c) => c.hasData), hidden: charts.filter((c) => !c.hasData), markers };
+    const charts = curatedCharts(merged.timestamps, keepFocus(merged.timestamps, merged.raw, curatedFocus, focusHost), processStartSec)
+      .filter((c) => scope.isGlobal || c.globalOnly !== true);
+    const shown = (c: CuratedChart) => c.hasData || c.samples >= 2;
+    return { shown: charts.filter(shown), hidden: charts.filter((c) => !shown(c)) };
   });
 
   // "Add a counter": up to twelve counters matching the field, not shown yet.
@@ -397,13 +402,14 @@
     return unit === "per-second" ? "per second" : unit === "percent" ? "%" : "";
   }
 
-  /** Fewer samples than this draw a sentence, not a plot. */
+  /** Fewer samples in the range than this draw a sentence, not a plot. */
   const MIN_SAMPLES = 3;
 
   function curatedFormat(unit: CuratedUnit): (v: number) => string {
     switch (unit) {
       case "bytes-per-second":
-        return formatBytesRate;
+        // Signed: an optimized response can be larger than its original.
+        return formatSignedBytesRate;
       case "percent":
         return (v) => formatPercent(v);
       case "per-second":
@@ -565,8 +571,11 @@
                     <span class="chart-figure-value" class:chart-figure-none={share && latest === null && chart.noRequests} data-testid="curated-latest" title={latest === null ? undefined : latestTitle(chart.timestamps, chart.series)}>{latest !== null ? format(latest) : share && chart.noRequests ? "No requests" : "—"}</span>
                   </p>
                 </div>
-                {#if plotted(chart.series).length < MIN_SAMPLES}
+                {#if chart.samples < MIN_SAMPLES}
                   <p class="note chart-collecting" data-testid="graph-collecting">Collecting samples. The first point arrives after one minute.</p>
+                {:else if !chart.hasData}
+                  <!-- Enough samples, no value: a share whose counters did not move in the range. -->
+                  <p class="note chart-collecting" data-testid="graph-quiet">{share ? "No requests in this range." : "No values in this range."}</p>
                 {:else}
                   <TimeSeriesChart
                     {title}
@@ -579,7 +588,7 @@
                     formatValue={format}
                     unit={curatedAxisUnit(chart.unit)}
                     scale={share ? "percent" : "zero"}
-                    markers={chart.source === "module" ? curated.markers : []}
+                    markers={chart.markers}
                     reference={chart.average === null ? null : { value: chart.average, label: `average ${format(chart.average)}` }}
                     latestDot={!share || latest !== null}
                     tickValues={chart.unit === "bytes-per-second" ? bytesRateTicks : undefined}
@@ -632,7 +641,7 @@
           {#if !showAll}
             <button type="button" class="control btn btn-secondary btn-compact remove" aria-label="Remove {chart.name}" onclick={() => setPinned(pinned.filter((n) => n !== chart.name))}>Remove</button>
           {/if}
-          {#if values.length < MIN_SAMPLES}
+          {#if chart.samples < MIN_SAMPLES}
             <p class="note chart-collecting" data-testid="graph-collecting">Collecting samples. The first point arrives after one minute.</p>
           {:else}
             <TimeSeriesChart

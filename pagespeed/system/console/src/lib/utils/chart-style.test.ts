@@ -105,6 +105,9 @@ describe("yRange", () => {
     expect(yRange(null, null, "zero")).toEqual([0, 1]);
     // At least one unit, so a flat zero line is not drawn on a collapsed axis.
     expect(yRange(0, 0.2, "zero")).toEqual([0, 1]);
+    // A signed figure (more bytes sent than the originals) reaches below 0.
+    expect(yRange(-100, 50, "zero")[0]).toBeCloseTo(-110);
+    expect(yRange(-100, 50, "zero")[1]).toBeCloseTo(55);
   });
   it("draws a share on 0 to 100, or on a floor that still shows ten points", () => {
     expect(yRange(12, 80, "percent")).toEqual([0, 100]);

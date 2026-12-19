@@ -112,7 +112,7 @@ export const MIN_Y_TICKS = 3;
 /**
  * The value axis's range for data from `dataMin` to `dataMax` (null when
  * nothing is drawn). "zero": 0 to the data maximum plus a tenth, at least one
- * unit. "percent": 0 to 100, or, when every value lies at 60 or above, from
+ * unit, reaching below 0 (by a tenth more) only when a value does. "percent": 0 to 100, or, when every value lies at 60 or above, from
  * the tens below the lowest value (at most 90) to 100.
  */
 export function yRange(dataMin: number | null, dataMax: number | null, scale: YScale): [number, number] {
@@ -121,7 +121,8 @@ export function yRange(dataMin: number | null, dataMax: number | null, scale: YS
     return [Math.min(90, Math.floor(dataMin / 10) * 10), 100];
   }
   const max = dataMax === null || !Number.isFinite(dataMax) ? 0 : dataMax;
-  return [0, Math.max(1, max * 1.1)];
+  const min = dataMin !== null && Number.isFinite(dataMin) && dataMin < 0 ? dataMin * 1.1 : 0;
+  return [min, Math.max(1, max * 1.1)];
 }
 
 /**

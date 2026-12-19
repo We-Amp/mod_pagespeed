@@ -230,6 +230,8 @@
     const min = self.scales.x.min;
     const max = self.scales.x.max;
     let drawn = 0;
+    // Each marker's line break, checked on the first sample at or after it.
+    let checked = 0;
     let gapsAtRestarts = true;
     const colours = chartColours();
     const halo = colours.forced ? systemColour("Canvas") : cssVar("--ps-surface", "Canvas");
@@ -252,9 +254,13 @@
         ctx.textAlign = "left";
         ctx.textBaseline = "top";
         haloText(ctx, "restart", x + 3 * ratio, top + 2 * ratio, colours.text, halo);
-        // The line breaks at a restart: no value is drawn across it.
-        const i = timestamps.indexOf(t);
-        if (i >= 0 && series[0]?.data[i] !== null && series[0]?.data[i] !== undefined) gapsAtRestarts = false;
+        // The line breaks at a restart: the first sample at or after it has no value.
+        const i = timestamps.findIndex((ts) => ts >= t);
+        if (i >= 0) {
+          checked++;
+          const v = series[0]?.data[i];
+          if (v !== null && v !== undefined) gapsAtRestarts = false;
+        }
         drawn++;
       }
     }
@@ -273,6 +279,8 @@
       haloText(ctx, reference.label, left + 4 * ratio, y - 2 * ratio, refColour, halo);
     }
     container.dataset.reference = reference === null ? "" : reference.label;
+    // Set again below only when a dot is drawn: a figure from an earlier draw never stays.
+    delete container.dataset.latestDot;
     if (latestDot && series.length > 0) {
       const data = series[0].data;
       let i = data.length - 1;
@@ -296,7 +304,7 @@
     }
     ctx.restore();
     container.dataset.markers = String(drawn);
-    container.dataset.gapAtRestart = String(drawn > 0 && gapsAtRestarts);
+    container.dataset.gapAtRestart = String(drawn > 0 && checked === drawn && gapsAtRestarts);
   }
 
   function draw(): void {

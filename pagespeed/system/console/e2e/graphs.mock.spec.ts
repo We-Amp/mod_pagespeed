@@ -295,6 +295,8 @@ test("no graphs endpoint: the absent notice shows and the live charts still draw
   // from the live poll draw, each marked live-only.
   await expect(page.locator('[data-testid^="graph-card-"], section[data-testid^="curated-"]').first()).toBeVisible();
   await expect(page.getByTestId("graph-live-only").first()).toBeVisible();
+  // The first card collects; three live samples later it is a plot.
+  await expect(page.getByRole("img").first()).toBeVisible({ timeout: 20_000 });
 });
 
 test("a failed history read: the live charts draw under one notice, never 'Loading'", async ({ page }) => {
@@ -310,6 +312,8 @@ test("a failed history read: the live charts draw under one notice, never 'Loadi
   );
   await expect(page.locator('[data-testid^="graph-card-"], section[data-testid^="curated-"]').first()).toBeVisible();
   await expect(page.getByText("Loading graphs")).toHaveCount(0);
+  // Three live samples later the live-only cards are plots.
+  await expect(page.getByRole("img").first()).toBeVisible({ timeout: 20_000 });
   // Not the "refresh failed" notice: the page's own read worked.
   await expect(page.getByTestId("refresh-notice")).toHaveCount(0);
   await notice.getByText("Technical details").click();
@@ -525,13 +529,30 @@ test.describe("the default charts", () => {
     await openConsole(page, "pagespeed_admin", "#/graphs");
     await expect(page.getByRole("heading", { level: 1, name: "Graphs" })).toBeVisible();
     await expect.poll(() => mock.calls("stats_json"), { timeout: 15_000 }).toBeGreaterThanOrEqual(2);
-    for (const id of ["requests", "module_delivered", "optimizer_saved", "hit_rate", "reused", "http_fresh", "shm_found", "fetch_failures", "queue"]) {
+    for (const id of ["requests", "module_delivered", "optimizer_saved", "hit_rate", "http_fresh", "fetch_failures", "queue"]) {
       await expect(page.getByTestId(`curated-${id}`)).toBeVisible();
     }
+    // The shared-memory cache is counted in the whole server's statistics
+    // only: a per-host console neither draws it nor lists it as waiting.
+    await expect(page.getByTestId("curated-shm_found")).toHaveCount(0);
+    await expect(page.getByTestId("curated-reused")).toHaveCount(0);
     await expect(page.getByTestId("curated-hit_rate").getByTestId("curated-latest")).toHaveText("90%");
     await expect(page.getByTestId("curated-hidden")).toHaveCount(0);
     // Only the curated set: a plain counter is not drawn until it is added.
     await expect(page.getByTestId("graph-card-num_flushes")).toHaveCount(0);
+  });
+
+  test("the whole-server console draws the shared-memory graph", async ({ page }) => {
+    const mock = await mockAdmin(page, "pagespeed_global_admin", {
+      ...F.allReplies(),
+      config: F.CONFIG_GLOBAL,
+      stats_json: (n: number) => moving(n),
+      graphs: { status: 200, body: {} },
+    });
+    await openConsole(page, "pagespeed_global_admin", "#/graphs");
+    await expect.poll(() => mock.calls("stats_json"), { timeout: 15_000 }).toBeGreaterThanOrEqual(2);
+    await expect(page.getByTestId("curated-shm_found")).toBeVisible();
+    await expect(page.getByTestId("curated-hidden")).toHaveCount(0);
   });
 
   test("an optimizer that does not answer: its two charts wait in the empty state", async ({ page }) => {
@@ -912,33 +933,104 @@ test("a rate graph starts at zero and marks a web server restart", async ({ page
   await expect(page.getByLabel("Time range").locator("option")).toContainText(["Last 7 days", "All recorded"]);
 });
 
+/** The statistics log's six samples ten minutes apart, ending ten minutes ago. */
+function sixSamples(variables: Record<string, number[]>) {
+  return () => {
+    const now = Date.now();
+    const timestamps = [6, 5, 4, 3, 2, 1].map((m) => now - m * 10 * 60_000);
+    return { status: 200, body: { timestamps, variables } };
+  };
+}
+
 test("a key graph draws its range average, breaks at a restart and marks the newest value", async ({ page }) => {
   await mockAdmin(page, "pagespeed_admin", {
     ...F.allReplies(),
-    stats_json: { status: 200, body: { variables: { rewrite_cached_output_hits: 30, rewrite_cached_output_misses: 2 }, timestamp_ms: 1_790_000_000_000, gauges: [] } },
-    graphs: () => {
-      const now = Date.now();
-      const timestamps = [6, 5, 4, 3, 2, 1].map((m) => now - m * 10 * 60_000);
-      // 9 of 10, then 50 of 100 found; then the web server restarts.
-      return {
-        status: 200,
-        body: {
-          timestamps,
-          variables: { rewrite_cached_output_hits: [0, 9, 59, 5, 15, 25], rewrite_cached_output_misses: [0, 1, 51, 1, 1, 1] },
-        },
-      };
-    },
+    stats_json: { status: 200, body: { variables: { cache_hits: 30, cache_misses: 2 }, timestamp_ms: 1_790_000_000_000, gauges: [] } },
+    // 9 of 10, then 50 of 100 found; then the web server restarts; the live
+    // sample adds 5 of 6.
+    graphs: sixSamples({ cache_hits: [0, 9, 59, 5, 15, 25], cache_misses: [0, 1, 51, 1, 1, 1] }),
   });
   await openConsole(page, "pagespeed_admin", "#/graphs");
-  const card = page.getByTestId("curated-reused");
+  const card = page.getByTestId("curated-http_fresh");
   const drawing = await chartDrawing(card);
-  // All found over all looked up across the range, not the mean of the intervals.
-  expect(drawing.reference).toMatch(/^average \d+(\.\d)?%$/);
-  expect(drawing.markers).toBeGreaterThanOrEqual(1);
+  // All found over all looked up across the range, the restart's interval
+  // left out: (9 + 50 + 10 + 10 + 5) of (10 + 100 + 10 + 10 + 6) is 62%. The
+  // mean of the intervals would be 79%.
+  expect(drawing.reference).toBe("average 62%");
+  expect(drawing.markers).toBe(1);
   expect(drawing.gapAtRestart).toBe(true);
-  expect(drawing.latestDot).toMatch(/%$/);
+  expect(drawing.latestDot).toBe("83%");
   await expect(page.getByTestId("graphs-legend")).toContainText("average over the range");
   await expect(page.getByTestId("graphs-legend")).toContainText("web server restart: counters start again, the line breaks");
   // No graph is titled as a pooled hit rate.
   await expect(page.getByRole("heading", { name: /HTTP cache hit rate|Memory cache hit rate/ })).toHaveCount(0);
+});
+
+test("when the newest interval of a share turns idle, the dot and its figure go", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    // The first live sample adds 5 of 6 lookups; every later one adds none.
+    stats_json: { status: 200, body: { variables: { cache_hits: 30, cache_misses: 2 }, timestamp_ms: 1_790_000_000_000, gauges: [] } },
+    graphs: sixSamples({ cache_hits: [0, 9, 59, 5, 15, 25], cache_misses: [0, 1, 51, 1, 1, 1] }),
+  });
+  await openConsole(page, "pagespeed_admin", "#/graphs");
+  const card = page.getByTestId("curated-http_fresh");
+  await expect(card.getByTestId("curated-latest")).toHaveText("No requests", { timeout: 20_000 });
+  await expect(card.locator(".ts-chart")).not.toHaveAttribute("data-latest-dot");
+  expect((await chartDrawing(card)).reference).toMatch(/^average \d+%$/);
+});
+
+test("samples decide whether a key graph draws; each graph marks its own restarts; a signed saving reaches below 0", async ({ page }) => {
+  const last = {
+    cache_hits: 6, cache_misses: 4,
+    ipro_daemon_served: 10, ipro_daemon_fallthrough: 5, ipro_daemon_fallthrough_css: 1, ipro_daemon_fallthrough_js: 1, ipro_daemon_fallthrough_image: 1,
+    num_resource_fetch_failures: 1,
+    css_served_original_bytes: 5_000_000, css_served_optimized_bytes: 7_500_000,
+    javascript_served_original_bytes: 0, javascript_served_optimized_bytes: 0,
+    image_served_original_bytes: 0, image_served_optimized_bytes: 0,
+  };
+  const flat = (v: number) => [v, v, v, v, v, v];
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    // The live samples repeat the log's newest values: every live interval is idle.
+    stats_json: { status: 200, body: { variables: last, timestamp_ms: 1_790_000_000_000, gauges: [] } },
+    graphs: sixSamples({
+      // Found fresh: lookups in one interval of five.
+      cache_hits: [5, 5, 5, 6, 6, 6],
+      cache_misses: flat(4),
+      // Served optimized: no requests at all in the range.
+      ipro_daemon_served: flat(10),
+      ipro_daemon_fallthrough: flat(5),
+      ipro_daemon_fallthrough_css: flat(1),
+      ipro_daemon_fallthrough_js: flat(1),
+      ipro_daemon_fallthrough_image: flat(1),
+      // The fetch failure counter went down once: its graph's restart, no other's.
+      num_resource_fetch_failures: [3, 4, 5, 0, 1, 1],
+      // More bytes sent than the originals: a negative saving.
+      css_served_original_bytes: [0, 1, 2, 3, 4, 5].map((x) => x * 1_000_000),
+      css_served_optimized_bytes: [0, 1, 2, 3, 4, 5].map((x) => x * 1_500_000),
+      javascript_served_original_bytes: flat(0),
+      javascript_served_optimized_bytes: flat(0),
+      image_served_original_bytes: flat(0),
+      image_served_optimized_bytes: flat(0),
+    }),
+  });
+  await openConsole(page, "pagespeed_admin", "#/graphs");
+  // Many samples, one interval with lookups: a plot, not "Collecting samples".
+  const fresh = page.getByTestId("curated-http_fresh");
+  await expect(fresh.getByRole("img")).toBeVisible();
+  await expect(fresh.getByTestId("graph-collecting")).toHaveCount(0);
+  expect(await restartMarkers(fresh)).toBe(0);
+  await expect(fresh.getByTestId("curated-latest")).toHaveText("No requests");
+  // Many samples, no interval with requests: it says so.
+  const served = page.getByTestId("curated-hit_rate");
+  await expect(served.getByTestId("graph-quiet")).toHaveText("No requests in this range.");
+  await expect(served.getByTestId("graph-collecting")).toHaveCount(0);
+  await expect(served.getByTestId("curated-latest")).toHaveText("No requests");
+  const failures = page.getByTestId("curated-fetch_failures");
+  expect(await restartMarkers(failures)).toBe(1);
+  expect((await chartDrawing(failures)).gapAtRestart).toBe(true);
+  const saved = page.getByTestId("curated-module_delivered");
+  expect((await chartDrawing(saved)).reference).toMatch(/^average −\d/);
+  expect(await valueAxisMin(saved)).toBeLessThan(0);
 });

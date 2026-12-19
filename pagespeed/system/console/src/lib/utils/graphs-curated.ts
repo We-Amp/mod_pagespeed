@@ -2,7 +2,7 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 /**
- * The Graphs view's default charts: six that answer "is it working?" at a
+ * The Graphs view's key graphs: the ones that answer "is it working?" at a
  * glance, from figures the page already reads (the module's statistics,
  * the optimizer's statistics, the statistics log). One sample per poll goes
  * into the live store's "curated" group; the module's series are also
@@ -23,6 +23,7 @@ import { hostRow, hostSavingsView } from "./host-savings";
 import { LIVE_SERIES_CAPACITY, type LiveSeriesView } from "./live-series";
 import { mergeSeries, outsideLiveRuns, sliceSince } from "./merge-series";
 import { DELIVERED_FAMILIES } from "./delivered";
+import { restartTimes } from "./graph-range";
 import { daemonSavedRaw, MODULE_SAVINGS_FAMILIES, optimizedCopyHitRate } from "./savings";
 
 export const CURATED_GROUP = "curated";
@@ -33,8 +34,6 @@ export const CURATED_SERIES = [
   "optimizer_saved",
   "hit_served",
   "hit_total",
-  "reuse_hits",
-  "reuse_total",
   "http_hits",
   "http_total",
   "shm_hits",
@@ -51,6 +50,8 @@ export interface CuratedChartSpec {
   title: string;
   unit: CuratedUnit;
   source: "module" | "optimizer";
+  /** Counted in the whole server's statistics only: a per-host console leaves the graph out. */
+  globalOnly?: boolean;
 }
 
 // The module's own delivered bytes (sizes sent against the originals, counted
@@ -61,9 +62,8 @@ export const CURATED_CHARTS: readonly CuratedChartSpec[] = [
   { id: "module_delivered", title: TERMS.savedByModule, unit: "bytes-per-second", source: "module" },
   { id: "optimizer_saved", title: TERMS.countedByOptimizer, unit: "bytes-per-second", source: "optimizer" },
   { id: "hit_rate", title: TERMS.servedOptimized, unit: "percent", source: "module" },
-  { id: "reused", title: TERMS.rewriteResultsReused, unit: "percent", source: "module" },
   { id: "http_fresh", title: TERMS.rewrittenFilesFoundFresh, unit: "percent", source: "module" },
-  { id: "shm_found", title: TERMS.rewriteCacheShmFound, unit: "percent", source: "module" },
+  { id: "shm_found", title: TERMS.rewriteCacheShmFound, unit: "percent", source: "module", globalOnly: true },
   { id: "fetch_failures", title: UNUSABLE_RESOURCES, unit: "per-second", source: "module" },
   { id: "queue", title: "Optimizer jobs in progress", unit: "count", source: "optimizer" },
 ];
@@ -72,10 +72,19 @@ export interface CuratedChart extends CuratedChartSpec {
   timestamps: number[];
   series: Sample[];
   hasData: boolean;
-  /** A share chart whose newest interval really had no requests (both counters read, neither moved). */
+  /** Samples in the range: the times every counter the graph reads has a value (not the plotted values). */
+  samples: number;
+  /** A share whose newest interval really had no requests (both counters read, neither moved). */
   noRequests: boolean;
   /** The figure over the whole drawn range (summed deltas, never a mean of the intervals); null when none. */
   average: number | null;
+  /**
+   * Web server restarts in the range, from this graph's own counters and the
+   * current process's start (epoch seconds). The interval holding each one is
+   * a gap in `series` and is left out of `average`. None on the optimizer's
+   * graphs: the web server's restarts are not theirs.
+   */
+  markers: number[];
 }
 
 /** True when the newest interval had no requests: both samples read, the total unchanged. A reset or a missing sample is not that. */
@@ -98,9 +107,8 @@ const CLASS_FALLTHROUGHS = ["ipro_daemon_fallthrough_css", "ipro_daemon_fallthro
 /** The module's delivered sizes: CSS, JavaScript and images this server optimized itself. */
 const MODULE_DELIVERED = DELIVERED_FAMILIES.find((f) => f.key === "module")?.types ?? [];
 
-/** The cache counters behind the three cache share charts: found over looked up. */
+/** The cache counters behind the two cache share graphs: found over looked up. */
 const CACHE_PAIRS = [
-  { hit: "reuse_hits", total: "reuse_total", hits: "rewrite_cached_output_hits", misses: "rewrite_cached_output_misses" },
   { hit: "http_hits", total: "http_total", hits: "cache_hits", misses: "cache_misses" },
   { hit: "shm_hits", total: "shm_total", hits: "shm_cache_hits", misses: "shm_cache_misses" },
 ] as const;
@@ -125,7 +133,8 @@ export const CURATED_LOG_VARIABLES: readonly string[] = [
 ];
 
 /**
- * The module's bytes saved at rewrite time at one logged sample: the sum of
+ * For the Savings page's history: the module's bytes saved at rewrite time
+ * at one logged sample, the sum of
  * every family, or a gap when the log lacks any of them there. The live
  * sample (moduleSavedRaw) always sums every family, so a history summed
  * over fewer families would sit far below it and the step between the two
@@ -246,8 +255,9 @@ export function intervalPercent(served: readonly Sample[], total: readonly Sampl
  * The ratio of summed deltas over a range: the rise of `num` over the rise
  * of `den`, each summed over the intervals where every given counter rose or
  * stayed (an interval with a reset, a decrease, or a gap is left out on both
- * sides). `sub` is taken off the numerator's rise (sent from original). This
- * is "all hits over all lookups", never the mean of the per-interval
+ * sides, and so is every interval in `skip`, by the index of its newer
+ * sample). `sub` is taken off the numerator's rise (sent from original).
+ * This is "all hits over all lookups", never the mean of the per-interval
  * figures, so a quiet interval weighs as little as it counted. Null when
  * the denominator did not rise.
  */
@@ -255,11 +265,13 @@ export function ratioOfSummedDeltas(
   num: readonly Sample[],
   den: readonly Sample[],
   sub: readonly Sample[] | null = null,
+  skip: ReadonlySet<number> = new Set(),
 ): number | null {
   let top = 0;
   let bottom = 0;
   const n = Math.min(num.length, den.length, sub === null ? Infinity : sub.length);
   for (let i = 1; i < n; i++) {
+    if (skip.has(i)) continue;
     const parts = [num, den, ...(sub === null ? [] : [sub])].map((s) => [s[i - 1], s[i]] as const);
     if (parts.some(([a, b]) => a === null || b === null || !Number.isFinite(a) || !Number.isFinite(b) || b < a)) continue;
     const d = parts.map(([a, b]) => (b as number) - (a as number));
@@ -282,37 +294,77 @@ export function savedRatePerSecond(timestamps: readonly number[], original: read
   return out;
 }
 
-/** The key graphs from raw series sharing `timestamps` (epoch seconds), in CURATED_CHARTS order. */
-export function curatedCharts(timestamps: readonly number[], raw: Record<CuratedSeries, Sample[]>): CuratedChart[] {
+/** The raw series each key graph reads: its restarts, its samples and its idle intervals come from these alone. */
+const CHART_SOURCES: Readonly<Record<string, readonly CuratedSeries[]>> = {
+  requests: ["requests"],
+  module_delivered: ["delivered_original", "delivered_sent"],
+  optimizer_saved: ["optimizer_saved"],
+  hit_rate: ["hit_served", "hit_total"],
+  http_fresh: ["http_hits", "http_total"],
+  shm_found: ["shm_hits", "shm_total"],
+  fetch_failures: ["fetch_failures"],
+  queue: ["queue"],
+};
+
+/** The intervals (by the index of their newer sample) that hold a restart at each of `markers`. */
+export function restartIntervals(timestamps: readonly number[], markers: readonly number[]): Set<number> {
+  const out = new Set<number>();
+  for (const t of markers) {
+    const i = timestamps.findIndex((ts) => ts >= t);
+    if (i >= 1) out.add(i);
+  }
+  return out;
+}
+
+/**
+ * The key graphs from raw series sharing `timestamps` (epoch seconds), in
+ * CURATED_CHARTS order. `processStartSec`: when the web server process that
+ * answered the newest statistics read started, for the module's graphs.
+ */
+export function curatedCharts(
+  timestamps: readonly number[],
+  raw: Record<CuratedSeries, Sample[]>,
+  processStartSec: number | null = null,
+): CuratedChart[] {
   const ts = [...timestamps];
-  const share = (hit: readonly Sample[], total: readonly Sample[]) => {
-    const r = ratioOfSummedDeltas(hit, total);
-    return { series: intervalPercent(hit, total), average: r === null ? null : Math.min(100, Math.max(0, r * 100)) };
-  };
-  const rate = (series: readonly Sample[]) => ({ series: toRatesPerSecond(timestamps, series), average: ratioOfSummedDeltas(series, ts) });
-  const plotted: Record<string, { series: Sample[]; average: number | null }> = {
-    requests: rate(raw.requests),
-    module_delivered: {
-      series: savedRatePerSecond(timestamps, raw.delivered_original, raw.delivered_sent),
-      average: ratioOfSummedDeltas(raw.delivered_original, ts, raw.delivered_sent),
-    },
-    optimizer_saved: rate(raw.optimizer_saved),
-    hit_rate: share(raw.hit_served, raw.hit_total),
-    reused: share(raw.reuse_hits, raw.reuse_total),
-    http_fresh: share(raw.http_hits, raw.http_total),
-    shm_found: share(raw.shm_hits, raw.shm_total),
-    fetch_failures: rate(raw.fetch_failures),
-    queue: { series: raw.queue.slice(), average: null },
-  };
   return CURATED_CHARTS.map((spec) => {
-    const { series, average } = plotted[spec.id];
+    const sources = CHART_SOURCES[spec.id].map((name) => raw[name]);
+    // A restart of the web server breaks the module's lines: where one of
+    // this graph's own counters went down, and where the current process
+    // started. The interval holding it is no value, here and in the average.
+    const markers = spec.source === "module" ? restartTimes(ts, sources, processStartSec) : [];
+    const skip = restartIntervals(ts, markers);
+    const share = (hit: readonly Sample[], total: readonly Sample[]) => {
+      const r = ratioOfSummedDeltas(hit, total, null, skip);
+      return { series: intervalPercent(hit, total), average: r === null ? null : Math.min(100, Math.max(0, r * 100)) };
+    };
+    const rate = (series: readonly Sample[]) => ({ series: toRatesPerSecond(ts, series), average: ratioOfSummedDeltas(series, ts, null, skip) });
+    let plotted: { series: Sample[]; average: number | null };
+    switch (spec.id) {
+      case "module_delivered":
+        plotted = {
+          series: savedRatePerSecond(ts, raw.delivered_original, raw.delivered_sent),
+          average: ratioOfSummedDeltas(raw.delivered_original, ts, raw.delivered_sent, skip),
+        };
+        break;
+      case "queue":
+        plotted = { series: raw.queue.slice(), average: null };
+        break;
+      default:
+        plotted = spec.unit === "percent" ? share(sources[0], sources[1]) : rate(sources[0]);
+    }
+    const series = plotted.series.map((v, i) => (skip.has(i) ? null : v));
+    let samples = 0;
+    for (let i = 0; i < ts.length; i++) if (sources.every((s) => s[i] !== null && s[i] !== undefined && Number.isFinite(s[i]))) samples++;
     return {
       ...spec,
       timestamps: [...timestamps],
       series,
       hasData: series.some((x) => x !== null && Number.isFinite(x)),
-      noRequests: spec.id === "hit_rate" && lastIntervalIdle(raw.hit_served, raw.hit_total),
-      average,
+      samples,
+      noRequests: spec.unit === "percent" && lastIntervalIdle(sources[0], sources[1]),
+      average: plotted.average,
+      markers,
     };
   });
 }

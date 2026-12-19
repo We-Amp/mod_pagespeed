@@ -20,6 +20,7 @@ import {
   mergeCurated,
   parseCountersParam,
   ratioOfSummedDeltas,
+  restartIntervals,
   savedRatePerSecond,
 } from "./graphs-curated";
 
@@ -39,8 +40,6 @@ const VARS = {
   javascript_served_optimized_bytes: 400,
   image_served_original_bytes: 2000,
   image_served_optimized_bytes: 1500,
-  rewrite_cached_output_hits: 99,
-  rewrite_cached_output_misses: 1,
   cache_hits: 30,
   cache_misses: 10,
   shm_cache_hits: 50,
@@ -59,8 +58,8 @@ describe("curatedSample", () => {
     // three optimizable fall-throughs; each cache's found and found + missed.
     // This module predates nothing: the originals counter is absent, which
     // reads as zero.
-    expect(curatedSample(VARS, DAEMON, null)).toEqual([120, 3500, 2500, 200, 90, 100, 99, 100, 30, 40, 50, 100, 4, 2]);
-    expect(CURATED_SERIES).toHaveLength(14);
+    expect(curatedSample(VARS, DAEMON, null)).toEqual([120, 3500, 2500, 200, 90, 100, 30, 40, 50, 100, 4, 2]);
+    expect(CURATED_SERIES).toHaveLength(12);
   });
 
   it("original serves are in-place requests in the live sample too", () => {
@@ -79,10 +78,10 @@ describe("curatedSample", () => {
 
   it("a missing source is no data, never zero", () => {
     const s = curatedSample(null, null, null);
-    expect(s).toEqual(new Array(14).fill(null));
+    expect(s).toEqual(new Array(12).fill(null));
     // An untrusted answer of the wrong type, as an optimizer could send it.
     const junk = { thread_pool: { inflight: "x" } } as unknown as DaemonStatsResponse;
-    expect(curatedSample({}, junk, null)).toEqual(new Array(14).fill(null));
+    expect(curatedSample({}, junk, null)).toEqual(new Array(12).fill(null));
   });
 });
 
@@ -94,7 +93,7 @@ describe("intervalPercent", () => {
 });
 
 describe("curatedCharts", () => {
-  it("six charts in order; rates per second; empty charts marked", () => {
+  it("the key graphs in order; rates per second; empty graphs marked", () => {
     const raw = Object.fromEntries(CURATED_SERIES.map((n) => [n, [null, null]])) as Record<(typeof CURATED_SERIES)[number], (number | null)[]>;
     raw.requests = [10, 30];
     raw.queue = [3, 1];
@@ -203,7 +202,6 @@ describe("curatedFromLog", () => {
       "css_served_original_bytes",
       "javascript_served_optimized_bytes",
       "image_served_original_bytes",
-      "rewrite_cached_output_misses",
       "cache_hits",
       "shm_cache_misses",
       "ipro_daemon_served",
@@ -390,9 +388,9 @@ describe("the average over the range", () => {
     expect(ratioOfSummedDeltas(hits, total)).toBeCloseTo(59 / 110);
     const chart = curatedCharts([0, 60, 120], {
       ...Object.fromEntries(CURATED_SERIES.map((n) => [n, [null, null, null]])),
-      reuse_hits: hits,
-      reuse_total: total,
-    } as never).find((c) => c.id === "reused");
+      http_hits: hits,
+      http_total: total,
+    } as never).find((c) => c.id === "http_fresh");
     expect(chart?.average).toBeCloseTo((59 / 110) * 100);
     expect(chart?.series).toEqual([null, 90, 50]);
   });
@@ -413,5 +411,62 @@ describe("the average over the range", () => {
   it("is the bytes saved per second for the delivered sizes", () => {
     expect(savedRatePerSecond([0, 10], [0, 1_000], [0, 400])).toEqual([null, 60]);
     expect(ratioOfSummedDeltas([0, 1_000, 3_000], [0, 10, 20], [0, 400, 1_400])).toBeCloseTo(80);
+  });
+});
+
+describe("the key graph set", () => {
+  it("has no graph of the rewrite results reused: those two counters are not one count of lookups", () => {
+    expect(CURATED_CHARTS.map((c) => c.id)).not.toContain("reused");
+    expect(CURATED_LOG_VARIABLES).not.toContain("rewrite_cached_output_hits");
+  });
+
+  it("marks the shared-memory graph as whole-server only", () => {
+    expect(CURATED_CHARTS.filter((c) => c.globalOnly === true).map((c) => c.id)).toEqual(["shm_found"]);
+  });
+});
+
+describe("each key graph's own samples, restarts and quiet intervals", () => {
+  const blank = (n: number) => Object.fromEntries(CURATED_SERIES.map((name) => [name, new Array(n).fill(null)])) as Record<(typeof CURATED_SERIES)[number], (number | null)[]>;
+
+  it("counts samples read, not values plotted: a quiet share with many samples is not collecting", () => {
+    const raw = blank(6);
+    raw.http_hits = [5, 5, 5, 6, 6, 6];
+    raw.http_total = [9, 9, 9, 10, 10, 10];
+    const chart = curatedCharts([0, 600, 1200, 1800, 2400, 3000], raw).find((c) => c.id === "http_fresh");
+    expect(chart?.samples).toBe(6);
+    expect(chart?.series.filter((v) => v !== null)).toEqual([100]);
+    // Every share says when its newest interval had no requests.
+    expect(chart?.noRequests).toBe(true);
+  });
+
+  it("marks only its own counters' restarts, and breaks its line there", () => {
+    const raw = blank(5);
+    raw.requests = [0, 10, 20, 2, 12];
+    raw.fetch_failures = [0, 0, 0, 0, 0];
+    const charts = curatedCharts([0, 60, 120, 180, 240], raw);
+    expect(charts.find((c) => c.id === "requests")?.markers).toEqual([180]);
+    // The requests counter's restart is not drawn on another graph.
+    expect(charts.find((c) => c.id === "fetch_failures")?.markers).toEqual([]);
+    // The optimizer's graphs never carry the web server's restarts.
+    expect(charts.find((c) => c.id === "queue")?.markers).toEqual([]);
+  });
+
+  it("breaks every module line where the current process started, even one that stayed at 0, and leaves that interval out of the average", () => {
+    const raw = blank(4);
+    raw.fetch_failures = [0, 0, 0, 0];
+    raw.http_hits = [0, 9, 30, 39];
+    raw.http_total = [0, 10, 40, 50];
+    const charts = curatedCharts([0, 60, 120, 180], raw, 90);
+    const failures = charts.find((c) => c.id === "fetch_failures");
+    expect(failures?.markers).toEqual([90]);
+    expect(failures?.series).toEqual([null, 0, null, 0]);
+    const fresh = charts.find((c) => c.id === "http_fresh");
+    expect(fresh?.series).toEqual([null, 90, null, 90]);
+    // 9 of 10 and 9 of 10, without the interval that holds the start (21 of 30).
+    expect(fresh?.average).toBeCloseTo(90);
+  });
+
+  it("finds the interval that holds a restart", () => {
+    expect([...restartIntervals([0, 60, 120], [60, 90, 500, -5])]).toEqual([1, 2]);
   });
 });
