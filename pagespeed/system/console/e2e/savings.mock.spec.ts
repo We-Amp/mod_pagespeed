@@ -1519,7 +1519,7 @@ test("the request classes are a table of the optimizer's count, on its clock", a
     ...goldenReplies(),
     "v1/daemon/stats": F.ok({
       ...golden,
-      serve_classes: { optimized: 206, original_pending: 30, original_declined: 4, original_cold: 120, original_skew: 1 },
+      serve_classes: { optimized: 140, original_pending: 12, original_declined: 3, original_cold: 85, original_skew: 2 },
     }),
   });
   await openConsole(page, "pagespeed_global_admin", "#/savings");
@@ -1535,7 +1535,7 @@ test("the request classes are a table of the optimizer's count, on its clock", a
     "Nothing stored for this URL",
     "Version mismatch",
   ]);
-  await expect(table.getByRole("cell")).toHaveText(["206", "30", "4", "120", "1"]);
+  await expect(table.getByRole("cell")).toHaveText(["140", "12", "3", "85", "2"]);
 });
 
 test("every card with a window names one read, and the reads differ where the clocks do", async ({ page }) => {

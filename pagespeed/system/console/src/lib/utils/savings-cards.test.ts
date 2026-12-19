@@ -125,9 +125,9 @@ describe("optimizerTable", () => {
 describe("requestClasses", () => {
   it("reads the five classes in order, labelled", () => {
     const rows = requestClasses({
-      serve_classes: { optimized: 206, original_pending: 30, original_declined: 4, original_cold: 120, original_skew: 1, notify_suppressed: 9 },
+      serve_classes: { optimized: 140, original_pending: 12, original_declined: 3, original_cold: 85, original_skew: 2, notify_suppressed: 9 },
     })!;
-    expect(rows.map((r) => r.count)).toEqual([206, 30, 4, 120, 1]);
+    expect(rows.map((r) => r.count)).toEqual([140, 12, 3, 85, 2]);
     expect(rows.map((r) => r.label)).toEqual(REQUEST_CLASSES.map((c) => c.label));
     expect(rows[0].label).toBe("Optimized copy sent");
     expect(rows[4].label).toBe("Version mismatch");
