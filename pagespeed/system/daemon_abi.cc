@@ -374,9 +374,6 @@ struct HtmlServeSetFns {
   HeaderBlockPairingHashFn header_block_pairing_hash = nullptr;
   HeaderBlockPairingFn header_block_pairing = nullptr;
   HeaderBlockFreeFn header_block_free = nullptr;
-  CacheRemoveSiteFn cache_remove_site = nullptr;
-  CacheWriteSitePurgeEpochFn write_site_purge_epoch = nullptr;
-  CacheReadSitePurgeEpochFn read_site_purge_epoch = nullptr;
   ReadSharedConfigIntFn read_shared_config_html_mode = nullptr;
   ReadSharedConfigIntFn read_shared_config_agent_entitled = nullptr;
   WantsAgentMarkdownFn wants_agent_markdown = nullptr;
@@ -871,22 +868,21 @@ class LibraryDaemonAbi : public DaemonAbi {
     html_serve_.header_block_free(block);
   }
 
+  // The three purge-time calls are bound with the floor (BindAll), so they
+  // reach the library whether or not the HTML serve set is bound.
   int CacheRemoveSite(void* cache, const char* url, const char* hostname,
                       const char* scheme, const char* site) const override {
-    if (!HasHtmlServeSet()) return kPsErrInvalidArg;
-    return html_serve_.cache_remove_site(cache, url, hostname, scheme, site);
+    return cache_remove_site_(cache, url, hostname, scheme, site);
   }
 
   int CacheWriteSitePurgeEpoch(void* cache, const char* site,
                                uint64_t epoch_s) const override {
-    if (!HasHtmlServeSet()) return kPsErrInvalidArg;
-    return html_serve_.write_site_purge_epoch(cache, site, epoch_s);
+    return write_site_purge_epoch_(cache, site, epoch_s);
   }
 
   int CacheReadSitePurgeEpoch(void* cache, const char* site,
                               uint64_t* out_epoch_s) const override {
-    if (!HasHtmlServeSet()) return kPsErrInvalidArg;
-    return html_serve_.read_site_purge_epoch(cache, site, out_epoch_s);
+    return read_site_purge_epoch_(cache, site, out_epoch_s);
   }
 
   int ReadSharedConfigHtmlMode(const char* cache_path) const override {
@@ -1181,13 +1177,22 @@ class LibraryDaemonAbi : public DaemonAbi {
            Bind("ps_option_context_signature", &option_context_signature_,
                 error) &&
            Bind("ps_notify_worker_ex", &notify_worker_ex_, error) &&
+           // The purge-time calls (1.13), bound with the floor: every stored
+           // file is checked against its site's purge time before it is
+           // served, so a library without them is refused here, naming the
+           // first one it lacks.  See kRequiredAbiMinor.
+           Bind("ps_cache_remove_site", &cache_remove_site_, error) &&
+           Bind("ps_cache_write_site_purge_epoch", &write_site_purge_epoch_,
+                error) &&
+           Bind("ps_cache_read_site_purge_epoch", &read_site_purge_epoch_,
+                error) &&
            BindServeArm(error);
   }
 
   // The serve arm's surface, split out for readability only -- it is bound on
   // exactly the same terms as everything above it.  The two sited reads are
-  // 1.12, the floor, and published together with the sited writer, so a
-  // library this module records into can also be served from.
+  // 1.12, below the floor, and published together with the sited writer, so
+  // a library this module records into can also be served from.
   bool BindServeArm(GoogleString* error) {
     // The SITED reads, never the unsited ones: see kRequiredAbiMinor.
     return Bind("ps_cache_read_best_site", &cache_read_best_site_, error) &&
@@ -1272,22 +1277,18 @@ class LibraryDaemonAbi : public DaemonAbi {
   }
 
   // The HTML serve set (1.13 + 1.14), ALL OR NOTHING.  Resolved into a local
-  // first and published only when every entry point is there and the
-  // library reports the minor that publishes them: a library that exports
-  // the symbols but reports an older minor does not promise their 1.14
-  // behaviour, and one that lacks any of them is treated as having none, so
-  // no caller can reach half a set.  Absence is never a load failure; the
-  // reason is kept for the caller's one log line.
+  // first and published only when every entry point is there: one that
+  // lacks any of them is treated as having none, so no caller can reach half
+  // a set.  The library reports at least the set's minor, because the floor
+  // is that minor (the loader refuses anything older before this runs).
+  // The three purge-time calls are not part of it: they are bound with the
+  // floor, in BindAll, and their absence refuses the library.  Absence of
+  // the rest is never a load failure; the reason is kept for the caller's
+  // one log line.
   void BindHtmlServeSet() {
-    const int minor = version_minor_();
-    if (minor < kHtmlServeSetMinor) {
-      html_serve_unavailable_ = StrCat(
-          "the optimizer library reports C API ",
-          IntegerToString(version_major_()), ".", IntegerToString(minor),
-          "; the HTML serve set needs ", IntegerToString(kRequiredAbiMajor),
-          ".", IntegerToString(kHtmlServeSetMinor), " or a later minor");
-      return;
-    }
+    static_assert(kHtmlServeSetMinor <= kRequiredAbiMinor,
+                  "the HTML serve set is bound without a version check, so "
+                  "the floor must publish it");
     HtmlServeSetFns fns;
     GoogleString missing;
     const bool bound =
@@ -1308,11 +1309,6 @@ class LibraryDaemonAbi : public DaemonAbi {
              &missing) &&
         Bind("ps_header_block_pairing", &fns.header_block_pairing, &missing) &&
         Bind("ps_header_block_free", &fns.header_block_free, &missing) &&
-        Bind("ps_cache_remove_site", &fns.cache_remove_site, &missing) &&
-        Bind("ps_cache_write_site_purge_epoch", &fns.write_site_purge_epoch,
-             &missing) &&
-        Bind("ps_cache_read_site_purge_epoch", &fns.read_site_purge_epoch,
-             &missing) &&
         Bind("ps_read_shared_config_html_mode",
              &fns.read_shared_config_html_mode, &missing) &&
         Bind("ps_read_shared_config_agent_entitled",
@@ -1481,6 +1477,9 @@ class LibraryDaemonAbi : public DaemonAbi {
   ClassifyContentTypeFn classify_content_type_ = nullptr;
   OptionContextSignatureFn option_context_signature_ = nullptr;
   NotifyWorkerExFn notify_worker_ex_ = nullptr;
+  CacheRemoveSiteFn cache_remove_site_ = nullptr;
+  CacheWriteSitePurgeEpochFn write_site_purge_epoch_ = nullptr;
+  CacheReadSitePurgeEpochFn read_site_purge_epoch_ = nullptr;
   CacheReadBestSiteFn cache_read_best_site_ = nullptr;
   CacheReadAlternateSiteFn cache_read_alternate_site_ = nullptr;
   ReadContentFn read_content_ = nullptr;

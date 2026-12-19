@@ -17,14 +17,14 @@
  * under the License.
  */
 
-// The ABI floor and the published layout this module binds.  Every cache call
-// the in-place arms make is sited, so a library older than 1.12, or a 1.12
-// library without the sited cache entry points, is refused at load, and the
-// notification parameters are the published 1.12 layout field for field.
+// The ABI floor and the published layout this module binds.  The floor is
+// 1.14: a library older than that, or one that reports it without the sited
+// cache entry points or the three purge-time calls, is refused at load, and
+// the notification parameters are the published layout field for field.
 //
-// The HTML serve set (1.13 + 1.14) is optional and bound as a whole: a
-// library below 1.14, or one that lacks any entry point of the set, still
-// loads, and then no entry point of the set is used.
+// The rest of the HTML serve set (1.13 + 1.14) is optional and bound as a
+// whole: a library that lacks any entry point of it still loads, and then no
+// entry point of it is used.
 
 #include "pagespeed/system/daemon_abi.h"
 
@@ -347,14 +347,8 @@ class HtmlServeSetTest : public DaemonAbiTest {
     EXPECT_EQ(-1, abi.HeaderBlockPairing(nullptr, hash));
     EXPECT_EQ(nullptr, abi.HeaderBlockPairingHash(nullptr));
     abi.HeaderBlockFree(nullptr);
-    // Never NOT_FOUND: a caller treats that as a removal that succeeded.
-    EXPECT_EQ(kPsErrInvalidArg,
-              abi.CacheRemoveSite(&cache, "http://a/", "a", "http", kSite));
-    EXPECT_EQ(kPsErrInvalidArg, abi.CacheWriteSitePurgeEpoch(&cache, kSite, 1));
-    uint64_t epoch = 77;
-    EXPECT_EQ(kPsErrInvalidArg,
-              abi.CacheReadSitePurgeEpoch(&cache, kSite, &epoch));
-    EXPECT_EQ(77u, epoch);
+    // The three purge-time calls are not checked here: they are bound with
+    // the floor, so they reach the library whether or not the set is bound.
     EXPECT_EQ(-1, abi.ReadSharedConfigHtmlMode("/unused"));
     EXPECT_EQ(-1, abi.ReadSharedConfigAgentEntitled("/unused"));
     EXPECT_EQ(0, abi.WantsAgentMarkdown("text/markdown"));
@@ -558,26 +552,30 @@ TEST_F(HtmlServeSetTest, AThirteenLibraryIsRefused) {
   EXPECT_NE(GoogleString::npos, error_.find("needs 1.14")) << error_;
 }
 
-TEST_F(HtmlServeSetTest, OneMissingSymbolLeavesTheWholeSetUnbound) {
-  // A library that reports 1.14 but lacks one entry point of the set still
-  // loads -- the set is optional -- and none of the set is used, not even
-  // the entry points it does export.
+TEST_F(HtmlServeSetTest, AFourteenLibraryWithoutAPurgeTimeCallIsRefused) {
+  // A library that reports 1.14 but lacks one of the three purge-time calls
+  // is refused at load, naming the call: they are bound with the floor,
+  // because every stored file is checked against its site's purge time.
   std::unique_ptr<DaemonAbi> abi =
       Load("14", "libdaemon_stub_html_serve_partial.so");
-  ASSERT_TRUE(abi != nullptr) << error_;
-  EXPECT_FALSE(abi->HasHtmlServeSet());
-  const GoogleString reason = abi->HtmlServeSetUnavailableReason();
-  EXPECT_NE(GoogleString::npos, reason.find("ps_cache_read_site_purge_epoch"))
-      << reason;
-  ExpectUnboundAnswers(*abi);
+  EXPECT_TRUE(abi == nullptr);
+  EXPECT_NE(GoogleString::npos, error_.find("ps_cache_read_site_purge_epoch"))
+      << error_;
 }
 
 TEST_F(HtmlServeSetTest, ALibraryWithoutTheSetStillLoads) {
+  // It exports the purge-time calls and none of the rest of the set: it
+  // loads, the set stays unbound, and the purge-time calls still reach it.
   std::unique_ptr<DaemonAbi> abi = Load("14", "libdaemon_stub.so");
   ASSERT_TRUE(abi != nullptr) << error_;
   EXPECT_FALSE(abi->HasHtmlServeSet());
   EXPECT_FALSE(abi->HtmlServeSetUnavailableReason().empty());
   ExpectUnboundAnswers(*abi);
+  int cache = 0;
+  uint64_t epoch = 77;
+  ASSERT_EQ(kPsOk, abi->CacheWriteSitePurgeEpoch(&cache, kSite, 1000));
+  ASSERT_EQ(kPsOk, abi->CacheReadSitePurgeEpoch(&cache, kSite, &epoch));
+  EXPECT_EQ(1000u, epoch);
 }
 
 // --- The C API 1.15 set, bound optionally on top of the 1.14 one ---------

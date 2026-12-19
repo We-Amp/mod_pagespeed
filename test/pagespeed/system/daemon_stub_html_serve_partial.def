@@ -20,9 +20,9 @@
 ; Windows linkshared build exports nothing without it (the source uses plain
 ; extern "C" with default visibility, POSIX-style).
 ;
-; daemon_abi_test loads this DLL (OneMissingSymbolLeavesTheWholeSetUnbound):
-; the library must still load, and the reason must name the one entry point
-; this list leaves out.
+; daemon_abi_test loads this DLL
+; (AFourteenLibraryWithoutAPurgeTimeCallIsRefused): the loader must refuse
+; it, naming the one purge-time call this list leaves out.
 EXPORTS
   ps_age_adjusted_insert_time
   ps_build_cache_control

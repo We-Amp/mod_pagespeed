@@ -3861,8 +3861,10 @@ TEST(DaemonHtmlEngineRowsMeta, EveryEngineRowIsRegistered) {
 // volume apply here; the same rows also run on the fake.
 const std::map<GoogleString, StubSetup>& StubRows() {
   static const auto* rows = new std::map<GoogleString, StubSetup>{
+      // A library without the HTML serve set: it exports the purge-time
+      // calls, which the floor binds, and none of the rest of the set.
       {"degrade-symbol-missing",
-       {"libdaemon_stub_html_serve_partial.so", {{"PS_STUB_MINOR", "15"}}}},
+       {"libdaemon_stub_html_policy.so", {{"PS_STUB_MINOR", "15"}}}},
       {"degrade-worker-mode-full",
        {"libdaemon_stub_html_serve_15.so",
         {{"PS_STUB_MINOR", "15"}, {"PS_STUB_HTML_MODE", "3"}}}},

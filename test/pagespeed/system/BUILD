@@ -529,9 +529,9 @@ cc_binary(
     win_def_file = "daemon_stub_html_serve.def",
 )
 
-# The HTML serve set less one entry point, while reporting 1.14. The set is
-# bound as a whole, so this library loads and none of the set is used; it is
-# what tells "bound as a set" from "bound symbol by symbol".
+# The HTML serve set less ps_cache_read_site_purge_epoch, while reporting 1.14.
+# The three purge-time calls are bound with the floor, so the loader refuses
+# this library, naming the call it lacks.
 cc_binary(
     name = "libdaemon_stub_html_serve_partial.so",
     testonly = True,
@@ -846,10 +846,10 @@ pagespeed_cc_test(
     ],
     copts = ["-DDAEMON_HTML_CONFORMANCE_ON_STUB"],
     data = [
+        ":libdaemon_stub_html_policy.so",
         ":libdaemon_stub_html_serve.so",
         ":libdaemon_stub_html_serve_15.so",
         ":libdaemon_stub_html_serve_17.so",
-        ":libdaemon_stub_html_serve_partial.so",
         "//test/system/daemon_html:conformance_cases.json",
     ],
     shard_count = 1,
