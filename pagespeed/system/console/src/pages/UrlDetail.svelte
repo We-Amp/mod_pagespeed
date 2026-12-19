@@ -671,6 +671,10 @@
         </tbody>
       </table>
     </div>
+    <!-- The Quality header's explanation, readable without a pointer. -->
+    {#if variantRows.some((row) => row.quality !== null)}
+      <p class="note" data-testid="url-quality-note">Quality: {QUALITY_TITLE}</p>
+    {/if}
 
     {#if internalRows.length > 0}
       <details class="internal" data-testid="url-internal-records">

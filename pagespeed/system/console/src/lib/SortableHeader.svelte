@@ -21,9 +21,10 @@
     ascending: boolean;
     onsort: () => void;
     align?: "left" | "right";
-    /** What the column holds, as a tooltip. */
+    /** What the column holds: a tooltip, and the sort button's description for assistive technology. */
     title?: string;
   } = $props();
+  const uid = $props.id();
 </script>
 
 <th
@@ -33,9 +34,9 @@
   aria-sort={active ? (ascending ? "ascending" : "descending") : "none"}
   {title}
 >
-  <button type="button" class="sort-button" onclick={onsort}>
+  <button type="button" class="sort-button" onclick={onsort} aria-describedby={title ? `${uid}-what` : undefined}>
     {label}<span class="sort-indicator" aria-hidden="true">{active ? (ascending ? "▲" : "▼") : "↕"}</span>
-  </button>
+  </button>{#if title}<span hidden id="{uid}-what">{title}</span>{/if}
 </th>
 
 <style>

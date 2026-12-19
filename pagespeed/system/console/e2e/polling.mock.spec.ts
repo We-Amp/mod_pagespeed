@@ -152,6 +152,32 @@ test.describe("Polling", () => {
     expect(mock.calls("html_cache_breaker") - breaker).toBeLessThanOrEqual(2);
   });
 
+  test("a URL's page reads the module's counters once per poll, and looks an original URL up once", async ({ page }) => {
+    await page.clock.install();
+    const lookups: string[] = [];
+    const mock = await mockAdmin(page, "pagespeed_global_admin", {
+      ...F.allReplies(),
+      config: F.CONFIG_GLOBAL,
+      "v1/daemon/cache/alternates": F.ALTERNATES_HERO,
+      "v1/daemon/cache/content": F.CONTENT_HERO,
+      cache: (_n, request) => {
+        if (!request.url.searchParams.has("url")) return F.CACHE_STRUCTURE;
+        lookups.push(request.url.searchParams.get("url") ?? "");
+        return F.ok({ value: "Unable to decode resource." });
+      },
+    });
+    await openConsole(page, "pagespeed_global_admin", "#/urls/detail?url=%2Fhero.png&host=www.example.test&scheme=https");
+    await expect(page.getByTestId("url-verdict")).toBeVisible();
+    await settle(page);
+    const stats = mock.calls("stats_json");
+    await runFor(page, 60_000);
+    // The page polls every 10 s; the findings share its read.
+    expect(mock.calls("stats_json") - stats).toBeLessThanOrEqual(7);
+    expect(mock.calls("stats_json") - stats).toBeGreaterThanOrEqual(5);
+    // The module's lookup answers only for rewritten URLs: an original URL is asked once.
+    expect(lookups).toHaveLength(1);
+  });
+
   test("a hidden tab makes no requests and refreshes at once when shown", async ({ page }) => {
     await page.clock.install();
     const mock = await mockAdmin(page, "pagespeed_admin", { config: F.CONFIG_VHOST, stats_json: F.STATS_VHOST });

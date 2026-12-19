@@ -934,3 +934,40 @@ test("from a log search, the way back returns to the same search, also after Bac
   await expect(page.getByRole("heading", { level: 1, name: "Logs" })).toBeVisible();
   expect(new URL(page.url()).hash).toBe(logs);
 });
+
+test("a page the HTML cache holds reads \"Stored page.\", with the help for a page that looks wrong", async ({ page }) => {
+  const stored = F.ok({ alternates: [{ alternate_id: 1, is_sentinel: false, format: "original", content_type: "html", size: 9000, hit_count: 4 }] });
+  await mockAdmin(page, "pagespeed_global_admin", { ...globalDetail(stored), cache: F.cacheWithLookup() });
+  await openConsole(page, "pagespeed_global_admin", "#/urls/detail?url=%2F&host=www.example.test&scheme=https");
+  await ready(page);
+  await expect(page.getByTestId("url-verdict")).toHaveText(/^Stored page\. /);
+  await expect(page.getByTestId("url-holds-stored-page")).toContainText("Found.");
+  await expect(page.getByTestId("url-page-help")).toBeVisible();
+});
+
+test("the Quality header explains itself to a pointer, a screen reader and a keyboard user", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", globalDetail(F.ALTERNATES_HERO));
+  await openConsole(page, "pagespeed_global_admin", DETAIL_HASH);
+  await ready(page);
+  const said = "Visual quality score (SSIMULACRA2), 0 to 100. 70 and up is good.";
+  await expect(page.getByRole("columnheader", { name: "Quality" })).toHaveAttribute("title", said);
+  await expect(page.getByRole("button", { name: "Quality" })).toHaveAccessibleDescription(said);
+  await expect(page.getByTestId("url-quality-note")).toHaveText(`Quality: ${said}`);
+});
+
+test("in forced colours the lookup's selector and the page help keep their edges", async ({ page }) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await mockAdmin(page, "pagespeed_global_admin", { ...globalDetail(F.ALTERNATES_HERO), cache: F.cacheWithLookup(F.LOOKUP_OPTIMIZED) });
+  await openConsole(page, "pagespeed_global_admin", REWRITTEN_HASH);
+  await ready(page);
+  const edge = (locator: ReturnType<typeof page.getByTestId>) =>
+    locator.evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return cs.borderTopStyle !== "none" && parseFloat(cs.borderTopWidth) > 0;
+    });
+  expect(await edge(page.getByLabel("Look up as"))).toBe(true);
+  await mockAdmin(page, "pagespeed_global_admin", { ...globalDetail(F.ALTERNATES_NOT_IN_INDEX), cache: F.cacheWithLookup() });
+  await openConsole(page, "pagespeed_global_admin", "#/urls/detail?url=%2Fblog%2Fpost&host=www.example.test&scheme=https");
+  await ready(page);
+  expect(await edge(page.getByTestId("url-page-help"))).toBe(true);
+});

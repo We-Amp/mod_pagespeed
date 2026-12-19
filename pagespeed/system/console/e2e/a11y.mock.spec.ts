@@ -334,6 +334,34 @@ for (const scheme of ["light", "dark"] as const) {
       await ready(page);
       await expectNoViolations(page);
     });
+
+    test("#/urls/detail of a rewritten URL, with Look up as", async ({ page }) => {
+      await mockAdmin(page, "pagespeed_global_admin", {
+        ...F.allReplies(),
+        config: F.CONFIG_GLOBAL,
+        "v1/daemon/cache/alternates": F.ALTERNATES_HERO,
+        "v1/daemon/cache/content": F.CONTENT_HERO,
+        cache: F.cacheWithLookup(F.LOOKUP_OPTIMIZED),
+      });
+      await openConsole(page, "pagespeed_global_admin", "#/urls/detail?url=%2Fa.css.pagespeed.cf.x.css&host=www.example.test&scheme=https");
+      await ready(page);
+      await page.getByLabel("Look up as").selectOption("custom");
+      await expect(page.getByTestId("url-look-as-custom")).toBeVisible();
+      await expectNoViolations(page);
+    });
+
+    test("#/urls/detail of a page, with its help", async ({ page }) => {
+      await mockAdmin(page, "pagespeed_global_admin", {
+        ...F.allReplies(),
+        config: F.CONFIG_GLOBAL,
+        "v1/daemon/cache/alternates": F.ALTERNATES_NOT_IN_INDEX,
+        cache: F.cacheWithLookup(),
+      });
+      await openConsole(page, "pagespeed_global_admin", "#/urls/detail?url=%2Fblog%2Fpost&host=www.example.test&scheme=https");
+      await ready(page);
+      await expect(page.getByTestId("url-page-help")).toBeVisible();
+      await expectNoViolations(page);
+    });
   });
 }
 
