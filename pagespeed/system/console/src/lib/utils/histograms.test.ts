@@ -205,6 +205,42 @@ describe("percentiles", () => {
   });
 });
 
+describe("percentile digits", () => {
+  /** A row of `key` whose samples all sit in [start, limit): its percentiles interpolate inside that bucket. */
+  const inBucket = (key: string, start: number, limit: number): HistogramRow => {
+    const base = rowOf(key);
+    return { ...base, sample: { buckets: [{ start, limit, count: 1_000 }], min: start, max: limit - 1 }, n: 1_000 };
+  };
+
+  it("give a whole-millisecond percentile from a wider bucket two significant digits, in seconds where they fit", () => {
+    expect(percentileText(inBucket("Rewrite Latency Histogram", 1_200, 1_300), 50).text).toBe("1.2 s");
+    expect(percentileText(inBucket("Rewrite Latency Histogram", 34_000, 35_000), 50).text).toBe("35 s");
+    expect(percentileText(inBucket("Rewrite Latency Histogram", 340, 350), 50).text).toBe("340 ms");
+    expect(percentileText(inBucket("Rewrite Latency Histogram", 25, 26), 50).text).toBe("25 ms");
+  });
+
+  it("round down only where the bucket is one unit wide", () => {
+    // [4, 5) ms holds only 4 ms; [13, 14) µs only 13 µs.
+    expect(percentileText(inBucket("Rewrite Latency Histogram", 4, 5), 99).text).toBe("4 ms");
+    expect(percentileText(inBucket("shm_cache_hit_latency_us", 13, 14), 99).text).toBe("13 µs");
+    expect(percentileText(inBucket("shm_cache_hit_latency_us", 5_600, 5_700), 99).text).toBe("5.7 ms");
+  });
+
+  it("give a size from a wider bucket two significant digits", () => {
+    expect(percentileText(inBucket("file_cache_insert_size_bytes", 15_000, 16_000), 50).text).toBe("15 KB");
+    expect(percentileText(inBucket("file_cache_insert_size_bytes", 530, 540), 10 as 50).text).toBe("530 B");
+    expect(percentileText(inBucket("file_cache_insert_size_bytes", 99, 100), 50).text).toBe("99 B");
+    expect(formatSize(2_040, 2)).toBe("2.0 KB");
+    expect(formatSize(1_280)).toBe("1.25 KB");
+  });
+
+  it("keep a bound whole: it is a bucket's edge or a recorded extreme", () => {
+    const wide = { ...rowOf("Rewrite Latency Histogram"), sample: { buckets: [{ start: 0, limit: 1_250, count: 900 }, { start: 1_250, limit: 2_500, count: 300 }], min: 0, max: 2_499 }, n: 1_200 };
+    expect(percentileText(wide, 50).text).toBe("under 1,250 ms");
+    expect(percentileText(wide, 90).text).toBe("1,250 ms–2,499 ms");
+  });
+});
+
 describe("the strips' marks", () => {
   it("say what the table says, and are left out where the table can only give a bound or a range", () => {
     const rewrite = rowOf("Rewrite Latency Histogram");
@@ -248,11 +284,12 @@ describe("percentiles the table can honestly show", () => {
     expect(percentileCell(1_000, { ...shmHit, max: 30_000 })).toEqual({ kind: "under", limit: 2_000 });
   });
   it("every sample the same: that value", () => {
-    expect(percentileCell(5, getCount)).toEqual({ kind: "value", value: 1 });
-    expect(percentileCell(650, constant607)).toEqual({ kind: "value", value: 607 });
+    expect(percentileCell(5, getCount)).toEqual({ kind: "value", value: 1, exact: true });
+    expect(percentileCell(650, constant607)).toEqual({ kind: "value", value: 607, exact: true });
   });
   it("a narrow bucket shows the value; a wide one away from 0 its range", () => {
-    expect(percentileCell(102, latency)).toEqual({ kind: "value", value: 102 });
+    expect(percentileCell(102, latency)).toEqual({ kind: "value", value: 102, exact: false });
+    expect(percentileCell(4.6, { min: 1, max: 9, buckets: [{ start: 4, limit: 5, count: 9 }] })).toEqual({ kind: "value", value: 4.6, exact: true });
     expect(percentileCell(1_500, latency)).toEqual({ kind: "range", start: 1_000, limit: 2_000 });
   });
   it("a bound never goes past the recorded range", () => {

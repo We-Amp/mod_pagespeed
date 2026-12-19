@@ -26,7 +26,8 @@ export const NARROW_BUCKET_SHARE = 0.1;
 
 /** How a percentile reads in the table. */
 export type PercentileCell =
-  | { kind: "value"; value: number }
+  /** `exact`: every sample the same, or a one-unit bucket (every sample in [4, 5) is 4); otherwise interpolated in a narrow bucket. */
+  | { kind: "value"; value: number; exact: boolean }
   /** In a wide bucket from 0: "under {limit}". */
   | { kind: "under"; limit: number }
   /** In a wide bucket elsewhere: "{start}–{limit}". */
@@ -59,7 +60,7 @@ export function percentileCell(
   row: { min: number | null; max: number | null; buckets: readonly Bucket[] },
 ): PercentileCell {
   if (value === null || !Number.isFinite(value)) return { kind: "none" };
-  if (row.min !== null && row.max !== null && row.min === row.max) return { kind: "value", value: row.min };
+  if (row.min !== null && row.max !== null && row.min === row.max) return { kind: "value", value: row.min, exact: true };
   if (row.min !== null && value < row.min) return { kind: "none" };
   if (row.max !== null && value > row.max) return { kind: "none" };
   // A bucket's end: its limit when that is a finite number above its start;
@@ -70,10 +71,10 @@ export function percentileCell(
       const e = end(b);
       return b.start <= value && (e === null || value < e);
     }) ?? row.buckets.find((b) => value === end(b));
-  if (bucket === undefined) return { kind: "value", value };
+  if (bucket === undefined) return { kind: "value", value, exact: false };
   const bucketEnd = end(bucket);
   if (bucketEnd !== null && bucketEnd - bucket.start <= Math.max(1, NARROW_BUCKET_SHARE * Math.abs(bucket.start))) {
-    return { kind: "value", value };
+    return { kind: "value", value, exact: bucketEnd - bucket.start <= 1 };
   }
   // The bounds as far as the recorded range allows.
   const max = row.max !== null && Number.isFinite(row.max) ? row.max : null;
@@ -281,8 +282,9 @@ export function detailAxis(row: HistogramRow): LogAxis {
 
 /**
  * A time recorded in whole milliseconds, from microseconds: "under 1 ms",
- * "4 ms", "1,200 ms"; never a decimal. A percentile read from a one
- * millisecond bucket is rounded down (`floor`): every sample in [4, 5) is 4.
+ * "4 ms", "1,200 ms"; never a decimal. A value known in whole milliseconds
+ * (a percentile from a one-millisecond bucket, a bucket's bound) is rounded
+ * down (`floor`): every sample in [4, 5) is 4.
  */
 export function formatWholeMs(us: number, floor = false): string {
   if (!Number.isFinite(us)) return "—";
@@ -318,14 +320,24 @@ export function stripFormats(row: HistogramRow): { value: (v: number) => string;
   return { value: formatPercentileUs, tick: tickLabel, range: (us) => formatMicros(us, 2) };
 }
 
-/** A value in the row's own unit, in words; `percentile` reads it as a percentile (see formatWholeMs, formatPercentileUs). */
-export function valueText(row: HistogramRow, v: number, percentile = false): string {
+/**
+ * How a percentile's figure is read: "whole" when it is known in whole units
+ * (a one-unit bucket, every sample the same, a bucket's bound), so it is
+ * rounded down; "interpolated" when the server placed it inside a wider
+ * bucket, so it gets two significant digits, the most a two-digit bucket
+ * holds ("1.2 s", "35 s", "15 KB").
+ */
+export type PercentileReading = "whole" | "interpolated";
+
+/** A value in the row's own unit, in words; `percentile` reads it as a percentile (see PercentileReading). */
+export function valueText(row: HistogramRow, v: number, percentile?: PercentileReading): string {
   switch (row.kind) {
     case "time":
-      if (row.unit === "ms") return formatWholeMs(toMicros(v, "ms"), percentile);
-      return percentile ? formatPercentileUs(v) : formatMicros(v, 3);
+      if (percentile === "interpolated") return formatPercentile(toMicros(v, row.unit ?? "us"));
+      if (row.unit === "ms") return formatWholeMs(toMicros(v, "ms"), percentile === "whole");
+      return percentile === "whole" ? formatPercentileUs(v) : formatMicros(v, 3);
     case "size":
-      return formatSize(v);
+      return percentile === "interpolated" ? formatSize(v, 2) : formatSize(v);
     case "cls":
       return formatSig(v / 1_000, 2);
     default:
@@ -333,9 +345,22 @@ export function valueText(row: HistogramRow, v: number, percentile = false): str
   }
 }
 
-/** A size recorded in whole bytes: "99 B" below 1 KB, then "1.25 KB". */
-export function formatSize(bytes: number): string {
-  return Number.isFinite(bytes) && bytes >= 0 && bytes < 1024 ? `${Math.floor(bytes)} B` : formatBytes(bytes);
+/**
+ * A size recorded in whole bytes: "99 B" below 1 KB, then "1.25 KB". With
+ * `digits`, that many significant digits throughout ("540 B", "15 KB"), for a
+ * value interpolated inside a bucket.
+ */
+export function formatSize(bytes: number, digits?: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return formatBytes(bytes);
+  if (digits === undefined) return bytes < 1024 ? `${Math.floor(bytes)} B` : formatBytes(bytes);
+  const units = ["B", "KB", "MB", "GB", "TB"] as const;
+  let v = bytes;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${formatSig(v, digits)} ${units[i]}`;
 }
 
 /**
@@ -362,19 +387,23 @@ const coarse = (text: string, title: string): CellText => ({ text, title: `${tit
  * A percentile of a row: a dash with fewer than ten samples above it
  * (percentileVisible); otherwise read from the buckets, as precisely as the
  * bucket it falls in allows (percentileCell): a value, "under" a bound, or a
- * range. A whole-millisecond row never shows a decimal: its 0 to 1 ms bucket
- * reads "under 1 ms".
+ * range. A value is rounded down where its bucket is one unit wide and given
+ * two significant digits where the server interpolated it in a wider one
+ * (PercentileReading). A whole-millisecond row never shows a decimal below
+ * 100 ms: its 0 to 1 ms bucket reads "under 1 ms", its one-millisecond
+ * buckets whole milliseconds.
  */
 export function percentileText(row: HistogramRow, p: 50 | 90 | 99): CellText {
   if (!percentileVisible(p, row.n)) return { text: "—", title: TOO_FEW_SAMPLES };
   const v = percentileFromBuckets(row.sample, p);
   if (v === null) return { text: "—", title: TOO_FEW_SAMPLES };
-  const f = (x: number) => valueText(row, x, true);
+  // A bound is a bucket's edge or a recorded extreme: a whole value.
+  const f = (x: number) => valueText(row, x, "whole");
   if (row.kind === "time" && row.unit === "ms" && v < 1) return coarse("under 1 ms", "Under 1 ms");
   const cell = percentileCell(v, row.sample);
   switch (cell.kind) {
     case "value":
-      return { text: f(cell.value), title: null };
+      return { text: valueText(row, cell.value, cell.exact ? "whole" : "interpolated"), title: null };
     case "under":
       return coarse(`under ${f(cell.limit)}`, `Under ${f(cell.limit)}`);
     case "range":
