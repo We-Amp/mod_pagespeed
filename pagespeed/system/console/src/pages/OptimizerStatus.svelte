@@ -22,6 +22,7 @@
   import EmptyState from "$lib/EmptyState.svelte";
   import LoadError from "$lib/LoadError.svelte";
   import HtmlCachePanel from "$lib/HtmlCachePanel.svelte";
+  import Tabs from "$lib/Tabs.svelte";
   import PageHeader from "$lib/PageHeader.svelte";
   import RefreshNotice from "$lib/RefreshNotice.svelte";
   import {
@@ -53,6 +54,14 @@
   const section = optimizerSection(router.params.get("section"));
   // The HTML cache report brings itself into view once it has rendered (HtmlCachePanel).
   let scrollPending = section !== null && section !== "html-cache";
+  // Two views: the optimizer's health and load, and its cache. section=health
+  // and section=load open Status at that block; section=cache opens the cache.
+  type OptimizerTab = "status" | "cache";
+  const OPTIMIZER_TABS: ReadonlyArray<{ id: OptimizerTab; label: string }> = [
+    { id: "status", label: "Status" },
+    { id: "cache", label: "Optimizer's cache" },
+  ];
+  let activeTab = $state<OptimizerTab>(section === "cache" ? "cache" : "status");
 
   let updatedAt = $state<number | null>(null);
   // The previous folded sample, so a busy read keeps its last answer. Plain
@@ -133,7 +142,16 @@
       />
     </div>
   {:else}
-  <div class="daemon-sections">
+  <Tabs
+    tabs={OPTIMIZER_TABS}
+    active={activeTab}
+    label="Optimizer status views"
+    idPrefix="optimizer"
+    panelId="optimizer-panel"
+    onselect={(id) => (activeTab = id as OptimizerTab)}
+  />
+  <div class="daemon-sections" role="tabpanel" id="optimizer-panel" aria-labelledby="optimizer-tab-{activeTab}" tabindex="0">
+  {#if activeTab === "status"}
   <section class="daemon-section" id="optimizer-health" aria-labelledby="optimizer-health-heading">
     <h2 class="section-title" id="optimizer-health-heading" data-page-focus={section === "health" ? "" : undefined}>Health</h2>
     {#if poll.loading}
@@ -167,15 +185,15 @@
             <span class="info-value metric-value num">{formatDuration(view.health.uptime_seconds)}</span>
           </div>
           <div class="info-item">
-            <span class="info-label metric-label">Connections</span>
-            <span class="info-value metric-value num">
-              {fieldValue(view.health.connections?.active)} of {fieldValue(view.health.connections?.max)}
-            </span>
-          </div>
-          <div class="info-item">
             <span class="info-label metric-label">Requests in progress</span>
             <span class="info-value metric-value num">{fieldValue(view.health.inflight)}</span>
           </div>
+          {#if browser}
+            <div class="info-item" data-testid="browser-analysis-state">
+              <span class="info-label metric-label">Browser analysis</span>
+              <span class="info-value metric-value">{onOffText(browser.enabled)}</span>
+            </div>
+          {/if}
         </div>
       </div>
 
@@ -211,13 +229,9 @@
         </div>
       {/if}
 
-      {#if browser}
+      {#if browser?.enabled}
         <h3 class="card-title">Browser analysis</h3>
         <div class="info-grid card">
-          <div class="info-item">
-            <span class="info-label metric-label">State</span>
-            <span class="info-value metric-value">{onOffText(browser.enabled)}</span>
-          </div>
           {#if browser.enabled}
             {#if browser.chrome_running !== undefined}
               <div class="info-item">
@@ -283,39 +297,6 @@
         </div>
       </div>
 
-      <h3 class="card-title">URLs on hold</h3>
-      {#if view.cooldowns === null}
-        <p class="muted">The on-hold list is not available on this optimizer.</p>
-      {:else if cooldownEntries.length === 0}
-        <p class="muted">No URLs on hold.</p>
-      {:else}
-        <!-- A table that may scroll sideways is a named region that takes keyboard focus (WCAG 2.1.1). -->
-        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <div class="table-frame" role="region" aria-label="URLs on hold" tabindex="0">
-          <table class="data">
-            <thead>
-              <tr>
-                <th scope="col">URL</th>
-                <th scope="col">Reason</th>
-                <th scope="col" class="num">Remaining</th>
-                <th scope="col" class="num">Duration</th>
-              </tr>
-            </thead>
-            <tbody>
-              <!-- Keyed by index: entry.url is optional and untrusted, so
-                   duplicate or absent URLs must not throw. -->
-              {#each cooldownEntries as entry, i (i)}
-                <tr>
-                  <th scope="row" class="name-cell">{entry.url ?? "—"}</th>
-                  <td>{entry.reason ?? "—"}</td>
-                  <td class="value-cell">{formatDuration(entry.remaining_seconds)}</td>
-                  <td class="value-cell">{formatDuration(entry.duration_seconds)}</td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
-      {/if}
     {:else if view.statsError && !view.allUnavailable}
       {#if statsUnavailable}
         <EmptyState
@@ -329,8 +310,9 @@
     {/if}
   </section>
 
+  {:else}
   <section class="daemon-section" id="optimizer-cache" aria-labelledby="optimizer-cache-heading">
-    <h2 class="section-title" id="optimizer-cache-heading" data-page-focus={section === "cache" ? "" : undefined}>Cache</h2>
+    <h2 class="section-title" id="optimizer-cache-heading" data-page-focus={section === "cache" ? "" : undefined}>Optimizer's cache</h2>
     {#if poll.loading}
       <p class="loading">Loading the statistics of the optimizer's cache…</p>
     {:else if view.stats}
@@ -441,12 +423,54 @@
           </table>
         </details>
       {/if}
+      <h3 class="card-title">URLs on hold</h3>
+      {#if view.cooldowns === null}
+        <p class="muted">The on-hold list is not available on this optimizer.</p>
+      {:else if cooldownEntries.length === 0}
+        <p class="muted">No URLs on hold.</p>
+      {:else}
+        <!-- A table that may scroll sideways is a named region that takes keyboard focus (WCAG 2.1.1). -->
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div class="table-frame" role="region" aria-label="URLs on hold" tabindex="0">
+          <table class="data">
+            <thead>
+              <tr>
+                <th scope="col">URL</th>
+                <th scope="col">Reason</th>
+                <th scope="col" class="num">Remaining</th>
+                <th scope="col" class="num">Duration</th>
+              </tr>
+            </thead>
+            <tbody>
+              <!-- Keyed by index: entry.url is optional and untrusted, so
+                   duplicate or absent URLs must not throw. -->
+              {#each cooldownEntries as entry, i (i)}
+                <tr>
+                  <th scope="row" class="name-cell">{entry.url ?? "—"}</th>
+                  <td>{entry.reason ?? "—"}</td>
+                  <td class="value-cell">{formatDuration(entry.remaining_seconds)}</td>
+                  <td class="value-cell">{formatDuration(entry.duration_seconds)}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {/if}
     {:else if view.statsError && !view.allUnavailable}
-      <p class="muted" data-testid="cache-unavailable">The optimizer's statistics are not available; see Load above.</p>
+      {#if statsUnavailable}
+        <EmptyState
+          testid="statistics-unavailable"
+          title="Statistics are not available: {daemonUnavailableReason(view.statsError)}."
+          detail="The load and cache figures fill in once the optimizer answers this read."
+        />
+      {:else}
+        <LoadError error={view.statsError} noun="the optimizer's statistics" onretry={() => poll.refresh()} />
+      {/if}
     {/if}
   </section>
-  <HtmlCachePanel />
+  {/if}
   </div>
+  <HtmlCachePanel />
   {/if}
 </div>
 

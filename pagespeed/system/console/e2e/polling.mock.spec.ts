@@ -257,6 +257,7 @@ test.describe("Polling", () => {
     await openConsole(page, "pagespeed_admin");
     await expect.poll(() => mock.calls("v1/daemon/stats")).toBe(1);
     await page.locator(".nav-item", { hasText: "Status" }).click();
+    await page.getByRole("tab", { name: "Optimizer's cache" }).click();
     await expect(page.getByText("Cache entries")).toBeVisible();
     expect(mock.busyReplies("v1/daemon/stats")).toBe(0);
     expect(mock.calls("v1/daemon/stats")).toBe(1);

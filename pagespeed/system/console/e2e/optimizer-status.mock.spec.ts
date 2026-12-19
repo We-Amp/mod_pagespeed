@@ -20,17 +20,21 @@ test("health, load and cache on one page, every leaf read once per refresh", asy
   const mock = await mockAdmin(page, "pagespeed_admin", F.allReplies());
   await openConsole(page, "pagespeed_admin", "#/optimizer");
   await ready(page);
-  for (const name of ["Health", "Load", "Cache"]) {
+  for (const name of ["Health", "Load"]) {
     await expect(page.getByRole("heading", { level: 2, name, exact: true })).toBeVisible();
   }
   await expect(page.locator(".status-word")).toHaveText("OK");
   await expect(page.getByText("Notifications received")).toBeVisible();
-  await expect(page.getByText("Cache entries")).toBeVisible();
-  // A switch reads as a state, and work under way is "in progress".
-  // The card names browser analysis once, in its heading; its first row is the state.
-  await expect(page.getByText("Browser analysis", { exact: true })).toHaveCount(1);
+  // A switch reads as a state: one row of the health grid; its details under their own heading.
+  await expect(page.getByTestId("browser-analysis-state").locator(".info-value")).toHaveText("on");
   await expect(page.getByRole("heading", { level: 3, name: "Browser analysis" })).toBeVisible();
-  await expect(page.locator(".info-item", { hasText: "State" }).locator(".info-value")).toHaveText("on");
+  // Connections are shown once, under Load.
+  await expect(page.locator(".info-item", { hasText: "Connections" })).toHaveCount(1);
+  await page.getByRole("tab", { name: "Optimizer's cache" }).click();
+  await expect(page.getByRole("heading", { level: 2, name: "Optimizer's cache", exact: true })).toBeVisible();
+  await expect(page.getByText("Cache entries")).toBeVisible();
+  await expect(page.getByRole("heading", { level: 3, name: "URLs on hold" })).toBeVisible();
+  await page.getByRole("tab", { name: "Status" }).click();
   await expect(page.locator(".info-item", { hasText: "Requests in progress" }).locator(".info-value")).toHaveText("0");
   await expect(page.getByText("Skipped (in progress)")).toBeVisible();
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
@@ -54,6 +58,24 @@ for (const [old, section, text] of [
     await ready(page);
     await expect(page.getByText(text, { exact: true })).toBeVisible();
     await expect(page.locator(`#optimizer-${section}`)).toBeInViewport();
+  });
+}
+
+for (const [address, tab] of [
+  ["#/optimizer", "Status"],
+  ["#/optimizer?section=health", "Status"],
+  ["#/optimizer?section=load", "Status"],
+  ["#/optimizer?section=cache", "Optimizer's cache"],
+  ["#/daemon/status", "Status"],
+  ["#/daemon/back-pressure", "Status"],
+  ["#/daemon/cache", "Optimizer's cache"],
+] as const) {
+  test(`${address} opens the ${tab} tab`, async ({ page }) => {
+    await mockAdmin(page, "pagespeed_admin", F.allReplies());
+    await openConsole(page, "pagespeed_admin", address);
+    await ready(page);
+    await expect(page.getByRole("tab", { name: tab, exact: true })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", tab === "Status" ? "optimizer-tab-status" : "optimizer-tab-cache");
   });
 }
 
@@ -85,7 +107,7 @@ test("a section link from another page moves focus to that section's heading", a
   await page.evaluate(() => {
     location.hash = "#/optimizer?section=cache";
   });
-  await expect(page.getByRole("heading", { level: 2, name: "Cache", exact: true })).toBeFocused();
+  await expect(page.getByRole("heading", { level: 2, name: "Optimizer's cache", exact: true })).toBeFocused();
 });
 
 const NO_LEAF: Reply = { status: 404, body: { error: "Unknown admin page: v1/daemon" } };
@@ -164,10 +186,11 @@ test("the HTML cache report reads as one more section of the page", async ({ pag
   await openConsole(page, "pagespeed_admin", "#/optimizer");
   await ready(page);
   const size = (el: Element) => getComputedStyle(el).fontSize;
+  await page.getByRole("tab", { name: "Optimizer's cache" }).click();
   const panel = page.locator("#optimizer-html-cache");
   const heading = panel.getByRole("heading", { level: 2 });
   await expect(heading).toBeVisible();
-  const sibling = await page.getByRole("heading", { level: 2, name: "Cache", exact: true }).evaluate(size);
+  const sibling = await page.getByRole("heading", { level: 2, name: "Optimizer's cache", exact: true }).evaluate(size);
   expect(await heading.evaluate(size)).toBe(sibling);
   // Its sentences are notes, the size of the page's other notes, not body text.
   const note = await page.getByTestId("serve-savings-source").evaluate(size);
@@ -224,7 +247,10 @@ test("health answers and statistics do not: each section says what it has", asyn
   await expect(page.getByTestId("statistics-unavailable")).toContainText("this optimizer version does not provide this panel");
   await expect(page.getByTestId("daemon-unreachable")).toHaveCount(0);
   await expect(page.locator("main")).not.toContainText(/HTTP \d{3}|endpoint_unsupported/);
-  await expect(page.getByTestId("cache-unavailable")).toBeVisible();
+  // The cache tab says the same, in its own words, not an empty tab.
+  await page.getByRole("tab", { name: "Optimizer's cache" }).click();
+  await expect(page.getByTestId("statistics-unavailable")).toHaveCount(1);
+  await expect(page.locator("main")).not.toContainText(/HTTP \d{3}|endpoint_unsupported/);
 });
 
 test("health answers and statistics get the optimizer's own 503: a refresh without an answer, not 'unreachable'", async ({ page }) => {
@@ -246,6 +272,7 @@ test("statistics answer and health does not: the health section says so", async 
   await openConsole(page, "pagespeed_admin", "#/optimizer");
   await ready(page);
   await expect(page.getByTestId("health-unavailable")).toBeVisible();
+  await page.getByRole("tab", { name: "Optimizer's cache" }).click();
   await expect(page.getByText("Cache entries")).toBeVisible();
   await expect(page.getByTestId("daemon-unreachable")).toHaveCount(0);
 });
