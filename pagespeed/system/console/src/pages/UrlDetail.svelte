@@ -50,7 +50,7 @@
     optimizerUnavailableNote,
     wholeServerConsoleOnlyError,
   } from "$lib/utils/daemon";
-  import { formatBytes, formatCount, formatIsoTitle, formatRelative } from "$lib/utils/format";
+  import { formatBytes, formatCount, formatIsoTitle, formatSpan } from "$lib/utils/format";
   import { knownPerVhostScope } from "$lib/utils/config-scope";
   import { MIN_OPTIMIZER_VERSION, optimizerFloor } from "$lib/utils/overview";
   import { computeUrlStatus } from "$lib/utils/url-status";
@@ -629,7 +629,8 @@
 <!-- A time cell: relative, with the exact time on hover. -->
 {#snippet when(ms: number | null)}
   {#if ms !== null}
-    <time datetime={formatIsoTitle(ms)} title={formatIsoTitle(ms)}>{formatRelative(ms, Date.now())}</time>
+    <!-- Where the column is narrow the time breaks before "ago", never inside "89 d". -->
+    <time datetime={formatIsoTitle(ms)} title={formatIsoTitle(ms)}><span class="span">{formatSpan((Date.now() - ms) / 1000)}</span> ago</time>
   {:else}
     —
   {/if}
@@ -698,8 +699,8 @@
                 {/if}
               </td>
               <td class="num" data-label="Responses">{formatCount(row.hits)}</td>
-              <td class="num" data-label="Last served">{@render when(row.lastAccessMs)}</td>
-              <td class="num" data-label="Stored">{@render when(row.cachedAtMs)}</td>
+              <td class="num when" data-label="Last served">{@render when(row.lastAccessMs)}</td>
+              <td class="num when" data-label="Stored">{@render when(row.cachedAtMs)}</td>
             </tr>
           {/each}
         </tbody>
@@ -831,9 +832,18 @@
     margin-top: var(--ps-space-md);
   }
 
-  /* A plain header may wrap, to keep an eleven-column table in its frame. */
-  .variants-frame thead th {
+  /* A header may wrap at its spaces ("Last served"), and a time before its
+     "ago", to keep an eleven-column table in its frame with wider glyphs. */
+  .variants-frame :global(thead th) {
     white-space: normal;
+  }
+
+  .variants-frame td.when {
+    white-space: normal;
+  }
+
+  .span {
+    white-space: nowrap;
   }
 
   .raw {
