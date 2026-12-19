@@ -1250,6 +1250,52 @@ table.data-raw th {
   color: var(--ps-text-secondary);
 }
 
+/* A table of short figures stays a grid on a phone (it does not take
+ * .card-table): its cells sit closer, its type is a step smaller and a
+ * long header gives way to a short one (.col-long, .col-short; the long
+ * one stays the column's name for assistive technology). Card rows are
+ * for tables of URLs, log lines and decisions. */
+.col-short {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  table.phone-grid {
+    --ps-cell-pad-x: var(--ps-space-sm);
+    font-size: var(--ps-font-size-xs);
+  }
+
+  table.data-inline.phone-grid th,
+  table.data-inline.phone-grid td {
+    padding-right: var(--ps-cell-pad-x);
+  }
+
+  table.phone-grid .col-long {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
+  table.phone-grid .col-short {
+    display: inline;
+  }
+}
+
+/* The narrowest phones: a step less gutter, and cards keep their side
+ * padding but less above and below, so the text has the room. */
+@media (max-width: 430px) {
+  :root {
+    --ps-gutter: var(--ps-space-md);
+  }
+
+  .card {
+    padding: var(--ps-space-sm) var(--ps-space-md);
+  }
+}
+
 /* Phone tables: rows become label/value cards so no column is off-screen.
  * The header is clipped, not display:none — the columns stay in the
  * accessibility tree (opt-in: a page adds .card-table and data-labels). */

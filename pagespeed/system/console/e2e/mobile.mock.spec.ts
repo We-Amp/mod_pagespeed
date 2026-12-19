@@ -441,3 +441,24 @@ test.describe("card tables", () => {
     await expect(webp.locator("[data-label='Responses']")).toHaveText("1,042");
   });
 });
+
+test.describe("the narrowest phones", () => {
+  test("at 320 px the gutter is a step smaller, cards give the text room, and nothing scrolls sideways", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 800 });
+    await mockAdmin(page, "pagespeed_global_admin", { ...F.allReplies(), config: F.CONFIG_GLOBAL });
+    await openConsole(page, "pagespeed_global_admin", "#/overview");
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    await expect(page.locator("main .loading")).toHaveCount(0);
+    expect(await page.locator(".content").evaluate((el) => getComputedStyle(el).paddingLeft)).toBe("16px");
+    const card = page.locator("main .card").first();
+    await expect(card).toBeVisible();
+    const pad = await card.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return [s.paddingTop, s.paddingRight, s.paddingBottom, s.paddingLeft];
+    });
+    expect(pad).toEqual(["8px", "16px", "8px", "16px"]);
+    expect(
+      await page.evaluate(() => document.scrollingElement!.scrollWidth <= document.scrollingElement!.clientWidth + 1),
+    ).toBe(true);
+  });
+});

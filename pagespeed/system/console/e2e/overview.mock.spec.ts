@@ -445,7 +445,7 @@ test.describe("Overview verdict and tiles", () => {
     const table = page.getByTestId("module-by-type");
     await expect(page.locator("main table")).toHaveCount(1);
     await expect(table.locator("caption")).toHaveText("Saved by the module, by type, since the web server started 1 d ago");
-    await expect(table.locator("thead th")).toHaveText(["Type", "Original", "Sent", "Saved", "Smaller by"]);
+    await expect(table.locator("thead th")).toHaveText(["Type", "Original", "Sent", "Saved", "Smaller by"], { useInnerText: true });
     await expect(table.locator("tbody")).toContainText("75%");
     // The findings count sits at the strip's right edge, on one line. The sentence beside it keeps
     // the reading measure: at 1440 px this one takes two lines.
@@ -463,6 +463,27 @@ test.describe("Overview verdict and tiles", () => {
       (el) => el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight),
     );
     expect(lines).toBeLessThan(2.5);
+  });
+
+  test("on a phone the table by type stays a grid with a short share header, and nothing scrolls sideways", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 800 });
+    await open(page, "pagespeed_global_admin", steady({ stats_json: F.statsDelivered(26 * HOUR) }));
+    const table = page.getByTestId("module-by-type");
+    await expect(table).toBeVisible();
+    // A grid: the header row is on screen and each row is a table row, not a card.
+    await expect(table.locator("thead")).not.toHaveCSS("position", "absolute");
+    expect(await table.locator("tbody tr").first().evaluate((el) => getComputedStyle(el).display)).toBe("table-row");
+    await expect(table.locator("thead th").first()).toHaveText("Type");
+    // The share column shows a short header; the column keeps its full name.
+    const share = table.locator("thead th").last();
+    await expect(share.locator(".col-short")).toBeVisible();
+    await expect(share.locator(".col-short")).toHaveText("%");
+    expect((await share.locator(".col-long").boundingBox())!.width).toBeLessThanOrEqual(1);
+    await expect(table.getByRole("columnheader", { name: "Smaller by", exact: true })).toHaveCount(1);
+    expect(await table.evaluate((el) => getComputedStyle(el).fontSize)).toBe("12px");
+    expect(
+      await page.evaluate(() => document.scrollingElement!.scrollWidth <= document.scrollingElement!.clientWidth + 1),
+    ).toBe(true);
   });
 
   test("one reason holding savings back, under the findings, with a link to its fix", async ({ page }) => {

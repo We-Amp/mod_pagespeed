@@ -175,6 +175,8 @@ test("on a phone the bands lead and the strips and the table start closed; at 32
   for (const plot of await card.locator(".strip-plot").all()) {
     const outer = (await plot.boundingBox())!;
     for (const label of await plot.locator(".mark-label, .ends > span").all()) {
+      // A strip in a closed group is not laid out for the reader: only shown values count.
+      if (!(await label.isVisible())) continue;
       const b = (await label.boundingBox())!;
       expect(b.x, await label.innerText()).toBeGreaterThanOrEqual(outer.x - 1);
       expect(b.x + b.width, await label.innerText()).toBeLessThanOrEqual(outer.x + outer.width + 1);

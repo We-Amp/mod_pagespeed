@@ -90,6 +90,11 @@ export const COLUMNS = {
   smallerBy: "Smaller by",
 } as const;
 
+/** A column's header where a phone keeps the table as a grid: the share columns ("Smaller by", "Saved %") as "%". */
+export const COLUMNS_SHORT = {
+  percent: "%",
+} as const;
+
 /** What each savings figure counts, in one sentence or two. */
 export const DEFINITIONS = {
   savedByModule: "Bytes not sent because the module rewrote the resource. Counted on every response.",

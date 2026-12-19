@@ -43,7 +43,7 @@
   import { holdingBack, NOT_OPTIMIZED, reasonHref } from "$lib/utils/not-optimized";
   import { deliveredFamily, smallerByText } from "$lib/utils/delivered";
   import { moduleSavingsByType, optimizedCopyHitRate, perViewRowKey, servedOptimizedText } from "$lib/utils/savings";
-  import { COLUMNS, PER_VIEW_NOTE, TERMS, UNUSABLE_RESOURCES } from "$lib/data/terms";
+  import { COLUMNS, COLUMNS_SHORT, PER_VIEW_NOTE, TERMS, UNUSABLE_RESOURCES } from "$lib/data/terms";
   import {
     AGENT_TRAFFIC_NOTE,
     agentLookupLine,
@@ -683,36 +683,36 @@
           {/if}
           {#if summary.active && sentRows !== null}
             <!-- What visitors received, by type: the first tile's figure, on its time base. -->
-            <table class="data-inline breakdown reads-across card-table" data-testid="module-by-type">
+            <table class="data-inline breakdown reads-across phone-grid" data-testid="module-by-type">
               <caption>{TERMS.savedByModule}, by type, {moduleBase.text}</caption>
               <thead>
-                <tr><th scope="col">{COLUMNS.type}</th><th scope="col" class="num">{COLUMNS.original}</th><th scope="col" class="num">{COLUMNS.sent}</th><th scope="col" class="num">{COLUMNS.saved}</th><th scope="col" class="num">{COLUMNS.smallerBy}</th></tr>
+                <tr><th scope="col">{COLUMNS.type}</th><th scope="col" class="num">{COLUMNS.original}</th><th scope="col" class="num">{COLUMNS.sent}</th><th scope="col" class="num">{COLUMNS.saved}</th><th scope="col" class="num"><span class="col-long">{COLUMNS.smallerBy}</span><span class="col-short" aria-hidden="true">{COLUMNS_SHORT.percent}</span></th></tr>
               </thead>
               <tbody>
                 {#each sentRows as row (row.key)}
                   <tr>
-                    <th scope="row" data-label={COLUMNS.type}>{row.label}</th>
-                    <td class="num" data-label={COLUMNS.original}>{formatBytes(row.original)}</td>
-                    <td class="num" data-label={COLUMNS.sent}>{formatBytes(row.sent)}</td>
-                    <td class="num" data-label={COLUMNS.saved}>{formatSignedBytes(row.saved)}</td>
-                    <td class="num" data-label={COLUMNS.smallerBy}>{#if moduleBase.warming}<span class="so-far">{soFarText(smallerByText(row))}</span>{:else}{smallerByText(row)}{/if}</td>
+                    <th scope="row">{row.label}</th>
+                    <td class="num">{formatBytes(row.original)}</td>
+                    <td class="num">{formatBytes(row.sent)}</td>
+                    <td class="num">{formatSignedBytes(row.saved)}</td>
+                    <td class="num">{#if moduleBase.warming}<span class="so-far">{soFarText(smallerByText(row))}</span>{:else}{smallerByText(row)}{/if}</td>
                   </tr>
                 {/each}
               </tbody>
             </table>
           {:else if summary.active && rows}
-            <table class="data-inline breakdown reads-across card-table" data-testid="module-by-type">
+            <table class="data-inline breakdown reads-across phone-grid" data-testid="module-by-type">
               <caption>{TERMS.rewriteTimeSavings}, by type</caption>
               <thead>
-                <tr><th scope="col">{COLUMNS.type}</th><th scope="col" class="num">{COLUMNS.saved}</th><th scope="col" class="num">{COLUMNS.original}</th><th scope="col" class="num">{COLUMNS.savedPercent}</th></tr>
+                <tr><th scope="col">{COLUMNS.type}</th><th scope="col" class="num">{COLUMNS.saved}</th><th scope="col" class="num">{COLUMNS.original}</th><th scope="col" class="num"><span class="col-long">{COLUMNS.savedPercent}</span><span class="col-short" aria-hidden="true">{COLUMNS_SHORT.percent}</span></th></tr>
               </thead>
               <tbody>
                 {#each rows as row (row.key)}
                   <tr>
-                    <th scope="row" data-label={COLUMNS.type}>{row.label}</th>
-                    <td class="num" data-label={COLUMNS.saved}>{formatBytes(row.saved)}{#if row.regressed} <span class="note">(no net savings)</span>{/if}</td>
-                    <td class="num" data-label={COLUMNS.original}>{formatBytes(row.original)}</td>
-                    <td class="num" data-label={COLUMNS.savedPercent}>{#if moduleBase.warming}<span class="so-far">{soFarText(formatPercent(row.percent, row.saved))}</span>{:else}{formatPercent(row.percent, row.saved)}{/if}</td>
+                    <th scope="row">{row.label}</th>
+                    <td class="num">{formatBytes(row.saved)}{#if row.regressed} <span class="note">(no net savings)</span>{/if}</td>
+                    <td class="num">{formatBytes(row.original)}</td>
+                    <td class="num">{#if moduleBase.warming}<span class="so-far">{soFarText(formatPercent(row.percent, row.saved))}</span>{:else}{formatPercent(row.percent, row.saved)}{/if}</td>
                   </tr>
                 {/each}
               </tbody>
@@ -768,7 +768,7 @@
       {#if agentTraffic}
         <section class="card reads-across-container" data-testid="agent-traffic-card" aria-labelledby="agent-traffic-heading">
           <h2 class="card-title" id="agent-traffic-heading">AI agent traffic <ScopeChip label={moduleScopeLabel} shown={moduleChip} /></h2>
-          <table class="data-inline breakdown reads-across card-table" data-testid="agent-traffic">
+          <table class="data-inline breakdown reads-across phone-grid" data-testid="agent-traffic">
             <caption>{formatCount(agentTraffic.total)} HTML {agentTraffic.total === 1 ? "page" : "pages"} {moduleBase.text}, by client</caption>
             <thead>
               <tr><th scope="col">Client</th><th scope="col" class="num">Pages</th><th scope="col" class="num">Share</th></tr>
@@ -776,9 +776,9 @@
             <tbody>
               {#each agentTraffic.rows as row (row.key)}
                 <tr data-testid="agent-traffic-{row.key}">
-                  <th scope="row" data-label="Client">{row.label}</th>
-                  <td class="num" data-label="Pages">{formatCount(row.count)}</td>
-                  <td class="num" data-label="Share">{formatPercent(row.percent, row.count)}</td>
+                  <th scope="row">{row.label}</th>
+                  <td class="num">{formatCount(row.count)}</td>
+                  <td class="num">{formatPercent(row.percent, row.count)}</td>
                 </tr>
               {/each}
             </tbody>
