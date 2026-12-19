@@ -209,6 +209,14 @@ NGINX_DAEMON_SITE_PORT_A="${NGINX_DAEMON_SITE_PORT_A:-$((NGINX_PORT + 10012))}"
 NGINX_DAEMON_SITE_PORT_B="${NGINX_DAEMON_SITE_PORT_B:-$((NGINX_PORT + 10011))}"
 NGINX_DAEMON_API_PORT="${NGINX_DAEMON_API_PORT:-$((NGINX_PORT + 10010))}"
 
+# Lane fixture daemon_arm, nginx/test_nginx_daemon_purge_reach.py: the
+# listener whose default server and wildcard server keep files in the
+# optimizer's cache (+ 10009 = 18089 at the default), and the origin the test
+# starts behind every server of that file (+ 10008 = 18088).  Resolved after
+# the arguments are parsed, so --port=N moves them too.
+NGINX_DAEMON_PURGE_PORT="${NGINX_DAEMON_PURGE_PORT:-$((NGINX_PORT + 10009))}"
+NGINX_DAEMON_PURGE_ORIGIN_PORT="${NGINX_DAEMON_PURGE_ORIGIN_PORT:-$((NGINX_PORT + 10008))}"
+
 # Lane fixture strip_echo: the origin system/test_module_entity_tags.py starts
 # itself behind the strip-*.example.com servers (8080 + 10020 = 18100 at the
 # default).  Resolved after the arguments are parsed, so --port=N moves it too.
@@ -1410,6 +1418,54 @@ EOF
 
 EOF
             done
+
+            # Lane fixture daemon_arm, nginx/test_nginx_daemon_purge_reach.py:
+            # admin purges reach the optimizer's copies of files. Every server
+            # proxies to the origin the test starts, so the test sets the
+            # bytes, the delay and the caching headers. Their access log names
+            # the server process that answered each request the test marks
+            # with X-Lane-Probe (a header the servers added themselves would
+            # keep the file out of the optimizer's cache).
+            # daemon-purge.example.com keeps the HTML cache off and
+            # daemon-purge-variants.example.com serves variants, both on the
+            # main port; the purge listener has a default server and a
+            # wildcard server.
+            local purge_server purge_port purge_name purge_mode purge_default
+            cat >> "$NGINX_CONFIG_FILE" << EOF
+    log_format daemon_purge '\$pid \$http_x_lane_probe';
+
+EOF
+            for purge_server in "$NGINX_PORT daemon-purge.example.com off" \
+                "$NGINX_PORT daemon-purge-variants.example.com serve-variants" \
+                "$NGINX_DAEMON_PURGE_PORT _ off default_server" \
+                "$NGINX_DAEMON_PURGE_PORT *.daemon-purge-wild.example.test off"; do
+                read -r purge_port purge_name purge_mode purge_default <<< "$purge_server"
+                cat >> "$NGINX_CONFIG_FILE" << EOF
+    server {
+        listen $purge_port $purge_default;
+        server_name $purge_name;
+
+        pagespeed on;
+        pagespeed RewriteLevel PassThrough;
+        pagespeed InPlaceResourceOptimization on;
+        pagespeed EnableCachePurge on;
+        pagespeed DaemonHtmlCache $purge_mode;
+        pagespeed DaemonSocketPath $DAEMON_SOCKET;
+        pagespeed DaemonVolumePath $DAEMON_VOLUME;
+        access_log $NGINX_LOG_DIR/daemon_purge.log daemon_purge;
+
+        location ~ "^/pagespeed_admin" { }
+        location ~ "^/pagespeed_global_admin" { }
+        location /pagespeed_statistics { }
+        location / {
+            proxy_pass http://127.0.0.1:$NGINX_DAEMON_PURGE_ORIGIN_PORT;
+            proxy_set_header Host \$host;
+            expires 1h;
+        }
+    }
+
+EOF
+            done
         fi
 
         # Lane fixture rule_pack_signing: RulePackRequireSigned on with the
@@ -2142,6 +2198,14 @@ run_tests() {
     export PAGESPEED_DAEMON_SITE_PORT_B="$NGINX_DAEMON_SITE_PORT_B"
     export PAGESPEED_DAEMON_API="127.0.0.1:$NGINX_DAEMON_API_PORT"
     export PAGESPEED_DAEMON_RESTART="$DAEMON_RESTART"
+    # Lane fixture daemon_arm, nginx/test_nginx_daemon_purge_reach.py: the
+    # listener with the default and wildcard servers, the port of the origin
+    # the test starts, the number of server processes, and the log that names
+    # the process that answered a request.
+    export PAGESPEED_DAEMON_PURGE_PORT="$NGINX_DAEMON_PURGE_PORT"
+    export PAGESPEED_DAEMON_PURGE_ORIGIN_PORT="$NGINX_DAEMON_PURGE_ORIGIN_PORT"
+    export PAGESPEED_NGINX_WORKER_PROCESSES="$NGINX_WORKER_PROCESSES"
+    export PAGESPEED_DAEMON_PURGE_LOG="$NGINX_LOG_DIR/daemon_purge.log"
     # Lane fixture daemon_html_conformance: what the HTML cache conformance
     # provider (pagespeed_test_framework/daemon_html_provider_nginx.py) runs
     # its own servers and worker from, and the ports it takes (8080 + 10022 to
