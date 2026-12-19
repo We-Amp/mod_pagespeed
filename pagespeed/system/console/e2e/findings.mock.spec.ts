@@ -724,3 +724,45 @@ test.describe("Findings on every page", () => {
     expect(errors).toEqual([]);
   });
 });
+
+test.describe("The HTML cache breaker as a finding", () => {
+  const SERVE = "Version: 14: on\n\nOptions\n  DaemonHtmlCache (dhc)   serve-variants\n";
+  const tripped = F.ok({
+    available: true,
+    persisted: true,
+    state: "content",
+    mode: "report-only",
+    unreadable: false,
+    record: { generation: "3", state: "content", counter: "daemon_html_hit_forbidden_header", trip_time_s: 1790000000 },
+    write_pending: false,
+  });
+
+  test("a tripped breaker is a warning that marks the product degraded, with the report one click away", async ({ page }) => {
+    await open(page, { config: F.ok({ config: SERVE, effective_config: SERVE, scope: "global", host: "" }), html_cache_breaker: tripped });
+    const finding = page.getByTestId("alert-html-cache-tripped");
+    // The breaker is read once the configuration has said the HTML cache is on: by the next sample.
+    await expect(finding).toContainText("The HTML cache stopped serving stored pages for this host (tripped at", { timeout: 10_000 });
+    await expect(finding).toContainText("by daemon_html_hit_forbidden_header).");
+    await expect(finding.getByTestId("finding-fix")).toHaveText("Fix: Open the HTML cache report to see why. Re-arm after the cause is fixed.");
+    await expect(finding.getByRole("link", { name: "Details" })).toHaveAttribute("href", "#/optimizer?section=html-cache");
+    await expect(page.getByTestId("health-summary")).toContainText("Needs attention");
+  });
+
+  test("on a console public by configuration the fix says to re-arm from the server itself", async ({ page }) => {
+    const text = `${SERVE}  PublicAdminAccess (paa)   True\n`;
+    await open(page, { config: F.ok({ config: text, effective_config: text, scope: "global", host: "" }), html_cache_breaker: tripped });
+    const finding = page.getByTestId("alert-html-cache-tripped");
+    await expect(finding).toBeVisible({ timeout: 10_000 });
+    await expect(finding.getByTestId("finding-fix")).toHaveText(
+      "Fix: Open the HTML cache report to see why. Re-arm from the server itself after the cause is fixed; the documentation gives the steps.",
+    );
+    await expect(finding.getByRole("link", { name: "Documentation" })).toHaveAttribute("href", "https://modpagespeed.com/docs/html-cache/#the-breaker");
+  });
+
+  test("with the HTML cache off the breaker is never read", async ({ page }) => {
+    const { mock } = await open(page, { html_cache_breaker: tripped });
+    await page.waitForTimeout(6_000);
+    expect(mock.calls("html_cache_breaker")).toBe(0);
+    await expect(page.getByTestId("alert-html-cache-tripped")).toHaveCount(0);
+  });
+});

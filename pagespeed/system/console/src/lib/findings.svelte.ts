@@ -42,6 +42,7 @@ import {
   type SeedConditions,
 } from "$lib/utils/findings";
 import { VisitOnce } from "$lib/utils/last-visit";
+import { htmlCacheBreakerView, htmlCacheMode } from "$lib/utils/html-cache";
 import { sampleOverview, toSnapshot, type OverviewSample } from "$lib/utils/overview";
 
 function sessionMark(): boolean {
@@ -51,6 +52,9 @@ function sessionMark(): boolean {
     return false;
   }
 }
+
+/** What the findings know of the HTML cache breaker (AlertSnapshot.breaker). */
+type BreakerReading = AlertSnapshot["breaker"];
 
 /** The tab's findings: one tracker, its state for the pages, and the shell's off-Overview sampler. */
 export class Findings {
@@ -70,6 +74,10 @@ export class Findings {
   actionCount = $derived(this.alerts.filter(needsAction).length);
   /** The last snapshot, whoever took it (a transient read carries its blocks forward). */
   last: AlertSnapshot | null = null;
+  /** What the console knows of its configuration (the shell's scope); unset in a bare service. */
+  private console: { configText: string | null; publicByConfig: boolean } | null = null;
+  /** daemon_html_serve_unavailable at the first sample that had it. */
+  private serveUnavailableAtOpen: number | null = null;
 
   constructor(tracker: AlertTracker = new AlertTracker(ALERT_RULES, RATE_ALERT_HOLD_MS, createAckStore())) {
     this.tracker = tracker;
@@ -78,8 +86,42 @@ export class Findings {
   }
 
   /** Book one sample; returns its snapshot. */
-  record(sample: OverviewSample, buildStamp: string, holdMs: number, carry: AlertSnapshot | null = this.last): AlertSnapshot {
+  /** Read the configuration from here on (the shell's scope: its text and whether it is public). */
+  bind(console: { configText: string | null; publicByConfig: boolean }): void {
+    this.console = console;
+  }
+
+  /**
+   * The HTML cache breaker for the findings: read only while the configured
+   * HTML cache mode is not off, and at most once per findings interval
+   * (a page's answer within it is reused). A failed read is null.
+   */
+  async readBreaker(api: AdminApiClient): Promise<BreakerReading> {
+    const mode = htmlCacheMode({ effective_config: this.console?.configText ?? null });
+    if (mode === null || mode === "off") return undefined;
+    const hit = api.recentReply<unknown>("/html_cache_breaker", FINDINGS_INTERVAL_MS);
+    if (hit !== undefined) return "error" in hit ? null : (htmlCacheBreakerView(hit.data) ?? "armed");
+    return api.getHtmlCacheBreaker().then(
+      (answer) => htmlCacheBreakerView(answer) ?? "armed",
+      () => null,
+    );
+  }
+
+  record(
+    sample: OverviewSample,
+    buildStamp: string,
+    holdMs: number,
+    carry: AlertSnapshot | null = this.last,
+    breaker: BreakerReading = undefined,
+  ): AlertSnapshot {
     const snap = toSnapshot(sample, carry, buildStamp);
+    if (this.serveUnavailableAtOpen === null && snap.module !== null) {
+      const v = snap.module.daemon_html_serve_unavailable;
+      if (typeof v === "number") this.serveUnavailableAtOpen = v;
+    }
+    snap.breaker = breaker;
+    snap.publicByConfig = this.console?.publicByConfig === true;
+    snap.serveUnavailableAtOpen = this.serveUnavailableAtOpen;
     if (snap.daemon !== "transient" || this.last === null) this.last = snap;
     this.alerts = this.tracker.evaluate(snap, sample.at, holdMs);
     this.refresh();
@@ -138,8 +180,8 @@ export class Findings {
         return null;
       }
       if (onOverview()) return null;
-      const sample = await sampleOverview(sharedReads(api, FINDINGS_INTERVAL_MS));
-      this.record(sample, buildStamp, RATE_ALERT_HOLD_SLOW_MS);
+      const [sample, breaker] = await Promise.all([sampleOverview(sharedReads(api, FINDINGS_INTERVAL_MS)), this.readBreaker(api)]);
+      this.record(sample, buildStamp, RATE_ALERT_HOLD_SLOW_MS, this.last, breaker);
       // A failing server is asked less often: the poller backs off.
       if (!sample.module.ok) throw sample.module.error;
       return null;

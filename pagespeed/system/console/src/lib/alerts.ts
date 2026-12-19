@@ -38,6 +38,7 @@ import { formatClock } from "$lib/utils/format";
 import { coveredWindowText, EMPTY_MESSAGE_TEXT, type MessageDigest, type MessageGroup } from "$lib/utils/message-groups";
 import { WARMUP_MS } from "$lib/utils/since";
 import { isDirtyBuild } from "$lib/utils/versions";
+import type { HtmlCacheBreakerView } from "$lib/utils/html-cache";
 import { DUE_TO_LOAD, pastWarmup } from "$lib/utils/not-optimized";
 
 /** What the daemon proxy said about the optimizer in one sample. */
@@ -69,6 +70,16 @@ export interface AlertSnapshot {
   buildStamp?: string;
   /** Epoch ms of the latest sample in which the optimizer did not answer; null when it always has. */
   daemonDownAt?: number | null;
+  /**
+   * The HTML cache breaker: its view when tripped, "armed" when not;
+   * null when the read failed; undefined when not read (the configured
+   * HTML cache mode is off, or not known yet).
+   */
+  breaker?: HtmlCacheBreakerView | "armed" | null;
+  /** PublicAdminAccess is on: a re-arm from the console is refused. */
+  publicByConfig?: boolean;
+  /** daemon_html_serve_unavailable when this console was opened; null when not known. */
+  serveUnavailableAtOpen?: number | null;
 }
 
 /**
@@ -207,6 +218,18 @@ export const VOLUME_GENERATION_TEMPLATE =
 const DOC_ACCESS = DOCS.access;
 const DOC_MESSAGES = DOCS.messages;
 const DOC_DIAGNOSE = DOCS.diagnose;
+
+/** The breaker finding's fix, and its fix on a console whose re-arm requests are refused. */
+export const BREAKER_FIX = "Open the HTML cache report to see why. Re-arm after the cause is fixed.";
+export const BREAKER_FIX_PUBLIC =
+  "Open the HTML cache report to see why. Re-arm from the server itself after the cause is fixed; the documentation gives the steps.";
+
+function breakerMessage(b: HtmlCacheBreakerView): string {
+  const when = b.sinceMs === null ? "" : ` at ${formatClock(b.sinceMs)}`;
+  const by = b.counter === "" || b.counter === "none" ? "" : ` by ${b.counter}`;
+  const how = when === "" && by === "" ? "" : ` (tripped${when}${by})`;
+  return `The HTML cache stopped serving stored pages for this host${how}.`;
+}
 
 /** A finite number at a dotted path of an untrusted value, else undefined. */
 export function num(value: unknown, path: string): number | undefined {
@@ -799,6 +822,40 @@ export const ALERT_RULES: readonly AlertRule[] = [
     countNoun: (cur) => recentNoun(recentWarnings(cur) ?? []),
     countWindow: (cur) => recentWindow(cur),
     fix: "See Logs, grouped by kind. Kinds that need action get their own finding.",
+  },
+  {
+    id: "html-cache-tripped",
+    label: "HTML cache breaker tripped",
+    severity: "warning",
+    kind: "state",
+    degraded: true,
+    link: "#/optimizer?section=html-cache",
+    doc: DOCS.htmlCacheBreaker,
+    check: (cur) => (cur.breaker === undefined || cur.breaker === "armed" ? false : cur.breaker === null ? undefined : true),
+    message: (cur) =>
+      typeof cur.breaker === "object" && cur.breaker !== null
+        ? breakerMessage(cur.breaker)
+        : "The HTML cache stopped serving stored pages for this host.",
+    fix: BREAKER_FIX,
+    fixFor: (cur) => (cur.publicByConfig === true ? BREAKER_FIX_PUBLIC : undefined),
+  },
+  {
+    id: "html-cache-serve-unavailable",
+    label: "HTML cache could not serve",
+    severity: "info",
+    kind: "state",
+    link: "#/optimizer?section=html-cache",
+    check: (cur) => {
+      const now = num(cur.module, "daemon_html_serve_unavailable");
+      const atOpen = cur.serveUnavailableAtOpen;
+      if (now === undefined || atOpen === undefined || atOpen === null) return undefined;
+      return now > atOpen;
+    },
+    message: (cur) => {
+      const n = (num(cur.module, "daemon_html_serve_unavailable") ?? 0) - (cur.serveUnavailableAtOpen ?? 0);
+      return `${plural(n, "HTML request", "HTML requests")} could not use the HTML cache's serving since this console was opened.`;
+    },
+    fix: "The HTML cache report lists the causes.",
   },
   {
     id: "image-work-dropped",

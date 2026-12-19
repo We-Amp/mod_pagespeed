@@ -179,7 +179,7 @@
 <style>
   .findings-earlier,
   .findings-cover {
-    margin: var(--ps-space-sm) 0 0;
+    margin: var(--ps-space-sm) 0 var(--ps-space-md);
     color: var(--ps-text-secondary);
     font-size: 0.875rem;
   }

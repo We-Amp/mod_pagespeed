@@ -12,6 +12,8 @@
   import { usePolling } from "$lib/api/polling.svelte";
   import { useConsole } from "$lib/api/context";
   import { formatCount } from "$lib/utils/format";
+  import { ApiError } from "$lib/api/client";
+  import { DOCS } from "$lib/data/product-facts-console";
   import {
     HTML_CACHE_TEXT as text,
     HTML_CACHE_BREAKER_TEXT as breakerText,
@@ -80,13 +82,21 @@
   // undefined: a module without the latency histograms, so no card.
   const latencySince = $derived(poll.data?.latencySince);
   let rearmNote: string | null = $state(null);
+  // A 403: the server takes re-arms from itself only (its admin pages are
+  // public). Said in place of the generic error; nothing is retried.
+  let rearmRefused = $state(false);
   let rearming = $state(false);
   async function rearm(b: HtmlCacheBreakerView) {
     if (rearming) return;
     rearming = true;
-    rearmNote = await api
-      .rearmHtmlCacheBreaker(b.rearmGeneration, b.rearmTripTimeS)
-      .then(rearmMessage, (e: unknown) => `${breakerText.rearmFailed}: ${e instanceof Error ? e.message : String(e)}`);
+    rearmRefused = false;
+    rearmNote = await api.rearmHtmlCacheBreaker(b.rearmGeneration, b.rearmTripTimeS).then(rearmMessage, (e: unknown) => {
+      if (e instanceof ApiError && e.status === 403) {
+        rearmRefused = true;
+        return null;
+      }
+      return `${breakerText.rearmFailed}: ${e instanceof Error ? e.message : String(e)}`;
+    });
     rearming = false;
     void poll.refresh();
   }
@@ -116,6 +126,13 @@
     </div>
   {/if}
   {#if rearmNote}<p class="note" role="status" data-testid="html-cache-breaker-rearm-result">{rearmNote}</p>{/if}
+  {#if rearmRefused}
+    <p class="note" role="status" data-testid="breaker-rearm-refused">
+      {breakerText.rearmRefused}
+      <a href={DOCS.htmlCacheBreaker} target="_blank" rel="noopener noreferrer">{breakerText.rearmRefusedDocLink}</a>
+      {breakerText.rearmRefusedDocRest}
+    </p>
+  {/if}
 {/snippet}
 
 {#snippet gapsSection()}

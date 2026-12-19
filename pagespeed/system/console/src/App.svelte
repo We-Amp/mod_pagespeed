@@ -49,6 +49,7 @@
   // The findings live here, not on the Overview: every page shows their
   // count, and their history survives navigation (findings.svelte.ts).
   const findings = new Findings();
+  findings.bind(scope);
   findings.startSampler(api, import.meta.env.VITE_APP_VERSION ?? "dev", () => router.currentRoute.path === DEFAULT_PATH);
   void scope.configRead.then(() => findings.seed(api, { isGlobal: scope.isGlobal, publicByConfig: scope.publicByConfig }));
   provideConsole({ api, scope, lens, findings });

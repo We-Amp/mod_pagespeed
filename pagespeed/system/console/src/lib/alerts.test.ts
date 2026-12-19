@@ -79,7 +79,7 @@ describe("ALERT_RULES", () => {
       expect(rule.fix.length, rule.id).toBeGreaterThan(0);
       if (rule.doc !== undefined) expect(rule.doc).toMatch(/^https:\/\/modpagespeed\.com\/docs\//);
     }
-    expect(seen.size).toBe(18);
+    expect(seen.size).toBe(20);
   });
 
   it("fix texts name the pages the sidebar has", () => {
@@ -1116,5 +1116,59 @@ describe("active and earlier findings", () => {
         "ipro_daemon_served",
       ].sort(),
     );
+  });
+});
+
+describe("the HTML cache breaker findings", () => {
+  const view = {
+    state: "content" as const,
+    counter: "daemon_html_hit_forbidden_header",
+    counterText: "",
+    since: "2026-09-21 14:13:20 UTC",
+    sinceMs: 1_790_000_000_000,
+    mode: "report-only",
+    generation: "3",
+    unreadable: false,
+    writePending: false,
+    persisted: true,
+    rearmable: true,
+    rearmGeneration: "3",
+    rearmTripTimeS: 1_790_000_000,
+  };
+  const rule = (id: string) => ALERT_RULES.find((r) => r.id === id)!;
+
+  it("is up exactly while the breaker is tripped; not read is clear, a failed read is no data", () => {
+    const r = rule("html-cache-tripped");
+    expect(r.severity).toBe("warning");
+    expect(r.kind).toBe("state");
+    expect(r.degraded).toBe(true);
+    expect(r.check(snap({ breaker: view }), null, [])).toBe(true);
+    expect(r.check(snap({ breaker: "armed" }), null, [])).toBe(false);
+    expect(r.check(snap({}), null, [])).toBe(false);
+    expect(r.check(snap({ breaker: null }), null, [])).toBeUndefined();
+    expect(r.message(snap({ breaker: view }), null, [])).toBe(
+      `The HTML cache stopped serving stored pages for this host (tripped at ${formatClock(1_790_000_000_000)} by daemon_html_hit_forbidden_header).`,
+    );
+    expect(r.link).toBe("#/optimizer?section=html-cache");
+    expect(r.doc).toBe("https://modpagespeed.com/docs/html-cache/#the-breaker");
+  });
+
+  it("tells a public console to re-arm from the server itself", () => {
+    const r = rule("html-cache-tripped");
+    expect(r.fix).toBe("Open the HTML cache report to see why. Re-arm after the cause is fixed.");
+    expect(r.fixFor?.(snap({ breaker: view, publicByConfig: true }), null, [])).toBe(
+      "Open the HTML cache report to see why. Re-arm from the server itself after the cause is fixed; the documentation gives the steps.",
+    );
+    expect(r.fixFor?.(snap({ breaker: view }), null, [])).toBeUndefined();
+  });
+
+  it("notes HTML requests that could not use serving since the console was opened", () => {
+    const r = rule("html-cache-serve-unavailable");
+    expect(r.severity).toBe("info");
+    const at = (n: number, atOpen: number | null) => snap({ module: { daemon_html_serve_unavailable: n }, serveUnavailableAtOpen: atOpen });
+    expect(r.check(at(5, 5), null, [])).toBe(false);
+    expect(r.check(at(7, 5), null, [])).toBe(true);
+    expect(r.check(at(7, null), null, [])).toBeUndefined();
+    expect(r.message(at(7, 5), null, [])).toBe("2 HTML requests could not use the HTML cache's serving since this console was opened.");
   });
 });

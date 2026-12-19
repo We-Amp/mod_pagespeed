@@ -685,6 +685,11 @@ export const HTML_CACHE_BREAKER_TEXT = {
   rearmFailed: "Re-arm failed",
   /** On a console public by configuration Re-arm is not offered: a visitor could undo a safety trip. */
   rearmPublic: "Re-arm from a console that is not public.",
+  /** A re-arm answered 403: the server refuses remote re-arms while its admin pages are public. */
+  rearmRefused:
+    "Re-arm requests are accepted from the server itself only, because this server's admin pages are public (PublicAdminAccess on).",
+  rearmRefusedDocLink: "The documentation",
+  rearmRefusedDocRest: "gives the steps.",
   counters: {
     daemon_html_hit_forbidden_header: "a stored page held a header line a cached answer never carries",
     daemon_html_served_credentialed_refused: "the optimizer library allowed an answer the credential policy forbids",
@@ -704,6 +709,8 @@ export interface HtmlCacheBreakerView {
   counterText: string;
   /** When it tripped, "YYYY-MM-DD HH:MM:SS UTC"; null when unknown. */
   since: string | null;
+  /** When it tripped, epoch ms; null when unknown. */
+  sinceMs: number | null;
   /** The mode the site runs at now. */
   mode: string;
   /** The record's generation (a decimal string: it is a 64-bit value). */
@@ -769,6 +776,7 @@ export function htmlCacheBreakerView(answer: unknown): HtmlCacheBreakerView | nu
     counter,
     counterText: HTML_CACHE_BREAKER_TEXT.counters[counter] ?? "",
     since: unreadable ? null : breakerTime(shown?.trip_time_s ?? 0),
+    sinceMs: unreadable || breakerTime(shown?.trip_time_s ?? 0) === null ? null : (shown?.trip_time_s ?? 0) * 1000,
     mode: typeof a.mode === "string" ? a.mode : "",
     generation: record?.generation ?? "0",
     unreadable,

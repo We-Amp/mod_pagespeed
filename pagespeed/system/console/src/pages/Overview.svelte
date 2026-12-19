@@ -121,8 +121,8 @@
   // the same way every single-leaf page does.
   const poll = usePolling(
     () =>
-      sampleOverview(api).then((sample) => {
-        const snap = findingsService.record(sample, moduleVersion, RATE_ALERT_HOLD_MS, daemonView);
+      Promise.all([sampleOverview(api), findingsService.readBreaker(api)]).then(([sample, breaker]) => {
+        const snap = findingsService.record(sample, moduleVersion, RATE_ALERT_HOLD_MS, daemonView, breaker);
         // The stamp is the age of the module figures: a sample whose module
         // read failed does not move it.
         if (sample.module.ok) {
