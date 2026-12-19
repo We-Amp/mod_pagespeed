@@ -13,8 +13,11 @@ import { mockAdmin, openConsole } from "./support/mock-admin";
 
 test.use({ locale: "en-US", timezoneId: "UTC" });
 
-async function open(page: Page): Promise<void> {
-  await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), histograms: F.HISTOGRAMS });
+const HOUR = 3_600_000;
+
+/** The page opened directly, on a web server started 6 h ago (or with the statistics answer given). */
+async function open(page: Page, stats: Parameters<typeof mockAdmin>[2]["stats_json"] = F.statsDelivered(6 * HOUR)): Promise<void> {
+  await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), histograms: F.HISTOGRAMS, stats_json: stats });
   await openConsole(page, "pagespeed_admin", "#/histograms");
   await expect(page.getByTestId("histograms-timings")).toBeVisible();
 }
@@ -36,7 +39,7 @@ test("every timing row has a strip, and every strip is drawn on the one axis in 
   expect(grids[0].split(" ").map((g) => g.split("@")[0])).toEqual(["10", "100", "1000", "10000", "100000", "1000000"]);
   await expect(timings.locator("thead .axis-head")).toHaveText(/1 µs.*10 s/);
   await expect(timings.getByTestId("histograms-axis-note")).toHaveText(
-    "Every row shares the time axis above (logarithmic). The mark is p50. A dash: too few samples for that percentile.",
+    "Every row shares the time axis above (logarithmic). The mark is p50, where its bucket is narrow enough to place it. A dash: too few samples for that percentile.",
   );
   await expect(timings).toContainText("Each row is drawn to its own height, so compare where the humps are, not how tall.");
 });
@@ -60,6 +63,7 @@ test("the rows to start from come first, each named in words over its raw name",
     "Rewrite cache, cache file",
     "Rewritten files and their inputs",
   ]);
+  await expect(page.getByTestId("histogram-group-reads").locator("tr.group-row")).toHaveText("Cache readsHits only.");
   await expect(page.getByTestId("histogram-group-writes").locator("tr.group-row")).toHaveText("Cache writesTime of the write call.");
 });
 
@@ -86,6 +90,44 @@ test("a histogram recorded in whole milliseconds shows no decimals and draws not
   await expect(buckets.first().locator("td")).toHaveText(["300", "27.3%", "27.3%"]);
   await expect(buckets.last().locator("td").last()).toHaveText("100%");
   expect(await detail.locator(".strip-svg").evaluate((el) => el.getBoundingClientRect().height)).toBe(110);
+});
+
+test("a p50 known only as a bound reads 'under 1 ms' and draws no mark, in its row or in the detail", async ({ page }) => {
+  await open(page);
+  const backend = row(page, "Backend Fetch First Byte Latency Histogram");
+  await expect(backend.locator("td.num")).toHaveText(["100", "under 1 ms", "2 ms", "—"]);
+  await expect(backend.locator('[data-chart="strip"]')).toBeVisible();
+  await expect(backend.locator('line.mark[data-mark="50"]')).toHaveCount(0);
+  await backend.getByRole("button").click();
+  const detail = page.getByTestId("histogram-detail");
+  await expect(detail.getByRole("heading", { level: 2 })).toHaveText("Backend Fetch First Byte Latency Histogram");
+  await expect(detail.locator('line.mark[data-mark="90"]')).toHaveCount(1);
+  await expect(detail.locator('line.mark[data-mark="50"]')).toHaveCount(0);
+  await expect(detail.locator(".mark-label")).toHaveText(["p90 2 ms"]);
+});
+
+test("each row's strip is described by its own row, not the whole table", async ({ page }) => {
+  await open(page);
+  const strips = page.getByTestId("histograms-timings").locator('[data-chart="strip"]');
+  const refs = await strips.evaluateAll((list) =>
+    list.map((s) => {
+      const id = s.getAttribute("aria-describedby") ?? "";
+      const target = document.getElementById(id);
+      return { id, row: target === s.closest("tr") };
+    }),
+  );
+  expect(refs.length).toBeGreaterThanOrEqual(10);
+  expect(new Set(refs.map((r) => r.id)).size).toBe(refs.length);
+  expect(refs.every((r) => r.row)).toBe(true);
+});
+
+test("on a phone the timings are not kept in a frame: the page scrolls them", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page);
+  const frame = page.getByRole("region", { name: "Histogram summary" });
+  const [frameHeight, tableHeight] = await frame.evaluate((el) => [el.clientHeight, el.querySelector("table")!.getBoundingClientRect().height]);
+  expect(frameHeight).toBeGreaterThan(844);
+  expect(Math.abs(frameHeight - tableHeight)).toBeLessThanOrEqual(2);
 });
 
 test("under 20 samples a row is drawn in neutral and every percentile is a dash", async ({ page }) => {
@@ -117,7 +159,8 @@ test("lookup counts are not in the default view; sizes and CLS have their own ta
 
 test("a row is chosen with the keyboard, and the head says how far back the figures go", async ({ page }) => {
   await open(page);
-  await expect(page.getByTestId("histograms-since")).toContainText(/^Since the web server .* · select a row to see its buckets$/);
+  // Opened directly: the page reads the start time itself, at once.
+  await expect(page.getByTestId("histograms-since")).toHaveText("Since the web server started 6 h ago · select a row to see its buckets", { timeout: 3_000 });
   const shm = row(page, "shm_cache_hit_latency_us").getByRole("button");
   await expect(shm).toHaveAttribute("aria-pressed", "false");
   await shm.focus();
@@ -125,7 +168,12 @@ test("a row is chosen with the keyboard, and the head says how far back the figu
   await expect(shm).toHaveAttribute("aria-pressed", "true");
   await expect(row(page, "shm_cache_hit_latency_us")).toHaveClass(/selected/);
   await expect(row(page, "shm_cache_hit_latency_us")).toHaveCSS("box-shadow", /inset/);
-  await expect(page.getByTestId("histogram-detail").getByRole("heading", { level: 2 })).toHaveText("Rewrite cache, shared memory");
+  await expect(page.getByTestId("histogram-detail").getByRole("heading", { level: 2 })).toHaveText("Rewrite cache, shared memory: reads");
+});
+
+test("without a start time the head says 'last started'", async ({ page }) => {
+  await open(page, { status: 500, body: "Internal Server Error" });
+  await expect(page.getByTestId("histograms-since")).toHaveText("Since the web server last started · select a row to see its buckets");
 });
 
 test("the search finds a row by its name in words", async ({ page }) => {

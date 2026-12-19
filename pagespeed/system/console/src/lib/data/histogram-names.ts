@@ -21,11 +21,15 @@ export interface HistogramName {
 
 /** The three stores the cache rows time, by the prefix of their histograms. */
 const CACHE_LAYERS: Record<string, string> = {
-  // The rewrite results' shared-memory cache (the first level).
+  // The rewrite results' shared-memory cache (the first level). It holds the
+  // property cache too: rewriter state, small, so the name stands.
   shm_cache: `${TERMS.rewriteCache}, shared memory`,
-  // The rewrite results' second level in the cache file (the small-object part).
+  // The rewrite results' second level in the cache file (the small-object
+  // part); it holds the property cache too.
   file_cache_small: `${TERMS.rewriteCache}, cache file`,
   // The HTTP cache in the cache file: fetched inputs and the rewritten files.
+  // Without the small-object part it holds the rewrite results as well; the
+  // page then says so under the row (histogramPage).
   file_cache: `${capitalize(TERMS.rewrittenFiles)} and their inputs`,
 };
 

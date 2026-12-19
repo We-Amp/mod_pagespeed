@@ -19,6 +19,7 @@
     SIZE_AXIS,
     TIME_AXIS,
     detailAxis,
+    detailTitle,
     histogramPage,
     markValue,
     percentileText,
@@ -39,18 +40,36 @@
 
   const { api } = useConsole();
 
-  /** A statistics answer this old or newer (the findings' own read) dates the page; the page reads none itself. */
+  /** A statistics answer this old or newer (another page's, or the findings' own read) dates the page; without one the page reads the statistics itself. */
   const START_READ_MAX_AGE_MS = 5 * 60_000;
 
   let updatedAt = $state<number | null>(null);
   let startMs = $state<number | null>(null);
+  /** The samples of the last histogram answer: fewer now means the web server restarted. */
+  let lastSamples = 0;
+  /** The latest start-time read: an older one that answers late is ignored. */
+  let startRead = 0;
+
+  /** The web server's start time, from a recent statistics answer or a read of its own (after a restart, always its own); null when unknown or the read fails. */
+  async function readStart(restarted: boolean): Promise<number | null> {
+    const recent = restarted ? undefined : api.recentReply<StatsResponse>("/stats_json", START_READ_MAX_AGE_MS);
+    const stats = recent === undefined ? await api.getStats().catch(() => undefined) : "data" in recent ? recent.data : undefined;
+    const start = stats?.variables?.process_start_ms;
+    return typeof start === "number" && Number.isFinite(start) && start > 0 ? start : null;
+  }
+
   const histograms = usePolling(
     () =>
       api.getHistograms().then((h) => {
         updatedAt = Date.now();
-        const stats = api.recentReply<StatsResponse>("/stats_json", START_READ_MAX_AGE_MS);
-        const start = stats !== undefined && "data" in stats ? stats.data?.variables?.process_start_ms : undefined;
-        if (typeof start === "number" && Number.isFinite(start) && start > 0) startMs = start;
+        const samples = (h.histograms ?? []).reduce((sum, x) => sum + (Number.isFinite(x.count) ? x.count : 0), 0);
+        const restarted = samples < lastSamples;
+        lastSamples = samples;
+        if (restarted) startMs = null;
+        const read = ++startRead;
+        void readStart(restarted).then((start) => {
+          if (read === startRead) startMs = start;
+        });
         return h;
       }),
     10000,
@@ -129,10 +148,11 @@
   </span>
 {/snippet}
 
-{#snippet stripRows(rows: HistogramRow[], axis: LogAxis, tableId: string)}
-  {#each rows as row (row.key)}
+<!-- Each row's strip is described by its own row (its name and figures), never by the whole table. -->
+{#snippet stripRows(rows: HistogramRow[], axis: LogAxis, idPrefix: string)}
+  {#each rows as row, i (row.key)}
     {@const f = stripFormats(row)}
-    <tr class="summary-row" class:selected={selected?.key === row.key} data-testid="histogram-row-{row.key}" onclick={() => (selectedKey = row.key)}>
+    <tr id="{idPrefix}-{i}" class="summary-row" class:selected={selected?.key === row.key} data-testid="histogram-row-{row.key}" onclick={() => (selectedKey = row.key)}>
       <th scope="row" class="name-cell">{@render pick(row)}</th>
       <td class="num" data-label="Samples">{formatCount(row.n)}</td>
       <td class="strip-cell">
@@ -149,7 +169,7 @@
           rangeFormat={f.range}
           markValue={(p) => markValue(row, p)}
           binOptions={rowBinOptions(row)}
-          describedby={tableId}
+          describedby="{idPrefix}-{i}"
           testid="histogram-strip-{row.key}"
         />
       </td>
@@ -204,7 +224,7 @@
             </div>
             <!-- A table that scrolls (it is kept to half the window) is a named region that takes keyboard focus (WCAG 2.1.1). -->
             <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-            <div class="table-frame table-frame-tall" role="region" aria-label="Histogram summary" tabindex="0">
+            <div class="table-frame table-frame-tall timings-frame" role="region" aria-label="Histogram summary" tabindex="0">
               <table class="data data-dense histogram-table" id="histograms-timings-table">
                 <thead>
                   <tr>
@@ -221,12 +241,12 @@
                     <tr class="group-row">
                       <th scope="rowgroup" colspan="6">{group.label}{#if group.note !== null}<span class="group-note">{group.note}</span>{/if}</th>
                     </tr>
-                    {@render stripRows(group.rows, TIME_AXIS, "histograms-timings-table")}
+                    {@render stripRows(group.rows, TIME_AXIS, `histograms-timings-${group.key}`)}
                   </tbody>
                 {/each}
               </table>
             </div>
-            <p class="note" data-testid="histograms-axis-note">Every row shares the time axis above (logarithmic). The mark is p50. A dash: too few samples for that percentile.</p>
+            <p class="note" data-testid="histograms-axis-note">Every row shares the time axis above (logarithmic). The mark is p50, where its bucket is narrow enough to place it. A dash: too few samples for that percentile.</p>
             <p class="note">Each row is drawn to its own height, so compare where the humps are, not how tall.</p>
           </section>
         {/if}
@@ -247,7 +267,7 @@
                   </tr>
                 </thead>
                 <tbody>
-                  {@render stripRows(page.sizes, SIZE_AXIS, "histograms-sizes-table")}
+                  {@render stripRows(page.sizes, SIZE_AXIS, "histograms-sizes")}
                 </tbody>
               </table>
             </div>
@@ -314,7 +334,7 @@
           {@const f = stripFormats(selected)}
           {@const drawn = selected.kind === "time" || selected.kind === "size"}
           <section class="card detail" aria-labelledby="histogram-detail-heading" data-testid="histogram-detail">
-            <h2 class="minor-title" id="histogram-detail-heading">{selected.name ?? selected.raw}</h2>
+            <h2 class="minor-title" id="histogram-detail-heading">{detailTitle(selected)}</h2>
             <p class="detail-raw">
               <span class="row-raw">{@render raw(selected.raw)}</span>
               {#if selected.kind === "time"}<span class="detail-unit"> · {selected.unit === "ms" ? "whole milliseconds" : "microseconds"}</span>{/if}
@@ -543,6 +563,10 @@
      across the width (the axis's first and last tick under it), then its
      figures as name and value pairs, so every figure is on screen. */
   @media (max-width: 639px) {
+    /* The stacked rows are tall: the page scrolls them, not a frame half the window high. */
+    .timings-frame {
+      max-height: none;
+    }
     .histogram-table,
     .histogram-table tbody {
       display: block;

@@ -474,8 +474,9 @@ for (const scheme of ["light", "dark"] as const) {
         await page.addStyleTag({ content: "body { letter-spacing: 0.05em; }" });
         const summary = page.getByRole("region", { name: "Histogram summary" });
         await expect(summary).toHaveAttribute("tabindex", "0");
-        expect(await summary.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
-        // The table scrolls inside its box: the page itself does not scroll sideways.
+        // A wide screen keeps the table in a box that scrolls; a phone stacks its rows and the page scrolls them.
+        expect(await summary.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(size.width >= 640);
+        // The page itself does not scroll sideways.
         expect(await noHorizontalScroll(page)).toBe(true);
         await expectNoViolations(page);
       });

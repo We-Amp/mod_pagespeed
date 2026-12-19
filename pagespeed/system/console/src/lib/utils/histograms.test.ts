@@ -6,7 +6,9 @@ import type { HistogramJson } from "$lib/api/types";
 import {
   TIME_AXIS,
   WHOLE_MS_FLOOR_US,
+  FILE_CACHE_HOLDS_RESULTS,
   detailAxis,
+  detailTitle,
   formatSizeTick,
   formatSize,
   formatWholeMs,
@@ -115,8 +117,35 @@ describe("the page's groups", () => {
     const p = histogramPage(LIST, "shared memory");
     expect(p.groups.flatMap((g) => g.rows).map((r) => r.raw)).toEqual(["shm_cache_hit_latency_us", "shm_cache_insert_latency_us"]);
     expect(p.shown).toBe(2);
-    expect(p.all).toBe(LIST.length + 1);
     expect(histogramPage(LIST, "get_count").uninformative).toHaveLength(1);
+  });
+
+  it("counts the server's histograms: the HTML cache row is its two parts, not a third", () => {
+    expect(histogramPage(LIST).all).toBe(LIST.length);
+    expect(histogramPage(LIST).shown).toBe(LIST.length);
+    // Found by its name in words alone, the row counts as both parts.
+    expect(histogramPage(LIST, "Page from the HTML cache").shown).toBe(2);
+    expect(histogramPage(LIST, "served_agent").shown).toBe(1);
+  });
+
+  it("says reads are hits only, and names a cache row's detail by what it times", () => {
+    const groups = histogramPage(LIST).groups;
+    expect(groups[1].note).toBe("Hits only.");
+    expect(detailTitle(rowOf("shm_cache_hit_latency_us"))).toBe("Rewrite cache, shared memory: reads");
+    expect(detailTitle(rowOf("shm_cache_insert_latency_us"))).toBe("Rewrite cache, shared memory: writes");
+    expect(detailTitle(rowOf("Rewrite Latency Histogram"))).toBe("One page in the rewriter, first byte in to last byte out");
+    expect(detailTitle(rowOf("Html Time us Histogram"))).toBe("Html Time us Histogram");
+  });
+
+  it("notes that the cache file's rows hold rewrite results too when its small-object part has no samples", () => {
+    const note = (list: HistogramJson[]) => histogramPage(list).groups.flatMap((g) => g.rows).find((r) => r.key === "file_cache_hit_latency_us")?.note;
+    // With samples in the small-object part: no note.
+    expect(note(LIST)).toBeNull();
+    const fileHit = LIST.find((x) => x.name === "file_cache_hit_latency_us")!;
+    const smallEmpty = h("file_cache_small_hit_latency_us", [{ start: 760, limit: 770, count: 0 }]);
+    expect(note([fileHit, smallEmpty])).toBe(FILE_CACHE_HOLDS_RESULTS);
+    // Without the small-object histograms at all, the same.
+    expect(note([fileHit])).toBe(FILE_CACHE_HOLDS_RESULTS);
   });
 });
 

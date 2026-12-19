@@ -105,7 +105,8 @@ export function histogramKind(name: string): HistogramKind {
 export type TimeGroup = "start" | "reads" | "writes" | "other";
 export const TIME_GROUPS: readonly { key: TimeGroup; label: string; note: string | null }[] = [
   { key: "start", label: "Start here", note: null },
-  { key: "reads", label: "Cache reads", note: null },
+  // A read is timed only when it finds the entry, from the lookup to its answer (CacheStats).
+  { key: "reads", label: "Cache reads", note: "Hits only." },
   { key: "writes", label: "Cache writes", note: "Time of the write call." },
   { key: "other", label: "Other timings", note: null },
 ];
@@ -183,7 +184,12 @@ export function servedPagesRow(parts: readonly HistogramJson[]): HistogramRow | 
   };
 }
 
-function timeGroup(key: string): TimeGroup {
+/** The cache file's rows, which also time rewrite results when it has no small-object part (its rows then stay empty). */
+const FILE_CACHE_ROWS = ["file_cache_hit_latency_us", "file_cache_insert_latency_us"];
+const FILE_CACHE_SMALL_ROWS = ["file_cache_small_hit_latency_us", "file_cache_small_insert_latency_us"];
+export const FILE_CACHE_HOLDS_RESULTS = "also holds rewrite results on this server";
+
+export function timeGroup(key: string): TimeGroup {
   if (START_HERE.includes(key)) return "start";
   if (/_hit_latency_us$/.test(key)) return "reads";
   if (/_insert_latency_us$/.test(key)) return "writes";
@@ -199,7 +205,7 @@ export interface HistogramPage {
   others: HistogramRow[];
   /** Lookup counts: always 1 on this module, so behind "Not informative". */
   uninformative: HistogramRow[];
-  /** Rows that match the search, and every row. */
+  /** The server's histograms that match the search (the HTML cache row counts as its parts), and all of them. */
   shown: number;
   all: number;
 }
@@ -208,6 +214,13 @@ export interface HistogramPage {
 export function histogramPage(list: readonly HistogramJson[], search = ""): HistogramPage {
   const served = servedPagesRow(list.filter((h) => (HTML_CACHE_SERVED.parts as readonly string[]).includes(h.name)));
   const rows = [...(served === null ? [] : [served]), ...list.map(rowOf)];
+  // Without the cache file's small-object part (turned off, a cache too small
+  // to hold it, or shared memory off), its rows stay empty and the cache
+  // file's own rows time the rewrite results too.
+  const smallEmpty = rows.filter((r) => FILE_CACHE_SMALL_ROWS.includes(r.key)).every((r) => r.n === 0);
+  if (smallEmpty) {
+    for (const r of rows) if (FILE_CACHE_ROWS.includes(r.key) && r.n > 0) r.note = FILE_CACHE_HOLDS_RESULTS;
+  }
   const q = search.trim().toLowerCase();
   const match = (r: HistogramRow) => q === "" || r.raw.toLowerCase().includes(q) || (r.name ?? "").toLowerCase().includes(q);
   const hit = rows.filter(match);
@@ -217,14 +230,27 @@ export function histogramPage(list: readonly HistogramJson[], search = ""): Hist
     ...g,
     rows: times.filter((r) => timeGroup(r.key) === g.key).sort((a, b) => (g.key === "start" ? startRank(a) - startRank(b) : 0)),
   })).filter((g) => g.rows.length > 0);
+  // Counted in the server's histograms: the HTML cache row adds its parts
+  // only when it matched and neither part did by itself.
+  const shown = new Set(hit.filter((r) => r.key !== HTML_CACHE_SERVED.key).map((r) => r.key));
+  const servedParts = served?.raw.split(" + ") ?? [];
+  if (hit.some((r) => r.key === HTML_CACHE_SERVED.key) && !servedParts.some((k) => shown.has(k))) for (const k of servedParts) shown.add(k);
   return {
     groups,
     sizes: hit.filter((r) => r.kind === "size"),
     others: hit.filter((r) => r.kind === "cls" || r.kind === "other"),
     uninformative: hit.filter((r) => r.kind === "count"),
-    shown: hit.length,
-    all: rows.length,
+    shown: shown.size,
+    all: list.length,
   };
+}
+
+/** The selected row's heading: its name, and for a cache row whether it times reads or writes (the two share a name). */
+export function detailTitle(row: HistogramRow): string {
+  const name = row.name ?? row.raw;
+  if (row.kind !== "time" || row.name === null) return name;
+  const group = timeGroup(row.key);
+  return group === "reads" ? `${name}: reads` : group === "writes" ? `${name}: writes` : name;
 }
 
 // ── Axes ────────────────────────────────────────────────────────────

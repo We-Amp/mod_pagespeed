@@ -381,7 +381,8 @@ function twoDigit(start: number, count: number) {
  * page rewrite in whole milliseconds (most pages in under 5 ms, a tail to
  * 110 ms), the module's own fetches, both served-page histograms of the HTML
  * cache, the three cache layers' reads and a write, the HTML filter's time,
- * a few image rewrites, a value size, a lookup count and the beacon's CLS.
+ * a few image rewrites, the backend's first byte (mostly under 1 ms, so its
+ * p50 is only a bound), a value size, a lookup count and the beacon's CLS.
  */
 export const HISTOGRAMS = ok({
   histograms: [
@@ -398,6 +399,7 @@ export const HISTOGRAMS = ok({
     histogramOf("shm_cache_insert_latency_us", [twoDigit(8, 30)]),
     histogramOf("Html Time us Histogram", [twoDigit(240, 300)]),
     histogramOf("image_rewrite_latency_ok_ms", [twoDigit(8, 9)]),
+    histogramOf("Backend Fetch First Byte Latency Histogram", [{ start: 0, limit: 1, count: 60 }, twoDigit(1, 20), twoDigit(2, 20)]),
     histogramOf("shm_cache_get_count", [twoDigit(1, 500)], 0),
     histogramOf("file_cache_insert_size_bytes", [twoDigit(1_200, 40), twoDigit(15_000, 20)]),
     histogramOf("Beacon Reported CLS (milli-units)", [twoDigit(50, 30)]),
