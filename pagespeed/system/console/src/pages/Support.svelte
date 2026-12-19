@@ -90,7 +90,6 @@
 <div class="page">
   <PageHeader title="Help and diagnostics" />
 
-
   <section class="diagnostics-section" aria-labelledby="support-diagnostics-heading">
     <h2 class="section-title" id="support-diagnostics-heading">Diagnostics</h2>
     <p class="note">

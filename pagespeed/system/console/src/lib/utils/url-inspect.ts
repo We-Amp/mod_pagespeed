@@ -537,15 +537,31 @@ export const CHECK_READ =
 /**
  * The clients one variant is limited to, as the subject of a sentence:
  * "Mobile browsers on high-density screens with data saver"; "Browsers"
- * for a variant that names no viewport, density or data saver.
+ * for a variant that names no viewport, density or data saver. A variant
+ * that names a viewport or density and not data saver is for clients
+ * without it, and says so.
  */
-export function variantClients(row: VariantRow): string {
-  const viewport = row.viewport.trim().toLowerCase();
-  const density = row.density.trim().toLowerCase();
+export function variantClients(row: Pick<VariantRow, "viewport" | "density" | "saveData">): string {
+  return clientsOf(row.viewport, row.density, row.saveData);
+}
+
+/** The clients all of `rows` are limited to: only what they share is named. */
+function sharedClients(rows: readonly VariantRow[]): string {
+  const same = (values: string[]) => (values.every((v) => v === values[0]) ? values[0] : "");
+  const viewport = same(rows.map((r) => r.viewport.trim().toLowerCase()));
+  const density = same(rows.map((r) => r.density.trim().toLowerCase()));
+  const saveData = rows.every((r) => r.saveData) ? true : rows.every((r) => !r.saveData) ? false : null;
+  return clientsOf(viewport, density, saveData);
+}
+
+function clientsOf(viewportIn: string, densityIn: string, saveData: boolean | null): string {
+  const viewport = viewportIn.trim().toLowerCase();
+  const density = densityIn.trim().toLowerCase();
   const who = viewport === "" ? "Browsers" : `${viewport.charAt(0).toUpperCase()}${viewport.slice(1)} browsers`;
   const screens =
     density === "" ? "" : density === "2x+" ? " on high-density screens" : density === "1x" ? " on standard-density screens" : ` on ${density} screens`;
-  return `${who}${screens}${row.saveData ? " with data saver" : ""}`;
+  const saver = saveData === true ? " with data saver" : saveData === false && (viewport !== "" || density !== "") ? " without data saver" : "";
+  return `${who}${screens}${saver}`;
 }
 
 /**
@@ -571,7 +587,7 @@ export function clientSentence(rows: readonly VariantRow[]): string | null {
     const sizes = own.map((r) => r.size!);
     const low = formatBytes(Math.min(...sizes));
     const high = formatBytes(Math.max(...sizes));
-    return [`Browsers that accept ${name} get ${low === high ? low : `${low} to ${high}`}, depending on the device.`];
+    return [`${sharedClients(own)} that accept ${name} get ${low === high ? low : `${low} to ${high}`}, depending on the device.`];
   });
   if (sentences.length === 0) return null;
   const original = variants.find((r) => r.format === "original")?.size ?? variants.find((r) => r.originalSize !== null)?.originalSize ?? null;

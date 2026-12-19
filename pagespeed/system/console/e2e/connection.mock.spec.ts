@@ -84,6 +84,12 @@ test.describe("Connection", () => {
     await page.locator(".nav-item", { hasText: "About" }).click();
     await expect(page.getByRole("heading", { level: 1, name: "About" })).toBeVisible();
     await expect(banner).toBeVisible();
+    await expect(banner.getByRole("link", { name: "Download diagnostics" })).toHaveCount(1);
+    // On the diagnostics page itself the banner does not link to it.
+    await page.locator(".nav-item", { hasText: "Help and diagnostics" }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Help and diagnostics" })).toBeVisible();
+    await expect(banner).toBeVisible();
+    await expect(banner.getByRole("link", { name: "Download diagnostics" })).toHaveCount(0);
     down = false;
     await banner.getByRole("button", { name: "Try again" }).click();
     await expect(banner).toHaveCount(0);

@@ -393,6 +393,7 @@
         </p>
       {/if}
       {@render pager("bottom")}
+      <p class="note" data-testid="urls-entries-note">Stored entries: optimized variants plus the original and bookkeeping records.</p>
       <p class="note" data-testid="urls-purge-note">A purged URL can stay in this list for a few minutes.</p>
     {/if}
   {/if}

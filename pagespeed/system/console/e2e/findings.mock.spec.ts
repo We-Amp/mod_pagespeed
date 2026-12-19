@@ -576,7 +576,11 @@ test.describe("Overview findings: a setting to paste", () => {
     const text = (await copied(page)) ?? "";
     const label = (await finding.locator(".finding-label").textContent()) ?? "";
     expect(text.split("\n")[0]).toBe(label.trim());
-    expect(text).toMatch(/\nFix: /);
+    // The message and the fix as the page shows them.
+    const message = ((await finding.locator(".alert-message").first().textContent()) ?? "").trim();
+    const fix = ((await finding.getByTestId("finding-fix").first().textContent()) ?? "").replace(/^\s*Fix:\s*/, "").trim();
+    expect(text.split("\n")[1]).toBe(message);
+    expect(text).toContain(`\nFix: ${fix}\n`);
     expect(text).toMatch(/\nConsole: \S+\nTime: \d{4}-\d{2}-\d{2}T/);
     await expect(page.getByTestId("findings-diagnostics")).toHaveAttribute("href", "#/support");
   });

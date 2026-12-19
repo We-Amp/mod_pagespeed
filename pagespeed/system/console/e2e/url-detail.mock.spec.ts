@@ -799,7 +799,7 @@ test("what a client gets: one sentence per accepted format, naming the clients a
   await ready(page);
   await expect(page.getByTestId("url-client-gets")).toHaveText(
     "Mobile browsers on high-density screens with data saver that accept AVIF get 27.5 KB. " +
-      "Desktop browsers on standard-density screens that accept WebP get 30.3 KB. The original is 44.2 KB.",
+      "Desktop browsers on standard-density screens without data saver that accept WebP get 30.3 KB. The original is 44.2 KB.",
   );
   // An original URL: the module's rows do not apply, so there is nothing to look up as.
   await expect(page.getByTestId("url-look-as")).toHaveCount(0);
@@ -856,7 +856,7 @@ test("the answer comes first, in one plain line, before the evidence", async ({ 
   await ready(page);
   const verdict = page.getByTestId("url-verdict");
   await expect(verdict).toHaveText(
-    "Optimized. Desktop browsers on standard-density screens that accept WebP get 30.3 KB instead of 44.2 KB, 31.5% smaller. Visual quality 92.5 (good).",
+    "Optimized. Desktop browsers on standard-density screens without data saver that accept WebP get 30.3 KB instead of 44.2 KB, 31.5% smaller. Visual quality 92.5 (good).",
   );
   await expect(verdict).toHaveClass(/health-strip-ok/);
   const top = async (testid: string) => (await page.getByTestId(testid).boundingBox())?.y ?? 0;

@@ -72,6 +72,17 @@ test.describe("the timeline", () => {
     await expect(page.getByTestId("logs-download-status")).toHaveText("Downloaded");
   });
 
+  test("a browser that cannot save a file is told so, not that the entries were downloaded", async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(URL, "createObjectURL", { value: undefined, configurable: true });
+    });
+    await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.LOGS_LEVELS, F.MESSAGES));
+    await openConsole(page, "pagespeed_global_admin", "#/logs?level=debug");
+    await ready(page);
+    await page.getByTestId("logs-download").click();
+    await expect(page.getByTestId("logs-download-status")).toHaveText("Not downloaded: this browser cannot save the file");
+  });
+
   test("one poll reads both logs, each from its own cursor", async ({ page }) => {
     const mock = await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.logsStream(), F.MESSAGES));
     const first = page.waitForRequest((r) => r.url().includes("/v1/daemon/logs"));

@@ -421,3 +421,22 @@ test("an optimizer without the URL index says so", async ({ page }) => {
   await ready(page);
   await expect(page.getByTestId("urls-no-support")).toContainText("This optimizer version has no URL index.");
 });
+
+test("an optimizer older than the URL index needs names the version it needs and its own", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", {
+    ...globalReplies(F.UNSUPPORTED),
+    "v1/daemon/health": F.HEALTH_BELOW_FLOOR,
+  });
+  await openConsole(page, "pagespeed_global_admin", "#/urls");
+  await ready(page);
+  await expect(page.getByTestId("urls-no-support")).toContainText("The URL index needs optimizer 2.0.41 or newer. This one is 2.0.3.");
+});
+
+test("the list says what Stored entries counts, in words under the table", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.URLS_TWO_PAGES));
+  await openConsole(page, "pagespeed_global_admin", "#/urls");
+  await ready(page);
+  await expect(page.getByTestId("urls-entries-note")).toHaveText(
+    "Stored entries: optimized variants plus the original and bookkeeping records.",
+  );
+});

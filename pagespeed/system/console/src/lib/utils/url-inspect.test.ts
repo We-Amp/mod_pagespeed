@@ -619,8 +619,26 @@ describe("what a client gets", () => {
       "Browsers that accept WebP get 30.0 KB. The original is 44.0 KB.",
     );
     expect(clientSentence(rows([v({ format: "webp", size: 30720, viewport: "desktop", density: "1x" })]))).toBe(
-      "Desktop browsers on standard-density screens that accept WebP get 30.0 KB.",
+      "Desktop browsers on standard-density screens without data saver that accept WebP get 30.0 KB.",
     );
+    // A range names what all its variants share: two mobile WebP variants are for mobile browsers only.
+    expect(
+      clientSentence(
+        rows([
+          v({ format: "webp", size: 30720, viewport: "mobile", density: "1x" }),
+          v({ format: "webp", size: 20000, viewport: "mobile", density: "2x+" }),
+        ]),
+      ),
+    ).toBe("Mobile browsers without data saver that accept WebP get 19.5 KB to 30.0 KB, depending on the device.");
+    // Mixed data saver: neither with nor without is named.
+    expect(
+      clientSentence(
+        rows([
+          v({ format: "avif", size: 30720, viewport: "mobile" }),
+          v({ format: "avif", size: 20000, viewport: "mobile", save_data: true }),
+        ]),
+      ),
+    ).toBe("Mobile browsers that accept AVIF get 19.5 KB to 30.0 KB, depending on the device.");
     expect(clientSentence(rows([v({ format: "original", size: 1 })]))).toBeNull();
     expect(clientSentence([])).toBeNull();
   });

@@ -13,6 +13,7 @@
   import { connection, type ConnectionView } from "$lib/api/connection";
   import { pollers } from "$lib/api/poller";
   import { useConsole } from "$lib/api/context";
+  import { router } from "$lib/router.svelte";
   import { autoRefreshOn, onAutoRefreshChange } from "$lib/api/auto-refresh";
 
   const { api } = useConsole();
@@ -60,7 +61,10 @@
     <button type="button" class="btn btn-primary" aria-describedby="connection-banner-text" onclick={retryNow} disabled={retrying}>
       {retrying ? "Trying again…" : TERMS.tryAgain}
     </button>
-    <a class="connection-diagnostics" href="#/support" data-testid="connection-diagnostics">Download diagnostics</a>
+    <!-- Not on the diagnostics page itself, where the link would lead nowhere. -->
+    {#if router.path !== "#/support"}
+      <a class="connection-diagnostics" href="#/support" data-testid="connection-diagnostics">Download diagnostics</a>
+    {/if}
   </div>
 {/if}
 
