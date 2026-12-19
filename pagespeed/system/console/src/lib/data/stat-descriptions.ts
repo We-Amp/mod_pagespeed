@@ -487,6 +487,10 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "In-place requests answered with the stored original's own bytes: the volume held no optimized variant yet, which is every response while the optimizer is down or still working on the URL. The response carries the origin's own weak ETag, not the optimizer's.",
   ipro_daemon_fallthrough:
     "In-place requests the optimizer declined (nothing cached, or only a stale variant) or could not be asked because this process had no usable handle on its cache volume; the ordinary path serves them.",
+  ipro_daemon_fallthrough_purged:
+    "In-place requests whose optimized copy is older than a purge; the ordinary path serves them until the optimizer makes a new one. Also rises after a restart, until the last purge time is read, and after a few hundred URL purges, as older files refresh once.",
+  ipro_daemon_purge_epoch_read_failed:
+    "Failed reads of the time of a site's last purge from the optimizer's cache. While the reads fail, the site's optimized files are not served from the optimizer's cache, and the ordinary path serves them. Normally zero.",
   ipro_daemon_served_css:
     "In-place CSS requests served from the optimizer's cache since the web server started.",
   ipro_daemon_served_js:
