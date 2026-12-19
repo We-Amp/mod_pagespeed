@@ -122,7 +122,7 @@
   <PageHeader
     title="Statistics"
     sticky
-    subtitle={statisticsScopeLine(scope.isGlobal, scope.host, scope.config?.perHostStatistics)}
+    subtitle="Every counter the module keeps. Most reset when the web server restarts."
     updatedAt={updatedAt}
     refresh={{
       autoRefresh: stats.autoRefresh,
@@ -159,6 +159,7 @@
       </div>
     {/snippet}
   </PageHeader>
+  <p class="note statistics-scope" data-testid="statistics-scope">{statisticsScopeLine(scope.isGlobal, scope.host, scope.config?.perHostStatistics)}</p>
 
   <ViewSwitch
     label="Statistics views"

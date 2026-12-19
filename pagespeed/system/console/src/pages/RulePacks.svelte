@@ -137,6 +137,7 @@
 <div class="page">
   <PageHeader
     title="Rule packs"
+    subtitle="A rule pack is a JSON file of rules for the head of your HTML pages. The packs this server loaded and what they decided."
     {updatedAt}
     refresh={{
       autoRefresh: poll.autoRefresh,

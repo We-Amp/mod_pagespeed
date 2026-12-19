@@ -197,6 +197,7 @@
 <div class="page">
   <PageHeader
     title="Caches"
+    subtitle="What this server keeps so it does not do the same work twice."
     updatedAt={updatedAt}
     refresh={{
       autoRefresh: cacheStructure.autoRefresh,

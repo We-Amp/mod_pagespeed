@@ -91,6 +91,7 @@
 <div class="page">
   <PageHeader
     title="Histograms"
+    subtitle="How long operations took and how large cache entries are, as distributions."
     updatedAt={updatedAt}
     refresh={{
       autoRefresh: histograms.autoRefresh,

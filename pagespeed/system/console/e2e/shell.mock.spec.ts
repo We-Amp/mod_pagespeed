@@ -324,7 +324,7 @@ test.describe("Console shell", () => {
     // path; a later request succeeding (the refresh button) restores the
     // connection and the shell tries /config again.
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
-    await expect(page.locator(".page-subtitle")).toContainText("www.example.test:80");
+    await expect(page.getByTestId("statistics-scope")).toContainText("www.example.test:80");
   });
 
   for (const hash of ROUTES) {

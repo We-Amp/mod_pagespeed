@@ -350,6 +350,7 @@
 <div class="page">
   <PageHeader
     title="Logs"
+    subtitle="Module log and optimizer log, newest first."
     {updatedAt}
     refresh={{
       autoRefresh: poll.autoRefresh,

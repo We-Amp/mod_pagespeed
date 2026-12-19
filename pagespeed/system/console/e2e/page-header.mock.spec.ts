@@ -203,6 +203,28 @@ for (const c of PART_CASES) {
   });
 }
 
+test("each page opens with a one-line intro under its title", async ({ page }) => {
+  const INTROS: Array<[string, string]> = [
+    ["#/statistics", "Every counter the module keeps. Most reset when the web server restarts."],
+    ["#/histograms", "How long operations took and how large cache entries are, as distributions."],
+    ["#/caches", "What this server keeps so it does not do the same work twice."],
+    ["#/logs", "Module log and optimizer log, newest first."],
+    ["#/optimizer", "Health, load and cache of the optimizer service."],
+    [
+      "#/rule-packs",
+      "A rule pack is a JSON file of rules for the head of your HTML pages. The packs this server loaded and what they decided.",
+    ],
+  ];
+  await mockAdmin(page, "pagespeed_admin", F.allReplies());
+  for (const [hash, intro] of INTROS) {
+    await openConsole(page, "pagespeed_admin", hash);
+    await expect(page.locator("main .page-header .page-subtitle"), hash).toHaveText(intro);
+  }
+  // The statistics' scope stays on the page, under the header.
+  await openConsole(page, "pagespeed_admin", "#/statistics");
+  await expect(page.getByTestId("statistics-scope")).toHaveText(/^Statistics of this host/);
+});
+
 test("the header's rows: title and refresh, then the intro, then the page's controls", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await mockAdmin(page, "pagespeed_admin", F.allReplies());

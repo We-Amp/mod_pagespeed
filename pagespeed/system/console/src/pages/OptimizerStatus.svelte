@@ -111,6 +111,7 @@
 <div class="page">
   <PageHeader
     title="Optimizer status"
+    subtitle="Health, load and cache of the optimizer service."
     {updatedAt}
     refresh={{
       autoRefresh: poll.autoRefresh,
