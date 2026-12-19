@@ -556,6 +556,7 @@
               <!-- A share is per interval: its figure is the newest interval's, and
                    an interval without requests says so instead of a bare dash. -->
               {@const share = chart.unit === "percent"}
+              <!-- The dot is the figure in the head: a share whose newest interval has none draws no dot. -->
               <section class="card chart-card" data-testid="curated-{chart.id}">
                 <div class="chart-head">
                   <h3 class="card-title chart-title" {title}>{title}</h3>
@@ -580,7 +581,7 @@
                     scale={share ? "percent" : "zero"}
                     markers={chart.source === "module" ? curated.markers : []}
                     reference={chart.average === null ? null : { value: chart.average, label: `average ${format(chart.average)}` }}
-                    latestDot
+                    latestDot={!share || latest !== null}
                     tickValues={chart.unit === "bytes-per-second" ? bytesRateTicks : undefined}
                   />
                 {/if}
