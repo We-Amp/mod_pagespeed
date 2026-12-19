@@ -152,6 +152,20 @@ test("a whole-server console on a renamed admin path reads the host list too", a
   expect(mock.calls("v1/daemon/stats")).toBeGreaterThan(0);
 });
 
+test("a failed host-list read is tried again: an optimizer that recovers still fills the list", async ({ page }) => {
+  let up = false;
+  await mockAdmin(page, "pagespeed_global_admin", {
+    ...globalReplies(),
+    "v1/daemon/stats": () => (up ? F.OPT_STATS_PAGE : { status: 503, body: { error: "busy" } }),
+  });
+  await openConsole(page, "pagespeed_global_admin", "#/logs");
+  await expect(page.getByRole("heading", { level: 1, name: "Logs" })).toBeVisible();
+  await page.waitForTimeout(2500);
+  await expect(lensSelect(page).locator("option")).toHaveText(["All hosts"]);
+  up = true;
+  await expect(lensSelect(page).locator("option")).toContainText(["All hosts", "www.example.com"], { timeout: 10_000 });
+});
+
 test("a store that refuses: the lens still works for the visit", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));

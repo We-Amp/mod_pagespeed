@@ -37,6 +37,9 @@
   const { basePath, isGlobal: pathSaysGlobal } = detectBasePath();
   /** After the first page's own reads, so an answer it already has is reused. */
   const HOST_LIST_DELAY_MS = 1500;
+  /** A failed host-list read is tried again this many times, first after this wait, then three times longer. */
+  const HOST_LIST_RETRIES = 2;
+  const HOST_LIST_RETRY_MS = 4000;
   const api = new AdminApiClient(basePath);
   // A per-host console asks once whether its whole-server console opens from
   // here; the links to it are hidden where it refuses visitors.
@@ -63,19 +66,24 @@
   // Whether this is the whole-server console is known once the
   // configuration has answered (a renamed admin path says nothing), so the
   // scope is tested then, as the findings seed above does.
+  // A failed read (an optimizer restarting or busy as the console opens) is
+  // tried again, twice, after a longer wait each time. A retry reuses only
+  // an answer from the last second, so it never gets the failure back.
+  const readHostList = (retriesLeft: number, nextDelayMs: number, maxAgeMs = FINDINGS_INTERVAL_MS) =>
+    sharedReads(api, maxAgeMs)
+      .daemonStats()
+      .then(
+        (stats) => {
+          lens.observe(hostSavingsView(stats?.serve_savings_by_host)?.hosts.map((r) => r.host) ?? [], 0);
+          lens.markListRead();
+        },
+        () => {
+          if (retriesLeft > 0) setTimeout(() => void readHostList(retriesLeft - 1, nextDelayMs * 3, 1000), nextDelayMs);
+        },
+      );
   void scope.configRead.then(() => {
     if (!scope.isGlobal) return;
-    setTimeout(() => {
-      sharedReads(api, FINDINGS_INTERVAL_MS)
-        .daemonStats()
-        .then(
-          (stats) => {
-            lens.observe(hostSavingsView(stats?.serve_savings_by_host)?.hosts.map((r) => r.host) ?? [], 0);
-            lens.markListRead();
-          },
-          () => {},
-        );
-    }, HOST_LIST_DELAY_MS);
+    setTimeout(() => void readHostList(HOST_LIST_RETRIES, HOST_LIST_RETRY_MS), HOST_LIST_DELAY_MS);
   });
   provideConsole({ api, scope, lens, findings });
   let lensHost = $derived(activeLensHost(scope, lens));
