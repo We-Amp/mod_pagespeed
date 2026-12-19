@@ -6,10 +6,11 @@
 <script lang="ts" module>
   /**
    * The narrowest container the flow is drawn in, in px. Below it the page
-   * shows its bar form. It is the width at which the longest label still
-   * fits its column with seven-digit counts ("The stored copy: 2,655,200").
+   * shows its bar form. It is the width at which every label still fits its
+   * column under the reader's own text spacing (WCAG 1.4.12) with five- to
+   * nine-digit counts.
    */
-  export const FLOW_MIN_WIDTH = 960;
+  export const FLOW_MIN_WIDTH = 1120;
   /** The widest the flow is drawn, in px; a wider container centres it. */
   export const FLOW_MAX_WIDTH = 1400;
 </script>

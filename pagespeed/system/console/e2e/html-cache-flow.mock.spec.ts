@@ -280,8 +280,8 @@ test("nine-digit counts at the switch width: the flow with every label clear", a
   expect(await flowOrBars(page, "nine digits at the switch")).toBe("flow");
 });
 
-for (const [scale, at] of [[1, "the switch width"], [100, "1440 px"]] as const) {
-  test(`with the reader's text spacing (WCAG 1.4.12) at ${at}: the heads grow their row and stay clear`, async ({ page }) => {
+for (const [scale, at] of [[1, "the switch width"], [10_000, "the switch width"], [100, "1440 px"]] as const) {
+  test(`with the reader's text spacing (WCAG 1.4.12) at ${at}, ${String(scale * 26_552).length}-digit counts: the heads grow their row, every label stays clear`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await open(page, scale);
     await page.addStyleTag({
@@ -292,6 +292,7 @@ for (const [scale, at] of [[1, "the switch width"], [100, "1440 px"]] as const) 
       const min = Number(await box.getAttribute("data-min-width"));
       const margin = 1440 - (await box.evaluate((el) => el.clientWidth));
       await page.setViewportSize({ width: min + margin, height: 900 });
+      await expect.poll(() => box.evaluate((el) => el.clientWidth)).toBe(min);
     }
     await expect(box).toHaveAttribute("data-form", "flow");
     // A head that wraps makes its row taller: no head reaches into the body under the row.
@@ -300,13 +301,9 @@ for (const [scale, at] of [[1, "the switch width"], [100, "1440 px"]] as const) 
       return [...flow.querySelectorAll(".flow-head")].map((h) => ({ text: h.textContent, lines: Math.round(h.getBoundingClientRect().height / parseFloat(getComputedStyle(h).lineHeight)), below: h.getBoundingClientRect().bottom - body.top }));
     });
     for (const h of heads) expect(h.below, `${h.text}`).toBeLessThanOrEqual(0.5);
-    if (at === "the switch width") {
-      // A head wraps here, and no head touches a mark or a label.
-      expect(Math.max(...heads.map((h) => h.lines))).toBeGreaterThan(1);
-      expect((await flowProblems(page)).filter((p) => p.startsWith("head "))).toEqual([]);
-    } else {
-      expect(await flowOrBars(page, `${at} with text spacing`)).toBe("flow");
-    }
+    // A head wraps at the switch width; every head and label is in its column and clear of the marks.
+    if (at === "the switch width") expect(Math.max(...heads.map((h) => h.lines))).toBeGreaterThan(1);
+    expect(await flowOrBars(page, `${at} with text spacing`)).toBe("flow");
   });
 }
 
