@@ -13,6 +13,12 @@
 #include <thread>
 #include <vector>
 
+#ifndef _WIN32
+#include <pthread.h>
+
+#include <csignal>
+#endif
+
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/timer.h"
 #include "pagespeed/kernel/util/platform.h"
@@ -69,6 +75,36 @@ class Counter {
   std::condition_variable cv_;
   int count_ = 0;
 };
+
+#ifndef _WIN32
+// The refresher's thread takes no signal, and a post leaves the caller's
+// signal mask as it found it.
+TEST(DaemonFilePurgeRefresherTest, TheThreadTakesNoSignal) {
+  DaemonFilePurgeRefresher refresher;
+  sigset_t before;
+  sigemptyset(&before);
+  sigaddset(&before, SIGUSR2);
+  sigset_t saved;
+  ASSERT_EQ(0, pthread_sigmask(SIG_SETMASK, &before, &saved));
+  int key = 0;
+  Gate done;
+  sigset_t mask;
+  sigemptyset(&mask);
+  ASSERT_TRUE(refresher.Post(&key, [&] {
+    pthread_sigmask(SIG_BLOCK, nullptr, &mask);
+    done.Open();
+  }));
+  sigset_t after;
+  pthread_sigmask(SIG_SETMASK, &saved, &after);
+  done.Wait();
+  refresher.ShutDown();
+  for (int sig : {SIGTERM, SIGHUP, SIGINT, SIGUSR1, SIGALRM, SIGCHLD}) {
+    EXPECT_EQ(1, sigismember(&mask, sig)) << sig;
+    EXPECT_EQ(0, sigismember(&after, sig)) << sig;
+  }
+  EXPECT_EQ(1, sigismember(&after, SIGUSR2));
+}
+#endif
 
 TEST(DaemonFilePurgeRefresherTest, OneThreadRunsTheWorkOfEveryKey) {
   DaemonFilePurgeRefresher refresher;

@@ -128,9 +128,17 @@ bool DaemonFilePurgeFence::Covers(StringPiece site, StringPiece scheme,
 
 void DaemonFilePurgeFence::PostRefresh() {
   if (!deps_.post_refresh || refresh_queued_.exchange(true)) return;
-  if (!deps_.post_refresh(this, [this] { Refresh(); })) {
+  DaemonFilePurgeRefresher::ScopedSignalBlock no_signals;
+  std::lock_guard<std::mutex> lock(post_mutex_);
+  if (closed_ || !deps_.post_refresh(this, [this] { Refresh(); })) {
     refresh_queued_.store(false);
   }
+}
+
+void DaemonFilePurgeFence::Close() {
+  DaemonFilePurgeRefresher::ScopedSignalBlock no_signals;
+  std::lock_guard<std::mutex> lock(post_mutex_);
+  closed_ = true;
 }
 
 bool DaemonFilePurgeFence::EngineActs() const {

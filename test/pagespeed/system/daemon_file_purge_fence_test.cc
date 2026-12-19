@@ -512,6 +512,19 @@ TEST_F(DaemonFilePurgeFenceTest, ALibraryWithoutThePurgeCallsIsNotFenced) {
   EXPECT_TRUE(abi_.writes.empty());
 }
 
+// A closed fence posts no refresh, however due its sites are, and still
+// answers from what it read.
+TEST_F(DaemonFilePurgeFenceTest, AClosedFencePostsNoRefresh) {
+  std::unique_ptr<DaemonFilePurgeFence> fence = NewFence({kSiteA});
+  ReadEpochs(fence.get());
+  const uint32 now_s = static_cast<uint32>(kNowMs / Timer::kSecondMs);
+  fence->Close();
+  timer_.AdvanceMs(DaemonFilePurgeFence::kEpochReadIntervalMs);
+  EXPECT_FALSE(fence->Covers(kSiteA, "http", "a.test", "/x.css", now_s));
+  EXPECT_EQ(0, RunPosted());
+  EXPECT_EQ(1u, abi_.reads.size());
+}
+
 TEST_F(DaemonFilePurgeFenceTest, ThePurgeTimeIsWrittenOncePerPurgeSeen) {
   Source* source = nullptr;
   std::unique_ptr<DaemonFilePurgeFence> fence =

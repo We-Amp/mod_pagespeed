@@ -91,6 +91,7 @@ ApacheServerContext::~ApacheServerContext() {
       cache_path()->RemovePurgeObserver(file_purge_fence_.get());
     }
     file_purge_fence_->set_engine(nullptr);
+    file_purge_fence_->Close();
     if (!DaemonFilePurgeRefresher::ForProcess()->CancelFor(
             file_purge_fence_.get(), kInFlightWaitMs)) {
       DaemonFilePurgeFence* const fence = file_purge_fence_.release();

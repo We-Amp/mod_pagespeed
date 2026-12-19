@@ -146,6 +146,11 @@ class DaemonFilePurgeFence : public DaemonPurgeCheck,
   void set_engine(const DaemonHtmlEngine* engine) { engine_.store(engine); }
 
   const std::vector<GoogleString>& sites() const { return deps_.sites; }
+
+  // Posts no refresh from now on.  The owner calls it before it cancels the
+  // fence's refresh (DaemonFilePurgeRefresher::CancelFor), so no refresh is
+  // posted after the cancel; a post under way finishes first.
+  void Close();
   DaemonHtmlPurgeOracle* oracle() { return &oracle_; }
 
   // The URL's scheme, host and port, and path and query, split as the file
@@ -201,6 +206,9 @@ class DaemonFilePurgeFence : public DaemonPurgeCheck,
 
   // A refresh is queued or running.
   std::atomic<bool> refresh_queued_{false};
+  // Held while a refresh is posted, with every signal blocked.
+  std::mutex post_mutex_;
+  bool closed_ = false;
   std::atomic<int64> read_failure_logged_ms_{kNeverLogged};
   std::atomic<int64> write_failure_logged_ms_{kNeverLogged};
 };

@@ -455,6 +455,7 @@ namespace net_instaweb {
 				cache_path()->RemovePurgeObserver(file_purge_fence_.get());
 			}
 			file_purge_fence_->set_engine(nullptr);
+			file_purge_fence_->Close();
 			// Its refresh on the process's refresher thread is dropped, or
 			// finishes, before the fence and the engine go.
 			DaemonFilePurgeRefresher::ForProcess()->Cancel(
