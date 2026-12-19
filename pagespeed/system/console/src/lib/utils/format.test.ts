@@ -16,6 +16,7 @@ import {
   formatRelative,
   formatSpan,
   formatShare,
+  formatShares,
   formatSig,
   formatSignedBytesRate,
   formatUnit,
@@ -38,6 +39,24 @@ describe("formatBytes", () => {
     expect(formatBytes(null)).toBe("—");
     expect(formatBytes(NaN)).toBe("—");
     expect(formatBytes(-5)).toBe("—");
+  });
+});
+
+describe("formatShares", () => {
+  it("rounds the parts of one whole together, so the percents sum to 100%", () => {
+    // One by one: 34% + 22% + 30% + 15% = 101%.
+    const counts = [26_552, 17_000, 23_300, 11_400];
+    expect(counts.map((n) => formatShare((n / 78_252) * 100))).toEqual(["34%", "22%", "30%", "15%"]);
+    const shares = formatShares(counts);
+    expect(shares.reduce((s, x) => s + Number.parseInt(x, 10), 0)).toBe(100);
+    expect(shares).toEqual(["34%", "22%", "30%", "14%"]);
+    expect(formatShares([1, 1, 1])).toEqual(["34%", "33%", "33%"]);
+  });
+
+  it("keeps the floor and the ceiling of a single share", () => {
+    expect(formatShares([995, 5])).toEqual(["over 99%", "under 1%"]);
+    expect(formatShares([10, 0])).toEqual(["100%", "0%"]);
+    expect(formatShares([0, 0])).toEqual(["—", "—"]);
   });
 });
 

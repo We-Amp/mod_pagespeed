@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { FLOW_UNIT, flowLayout } from "./flow-layout";
 import type { LatencySample } from "./html-cache-latency";
-import { FLOW_TEXT, flowTextLines, htmlFlowSpec, pageSourceParts, timingCell, timingRows } from "./html-cache-flow";
+import { FLOW_LONG_COUNT, FLOW_TEXT, flowShares, flowTextLines, htmlFlowSpec, pageSourceParts, timingCell, timingRows } from "./html-cache-flow";
 import { outcomeCounts } from "./html-cache-outcomes";
 
 /** Pages at 5 ms, at 50 ms and at 150 ms. */
@@ -71,10 +71,34 @@ describe("the flow of HTML pages", () => {
     expect(into("origin")).toBeCloseTo(from("origin"), 9);
   });
 
+  it("rounds the four shares together, so they sum to 100%", () => {
+    // One by one these round to 34% + 22% + 30% + 15% = 101%.
+    const c = outcomeCounts(
+      new Map([
+        [name("served_agent"), three(26_552)],
+        [name("miss_agent"), three(17_000)],
+        [name("ineligible"), three(23_300)],
+        [name("uncached"), three(11_400)],
+      ]),
+    );
+    const shares = [...flowShares(c).part.values()];
+    expect(shares).toEqual(["34%", "22%", "30%", "14%"]);
+    const labels = htmlFlowSpec(c).nodes.filter((n) => n.col === 1).map((n) => n.lines[1].split(" · ")[1]);
+    expect(labels).toEqual(shares);
+    expect(labels.reduce((s, x) => s + Number.parseInt(x, 10), 0)).toBe(100);
+  });
+
+  it("puts a nine-digit count on a line of its own", () => {
+    const big = htmlFlowSpec({ ...COUNTS, servedAgent: COUNTS.servedAgent * 10_000, servedOther: COUNTS.servedOther * 10_000 });
+    const copy = big.nodes.find((n) => n.id === "copy")?.lines;
+    expect(copy?.slice(0, 2)).toEqual(["The stored copy:", "265,520,000"]);
+    expect(26_552 * 10_000).toBeGreaterThanOrEqual(FLOW_LONG_COUNT);
+  });
+
   it("in its bar form, splits the whole into the stored copy and the origin", () => {
     expect(pageSourceParts(COUNTS).map((p) => [p.label, p.count, p.cls])).toEqual([
       ["The stored copy", 26_552, "part-1"],
-      ["The origin", 42_657, "part-neutral"],
+      ["The origin", 42_657, "part-origin"],
     ]);
   });
 });

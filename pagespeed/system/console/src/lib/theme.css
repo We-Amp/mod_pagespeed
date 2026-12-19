@@ -727,6 +727,12 @@ p.note {
   background: var(--ps-chart-neutral);
 }
 
+/* The pages that come from the origin, the three outcomes that go there
+ * merged: the neutral colour, and in forced colours a pattern of its own. */
+.part-origin {
+  background: var(--ps-chart-neutral);
+}
+
 .part-compression {
   background: var(--ps-split-encoded);
 }
@@ -1371,6 +1377,14 @@ table.data-raw th {
   span.band-vslow {
     forced-color-adjust: none;
     background: Canvas !important;
+    box-shadow: inset 0 0 0 1px CanvasText;
+  }
+
+  /* The origin, where three outcomes merge: level lines, so it reads apart
+   * from the outline of "Not looked up" that flows into it. */
+  span.part-origin {
+    forced-color-adjust: none;
+    background: repeating-linear-gradient(0deg, CanvasText 0 1px, Canvas 1px 4px) !important;
     box-shadow: inset 0 0 0 1px CanvasText;
   }
 

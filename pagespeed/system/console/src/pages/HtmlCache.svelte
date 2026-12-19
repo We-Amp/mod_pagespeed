@@ -78,11 +78,11 @@
     topFix,
   } from "$lib/utils/html-cache-outcomes";
   import { signatureNote, signaturesChecked } from "$lib/utils/agent-traffic";
-  import { formatIsoTitle, formatShare, formatSpan } from "$lib/utils/format";
+  import { formatIsoTitle, formatShares, formatSpan } from "$lib/utils/format";
   import HtmlCacheLatencyCard from "$lib/HtmlCacheLatencyCard.svelte";
   import SegmentedBar from "$lib/SegmentedBar.svelte";
   import RankedBars from "$lib/RankedBars.svelte";
-  import FlowDiagram, { FLOW_MIN_WIDTH } from "$lib/FlowDiagram.svelte";
+  import FlowDiagram, { FLOW_MAX_WIDTH, FLOW_MIN_WIDTH } from "$lib/FlowDiagram.svelte";
   import { FLOW_TEXT as flowText, flowTextLines, htmlFlowSpec, pageSourceParts, timingCell, timingRows } from "$lib/utils/html-cache-flow";
   import { DEFINITIONS, TERMS } from "$lib/data/terms";
   import StatTile from "$lib/StatTile.svelte";
@@ -387,17 +387,22 @@
         <p class="note">{latencyText.noSamples}.</p>
       {:else}
         {@const source = pageSourceParts(outcomes)}
+        {@const partShares = formatShares(parts.map((p) => p.count))}
+        {@const sourceShares = formatShares(source.map((p) => p.count))}
+        {@const flowLines = flowTextLines(outcomes, samples ?? new Map(), rangeWindow)}
         {@const [, decided, comesFrom, sent] = flowText.heads}
         <!-- The flow where its container is wide enough for every label; the same figures as bars below that. -->
         <div class="flow-box" bind:clientWidth={flowBox} data-testid="flow-pages" data-min-width={FLOW_MIN_WIDTH} data-form={flowWide ? "flow" : flowBox > 0 ? "bars" : ""}>
           {#if flowWide}
             <FlowDiagram
               spec={htmlFlowSpec(outcomes)}
-              width={flowBox}
+              width={Math.min(flowBox, FLOW_MAX_WIDTH)}
               label="{flowText.heading}: {formatCount(total)} {TERMS.htmlPagesAnswered}. {parts.map((p) => `${p.label}: ${formatCount(p.count)}`).join('; ')}. {flowText.storedCopy}: {formatCount(source[0].count)}; {flowText.origin}: {formatCount(source[1].count)}. {flowText.stage}: {flowText.pages(total)}."
               describedby="html-cache-flow-text"
               testid="html-cache-flow"
             />
+            <!-- The image's description, present while "Read as text" below is closed. -->
+            <p id="html-cache-flow-text" hidden>{flowLines.join(" ")}</p>
           {:else if flowBox > 0}
             <p class="bar-label">{decided} ({formatCount(total)} {TERMS.htmlPagesAnswered})</p>
             <SegmentedBar {parts} label="{decided}: {formatCount(total)} {TERMS.htmlPagesAnswered}" describedby="html-cache-outcome-table" testid="html-cache-outcome-bar" />
@@ -406,11 +411,11 @@
               <caption class="visually-hidden">{decided}</caption>
               <thead><tr><th scope="col">{o.part}</th><th scope="col" class="num">{o.count}</th><th scope="col" class="num">{o.share}</th></tr></thead>
               <tbody>
-                {#each parts as p (p.key)}
+                {#each parts as p, i (p.key)}
                   <tr data-part={p.key}>
                     <th scope="row"><span class="split-swatch {p.cls}" aria-hidden="true"></span>{p.label} <span class="row-note">{p.legend}</span></th>
                     <td class="num">{formatCount(p.count)}</td>
-                    <td class="num">{formatShare((p.count / total) * 100)}</td>
+                    <td class="num">{partShares[i]}</td>
                   </tr>
                 {/each}
               </tbody>
@@ -423,11 +428,11 @@
               <caption class="visually-hidden">{comesFrom}</caption>
               <thead><tr><th scope="col">{o.part}</th><th scope="col" class="num">{o.count}</th><th scope="col" class="num">{o.share}</th></tr></thead>
               <tbody>
-                {#each source as p (p.key)}
+                {#each source as p, i (p.key)}
                   <tr data-part={p.key}>
                     <th scope="row"><span class="split-swatch {p.cls}" aria-hidden="true"></span>{p.label}{#if p.note}{" "}<span class="row-note">{p.note}</span>{/if}</th>
                     <td class="num">{formatCount(p.count)}</td>
-                    <td class="num">{formatShare((p.count / total) * 100)}</td>
+                    <td class="num">{sourceShares[i]}</td>
                   </tr>
                 {/each}
               </tbody>
@@ -465,8 +470,8 @@
         {#if flowWide}
           <details class="flow-text" data-testid="flow-text">
             <summary>{flowText.readAsText}</summary>
-            <ol id="html-cache-flow-text">
-              {#each flowTextLines(outcomes, samples ?? new Map(), rangeWindow) as line, i (i)}<li>{line}</li>{/each}
+            <ol data-testid="flow-text-lines">
+              {#each flowLines as line, i (i)}<li>{line}</li>{/each}
             </ol>
           </details>
         {/if}

@@ -10,6 +10,8 @@
    * fits its column with seven-digit counts ("The stored copy: 2,655,200").
    */
   export const FLOW_MIN_WIDTH = 960;
+  /** The widest the flow is drawn, in px; a wider container centres it. */
+  export const FLOW_MAX_WIDTH = 1400;
 </script>
 
 <script lang="ts">
@@ -50,16 +52,19 @@
   data-chart="flow"
   data-testid={testid}
   style:width={px(layout.width)}
-  style:height={px(layout.height)}
 >
+  <!-- The heads share one grid cell, each at its column's place, so the row is as tall as the tallest head. -->
+  <div class="flow-heads" aria-hidden="true">
+    {#each layout.heads as h, i (i)}
+      <div class="flow-head" data-col={i} style:margin-left={px(h.x)} style:width={px(h.w)}>{h.text}</div>
+    {/each}
+  </div>
+  <div class="flow-body" style:height={px(layout.height)}>
   <svg class="flow-svg" width={layout.width} height={layout.height} viewBox="0 0 {layout.width} {layout.height}" aria-hidden="true">
     {#each layout.ribbons as r (`${r.from}-${r.to}`)}
       <path class="ribbon ribbon-{r.cls}" d={r.d} data-from={r.from} data-to={r.to} data-width={r.width}><title>{r.title}</title></path>
     {/each}
   </svg>
-  {#each layout.heads as h, i (i)}
-    <div class="flow-head" data-col={i} style:left={px(h.x)} style:width={px(h.w)} aria-hidden="true">{h.text}</div>
-  {/each}
   {#each layout.marks as m, i (i)}
     <span class="flow-mark {m.cls}" data-node={m.node} style:left={px(m.x)} style:top={px(m.y)} style:width={px(FLOW_MARK)} style:height={px(m.h)} aria-hidden="true"></span>
   {/each}
@@ -82,12 +87,22 @@
       {/each}
     </div>
   {/each}
+  </div>
 </div>
 
 <style>
   .flow {
-    position: relative;
+    margin-inline: auto;
     font-size: var(--ps-font-size-sm);
+  }
+
+  .flow-heads {
+    display: grid;
+    margin-bottom: var(--ps-space-sm);
+  }
+
+  .flow-body {
+    position: relative;
   }
 
   .flow-svg {
@@ -118,7 +133,7 @@
     fill: color-mix(in srgb, var(--ps-chart-neutral-2) 40%, transparent);
   }
 
-  .ribbon-part-neutral {
+  .ribbon-part-origin {
     fill: color-mix(in srgb, var(--ps-chart-neutral) 32%, transparent);
   }
 
@@ -127,8 +142,7 @@
   }
 
   .flow-head {
-    position: absolute;
-    top: 0;
+    grid-area: 1 / 1;
     font-weight: 600;
     line-height: 1.3;
   }

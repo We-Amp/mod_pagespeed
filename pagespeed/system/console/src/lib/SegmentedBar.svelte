@@ -11,7 +11,7 @@
   // the theme's part classes, so a legend swatch with the same class shows
   // the same colour, and in forced colours the same pattern. The page puts a
   // table with the same figures next to it (`describedby`).
-  import { formatCount, formatShare } from "$lib/utils/format";
+  import { formatCount, formatShares } from "$lib/utils/format";
 
   let {
     parts,
@@ -31,7 +31,12 @@
   } = $props();
 
   const total = $derived(parts.reduce((sum, p) => sum + Math.max(0, p.count), 0));
-  const text = (p: { label: string; count: number }) => `${p.label}: ${formatCount(p.count)} (${formatShare(total > 0 ? (p.count / total) * 100 : null)})`;
+  // The shares are rounded together, so they sum to 100%.
+  const shares = $derived.by(() => {
+    const list = formatShares(parts.map((p) => p.count));
+    return new Map(parts.map((p, i) => [p.key, list[i]]));
+  });
+  const text = (p: { key: string; label: string; count: number }) => `${p.label}: ${formatCount(p.count)} (${shares.get(p.key) ?? "—"})`;
 </script>
 
 {#if total > 0}

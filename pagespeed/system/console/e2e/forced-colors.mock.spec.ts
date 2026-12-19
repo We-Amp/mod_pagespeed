@@ -293,14 +293,13 @@ for (const scheme of ["light", "dark"] as const) {
       });
       const flow = page.getByTestId("html-cache-flow");
       await expect(flow).toBeVisible();
-      const looks = await Promise.all(
-        [0, 1, 2, 3].map((i) =>
-          flow.locator(".flow-mark[data-node='all']").nth(i).evaluate((el) => {
-            const cs = getComputedStyle(el);
-            return { look: `${cs.backgroundColor} ${cs.backgroundImage} ${cs.boxShadow}`, adjust: cs.forcedColorAdjust };
-          }),
-        ),
-      );
+      const lookAll = (els: Element[]) =>
+        els.map((el) => {
+          const cs = getComputedStyle(el);
+          return { cls: [...el.classList].find((c) => c.startsWith("part-")) ?? "", look: `${cs.backgroundColor} ${cs.backgroundImage} ${cs.boxShadow}`, adjust: cs.forcedColorAdjust };
+        });
+      const looks = await flow.locator(".flow-mark[data-node='all']").evaluateAll(lookAll);
+      expect(looks).toHaveLength(4);
       for (const l of looks) expect(l.adjust).toBe("none");
       expect(new Set(looks.map((l) => l.look)).size).toBe(4);
       // Solid, a hatch, a finer hatch, an outline: only the fourth has no pattern and no solid fill.
@@ -308,10 +307,33 @@ for (const scheme of ["light", "dark"] as const) {
       expect(looks[1].look).toContain("45deg");
       expect(looks[2].look).toContain("135deg");
       expect(looks[3].look).not.toContain("gradient");
+      // Every column: each edge in its part's pattern, and the origin's merged edge in a fifth pattern of its own.
+      const all = await flow.locator(".flow-mark").evaluateAll(lookAll);
+      expect(all.length).toBeGreaterThan(4);
+      const byClass = new Map<string, Set<string>>();
+      for (const l of all) {
+        expect(l.adjust).toBe("none");
+        byClass.set(l.cls, (byClass.get(l.cls) ?? new Set()).add(l.look));
+      }
+      expect([...byClass.keys()].sort()).toEqual(["part-1", "part-2", "part-3", "part-4", "part-origin"]);
+      for (const [cls, set] of byClass) expect(set.size, cls).toBe(1);
+      const origin = [...byClass.get("part-origin")!][0];
+      expect(new Set([...byClass.values()].map((v) => [...v][0])).size).toBe(5);
+      expect(origin).toContain("gradient");
       const ribbon = await flow.locator(".ribbon").first().evaluate((el) => ({ stroke: getComputedStyle(el).stroke, fill: getComputedStyle(el).fill }));
       const text = await flow.evaluate((el) => getComputedStyle(el).color);
       expect(ribbon.stroke).toBe(text);
       expect(ribbon.fill).not.toBe(text);
+      // The bar form's source bar: the stored copy solid, the origin in the flow's origin pattern.
+      await page.setViewportSize({ width: 390, height: 844 });
+      const source = page.getByTestId("html-cache-source-bar");
+      await expect(source).toBeVisible();
+      const parts = await source.locator("[data-part]").evaluateAll(lookAll);
+      expect(parts.map((p) => p.cls)).toEqual(["part-1", "part-origin"]);
+      for (const p of parts) expect(p.adjust).toBe("none");
+      expect(parts[0].look).not.toBe(parts[1].look);
+      expect(parts[0].look).not.toContain("gradient");
+      expect(parts[1].look).toBe(origin);
     });
 
     test("focus on a filled item: the ring is the fill's text colour", async ({ page }) => {

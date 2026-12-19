@@ -77,6 +77,29 @@ export function formatShare(value: number | null | undefined, decimals: 0 | 1 = 
   return `${share.toFixed(decimals)}%`;
 }
 
+/**
+ * The shares of the parts of one whole, as formatShare gives them, rounded
+ * together so the whole percents sum to 100%: each part is rounded down and
+ * the points left go to the largest remainders (ties to the earlier part).
+ * A part below 1% still reads "under 1%" and one from 99.5% up "over 99%".
+ */
+export function formatShares(counts: readonly number[]): string[] {
+  const v = counts.map((n) => (Number.isFinite(n) && n > 0 ? n : 0));
+  const total = v.reduce((s, n) => s + n, 0);
+  if (total <= 0) return v.map(() => "—");
+  const exact = v.map((n) => (n / total) * 100);
+  const whole = exact.map((x) => Math.floor(x));
+  const left = 100 - whole.reduce((s, n) => s + n, 0);
+  const order = exact.map((x, i) => i).sort((a, b) => exact[b] - whole[b] - (exact[a] - whole[a]) || a - b);
+  for (const i of order.slice(0, left)) whole[i] += 1;
+  return v.map((n, i) => {
+    if (n === 0 || n === total) return formatShare(exact[i]);
+    if (exact[i] < 1) return "under 1%";
+    if (exact[i] >= 99.5) return "over 99%";
+    return `${whole[i]}%`;
+  });
+}
+
 /** Grouped thousands: 1,234,567. */
 export function formatCount(n: number | null | undefined): string {
   if (n === null || n === undefined || !Number.isFinite(n)) return "—";

@@ -148,7 +148,7 @@ test("at 1440 px the flow: four column heads, the four outcomes, where pages com
   for (const [node, cls] of [["served", "part-1"], ["miss", "part-2"], ["ineligible", "part-3"], ["uncached", "part-4"]]) {
     await expect(flow.locator(`.flow-mark[data-node="${node}"]`).first()).toHaveClass(new RegExp(`\\b${cls}\\b`));
   }
-  await expect(flow.locator('.flow-mark[data-node="origin"].part-neutral')).toHaveCount(1);
+  await expect(flow.locator('.flow-mark[data-node="origin"].part-origin')).toHaveCount(1);
   await expect(flow.locator('.flow-mark[data-node="rewrite"]')).toHaveCount(2);
   // No bars: the flow replaces them.
   await expect(page.getByTestId("html-cache-outcome-bar")).toHaveCount(0);
@@ -175,7 +175,7 @@ test("the timing table: the stored copy, then the three origin rows, never one m
     "Times include the module's rewrite on both paths. A stored copy saves the wait for the origin, not the rewrite.",
   );
   await expect(page.getByTestId("flow-stored-note")).toHaveText(
-    "12,877 of the pages fetched from the origin were stored for next time (a page is stored again when its copy expires).",
+    "12,877 pages were stored for next time (a page is stored again when its copy expires).",
   );
   await expect(page.getByTestId("html-cache-markdown-note")).toHaveText(
     "Not in these figures: 1 Markdown answer sent from the cache. It is sent as stored and is not rewritten.",
@@ -188,8 +188,13 @@ test("the timing table: the stored copy, then the three origin rows, never one m
 test("the flow as text: one line per part, then the timing rows", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await open(page);
+  // The image's description is the same text, also while "Read as text" is closed.
+  await expect(page.getByTestId("flow-text")).not.toHaveAttribute("open");
+  await expect(page.getByTestId("html-cache-flow")).toHaveAccessibleDescription(
+    /^69,209 HTML pages answered since 2026-09-21 \d\d:\d\d \(.+\)\. Served from the cache: 26,552 pages \(38%\)\. .+ Not looked up: 44% under 10 ms, 64% under 100 ms\.$/,
+  );
   await page.getByTestId("flow-text").getByText("Read as text").click();
-  await expect(page.locator("#html-cache-flow-text li")).toHaveText([
+  await expect(page.getByTestId("flow-text-lines").locator("li")).toHaveText([
     /^69,209 HTML pages answered since 2026-09-21 \d\d:\d\d \(.+\)\.$/,
     "Served from the cache: 26,552 pages (38%). The stored copy of the origin's page, rewritten by the module.",
     "Looked up, not served: 18,558 pages (27%). No usable stored copy, or the lookup could not run. The origin answered.",
@@ -262,3 +267,60 @@ for (const width of [1280, 1024, 800, 390]) {
     await flowOrBars(page, `${width} px`);
   });
 }
+
+test("nine-digit counts at the switch width: the flow with every label clear", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page, 10_000);
+  const box = page.getByTestId("flow-pages");
+  const min = Number(await box.getAttribute("data-min-width"));
+  const margin = 1440 - (await box.evaluate((el) => el.clientWidth));
+  await page.setViewportSize({ width: min + margin, height: 900 });
+  await expect(box).toHaveAttribute("data-form", "flow");
+  await expect(page.getByTestId("html-cache-flow").locator('.flow-label[data-node="copy"] .flow-line').nth(1)).toHaveText("265,520,000");
+  expect(await flowOrBars(page, "nine digits at the switch")).toBe("flow");
+});
+
+for (const [scale, at] of [[1, "the switch width"], [100, "1440 px"]] as const) {
+  test(`with the reader's text spacing (WCAG 1.4.12) at ${at}: the heads grow their row and stay clear`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await open(page, scale);
+    await page.addStyleTag({
+      content: "* { line-height: 1.5 !important; letter-spacing: 0.12em !important; word-spacing: 0.16em !important; } p { margin-bottom: 2em !important; }",
+    });
+    const box = page.getByTestId("flow-pages");
+    if (at === "the switch width") {
+      const min = Number(await box.getAttribute("data-min-width"));
+      const margin = 1440 - (await box.evaluate((el) => el.clientWidth));
+      await page.setViewportSize({ width: min + margin, height: 900 });
+    }
+    await expect(box).toHaveAttribute("data-form", "flow");
+    // A head that wraps makes its row taller: no head reaches into the body under the row.
+    const heads = await page.getByTestId("html-cache-flow").evaluate((flow) => {
+      const body = flow.querySelector(".flow-body")!.getBoundingClientRect();
+      return [...flow.querySelectorAll(".flow-head")].map((h) => ({ text: h.textContent, lines: Math.round(h.getBoundingClientRect().height / parseFloat(getComputedStyle(h).lineHeight)), below: h.getBoundingClientRect().bottom - body.top }));
+    });
+    for (const h of heads) expect(h.below, `${h.text}`).toBeLessThanOrEqual(0.5);
+    if (at === "the switch width") {
+      // A head wraps here, and no head touches a mark or a label.
+      expect(Math.max(...heads.map((h) => h.lines))).toBeGreaterThan(1);
+      expect((await flowProblems(page)).filter((p) => p.startsWith("head "))).toEqual([]);
+    } else {
+      expect(await flowOrBars(page, `${at} with text spacing`)).toBe("flow");
+    }
+  });
+}
+
+test("on a wide screen the flow keeps to its widest and is centred", async ({ page }) => {
+  await page.setViewportSize({ width: 2560, height: 1200 });
+  await open(page);
+  const flow = page.getByTestId("html-cache-flow");
+  await expect(flow).toBeVisible();
+  const { box, drawn } = await page.getByTestId("flow-pages").evaluate((el) => ({
+    box: el.getBoundingClientRect().toJSON() as DOMRect,
+    drawn: el.querySelector('[data-testid="html-cache-flow"]')!.getBoundingClientRect().toJSON() as DOMRect,
+  }));
+  expect(box.width).toBeGreaterThan(1400);
+  expect(drawn.width).toBe(1400);
+  expect(Math.abs(drawn.left - box.left - (box.right - drawn.right))).toBeLessThanOrEqual(1);
+  expect(await flowProblems(page)).toEqual([]);
+});

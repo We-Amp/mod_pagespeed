@@ -15,7 +15,7 @@
  * for the origin. Markdown answers are sent as stored and are not in it.
  */
 
-import { formatCount, formatShare } from "./format";
+import { formatCount, formatShare, formatShares } from "./format";
 import { BAND_COUNT_MIN, BAND_SHARE_MIN, LATENCY_HISTOGRAMS as H, shareUnder, type LatencySamples, type LatencyShare } from "./html-cache-latency";
 import { OUTCOME_PARTS, outcomeParts, outcomeTotal, type OutcomeCounts, type OutcomeKey } from "./html-cache-outcomes";
 import type { FlowSpec } from "./flow-layout";
@@ -29,24 +29,44 @@ export const FLOW_TEXT = {
   stage: "Rewritten by the module, then compressed and sent",
   pages: (n: number) => `${formatCount(n)} pages`,
   rewriteNote: "Times include the module's rewrite on both paths. A stored copy saves the wait for the origin, not the rewrite.",
-  storedLine: (n: number) =>
-    `${formatCount(n)} of the pages fetched from the origin were stored for next time (a page is stored again when its copy expires).`,
+  storedLine: (n: number) => `${formatCount(n)} pages were stored for next time (a page is stored again when its copy expires).`,
   timingHeading: "Request in to rewritten page out",
   fromStored: "From the stored copy",
   fromOrigin: "From the origin",
   readAsText: "Read as text",
 } as const;
 
+/** From this count up a label puts the count on a line of its own, so nine digits fit the narrowest flow. */
+export const FLOW_LONG_COUNT = 100_000_000;
+
+/** A node's first label lines: "name: count", or the name and the count on two lines for a long count. */
+function countLines(name: string, n: number): string[] {
+  return n >= FLOW_LONG_COUNT ? [`${name}:`, formatCount(n)] : [`${name}: ${formatCount(n)}`];
+}
+
+/**
+ * The shares of the four outcomes and of the two sources, each set rounded
+ * together so its labels sum to 100%.
+ */
+export function flowShares(c: OutcomeCounts): { part: Map<OutcomeKey, string>; copy: string; origin: string } {
+  const parts = outcomeParts(c);
+  const shares = formatShares(parts.map((p) => p.count));
+  const served = parts.find((p) => p.key === "served")?.count ?? 0;
+  const [copy, origin] = formatShares([served, outcomeTotal(c) - served]);
+  return { part: new Map(parts.map((p, i) => [p.key, shares[i]])), copy, origin };
+}
+
 /** The flow of `c`: four outcomes, where the page comes from, and the one stage every page goes through. */
 export function htmlFlowSpec(c: OutcomeCounts): FlowSpec {
   const parts = outcomeParts(c);
   const total = outcomeTotal(c);
   const count = (k: OutcomeKey) => parts.find((p) => p.key === k)?.count ?? 0;
-  const pct = (n: number) => formatShare(total > 0 ? (n / total) * 100 : null);
+  const shares = flowShares(c);
+  const pct = (k: OutcomeKey) => shares.part.get(k) ?? "—";
   const served = count("served");
   const fromOrigin = total - served;
   const [h0, h1, h2, h3] = FLOW_TEXT.heads;
-  const title = (name: string, n: number) => `${name}: ${formatCount(n)} pages (${pct(n)})`;
+  const title = (name: string, n: number, share: string) => `${name}: ${formatCount(n)} pages (${share})`;
   return {
     streams: parts.map((p) => ({ key: p.key, value: p.count })),
     cols: [
@@ -57,24 +77,24 @@ export function htmlFlowSpec(c: OutcomeCounts): FlowSpec {
     ],
     nodes: [
       { id: "all", col: 0, lines: [formatCount(total)] },
-      ...parts.map((p) => ({ id: p.key, col: 1, lines: [p.label, `${formatCount(p.count)} · ${pct(p.count)}`] })),
-      { id: "copy", col: 2, lines: [`${FLOW_TEXT.storedCopy}: ${formatCount(served)}`, "of the origin's page;", "the origin is not asked"] },
-      { id: "origin", col: 2, lines: [`${FLOW_TEXT.origin}: ${formatCount(fromOrigin)}`] },
+      ...parts.map((p) => ({ id: p.key, col: 1, lines: [p.label, `${formatCount(p.count)} · ${pct(p.key)}`] })),
+      { id: "copy", col: 2, lines: [...countLines(FLOW_TEXT.storedCopy, served), "of the origin's page;", "the origin is not asked"] },
+      { id: "origin", col: 2, lines: countLines(FLOW_TEXT.origin, fromOrigin) },
       { id: "rewrite", col: 3, lines: ["Rewritten by the module,", "then compressed and sent", FLOW_TEXT.pages(total)] },
     ],
     links: [
-      ...parts.map((p) => ({ from: "all", to: p.key, streams: [p.key], cls: p.cls, title: title(p.label, p.count) })),
-      { from: "served", to: "copy", streams: ["served"], cls: "part-1", title: title(FLOW_TEXT.storedCopy, served) },
+      ...parts.map((p) => ({ from: "all", to: p.key, streams: [p.key], cls: p.cls, title: title(p.label, p.count, pct(p.key)) })),
+      { from: "served", to: "copy", streams: ["served"], cls: "part-1", title: title(FLOW_TEXT.storedCopy, served, shares.copy) },
       ...parts
         .filter((p) => p.key !== "served")
-        .map((p) => ({ from: p.key, to: "origin", streams: [p.key], cls: p.cls, title: title(`${p.label}, from the origin`, p.count) })),
-      { from: "copy", to: "rewrite", streams: ["served"], cls: "part-1", title: title(FLOW_TEXT.storedCopy, served) },
+        .map((p) => ({ from: p.key, to: "origin", streams: [p.key], cls: p.cls, title: title(`${p.label}, from the origin`, p.count, pct(p.key)) })),
+      { from: "copy", to: "rewrite", streams: ["served"], cls: "part-1", title: title(FLOW_TEXT.storedCopy, served, shares.copy) },
       {
         from: "origin",
         to: "rewrite",
         streams: ["miss", "ineligible", "uncached"],
-        cls: "part-neutral",
-        title: title(FLOW_TEXT.origin, fromOrigin),
+        cls: "part-origin",
+        title: title(FLOW_TEXT.origin, fromOrigin, shares.origin),
       },
     ],
   };
@@ -85,7 +105,7 @@ export function pageSourceParts(c: OutcomeCounts): { key: string; label: string;
   const served = c.servedAgent + c.servedOther;
   return [
     { key: "copy", label: FLOW_TEXT.storedCopy, note: FLOW_TEXT.storedCopyNote, count: served, cls: "part-1" },
-    { key: "origin", label: FLOW_TEXT.origin, note: null, count: outcomeTotal(c) - served, cls: "part-neutral" },
+    { key: "origin", label: FLOW_TEXT.origin, note: null, count: outcomeTotal(c) - served, cls: "part-origin" },
   ];
 }
 
@@ -136,7 +156,7 @@ export function flowTextLines(c: OutcomeCounts, samples: LatencySamples, window:
   const total = outcomeTotal(c);
   const parts = outcomeParts(c);
   const served = c.servedAgent + c.servedOther;
-  const pct = (n: number) => formatShare(total > 0 ? (n / total) * 100 : null);
+  const shares = flowShares(c);
   const rows = timingRows(samples);
   const times = (r: TimingRow) =>
     r.pages < BAND_COUNT_MIN
@@ -147,7 +167,7 @@ export function flowTextLines(c: OutcomeCounts, samples: LatencySamples, window:
   const origin = rows.filter((r) => r.fromOrigin);
   return [
     `${formatCount(total)} HTML pages answered ${window}.`,
-    ...parts.map((p) => `${p.label}: ${FLOW_TEXT.pages(p.count)} (${pct(p.count)}). ${p.legend}`),
+    ...parts.map((p) => `${p.label}: ${FLOW_TEXT.pages(p.count)} (${shares.part.get(p.key) ?? "—"}). ${p.legend}`),
     `Page comes from the stored copy of the origin's page: ${formatCount(served)}; the origin is not asked. From the origin: ${formatCount(total - served)}.`,
     `${FLOW_TEXT.stage}: ${FLOW_TEXT.pages(total)}.`,
     `${FLOW_TEXT.timingHeading}. ${FLOW_TEXT.fromStored}: ${times(rows[0])}.`,

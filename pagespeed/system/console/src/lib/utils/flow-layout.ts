@@ -30,8 +30,6 @@ export const FLOW_LINE = 17;
 export const FLOW_PAD = 4;
 /** Space between two nodes of a column, in px. */
 export const FLOW_NODE_GAP = 14;
-/** The row of column heads, in px. */
-export const FLOW_HEAD = 30;
 
 export interface FlowColumn {
   head: string;
@@ -109,6 +107,7 @@ export interface FlowHead {
 
 export interface FlowLayout {
   width: number;
+  /** The height of the body under the column heads; the heads take the room their text needs. */
   height: number;
   heads: FlowHead[];
   marks: FlowMark[];
@@ -188,7 +187,7 @@ export function flowLayout(spec: FlowSpec, width: number): FlowLayout {
   const colH = columns.map((ps) => ps.reduce((s, p) => s + p.h, 0) + FLOW_NODE_GAP * Math.max(0, ps.length - 1));
   const body = Math.max(0, ...colH);
   columns.forEach((ps, ci) => {
-    let y = FLOW_HEAD + (body - colH[ci]) / 2;
+    let y = (body - colH[ci]) / 2;
     for (const p of ps) {
       p.y = y;
       y += p.h + FLOW_NODE_GAP;
@@ -261,5 +260,5 @@ export function flowLayout(spec: FlowSpec, width: number): FlowLayout {
   }
 
   const heads = spec.cols.map((c) => ({ text: c.head, x: c.x * width, w: c.w * width }));
-  return { width, height: FLOW_HEAD + body + 2, heads, marks, ribbons, labels };
+  return { width, height: body + 2, heads, marks, ribbons, labels };
 }
