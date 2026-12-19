@@ -903,6 +903,27 @@
   }
 
   @media (max-width: 640px) {
+    /* A phone card: the feature's name, line and sentence stack; a cell's note goes under its value. */
+    .answered-table tbody th[scope="row"],
+    .answered-table .group-head th {
+      display: block;
+      max-width: none;
+    }
+
+    .answered-table tbody tr.group-head:nth-child(n) {
+      border: none;
+      background: none;
+      margin-bottom: 0;
+    }
+
+    .answered-table td {
+      flex-wrap: wrap;
+    }
+
+    .answered-table td .row-note {
+      flex-basis: 100%;
+    }
+
     .row-sentence {
       position: static;
       width: auto;
