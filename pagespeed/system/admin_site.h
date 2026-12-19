@@ -330,7 +330,9 @@ class AdminSite {
 
   // Print histograms showing the dynamics of server activity as JSON. With
   // names=<comma-separated names> only those histograms are printed (unknown
-  // names are skipped; an empty value prints none).
+  // names are skipped; an empty value prints none).  A names parameter
+  // without a value, or given more than once (names=a&names=b), is ignored
+  // and every histogram is printed.
   void PrintHistograms(AdminSource source, const QueryParams& query_params,
                        AsyncFetch* fetch, Statistics* stats);
 
@@ -351,12 +353,12 @@ class AdminSite {
   //     otherwise (an alias, a wildcard name, a default server, a host not
   //     listed, a target with no host, or `system_caches` null when the
   //     name is not on `cache_path`).
-  void PurgeHandler(StringPiece url, SystemCachePath* cache_path,
-                    AsyncFetch* fetch, SystemCaches* system_caches = nullptr) {
   //
   // Only the global console passes `system_caches`.  The PURGE method and a
   // per-host console pass null, so their answer says "this" or "unknown"
   // and never tells whether a host is a server on another cache path.
+  void PurgeHandler(StringPiece url, SystemCachePath* cache_path,
+                    AsyncFetch* fetch, SystemCaches* system_caches = nullptr) {
     Purge(url, cache_path, fetch, true /* allow_eviction */, system_caches);
   }
 
