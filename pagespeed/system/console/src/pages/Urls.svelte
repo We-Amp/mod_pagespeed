@@ -149,15 +149,16 @@
   let pageCount = $derived(
     urlsData && Array.isArray(urlsData.urls) ? urlsData.urls.length : 0,
   );
-  // The window spans the rows actually shown: entries the row builder drops
-  // as garbage do not count toward it.
-  let win = $derived(pageWindow(urlsData ?? undefined, offset, rows.length));
+  // The rows this page shows before the filter box: under a host filter only
+  // that host's, and never an entry the row builder drops as garbage.
+  let shownRows = $derived(buildUrlRows(urlsData ?? undefined, cooldowns, "", DEFAULT_URL_SORT, lensHost));
+  let shownCount = $derived(shownRows.length);
+  // The window spans the rows shown on this page of the index.
+  let win = $derived(pageWindow(urlsData ?? undefined, offset, shownCount));
   // Columns that would say nothing are left out: Host under a host filter
   // (every row is that host), On hold when no row on the page is on hold.
   let showHost = $derived(lensHost === null);
-  let showOnHold = $derived(
-    buildUrlRows(urlsData ?? undefined, cooldowns, "", DEFAULT_URL_SORT, lensHost).some((row) => row.cooldown !== null),
-  );
+  let showOnHold = $derived(shownRows.some((row) => row.cooldown !== null));
 
   // The count, read out once the filter box is quiet (never on a refresh).
   let countStatus = $state("");
@@ -284,6 +285,22 @@
           The optimizer records URLs here as it optimizes them.
         </p>
       </div>
+    {:else if shownCount === 0}
+      <!-- Under a host filter, a page of the index can hold none of that host's URLs. -->
+      <div class="empty-state" data-testid="urls-none-shown">
+        <p class="empty-title">
+          {lensHost !== null ? `No URLs of ${lensHost} on this page of the index` : "No URLs to show on this page of the index"}
+        </p>
+        <p class="empty-detail">Paste the full URL in Look up any URL below.</p>
+      </div>
+      {#if offset > 0 || win.hasMore}
+        <div class="urls-toolbar">
+          <div class="pager control-group" data-testid="urls-pager">
+            <button class="btn btn-secondary" data-testid="urls-prev" disabled={offset === 0} onclick={() => goToPage(offset - URLS_PAGE_SIZE)}>Previous</button>
+            <button class="btn btn-secondary" data-testid="urls-next" disabled={!win.hasMore} onclick={() => goToPage(nextOffset)}>Next</button>
+          </div>
+        </div>
+      {/if}
     {:else}
       <!-- The table's toolbar: the filter with its count, and the pager. -->
       <div class="urls-toolbar" data-testid="urls-toolbar">
@@ -298,18 +315,18 @@
             bind:value={search}
             oninput={() => {
               remember();
-              announceCount(() => `${formatCount(rows.length)} of ${formatCount(pageCount)} URLs on this page`);
+              announceCount(() => `${formatCount(rows.length)} of ${formatCount(shownCount)} URLs on this page`);
             }}
           />
           {#if search.trim() !== ""}
-            <span class="field-text urls-count" data-testid="urls-count">{formatCount(rows.length)} of {formatCount(pageCount)}</span>
+            <span class="field-text urls-count" data-testid="urls-count">{formatCount(rows.length)} of {formatCount(shownCount)}</span>
           {/if}
           <span class="visually-hidden" role="status" data-testid="urls-count-status">{countStatus}</span>
         </div>
         {@render pager("top")}
       </div>
       <p class="note urls-filter-note" id="urls-filter-note" data-testid="urls-filter-note">
-        Filter and sort apply to the {formatCount(pageCount)} URLs on this page.
+        Filter and sort apply to the {formatCount(shownCount)} {shownCount === 1 ? "URL" : "URLs"} on this page.
       </p>
       <!-- The order in force, and the way back to the default one. -->
       <p class="note urls-order" data-testid="urls-order">

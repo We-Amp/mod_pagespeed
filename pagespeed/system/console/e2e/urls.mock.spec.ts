@@ -399,6 +399,22 @@ test("under a host filter the Host column is left out", async ({ page }) => {
   await expect(page.getByRole("columnheader", { name: "Host" })).toHaveCount(0);
 });
 
+test("under a host filter the counts are of that host's rows, and a page without any says so", async ({ page }) => {
+  // The answer here is not narrowed to the host: page 1 holds two rows of www.example.test only.
+  await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.URLS_TWO_PAGES));
+  await openConsole(page, "pagespeed_global_admin", "#/urls?lens=cdn.example.test");
+  await ready(page);
+  await expect(page.getByTestId("urls-none-shown")).toContainText("No URLs of cdn.example.test on this page of the index");
+  await expect(page.getByTestId("urls-table")).toHaveCount(0);
+  await expect(page.getByTestId("urls-filter-note")).toHaveCount(0);
+  await expect(page.getByTestId("urls-no-match")).toHaveCount(0);
+  await expect(page.getByText("0–0")).toHaveCount(0);
+  // The next page of the index is still reachable, and holds the host's row.
+  await page.getByTestId("urls-next").click();
+  await expect(page.getByTestId("urls-filter-note")).toHaveText("Filter and sort apply to the 1 URL on this page.");
+  await expect(page.getByTestId("urls-table").locator("tbody tr")).toHaveCount(1);
+});
+
 test("an optimizer without the URL index says so", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.UNSUPPORTED));
   await openConsole(page, "pagespeed_global_admin", "#/urls");
