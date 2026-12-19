@@ -95,7 +95,11 @@ export function heldSpanText(view: GraphsView | null, rangeMinutes: number, nowM
  * live statistics) is added when it lies inside the drawn span. When it falls
  * in the interval that ends at a decrease marker, both are the same restart:
  * the marker moves to the start's time, so every graph names one time. A
- * start already marked within one sampling interval otherwise is not added.
+ * start on a sample's time belongs to the interval that ends there. A start
+ * a little after a decrease marker, before the next sample and within a
+ * quarter of the interval that ends at the marker, is that marker's restart
+ * read from a slightly later clock and is not added; later than that, it is
+ * a second restart and gets its own marker.
  */
 export function restartTimes(
   timestamps: readonly number[],
@@ -105,6 +109,8 @@ export function restartTimes(
   const out: number[] = [];
   const startOk = processStartSec !== null && Number.isFinite(processStartSec);
   let startMarked = false;
+  // The sample indexes whose decrease is marked at the sample's own time.
+  const atSample: number[] = [];
   for (let i = 1; i < timestamps.length; i++) {
     const dropped = raw.some((s) => {
       const a = s[i - 1];
@@ -112,20 +118,25 @@ export function restartTimes(
       return a !== null && a !== undefined && b !== null && b !== undefined && b < a;
     });
     if (!dropped) continue;
-    if (startOk && timestamps[i - 1] < processStartSec && processStartSec <= timestamps[i]) {
+    if (startOk && !startMarked && timestamps[i - 1] <= processStartSec && processStartSec <= timestamps[i]) {
       out.push(processStartSec);
       startMarked = true;
     } else {
       out.push(timestamps[i]);
+      atSample.push(i);
     }
   }
   const n = timestamps.length;
   if (startOk && !startMarked && n >= 2) {
     const first = timestamps[0];
     const last = timestamps[n - 1];
-    const interval = (last - first) / (n - 1);
-    const near = out.some((t) => Math.abs(t - processStartSec) <= interval);
-    if (processStartSec > first && processStartSec <= last && !near) out.push(processStartSec);
+    const sameRestart = atSample.some(
+      (i) =>
+        timestamps[i] <= processStartSec &&
+        (i + 1 >= n || processStartSec < timestamps[i + 1]) &&
+        processStartSec - timestamps[i] <= (timestamps[i] - timestamps[i - 1]) / 4,
+    );
+    if (processStartSec > first && processStartSec <= last && !sameRestart) out.push(processStartSec);
   }
   return out.sort((a, b) => a - b);
 }

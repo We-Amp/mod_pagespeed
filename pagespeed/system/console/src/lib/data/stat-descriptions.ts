@@ -902,7 +902,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   font_service_input_resource_recent_uncacheable_miss:
     "Times a remembered uncacheable or load-shed font service result was ignored and the resource fetched again, typically because the request was user-facing.",
 
-  // The worker queue depths: this release never records a value for them.
+  // The worker queue depths: three of NOT_RECORDED_COUNTERS.
   "html-worker-queue-depth": NOT_RECORDED_DESCRIPTION,
   "rewrite-worker-queue-depth": NOT_RECORDED_DESCRIPTION,
   "low-priority-worked-queue-depth": NOT_RECORDED_DESCRIPTION,

@@ -135,8 +135,13 @@ describe("restartTimes", () => {
     expect(restartTimes(ts, [[1, 2, 3, 4, 5]], 250)).toEqual([250]);
     // A decrease marks the sample after the start: one restart, at the start's time.
     expect(restartTimes(ts, [[10, 20, 5, 9, 12]], 280)).toEqual([280]);
-    // A decrease within one interval of it, but not the one ending there, already marks it.
+    // A start just after the sample that shows its decrease is that restart.
     expect(restartTimes(ts, [[10, 20, 5, 9, 12]], 310)).toEqual([300]);
+    // Half an interval after a marked restart, before counters grew enough to
+    // fall: a second restart, with its own marker.
+    expect(restartTimes(ts, [[10, 20, 5, 7, 9]], 350)).toEqual([300, 350]);
+    // A start on the previous sample's time is the restart that sample's interval ends in.
+    expect(restartTimes(ts, [[10, 20, 5, 9, 12]], 200)).toEqual([200]);
     // Before the span or after it: no marker.
     expect(restartTimes(ts, [[1, 2, 3, 4, 5]], 50)).toEqual([]);
     expect(restartTimes(ts, [[1, 2, 3, 4, 5]], 900)).toEqual([]);
@@ -149,5 +154,7 @@ describe("restartTimes", () => {
     expect(restartTimes(mixed, [counter], 700)).toEqual([700]);
     // A graph whose counter stayed put names the same time.
     expect(restartTimes(mixed, [[0, 0, 0, 0, 0, 0, 0]], 700)).toEqual([700]);
+    // A start on a log sample's time: one marker, not two.
+    expect(restartTimes(mixed, [counter], 600)).toEqual([600]);
   });
 });
