@@ -395,7 +395,11 @@ describe("the console's vocabulary", () => {
   it("keeps the module's two figures and the optimizer's own count apart, and each chart under its figure's name", () => {
     expect(new Set([TERMS.rewriteTimeSavings, TERMS.savedByModule, TERMS.savedByOptimizerCache, TERMS.countedByOptimizer]).size).toBe(4);
     const titles = CURATED_CHARTS.map((c) => c.title);
-    expect(titles.filter((t) => t === TERMS.rewriteTimeSavings)).toHaveLength(1);
+    // The module's chart is what it delivered, beside the optimizer's: never the rewrite-time count.
+    expect(titles.filter((t) => t === TERMS.rewriteTimeSavings)).toHaveLength(0);
+    expect(titles.filter((t) => t === TERMS.savedByModule)).toHaveLength(1);
+    // A cache is graphed as what it found, under its feature's name, never as a pooled hit rate.
+    expect(titles.filter((t) => /HTTP cache hit rate|Memory cache hit rate/i.test(t))).toEqual([]);
     expect(titles.filter((t) => t === TERMS.countedByOptimizer)).toHaveLength(1);
     expect(titles.filter((t) => t === TERMS.servedOptimized)).toHaveLength(1);
     expect(new Set(titles).size).toBe(titles.length);

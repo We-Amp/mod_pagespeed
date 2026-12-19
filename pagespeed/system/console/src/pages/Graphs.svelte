@@ -72,7 +72,6 @@
     curatedCharts,
     curatedFocus,
     curatedFromLog,
-    liveSavingsFamilies,
     curatedSample,
     keepFocus,
     mergeCurated,
@@ -125,8 +124,6 @@
   /** The last history read failed (not "absent"): the charts draw only the live samples. */
   let logFailure = $state.raw<unknown>(null);
   let logFailureRaw = $derived(logFailure === null ? null : describeLoadError(logFailure, "").raw);
-  /** The savings families the latest live sample reports (the history sums the same ones). */
-  let liveFamilies = $state<Set<string> | undefined>(undefined);
 
   // Fetch bookkeeping, deliberately not reactive: the read budget must not
   // depend on renders.
@@ -183,7 +180,6 @@
     // change of host never draws it under the new one.
     const sampleHost = activeLensHost(scope, lens) ?? siteHost;
     pushSample(liveSeries, CURATED_GROUP, at, curatedSample(variablesOf(stats), daemon, sampleHost), LIVE_POLL_SECONDS);
-    liveFamilies = liveSavingsFamilies(variablesOf(stats));
     const started = variablesOf(stats).process_start_ms;
     processStartSec = started !== undefined && started > 0 ? started / 1000 : null;
     curatedFocus.record(at, sampleHost);
@@ -361,10 +357,15 @@
     const sampled = graphs.data;
     if (showAll || sampled === undefined || sampled === null) return null;
     const sinceSec = sampled - rangeMinutesOf(timeRange) * 60;
-    const merged = mergeCurated(curatedFromLog(logView, liveFamilies), liveSeries.get(CURATED_GROUP), sinceSec);
+    const merged = mergeCurated(curatedFromLog(logView), liveSeries.get(CURATED_GROUP), sinceSec);
     const charts = curatedCharts(merged.timestamps, keepFocus(merged.timestamps, merged.raw, curatedFocus, focusHost));
     // The module's counters restart with the web server; the optimizer's charts are not the web server's.
-    const markers = restartTimes(merged.timestamps, [merged.raw.requests, merged.raw.hit_total, merged.raw.fetch_failures], processStartSec);
+    const r = merged.raw;
+    const markers = restartTimes(
+      merged.timestamps,
+      [r.requests, r.hit_total, r.reuse_total, r.http_total, r.shm_total, r.delivered_original, r.fetch_failures],
+      processStartSec,
+    );
     return { shown: charts.filter((c) => c.hasData), hidden: charts.filter((c) => !c.hasData), markers };
   });
 
@@ -542,6 +543,10 @@
     {#if curated !== null}
       <section class="curated" aria-labelledby="curated-heading">
         <h2 id="curated-heading" class="section-title">Key graphs</h2>
+        <p class="note graphs-legend" data-testid="graphs-legend">
+          <span class="legend-key legend-average" aria-hidden="true"></span> Dashed line: average over the range.
+          <span class="legend-key legend-restart" aria-hidden="true"></span> Dotted line: web server restart: counters start again, the line breaks.
+        </p>
         {#if curated.shown.length > 0}
           <div class="charts">
             {#each curated.shown as chart (chart.id)}
@@ -574,6 +579,8 @@
                     unit={curatedAxisUnit(chart.unit)}
                     scale={share ? "percent" : "zero"}
                     markers={chart.source === "module" ? curated.markers : []}
+                    reference={chart.average === null ? null : { value: chart.average, label: `average ${format(chart.average)}` }}
+                    latestDot
                     tickValues={chart.unit === "bytes-per-second" ? bytesRateTicks : undefined}
                   />
                 {/if}
@@ -746,6 +753,21 @@
     -webkit-line-clamp: 2;
     line-clamp: 2;
     overflow: hidden;
+  }
+  .legend-key {
+    display: inline-block;
+    width: 1.5em;
+    vertical-align: middle;
+    margin-left: var(--ps-space-xs);
+  }
+  .legend-average {
+    border-top: 2px dashed var(--ps-chart-ref);
+  }
+  .legend-restart {
+    width: 0;
+    height: 1em;
+    border-left: 1px dotted var(--ps-text-secondary);
+    margin: 0 var(--ps-space-xs);
   }
   .chart-collecting {
     margin: var(--ps-space-md) 0;

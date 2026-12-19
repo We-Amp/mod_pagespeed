@@ -410,7 +410,8 @@ test.describe("wide windows", () => {
       await pageReady(page);
       const lens = await box(page.getByTestId("host-lens"));
       const cards = page.locator("main .curated .charts > .card");
-      await expect(cards.first().locator(".ts-chart .u-over")).toHaveCount(1);
+      // A graph is drawn from its third sample on; live-only figures take a few polls.
+      await expect(page.locator("main .curated .ts-chart .u-over").first()).toBeVisible({ timeout: 25_000 });
       const right = Math.max(...(await cards.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().right))));
       expect(Math.abs(right - lens.right), `charts end at ${right}, the Host selector at ${lens.right}`).toBeLessThanOrEqual(1);
       await expect

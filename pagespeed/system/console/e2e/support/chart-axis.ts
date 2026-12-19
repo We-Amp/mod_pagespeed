@@ -51,3 +51,17 @@ export async function restartMarkers(chart: Locator): Promise<number> {
   await expect(container).toHaveAttribute("data-markers", /\d/, { timeout: 15_000 });
   return Number(await container.getAttribute("data-markers"));
 }
+
+/** What a drawn chart shows over its series: the reference line's label, restarts, the newest value's figure. */
+export async function chartDrawing(
+  chart: Locator,
+): Promise<{ reference: string; markers: number; gapAtRestart: boolean; latestDot: string }> {
+  const container = chart.locator(".ts-chart");
+  await expect(container).toHaveAttribute("data-markers", /\d/, { timeout: 15_000 });
+  return container.evaluate((el: HTMLElement) => ({
+    reference: el.dataset.reference ?? "",
+    markers: Number(el.dataset.markers ?? "0"),
+    gapAtRestart: el.dataset.gapAtRestart === "true",
+    latestDot: el.dataset.latestDot ?? "",
+  }));
+}

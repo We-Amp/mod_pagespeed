@@ -22,15 +22,23 @@ import { parseHash } from "./hash-route";
 import { hostRow, hostSavingsView } from "./host-savings";
 import { LIVE_SERIES_CAPACITY, type LiveSeriesView } from "./live-series";
 import { mergeSeries, outsideLiveRuns, sliceSince } from "./merge-series";
-import { daemonSavedRaw, moduleSavedRaw, MODULE_SAVINGS_FAMILIES, optimizedCopyHitRate } from "./savings";
+import { DELIVERED_FAMILIES } from "./delivered";
+import { daemonSavedRaw, MODULE_SAVINGS_FAMILIES, optimizedCopyHitRate } from "./savings";
 
 export const CURATED_GROUP = "curated";
 export const CURATED_SERIES = [
   "requests",
-  "module_saved",
+  "delivered_original",
+  "delivered_sent",
   "optimizer_saved",
   "hit_served",
   "hit_total",
+  "reuse_hits",
+  "reuse_total",
+  "http_hits",
+  "http_total",
+  "shm_hits",
+  "shm_total",
   "fetch_failures",
   "queue",
 ] as const;
@@ -45,11 +53,17 @@ export interface CuratedChartSpec {
   source: "module" | "optimizer";
 }
 
+// The module's own delivered bytes (sizes sent against the originals, counted
+// on every response), not the rewrite-time count: a figure per response sent
+// belongs beside the optimizer's, which is counted per response too.
 export const CURATED_CHARTS: readonly CuratedChartSpec[] = [
   { id: "requests", title: "Lookups in the optimizer's cache", unit: "per-second", source: "module" },
-  { id: "module_saved", title: TERMS.rewriteTimeSavings, unit: "bytes-per-second", source: "module" },
+  { id: "module_delivered", title: TERMS.savedByModule, unit: "bytes-per-second", source: "module" },
   { id: "optimizer_saved", title: TERMS.countedByOptimizer, unit: "bytes-per-second", source: "optimizer" },
   { id: "hit_rate", title: TERMS.servedOptimized, unit: "percent", source: "module" },
+  { id: "reused", title: TERMS.rewriteResultsReused, unit: "percent", source: "module" },
+  { id: "http_fresh", title: TERMS.rewrittenFilesFoundFresh, unit: "percent", source: "module" },
+  { id: "shm_found", title: TERMS.rewriteCacheShmFound, unit: "percent", source: "module" },
   { id: "fetch_failures", title: UNUSABLE_RESOURCES, unit: "per-second", source: "module" },
   { id: "queue", title: "Optimizer jobs in progress", unit: "count", source: "optimizer" },
 ];
@@ -60,6 +74,8 @@ export interface CuratedChart extends CuratedChartSpec {
   hasData: boolean;
   /** A share chart whose newest interval really had no requests (both counters read, neither moved). */
   noRequests: boolean;
+  /** The figure over the whole drawn range (summed deltas, never a mean of the intervals); null when none. */
+  average: number | null;
 }
 
 /** True when the newest interval had no requests: both samples read, the total unchanged. A reset or a missing sample is not that. */
@@ -79,6 +95,16 @@ export interface CuratedHistory {
 
 const CLASS_FALLTHROUGHS = ["ipro_daemon_fallthrough_css", "ipro_daemon_fallthrough_js", "ipro_daemon_fallthrough_image"] as const;
 
+/** The module's delivered sizes: CSS, JavaScript and images this server optimized itself. */
+const MODULE_DELIVERED = DELIVERED_FAMILIES.find((f) => f.key === "module")?.types ?? [];
+
+/** The cache counters behind the three cache share charts: found over looked up. */
+const CACHE_PAIRS = [
+  { hit: "reuse_hits", total: "reuse_total", hits: "rewrite_cached_output_hits", misses: "rewrite_cached_output_misses" },
+  { hit: "http_hits", total: "http_total", hits: "cache_hits", misses: "cache_misses" },
+  { hit: "shm_hits", total: "shm_total", hits: "shm_cache_hits", misses: "shm_cache_misses" },
+] as const;
+
 /**
  * Every counter curatedFromLog reads, asked of the statistics log by name.
  * The log's default reply is a fixed set of graph counters that leaves out
@@ -94,7 +120,8 @@ export const CURATED_LOG_VARIABLES: readonly string[] = [
   "ipro_daemon_fallthrough",
   ...CLASS_FALLTHROUGHS,
   "num_resource_fetch_failures",
-  ...MODULE_SAVINGS_FAMILIES.map((f) => f.savedCounter),
+  ...MODULE_DELIVERED.flatMap((t) => [t.original, t.optimized]),
+  ...CACHE_PAIRS.flatMap((p) => [p.hits, p.misses]),
 ];
 
 /**
@@ -162,7 +189,16 @@ export function curatedSample(
   const fallthrough = v("ipro_daemon_fallthrough");
   const requests =
     served !== null && fallthrough !== null ? served + servedOriginal + fallthrough : null;
-  const moduleSaved = vars === null ? null : moduleSavedRaw(vars);
+  // A sum is a gap when any of its counters is missing, never a partial sum.
+  const sum = (names: readonly string[]): number | null => {
+    let total = 0;
+    for (const name of names) {
+      const x = v(name);
+      if (x === null) return null;
+      total += x;
+    }
+    return total;
+  };
   const hit = vars !== null && served !== null && fallthrough !== null ? optimizedCopyHitRate(vars) : null;
   let optimizerSaved: number | null = null;
   if (daemon !== null) {
@@ -174,12 +210,15 @@ export function curatedSample(
     }
   }
   const queue = daemon === null ? null : (num(daemon, "thread_pool.inflight") ?? null);
+  const cache = CACHE_PAIRS.flatMap((p) => [v(p.hits), sum([p.hits, p.misses])]);
   return [
     requests,
-    moduleSaved,
+    sum(MODULE_DELIVERED.map((t) => t.original)),
+    sum(MODULE_DELIVERED.map((t) => t.optimized)),
     optimizerSaved,
     hit === null ? null : hit.served,
     hit === null ? null : hit.total,
+    ...cache,
     v("num_resource_fetch_failures"),
     queue,
   ];
@@ -203,30 +242,83 @@ export function intervalPercent(served: readonly Sample[], total: readonly Sampl
   return out;
 }
 
-/** The six charts from raw series sharing `timestamps` (epoch seconds), in CURATED_CHARTS order. */
+/**
+ * The ratio of summed deltas over a range: the rise of `num` over the rise
+ * of `den`, each summed over the intervals where every given counter rose or
+ * stayed (an interval with a reset, a decrease, or a gap is left out on both
+ * sides). `sub` is taken off the numerator's rise (sent from original). This
+ * is "all hits over all lookups", never the mean of the per-interval
+ * figures, so a quiet interval weighs as little as it counted. Null when
+ * the denominator did not rise.
+ */
+export function ratioOfSummedDeltas(
+  num: readonly Sample[],
+  den: readonly Sample[],
+  sub: readonly Sample[] | null = null,
+): number | null {
+  let top = 0;
+  let bottom = 0;
+  const n = Math.min(num.length, den.length, sub === null ? Infinity : sub.length);
+  for (let i = 1; i < n; i++) {
+    const parts = [num, den, ...(sub === null ? [] : [sub])].map((s) => [s[i - 1], s[i]] as const);
+    if (parts.some(([a, b]) => a === null || b === null || !Number.isFinite(a) || !Number.isFinite(b) || b < a)) continue;
+    const d = parts.map(([a, b]) => (b as number) - (a as number));
+    top += d[0] - (sub === null ? 0 : d[2]);
+    bottom += d[1];
+  }
+  return bottom > 0 ? top / bottom : null;
+}
+
+/** The byte rate saved per interval: originals' rise minus sent bytes' rise, per second; a reset in either is a gap. */
+export function savedRatePerSecond(timestamps: readonly number[], original: readonly Sample[], sent: readonly Sample[]): Sample[] {
+  const n = Math.min(timestamps.length, original.length, sent.length);
+  const out: Sample[] = new Array(n).fill(null);
+  for (let i = 1; i < n; i++) {
+    const [o0, o1, s0, s1] = [original[i - 1], original[i], sent[i - 1], sent[i]];
+    const dt = timestamps[i] - timestamps[i - 1];
+    if (o0 === null || o1 === null || s0 === null || s1 === null || dt <= 0 || o1 < o0 || s1 < s0) continue;
+    out[i] = (o1 - o0 - (s1 - s0)) / dt;
+  }
+  return out;
+}
+
+/** The key graphs from raw series sharing `timestamps` (epoch seconds), in CURATED_CHARTS order. */
 export function curatedCharts(timestamps: readonly number[], raw: Record<CuratedSeries, Sample[]>): CuratedChart[] {
-  const plotted: Record<string, Sample[]> = {
-    requests: toRatesPerSecond(timestamps, raw.requests),
-    module_saved: toRatesPerSecond(timestamps, raw.module_saved),
-    optimizer_saved: toRatesPerSecond(timestamps, raw.optimizer_saved),
-    hit_rate: intervalPercent(raw.hit_served, raw.hit_total),
-    fetch_failures: toRatesPerSecond(timestamps, raw.fetch_failures),
-    queue: raw.queue.slice(),
+  const ts = [...timestamps];
+  const share = (hit: readonly Sample[], total: readonly Sample[]) => {
+    const r = ratioOfSummedDeltas(hit, total);
+    return { series: intervalPercent(hit, total), average: r === null ? null : Math.min(100, Math.max(0, r * 100)) };
+  };
+  const rate = (series: readonly Sample[]) => ({ series: toRatesPerSecond(timestamps, series), average: ratioOfSummedDeltas(series, ts) });
+  const plotted: Record<string, { series: Sample[]; average: number | null }> = {
+    requests: rate(raw.requests),
+    module_delivered: {
+      series: savedRatePerSecond(timestamps, raw.delivered_original, raw.delivered_sent),
+      average: ratioOfSummedDeltas(raw.delivered_original, ts, raw.delivered_sent),
+    },
+    optimizer_saved: rate(raw.optimizer_saved),
+    hit_rate: share(raw.hit_served, raw.hit_total),
+    reused: share(raw.reuse_hits, raw.reuse_total),
+    http_fresh: share(raw.http_hits, raw.http_total),
+    shm_found: share(raw.shm_hits, raw.shm_total),
+    fetch_failures: rate(raw.fetch_failures),
+    queue: { series: raw.queue.slice(), average: null },
   };
   return CURATED_CHARTS.map((spec) => {
-    const series = plotted[spec.id];
+    const { series, average } = plotted[spec.id];
     return {
       ...spec,
       timestamps: [...timestamps],
       series,
       hasData: series.some((x) => x !== null && Number.isFinite(x)),
       noRequests: spec.id === "hit_rate" && lastIntervalIdle(raw.hit_served, raw.hit_total),
+      average,
     };
   });
 }
 
 /** The module's curated series rebuilt from the statistics log (the optimizer's are live only). */
-export function curatedFromLog(view: GraphsView | null, liveFamilies?: ReadonlySet<string>): CuratedHistory {
+export function curatedFromLog(view: GraphsView | null): CuratedHistory {
   if (view === null || view.kind !== "data") return { timestamps: [], series: blankSeries(0) };
   const timestamps = view.timestamps.map((t) => t / 1000);
   const byName = new Map(view.graphs.map((g) => [g.name, g.data]));
@@ -255,8 +347,13 @@ export function curatedFromLog(view: GraphsView | null, liveFamilies?: ReadonlyS
     const withOriginals = (x: number | null): number | null => (x === null ? null : x + originals);
     const all = sum(["ipro_daemon_served", "ipro_daemon_fallthrough"], i);
     series.requests[i] = withOriginals(all);
-    // A family the log does not carry at this sample is a gap, never zero.
-    series.module_saved[i] = moduleSavedAt((name) => at(name, i), liveFamilies);
+    // A type the log does not carry at this sample is a gap, never zero.
+    series.delivered_original[i] = sum(MODULE_DELIVERED.map((t) => t.original), i);
+    series.delivered_sent[i] = sum(MODULE_DELIVERED.map((t) => t.optimized), i);
+    for (const p of CACHE_PAIRS) {
+      series[p.hit][i] = at(p.hits, i);
+      series[p.total][i] = sum([p.hits, p.misses], i);
+    }
     const classes = sum(CLASS_FALLTHROUGHS, i);
     series.hit_served[i] = served;
     series.hit_total[i] = served === null ? null : withOriginals(classes !== null ? served + classes : all);

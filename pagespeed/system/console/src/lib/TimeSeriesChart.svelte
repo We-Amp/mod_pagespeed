@@ -43,11 +43,15 @@
     tickValues?: (splits: ReadonlyArray<number | null>) => string[];
     /** "zero": the value axis starts at 0; "percent": 0 to 100, or a floor that shows at least 10 points. */
     scale?: YScale;
-    /** Web server restarts inside the drawn span (epoch seconds): a dotted vertical line each. */
+    /** Web server restarts inside the drawn span (epoch seconds): a dotted vertical line each, named "restart". */
     markers?: readonly number[];
+    /** A dashed horizontal reference line, named on the line (e.g. "average 91.7%"). */
+    reference?: { value: number; label: string } | null;
+    /** Mark the newest value with a dot and its figure (formatted with `formatValue`). */
+    latestDot?: boolean;
   }
 
-  let { title, timestamps, series, height = 200, aspect, maxHeight, showLegend, formatValue, unit = "", tickValues, scale = "zero", markers = [] }: Props = $props();
+  let { title, timestamps, series, height = 200, aspect, maxHeight, showLegend, formatValue, unit = "", tickValues, scale = "zero", markers = [], reference = null, latestDot = false }: Props = $props();
   const uid = $props.id();
   const summaryId = `ts-chart-${uid}`;
 
@@ -193,7 +197,10 @@
             stroke: style.stroke,
             width: style.width,
             dash: style.dash.map((d) => d * ratio),
-            ...(style.fill === undefined ? {} : { fill: style.fill }),
+            // No area under a line whose axis does not start at zero: its height would mean nothing.
+            ...(style.fill === undefined
+              ? {}
+              : { fill: (u: uPlot) => ((u.scales.y.min ?? 0) > 0 ? "transparent" : (style.fill as string)) }),
             // Markers only where samples lie at least 14 px apart (as with
             // the former 2 px line): a lone sample shows, a dense tail does not.
             points: { space: 14 },
@@ -204,31 +211,92 @@
     };
   }
 
-  /** A dotted vertical line at each restart inside the drawn span. */
+  /** Text on the plot with a halo in the card's colour, so a line under it does not cross it. */
+  function haloText(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, colour: string, halo: string): void {
+    ctx.lineWidth = 3 * (uPlot.pxRatio || 1);
+    ctx.strokeStyle = halo;
+    ctx.setLineDash([]);
+    ctx.strokeText(text, x, y);
+    ctx.fillStyle = colour;
+    ctx.fillText(text, x, y);
+  }
+
+  /**
+   * Drawn over the series: a dotted vertical line named "restart" at each
+   * restart in the span, the dashed reference line named on the line, and
+   * the newest value as a dot with its figure.
+   */
   function drawMarkers(self: uPlot): void {
     const min = self.scales.x.min;
     const max = self.scales.x.max;
     let drawn = 0;
+    let gapsAtRestarts = true;
+    const colours = chartColours();
+    const halo = colours.forced ? systemColour("Canvas") : cssVar("--ps-surface", "Canvas");
+    const ctx = self.ctx;
+    const ratio = uPlot.pxRatio || 1;
+    const { left, top, width: w, height: h } = self.bbox;
+    ctx.save();
+    ctx.font = axisFont(cssVar("--ps-font-family", "sans-serif"), 11 * ratio);
     if (min !== undefined && max !== undefined) {
-      const ctx = self.ctx;
-      const ratio = uPlot.pxRatio || 1;
-      const { top, height: h } = self.bbox;
-      ctx.save();
-      ctx.strokeStyle = chartColours().text;
-      ctx.lineWidth = ratio;
-      ctx.setLineDash([2 * ratio, 3 * ratio]);
       for (const t of markers) {
         if (t < min || t > max) continue;
         const x = Math.round(self.valToPos(t, "x", true));
+        ctx.strokeStyle = colours.text;
+        ctx.lineWidth = ratio;
+        ctx.setLineDash([2 * ratio, 3 * ratio]);
         ctx.beginPath();
         ctx.moveTo(x, top);
         ctx.lineTo(x, top + h);
         ctx.stroke();
+        ctx.textAlign = "left";
+        ctx.textBaseline = "top";
+        haloText(ctx, "restart", x + 3 * ratio, top + 2 * ratio, colours.text, halo);
+        // The line breaks at a restart: no value is drawn across it.
+        const i = timestamps.indexOf(t);
+        if (i >= 0 && series[0]?.data[i] !== null && series[0]?.data[i] !== undefined) gapsAtRestarts = false;
         drawn++;
       }
-      ctx.restore();
     }
+    if (reference !== null && Number.isFinite(reference.value)) {
+      const y = Math.round(self.valToPos(reference.value, "y", true));
+      const refColour = colours.forced ? colours.text : cssVar("--ps-chart-ref", colours.text);
+      ctx.strokeStyle = refColour;
+      ctx.lineWidth = ratio;
+      ctx.setLineDash([6 * ratio, 4 * ratio]);
+      ctx.beginPath();
+      ctx.moveTo(left, y);
+      ctx.lineTo(left + w, y);
+      ctx.stroke();
+      ctx.textAlign = "left";
+      ctx.textBaseline = "bottom";
+      haloText(ctx, reference.label, left + 4 * ratio, y - 2 * ratio, refColour, halo);
+    }
+    container.dataset.reference = reference === null ? "" : reference.label;
+    if (latestDot && series.length > 0) {
+      const data = series[0].data;
+      let i = data.length - 1;
+      while (i >= 0 && (data[i] === null || !Number.isFinite(data[i] as number))) i--;
+      if (i >= 0) {
+        const v = data[i] as number;
+        const x = self.valToPos(timestamps[i], "x", true);
+        const y = self.valToPos(v, "y", true);
+        const stroke = colours.series[0];
+        ctx.setLineDash([]);
+        ctx.fillStyle = stroke;
+        ctx.beginPath();
+        ctx.arc(x, y, 3.5 * ratio, 0, 2 * Math.PI);
+        ctx.fill();
+        ctx.textAlign = "right";
+        ctx.textBaseline = "bottom";
+        const label = formatValue ? formatValue(v) : axisValue(v);
+        haloText(ctx, label, x - 5 * ratio, y - 4 * ratio, colours.text, halo);
+        container.dataset.latestDot = label;
+      }
+    }
+    ctx.restore();
     container.dataset.markers = String(drawn);
+    container.dataset.gapAtRestart = String(drawn > 0 && gapsAtRestarts);
   }
 
   function draw(): void {

@@ -2,7 +2,7 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { LABEL_INSET, restartMarkers, valueAxisFit, valueAxisMin } from "./support/chart-axis";
+import { LABEL_INSET, chartDrawing, restartMarkers, valueAxisFit, valueAxisMin } from "./support/chart-axis";
 import { mockAdmin, openConsole } from "./support/mock-admin";
 import * as F from "./support/fixtures";
 
@@ -496,7 +496,18 @@ test.describe("the default charts", () => {
         ipro_daemon_fallthrough_css: 10 + n,
         ipro_daemon_fallthrough_js: 0,
         ipro_daemon_fallthrough_image: 0,
-        css_filter_total_bytes_saved: 1000 + 500 * n,
+        css_served_original_bytes: 2000 + 1000 * n,
+        css_served_optimized_bytes: 1000 + 500 * n,
+        javascript_served_original_bytes: 0,
+        javascript_served_optimized_bytes: 0,
+        image_served_original_bytes: 0,
+        image_served_optimized_bytes: 0,
+        rewrite_cached_output_hits: 99 * n,
+        rewrite_cached_output_misses: n,
+        cache_hits: 3 * n,
+        cache_misses: n,
+        shm_cache_hits: 5 * n,
+        shm_cache_misses: 5 * n,
         num_resource_fetch_failures: n,
         num_flushes: 10 + n,
       },
@@ -505,7 +516,7 @@ test.describe("the default charts", () => {
     },
   });
 
-  test("six curated charts, drawn once they have data; the rest wait in one empty state", async ({ page }) => {
+  test("the key graphs, drawn once they have data; the rest wait in one empty state", async ({ page }) => {
     const mock = await mockAdmin(page, "pagespeed_admin", {
       ...F.allReplies(),
       stats_json: (n: number) => moving(n),
@@ -514,7 +525,7 @@ test.describe("the default charts", () => {
     await openConsole(page, "pagespeed_admin", "#/graphs");
     await expect(page.getByRole("heading", { level: 1, name: "Graphs" })).toBeVisible();
     await expect.poll(() => mock.calls("stats_json"), { timeout: 15_000 }).toBeGreaterThanOrEqual(2);
-    for (const id of ["requests", "module_saved", "optimizer_saved", "hit_rate", "fetch_failures", "queue"]) {
+    for (const id of ["requests", "module_delivered", "optimizer_saved", "hit_rate", "reused", "http_fresh", "shm_found", "fetch_failures", "queue"]) {
       await expect(page.getByTestId(`curated-${id}`)).toBeVisible();
     }
     await expect(page.getByTestId("curated-hit_rate").getByTestId("curated-latest")).toHaveText("90%");
@@ -559,38 +570,29 @@ test.describe("the default charts", () => {
     await expect(page.getByTestId("curated-fetch_failures").getByTestId("curated-latest")).toHaveText(/\/s$/);
   });
 
-  test("the savings history is read by name: no burst where the log meets the live poll", async ({ page }) => {
-    // The shape this guards against: the log's default reply carries the image family
-    // only, while the live sample carries all three. Read by name, the log
-    // has every family, and the seam is the real rate (here zero).
+  test("the delivered sizes are read by name: no burst where the log meets the live poll", async ({ page }) => {
+    // The log's default reply carries only some counters, while the live
+    // sample carries them all. Read by name, the log has every type, and the
+    // seam is the real rate (here zero).
     const titles: Array<string | null> = [];
     const logged: Record<string, number[]> = {
-      image_rewrite_total_bytes_saved: [30_000_000, 30_006_000],
-      javascript_total_bytes_saved: [40_000_000, 40_006_000],
-      css_filter_total_bytes_saved: [10_000_000, 10_000_000],
+      image_served_original_bytes: [30_000_000, 30_006_000],
+      image_served_optimized_bytes: [20_000_000, 20_006_000],
+      javascript_served_original_bytes: [40_000_000, 40_000_000],
+      javascript_served_optimized_bytes: [30_000_000, 30_000_000],
+      css_served_original_bytes: [10_000_000, 10_000_000],
+      css_served_optimized_bytes: [9_000_000, 9_000_000],
       ipro_daemon_served: [100, 100],
       ipro_daemon_fallthrough: [50, 50],
     };
+    const last = Object.fromEntries(Object.entries(logged).map(([n, v]) => [n, v[v.length - 1]]));
     await mockAdmin(page, "pagespeed_admin", {
       ...F.allReplies(),
-      stats_json: {
-        status: 200,
-        body: {
-          variables: {
-            image_rewrite_total_bytes_saved: 30_006_000,
-            javascript_total_bytes_saved: 40_006_000,
-            css_filter_total_bytes_saved: 10_000_000,
-            ipro_daemon_served: 100,
-            ipro_daemon_fallthrough: 50,
-          },
-          timestamp_ms: 1_790_000_000_000,
-          gauges: [],
-        },
-      },
+      stats_json: { status: 200, body: { variables: last, timestamp_ms: 1_790_000_000_000, gauges: [] } },
       graphs: (_n, { url }) => {
         const asked = url.searchParams.get("var_titles");
         titles.push(asked);
-        const names = asked === null ? ["image_rewrite_total_bytes_saved", "ipro_daemon_served", "ipro_daemon_fallthrough"] : asked.split(",");
+        const names = asked === null ? ["image_served_original_bytes", "ipro_daemon_served", "ipro_daemon_fallthrough"] : asked.split(",");
         const now = Date.now();
         return {
           status: 200,
@@ -602,14 +604,12 @@ test.describe("the default charts", () => {
       },
     });
     await openConsole(page, "pagespeed_admin", "#/graphs");
-    const chart = page.getByTestId("curated-module_saved");
+    const chart = page.getByTestId("curated-module_delivered");
     await expect(chart).toBeVisible();
     await page.getByRole("button", { name: "Auto-refresh · 5 s" }).click();
     // One live sample: "Latest" is the rate from the last logged sample to it.
     await expect(chart.getByTestId("curated-latest")).toHaveText(/^\d+(\.\d+)? B\/s$/);
-    expect(titles[0]).toContain("javascript_total_bytes_saved");
-    expect(titles[0]).toContain("css_filter_total_bytes_saved");
-    expect(titles[0]).toContain("image_rewrite_total_bytes_saved");
+    for (const name of Object.keys(logged)) expect(titles[0]).toContain(name);
   });
 
   test("a first visit starts on the range that holds the logged history, and says how much it holds", async ({ page }) => {
@@ -814,10 +814,11 @@ test.describe("the default charts", () => {
   ] as const) {
     test(`${name}: the module savings chart's value axis shows its numbers in full`, async ({ page }) => {
       await page.setViewportSize(viewport);
-      // About 10 KB of rewrite savings per second: KB/s labels.
+      // About 10 KB saved per second on delivery: KB/s labels.
       const fast = (n: number) => {
         const r = moving(n);
-        r.body.variables.css_filter_total_bytes_saved = 1000 + 50_000 * n;
+        r.body.variables.css_served_original_bytes = 2000 + 60_000 * n;
+        r.body.variables.css_served_optimized_bytes = 1000 + 10_000 * n;
         return r;
       };
       const mock = await mockAdmin(page, "pagespeed_admin", {
@@ -827,10 +828,10 @@ test.describe("the default charts", () => {
       });
       await openConsole(page, "pagespeed_admin", "#/graphs");
       await expect.poll(() => mock.calls("stats_json"), { timeout: 15_000 }).toBeGreaterThanOrEqual(2);
-      const fit = await valueAxisFit(page.getByTestId("curated-module_saved"));
+      const fit = await valueAxisFit(page.getByTestId("curated-module_delivered"));
       // The unit is printed once, above the axis; the labels are numbers.
       expect(fit.labels.every((s) => /^\d+(\.\d+)?$/.test(s))).toBe(true);
-      await expect(page.getByTestId("curated-module_saved").getByTestId("chart-unit")).toHaveText("KB/s");
+      await expect(page.getByTestId("curated-module_delivered").getByTestId("chart-unit")).toHaveText("KB/s");
       expect(fit.plotLeft).toBeGreaterThanOrEqual(Math.ceil(fit.widest));
       expect(fit.plotLeft).toBeGreaterThanOrEqual(fit.widest + LABEL_INSET);
     });
@@ -909,4 +910,35 @@ test("a rate graph starts at zero and marks a web server restart", async ({ page
   await expect(card.getByTestId("chart-unit")).toHaveText("per second");
   // The ranges reach a week and everything the log holds.
   await expect(page.getByLabel("Time range").locator("option")).toContainText(["Last 7 days", "All recorded"]);
+});
+
+test("a key graph draws its range average, breaks at a restart and marks the newest value", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    stats_json: { status: 200, body: { variables: { rewrite_cached_output_hits: 30, rewrite_cached_output_misses: 2 }, timestamp_ms: 1_790_000_000_000, gauges: [] } },
+    graphs: () => {
+      const now = Date.now();
+      const timestamps = [6, 5, 4, 3, 2, 1].map((m) => now - m * 10 * 60_000);
+      // 9 of 10, then 50 of 100 found; then the web server restarts.
+      return {
+        status: 200,
+        body: {
+          timestamps,
+          variables: { rewrite_cached_output_hits: [0, 9, 59, 5, 15, 25], rewrite_cached_output_misses: [0, 1, 51, 1, 1, 1] },
+        },
+      };
+    },
+  });
+  await openConsole(page, "pagespeed_admin", "#/graphs");
+  const card = page.getByTestId("curated-reused");
+  const drawing = await chartDrawing(card);
+  // All found over all looked up across the range, not the mean of the intervals.
+  expect(drawing.reference).toMatch(/^average \d+(\.\d)?%$/);
+  expect(drawing.markers).toBeGreaterThanOrEqual(1);
+  expect(drawing.gapAtRestart).toBe(true);
+  expect(drawing.latestDot).toMatch(/%$/);
+  await expect(page.getByTestId("graphs-legend")).toContainText("average over the range");
+  await expect(page.getByTestId("graphs-legend")).toContainText("web server restart: counters start again, the line breaks");
+  // No graph is titled as a pooled hit rate.
+  await expect(page.getByRole("heading", { name: /HTTP cache hit rate|Memory cache hit rate/ })).toHaveCount(0);
 });

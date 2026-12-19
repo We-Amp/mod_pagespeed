@@ -49,6 +49,10 @@ export const TERMS = {
   pagesServedFromCache: "Pages served from the cache",
   filesServedFromCache: "Files served from the cache",
   rewriteResultsReused: "Rewrite results reused",
+  /** The module's HTTP cache, read as a share of its lookups found and still fresh. */
+  rewrittenFilesFoundFresh: "Rewritten files and their inputs: found fresh",
+  /** The rewrite cache's shared-memory layer, read as a share of its lookups found. */
+  rewriteCacheShmFound: "Rewrite cache, shared memory: found",
   /** A request the HTML cache does not look up for (cookie, authentication, method and the like). */
   notEligible: "Not eligible",
   /** A page stored after the origin answered it. */
