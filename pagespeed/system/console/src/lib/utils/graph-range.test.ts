@@ -2,7 +2,16 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 import { describe, expect, it } from "vitest";
-import { defaultRangeMinutes, hasHistory, heldSpanText, historyCadenceText, nextLogOldest } from "./graph-range";
+import {
+  ALL_RECORDED,
+  defaultRangeMinutes,
+  hasHistory,
+  heldSpanText,
+  historyCadenceText,
+  nextLogOldest,
+  rangeMinutesOf,
+  restartTimes,
+} from "./graph-range";
 import type { GraphsView } from "./graphs-view";
 
 // A real statistics-log cadence: about 600 s between samples (gaps of 476-632 s).
@@ -23,7 +32,7 @@ describe("hasHistory", () => {
 
 describe("historyCadenceText", () => {
   it("states the log cadence from the real gaps", () => {
-    expect(historyCadenceText(data(timestamps))).toBe("History every 10 min");
+    expect(historyCadenceText(data(timestamps))).toBe("Logged history: one sample every 10 min");
   });
   it("says nothing without two points or without data", () => {
     expect(historyCadenceText(data([T0]))).toBeNull();
@@ -42,8 +51,11 @@ describe("defaultRangeMinutes", () => {
     // Seventy minutes held (a log after it started over): six hours, not fifteen minutes.
     expect(defaultRangeMinutes(data([now - 70 * 60_000, now - 10 * 60_000]), now)).toBe(360);
   });
+  it("a log older than a day: the week", () => {
+    expect(defaultRangeMinutes(data([now - 30 * 3_600_000, now - 60_000]), now)).toBe(10080);
+  });
   it("a log older than the widest range: the widest", () => {
-    expect(defaultRangeMinutes(data([now - 30 * 3_600_000, now - 60_000]), now)).toBe(1440);
+    expect(defaultRangeMinutes(data([now - 9 * 86_400_000, now - 60_000]), now)).toBe(10080);
   });
   it("no history: no default from the log", () => {
     expect(defaultRangeMinutes(data([T0]), now)).toBeNull();
@@ -90,5 +102,34 @@ describe("the held note never claims more than it read", () => {
     // A read reaching past the known oldest sample whose first sample is newer: the log started over.
     const restarted = data(tenMin(3, now));
     expect(nextLogOldest(oldest, restarted, now - 1440 * 60_000, false)).toBe(now - 20 * 60_000);
+  });
+});
+
+describe("rangeMinutesOf", () => {
+  it("reads a range value in minutes, and all recorded as unbounded", () => {
+    expect(rangeMinutesOf("10080")).toBe(10080);
+    expect(rangeMinutesOf(ALL_RECORDED)).toBe(Infinity);
+  });
+  it("says nothing about a held span when everything recorded is asked for", () => {
+    expect(heldSpanText(data(timestamps), Infinity, timestamps[6] + 60_000)).toBeNull();
+  });
+});
+
+describe("restartTimes", () => {
+  const ts = [100, 200, 300, 400, 500];
+  it("marks the sample after a counter went down, in any of the series", () => {
+    expect(restartTimes(ts, [[10, 20, 5, 9, 12]])).toEqual([300]);
+    expect(restartTimes(ts, [[10, 20, 30, 40, 50], [1, 2, 3, 0, 1]])).toEqual([400]);
+  });
+  it("does not read a gap as a restart", () => {
+    expect(restartTimes(ts, [[10, null, 5, 9, 12]])).toEqual([]);
+  });
+  it("adds the current process start inside the span, once", () => {
+    expect(restartTimes(ts, [[1, 2, 3, 4, 5]], 250)).toEqual([250]);
+    // A decrease within one interval of it already marks it.
+    expect(restartTimes(ts, [[10, 20, 5, 9, 12]], 280)).toEqual([300]);
+    // Before the span or after it: no marker.
+    expect(restartTimes(ts, [[1, 2, 3, 4, 5]], 50)).toEqual([]);
+    expect(restartTimes(ts, [[1, 2, 3, 4, 5]], 900)).toEqual([]);
   });
 });

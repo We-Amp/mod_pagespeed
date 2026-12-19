@@ -41,7 +41,16 @@
     seriesForDisplay,
     type Sample,
   } from "$lib/utils/graph-series";
-  import { defaultRangeMinutes, heldSpanText, historyCadenceText, nextLogOldest, RANGE_MINUTES } from "$lib/utils/graph-range";
+  import {
+    ALL_RECORDED,
+    defaultRangeMinutes,
+    heldSpanText,
+    historyCadenceText,
+    nextLogOldest,
+    RANGE_MINUTES,
+    rangeMinutesOf,
+    restartTimes,
+  } from "$lib/utils/graph-range";
   import { mergeSeries, sliceSince } from "$lib/utils/merge-series";
   import {
     graphsView,
@@ -128,7 +137,9 @@
   let cadenceText = $derived(historyCadenceText(logView));
   /** The log's oldest sample as far as the reads so far show (the first read is of the widest range). */
   let logOldest = $state<number | null>(null);
-  let heldText = $derived(updatedAt === null ? null : heldSpanText(logView, parseInt(timeRange, 10), updatedAt, logOldest));
+  let heldText = $derived(updatedAt === null ? null : heldSpanText(logView, rangeMinutesOf(timeRange), updatedAt, logOldest));
+  /** When the web server process that answered the statistics read started (epoch seconds); null when unknown. */
+  let processStartSec = $state<number | null>(null);
 
   const timeRangeOptions = [
     { label: "Last 5 minutes", value: "5" },
@@ -137,11 +148,14 @@
     { label: "Last 1 hour", value: "60" },
     { label: "Last 6 hours", value: "360" },
     { label: "Last 24 hours", value: "1440" },
+    { label: "Last 7 days", value: "10080" },
+    { label: "All recorded", value: ALL_RECORDED },
   ];
 
-  function buildParams(minutes = parseInt(timeRange, 10)): TimeRangeParams {
+  function buildParams(minutes = rangeMinutesOf(timeRange)): TimeRangeParams {
     const now = Date.now();
-    return { start: now - minutes * 60 * 1000, end: now };
+    // "All recorded" asks from the start of time: the log answers what it holds.
+    return { start: Number.isFinite(minutes) ? now - minutes * 60 * 1000 : 0, end: now };
   }
 
   /** The delta view: the viewer's choice, or on exactly when the module names its gauges. */
@@ -170,6 +184,8 @@
     const sampleHost = activeLensHost(scope, lens) ?? siteHost;
     pushSample(liveSeries, CURATED_GROUP, at, curatedSample(variablesOf(stats), daemon, sampleHost), LIVE_POLL_SECONDS);
     liveFamilies = liveSavingsFamilies(variablesOf(stats));
+    const started = variablesOf(stats).process_start_ms;
+    processStartSec = started !== undefined && started > 0 ? started / 1000 : null;
     curatedFocus.record(at, sampleHost);
     for (const [name, value] of Object.entries(variablesOf(stats))) {
       liveSeries.register(name, ["value"]);
@@ -256,6 +272,8 @@
     liveOnly: boolean;
     /** True when the card draws rates per second (formats values with the unit). */
     isRate: boolean;
+    /** Web server restarts inside the card's span (epoch seconds). */
+    markers: number[];
   }
 
   interface GraphsPage {
@@ -275,7 +293,7 @@
   let view = $derived.by<GraphsPage | null>(() => {
     const sampled = graphs.data;
     if (sampled === undefined || sampled === null) return null;
-    const sinceSec = sampled - parseInt(timeRange, 10) * 60;
+    const sinceSec = sampled - rangeMinutesOf(timeRange) * 60;
     const q = search.toLowerCase();
     const lv: GraphsView | null = logView;
     // The log's values keyed by name, timestamps converted to seconds. Every
@@ -327,6 +345,8 @@
         // notice above the grid says why.
         liveOnly: merged.liveOnly,
         isRate: deltaView && !gauge,
+        // A gauge goes down by itself: only the current start marks a restart on it.
+        markers: restartTimes(merged.timestamps, gauge ? [] : [merged.values], processStartSec),
       });
     }
     return { names: listed, charts };
@@ -340,10 +360,12 @@
   let curated = $derived.by(() => {
     const sampled = graphs.data;
     if (showAll || sampled === undefined || sampled === null) return null;
-    const sinceSec = sampled - parseInt(timeRange, 10) * 60;
+    const sinceSec = sampled - rangeMinutesOf(timeRange) * 60;
     const merged = mergeCurated(curatedFromLog(logView, liveFamilies), liveSeries.get(CURATED_GROUP), sinceSec);
     const charts = curatedCharts(merged.timestamps, keepFocus(merged.timestamps, merged.raw, curatedFocus, focusHost));
-    return { shown: charts.filter((c) => c.hasData), hidden: charts.filter((c) => !c.hasData) };
+    // The module's counters restart with the web server; the optimizer's charts are not the web server's.
+    const markers = restartTimes(merged.timestamps, [merged.raw.requests, merged.raw.hit_total, merged.raw.fetch_failures], processStartSec);
+    return { shown: charts.filter((c) => c.hasData), hidden: charts.filter((c) => !c.hasData), markers };
   });
 
   // "Add a counter": up to twelve counters matching the field, not shown yet.
@@ -368,6 +390,14 @@
     // The host the optimizer savings follow: the lens, or a per-vhost console's own.
     return chart.id === "optimizer_saved" && focusHost !== null ? `${chart.title} for ${focusHost}` : chart.title;
   }
+
+  /** The value axis's unit for a key graph, printed once; bytes take theirs from the ticks. */
+  function curatedAxisUnit(unit: CuratedUnit): string {
+    return unit === "per-second" ? "per second" : unit === "percent" ? "%" : "";
+  }
+
+  /** Fewer samples than this draw a sentence, not a plot. */
+  const MIN_SAMPLES = 3;
 
   function curatedFormat(unit: CuratedUnit): (v: number) => string {
     switch (unit) {
@@ -426,7 +456,7 @@
       </label>
       <label class="control-label field-check">
         <input type="checkbox" checked={deltaView} onchange={toggleDeltaView} />
-        Rates per second
+        Show as rate per second
       </label>
       <input
         class="control field field-search"
@@ -472,8 +502,8 @@
     </p>
   {:else if logView !== null && logView.kind === "no-log"}
     <p class="note" data-testid="graphs-no-log">
-      Statistics logging is off or has not written yet, so there is no history to draw.
-      The charts below fill in from the live poll.
+      No logged history. The graphs below start now and grow while this page is open. Turn on
+      StatisticsLogging to keep history.
     </p>
     {#if scope.isGlobal && vhostHref !== null}
       <p class="note" data-testid="graphs-global-idle">
@@ -483,7 +513,7 @@
     {/if}
   {:else if logView !== null && logView.kind === "empty-range"}
     <div data-testid="graphs-empty-range">
-      <p class="note">No logged samples in this time range; the charts below draw the live poll.</p>
+      <p class="note">No logged samples in this time range; the graphs below draw the live poll.</p>
       {#if scope.isGlobal && vhostHref !== null}
         <p class="note" data-testid="graphs-global-idle">
           These graphs cover the whole server. Each host has its own:
@@ -496,11 +526,11 @@
   {#if !showAll}
     {#if lensHost !== null}
       <p class="note" data-testid="curated-lens-note">
-        {TERMS.hostFilter} {lensHost}: the optimizer savings chart shows this host; the module's charts cover the whole server.
+        {TERMS.hostFilter} {lensHost}: the optimizer savings graph shows this host; the module's graphs cover the whole server.
       </p>
     {/if}
     {#if !scope.isGlobal && focusHost === null && curated !== null && curated.shown.some((c) => c.id === "optimizer_saved")}
-      <p class="note" data-testid="curated-whole-server-note">The optimizer savings chart covers the whole server.</p>
+      <p class="note" data-testid="curated-whole-server-note">The optimizer savings graph covers the whole server.</p>
     {/if}
     {#if addMatches.length > 0}
       <ul class="add-list control-group" data-testid="graphs-add" aria-label="Counters to add">
@@ -511,7 +541,7 @@
     {/if}
     {#if curated !== null}
       <section class="curated" aria-labelledby="curated-heading">
-        <h2 id="curated-heading" class="section-title">At a glance</h2>
+        <h2 id="curated-heading" class="section-title">Key graphs</h2>
         {#if curated.shown.length > 0}
           <div class="charts">
             {#each curated.shown as chart (chart.id)}
@@ -521,25 +551,32 @@
               <!-- A share is per interval: its figure is the newest interval's, and
                    an interval without requests says so instead of a bare dash. -->
               {@const share = chart.unit === "percent"}
-              <section class="card" data-testid="curated-{chart.id}">
+              <section class="card chart-card" data-testid="curated-{chart.id}">
                 <div class="chart-head">
-                  <h3 class="card-title chart-title">{title}</h3>
+                  <h3 class="card-title chart-title" {title}>{title}</h3>
                   <p class="chart-figure">
-                    <span class="metric-label">{share ? "Last interval" : "Latest"}</span>
+                    <span class="metric-label">Latest</span>
                     <span class="chart-figure-value" class:chart-figure-none={share && latest === null && chart.noRequests} data-testid="curated-latest" title={latest === null ? undefined : latestTitle(chart.timestamps, chart.series)}>{latest !== null ? format(latest) : share && chart.noRequests ? "No requests" : "—"}</span>
                   </p>
                 </div>
-                <TimeSeriesChart
-                  {title}
-                  timestamps={chart.timestamps}
-                  series={[{ label: title, data: chart.series }]}
-                  height={160}
-                  aspect={CHART_ASPECT}
-                  maxHeight={CHART_MAX_HEIGHT}
-                  showLegend={false}
-                  formatValue={format}
-                  tickValues={chart.unit === "bytes-per-second" ? bytesRateTicks : undefined}
-                />
+                {#if plotted(chart.series).length < MIN_SAMPLES}
+                  <p class="note chart-collecting" data-testid="graph-collecting">Collecting samples. The first point arrives after one minute.</p>
+                {:else}
+                  <TimeSeriesChart
+                    {title}
+                    timestamps={chart.timestamps}
+                    series={[{ label: title, data: chart.series }]}
+                    height={160}
+                    aspect={CHART_ASPECT}
+                    maxHeight={CHART_MAX_HEIGHT}
+                    showLegend={false}
+                    formatValue={format}
+                    unit={curatedAxisUnit(chart.unit)}
+                    scale={share ? "percent" : "zero"}
+                    markers={chart.source === "module" ? curated.markers : []}
+                    tickValues={chart.unit === "bytes-per-second" ? bytesRateTicks : undefined}
+                  />
+                {/if}
               </section>
             {/each}
           </div>
@@ -547,15 +584,15 @@
         {#if curated.hidden.length > 0}
           <EmptyState
             testid="curated-hidden"
-            title={curated.shown.length === 0 ? "No data for the default charts yet" : "Some default charts have no data yet"}
-            detail={`Drawn once they have a value: ${curated.hidden.map((c) => c.title).join(", ")}. Rates need two samples, one per refresh.`}
+            title={`Waiting for data: ${curated.hidden.map((c) => c.title).join(", ")}.`}
+            detail="A rate needs two refreshes."
           />
         {/if}
       </section>
     {/if}
-    <p class="note"><a href={countersHref(["all"], "#/graphs")} data-testid="graphs-show-all">Show every counter</a></p>
+    <p class="note"><a href={countersHref(["all"], "#/graphs")} data-testid="graphs-show-all">All counters</a></p>
   {:else}
-    <p class="note"><a href="#/graphs" data-testid="graphs-show-default">Back to the default charts</a></p>
+    <p class="note"><a href="#/graphs" data-testid="graphs-show-default">Key graphs</a></p>
   {/if}
 
   {#if view === null && graphs.error}
@@ -564,10 +601,10 @@
     <p class="loading">Loading graphs…</p>
   {:else if view.names.length === 0}
     {#if !showAll}
-      <!-- The default view with nothing pinned: the curated section above is the page. -->
+      <!-- The default view with nothing pinned: the key graphs above are the page. -->
     {:else if search === ""}
       <p class="note" data-testid="graphs-live-warming">
-        The charts fill in as samples arrive, one per refresh.
+        The graphs fill in as samples arrive, one per refresh.
       </p>
     {:else}
       <p class="note" data-testid="graphs-no-match">No counter matches this filter.</p>
@@ -576,9 +613,9 @@
     <div class="charts">
       {#each rendered as chart (chart.name)}
         {@const values = plotted(chart.series)}
-        <section class="card" data-testid="graph-card-{chart.name}">
+        <section class="card chart-card" data-testid="graph-card-{chart.name}">
           <div class="chart-head">
-            <h2 class="card-title chart-title">{chart.title}</h2>
+            <h2 class="card-title chart-title" title={chart.title}>{chart.title}</h2>
             <p class="chart-figure">
               <span class="metric-label">Latest</span>
               <span class="chart-figure-value" data-testid="graph-latest" title={latestTitle(chart.timestamps, chart.series)}>{formatSample(latestForDisplay(chart.series), chart.isRate)}</span>
@@ -587,16 +624,22 @@
           {#if !showAll}
             <button type="button" class="control btn btn-secondary btn-compact remove" aria-label="Remove {chart.name}" onclick={() => setPinned(pinned.filter((n) => n !== chart.name))}>Remove</button>
           {/if}
-          <TimeSeriesChart
-            title={chart.title}
-            timestamps={chart.timestamps}
-            series={[{ label: chart.title, data: chart.series }]}
-            height={160}
-            aspect={CHART_ASPECT}
-            maxHeight={CHART_MAX_HEIGHT}
-            showLegend={false}
-            formatValue={chart.isRate ? formatRate : undefined}
-          />
+          {#if values.length < MIN_SAMPLES}
+            <p class="note chart-collecting" data-testid="graph-collecting">Collecting samples. The first point arrives after one minute.</p>
+          {:else}
+            <TimeSeriesChart
+              title={chart.title}
+              timestamps={chart.timestamps}
+              series={[{ label: chart.title, data: chart.series }]}
+              height={160}
+              aspect={CHART_ASPECT}
+              maxHeight={CHART_MAX_HEIGHT}
+              showLegend={false}
+              formatValue={chart.isRate ? formatRate : undefined}
+              unit={chart.isRate ? "per second" : ""}
+              markers={chart.markers}
+            />
+          {/if}
           <p class="note summary">
             Min: {values.length === 0 ? "—" : formatSample(Math.min(...values), chart.isRate)}
             · Max: {values.length === 0 ? "—" : formatSample(Math.max(...values), chart.isRate)}
@@ -681,23 +724,34 @@
   .summary {
     margin: var(--ps-space-xs) 0;
   }
-  /* A chart card's head: the title, and the latest value as a figure at
-     the other end of the line (under the title where the card is narrow). */
-  .chart-head {
+  /* A graph card: the title in two lines at most, at the same height in
+     every card, "Latest" on its own line under it, and the plot below, so
+     the plots of a row line up. */
+  .chart-card {
     display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    justify-content: space-between;
-    column-gap: var(--ps-space-md);
+    flex-direction: column;
+  }
+  .chart-head {
     margin-bottom: var(--ps-space-sm);
   }
   .chart-title {
-    margin-bottom: 0;
+    --chart-title-line: 1.3;
+    margin-bottom: var(--ps-space-xs);
     min-width: 0;
     overflow-wrap: anywhere;
+    line-height: var(--chart-title-line);
+    height: calc(2em * var(--chart-title-line));
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+  }
+  .chart-collecting {
+    margin: var(--ps-space-md) 0;
   }
   .chart-figure {
-    display: inline-flex;
+    display: flex;
     align-items: baseline;
     gap: var(--ps-space-xs);
     margin: 0;

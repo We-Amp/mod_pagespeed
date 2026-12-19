@@ -41,7 +41,9 @@ export function seriesSummary(
     const v = latestValue(s.data);
     const points = s.data.filter((x) => x !== null && Number.isFinite(x)).length;
     const latest = v === null ? "no data" : format(v);
-    return `${s.label} latest ${latest}, ${points} ${points === 1 ? "point" : "points"}`;
+    // A single series named as the chart is not named twice.
+    const name = series.length === 1 && s.label === title ? "" : `${s.label} `;
+    return `${name}latest ${latest}, ${points} ${points === 1 ? "point" : "points"}`;
   });
   return `${title}: ${parts.join(", ")}`;
 }
@@ -168,4 +170,20 @@ export function valueAxisWidth(
   }
   const width = Math.ceil(widest + extra);
   return Number.isFinite(width) ? Math.max(min, width) : min;
+}
+
+/**
+ * Value-axis labels with their unit taken out, so the unit is printed once
+ * for the axis: when every non-empty label ends in the same " <unit>", the
+ * labels lose it and `unit` is it; otherwise the labels are unchanged and
+ * `unit` is "".
+ */
+export function splitUnit(labels: readonly string[]): { labels: string[]; unit: string } {
+  const filled = labels.filter((l) => l !== "");
+  const first = filled[0];
+  const space = first === undefined ? -1 : first.lastIndexOf(" ");
+  if (first === undefined || space < 0) return { labels: [...labels], unit: "" };
+  const unit = first.slice(space + 1);
+  if (!/^[^\d\s]+$/.test(unit) || !filled.every((l) => l.endsWith(` ${unit}`))) return { labels: [...labels], unit: "" };
+  return { labels: labels.map((l) => (l === "" ? "" : l.slice(0, -(unit.length + 1)))), unit };
 }

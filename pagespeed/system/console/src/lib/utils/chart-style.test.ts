@@ -3,6 +3,9 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  MIN_Y_TICKS,
+  yRange,
+  ySplits,
   AREA_OPACITY,
   dashArray,
   LINE_WIDTH,
@@ -92,5 +95,35 @@ describe("seriesStyle", () => {
     expect(styles.map((s) => s.stroke)).toEqual(["rgb(0, 102, 204)", "rgb(0, 102, 204)"]);
     expect(styles[0].dash).not.toEqual(styles[1].dash);
     expect(seriesStyle(0, 1, FORCED).fill).toBeUndefined();
+  });
+});
+
+describe("yRange", () => {
+  it("starts counters, rates and bytes at 0, with a tenth of room above the data", () => {
+    expect(yRange(40, 200, "zero")[0]).toBe(0);
+    expect(yRange(40, 200, "zero")[1]).toBeCloseTo(220);
+    expect(yRange(null, null, "zero")).toEqual([0, 1]);
+    // At least one unit, so a flat zero line is not drawn on a collapsed axis.
+    expect(yRange(0, 0.2, "zero")).toEqual([0, 1]);
+  });
+  it("draws a share on 0 to 100, or on a floor that still shows ten points", () => {
+    expect(yRange(12, 80, "percent")).toEqual([0, 100]);
+    expect(yRange(91.7, 99, "percent")).toEqual([90, 100]);
+    expect(yRange(99.5, 100, "percent")).toEqual([90, 100]);
+    expect(yRange(73, 98, "percent")).toEqual([70, 100]);
+  });
+});
+
+describe("ySplits", () => {
+  it("labels at least three round values", () => {
+    for (const [lo, hi] of [[0, 1], [0, 1.1], [0, 100], [90, 100], [0, 1100], [0, 3.3], [70, 100]]) {
+      const ticks = ySplits(lo, hi);
+      expect(ticks.length, `${lo}-${hi}`).toBeGreaterThanOrEqual(MIN_Y_TICKS);
+      expect(ticks.length, `${lo}-${hi}`).toBeLessThanOrEqual(6);
+      expect(ticks[0]).toBeGreaterThanOrEqual(lo);
+      expect(ticks[ticks.length - 1]).toBeLessThanOrEqual(hi);
+    }
+    expect(ySplits(0, 100)).toEqual([0, 20, 40, 60, 80, 100]);
+    expect(ySplits(0, 1.1)).toEqual([0, 0.5, 1]);
   });
 });

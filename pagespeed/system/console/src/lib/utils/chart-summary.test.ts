@@ -8,6 +8,7 @@ import {
   bytesRateTicks,
   chartWindowLabel,
   seriesSummary,
+  splitUnit,
   timeTickLabel,
   timeTickLabels,
   valueAxisWidth,
@@ -204,5 +205,23 @@ describe("valueAxisWidth", () => {
     expect(valueAxisWidth(["1.50 KB/s"], () => Number.NaN, 15, 50)).toBe(50);
     expect(valueAxisWidth(["1.50 KB/s"], () => Number.POSITIVE_INFINITY, 15, 50)).toBe(50);
     expect(valueAxisWidth(["1.50 KB/s"], measure, Number.NaN, 50)).toBe(50);
+  });
+});
+
+describe("seriesSummary for one series named as its chart", () => {
+  it("does not repeat the title", () => {
+    expect(seriesSummary("Served optimized", [{ label: "Served optimized", data: [80, 82] }])).toBe(
+      "Served optimized: latest 82, 2 points",
+    );
+  });
+});
+
+describe("splitUnit", () => {
+  it("takes a unit every label shares out, to print it once", () => {
+    expect(splitUnit(["0 KB/s", "", "1.5 KB/s"])).toEqual({ labels: ["0", "", "1.5"], unit: "KB/s" });
+  });
+  it("keeps labels whose units differ, or that have none", () => {
+    expect(splitUnit(["0 B/s", "1 KB/s"])).toEqual({ labels: ["0 B/s", "1 KB/s"], unit: "" });
+    expect(splitUnit(["0", "1.5k"])).toEqual({ labels: ["0", "1.5k"], unit: "" });
   });
 });

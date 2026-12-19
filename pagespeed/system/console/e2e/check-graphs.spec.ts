@@ -29,8 +29,8 @@ test.describe("Graphs page", () => {
     await navigateTo(page, "#/graphs");
 
     // Wait for the first statistics poll to settle the page: either the
-    // "At a glance" section or an error is drawn once the poll answers.
-    const glance = page.getByRole("heading", { name: "At a glance" });
+    // "Key graphs" section or an error is drawn once the poll answers.
+    const glance = page.getByRole("heading", { name: "Key graphs" });
     const failure = page.getByRole("alert");
     await expect(glance.or(failure).first()).toBeVisible({ timeout: 15000 });
 

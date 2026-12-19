@@ -2,7 +2,7 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { LABEL_INSET, valueAxisFit } from "./support/chart-axis";
+import { LABEL_INSET, restartMarkers, valueAxisFit, valueAxisMin } from "./support/chart-axis";
 import { mockAdmin, openConsole } from "./support/mock-admin";
 import * as F from "./support/fixtures";
 
@@ -75,7 +75,7 @@ test("only samples inside the selected range are drawn", async ({ page }) => {
       const now = Date.now();
       return {
         status: 200,
-        body: { timestamps: [now - 20 * 60_000, now - 60_000], variables: { num_flushes: [100, 150] } },
+        body: { timestamps: [now - 20 * 60_000, now - 2 * 60_000, now - 60_000], variables: { num_flushes: [100, 140, 150] } },
       };
     },
   });
@@ -84,9 +84,9 @@ test("only samples inside the selected range are drawn", async ({ page }) => {
   await expect(chart).toBeVisible();
   await page.getByRole("button", { name: "Auto-refresh · 5 s" }).click();
   await page.getByLabel("Time range").selectOption("15");
-  // The text alternative counts the points: one in-range log sample plus the
+  // The text alternative counts the points: two in-range log samples plus the
   // one live sample — the 20-minute-old log sample is not drawn.
-  await expect(chart).toHaveAccessibleName(/latest 200, 2 points/);
+  await expect(chart).toHaveAccessibleName(/latest 200, 3 points/);
 });
 
 test("a counter reset shows a gap, never a negative spike", async ({ page }) => {
@@ -226,10 +226,10 @@ test("a chart card shows its latest value as a figure in its head", async ({ pag
   await expect(latest).toHaveText(/^[0-9.]+\/s$/);
   // Its tooltip names when the sample was taken.
   await expect(latest).toHaveAttribute("title", /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/);
-  // Above the chart, larger than the title, on the title's line on a desk window.
+  // Above the chart, larger than the title, on its own line under the title.
   const [t, l, plot] = await Promise.all([title.boundingBox(), latest.boundingBox(), card.locator(".ts-chart").boundingBox()]);
   expect(l!.y + l!.height).toBeLessThanOrEqual(plot!.y);
-  expect(Math.abs(l!.y + l!.height - (t!.y + t!.height))).toBeLessThanOrEqual(6);
+  expect(l!.y).toBeGreaterThanOrEqual(t!.y + t!.height - 1);
   const size = (el: Locator) => el.evaluate((e) => parseFloat(getComputedStyle(e).fontSize));
   expect(await size(latest)).toBeGreaterThan(await size(title));
   // Min and max stay in the line under the chart.
@@ -266,11 +266,16 @@ test("more than 48 counters page through a show-more button", async ({ page }) =
   });
   await openConsole(page, "pagespeed_admin", "#/graphs?counters=all");
   await expect(page.getByTestId("graph-card-var_47")).toBeVisible();
-  expect(await page.getByRole("img").count()).toBe(48);
+  // One live sample each: every card says it is collecting samples.
+  const cards = page.locator('[data-testid^="graph-card-"]');
+  expect(await cards.count()).toBe(48);
+  await expect(page.getByTestId("graph-card-var_01").getByTestId("graph-collecting")).toHaveText(
+    "Collecting samples. The first point arrives after one minute.",
+  );
   const more = page.getByTestId("graphs-show-more");
   await expect(more).toHaveText("Show 48 more (2 remaining)");
   await more.click();
-  expect(await page.getByRole("img").count()).toBe(50);
+  expect(await cards.count()).toBe(50);
   await expect(page.getByTestId("graphs-show-more")).toHaveCount(0);
   // Changing the filter resets the paging.
   await page.getByLabel("Filter graphs").fill("var_4");
@@ -288,7 +293,7 @@ test("no graphs endpoint: the absent notice shows and the live charts still draw
   await expect(page.getByTestId("graphs-absent")).toBeVisible();
   // A page with live samples is never a full-page empty state: the counters
   // from the live poll draw, each marked live-only.
-  await expect(page.getByRole("img").first()).toBeVisible();
+  await expect(page.locator('[data-testid^="graph-card-"], section[data-testid^="curated-"]').first()).toBeVisible();
   await expect(page.getByTestId("graph-live-only").first()).toBeVisible();
 });
 
@@ -303,7 +308,7 @@ test("a failed history read: the live charts draw under one notice, never 'Loadi
   await expect(notice).toContainText(
     "The logged history could not be read. The graphs below show only what this page has sampled.",
   );
-  await expect(page.getByRole("img").first()).toBeVisible();
+  await expect(page.locator('[data-testid^="graph-card-"], section[data-testid^="curated-"]').first()).toBeVisible();
   await expect(page.getByText("Loading graphs")).toHaveCount(0);
   // Not the "refresh failed" notice: the page's own read worked.
   await expect(page.getByTestId("refresh-notice")).toHaveCount(0);
@@ -387,10 +392,10 @@ test("an empty log and an empty range are different sentences, and the live char
   });
   await openConsole(page, "pagespeed_admin", "#/graphs?counters=all");
   await expect(page.getByTestId("graphs-no-log")).toBeVisible();
-  await expect(page.getByRole("img").first()).toBeVisible();
+  await expect(page.locator('[data-testid^="graph-card-"], section[data-testid^="curated-"]').first()).toBeVisible();
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await expect(page.getByTestId("graphs-empty-range")).toBeVisible();
-  await expect(page.getByRole("img").first()).toBeVisible();
+  await expect(page.locator('[data-testid^="graph-card-"], section[data-testid^="curated-"]').first()).toBeVisible();
 });
 
 test("the global console points at a per-host view when the range is empty, with live charts", async ({ page }) => {
@@ -402,7 +407,7 @@ test("the global console points at a per-host view when the range is empty, with
   await openConsole(page, "pagespeed_global_admin", "#/graphs?counters=all");
   await expect(page.getByTestId("graphs-empty-range")).toBeVisible();
   await expect(page.getByTestId("graphs-global-idle")).toBeVisible();
-  await expect(page.getByRole("img").first()).toBeVisible();
+  await expect(page.locator('[data-testid^="graph-card-"], section[data-testid^="curated-"]').first()).toBeVisible();
 });
 
 test("whole-server console, empty log, live counters: charts, the idle-log notice and the per-host link", async ({ page }) => {
@@ -418,7 +423,7 @@ test("whole-server console, empty log, live counters: charts, the idle-log notic
   const idle = page.getByTestId("graphs-global-idle");
   await expect(idle).toBeVisible();
   await expect(idle.getByRole("link")).toHaveAttribute("href", /pagespeed_admin/);
-  await expect(page.getByRole("img").first()).toBeVisible();
+  await expect(page.locator('[data-testid^="graph-card-"], section[data-testid^="curated-"]').first()).toBeVisible();
 });
 
 test("before the first statistics sample the page says it is warming up", async ({ page }) => {
@@ -443,9 +448,9 @@ test("the rate default follows the reply's gauges field, and the toggle wins", a
     graphs: F.graphsReply(["num_flushes"]),
   });
   await openConsole(page, "pagespeed_admin", "#/graphs?counters=all");
-  await expect(page.getByLabel("Rates per second")).not.toBeChecked();
+  await expect(page.getByLabel("Show as rate per second")).not.toBeChecked();
   await expect(page.getByRole("img", { name: /^num_flushes:/ })).toBeVisible();
-  await page.getByLabel("Rates per second").check();
+  await page.getByLabel("Show as rate per second").check();
   await expect(page.getByRole("img", { name: /num_flushes \(per second\)/ })).toBeVisible();
 });
 
@@ -456,7 +461,7 @@ test("with a gauges field the rate view defaults on and the toggle turns it off"
     graphs: F.graphsReply(["num_flushes"]),
   });
   await openConsole(page, "pagespeed_admin", "#/graphs?counters=all");
-  const toggle = page.getByLabel("Rates per second");
+  const toggle = page.getByLabel("Show as rate per second");
   await expect(toggle).toBeChecked();
   await expect(page.getByRole("img", { name: /num_flushes \(per second\)/ })).toBeVisible();
   await toggle.uncheck();
@@ -624,7 +629,7 @@ test.describe("the default charts", () => {
     await expect(page.getByLabel("Time range")).toHaveValue("360");
     await expect(page.getByTestId("graphs-held-span")).toContainText("The statistics log holds 1 h 10 min of history");
     // The first read asked for the widest range.
-    expect(spans[0]).toBe(1440 * 60_000);
+    expect(spans[0]).toBe(10080 * 60_000);
     // A range the history fills says nothing more.
     await page.getByLabel("Time range").selectOption("60");
     await expect(page.getByTestId("graphs-held-span")).toHaveCount(0);
@@ -640,7 +645,7 @@ test.describe("the default charts", () => {
     await openConsole(page, "pagespeed_admin", "#/graphs");
     const card = page.getByTestId("curated-hit_rate");
     await expect(card).toBeVisible({ timeout: 15_000 });
-    await expect(card.getByText("Last interval")).toBeVisible();
+    await expect(card.getByText("Latest")).toBeVisible();
     await expect(card.getByTestId("curated-latest")).toHaveText("No requests", { timeout: 15_000 });
   });
 
@@ -746,7 +751,7 @@ test.describe("the default charts", () => {
     await openConsole(page, "pagespeed_admin", "#/graphs");
     await expect(page.getByRole("heading", { name: "Counted by the optimizer", exact: true })).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId("curated-optimizer_saved")).not.toContainText("www.example.test");
-    await expect(page.getByTestId("curated-whole-server-note")).toHaveText("The optimizer savings chart covers the whole server.");
+    await expect(page.getByTestId("curated-whole-server-note")).toHaveText("The optimizer savings graph covers the whole server.");
   });
 
   test("the whole-server console's optimizer savings chart carries no whole-server note", async ({ page }) => {
@@ -823,7 +828,9 @@ test.describe("the default charts", () => {
       await openConsole(page, "pagespeed_admin", "#/graphs");
       await expect.poll(() => mock.calls("stats_json"), { timeout: 15_000 }).toBeGreaterThanOrEqual(2);
       const fit = await valueAxisFit(page.getByTestId("curated-module_saved"));
-      expect(fit.labels.some((s) => /^\d+(\.\d+)? KB\/s$/.test(s))).toBe(true);
+      // The unit is printed once, above the axis; the labels are numbers.
+      expect(fit.labels.every((s) => /^\d+(\.\d+)?$/.test(s))).toBe(true);
+      await expect(page.getByTestId("curated-module_saved").getByTestId("chart-unit")).toHaveText("KB/s");
       expect(fit.plotLeft).toBeGreaterThanOrEqual(Math.ceil(fit.widest));
       expect(fit.plotLeft).toBeGreaterThanOrEqual(fit.widest + LABEL_INSET);
     });
@@ -882,4 +889,24 @@ test("under forced colours the grid is dotted, in the normal palette it is solid
   await expect(chart).toHaveAttribute("data-grid-dash", "[]");
   await page.emulateMedia({ forcedColors: "active" });
   await expect(chart).not.toHaveAttribute("data-grid-dash", "[]");
+});
+
+test("a rate graph starts at zero and marks a web server restart", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", {
+    config: F.CONFIG_VHOST,
+    stats_json: flushing(30),
+    graphs: () => {
+      const now = Date.now();
+      // The counter went down between the third and fourth sample: a restart.
+      const timestamps = [5, 4, 3, 2, 1].map((m) => now - m * 60_000);
+      return { status: 200, body: { timestamps, variables: { num_flushes: [100, 160, 220, 10, 25] } } };
+    },
+  });
+  await openConsole(page, "pagespeed_admin", "#/graphs?counters=all");
+  const card = page.getByTestId("graph-card-num_flushes");
+  expect(await valueAxisMin(card)).toBe(0);
+  expect(await restartMarkers(card)).toBeGreaterThanOrEqual(1);
+  await expect(card.getByTestId("chart-unit")).toHaveText("per second");
+  // The ranges reach a week and everything the log holds.
+  await expect(page.getByLabel("Time range").locator("option")).toContainText(["Last 7 days", "All recorded"]);
 });

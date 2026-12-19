@@ -193,7 +193,9 @@ for (const [name, viewport] of [
     await openConsole(page, "pagespeed_global_admin", "#/savings");
     await expect.poll(() => mock.calls("stats_json"), { timeout: 15_000 }).toBeGreaterThanOrEqual(2);
     const fit = await valueAxisFit(page.getByTestId("savings-chart-card"));
-    expect(fit.labels.some((s) => /^\d+(\.\d+)? KB\/s$/.test(s))).toBe(true);
+    // The unit is printed once, above the axis; the labels are numbers.
+    expect(fit.labels.every((s) => /^\d+(\.\d+)?$/.test(s))).toBe(true);
+    await expect(page.getByTestId("savings-chart-card").getByTestId("chart-unit")).toHaveText("KB/s");
     expect(fit.plotLeft).toBeGreaterThanOrEqual(Math.ceil(fit.widest));
     expect(fit.plotLeft).toBeGreaterThanOrEqual(fit.widest + LABEL_INSET);
   });

@@ -17,11 +17,12 @@
     alignedData,
     axisFont,
     seriesSummary,
+    splitUnit,
     timeTickLabels,
     valueAxisWidth,
     type ChartSeries,
   } from "./utils/chart-summary";
-  import { opaque, SERIES_TOKENS, seriesStyle, type ChartColours } from "./utils/chart-style";
+  import { opaque, SERIES_TOKENS, seriesStyle, yRange, ySplits, type ChartColours, type YScale } from "./utils/chart-style";
 
   interface Props {
     title: string;
@@ -36,13 +37,17 @@
     showLegend?: boolean;
     /** Formats the latest values in the text summary (e.g. formatRate). */
     formatValue?: (v: number) => string;
-    /** Appended to the y-axis tick labels (e.g. "B/s"). */
+    /** The value axis's unit, printed once above the axis (e.g. "per second"). */
     unit?: string;
-    /** The y-axis labels for the axis's splits (e.g. bytesRateTicks); overrides `unit`. */
+    /** The y-axis labels for the axis's splits (e.g. bytesRateTicks); a unit they share is printed once instead. */
     tickValues?: (splits: ReadonlyArray<number | null>) => string[];
+    /** "zero": the value axis starts at 0; "percent": 0 to 100, or a floor that shows at least 10 points. */
+    scale?: YScale;
+    /** Web server restarts inside the drawn span (epoch seconds): a dotted vertical line each. */
+    markers?: readonly number[];
   }
 
-  let { title, timestamps, series, height = 200, aspect, maxHeight, showLegend, formatValue, unit = "", tickValues }: Props = $props();
+  let { title, timestamps, series, height = 200, aspect, maxHeight, showLegend, formatValue, unit = "", tickValues, scale = "zero", markers = [] }: Props = $props();
   const uid = $props.id();
   const summaryId = `ts-chart-${uid}`;
 
@@ -58,6 +63,9 @@
   let plotHeight = $state(0);
   let shownHeight = $derived(plotHeight > 0 ? plotHeight : height);
   let observer: ResizeObserver | null = null;
+  /** The unit the value axis's labels share, printed once above the plot. */
+  let tickUnit = $state("");
+  let axisUnit = $derived(unit !== "" ? unit : tickUnit);
 
   function cssVar(name: string, fallback: string): string {
     const value = getComputedStyle(container).getPropertyValue(name).trim();
@@ -131,13 +139,17 @@
     const ticks = { stroke: colours.grid, width: 1 };
     const border = { show: true, stroke: colours.axis, width: 1 };
     container.dataset.dashRatio = String(ratio);
-    const font = axisFont(cssVar("--ps-font-mono", "monospace"));
+    // Axis labels in the body face, as the rest of the card's text.
+    const font = axisFont(cssVar("--ps-font-family", "sans-serif"));
     return {
       width,
       height: plot,
       legend: { show: showLegend ?? series.length > 1 },
       cursor: { show: true },
-      scales: { x: { time: true } },
+      scales: {
+        x: { time: true },
+        y: { range: (_u, min, max) => yRange(min, max, scale) },
+      },
       axes: [
         {
           stroke: text,
@@ -157,15 +169,21 @@
           ticks,
           border,
           size: valueAxisSize,
-          values: (_u, splits) => {
-            const labels = tickValues ? tickValues(splits) : splits.map((v) => (v === null ? "" : axisValue(v) + unit));
+          splits: (self) => ySplits(self.scales.y.min ?? 0, self.scales.y.max ?? 1),
+          values: (self, splits) => {
+            const formatted = tickValues ? tickValues(splits) : splits.map((v) => (v === null ? "" : axisValue(v)));
+            const split = splitUnit(formatted);
+            tickUnit = split.unit;
+            const labels = split.labels;
             // The labels as drawn (the formatter's own output, nothing else),
             // so the axis width can be checked against them.
             container.dataset.valueLabels = JSON.stringify(labels);
+            container.dataset.yMin = String(self.scales.y.min ?? "");
             return labels;
           },
         },
       ],
+      hooks: { draw: [drawMarkers] },
       series: [
         {},
         ...series.map((s, i) => {
@@ -184,6 +202,33 @@
         }),
       ],
     };
+  }
+
+  /** A dotted vertical line at each restart inside the drawn span. */
+  function drawMarkers(self: uPlot): void {
+    const min = self.scales.x.min;
+    const max = self.scales.x.max;
+    let drawn = 0;
+    if (min !== undefined && max !== undefined) {
+      const ctx = self.ctx;
+      const ratio = uPlot.pxRatio || 1;
+      const { top, height: h } = self.bbox;
+      ctx.save();
+      ctx.strokeStyle = chartColours().text;
+      ctx.lineWidth = ratio;
+      ctx.setLineDash([2 * ratio, 3 * ratio]);
+      for (const t of markers) {
+        if (t < min || t > max) continue;
+        const x = Math.round(self.valToPos(t, "x", true));
+        ctx.beginPath();
+        ctx.moveTo(x, top);
+        ctx.lineTo(x, top + h);
+        ctx.stroke();
+        drawn++;
+      }
+      ctx.restore();
+    }
+    container.dataset.markers = String(drawn);
   }
 
   function draw(): void {
@@ -243,12 +288,19 @@
   });
 </script>
 
+{#if axisUnit !== ""}<p class="ts-unit" aria-hidden="true" data-testid="chart-unit">{axisUnit}</p>{/if}
 <div class="ts-chart" bind:this={container} role="img" aria-labelledby={summaryId} style:height="{shownHeight}px"></div>
 <p class="visually-hidden chart-summary-text" id={summaryId}>{seriesSummary(title, series, formatValue)}</p>
 
 <style>
   .ts-chart {
     width: 100%;
+  }
+
+  .ts-unit {
+    margin: 0 0 var(--ps-space-xs);
+    font-size: var(--ps-font-size-xs);
+    color: var(--ps-text-secondary);
   }
 
   .ts-chart :global(.u-over),

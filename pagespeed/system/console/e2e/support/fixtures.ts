@@ -350,12 +350,12 @@ export const CACHE_STRUCTURE = ok({
 /** The same caches on a server with purging turned on. */
 export const CACHE_STRUCTURE_PURGE_ON = ok({ ...(CACHE_STRUCTURE.body as Record<string, unknown>), purge_enabled: true });
 
-/** A graphs reply: three samples one minute apart ending at the request, one series per name. */
+/** A graphs reply: four samples one minute apart ending at the request, one series per name. */
 export const graphsReply = (names: string[]): Reply => {
   const now = Date.now();
   return ok({
-    timestamps: [now - 120_000, now - 60_000, now],
-    variables: Object.fromEntries(names.map((name, i) => [name, [i, i + 2, i + 5]])),
+    timestamps: [now - 180_000, now - 120_000, now - 60_000, now],
+    variables: Object.fromEntries(names.map((name, i) => [name, [i, i + 2, i + 5, i + 9]])),
   });
 };
 

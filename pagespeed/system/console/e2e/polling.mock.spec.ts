@@ -350,7 +350,7 @@ test.describe("Polling", () => {
     await expect(page.getByRole("heading", { name: "range_2" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "range_1" })).toHaveCount(0);
     expect(mock.calls("graphs")).toBe(3);
-    expect(spans).toEqual([1440 * 60 * 1000, 360 * 60 * 1000, 1440 * 60 * 1000]);
+    expect(spans).toEqual([10080 * 60 * 1000, 360 * 60 * 1000, 1440 * 60 * 1000]);
   });
 
   test("Cache, Storage keeps its data when a refresh fails", async ({ page }) => {
