@@ -21,12 +21,12 @@ import {
   deliveredRatio,
   deliveredTileText,
   moduleSummary,
+  notIncludedIn,
   optimizerFloor,
   optimizerServes,
   optimizerStateText,
   overviewScopeLine,
   overviewVerdict,
-  SAVINGS_RELATION,
   servedBaseText,
   servedRatio,
   serveShareJudgement,
@@ -45,6 +45,7 @@ import {
   type VerdictInput,
 } from "./overview";
 import { formatBytes } from "./format";
+import { TERMS } from "$lib/data/terms";
 
 const STATS: StatsResponse = {
   variables: {
@@ -469,7 +470,7 @@ describe("overviewVerdict", () => {
     expect(v.text).not.toContain(formatBytes(sum));
     expect(v.text).toContain(formatBytes(both.delivered!.saved));
     expect(v.text).toContain(formatBytes(both.cacheDelivered!.saved));
-    expect(SAVINGS_RELATION).toBe("Not included in Saved by the module.");
+    expect(notIncludedIn(TERMS.savedByModule)).toBe("Not included in Saved by the module.");
     // Each tile is one family's figure; neither is the sum.
     for (const f of [both.delivered!, both.cacheDelivered!]) {
       expect(deliveredTileText(f, false, "").context).not.toContain(formatBytes(sum));

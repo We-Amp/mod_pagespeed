@@ -797,12 +797,6 @@ export function notIncludedIn(label: string): string {
   return `Not included in ${label}.`;
 }
 
-/**
- * The one line that keeps the two savings figures apart: they are never
- * added up. It stands once, under the second tile.
- */
-export const SAVINGS_RELATION = notIncludedIn(TERMS.savedByModule);
-
 /** A delivered figure as its tile shows it: the share leads, then what was saved of what. */
 export interface DeliveredTileText {
   value: string;

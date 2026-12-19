@@ -12,7 +12,6 @@
  */
 
 import { num } from "$lib/alerts";
-import { formatBytes, formatPercent, formatSignedBytes } from "./format";
 
 /** The share of served bytes the split must cover before it is shown. */
 export const SPLIT_MIN_COVERAGE = 0.9;
@@ -199,9 +198,6 @@ export function serveSavingsView(block: unknown): ServeSavingsView | null {
 /** The note every headline of served-response savings carries: the figure is not optimization alone. */
 export const SAVINGS_QUALIFIER = "Measured in transfer bytes, includes compression.";
 
-/** The same note where the headline is optimization alone (see leadSavings). */
-export const LEAD_QUALIFIER = "Measured in transfer bytes; what compression saved is counted apart.";
-
 /**
  * The figure a savings headline leads with. Where the optimizer splits its
  * savings, the headline is what optimization saved, and compression is its
@@ -221,10 +217,5 @@ export function leadSavings(total: ServeSavingsTotal | null): LeadSavings | null
     return { kind: "optimization", optimization: split.rewriteSaved, compression: split.encodingSaved, total };
   }
   return { kind: "combined", total };
-}
-
-/** "Together with compression: 18.8 MB, 84% of 22.3 MB." — the combined figure, as a footnote to the lead. */
-export function togetherText(total: ServeSavingsTotal): string {
-  return `Together with compression: ${formatSignedBytes(total.saved)}, ${formatPercent(total.percent, total.saved)} of ${formatBytes(total.original)}.`;
 }
 

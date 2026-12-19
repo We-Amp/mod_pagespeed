@@ -9,7 +9,6 @@ import {
   moduleSavedRaw,
   moduleSavingsByType,
   moduleSavingsTotal,
-  notYetOptimized,
   optimizedCopyHitRate,
   perViewRowKey,
   savingsSplit,
@@ -472,15 +471,6 @@ describe("savingsSplit summary", () => {
   });
 });
 
-describe("notYetOptimized", () => {
-  it("keeps the pending and cold classes apart: only pending is waiting to be optimized", () => {
-    expect(notYetOptimized({ serve_classes: { original_pending: 40, original_cold: 9_000 } })).toEqual({ pending: 40, cold: 9_000 });
-  });
-  it("is null without the classes (an older optimizer)", () => {
-    expect(notYetOptimized({})).toBeNull();
-    expect(notYetOptimized(null)).toBeNull();
-  });
-});
 
 describe("the inline scripts family (newer modules count it apart)", () => {
   const base = {

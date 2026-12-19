@@ -28,7 +28,7 @@ const offenders = (files: string[], pattern: RegExp) =>
 
 const POLLING_PAGES = [
   "Overview", "Savings", "Statistics", "Histograms", "Cache", "Graphs",
-  "OptimizerStatus", "Urls", "UrlDetail", "Logs",
+  "OptimizerStatus", "Urls", "UrlDetail", "Logs", "HtmlCache", "RulePacks",
 ];
 
 describe("the console's polling discipline", () => {

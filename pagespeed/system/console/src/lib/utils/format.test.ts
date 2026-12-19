@@ -19,7 +19,6 @@ import {
   formatShares,
   formatSig,
   formatSignedBytesRate,
-  formatUnit,
 } from "./format";
 
 describe("formatBytes", () => {
@@ -242,16 +241,6 @@ describe("formatDuration", () => {
     expect(formatDuration(undefined)).toBe("—");
     expect(formatDuration(NaN)).toBe("—");
     expect(formatDuration(-1)).toBe("—");
-  });
-});
-
-describe("formatUnit", () => {
-  it("reads the unit from the counter suffix", () => {
-    expect(formatUnit("rewrite_latency_ms")).toBe("ms");
-    expect(formatUnit("cache_latency_us")).toBe("µs");
-    expect(formatUnit("image_inline_max_bytes")).toBe("B");
-    expect(formatUnit("cache_size_kb")).toBe("KB");
-    expect(formatUnit("requests")).toBeNull();
   });
 });
 

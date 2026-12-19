@@ -443,15 +443,3 @@ export function savingsSplit(serveSavings: unknown, verdicts: unknown): SavingsS
     };
   });
 }
-
-/** In-place requests answered with the original, across all types (the
- * classes are a single partition with no type axis): `pending`, an entry
- * waiting to be optimized; `cold`, no entry at all, which is mostly pages and
- * other types the optimizer never stores, not a backlog. Null without the
- * block (an older optimizer). */
-export function notYetOptimized(daemonStats: unknown): { pending: number; cold: number } | null {
-  const pending = num(daemonStats, "serve_classes.original_pending");
-  const cold = num(daemonStats, "serve_classes.original_cold");
-  if (pending === undefined && cold === undefined) return null;
-  return { pending: nonNegative(pending), cold: nonNegative(cold) };
-}

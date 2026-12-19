@@ -21,7 +21,7 @@ import { num } from "$lib/alerts";
 import { figure, smallerByText, type DeliveredFamily } from "./delivered";
 import { formatBytes, formatShare, formatSignedBytes } from "./format";
 import { inPlaceCounts } from "./savings";
-import { serveSavingsView, type ServeSavingsView } from "./serve-savings";
+import type { ServeSavingsView } from "./serve-savings";
 
 /** The part classes of the byte bars (theme.css): what was sent is the
  *  neutral (an outline under forced colours), what optimization saved the
@@ -169,11 +169,6 @@ export function optimizerTotalLine(view: ServeSavingsView | null, table: Optimiz
   const parts = `${formatSignedBytes(table.optimization)} by optimization, ${formatSignedBytes(table.compression)} by compression`;
   if (table.coverage === null) return `${whole}: ${parts}.`;
   return `${whole}. Of the ${formatBytes(table.total.original)} with a known split, ${parts}; the rows below cover those bytes.`;
-}
-
-/** optimizerTable straight from the optimizer's serve_savings block. */
-export function optimizerTableOf(block: unknown): OptimizerTable | null {
-  return optimizerTable(serveSavingsView(block));
 }
 
 export interface CountRow {

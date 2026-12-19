@@ -31,11 +31,6 @@ export type ListReader = (host: string) => Promise<DaemonCacheUrlsResponse>;
 
 const known = new Map<string, string>();
 
-/** The site the list named for `host` earlier in this session, if any. */
-export function knownSite(host: string): string | undefined {
-  return known.get(host);
-}
-
 /** For tests: forget every host. */
 export function forgetSites(): void {
   known.clear();

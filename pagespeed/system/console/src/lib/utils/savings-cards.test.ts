@@ -9,7 +9,6 @@ import {
   filesAnswered,
   FILES_UNTYPED_SERVES_NOTE,
   optimizerTable,
-  optimizerTableOf,
   optimizerTotalLine,
   REQUEST_CLASSES,
   requestClasses,
@@ -78,7 +77,7 @@ describe("optimizerTable", () => {
   };
 
   it("splits each type from its own split block, and the parts sum to that block's original", () => {
-    const table = optimizerTableOf(block)!;
+    const table = optimizerTable(serveSavingsView(block))!;
     expect(table.split).toBe(true);
     expect(table.legend).toEqual(["sent", "optimization", "compression"]);
     expect(table.rows.map((r) => r.label)).toEqual(["Images", "CSS", "JavaScript"]);
@@ -95,14 +94,14 @@ describe("optimizerTable", () => {
 
   it("says what share of the bytes the split covers when it covers less than all", () => {
     const partial = { ...block, css: { ...block.css, split: split(7_150_000, 1_250_000, 1_205_000) } };
-    const table = optimizerTableOf(partial)!;
+    const table = optimizerTable(serveSavingsView(partial))!;
     const all = serveSavingsView(partial)!.total!.original;
     expect(table.total.original).toBeLessThan(all);
     expect(table.coverage).toBe(`Split known for ${Math.round(((16_700_000 + 7_150_000 + 52_600) / all) * 100)}% of these bytes.`);
   });
 
   it("draws two parts and no coverage line from an optimizer that does not split", () => {
-    const table = optimizerTableOf({ css: { hits: 3, original_bytes: 1000, optimized_bytes: 400 } })!;
+    const table = optimizerTable(serveSavingsView({ css: { hits: 3, original_bytes: 1000, optimized_bytes: 400 } }))!;
     expect(table.split).toBe(false);
     expect(table.legend).toEqual(["sent", "saved"]);
     expect(table.total.parts.map((p) => [p.key, p.bytes])).toEqual([
@@ -114,8 +113,8 @@ describe("optimizerTable", () => {
   });
 
   it("is null before the optimizer served anything", () => {
-    expect(optimizerTableOf({ css: { hits: 0, original_bytes: 0, optimized_bytes: 0 } })).toBeNull();
-    expect(optimizerTableOf(undefined)).toBeNull();
+    expect(optimizerTable(serveSavingsView({ css: { hits: 0, original_bytes: 0, optimized_bytes: 0 } }))).toBeNull();
+    expect(optimizerTable(serveSavingsView(undefined))).toBeNull();
   });
 
   it("says the whole saving in words, and the split of the bytes it covers, never as parts of the whole", () => {
@@ -124,7 +123,7 @@ describe("optimizerTable", () => {
       return optimizerTotalLine(view, optimizerTable(view));
     };
     const whole = serveSavingsView(block)!.total!;
-    const full = optimizerTableOf(block)!;
+    const full = optimizerTable(serveSavingsView(block))!;
     expect(line(block)).toBe(
       `Saved ${formatSignedBytes(whole.saved)} of ${formatBytes(whole.original)} in total: ` +
         `${formatSignedBytes(full.optimization)} by optimization, ${formatSignedBytes(full.compression)} by compression.`,
@@ -132,7 +131,7 @@ describe("optimizerTable", () => {
     // Partial coverage: the whole figure first; the split only of the bytes the rows hold.
     const partial = { ...block, css: { ...block.css, split: split(7_150_000, 1_250_000, 1_205_000) } };
     const all = serveSavingsView(partial)!.total!;
-    const rows = optimizerTableOf(partial)!;
+    const rows = optimizerTable(serveSavingsView(partial))!;
     expect(rows.total.saved).toBeLessThan(all.saved);
     expect(line(partial)).toBe(
       `Saved ${formatSignedBytes(all.saved)} of ${formatBytes(all.original)} in total. ` +

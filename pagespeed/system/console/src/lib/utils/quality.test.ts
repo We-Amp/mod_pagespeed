@@ -5,7 +5,6 @@ import { describe, expect, it } from "vitest";
 import type { DaemonAlternate } from "$lib/api/types";
 import {
   findMatchingOriginal,
-  formatSavingsPercent,
   formatToMimeType,
   qualityTier,
   qualityTierLabel,
@@ -34,14 +33,6 @@ describe("savingsPercent", () => {
     // An optimized variant LARGER than the original (incompressible
     // content) reports 0%, not a negative number.
     expect(savingsPercent(100, 150)).toBe(0);
-  });
-});
-
-describe("formatSavingsPercent", () => {
-  it("formats with the minus sign, or 0%", () => {
-    expect(formatSavingsPercent(100, 20)).toBe("-80.0%");
-    expect(formatSavingsPercent(100, 100)).toBe("0%");
-    expect(formatSavingsPercent(100, 150)).toBe("0%");
   });
 });
 

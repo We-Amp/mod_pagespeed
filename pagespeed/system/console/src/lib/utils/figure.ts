@@ -10,7 +10,6 @@
  * card's figures all come from the read it names.
  */
 
-import { formatShare } from "./format";
 
 /** The two reads a figure can come from: the module's statistics, the optimizer's. */
 export type FigureSource = "module" | "optimizer";
@@ -48,11 +47,6 @@ export function ratioOf<T>(read: FigureRead<T>, part: (data: T) => number, whole
   const w = count(whole(read.data));
   const p = Math.min(count(part(read.data)), w);
   return { part: p, whole: w, percent: w > 0 ? (p / w) * 100 : null, base, window: read.window, source: read.source };
-}
-
-/** The share in words, by the one rule (formatShare). */
-export function ratioText(ratio: Ratio, decimals: 0 | 1 = 0): string {
-  return formatShare(ratio.percent, decimals);
 }
 
 /** The attributes that mark a share on the page: the share, its base, its window and its source. */

@@ -41,12 +41,6 @@ export function savingsPercent(originalSize: number, optimizedSize: number): num
   return Math.min(100, Math.max(0, pct));
 }
 
-/** Format a savings percentage (e.g. "-84.5%", "0%"). Never "+". */
-export function formatSavingsPercent(originalSize: number, optimizedSize: number): string {
-  const pct = savingsPercent(originalSize, optimizedSize);
-  return pct === 0 ? "0%" : `-${pct.toFixed(1)}%`;
-}
-
 /** Derive the actual MIME type from a variant's format field. */
 export function formatToMimeType(format: string, originContentType?: string): string {
   switch (format) {

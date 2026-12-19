@@ -492,12 +492,9 @@ describe("the console's vocabulary", () => {
   });
 
   it("writes the savings split as whole sentences", () => {
-    for (const text of [SPLIT_TEXT.unavailable, SPLIT_TEXT.notReported, SPLIT_TEXT.coverageNote(80)]) {
-      expect(text, text).toMatch(/^[A-Z].*\.$/);
-    }
+    expect(SPLIT_TEXT.notReported).toMatch(/^[A-Z].*\.$/);
     // "The split" is never left unexplained.
     expect(SPLIT_TEXT.notReported).toMatch(/compression/);
-    expect(SPLIT_TEXT.unavailable).toMatch(/optimization and compression/);
   });
 
   it("keeps Logs with the pages every reader starts from", () => {

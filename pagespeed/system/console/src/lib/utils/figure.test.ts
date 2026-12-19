@@ -2,7 +2,8 @@
 // Copyright (c) 2026 We-Amp B.V.
 
 import { describe, expect, it } from "vitest";
-import { figureAttributes, ratioOf, ratioText, type FigureRead } from "./figure";
+import { figureAttributes, ratioOf, type FigureRead } from "./figure";
+import { formatShare } from "./format";
 
 interface Counters {
   served: number;
@@ -20,7 +21,7 @@ describe("ratioOf", () => {
     const r = ratioOf(read({ served: 206, total: 274 }), (d) => d.served, (d) => d.total, "CSS, JavaScript and image requests");
     expect(r).toMatchObject({ part: 206, whole: 274, source: "module", window: "since the web server started 5 h ago" });
     expect(r.percent).toBeCloseTo(75.18, 2);
-    expect(ratioText(r)).toBe("75%");
+    expect(formatShare(r.percent)).toBe("75%");
   });
 
   it("has no share without a whole, and never one above 100%", () => {
@@ -33,9 +34,9 @@ describe("ratioOf", () => {
   });
 
   it("reads 0% or 100% only when exact", () => {
-    expect(ratioText(ratioOf(read({ served: 999, total: 1000 }), (d) => d.served, (d) => d.total, "requests"))).toBe("over 99%");
-    expect(ratioText(ratioOf(read({ served: 1, total: 1000 }), (d) => d.served, (d) => d.total, "requests"))).toBe("under 1%");
-    expect(ratioText(ratioOf(read({ served: 1, total: 1000 }), (d) => d.served, (d) => d.total, "requests"), 1)).toBe("0.1%");
+    expect(formatShare(ratioOf(read({ served: 999, total: 1000 }), (d) => d.served, (d) => d.total, "requests").percent)).toBe("over 99%");
+    expect(formatShare(ratioOf(read({ served: 1, total: 1000 }), (d) => d.served, (d) => d.total, "requests").percent)).toBe("under 1%");
+    expect(formatShare(ratioOf(read({ served: 1, total: 1000 }), (d) => d.served, (d) => d.total, "requests").percent, 1)).toBe("0.1%");
   });
 });
 

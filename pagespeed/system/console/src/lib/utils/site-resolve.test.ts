@@ -6,7 +6,6 @@ import { ApiError } from "$lib/api/client";
 import type { CacheEntryKey } from "$lib/api/types";
 import {
   forgetSites,
-  knownSite,
   resolveSite,
   stashUrlBack,
   takeUrlBack,
@@ -27,7 +26,6 @@ describe("resolveSite", () => {
     expect(await resolveSite({ ...KEY, url: "/other.png" }, read)).toEqual({ kind: "site", site: SITE });
     expect(read).toHaveBeenCalledTimes(1);
     expect(read).toHaveBeenCalledWith("www.example.test");
-    expect(knownSite("www.example.test")).toBe(SITE);
   });
 
   it("prefers the row of the URL itself when a host's rows carry two sites", async () => {

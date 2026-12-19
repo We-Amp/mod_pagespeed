@@ -173,15 +173,6 @@ export function formatDuration(seconds: number | null | undefined): string {
   return `${s} s`;
 }
 
-/** The display unit implied by a counter suffix, or null when none is known. */
-export function formatUnit(name: string): string | null {
-  if (name.endsWith("_us")) return "µs";
-  if (name.endsWith("_ms")) return "ms";
-  if (name.endsWith("_bytes")) return "B";
-  if (name.endsWith("_kb")) return "KB";
-  return null;
-}
-
 /** Local wall-clock time "10:25:51" ("10:25" without seconds); an em dash when there is no time. */
 export function formatClock(ms: number, seconds = true): string {
   if (!Number.isFinite(ms) || ms <= 0) return "—";
