@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2024-2026 We-Amp B.V.
+
+/**
+ * What the optimizer did, declined and failed at, from its statistics read
+ * (GET /v1/daemon/stats, the optimizer's own /v1/stats). Every field is
+ * optional: an older optimizer omits some, and a missing field hides its row
+ * rather than showing a zero. The optimizer is untrusted, so anything that is
+ * not a finite, non-negative number counts as missing.
+ *
+ * Each row says what its counter counts in the optimizer: the per-type
+ * counts are optimized copies written to the cache, not jobs, and the time
+ * beside them is the time spent on every notification of that type,
+ * including those that wrote nothing.
+ */
+
+import type { DaemonStatsResponse } from "$lib/api/types";
+import { formatCount, formatDuration, formatSig } from "./format";
+
+/** A finite, non-negative number from an untrusted field, else null. */
+export function counterValue(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function at(root: unknown, ...path: string[]): unknown {
+  let node: unknown = root;
+  for (const key of path) {
+    if (node === null || typeof node !== "object" || Array.isArray(node)) return undefined;
+    node = (node as Record<string, unknown>)[key];
+  }
+  return node;
+}
+
+/** A total of microseconds as a reader says it: "340 ms" under a second, else "41 min 9 s". */
+export function formatMicros(us: number): string {
+  if (us < 1_000_000) return `${formatCount(Math.round(us / 1000))} ms`;
+  return formatDuration(us / 1_000_000);
+}
+
+/** A job time in milliseconds: "120 ms", "1.5 s", "2 min 5 s". */
+export function formatJobMs(ms: number): string {
+  if (ms < 1000) return `${formatCount(Math.round(ms))} ms`;
+  if (ms < 60_000) return `${formatSig(ms / 1000, 2)} s`;
+  return formatDuration(ms / 1000);
+}
+
+export interface WorkByType {
+  key: "html" | "css" | "js" | "image";
+  label: string;
+  /** Optimized copies of this type written to the cache. */
+  written: number | null;
+  /** Total time spent on notifications of this type, written or not; null when not reported. */
+  timeUs: number | null;
+}
+
+export interface CountRow {
+  key: string;
+  label: string;
+  value: number;
+}
+
+export interface WorkView {
+  byType: WorkByType[];
+  /** Images written, per output format, in a fixed order; formats not reported are left out. */
+  formats: CountRow[];
+  declined: CountRow[];
+  trouble: CountRow[];
+}
+
+const TYPES: ReadonlyArray<{ key: WorkByType["key"]; label: string }> = [
+  { key: "html", label: "HTML" },
+  { key: "css", label: "CSS" },
+  { key: "js", label: "JavaScript" },
+  { key: "image", label: "Images" },
+];
+
+const FORMATS: ReadonlyArray<{ key: string; label: string }> = [
+  { key: "webp", label: "WebP" },
+  { key: "avif", label: "AVIF" },
+  { key: "jpeg", label: "JPEG" },
+  { key: "png", label: "PNG" },
+];
+
+/** Declined work: each row is a decision the optimizer took, not a fault. */
+const DECLINED: ReadonlyArray<{ key: string; label: string; path: string[] }> = [
+  { key: "size-webp", label: "WebP copies not smaller than the original's format", path: ["image_size_refused", "webp"] },
+  { key: "size-avif", label: "AVIF copies not smaller than the original's format", path: ["image_size_refused", "avif"] },
+  { key: "no-savings", label: "Image copies not kept: no smaller than the source", path: ["image_no_savings_skipped"] },
+  { key: "quality", label: "Image copies refused by the quality check", path: ["ssimulacra2", "declines"] },
+  { key: "fenced", label: "Writes dropped because the URL was purged meanwhile", path: ["alternates", "writes_fenced"] },
+  { key: "cookie", label: "Fetched answers not shared: they set a cookie", path: ["subresource_refusals", "cookie"] },
+  { key: "no-store", label: "Fetched answers not shared: marked no-store", path: ["subresource_refusals", "no_store"] },
+  { key: "private", label: "Fetched answers not shared: marked private", path: ["subresource_refusals", "private"] },
+  { key: "vary", label: "Fetched answers not shared: a Vary header a shared copy cannot follow", path: ["subresource_refusals", "vary"] },
+];
+
+/** Faults: counted since the optimizer started. */
+const TROUBLE: ReadonlyArray<{ key: string; label: string; path: string[] }> = [
+  { key: "read-failures", label: "Cache reads that failed after every retry", path: ["cache_read_failures"] },
+  { key: "write-failures", label: "Cache writes that failed", path: ["alternates", "write_failures"] },
+  { key: "rejected-version", label: "Module messages refused: a different version", path: ["notifications", "rejected_version"] },
+  { key: "rejected-malformed", label: "Module messages refused: damaged or cut short", path: ["notifications", "rejected_malformed"] },
+  { key: "rejected-sentinel", label: "Module messages refused: a reserved entry type", path: ["notifications", "rejected_sentinel"] },
+  { key: "rejected-option-context", label: "Module messages refused: settings that did not validate", path: ["notifications", "rejected_option_context"] },
+  { key: "rejected-empty-site", label: "Module messages refused: no site named", path: ["notifications", "rejected_empty_site"] },
+  { key: "rejected-hostname", label: "Module messages refused: not a valid host name", path: ["notifications", "rejected_hostname"] },
+  { key: "rejected-module-render", label: "Module messages refused: page work the module may not ask for", path: ["notifications", "rejected_module_render"] },
+  { key: "browser-crashes", label: "Browser crashes", path: ["browser", "chrome_crashes"] },
+];
+
+function rows(stats: DaemonStatsResponse, table: ReadonlyArray<{ key: string; label: string; path: string[] }>): CountRow[] {
+  const out: CountRow[] = [];
+  for (const { key, label, path } of table) {
+    const value = counterValue(at(stats, ...path));
+    if (value !== null) out.push({ key, label, value });
+  }
+  return out;
+}
+
+export function workView(stats: DaemonStatsResponse | null | undefined): WorkView {
+  if (!stats) return { byType: [], formats: [], declined: [], trouble: [] };
+  const byType: WorkByType[] = [];
+  for (const { key, label } of TYPES) {
+    const written = counterValue(at(stats, "by_type", key, "count"));
+    if (written === null) continue;
+    byType.push({ key, label, written, timeUs: counterValue(at(stats, "by_type", key, "time_us")) });
+  }
+  const formats: CountRow[] = [];
+  for (const { key, label } of FORMATS) {
+    const value = counterValue(at(stats, "by_format", key));
+    if (value !== null) formats.push({ key, label, value });
+  }
+  return { byType, formats, declined: rows(stats, DECLINED), trouble: rows(stats, TROUBLE) };
+}
+
+/**
+ * "Image jobs that decoded the image took 120 ms at the median and 480 ms at
+ * the 90th percentile." A job is one image notification or warm-up, from the
+ * start of its handling to its end; null when not reported or no job ran.
+ */
+export function imageJobLine(stats: DaemonStatsResponse | null | undefined): string | null {
+  const decoded = at(stats, "image_jobs", "duration_ms", "decoded");
+  const count = counterValue(at(decoded, "count"));
+  const p50 = counterValue(at(decoded, "p50"));
+  const p90 = counterValue(at(decoded, "p90"));
+  if (count === null || count === 0 || p50 === null || p90 === null) return null;
+  return `Image jobs that decoded the image took ${formatJobMs(p50)} at the median and ${formatJobMs(p90)} at the 90th percentile.`;
+}
+
+/** "Images written as WebP 40, AVIF 12, JPEG 5, PNG 2." or null when no format is reported. */
+export function formatsLine(formats: readonly CountRow[]): string | null {
+  if (formats.length === 0) return null;
+  return `Images written as ${formats.map((f) => `${f.label} ${formatCount(f.value)}`).join(", ")}.`;
+}
+
+/**
+ * "471 requests reported by the web server: 56 handled, 415 already handled,
+ * 0 in progress." Handled is what remains of the received count after the
+ * two skips; null when the optimizer does not report the received count.
+ */
+export function notificationsLine(stats: DaemonStatsResponse | null | undefined): string | null {
+  const received = counterValue(at(stats, "notifications", "received"));
+  if (received === null) return null;
+  const dedup = counterValue(at(stats, "notifications", "skipped_dedup")) ?? 0;
+  const inflight = counterValue(at(stats, "notifications", "skipped_inflight")) ?? 0;
+  const handled = Math.max(0, received - dedup - inflight);
+  const noun = received === 1 ? "request" : "requests";
+  return (
+    `${formatCount(received)} ${noun} reported by the web server: ${formatCount(handled)} handled, ` +
+    `${formatCount(dedup)} already handled, ${formatCount(inflight)} in progress.`
+  );
+}
+
+export const NOTIFICATIONS_HINT =
+  "The module tells the optimizer about each request it could optimize. Already handled is not an error.";
+
+/** The optimizer's health in words: its status and whether a worker thread is free. */
+export function healthWord(status: unknown, ready: unknown): string | null {
+  if (typeof status !== "string" || status === "") return null;
+  if (status !== "ok") return "Failing";
+  if (ready === false) return "Healthy, every worker thread busy";
+  return "Healthy, ready";
+}
+
+/** The browser sandbox's state as a row value; null hides the row (browser analysis off). */
+export function sandboxText(state: unknown): string | null {
+  switch (state) {
+    case "on":
+      return "on";
+    case "off":
+      return "off: the browser runs without a sandbox";
+    case "unavailable":
+      return "not available, so browser analysis does not run";
+    default:
+      return null;
+  }
+}
+
+/** Whether a system call filter is attached to the optimizer's process; null hides the row. */
+export function syscallFilterText(state: unknown): string | null {
+  switch (state) {
+    case "filtered":
+      return "on";
+    case "none":
+      return "off";
+    case "unknown":
+      return "unknown";
+    default:
+      return null;
+  }
+}

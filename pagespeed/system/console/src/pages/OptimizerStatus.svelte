@@ -28,6 +28,7 @@
   import {
     checkLabel,
     checkResult,
+    cooldownReasonLabel,
     counterRows,
     daemonUnavailableReason,
     fieldValue,
@@ -45,6 +46,18 @@
   import { SPLIT_TEXT } from "$lib/data/split-text";
   import { COLUMNS, TERMS } from "$lib/data/terms";
   import { hostSavingsView } from "$lib/utils/host-savings";
+  import { detailHref, displayUrl, entryKey } from "$lib/utils/urls-api";
+  import {
+    formatMicros,
+    formatsLine,
+    healthWord,
+    imageJobLine,
+    notificationsLine,
+    NOTIFICATIONS_HINT,
+    sandboxText,
+    syscallFilterText,
+    workView,
+  } from "$lib/utils/optimizer-work";
 
   const { api, lens } = useConsole();
 
@@ -54,12 +67,14 @@
   const section = optimizerSection(router.params.get("section"));
   // The HTML cache report brings itself into view once it has rendered (HtmlCachePanel).
   let scrollPending = section !== null && section !== "html-cache";
-  // Two views: the optimizer's health and load, and its cache. section=health
-  // and section=load open Status at that block; section=cache opens the cache.
-  type OptimizerTab = "status" | "cache";
+  // Three views: the optimizer's health and load, its cache, and the work it
+  // did, declined and failed at. section=health and section=load open Status
+  // at that block; section=cache opens the cache.
+  type OptimizerTab = "status" | "cache" | "work";
   const OPTIMIZER_TABS: ReadonlyArray<{ id: OptimizerTab; label: string }> = [
     { id: "status", label: "Status" },
     { id: "cache", label: "Optimizer's cache" },
+    { id: "work", label: "Work" },
   ];
   let activeTab = $state<OptimizerTab>(section === "cache" ? "cache" : "status");
 
@@ -107,6 +122,13 @@
     [...normalizeCooldowns(view.cooldowns)].sort((a, b) => (b.remaining_seconds ?? 0) - (a.remaining_seconds ?? 0)),
   );
   let savings = $derived(serveSavingsView(view.stats?.serve_savings));
+  let health = $derived(healthWord(view.health?.status, view.health?.ready));
+  let sandbox = $derived(sandboxText(view.health?.browser_sandbox));
+  let syscallFilter = $derived(syscallFilterText(view.health?.syscall_filter));
+  let notifications = $derived(notificationsLine(view.stats));
+  let work = $derived(workView(view.stats));
+  let formats = $derived(formatsLine(work.formats));
+  let imageJobs = $derived(imageJobLine(view.stats));
 
   function toggleAutoRefresh() {
     if (poll.autoRefresh) {
@@ -164,21 +186,12 @@
               class:status-dot-ok={statusTone === "ok"}
               class:status-dot-warning={statusTone === "warning"}
               aria-hidden="true"
-            ></span>{view.health.status === "ok" ? "OK" : (view.health.status ?? "unknown")}</span>
-          {#if view.health.ready !== undefined}
-            <span class="ready-flag">
-              {view.health.ready ? "ready" : "not ready"}
-            </span>
-          {/if}
+            ></span>{health ?? "Unknown"}</span>
         </div>
         <div class="info-grid">
           <div class="info-item">
             <span class="info-label metric-label">Version</span>
             <span class="info-value metric-value mono-value">{view.health.version ? (view.health.version.startsWith("v") ? view.health.version : `v${view.health.version}`) : "—"}</span>
-          </div>
-          <div class="info-item">
-            <span class="info-label metric-label">Commit</span>
-            <span class="info-value metric-value mono-value">{view.health.git_commit ?? "—"}</span>
           </div>
           <div class="info-item">
             <span class="info-label metric-label">Uptime</span>
@@ -192,6 +205,18 @@
             <div class="info-item" data-testid="browser-analysis-state">
               <span class="info-label metric-label">Browser analysis</span>
               <span class="info-value metric-value">{onOffText(browser.enabled)}</span>
+            </div>
+          {/if}
+          {#if sandbox !== null}
+            <div class="info-item" data-testid="browser-sandbox-state">
+              <span class="info-label metric-label">Browser sandbox</span>
+              <span class="info-value metric-value">{sandbox}</span>
+            </div>
+          {/if}
+          {#if syscallFilter !== null}
+            <div class="info-item" data-testid="syscall-filter-state">
+              <span class="info-label metric-label">System call filter</span>
+              <span class="info-value metric-value">{syscallFilter}</span>
             </div>
           {/if}
         </div>
@@ -245,7 +270,7 @@
                 <span class="info-value metric-value num">{fieldValue(browser.chrome_consecutive_failures)}</span>
               </div>
             {/if}
-            {#if browser.chrome_restart_delay_ms !== undefined}
+            {#if typeof browser.chrome_restart_delay_ms === "number" && browser.chrome_restart_delay_ms > 0}
               <div class="info-item">
                 <span class="info-label metric-label">Restart delay</span>
                 <span class="info-value metric-value num">{fieldValue(browser.chrome_restart_delay_ms)} ms</span>
@@ -270,7 +295,7 @@
     {:else if view.stats}
       <div class="info-grid card">
         <div class="info-item">
-          <span class="info-label metric-label">Thread pool</span>
+          <span class="info-label metric-label">Worker threads</span>
           <span class="info-value metric-value num">
             {fieldValue(view.stats.thread_pool?.inflight)} of {fieldValue(view.stats.thread_pool?.size)} busy
           </span>
@@ -281,21 +306,11 @@
             {fieldValue(view.stats.connections?.active)} of {fieldValue(view.stats.connections?.max)}
           </span>
         </div>
-        <div class="info-item">
-          <span class="info-label metric-label">Notifications received</span>
-          <span class="info-value metric-value num">{fieldValue(view.stats.notifications?.received)}</span>
-        </div>
-        <div class="info-item">
-          <span class="info-label metric-label">Skipped (duplicate)</span>
-          <span class="info-value metric-value num">{fieldValue(view.stats.notifications?.skipped_dedup)}</span>
-          <span class="info-hint">Notifications for URLs the optimizer had already handled, or is holding back for a while (for example after a failed write). Not an error; the optimizer log names the reason for each.</span>
-        </div>
-        <div class="info-item">
-          <span class="info-label metric-label">Skipped (in progress)</span>
-          <span class="info-value metric-value num">{fieldValue(view.stats.notifications?.skipped_inflight)}</span>
-          <span class="info-hint">Notifications for URLs the optimizer was already working on.</span>
-        </div>
       </div>
+      {#if notifications !== null}
+        <p class="notifications-line" data-testid="notifications-line">{notifications}</p>
+        <p class="note">{NOTIFICATIONS_HINT}</p>
+      {/if}
 
     {:else if view.statsError && !view.allUnavailable}
       {#if statsUnavailable}
@@ -310,6 +325,87 @@
     {/if}
   </section>
 
+  {:else if activeTab === "work"}
+  <section class="daemon-section" id="optimizer-work" aria-labelledby="optimizer-work-heading">
+    <h2 class="section-title" id="optimizer-work-heading">Work</h2>
+    {#if poll.loading}
+      <p class="loading">Loading the optimizer's statistics…</p>
+    {:else if view.stats}
+      {#if work.byType.length === 0 && work.declined.length === 0 && work.trouble.length === 0}
+        <p class="muted" data-testid="work-absent">This optimizer version does not report its work.</p>
+      {/if}
+      {#if work.byType.length > 0}
+        <h3 class="card-title" id="work-done-heading">Work done</h3>
+        <p class="note">Optimized copies the optimizer wrote to its cache since it started. Time spent covers every request of that type, including those that wrote nothing.</p>
+        <!-- A table that may scroll sideways is a named region that takes keyboard focus (WCAG 2.1.1). -->
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div class="table-frame" role="region" aria-label="Work done" tabindex="0">
+          <table class="data" data-testid="work-done" aria-labelledby="work-done-heading">
+            <thead>
+              <tr>
+                <th scope="col">Content</th>
+                <th scope="col" class="num">Copies written</th>
+                <th scope="col" class="num">Time spent</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each work.byType as row (row.key)}
+                <tr>
+                  <th scope="row" class="type-cell">{row.label}</th>
+                  <td class="value-cell">{formatCount(row.written)}</td>
+                  <td class="value-cell">{row.timeUs === null ? "—" : formatMicros(row.timeUs)}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+        {#if formats !== null}
+          <p class="note" data-testid="work-formats">{formats}</p>
+        {/if}
+        {#if imageJobs !== null}
+          <p class="note" data-testid="work-image-jobs">{imageJobs}</p>
+        {/if}
+      {/if}
+      {#each [
+        { id: "declined", title: "Declined, and why", meaning: "Work the optimizer chose not to keep or not to use. A decline is a decision, not a fault.", rows: work.declined },
+        { id: "trouble", title: "Trouble", meaning: "Counted since the optimizer started. A few over a long uptime can be normal; a number that keeps rising is worth a look in the optimizer log.", rows: work.trouble },
+      ] as table (table.id)}
+        {#if table.rows.length > 0}
+          <h3 class="card-title" id="work-{table.id}-heading">{table.title}</h3>
+          <p class="note">{table.meaning}</p>
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+          <div class="table-frame" role="region" aria-label={table.title} tabindex="0">
+            <table class="data" data-testid="work-{table.id}" aria-labelledby="work-{table.id}-heading">
+              <thead>
+                <tr>
+                  <th scope="col">What</th>
+                  <th scope="col" class="num">Count</th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each table.rows as row (row.key)}
+                  <tr>
+                    <th scope="row">{row.label}</th>
+                    <td class="value-cell">{formatCount(row.value)}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        {/if}
+      {/each}
+    {:else if view.statsError && !view.allUnavailable}
+      {#if statsUnavailable}
+        <EmptyState
+          testid="statistics-unavailable"
+          title="Statistics are not available: {daemonUnavailableReason(view.statsError)}."
+          detail="This view fills in once the optimizer answers this read."
+        />
+      {:else}
+        <LoadError error={view.statsError} noun="the optimizer's statistics" onretry={() => poll.refresh()} />
+      {/if}
+    {/if}
+  </section>
   {:else}
   <section class="daemon-section" id="optimizer-cache" aria-labelledby="optimizer-cache-heading">
     <h2 class="section-title" id="optimizer-cache-heading" data-page-focus={section === "cache" ? "" : undefined}>Optimizer's cache</h2>
@@ -424,6 +520,7 @@
         </details>
       {/if}
       <h3 class="card-title">URLs on hold</h3>
+      <p class="note">After a failed attempt the optimizer waits before trying a URL again.</p>
       {#if view.cooldowns === null}
         <p class="muted">The on-hold list is not available on this optimizer.</p>
       {:else if cooldownEntries.length === 0}
@@ -437,17 +534,18 @@
               <tr>
                 <th scope="col">URL</th>
                 <th scope="col">Reason</th>
-                <th scope="col" class="num">Remaining</th>
-                <th scope="col" class="num">Duration</th>
+                <th scope="col" class="num">Tried again in</th>
+                <th scope="col" class="num">Hold time</th>
               </tr>
             </thead>
             <tbody>
               <!-- Keyed by index: entry.url is optional and untrusted, so
                    duplicate or absent URLs must not throw. -->
               {#each cooldownEntries as entry, i (i)}
+                {@const key = entryKey(entry.url, entry.hostname, entry.scheme)}
                 <tr>
-                  <th scope="row" class="name-cell">{entry.url ?? "—"}</th>
-                  <td>{entry.reason ?? "—"}</td>
+                  <th scope="row" class="name-cell">{#if key !== null}<a href={detailHref(key)}>{displayUrl(key)}</a>{:else}{entry.url ?? "—"}{/if}</th>
+                  <td>{cooldownReasonLabel(entry.reason) ?? "—"}</td>
                   <td class="value-cell">{formatDuration(entry.remaining_seconds)}</td>
                   <td class="value-cell">{formatDuration(entry.duration_seconds)}</td>
                 </tr>
@@ -486,10 +584,8 @@
     margin-bottom: var(--ps-space-md);
   }
 
-  .ready-flag {
-    font-size: var(--ps-font-size-sm);
-    color: var(--ps-text-secondary);
-    text-transform: capitalize;
+  .notifications-line {
+    margin: var(--ps-space-md) 0 0;
   }
 
   /* One column on a laptop; on a wide window the sections sit side by

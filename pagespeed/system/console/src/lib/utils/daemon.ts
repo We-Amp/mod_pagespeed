@@ -186,14 +186,14 @@ export function optimizerAbsenceText(kind: OptimizerAbsence): OptimizerAbsenceTe
       };
     case "optimizer-outdated":
       return {
-        title: "This build has no optimizer endpoints",
+        title: "No optimizer status on this console",
         detail:
           "This optimizer version does not provide the status this console reads. Update the optimizer package.",
         doc: { label: "About the optimizer status page", href: DOCS.optimizerStatus },
       };
     case "module-unsupported":
       return {
-        title: "This build has no optimizer endpoints",
+        title: "No optimizer status on this console",
         detail: `This web server's module does not serve the optimizer's status. ${NO_OPTIMIZER_CONFIGURED}`,
         doc: { label: "About the optimizer status page", href: DOCS.optimizerStatus },
       };
@@ -320,7 +320,8 @@ export function optimizerUnavailableNote(error: Error | null): { title: string; 
 /** Plain names for the optimizer's health checks; the id stays available as a tooltip. */
 const CHECK_LABELS: Record<string, string> = {
   cache_configured: "Cache directory configured",
-  cache_open: "Cache opened",
+  cache_open: "Cache open",
+  shared_config_version: "Module and optimizer versions match",
 };
 
 /**

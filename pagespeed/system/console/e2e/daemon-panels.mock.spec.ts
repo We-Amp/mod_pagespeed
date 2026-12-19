@@ -93,7 +93,7 @@ test.describe("Daemon panels", () => {
     await openConsole(page, "pagespeed_admin", "#/daemon/status");
     // Plain names; the optimizer's own id stays one hover away.
     await expect(page.getByRole("row", { name: /Cache directory configured/ })).toContainText("Pass");
-    const failing = page.getByRole("row", { name: /Cache opened/ });
+    const failing = page.getByRole("row", { name: /Cache open/ });
     await expect(failing).toContainText("Fail");
     await expect(failing.getByRole("rowheader")).toHaveAttribute("title", "cache_open");
     await expect(page.getByText('{"pass"')).toHaveCount(0);
@@ -109,9 +109,9 @@ test.describe("Daemon panels", () => {
     const uptime = page.locator(".info-item", { hasText: "Uptime" });
     await expect(uptime.locator(".info-value")).toHaveCSS("font-size", "24px");
     await expect(uptime.locator(".info-label")).toHaveCSS("text-transform", "none");
-    await expect(page.locator(".status-word")).toHaveText("OK");
-    await expect(page.locator(".status-word")).toHaveCSS("text-transform", "capitalize");
-    await expect(page.locator(".ready-flag")).toHaveCSS("text-transform", "capitalize");
+    // The status is a sentence-case phrase, shown as written.
+    await expect(page.locator(".status-word")).toHaveText("Healthy, ready");
+    await expect(page.locator(".status-word")).toHaveCSS("text-transform", "none");
   });
 
   test("back-pressure explains the skipped notifications", async ({ page }) => {
@@ -121,7 +121,6 @@ test.describe("Daemon panels", () => {
       "v1/daemon/cooldowns": { status: 200, body: { cooldowns: [] } },
     });
     await openConsole(page, "pagespeed_admin", "#/daemon/back-pressure");
-    await expect(page.getByText("URLs the optimizer had already handled")).toBeVisible();
-    await expect(page.getByText("URLs the optimizer was already working on")).toBeVisible();
+    await expect(page.getByText("Already handled is not an error.")).toBeVisible();
   });
 });

@@ -190,7 +190,7 @@ describe("AlertTracker", () => {
     );
     expect(ids(out)).toEqual(["daemon-check-failed"]);
     expect(out[0].label).toBe("Optimizer health check failing");
-    expect(out[0].message).toBe("Failing check: Cache opened.");
+    expect(out[0].message).toBe("Failing check: Cache open.");
     expect(out[0].link).toBe("#/optimizer");
   });
 

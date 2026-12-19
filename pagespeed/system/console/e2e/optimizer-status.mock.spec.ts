@@ -23,8 +23,8 @@ test("health, load and cache on one page, every leaf read once per refresh", asy
   for (const name of ["Health", "Load"]) {
     await expect(page.getByRole("heading", { level: 2, name, exact: true })).toBeVisible();
   }
-  await expect(page.locator(".status-word")).toHaveText("OK");
-  await expect(page.getByText("Notifications received")).toBeVisible();
+  await expect(page.locator(".status-word")).toHaveText("Healthy, ready");
+  await expect(page.getByTestId("notifications-line")).toBeVisible();
   // A switch reads as a state: one row of the health grid; its details under their own heading.
   await expect(page.getByTestId("browser-analysis-state").locator(".info-value")).toHaveText("on");
   await expect(page.getByRole("heading", { level: 3, name: "Browser analysis" })).toBeVisible();
@@ -36,7 +36,9 @@ test("health, load and cache on one page, every leaf read once per refresh", asy
   await expect(page.getByRole("heading", { level: 3, name: "URLs on hold" })).toBeVisible();
   await page.getByRole("tab", { name: "Status" }).click();
   await expect(page.locator(".info-item", { hasText: "Requests in progress" }).locator(".info-value")).toHaveText("0");
-  await expect(page.getByText("Skipped (in progress)")).toBeVisible();
+  await expect(page.locator(".info-item", { hasText: "Worker threads" }).locator(".info-value")).toHaveText("0 of 2 busy");
+  // The commit is on About, not here.
+  await expect(page.locator(".info-item", { hasText: "Commit" })).toHaveCount(0);
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await expect.poll(() => mock.calls("v1/daemon/stats")).toBeGreaterThanOrEqual(2);
   await page.waitForTimeout(300);
@@ -47,7 +49,7 @@ test("health, load and cache on one page, every leaf read once per refresh", asy
 });
 
 for (const [old, section, text] of [
-  ["#/daemon/back-pressure", "load", "Notifications received"],
+  ["#/daemon/back-pressure", "load", "Worker threads"],
   ["#/daemon/cache", "cache", "Cache entries"],
 ] as const) {
   test(`${old} lands on the ${section} section`, async ({ page }) => {
@@ -116,8 +118,8 @@ for (const [name, reply, reason, title, says] of [
   ["not configured (503)", F.NOT_CONFIGURED, "not-configured", "No optimizer configured", "the module optimizes on its own"],
   ["not answering (502)", F.UNREACHABLE, "not-answering", "Optimizer not answering", "Start the optimizer service"],
   ["an optimizer that answers 503 itself", { status: 503, body: { error: "busy" } }, "did-not-answer", "Optimizer did not answer", "the next refresh tries again"],
-  ["an optimizer without the endpoints (501)", F.UNSUPPORTED, "optimizer-outdated", "This build has no optimizer endpoints", "Update the optimizer package"],
-  ["a module without the endpoints (404)", NO_LEAF, "module-unsupported", "This build has no optimizer endpoints", "does not serve the optimizer's status"],
+  ["an optimizer without the endpoints (501)", F.UNSUPPORTED, "optimizer-outdated", "No optimizer status on this console", "Update the optimizer package"],
+  ["a module without the endpoints (404)", NO_LEAF, "module-unsupported", "No optimizer status on this console", "does not serve the optimizer's status"],
 ] as [string, Reply, string, string, string][]) {
   test(`no optimizer, ${name}: one explanation in words, and no empty sections`, async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", {
@@ -177,7 +179,7 @@ test("the sections come back when the optimizer answers again", async ({ page })
   up = true;
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await expect(page.getByRole("heading", { level: 2, name: "Health", exact: true })).toBeVisible();
-  await expect(page.locator(".status-word")).toHaveText("OK");
+  await expect(page.locator(".status-word")).toHaveText("Healthy, ready");
   await expect(page.getByTestId("optimizer-absent")).toHaveCount(0);
 });
 
@@ -242,7 +244,7 @@ test("health answers and statistics do not: each section says what it has", asyn
   });
   await openConsole(page, "pagespeed_admin", "#/optimizer");
   await ready(page);
-  await expect(page.locator(".status-word")).toHaveText("OK");
+  await expect(page.locator(".status-word")).toHaveText("Healthy, ready");
   await expect(page.getByTestId("statistics-unavailable")).toHaveCount(1);
   await expect(page.getByTestId("statistics-unavailable")).toContainText("this optimizer version does not provide this panel");
   await expect(page.getByTestId("daemon-unreachable")).toHaveCount(0);
@@ -261,7 +263,7 @@ test("health answers and statistics get the optimizer's own 503: a refresh witho
   });
   await openConsole(page, "pagespeed_admin", "#/optimizer");
   await ready(page);
-  await expect(page.locator(".status-word")).toHaveText("OK");
+  await expect(page.locator(".status-word")).toHaveText("Healthy, ready");
   const state = page.getByTestId("statistics-unavailable");
   await expect(state).toContainText("Statistics are not available: the optimizer did not answer this refresh.");
   await expect(state).not.toContainText("unreachable");
@@ -591,4 +593,59 @@ test("the breaker finding's link brings the HTML cache report into view, with th
   await expect(panel).toBeVisible();
   await expect(panel).toBeInViewport();
   await expect(page.locator("#optimizer-html-cache-heading")).toBeFocused();
+});
+
+test("Work says what the optimizer did, declined and failed at, one table each", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", F.allReplies());
+  await openConsole(page, "pagespeed_admin", "#/optimizer");
+  await ready(page);
+  await page.getByRole("tab", { name: "Work", exact: true }).click();
+  await expect(page.getByRole("heading", { level: 2, name: "Work", exact: true })).toBeVisible();
+  const done = page.getByTestId("work-done");
+  await expect(done.getByRole("row", { name: /^Images/ })).toContainText("42");
+  await expect(done.getByRole("columnheader")).toHaveText(["Content", "Copies written", "Time spent"]);
+  await expect(page.getByTestId("work-formats")).toHaveText("Images written as WebP 20, AVIF 14, JPEG 6, PNG 2.");
+  await expect(page.getByTestId("work-image-jobs")).toContainText("420 ms at the median");
+  await expect(page.getByTestId("work-declined").getByRole("row", { name: /purged meanwhile/ })).toContainText("3");
+  await expect(page.getByTestId("work-trouble").getByRole("row", { name: /failed after every retry/ })).toContainText("10");
+  await expect(page.getByTestId("work-trouble").getByRole("row", { name: /page work the module may not ask for/ })).toContainText("5");
+  // No finding is raised from these counters.
+  await expect(page.locator("main")).not.toContainText("could not read from its cache");
+});
+
+test("URLs on hold link to the URL's page and name the reason in words", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    "v1/daemon/cooldowns": {
+      status: 200,
+      body: {
+        cooldowns: [
+          { url: "/a.css", hostname: "www.example.test", scheme: "https", reason: "write_failure", remaining_seconds: 42, duration_seconds: 60 },
+          { url: "not a path", reason: "mystery", remaining_seconds: 5 },
+        ],
+      },
+    },
+  });
+  await openConsole(page, "pagespeed_admin", "#/optimizer?section=cache");
+  await ready(page);
+  const frame = page.getByRole("region", { name: "URLs on hold" });
+  await expect(frame.getByRole("columnheader")).toHaveText(["URL", "Reason", "Tried again in", "Hold time"]);
+  const link = frame.getByRole("link", { name: "https://www.example.test/a.css" });
+  await expect(link).toHaveAttribute("href", "#/urls/detail?url=%2Fa.css&host=www.example.test&scheme=https");
+  await expect(frame.getByRole("row", { name: /a\.css/ })).toContainText("Write failed");
+  // An entry the console cannot key stays text, and an unknown reason is not shown as a code.
+  const odd = frame.getByRole("row", { name: /not a path/ });
+  await expect(odd.getByRole("link")).toHaveCount(0);
+  await expect(odd).not.toContainText("mystery");
+});
+
+test("health rows: the browser sandbox and the system call filter, worded as states", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    "v1/daemon/health": { status: 200, body: { ...(F.HEALTH_OK.body as Record<string, unknown>), browser_sandbox: "on", syscall_filter: "filtered" } },
+  });
+  await openConsole(page, "pagespeed_admin", "#/optimizer");
+  await ready(page);
+  await expect(page.getByTestId("browser-sandbox-state").locator(".info-value")).toHaveText("on");
+  await expect(page.getByTestId("syscall-filter-state").locator(".info-value")).toHaveText("on");
 });

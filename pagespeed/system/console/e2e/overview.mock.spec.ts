@@ -889,7 +889,7 @@ test.describe("Overview alerts", () => {
     for (const admin of ["pagespeed_admin", "pagespeed_global_admin"] as const) {
       await page.unrouteAll({ behavior: "ignoreErrors" });
       await open(page, admin, healthy({ "v1/daemon/health": F.HEALTH_CHECK_FAILING }));
-      await expect(page.getByTestId("alert-daemon-check-failed")).toContainText("Cache opened");
+      await expect(page.getByTestId("alert-daemon-check-failed")).toContainText("Cache open");
     }
   });
 

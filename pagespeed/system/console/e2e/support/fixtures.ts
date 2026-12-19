@@ -148,10 +148,40 @@ export interface DaemonNumbers {
 export const daemonStats = (n: DaemonNumbers = {}): Reply =>
   ok({
     errors: { total: n.errorsTotal ?? 0, origin_misconfiguration: n.originMisconfiguration ?? 0, text_minify_parse_failures: 0 },
-    alternates: { write_failures: n.writeFailures ?? 0, writes: 67 },
+    alternates: { write_failures: n.writeFailures ?? 0, writes: 67, writes_fenced: 3 },
     thread_pool: { inflight: 0, size: 2 },
     connections: { active: 1, max: 32 },
     cache: { entries: 126, size_bytes: 97084216 },
+    notifications: {
+      received: 471,
+      skipped_dedup: 415,
+      skipped_inflight: 0,
+      rejected_version: 0,
+      rejected_malformed: 0,
+      rejected_sentinel: 0,
+      rejected_option_context: 0,
+      rejected_empty_site: 0,
+      rejected_hostname: 0,
+      rejected_module_render: 5,
+    },
+    by_type: {
+      html: { count: 12, time_us: 3_412_000 },
+      css: { count: 9, time_us: 214_000 },
+      js: { count: 4, time_us: 98_000 },
+      image: { count: 42, time_us: 18_950_000 },
+    },
+    by_format: { webp: 20, avif: 14, jpeg: 6, png: 2 },
+    image_jobs: {
+      duration_ms: {
+        decoded: { count: 31, sum: 18_200, max: 2_400, p50: 420, p90: 1_300, p99: 2_400 },
+        skipped: { count: 9, sum: 40, max: 12, p50: 3, p90: 9, p99: 12 },
+      },
+    },
+    image_size_refused: { webp: 4, avif: 2 },
+    image_no_savings_skipped: 7,
+    ssimulacra2: { checks: 40, reencodes: 3, declines: 1, tombstone_hits: 0, avg_score_x100: 8120 },
+    subresource_refusals: { cookie: 2, no_store: 0, private: 1, vary: 0, private_address: 0 },
+    cache_read_failures: 10,
     serve_savings: {
       css: { hits: 197, optimized_bytes: 21447548, original_bytes: 21472396 },
       html: { hits: 0, optimized_bytes: 0, original_bytes: 0 },

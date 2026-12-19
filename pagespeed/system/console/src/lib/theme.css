@@ -917,7 +917,6 @@ p.note {
 /* A state in one word after its dot, in sentence case ("Ok"). */
 .status-word {
   font-weight: 600;
-  text-transform: capitalize;
 }
 
 /* The one sentence a page opens with: what state the thing is in, with the

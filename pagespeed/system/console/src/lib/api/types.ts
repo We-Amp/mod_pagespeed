@@ -235,7 +235,21 @@ export interface DaemonHealthResponse {
     chrome_consecutive_failures?: number;
     chrome_restart_delay_ms?: number;
   };
+  /** The browser sandbox: "disabled" (browser analysis off) | "on" | "unavailable" (analysis refused) | "off". */
+  browser_sandbox?: string;
+  /** Whether some system call filter is attached to the optimizer: "unknown" | "none" | "filtered". */
+  syscall_filter?: string;
   [key: string]: unknown;
+}
+
+/** One duration or size summary the optimizer keeps for image jobs. */
+export interface DaemonJobSummary {
+  count?: number;
+  sum?: number;
+  max?: number;
+  p50?: number;
+  p90?: number;
+  p99?: number;
 }
 
 /** GET /v1/daemon/stats */
@@ -252,7 +266,31 @@ export interface DaemonStatsResponse {
     received?: number;
     skipped_dedup?: number;
     skipped_inflight?: number;
+    rejected_version?: number;
+    rejected_malformed?: number;
+    rejected_sentinel?: number;
+    rejected_option_context?: number;
+    rejected_empty_site?: number;
+    rejected_hostname?: number;
+    rejected_module_render?: number;
   };
+  /** Optimized copies written per type, and the time spent on every notification of that type. */
+  by_type?: Record<string, { count?: number; time_us?: number }>;
+  /** Images written per output format. */
+  by_format?: { webp?: number; avif?: number; jpeg?: number; png?: number };
+  /** Image job time in milliseconds, split by whether the job decoded the image. */
+  image_jobs?: {
+    duration_ms?: { decoded?: DaemonJobSummary; skipped?: DaemonJobSummary };
+  };
+  /** WebP and AVIF copies not smaller than the original's format. */
+  image_size_refused?: { webp?: number; avif?: number };
+  image_no_savings_skipped?: number;
+  ssimulacra2?: { declines?: number; [key: string]: unknown };
+  /** Fetched answers not used in shared output, by reason. */
+  subresource_refusals?: { cookie?: number; no_store?: number; private?: number; vary?: number; [key: string]: unknown };
+  /** Source reads that failed after every retry. */
+  cache_read_failures?: number;
+  browser?: { chrome_crashes?: number; [key: string]: unknown };
   cache?: {
     entries?: number;
     size_bytes?: number;
@@ -279,6 +317,8 @@ export interface DaemonStatsResponse {
   alternates?: {
     writes?: number;
     write_failures?: number;
+    /** Writes dropped because a purge of the URL came after the work started. */
+    writes_fenced?: number;
   };
   [key: string]: unknown;
 }
