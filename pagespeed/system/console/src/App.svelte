@@ -18,6 +18,8 @@
   import HostLensSelect from "$lib/HostLensSelect.svelte";
   import { ConsoleScope } from "$lib/console-scope.svelte";
   import { Findings } from "$lib/findings.svelte";
+  import { FINDINGS_INTERVAL_MS, sharedReads } from "$lib/utils/findings";
+  import { hostSavingsView } from "$lib/utils/host-savings";
   import { findingsCountText } from "$lib/utils/findings";
   import LoadError from "$lib/LoadError.svelte";
   import { NAV_GROUPS, router, routes } from "$lib/router.svelte";
@@ -33,6 +35,8 @@
   import { CONSOLE_TITLE, PRODUCT_DISPLAY_NAME, PRODUCT_NAME, WEBSITE, WEBSITE_HOST } from "$lib/data/product-facts-console";
 
   const { basePath, isGlobal: pathSaysGlobal } = detectBasePath();
+  /** After the first page's own reads, so an answer it already has is reused. */
+  const HOST_LIST_DELAY_MS = 1500;
   const api = new AdminApiClient(basePath);
   // A per-host console asks once whether its whole-server console opens from
   // here; the links to it are hidden where it refuses visitors.
@@ -52,6 +56,25 @@
   findings.bind(scope);
   findings.startSampler(api, import.meta.env.VITE_APP_VERSION ?? "dev", () => router.currentRoute.path === DEFAULT_PATH);
   void scope.configRead.then(() => findings.seed(api, { isGlobal: scope.isGlobal, publicByConfig: scope.publicByConfig }));
+  // The host filter's list, read once for the session from the optimizer's
+  // per-host serves (an answer a page or the findings read within the
+  // findings interval is reused), so every page offers the same hosts.
+  // Only the server's own hosts: hosts named in log lines are left out.
+  if (scope.isGlobal) {
+    void scope.configRead.then(() =>
+      setTimeout(() => {
+        sharedReads(api, FINDINGS_INTERVAL_MS)
+          .daemonStats()
+          .then(
+            (stats) => {
+              lens.observe(hostSavingsView(stats?.serve_savings_by_host)?.hosts.map((r) => r.host) ?? [], 0);
+              lens.markListRead();
+            },
+            () => {},
+          );
+      }, HOST_LIST_DELAY_MS),
+    );
+  }
   provideConsole({ api, scope, lens, findings });
   let lensHost = $derived(activeLensHost(scope, lens));
 
@@ -379,7 +402,7 @@
     </span>
     {#if scope.isGlobal}
       <span class="topbar-lens">
-        <HostLensSelect id="host-lens-top" testid="host-lens" host={lens.host} options={lens.options} applied={router.currentRoute.hostAware === true} onselect={selectLens} />
+        <HostLensSelect id="host-lens-top" testid="host-lens" host={lens.host} options={lens.options} listRead={lens.listRead} applied={router.currentRoute.hostAware === true} onselect={selectLens} />
       </span>
     {/if}
   </header>
@@ -397,7 +420,7 @@
       <span class="drawer-chip">{scopeLabel}</span>
       <span class="drawer-status" data-testid="drawer-connection"><span class="status-dot" class:status-dot-ok={!neutral && connected} class:status-dot-warning={!neutral && !connected} class:status-dot-square={neutral}></span>{stateWord}</span>
       {#if scope.isGlobal}
-        <HostLensSelect id="host-lens-drawer" testid="host-lens-drawer" host={lens.host} options={lens.options} applied={router.currentRoute.hostAware === true} onselect={selectLens} />
+        <HostLensSelect id="host-lens-drawer" testid="host-lens-drawer" host={lens.host} options={lens.options} listRead={lens.listRead} applied={router.currentRoute.hostAware === true} onselect={selectLens} />
       {/if}
     </div>
     {#each NAV_GROUPS as group (group.id)}
@@ -806,29 +829,8 @@
     display: none;
   }
 
-  /* A narrow desktop window has no room for the "not applied" note beside
-     the host filter: the scope chip keeps its width, and the note stays the
-     control's description. The breakpoints leave room for a system font
-     wider than the usual ones. */
-  @media (max-width: 900px) {
-    .topbar-lens :global(.lens-off) {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      overflow: hidden;
-      clip-path: inset(50%);
-      white-space: nowrap;
-    }
-  }
-
-  /* Up to 1024 px the note takes the version's room, and up to 900 px the
-     host filter does: the version stays on the About page, as on a phone. */
-  @media (max-width: 1024px) {
-    .topbar:has(:global(.lens-off)) .topbar-subtitle {
-      display: none;
-    }
-  }
-
+  /* Up to 900 px the host filter takes the version's room: the version
+     stays on the About page, as on a phone. */
   @media (max-width: 900px) {
     .topbar:has(.topbar-lens) .topbar-subtitle {
       display: none;

@@ -42,6 +42,15 @@ const globalReplies = () => ({
 });
 
 const lensSelect = (page: Page) => page.getByTestId("host-lens").getByRole("combobox", { name: "Host" });
+/** The active host filter, as the control or, on a page without per-host figures, as words. */
+const expectLens = async (page: Page, host: string): Promise<void> => {
+  await expect(page.getByTestId("host-lens")).toBeVisible();
+  if ((await page.getByTestId("host-lens-text").count()) > 0) {
+    await expect(page.getByTestId("host-lens-text")).toHaveText(`Host filter: ${host === "" ? "All hosts" : host} (not used on this page)`);
+  } else {
+    await expect(lensSelect(page)).toHaveValue(host);
+  }
+};
 
 async function urlsReady(page: Page) {
   await expect(page.getByRole("heading", { level: 1, name: "URLs" })).toBeVisible();
@@ -94,7 +103,7 @@ test("a shared link selects the lens, and the sidebar's links keep it", async ({
   await mockAdmin(page, "pagespeed_global_admin", globalReplies());
   await openConsole(page, "pagespeed_global_admin", "#/urls?lens=cdn.example.test");
   await urlsReady(page);
-  await expect(lensSelect(page)).toHaveValue("cdn.example.test");
+  await expectLens(page, "cdn.example.test");
   await expect(page.getByTestId("urls-table").locator("tbody tr")).toHaveCount(1);
   await expect(page.getByRole("link", { name: "Statistics", exact: true })).toHaveAttribute("href", "#/statistics?lens=cdn.example.test");
 });
@@ -107,14 +116,17 @@ test("the lens is remembered across a reload; a page without per-host data says 
   await page.goto(`${ORIGIN}/pagespeed_global_admin/#/statistics`);
   await page.reload();
   await expect(page.getByRole("heading", { level: 1, name: "Statistics" })).toBeVisible();
-  await expect(lensSelect(page)).toHaveValue("example.test");
-  // Beside the control, not above the page: the page itself is unchanged.
-  await expect(page.getByTestId("host-lens-note")).toHaveText("(not applied on this page)");
-  await expect(lensSelect(page)).toHaveAccessibleDescription("(not applied on this page)");
+  // In words where the control would be, not above the page: no control that does nothing here.
+  await expect(page.getByTestId("host-lens-text")).toHaveText("Host filter: example.test (not used on this page)");
+  await expect(lensSelect(page)).toHaveCount(0);
   await expect(page.getByTestId("lens-note")).toHaveCount(0);
+  // A page with per-host figures has the control, with the remembered host.
+  await page.getByRole("link", { name: "URLs", exact: true }).click();
+  await expectLens(page, "example.test");
   await expect(page.getByTestId("host-lens").locator("label")).toHaveText("Host filter");
   await lensSelect(page).selectOption("");
-  await expect(page.getByTestId("host-lens-note")).toHaveCount(0);
+  await page.getByRole("link", { name: "Statistics", exact: true }).click();
+  await expect(page.getByTestId("host-lens-text")).toHaveText("Host filter: All hosts (not used on this page)");
   await expect(page).toHaveURL(/#\/statistics$/);
 });
 
@@ -127,8 +139,7 @@ test("a whole-server console on a renamed admin path remembers the lens too", as
   await page.goto(`${ORIGIN}/renamed_admin/#/statistics`);
   await page.reload();
   await expect(page.getByRole("heading", { level: 1, name: "Statistics" })).toBeVisible();
-  await expect(lensSelect(page)).toHaveValue("example.test");
-  await expect(page.getByTestId("host-lens-note")).toBeVisible();
+  await expect(page.getByTestId("host-lens-text")).toHaveText("Host filter: example.test (not used on this page)");
 });
 
 test("a store that refuses: the lens still works for the visit", async ({ page }) => {
@@ -159,7 +170,7 @@ test("a malformed lens parameter is ignored", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", globalReplies());
   await openConsole(page, "pagespeed_global_admin", "#/urls?lens=%3Cimg%20src%3Dx%3E");
   await urlsReady(page);
-  await expect(lensSelect(page)).toHaveValue("");
+  await expectLens(page, "");
   await expect(page.getByTestId("urls-table").locator("tbody tr")).toHaveCount(3);
   expect(hostParams.every((h) => h === "")).toBe(true);
 });
@@ -174,7 +185,7 @@ test("the timeline narrows to entries that name the host exactly", async ({ page
   await expect(page.getByTestId("lens-note")).toHaveCount(0);
 });
 
-test("a host from the log is text in the selector, never markup", async ({ page }) => {
+test("a host named in a log line stays out of the host filter, and nothing becomes markup", async ({ page }) => {
   const dialogs: string[] = [];
   page.on("dialog", (d) => {
     dialogs.push(d.message());
@@ -183,7 +194,7 @@ test("a host from the log is text in the selector, never markup", async ({ page 
   await mockAdmin(page, "pagespeed_global_admin", globalReplies());
   await openConsole(page, "pagespeed_global_admin", "#/logs");
   await expect(page.getByRole("heading", { level: 1, name: "Logs" })).toBeVisible();
-  await expect(lensSelect(page).locator("option", { hasText: "evil.test" })).toHaveCount(1);
+  await expect(lensSelect(page).locator("option", { hasText: "evil.test" })).toHaveCount(0);
   await expect(page.locator("header img")).toHaveCount(0);
   for (const text of await lensSelect(page).locator("option").allTextContents()) {
     expect(text).toMatch(/^(All hosts|[a-z0-9.:[\]-]+)$/);
@@ -216,7 +227,7 @@ test("a per-vhost link with lens= leaves the whole-server console's remembered l
   // The whole-server console, opened without lens=, still has its own.
   await openConsole(page, "pagespeed_global_admin", "#/statistics");
   await expect(page.getByRole("heading", { level: 1, name: "Statistics" })).toBeVisible();
-  await expect(lensSelect(page)).toHaveValue("example.test");
+  await expectLens(page, "example.test");
   const keys = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("pagespeed.console.lens")));
   expect(keys).toHaveLength(1);
 });
@@ -240,19 +251,33 @@ test("phone: the lens sits in the drawer, and nothing scrolls sideways", async (
   await expect(page.getByRole("heading", { level: 1, name: "Statistics" })).toBeVisible();
   await expect(page.getByTestId("lens-note")).toBeVisible();
   await page.getByRole("button", { name: "Toggle menu" }).click();
-  await expect(page.getByTestId("host-lens-drawer-note")).toHaveText("(not applied on this page)");
+  await expect(page.getByTestId("host-lens-drawer-text")).toHaveText("Host filter: www.example.test (not used on this page)");
 });
 
-test("before any page has named a host, the control says so and offers nothing", async ({ page }) => {
-  await mockAdmin(page, "pagespeed_global_admin", globalReplies());
+test("the shell reads the host list once: every page offers the same hosts, and a page without per-host figures says so in words", async ({ page }) => {
+  const mock = await mockAdmin(page, "pagespeed_global_admin", { ...globalReplies(), "v1/daemon/stats": F.OPT_STATS_PAGE });
   await openConsole(page, "pagespeed_global_admin", "#/about");
   await expect(page.getByRole("heading", { level: 1, name: "About" })).toBeVisible();
-  await expect(lensSelect(page)).toBeDisabled();
-  await expect(lensSelect(page).locator("option")).toHaveText(["No hosts seen yet"]);
-  await page.getByRole("link", { name: "URLs", exact: true }).click();
-  await urlsReady(page);
+  await expect(page.getByTestId("host-lens-text")).toHaveText("Host filter: All hosts (not used on this page)");
+  // Statistics reads no per-host figures of its own: the list is the shell's.
+  await page.getByRole("link", { name: "Statistics", exact: true }).click();
+  await page.getByRole("link", { name: "Savings", exact: true }).click();
   await expect(lensSelect(page)).toBeEnabled();
-  await expect(lensSelect(page).locator("option").first()).toHaveText("All hosts");
+  await expect.poll(async () => (await lensSelect(page).locator("option").allTextContents()).length).toBeGreaterThan(1);
+  const onSavings = await lensSelect(page).locator("option").allTextContents();
+  // Pages that read no hosts of their own beyond the server's offer the same list.
+  for (const hash of ["#/logs", "#/graphs"]) {
+    await page.evaluate((h) => (window.location.hash = h), hash);
+    await expect(lensSelect(page).locator("option"), hash).toHaveText(onSavings);
+  }
+  expect(mock.calls("v1/daemon/stats")).toBeGreaterThan(0);
+});
+
+test("an empty host list says so once it has been read", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", { ...globalReplies(), "v1/daemon/stats": { status: 200, body: { serve_savings_by_host: { hosts: [] } } } });
+  await openConsole(page, "pagespeed_global_admin", "#/savings");
+  await expect(lensSelect(page).locator("option")).toHaveText(["No hosts seen yet"]);
+  await expect(lensSelect(page)).toBeDisabled();
 });
 
 test("the control is the compact control height", async ({ page }) => {
@@ -273,7 +298,7 @@ const grammarReplies = () => ({
 test("a site configured by IPv6 address can be chosen through the address", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", grammarReplies());
   await openConsole(page, "pagespeed_global_admin", "#/savings?lens=%5B2001%3Adb8%3A%3A1%5D");
-  await expect(lensSelect(page)).toHaveValue("[2001:db8::1]");
+  await expectLens(page, "[2001:db8::1]");
   const figures = page.getByTestId("savings-lens-host");
   await expect(figures).toContainText("[2001:db8::1]");
   await expect(figures).toContainText("75%");
@@ -283,7 +308,7 @@ test("a site configured by IPv6 address can be chosen through the address", asyn
 test("a lens= is read the way the optimizer names a host", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", grammarReplies());
   await openConsole(page, "pagespeed_global_admin", "#/savings?lens=WWW.Example.COM.%3A443");
-  await expect(lensSelect(page)).toHaveValue("www.example.com");
+  await expectLens(page, "www.example.com");
   await expect(page.getByTestId("savings-lens-host")).toContainText("6 responses");
 });
 
@@ -338,7 +363,7 @@ test("an address typed without lens= while the lens is on gains it in place", as
   await expect(page).toHaveURL(/#\/statistics\?lens=example\.test$/);
   await expect(page.getByRole("heading", { level: 1, name: "Statistics" })).toBeVisible();
   expect(await historyLength(page)).toBe(before + 1);
-  await expect(lensSelect(page)).toHaveValue("example.test");
+  await expectLens(page, "example.test");
 });
 
 test("a link without lens= followed while the lens is on gains it too", async ({ page }) => {
@@ -382,14 +407,14 @@ test("an old address keeps its own parameters and gains the lens once", async ({
 test("a cleared lens stays cleared when the configuration answers late", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", globalReplies(), { delayMs: { config: 2000 } });
   const configAnswered = page.waitForResponse((r) => r.url().includes("/config"));
-  await openConsole(page, "pagespeed_global_admin", "#/statistics?lens=example.test");
-  await expect(lensSelect(page)).toHaveValue("example.test");
+  await openConsole(page, "pagespeed_global_admin", "#/savings?lens=example.test");
+  await expectLens(page, "example.test");
   await lensSelect(page).selectOption("");
-  await expect(page).toHaveURL(/#\/statistics$/);
+  await expect(page).toHaveURL(/#\/savings$/);
   await configAnswered;
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-  await expect(page).toHaveURL(/#\/statistics$/);
-  await expect(lensSelect(page)).toHaveValue("");
+  await expect(page).toHaveURL(/#\/savings$/);
+  await expectLens(page, "");
   await typeAddress(page, "#/histograms");
   await expect(page).toHaveURL(/#\/histograms$/);
   const stored = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("pagespeed.console.lens")));
@@ -406,7 +431,7 @@ test("the same address typed twice gains the lens both times", async ({ page }) 
   await expect(page).toHaveURL(/#\/statistics\?lens=example\.test$/);
   await typeAddress(page, "#/statistics");
   await expect(page).toHaveURL(/#\/statistics\?lens=example\.test$/);
-  await expect(lensSelect(page)).toHaveValue("example.test");
+  await expectLens(page, "example.test");
 });
 
 test("a per-vhost console never writes lens= into its address", async ({ page }) => {
@@ -429,5 +454,16 @@ test("an address typed with several lens= carries exactly one, the active lens",
   await urlsReady(page);
   await typeAddress(page, "#/statistics?lens=example.test&lens=www.example.test");
   await expect(page).toHaveURL(/#\/statistics\?lens=example\.test$/);
-  await expect(lensSelect(page)).toHaveValue("example.test");
+  await expectLens(page, "example.test");
+});
+
+test("a host's row in the Savings by-host table sets the host filter to it", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", { ...globalReplies(), "v1/daemon/stats": F.OPT_STATS_PAGE });
+  await openConsole(page, "pagespeed_global_admin", "#/savings");
+  const link = page.getByTestId("savings-host-filter").first();
+  await expect(link).toBeVisible();
+  const host = ((await link.textContent()) ?? "").trim();
+  await link.click();
+  await expectLens(page, host);
+  await expect(page).toHaveURL(new RegExp(`lens=${host.replace(/\./g, "\\.")}`));
 });

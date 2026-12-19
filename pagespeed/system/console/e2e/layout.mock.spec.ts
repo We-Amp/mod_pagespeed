@@ -91,7 +91,7 @@ test.describe("the top bar's spacing", () => {
     test(`separates groups and items by the spacing scale at ${width}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 800 });
       await mockAdmin(page, "pagespeed_global_admin", wholeServerReplies());
-      await openConsole(page, "pagespeed_global_admin", "#/overview");
+      await openConsole(page, "pagespeed_global_admin", "#/savings");
       await pageReady(page);
       expect(await gap(page, ".topbar-logo-link", ".topbar-subtitle"), "logo to the version line").toBeCloseTo(GROUP, 0);
       expect(await gap(page, ".topbar-subtitle", ".topbar-status"), "version to the connection state").toBeCloseTo(GROUP, 0);
@@ -110,9 +110,9 @@ test.describe("the top bar's spacing", () => {
     });
   }
 
-  // With a host filter on a page that ignores it, the control carries a
-  // "not applied" note: still nothing may be cut short or wrap, also where
-  // the system's font is wider (widenText).
+  // With a host filter on a page that ignores it, the filter is said in
+  // words in the control's place: still nothing may be cut short or wrap,
+  // also where the system's font is wider (widenText).
   const NARROW = [
     { width: 769, hash: "#/overview" },
     { width: 769, hash: "#/statistics?lens=www.example.test" },
@@ -127,22 +127,16 @@ test.describe("the top bar's spacing", () => {
       await page.setViewportSize({ width: 1440, height: 800 });
       await openConsole(page, "pagespeed_global_admin", hash);
       await pageReady(page);
-      const select = page.getByTestId("host-lens").locator("select");
-      const wide = (await box(select)).width;
+      const filter = page.getByTestId("host-lens").locator("select, .lens-value");
+      const wide = (await box(filter)).width;
       await widenText(page);
       await page.setViewportSize({ width, height: 800 });
-      const label = await box(page.getByTestId("host-lens").locator("label"));
-      expect(label.bottom - label.top, "the Host filter label stays on one line").toBeLessThan(24);
       const bar = await box(page.locator(".topbar"));
       expect((await box(page.locator(".topbar-lens"))).right, "the host filter stays inside the bar").toBeLessThanOrEqual(bar.right);
       expect(await page.evaluate(() => document.scrollingElement!.scrollWidth <= document.scrollingElement!.clientWidth)).toBe(true);
-      if (hash.includes("lens=")) {
-        await expect(page.getByRole("combobox", { name: "Host" }).first()).toHaveAccessibleDescription("(not applied on this page)");
-        // Shown beside the control where the bar has room for it...
-        expect((await box(page.getByTestId("host-lens-note"))).width > 1).toBe(width > 900);
-      }
-      // ...before the version line, which gives way first.
-      expect(await page.locator(".topbar-subtitle").isVisible(), "the version line").toBe(width > (hash.includes("lens=") ? 1024 : 900));
+      await expect(page.getByTestId("host-lens-text")).toContainText("(not used on this page)");
+      // The version line gives way first.
+      expect(await page.locator(".topbar-subtitle").isVisible(), "the version line").toBe(width > 900);
       const parts = await page
         .locator(".topbar-logo-link, .topbar-subtitle, .topbar-status, .topbar-chip, .shortcuts-button, .topbar-lens")
         .evaluateAll((els) =>
@@ -159,7 +153,7 @@ test.describe("the top bar's spacing", () => {
       }
       const chip = page.locator(".topbar-chip");
       expect(await chip.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-      expect((await box(select)).width).toBeCloseTo(wide, 0);
+      expect((await box(filter)).width).toBeCloseTo(wide, 0);
     });
   }
 
@@ -787,12 +781,16 @@ test.describe("small fixes", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await mockAdmin(page, "pagespeed_global_admin", wholeServerReplies());
     const widths: number[] = [];
-    for (const hash of ["#/about", "#/overview", "#/logs"]) {
+    for (const hash of ["#/savings", "#/urls", "#/logs"]) {
       await openConsole(page, "pagespeed_global_admin", hash);
       await pageReady(page);
       await page.waitForTimeout(300);
       widths.push((await box(page.getByTestId("host-lens").locator("select"))).width);
     }
+    // Where the filter is words, they take the control's width.
+    await openConsole(page, "pagespeed_global_admin", "#/about");
+    await page.waitForTimeout(300);
+    widths.push((await box(page.getByTestId("host-lens").locator(".lens-value"))).width);
     expect(Math.max(...widths) - Math.min(...widths), `select widths ${widths.join(", ")}`).toBeLessThanOrEqual(1);
   });
 

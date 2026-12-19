@@ -92,6 +92,7 @@
   import { SAVINGS_QUALIFIER, serveSavingsView } from "$lib/utils/serve-savings";
   import { SPLIT_TEXT } from "$lib/data/split-text";
   import { activeLensHost } from "$lib/host-lens.svelte";
+  import { withLens } from "$lib/utils/host-lens";
   import { consoleHostName, hostRow, hostSavingsView, siteRow } from "$lib/utils/host-savings";
   import { sinceLabel, sinceSentence } from "$lib/utils/since";
   import { globalConsoleHref } from "$lib/utils/urls-api";
@@ -1100,7 +1101,16 @@
             <tbody>
               {#each hostTable.hosts as row (row.host)}
                 <tr>
-                  <th scope="row" class="host-cell">{#each nameSegments(row.host) as part, i (i)}{part}<wbr />{/each}</th>
+                  <th scope="row" class="host-cell">
+                    {#if scope.isGlobal}
+                      <!-- A host's row sets the host filter to it. -->
+                      <a href={withLens(router.path, row.host)} title="Show only this host" data-testid="savings-host-filter"
+                        >{#each nameSegments(row.host) as part, i (i)}{part}<wbr />{/each}</a
+                      >
+                    {:else}
+                      {#each nameSegments(row.host) as part, i (i)}{part}<wbr />{/each}
+                    {/if}
+                  </th>
                   <td class="num">{formatCount(row.hits)}</td>
                   <td class="num">{formatSignedBytes(row.saved)}</td>
                   <td class="num">{formatBytes(row.original)}</td>

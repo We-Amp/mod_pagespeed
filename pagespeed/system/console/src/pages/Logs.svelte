@@ -64,7 +64,7 @@
   import { formatCount, formatIsoTitle } from "$lib/utils/format";
   import { linkSegments } from "$lib/utils/linkify";
   import { inspectHrefForLink } from "$lib/utils/url-inspect";
-  import { hostsInText, textNamesHost } from "$lib/utils/host-lens";
+  import { textNamesHost } from "$lib/utils/host-lens";
   import { replaceViewParams } from "$lib/utils/view-address";
   import { settledCount } from "$lib/utils/filter-status";
   import {
@@ -152,9 +152,6 @@
     if (mod.status === "fulfilled") {
       if (mod.value !== null) {
         messages = mergeMessages(messages, mod.value, MAX_RETAINED_MESSAGES);
-        // Hosts named in new lines feed the lens (the lowest rank: anyone can
-        // put a URL into a log line).
-        lens.observe((mod.value.messages ?? []).flatMap((m) => (typeof m?.message === "string" ? hostsInText(m.message) : [])), 2);
       }
       moduleError = null;
     } else if (!isBusyAnswer(asError(mod.reason))) {
@@ -162,10 +159,6 @@
     }
     if (opt.status === "fulfilled") {
       optimizer = opt.value.state;
-      lens.observe(
-        opt.value.state.rows.flatMap((row) => (row.kind === "entry" && row.id >= previousNextId ? hostsInText(row.message) : [])),
-        2,
-      );
       optimizerError = null;
       // Pin after Svelte renders the fold: a fetch-completion DOM write, not
       // an $effect (the old page's rule).

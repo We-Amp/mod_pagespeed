@@ -783,7 +783,7 @@ test.describe("serve savings per host", () => {
     expect(first).toBe("savings-by-host-section");
     await expect(page.getByTestId("savings-whole-server")).toHaveText("Whole-server figures (not filtered)");
     await expect(page.getByTestId("lens-note")).toHaveCount(0);
-    await expect(page.getByTestId("host-lens-note")).toHaveCount(0);
+    await expect(page.getByTestId("host-lens-text")).toHaveCount(0);
     // The scope line names the filter, and which figures it leaves alone.
     await expect(page.getByTestId("savings-scope")).toHaveText(
       "Filtered to static.example.com. Cards marked whole server are not filtered.",
