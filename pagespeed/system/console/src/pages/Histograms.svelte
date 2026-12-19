@@ -20,6 +20,7 @@
     TIME_AXIS,
     detailAxis,
     histogramPage,
+    markValue,
     percentileText,
     rangeRows,
     rowBinOptions,
@@ -146,6 +147,7 @@
           valueFormat={f.value}
           tickFormat={f.tick}
           rangeFormat={f.range}
+          markValue={(p) => markValue(row, p)}
           binOptions={rowBinOptions(row)}
           describedby={tableId}
           testid="histogram-strip-{row.key}"
@@ -335,6 +337,7 @@
                 valueFormat={f.value}
                 tickFormat={f.tick}
                 rangeFormat={f.range}
+                markValue={(p) => markValue(selected, p)}
                 binOptions={rowBinOptions(selected)}
                 describedby="histogram-buckets-table"
                 testid="histogram-detail-strip"
@@ -440,6 +443,11 @@
     font-family: var(--ps-font-mono);
     font-size: var(--ps-font-size-xs);
     color: var(--ps-text-secondary);
+  }
+  /* A pressed row takes the palette's selected colours in forced colours: its second lines follow them. */
+  .row-select[aria-pressed="true"] .row-note,
+  .row-select[aria-pressed="true"] .row-raw {
+    color: inherit;
   }
   .row-link {
     font-size: var(--ps-font-size-xs);

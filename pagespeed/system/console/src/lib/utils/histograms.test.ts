@@ -8,8 +8,10 @@ import {
   WHOLE_MS_FLOOR_US,
   detailAxis,
   formatSizeTick,
+  formatSize,
   formatWholeMs,
   histogramKind,
+  markValue,
   histogramPage,
   percentileCell,
   percentileText,
@@ -171,6 +173,21 @@ describe("percentiles", () => {
     const wide = { ...rowOf("shm_cache_hit_latency_us"), sample: { buckets: [{ start: 0, limit: 2_000, count: 900 }, { start: 2_000, limit: 4_000, count: 300 }], min: 1, max: 3_999 }, n: 1_200 };
     expect(percentileText(wide, 50)).toEqual({ text: "under 2.0 ms", title: "Under 2.0 ms; the histogram is no more precise." });
     expect(percentileText(wide, 90).text).toBe("2.0 ms–4.0 ms");
+  });
+});
+
+describe("the strips' marks", () => {
+  it("say what the table says, and are left out where the table can only give a bound or a range", () => {
+    const rewrite = rowOf("Rewrite Latency Histogram");
+    expect([50, 90, 99].map((p) => markValue(rewrite, p as 50 | 90 | 99))).toEqual(["2 ms", "5 ms", "25 ms"]);
+    const wide = { ...rowOf("shm_cache_hit_latency_us"), sample: { buckets: [{ start: 0, limit: 2_000, count: 900 }, { start: 2_000, limit: 4_000, count: 300 }], min: 1, max: 3_999 }, n: 1_200 };
+    expect(markValue(wide, 50)).toBeNull();
+    expect(markValue(rowOf("file_cache_hit_latency_us"), 50)).toBeNull();
+  });
+
+  it("read sizes in whole bytes below a kilobyte", () => {
+    expect(formatSize(99.4)).toBe("99 B");
+    expect(formatSize(1_280)).toBe("1.25 KB");
   });
 });
 

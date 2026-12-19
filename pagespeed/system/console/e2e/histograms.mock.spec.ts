@@ -78,7 +78,8 @@ test("a histogram recorded in whole milliseconds shows no decimals and draws not
   const detail = page.getByTestId("histogram-detail");
   await expect(detail.getByRole("heading", { level: 2 })).toHaveText("One page in the rewriter, first byte in to last byte out");
   await expect(detail.locator(".detail-unit")).toContainText("whole milliseconds");
-  await expect(detail.locator(".mark-label")).not.toHaveText([/\d\.\d/]);
+  // The marks say what the table says.
+  await expect(detail.locator(".mark-label")).toHaveText(["p50 2 ms", "p90 5 ms", "p99 25 ms"]);
   await detail.getByText("Buckets as a table").click();
   const buckets = detail.locator(".buckets-table tbody tr");
   await expect(buckets.first().locator("th")).toHaveText("under 1 ms");

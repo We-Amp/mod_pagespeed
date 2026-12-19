@@ -40,6 +40,7 @@
     valueFormat = formatPercentile,
     tickFormat = tickLabel,
     rangeFormat = formatMicros,
+    markValue,
     binOptions = {},
   }: {
     strips: readonly DistributionStrip[];
@@ -66,6 +67,8 @@
     tickFormat?: (v: number) => string;
     /** A bin's ends in its hover text ("1.00 ms"). */
     rangeFormat?: (v: number) => string;
+    /** A mark's value in words, or null to leave the mark out (a percentile its bucket cannot place); default valueFormat. */
+    markValue?: (p: 50 | 90 | 99, v: number) => string | null;
     /** How buckets become bins (logBins). */
     binOptions?: LogBinOptions;
   } = $props();
@@ -102,7 +105,9 @@
       const v = percentileFromBuckets(sample, p);
       if (v === null) continue;
       const us = toMicros(v, strip.unit);
-      shown.push({ p, us, x: axisX(us, axis), text: `p${p} ${valueFormat(us)}` });
+      const value = markValue === undefined ? valueFormat(us) : markValue(p, us);
+      if (value === null) continue;
+      shown.push({ p, us, x: axisX(us, axis), text: `p${p} ${value}` });
     }
     const clamps = [
       clampedLow > 0 ? `${formatCount(clampedLow)} under ${tickFormat(axis.minUs)}` : null,

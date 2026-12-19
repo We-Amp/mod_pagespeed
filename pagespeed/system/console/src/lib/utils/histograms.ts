@@ -313,7 +313,7 @@ export function formatSizeTick(bytes: number): string {
 
 /** The formatters a row's strip uses, each taking a value on the axis (µs for a time, bytes for a size). */
 export function stripFormats(row: HistogramRow): { value: (v: number) => string; tick: (v: number) => string; range: (v: number) => string } {
-  if (row.kind === "size") return { value: formatBytes, tick: formatSizeTick, range: formatBytes };
+  if (row.kind === "size") return { value: formatSize, tick: formatSizeTick, range: formatSize };
   if (row.unit === "ms") return { value: (us) => formatWholeMs(us, true), tick: tickLabel, range: (us) => formatMicros(us, 2) };
   return { value: formatPercentileUs, tick: tickLabel, range: (us) => formatMicros(us, 2) };
 }
@@ -325,12 +325,27 @@ export function valueText(row: HistogramRow, v: number, percentile = false): str
       if (row.unit === "ms") return formatWholeMs(toMicros(v, "ms"), percentile);
       return percentile ? formatPercentileUs(v) : formatMicros(v, 3);
     case "size":
-      return formatBytes(v);
+      return formatSize(v);
     case "cls":
       return formatSig(v / 1_000, 2);
     default:
       return formatSig(v, 2);
   }
+}
+
+/** A size recorded in whole bytes: "99 B" below 1 KB, then "1.25 KB". */
+export function formatSize(bytes: number): string {
+  return Number.isFinite(bytes) && bytes >= 0 && bytes < 1024 ? `${Math.floor(bytes)} B` : formatBytes(bytes);
+}
+
+/**
+ * A strip's mark value for a percentile: the table's text when its bucket
+ * places it, null (no mark) when the table can only give a bound or a range,
+ * so the strip never draws a value the table does not show.
+ */
+export function markValue(row: HistogramRow, p: 50 | 90 | 99): string | null {
+  const cell = percentileText(row, p);
+  return cell.title === null ? cell.text : null;
 }
 
 /** A table cell's text, and its title when the text needs one. */
