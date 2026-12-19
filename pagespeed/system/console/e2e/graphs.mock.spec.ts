@@ -506,8 +506,6 @@ test.describe("the default charts", () => {
         javascript_served_optimized_bytes: 0,
         image_served_original_bytes: 0,
         image_served_optimized_bytes: 0,
-        rewrite_cached_output_hits: 99 * n,
-        rewrite_cached_output_misses: n,
         cache_hits: 3 * n,
         cache_misses: n,
         shm_cache_hits: 5 * n,
@@ -977,10 +975,10 @@ test("when the newest interval of a share turns idle, the dot and its figure go"
   });
   await openConsole(page, "pagespeed_admin", "#/graphs");
   const card = page.getByTestId("curated-http_fresh");
-  await expect(card.getByTestId("curated-latest")).toHaveText("No requests", { timeout: 20_000 });
+  await expect(card.getByTestId("curated-latest")).toHaveText("No lookups", { timeout: 20_000 });
   await expect(card.locator(".ts-chart")).not.toHaveAttribute("data-latest-dot");
   // One rule for the head, the dot and the text alternative.
-  await expect(card.getByRole("img", { name: /^Rewritten files and their inputs: found fresh: latest no requests, average/ })).toBeVisible();
+  await expect(card.getByRole("img", { name: /^Rewritten files and their inputs: found fresh: latest no lookups, average/ })).toBeVisible();
   expect((await chartDrawing(card)).reference).toMatch(/^average \d+%$/);
 });
 
@@ -1025,7 +1023,8 @@ test("samples decide whether a key graph draws; each graph marks its own restart
   await expect(fresh.getByRole("img")).toBeVisible();
   await expect(fresh.getByTestId("graph-collecting")).toHaveCount(0);
   expect(await restartMarkers(fresh)).toBe(0);
-  await expect(fresh.getByTestId("curated-latest")).toHaveText("No requests");
+  // A cache share counts lookups, not requests.
+  await expect(fresh.getByTestId("curated-latest")).toHaveText("No lookups");
   // Many samples, no interval with requests: it says so.
   const served = page.getByTestId("curated-hit_rate");
   await expect(served.getByTestId("graph-quiet")).toHaveText("No requests in this range.");

@@ -132,6 +132,11 @@ describe("chartWindowLabel", () => {
 });
 
 describe("bytesRateTicks", () => {
+  it("a negative tick carries a minus sign, as the head does, and a rounded zero none", () => {
+    expect(bytesRateTicks([-2048, 0, 2048])).toEqual(["−2 KB/s", "0 KB/s", "2 KB/s"]);
+    expect(bytesRateTicks([-1, 1024, 2048])).toEqual(["0 KB/s", "1 KB/s", "2 KB/s"]);
+  });
+
   it("a flat series: repeated ticks need no decimals", () => {
     expect(bytesRateTicks([5, 5, 5])).toEqual(["5 B/s", "5 B/s", "5 B/s"]);
     expect(bytesRateTicks([0, 0, 0, null])).toEqual(["0 B/s", "0 B/s", "0 B/s", ""]);

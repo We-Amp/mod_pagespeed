@@ -198,7 +198,9 @@ export function bytesRateTicks(splits: ReadonlyArray<number | null>): string[] {
   const distinct = [...new Set(finite)];
   let decimals = 0;
   while (decimals < 6 && new Set(distinct.map((v) => (v / scale).toFixed(decimals))).size < distinct.length) decimals++;
-  return splits.map((v) => (v === null || !Number.isFinite(v) ? "" : `${(v / scale).toFixed(decimals)} ${label}`));
+  // A negative tick reads "−2 KB/s" with a minus sign, as the head and the average do; never "−0".
+  const signed = (t: string) => (t.startsWith("-") ? (Number(t) === 0 ? t.slice(1) : `−${t.slice(1)}`) : t);
+  return splits.map((v) => (v === null || !Number.isFinite(v) ? "" : `${signed((v / scale).toFixed(decimals))} ${label}`));
 }
 
 /**

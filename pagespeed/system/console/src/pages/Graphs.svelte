@@ -562,20 +562,22 @@
               <!-- A share is per interval: its figure is the newest interval's, and
                    an interval without requests says so instead of a bare dash. -->
               {@const share = chart.unit === "percent"}
+              <!-- The cache shares count lookups; Served optimized counts requests. -->
+              {@const idle = chart.id === "hit_rate" ? "requests" : "lookups"}
               <!-- The dot is the figure in the head: a share whose newest interval has none draws no dot. -->
               <section class="card chart-card" data-testid="curated-{chart.id}">
                 <div class="chart-head">
                   <h3 class="card-title chart-title" {title}>{title}</h3>
                   <p class="chart-figure">
                     <span class="metric-label">Latest</span>
-                    <span class="chart-figure-value" class:chart-figure-none={share && latest === null && chart.noRequests} data-testid="curated-latest" title={latest === null ? undefined : latestTitle(chart.timestamps, chart.series)}>{latest !== null ? format(latest) : share && chart.noRequests ? "No requests" : "—"}</span>
+                    <span class="chart-figure-value" class:chart-figure-none={share && latest === null && chart.noRequests} data-testid="curated-latest" title={latest === null ? undefined : latestTitle(chart.timestamps, chart.series)}>{latest !== null ? format(latest) : share && chart.noRequests ? `No ${idle}` : "—"}</span>
                   </p>
                 </div>
                 {#if chart.samples < MIN_SAMPLES}
                   <p class="note chart-collecting" data-testid="graph-collecting">Collecting samples. The first point arrives after one minute.</p>
                 {:else if !chart.hasData}
                   <!-- Enough samples, no value: a share whose counters did not move in the range. -->
-                  <p class="note chart-collecting" data-testid="graph-quiet">{share ? "No requests in this range." : "No values in this range."}</p>
+                  <p class="note chart-collecting" data-testid="graph-quiet">{share ? `No ${idle} in this range.` : "No values in this range."}</p>
                 {:else}
                   <TimeSeriesChart
                     {title}
@@ -591,7 +593,7 @@
                     markers={chart.markers}
                     reference={chart.average === null ? null : { value: chart.average, label: `average ${format(chart.average)}` }}
                     latestDot={!share || latest !== null}
-                    latestText={share ? (latest !== null ? format(latest) : chart.noRequests ? "no requests" : "no value") : undefined}
+                    latestText={share ? (latest !== null ? format(latest) : chart.noRequests ? `no ${idle}` : "no value") : undefined}
                     tickValues={chart.unit === "bytes-per-second" ? bytesRateTicks : undefined}
                   />
                 {/if}
