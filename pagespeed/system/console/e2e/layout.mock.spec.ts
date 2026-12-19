@@ -546,7 +546,8 @@ async function expectHeadersOverNumbers(page: Page, table: string): Promise<void
       return range.getBoundingClientRect().right;
     };
     const heads = [...t.querySelectorAll("thead th")];
-    const row = t.querySelector("tbody tr");
+    // The first row with a cell per column (a group's heading row spans them all).
+    const row = [...t.querySelectorAll("tbody tr")].find((r) => r.children.length === heads.length) ?? null;
     const cells = row ? [...row.querySelectorAll("td, th")] : [];
     const out: string[] = [];
     cells.forEach((cell, i) => {
@@ -567,8 +568,9 @@ test.describe("numeric column headers", () => {
       await mockAdmin(page, "pagespeed_global_admin", wholeServerReplies());
       await openConsole(page, "pagespeed_global_admin", "#/histograms");
       await pageReady(page);
-      await expectHeadersOverNumbers(page, "main table.histogram-table");
-      await expectHeadersOverNumbers(page, "main table.detail-table");
+      await expectHeadersOverNumbers(page, "main table#histograms-timings-table");
+      await page.getByTestId("histogram-buckets").locator("summary").click();
+      await expectHeadersOverNumbers(page, "main table.buckets-table");
       await openConsole(page, "pagespeed_global_admin", "#/urls/detail?url=%2Fhero.png&host=www.example.test&scheme=https");
       await pageReady(page);
       await expectHeadersOverNumbers(page, 'main [data-testid="variants-table"]');

@@ -380,19 +380,14 @@ for (const scheme of ["light", "dark"] as const) {
       }
     });
 
-    test("histogram: a bucket's bar is painted", async ({ page }) => {
+    test("histograms: each row's strip is drawn in the text colour", async ({ page }) => {
       await open(page, scheme, "#/histograms");
-      const bar = page.locator("main .bar-fill").first();
-      await expect(bar).toBeVisible();
-      const b = await box(bar);
-      expect(b.width).toBeGreaterThanOrEqual(2);
-      // The bar's centre against the cell just above it.
-      const clip = { x: b.left, y: b.top - 3, width: b.width, height: b.height + 3 };
-      const { at } = await painted(page, await page.screenshot({ clip, animations: "disabled" }), [
-        [b.width / 2, 3 + b.height / 2],
-        [b.width / 2, 1],
-      ]);
-      expect(at[0], "the bar differs from its cell").not.toBe(at[1]);
+      const timings = page.getByTestId("histograms-timings");
+      const area = timings.locator(".strip-svg .area").first();
+      await expect(area).toBeVisible();
+      const stroke = await area.evaluate((el) => getComputedStyle(el).stroke);
+      const text = await timings.evaluate((el) => getComputedStyle(el).color);
+      expect(stroke).toBe(text);
     });
 
     test("level badge: its edge is drawn, so the badge keeps its shape", async ({ page }) => {

@@ -42,12 +42,12 @@ test.describe("Tables", () => {
   test("Histograms: a histogram is chosen with the keyboard", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), histograms: F.HISTOGRAMS });
     await openConsole(page, "pagespeed_admin", "#/histograms");
-    const second = page.getByRole("button", { name: "Rewrite Latency ms" });
+    const second = page.getByRole("button", { name: /^Rewrite cache, shared memory shm_cache_hit_latency_us$/ });
     await expect(second).toHaveAttribute("aria-pressed", "false");
     await second.focus();
     await page.keyboard.press("Enter");
     await expect(second).toHaveAttribute("aria-pressed", "true");
-    await expect(page.getByRole("heading", { level: 2, name: "Rewrite Latency ms" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 2, name: "Rewrite cache, shared memory" })).toBeVisible();
   });
 
   test("Statistics shows descriptions as a second line until the toggle is turned off", async ({ page }) => {
@@ -91,7 +91,7 @@ test.describe("Tables", () => {
 function headersWithoutScope(page: Page): Promise<string[]> {
   return page.locator("main").evaluate((m) =>
     [...m.querySelectorAll("th")]
-      .filter((th) => !["col", "row"].includes(th.getAttribute("scope") ?? ""))
+      .filter((th) => !["col", "row", "colgroup", "rowgroup"].includes(th.getAttribute("scope") ?? ""))
       .map((th) => th.textContent!.trim()),
   );
 }
@@ -170,7 +170,7 @@ test.describe("A filter's result count", () => {
     },
     {
       hash: "#/histograms",
-      box: (page: Page) => page.getByRole("textbox", { name: "Filter histograms by name" }),
+      box: (page: Page) => page.getByRole("searchbox", { name: "Filter histograms by name" }),
       status: "histograms-count-status",
       text: /^\d+ of \d+ histograms$/,
       admin: "pagespeed_admin",

@@ -359,19 +359,48 @@ export const graphsReply = (names: string[]): Reply => {
   });
 };
 
-/** Two populated histograms in the leaf's JSON shape. */
+/** A histogram in the leaf's JSON shape, from its buckets (an open end is null). */
+function histogramOf(name: string, buckets: { start: number; limit: number | null; count: number }[], stddev: number | null = 1) {
+  const count = buckets.reduce((s, b) => s + b.count, 0);
+  const mid = (b: { start: number; limit: number | null }) => (b.limit === null ? b.start : (b.start + b.limit) / 2);
+  const avg = buckets.reduce((s, b) => s + mid(b) * b.count, 0) / count;
+  const last = buckets[buckets.length - 1];
+  return {
+    name, count, avg, stddev, min: buckets[0].start, max: last.limit === null ? last.start : last.limit - 1,
+    median: null, p90: null, p95: null, p99: null, buckets,
+  };
+}
+
+/** A two-digit bucket of the module's layout from `start` (one unit wide below 100). */
+function twoDigit(start: number, count: number) {
+  return { start, limit: start + (start < 100 ? 1 : 10 ** (Math.floor(Math.log10(start)) - 1)), count };
+}
+
+/**
+ * The module's histograms as a server with some traffic serves them: the
+ * page rewrite in whole milliseconds (most pages in under 5 ms, a tail to
+ * 110 ms), the module's own fetches, both served-page histograms of the HTML
+ * cache, the three cache layers' reads and a write, the HTML filter's time,
+ * a few image rewrites, a value size, a lookup count and the beacon's CLS.
+ */
 export const HISTOGRAMS = ok({
   histograms: [
-    {
-      name: "Html Time us", count: 4, avg: 1500, stddev: 200, min: 1200, median: 1500, max: 1800,
-      p90: 1750, p95: 1780, p99: 1800,
-      buckets: [{ start: 1000, limit: 1500, count: 2 }, { start: 1500, limit: 2000, count: 2 }],
-    },
-    {
-      name: "Rewrite Latency ms", count: 3, avg: 12, stddev: null, min: 10, median: 12, max: 14,
-      p90: null, p95: null, p99: null,
-      buckets: [{ start: 10, limit: 15, count: 3 }],
-    },
+    histogramOf("Rewrite Latency Histogram", [
+      { start: 0, limit: 1, count: 300 }, twoDigit(1, 200), twoDigit(2, 180), twoDigit(3, 150), twoDigit(4, 120),
+      twoDigit(5, 60), twoDigit(6, 40), twoDigit(8, 20), twoDigit(12, 15), twoDigit(25, 10), twoDigit(110, 5),
+    ], 9.5),
+    histogramOf("http_fetch_latency_us", [twoDigit(12_000, 40), twoDigit(23_000, 30), twoDigit(53_000, 10)]),
+    histogramOf("daemon_html_latency_served_agent_us", [twoDigit(5_600, 60)]),
+    histogramOf("daemon_html_latency_served_browser_us", [twoDigit(5_800, 90)]),
+    histogramOf("shm_cache_hit_latency_us", [twoDigit(13, 500), twoDigit(57, 50)]),
+    histogramOf("file_cache_small_hit_latency_us", [twoDigit(760, 40)]),
+    histogramOf("file_cache_hit_latency_us", [twoDigit(20_000, 12)]),
+    histogramOf("shm_cache_insert_latency_us", [twoDigit(8, 30)]),
+    histogramOf("Html Time us Histogram", [twoDigit(240, 300)]),
+    histogramOf("image_rewrite_latency_ok_ms", [twoDigit(8, 9)]),
+    histogramOf("shm_cache_get_count", [twoDigit(1, 500)], 0),
+    histogramOf("file_cache_insert_size_bytes", [twoDigit(1_200, 40), twoDigit(15_000, 20)]),
+    histogramOf("Beacon Reported CLS (milli-units)", [twoDigit(50, 30)]),
   ],
 });
 

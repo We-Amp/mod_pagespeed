@@ -436,7 +436,7 @@ const LONG_CONFIG = Array.from(
 
 const MANY_HISTOGRAMS = ok({
   histograms: Array.from({ length: 40 }, (_, i) => ({
-    name: `Rewrite Latency Histogram Number ${i} ms`,
+    name: `image_rewrite_latency_number_${i}_ms`,
     count: 1000 + i, avg: 12.5, stddev: 3.2, min: 1, median: 11, max: 90, p90: 20, p95: 30, p99: 60,
     buckets: Array.from({ length: 30 }, (_, b) => ({ start: b * 5, limit: b * 5 + 5, count: 10 + b })),
   })),
@@ -472,9 +472,9 @@ for (const scheme of ["light", "dark"] as const) {
         await openConsole(page, "pagespeed_admin", "#/histograms");
         await ready(page);
         await page.addStyleTag({ content: "body { letter-spacing: 0.05em; }" });
-        await expect(page.getByRole("region", { name: "Histogram summary" })).toHaveAttribute("tabindex", "0");
-        const detail = page.getByRole("region", { name: /^Buckets of / });
-        expect(await detail.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+        const summary = page.getByRole("region", { name: "Histogram summary" });
+        await expect(summary).toHaveAttribute("tabindex", "0");
+        expect(await summary.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
         // The table scrolls inside its box: the page itself does not scroll sideways.
         expect(await noHorizontalScroll(page)).toBe(true);
         await expectNoViolations(page);
