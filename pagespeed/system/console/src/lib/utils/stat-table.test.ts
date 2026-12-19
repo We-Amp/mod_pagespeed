@@ -295,9 +295,14 @@ describe("groupStatRows", () => {
     const groups = groupStatRows([row("html-worker-queue-depth"), row("zzz_unknown_a"), row("num_flushes"), row("rewrite-worker-queue-depth")]);
     expect(groups.map((g) => g.label)).toEqual(["Page rewriting", "Other", "Not recorded in this release"]);
     expect(groups[2].rows.map((r) => r.name)).toEqual(["html-worker-queue-depth", "rewrite-worker-queue-depth"]);
-    // The group holds exactly the counters whose description says so.
-    const said = Object.entries(STAT_DESCRIPTIONS).filter(([, d]) => d === NOT_RECORDED_DESCRIPTION).map(([n]) => n);
-    expect(new Set(said)).toEqual(NOT_RECORDED_COUNTERS);
+    // Every counter in the group says so, and no description outside it says
+    // that nothing records the counter. "Always zero on other servers" names a
+    // counter one server records, so it does not count.
+    const standard = NOT_RECORDED_DESCRIPTION.replace(/\.$/, "");
+    for (const name of NOT_RECORDED_COUNTERS) expect(STAT_DESCRIPTIONS[name], name).toMatch(new RegExp(`^${standard}[.:]`));
+    const unrecorded = /records a value|nothing moves it|always zero(?! on )|not recorded in this release/i;
+    const outside = Object.entries(STAT_DESCRIPTIONS).filter(([n, d]) => !NOT_RECORDED_COUNTERS.has(n) && unrecorded.test(d)).map(([n]) => n);
+    expect(outside).toEqual([]);
     expect(KNOWN_NAMES.filter((n) => statGroupKey(n) === NOT_RECORDED_FAMILY.key).sort()).toEqual([...NOT_RECORDED_COUNTERS].sort());
   });
   it("orders groups by the family table, Other last", () => {

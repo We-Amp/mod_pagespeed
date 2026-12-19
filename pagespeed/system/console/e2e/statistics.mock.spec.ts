@@ -190,6 +190,13 @@ test("counters this release never records sit in one closed group at the end", a
   await expect(groups.last().locator("summary")).toHaveText(/^Not recorded in this release\s*3$/);
   await expect(groups.last()).not.toHaveAttribute("open", "");
   await expect(groups.first()).toHaveAttribute("open", "");
+  // A search that finds them opens the group.
+  const search = page.getByRole("searchbox", { name: "Search counters" });
+  await search.fill("worker-queue");
+  await expect(groups.last()).toHaveAttribute("open", "");
+  await expect(groups.last().locator("tr", { hasText: "rewrite-worker-queue-depth" })).toBeVisible();
+  await search.fill("");
+  await expect(groups.last()).not.toHaveAttribute("open", "");
   await groups.last().locator("summary").click();
   await expect(groups.last().locator("tr", { hasText: "html-worker-queue-depth" }).locator("td.stat-desc")).toHaveText(
     "Not recorded in this release. Always 0.",

@@ -29,11 +29,23 @@
 /** The description of a counter this release never records a value for. */
 export const NOT_RECORDED_DESCRIPTION = "Not recorded in this release. Always 0.";
 
+/** The same, for the property cache's delete counters, with the reason kept. */
+const NOT_RECORDED_NO_DELETE = "Not recorded in this release. Always 0: the property cache has no delete operation.";
+
 /** The counters this release never records a value for: they always read 0. */
 export const NOT_RECORDED_COUNTERS: ReadonlySet<string> = new Set([
   "html-worker-queue-depth",
   "rewrite-worker-queue-depth",
   "low-priority-worked-queue-depth",
+  "statistics_404_count",
+  "curl_fetch_last_check_timestamp_ms",
+  "rule_pack_pages_skipped_error",
+  "image_rewrites_squashing_for_mobile_screen",
+  "critical_css_no_beacon_due_to_missing_data",
+  "critical_css_skipped_due_to_charset",
+  "pcache-cohorts-dom_deletes",
+  "pcache-cohorts-beacon_cohort_deletes",
+  "pcache-cohorts-dependencies_cohort_deletes",
 ]);
 
 /** Shown when neither an exact nor a family entry matches. */
@@ -651,8 +663,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Page load reports received from the browser instrumentation beacon. The denominator for the reported average load time.",
   total_page_load_ms:
     "Sum of the load times, in milliseconds, from those beacon reports. Divide by the page load count for the average; the two are not updated as one atomic step.",
-  statistics_404_count:
-    "Not-found responses accounted to the admin console's statistics endpoints. Nothing in this release ever records a value for it, so a flat zero is expected.",
+  statistics_404_count: NOT_RECORDED_DESCRIPTION,
 
   // ---------------------------------------------------------------------
   // The HTTP cache
@@ -771,24 +782,21 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Page-structure lookups that found nothing, so that knowledge must be relearned. Expected on first views; persistently high means entries are being evicted.",
   "pcache-cohorts-dom_inserts":
     "Writes of page-structure properties back to the property cache.",
-  "pcache-cohorts-dom_deletes":
-    "Would count removals of page-structure properties, but the property cache has no delete operation, so it is always zero.",
+  "pcache-cohorts-dom_deletes": NOT_RECORDED_NO_DELETE,
   "pcache-cohorts-beacon_cohort_hits":
     "Property-cache hits for the measurement group, which holds what in-page beacons report about top-of-page images and style rules.",
   "pcache-cohorts-beacon_cohort_misses":
     "Measurement-group lookups that found nothing, so beacon-driven optimizations cannot apply yet. High values mean beacons are not coming back, or entries are evicted.",
   "pcache-cohorts-beacon_cohort_inserts":
     "Writes into the measurement group. Mostly ordinary page requests arming the next measurement rather than measurements coming back, so it tracks instrumented traffic more than beacon volume.",
-  "pcache-cohorts-beacon_cohort_deletes":
-    "Would count removals of measurement-group properties, but the property cache has no delete operation, so it is always zero.",
+  "pcache-cohorts-beacon_cohort_deletes": NOT_RECORDED_NO_DELETE,
   "pcache-cohorts-dependencies_cohort_hits":
     "Property-cache hits for the dependency group, which records the resource dependencies discovered for a page. The group is only looked up when an enabled filter asks for it, so a stock configuration leaves this at zero.",
   "pcache-cohorts-dependencies_cohort_misses":
     "Dependency-group lookups that found nothing. Unless an enabled filter needs dependency data the group is skipped entirely rather than looked up and missed, so a stock configuration leaves this at zero.",
   "pcache-cohorts-dependencies_cohort_inserts":
     "Writes of dependency information into the property cache, made only when an enabled filter asked for the dependency group. Zero in a stock configuration.",
-  "pcache-cohorts-dependencies_cohort_deletes":
-    "Would count removals of dependency-group properties, but the property cache has no delete operation, so it is always zero.",
+  "pcache-cohorts-dependencies_cohort_deletes": NOT_RECORDED_NO_DELETE,
 
   memcache_timeouts:
     "Memcached operations that failed because the server did not answer in time. Any sustained non-zero value points to an overloaded server or too tight a timeout.",
@@ -852,8 +860,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Fetches that completed and returned a usable final status. This is the usable-response count, as opposed to merely completed fetches.",
   curl_fetch_ultimate_failure:
     "Fetches with no usable outcome: a transport failure, a timeout, or a completed fetch whose status was an error. Client cancellations are excluded.",
-  curl_fetch_last_check_timestamp_ms:
-    "A timestamp belonging to the fetch counters. Nothing in this release ever records a value for it, so a flat zero is expected.",
+  curl_fetch_last_check_timestamp_ms: NOT_RECORDED_DESCRIPTION,
 
   http_fetches:
     "Fetches that finished, counted for this site alone. Per-site counting is on by default on nginx and IIS and off by default on Apache; where it is off, this stays at zero.",
@@ -977,8 +984,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Pages skipped: what a change touches had already been sent on.",
   rule_pack_pages_skipped_size_limit:
     "Pages skipped: the changes would add more bytes than one page may.",
-  rule_pack_pages_skipped_error:
-    "Reserved; nothing moves it in this release.",
+  rule_pack_pages_skipped_error: NOT_RECORDED_DESCRIPTION,
   rule_pack_decisions_applied:
     "Rule decisions carried out: an element or header added, changed or removed.",
   rule_pack_decisions_would_apply:
@@ -1029,8 +1035,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Images left untouched because their pixel dimensions exceeded the configured resolution limit, or could not be read as a positive width and height at all. The second case points at corrupt image headers.",
   image_resized_using_rendered_dimensions:
     "Images resized to the dimensions a real browser actually rendered, as reported by the measurement beacon, rather than to the dimensions in the markup. Requires beaconing.",
-  image_rewrites_squashing_for_mobile_screen:
-    "Would count images shrunk to suit a small mobile screen. Nothing in this release ever records a value for it, so a flat zero is expected.",
+  image_rewrites_squashing_for_mobile_screen: NOT_RECORDED_DESCRIPTION,
   image_rewrites_dropped_decode_failure:
     "Image optimizations abandoned because the optimized URL could not be decoded. Steady growth suggests malformed or tampered optimized URLs.",
   image_rewrites_dropped_due_to_load:
@@ -1169,10 +1174,8 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Pages where script-based deferred loading was suppressed because the content security policy forbids inline script. Counted at most once per page.",
   critical_css_beacon_filter_script_added_count:
     "Pages that received the measurement script reporting which style rules are used at the top of the page. Each page is re-measured only once per interval, so this stays well below the page view count.",
-  critical_css_no_beacon_due_to_missing_data:
-    "Would count pages where the measurement script was withheld for lack of stored data. Nothing in this release ever records a value for it, so a flat zero is expected.",
-  critical_css_skipped_due_to_charset:
-    "Would count stylesheets skipped because their character encoding did not match the page. Nothing in this release ever records a value for it, so a flat zero is expected.",
+  critical_css_no_beacon_due_to_missing_data: NOT_RECORDED_DESCRIPTION,
+  critical_css_skipped_due_to_charset: NOT_RECORDED_DESCRIPTION,
   critical_images_beacon_filter_script_added_count:
     "Pages that received the measurement script reporting which images are visible at the top of the page. Each page is re-measured only once per interval, so this stays well below the page view count.",
   critical_images_valid_count:
