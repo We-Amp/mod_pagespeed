@@ -45,10 +45,9 @@ export const TERMS = {
   optimizedFiles: "optimized files",
   rewriteResults: "rewrite results",
   rewrittenFiles: "rewritten files",
-  /** Each feature's figure, on its own base: pages and files are requests served, rewrite results are lookups. */
+  /** Each feature's figure, on its own base: pages and files are requests served. */
   pagesServedFromCache: "Pages served from the cache",
   filesServedFromCache: "Files served from the cache",
-  rewriteResultsReused: "Rewrite results reused",
   /** The module's HTTP cache, read as a share of its lookups found and still fresh. */
   rewrittenFilesFoundFresh: "Rewritten files and their inputs: found fresh",
   /** The rewrite cache's shared-memory layer, read as a share of its lookups found. */

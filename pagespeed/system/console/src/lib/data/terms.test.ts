@@ -426,10 +426,9 @@ describe("the console's vocabulary", () => {
       "rewrite results",
       "rewritten files",
     ]);
-    expect([TERMS.pagesServedFromCache, TERMS.filesServedFromCache, TERMS.rewriteResultsReused]).toEqual([
+    expect([TERMS.pagesServedFromCache, TERMS.filesServedFromCache]).toEqual([
       "Pages served from the cache",
       "Files served from the cache",
-      "Rewrite results reused",
     ]);
     expect([TERMS.notEligible, TERMS.storedAfterFetch, TERMS.knownAiAgents]).toEqual([
       "Not eligible",
