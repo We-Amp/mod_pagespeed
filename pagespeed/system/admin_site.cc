@@ -973,10 +973,13 @@ void AdminSite::PrintCaches(
       return;
     }
     const GoogleString origin_spec = stripped_gurl.Origin().as_string();
+    // Only the whole-server console's answer may say whether a host is on
+    // another cache path; a per-host console learns nothing of other hosts.
+    SystemCaches* answer_caches = is_global ? system_caches : nullptr;
     auto dispatch_purge = [this, url, origin_spec, cache_path, fetch, is_global,
-                           system_caches]() {
+                           answer_caches]() {
       if (url == "*") {
-        PurgeHandler(url, cache_path, fetch, system_caches);
+        PurgeHandler(url, cache_path, fetch, answer_caches);
       } else if (url.empty()) {
         WriteJsonResponse(fetch, "{\"success\":false,\"error\":\"Empty URL\"}",
                           timer_, message_handler_);
@@ -991,7 +994,7 @@ void AdminSite::PrintCaches(
           WriteJsonResponse(fetch, json, timer_, message_handler_);
         } else {
           Purge(resolved.Spec(), cache_path, fetch,
-                is_global /* allow_eviction */, system_caches);
+                is_global /* allow_eviction */, answer_caches);
         }
       }
     };

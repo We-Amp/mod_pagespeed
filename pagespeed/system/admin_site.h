@@ -353,6 +353,10 @@ class AdminSite {
   //     name is not on `cache_path`).
   void PurgeHandler(StringPiece url, SystemCachePath* cache_path,
                     AsyncFetch* fetch, SystemCaches* system_caches = nullptr) {
+  //
+  // Only the global console passes `system_caches`.  The PURGE method and a
+  // per-host console pass null, so their answer says "this" or "unknown"
+  // and never tells whether a host is a server on another cache path.
     Purge(url, cache_path, fetch, true /* allow_eviction */, system_caches);
   }
 
