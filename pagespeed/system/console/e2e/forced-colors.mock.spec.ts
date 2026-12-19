@@ -281,6 +281,39 @@ for (const scheme of ["light", "dark"] as const) {
       expect(stroke).toBe(text);
     });
 
+    test("HTML page flow: the four outcomes' edges in the four patterns, the ribbons outlines in the text colour", async ({ page }) => {
+      const serving = "Version: 15: on\n\nOptions\n  DaemonHtmlCache (dhc)   serve-cached-html\n";
+      const base = F.STATS_VHOST.body as { variables: Record<string, number> };
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await open(page, scheme, "#/html-cache", {
+        ...wholeServerReplies(),
+        config: F.ok({ config: serving, effective_config: serving }),
+        stats_json: F.ok({ ...base, variables: { ...base.variables, daemon_html_latency_since_ms: 1_789_990_000_000, daemon_html_served_html: 2_460 } }),
+        histograms: F.htmlLatencyHistograms(),
+      });
+      const flow = page.getByTestId("html-cache-flow");
+      await expect(flow).toBeVisible();
+      const looks = await Promise.all(
+        [0, 1, 2, 3].map((i) =>
+          flow.locator(".flow-mark[data-node='all']").nth(i).evaluate((el) => {
+            const cs = getComputedStyle(el);
+            return { look: `${cs.backgroundColor} ${cs.backgroundImage} ${cs.boxShadow}`, adjust: cs.forcedColorAdjust };
+          }),
+        ),
+      );
+      for (const l of looks) expect(l.adjust).toBe("none");
+      expect(new Set(looks.map((l) => l.look)).size).toBe(4);
+      // Solid, a hatch, a finer hatch, an outline: only the fourth has no pattern and no solid fill.
+      expect(looks[0].look).not.toContain("gradient");
+      expect(looks[1].look).toContain("45deg");
+      expect(looks[2].look).toContain("135deg");
+      expect(looks[3].look).not.toContain("gradient");
+      const ribbon = await flow.locator(".ribbon").first().evaluate((el) => ({ stroke: getComputedStyle(el).stroke, fill: getComputedStyle(el).fill }));
+      const text = await flow.evaluate((el) => getComputedStyle(el).color);
+      expect(ribbon.stroke).toBe(text);
+      expect(ribbon.fill).not.toBe(text);
+    });
+
     test("focus on a filled item: the ring is the fill's text colour", async ({ page }) => {
       // The ring of the current page's link and of the selected tab is
       // drawn inside the item, on its fill: it is painted in the palette's

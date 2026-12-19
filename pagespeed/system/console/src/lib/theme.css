@@ -1408,6 +1408,23 @@ table.data-raw th {
     fill: Highlight !important;
   }
 
+  /* The flow of HTML pages (FlowDiagram): its ribbons are outlines in the
+   * text colour; the edges are spans with the parts' classes, so they carry
+   * the four patterns above. */
+  .flow-svg {
+    forced-color-adjust: none;
+  }
+
+  .flow-svg .ribbon {
+    fill: Canvas !important;
+    stroke: CanvasText !important;
+    stroke-width: 1px;
+  }
+
+  .flow-svg .ribbon:hover {
+    fill: Highlight !important;
+  }
+
   /* The cache map: outlines in the text colour, the decision boxes and
    * the rewrite results box marked by a highlight outline and bar; a part
    * not in use on this server in the muted text colour. */

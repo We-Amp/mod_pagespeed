@@ -486,6 +486,8 @@ test("at a glance: hit rate with its base, answers under 100 ms, stores, and the
     stats_json: servingStats({ daemon_html_fallthrough_scope: 3, daemon_html_refused_method: 40 }),
     histograms: outcomeHistograms(0, 1),
   });
+  // A window where the outcomes are drawn as bars (the flow has its own spec).
+  await page.setViewportSize({ width: 1024, height: 900 });
   await openConsole(page, "pagespeed_admin", "#/html-cache");
   await ready(page);
   const hit = page.getByTestId("html-cache-hit-rate");
@@ -503,7 +505,7 @@ test("at a glance: hit rate with its base, answers under 100 ms, stores, and the
   await expect(page.getByTestId("html-cache-outcome-bar").locator("[data-part]")).toHaveCount(4);
   // Each bar is one image, its table the twin: no tab stops in the bars.
   await expect(page.getByTestId("html-cache-outcome-bar")).toHaveAttribute("role", "img");
-  await expect(page.getByTestId("html-cache-outcome-bar")).toHaveAttribute("aria-label", /^What happened to HTML pages: 705 pages\. Served from the cache: 280 \(40%\); /);
+  await expect(page.getByTestId("html-cache-outcome-bar")).toHaveAttribute("aria-label", /^What the HTML cache decided: 705 HTML pages answered\. Served from the cache: 280 \(40%\); /);
   await expect(page.locator('#html-cache-report [data-chart="segmented"] [tabindex]')).toHaveCount(0);
   // The lists' hidden bar head is short; the scale is said once, under the list.
   await expect(page.getByTestId("html-cache-list-not-eligible").locator("th.bar-head").first()).toHaveText("Bar");
@@ -770,7 +772,8 @@ for (const width of [390, 320, 1440]) {
     await mockAdmin(page, "pagespeed_admin", busyServing());
     await openConsole(page, "pagespeed_admin", "#/html-cache");
     await ready(page);
-    await expect(page.getByTestId("html-cache-outcome-table")).toContainText("26,552");
+    // The flow at 1440 px, the bars below it: the same figures either way.
+    await expect(page.getByTestId(width < 1000 ? "html-cache-outcome-table" : "html-cache-flow")).toContainText("26,552");
     await expect(page.getByTestId("html-cache-list-not-stored")).toContainText("30,000");
     expect(await brokenFigures(page)).toEqual([]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);

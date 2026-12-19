@@ -44,6 +44,7 @@
     type HtmlCacheSettings,
   } from "$lib/utils/html-cache";
   import {
+    BAND_COUNT_MIN,
     HTML_CACHE_HISTOGRAMS,
     HTML_CACHE_LATENCY_TEXT as latencyText,
     advanceWindow,
@@ -81,6 +82,9 @@
   import HtmlCacheLatencyCard from "$lib/HtmlCacheLatencyCard.svelte";
   import SegmentedBar from "$lib/SegmentedBar.svelte";
   import RankedBars from "$lib/RankedBars.svelte";
+  import FlowDiagram, { FLOW_MIN_WIDTH } from "$lib/FlowDiagram.svelte";
+  import { FLOW_TEXT as flowText, flowTextLines, htmlFlowSpec, pageSourceParts, timingCell, timingRows } from "$lib/utils/html-cache-flow";
+  import { DEFINITIONS, TERMS } from "$lib/data/terms";
   import StatTile from "$lib/StatTile.svelte";
   import { scrollRegion } from "$lib/utils/scroll-region";
 
@@ -217,6 +221,9 @@
   const signedSeen = $derived(((vars.daemon_html_agent_class_c1 as number) ?? 0) > 0 || (view?.servedHtmlC1 ?? 0) > 0);
   const agentsLabel = $derived(signedSeen ? o.agentsWithSigned : o.agents);
   const sigNote = $derived(signatureNote(poll.data?.signed ?? null, scope.isGlobal));
+  // The width of the flow's container: the flow from FLOW_MIN_WIDTH, the bar form below it.
+  let flowBox = $state(0);
+  const flowWide = $derived(flowBox >= FLOW_MIN_WIDTH);
   const missPages = $derived(outcomes ? outcomes.missAgent + outcomes.missOther : 0);
   const stop = $derived(view ? htmlCacheStop(view, poll.data?.breaker ?? null, poll.data?.gaps?.blocking.length ?? 0) : null);
   const lead = $derived(view ? htmlCacheLead(view, stop) : null);
@@ -375,27 +382,94 @@
     {@const rows = classRows(outcomes)}
     {@const totals = rows.map((r) => (r.ineligible === null || r.uncached === null ? null : r.served + r.miss + r.ineligible + r.uncached))}
     <section class="daemon-section" aria-labelledby="html-cache-happened-heading" data-testid="html-cache-outcomes" data-window={rangeWindow} data-source="module">
-      <h2 class="section-title" id="html-cache-happened-heading">{o.happened}</h2>
+      <h2 class="section-title" id="html-cache-happened-heading">{flowText.heading}</h2>
       {#if total === 0}
         <p class="note">{latencyText.noSamples}.</p>
       {:else}
-        <SegmentedBar {parts} label="{o.happened}: {formatCount(total)} pages" describedby="html-cache-outcome-table" testid="html-cache-outcome-bar" />
-        <div class="fit-frame" use:scrollRegion={o.happened}>
-        <table class="data-inline outcome-table wrap-table" id="html-cache-outcome-table" data-testid="html-cache-outcome-table">
-          <caption class="visually-hidden">{o.happened}</caption>
-          <thead><tr><th scope="col">{o.part}</th><th scope="col" class="num">{o.count}</th><th scope="col" class="num">{o.share}</th></tr></thead>
-          <tbody>
-            {#each parts as p (p.key)}
-              <tr data-part={p.key}>
-                <th scope="row"><span class="split-swatch {p.cls}" aria-hidden="true"></span>{p.label} <span class="row-note">{p.legend}</span></th>
-                <td class="num">{formatCount(p.count)}</td>
-                <td class="num">{formatShare((p.count / total) * 100)}</td>
-              </tr>
-            {/each}
-          </tbody>
+        {@const source = pageSourceParts(outcomes)}
+        {@const [, decided, comesFrom, sent] = flowText.heads}
+        <!-- The flow where its container is wide enough for every label; the same figures as bars below that. -->
+        <div class="flow-box" bind:clientWidth={flowBox} data-testid="flow-pages" data-min-width={FLOW_MIN_WIDTH} data-form={flowWide ? "flow" : flowBox > 0 ? "bars" : ""}>
+          {#if flowWide}
+            <FlowDiagram
+              spec={htmlFlowSpec(outcomes)}
+              width={flowBox}
+              label="{flowText.heading}: {formatCount(total)} {TERMS.htmlPagesAnswered}. {parts.map((p) => `${p.label}: ${formatCount(p.count)}`).join('; ')}. {flowText.storedCopy}: {formatCount(source[0].count)}; {flowText.origin}: {formatCount(source[1].count)}. {flowText.stage}: {flowText.pages(total)}."
+              describedby="html-cache-flow-text"
+              testid="html-cache-flow"
+            />
+          {:else if flowBox > 0}
+            <p class="bar-label">{decided} ({formatCount(total)} {TERMS.htmlPagesAnswered})</p>
+            <SegmentedBar {parts} label="{decided}: {formatCount(total)} {TERMS.htmlPagesAnswered}" describedby="html-cache-outcome-table" testid="html-cache-outcome-bar" />
+            <div class="fit-frame" use:scrollRegion={decided}>
+            <table class="data-inline outcome-table wrap-table" id="html-cache-outcome-table" data-testid="html-cache-outcome-table">
+              <caption class="visually-hidden">{decided}</caption>
+              <thead><tr><th scope="col">{o.part}</th><th scope="col" class="num">{o.count}</th><th scope="col" class="num">{o.share}</th></tr></thead>
+              <tbody>
+                {#each parts as p (p.key)}
+                  <tr data-part={p.key}>
+                    <th scope="row"><span class="split-swatch {p.cls}" aria-hidden="true"></span>{p.label} <span class="row-note">{p.legend}</span></th>
+                    <td class="num">{formatCount(p.count)}</td>
+                    <td class="num">{formatShare((p.count / total) * 100)}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+            </div>
+            <p class="bar-label">{comesFrom}</p>
+            <SegmentedBar parts={source} label="{comesFrom}: {formatCount(total)} {TERMS.htmlPagesAnswered}" describedby="html-cache-source-table" testid="html-cache-source-bar" />
+            <div class="fit-frame" use:scrollRegion={comesFrom}>
+            <table class="data-inline outcome-table wrap-table" id="html-cache-source-table" data-testid="html-cache-source-table">
+              <caption class="visually-hidden">{comesFrom}</caption>
+              <thead><tr><th scope="col">{o.part}</th><th scope="col" class="num">{o.count}</th><th scope="col" class="num">{o.share}</th></tr></thead>
+              <tbody>
+                {#each source as p (p.key)}
+                  <tr data-part={p.key}>
+                    <th scope="row"><span class="split-swatch {p.cls}" aria-hidden="true"></span>{p.label}{#if p.note}{" "}<span class="row-note">{p.note}</span>{/if}</th>
+                    <td class="num">{formatCount(p.count)}</td>
+                    <td class="num">{formatShare((p.count / total) * 100)}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+            </div>
+            <p class="bar-label">{sent}</p>
+            <div class="flow-stage" data-testid="html-cache-stage">{flowText.stage}<span class="row-note">{flowText.pages(total)}</span></div>
+          {/if}
+        </div>
+        {@const timing = timingRows(samples ?? new Map())}
+        <h3 class="minor-title" id="html-cache-timing-heading">{flowText.timingHeading}</h3>
+        <div class="fit-frame" use:scrollRegion={flowText.timingHeading}>
+        <table class="data-inline wrap-table stack-table" aria-labelledby="html-cache-timing-heading" data-testid="flow-timing">
+          <thead><tr><th scope="col">{comesFrom}</th><th scope="col" class="num">{latencyText.within10}</th><th scope="col" class="num">{latencyText.within100}</th><th scope="col" class="num">{o.count}</th></tr></thead>
+          {#each [timing.filter((r) => !r.fromOrigin), timing.filter((r) => r.fromOrigin)] as group, gi (gi)}
+            <tbody>
+              {#if gi === 1}<tr class="group-row"><th scope="rowgroup" colspan="4">{flowText.fromOrigin}</th></tr>{/if}
+              {#each group as r (r.key)}
+                <tr data-testid="flow-timing-{r.key}" class:indent={r.fromOrigin}>
+                  <th scope="row">{r.label}</th>
+                  <td class="num" data-label={latencyText.within10} title={r.pages < BAND_COUNT_MIN ? latencyText.tooFewBands : null}>{timingCell(r.under10)}</td>
+                  <td class="num" data-label={latencyText.within100} title={r.pages < BAND_COUNT_MIN ? latencyText.tooFewBands : null}>{timingCell(r.under100)}</td>
+                  <td class="num" data-label={o.count}>{formatCount(r.pages)}</td>
+                </tr>
+              {/each}
+            </tbody>
+          {/each}
         </table>
         </div>
+        <p class="note" data-testid="flow-timing-note">{latencyText.span}</p>
+        <p class="note" data-testid="flow-rewrite-note">{flowText.rewriteNote}</p>
+        <p class="note" data-testid="flow-stored-note">{flowText.storedLine(view?.stored ?? 0)}{#if windowed}{" "}{o.sinceStart}{/if}</p>
         {#if outcomes.markdown > 0}<p class="note" data-testid="html-cache-markdown-note">{o.markdownNote(outcomes.markdown)}</p>{/if}
+        <p class="note" data-testid="flow-population">{DEFINITIONS.htmlPagesAnswered}</p>
+        {#if flowWide}
+          <details class="flow-text" data-testid="flow-text">
+            <summary>{flowText.readAsText}</summary>
+            <ol id="html-cache-flow-text">
+              {#each flowTextLines(outcomes, samples ?? new Map(), rangeWindow) as line, i (i)}<li>{line}</li>{/each}
+            </ol>
+          </details>
+        {/if}
       {/if}
     </section>
     <section class="daemon-section" aria-labelledby="html-cache-by-class-heading" data-testid="html-cache-by-class" data-window={rangeWindow} data-source="module">
@@ -777,6 +851,34 @@
   .bar-label {
     margin: var(--ps-space-sm) 0 0;
     font-size: var(--ps-font-size-sm);
+  }
+  /* The flow's container: its width decides between the flow and the bars. */
+  .flow-box {
+    min-width: 0;
+    margin-bottom: var(--ps-space-md);
+  }
+  /* The one stage every page goes through, as one block the width of the bars above it. */
+  .flow-stage {
+    padding: var(--ps-space-xs) var(--ps-space-sm);
+    margin: var(--ps-space-xs) 0 0;
+    border: 1px solid var(--ps-border);
+    border-radius: var(--ps-border-radius);
+    font-weight: 600;
+  }
+  .flow-stage .row-note {
+    font-weight: normal;
+  }
+  .group-row th {
+    font-weight: normal;
+    text-align: left;
+    color: var(--ps-text-secondary);
+  }
+  .indent th[scope="row"] {
+    padding-left: var(--ps-space-lg);
+    font-weight: normal;
+  }
+  .flow-text {
+    margin-top: var(--ps-space-sm);
   }
   .outlined-section {
     padding: var(--ps-space-sm);
