@@ -12,6 +12,9 @@ import { mockAdmin, openConsole } from "./support/mock-admin";
 test.use({ locale: "en-US", timezoneId: "UTC" });
 
 const PHONE = { width: 390, height: 844 } as const;
+// The HTML cache page's height on a phone, serving, with everything at its
+// default. Measured on the first build with the latency card; only lowered.
+const HTML_CACHE_PHONE_HEIGHT = 5_100;
 
 test.describe("the phone shell", () => {
   test("the drawer names which console it is", async ({ page }) => {
@@ -82,6 +85,43 @@ test("the Purge tab fits a phone: its hints wrap instead of scrolling sideways",
       () => document.scrollingElement!.scrollWidth <= document.scrollingElement!.clientWidth + 1,
     ),
   ).toBe(true);
+});
+
+test("the HTML cache page on a phone: the hit rate before the latency lead, in a bounded page", async ({ page }) => {
+  await page.setViewportSize(PHONE);
+  const serving = "Version: 15: on\n\nOptions\n  DaemonHtmlCache (dhc)   serve-cached-html\n";
+  const base = F.STATS_VHOST.body as { variables: Record<string, number> };
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    config: F.ok({ config: serving, effective_config: serving }),
+    stats_json: F.ok({
+      ...base,
+      variables: {
+        ...base.variables,
+        daemon_html_latency_since_ms: 1_789_990_000_000,
+        daemon_html_evaluated: 4_000,
+        daemon_html_refused: 2_000,
+        daemon_html_stored: 1_500,
+        daemon_html_served_html: 2_460,
+        daemon_html_refused_cookie_request: 900,
+        daemon_html_refused_private: 300,
+        daemon_html_refused_no_lifetime: 200,
+        daemon_html_refused_no_lifetime_absent: 120,
+        daemon_html_refused_no_lifetime_no_cache: 80,
+        daemon_html_fallthrough_absent: 1_200,
+        daemon_html_fallthrough_stale: 500,
+        daemon_html_fallthrough_method: 18,
+      },
+    }),
+    histograms: F.htmlLatencyHistograms(),
+  });
+  await openConsole(page, "pagespeed_admin", "#/html-cache");
+  await expect(page.getByTestId("latency-lead")).toBeVisible();
+  const top = async (testid: string) => page.getByTestId(testid).evaluate((el) => el.getBoundingClientRect().top + window.scrollY);
+  // The hit rate comes first, the latency card's lead after the outcomes.
+  expect(await top("html-cache-hit-rate")).toBeLessThan(await top("latency-lead"));
+  // Everything at its default: the strips, the table and "All counters" closed.
+  expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeLessThanOrEqual(HTML_CACHE_PHONE_HEIGHT);
 });
 
 // The drawer layout applies to a phone and to a desktop window at 200% zoom

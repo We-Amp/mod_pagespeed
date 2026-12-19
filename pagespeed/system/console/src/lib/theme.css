@@ -1374,6 +1374,40 @@ table.data-raw th {
     box-shadow: inset 0 0 0 1px CanvasText;
   }
 
+  /* Distribution strips and percentile ladders (DistributionStrips,
+   * PercentileLadder) are drawn in the text colour on the canvas, the
+   * gridlines in the muted text colour: a strip's row name and the table
+   * beside it say which outcome it is, not a hue. */
+  .strip-svg,
+  .ladder-svg {
+    forced-color-adjust: none;
+  }
+
+  .strip-svg .grid,
+  .ladder-svg .grid {
+    stroke: GrayText !important;
+  }
+
+  .strip-svg .area {
+    fill: Canvas !important;
+    stroke: CanvasText !important;
+  }
+
+  .strip-svg .base,
+  .strip-svg .mark,
+  .ladder-svg .tail,
+  .ladder-svg .dot {
+    stroke: CanvasText !important;
+  }
+
+  .ladder-svg .body {
+    fill: CanvasText !important;
+  }
+
+  .strip-svg .bin:hover {
+    fill: Highlight !important;
+  }
+
   .status-dot-bar-warning {
     border-color: CanvasText;
     background: Canvas !important;

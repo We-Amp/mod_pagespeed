@@ -2,9 +2,11 @@
 // Copyright (c) 2026 We-Amp B.V.
 
 /**
- * The HTML cache panel's "Serving latency" card: the module's
- * daemon_html_latency_*_us histograms (microseconds from the request reaching
- * the module to the complete page leaving it), read from GET /histograms.
+ * The HTML cache page's latency figures: the module's daemon_html_latency_*_us
+ * histograms (microseconds per counted HTML page), read from GET /histograms.
+ * The lead figure is the exact share of pages answered within 100 ms (every
+ * 1-2-5 time is a bucket edge); percentiles are shown only with enough pages
+ * above them (percentileVisible).
  *
  * Percentiles are computed here from the buckets, the way the module computes
  * its own (shared_mem_statistics.cc, PercentileInternal), so the same code
@@ -14,8 +16,9 @@
  */
 
 import type { HistogramsResponse } from "$lib/api/types";
-import { formatRelative, formatSig } from "./format";
-import { bucketWidths, percentileCell, type PercentileCell } from "./histograms";
+import { formatRelative, formatShare, formatSig } from "./format";
+import { percentileCell, type PercentileCell } from "./histograms";
+import { percentileVisible } from "./log-bins";
 
 /** The statistic holding when the latency histograms started counting, in Unix milliseconds. */
 export const LATENCY_SINCE_STAT = "daemon_html_latency_since_ms";
@@ -26,58 +29,62 @@ export const MIN_SAMPLES_FOR_PERCENTILES = 5;
 /** The "last minutes" view's window. */
 export const LATENCY_WINDOW_MS = 5 * 60_000;
 
-export type LatencyRowKey =
-  | "servedAgent"
-  | "servedOther"
-  | "missAgent"
-  | "missOther"
-  | "ineligible"
-  | "uncached"
-  | "markdown";
-
-/** The card's rows, in table order, with the histogram each reads. */
-export const LATENCY_ROWS: readonly { key: LatencyRowKey; histogram: string }[] = [
-  { key: "servedAgent", histogram: "daemon_html_latency_served_agent_us" },
-  { key: "servedOther", histogram: "daemon_html_latency_served_browser_us" },
-  { key: "missAgent", histogram: "daemon_html_latency_miss_agent_us" },
-  { key: "missOther", histogram: "daemon_html_latency_miss_browser_us" },
-  { key: "ineligible", histogram: "daemon_html_latency_ineligible_us" },
-  { key: "uncached", histogram: "daemon_html_latency_uncached_us" },
-  { key: "markdown", histogram: "daemon_html_latency_markdown_served_us" },
-];
+/** The HTML latency histograms by what they count (daemon_html_latency.cc). */
+export const LATENCY_HISTOGRAMS = {
+  servedAgent: "daemon_html_latency_served_agent_us",
+  servedOther: "daemon_html_latency_served_browser_us",
+  missAgent: "daemon_html_latency_miss_agent_us",
+  missOther: "daemon_html_latency_miss_browser_us",
+  ineligible: "daemon_html_latency_ineligible_us",
+  uncached: "daemon_html_latency_uncached_us",
+  markdown: "daemon_html_latency_markdown_served_us",
+  ineligibleAgent: "daemon_html_latency_ineligible_agent_us",
+  ineligibleOther: "daemon_html_latency_ineligible_browser_us",
+  uncachedAgent: "daemon_html_latency_uncached_agent_us",
+  uncachedOther: "daemon_html_latency_uncached_browser_us",
+} as const;
 
 /**
  * Every histogram the HTML cache page reads, in one /histograms?names= read:
- * the card's rows and the class split of "not eligible" and "not looked up"
- * (daemon_html_latency.cc). A module without the class split answers the
- * rest; an unknown name is skipped.
+ * the outcomes by class, the two totals of "not eligible" and "not looked
+ * up", Markdown answers, and the class split of those two totals. A module
+ * without the class split answers the rest; an unknown name is skipped.
  */
-export const HTML_CACHE_HISTOGRAMS: readonly string[] = [
-  ...LATENCY_ROWS.map((r) => r.histogram),
-  "daemon_html_latency_ineligible_agent_us",
-  "daemon_html_latency_ineligible_browser_us",
-  "daemon_html_latency_uncached_agent_us",
-  "daemon_html_latency_uncached_browser_us",
-];
+export const HTML_CACHE_HISTOGRAMS: readonly string[] = Object.values(LATENCY_HISTOGRAMS);
 
 export const HTML_CACHE_LATENCY_TEXT = {
-  heading: "Serving latency",
-  intro:
-    "Time from a page request reaching the module to the complete page leaving it, for HTML pages and Markdown answers. The network transfer to the client is not included.",
-  rowNames: {
-    servedAgent: "Served from the cache, agents",
-    servedOther: "Served from the cache, other visitors",
-    missAgent: "Looked up, not served, agents",
-    missOther: "Looked up, not served, other visitors",
-    ineligible: "Kept from the cache",
-    uncached: "Not looked up (uncached baseline)",
-    markdown: "Markdown answers from the cache",
-  } satisfies Record<LatencyRowKey, string>,
-  row: "Pages",
-  samples: "Samples",
-  noSamples: "no samples",
-  fewSamples: `Fewer than ${MIN_SAMPLES_FOR_PERCENTILES} samples`,
-  tableCaption: "Serving latency by outcome",
+  heading: "How quickly pages were answered",
+  noSamples: "No samples yet",
+  tooFew: "Too few pages for a comparison yet.",
+  whoAsked: "Who asked",
+  all: "All visitors",
+  others: "Other visitors",
+  bandsCaption: "Pages answered within 10 ms, within 100 ms and over 1 s",
+  bands: ["Within 10 ms", "10 to 100 ms", "100 ms to 1 s", "Over 1 s"],
+  within10: "Within 10 ms",
+  within100: "Within 100 ms",
+  over1s: "Over 1 s",
+  pages: "Pages",
+  // The span in words that hold on every port: where the clock starts and
+  // stops is each port's own hook; the rewrite is the engine's on all three.
+  span: "It includes the wait for the origin and the module's rewrite. The shares are exact.",
+  stripsHeading: "The full picture: time to answer, by outcome",
+  stripsIntro:
+    "The two rows are different pages, not the same page with and without the cache, so compare the shares over 100 ms, not the medians.",
+  stripsNote:
+    "Time axis is logarithmic: each step is ten times longer. Each row is drawn to its own height, so compare where the humps are, not how tall.",
+  marksKey: "p50 and p90 marks, p99 dashed",
+  notHandled: "Pages the cache did not handle",
+  twinHeading: "Same figures as a table",
+  outcome: "Outcome",
+  ladder: "p50, p90 and p99 on the time axis",
+  ladderLegend:
+    "Dot: p50. Bar: p50 to p90. Line: to p99. A percentile shows only when at least 10 pages lie above it; a dash means too few pages.",
+  markdown: "Markdown answers from the cache",
+  markdownNote: "Sent as stored, not rewritten.",
+  under: "under",
+  over: "over",
+  tooFewFor: (p: number) => `Too few pages for a p${p}`,
   views: "Time range",
   viewAll: "Since start",
   viewWindow: "Last 5 minutes",
@@ -86,13 +93,7 @@ export const HTML_CACHE_LATENCY_TEXT = {
   windowWaiting: "The window starts at the next refresh: two reads are needed.",
   windowReset: "The statistics started over; the window starts again.",
   windowSpan: "Over the last",
-  chartCaption: "Distribution",
-  chartPick: "Show its distribution",
-  chartRange: "Latency",
-  chartCount: "Pages",
-  chartBar: "Share of the busiest range",
   stale: "The latency histograms could not be read at the last refresh; the figures below are from the read before.",
-  note: "Agents are requests whose User-Agent or signature identifies an AI agent; other visitors are everyone else. Percentiles are only as precise as the bucket they fall in.",
 } as const;
 
 /** One bucket as the card uses it: an open end is an infinite bound, never null. */
@@ -293,80 +294,88 @@ export function formatMicros(us: number): string {
   return `${formatSig(v / 1_000_000)} s`;
 }
 
-/** A bin edge as a label: whole numbers in the largest unit that fits ("20 µs", "5 ms", "1 s"). */
-function edgeLabel(us: number): string {
-  if (us >= 1_000_000) return `${us / 1_000_000} s`;
-  if (us >= 1_000) return `${us / 1_000} ms`;
-  return `${us} µs`;
+/** A share with both of its numbers; percent null when the whole is 0. */
+export interface LatencyShare {
+  part: number;
+  whole: number;
+  percent: number | null;
 }
 
-/** The chart's bin edges: 1-2-5 per decade from 10 µs to 10 s, in microseconds. */
-export const BIN_EDGES: readonly number[] = (() => {
-  const edges: number[] = [];
-  for (let decade = 10; decade < 10_000_000; decade *= 10) edges.push(decade, 2 * decade, 5 * decade);
-  edges.push(10_000_000);
-  return edges;
-})();
+/** The pages of one or more distributions (one population: e.g. a row's two classes) at or below `limitUs`. */
+export function shareUnder(samples: LatencySample | undefined | readonly (LatencySample | undefined)[], limitUs: number): LatencyShare {
+  const list = Array.isArray(samples) ? samples : [samples as LatencySample | undefined];
+  const whole = list.reduce((sum, s) => sum + sampleCount(s), 0);
+  const part = list.reduce((sum, s) => sum + countWithin(s, limitUs), 0);
+  return { part, whole, percent: whole > 0 ? (part / whole) * 100 : null };
+}
 
-/** One bar of the chart. */
-export interface LatencyBin {
-  label: string;
-  count: number;
-  /** 0-100, relative to the fullest bin shown. */
-  width: number;
+/** From this many pages a row shows shares; below it, counts. */
+export const BAND_SHARE_MIN = 100;
+/** Below this many pages a row shows its page count only. */
+export const BAND_COUNT_MIN = 20;
+
+export const MS = 1_000;
+
+/** The pages of a row in the four speed bands, fast to slow, and the three cumulative figures. */
+export interface SpeedBands {
+  n: number;
+  within10: LatencyShare;
+  within100: LatencyShare;
+  over1s: number;
+  /** Within 10 ms, 10 to 100 ms, 100 ms to 1 s, over 1 s. */
+  counts: [number, number, number, number];
+}
+
+export function speedBands(samples: LatencySample | undefined | readonly (LatencySample | undefined)[]): SpeedBands {
+  const within10 = shareUnder(samples, 10 * MS);
+  const within100 = shareUnder(samples, 100 * MS);
+  const within1s = shareUnder(samples, 1_000 * MS);
+  const n = within10.whole;
+  return {
+    n,
+    within10,
+    within100,
+    over1s: n - within1s.part,
+    counts: [within10.part, within100.part - within10.part, within1s.part - within100.part, n - within1s.part],
+  };
+}
+
+/** "99%" or "Over 99%" at the start of a sentence. */
+function capital(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 /**
- * The buckets regrouped into the chart's bins (under 10 µs, 1-2-5 per decade
- * up to 10 s, 10 s or more). The module's two-digit buckets start on these
- * edges, so a bucket goes whole into the bin its start falls in. Only the
- * bins from the first to the last with samples are returned.
+ * The card's lead (L1): the exact share within 100 ms of pages served from the
+ * cache, and of pages looked up and not served, each from BAND_SHARE_MIN
+ * pages. Null when neither has enough pages.
  */
-export function latencyBins(buckets: readonly LatencyBucket[]): LatencyBin[] {
-  const counts = new Array<number>(BIN_EDGES.length + 1).fill(0);
-  for (const b of buckets) {
-    let bin = 0;
-    while (bin < BIN_EDGES.length && b.start >= BIN_EDGES[bin]) bin++;
-    counts[bin] += b.count;
+export function latencyLead(served: LatencyShare, miss: LatencyShare): string | null {
+  const ok = (s: LatencyShare) => s.whole >= BAND_SHARE_MIN && s.percent !== null;
+  if (ok(served) && ok(miss)) {
+    return `${capital(formatShare(served.percent))} of pages served from the cache were ready within 100 ms. Of pages the cache looked up but could not serve, ${formatShare(miss.percent)} were.`;
   }
-  const firstNonEmpty = counts.findIndex((c) => c > 0);
-  if (firstNonEmpty < 0) return [];
-  let last = counts.length - 1;
-  while (counts[last] === 0) last--;
-  const label = (bin: number) =>
-    bin === 0
-      ? `under ${edgeLabel(BIN_EDGES[0])}`
-      : bin === BIN_EDGES.length
-        ? `${edgeLabel(BIN_EDGES[bin - 1])} or more`
-        : `${edgeLabel(BIN_EDGES[bin - 1])}–${edgeLabel(BIN_EDGES[bin])}`;
-  const shown = counts.slice(firstNonEmpty, last + 1);
-  const widths = bucketWidths(shown.map((count) => ({ start: 0, limit: 0, count })));
-  return shown.map((count, i) => ({ label: label(firstNonEmpty + i), count, width: widths[i] }));
-}
-
-/** One row of the card's table. */
-export interface LatencyRowView {
-  key: LatencyRowKey;
-  label: string;
-  count: number;
-  /** p50, p90, p99; empty with no samples. */
-  cells: PercentileCell[];
-  bins: LatencyBin[];
+  if (ok(served)) return `${capital(formatShare(served.percent))} of pages served from the cache were ready within 100 ms.`;
+  if (ok(miss)) return `${capital(formatShare(miss.percent))} of pages the cache looked up but could not serve were ready within 100 ms.`;
+  return null;
 }
 
 /** The percentiles the card shows. */
 export const LATENCY_PERCENTILES = [50, 90, 99] as const;
 
-/** The card's rows from the distributions of one view. */
-export function latencyRows(samples: LatencySamples): LatencyRowView[] {
-  return LATENCY_ROWS.map(({ key, histogram }) => {
-    const sample = samples.get(histogram);
-    const count = sampleCount(sample);
-    const cells =
-      sample === undefined || count === 0
-        ? []
-        : LATENCY_PERCENTILES.map((p) => percentileCell(percentileFromBuckets(sample, p), sample));
-    return { key, label: HTML_CACHE_LATENCY_TEXT.rowNames[key], count, cells, bins: latencyBins(sample?.buckets ?? []) };
+/** One percentile of a row: its value in µs and its table cell; both empty with too few pages above it. */
+export interface LatencyPercentile {
+  p: (typeof LATENCY_PERCENTILES)[number];
+  value: number | null;
+  cell: PercentileCell;
+}
+
+/** p50, p90 and p99 of a distribution, each only with at least ten pages above it (percentileVisible). */
+export function latencyPercentiles(sample: LatencySample | undefined): LatencyPercentile[] {
+  const n = sampleCount(sample);
+  return LATENCY_PERCENTILES.map((p) => {
+    const value = sample !== undefined && percentileVisible(p, n) ? percentileFromBuckets(sample, p) : null;
+    return { p, value, cell: value === null || sample === undefined ? { kind: "none" } : percentileCell(value, sample) };
   });
 }
 

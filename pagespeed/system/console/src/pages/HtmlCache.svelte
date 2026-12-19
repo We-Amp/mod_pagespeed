@@ -47,8 +47,8 @@
     HTML_CACHE_HISTOGRAMS,
     HTML_CACHE_LATENCY_TEXT as latencyText,
     advanceWindow,
-    countWithin,
-    latencyRows,
+    LATENCY_HISTOGRAMS,
+    shareUnder,
     latencySamples,
     latencySinceMs,
     latencySinceText,
@@ -204,12 +204,8 @@
   const lists = $derived(view ? [notEligibleList(vars), notStoredList(vars), lookupMissList(vars)] : []);
   const fix = $derived(topFix(lists));
   const store = $derived(storeParts(vars, reportOnly));
-  const servedTotal = $derived(outcomes ? outcomes.servedAgent + outcomes.servedOther : 0);
-  const within = $derived.by(() => {
-    if (!samples) return null;
-    const part = countWithin(samples.get("daemon_html_latency_served_agent_us"), 100_000) + countWithin(samples.get("daemon_html_latency_served_browser_us"), 100_000);
-    return share(part, servedTotal);
-  });
+  // L1, the same figure the latency card leads with.
+  const within = $derived(samples ? shareUnder([samples.get(LATENCY_HISTOGRAMS.servedAgent), samples.get(LATENCY_HISTOGRAMS.servedOther)], 100_000) : null);
   const rangeWindow = $derived(range === "all" ? (sinceText === null ? "since the web server started" : `since ${sinceText}`) : "over the last few minutes");
   const signedSeen = $derived(((vars.daemon_html_agent_class_c1 as number) ?? 0) > 0 || (view?.servedHtmlC1 ?? 0) > 0);
   const agentsLabel = $derived(signedSeen ? o.agentsWithSigned : o.agents);
@@ -600,7 +596,7 @@
       {/if}
     {/if}
     {#if hist && servesFromStore(view.mode)}
-      <HtmlCacheLatencyCard rows={samples === null ? null : latencyRows(samples)} stale={hist.stale} />
+      <HtmlCacheLatencyCard {samples} {agentsLabel} timeRange={rangeWindow} stale={hist.stale} />
     {/if}
     {#if view.state === "reporting" && lists.some((l) => l.groups.length > 0)}
       {@render reasons()}

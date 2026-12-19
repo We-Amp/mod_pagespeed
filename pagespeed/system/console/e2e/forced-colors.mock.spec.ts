@@ -247,6 +247,40 @@ for (const scheme of ["light", "dark"] as const) {
       }
     });
 
+    test("HTML cache speed bands: four patterns, each swatch its band's; the strips drawn in the text colour", async ({ page }) => {
+      const serving = "Version: 15: on\n\nOptions\n  DaemonHtmlCache (dhc)   serve-cached-html\n";
+      const base = F.STATS_VHOST.body as { variables: Record<string, number> };
+      await open(page, scheme, "#/html-cache", {
+        ...wholeServerReplies(),
+        config: F.ok({ config: serving, effective_config: serving }),
+        stats_json: F.ok({ ...base, variables: { ...base.variables, daemon_html_latency_since_ms: 1_789_990_000_000, daemon_html_served_html: 2_460 } }),
+        histograms: F.htmlLatencyHistograms(),
+      });
+      const card = page.getByTestId("html-cache-latency");
+      await expect(page.getByTestId("latency-lead")).toBeVisible();
+      const looks = (fills: Locator) =>
+        fills.evaluateAll((els) =>
+          els.map((el) => {
+            const cs = getComputedStyle(el);
+            const band = [...el.classList].find((c) => c.startsWith("band-")) ?? "";
+            return { look: `${cs.backgroundColor} ${cs.backgroundImage} ${cs.boxShadow}`, adjust: cs.forcedColorAdjust, band };
+          }),
+        );
+      // A miss row has three bands; every band of a bar its own pattern, painted as the author set it.
+      const bands = await looks(page.getByTestId("latency-band-miss-all").locator("td.bar-col .bar-fill"));
+      expect(bands).toHaveLength(3);
+      for (const b of bands) expect(b.adjust).toBe("none");
+      expect(new Set(bands.map((b) => b.look)).size).toBe(bands.length);
+      // The four legend swatches: four patterns, each the pattern of the band it names.
+      const swatches = await looks(card.locator(".band-legend .swatch"));
+      expect(new Set(swatches.map((s) => s.look)).size).toBe(4);
+      for (const b of bands) expect(swatches.find((s) => s.band === b.band)?.look, b.band).toBe(b.look);
+      // The strips keep their marks: the area's outline in the text colour.
+      const stroke = await card.locator(".strip-svg .area").first().evaluate((el) => getComputedStyle(el).stroke);
+      const text = await card.evaluate((el) => getComputedStyle(el).color);
+      expect(stroke).toBe(text);
+    });
+
     test("focus on a filled item: the ring is the fill's text colour", async ({ page }) => {
       // The ring of the current page's link and of the selected tab is
       // drawn inside the item, on its fill: it is painted in the palette's

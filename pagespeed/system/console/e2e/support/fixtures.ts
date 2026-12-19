@@ -1046,3 +1046,43 @@ export const MESSAGES_LONG_URL = ok({
     },
   ],
 });
+
+// ── The HTML cache page's latency histograms ─────────────────────────
+
+/** A histogram bucket in the leaf's JSON shape; null is an open end. */
+export type HtmlBucket = { start: number; limit: number | null; count: number };
+type B = HtmlBucket;
+/** A two-digit bucket of the module's layout, from its start (at least 100). */
+export const two = (start: number, count: number): B => ({ start, limit: start + 10 ** (Math.floor(Math.log10(start)) - 1), count });
+
+/** A histogram in the leaf's JSON shape; the leaf's own percentiles are not read. */
+function htmlHistogram(name: string, buckets: B[]) {
+  const count = buckets.reduce((s, b) => s + b.count, 0);
+  const min = buckets[0]?.start ?? 0;
+  const last = buckets[buckets.length - 1];
+  const max = last === undefined ? 0 : (last.limit ?? last.start) - 1;
+  return { name, count, avg: 0, stddev: 0, min, median: null, max, p90: null, p95: null, p99: null, buckets };
+}
+
+/**
+ * Two humps per row, as a live server shows them: served pages mostly near
+ * 5.7 ms, misses mostly near 2.6 ms (an origin that answers at once) with a
+ * second hump at 150 to 280 ms (an origin that builds the page).
+ */
+export const TWO_HUMPED: Record<string, B[]> = {
+  daemon_html_latency_served_agent_us: [two(1_500, 150), two(5_600, 600), two(12_000, 40), two(56_000, 9), two(150_000, 1)],
+  daemon_html_latency_served_browser_us: [two(1_500, 300), two(5_800, 1_200), two(21_000, 150), two(110_000, 10)],
+  daemon_html_latency_miss_agent_us: [two(2_600, 400), two(150_000, 150), two(280_000, 45), two(1_200_000, 5)],
+  daemon_html_latency_miss_browser_us: [two(2_700, 900), two(9_000, 50), two(150_000, 250), two(270_000, 45), two(1_500_000, 5)],
+  daemon_html_latency_ineligible_us: [two(4_400, 800), two(160_000, 200), two(310_000, 25)],
+  daemon_html_latency_uncached_us: [two(53_000, 10), two(160_000, 8)],
+  daemon_html_latency_markdown_served_us: [two(800, 3)],
+  daemon_html_latency_ineligible_agent_us: [two(4_400, 300), two(160_000, 100), two(310_000, 10)],
+  daemon_html_latency_ineligible_browser_us: [two(4_400, 500), two(160_000, 100), two(310_000, 15)],
+  daemon_html_latency_uncached_agent_us: [two(53_000, 4)],
+  daemon_html_latency_uncached_browser_us: [two(53_000, 6), two(160_000, 8)],
+};
+
+export function htmlLatencyHistograms(set: Record<string, B[]> = TWO_HUMPED) {
+  return ok({ histograms: [...Object.entries(set).map(([name, b]) => htmlHistogram(name, b)), htmlHistogram("Html Time us Histogram", [{ start: 10, limit: 11, count: 5 }])] });
+}
