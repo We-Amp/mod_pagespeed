@@ -259,11 +259,14 @@
   let filesHeading = $derived(
     files?.mode === "all-in-place" ? "Where requests were answered from" : "Where CSS, JavaScript and image requests were answered from",
   );
-  /** "56% of the saving": a split part over the split's whole saving. */
+  /**
+   * "56% of 21.1 MB saved": a split part over the bytes the split covers,
+   * named, since under a partial split that is less than the card's total.
+   */
   function partOfSaving(bytes: number): string {
     if (optimizerSince?.warming) return TOO_EARLY;
     const whole = (optTable?.optimization ?? 0) + (optTable?.compression ?? 0);
-    return `${formatShare(whole > 0 ? (Math.max(0, bytes) / whole) * 100 : null)} of the saving`;
+    return `${formatShare(whole > 0 ? (Math.max(0, bytes) / whole) * 100 : null)} of ${formatBytes(whole)} saved`;
   }
   // Serve savings per host: the lens host on the whole-server console, the
   // console's own host on a per-vhost one (never a lens there).
@@ -612,7 +615,6 @@
       >
         <div class="card-head">
           <h3 class="card-title" id="savings-optimizer-heading">{TERMS.countedByOptimizer} <ScopeChip label="whole server" shown={optimizerChip} /></h3>
-          {#if daemonView?.daemon === "ok" && optTable}<p class="since window-line">{optimizerWindow}</p>{/if}
         </div>
         {#if !scope.isGlobal && focusRow === null}
           <p class="note" data-testid="optimizer-scope-note">
@@ -635,7 +637,7 @@
               <!-- No bar in a tile: the tiles beside it say the split in words. -->
               <dl class="tiles">
                 <div class="tile" data-testid="savings-optimizer-tile">
-                  <dt class="metric-label">{TERMS.countedByOptimizer}</dt>
+                  <dt class="metric-label">In total</dt>
                   <dd class="metric-value num" data-testid="savings-optimizer-total">
                     {#if optimizerSince?.warming}<span class="too-early">{capitalize(TOO_EARLY)}</span>{:else}{smallerText(
                         figure(serveView.total.original, serveView.total.original - serveView.total.saved),
@@ -1024,7 +1026,8 @@
       <thead>
         <tr>
           <th scope="col">{COLUMNS.type}</th>
-          <th scope="col" class="graphic"><span class="visually-hidden">{optimizer ? "Split of the original size" : "Sent and saved, of the original size"}</span></th>
+          <!-- The bars repeat the figures beside them: hidden from assistive technology, header and cells alike. -->
+          <th scope="col" class="graphic" aria-hidden="true"></th>
           <th scope="col">{COLUMNS.original}</th>
           <th scope="col">{COLUMNS.sent}</th>
           <th scope="col">{COLUMNS.saved}</th>
@@ -1183,7 +1186,8 @@
   }
   /* In a narrow card the bars give way to the figures they repeat. */
   @container (max-width: 30rem) {
-    .bytes-table .graphic {
+    .bytes-table .graphic,
+    .bytes-legend {
       display: none;
     }
   }

@@ -1026,6 +1026,20 @@ test("minutes after a start, every table on Savings says too early instead of a 
   }
 });
 
+test("the bars are decorative: their column is hidden from assistive technology, and on a phone the legend goes with them", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", DELIVERED);
+  await openConsole(page, "pagespeed_global_admin", "#/savings");
+  const table = page.getByTestId("savings-cache-table");
+  await expect(table.locator("th.graphic")).toHaveAttribute("aria-hidden", "true");
+  // Every row has as many cells as there are headers left for assistive technology.
+  await expect(table.getByRole("columnheader")).toHaveCount(5);
+  const card = page.getByTestId("savings-cache-card");
+  await expect(card.locator(".bytes-legend")).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(table.locator("td.graphic").first()).toBeHidden();
+  await expect(card.locator(".bytes-legend")).toBeHidden();
+});
+
 test("delivered savings: per type, original, sent and how much smaller, for this server's own rewriting", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", DELIVERED);
   await openConsole(page, "pagespeed_global_admin", "#/savings");
@@ -1453,7 +1467,7 @@ test("with the optimizer's split, optimization and compression are tiles of thei
   await expect(page.getByTestId("savings-optimizer-total")).toContainText("80% smaller");
   await expect(page.getByTestId("savings-optimizer-total").locator(".detail")).toHaveText("7.63 MB of 9.54 MB");
   await expect(page.getByTestId("savings-optimizer-optimization")).toContainText("9.77 KB");
-  await expect(page.getByTestId("savings-optimizer-optimization")).toContainText("under 1% of the saving");
+  await expect(page.getByTestId("savings-optimizer-optimization")).toContainText(/under 1% of [\d.,]+ [KMG]?B saved/);
   await expect(page.getByTestId("savings-optimizer-compression")).toContainText("7.62 MB");
   await expect(page.getByTestId("savings-optimizer-compression")).toContainText("Stored gzip or brotli copies sent instead of uncompressed ones.");
   // No bar in a tile.
