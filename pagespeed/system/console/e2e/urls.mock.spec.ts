@@ -431,6 +431,22 @@ test("under a host filter an answer that was not narrowed to the host gives no r
   await expect(pagerWindow).not.toContainText("56");
 });
 
+test("under a host filter the pager gives no total, even when every row on the page is the host's", async ({ page }) => {
+  // The answer does not say whether it was narrowed: its total may count every host.
+  await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.ok({
+    urls: [
+      { url: "/a.js", hostname: "cdn.example.test", scheme: "https", alternate_count: 1, cache_key: "https://cdn.example.test/a.js" },
+      { url: "/b.js", hostname: "cdn.example.test", scheme: "https", alternate_count: 1, cache_key: "https://cdn.example.test/b.js" },
+    ],
+    offset: 0, limit: 50, next_offset: 2, has_more: true, total: 400,
+  })));
+  await openConsole(page, "pagespeed_global_admin", "#/urls?lens=cdn.example.test");
+  await ready(page);
+  const pagerWindow = page.getByTestId("urls-pager").locator(".pager-window");
+  await expect(pagerWindow).toHaveText("1–2");
+  await expect(page.getByTestId("urls-next")).toBeEnabled();
+});
+
 test("an optimizer without the URL index says so", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.UNSUPPORTED));
   await openConsole(page, "pagespeed_global_admin", "#/urls");

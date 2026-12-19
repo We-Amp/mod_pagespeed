@@ -158,6 +158,9 @@
   // An optimizer that did not narrow its answer to the host filter sends
   // other hosts' rows too: the range and the total would then count those,
   // so the pager says how many of the host's URLs this page holds instead.
+  // The answer never says which host it was narrowed to, so under a host
+  // filter the total is left out even where every row on the page is the
+  // host's: it may still count every host.
   let answerNarrowed = $derived(lensHost === null || shownCount === pageCount);
   // Columns that would say nothing are left out: Host under a host filter
   // (every row is that host), On hold when no row on the page is on hold.
@@ -236,7 +239,7 @@
     <div class="pager control-group" data-testid={place === "bottom" ? "urls-pager" : "urls-pager-top"}>
       <button class="btn btn-secondary" data-testid={place === "bottom" ? "urls-prev" : "urls-prev-top"} disabled={offset === 0} onclick={() => goToPage(offset - URLS_PAGE_SIZE)}>Previous</button>
       <span class="pager-window field-text">
-        {#if answerNarrowed}{win.from}–{win.to}{win.total !== null ? ` of ${win.total}` : ""}{:else}{formatCountOf(shownCount, "URL", "URLs")} of {lensHost} on this page{/if}
+        {#if answerNarrowed}{win.from}–{win.to}{win.total !== null && lensHost === null ? ` of ${win.total}` : ""}{:else}{formatCountOf(shownCount, "URL", "URLs")} of {lensHost} on this page{/if}
       </span>
       <button class="btn btn-secondary" data-testid={place === "bottom" ? "urls-next" : "urls-next-top"} disabled={!win.hasMore} onclick={() => goToPage(nextOffset)}>Next</button>
     </div>
