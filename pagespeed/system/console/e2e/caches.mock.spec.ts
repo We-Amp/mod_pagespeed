@@ -213,8 +213,8 @@ test.describe("Cache: purge", () => {
     const { purged } = await openPurge(page, () => ({ status: 200, body: { success: true } }));
     await expect(page.getByTestId("purge-reach").locator("p")).toHaveText([
       "Purging a URL clears its rewritten copy and rewrite results.",
-      "Where the HTML cache is set to serve (DaemonHtmlCache serve-variants or serve-cached-html) and the optimizer is connected, it also clears the stored page and the URL's optimized files.",
-      /^On other hosts optimized files are not cleared\. They are replaced when their freshness time runs out/,
+      "On every host that shares this console's cache path and uses the optimizer, it also clears the URL's optimized files: a file stored before the purge is not served again.",
+      "Where the HTML cache is set to serve (DaemonHtmlCache serve-variants or serve-cached-html), it also clears the stored page.",
       "A purge from this console reaches the hosts that share its cache path. For a host on another cache path, purge from that host's console.",
       "The result line says what was cleared.",
       "A purge does not reach a CDN or a browser, and it takes one URL, not a pattern. A URL ending in * purges the entire cache.",
@@ -257,13 +257,13 @@ test.describe("Cache: purge", () => {
     await expect.poll(setReads).toBe(3);
   });
 
-  test("a host the optimizer's cache did not reach reads not cleared; another cache path makes no claim", async ({ page }) => {
+  test("a host the optimizer's cache did not reach reads not removed yet; another cache path makes no claim", async ({ page }) => {
     let reply: unknown = { success: true, rewrite: "cleared", optimizer_cache: "not_cleared", cache_path: "this" };
     await openPurge(page, () => ({ status: 200, body: reply }));
     await page.getByLabel("URL to purge", { exact: true }).fill("https://example.test/a.css");
     await page.getByRole("button", { name: "Purge URL" }).click();
     await expect(page.getByTestId("purge-result")).toContainText(
-      "Stored page and optimized files: not cleared; replaced when their freshness time runs out.",
+      "Stored page and optimized files: not removed yet; a copy stored before this purge is not served again.",
     );
     reply = { success: true, rewrite: "cleared", optimizer_cache: "not_cleared", cache_path: "other" };
     await page.getByRole("button", { name: "Purge URL" }).click();

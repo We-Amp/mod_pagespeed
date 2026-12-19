@@ -80,16 +80,16 @@ describe("purge result", () => {
     );
   });
 
-  it("not cleared says when the files are replaced, and no cause", () => {
+  it("not removed yet still says a copy from before the purge is not served, and no cause", () => {
     expect(purgeResult(url, at, reply({ optimizer_cache: "not_cleared", cache_path: "this" }), false).text).toBe(
-      `${opened} Stored page and optimized files: not cleared; replaced when their freshness time runs out.`,
+      `${opened} Stored page and optimized files: not removed yet; a copy stored before this purge is not served again.`,
     );
   });
 
   it("a host the configuration does not spell out: the line is opened for this cache path", () => {
     expect(purgeResult(url, at, reply({ optimizer_cache: "not_cleared", cache_path: "unknown" }), false).text).toBe(
       `For hosts on this console's cache path: purged ${url} at 14:02. Rewritten copy and rewrite results: cleared. ` +
-        "Stored page and optimized files: not cleared; replaced when their freshness time runs out.",
+        "Stored page and optimized files: not removed yet; a copy stored before this purge is not served again.",
     );
   });
 
@@ -178,24 +178,48 @@ describe("what a purge clears", () => {
   it("the whole-server console, with an optimizer", () => {
     expect(purgeReach({ wholeServer: true, noOptimizer: false, hostServes: null })).toEqual([
       PURGE_TEXT.always,
+      PURGE_TEXT.optimizedFiles,
       PURGE_TEXT.whereServing,
-      PURGE_TEXT.otherHosts,
       PURGE_TEXT.cachePath,
       PURGE_TEXT.resultSays,
       "A purge does not reach a CDN or a browser, and it takes one URL, not a pattern. A URL ending in * purges the entire cache.",
     ]);
   });
 
-  it("a per-host console says the one sentence that applies, from the configured mode", () => {
+  it("a per-host console: optimized files whatever the mode, then the stored page from the configured mode", () => {
     expect(purgeReach({ wholeServer: false, noOptimizer: false, hostServes: true })).toEqual([
       PURGE_TEXT.always,
-      "On this host the HTML cache is set to serve, so a purge also clears the stored page and the URL's optimized files.",
+      "On every host that shares this console's cache path and uses the optimizer, it also clears the URL's optimized " +
+        "files: a file stored before the purge is not served again.",
+      "On this host the HTML cache is set to serve, so a purge also clears the stored page.",
       PURGE_TEXT.resultSays,
       PURGE_TEXT.reach,
     ]);
-    expect(purgeReach({ wholeServer: false, noOptimizer: false, hostServes: false })[1]).toMatch(
-      /^On this host the HTML cache is not set to serve, so optimized files are not cleared\. They are replaced when/,
-    );
+    expect(purgeReach({ wholeServer: false, noOptimizer: false, hostServes: false })).toEqual([
+      PURGE_TEXT.always,
+      PURGE_TEXT.optimizedFiles,
+      "On this host the HTML cache is not set to serve, so it serves no stored page and a purge clears none.",
+      PURGE_TEXT.resultSays,
+      PURGE_TEXT.reach,
+    ]);
+    // The mode not read yet: what applies where the HTML cache serves.
+    expect(purgeReach({ wholeServer: false, noOptimizer: false, hostServes: null })).toEqual([
+      PURGE_TEXT.always,
+      PURGE_TEXT.optimizedFiles,
+      PURGE_TEXT.whereServing,
+      PURGE_TEXT.resultSays,
+      PURGE_TEXT.reach,
+    ]);
+  });
+
+  it("with an optimizer, no text says optimized files wait for a freshness time", () => {
+    for (const wholeServer of [true, false]) {
+      for (const hostServes of [true, false, null]) {
+        for (const text of purgeReach({ wholeServer, noOptimizer: false, hostServes })) {
+          expect(text).not.toMatch(/freshness|24 hours|optimized files are not cleared/i);
+        }
+      }
+    }
   });
 
   it("no optimizer: nothing about stored pages, optimized files or freshness times", () => {

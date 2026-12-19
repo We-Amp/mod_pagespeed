@@ -72,21 +72,23 @@ export interface PurgeContext {
   hostServes: boolean | null;
 }
 
-const FRESHNESS =
-  "They are replaced when their freshness time runs out: at most 24 hours (7 days for files marked immutable); " +
-  "5 minutes for CSS and JavaScript and 1 hour for images when the origin gives none.";
-
 export const PURGE_TEXT = {
   reachTitle: "What a purge clears",
   /** Until the page knows whether purging is on, and whether an optimizer is configured. */
   checking: "Checking whether purging is on…",
   always: "Purging a URL clears its rewritten copy and rewrite results.",
+  /**
+   * Whatever the HTML cache is set to do: removed where the optimizer's cache
+   * can be reached, and never served again where it cannot.
+   */
+  optimizedFiles:
+    "On every host that shares this console's cache path and uses the optimizer, it also clears the URL's optimized " +
+    "files: a file stored before the purge is not served again.",
   whereServing:
-    "Where the HTML cache is set to serve (DaemonHtmlCache serve-variants or serve-cached-html) and the optimizer is " +
-    "connected, it also clears the stored page and the URL's optimized files.",
-  otherHosts: `On other hosts optimized files are not cleared. ${FRESHNESS}`,
-  hostServes: "On this host the HTML cache is set to serve, so a purge also clears the stored page and the URL's optimized files.",
-  hostNotServing: `On this host the HTML cache is not set to serve, so optimized files are not cleared. ${FRESHNESS}`,
+    "Where the HTML cache is set to serve (DaemonHtmlCache serve-variants or serve-cached-html), it also clears the " +
+    "stored page.",
+  hostServes: "On this host the HTML cache is set to serve, so a purge also clears the stored page.",
+  hostNotServing: "On this host the HTML cache is not set to serve, so it serves no stored page and a purge clears none.",
   cachePath:
     "A purge from this console reaches the hosts that share its cache path. For a host on another cache path, purge " +
     "from that host's console.",
@@ -113,7 +115,8 @@ export const PURGE_TEXT = {
 export function purgeReach(c: PurgeContext): string[] {
   const out: string[] = [PURGE_TEXT.always];
   if (!c.noOptimizer) {
-    if (c.wholeServer || c.hostServes === null) out.push(PURGE_TEXT.whereServing, PURGE_TEXT.otherHosts);
+    out.push(PURGE_TEXT.optimizedFiles);
+    if (c.wholeServer || c.hostServes === null) out.push(PURGE_TEXT.whereServing);
     else out.push(c.hostServes ? PURGE_TEXT.hostServes : PURGE_TEXT.hostNotServing);
   }
   if (c.wholeServer) out.push(PURGE_TEXT.cachePath);
@@ -149,7 +152,9 @@ export interface PurgeResult {
 const OPTIMIZER_WORDS: Readonly<Record<string, string>> = {
   cleared: "cleared",
   none_stored: "none stored",
-  not_cleared: "not cleared; replaced when their freshness time runs out",
+  // Not removed (the optimizer's cache could not be reached, say): still
+  // never served again, since a copy stored before the purge counts as purged.
+  not_cleared: "not removed yet; a copy stored before this purge is not served again",
 };
 
 // A purge of everything: what is not removed yet is still never served again,
