@@ -971,3 +971,24 @@ test("in forced colours the lookup's selector and the page help keep their edges
   await ready(page);
   expect(await edge(page.getByTestId("url-page-help"))).toBe(true);
 });
+
+test("Copy this answer hands over the verdict, the sizes and what the cache holds", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (text: string) => void ((window as unknown as { __copied: string }).__copied = text) },
+    });
+  });
+  await mockAdmin(page, "pagespeed_global_admin", globalDetail(F.ALTERNATES_HERO));
+  await openConsole(page, "pagespeed_global_admin", DETAIL_HASH);
+  await ready(page);
+  await page.getByRole("button", { name: "Copy this answer" }).click();
+  await expect(page.getByTestId("url-copy-answer-status")).toHaveText("Copied");
+  const text = (await page.evaluate(() => (window as unknown as { __copied?: string }).__copied)) ?? "";
+  const lines = text.split("\n");
+  expect(lines[0]).toBe("URL: https://www.example.test/hero.png");
+  expect(lines[1]).toBe(await page.getByTestId("url-verdict").textContent());
+  expect(lines[2]).toBe(await page.getByTestId("url-client-gets").textContent());
+  expect(text).toContain("What the cache holds:\n  Stored page: ");
+  expect(text).toMatch(/\nConsole: \S+\nTime: /);
+});

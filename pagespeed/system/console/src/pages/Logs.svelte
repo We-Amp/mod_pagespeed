@@ -4,6 +4,8 @@
 -->
 
 <script lang="ts">
+  import { logEntriesFileName, logEntriesText } from "$lib/utils/share-text";
+  import { downloadText } from "$lib/utils/diagnostics";
   import { wholeServerReach } from "$lib/whole-server-reach.svelte";
   import { openHref } from "$lib/utils/whole-server-reach";
   // Logs: the module's message log and the optimizer daemon's log ring on
@@ -225,6 +227,13 @@
   let counts = $derived(levelCounts(sourceEntries));
   let filtered = $derived(filterEntries(allEntries, { source, levels: enabledLevels, text, host: lensHost }));
   let rows = $derived(groupTimeline(filtered, grouped));
+
+  let downloadStatus = $state("");
+  function downloadShown() {
+    const at = Date.now();
+    const text = logEntriesText(filtered, import.meta.env.VITE_APP_VERSION ?? "dev", at);
+    downloadStatus = downloadText(text, logEntriesFileName(at)) ? "Downloaded" : "Not downloaded: this browser cannot save the file";
+  }
   let visibleRows = $derived(rows.slice(0, TIMELINE_RENDER_CAP));
   let notes = $derived(streamNotes(optimizer.rows));
   let globalHref = $derived(openHref(globalConsoleLogsHref(api.basePath, levelParam), wholeServerReach.state));
@@ -498,6 +507,9 @@
       <span class="count field-text">Showing {formatCount(filtered.length)} of {formatCount(sourceEntries.length)}</span>
       <span class="visually-hidden" role="status" data-testid="logs-count-status">{countStatus}</span>
       </div>
+      <!-- The entries the filters show, as a text file, redacted as the diagnostics bundle is. -->
+      <button type="button" class="btn btn-secondary" data-testid="logs-download" disabled={filtered.length === 0} onclick={downloadShown}>Download shown entries</button>
+      <span class="visually-hidden" role="status" data-testid="logs-download-status">{downloadStatus}</span>
     </div>
 
     {#if allEntries.length === 0 && raw && optimizerError}

@@ -15,6 +15,8 @@
   import { needsAction, NOTHING_TO_DO_IF_INTENDED, type ActiveAlert, type AlertSeverity, type EarlierFinding } from "$lib/alerts";
   import { formatClock } from "$lib/utils/format";
   import SnippetBlock from "./SnippetBlock.svelte";
+  import CopyButton from "./CopyButton.svelte";
+  import { findingCopyText } from "$lib/utils/share-text";
 
   let {
     findings,
@@ -34,6 +36,7 @@
     coverNote?: string | null;
   } = $props();
 
+  const consoleVersion = import.meta.env.VITE_APP_VERSION ?? "dev";
   const SEVERITY_WORD: Record<AlertSeverity, string> = { error: "Error", warning: "Warning", info: "Info" };
   // Findings need action (warning, error); notes (info) do not, and wait in a closed list.
   let actionable = $derived(findings.filter(needsAction));
@@ -50,16 +53,18 @@
 {/snippet}
 
 {#snippet links(finding: ActiveAlert)}
-  {#if finding.link || finding.doc}
-    <p class="finding-links">
+  <!-- Copy: the finding as text, redacted as the diagnostics bundle is. -->
+  <p class="finding-links">
+    <CopyButton text={() => findingCopyText(finding, consoleVersion, Date.now())} testid="finding-copy-{finding.id}" />
+    {#if finding.link || finding.doc}
       {#if finding.link}
         <a href={finding.link}>Details</a>
       {/if}
       {#if finding.doc}
         <a href={finding.doc} target="_blank" rel="noopener noreferrer">Documentation</a>
       {/if}
-    </p>
-  {/if}
+    {/if}
+  </p>
 {/snippet}
 
 {#snippet acknowledgeButton(finding: ActiveAlert)}
@@ -175,8 +180,16 @@
 {#if coverNote}
   <p class="findings-cover" data-testid="findings-cover">{coverNote}</p>
 {/if}
+{#if findings.length > 0 || acknowledged.length > 0}
+  <p class="findings-foot"><a href="#/support" data-testid="findings-diagnostics">Download diagnostics</a></p>
+{/if}
 
 <style>
+  .findings-foot {
+    margin: var(--ps-space-sm) 0 var(--ps-space-md);
+    font-size: 0.875rem;
+  }
+
   .findings-earlier,
   .findings-cover {
     margin: var(--ps-space-sm) 0 var(--ps-space-md);

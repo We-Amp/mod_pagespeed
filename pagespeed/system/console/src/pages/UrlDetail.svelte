@@ -88,6 +88,7 @@
   import type { LookupAs, RecordAccess } from "$lib/utils/url-inspect";
   import { reasonHref } from "$lib/utils/not-optimized";
   import CopyButton from "$lib/CopyButton.svelte";
+  import { urlAnswerText } from "$lib/utils/share-text";
   import SnippetBlock from "$lib/SnippetBlock.svelte";
   import { resolveSite, stashUrlBack, takeUrlBack, withSite } from "$lib/utils/site-resolve";
   import {
@@ -362,6 +363,28 @@
   // This URL's page on the whole-server console (null when the admin path is renamed).
   let globalHref = $derived(key === null ? null : openHref(globalConsoleHref(api.basePath, detailHref(key, { fromIndex: listed })), wholeServerReach.state));
 
+  // "Copy this answer": the verdict, the sizes and the reasons the page shows, as text.
+  const consoleVersion = import.meta.env.VITE_APP_VERSION ?? "dev";
+  function answerText(): string {
+    const shownReasons =
+      countersShown && counters.length > 0
+        ? counters.map(({ reason, count }) => `${reason.label}: ${formatCount(count)}.`)
+        : reasonsShown
+          ? reasons.map((reason) => `${reason.title}.`)
+          : [];
+    return urlAnswerText(
+      {
+        url: shown,
+        verdict: `${verdict.word}${verdict.text}`,
+        holds: holds.map((row) => `${row.label}: ${row.state}${row.text ? ` ${row.text}` : ""}`),
+        sizes: clientSentence(variantRows),
+        reasons: shownReasons,
+      },
+      consoleVersion,
+      Date.now(),
+    );
+  }
+
   const QUALITY_TITLE = "Visual quality score (SSIMULACRA2), 0 to 100. 70 and up is good.";
 
   function onsort(sortKey: VariantSortState["key"]) {
@@ -427,6 +450,7 @@
       class:health-strip-info={verdict.level === "info"}
       data-testid="url-verdict"
     ><strong>{verdict.word}</strong>{verdict.text}{#if verdict.logLink}{" "}<a href={logsHrefFor(key, "optimizer")} data-testid="url-verdict-log">Optimizer log</a>{/if}</p>
+    <p class="copy-answer"><CopyButton text={answerText} label="Copy this answer" testid="url-copy-answer" /></p>
     {#if altData}
       {@render optimizerRecord()}
     {:else if altError && !perVhost && !noOptimizer && (tooOld || errorCode(altError) !== "no_record_returned")}
@@ -832,6 +856,10 @@
   .look-as {
     margin: var(--ps-space-xs) 0;
   }
+  .copy-answer {
+    margin: 0 0 var(--ps-space-md);
+  }
+
   .client-gets {
     margin-top: var(--ps-space-md);
   }

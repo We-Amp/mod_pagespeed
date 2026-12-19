@@ -11,6 +11,7 @@
 // oldest to newest, follow the tail, jump to newest, inline markers, 3 s
 // poll. Self-contained (support/mock-admin.ts); run after build.sh.
 
+import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import { EMPTY_MESSAGE_TEXT } from "../src/lib/utils/message-groups";
 import * as F from "./support/fixtures";
@@ -55,6 +56,20 @@ test.describe("the timeline", () => {
     await page.getByRole("radio", { name: "Module" }).click();
     await expect(page).toHaveURL(/#\/logs\?level=debug&source=module$/);
     await expect(rows).toHaveCount(3);
+  });
+
+  test("Download shown entries saves the entries the filters show, redacted, as a text file", async ({ page }) => {
+    await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.LOGS_LEVELS, F.MESSAGES));
+    await openConsole(page, "pagespeed_global_admin", "#/logs?level=debug");
+    await ready(page);
+    await page.getByTestId("logs-search").fill("a.css");
+    const [download] = await Promise.all([page.waitForEvent("download"), page.getByTestId("logs-download").click()]);
+    expect(download.suggestedFilename()).toMatch(/^log-entries-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\dZ\.txt$/);
+    const text = readFileSync(await download.path(), "utf8");
+    expect(text).toMatch(/^Log entries shown in the console \(\d+\)\n/);
+    expect(text).toContain("https://www.example.test/a.css");
+    expect(text).not.toContain("parsed 42 directives");
+    await expect(page.getByTestId("logs-download-status")).toHaveText("Downloaded");
   });
 
   test("one poll reads both logs, each from its own cursor", async ({ page }) => {

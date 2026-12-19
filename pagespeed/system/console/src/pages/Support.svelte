@@ -4,11 +4,11 @@
 -->
 
 <script lang="ts">
-  // Support: the console's single, gentle pointer to support subscriptions,
-  // the documentation, and a diagnostics bundle to paste into a request.
-  // No license state, no activation flow, no nag — the panel is dismissible
-  // and its dismissal is remembered (support-panel.ts); everything below it
-  // is permanent. The diagnostics bundle reads this console's own pages once
+  // Support: a diagnostics bundle to paste into a request first, then the
+  // console's single, gentle pointer to support subscriptions and the
+  // documentation. No license state, no activation flow, no nag — the panel
+  // is dismissible and its dismissal is remembered (support-panel.ts); the
+  // rest is permanent. The diagnostics bundle reads this console's own pages once
   // when the page opens (and again on request) and is shown as plain text to
   // copy or download; nothing is sent anywhere (diagnostics.ts).
   import { useConsole } from "$lib/api/context";
@@ -90,40 +90,6 @@
 <div class="page">
   <PageHeader title="Support" />
 
-  {#if !dismissed}
-    <div class="card support-panel" data-testid="support-panel">
-      <button
-        class="dismiss"
-        onclick={() => setDismissed(true)}
-        aria-label="Dismiss support panel"
-      >&times;</button>
-      <p class="support-text">
-        {supportSentence(PRODUCT_NAME, VENDOR)}
-      </p>
-      <a
-        href={SUPPORT_URL}
-        target="_blank"
-        rel="noopener noreferrer"
-        class="support-link"
-      >View support subscriptions &rarr;</a>
-    </div>
-  {:else}
-    <p class="note">
-      The support panel is hidden.
-      <button class="show-again" onclick={() => setDismissed(false)}>
-        Show again
-      </button>
-    </p>
-  {/if}
-
-  <section class="docs-section" aria-labelledby="support-docs-heading">
-    <h2 class="section-title" id="support-docs-heading">Documentation and help</h2>
-    <ul class="docs-list">
-      <li><a href={DOCS_URL} target="_blank" rel="noopener noreferrer">Admin console documentation</a></li>
-      <li><a href={SUPPORT_URL} target="_blank" rel="noopener noreferrer">Support subscriptions</a></li>
-      <li><a href={SUPPORT_TERMS_URL} target="_blank" rel="noopener noreferrer">Support terms</a></li>
-    </ul>
-  </section>
 
   <section class="diagnostics-section" aria-labelledby="support-diagnostics-heading">
     <h2 class="section-title" id="support-diagnostics-heading">Diagnostics</h2>
@@ -193,6 +159,41 @@
       rows="16"
       value={text}
     ></textarea>
+  </section>
+
+  {#if !dismissed}
+    <div class="card support-panel" data-testid="support-panel">
+      <button
+        class="dismiss"
+        onclick={() => setDismissed(true)}
+        aria-label="Dismiss support panel"
+      >&times;</button>
+      <p class="support-text">
+        {supportSentence(PRODUCT_NAME, VENDOR)}
+      </p>
+      <a
+        href={SUPPORT_URL}
+        target="_blank"
+        rel="noopener noreferrer"
+        class="support-link"
+      >View support subscriptions &rarr;</a>
+    </div>
+  {:else}
+    <p class="note">
+      The support panel is hidden.
+      <button class="show-again" onclick={() => setDismissed(false)}>
+        Show again
+      </button>
+    </p>
+  {/if}
+
+  <section class="docs-section" aria-labelledby="support-docs-heading">
+    <h2 class="section-title" id="support-docs-heading">Documentation and help</h2>
+    <ul class="docs-list">
+      <li><a href={DOCS_URL} target="_blank" rel="noopener noreferrer">Admin console documentation</a></li>
+      <li><a href={SUPPORT_URL} target="_blank" rel="noopener noreferrer">Support subscriptions</a></li>
+      <li><a href={SUPPORT_TERMS_URL} target="_blank" rel="noopener noreferrer">Support terms</a></li>
+    </ul>
   </section>
 </div>
 

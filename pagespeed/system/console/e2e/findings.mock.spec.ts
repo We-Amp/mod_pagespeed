@@ -564,6 +564,20 @@ test.describe("Overview findings: a setting to paste", () => {
     expect(errors).toEqual([]);
   });
 
+  test("Copy on a finding hands over its title, message, fix, version and time; the panel links to diagnostics", async ({ page }) => {
+    await grantClipboard(page);
+    await open(page, access());
+    const finding = page.getByTestId("alert-admin-exposed");
+    await finding.getByTestId("finding-copy-admin-exposed").click();
+    await expect(finding.getByTestId("finding-copy-admin-exposed-status")).toHaveText("Copied");
+    const text = (await copied(page)) ?? "";
+    const label = (await finding.locator(".finding-label").textContent()) ?? "";
+    expect(text.split("\n")[0]).toBe(label.trim());
+    expect(text).toMatch(/\nFix: /);
+    expect(text).toMatch(/\nConsole: \S+\nTime: \d{4}-\d{2}-\d{2}T/);
+    await expect(page.getByTestId("findings-diagnostics")).toHaveAttribute("href", "#/support");
+  });
+
   test("Copy hands the selected snippet to the clipboard and says Copied in a status region", async ({ page }) => {
     await grantClipboard(page);
     const { errors } = await open(page, access());
@@ -572,7 +586,7 @@ test.describe("Overview findings: a setting to paste", () => {
     await expect(status).toHaveAttribute("role", "status");
     await expect(status).toHaveText("");
     await finding.getByRole("tab", { name: "nginx" }).click();
-    await finding.getByRole("button", { name: "Copy" }).click();
+    await finding.getByTestId("snippet").getByRole("button", { name: "Copy" }).click();
     await expect(status).toHaveText("Copied");
     // Exactly the lines shown, line breaks included.
     expect(await copied(page)).toBe(NGINX);

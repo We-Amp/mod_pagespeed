@@ -683,7 +683,7 @@ test.describe("findings", () => {
       const body = await finding.locator(".finding-body").evaluate((el) => ({
         right: Math.max(...[...el.children].map((c) => c.getBoundingClientRect().right)),
       }));
-      const button = await box(finding.getByRole("button"));
+      const button = await box(finding.getByRole("button", { name: /^Acknowledge/ }));
       // Acknowledge sits at the card's top right, never over the text.
       expect(row.right - button.right, "the button sits at the card's right edge").toBeLessThanOrEqual(16 + 1);
       expect(Math.abs(button.top - row.top), "the button sits at the card's top").toBeLessThanOrEqual(16 + 1);

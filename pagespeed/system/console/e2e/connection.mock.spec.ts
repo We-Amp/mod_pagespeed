@@ -59,6 +59,9 @@ test.describe("Connection", () => {
     await expect(banner.getByRole("button", { name: "Try again" })).toHaveAccessibleDescription(/^Cannot reach the web server\./);
     const title = await pageError.locator(".notice-title").innerText();
     await expect(pageError.getByRole("button", { name: "Try again" })).toHaveAccessibleDescription(title);
+    // Both point to the diagnostics bundle.
+    await expect(banner.getByRole("link", { name: "Download diagnostics" })).toHaveAttribute("href", "#/support");
+    await expect(pageError.getByRole("link", { name: "Download diagnostics" })).toHaveAttribute("href", "#/support");
   });
 
   test("Try again works on a page that does not poll", async ({ page }) => {

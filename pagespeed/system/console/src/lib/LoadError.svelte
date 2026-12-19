@@ -73,6 +73,7 @@
       </button>
     {/if}
     <a href={DOCS_URL}>About the admin console</a>
+    <a href="#/support" data-testid="{testid}-diagnostics">Download diagnostics</a>
   </p>
   {#if text.raw !== null}
     <details class="load-error-details">

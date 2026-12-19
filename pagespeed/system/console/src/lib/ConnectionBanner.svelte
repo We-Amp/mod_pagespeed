@@ -60,6 +60,7 @@
     <button type="button" class="btn btn-primary" aria-describedby="connection-banner-text" onclick={retryNow} disabled={retrying}>
       {retrying ? "Trying again…" : TERMS.tryAgain}
     </button>
+    <a class="connection-diagnostics" href="#/support" data-testid="connection-diagnostics">Download diagnostics</a>
   </div>
 {/if}
 
@@ -77,6 +78,10 @@
     border-radius: var(--ps-border-radius);
     background: var(--ps-bg-secondary);
     color: var(--ps-text);
+  }
+
+  .connection-diagnostics {
+    font-size: var(--ps-font-size-sm);
   }
 
   .connection-text {
