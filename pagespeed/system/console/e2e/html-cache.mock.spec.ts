@@ -42,7 +42,7 @@ test("the address it had on Optimizer status lands on the page, and one Back lea
   await expect(page).toHaveURL(/#\/statistics$/);
 });
 
-test("the HTML cache report keeps the store reasons under the Refused total and lists lookup-counted ones apart", async ({ page }) => {
+test("report only: what would happen, outlined, and the reasons in three lists with their own units", async ({ page }) => {
   const stats = F.STATS_VHOST.body as { variables: Record<string, number> };
   const reportOnly = "Version: 14: on\n\nOptions\n  DaemonHtmlCache (dhc)   report-only\n";
   await mockAdmin(page, "pagespeed_admin", {
@@ -59,6 +59,8 @@ test("the HTML cache report keeps the store reasons under the Refused total and 
           daemon_html_refused: 3_800,
           daemon_html_refused_cookie_request: 4_500,
           daemon_html_refused_no_lifetime: 900,
+          daemon_html_refused_no_lifetime_absent: 600,
+          daemon_html_refused_no_lifetime_no_cache: 300,
         },
       },
     },
@@ -71,15 +73,26 @@ test("the HTML cache report keeps the store reasons under the Refused total and 
   await expect(all).not.toHaveAttribute("open");
   await all.getByText("All counters").click();
   await expect(all.getByRole("row", { name: /daemon_html_would_store/ })).toContainText("1,200");
-  const store = page.getByTestId("html-cache-reasons");
-  // A code without words prints as the code; a known one in words.
-  await expect(store).toContainText("no_lifetime");
-  await expect(store).not.toContainText("request carries a cookie");
-  const lookup = page.getByTestId("html-cache-lookup-reasons");
-  await expect(lookup).toContainText("request carries a cookie");
-  await expect(lookup).toContainText("Responses and lookups");
-  await expect(page.getByTestId("html-cache-lookup-note")).toContainText("more than the Refused total");
-  await expect(page.getByTestId("html-cache-refused-lookup-reasons")).toHaveText("Refused at the store for a reason in the table below: 2,900");
+  // No lookups in report-only: no tiles; the store's whole, outlined.
+  await expect(page.getByTestId("html-cache-glance")).toHaveCount(0);
+  const would = page.getByTestId("html-cache-would-happen");
+  await expect(would.getByRole("heading", { name: "What would happen" })).toBeVisible();
+  await expect(page.getByTestId("html-cache-store-bar")).toHaveClass(/outlined/);
+  await expect(page.getByTestId("html-cache-store-table").locator("tbody th")).toHaveText([
+    "Would be stored",
+    "The request was not eligible see 'Not eligible: why'",
+    "Refused by the response",
+  ]);
+  // A lookup-counted reason has a count and no share.
+  const notEligible = page.getByTestId("html-cache-list-not-eligible");
+  await expect(notEligible.getByRole("row", { name: /Request carries a cookie/ }).locator("td").first()).toHaveText("4,500");
+  await expect(notEligible.getByRole("columnheader", { name: "Share" })).toHaveCount(0);
+  // no_lifetime as its two parts, never one row.
+  const notStored = page.getByTestId("html-cache-list-not-stored");
+  await expect(notStored.locator('tr[data-reason="no_lifetime"]')).toHaveCount(0);
+  await expect(notStored.locator('tr[data-reason="no_lifetime_absent"] td').nth(1)).toHaveText("12%");
+  await expect(page.getByTestId("html-cache-top-fix")).toHaveCount(0);
+  await expect(page.getByRole("heading", { level: 2, name: "What to change" })).toBeVisible();
 });
 
 test("serve-variants: mode, engine counters, the degraded causes as history and the warnings", async ({ page }) => {
@@ -116,9 +129,8 @@ test("serve-variants: mode, engine counters, the degraded causes as history and 
   await expect(page.getByTestId("html-cache-warnings")).toContainText("daemon_html_epoch_write_failed");
   await page.getByTestId("html-cache-all-counters").getByText("All counters").click();
   await expect(page.getByTestId("html-cache-all-counters").getByRole("row", { name: /daemon_markdown_served\b/ })).toContainText("6");
-  await expect(panel.getByRole("table", { name: /Fall-throughs to the origin page/ })).toContainText("stored copy expired");
-  await expect(panel.getByRole("table", { name: /Fall-throughs on the stored entry/ })).toContainText("policy_mismatch");
-  await expect(page.getByTestId("html-cache-cookie-names")).toContainText("cookie_request");
+  // The stored entry's own fall-throughs are lookups that found nothing to serve.
+  await expect(panel.getByTestId("html-cache-list-lookup")).toContainText("policy_mismatch");
 });
 
 test("serve-cached-html: settings, served by class, shadow sample, reasons and the below-1.15 state", async ({ page }) => {
@@ -177,7 +189,11 @@ test("serve-cached-html: settings, served by class, shadow sample, reasons and t
   await expect(page.getByTestId("html-cache-all-counters").getByRole("row", { name: /daemon_html_would_serve_html/ })).toContainText("50");
   await expect(page.getByTestId("html-cache-variants-only-history")).toContainText("below 1.15");
   await expect(page.getByTestId("html-cache-warnings")).toContainText("daemon_html_hit_recorded");
-  await expect(page.locator("#html-cache-report").getByRole("table", { name: /Fall-throughs on the stored entry/ })).toContainText("scope");
+  await expect(page.getByTestId("html-cache-list-not-eligible-fixable")).toContainText("Outside the serve scope");
+  await expect(page.getByTestId("html-cache-top-fix-value")).toHaveText("Outside the serve scope");
+  await expect(page.getByTestId("html-cache-fresh-changed")).toHaveText(
+    "Changed while still fresh: 5. The origin sent a different body for a page whose stored copy had not expired.",
+  );
 });
 
 test("a tripped circuit breaker: what tripped it, when, the mode and generation, and re-arm names that trip", async ({ page }) => {
@@ -382,4 +398,155 @@ test("a served split that does not add up to its total shows the total only", as
   await openConsole(page, "pagespeed_admin", "#/html-cache");
   await ready(page);
   await expect(page.getByTestId("html-cache-served")).toHaveText("Stored pages served: 31.");
+});
+
+// ── At a glance, outcomes, by who asked, the reason lists ─────────────────
+
+const SERVE_CACHED = "Version: 15: on\n\nOptions\n  DaemonHtmlCache (dhc)   serve-cached-html\n";
+
+/** A histogram in the leaf's JSON shape: `fast` samples at 5 ms, `slow` at 150 ms. */
+function hist(name: string, fast: number, slow = 0) {
+  const buckets = [
+    ...(fast > 0 ? [{ start: 5_000, limit: 5_100, count: fast }] : []),
+    ...(slow > 0 ? [{ start: 150_000, limit: 160_000, count: slow }] : []),
+  ];
+  const count = fast + slow;
+  return { name, count, avg: 0, stddev: 0, min: 5_000, median: null, max: 155_000, p90: null, p95: null, p99: null, buckets };
+}
+
+/** The six HTML histograms, the class split, Markdown answers; `more` adds served agent pages (a later read). */
+function outcomeHistograms(more = 0, markdown = 0) {
+  return F.ok({
+    histograms: [
+      hist("daemon_html_latency_served_agent_us", 80 + more),
+      hist("daemon_html_latency_served_browser_us", 180, 20),
+      hist("daemon_html_latency_miss_agent_us", 40, 20),
+      hist("daemon_html_latency_miss_browser_us", 100, 25),
+      hist("daemon_html_latency_ineligible_us", 225),
+      hist("daemon_html_latency_uncached_us", 15),
+      hist("daemon_html_latency_ineligible_agent_us", 90),
+      hist("daemon_html_latency_ineligible_browser_us", 135),
+      hist("daemon_html_latency_uncached_agent_us", 5),
+      hist("daemon_html_latency_uncached_browser_us", 10),
+      ...(markdown > 0 ? [hist("daemon_html_latency_markdown_served_us", markdown)] : []),
+    ],
+  });
+}
+
+function servingStats(extra: Record<string, number> = {}) {
+  return F.ok({
+    variables: {
+      daemon_html_latency_since_ms: 1_789_990_000_000,
+      daemon_html_evaluated: 1_000,
+      daemon_html_refused: 700,
+      daemon_html_stored: 250,
+      daemon_html_served_html: 280,
+      daemon_html_refused_cookie_request: 900,
+      daemon_html_refused_private: 50,
+      daemon_html_refused_no_lifetime: 90,
+      daemon_html_refused_no_lifetime_absent: 60,
+      daemon_html_refused_no_lifetime_no_cache: 30,
+      daemon_html_refused_vary: 20,
+      daemon_html_fallthrough_absent: 300,
+      daemon_html_fallthrough_stale: 100,
+      daemon_html_fallthrough_method: 7,
+      ...extra,
+    },
+    maxlength: 60,
+    timestamp_ms: 1_790_000_000_000,
+  });
+}
+
+test("at a glance: hit rate with its base, answers within 100 ms, stores, and the top reason to fix", async ({ page }) => {
+  const mock = await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    config: F.ok({ config: SERVE_CACHED, effective_config: SERVE_CACHED }),
+    stats_json: servingStats(),
+    histograms: outcomeHistograms(0, 1),
+  });
+  await openConsole(page, "pagespeed_admin", "#/html-cache");
+  await ready(page);
+  const hit = page.getByTestId("html-cache-hit-rate");
+  // 280 served of 465 looked up.
+  await expect(hit.getByTestId("html-cache-hit-rate-value")).toHaveText("60%");
+  await expect(hit).toContainText("280 of 465 pages looked up");
+  await expect(hit.getByTestId("html-cache-hit-rate-value")).toHaveAttribute("data-base", "pages looked up");
+  await expect(page.getByTestId("html-cache-within-100-value")).toHaveText("93%");
+  await expect(page.getByTestId("html-cache-stored-value")).toHaveText("250 times");
+  await expect(page.getByTestId("html-cache-stored")).toContainText("25% of 1,000 pages fetched from the origin");
+  await expect(page.getByTestId("html-cache-top-fix-value")).toHaveText("No caching header");
+  // The whole: four parts that sum to the six histograms; Markdown answers outside it.
+  const parts = page.getByTestId("html-cache-outcome-table").locator("tbody tr");
+  await expect(parts.locator("td:first-of-type")).toHaveText(["280", "185", "225", "15"]);
+  await expect(page.getByTestId("html-cache-outcome-bar").locator("[data-part]")).toHaveCount(4);
+  await expect(page.getByTestId("html-cache-markdown-note")).toHaveText(
+    "Not in these figures: 1 Markdown answer sent from the cache. It is sent as stored and is not rewritten.",
+  );
+  // By who asked.
+  await expect(page.getByTestId("hit-rate-agents").locator("td").first()).toHaveText("57%");
+  await expect(page.getByTestId("hit-rate-others").locator("td").first()).toHaveText("62%");
+  await expect(page.getByTestId("hit-rate-agents").locator("th")).toHaveText("Known AI agents (by User-Agent)");
+  await expect(page.getByTestId("html-cache-signed-none")).toContainText("Signed AI agents: none seen.");
+  // Not stored: four parts that sum to its base; the rows' bars on the share scale of that base.
+  await expect(page.getByTestId("html-cache-store-table").locator("tbody td:first-of-type")).toHaveText(["250", "540", "160", "50"]);
+  const vary = page.getByTestId("html-cache-list-not-stored").locator('tr[data-reason="vary"]');
+  await expect(vary.locator("td").nth(1)).toHaveText("2%");
+  await expect(vary.locator(".bar-fill")).toHaveAttribute("data-width", "2");
+  await expect(page.getByTestId("html-cache-list-lookup").locator('tr[data-reason="absent"] td').nth(1)).toHaveText("75%");
+  await expect(page.getByTestId("html-cache-list-not-eligible").locator('tr[data-reason="method"]')).toContainText(
+    "These pages are in 'Not looked up' above.",
+  );
+  await expect(page.getByTestId("html-cache-lookup-note")).toHaveText(
+    "Counted per lookup. A page can be looked up more than once, so this is more than the 185 pages above.",
+  );
+  // One read of the page's own histograms, by name.
+  expect(mock.calls("histograms")).toBe(1);
+});
+
+test("the histograms are read once a minute, by name, and the time range scopes only the histogram figures", async ({ page }) => {
+  const urls: string[] = [];
+  await page.clock.install({ time: 1_790_000_000_000 });
+  await page.clock.pauseAt(1_790_000_001_000);
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    config: F.ok({ config: SERVE_CACHED, effective_config: SERVE_CACHED }),
+    stats_json: servingStats(),
+    histograms: (n, request) => {
+      urls.push(request.url.search);
+      return outcomeHistograms(n === 0 ? 0 : 20);
+    },
+  });
+  await openConsole(page, "pagespeed_admin", "#/html-cache");
+  await ready(page);
+  await expect(page.getByTestId("html-cache-hit-rate-value")).toHaveText("60%");
+  await page.clock.runFor(30_000);
+  expect(urls).toHaveLength(1);
+  await page.clock.runFor(30_000);
+  await expect.poll(() => urls.length).toBe(2);
+  expect(decodeURIComponent(urls[0])).toContain("names=daemon_html_latency_served_agent_us,");
+  expect(decodeURIComponent(urls[0])).toContain("daemon_html_latency_uncached_browser_us");
+  // Since start: 300 of 485; the last minutes: only the 20 served pages added.
+  await expect(page.getByTestId("html-cache-hit-rate-value")).toHaveText("62%");
+  await page.getByRole("button", { name: "Last 5 minutes" }).click();
+  await expect(page.getByTestId("html-cache-hit-rate-value")).toHaveText("100%");
+  await expect(page.getByTestId("html-cache-hit-rate")).toContainText("20 of 20 pages looked up");
+  await expect(page.getByTestId("html-cache-within-100-value")).toHaveText("Too few pages yet");
+  // Tiles 3 and 4 come from the statistics, whatever the range.
+  await expect(page.getByTestId("html-cache-stored-value")).toHaveText("250 times");
+  await expect(page.getByTestId("html-cache-top-fix-value")).toHaveText("No caching header");
+});
+
+test("no fixable reason: the top reason reads None, and the lists are 'Why pages were not served or stored'", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    config: F.ok({ config: SERVE_CACHED, effective_config: SERVE_CACHED }),
+    stats_json: servingStats({ daemon_html_refused_no_lifetime_absent: 0, daemon_html_refused_no_lifetime: 30 }),
+    histograms: outcomeHistograms(),
+  });
+  await openConsole(page, "pagespeed_admin", "#/html-cache");
+  await ready(page);
+  await expect(page.getByTestId("html-cache-top-fix-value")).toHaveText("None");
+  await expect(page.getByTestId("html-cache-top-fix")).toContainText("No row below is something this console suggests changing.");
+  await expect(page.getByRole("heading", { level: 2, name: "Why pages were not served or stored" })).toBeVisible();
+  await expect(page.getByTestId("html-cache-markdown-note")).toHaveCount(0);
 });

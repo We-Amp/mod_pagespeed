@@ -291,8 +291,10 @@ export class AdminApiClient {
 
   // ── Histograms ─────────────────────────────────────────────
 
-  async getHistograms(): Promise<HistogramsResponse> {
-    return this.get<HistogramsResponse>("/histograms");
+  /** Every histogram, or with `names` only those (one read; an unknown name is skipped). */
+  async getHistograms(names?: readonly string[]): Promise<HistogramsResponse> {
+    const query = names === undefined ? "" : `?names=${names.map(encodeURIComponent).join(",")}`;
+    return this.get<HistogramsResponse>(`/histograms${query}`);
   }
 
   // ── Caches ─────────────────────────────────────────────────

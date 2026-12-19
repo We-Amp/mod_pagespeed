@@ -22,7 +22,6 @@
     HTML_CACHE_PAGE_TEXT as page,
     allHtmlCacheCounters,
     htmlCacheLead,
-    reasonWord,
     servedSplitAgrees,
     settingRows,
     HTML_CACHE_BREAKER_TEXT as breakerText,
@@ -42,10 +41,84 @@
     type HtmlCacheMode,
     type HtmlCacheSettings,
   } from "$lib/utils/html-cache";
-  import { latencySinceMs } from "$lib/utils/html-cache-latency";
+  import {
+    HTML_CACHE_HISTOGRAMS,
+    HTML_CACHE_LATENCY_TEXT as latencyText,
+    advanceWindow,
+    countWithin,
+    latencyRows,
+    latencySamples,
+    latencySinceMs,
+    latencySinceText,
+    latencySnapshot,
+    windowSamples,
+    type LatencySample,
+    type LatencySamples,
+    type LatencySnapshot,
+  } from "$lib/utils/html-cache-latency";
+  import {
+    OUTCOME_TEXT as o,
+    WITHIN_MIN_PAGES,
+    baseText,
+    classRows,
+    hitRate,
+    lookupMissList,
+    notEligibleList,
+    notStoredList,
+    outcomeCounts,
+    outcomeParts,
+    outcomeTotal,
+    share,
+    shareText,
+    storeParts,
+    topFix,
+  } from "$lib/utils/html-cache-outcomes";
+  import { signatureNote, signaturesChecked } from "$lib/utils/agent-traffic";
+  import { formatIsoTitle, formatShare, formatSpan } from "$lib/utils/format";
   import HtmlCacheLatencyCard from "$lib/HtmlCacheLatencyCard.svelte";
+  import SegmentedBar from "$lib/SegmentedBar.svelte";
+  import RankedBars from "$lib/RankedBars.svelte";
+  import StatTile from "$lib/StatTile.svelte";
 
   const { api, scope } = useConsole();
+  // The histograms are read once a minute, inside the statistics poll, in
+  // one /histograms?names= read of the page's own histograms.
+  const HISTOGRAM_EVERY_MS = 60_000;
+  interface HistogramRead {
+    at: number;
+    all: Map<string, LatencySample>;
+    /** Since the window's first read; null until there are two reads. */
+    window: Map<string, LatencySample> | null;
+    windowSpanS: number;
+    reset: boolean;
+    /** The last read failed: the figures are from the read before. */
+    stale: boolean;
+  }
+  let histograms: HistogramRead | null = null;
+  let histogramAt = 0;
+  let history: LatencySnapshot[] = [];
+  async function readHistograms(sinceMs: number | null) {
+    const at = Date.now();
+    histogramAt = at;
+    try {
+      const response = await api.getHistograms(HTML_CACHE_HISTOGRAMS);
+      const current = latencySnapshot(response, at, sinceMs);
+      const state = advanceWindow(history, current);
+      history = state.history;
+      histograms = {
+        at,
+        all: latencySamples(response),
+        // After a restart the window is empty until the next read.
+        window: state.reset ? new Map() : state.base === null ? null : (windowSamples(state.base, current) ?? new Map()),
+        windowSpanS: state.base === null ? 0 : (at - state.base.at) / 1000,
+        reset: state.reset,
+        stale: false,
+      };
+    } catch {
+      if (histograms) histograms = { ...histograms, stale: true };
+    }
+  }
+  let configText: string | null = null;
   let mode: HtmlCacheMode = null;
   let settings: HtmlCacheSettings | null = null;
   let configFailures = 0;
@@ -73,6 +146,7 @@
   async function sample() {
     if (mode === null && Date.now() >= configRetryAt) {
       const config = await api.getConfig().then((c) => c, () => null);
+      configText = config ? (config.effective_config ?? config.config ?? null) : null;
       mode = htmlCacheMode(config);
       settings = htmlCacheSettings(config);
       if (mode === null) {
@@ -91,36 +165,60 @@
     const breaker = servesFromStore(mode)
       ? await api.getHtmlCacheBreaker().then(htmlCacheBreakerView, () => null)
       : null;
+    // A module without the latency histograms has no since stamp: no read.
+    const latencySince = latencySinceMs(variables);
+    if (latencySince !== undefined && Date.now() - histogramAt >= HISTOGRAM_EVERY_MS) await readHistograms(latencySince);
     return {
       result,
       breaker,
       gaps: htmlCacheGaps(variables, stats.timestamp_ms ?? Date.now()),
-      latencySince: latencySinceMs(variables),
+      latencySince,
       counters: allHtmlCacheCounters(variables),
+      variables,
+      histograms: latencySince === undefined ? null : histograms,
+      signed: signaturesChecked(configText, variables as Record<string, number>),
     };
   }
   const view = $derived(poll.data?.result);
+  // The time range of every figure built from the histograms.
+  let range: "all" | "window" = $state("all");
+  const hist = $derived(poll.data?.histograms ?? null);
+  const samples: LatencySamples | null = $derived(hist === null ? null : range === "all" ? hist.all : hist.window);
+  const outcomes = $derived(samples === null ? null : outcomeCounts(samples));
+  const sinceText = $derived(hist === null ? null : latencySinceText(poll.data?.latencySince, hist.at));
+  const windowText = $derived(
+    range === "all"
+      ? sinceText === null
+        ? latencyText.sinceUnknown
+        : `${latencyText.since} ${sinceText}.`
+      : hist?.reset
+        ? latencyText.windowReset
+        : hist?.window === null
+          ? latencyText.windowWaiting
+          : `${latencyText.windowSpan} ${formatSpan(hist?.windowSpanS ?? 0)}.`,
+  );
+  const vars = $derived(poll.data?.variables ?? {});
+  const reportOnly = $derived(view?.mode === "report-only");
+  const lists = $derived(view ? [notEligibleList(vars), notStoredList(vars), lookupMissList(vars)] : []);
+  const fix = $derived(topFix(lists));
+  const store = $derived(storeParts(vars, reportOnly));
+  const servedTotal = $derived(outcomes ? outcomes.servedAgent + outcomes.servedOther : 0);
+  const within = $derived.by(() => {
+    if (!samples) return null;
+    const part = countWithin(samples.get("daemon_html_latency_served_agent_us"), 100_000) + countWithin(samples.get("daemon_html_latency_served_browser_us"), 100_000);
+    return share(part, servedTotal);
+  });
+  const rangeWindow = $derived(range === "all" ? (sinceText === null ? "since the web server started" : `since ${sinceText}`) : "over the last few minutes");
+  const signedSeen = $derived(((vars.daemon_html_agent_class_c1 as number) ?? 0) > 0 || (view?.servedHtmlC1 ?? 0) > 0);
+  const agentsLabel = $derived(signedSeen ? o.agentsWithSigned : o.agents);
+  const sigNote = $derived(signatureNote(poll.data?.signed ?? null, scope.isGlobal));
+  const missPages = $derived(outcomes ? outcomes.missAgent + outcomes.missOther : 0);
   const lead = $derived(view ? htmlCacheLead(view) : null);
   const counters = $derived(poll.data?.counters ?? []);
   // The served count and its classes: on a serving page, or once anything was served.
   const servedSplit = $derived(view !== undefined && (view.mode === "serve-cached-html" || view.servedHtml > 0));
-  // The reason tables, each with its own unit: responses at the store, lookups, fall-throughs.
-  const reasonTables = $derived.by(() => {
-    if (!view) return [];
-    const all = [
-      { id: "store", testid: "html-cache-reasons", caption: text.reasons, countLabel: text.count, rows: view.reasons },
-      { id: "lookup", testid: "html-cache-lookup-reasons", caption: text.lookupReasons, countLabel: text.lookupCount, rows: view.lookupReasons },
-      { id: "engine", testid: "html-cache-store-refusals", caption: text.storeRefusals, countLabel: text.count, rows: servesFromStore(view.mode) ? view.storeRefusals : [] },
-      { id: "html", testid: "html-cache-html-fallthroughs", caption: text.htmlFallthroughs, countLabel: text.count, rows: servesFromStore(view.mode) ? view.htmlFallthroughs : [] },
-      { id: "markdown", testid: "html-cache-fallthroughs", caption: text.fallthroughs, countLabel: text.count, rows: servesFromStore(view.mode) ? view.fallthroughs : [] },
-      { id: "would", testid: "html-cache-would-fallthroughs", caption: text.shadowReasons, countLabel: text.count, rows: view.wouldFallthroughs },
-    ];
-    return all.filter((t) => t.rows.length > 0);
-  });
   const gaps: HtmlCacheGaps | null = $derived(poll.data?.gaps ?? null);
   const breaker = $derived(poll.data?.breaker ?? null);
-  // undefined: a module without the latency histograms, so no card.
-  const latencySince = $derived(poll.data?.latencySince);
   let rearmNote: string | null = $state(null);
   // The module's own refusal (a 403 with its reason text): the server takes
   // re-arms from itself only while its admin pages are public. Said in place
@@ -205,6 +303,206 @@
   {/if}
 {/snippet}
 
+{#snippet rangeToggle()}
+  <div class="range-row">
+    <div class="control-group" role="group" aria-label={latencyText.views}>
+      <button type="button" class="btn btn-secondary btn-compact" aria-pressed={range === "all"} onclick={() => (range = "all")}>{latencyText.viewAll}</button>
+      <button type="button" class="btn btn-secondary btn-compact" aria-pressed={range === "window"} onclick={() => (range = "window")}>{latencyText.viewWindow}</button>
+    </div>
+    <p class="note" data-testid={range === "all" ? "html-cache-latency-since" : "html-cache-latency-window"}>
+      {#if range === "all" && sinceText !== null && poll.data?.latencySince}{latencyText.since} <time datetime={formatIsoTitle(poll.data.latencySince)} title={formatIsoTitle(poll.data.latencySince)}>{sinceText}</time>.{:else}{windowText}{/if}
+    </p>
+  </div>
+{/snippet}
+
+{#snippet glance()}
+  <section class="daemon-section" aria-labelledby="html-cache-glance-heading" data-testid="html-cache-glance">
+    <h2 class="section-title" id="html-cache-glance-heading">{o.glance}</h2>
+    {#if hist}{@render rangeToggle()}{/if}
+    <div class="stat-tiles glance-tiles">
+      {#if outcomes}
+        {@const hit = hitRate(outcomes)}
+        <StatTile
+          testid="html-cache-hit-rate"
+          label={o.hitRate}
+          value={shareText(hit)}
+          ratio={{ ...hit, base: "pages looked up", window: rangeWindow, source: "module" }}
+        >
+          <p class="note">{baseText(hit, "pages looked up")}</p>
+        </StatTile>
+        {#if within}
+          <StatTile
+            testid="html-cache-within-100"
+            label={o.within100}
+            value={within.whole >= WITHIN_MIN_PAGES ? shareText(within) : o.tooFew}
+            ratio={within.whole >= WITHIN_MIN_PAGES ? { ...within, base: "pages served from the cache", window: rangeWindow, source: "module" } : null}
+          >
+            <p class="note">of {formatCount(within.whole)} pages served from the cache</p>
+          </StatTile>
+        {/if}
+      {/if}
+      <StatTile
+        testid="html-cache-stored"
+        label={o.stored}
+        value="{formatCount(view?.stored ?? 0)} times"
+        ratio={{ ...share(view?.stored ?? 0, store.base), base: "pages fetched from the origin", window: "since the web server started", source: "module" }}
+      >
+        <p class="note">{shareText(share(view?.stored ?? 0, store.base))} of {formatCount(store.base)} pages fetched from the origin</p>
+      </StatTile>
+      <StatTile testid="html-cache-top-fix" label={o.topFix} value={fix ? fix.row.label : o.none}>
+        {#if fix}
+          <p class="note">{formatCount(fix.row.count)} {fix.list.countLabel.toLowerCase()}, in "{fix.list.title}"</p>
+        {:else}
+          <p class="note">{o.noneLine}</p>
+        {/if}
+      </StatTile>
+    </div>
+  </section>
+{/snippet}
+
+{#snippet happened()}
+  {#if outcomes}
+    {@const parts = outcomeParts(outcomes)}
+    {@const total = outcomeTotal(outcomes)}
+    {@const rows = classRows(outcomes)}
+    {@const totals = rows.map((r) => (r.ineligible === null || r.uncached === null ? null : r.served + r.miss + r.ineligible + r.uncached))}
+    <section class="daemon-section" aria-labelledby="html-cache-happened-heading" data-testid="html-cache-outcomes" data-window={rangeWindow} data-source="module">
+      <h2 class="section-title" id="html-cache-happened-heading">{o.happened}</h2>
+      {#if total === 0}
+        <p class="note">{latencyText.noSamples}.</p>
+      {:else}
+        <SegmentedBar {parts} label="{o.happened}: {formatCount(total)} pages" describedby="html-cache-outcome-table" testid="html-cache-outcome-bar" />
+        <table class="data-inline outcome-table" id="html-cache-outcome-table" data-testid="html-cache-outcome-table">
+          <caption class="visually-hidden">{o.happened}</caption>
+          <thead><tr><th scope="col">{o.part}</th><th scope="col" class="num">{o.count}</th><th scope="col" class="num">{o.share}</th></tr></thead>
+          <tbody>
+            {#each parts as p (p.key)}
+              <tr data-part={p.key}>
+                <th scope="row"><span class="split-swatch {p.cls}" aria-hidden="true"></span>{p.label} <span class="row-note">{p.legend}</span></th>
+                <td class="num">{formatCount(p.count)}</td>
+                <td class="num">{formatShare((p.count / total) * 100)}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+        {#if outcomes.markdown > 0}<p class="note" data-testid="html-cache-markdown-note">{o.markdownNote(outcomes.markdown)}</p>{/if}
+      {/if}
+    </section>
+    <section class="daemon-section" aria-labelledby="html-cache-by-class-heading" data-testid="html-cache-by-class" data-window={rangeWindow} data-source="module">
+      <h2 class="section-title" id="html-cache-by-class-heading">{o.byClass}</h2>
+      {#if totals[0] !== null && totals[1] !== null && totals[0] + totals[1] > 0}
+        <SegmentedBar
+          parts={[
+            { key: "agents", label: agentsLabel, count: totals[0], cls: "part-1" },
+            { key: "others", label: o.others, count: totals[1], cls: "part-2" },
+          ]}
+          label={o.traffic}
+          describedby="html-cache-class-table"
+          testid="html-cache-class-bar"
+        />
+      {/if}
+      <table class="data-inline" id="html-cache-class-table" data-testid="html-cache-class-table">
+        <caption class="visually-hidden">{o.byClass}</caption>
+        <thead>
+          <tr>
+            <th scope="col">{o.whoAsked}</th>
+            <th scope="col" class="num">{o.hitRate}</th>
+            <th scope="col" class="num">{o.lookedUp}</th>
+            {#if outcomes.split}
+              <th scope="col" class="num">{parts[2].label}</th>
+              <th scope="col" class="num">{parts[3].label}</th>
+            {/if}
+          </tr>
+        </thead>
+        <tbody>
+          {#each rows as r, i (r.key)}
+            <tr data-testid={r.testid}>
+              <th scope="row">{#if totals[i] !== null}<span class="split-swatch {i === 0 ? 'part-1' : 'part-2'}" aria-hidden="true"></span>{/if}{r.key === "agents" ? agentsLabel : o.others}</th>
+              <td class="num" data-ratio={r.hit.percent ?? ""} data-base="{formatCount(r.hit.whole)} pages looked up">{shareText(r.hit)}</td>
+              <td class="num">{formatCount(r.hit.whole)}</td>
+              {#if outcomes.split}
+                <td class="num">{formatCount(r.ineligible)}</td>
+                <td class="num">{formatCount(r.uncached)}</td>
+              {/if}
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+      {#if outcomes.split}
+        {#each rows as r (r.key)}
+          {@const classParts = [
+            { key: "served", label: parts[0].label, count: r.served, cls: "part-1" },
+            { key: "miss", label: parts[1].label, count: r.miss, cls: "part-2" },
+            { key: "ineligible", label: parts[2].label, count: r.ineligible ?? 0, cls: "part-3" },
+            { key: "uncached", label: parts[3].label, count: r.uncached ?? 0, cls: "part-4" },
+          ]}
+          <p class="bar-label">{r.key === "agents" ? agentsLabel : o.others}</p>
+          <SegmentedBar parts={classParts} label="{r.key === 'agents' ? agentsLabel : o.others}: {o.happened}" describedby="html-cache-class-table" testid="html-cache-class-outcome-{r.key}" />
+        {/each}
+      {/if}
+      {#if !signedSeen}
+        <p class="note" data-testid="html-cache-signed-none">{o.signedNone}{#if sigNote}{" "}{sigNote}{/if}</p>
+      {/if}
+    </section>
+  {/if}
+{/snippet}
+
+{#snippet storeBar()}
+  <SegmentedBar
+    parts={store.parts}
+    label="{formatCount(store.base)} pages fetched from the origin"
+    describedby="html-cache-store-table"
+    testid="html-cache-store-bar"
+    outlined={reportOnly}
+  />
+  <table class="data-inline outcome-table" id="html-cache-store-table" data-testid="html-cache-store-table">
+    <caption class="visually-hidden">{formatCount(store.base)} pages fetched from the origin</caption>
+    <thead><tr><th scope="col">{o.part}</th><th scope="col" class="num">{o.count}</th><th scope="col" class="num">{o.share}</th></tr></thead>
+    <tbody>
+      {#each store.parts as p (p.key)}
+        <tr data-part={p.key}>
+          <th scope="row"><span class="split-swatch {p.cls}" aria-hidden="true"></span>{p.label}{#if p.note}{" "}<span class="row-note">{p.note}</span>{/if}</th>
+          <td class="num">{formatCount(p.count)}</td>
+          <td class="num">{shareText(share(p.count, store.base))}</td>
+        </tr>
+      {/each}
+    </tbody>
+  </table>
+{/snippet}
+
+{#snippet wouldHappen()}
+  <section class="daemon-section outlined-section" aria-labelledby="html-cache-would-heading" data-testid="html-cache-would-happen">
+    <h2 class="section-title" id="html-cache-would-heading">{o.wouldHappen}</h2>
+    {@render storeBar()}
+  </section>
+{/snippet}
+
+{#snippet reasons()}
+  <section class="daemon-section" aria-labelledby="html-cache-reasons-heading" data-testid="html-cache-reasons">
+    <h2 class="section-title" id="html-cache-reasons-heading">{fix ? o.whatToChange : o.whyNot}</h2>
+    {#each lists as list (list.id)}
+      {#if list.groups.length > 0 || (list.id === "not-stored" && store.base > 0 && !reportOnly)}
+        <h3 class="minor-title" id="html-cache-list-{list.id}">{list.title}</h3>
+        {#if list.id === "not-eligible"}
+          <p class="note">{o.notEligibleNote}</p>
+          <RankedBars {list} testid="html-cache-list-not-eligible" />
+        {:else if list.id === "not-stored"}
+          {#if !reportOnly}{@render storeBar()}{/if}
+          {#if list.groups.length > 0}
+            <p class="note" data-testid="html-cache-refused-by-response">{store.parts[2].label}: {formatCount(store.parts[2].count)}</p>
+            <RankedBars {list} barClass="part-2" fixableClass="part-2" testid="html-cache-list-not-stored" />
+          {/if}
+          {#if (view?.freshBodyChanged ?? 0) > 0}<p class="note" data-testid="html-cache-fresh-changed">{o.freshChanged(formatCount(view?.freshBodyChanged ?? 0))}</p>{/if}
+        {:else}
+          <RankedBars {list} testid="html-cache-list-lookup" />
+          {#if hist && missPages > 0}<p class="note" data-testid="html-cache-lookup-note">{o.lookupNote(formatCount(missPages))}</p>{/if}
+        {/if}
+      {/if}
+    {/each}
+    <p class="note" data-testid="html-cache-log">{text.decisionLog}</p>
+  </section>
+{/snippet}
+
 <div class="page">
   <PageHeader
     title={text.heading}
@@ -250,6 +548,12 @@
       {@render breakerSection()}
       {@render gapsSection()}
     {/if}
+    {#if view.state === "reporting" && servesFromStore(view.mode)}
+      {@render glance()}
+      {#if outcomes}{@render happened()}{/if}
+    {:else if view.state === "reporting" && reportOnly && store.base > 0}
+      {@render wouldHappen()}
+    {/if}
     {#if view.state === "reporting"}
       {#if servesFromStore(view.mode) && !gaps?.known}<p class="note" data-testid="html-cache-agent-optimize">{text.agentOptimizeOff}</p>{/if}
       {#if view.variantsOnlyNow || view.variantsOnlyTotal > 0}
@@ -293,32 +597,11 @@
         </p>
       {/if}
     {/if}
-    {#if latencySince !== undefined}
-      <HtmlCacheLatencyCard sinceMs={latencySince} />
+    {#if hist && servesFromStore(view.mode)}
+      <HtmlCacheLatencyCard rows={samples === null ? null : latencyRows(samples)} stale={hist.stale} />
     {/if}
-    {#if view.state === "reporting" && reasonTables.length > 0}
-      <section class="daemon-section" aria-labelledby="html-cache-reasons-heading">
-        <h2 class="section-title" id="html-cache-reasons-heading">{page.reasonsHeading}</h2>
-        {#each reasonTables as t (t.id)}
-          <table class="data-inline report-table" data-testid={t.testid}>
-            <caption>{t.caption}</caption>
-            <thead><tr><th scope="col">{text.reason}</th><th scope="col" class="num">{t.countLabel}</th></tr></thead>
-            <tbody>
-              {#each t.rows as row (row.name)}
-                <tr><td title={row.name}>{reasonWord(row.name)}</td><td class="num">{formatCount(row.count)}</td></tr>
-              {/each}
-            </tbody>
-          </table>
-          {#if t.id === "lookup"}
-            {#if view.refusedForLookupReasons > 0}
-              <p class="note" data-testid="html-cache-refused-lookup-reasons">{text.refusedForLookupReasons}: {formatCount(view.refusedForLookupReasons)}</p>
-            {/if}
-            <p class="note" data-testid="html-cache-lookup-note">{text.lookupReasonsNote}</p>
-          {/if}
-        {/each}
-        {#if servesFromStore(view.mode)}<p class="note" data-testid="html-cache-cookie-names">{text.blockingCookies}</p>{/if}
-        <p class="note" data-testid="html-cache-log">{text.decisionLog}</p>
-      </section>
+    {#if view.state === "reporting" && lists.some((l) => l.groups.length > 0)}
+      {@render reasons()}
     {/if}
     {#if view.state === "reporting" && view.settings}
       <section class="daemon-section" aria-labelledby="html-cache-settings-heading">
@@ -369,7 +652,43 @@
   .report-list li + li {
     margin-top: var(--ps-space-xs);
   }
-  .report-table {
-    margin: var(--ps-space-sm) 0;
+  .range-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ps-space-xs) var(--ps-space-md);
+    margin-bottom: var(--ps-space-sm);
+  }
+  .range-row > p {
+    margin: 0;
+  }
+  .glance-tiles {
+    margin-bottom: var(--ps-space-md);
+  }
+  .outcome-table th[scope="row"] {
+    font-weight: normal;
+    text-align: left;
+  }
+  .row-note {
+    display: block;
+    font-size: var(--ps-font-size-xs);
+    color: var(--ps-text-secondary);
+  }
+  .split-swatch {
+    display: inline-block;
+    width: 0.75em;
+    height: 0.75em;
+    margin-right: var(--ps-space-xs);
+    border-radius: 2px;
+    vertical-align: baseline;
+  }
+  .bar-label {
+    margin: var(--ps-space-sm) 0 0;
+    font-size: var(--ps-font-size-sm);
+  }
+  .outlined-section {
+    padding: var(--ps-space-sm);
+    border: 1px dashed var(--ps-border);
+    border-radius: var(--ps-border-radius);
   }
 </style>

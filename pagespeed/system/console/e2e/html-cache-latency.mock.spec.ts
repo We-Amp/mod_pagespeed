@@ -135,8 +135,8 @@ test("the last minutes come from two reads, and start over when the statistics d
   await openConsole(page, "pagespeed_admin", "#/html-cache");
   await ready(page);
   const card = page.getByTestId("html-cache-latency");
-  await card.getByRole("button", { name: "Last 5 minutes" }).click();
-  await expect(card.getByRole("button", { name: "Last 5 minutes" })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Last 5 minutes" }).click();
+  await expect(page.getByRole("button", { name: "Last 5 minutes" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByTestId("html-cache-latency-window")).toHaveText("The window starts at the next refresh: two reads are needed.");
 
   await page.clock.runFor(60_000);
@@ -147,10 +147,10 @@ test("the last minutes come from two reads, and start over when the statistics d
   await expect(row("servedAgent").locator("td").nth(1)).toHaveText("905 µs");
   await expect(row("missAgent").locator("td")).toHaveText(["no samples"]);
   // "Since start" still shows everything.
-  await card.getByRole("button", { name: "Since start" }).click();
+  await page.getByRole("button", { name: "Since start" }).click();
   await expect(row("servedAgent").locator("td").first()).toHaveText("110");
 
-  await card.getByRole("button", { name: "Last 5 minutes" }).click();
+  await page.getByRole("button", { name: "Last 5 minutes" }).click();
   await page.clock.runFor(60_000);
   await expect(page.getByTestId("html-cache-latency-window")).toHaveText("The statistics started over; the window starts again.");
   await expect(page.getByTestId("html-cache-latency-row-servedAgent").locator("td")).toHaveText(["no samples"]);

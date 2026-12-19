@@ -46,6 +46,20 @@ export const LATENCY_ROWS: readonly { key: LatencyRowKey; histogram: string }[] 
   { key: "markdown", histogram: "daemon_html_latency_markdown_served_us" },
 ];
 
+/**
+ * Every histogram the HTML cache page reads, in one /histograms?names= read:
+ * the card's rows and the class split of "not eligible" and "not looked up"
+ * (daemon_html_latency.cc). A module without the class split answers the
+ * rest; an unknown name is skipped.
+ */
+export const HTML_CACHE_HISTOGRAMS: readonly string[] = [
+  ...LATENCY_ROWS.map((r) => r.histogram),
+  "daemon_html_latency_ineligible_agent_us",
+  "daemon_html_latency_ineligible_browser_us",
+  "daemon_html_latency_uncached_agent_us",
+  "daemon_html_latency_uncached_browser_us",
+];
+
 export const HTML_CACHE_LATENCY_TEXT = {
   heading: "Serving latency",
   intro:
@@ -178,23 +192,31 @@ export interface LatencySnapshot {
 /** The latency histograms of one /histograms answer. */
 export function latencySnapshot(response: HistogramsResponse | null | undefined, at: number, sinceMs: number | null): LatencySnapshot {
   const histograms = new Map<string, LatencyBucket[]>();
-  const names = new Set(LATENCY_ROWS.map((r) => r.histogram));
+  const names = new Set(HTML_CACHE_HISTOGRAMS);
   for (const h of response?.histograms ?? []) {
     if (names.has(h.name)) histograms.set(h.name, normalizeBuckets(h.buckets));
   }
   return { at, sinceMs, histograms };
 }
 
-/** The distributions of one /histograms answer, by row, with the recorded range. */
-export function latencySamples(response: HistogramsResponse | null | undefined): Map<LatencyRowKey, LatencySample> {
-  const out = new Map<LatencyRowKey, LatencySample>();
-  for (const row of LATENCY_ROWS) {
-    const h = response?.histograms?.find((x) => x.name === row.histogram);
+/** Distributions by histogram name; a histogram the answer did not have is absent. */
+export type LatencySamples = ReadonlyMap<string, LatencySample>;
+
+/** The distributions of one /histograms answer, by histogram name, with the recorded range. */
+export function latencySamples(response: HistogramsResponse | null | undefined): Map<string, LatencySample> {
+  const out = new Map<string, LatencySample>();
+  for (const name of HTML_CACHE_HISTOGRAMS) {
+    const h = response?.histograms?.find((x) => x.name === name);
     if (h === undefined) continue;
     const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
-    out.set(row.key, { buckets: normalizeBuckets(h.buckets), min: num(h.min), max: num(h.max) });
+    out.set(name, { buckets: normalizeBuckets(h.buckets), min: num(h.min), max: num(h.max) });
   }
   return out;
+}
+
+/** The samples of a distribution at or below `limitUs`: exact where `limitUs` is a bucket edge (every 1-2-5 edge is). */
+export function countWithin(sample: LatencySample | undefined, limitUs: number): number {
+  return (sample?.buckets ?? []).reduce((sum, b) => sum + (b.limit <= limitUs ? b.count : 0), 0);
 }
 
 /**
@@ -218,13 +240,15 @@ export function bucketDelta(before: readonly LatencyBucket[] | undefined, after:
 }
 
 /** The window view: the distributions added since `base`, or null when the statistics started over. */
-export function windowSamples(base: LatencySnapshot, current: LatencySnapshot): Map<LatencyRowKey, LatencySample> | null {
+export function windowSamples(base: LatencySnapshot, current: LatencySnapshot): Map<string, LatencySample> | null {
   if (base.sinceMs !== current.sinceMs) return null;
-  const out = new Map<LatencyRowKey, LatencySample>();
-  for (const row of LATENCY_ROWS) {
-    const delta = bucketDelta(base.histograms.get(row.histogram), current.histograms.get(row.histogram));
+  const out = new Map<string, LatencySample>();
+  for (const name of HTML_CACHE_HISTOGRAMS) {
+    // A histogram the module does not have stays absent, not empty.
+    if (!base.histograms.has(name) && !current.histograms.has(name)) continue;
+    const delta = bucketDelta(base.histograms.get(name), current.histograms.get(name));
     if (delta === null) return null;
-    if (delta.length > 0) out.set(row.key, { buckets: delta, min: null, max: null });
+    out.set(name, { buckets: delta, min: null, max: null });
   }
   return out;
 }
@@ -334,9 +358,9 @@ export interface LatencyRowView {
 export const LATENCY_PERCENTILES = [50, 90, 99] as const;
 
 /** The card's rows from the distributions of one view. */
-export function latencyRows(samples: ReadonlyMap<LatencyRowKey, LatencySample>): LatencyRowView[] {
-  return LATENCY_ROWS.map(({ key }) => {
-    const sample = samples.get(key);
+export function latencyRows(samples: LatencySamples): LatencyRowView[] {
+  return LATENCY_ROWS.map(({ key, histogram }) => {
+    const sample = samples.get(histogram);
     const count = sampleCount(sample);
     const cells =
       sample === undefined || count === 0

@@ -4,60 +4,24 @@
 -->
 
 <script lang="ts">
-  // The HTML cache panel's "Serving latency" card: p50/p90/p99 per outcome
+  // The HTML cache page's "Serving latency" card: p50/p90/p99 per outcome
   // and visitor class from the module's daemon_html_latency_*_us histograms
-  // (html-cache-latency.ts holds the arithmetic and the wording). The panel
-  // mounts it only when the module has those histograms
-  // (daemon_html_latency_since_ms is in its statistics); a failed read shows
-  // nothing here.
-  import { usePolling } from "$lib/api/polling.svelte";
-  import { useConsole } from "$lib/api/context";
-  import { formatCount, formatIsoTitle, formatSpan } from "$lib/utils/format";
+  // (html-cache-latency.ts holds the arithmetic and the wording). The page
+  // reads the histograms and picks the time range; this card draws the rows
+  // it is given.
+  import { formatCount } from "$lib/utils/format";
   import type { PercentileCell } from "$lib/utils/histograms";
   import {
     HTML_CACHE_LATENCY_TEXT as text,
     LATENCY_PERCENTILES,
-    advanceWindow,
     formatMicros,
-    latencyRows,
-    latencySamples,
-    latencySinceText,
-    latencySnapshot,
-    windowSamples,
     type LatencyRowKey,
-    type LatencySnapshot,
+    type LatencyRowView,
   } from "$lib/utils/html-cache-latency";
 
-  let { sinceMs }: { sinceMs: number | null } = $props();
+  let { rows, stale = false }: { rows: LatencyRowView[] | null; stale?: boolean } = $props();
 
-  const { api } = useConsole();
-  // The reads kept for the window view (html-cache-latency.ts, advanceWindow).
-  let history: LatencySnapshot[] = [];
-  const poll = usePolling(async () => {
-    const response = await api.getHistograms();
-    // sinceMs comes from the panel's own statistics poll, so right after a
-    // restart it can lag this read by one refresh; the window then starts
-    // over on the bucket drop and once more on the new stamp, which is harmless.
-    const at = Date.now();
-    const current = latencySnapshot(response, at, sinceMs);
-    const state = advanceWindow(history, current);
-    history = state.history;
-    return {
-      at,
-      since: latencySinceText(sinceMs, at),
-      sinceIso: sinceMs === null ? null : formatIsoTitle(sinceMs),
-      all: latencyRows(latencySamples(response)),
-      // After a restart the window is empty: every row reads "no samples" until the next read.
-      window: state.reset ? latencyRows(new Map()) : state.base === null ? null : latencyRows(windowSamples(state.base, current) ?? new Map()),
-      windowSpanS: state.base === null ? 0 : (at - state.base.at) / 1000,
-      reset: state.reset,
-    };
-  }, 60_000);
-
-  let view: "all" | "window" = $state("all");
   let picked: LatencyRowKey | null = $state(null);
-  const data = $derived(poll.data);
-  const rows = $derived(data === null ? null : view === "all" ? data.all : data.window);
   // The row whose distribution is drawn: the one picked, else the first with samples.
   const selected = $derived(rows?.find((r) => r.key === picked) ?? rows?.find((r) => r.count > 0) ?? null);
 </script>
@@ -76,26 +40,10 @@
   {/if}
 {/snippet}
 
-{#if data}
-  <div class="card latency-card" data-testid="html-cache-latency">
+<div class="card latency-card" data-testid="html-cache-latency">
     <h3 class="minor-title" id="html-cache-latency-heading">{text.heading}</h3>
     <p class="note">{text.intro}</p>
-    {#if poll.error}<p class="note" role="status" data-testid="html-cache-latency-stale">{text.stale}</p>{/if}
-    <div class="control-group" role="group" aria-label={text.views}>
-      <button type="button" class="btn btn-secondary btn-compact" aria-pressed={view === "all"} onclick={() => (view = "all")}>{text.viewAll}</button>
-      <button type="button" class="btn btn-secondary btn-compact" aria-pressed={view === "window"} onclick={() => (view = "window")}>{text.viewWindow}</button>
-    </div>
-    {#if view === "all"}
-      <p class="note" data-testid="html-cache-latency-since">
-        {#if data.since !== null}{text.since} <time datetime={data.sinceIso} title={data.sinceIso}>{data.since}</time>.{:else}{text.sinceUnknown}{/if}
-      </p>
-    {:else if data.reset}
-      <p class="note" data-testid="html-cache-latency-window">{text.windowReset}</p>
-    {:else if data.window === null}
-      <p class="note" data-testid="html-cache-latency-window">{text.windowWaiting}</p>
-    {:else}
-      <p class="note" data-testid="html-cache-latency-window">{text.windowSpan} {formatSpan(data.windowSpanS)}.</p>
-    {/if}
+    {#if stale}<p class="note" role="status" data-testid="html-cache-latency-stale">{text.stale}</p>{/if}
     {#if rows}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div class="table-frame" role="region" aria-labelledby="html-cache-latency-heading" tabindex="0">
@@ -148,8 +96,7 @@
       {/if}
     {/if}
     <p class="note">{text.note}</p>
-  </div>
-{/if}
+</div>
 
 <style>
   .latency-card {
