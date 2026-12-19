@@ -30,7 +30,7 @@
   import InspectUrlForm from "$lib/InspectUrlForm.svelte";
   import PageHeader from "$lib/PageHeader.svelte";
   import SortableHeader from "$lib/SortableHeader.svelte";
-  import { formatCount } from "$lib/utils/format";
+  import { formatCount, formatCountOf } from "$lib/utils/format";
   import { settledCount } from "$lib/utils/filter-status";
   import {
     cooldownReasonLabel,
@@ -155,6 +155,10 @@
   let shownCount = $derived(shownRows.length);
   // The window spans the rows shown on this page of the index.
   let win = $derived(pageWindow(urlsData ?? undefined, offset, shownCount));
+  // An optimizer that did not narrow its answer to the host filter sends
+  // other hosts' rows too: the range and the total would then count those,
+  // so the pager says how many of the host's URLs this page holds instead.
+  let answerNarrowed = $derived(lensHost === null || shownCount === pageCount);
   // Columns that would say nothing are left out: Host under a host filter
   // (every row is that host), On hold when no row on the page is on hold.
   let showHost = $derived(lensHost === null);
@@ -232,7 +236,7 @@
     <div class="pager control-group" data-testid={place === "bottom" ? "urls-pager" : "urls-pager-top"}>
       <button class="btn btn-secondary" data-testid={place === "bottom" ? "urls-prev" : "urls-prev-top"} disabled={offset === 0} onclick={() => goToPage(offset - URLS_PAGE_SIZE)}>Previous</button>
       <span class="pager-window field-text">
-        {win.from}–{win.to}{win.total !== null ? ` of ${win.total}` : ""}
+        {#if answerNarrowed}{win.from}–{win.to}{win.total !== null ? ` of ${win.total}` : ""}{:else}{formatCountOf(shownCount, "URL", "URLs")} of {lensHost} on this page{/if}
       </span>
       <button class="btn btn-secondary" data-testid={place === "bottom" ? "urls-next" : "urls-next-top"} disabled={!win.hasMore} onclick={() => goToPage(nextOffset)}>Next</button>
     </div>

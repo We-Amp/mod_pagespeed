@@ -415,6 +415,22 @@ test("under a host filter the counts are of that host's rows, and a page without
   await expect(page.getByTestId("urls-table").locator("tbody tr")).toHaveCount(1);
 });
 
+test("under a host filter an answer that was not narrowed to the host gives no range or total", async ({ page }) => {
+  // The optimizer ignored hostname=: the page holds two hosts' rows, and the total counts every host.
+  await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.ok({
+    urls: [
+      { url: "/", hostname: "www.example.test", scheme: "https", alternate_count: 3, cache_key: "https://www.example.test/" },
+      { url: "/app.js", hostname: "cdn.example.test", scheme: "https", alternate_count: 1, cache_key: "https://cdn.example.test/app.js" },
+    ],
+    offset: 0, limit: 50, next_offset: 2, has_more: true, total: 56,
+  })));
+  await openConsole(page, "pagespeed_global_admin", "#/urls?lens=cdn.example.test");
+  await ready(page);
+  const pagerWindow = page.getByTestId("urls-pager").locator(".pager-window");
+  await expect(pagerWindow).toHaveText("1 URL of cdn.example.test on this page");
+  await expect(pagerWindow).not.toContainText("56");
+});
+
 test("an optimizer without the URL index says so", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.UNSUPPORTED));
   await openConsole(page, "pagespeed_global_admin", "#/urls");
