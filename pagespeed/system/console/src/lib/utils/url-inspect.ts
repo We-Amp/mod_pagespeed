@@ -286,8 +286,11 @@ export const NO_RECORD_RETURNED =
 export const NO_RECORD =
   "Neither the optimizer nor the module has seen this URL since they started. Check the spelling, request it once through this server, then press Refresh.";
 
-/** A pasted address whose site the console could not resolve: the lookup may miss a stored URL. */
+/** The optimizer does not know the URL; the module did not answer for it (not a rewritten URL, or no answer). */
+export const NO_RECORD_OPTIMIZER =
+  "The optimizer has not seen this URL since it started. Check the spelling, request it once through this server, then press Refresh.";
 
+/** A pasted address whose site the console could not resolve: the lookup may miss a stored URL. */
 export const NO_RECORD_FOUND = "A pasted address can miss a stored URL on this server. Open it from URLs to be sure.";
 
 /** " in 42 s" for a cooldown that says how long it has left; "" when it does not. */
@@ -367,6 +370,8 @@ export function urlVerdict(input: UrlVerdictInput): UrlVerdict {
   }
   if (lookup.outcome === "kept") return say("Stored, not smaller.", "The module tried it and kept the original.");
   // A variant without its content class is one whose metadata could not be read: no evidence either way.
+  // A record without a single entry says nothing either way.
+  if (record !== null && record.rows.length === 0) return say("Unknown.", "The optimizer's record for it is empty.");
   if (record !== null)
     return record.rows.some((r) => !r.isSentinel && r.typeClass === "")
       ? say("Unknown.", UNREADABLE)
@@ -376,7 +381,9 @@ export function urlVerdict(input: UrlVerdictInput): UrlVerdict {
     if (input.listed === true) return say("No record returned.", NO_RECORD_RETURNED);
     if (input.siteCheck === "could-not-check") return say("Unknown.", "Could not check the URL index. Try again.");
     if (input.siteCheck === "unresolved") return say("No record found.", NO_RECORD_FOUND);
-    if (lookup.kind !== "current") return say("No record.", NO_RECORD);
+    // "Nor the module" only when the module answered for this URL.
+    if (lookup.kind === "not-current") return say("No record.", NO_RECORD);
+    if (lookup.kind !== "current") return say("No record.", NO_RECORD_OPTIMIZER);
   }
   if (access === "none" && lookup.kind === "not-current") return say("No record.", LOOKUP_TEXT["not-current"]);
   return say(
@@ -512,6 +519,8 @@ export function counterReasons(vars: Record<string, unknown> | null, atMs: numbe
 }
 
 export const COUNTERS_NOTE = "These are whole-server counts, not a verdict on this URL.";
+/** The card's line when none of those counters is above zero. */
+export const COUNTERS_NONE = "No counter on this server shows a file left as it is.";
 
 /** "curl -sI 'https://www.example.test/a.css'": the URL quoted for a shell; -g for an IPv6 literal. */
 export function checkCommand(url: string): string {

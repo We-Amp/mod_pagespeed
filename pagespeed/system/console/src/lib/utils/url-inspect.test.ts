@@ -386,11 +386,24 @@ describe("the verdict", () => {
       "unknown",
       "Unknown. Could not check the URL index. Try again.",
     ]);
-    // A complete key that misses: neither half has seen the URL.
-    expect(line({ notInIndex: true })).toEqual([
+    // A complete key that misses, and the module answered that it has no result: neither half has seen it.
+    expect(line({ notInIndex: true, lookup: look({ status: "fulfilled", value: { url: "", value: "cache_ok:false\n" } }) })).toEqual([
       "no-record",
       "No record. Neither the optimizer nor the module has seen this URL since they started. Check the spelling, request it once through this server, then press Refresh.",
     ]);
+    // The module did not answer, or does not look up this URL: only the optimizer is named.
+    for (const lookup of [look(undefined), look({ status: "fulfilled", value: { url: "", value: "Unable to decode resource." } })]) {
+      expect(line({ notInIndex: true, lookup })).toEqual([
+        "no-record",
+        "No record. The optimizer has not seen this URL since it started. Check the spelling, request it once through this server, then press Refresh.",
+      ]);
+    }
+    // A URL the list links to whose record misses for a moment never reads as unseen.
+    expect(line({ notInIndex: true, listed: true })[1]).toMatch(/^No record returned\. /);
+  });
+
+  it("an empty record is no evidence either way", () => {
+    expect(line({ record: record([]) })).toEqual(["unknown", "Unknown. The optimizer's record for it is empty."]);
   });
 
 

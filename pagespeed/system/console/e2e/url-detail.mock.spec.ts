@@ -168,7 +168,7 @@ test("an entry the optimizer holds nothing for says so", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", globalDetail(F.ALTERNATES_NOT_IN_INDEX));
   await openConsole(page, "pagespeed_global_admin", DETAIL_HASH);
   await ready(page);
-  await expect(page.getByTestId("url-verdict")).toHaveText(/^No record\. Neither the optimizer nor the module has seen this URL/);
+  await expect(page.getByTestId("url-verdict")).toHaveText(/^No record\. The optimizer has not seen this URL/);
   await expect(page.getByTestId("url-holds-stored-page")).toHaveText("Stored page Not found.");
   await expect(page.getByTestId("url-holds-optimized-files")).toHaveText("Optimized files Not found.");
   // The verdict says it; no second empty state repeats it.
@@ -435,7 +435,7 @@ test("a pasted URL the console completed and the optimizer never stored stays 'n
   await page.getByTestId("inspect-url").press("Enter");
   await ready(page);
   const said =
-    "No record. Neither the optimizer nor the module has seen this URL since they started. Check the spelling, request it once through this server, then press Refresh.";
+    "No record. The optimizer has not seen this URL since it started. Check the spelling, request it once through this server, then press Refresh.";
   await expect(page.getByTestId("url-verdict")).toHaveText(said);
   // The site came from the host, not from this URL's row: the address carries no index marker.
   const hash = new URL(page.url()).hash;
@@ -711,6 +711,26 @@ test("the Cache lookup result links to the detail view with path, host and schem
   await page.getByRole("button", { name: "Look up", exact: true }).click();
   const link = page.getByRole("link", { name: "Inspect in the optimizer's URL index" });
   await expect(link).toHaveAttribute("href", DETAIL_HASH);
+});
+
+test("with no counter above zero the counters card says so; a missing record leaves no second empty state", async ({ page }) => {
+  const at = Date.now();
+  const stats = F.ok({ variables: { process_start_ms: at - 3_600_000, resource_url_domain_rejections: 0 }, maxlength: 4, timestamp_ms: at });
+  await mockAdmin(page, "pagespeed_global_admin", {
+    ...globalDetail(F.ALTERNATES_NOT_IN_INDEX),
+    stats_json: stats,
+    cache: F.cacheWithLookup(F.LOOKUP_OPTIMIZED),
+  });
+  await openConsole(page, "pagespeed_global_admin", REWRITTEN_HASH);
+  await ready(page);
+  await expect(page.getByTestId("url-verdict")).toHaveText(/^Optimized\. The module rewrote it\./);
+  await expect(page.locator("main")).not.toContainText("Not in the optimizer's index");
+  await expect(page.locator("main")).not.toContainText("The optimizer holds nothing for");
+  await mockAdmin(page, "pagespeed_global_admin", { ...globalDetail(F.ALTERNATES_NOT_IN_INDEX), stats_json: stats, cache: F.cacheWithLookup() });
+  await openConsole(page, "pagespeed_global_admin", DETAIL_HASH);
+  await ready(page);
+  await expect(page.getByTestId("url-verdict")).toHaveText(/^No record\. /);
+  await expect(page.getByTestId("url-counters-none")).toHaveText("No counter on this server shows a file left as it is.");
 });
 
 test("an open question: what this server's counters say, with a check to run, in place of the usual reasons", async ({ page }) => {

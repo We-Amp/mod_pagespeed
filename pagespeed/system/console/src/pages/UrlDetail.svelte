@@ -60,6 +60,7 @@
   import { URL_LIST_SUMMARY, detailHref, displayUrl, globalConsoleHref, isFromIndex, parseDetailKey } from "$lib/utils/urls-api";
   import {
     CHECK_READ,
+    COUNTERS_NONE,
     COUNTERS_NOTE,
     cacheHolds,
     checkCommand,
@@ -147,7 +148,7 @@
   // The key came from the URL index's own row for this URL: the list link
   // marks its address, so the fact holds across a reload and in a shared
   // link. An address the console completed from the host has no marker.
-  const listed = key !== null && key.site !== undefined && isFromIndex(router.params);
+  const listed = key !== null && isFromIndex(router.params);
 
   async function checkSite(sitelessKey: NonNullable<typeof key>): Promise<void> {
     if (siteCheck === "unresolved" || siteCheck === "could-not-check" || siteCheck === "complete") return;
@@ -428,7 +429,7 @@
     ><strong>{verdict.word}</strong>{verdict.text}{#if verdict.logLink}{" "}<a href={logsHrefFor(key, "optimizer")} data-testid="url-verdict-log">Optimizer log</a>{/if}</p>
     {#if altData}
       {@render optimizerRecord()}
-    {:else if altError && !perVhost && !noOptimizer && !verdict.word.startsWith("No record")}
+    {:else if altError && !perVhost && !noOptimizer && (tooOld || errorCode(altError) !== "no_record_returned")}
       {@render optimizerNote(altError)}
     {/if}
     {#if optimizerLogShown}
@@ -500,7 +501,9 @@
       {#if countersShown}
         <section class="card" data-testid="url-counters" aria-labelledby="url-counters-heading">
           <h2 class="card-title" id="url-counters-heading">What this server's counters say</h2>
-          {#if counters.length > 0}
+          {#if counters.length === 0}
+            <p class="note" data-testid="url-counters-none">{COUNTERS_NONE}</p>
+          {:else}
             <p class="note">{COUNTERS_NOTE}</p>
             <ul class="reasons" data-testid="url-counter-reasons">
               {#each counters as { reason, count } (reason.id)}
@@ -571,23 +574,14 @@
         </p>
       </div>
     {:else if altError instanceof ApiError && altError.status === 404}
-      {#if errorCode(altError) === "no_record_returned"}
-        <div class="empty-state" data-testid="url-detail-not-found">
-          <p class="empty-title">Not in the optimizer's index</p>
-          <p class="empty-detail">
-            The optimizer holds nothing for <code>{shown}</code>. It records
-            URLs as it optimizes them.
-          </p>
-        </div>
-      {:else}
-        <div class="empty-state" data-testid="url-detail-no-support">
-          <p class="empty-title">The URL index is not available here</p>
-          <p class="empty-detail">
-            This module version cannot show the optimizer's URL
-            index; the rest of the console works as before.
-          </p>
-        </div>
-      {/if}
+      <!-- A missing record is said by the verdict and the card's rows; this is the leaf itself missing. -->
+      <div class="empty-state" data-testid="url-detail-no-support">
+        <p class="empty-title">The URL index is not available here</p>
+        <p class="empty-detail">
+          This module version cannot show the optimizer's URL
+          index; the rest of the console works as before.
+        </p>
+      </div>
     {:else if isDaemonUnavailable(altError)}
       <div class="empty-state" data-testid="url-detail-unreachable">
         <p class="empty-title">{optimizerUnavailableNote(altError).title}</p>
