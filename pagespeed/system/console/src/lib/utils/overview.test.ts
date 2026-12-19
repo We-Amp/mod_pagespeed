@@ -6,6 +6,9 @@ import { ApiError } from "$lib/api/client";
 import { NetworkError } from "$lib/api/connection";
 import type { DaemonHealthResponse, DaemonStatsResponse, StatsResponse } from "$lib/api/types";
 import {
+  responseHeaderCheck,
+  setupChecklist,
+  soFarText,
   MIN_OPTIMIZER_VERSION,
   availabilityText,
   countText,
@@ -895,5 +898,75 @@ describe("unusableResourcesText", () => {
     expect(unusableResourcesText({ ...all, resourceFetches: null }).scale).toBeNull();
     expect(unusableResourcesText({ ...all, fetchFailures: null }).scale).toBeNull();
     expect(unusableResourcesText({ ...all, fetchFailures: 0 }).scale).toBeNull();
+  });
+});
+
+describe("responseHeaderCheck", () => {
+  const grep = "grep -i -E 'x-mod-pagespeed|x-page-speed'";
+  it("checks the site's root on the console's own origin", () => {
+    expect(responseHeaderCheck("https://www.example.test")).toBe(`curl -sI 'https://www.example.test/' | ${grep}`);
+  });
+  it("keeps a non-default port", () => {
+    expect(responseHeaderCheck("http://site-a.test:8080")).toBe(`curl -sI 'http://site-a.test:8080/' | ${grep}`);
+  });
+  it("turns curl's URL patterns off for an IPv6 literal", () => {
+    expect(responseHeaderCheck("http://[::1]:8080")).toBe(`curl -gsI 'http://[::1]:8080/' | ${grep}`);
+  });
+  it("leaves a prefixed mount out: the origin carries no path", () => {
+    // A console at /prefix/pagespeed_admin still has the bare origin.
+    expect(responseHeaderCheck(new URL("https://site-a.test/prefix/pagespeed_admin/").origin)).toBe(
+      `curl -sI 'https://site-a.test/' | ${grep}`,
+    );
+  });
+  it("falls back to a generic host for an origin that is not http(s)", () => {
+    expect(responseHeaderCheck("null")).toBe(`curl -sI 'http://example.com/' | ${grep}`);
+    expect(responseHeaderCheck("http://a.test/x'y")).toBe(`curl -sI 'http://example.com/' | ${grep}`);
+  });
+});
+
+describe("setupChecklist", () => {
+  const base = {
+    rewriting: "on",
+    traffic: false,
+    adminExposed: false,
+    adminPublic: false,
+    logUnreadable: false,
+    optimizer: "not-configured" as const,
+  };
+  const states = (input: Parameters<typeof setupChecklist>[0]) =>
+    Object.fromEntries(setupChecklist(input).map((c) => [c.id, c.state]));
+
+  it("lists the five checks in order", () => {
+    expect(setupChecklist(base).map((c) => c.label)).toEqual([
+      "Module loaded",
+      "Rewriting on",
+      "Traffic seen",
+      "Admin access restricted",
+      "Optimizer: not configured (optional)",
+    ]);
+    expect(states(base)).toEqual({ module: "done", rewriting: "done", traffic: "todo", admin: "done", optimizer: "optional" });
+  });
+  it("reads rewriting from the configuration's state line", () => {
+    expect(states({ ...base, rewriting: "off" }).rewriting).toBe("warn");
+    expect(setupChecklist({ ...base, rewriting: "standby" })[1].detail).toBe("The configuration sets rewriting standby.");
+    expect(states({ ...base, rewriting: null }).rewriting).toBe("unknown");
+  });
+  it("reads admin access from the admin rule, and says when the log cannot tell", () => {
+    expect(states({ ...base, adminExposed: true }).admin).toBe("warn");
+    expect(states({ ...base, adminPublic: true }).admin).toBe("optional");
+    expect(states({ ...base, logUnreadable: true }).admin).toBe("unknown");
+  });
+  it("names the optimizer's state", () => {
+    expect(states({ ...base, optimizer: "ok" }).optimizer).toBe("done");
+    expect(states({ ...base, optimizer: "unreachable" }).optimizer).toBe("warn");
+    expect(states({ ...base, optimizer: "transient" }).optimizer).toBe("unknown");
+    expect(states({ ...base, traffic: true }).traffic).toBe("done");
+  });
+});
+
+describe("soFarText", () => {
+  it("marks a figure as so far, and leaves a dash alone", () => {
+    expect(soFarText("96%")).toBe("96% so far");
+    expect(soFarText("—")).toBe("—");
   });
 });

@@ -864,5 +864,103 @@ export function findingsMark(level: HealthSummary["level"], needAction: boolean)
 /** Where the documentation explains how to add the optimizer to a server. */
 export const OPTIMIZER_SETUP_DOC = DOCS.optimizerSetup;
 
-/** The first-run check: the module's own response header on a page it handled (a generic host; the reader fills in theirs). */
-export const RESPONSE_HEADER_CHECK = "curl -sI http://example.com/ | grep -i -E 'x-mod-pagespeed|x-page-speed'";
+/** A table cell's figure on a clock younger than the warm-up: "96% so far"; a dash stays a dash. */
+export function soFarText(figure: string): string {
+  return figure === "—" ? figure : `${figure} so far`;
+}
+
+const HEADER_GREP = "grep -i -E 'x-mod-pagespeed|x-page-speed'";
+
+/**
+ * The first-run check: the module's own response header on this site's home
+ * page, built from the console's origin (`location.origin`: scheme, host and
+ * a non-default port; the console's own path is left out, so a console
+ * mounted under a prefix still checks the site's root). An IPv6 literal
+ * needs curl's -g, or its brackets are read as a URL pattern. An origin that
+ * is not http(s) falls back to a generic host the reader fills in.
+ */
+export function responseHeaderCheck(origin: string): string {
+  const site = /^https?:\/\/[^/'\s]+$/i.test(origin) ? origin : "http://example.com";
+  const flags = site.includes("[") ? "-gsI" : "-sI";
+  return `curl ${flags} '${site}/' | ${HEADER_GREP}`;
+}
+
+/** One line of the first-run checklist: what it checks, its state, and a short detail. */
+export interface SetupCheck {
+  id: "module" | "rewriting" | "traffic" | "admin" | "optimizer";
+  label: string;
+  /** done: in place; todo: not yet; warn: needs a look; unknown: not readable here; optional: not needed. */
+  state: "done" | "todo" | "warn" | "unknown" | "optional";
+  detail: string;
+}
+
+/** The words a screen reader hears for a line's mark, and the mark drawn. */
+export const SETUP_MARK: Record<SetupCheck["state"], { word: string; glyph: string }> = {
+  done: { word: "Done", glyph: "\u2713" },
+  todo: { word: "Not yet", glyph: "\u25cb" },
+  warn: { word: "Check", glyph: "!" },
+  unknown: { word: "Not known", glyph: "?" },
+  optional: { word: "Optional", glyph: "\u2013" },
+};
+
+export interface SetupInput {
+  /** The configuration's state word ("on", "off", "unplugged", "standby"), null when not read. */
+  rewriting: string | null;
+  /** Requests were counted in this console's scope. */
+  traffic: boolean;
+  /** The admin-exposed finding is up. */
+  adminExposed: boolean;
+  /** The console is public by configuration. */
+  adminPublic: boolean;
+  /** The message log the admin rule reads is off or not readable. */
+  logUnreadable: boolean;
+  optimizer: DaemonAvailability | null;
+}
+
+/**
+ * The first-run checklist, from data the Overview already read: the
+ * statistics (the module answered, so it is loaded; traffic), the
+ * configuration's state line, the admin-exposed rule, and the optimizer's
+ * availability.
+ */
+export function setupChecklist(input: SetupInput): SetupCheck[] {
+  const rewriting: SetupCheck =
+    input.rewriting === null
+      ? { id: "rewriting", label: "Rewriting on", state: "unknown", detail: "The configuration was not read." }
+      : input.rewriting === "on"
+        ? { id: "rewriting", label: "Rewriting on", state: "done", detail: "The configuration turns rewriting on." }
+        : { id: "rewriting", label: "Rewriting on", state: "warn", detail: `The configuration sets rewriting ${input.rewriting}.` };
+  const admin: SetupCheck = input.adminExposed
+    ? { id: "admin", label: "Admin access restricted", state: "warn", detail: "An admin page was requested from another address." }
+    : input.adminPublic
+      ? { id: "admin", label: "Admin access restricted", state: "optional", detail: "This console is public by configuration." }
+      : input.logUnreadable
+        ? { id: "admin", label: "Admin access restricted", state: "unknown", detail: "The message log this check reads is not readable." }
+        : { id: "admin", label: "Admin access restricted", state: "done", detail: "No admin request from another address in the log." };
+  let optimizer: SetupCheck;
+  switch (input.optimizer) {
+    case "not-configured":
+      optimizer = { id: "optimizer", label: "Optimizer: not configured (optional)", state: "optional", detail: "The module works without it." };
+      break;
+    case "ok":
+      optimizer = { id: "optimizer", label: "Optimizer", state: "done", detail: "Answering." };
+      break;
+    case "unreachable":
+      optimizer = { id: "optimizer", label: "Optimizer", state: "warn", detail: "Configured, but not answering." };
+      break;
+    case "unsupported":
+      optimizer = { id: "optimizer", label: "Optimizer", state: "warn", detail: "Older than this console supports." };
+      break;
+    default:
+      optimizer = { id: "optimizer", label: "Optimizer", state: "unknown", detail: "Its state is not known yet." };
+  }
+  return [
+    { id: "module", label: "Module loaded", state: "done", detail: "This console is answered by the module." },
+    rewriting,
+    input.traffic
+      ? { id: "traffic", label: "Traffic seen", state: "done", detail: "Requests were counted." }
+      : { id: "traffic", label: "Traffic seen", state: "todo", detail: "No request counted yet." },
+    admin,
+    optimizer,
+  ];
+}

@@ -30,6 +30,8 @@
   import { FINDINGS_COVER_TEXT } from "$lib/utils/findings";
   import InspectUrlForm from "$lib/InspectUrlForm.svelte";
   import CopyText from "$lib/CopyText.svelte";
+  import CopyButton from "$lib/CopyButton.svelte";
+  import { parseConfigText } from "$lib/utils/config-text";
   import PageHeader from "$lib/PageHeader.svelte";
   import PublicIntro from "$lib/PublicIntro.svelte";
   import { router } from "$lib/router.svelte";
@@ -62,7 +64,10 @@
     OPTIMIZER_SETUP_DOC,
     overviewScopeLine,
     overviewVerdict,
-    RESPONSE_HEADER_CHECK,
+    responseHeaderCheck,
+    setupChecklist,
+    soFarText,
+    SETUP_MARK,
     deliveredRatio,
     deliveredTileText,
     notIncludedIn,
@@ -256,6 +261,21 @@
   let tiles = $derived(summary !== null && (summary.active || optimizerFigures));
   // No traffic in this console's scope: the first-run steps.
   let idle = $derived(summary !== null && !tiles);
+  // The first-run check, on this site's own address.
+  const headerCheck = responseHeaderCheck(window.location.origin);
+  // The first-run checklist, from what this page already read.
+  let setup = $derived(
+    idle
+      ? setupChecklist({
+          rewriting: scope.configText === null ? null : parseConfigText(scope.configText).state,
+          traffic: false,
+          adminExposed: alerts.some((a) => a.id === "admin-exposed"),
+          adminPublic: scope.publicByConfig,
+          logUnreadable: logOff || logUnavailable,
+          optimizer: daemonView?.daemon ?? null,
+        })
+      : [],
+  );
   let optimizerConfigured = $derived(daemonView?.daemon !== "not-configured");
   // The second tile: what responses from the optimizer's cache saved, as the
   // module counts it on the first tile's time base. A module that does not
@@ -640,7 +660,7 @@
                     <td class="num" data-label={COLUMNS.original}>{formatBytes(row.original)}</td>
                     <td class="num" data-label={COLUMNS.sent}>{formatBytes(row.sent)}</td>
                     <td class="num" data-label={COLUMNS.saved}>{formatSignedBytes(row.saved)}</td>
-                    <td class="num" data-label={COLUMNS.smallerBy}>{moduleBase.warming ? "too early" : smallerByText(row)}</td>
+                    <td class="num" data-label={COLUMNS.smallerBy}>{#if moduleBase.warming}<span class="so-far">{soFarText(smallerByText(row))}</span>{:else}{smallerByText(row)}{/if}</td>
                   </tr>
                 {/each}
               </tbody>
@@ -657,7 +677,7 @@
                     <th scope="row" data-label={COLUMNS.type}>{row.label}</th>
                     <td class="num" data-label={COLUMNS.saved}>{formatBytes(row.saved)}{#if row.regressed} <span class="note">(no net savings)</span>{/if}</td>
                     <td class="num" data-label={COLUMNS.original}>{formatBytes(row.original)}</td>
-                    <td class="num" data-label={COLUMNS.savedPercent}>{moduleBase.warming ? "too early" : formatPercent(row.percent, row.saved)}</td>
+                    <td class="num" data-label={COLUMNS.savedPercent}>{#if moduleBase.warming}<span class="so-far">{soFarText(formatPercent(row.percent, row.saved))}</span>{:else}{formatPercent(row.percent, row.saved)}{/if}</td>
                   </tr>
                 {/each}
               </tbody>
@@ -669,17 +689,31 @@
             <!-- Nothing counted yet: what to do next, in order. -->
             <EmptyState
               testid="overview-empty"
-              title="The module is running and ready."
-              detail="Nothing has been optimized yet. Once this web server serves pages, this overview shows what the module and the optimizer are doing."
+              title="The module is running. Nothing has been optimized yet."
+              detail="Once this web server serves pages, this overview shows what the module and the optimizer are doing."
             />
+            <ul class="setup-checklist" data-testid="overview-setup">
+              {#each setup as check (check.id)}
+                <li data-testid="setup-{check.id}" data-state={check.state}>
+                  <span class="setup-mark setup-mark-{check.state}" aria-hidden="true">{SETUP_MARK[check.state].glyph}</span>
+                  <span class="visually-hidden">{SETUP_MARK[check.state].word}:</span>
+                  <span class="setup-label">{check.label}</span>
+                  <span class="setup-detail">{check.detail}</span>
+                  {#if check.id === "optimizer" && check.state === "optional"}
+                    <a href={OPTIMIZER_SETUP_DOC} target="_blank" rel="noopener noreferrer">Set up the optimizer</a>
+                  {/if}
+                </li>
+              {/each}
+            </ul>
             <h3 class="minor-title steps-title">Next steps</h3>
             <ol class="next-steps" data-testid="overview-next-steps">
               <li>Load a page of this site in a browser, twice: the first request starts the optimization.</li>
               <li>
                 Check the response header. The module adds its own header to the pages it handles:
-                <code class="command" data-testid="overview-header-check">{RESPONSE_HEADER_CHECK}</code>
+                <code class="command" data-testid="overview-header-check">{headerCheck}</code>
+                <CopyButton text={headerCheck} testid="overview-header-copy" />
               </li>
-              <li>Come back here: the figures appear with the first optimized response.</li>
+              <li>Return to this page. Figures appear with the first optimized response.</li>
             </ol>
           {:else}
             <!-- The optimizer has served; the module's own counters started over. -->
@@ -772,8 +806,10 @@
       </section>
     </div>
 
-    <!-- "Why is this URL not optimized?" starts here, on every console. -->
-    <InspectUrlForm />
+    <!-- "Why is this URL not optimized?" starts here, on every console, once there is traffic. -->
+    {#if !idle}
+      <InspectUrlForm />
+    {/if}
   {/if}
 </div>
 
@@ -893,6 +929,58 @@
 
   .next-steps li + li {
     margin-top: var(--ps-space-xs);
+  }
+
+  /* The first-run checklist: a mark, the check, and its detail in the secondary colour. */
+  .setup-checklist {
+    list-style: none;
+    margin: var(--ps-space-sm) 0 var(--ps-space-md);
+    padding: 0;
+  }
+
+  .setup-checklist li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: var(--ps-space-sm);
+  }
+
+  .setup-checklist li + li {
+    margin-top: var(--ps-space-xs);
+  }
+
+  .setup-mark {
+    display: inline-block;
+    width: 1.25em;
+    text-align: center;
+    font-weight: 600;
+  }
+
+  .setup-mark-done {
+    color: var(--ps-success-text);
+  }
+
+  .setup-mark-warn {
+    color: var(--ps-warning-text);
+  }
+
+  .setup-mark-todo,
+  .setup-mark-unknown,
+  .setup-mark-optional {
+    color: var(--ps-text-secondary);
+  }
+
+  .setup-label {
+    font-weight: 600;
+  }
+
+  .setup-detail {
+    color: var(--ps-text-secondary);
+  }
+
+  /* A percentage from a young clock: shown, greyed, with "so far". */
+  .so-far {
+    color: var(--ps-text-secondary);
   }
 
   /* A command to copy: on its own line, wrapping instead of scrolling. */

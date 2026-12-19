@@ -129,7 +129,7 @@ test.describe("Overview", () => {
 
   test("empty statistics: onboarding card, no figures", async ({ page }) => {
     await open(page, "pagespeed_admin", healthy({ stats_json: F.STATS_EMPTY, "v1/daemon/stats": F.DAEMON_STATS_EMPTY }));
-    await expect(page.getByTestId("overview-empty")).toContainText("The module is running and ready.");
+    await expect(page.getByTestId("overview-empty")).toContainText("The module is running. Nothing has been optimized yet.");
     await expect(page.getByTestId("module-bytes-saved")).toHaveCount(0);
     await expect(page.getByTestId("optimizer-savings")).toHaveCount(0);
     await expectNoJunk(page);
@@ -527,10 +527,22 @@ test.describe("Overview verdict and tiles", () => {
     const steps = page.getByTestId("overview-next-steps").locator("li");
     await expect(steps).toHaveCount(3);
     await expect(steps.nth(0)).toContainText("Load a page of this site");
+    // The check names this site's own address, with Copy.
+    const origin = await page.evaluate(() => location.origin);
     await expect(page.getByTestId("overview-header-check")).toHaveText(
-      "curl -sI http://example.com/ | grep -i -E 'x-mod-pagespeed|x-page-speed'",
+      `curl -sI '${origin}/' | grep -i -E 'x-mod-pagespeed|x-page-speed'`,
     );
-    await expect(steps.nth(2)).toContainText("Come back here");
+    await expect(page.getByTestId("overview-header-copy")).toBeVisible();
+    await expect(steps.nth(2)).toHaveText("Return to this page. Figures appear with the first optimized response.");
+    // Above the steps, a checklist from what the page already read.
+    const setup = page.getByTestId("overview-setup");
+    await expect(setup.locator("li")).toHaveCount(5);
+    await expect(page.getByTestId("setup-module")).toHaveAttribute("data-state", "done");
+    await expect(page.getByTestId("setup-traffic")).toHaveAttribute("data-state", "todo");
+    await expect(page.getByTestId("setup-optimizer")).toContainText("Optimizer: not configured (optional)");
+    await expect(page.getByTestId("setup-optimizer")).toHaveAttribute("data-state", "optional");
+    // Inspect a URL waits for traffic.
+    await expect(page.getByTestId("inspect-url-form")).toHaveCount(0);
     await expect(page.getByTestId("optimizer-card").getByTestId("optimizer-state")).toHaveText("Not configured");
     await expect(page.getByTestId("add-optimizer")).toBeVisible();
     await expectNoJunk(page);
