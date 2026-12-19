@@ -244,7 +244,7 @@ describe("serve-variants", () => {
       "optimizer library below 1.15",
       "the optimizer does not derive Markdown copies of stored pages",
       "the optimizer runs with agent optimization off",
-      "the optimizer's shared cache is not open",
+      "the optimizer's cache is not open",
     ]);
     expect(HTML_CACHE_TEXT.agentOptimizeOff).toContain("AgentOptimize off");
     // The intro does not claim storing or serving in every state.

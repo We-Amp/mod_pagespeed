@@ -4,7 +4,7 @@
 /**
  * The HTML cache page's latency figures: the module's daemon_html_latency_*_us
  * histograms (microseconds per counted HTML page), read from GET /histograms.
- * The lead figure is the exact share of pages answered in under 100 ms (every
+ * The lead figure is the exact share of pages ready in under 100 ms (every
  * 1-2-5 time is a bucket edge); percentiles are shown only with enough pages
  * above them (percentileVisible).
  *
@@ -62,8 +62,8 @@ export const HTML_CACHE_LATENCY_TEXT = {
   others: "Other visitors",
   bandsCaption: "Pages answered in under 10 ms, in under 100 ms and in over 1 s",
   bands: ["Under 10 ms", "10 to 100 ms", "100 ms to 1 s", "Over 1 s"],
-  within10: "Under 10 ms",
-  within100: "Under 100 ms",
+  under10: "Under 10 ms",
+  under100: "Under 100 ms",
   over1s: "Over 1 s",
   pages: "Pages",
   // The span in words that hold on every port: where the clock starts and
@@ -331,24 +331,24 @@ export const MS = 1_000;
 /** The pages of a row in the four speed bands, fast to slow, and the three cumulative figures. */
 export interface SpeedBands {
   n: number;
-  within10: LatencyShare;
-  within100: LatencyShare;
+  under10: LatencyShare;
+  under100: LatencyShare;
   over1s: number;
   /** Within 10 ms, 10 to 100 ms, 100 ms to 1 s, over 1 s. */
   counts: [number, number, number, number];
 }
 
 export function speedBands(samples: LatencySample | undefined | readonly (LatencySample | undefined)[]): SpeedBands {
-  const within10 = shareUnder(samples, 10 * MS);
-  const within100 = shareUnder(samples, 100 * MS);
-  const within1s = shareUnder(samples, 1_000 * MS);
-  const n = within10.whole;
+  const under10 = shareUnder(samples, 10 * MS);
+  const under100 = shareUnder(samples, 100 * MS);
+  const under1s = shareUnder(samples, 1_000 * MS);
+  const n = under10.whole;
   return {
     n,
-    within10,
-    within100,
-    over1s: n - within1s.part,
-    counts: [within10.part, within100.part - within10.part, within1s.part - within100.part, n - within1s.part],
+    under10,
+    under100,
+    over1s: n - under1s.part,
+    counts: [under10.part, under100.part - under10.part, under1s.part - under100.part, n - under1s.part],
   };
 }
 

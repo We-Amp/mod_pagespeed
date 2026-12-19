@@ -30,7 +30,7 @@ const HTML_OFF: CacheMapInUse = { htmlCache: false, optimizer: true, inPlace: tr
 const NO_OPT_IN_PLACE: CacheMapInUse = { htmlCache: false, optimizer: false, inPlace: true };
 const NO_OPT_OFF: CacheMapInUse = { htmlCache: false, optimizer: false, inPlace: false };
 
-const S3 = "While rewriting, the module looks up earlier rewrite results, in memory first, then on disk.";
+const S3 = "While rewriting, the module looks up earlier rewrite results, by default in memory first, then on disk.";
 const S4 =
   "A CSS, JavaScript or image request is answered with an optimized copy, or the stored original, when the optimizer's cache has one, and by the origin when it does not.";
 const HTML_OFF_1 = "The HTML cache is not in use on this server, so the origin answers every HTML page request.";

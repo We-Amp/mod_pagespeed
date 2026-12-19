@@ -5,7 +5,7 @@
 
 <script lang="ts">
   // The HTML cache page's "How quickly pages were answered": the exact share
-  // of pages answered in under 100 ms leads, then speed bands per outcome and
+  // of pages ready in under 100 ms leads, then speed bands per outcome and
   // visitor class, then the distributions as strips on one log axis and the
   // same figures as a table with a percentile ladder. The two outcome rows
   // hold different pages, so nothing here compares one page with and without
@@ -196,8 +196,8 @@
         <tr>
           <th scope="col">{text.whoAsked}</th>
           <th scope="col" class="bar-col"><span class="visually-hidden">{text.bands.join(", ")}</span></th>
-          <th scope="col" class="num">{text.within10}</th>
-          <th scope="col" class="num">{text.within100}</th>
+          <th scope="col" class="num">{text.under10}</th>
+          <th scope="col" class="num">{text.under100}</th>
           <th scope="col" class="num">{text.over1s}</th>
           <th scope="col" class="num">{text.pages}</th>
         </tr>
@@ -213,8 +213,8 @@
                 <td class="num muted" colspan="5">{formatCountOf(b.n, "page", "pages")}</td>
               {:else}
                 <td class="bar-col">{#if b.n >= BAND_SHARE_MIN}{@render bandBar(b)}{/if}</td>
-                <td class="num" data-label={text.within10}>{bandCell(b.within10)}</td>
-                <td class="num" data-label={text.within100}>{bandCell(b.within100)}</td>
+                <td class="num" data-label={text.under10}>{bandCell(b.under10)}</td>
+                <td class="num" data-label={text.under100}>{bandCell(b.under100)}</td>
                 <td class="num" data-label={text.over1s}>{formatCount(b.over1s)}</td>
                 <td class="num" data-label={text.pages}>{formatCount(b.n)}</td>
               {/if}
@@ -259,8 +259,8 @@
               <th scope="col" class="num">p50</th>
               <th scope="col" class="num">p90</th>
               <th scope="col" class="num">p99</th>
-              <th scope="col" class="num">{text.within10}</th>
-              <th scope="col" class="num">{text.within100}</th>
+              <th scope="col" class="num">{text.under10}</th>
+              <th scope="col" class="num">{text.under100}</th>
             </tr>
           </thead>
           {#each twin as g (g.key)}

@@ -61,7 +61,7 @@
   } from "$lib/utils/html-cache-latency";
   import {
     OUTCOME_TEXT as o,
-    WITHIN_MIN_PAGES,
+    UNDER_MIN_PAGES,
     baseText,
     classRows,
     hitRate,
@@ -216,7 +216,7 @@
   const store = $derived(storeParts(vars, reportOnly));
   // The same figure the latency card leads with. A sample of exactly 100 ms
   // lies in the bucket above the edge, so the share is of pages under 100 ms.
-  const within = $derived(samples ? shareUnder([samples.get(LATENCY_HISTOGRAMS.servedAgent), samples.get(LATENCY_HISTOGRAMS.servedOther)], 100_000) : null);
+  const fastShare = $derived(samples ? shareUnder([samples.get(LATENCY_HISTOGRAMS.servedAgent), samples.get(LATENCY_HISTOGRAMS.servedOther)], 100_000) : null);
   const rangeWindow = $derived(range === "all" ? (sinceText === null ? "since the web server started" : `since ${sinceText}`) : "over the last few minutes");
   const signedSeen = $derived(((vars.daemon_html_agent_class_c1 as number) ?? 0) > 0 || (view?.servedHtmlC1 ?? 0) > 0);
   const agentsLabel = $derived(signedSeen ? o.agentsWithSigned : o.agents);
@@ -352,14 +352,14 @@
         >
           <p class="note">{baseText(hit, "pages looked up")}</p>
         </StatTile>
-        {#if within}
+        {#if fastShare}
           <StatTile
-            testid="html-cache-within-100"
-            label={o.within100}
-            value={within.whole >= WITHIN_MIN_PAGES ? shareText(within) : o.tooFew}
-            ratio={within.whole >= WITHIN_MIN_PAGES ? { ...within, base: "pages served from the cache", window: rangeWindow, source: "module" } : null}
+            testid="html-cache-under-100"
+            label={o.under100}
+            value={fastShare.whole >= UNDER_MIN_PAGES ? shareText(fastShare) : o.tooFew}
+            ratio={fastShare.whole >= UNDER_MIN_PAGES ? { ...fastShare, base: "timed pages served from the cache", window: rangeWindow, source: "module" } : null}
           >
-            <p class="note">of {formatCount(within.whole)} pages served from the cache</p>
+            <p class="note">of {formatCount(fastShare.whole)} timed pages served from the cache</p>
           </StatTile>
         {/if}
       {/if}
@@ -367,9 +367,9 @@
         testid="html-cache-stored"
         label={o.stored}
         value="{formatCount(view?.stored ?? 0)} times"
-        ratio={{ ...share(view?.stored ?? 0, store.base), base: "pages fetched from the origin", window: "since the web server started", source: "module" }}
+        ratio={{ ...share(view?.stored ?? 0, store.base), base: "pages checked for storing", window: "since the web server started", source: "module" }}
       >
-        <p class="note">{shareText(share(view?.stored ?? 0, store.base))} of {formatCount(store.base)} pages fetched from the origin</p>
+        <p class="note">{shareText(share(view?.stored ?? 0, store.base))} of {formatCount(store.base)} pages checked for storing</p>
         {#if windowed}<p class="note since-mark" data-testid="html-cache-stored-since">{o.sinceStart}</p>{/if}
       </StatTile>
       <StatTile testid="html-cache-top-fix" label={o.topFix} value={fix ? fix.row.label : o.none}>
@@ -456,15 +456,15 @@
         <h3 class="minor-title" id="html-cache-timing-heading">{flowText.timingHeading}</h3>
         <div class="fit-frame" use:scrollRegion={flowText.timingHeading}>
         <table class="data-inline wrap-table stack-table" aria-labelledby="html-cache-timing-heading" data-testid="flow-timing">
-          <thead><tr><th scope="col">{comesFrom}</th><th scope="col" class="num">{latencyText.within10}</th><th scope="col" class="num">{latencyText.within100}</th><th scope="col" class="num">{o.count}</th></tr></thead>
+          <thead><tr><th scope="col">{comesFrom}</th><th scope="col" class="num">{latencyText.under10}</th><th scope="col" class="num">{latencyText.under100}</th><th scope="col" class="num">{o.count}</th></tr></thead>
           {#each [timing.filter((r) => !r.fromOrigin), timing.filter((r) => r.fromOrigin)] as group, gi (gi)}
             <tbody>
               {#if gi === 1}<tr class="group-row"><th scope="rowgroup" colspan="4">{flowText.fromOrigin}</th></tr>{/if}
               {#each group as r (r.key)}
                 <tr data-testid="flow-timing-{r.key}" class:indent={r.fromOrigin}>
                   <th scope="row">{r.label}</th>
-                  <td class="num" data-label={latencyText.within10} title={r.pages < BAND_COUNT_MIN ? latencyText.tooFewBands : null}>{timingCell(r.under10)}</td>
-                  <td class="num" data-label={latencyText.within100} title={r.pages < BAND_COUNT_MIN ? latencyText.tooFewBands : null}>{timingCell(r.under100)}</td>
+                  <td class="num" data-label={latencyText.under10} title={r.pages < BAND_COUNT_MIN ? latencyText.tooFewBands : null}>{timingCell(r.under10)}</td>
+                  <td class="num" data-label={latencyText.under100} title={r.pages < BAND_COUNT_MIN ? latencyText.tooFewBands : null}>{timingCell(r.under100)}</td>
                   <td class="num" data-label={o.count}>{formatCount(r.pages)}</td>
                 </tr>
               {/each}
@@ -551,14 +551,14 @@
 {#snippet storeBar()}
   <SegmentedBar
     parts={store.parts}
-    label="{formatCount(store.base)} pages fetched from the origin"
+    label="{formatCount(store.base)} pages checked for storing"
     describedby="html-cache-store-table"
     testid="html-cache-store-bar"
     outlined={reportOnly}
   />
-  <div class="fit-frame" use:scrollRegion={`${formatCount(store.base)} pages fetched from the origin`}>
+  <div class="fit-frame" use:scrollRegion={`${formatCount(store.base)} pages checked for storing`}>
   <table class="data-inline outcome-table wrap-table" id="html-cache-store-table" data-testid="html-cache-store-table">
-    <caption class="visually-hidden">{formatCount(store.base)} pages fetched from the origin</caption>
+    <caption class="visually-hidden">{formatCount(store.base)} pages checked for storing</caption>
     <thead><tr><th scope="col">{o.part}</th><th scope="col" class="num">{o.count}</th><th scope="col" class="num">{o.share}</th></tr></thead>
     <tbody>
       {#each store.parts as p (p.key)}

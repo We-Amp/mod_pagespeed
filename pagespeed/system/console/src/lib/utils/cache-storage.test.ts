@@ -92,6 +92,19 @@ describe("Storage: where the cache is kept", () => {
     expect(memcached).toEqual([
       expect.objectContaining({ id: "external", store: "memcached", holds: STORAGE_TEXT.externalHolds, size: "", sizedBy: STORAGE_TEXT.externalSizedBy }),
     ]);
+    // Shared memory sits in front of the external cache then, not the module's cache file.
+    const both = storageRows({
+      optimizer: null,
+      noOptimizer: true,
+      files: [],
+      backend: BACKEND,
+      configText: "Options\n  MemcachedServers (ams)   cache-a.test:11211\n",
+      publicByConfig: false,
+    });
+    expect(both.find((r) => r.id === "shm")?.storeNote).toBe("in front of the external cache");
+    expect(storageRows({ optimizer: null, noOptimizer: true, files: [], backend: BACKEND, configText: "", publicByConfig: false }).find((r) => r.id === "shm")?.storeNote).toBe(
+      "in front of the module's cache file",
+    );
     expect(externalCache("  RedisServer (rds)   redis-a.test:6379\n")).toBe("Redis");
     expect(externalCache("")).toBeNull();
   });
@@ -153,7 +166,7 @@ describe("Storage: where rewrite cache lookups were answered", () => {
     expect(lookupTime(hist("shm_cache_hit_latency_us", 836_000, 13.2, 57))).toEqual({ text: "typically 13.2 µs", links: false });
     // Three humps (30 µs, 1 ms, 30 ms): the median falls in a trough and would mislead alone.
     expect(lookupTime(hist("file_cache_small_hit_latency_us", 4_546, 763, 30_400))).toEqual({
-      text: "half within 763 µs, nine in ten within 30.4 ms",
+      text: "half under 763 µs, nine in ten under 30.4 ms",
       links: true,
     });
     // Too few samples: no figure.

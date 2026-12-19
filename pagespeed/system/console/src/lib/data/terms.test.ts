@@ -447,7 +447,7 @@ describe("the console's vocabulary", () => {
   it("says what the rewrite cache is in one glossary line", () => {
     expect(GLOSSARY.rewriteCache).toBe(
       "Rewrite cache: the module's cache. Its rewrite results are what the documentation calls the metadata cache; " +
-        "they are kept in shared memory and in the cache file under `FileCachePath`.",
+        "by default they are kept in shared memory and in the cache file under `FileCachePath`.",
     );
     expect(GLOSSARY.rewriteCache.startsWith(`${TERMS.rewriteCache}: ${TERMS.moduleCache}.`)).toBe(true);
   });

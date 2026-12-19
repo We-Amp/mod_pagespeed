@@ -102,7 +102,7 @@ describe("reason lists", () => {
     daemon_html_refused_auth: 3,
   };
 
-  it("not stored: four parts that sum to the pages fetched from the origin", () => {
+  it("not stored: four parts that sum to the pages checked for storing", () => {
     const { base, parts } = storeParts(STATS, false);
     expect(base).toBe(1_000);
     expect(parts.map((p) => [p.key, p.count])).toEqual([

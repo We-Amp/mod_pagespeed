@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2024-2026 We-Amp B.V.
 
-// The phone shell and card tables, at the audit's device: 390x844, and the
+// The phone shell and card tables, at a common phone size: 390x844, and the
 // drawer as a keyboard user meets it at 390, 320 and 640 px.
 // Self-contained (support/mock-admin.ts); run after build.sh.
 

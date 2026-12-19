@@ -1062,7 +1062,7 @@ test("delivered savings: per type, original, sent and how much smaller, for this
   await expect(own.locator("dt")).toHaveText("Saved by the module");
   // The definition is on the page as text, for keyboard and touch readers too.
   await expect(page.getByTestId("savings-delivered-module-definition")).toHaveText(
-    "Bytes not sent because the module rewrote the resource. Counted on every response.",
+    "Bytes not sent because the module rewrote the resource. Counted on GET requests answered with status 200, Range requests excluded.",
   );
   // The headline row: the share smaller leads, the bytes saved of the original under it.
   await expect(page.getByTestId("savings-delivered-module-total")).toContainText("68% smaller");

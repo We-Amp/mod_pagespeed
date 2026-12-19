@@ -199,7 +199,7 @@ test.describe("Cache: purge", () => {
   }
 
   test("a confirmed URL ending in * reports the entire cache purged, as the question said", async ({ page }) => {
-    const { purged } = await openPurge(page, () => ({ status: 200, body: { success: true, rewrite: "cleared", cache_path: "unknown" } }));
+    const { purged } = await openPurge(page, () => ({ status: 200, body: { success: true, rewrite: "cleared", optimizer_cache: "cleared", cache_path: "unknown" } }));
     page.on("dialog", (d) => void d.accept());
     await page.getByLabel("URL to purge", { exact: true }).fill("https://example.test/*");
     await page.getByRole("button", { name: "Purge URL" }).click();
@@ -401,7 +401,7 @@ test.describe("Cache: storage", () => {
     const lookups = page.getByTestId("storage-lookups-table");
     await expect(lookups.locator("tbody tr")).toHaveCount(3);
     await expect(lookups.locator('tr[data-step="memory"]')).toContainText("typically 13.2 µs");
-    await expect(lookups.locator('tr[data-step="disk"]').getByRole("link")).toHaveText("half within 763 µs, nine in ten within 30.4 ms");
+    await expect(lookups.locator('tr[data-step="disk"]').getByRole("link")).toHaveText("half under 763 µs, nine in ten under 30.4 ms");
     await expect(page.getByTestId("storage-per-thousand")).toHaveText(/^Of every 1,000 lookups, 914 were answered by memory, 5 by disk and 81 by neither\./);
     await expect(page.getByTestId("storage-lookups-bar")).toBeVisible();
     // One histogram read, of the two lookup-time histograms only.

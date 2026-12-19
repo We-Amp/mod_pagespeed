@@ -8,10 +8,12 @@ import {
   htmlCacheAnswered,
   htmlRow,
   htmlRowSentence,
+  inPlaceAnswered,
   inPlaceRow,
   inPlaceRowSentence,
   type HtmlRowInput,
 } from "./cache-answered";
+import { optimizedCopyHitRate } from "./savings";
 
 // A sanitized snapshot of a busy whole server.
 const VARS: Record<string, number> = {
@@ -121,6 +123,21 @@ describe("What the cache answered: in-place optimization and the module's files"
       split: "206 optimized (75%, 'Served optimized' on Overview and Savings), 32 as the stored original",
     });
     expect(inPlaceRowSentence(row)).toBe("In-place optimization: 87% of the file requests it handled were served from the cache.");
+  });
+
+  it("'Served optimized' is the same answer here as on Overview and Savings, with and without the per-type counters", () => {
+    const untyped = { ipro_daemon_served: 300, ipro_daemon_served_original: 40, ipro_daemon_fallthrough: 60 };
+    const typedServedMissing = { ...untyped, ipro_daemon_fallthrough_css: 5, ipro_daemon_fallthrough_js: 1, ipro_daemon_fallthrough_image: 4 };
+    for (const vars of [VARS, untyped, typedServedMissing, {}]) {
+      const a = inPlaceAnswered(vars);
+      const rate = optimizedCopyHitRate(vars);
+      expect(a.optimized).toBe(rate.served);
+      expect(a.base).toBe(rate.total);
+      expect(a.mode).toBe(rate.mode);
+      expect(a.optimizedPercent === null ? null : Math.round(a.optimizedPercent)).toBe(rate.percent);
+    }
+    // Without the per-type counters the base is every request, and the row says so.
+    expect(inPlaceRow(untyped, "in-use")).toMatchObject({ base: "340 of 400 requests of every type by their original URL" });
   });
 
   it("states: no optimizer, not connected, nothing served yet", () => {

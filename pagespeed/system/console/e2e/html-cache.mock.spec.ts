@@ -98,7 +98,7 @@ test("report only: what would happen, outlined, and the reasons in three lists w
   await expect(notEligible.getByRole("columnheader", { name: "Lookups" })).toHaveCount(0);
   await expect(notEligible.getByRole("columnheader", { name: "Share" })).toHaveCount(0);
   await expect(page.getByTestId("html-cache-reasons")).not.toContainText("Counted per lookup");
-  await expect(page.getByTestId("html-cache-not-get")).toHaveText("Not a GET: 200 pages fetched from the origin.");
+  await expect(page.getByTestId("html-cache-not-get")).toHaveText("Not a GET: 200 pages checked for storing.");
   // no_lifetime as its two parts, never one row.
   const notStored = page.getByTestId("html-cache-list-not-stored");
   await expect(notStored.locator('tr[data-reason="no_lifetime"]')).toHaveCount(0);
@@ -196,7 +196,7 @@ test("serve-cached-html: settings, served by class, shadow sample, reasons and t
     "Write requests that clear a stored copy (if any): 2. A request other than GET, HEAD, OPTIONS or TRACE (for example a POST, PUT or DELETE) that is answered with a status from 200 to 399 removes the stored copy of the page it names, if there is one.",
   );
   // The classes add up to the total, so they are shown.
-  await expect(page.getByTestId("html-cache-served")).toContainText("agent user-agent tokens 24");
+  await expect(page.getByTestId("html-cache-served")).toContainText("known AI agents (by User-Agent) 24");
   await page.getByTestId("html-cache-all-counters").getByText("All counters").click();
   await expect(page.getByTestId("html-cache-all-counters").getByRole("row", { name: /daemon_html_would_serve_html/ })).toContainText("50");
   await expect(page.getByTestId("html-cache-variants-only-history")).toContainText("below 1.15");
@@ -413,7 +413,7 @@ test("the served classes show beside the lead's total within read drift, with no
   await openConsole(page, "pagespeed_admin", "#/html-cache");
   await ready(page);
   await expect(page.getByTestId("html-cache-served")).toHaveText(
-    "Stored pages served, by class of request: signed agents 0; agent user-agent tokens 24; Markdown preference, no copy sent 0; other requests 6.",
+    "Stored pages served, by class of request: signed AI agents 0; known AI agents (by User-Agent) 24; Markdown preference, no copy sent 0; other requests 6.",
   );
   total = 60;
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
@@ -495,9 +495,9 @@ test("at a glance: hit rate with its base, answers under 100 ms, stores, and the
   await expect(hit.getByTestId("html-cache-hit-rate-value")).toHaveText("60%");
   await expect(hit).toContainText("280 of 465 pages looked up");
   await expect(hit.getByTestId("html-cache-hit-rate-value")).toHaveAttribute("data-base", "pages looked up");
-  await expect(page.getByTestId("html-cache-within-100-value")).toHaveText("93%");
+  await expect(page.getByTestId("html-cache-under-100-value")).toHaveText("93%");
   await expect(page.getByTestId("html-cache-stored-value")).toHaveText("250 times");
-  await expect(page.getByTestId("html-cache-stored")).toContainText("25% of 1,000 pages fetched from the origin");
+  await expect(page.getByTestId("html-cache-stored")).toContainText("25% of 1,000 pages checked for storing");
   await expect(page.getByTestId("html-cache-top-fix-value")).toHaveText("No caching header");
   // The whole: four parts that sum to the six histograms; Markdown answers outside it.
   const parts = page.getByTestId("html-cache-outcome-table").locator("tbody tr");
@@ -528,7 +528,7 @@ test("at a glance: hit rate with its base, answers under 100 ms, stores, and the
   await expect(page.getByTestId("html-cache-list-not-eligible").locator('tr[data-reason="method"]')).toHaveText(/^Not a GET\s*method\s*7/);
   await expect(page.getByTestId("html-cache-list-not-eligible").locator('tr[data-reason="method"]')).not.toContainText("Not looked up");
   await expect(page.getByTestId("html-cache-not-get")).toHaveText(
-    "Not a GET: 40 pages fetched from the origin. The server does not look these up; they are in 'Not looked up' above.",
+    "Not a GET: 40 pages checked for storing. Methods other than GET or HEAD are not looked up; those are in 'Not looked up' above.",
   );
   await expect(page.getByTestId("html-cache-lookup-note")).toHaveText(
     "Counted per lookup. A page can be looked up more than once, so this is more than the 185 pages above.",
@@ -566,7 +566,7 @@ test("the histograms are read once a minute, by name, and the time range scopes 
   await page.getByRole("button", { name: "Last 5 minutes" }).click();
   await expect(page.getByTestId("html-cache-hit-rate-value")).toHaveText("100%");
   await expect(page.getByTestId("html-cache-hit-rate")).toContainText("20 of 20 pages looked up");
-  await expect(page.getByTestId("html-cache-within-100-value")).toHaveText("Too few pages yet");
+  await expect(page.getByTestId("html-cache-under-100-value")).toHaveText("Too few pages yet");
   // Tiles 3 and 4 and the lists come from the statistics, whatever the range, and say so.
   await expect(page.getByTestId("html-cache-stored-value")).toHaveText("250 times");
   await expect(page.getByTestId("html-cache-top-fix-value")).toHaveText("No caching header");

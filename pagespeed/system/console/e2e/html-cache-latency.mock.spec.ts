@@ -2,7 +2,7 @@
 // Copyright (c) 2026 We-Amp B.V.
 
 // The HTML cache page's "How quickly pages were answered": the lead from the
-// exact shares within 100 ms, the speed bands, the strips on one log axis,
+// exact shares under 100 ms, the speed bands, the strips on one log axis,
 // the table twin with its percentile ladder, the time range, the states, and
 // no card for a module without the histograms. Self-contained
 // (support/mock-admin.ts); run after build.sh.
@@ -53,15 +53,15 @@ async function open(page: Page, replies: Record<string, unknown> = {}) {
 /** A row's figures: its cells without the drawn columns (the bar and the ladder). */
 const cells = (page: Page, testid: string) => page.getByTestId(testid).locator("td:not(.bar-col):not(.ladder-col)");
 
-test("the lead names the two shares within 100 ms, and the bands and the table give the same figures", async ({ page }, testInfo) => {
+test("the lead names the two shares under 100 ms, and the bands and the table give the same figures", async ({ page }, testInfo) => {
   await open(page);
   const card = page.getByTestId("html-cache-latency");
   await expect(card.getByRole("heading", { level: 2, name: "How quickly pages were answered" })).toBeVisible();
-  // Served: 2,449 of 2,460 within 100 ms; looked up, not served: 1,350 of 1,850.
+  // Served: 2,449 of 2,460 under 100 ms; looked up, not served: 1,350 of 1,850.
   await expect(page.getByTestId("latency-lead")).toHaveText(
     "Over 99% of pages served from the cache were ready in under 100 ms. Of pages the cache looked up but could not serve, 73% were.",
   );
-  // Bands: within 10 ms, within 100 ms, over 1 s (a count), pages.
+  // Bands: under 10 ms, under 100 ms, over 1 s (a count), pages.
   await expect(cells(page, "latency-band-served-all")).toHaveText(["91%", "over 99%", "0", "2,460"]);
   await expect(cells(page, "latency-band-served-agents")).toHaveText(["94%", "over 99%", "0", "800"]);
   await expect(cells(page, "latency-band-miss-all")).toHaveText(["73%", "73%", "10", "1,850"]);

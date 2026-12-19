@@ -16,6 +16,7 @@
 
 import { formatClock, formatCount, formatShare } from "$lib/utils/format";
 import { TERMS } from "$lib/data/terms";
+import { inPlaceCounts, servedOptimizedText, type InPlaceCounts } from "$lib/utils/savings";
 
 const n = (v: Record<string, unknown>, k: string): number => {
   const x = v[k];
@@ -58,8 +59,6 @@ export function reportsHtmlCache(vars: Record<string, unknown>, breakerLeaf: boo
   return breakerLeaf || Object.keys(vars).some((k) => k.startsWith("daemon_html_"));
 }
 
-const IPRO_TYPES = ["css", "js", "image"] as const;
-
 /** In-place optimization: files served from the cache (optimized or the stored original) over the requests it handled. */
 export interface InPlaceAnswered {
   optimized: number;
@@ -68,19 +67,21 @@ export interface InPlaceAnswered {
   percent: number | null;
   /** "Served optimized" (optimized only), the Overview and Savings figure, on the same base. */
   optimizedPercent: number | null;
+  /** Which counters the base is made of (see servedOptimizedText). */
+  mode: InPlaceCounts["mode"];
 }
 
+/** The counts are inPlaceCounts', the ones "Served optimized" on Overview and Savings is made of. */
 export function inPlaceAnswered(vars: Record<string, unknown>): InPlaceAnswered {
-  const optimized = sum(vars, IPRO_TYPES.map((t) => `ipro_daemon_served_${t}`));
-  const original = sum(vars, IPRO_TYPES.map((t) => `ipro_daemon_served_original_${t}`));
-  const fell = sum(vars, IPRO_TYPES.map((t) => `ipro_daemon_fallthrough_${t}`));
-  const base = optimized + original + fell;
+  const { optimized, original, origin, mode } = inPlaceCounts(vars);
+  const base = optimized + original + origin;
   return {
     optimized,
     original,
     base,
     percent: base > 0 ? (100 * (optimized + original)) / base : null,
     optimizedPercent: base > 0 ? (100 * optimized) / base : null,
+    mode,
   };
 }
 
@@ -222,7 +223,7 @@ export function inPlaceRow(vars: Record<string, unknown>, optimizer: OptimizerSt
   return {
     kind: "rate",
     percent: formatShare(a.percent),
-    base: `${formatCount(a.optimized + a.original)} of ${formatCount(a.base)} CSS, JavaScript and image requests by their original URL`,
+    base: `${formatCount(a.optimized + a.original)} of ${formatCount(a.base)} ${servedOptimizedText(a.mode).of} by their original URL`,
     split:
       `${formatCount(a.optimized)} optimized (${formatShare(a.optimizedPercent)}, 'Served optimized' on Overview and ` +
       `Savings), ${formatCount(a.original)} as the stored original`,

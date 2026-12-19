@@ -28,7 +28,7 @@ export const FLOW_TEXT = {
   origin: "The origin",
   stage: "Rewritten by the module, then compressed and sent",
   pages: (n: number) => `${formatCount(n)} pages`,
-  rewriteNote: "Times include the module's rewrite on both paths. A stored copy saves the wait for the origin, not the rewrite.",
+  rewriteNote: "A stored copy saves the wait for the origin, not the rewrite.",
   storedLine: (n: number) => `${formatCount(n)} pages were stored for next time (a page is stored again when its copy expires).`,
   timingHeading: "Request in to rewritten page out",
   fromStored: "From the stored copy",

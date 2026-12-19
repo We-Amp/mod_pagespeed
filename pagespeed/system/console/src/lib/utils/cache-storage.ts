@@ -38,6 +38,7 @@ export const STORAGE_TEXT = {
   moduleSizedBy: "`FileCacheSizeKb`, under `FileCachePath`",
   shmStore: "Shared-memory metadata cache",
   shmWhere: "in front of the module's cache file",
+  shmWhereExternal: "in front of the external cache",
   shmHolds: "rewrite results, page properties",
   shmSizedBy: "`DefaultSharedMemoryCacheKB`",
   shmBlocks: (percent: string) => `${percent} of blocks in use`,
@@ -57,7 +58,7 @@ export const STORAGE_TEXT = {
   neither: "Found in neither",
   diskAsked: "what memory could not answer",
   lookupsNote:
-    "The module asks memory first, then disk. Most lookups that find nothing are page properties for a page not seen " +
+    "By default the module asks memory first, then disk. Most lookups that find nothing are page properties for a page not seen " +
     "before; only a missing rewrite result is worked out again.",
   perThousand: (memory: number, disk: number, neither: number) =>
     `Of every 1,000 lookups, ${memory} were answered by memory, ${disk} by disk and ${neither} by neither. ` +
@@ -176,11 +177,13 @@ export function storageRows(input: StorageInput): StorageRow[] {
     });
   });
   const shm = shmUse(input.backend);
+  // With memcached or Redis, the second level behind shared memory is the external cache.
+  const external = externalCache(input.configText);
   if (shm !== null) {
     rows.push({
       id: "shm",
       store: STORAGE_TEXT.shmStore,
-      storeNote: STORAGE_TEXT.shmWhere,
+      storeNote: external === null ? STORAGE_TEXT.shmWhere : STORAGE_TEXT.shmWhereExternal,
       holds: STORAGE_TEXT.shmHolds,
       size: shm.blocksPercent === null ? "" : STORAGE_TEXT.shmBlocks(formatShare(shm.blocksPercent)),
       entries: cell(shm.entries, formatCount),
@@ -188,7 +191,6 @@ export function storageRows(input: StorageInput): StorageRow[] {
       sizedBy: STORAGE_TEXT.shmSizedBy,
     });
   }
-  const external = externalCache(input.configText);
   if (external !== null) {
     rows.push({
       id: "external",
@@ -239,7 +241,7 @@ export function lookupTime(h: HistogramJson | undefined): { text: string; links:
   const p50 = h.median;
   const p90 = h.p90 !== null && percentileVisible(90, h.count) ? h.p90 : null;
   if (p90 !== null && p90 >= 10 * p50) {
-    return { text: `half within ${formatMicros(p50)}, nine in ten within ${formatMicros(p90)}`, links: true };
+    return { text: `half under ${formatMicros(p50)}, nine in ten under ${formatMicros(p90)}`, links: true };
   }
   return { text: `typically ${formatMicros(p50)}`, links: false };
 }

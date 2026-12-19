@@ -178,10 +178,15 @@ export function purgeResult(text: string, atMs: number, reply: PurgeResponse, no
     }
     if (!reply.success || reply.error) return failed();
     const opened = `Entire cache purged at ${at}${typed}.`;
+    if (noOptimizer) return { text: `${opened} Rewrite cache: cleared.`, ok: true };
+    // The stored pages as the module answered for them; no answer claims nothing.
+    const stored = reply.optimizer_cache ?? "not_cleared";
+    const files = "Optimized files: not cleared; replaced when their freshness time runs out.";
     return {
-      text: noOptimizer
-        ? `${opened} Rewrite cache: cleared.`
-        : `${opened} Rewrite cache and stored pages: cleared. Optimized files: not cleared; replaced when their freshness time runs out.`,
+      text:
+        stored === "cleared"
+          ? `${opened} Rewrite cache and stored pages: cleared. ${files}`
+          : `${opened} Rewrite cache: cleared. Stored pages: ${OPTIMIZER_WORDS[stored] ?? OPTIMIZER_WORDS.not_cleared}. ${files}`,
       ok: true,
     };
   }

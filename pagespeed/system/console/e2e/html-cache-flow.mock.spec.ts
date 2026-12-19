@@ -172,7 +172,7 @@ test("the timing table: the stored copy, then the three origin rows, never one m
     "Each time includes the module's rewrite; for a page not served from the cache it also includes the wait for the origin. The shares are exact.",
   );
   await expect(page.getByTestId("flow-rewrite-note")).toHaveText(
-    "Times include the module's rewrite on both paths. A stored copy saves the wait for the origin, not the rewrite.",
+    "A stored copy saves the wait for the origin, not the rewrite.",
   );
   await expect(page.getByTestId("flow-stored-note")).toHaveText(
     "12,877 pages were stored for next time (a page is stored again when its copy expires).",

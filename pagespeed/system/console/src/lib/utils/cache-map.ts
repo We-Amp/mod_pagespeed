@@ -26,7 +26,7 @@ export const CACHE_MAP_IN_MODULE = "runs in the module on this server, without t
 const FULL = [
   "An HTML page request is answered from a stored page when the HTML cache has one it may use for this request, and by the origin when it does not.",
   "Either way the module rewrites the page, and the web server compresses and sends it.",
-  "While rewriting, the module looks up earlier rewrite results, in memory first, then on disk.",
+  "While rewriting, the module looks up earlier rewrite results, by default in memory first, then on disk.",
   "A CSS, JavaScript or image request is answered with an optimized copy, or the stored original, when the optimizer's cache has one, and by the origin when it does not.",
   "Stored pages and optimized files are kept in the optimizer's cache. Rewrite results and rewritten files are kept in the module's cache.",
 ] as const;

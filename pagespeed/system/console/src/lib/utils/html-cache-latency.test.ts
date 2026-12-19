@@ -160,7 +160,7 @@ const two = (start: number, count: number): LatencyBucket => ({ start, limit: st
  * mostly at 5.6 ms with a smaller hump at 1.5 ms; pages looked up and not
  * served mostly at 2.6 ms (an origin that answers at once) and a second hump
  * at 150 to 280 ms (an origin that builds the page). The median of the
- * misses is below the median of the served pages; the share within 100 ms
+ * misses is below the median of the served pages; the share under 100 ms
  * is not.
  */
 const SERVED = sample([two(1_500, 200), two(5_600, 700), two(12_000, 80), two(56_000, 19), two(150_000, 1)], 1_500, 155_000);
@@ -187,14 +187,14 @@ describe("the share under a time and the speed bands", () => {
     expect(b.counts).toEqual([750, 0, 245, 5]);
     expect(b.counts.reduce((x, y) => x + y, 0)).toBe(b.n);
     expect(b.over1s).toBe(5);
-    expect(b.within10.part).toBe(750);
-    expect(b.within100.part).toBe(750);
+    expect(b.under10.part).toBe(750);
+    expect(b.under100.part).toBe(750);
     expect(speedBands(SERVED).counts).toEqual([900, 99, 1, 0]);
-    // The open top bucket is over 1 s; a bucket below 500 µs is within 10 ms.
+    // The open top bucket is over 1 s; a bucket below 500 µs is under 10 ms.
     expect(speedBands(sample([unit(300, 3), { start: 6_000_000, limit: Infinity, count: 2 }])).counts).toEqual([3, 0, 0, 2]);
   });
 
-  it("leads with the two shares within 100 ms, each from 100 pages", () => {
+  it("leads with the two shares under 100 ms, each from 100 pages", () => {
     expect(latencyLead(shareUnder(SERVED, 100_000), shareUnder(MISS, 100_000))).toBe(
       "Over 99% of pages served from the cache were ready in under 100 ms. Of pages the cache looked up but could not serve, 75% were.",
     );

@@ -38,7 +38,7 @@ export const OUTCOME_TEXT = {
   wouldHappen: "What would happen",
   byClass: "HTML cache hit rate, by who asked",
   hitRate: "HTML cache hit rate",
-  within100: "Cached pages answered in under 100 ms",
+  under100: "Cached pages ready in under 100 ms",
   stored: "Stored after a fetch",
   topFix: "Top reason to fix",
   none: "None",
@@ -64,7 +64,9 @@ export const OUTCOME_TEXT = {
   notEligibleNote: "Counted per lookup. A request can count more than once, so no shares.",
   sinceStart: "Since the web server started.",
   notGet: (n: string, serving: boolean) =>
-    `Not a GET: ${n} pages fetched from the origin.${serving ? " The server does not look these up; they are in 'Not looked up' above." : ""}`,
+    `Not a GET: ${n} pages checked for storing.${
+      serving ? " Methods other than GET or HEAD are not looked up; those are in 'Not looked up' above." : ""
+    }`,
   lookupNote: (pages: string) =>
     `Counted per lookup. A page can be looked up more than once, so this is more than the ${pages} pages above.`,
   markdownNote: (n: number) =>
@@ -197,7 +199,7 @@ export function baseText(s: Share, noun: string): string {
 }
 
 /** The cached-pages tile: shown from this many pages served. */
-export const WITHIN_MIN_PAGES = 100;
+export const UNDER_MIN_PAGES = 100;
 
 export interface ClassRow {
   key: "agents" | "others";
@@ -442,8 +444,8 @@ export function notEligibleList(stats: Record<string, unknown>, reportOnly = fal
 
 /**
  * Responses to a request that is not a GET, which the store refused
- * (daemon_html_refused_method): pages fetched from the origin. The server
- * never looks such a request up, so they are not in the lookup counts.
+ * (daemon_html_refused_method): pages checked for storing. A HEAD is looked
+ * up; any other method never is, so those are not in the lookup counts.
  */
 export function notGetPages(stats: Record<string, unknown>): number {
   return num(stats, "daemon_html_refused_method");
@@ -491,8 +493,8 @@ export interface StorePart {
 }
 
 /**
- * "Not stored: why" opens with its base in four parts: pages fetched from
- * the origin (daemon_html_evaluated) = stored + refused for the request +
+ * "Not stored: why" opens with its base in four parts: pages checked for
+ * storing (daemon_html_evaluated) = stored + refused for the request +
  * refused by the response + storable but not written. In report-only the
  * first part is what would be stored.
  */
@@ -524,7 +526,7 @@ export function storeParts(stats: Record<string, unknown>, reportOnly: boolean):
   return { base: evaluated, parts: parts.filter((p) => p.key !== "unwritten" || p.count > 0) };
 }
 
-/** "Not stored: why": the response refusals, as shares of the pages fetched from the origin. */
+/** "Not stored: why": the response refusals, as shares of the pages checked for storing. */
 export function notStoredList(stats: Record<string, unknown>): RankedList {
   const counts = storeRefusals(stats);
   counts.delete("");
@@ -533,7 +535,7 @@ export function notStoredList(stats: Record<string, unknown>): RankedList {
     id: "not-stored",
     title: "Not stored: why",
     base,
-    baseNoun: "pages fetched from the origin",
+    baseNoun: "pages checked for storing",
     countLabel: "Pages",
     groups: grouped(counts, REASON_GROUPS.notStored.fixable, base),
   };

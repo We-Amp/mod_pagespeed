@@ -245,13 +245,13 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_served_html_c1:
     "Stored pages answered to a signed or verified agent.",
   daemon_html_served_html_c3:
-    "Stored pages answered to a request whose User-Agent names a known agent product token.",
+    "Stored pages answered to a request whose User-Agent names a known AI agent.",
   daemon_html_served_html_markdown_preference:
     "Stored pages answered to a request that prefers Markdown but for which no Markdown copy could be sent.",
   daemon_html_served_html_unclassed:
     "Stored pages answered to a request that is none of the above, which happens with the scope set to all.",
   daemon_html_agent_html_requests:
-    "GET and HEAD requests from a known agent, not preferring Markdown, that passed the URL and request checks in serve-cached-html mode, served or not. Images, styles and scripts count too (the type is known only once read). The hit-share denominator.",
+    "GET and HEAD requests from a signed or known AI agent, not preferring Markdown, that passed the URL and request checks in serve-cached-html mode, served or not. Images, styles and scripts count too (the type is known only once read). The hit-share denominator.",
   daemon_html_shadow_sampled:
     "One in 16 of the requests the scope kept from the cache, whose stored page was looked up, to learn what scope all would have served.",
   daemon_html_would_serve_html:
@@ -482,7 +482,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Unconditional Markdown requests that ended with a reason this module has no bucket for. Must stay at zero; the first of each reason is logged.",
 
   ipro_daemon_served:
-    "In-place requests answered with an optimized variant from the optimizer's shared cache, including not-modified revalidations. This is the hit count for optimizer output.",
+    "In-place requests answered with an optimized variant from the optimizer's cache, including not-modified revalidations. This is the hit count for optimizer output.",
   ipro_daemon_served_original:
     "In-place requests answered with the stored original's own bytes: the volume held no optimized variant yet, which is every response while the optimizer is down or still working on the URL. The response carries the origin's own weak ETag, not the optimizer's.",
   ipro_daemon_fallthrough:

@@ -97,7 +97,7 @@ export const COLUMNS_SHORT = {
 
 /** What each savings figure counts, in one sentence or two. */
 export const DEFINITIONS = {
-  savedByModule: "Bytes not sent because the module rewrote the resource. Counted on every response.",
+  savedByModule: "Bytes not sent because the module rewrote the resource. Counted on GET requests answered with status 200, Range requests excluded.",
   savedByOptimizerCache: "Bytes saved on CSS, JavaScript and image responses that were sent as an optimized copy from the optimizer's cache.",
   htmlPagesAnswered: "Complete HTML responses with status 200.",
 } as const;
@@ -109,7 +109,7 @@ export const DEFINITIONS = {
 export const GLOSSARY = {
   rewriteCache:
     "Rewrite cache: the module's cache. Its rewrite results are what the documentation calls the metadata cache; " +
-    "they are kept in shared memory and in the cache file under `FileCachePath`.",
+    "by default they are kept in shared memory and in the cache file under `FileCachePath`.",
 } as const;
 
 /**
