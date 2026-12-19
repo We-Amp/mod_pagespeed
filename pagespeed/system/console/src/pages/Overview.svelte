@@ -44,7 +44,13 @@
   import { deliveredFamily, smallerByText } from "$lib/utils/delivered";
   import { moduleSavingsByType, optimizedCopyHitRate, perViewRowKey, servedOptimizedText } from "$lib/utils/savings";
   import { COLUMNS, PER_VIEW_NOTE, TERMS, UNUSABLE_RESOURCES } from "$lib/data/terms";
-  import { AGENT_TRAFFIC_NOTE, agentTrafficView } from "$lib/utils/agent-traffic";
+  import {
+    AGENT_TRAFFIC_NOTE,
+    SIGNATURES_NOT_CHECKED,
+    agentLookupLine,
+    agentTrafficView,
+    signaturesChecked,
+  } from "$lib/utils/agent-traffic";
   import { consoleHostName, hostSavingsView, siteRow } from "$lib/utils/host-savings";
   import { globalConsoleHref } from "$lib/utils/urls-api";
   import { scopeChipShown } from "$lib/utils/scope-chip";
@@ -257,6 +263,9 @@
   // HTML pages by agent class (AgentClassCounters, on by default): null
   // until the first counted page.
   let agentTraffic = $derived(agentTrafficView(vars));
+  // What the HTML cache did for agents, and whether any agent can count as signed.
+  let agentLookup = $derived(agentLookupLine(vars));
+  let agentSigned = $derived(signaturesChecked(scope.configText, vars));
   // The whole-server console leads with the optimizer's transfer savings, in
   // the second tile. A per-host console never states them as this site's:
   // there they stay in the muted whole-server card, and the module's figure leads.
@@ -738,7 +747,7 @@
 
       {#if agentTraffic}
         <section class="card reads-across-container" data-testid="agent-traffic-card" aria-labelledby="agent-traffic-heading">
-          <h2 class="card-title" id="agent-traffic-heading">Agent traffic <ScopeChip label={moduleScopeLabel} shown={moduleChip} /></h2>
+          <h2 class="card-title" id="agent-traffic-heading">AI agent traffic <ScopeChip label={moduleScopeLabel} shown={moduleChip} /></h2>
           <table class="data-inline breakdown reads-across card-table" data-testid="agent-traffic">
             <caption>{formatCount(agentTraffic.total)} HTML {agentTraffic.total === 1 ? "page" : "pages"} {moduleBase.text}, by client</caption>
             <thead>
@@ -754,7 +763,13 @@
               {/each}
             </tbody>
           </table>
-          <p class="note" data-testid="agent-traffic-note">{AGENT_TRAFFIC_NOTE}</p>
+          {#if agentLookup}
+            <p class="agent-lookup" data-testid="agent-traffic-lookup">{agentLookup}</p>
+          {/if}
+          {#if agentSigned === false}
+            <p class="note" data-testid="agent-traffic-unsigned">{SIGNATURES_NOT_CHECKED}</p>
+          {/if}
+          <p class="note" data-testid="agent-traffic-note"><CopyText text={AGENT_TRAFFIC_NOTE} /></p>
         </section>
       {/if}
 
@@ -982,6 +997,10 @@
 
   .setup-detail {
     color: var(--ps-text-secondary);
+  }
+
+  .agent-lookup {
+    margin: var(--ps-space-sm) 0 0;
   }
 
   /* A percentage from a young clock: shown, greyed, with "so far". */

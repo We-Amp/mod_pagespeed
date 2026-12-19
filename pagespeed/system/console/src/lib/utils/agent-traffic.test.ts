@@ -2,7 +2,14 @@
 // Copyright (c) 2026 We-Amp B.V.
 
 import { describe, expect, it } from "vitest";
-import { AGENT_TRAFFIC_VARIABLES, agentTrafficView } from "./agent-traffic";
+import {
+  AGENT_LOOKUP_VARIABLES,
+  AGENT_TRAFFIC_NOTE,
+  AGENT_TRAFFIC_VARIABLES,
+  agentLookupLine,
+  agentTrafficView,
+  signaturesChecked,
+} from "./agent-traffic";
 import { STAT_DESCRIPTIONS } from "$lib/data/stat-descriptions";
 
 describe("agentTrafficView", () => {
@@ -44,5 +51,55 @@ describe("agentTrafficView", () => {
     for (const name of Object.values(AGENT_TRAFFIC_VARIABLES)) {
       expect(STAT_DESCRIPTIONS[name]).toMatch(/HTML page/);
     }
+  });
+});
+
+describe("the card's rows and note", () => {
+  it("names the three classes and says how agents are recognized", () => {
+    const view = agentTrafficView({ daemon_html_agent_class_c1: 1, daemon_html_agent_class_c3: 2, daemon_html_agent_class_c4: 3 });
+    expect(view!.rows.map((r) => r.label)).toEqual(["Signed AI agents", "Known AI agents (by User-Agent)", "Other visitors"]);
+    expect(AGENT_TRAFFIC_NOTE).toBe(
+      "HTML pages by who asked. Agents are recognized by User-Agent, and where the server checks them by a verified " +
+        "Web Bot Auth signature. Turn off with `AgentClassCounters off`.",
+    );
+  });
+});
+
+describe("agentLookupLine", () => {
+  it("gives the HTML cache hit rate for agents over the pages looked up", () => {
+    expect(agentLookupLine({ daemon_html_lookup_served_agent: 8042, daemon_html_lookup_miss_agent: 6067 })).toBe(
+      "HTML cache hit rate for known AI agents: 57% of 14,109 pages looked up",
+    );
+    expect(agentLookupLine({ daemon_html_lookup_served_agent: 0, daemon_html_lookup_miss_agent: 1 })).toBe(
+      "HTML cache hit rate for known AI agents: 0% of 1 page looked up",
+    );
+  });
+
+  it("is null before the first lookup, without the counters, or with class counting off (all zero)", () => {
+    expect(agentLookupLine(null)).toBeNull();
+    expect(agentLookupLine({})).toBeNull();
+    expect(agentLookupLine({ daemon_html_lookup_served_agent: 0, daemon_html_lookup_miss_agent: 0 })).toBeNull();
+    // Browser lookups do not make an agent line.
+    expect(agentLookupLine({ daemon_html_lookup_served_browser: 9, daemon_html_lookup_miss_browser: 9 })).toBeNull();
+  });
+
+  it("reads counters the statistics page describes", () => {
+    for (const name of Object.values(AGENT_LOOKUP_VARIABLES)) expect(STAT_DESCRIPTIONS[name]).toMatch(/AgentClassCounters off/);
+    expect(STAT_DESCRIPTIONS.web_bot_auth_key_directory_fetch_disabled).toMatch(/key-directory fetches are off/);
+  });
+});
+
+describe("signaturesChecked", () => {
+  const config = (webBotAuth?: string) =>
+    `Version: 14: on\n\nOptions\n${webBotAuth === undefined ? "" : `  WebBotAuth (wba)   ${webBotAuth}\n`}`;
+  it("reads WebBotAuth from the configuration", () => {
+    expect(signaturesChecked(config("True"), {})).toBe(true);
+    expect(signaturesChecked(config("on"), {})).toBe(true);
+    expect(signaturesChecked(config("False"), {})).toBe(false);
+    expect(signaturesChecked(config(), {})).toBe(false);
+  });
+  it("counts a signed page as proof, and knows nothing without the configuration", () => {
+    expect(signaturesChecked(config(), { daemon_html_agent_class_c1: 2 })).toBe(true);
+    expect(signaturesChecked(null, {})).toBeNull();
   });
 });

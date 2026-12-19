@@ -87,6 +87,29 @@ test.describe("Overview", () => {
     await expect(page.getByTestId("agent-traffic-known")).toContainText("25%");
     await expect(page.getByTestId("agent-traffic-other")).toContainText("75%");
     await expect(page.getByTestId("agent-traffic-note")).toContainText("AgentClassCounters off");
+    await expect(card.getByRole("heading", { name: /^AI agent traffic/ })).toBeVisible();
+    await expect(page.getByTestId("agent-traffic-other")).toContainText("Other visitors");
+    // No lookups counted in this fixture: no hit-rate line.
+    await expect(page.getByTestId("agent-traffic-lookup")).toHaveCount(0);
+    await expectNoJunk(page);
+  });
+
+  test("agent traffic: the HTML cache hit rate for agents, and no signed agents without signature checks", async ({ page }) => {
+    const stats = F.ok({
+      ...(F.STATS_AGENT_TRAFFIC.body as object),
+      variables: {
+        ...((F.STATS_AGENT_TRAFFIC.body as { variables: Record<string, number> }).variables),
+        daemon_html_lookup_served_agent: 8042,
+        daemon_html_lookup_miss_agent: 6067,
+      },
+    });
+    await open(page, "pagespeed_global_admin", healthy({ stats_json: stats }));
+    await expect(page.getByTestId("agent-traffic-lookup")).toHaveText(
+      "HTML cache hit rate for known AI agents: 57% of 14,109 pages looked up",
+    );
+    await expect(page.getByTestId("agent-traffic-unsigned")).toHaveText(
+      "Signatures are not checked on this server, so no agent counts as signed.",
+    );
     await expectNoJunk(page);
   });
 

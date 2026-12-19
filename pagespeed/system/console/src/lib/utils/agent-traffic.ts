@@ -7,7 +7,8 @@
  * every server (AgentClassCounters) and needs no optimizer: each client
  * request whose response is an HTML page (a 200 of an HTML type) counts once.
  *
- * - c1: a signed or verified agent (nginx with WebBotAuth only);
+ * - c1: a signed or verified agent (where the server checks Web Bot Auth
+ *   signatures: nginx and Apache with WebBotAuth on);
  * - c3: a User-Agent that names a known AI agent;
  * - c4: everything else, browsers included.
  *
@@ -17,6 +18,8 @@
  */
 
 import { TERMS } from "$lib/data/terms";
+import { parseConfigText } from "./config-text";
+import { formatCount, formatShare } from "./format";
 
 export type AgentTrafficKey = "signed" | "known" | "other";
 
@@ -40,13 +43,57 @@ export const AGENT_TRAFFIC_VARIABLES: Record<AgentTrafficKey, string> = {
 };
 
 const LABELS: Record<AgentTrafficKey, string> = {
-  signed: "Signed agents",
+  signed: "Signed AI agents",
   known: TERMS.knownAiAgents,
-  other: "Other (browsers and unknown)",
+  other: "Other visitors",
 };
 
+/** The card's note; the option is set in mono (CopyText). */
 export const AGENT_TRAFFIC_NOTE =
-  "HTML pages answered, counted once per request by the client's User-Agent (and a verified signature on nginx with Web Bot Auth). Turn counting off with AgentClassCounters off.";
+  "HTML pages by who asked. Agents are recognized by User-Agent, and where the server checks them by a verified Web Bot Auth signature. Turn off with `AgentClassCounters off`.";
+
+/** Said when the server checks no signatures, so the signed row stays at zero. */
+export const SIGNATURES_NOT_CHECKED = "Signatures are not checked on this server, so no agent counts as signed.";
+
+/**
+ * The HTML cache's lookups for agents (signed and known AI agents together):
+ * daemon_html_lookup_served_agent and daemon_html_lookup_miss_agent. They
+ * count the requests the agent class counters count, so they are all zero
+ * when AgentClassCounters is off; the line is shown only once a lookup was
+ * counted.
+ */
+export const AGENT_LOOKUP_VARIABLES = {
+  served: "daemon_html_lookup_served_agent",
+  miss: "daemon_html_lookup_miss_agent",
+} as const;
+
+const count = (vars: Record<string, number>, name: string): number => {
+  const v = vars[name];
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
+};
+
+/** "HTML cache hit rate for known AI agents: 57% of 14,109 pages looked up"; null before the first lookup. */
+export function agentLookupLine(vars: Record<string, number> | null | undefined): string | null {
+  if (!vars) return null;
+  const served = count(vars, AGENT_LOOKUP_VARIABLES.served);
+  const total = served + count(vars, AGENT_LOOKUP_VARIABLES.miss);
+  if (total === 0) return null;
+  return `HTML cache hit rate for known AI agents: ${formatShare((served / total) * 100)} of ${formatCount(total)} ${
+    total === 1 ? "page" : "pages"
+  } looked up`;
+}
+
+/**
+ * Whether the server checks Web Bot Auth signatures, from the configuration
+ * text (WebBotAuth on) and from a signed page already counted; null when
+ * the configuration was not read.
+ */
+export function signaturesChecked(configText: string | null, vars: Record<string, number> | null | undefined): boolean | null {
+  if (vars && count(vars, AGENT_TRAFFIC_VARIABLES.signed) > 0) return true;
+  if (configText === null) return null;
+  const value = parseConfigText(configText).options.WebBotAuth;
+  return value !== undefined && /^(true|on|1)$/i.test(value.trim());
+}
 
 export function agentTrafficView(vars: Record<string, number> | null | undefined): AgentTrafficView | null {
   if (!vars) return null;

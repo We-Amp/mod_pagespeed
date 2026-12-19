@@ -201,11 +201,19 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_serve_cached_html_unavailable:
     "HTML responses and Markdown requests seen while the optimizer library is below C API 1.15: serve-cached-html runs report-only on every server, so nothing is stored or served. Counts since start; a warning.",
   daemon_html_agent_class_c1:
-    "HTML page responses (a 200 of an HTML type) and Markdown answers to a signed or verified agent (class 1; nginx with Web Bot Auth only). Counted once per request on every server unless AgentClassCounters is off; no optimizer needed.",
+    "HTML page responses (a 200 of an HTML type) and Markdown answers to a signed or verified agent (class 1; nginx and Apache with WebBotAuth on). Counted once per request on every server unless AgentClassCounters is off; no optimizer needed.",
   daemon_html_agent_class_c3:
     "HTML page responses (a 200 of an HTML type) and Markdown answers whose User-Agent names a known AI agent (class 3). Counted once per request on every server unless AgentClassCounters is off; no optimizer needed.",
   daemon_html_agent_class_c4:
     "HTML page responses (a 200 of an HTML type) and Markdown answers to everything else: browsers, search engine crawlers and unknown clients (class 4). Counted once per request on every server unless AgentClassCounters is off; no optimizer needed.",
+  daemon_html_lookup_served_agent:
+    "HTML cache lookups for signed and known AI agents answered with a stored page. Counts only the requests the agent class counters count, so it stays at zero with AgentClassCounters off.",
+  daemon_html_lookup_miss_agent:
+    "HTML cache lookups for signed and known AI agents that found no stored page to serve. Counts only the requests the agent class counters count, so it stays at zero with AgentClassCounters off.",
+  daemon_html_lookup_served_browser:
+    "HTML cache lookups for other visitors (browsers, crawlers and unknown clients) answered with a stored page. Counts only the requests the agent class counters count, so it stays at zero with AgentClassCounters off.",
+  daemon_html_lookup_miss_browser:
+    "HTML cache lookups for other visitors (browsers, crawlers, unknown clients) that found no stored page to serve. Counts only the requests the agent class counters count: zero with AgentClassCounters off.",
   daemon_html_agent_class_c1_not_ready:
     "HTML page responses counted as unsigned because the signature check had no verdict yet. Part of the class 3 or class 4 count.",
   daemon_html_agent_class_signature_failed:
@@ -906,6 +914,8 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   _purge_poll_timestamp_ms:
     "When the purge file was last polled, in milliseconds since 1970. Internal bookkeeping used to pace polling, not a health signal.",
 
+  web_bot_auth_key_directory_fetch_disabled:
+    "1 while Web Bot Auth key-directory fetches are off for at least one server because its FetchHttps setting relaxes certificate or host-name checks; 0 otherwise. A local key file still works.",
   web_bot_auth_verified_signed_requests:
     "On nginx, requests whose signature verified against a published key: either a confirmed bot or a signed agent. Needs both the classification option and its separate counting option turned on, and both default to off.",
   web_bot_auth_other_signature_requests:
