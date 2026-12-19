@@ -4,7 +4,7 @@
 /**
  * The HTML cache page's latency figures: the module's daemon_html_latency_*_us
  * histograms (microseconds per counted HTML page), read from GET /histograms.
- * The lead figure is the exact share of pages answered within 100 ms (every
+ * The lead figure is the exact share of pages answered in under 100 ms (every
  * 1-2-5 time is a bucket edge); percentiles are shown only with enough pages
  * above them (percentileVisible).
  *
@@ -59,10 +59,10 @@ export const HTML_CACHE_LATENCY_TEXT = {
   whoAsked: "Who asked",
   all: "All visitors",
   others: "Other visitors",
-  bandsCaption: "Pages answered within 10 ms, within 100 ms and over 1 s",
-  bands: ["Within 10 ms", "10 to 100 ms", "100 ms to 1 s", "Over 1 s"],
-  within10: "Within 10 ms",
-  within100: "Within 100 ms",
+  bandsCaption: "Pages answered in under 10 ms, in under 100 ms and in over 1 s",
+  bands: ["Under 10 ms", "10 to 100 ms", "100 ms to 1 s", "Over 1 s"],
+  within10: "Under 10 ms",
+  within100: "Under 100 ms",
   over1s: "Over 1 s",
   pages: "Pages",
   // The span in words that hold on every port: where the clock starts and
@@ -346,17 +346,17 @@ function capital(text: string): string {
 }
 
 /**
- * The card's lead (L1): the exact share within 100 ms of pages served from the
+ * The card's lead: the exact share under 100 ms of pages served from the
  * cache, and of pages looked up and not served, each from BAND_SHARE_MIN
  * pages. Null when neither has enough pages.
  */
 export function latencyLead(served: LatencyShare, miss: LatencyShare): string | null {
   const ok = (s: LatencyShare) => s.whole >= BAND_SHARE_MIN && s.percent !== null;
   if (ok(served) && ok(miss)) {
-    return `${capital(formatShare(served.percent))} of pages served from the cache were ready within 100 ms. Of pages the cache looked up but could not serve, ${formatShare(miss.percent)} were.`;
+    return `${capital(formatShare(served.percent))} of pages served from the cache were ready in under 100 ms. Of pages the cache looked up but could not serve, ${formatShare(miss.percent)} were.`;
   }
-  if (ok(served)) return `${capital(formatShare(served.percent))} of pages served from the cache were ready within 100 ms.`;
-  if (ok(miss)) return `${capital(formatShare(miss.percent))} of pages the cache looked up but could not serve were ready within 100 ms.`;
+  if (ok(served)) return `${capital(formatShare(served.percent))} of pages served from the cache were ready in under 100 ms.`;
+  if (ok(miss)) return `${capital(formatShare(miss.percent))} of pages the cache looked up but could not serve were ready in under 100 ms.`;
   return null;
 }
 

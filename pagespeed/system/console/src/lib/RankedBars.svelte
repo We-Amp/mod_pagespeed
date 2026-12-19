@@ -40,7 +40,7 @@
           <th scope="col" class="reason-head">{text.reason}</th>
           <th scope="col" class="num num-head">{list.countLabel}</th>
           {#if list.base !== null}<th scope="col" class="num num-head">{text.share}</th>{/if}
-          <th scope="col" class="bar-head"><span class="visually-hidden">{list.base === null ? text.longestScale : `Share of ${list.baseNoun}`}</span></th>
+          <th scope="col" class="bar-head"><span class="visually-hidden">{list.base === null ? text.bar : `Share of ${list.baseNoun}`}</span></th>
         </tr>
       </thead>
       <tbody>

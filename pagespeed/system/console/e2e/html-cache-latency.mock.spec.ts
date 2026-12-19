@@ -59,7 +59,7 @@ test("the lead names the two shares within 100 ms, and the bands and the table g
   await expect(card.getByRole("heading", { level: 2, name: "How quickly pages were answered" })).toBeVisible();
   // Served: 2,449 of 2,460 within 100 ms; looked up, not served: 1,350 of 1,850.
   await expect(page.getByTestId("latency-lead")).toHaveText(
-    "Over 99% of pages served from the cache were ready within 100 ms. Of pages the cache looked up but could not serve, 73% were.",
+    "Over 99% of pages served from the cache were ready in under 100 ms. Of pages the cache looked up but could not serve, 73% were.",
   );
   // Bands: within 10 ms, within 100 ms, over 1 s (a count), pages.
   await expect(cells(page, "latency-band-served-all")).toHaveText(["91%", "over 99%", "0", "2,460"]);

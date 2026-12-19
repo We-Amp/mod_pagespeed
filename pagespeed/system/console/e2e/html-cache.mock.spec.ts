@@ -54,10 +54,16 @@ test("report only: what would happen, outlined, and the reasons in three lists w
         ...stats,
         variables: {
           ...stats.variables,
+          // What a report-only server counts: every refusal once per response
+          // (nothing is looked up), so they sum to the refused total, and
+          // the remainder is what the library rejected.
           daemon_html_evaluated: 5_000,
-          daemon_html_would_store: 1_200,
+          daemon_html_would_store: 1_150,
+          daemon_html_classify_failed: 50,
           daemon_html_refused: 3_800,
-          daemon_html_refused_cookie_request: 4_500,
+          daemon_html_refused_cookie_request: 2_400,
+          daemon_html_refused_method: 200,
+          daemon_html_refused_private: 300,
           daemon_html_refused_no_lifetime: 900,
           daemon_html_refused_no_lifetime_absent: 600,
           daemon_html_refused_no_lifetime_no_cache: 300,
@@ -72,7 +78,7 @@ test("report only: what would happen, outlined, and the reasons in three lists w
   const all = page.getByTestId("html-cache-all-counters");
   await expect(all).not.toHaveAttribute("open");
   await all.getByText("All counters").click();
-  await expect(all.getByRole("row", { name: /daemon_html_would_store/ })).toContainText("1,200");
+  await expect(all.getByRole("row", { name: /daemon_html_would_store/ })).toContainText("1,150");
   // No lookups in report-only: no tiles; the store's whole, outlined.
   await expect(page.getByTestId("html-cache-glance")).toHaveCount(0);
   const would = page.getByTestId("html-cache-would-happen");
@@ -82,11 +88,17 @@ test("report only: what would happen, outlined, and the reasons in three lists w
     "Would be stored",
     "The request was not eligible see 'Not eligible: why'",
     "Refused by the response",
+    "Rejected by the optimizer library as a malformed call",
   ]);
-  // A lookup-counted reason has a count and no share.
+  await expect(page.getByTestId("html-cache-store-table").locator("tbody td:first-of-type")).toHaveText(["1,150", "2,600", "1,200", "50"]);
+  // Nothing is looked up: the request's refusals are pages, once per response, not lookups.
   const notEligible = page.getByTestId("html-cache-list-not-eligible");
-  await expect(notEligible.getByRole("row", { name: /Request carries a cookie/ }).locator("td").first()).toHaveText("4,500");
+  await expect(notEligible.getByRole("row", { name: /Request carries a cookie/ }).locator("td").first()).toHaveText("2,400");
+  await expect(notEligible.getByRole("columnheader", { name: "Pages" })).toBeVisible();
+  await expect(notEligible.getByRole("columnheader", { name: "Lookups" })).toHaveCount(0);
   await expect(notEligible.getByRole("columnheader", { name: "Share" })).toHaveCount(0);
+  await expect(page.getByTestId("html-cache-reasons")).not.toContainText("Counted per lookup");
+  await expect(page.getByTestId("html-cache-not-get")).toHaveText("Not a GET: 200 pages fetched from the origin.");
   // no_lifetime as its two parts, never one row.
   const notStored = page.getByTestId("html-cache-list-not-stored");
   await expect(notStored.locator('tr[data-reason="no_lifetime"]')).toHaveCount(0);
@@ -190,7 +202,8 @@ test("serve-cached-html: settings, served by class, shadow sample, reasons and t
   await expect(page.getByTestId("html-cache-variants-only-history")).toContainText("below 1.15");
   await expect(page.getByTestId("html-cache-warnings")).toContainText("daemon_html_hit_recorded");
   await expect(page.getByTestId("html-cache-list-not-eligible-fixable")).toContainText("Outside the serve scope");
-  await expect(page.getByTestId("html-cache-top-fix-value")).toHaveText("Outside the serve scope");
+  // The serve scope is the operator's choice: never the top reason to fix.
+  await expect(page.getByTestId("html-cache-top-fix-value")).toHaveText("None");
   await expect(page.getByTestId("html-cache-fresh-changed")).toHaveText(
     "Changed while still fresh: 5. The origin sent a different body for a page whose stored copy had not expired.",
   );
@@ -465,11 +478,12 @@ function servingStats(extra: Record<string, number> = {}) {
   });
 }
 
-test("at a glance: hit rate with its base, answers within 100 ms, stores, and the top reason to fix", async ({ page }) => {
+test("at a glance: hit rate with its base, answers under 100 ms, stores, and the top reason to fix", async ({ page }) => {
   const mock = await mockAdmin(page, "pagespeed_admin", {
     ...F.allReplies(),
     config: F.ok({ config: SERVE_CACHED, effective_config: SERVE_CACHED }),
-    stats_json: servingStats(),
+    // 3 lookups outside the serve scope, and the store's refusal of 40 answers to a POST.
+    stats_json: servingStats({ daemon_html_fallthrough_scope: 3, daemon_html_refused_method: 40 }),
     histograms: outcomeHistograms(0, 1),
   });
   await openConsole(page, "pagespeed_admin", "#/html-cache");
@@ -487,6 +501,12 @@ test("at a glance: hit rate with its base, answers within 100 ms, stores, and th
   const parts = page.getByTestId("html-cache-outcome-table").locator("tbody tr");
   await expect(parts.locator("td:first-of-type")).toHaveText(["280", "185", "225", "15"]);
   await expect(page.getByTestId("html-cache-outcome-bar").locator("[data-part]")).toHaveCount(4);
+  // Each bar is one image, its table the twin: no tab stops in the bars.
+  await expect(page.getByTestId("html-cache-outcome-bar")).toHaveAttribute("role", "img");
+  await expect(page.getByTestId("html-cache-outcome-bar")).toHaveAttribute("aria-label", /^What happened to HTML pages: 705 pages\. Served from the cache: 280 \(40%\); /);
+  await expect(page.locator('#html-cache-report [data-chart="segmented"] [tabindex]')).toHaveCount(0);
+  // The lists' hidden bar head is short; the scale is said once, under the list.
+  await expect(page.getByTestId("html-cache-list-not-eligible").locator("th.bar-head").first()).toHaveText("Bar");
   await expect(page.getByTestId("html-cache-markdown-note")).toHaveText(
     "Not in these figures: 1 Markdown answer sent from the cache. It is sent as stored and is not rewritten.",
   );
@@ -501,8 +521,12 @@ test("at a glance: hit rate with its base, answers within 100 ms, stores, and th
   await expect(vary.locator("td").nth(1)).toHaveText("2%");
   await expect(vary.locator(".bar-cell .bar-fill")).toHaveAttribute("data-width", "2");
   await expect(page.getByTestId("html-cache-list-lookup").locator('tr[data-reason="absent"] td').nth(1)).toHaveText("75%");
-  await expect(page.getByTestId("html-cache-list-not-eligible").locator('tr[data-reason="method"]')).toContainText(
-    "These pages are in 'Not looked up' above.",
+  // The library's "not a GET" after a lookup is a lookup row with no line of its own; the
+  // store's refusal of a POST's answer is pages, which the server never looks up.
+  await expect(page.getByTestId("html-cache-list-not-eligible").locator('tr[data-reason="method"]')).toHaveText(/^Not a GET\s*method\s*7/);
+  await expect(page.getByTestId("html-cache-list-not-eligible").locator('tr[data-reason="method"]')).not.toContainText("Not looked up");
+  await expect(page.getByTestId("html-cache-not-get")).toHaveText(
+    "Not a GET: 40 pages fetched from the origin. The server does not look these up; they are in 'Not looked up' above.",
   );
   await expect(page.getByTestId("html-cache-lookup-note")).toHaveText(
     "Counted per lookup. A page can be looked up more than once, so this is more than the 185 pages above.",
@@ -535,13 +559,20 @@ test("the histograms are read once a minute, by name, and the time range scopes 
   expect(decodeURIComponent(urls[0])).toContain("daemon_html_latency_uncached_browser_us");
   // Since start: 300 of 485; the last minutes: only the 20 served pages added.
   await expect(page.getByTestId("html-cache-hit-rate-value")).toHaveText("62%");
+  await expect(page.getByTestId("html-cache-lookup-note")).toBeVisible();
+  await expect(page.getByTestId("html-cache-stored-since")).toHaveCount(0);
   await page.getByRole("button", { name: "Last 5 minutes" }).click();
   await expect(page.getByTestId("html-cache-hit-rate-value")).toHaveText("100%");
   await expect(page.getByTestId("html-cache-hit-rate")).toContainText("20 of 20 pages looked up");
   await expect(page.getByTestId("html-cache-within-100-value")).toHaveText("Too few pages yet");
-  // Tiles 3 and 4 come from the statistics, whatever the range.
+  // Tiles 3 and 4 and the lists come from the statistics, whatever the range, and say so.
   await expect(page.getByTestId("html-cache-stored-value")).toHaveText("250 times");
   await expect(page.getByTestId("html-cache-top-fix-value")).toHaveText("No caching header");
+  for (const id of ["html-cache-stored-since", "html-cache-top-fix-since", "html-cache-reasons-since"]) {
+    await expect(page.getByTestId(id)).toHaveText("Since the web server started.");
+  }
+  // No sentence compares the lookups since start with the pages of the last minutes.
+  await expect(page.getByTestId("html-cache-lookup-note")).toHaveCount(0);
 });
 
 test("no fixable reason: the top reason reads None, and the lists are 'Why pages were not served or stored'", async ({ page }) => {

@@ -38,7 +38,7 @@ export const OUTCOME_TEXT = {
   wouldHappen: "What would happen",
   byClass: "HTML cache hit rate, by who asked",
   hitRate: "HTML cache hit rate",
-  within100: "Cached pages answered within 100 ms",
+  within100: "Cached pages answered in under 100 ms",
   stored: "Stored after a fetch",
   topFix: "Top reason to fix",
   none: "None",
@@ -60,7 +60,11 @@ export const OUTCOME_TEXT = {
   fixable: "You can change these",
   reason: "Reason",
   longestScale: "Bars are scaled to the longest row.",
+  bar: "Bar",
   notEligibleNote: "Counted per lookup. A request can count more than once, so no shares.",
+  sinceStart: "Since the web server started.",
+  notGet: (n: string, serving: boolean) =>
+    `Not a GET: ${n} pages fetched from the origin.${serving ? " The server does not look these up; they are in 'Not looked up' above." : ""}`,
   lookupNote: (pages: string) =>
     `Counted per lookup. A page can be looked up more than once, so this is more than the ${pages} pages above.`,
   markdownNote: (n: number) =>
@@ -124,10 +128,13 @@ export function outcomeCounts(samples: LatencySamples): OutcomeCounts {
     uncachedOther: n(H.uncachedOther),
   };
   // The class twins count the same pages as their totals; a module without
-  // them (or with class counting off) has none, and two reads apart may
-  // disagree: then only the totals are shown.
+  // them (or with class counting off) has none. A total and its twin are two
+  // counts, read one after the other, so a page can land between the reads:
+  // a drift of max(2, 1%) still agrees, as the served split allows; past it
+  // only the totals are shown.
+  const near = (a: number, b: number) => Math.abs(a - b) <= Math.max(2, b * 0.01);
   const agrees =
-    split.ineligibleAgent + split.ineligibleOther === ineligible && split.uncachedAgent + split.uncachedOther === uncached;
+    near(split.ineligibleAgent + split.ineligibleOther, ineligible) && near(split.uncachedAgent + split.uncachedOther, uncached);
   const hasAny = [H.ineligibleAgent, H.ineligibleOther, H.uncachedAgent, H.uncachedOther].some((h) => samples.has(h));
   return {
     servedAgent: n(H.servedAgent),
@@ -254,7 +261,10 @@ export const REASON_GROUPS = {
       "path",
       "request_header",
     ],
-    fixable: ["scope", "mode", "rule_off", "rule_noncanonical"],
+    fixable: ["scope", "rule_off", "rule_noncanonical"],
+    // A defect counter, not a setting: the page warns on it ("Must stay at
+    // zero"), and no list shows it.
+    defect: ["mode"],
   },
   notStored: {
     expected: [
@@ -277,9 +287,16 @@ export const REASON_GROUPS = {
     ],
     fixable: ["no_lifetime_absent"],
   },
-} as const satisfies Record<string, { expected: readonly string[]; fixable: readonly string[] }>;
+} as const satisfies Record<string, { expected: readonly string[]; fixable: readonly string[]; defect?: readonly string[] }>;
 
-const REQUEST_SIDE: ReadonlySet<string> = new Set([...REASON_GROUPS.notEligible.expected, ...REASON_GROUPS.notEligible.fixable]);
+const REQUEST_SIDE: ReadonlySet<string> = new Set([
+  ...REASON_GROUPS.notEligible.expected,
+  ...REASON_GROUPS.notEligible.fixable,
+  ...REASON_GROUPS.notEligible.defect,
+]);
+
+/** Kept from the top reason to fix: the serve scope is the operator's choice, not a defect to fix. */
+const NOT_A_FIX: readonly string[] = ["scope"];
 
 /** The refusals counted at the store and again at every lookup they block (daemon_html_engine.cc, NoteEvaluatedRefused). */
 const LOOKUP_COUNTED: readonly string[] = ["request_header", "auth", "cookie_request", "path"];
@@ -307,7 +324,6 @@ const ROW_WORDS: Readonly<Record<string, string>> = {
 
 /** Under a row: what it means or what changes it. */
 const ROW_NOTES: Readonly<Record<string, string>> = {
-  method: "These pages are in 'Not looked up' above.",
   capped: "Set by DaemonHtmlCacheMaxAge.",
   private: "The origin marks these pages as not to be stored.",
   no_store: "The origin marks these pages as not to be stored.",
@@ -400,11 +416,16 @@ function grouped(
   return groups.filter((g) => g.rows.length > 0);
 }
 
-/** "Not eligible: why": lookups the request guard or the library kept from the cache. Counts only. */
-export function notEligibleList(stats: Record<string, unknown>): RankedList {
+/**
+ * "Not eligible: why": lookups the request guard or the library kept from the
+ * cache. Counts only. In report-only nothing is looked up, so the rows are
+ * the store's refusals, one per page fetched from the origin.
+ */
+export function notEligibleList(stats: Record<string, unknown>, reportOnly = false): RankedList {
   const counts = new Map<string, number>();
   const add = (code: string, n: number) => counts.set(code, (counts.get(code) ?? 0) + n);
   for (const [code, n] of byPrefix(stats, "daemon_html_fallthrough_")) {
+    if (REASON_GROUPS.notEligible.defect.includes(code as "mode")) continue;
     if (REQUEST_SIDE.has(code)) add(code === "auth_request" ? "auth" : code, n);
   }
   for (const code of LOOKUP_COUNTED) add(code, num(stats, `daemon_html_refused_${code}`));
@@ -414,9 +435,18 @@ export function notEligibleList(stats: Record<string, unknown>): RankedList {
     title: "Not eligible: why",
     base: null,
     baseNoun: "",
-    countLabel: "Lookups",
+    countLabel: reportOnly ? "Pages" : "Lookups",
     groups: grouped(counts, REASON_GROUPS.notEligible.fixable, null),
   };
+}
+
+/**
+ * Responses to a request that is not a GET, which the store refused
+ * (daemon_html_refused_method): pages fetched from the origin. The server
+ * never looks such a request up, so they are not in the lookup counts.
+ */
+export function notGetPages(stats: Record<string, unknown>): number {
+  return num(stats, "daemon_html_refused_method");
 }
 
 /** "Looked up, not served: why": lookups that found nothing to serve, as shares of all of them. */
@@ -483,7 +513,9 @@ export function storeParts(stats: Record<string, unknown>, reportOnly: boolean):
     { key: "response", label: "Refused by the response", cls: "part-2", count: response, note: null },
     {
       key: "unwritten",
-      label: "Could be stored, not written",
+      // In report-only the remainder is the responses the optimizer library
+      // rejected as a malformed call (daemon_html_classify_failed).
+      label: reportOnly ? "Rejected by the optimizer library as a malformed call" : "Could be stored, not written",
       cls: "part-4",
       count: Math.max(0, evaluated - refused - first),
       note: null,
@@ -507,13 +539,23 @@ export function notStoredList(stats: Record<string, unknown>): RankedList {
   };
 }
 
-/** The first row of a "You can change these" group, in page order; null when none has a count. */
+/**
+ * The largest row of every "You can change these" group, over all lists;
+ * null when none has a count. Outside the serve scope is left out: the scope
+ * is the operator's choice. A tie goes to the earlier list.
+ */
 export function topFix(lists: readonly RankedList[]): { list: RankedList; row: RankedRow } | null {
+  let best: { list: RankedList; row: RankedRow } | null = null;
   for (const list of lists) {
-    const g = list.groups.find((x) => x.kind === "fixable");
-    if (g && g.rows.length > 0) return { list, row: g.rows[0] };
+    for (const g of list.groups) {
+      if (g.kind !== "fixable") continue;
+      for (const row of g.rows) {
+        if (NOT_A_FIX.includes(row.code)) continue;
+        if (best === null || row.count > best.row.count) best = { list, row };
+      }
+    }
   }
-  return null;
+  return best;
 }
 
 /** A share in words, or a dash with nothing to divide by. */

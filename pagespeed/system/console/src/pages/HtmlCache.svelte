@@ -66,6 +66,7 @@
     hitRate,
     lookupMissList,
     notEligibleList,
+    notGetPages,
     notStoredList,
     outcomeCounts,
     outcomeParts,
@@ -201,10 +202,15 @@
   );
   const vars = $derived(poll.data?.variables ?? {});
   const reportOnly = $derived(view?.mode === "report-only");
-  const lists = $derived(view ? [notEligibleList(vars), notStoredList(vars), lookupMissList(vars)] : []);
+  const lists = $derived(view ? [notEligibleList(vars, reportOnly), notStoredList(vars), lookupMissList(vars)] : []);
+  const notGet = $derived(notGetPages(vars));
+  // The tiles' toggle covers the histogram figures; the counters' figures
+  // (tiles 3 and 4, the lists) stay since the web server started, and say so.
+  const windowed = $derived(hist !== null && hist !== undefined && range !== "all");
   const fix = $derived(topFix(lists));
   const store = $derived(storeParts(vars, reportOnly));
-  // L1, the same figure the latency card leads with.
+  // The same figure the latency card leads with. A sample of exactly 100 ms
+  // lies in the bucket above the edge, so the share is of pages under 100 ms.
   const within = $derived(samples ? shareUnder([samples.get(LATENCY_HISTOGRAMS.servedAgent), samples.get(LATENCY_HISTOGRAMS.servedOther)], 100_000) : null);
   const rangeWindow = $derived(range === "all" ? (sinceText === null ? "since the web server started" : `since ${sinceText}`) : "over the last few minutes");
   const signedSeen = $derived(((vars.daemon_html_agent_class_c1 as number) ?? 0) > 0 || (view?.servedHtmlC1 ?? 0) > 0);
@@ -347,6 +353,7 @@
         ratio={{ ...share(view?.stored ?? 0, store.base), base: "pages fetched from the origin", window: "since the web server started", source: "module" }}
       >
         <p class="note">{shareText(share(view?.stored ?? 0, store.base))} of {formatCount(store.base)} pages fetched from the origin</p>
+        {#if windowed}<p class="note since-mark" data-testid="html-cache-stored-since">{o.sinceStart}</p>{/if}
       </StatTile>
       <StatTile testid="html-cache-top-fix" label={o.topFix} value={fix ? fix.row.label : o.none}>
         {#if fix}
@@ -354,6 +361,7 @@
         {:else}
           <p class="note">{o.noneLine}</p>
         {/if}
+        {#if windowed}<p class="note since-mark" data-testid="html-cache-top-fix-since">{o.sinceStart}</p>{/if}
       </StatTile>
     </div>
   </section>
@@ -488,12 +496,16 @@
 {#snippet reasons()}
   <section class="daemon-section" aria-labelledby="html-cache-reasons-heading" data-testid="html-cache-reasons">
     <h2 class="section-title" id="html-cache-reasons-heading">{fix ? o.whatToChange : o.whyNot}</h2>
+    {#if windowed}<p class="note since-mark" data-testid="html-cache-reasons-since">{o.sinceStart}</p>{/if}
     {#each lists as list (list.id)}
-      {#if list.groups.length > 0 || (list.id === "not-stored" && store.base > 0 && !reportOnly)}
+      {#if list.groups.length > 0 || (list.id === "not-stored" && store.base > 0 && !reportOnly) || (list.id === "not-eligible" && notGet > 0)}
         <h3 class="minor-title" id="html-cache-list-{list.id}">{list.title}</h3>
         {#if list.id === "not-eligible"}
-          <p class="note">{o.notEligibleNote}</p>
-          <RankedBars {list} testid="html-cache-list-not-eligible" />
+          {#if list.groups.length > 0}
+            {#if !reportOnly}<p class="note">{o.notEligibleNote}</p>{/if}
+            <RankedBars {list} testid="html-cache-list-not-eligible" />
+          {/if}
+          {#if notGet > 0}<p class="note" data-testid="html-cache-not-get">{o.notGet(formatCount(notGet), servesFromStore(view?.mode ?? null) && !!outcomes)}</p>{/if}
         {:else if list.id === "not-stored"}
           {#if !reportOnly}{@render storeBar()}{/if}
           {#if list.groups.length > 0}
@@ -503,7 +515,8 @@
           {#if (view?.freshBodyChanged ?? 0) > 0}<p class="note" data-testid="html-cache-fresh-changed">{o.freshChanged(formatCount(view?.freshBodyChanged ?? 0))}</p>{/if}
         {:else}
           <RankedBars {list} testid="html-cache-list-lookup" />
-          {#if hist && missPages > 0}<p class="note" data-testid="html-cache-lookup-note">{o.lookupNote(formatCount(missPages))}</p>{/if}
+          <!-- Both figures since the web server started, and only when the list's is the larger. -->
+          {#if hist && range === "all" && missPages > 0 && (list.base ?? 0) > missPages}<p class="note" data-testid="html-cache-lookup-note">{o.lookupNote(formatCount(missPages))}</p>{/if}
         {/if}
       {/if}
     {/each}
@@ -701,6 +714,11 @@
   }
   .wrap-table .num {
     white-space: nowrap;
+  }
+  /* A row's name keeps room for two or three words a line; the figures
+     scroll beside it on the narrowest screens. */
+  .wrap-table tbody th[scope="row"] {
+    min-width: 8rem;
   }
   /* Scrolls sideways inside itself, never the page; no frame of its own. */
   .fit-frame {

@@ -10,6 +10,7 @@ import {
   hitRate,
   lookupMissList,
   notEligibleList,
+  notGetPages,
   notStoredList,
   outcomeCounts,
   outcomeParts,
@@ -72,7 +73,10 @@ describe("outcomes from the six HTML histograms", () => {
     const { ineligible_agent, ineligible_browser, uncached_agent, uncached_browser, ...totals } = SIX;
     void [ineligible_agent, ineligible_browser, uncached_agent, uncached_browser];
     expect(outcomeCounts(samples(totals)).split).toBeNull();
-    expect(outcomeCounts(samples({ ...SIX, ineligible_agent: 1 })).split).toBeNull();
+    // A torn read: the twin a page or two off its total still agrees (max(2, 1%)); further off, not.
+    expect(outcomeCounts(samples({ ...SIX, ineligible_agent: SIX.ineligible_agent + 2 })).split).not.toBeNull();
+    expect(outcomeCounts(samples({ ...SIX, uncached_browser: SIX.uncached_browser - 2 })).split).not.toBeNull();
+    expect(outcomeCounts(samples({ ...SIX, ineligible_agent: SIX.ineligible_agent + 3 + Math.floor(SIX.ineligible * 0.01) })).split).toBeNull();
     expect(classRows(outcomeCounts(samples(totals)))[0].ineligible).toBeNull();
   });
 });
@@ -134,6 +138,27 @@ describe("reason lists", () => {
     expect(list.groups[0]).toMatchObject({ kind: "fixable", rows: [{ code: "scope", count: 40 }] });
   });
 
+  it("the mode counter is a defect, not a reason: in no list, never the top reason", () => {
+    const withMode = { ...STATS, daemon_html_fallthrough_mode: 50_000 };
+    const rows = [notEligibleList(withMode), notStoredList(withMode), lookupMissList(withMode)].flatMap((l) => l.groups.flatMap((g) => g.rows));
+    expect(rows.map((r) => r.code)).not.toContain("mode");
+    expect(topFix([notEligibleList(withMode), notStoredList(withMode)])?.row.code).not.toBe("mode");
+  });
+
+  it("not a GET: the store's refusal is pages, apart from the list; the library's lookups have no 'Not looked up' line", () => {
+    expect(notGetPages(STATS)).toBe(100);
+    // daemon_html_refused_method is no lookup row.
+    expect(notEligibleList(STATS).groups.flatMap((g) => g.rows).map((r) => r.code)).not.toContain("method");
+    const library = { ...STATS, daemon_html_fallthrough_method: 7 };
+    const row = notEligibleList(library).groups.flatMap((g) => g.rows).find((r) => r.code === "method")!;
+    expect(row).toMatchObject({ label: "Not a GET", count: 7, note: null });
+  });
+
+  it("report-only: the not-eligible rows are pages, not lookups", () => {
+    expect(notEligibleList(STATS, true).countLabel).toBe("Pages");
+    expect(notEligibleList(STATS).countLabel).toBe("Lookups");
+  });
+
   it("looked up, not served: every row is expected, as a share of the lookups that found nothing", () => {
     const list = lookupMissList(STATS);
     expect(list.base).toBe(400);
@@ -144,19 +169,31 @@ describe("reason lists", () => {
     ]);
   });
 
-  it("the top reason to fix is the first fixable row, else none", () => {
-    expect(topFix([notEligibleList(STATS), notStoredList(STATS)])?.row.code).toBe("scope");
+  it("the top reason to fix is the largest fixable row of any list, never the serve scope, else none", () => {
+    // Outside the serve scope (40) is the operator's choice: the store's 60 pages with no caching header win.
+    expect(topFix([notEligibleList(STATS), notStoredList(STATS)])?.row.code).toBe("no_lifetime_absent");
+    // A large fixable reason of a later list beats a small one of the first.
+    const big = { ...STATS, daemon_html_fallthrough_rule_off: 3, daemon_html_refused_no_lifetime_absent: 10_000 };
+    expect(topFix([notEligibleList(big), notStoredList(big)])?.row).toMatchObject({ code: "no_lifetime_absent", count: 10_000 });
+    const small = { ...STATS, daemon_html_fallthrough_rule_off: 500 };
+    expect(topFix([notEligibleList(small), notStoredList(small)])?.row).toMatchObject({ code: "rule_off", count: 500 });
+    // Only the scope fixable: no top reason.
+    const scopeOnly = { daemon_html_fallthrough_scope: 40_000 };
+    expect(topFix([notEligibleList(scopeOnly), notStoredList(scopeOnly), lookupMissList(scopeOnly)])).toBeNull();
     const none = { daemon_html_evaluated: 10, daemon_html_refused: 2, daemon_html_refused_private: 2 };
     expect(topFix([notEligibleList(none), notStoredList(none), lookupMissList(none)])).toBeNull();
   });
 
-  it("report-only: the first part is what would be stored", () => {
+  it("report-only: the first part is what would be stored; the remainder is what the library rejected", () => {
     const ro = { daemon_html_evaluated: 100, daemon_html_refused: 60, daemon_html_would_store: 40, daemon_html_refused_vary: 10 };
     expect(storeParts(ro, true).parts.map((p) => [p.label, p.count])).toEqual([
       ["Would be stored", 40],
       ["The request was not eligible", 50],
       ["Refused by the response", 10],
     ]);
+    const rejected = { ...ro, daemon_html_would_store: 37, daemon_html_classify_failed: 3 };
+    expect(storeParts(rejected, true).parts.at(-1)).toMatchObject({ label: "Rejected by the optimizer library as a malformed call", count: 3 });
+    expect(storeParts({ ...rejected, daemon_html_stored: 37 }, false).parts.at(-1)).toMatchObject({ label: "Could be stored, not written", count: 3 });
   });
 
   // The module's lists, read from its source in this tree; skipped where the
@@ -174,6 +211,7 @@ describe("reason lists", () => {
     const grouped = new Set<string>([
       ...REASON_GROUPS.notEligible.expected,
       ...REASON_GROUPS.notEligible.fixable,
+      ...REASON_GROUPS.notEligible.defect,
       ...REASON_GROUPS.notStored.expected,
       ...REASON_GROUPS.notStored.fixable,
       // Two halves shown in its place.

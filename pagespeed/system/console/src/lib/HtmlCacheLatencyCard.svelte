@@ -5,7 +5,7 @@
 
 <script lang="ts">
   // The HTML cache page's "How quickly pages were answered": the exact share
-  // of pages answered within 100 ms leads, then speed bands per outcome and
+  // of pages answered in under 100 ms leads, then speed bands per outcome and
   // visitor class, then the distributions as strips on one log axis and the
   // same figures as a table with a percentile ladder. The two outcome rows
   // hold different pages, so nothing here compares one page with and without
@@ -317,6 +317,10 @@
   .bands-table .num,
   .twin-table .num {
     white-space: nowrap;
+  }
+  /* A row's name keeps room for two or three words a line. */
+  .bands-table tbody th[scope="row"] {
+    min-width: 8rem;
   }
   /* Scrolls sideways inside itself on the narrowest screens, never the page. */
   .fit-frame {

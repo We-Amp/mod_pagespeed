@@ -195,11 +195,11 @@ describe("the share within a time (L1) and the speed bands", () => {
 
   it("leads with the two shares within 100 ms, each from 100 pages", () => {
     expect(latencyLead(shareUnder(SERVED, 100_000), shareUnder(MISS, 100_000))).toBe(
-      "Over 99% of pages served from the cache were ready within 100 ms. Of pages the cache looked up but could not serve, 75% were.",
+      "Over 99% of pages served from the cache were ready in under 100 ms. Of pages the cache looked up but could not serve, 75% were.",
     );
     const few = shareUnder(sample([two(2_600, 99)]), 100_000);
-    expect(latencyLead(shareUnder(SERVED, 100_000), few)).toBe("Over 99% of pages served from the cache were ready within 100 ms.");
-    expect(latencyLead(few, shareUnder(MISS, 100_000))).toBe("75% of pages the cache looked up but could not serve were ready within 100 ms.");
+    expect(latencyLead(shareUnder(SERVED, 100_000), few)).toBe("Over 99% of pages served from the cache were ready in under 100 ms.");
+    expect(latencyLead(few, shareUnder(MISS, 100_000))).toBe("75% of pages the cache looked up but could not serve were ready in under 100 ms.");
     expect(latencyLead(few, few)).toBeNull();
   });
 

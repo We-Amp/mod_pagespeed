@@ -4,8 +4,10 @@
 -->
 
 <script lang="ts">
-  // One whole in parts: a bar whose segments are sized by their counts, each
-  // a tab stop that names its part, its count and its share. The parts take
+  // One whole in parts: a bar whose segments are sized by their counts. The
+  // bar is one image named with every part, its count and its share, and the
+  // page's table with the same figures is its twin (`describedby`), so a
+  // keyboard passes it in no stops. Each segment keeps a hover title. The parts take
   // the theme's part classes, so a legend swatch with the same class shows
   // the same colour, and in forced colours the same pattern. The page puts a
   // table with the same figures next to it (`describedby`).
@@ -33,15 +35,19 @@
 </script>
 
 {#if total > 0}
-  <div class="seg-bar" class:outlined role="group" aria-label={label} aria-describedby={describedby} data-chart="segmented" data-testid={testid}>
+  <div
+    class="seg-bar"
+    class:outlined
+    role="img"
+    aria-label="{label}. {parts.filter((p) => p.count > 0).map(text).join('; ')}"
+    aria-describedby={describedby}
+    data-chart="segmented"
+    data-testid={testid}
+  >
     {#each parts as p (p.key)}
       {#if p.count > 0}
-        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
         <span
           class="bar-fill seg {p.cls}"
-          role="img"
-          tabindex="0"
-          aria-label={text(p)}
           title={text(p)}
           style:flex-grow={p.count}
           data-part={p.key}
@@ -67,10 +73,6 @@
   .seg {
     flex-basis: 0;
     min-width: 3px;
-  }
-  .seg:focus-visible {
-    outline: 2px solid var(--ps-primary);
-    outline-offset: -2px;
   }
   .outlined {
     padding: 2px;
