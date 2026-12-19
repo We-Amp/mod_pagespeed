@@ -161,7 +161,7 @@ test.describe("About and Support", () => {
   test("Support: the diagnostics bundle is shown when the page opens, read once from this console's pages", async ({ page }) => {
     const mock = await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/support");
-    await expect(page.getByRole("heading", { name: "Diagnostics" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Diagnostics", exact: true })).toBeVisible();
     const area = page.getByLabel("Diagnostics text");
     await expect(area).toHaveAttribute("readonly", "");
     await expect(area).toHaveValue(/^mod_pagespeed diagnostics\n/);

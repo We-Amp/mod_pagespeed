@@ -78,7 +78,7 @@ export function goKeysFor(isGlobal: boolean): Readonly<Record<string, string>> {
 export function shortcutHelp(isGlobal: boolean): ReadonlyArray<{ keys: string; description: string }> {
   return [
     { keys: "?", description: "Show this list" },
-    { keys: "r", description: "Refresh the page's data now, as the Refresh button does (About and Support have no data to refresh)" },
+    { keys: "r", description: "Refresh the page's data now, as the Refresh button does (About and Help and diagnostics have no data to refresh)" },
     { keys: "/", description: "Jump to the page's search box" },
     ...Object.keys(goKeysFor(isGlobal)).map((k) => ({ keys: `g ${k}`, description: `Go to ${GO_NAMES[k]}` })),
     { keys: "Esc", description: "Close this list" },

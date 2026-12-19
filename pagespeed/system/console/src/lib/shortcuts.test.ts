@@ -83,7 +83,7 @@ describe("ShortcutReader", () => {
   it("the help for 'r' names the pages with nothing to refresh, and no longer sends Configuration to a button of its own", () => {
     const refresh = SHORTCUT_HELP.find((h) => h.keys === "r");
     expect(refresh?.description).toMatch(/about/i);
-    expect(refresh?.description).toMatch(/support/i);
+    expect(refresh?.description).toMatch(/help and diagnostics/i);
     // Configuration has the shared Refresh button, and "r" refreshes it too.
     expect(refresh?.description).not.toMatch(/configuration/i);
   });

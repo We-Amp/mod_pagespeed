@@ -168,7 +168,7 @@ export const routes: Route[] = [
   },
   {
     path: "#/support",
-    label: "Support",
+    label: "Help and diagnostics",
     icon: "heart",
     group: "help",
     component: () => import("../pages/Support.svelte"),

@@ -88,7 +88,7 @@
 </script>
 
 <div class="page">
-  <PageHeader title="Support" />
+  <PageHeader title="Help and diagnostics" />
 
 
   <section class="diagnostics-section" aria-labelledby="support-diagnostics-heading">

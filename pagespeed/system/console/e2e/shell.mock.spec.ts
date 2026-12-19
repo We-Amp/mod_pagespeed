@@ -66,7 +66,7 @@ test.describe("Console shell", () => {
       "Statistics", "Histograms", "Caches", "Configuration", "Rule packs",
     ]);
     await expect(nav.getByRole("list", { name: "Optimizer" }).getByRole("link")).toHaveText(["Status"]);
-    await expect(nav.getByRole("list", { name: "Help" }).getByRole("link")).toHaveText(["Support", "About"]);
+    await expect(nav.getByRole("list", { name: "Help" }).getByRole("link")).toHaveText(["Help and diagnostics", "About"]);
     await expect(page.locator(".nav-item")).toHaveCount(11);
   });
 
@@ -174,7 +174,7 @@ test.describe("Console shell", () => {
     await expect(hintOf("Statistics")).toHaveText("g s");
     await expect(hintOf("Status")).toHaveText("g d");
     await expect(hintOf("Rule packs")).toHaveText("g p");
-    await expect(hintOf("Support")).toHaveCount(0);
+    await expect(hintOf("Help and diagnostics")).toHaveCount(0);
     // aria-keyshortcuts cannot express a two-key sequence ("g s" would
     // announce two single keys): the dialog is where the keys are explained.
     await expect(page.locator(".nav-item[aria-keyshortcuts]")).toHaveCount(0);

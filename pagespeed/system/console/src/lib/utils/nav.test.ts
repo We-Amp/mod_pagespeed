@@ -9,13 +9,13 @@ const labels = (group: NavGroup, isGlobal: boolean) =>
   routes.filter((r) => r.group === group && r.hidden !== true && (r.globalOnly !== true || isGlobal)).map((r) => r.label);
 
 describe("the sidebar", () => {
-  it("lists the primary pages by group, plus Support and About", () => {
+  it("lists the primary pages by group, plus Help and diagnostics and About", () => {
     // Logs holds the module's messages too, so it sits with the pages every reader starts from.
     expect(labels("overview", true)).toEqual(["Overview", "Savings", "URLs", "Logs"]);
     expect(labels("module", true)).toEqual(["Statistics", "Histograms", "Caches", "Configuration", "Rule packs"]);
     expect(labels("optimizer", true)).toEqual(["Status"]);
     expect(labels("optimizer", false)).toEqual(["Status"]);
-    expect(labels("help", true)).toEqual(["Support", "About"]);
+    expect(labels("help", true)).toEqual(["Help and diagnostics", "About"]);
     expect(labels("overview", false)).toEqual(["Overview", "Savings", "Logs"]);
   });
 

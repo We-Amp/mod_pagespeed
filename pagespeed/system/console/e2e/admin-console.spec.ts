@@ -30,7 +30,7 @@ test.describe("App shell", () => {
     const items = page.locator(".nav-item");
     await expect(items).toHaveCount(11);
     const labels = await items.allTextContents();
-    expect(labels).toEqual(["Overview", "Savings", "Logs", "Statistics", "Histograms", "Caches", "Configuration", "Rule packs", "Status", "Support", "About"]);
+    expect(labels).toEqual(["Overview", "Savings", "Logs", "Statistics", "Histograms", "Caches", "Configuration", "Rule packs", "Status", "Help and diagnostics", "About"]);
   });
 
   test("clicking nav items changes the hash", async ({ page }) => {
