@@ -491,3 +491,12 @@ test("a host's row in the Savings by-host table sets the host filter to it", asy
   await expectLens(page, host);
   await expect(page).toHaveURL(new RegExp(`lens=${host.replace(/\./g, "\\.")}`));
 });
+
+test("a host link on Savings says what it does and keeps the page's own address", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", { ...globalReplies(), "v1/daemon/stats": F.OPT_STATS_PAGE });
+  await openConsole(page, "pagespeed_global_admin", "#/savings?section=holding-back&reason=cold");
+  const link = page.getByRole("link", { name: "Show only www.example.com" });
+  await expect(link).toBeVisible();
+  await expect(link).toHaveAttribute("href", "#/savings?section=holding-back&reason=cold&lens=www.example.com");
+  await expect(page.getByTestId("savings-host-filter-note")).toHaveText("Choose a host to show only its figures: it sets the host filter.");
+});

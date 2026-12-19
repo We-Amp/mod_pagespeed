@@ -1104,7 +1104,7 @@
                   <th scope="row" class="host-cell">
                     {#if scope.isGlobal}
                       <!-- A host's row sets the host filter to it. -->
-                      <a href={withLens(router.path, row.host)} title="Show only this host" data-testid="savings-host-filter"
+                      <a href={withLens(router.hash, row.host)} aria-label="Show only {row.host}" data-testid="savings-host-filter"
                         >{#each nameSegments(row.host) as part, i (i)}{part}<wbr />{/each}</a
                       >
                     {:else}
@@ -1129,6 +1129,9 @@
             </tbody>
           </table>
         </div>
+        {#if scope.isGlobal}
+          <p class="note" data-testid="savings-host-filter-note">Choose a host to show only its figures: it sets the host filter.</p>
+        {/if}
         <p class="note">{SAVINGS_QUALIFIER}</p>
         <p class="since" data-testid="since-by-host" title={optimizerSince?.iso ?? undefined}>
           {sinceSentence(optimizerSince, "optimizer", sampleAt ?? Date.now())}
