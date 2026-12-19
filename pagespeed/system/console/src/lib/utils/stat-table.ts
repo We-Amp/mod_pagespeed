@@ -8,7 +8,7 @@
  * Kept out of the component so the behaviour is unit-testable.
  */
 
-import { describeStat } from "$lib/data/stat-descriptions";
+import { describeStat, NOT_RECORDED_COUNTERS } from "$lib/data/stat-descriptions";
 
 export type SortKey = "name" | "value" | "delta";
 
@@ -95,6 +95,9 @@ export function wholeServerFamilyNote(key: string): string | null {
 /** Where a counter no family claims goes: last, under an honest name. */
 export const OTHER_FAMILY = { key: "other", label: "Other" } as const;
 
+/** The counters this release never records a value for: one closed group after every other. */
+export const NOT_RECORDED_FAMILY = { key: "not-recorded", label: "Not recorded in this release" } as const;
+
 const PATTERNS: ReadonlyArray<readonly [pattern: string, family: number]> = STAT_FAMILIES.flatMap(
   ([, , patterns], i) => patterns.split(" ").map((p) => [p, i] as const),
 );
@@ -115,6 +118,7 @@ function familyIndex(name: string): number {
 
 /** The key of the family a counter belongs to ("other" when none claims it). */
 export function statGroupKey(name: string): string {
+  if (NOT_RECORDED_COUNTERS.has(name)) return NOT_RECORDED_FAMILY.key;
   const i = familyIndex(name);
   return i < 0 ? OTHER_FAMILY.key : STAT_FAMILIES[i][0];
 }
@@ -126,14 +130,20 @@ export interface StatGroup {
   rows: StatRow[];
 }
 
-/** Group rows by family, in the families' own order, Other last. Rows keep
+/** Group rows by family, in the families' own order, then Other, then the
+ * counters this release never records. Rows keep
  * the order they arrive in (the caller's sort). A family with no rows is
  * left out: the caller passes the rows it wants shown (already
  * search-filtered). */
 export function groupStatRows(rows: StatRow[]): StatGroup[] {
   const buckets: StatRow[][] = STAT_FAMILIES.map(() => []);
   const other: StatRow[] = [];
+  const notRecorded: StatRow[] = [];
   for (const row of rows) {
+    if (NOT_RECORDED_COUNTERS.has(row.name)) {
+      notRecorded.push(row);
+      continue;
+    }
     const i = familyIndex(row.name);
     (i < 0 ? other : buckets[i]).push(row);
   }
@@ -142,6 +152,7 @@ export function groupStatRows(rows: StatRow[]): StatGroup[] {
     if (b.length) groups.push({ key: STAT_FAMILIES[i][0], label: STAT_FAMILIES[i][1], rows: b });
   });
   if (other.length) groups.push({ ...OTHER_FAMILY, rows: other });
+  if (notRecorded.length) groups.push({ ...NOT_RECORDED_FAMILY, rows: notRecorded });
   return groups;
 }
 

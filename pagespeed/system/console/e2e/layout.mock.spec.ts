@@ -580,18 +580,25 @@ test.describe("numeric column headers", () => {
 });
 
 test.describe("grouped tables on a phone", () => {
-  test("the statistics name column keeps most of a phone's width", async ({ page }) => {
+  test("the statistics name column keeps most of a phone's width, and the value is in view", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await mockAdmin(page, "pagespeed_global_admin", wholeServerReplies());
     await openConsole(page, "pagespeed_global_admin", "#/statistics");
     await pageReady(page);
-    // With descriptions in their own column the table scrolls sideways in its
-    // frame; the names keep most of the width the phone shows.
-    const [name, frame] = await page.locator("main details.stat-group table").first().evaluate((t) => [
-      t.querySelector("thead th")!.getBoundingClientRect().width,
-      t.closest(".table-frame")!.getBoundingClientRect().width,
-    ]);
-    expect(name / frame, `name column ${name} of ${frame}`).toBeGreaterThanOrEqual(0.6);
+    // Descriptions are on (the default): on a phone they sit under the name,
+    // so the table fits its frame and the first value needs no sideways scroll.
+    await expect(page.getByRole("checkbox", { name: "Show descriptions" })).toBeChecked();
+    const m = await page.locator("main details.stat-group table").first().evaluate((t) => ({
+      name: t.querySelector("thead th")!.getBoundingClientRect().width,
+      table: t.getBoundingClientRect().width,
+      frame: t.closest(".table-frame")!.getBoundingClientRect().width,
+      value: t.querySelector("tbody td.value-cell")!.getBoundingClientRect().right,
+      desc: t.querySelector("tbody .stat-desc")?.textContent ?? "",
+    }));
+    expect(m.name / m.table, `name column ${m.name} of ${m.table}`).toBeGreaterThanOrEqual(0.6);
+    expect(m.table, `table ${m.table} wider than its frame ${m.frame}`).toBeLessThanOrEqual(m.frame + 1);
+    expect(m.value, `first value ends at ${m.value}`).toBeLessThanOrEqual(390);
+    expect(m.desc).not.toBe("");
   });
 });
 

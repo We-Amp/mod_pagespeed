@@ -13,6 +13,7 @@
   import ViewSwitch from "$lib/ViewSwitch.svelte";
   import {
     DEFAULT_SORT,
+    NOT_RECORDED_FAMILY,
     buildRows,
     groupStatRows,
     WHOLE_SERVER_FAMILIES,
@@ -57,6 +58,12 @@
   if (deltaRequested) saveDeltaColumn(true);
   let showDelta = $state(deltaRequested || loadDeltaColumn());
   let hideZero = $state(false);
+  // On a phone the description sits under the counter's name, so the name
+  // and its value both fit the screen; a wider window gives it its own column.
+  const PHONE_MAX_WIDTH = 640;
+  let innerWidth = $state(window.innerWidth);
+  let descriptionsInline = $derived(showDescriptions && innerWidth <= PHONE_MAX_WIDTH);
+  let descriptionColumn = $derived(showDescriptions && !descriptionsInline);
 
   let deltas = $derived.by(() => {
     if (baseline === null || !stats.data?.variables) return null;
@@ -92,6 +99,8 @@
   // not hide a group the search found.
   function groupOpen(group: { key: string }): boolean {
     if (group.key in groupToggled) return groupToggled[group.key];
+    // Counters that always read 0 start closed; a search that finds them opens them.
+    if (group.key === NOT_RECORDED_FAMILY.key) return search.trim() !== "";
     if (search.trim() !== "" || entries.length <= COLLAPSE_ABOVE) return true;
     return group.key === KEY_GROUP;
   }
@@ -118,6 +127,8 @@
     }
   }
 </script>
+
+<svelte:window bind:innerWidth />
 
 <div class="page">
   <PageHeader
@@ -183,7 +194,7 @@
 
     <!-- On a wide window the groups flow into columns; with descriptions
          shown each column needs more room to stay readable. -->
-    <div class="stat-groups" class:stat-groups-described={showDescriptions}>
+    <div class="stat-groups" class:stat-groups-described={descriptionColumn}>
     {#each groups as group (group.key)}
       {@const familyNote = scope.isGlobal ? null : wholeServerFamilyNote(group.key)}
       <details class="stat-group" open={groupOpen(group)}>
@@ -206,12 +217,12 @@
           aria-describedby={familyNote !== null ? `stat-group-note-${group.key}` : undefined}
           tabindex="0"
         >
-          <table class="data data-dense stat-table" class:stat-table-described={showDescriptions}>
+          <table class="data data-dense stat-table">
             <colgroup>
               <col />
               <col class="value-col" />
               {#if showDelta}<col class="value-col" />{/if}
-              {#if showDescriptions}<col class="desc-col" />{/if}
+              {#if descriptionColumn}<col class="desc-col" />{/if}
             </colgroup>
             <thead>
               <tr>
@@ -220,7 +231,7 @@
                 {#if showDelta}
                   <SortableHeader label="Change since opened" align="right" active={sort.key === "delta"} ascending={sort.asc} onsort={() => toggleSort("delta")} />
                 {/if}
-                {#if showDescriptions}<th scope="col" class="desc-head">Description</th>{/if}
+                {#if descriptionColumn}<th scope="col" class="desc-head">Description</th>{/if}
               </tr>
             </thead>
             <tbody>
@@ -228,6 +239,9 @@
                 <tr>
                   <th scope="row" class="name-cell" title={entry.description}>
                     {#each nameSegments(entry.name) as part, i (i)}{part}<wbr />{/each}
+                    <!-- On a phone: the row header's name is the counter's name alone (a screen
+                         reader repeats it on every cell); the title carries the description. -->
+                    {#if descriptionsInline}<div class="stat-desc stat-desc-inline" aria-hidden="true">{entry.description}</div>{/if}
                   </th>
                   <td class="value-cell num">{formatCount(entry.value)}</td>
                   {#if showDelta}
@@ -235,10 +249,10 @@
                       {entry.delta === null ? "—" : `${entry.delta > 0 ? "+" : ""}${formatCount(entry.delta)}`}
                     </td>
                   {/if}
-                  {#if showDescriptions}<td class="stat-desc">{entry.description}</td>{/if}
+                  {#if descriptionColumn}<td class="stat-desc">{entry.description}</td>{/if}
                 </tr>
               {:else}
-                <tr><td colspan={2 + (showDelta ? 1 : 0) + (showDescriptions ? 1 : 0)} class="empty">No counter matches.</td></tr>
+                <tr><td colspan={2 + (showDelta ? 1 : 0) + (descriptionColumn ? 1 : 0)} class="empty">No counter matches.</td></tr>
               {/each}
             </tbody>
           </table>
@@ -289,11 +303,6 @@
     .value-col {
       width: var(--ps-value-column-width-narrow);
     }
-    /* With descriptions, a phone's table is wider than the screen and scrolls
-       sideways in its frame, so the names keep their room. */
-    .stat-table-described {
-      min-width: 44rem;
-    }
   }
 
   .stat-group {
@@ -323,6 +332,11 @@
   /* Name | Value | Description: the sentence gets the room left of the figures. */
   .desc-col {
     width: 45%;
+  }
+
+  .stat-desc-inline {
+    margin-top: 2px;
+    font-weight: 400;
   }
 
   .stat-desc {

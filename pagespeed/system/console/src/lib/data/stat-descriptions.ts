@@ -26,6 +26,16 @@
  *     unrelated rows.
  */
 
+/** The description of a counter this release never records a value for. */
+export const NOT_RECORDED_DESCRIPTION = "Not recorded in this release. Always 0.";
+
+/** The counters this release never records a value for: they always read 0. */
+export const NOT_RECORDED_COUNTERS: ReadonlySet<string> = new Set([
+  "html-worker-queue-depth",
+  "rewrite-worker-queue-depth",
+  "low-priority-worked-queue-depth",
+]);
+
 /** Shown when neither an exact nor a family entry matches. */
 export const NEUTRAL_STAT_DESCRIPTION =
   "No description available yet for this counter.";
@@ -632,7 +642,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   converted_meta_tags:
     "HTML meta tags whose equivalent was copied into the real response headers, letting caches and clients act on them without parsing the page.",
   csp_blocked_rewrites:
-    "Times a content security policy blocked loading a resource, using an optimized URL, or inlining an image as a data URI. Other refusals under the same policy are silent, so zero is not proof the policy costs you nothing.",
+    "Times a content security policy blocked loading a resource, using an optimized URL, or inlining an image as a data URI. Other refusals under the same policy are silent, so 0 does not mean the policy blocks nothing.",
   num_css_inlined:
     "Stylesheet references replaced by their content directly in the page, removing a separate request.",
   num_js_inlined:
@@ -885,12 +895,10 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   font_service_input_resource_recent_uncacheable_miss:
     "Times a remembered uncacheable or load-shed font service result was ignored and the resource fetched again, typically because the request was user-facing.",
 
-  "html-worker-queue-depth":
-    "Would report the depth of the HTML processing worker queue, but this release never records a value for worker queue depths, so a flat zero is expected.",
-  "rewrite-worker-queue-depth":
-    "Would report the depth of the main optimization worker queue, but this release never records a value for worker queue depths, so a flat zero is expected.",
-  "low-priority-worked-queue-depth":
-    "Would report the depth of the low-priority worker queue, but this release never records a value for worker queue depths, so a flat zero is expected. That queue also has no length limit, so nothing is shed from it.",
+  // The worker queue depths: this release never records a value for them.
+  "html-worker-queue-depth": NOT_RECORDED_DESCRIPTION,
+  "rewrite-worker-queue-depth": NOT_RECORDED_DESCRIPTION,
+  "low-priority-worked-queue-depth": NOT_RECORDED_DESCRIPTION,
 
   "named-lock-rewrite-scheduler-granted":
     "Times an optimization obtained the exclusive lock for its cache key and was allowed to proceed. Effectively the number of optimizations started under the scheduler.",

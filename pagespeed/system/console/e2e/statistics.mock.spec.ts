@@ -173,3 +173,28 @@ test("counters read Name | Value | Description, and zero values can be hidden", 
   for (const cell of await page.locator("table.stat-table .value-cell").allTextContents()) expect(cell.trim()).not.toBe("0");
   await expect(page.getByRole("navigation", { name: "Statistics views" }).getByRole("link", { name: "Counters" })).toBeVisible();
 });
+
+test("counters this release never records sit in one closed group at the end", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", {
+    config: F.CONFIG_VHOST,
+    stats_json: {
+      status: 200,
+      body: {
+        variables: { num_flushes: 4, csp_blocked_rewrites: 0, "html-worker-queue-depth": 0, "rewrite-worker-queue-depth": 0, "low-priority-worked-queue-depth": 0 },
+        timestamp_ms: 1_790_000_000_000,
+      },
+    },
+  });
+  await openConsole(page, "pagespeed_admin", "#/statistics");
+  const groups = page.locator("details.stat-group");
+  await expect(groups.last().locator("summary")).toHaveText(/^Not recorded in this release\s*3$/);
+  await expect(groups.last()).not.toHaveAttribute("open", "");
+  await expect(groups.first()).toHaveAttribute("open", "");
+  await groups.last().locator("summary").click();
+  await expect(groups.last().locator("tr", { hasText: "html-worker-queue-depth" }).locator("td.stat-desc")).toHaveText(
+    "Not recorded in this release. Always 0.",
+  );
+  await expect(page.locator("tr", { hasText: "csp_blocked_rewrites" }).locator("td.stat-desc")).toContainText(
+    "so 0 does not mean the policy blocks nothing.",
+  );
+});

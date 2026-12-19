@@ -6,6 +6,7 @@ import {
   DEFAULT_SORT,
   DELTA_COLUMN_STORAGE_KEY,
   DESCRIPTION_COLUMN_STORAGE_KEY,
+  NOT_RECORDED_FAMILY,
   OTHER_FAMILY,
   STAT_FAMILIES,
   buildRows,
@@ -21,7 +22,7 @@ import {
   type StatRow,
   wholeServerFamilyNote,
 } from "./stat-table";
-import { NEUTRAL_STAT_DESCRIPTION, STAT_DESCRIPTIONS } from "$lib/data/stat-descriptions";
+import { NEUTRAL_STAT_DESCRIPTION, NOT_RECORDED_COUNTERS, NOT_RECORDED_DESCRIPTION, STAT_DESCRIPTIONS } from "$lib/data/stat-descriptions";
 import statNames from "../../../test-fixtures/stat-names.fixture.json";
 import apacheStatNames from "../../../test-fixtures/stat-names.apache-2.8.1.fixture.json";
 
@@ -242,7 +243,7 @@ describe("statGroupKey", () => {
     expect(statGroupKey("daemon_html_refused_vary")).toBe("html");
     expect(statGroupKey("daemon_markdown_served")).toBe("html");
     expect(statGroupKey("named-lock-rewrite-scheduler-granted")).toBe("rewriting");
-    expect(statGroupKey("low-priority-worked-queue-depth")).toBe("rewriting");
+    expect(statGroupKey("low-priority-worked-queue-depth")).toBe(NOT_RECORDED_FAMILY.key);
     expect(statGroupKey("pcache-cohorts-dom_hits")).toBe("pcache");
   });
   it("lets the longest pattern win", () => {
@@ -290,6 +291,15 @@ describe("the family table", () => {
 
 describe("groupStatRows", () => {
   const row = (name: string): StatRow => ({ name, value: 0, description: "", delta: null });
+  it("puts exactly the counters this release never records in one group, after Other", () => {
+    const groups = groupStatRows([row("html-worker-queue-depth"), row("zzz_unknown_a"), row("num_flushes"), row("rewrite-worker-queue-depth")]);
+    expect(groups.map((g) => g.label)).toEqual(["Page rewriting", "Other", "Not recorded in this release"]);
+    expect(groups[2].rows.map((r) => r.name)).toEqual(["html-worker-queue-depth", "rewrite-worker-queue-depth"]);
+    // The group holds exactly the counters whose description says so.
+    const said = Object.entries(STAT_DESCRIPTIONS).filter(([, d]) => d === NOT_RECORDED_DESCRIPTION).map(([n]) => n);
+    expect(new Set(said)).toEqual(NOT_RECORDED_COUNTERS);
+    expect(KNOWN_NAMES.filter((n) => statGroupKey(n) === NOT_RECORDED_FAMILY.key).sort()).toEqual([...NOT_RECORDED_COUNTERS].sort());
+  });
   it("orders groups by the family table, Other last", () => {
     const groups = groupStatRows([
       row("zzz_unknown_a"), row("javascript_rewrites"), row("cache_hits"),
