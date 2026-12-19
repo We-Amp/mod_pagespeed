@@ -142,6 +142,16 @@ test("a whole-server console on a renamed admin path remembers the lens too", as
   await expect(page.getByTestId("host-lens-text")).toHaveText("Host filter: example.test (not used on this page)");
 });
 
+test("a whole-server console on a renamed admin path reads the host list too", async ({ page }) => {
+  // Only the configuration's answer says this console is whole-server; a
+  // page that reads no hosts of its own still offers the optimizer's.
+  const mock = await mockAdmin(page, "renamed_admin", { ...globalReplies(), "v1/daemon/stats": F.OPT_STATS_PAGE });
+  await openConsole(page, "renamed_admin", "#/logs");
+  await expect(page.getByRole("heading", { level: 1, name: "Logs" })).toBeVisible();
+  await expect(lensSelect(page).locator("option")).toContainText(["All hosts", "www.example.com"]);
+  expect(mock.calls("v1/daemon/stats")).toBeGreaterThan(0);
+});
+
 test("a store that refuses: the lens still works for the visit", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));

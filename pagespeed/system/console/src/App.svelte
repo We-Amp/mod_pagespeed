@@ -60,21 +60,23 @@
   // per-host serves (an answer a page or the findings read within the
   // findings interval is reused), so every page offers the same hosts.
   // Only the server's own hosts: hosts named in log lines are left out.
-  if (scope.isGlobal) {
-    void scope.configRead.then(() =>
-      setTimeout(() => {
-        sharedReads(api, FINDINGS_INTERVAL_MS)
-          .daemonStats()
-          .then(
-            (stats) => {
-              lens.observe(hostSavingsView(stats?.serve_savings_by_host)?.hosts.map((r) => r.host) ?? [], 0);
-              lens.markListRead();
-            },
-            () => {},
-          );
-      }, HOST_LIST_DELAY_MS),
-    );
-  }
+  // Whether this is the whole-server console is known once the
+  // configuration has answered (a renamed admin path says nothing), so the
+  // scope is tested then, as the findings seed above does.
+  void scope.configRead.then(() => {
+    if (!scope.isGlobal) return;
+    setTimeout(() => {
+      sharedReads(api, FINDINGS_INTERVAL_MS)
+        .daemonStats()
+        .then(
+          (stats) => {
+            lens.observe(hostSavingsView(stats?.serve_savings_by_host)?.hosts.map((r) => r.host) ?? [], 0);
+            lens.markListRead();
+          },
+          () => {},
+        );
+    }, HOST_LIST_DELAY_MS);
+  });
   provideConsole({ api, scope, lens, findings });
   let lensHost = $derived(activeLensHost(scope, lens));
 
