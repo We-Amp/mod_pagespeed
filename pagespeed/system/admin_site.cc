@@ -513,18 +513,22 @@ GoogleString GroupedMessagesJson(MessageHandler* handler,
   return json;
 }
 
-// Provides a Done(bool, StringPiece) entry point for use as a Purge
-// callback. Translates the success into an Http status code for the
-// AsyncFetch, sending any failure reason in the response body as JSON.
+// Writes the JSON answer of one admin purge: success with a message, or
+// failure with the reason, and then what was done (see
+// AdminSite::PurgeHandler).
 class PurgeFetchCallbackGasket {
  public:
   PurgeFetchCallbackGasket(AsyncFetch* fetch, Timer* timer,
-                           MessageHandler* handler)
-      : fetch_(fetch), timer_(timer), message_handler_(handler) {}
-  void Done(bool success, StringPiece reason) {
+                           MessageHandler* handler, const char* cache_path)
+      : fetch_(fetch),
+        timer_(timer),
+        message_handler_(handler),
+        cache_path_(cache_path) {}
+  void Done(bool success, StringPiece reason, bool rewrite_cleared,
+            DaemonHtmlPurgeOutcome optimizer_cache) {
     GoogleString json;
     if (success) {
-      json = "{\"success\":true,\"message\":\"Purge successful\"}";
+      json = "{\"success\":true,\"message\":\"Purge successful\"";
     } else {
       GoogleString escaped_reason = JsonEscape(reason);
       GoogleString escaped_error = JsonEscape(error_);
@@ -532,8 +536,12 @@ class PurgeFetchCallbackGasket {
       if (!error_.empty()) {
         StrAppend(&json, " ", escaped_error);
       }
-      StrAppend(&json, "\"}");
+      StrAppend(&json, "\"");
     }
+    StrAppend(&json, ",\"rewrite\":\"", rewrite_cleared ? "cleared" : "failed",
+              "\",\"optimizer_cache\":\"",
+              DaemonHtmlPurgeOutcomeName(optimizer_cache),
+              "\",\"cache_path\":\"", cache_path_, "\"}");
     WriteJsonResponse(fetch_, json, timer_, message_handler_);
     delete this;
   }
@@ -544,6 +552,7 @@ class PurgeFetchCallbackGasket {
   AsyncFetch* fetch_;
   Timer* timer_;
   MessageHandler* message_handler_;
+  const char* cache_path_;
   GoogleString error_;
 
   PurgeFetchCallbackGasket(const PurgeFetchCallbackGasket&) = delete;
@@ -558,7 +567,21 @@ class PurgeBarrier {
   PurgeBarrier(PurgeFetchCallbackGasket* gasket, size_t pending)
       : gasket_(gasket), pending_(pending) {}
 
-  void Done(bool success, StringPiece reason) {
+  // A purge-set write finished.
+  void PurgeSetDone(bool success, StringPiece reason) {
+    Finish(success, reason, true /* purge_set */,
+           DaemonHtmlPurgeOutcome::kNotCleared);
+  }
+
+  // A purge observer finished.
+  void ObserverDone(DaemonHtmlPurgeOutcome outcome, StringPiece reason) {
+    Finish(outcome != DaemonHtmlPurgeOutcome::kFailed, reason,
+           false /* purge_set */, outcome);
+  }
+
+ private:
+  void Finish(bool success, StringPiece reason, bool purge_set,
+              DaemonHtmlPurgeOutcome outcome) {
     bool last = false;
     {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -566,20 +589,26 @@ class PurgeBarrier {
         success_ = false;
         reason.CopyToString(&reason_);
       }
+      if (purge_set && !success) {
+        rewrite_cleared_ = false;
+      }
+      optimizer_cache_ =
+          CombineDaemonHtmlPurgeOutcomes(optimizer_cache_, outcome);
       last = --pending_ == 0;
     }
     if (last) {
-      gasket_->Done(success_, reason_);
+      gasket_->Done(success_, reason_, rewrite_cleared_, optimizer_cache_);
       delete this;
     }
   }
 
- private:
   PurgeFetchCallbackGasket* gasket_;
   std::mutex mutex_;
   size_t pending_;
   bool success_ = true;
   GoogleString reason_;
+  bool rewrite_cleared_ = true;
+  DaemonHtmlPurgeOutcome optimizer_cache_ = DaemonHtmlPurgeOutcome::kNotCleared;
 
   PurgeBarrier(const PurgeBarrier&) = delete;
   PurgeBarrier& operator=(const PurgeBarrier&) = delete;
@@ -944,10 +973,10 @@ void AdminSite::PrintCaches(
       return;
     }
     const GoogleString origin_spec = stripped_gurl.Origin().as_string();
-    auto dispatch_purge = [this, url, origin_spec, cache_path, fetch,
-                           is_global]() {
+    auto dispatch_purge = [this, url, origin_spec, cache_path, fetch, is_global,
+                           system_caches]() {
       if (url == "*") {
-        PurgeHandler(url, cache_path, fetch);
+        PurgeHandler(url, cache_path, fetch, system_caches);
       } else if (url.empty()) {
         WriteJsonResponse(fetch, "{\"success\":false,\"error\":\"Empty URL\"}",
                           timer_, message_handler_);
@@ -962,7 +991,7 @@ void AdminSite::PrintCaches(
           WriteJsonResponse(fetch, json, timer_, message_handler_);
         } else {
           Purge(resolved.Spec(), cache_path, fetch,
-                is_global /* allow_eviction */);
+                is_global /* allow_eviction */, system_caches);
         }
       }
     };
@@ -1668,12 +1697,37 @@ void AdminSite::HtmlCacheBreakerPage(const QueryParams& query_params,
   WriteJsonResponse(fetch, json, timer_, message_handler_);
 }
 
+namespace {
+
+// The "cache_path" value of a purge answer (see AdminSite::PurgeHandler).
+const char* PurgeCachePathName(StringPiece url,
+                               const SystemCachePath* cache_path,
+                               const SystemCaches* system_caches) {
+  GoogleUrl gurl(url);
+  if (!gurl.IsWebValid()) {
+    return "unknown";
+  }
+  const StringPiece host = gurl.Host();
+  if (cache_path->HasServerContextNamed(host)) {
+    return "this";
+  }
+  if (system_caches != nullptr &&
+      system_caches->HasServerContextNamedOnAnotherPath(host, cache_path)) {
+    return "other";
+  }
+  return "unknown";
+}
+
+}  // namespace
+
 void AdminSite::Purge(StringPiece url, SystemCachePath* cache_path,
-                      AsyncFetch* fetch, bool allow_eviction) {
+                      AsyncFetch* fetch, bool allow_eviction,
+                      SystemCaches* system_caches) {
   PurgeContext* purge_context = cache_path->purge_context();
   int64 now_ms = timer_->NowMs();
-  PurgeFetchCallbackGasket* gasket =
-      new PurgeFetchCallbackGasket(fetch, timer_, message_handler_);
+  PurgeFetchCallbackGasket* gasket = new PurgeFetchCallbackGasket(
+      fetch, timer_, message_handler_,
+      PurgeCachePathName(url, cache_path, system_caches));
   const bool global = strings::EndsWith(url, "*");
   // A URL purge goes into the purge set as given and, when it differs, in
   // the normalised form the HTML cache checks a stored entry under.
@@ -1687,11 +1741,11 @@ void AdminSite::Purge(StringPiece url, SystemCachePath* cache_path,
       new PurgeBarrier(gasket, (global ? 1 : keys.size()) + observers.size());
   if (global) {
     purge_context->SetCachePurgeGlobalTimestampMs(
-        now_ms, NewCallback(barrier, &PurgeBarrier::Done));
+        now_ms, NewCallback(barrier, &PurgeBarrier::PurgeSetDone));
   } else {
     for (const GoogleString& key : keys) {
       PurgeContext::PurgeCallback* callback =
-          NewCallback(barrier, &PurgeBarrier::Done);
+          NewCallback(barrier, &PurgeBarrier::PurgeSetDone);
       if (allow_eviction) {
         purge_context->AddPurgeUrl(key, now_ms, callback);
       } else {
@@ -1700,10 +1754,11 @@ void AdminSite::Purge(StringPiece url, SystemCachePath* cache_path,
     }
   }
   for (DaemonHtmlPurgeObserver* observer : observers) {
-    observer->OnAdminPurge(url, global, now_ms,
-                           [barrier](bool ok, const GoogleString& reason) {
-                             barrier->Done(ok, reason);
-                           });
+    observer->OnAdminPurge(
+        url, global, now_ms,
+        [barrier](DaemonHtmlPurgeOutcome outcome, const GoogleString& reason) {
+          barrier->ObserverDone(outcome, reason);
+        });
   }
 }
 

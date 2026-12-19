@@ -876,9 +876,9 @@ TEST_F(DaemonHtmlEngineTest, AnOlderLibraryMakesNoVolumeCallAtAll) {
   bool done = false;
   bool ok = false;
   engine->OnAdminPurge("https://www.example.test/*", true, kNowMs,
-                       [&](bool o, const GoogleString&) {
+                       [&](DaemonHtmlPurgeOutcome o, const GoogleString&) {
                          done = true;
-                         ok = o;
+                         ok = o != DaemonHtmlPurgeOutcome::kFailed;
                        });
   EXPECT_TRUE(done);
   EXPECT_TRUE(ok);
@@ -1358,7 +1358,9 @@ TEST_F(DaemonHtmlEngineTest, NoLibraryMeansNoRecordingAndNoCall) {
   engine->OnStatisticsTick();
   bool ok = false;
   engine->OnAdminPurge("https://www.example.test/page", false, kNowMs,
-                       [&ok](bool o, const GoogleString&) { ok = o; });
+                       [&ok](DaemonHtmlPurgeOutcome o, const GoogleString&) {
+                         ok = o != DaemonHtmlPurgeOutcome::kFailed;
+                       });
   EXPECT_TRUE(ok);
   EXPECT_TRUE(abi_.html_calls().empty());
 }
@@ -1475,7 +1477,9 @@ TEST_F(DaemonHtmlEngineTest, AnAdminUrlPurgeFencesThisProcessAtOnce) {
   ASSERT_FALSE(port.held.empty());
   bool ok = false;
   engine->OnAdminPurge("https://WWW.example.test:443/page", false, kNowMs,
-                       [&ok](bool o, const GoogleString&) { ok = o; });
+                       [&ok](DaemonHtmlPurgeOutcome o, const GoogleString&) {
+                         ok = o != DaemonHtmlPurgeOutcome::kFailed;
+                       });
   EXPECT_TRUE(ok);
   // The source (the purge set) has not seen the purge yet.
   EXPECT_TRUE(source_.IsUrlValidIgnoringGlobal("https://www.example.test/page",
@@ -2049,12 +2053,162 @@ TEST_F(DaemonHtmlEngineTest, AUrlPurgeWithoutAHandleIsStillFenced) {
   DaemonHtmlEngine engine(config_, deps);
   bool ok = false;
   engine.OnAdminPurge("https://www.example.test/page", false, kNowMs,
-                      [&ok](bool o, const GoogleString&) { ok = o; });
+                      [&ok](DaemonHtmlPurgeOutcome o, const GoogleString&) {
+                         ok = o != DaemonHtmlPurgeOutcome::kFailed;
+                       });
   EXPECT_TRUE(ok);
   EXPECT_TRUE(engine.oracle()->Purged("https://www.example.test/page",
                                       static_cast<uint32>(kNowMs / 1000)));
   EXPECT_FALSE(engine.oracle()->Purged("https://www.example.test/other",
                                        static_cast<uint32>(kNowMs / 1000)));
+}
+
+// What an engine reports for one admin purge.
+DaemonHtmlPurgeOutcome PurgeOutcome(DaemonHtmlEngine* engine, StringPiece url,
+                                    bool global = false,
+                                    GoogleString* reason = nullptr) {
+  bool done = false;
+  DaemonHtmlPurgeOutcome outcome = DaemonHtmlPurgeOutcome::kNotCleared;
+  engine->OnAdminPurge(
+      url, global, kNowMs,
+      [&](DaemonHtmlPurgeOutcome o, const GoogleString& r) {
+        done = true;
+        outcome = o;
+        if (reason != nullptr) *reason = r;
+      });
+  EXPECT_TRUE(done) << url;
+  return outcome;
+}
+
+TEST(DaemonHtmlPurgeOutcomeTest, NamesAndTheStrongestWins) {
+  using O = DaemonHtmlPurgeOutcome;
+  EXPECT_STREQ("not_cleared", DaemonHtmlPurgeOutcomeName(O::kNotCleared));
+  EXPECT_STREQ("none_stored", DaemonHtmlPurgeOutcomeName(O::kNoneStored));
+  EXPECT_STREQ("cleared", DaemonHtmlPurgeOutcomeName(O::kCleared));
+  EXPECT_STREQ("failed", DaemonHtmlPurgeOutcomeName(O::kFailed));
+  const O kOrder[] = {O::kNotCleared, O::kNoneStored, O::kCleared,
+                      O::kFailed};
+  for (size_t i = 0; i < 4; ++i) {
+    for (size_t j = 0; j < 4; ++j) {
+      EXPECT_EQ(kOrder[std::max(i, j)],
+                CombineDaemonHtmlPurgeOutcomes(kOrder[i], kOrder[j]))
+          << i << " " << j;
+    }
+  }
+}
+
+// A URL purge: removed, nothing stored for one of the site's own names,
+// nothing this engine can vouch for, or a failed removal.
+TEST_F(DaemonHtmlEngineTest, AUrlPurgeReportsWhatTheRemovalDid) {
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kCleared,
+            PurgeOutcome(engine.get(), "https://www.example.test/page"));
+
+  abi_.mutable_injection()->remove_rc = kPsErrNotFound;
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kNoneStored,
+            PurgeOutcome(engine.get(), "https://www.example.test/page"));
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kNoneStored,
+            PurgeOutcome(engine.get(), "https://WWW.example.test:443/page"));
+  // Another host's "not found" says nothing about that host.
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kNotCleared,
+            PurgeOutcome(engine.get(), "https://other.example.test/page"));
+
+  abi_.mutable_injection()->remove_rc = kPsErrInvalidArg;
+  GoogleString reason;
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kFailed,
+            PurgeOutcome(engine.get(), "https://www.example.test/page",
+                         false, &reason));
+  EXPECT_FALSE(reason.empty());
+
+  // The removal does not run: no scheme, or a target naming no entry.
+  const int removals = CallsOf("ps_cache_remove_site");
+  abi_.mutable_injection()->remove_rc = kPsOk;
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kNotCleared,
+            PurgeOutcome(engine.get(), "www.example.test/page"));
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kNotCleared,
+            PurgeOutcome(engine.get(), "https://www.example.test?q=1"));
+  EXPECT_EQ(removals, CallsOf("ps_cache_remove_site"));
+}
+
+TEST_F(DaemonHtmlEngineTest, APurgeThatDoesNotRunIsNotCleared) {
+  std::unique_ptr<DaemonHtmlEngine> no_handle =
+      NewEngine(/*with_abi=*/true, /*with_cache=*/false);
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kNotCleared,
+            PurgeOutcome(no_handle.get(), "https://www.example.test/page"));
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kNotCleared,
+            PurgeOutcome(no_handle.get(), "https://www.example.test/*", true));
+  std::unique_ptr<DaemonHtmlEngine> no_library =
+      NewEngine(/*with_abi=*/false);
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kNotCleared,
+            PurgeOutcome(no_library.get(), "https://www.example.test/page"));
+  config_.mode = DaemonHtmlMode::kReportOnly;
+  std::unique_ptr<DaemonHtmlEngine> report_only = NewEngine();
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kNotCleared,
+            PurgeOutcome(report_only.get(), "https://www.example.test/page"));
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kNotCleared,
+            PurgeOutcome(report_only.get(), "https://www.example.test/*",
+                         true));
+}
+
+// A purge of everything: cleared when the purge time was written, failed
+// when the write failed.
+TEST_F(DaemonHtmlEngineTest, APurgeOfEverythingReportsTheEpochWrite) {
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kCleared,
+            PurgeOutcome(engine.get(), "https://www.example.test/*", true));
+  abi_.mutable_injection()->epoch_write_rc = kPsErrInvalidArg;
+  GoogleString reason;
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kFailed,
+            PurgeOutcome(engine.get(), "https://www.example.test/*", true,
+                         &reason));
+  EXPECT_FALSE(reason.empty());
+}
+
+// Two engines on one cache path, sites A and B: each purge reaches both,
+// each removes under its own site, and the answer is the strongest report.
+TEST_F(DaemonHtmlEngineTest, TwoEnginesOnOnePathCombineTheirReports) {
+  config_.host_names.primary = "a.example.test";
+  config_.site = "site-a";
+  std::unique_ptr<DaemonHtmlEngine> a = NewEngine();
+  config_.host_names.primary = "b.example.test";
+  config_.site = "site-b";
+  std::unique_ptr<DaemonHtmlEngine> b = NewEngine();
+  // The removal's answer for each engine, in turn.
+  auto purge = [&](StringPiece url, int rc_a, int rc_b) {
+    abi_.mutable_injection()->remove_rc = rc_a;
+    const DaemonHtmlPurgeOutcome from_a = PurgeOutcome(a.get(), url);
+    abi_.mutable_injection()->remove_rc = rc_b;
+    const DaemonHtmlPurgeOutcome from_b = PurgeOutcome(b.get(), url);
+    return CombineDaemonHtmlPurgeOutcomes(
+        CombineDaemonHtmlPurgeOutcomes(DaemonHtmlPurgeOutcome::kNotCleared,
+                                       from_a),
+        from_b);
+  };
+  // A host of the path that has no engine: neither "not found" vouches.
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kNotCleared,
+            purge("https://c.example.test/page", kPsErrNotFound,
+                  kPsErrNotFound));
+  // B with an entry under B's site.
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kCleared,
+            purge("https://b.example.test/page", kPsErrNotFound, kPsOk));
+  // B with no entry: B says nothing was stored.
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kNoneStored,
+            purge("https://b.example.test/page", kPsErrNotFound,
+                  kPsErrNotFound));
+  // One fails, one clears.
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kFailed,
+            purge("https://b.example.test/page", kPsErrInvalidArg, kPsOk));
+  // Each engine removed under its own site.
+  std::vector<GoogleString> sites;
+  for (const InjectedHtmlCall& c : abi_.html_calls()) {
+    if (c.fn == "ps_cache_remove_site" && c.args.size() == 4) {
+      sites.push_back(c.args[3]);
+    }
+  }
+  ASSERT_EQ(8u, sites.size());
+  for (size_t i = 0; i < sites.size(); ++i) {
+    EXPECT_EQ(i % 2 == 0 ? "site-a" : "site-b", sites[i]) << i;
+  }
 }
 
 // A purge of a URL with no path purges the root: it is removed and fenced
@@ -2063,7 +2217,9 @@ TEST_F(DaemonHtmlEngineTest, APurgeWithoutAPathPurgesTheRoot) {
   std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
   bool ok = false;
   engine->OnAdminPurge("https://www.example.test", false, kNowMs,
-                       [&ok](bool o, const GoogleString&) { ok = o; });
+                       [&ok](DaemonHtmlPurgeOutcome o, const GoogleString&) {
+                         ok = o != DaemonHtmlPurgeOutcome::kFailed;
+                       });
   EXPECT_TRUE(ok);
   EXPECT_EQ(1, CallsOf("ps_cache_remove_site"));
   EXPECT_TRUE(engine->oracle()->Purged("https://www.example.test/",
@@ -4077,7 +4233,9 @@ TEST_F(DaemonHtmlEngineTest, PolicyOffPathIsStillFencedAndPurged) {
   volume_.entries()[{key, kPsSentinelOriginal}] = PolicyEntry();
   bool ok = false;
   engine->OnAdminPurge("https://www.example.test/page", false, kNowMs,
-                       [&ok](bool o, const GoogleString&) { ok = o; });
+                       [&ok](DaemonHtmlPurgeOutcome o, const GoogleString&) {
+                         ok = o != DaemonHtmlPurgeOutcome::kFailed;
+                       });
   EXPECT_TRUE(ok);
   EXPECT_EQ(2, CallsOf("ps_cache_remove_site"));
 }
@@ -5382,6 +5540,22 @@ TEST_F(DaemonHtmlRuleFillTest, ConfigurationChangesInvalidateOnlyTheFill) {
 // Breaker-capped modes with a fill: a content trip while a page is being
 // recorded stores nothing (the page is only reported); after a hit-path
 // trip only the Markdown copy of a filled page is answered.
+// A tripped breaker caps what is served, not what a purge removes: the
+// removal reads the configured mode, so a purge still clears.
+TEST_F(DaemonHtmlRuleFillTest, APurgeUnderABreakerTripStillClears) {
+  config_.mode = DaemonHtmlMode::kServeCachedHtml;
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  abi_.mutable_injection()->wants_markdown = 0;
+  abi_.mutable_injection()->verdict.action = kPsHtmlServeActionServeHtml;
+  abi_.mutable_injection()->facts.entry_policy_stamp = 0x1234;
+  engine->Serve(Html("/other", 3), &port);
+  ASSERT_EQ(DaemonHtmlBreakerState::kContent, engine->BreakerStatus().state);
+  ASSERT_LT(engine->effective_mode(), DaemonHtmlMode::kServeVariants);
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kCleared,
+            PurgeOutcome(engine.get(), "https://www.example.test/page"));
+}
+
 TEST_F(DaemonHtmlRuleFillTest, FillUnderABreakerTrip) {
   config_.mode = DaemonHtmlMode::kServeCachedHtml;
   config_.path_rules = PolicyRules("/page default-max-age=300");

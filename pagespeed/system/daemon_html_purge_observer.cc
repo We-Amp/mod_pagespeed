@@ -5,6 +5,25 @@
 
 namespace net_instaweb {
 
+const char* DaemonHtmlPurgeOutcomeName(DaemonHtmlPurgeOutcome outcome) {
+  switch (outcome) {
+    case DaemonHtmlPurgeOutcome::kNotCleared:
+      return "not_cleared";
+    case DaemonHtmlPurgeOutcome::kNoneStored:
+      return "none_stored";
+    case DaemonHtmlPurgeOutcome::kCleared:
+      return "cleared";
+    case DaemonHtmlPurgeOutcome::kFailed:
+      return "failed";
+  }
+  return "not_cleared";
+}
+
+DaemonHtmlPurgeOutcome CombineDaemonHtmlPurgeOutcomes(
+    DaemonHtmlPurgeOutcome a, DaemonHtmlPurgeOutcome b) {
+  return static_cast<int>(a) >= static_cast<int>(b) ? a : b;
+}
+
 GoogleString DaemonHtmlNormalizePurgeUrl(StringPiece url) {
   StringPiece scheme;
   StringPiece default_port;

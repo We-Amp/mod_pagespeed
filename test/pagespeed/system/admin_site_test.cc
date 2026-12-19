@@ -4481,7 +4481,7 @@ class PurgeRecordingAdminSite : public AdminSite {
       : AdminSite(timer, handler, nullptr /* daemon_reader */) {}
 
   void Purge(StringPiece url, SystemCachePath* cache_path, AsyncFetch* fetch,
-             bool allow_eviction) override {
+             bool allow_eviction, SystemCaches* system_caches) override {
     ++num_purges_;
     url.CopyToString(&last_url_);
     last_allow_eviction_ = allow_eviction;

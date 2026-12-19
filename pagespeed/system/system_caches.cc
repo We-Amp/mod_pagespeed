@@ -147,6 +147,16 @@ void SystemCaches::ShutDown(MessageHandler* message_handler) {
   }
 }
 
+bool SystemCaches::HasServerContextNamedOnAnotherPath(
+    StringPiece host, const SystemCachePath* cache_path) const {
+  for (const auto& p : path_cache_map_) {
+    if (p.second != cache_path && p.second->HasServerContextNamed(host)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 SystemCachePath* SystemCaches::GetCache(SystemRewriteOptions* config) {
   GoogleString path = SystemCachePath::CachePath(config);
   SystemCachePath* system_cache_path = nullptr;

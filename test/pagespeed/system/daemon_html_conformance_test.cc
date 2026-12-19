@@ -2288,7 +2288,9 @@ class EngineRowRunner : public DaemonHtmlEngine::TestHooks {
         source_.purge_set()->UpdateGlobalInvalidationTimestampMs(at);
         engine_->OnAdminPurge(
             StrCat("https://", kDefaultHost, "/*"), true, at,
-            [this](bool ok, const GoogleString&) { admin_ok_ = ok; });
+            [this](DaemonHtmlPurgeOutcome outcome, const GoogleString&) {
+              admin_ok_ = outcome != DaemonHtmlPurgeOutcome::kFailed;
+            });
       } else if (source == "flush_file") {
         source_.SetFlush(at);
       } else {  // other_process: its epoch file write, not yet seen here.
@@ -2626,7 +2628,9 @@ class EngineRowRunner : public DaemonHtmlEngine::TestHooks {
       }
       engine_->OnAdminPurge(
           url, global, Now(),
-          [this](bool ok, const GoogleString&) { admin_ok_ = ok; });
+          [this](DaemonHtmlPurgeOutcome outcome, const GoogleString&) {
+              admin_ok_ = outcome != DaemonHtmlPurgeOutcome::kFailed;
+            });
     } else {
       ADD_FAILURE() << kRunnerError << "unknown step kind " << kind;
     }

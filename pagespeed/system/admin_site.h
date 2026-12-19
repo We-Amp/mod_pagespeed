@@ -336,16 +336,32 @@ class AdminSite {
 
   // Purges url, or the whole cache when url ends in '*', with the rights of
   // the whole server (the PURGE method, the global console).
+  //
+  // The JSON answer carries "success" with "message" or "error", and says
+  // what was done:
+  //   "rewrite": "cleared" or "failed" -- the purge-set write for this
+  //     module's cache;
+  //   "optimizer_cache": "cleared", "none_stored", "not_cleared" or
+  //     "failed" -- what the HTML cache engines on `cache_path` reported,
+  //     the strongest over all of them (DaemonHtmlPurgeOutcome);
+  //     "not_cleared" when there is none;
+  //   "cache_path": "this" when the URL's host is exactly the name of a
+  //     server context on `cache_path`, "other" when it is exactly the name
+  //     of one on another cache path of `system_caches`, and "unknown"
+  //     otherwise (an alias, a wildcard name, a default server, a host not
+  //     listed, a target with no host, or `system_caches` null when the
+  //     name is not on `cache_path`).
   void PurgeHandler(StringPiece url, SystemCachePath* cache_path,
-                    AsyncFetch* fetch) {
-    Purge(url, cache_path, fetch, true /* allow_eviction */);
+                    AsyncFetch* fetch, SystemCaches* system_caches = nullptr) {
+    Purge(url, cache_path, fetch, true /* allow_eviction */, system_caches);
   }
 
   // As PurgeHandler.  A purge from a per-vhost console passes
   // allow_eviction = false: its record may not evict another site's, which
   // would flush every site on the cache path.  Virtual for tests.
   virtual void Purge(StringPiece url, SystemCachePath* cache_path,
-                     AsyncFetch* fetch, bool allow_eviction);
+                     AsyncFetch* fetch, bool allow_eviction,
+                     SystemCaches* system_caches);
 
   // Return the daemon proxy handler (for the /v1/daemon/* endpoints).
   AdminDaemonHandler* daemon_handler() { return daemon_handler_.get(); }

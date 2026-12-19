@@ -185,6 +185,11 @@ class SystemCaches {
   void CollectCachePathCycloneFileStats(
       SystemCachePath* cache_path, std::vector<CycloneCacheFileStats>* out);
 
+  // Whether a cache path other than `cache_path` has a server context named
+  // `host` (SystemCachePath::HasServerContextNamed).
+  bool HasServerContextNamedOnAnotherPath(
+      StringPiece host, const SystemCachePath* cache_path) const;
+
   // For cases where the thread limit isn't known at construction time, call
   // set_thread_limit() before calling any other methods.
   void set_thread_limit(int thread_limit) { thread_limit_ = thread_limit; }
