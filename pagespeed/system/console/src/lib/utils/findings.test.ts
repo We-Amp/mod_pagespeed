@@ -37,6 +37,25 @@ describe("the shell's findings reads", () => {
     expect(asked).toEqual(["health"]);
   });
 
+  it("a retry reuses a recent body but asks again after a failure", async () => {
+    const asked: string[] = [];
+    const recent: Record<string, unknown> = {
+      "/stats_json": { data: { variables: { a: 1 } } },
+      "/v1/daemon/stats": { error: new ApiError(503, "busy") },
+    };
+    const api = {
+      recentReply: (path: string) => recent[path],
+      getStats: async () => (asked.push("stats"), { variables: {} }),
+      daemonHealth: async () => (asked.push("health"), { status: "ok" }),
+      daemonStats: async () => (asked.push("daemon-stats"), { cache: {} }),
+      getMessageGroups: async () => (asked.push("messages"), { groups: [] }),
+    };
+    const reads = sharedReads(api as never, 1000, false);
+    expect(await reads.getStats()).toEqual({ variables: { a: 1 } });
+    expect(await reads.daemonStats()).toEqual({ cache: {} });
+    expect(asked).toEqual(["daemon-stats"]);
+  });
+
   it("names the count beside Overview in words", () => {
     expect(findingsCountText(1)).toBe("1 finding needs action");
     expect(findingsCountText(2)).toBe("2 findings need action");

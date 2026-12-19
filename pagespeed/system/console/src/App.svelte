@@ -68,9 +68,9 @@
   // scope is tested then, as the findings seed above does.
   // A failed read (an optimizer restarting or busy as the console opens) is
   // tried again, twice, after a longer wait each time. A retry reuses only
-  // an answer from the last second, so it never gets the failure back.
-  const readHostList = (retriesLeft: number, nextDelayMs: number, maxAgeMs = FINDINGS_INTERVAL_MS) =>
-    sharedReads(api, maxAgeMs)
+  // a successful answer from the last second, never a failure.
+  const readHostList = (retriesLeft: number, nextDelayMs: number, retry = false) =>
+    sharedReads(api, retry ? 1000 : FINDINGS_INTERVAL_MS, !retry)
       .daemonStats()
       .then(
         (stats) => {
@@ -78,7 +78,7 @@
           lens.markListRead();
         },
         () => {
-          if (retriesLeft > 0) setTimeout(() => void readHostList(retriesLeft - 1, nextDelayMs * 3, 1000), nextDelayMs);
+          if (retriesLeft > 0) setTimeout(() => void readHostList(retriesLeft - 1, nextDelayMs * 3, true), nextDelayMs);
         },
       );
   void scope.configRead.then(() => {

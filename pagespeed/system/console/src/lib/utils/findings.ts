@@ -24,14 +24,16 @@ export function findingsCountText(n: number): string {
 /**
  * The Overview's reads as the shell makes them: a leaf answered within
  * `maxAgeMs` (by any page), with a body or an error, is reused, not asked
- * again.
+ * again. With `reuseErrors` false only a body is reused, so a retry after a
+ * failure always asks again.
  */
 export function sharedReads(
   api: Pick<AdminApiClient, "recentReply" | "getStats" | "daemonHealth" | "daemonStats" | "getMessageGroups">,
-  maxAgeMs: number): OverviewApi {
+  maxAgeMs: number,
+  reuseErrors = true): OverviewApi {
   const reuse = <T>(path: string, read: () => Promise<T>): Promise<T> => {
     const hit = api.recentReply<T>(path, maxAgeMs);
-    if (hit === undefined) return read();
+    if (hit === undefined || (!reuseErrors && "error" in hit)) return read();
     return "error" in hit ? Promise.reject(hit.error) : Promise.resolve(hit.data);
   };
   const groups = new URLSearchParams({ grouped: "1", window_s: String(MESSAGE_WINDOW_SECONDS) });
