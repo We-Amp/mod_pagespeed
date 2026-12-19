@@ -217,7 +217,7 @@
           aria-describedby={familyNote !== null ? `stat-group-note-${group.key}` : undefined}
           tabindex="0"
         >
-          <table class="data data-dense stat-table">
+          <table class="data data-dense stat-table" class:stat-table-delta={showDelta}>
             <colgroup>
               <col />
               <col class="value-col" />
@@ -298,10 +298,15 @@
     width: var(--ps-value-column-width);
   }
 
-  /* A phone keeps the room for the names; a value still fits in full. */
+  /* A phone keeps the room for the names; a value still fits in full. With
+     the change column shown too, both value columns narrow further, so the
+     name keeps a readable width. */
   @media (max-width: 640px) {
     .value-col {
       width: var(--ps-value-column-width-narrow);
+    }
+    .stat-table-delta .value-col {
+      width: var(--ps-value-column-width-compact);
     }
   }
 

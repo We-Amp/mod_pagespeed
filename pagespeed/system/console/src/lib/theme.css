@@ -171,9 +171,11 @@
   --ps-lens-width: 10rem;
   /* A search or filter box in a toolbar. */
   --ps-search-width: 16rem;
-  /* A table's value column (Statistics), on a desktop and on a phone. */
+  /* A table's value column (Statistics), on a desktop and on a phone; on a
+     phone next to a second value column, compact. */
   --ps-value-column-width: 10rem;
   --ps-value-column-width-narrow: 7.5rem;
+  --ps-value-column-width-compact: 6rem;
   --ps-control-gap: var(--ps-space-sm);
   --ps-control-group-gap: var(--ps-space-md);
   /* The narrowest a card in a grid gets (unless the window is narrower),

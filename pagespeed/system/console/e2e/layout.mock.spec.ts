@@ -600,6 +600,25 @@ test.describe("grouped tables on a phone", () => {
     expect(m.value, `first value ends at ${m.value}`).toBeLessThanOrEqual(390);
     expect(m.desc).not.toBe("");
   });
+
+  test("with the change column on, the name keeps a readable width and every figure fits its cell", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await mockAdmin(page, "pagespeed_global_admin", wholeServerReplies());
+    await openConsole(page, "pagespeed_global_admin", "#/statistics");
+    await pageReady(page);
+    await page.getByRole("checkbox", { name: "Change since opened" }).check();
+    const table = page.locator("main details.stat-group table").first();
+    await expect(table.locator("tbody td.delta-cell").first()).toBeVisible();
+    const m = await table.evaluate((t) => ({
+      name: t.querySelector("thead th")!.getBoundingClientRect().width,
+      table: t.getBoundingClientRect().width,
+      frame: t.closest(".table-frame")!.getBoundingClientRect().width,
+      clipped: [...t.querySelectorAll("tbody td.value-cell")].filter((c) => c.scrollWidth > c.clientWidth).length,
+    }));
+    expect(m.name, `name column ${m.name} of ${m.table}`).toBeGreaterThanOrEqual(130);
+    expect(m.table, `table ${m.table} wider than its frame ${m.frame}`).toBeLessThanOrEqual(m.frame + 1);
+    expect(m.clipped).toBe(0);
+  });
 });
 
 test.describe("the sidebar's rows", () => {
