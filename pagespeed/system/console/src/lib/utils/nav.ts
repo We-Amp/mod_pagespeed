@@ -16,7 +16,7 @@ export function navKeyHint(path: string, isGlobal = true): string | null {
 
 /**
  * Whether a sidebar entry is the current page: its own route, or a page
- * without an entry of its own that lives under it (Graphs under Statistics,
+ * without an entry of its own that lives under it (the HTML cache under Cache,
  * a URL's detail under URLs; under Overview on a per-vhost console, whose
  * sidebar has no URLs entry).
  */

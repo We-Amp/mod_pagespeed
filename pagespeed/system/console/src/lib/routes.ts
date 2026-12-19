@@ -12,6 +12,8 @@ export type NavGroup = "overview" | "module" | "optimizer" | "help";
 export interface Route {
   path: string;
   label: string;
+  /** The sidebar entry's test id suffix (`nav-<id>`), when it is not the path's own name. */
+  navId?: string;
   /** The page's own title when it differs from its sidebar label (the tab title and the h1). */
   title?: string;
   icon: string;
@@ -77,6 +79,14 @@ export const routes: Route[] = [
     component: () => import("../pages/Savings.svelte"),
   },
   {
+    path: "#/graphs",
+    label: "Graphs",
+    icon: "chart-line",
+    group: "overview",
+    hostAware: true,
+    component: () => import("../pages/Graphs.svelte"),
+  },
+  {
     path: "#/urls",
     label: "URLs",
     icon: "link",
@@ -118,16 +128,6 @@ export const routes: Route[] = [
     component: () => import("../pages/Statistics.svelte"),
   },
   {
-    path: "#/graphs",
-    label: "Graphs",
-    icon: "chart-line",
-    group: "module",
-    hidden: true,
-    parent: "#/statistics",
-    hostAware: true,
-    component: () => import("../pages/Graphs.svelte"),
-  },
-  {
     path: "#/histograms",
     label: "Histograms",
     icon: "chart-area",
@@ -137,9 +137,20 @@ export const routes: Route[] = [
   {
     path: "#/caches",
     label: "Caches",
+    navId: "cache",
     icon: "database",
     group: "module",
     component: () => import("../pages/Cache.svelte"),
+  },
+  // Reached from the Cache page, which the sidebar marks while it is open.
+  {
+    path: "#/html-cache",
+    label: "HTML cache (experimental)",
+    icon: "database",
+    group: "module",
+    hidden: true,
+    parent: "#/caches",
+    component: () => import("../pages/HtmlCache.svelte"),
   },
   {
     path: "#/configuration",

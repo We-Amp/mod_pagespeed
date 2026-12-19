@@ -22,7 +22,6 @@
   import { router } from "$lib/router.svelte";
   import EmptyState from "$lib/EmptyState.svelte";
   import LoadError from "$lib/LoadError.svelte";
-  import HtmlCachePanel from "$lib/HtmlCachePanel.svelte";
   import StatTile from "$lib/StatTile.svelte";
   import BytesTable from "$lib/BytesTable.svelte";
   import Tabs from "$lib/Tabs.svelte";
@@ -69,8 +68,7 @@
   // brings its section into view once the first answer has rendered, and
   // names its heading for the shell's focus move (data-page-focus).
   const section = optimizerSection(router.params.get("section"));
-  // The HTML cache report brings itself into view once it has rendered (HtmlCachePanel).
-  let scrollPending = section !== null && section !== "html-cache";
+  let scrollPending = section !== null;
   // Three views: the optimizer's health and load, its cache, and the work it
   // did, declined and failed at. section=health and section=load open Status
   // at that block; section=cache opens the cache and section=work the work.
@@ -597,7 +595,6 @@
   </section>
   {/if}
   </div>
-  <HtmlCachePanel />
   {/if}
 </div>
 

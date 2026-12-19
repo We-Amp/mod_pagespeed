@@ -67,7 +67,7 @@ function histograms(extra = 0, restarted = false) {
 }
 
 async function ready(page: Page) {
-  await expect(page.getByRole("heading", { level: 1, name: "Optimizer status" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "HTML cache (experimental)" })).toBeVisible();
   await expect(page.locator("main .loading")).toHaveCount(0);
 }
 
@@ -78,7 +78,7 @@ test("the card shows p50/p90/p99 per row, no samples where there are none, and t
     stats_json: stats(true),
     histograms: histograms(),
   });
-  await openConsole(page, "pagespeed_admin", "#/optimizer");
+  await openConsole(page, "pagespeed_admin", "#/html-cache");
   await ready(page);
   const card = page.getByTestId("html-cache-latency");
   await expect(card.getByRole("heading", { level: 3, name: "Serving latency" })).toBeVisible();
@@ -132,7 +132,7 @@ test("the last minutes come from two reads, and start over when the statistics d
   // The card reads the histograms every 60 s; the page clock is paused and driven by hand.
   await page.clock.install({ time: SINCE_MS + 3_600_000 });
   await page.clock.pauseAt(SINCE_MS + 3_600_000 + 1_000);
-  await openConsole(page, "pagespeed_admin", "#/optimizer");
+  await openConsole(page, "pagespeed_admin", "#/html-cache");
   await ready(page);
   const card = page.getByTestId("html-cache-latency");
   await card.getByRole("button", { name: "Last 5 minutes" }).click();
@@ -162,7 +162,7 @@ test("a module without the latency histograms shows no card and never reads them
     config: F.ok({ config: SERVE_CACHED, effective_config: SERVE_CACHED }),
     stats_json: stats(false),
   });
-  await openConsole(page, "pagespeed_admin", "#/optimizer");
+  await openConsole(page, "pagespeed_admin", "#/html-cache");
   await ready(page);
   await expect(page.getByTestId("html-cache-mode")).toBeVisible();
   await expect(page.getByTestId("html-cache-latency")).toHaveCount(0);
@@ -176,7 +176,7 @@ test("histograms that cannot be read show no card", async ({ page }) => {
     stats_json: stats(true),
     histograms: { status: 500, body: { error: "boom" } },
   });
-  await openConsole(page, "pagespeed_admin", "#/optimizer");
+  await openConsole(page, "pagespeed_admin", "#/html-cache");
   await ready(page);
   await expect(page.getByTestId("html-cache-mode")).toBeVisible();
   await expect(page.getByTestId("html-cache-latency")).toHaveCount(0);
@@ -190,7 +190,7 @@ test("a later read that fails keeps the last figures and says so", async ({ page
     histograms: (n) => (n === 0 ? histograms() : { status: 500, body: { error: "boom" } }),
   });
   await page.clock.install({ time: SINCE_MS + 3_600_000 });
-  await openConsole(page, "pagespeed_admin", "#/optimizer");
+  await openConsole(page, "pagespeed_admin", "#/html-cache");
   await ready(page);
   await expect(page.getByTestId("html-cache-latency-row-servedAgent").locator("td").first()).toHaveText("100");
   await expect(page.getByTestId("html-cache-latency-stale")).toHaveCount(0);

@@ -449,6 +449,7 @@
             <a
               class="nav-item"
               class:active
+              data-testid="nav-{route.navId ?? route.path.slice(2).replace(/\W+/g, '-')}"
               href={withLens(route.path, lensHost)}
               aria-current={active ? "page" : undefined}
               aria-describedby={off ? `nav-off-${route.path.slice(2).replace(/\W+/g, "-")}` : undefined}

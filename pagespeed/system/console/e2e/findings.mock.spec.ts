@@ -766,7 +766,7 @@ test.describe("The HTML cache breaker as a finding", () => {
     await expect(finding).toContainText("The HTML cache stopped serving stored pages for this host (tripped at 2026-09-21 14:13:20 UTC");
     await expect(finding).toContainText("by daemon_html_hit_forbidden_header).");
     await expect(finding.getByTestId("finding-fix")).toHaveText("Fix: Open the HTML cache report to see why. Re-arm after the cause is fixed.");
-    await expect(finding.getByRole("link", { name: "Details" })).toHaveAttribute("href", "#/optimizer?section=html-cache");
+    await expect(finding.getByRole("link", { name: "Details" })).toHaveAttribute("href", "#/html-cache");
     await expect(page.getByTestId("health-summary")).toContainText("Needs attention");
   });
 

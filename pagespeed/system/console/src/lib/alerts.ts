@@ -815,7 +815,7 @@ export const ALERT_RULES: readonly AlertRule[] = [
     severity: "warning",
     kind: "state",
     degraded: true,
-    link: "#/optimizer?section=html-cache",
+    link: "#/html-cache",
     doc: DOCS.htmlCacheBreaker,
     check: (cur) => (cur.breaker === undefined || cur.breaker === "armed" ? false : cur.breaker === null ? undefined : true),
     message: (cur) =>
@@ -830,7 +830,7 @@ export const ALERT_RULES: readonly AlertRule[] = [
     label: "HTML cache could not serve",
     severity: "info",
     kind: "state",
-    link: "#/optimizer?section=html-cache",
+    link: "#/html-cache",
     check: (cur) => {
       const now = num(cur.module, "daemon_html_serve_unavailable");
       const atOpen = cur.serveUnavailableAtOpen;

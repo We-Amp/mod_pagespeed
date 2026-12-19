@@ -1137,7 +1137,7 @@ describe("the HTML cache breaker findings", () => {
     expect(r.message(snap({ breaker: view }), null, [])).toBe(
       `The HTML cache stopped serving stored pages for this host (tripped at 2026-09-21 14:13:20 UTC by daemon_html_hit_forbidden_header).`,
     );
-    expect(r.link).toBe("#/optimizer?section=html-cache");
+    expect(r.link).toBe("#/html-cache");
     expect(r.doc).toBe("https://modpagespeed.com/docs/html-cache/#the-breaker");
   });
 

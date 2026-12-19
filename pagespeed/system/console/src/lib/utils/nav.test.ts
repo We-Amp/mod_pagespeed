@@ -11,12 +11,12 @@ const labels = (group: NavGroup, isGlobal: boolean) =>
 describe("the sidebar", () => {
   it("lists the primary pages by group, plus Help and diagnostics and About", () => {
     // Logs holds the module's messages too, so it sits with the pages every reader starts from.
-    expect(labels("overview", true)).toEqual(["Overview", "Savings", "URLs", "Logs"]);
+    expect(labels("overview", true)).toEqual(["Overview", "Savings", "Graphs", "URLs", "Logs"]);
     expect(labels("module", true)).toEqual(["Statistics", "Histograms", "Caches", "Configuration", "Rule packs"]);
     expect(labels("optimizer", true)).toEqual(["Status"]);
     expect(labels("optimizer", false)).toEqual(["Status"]);
     expect(labels("help", true)).toEqual(["Help and diagnostics", "About"]);
-    expect(labels("overview", false)).toEqual(["Overview", "Savings", "Logs"]);
+    expect(labels("overview", false)).toEqual(["Overview", "Savings", "Graphs", "Logs"]);
   });
 
   it("every hidden page names a visible parent", () => {
@@ -35,7 +35,7 @@ describe("isNavActive", () => {
     expect(isNavActive(entry("#/overview"), "#/urls/detail", routes, false)).toBe(true);
     expect(isNavActive(entry("#/urls"), "#/urls/detail", routes, false)).toBe(false);
     // A page with one parent keeps it on both consoles.
-    expect(isNavActive(entry("#/statistics"), "#/graphs", routes, false)).toBe(true);
+    expect(isNavActive(entry("#/caches"), "#/html-cache", routes, false)).toBe(true);
   });
 
   it("a per-vhost parent is an entry that console's sidebar shows", () => {
@@ -93,9 +93,11 @@ describe("isNavActive", () => {
     expect(isNavActive(byPath("#/histograms"), "#/statistics", routes)).toBe(false);
   });
 
-  it("a hidden page marks its parent: Graphs marks Statistics", () => {
-    expect(isNavActive(byPath("#/statistics"), "#/graphs", routes)).toBe(true);
-    expect(isNavActive(byPath("#/histograms"), "#/graphs", routes)).toBe(false);
+  it("a hidden page marks its parent: the HTML cache marks Cache; Graphs marks itself", () => {
+    expect(isNavActive(byPath("#/caches"), "#/html-cache", routes)).toBe(true);
+    expect(isNavActive(byPath("#/optimizer"), "#/html-cache", routes)).toBe(false);
+    expect(isNavActive(byPath("#/statistics"), "#/graphs", routes)).toBe(false);
+    expect(isNavActive(byPath("#/graphs"), "#/graphs", routes)).toBe(true);
   });
 
   it("an unknown path marks nothing", () => {

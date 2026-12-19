@@ -191,7 +191,7 @@ test.describe("Polling", () => {
     await expect.poll(() => mock.calls("stats_json")).toBeGreaterThanOrEqual(before + 1);
   });
 
-  test("the HTML cache panel reads every 15 s, its latency card every 60 s", async ({ page }) => {
+  test("the HTML cache page reads every 15 s, its latency card every 60 s", async ({ page }) => {
     const config = "Version: 15: on\n\nOptions\n  DaemonHtmlCache (dhc)   serve-cached-html\n";
     const base = F.STATS_VHOST.body as { variables: Record<string, number> };
     await page.clock.install();
@@ -201,7 +201,7 @@ test.describe("Polling", () => {
       stats_json: F.ok({ ...base, variables: { ...base.variables, daemon_html_stored: 4, daemon_html_latency_since_ms: Date.now() - 3_600_000 } }),
       histograms: F.ok({ histograms: [] }),
     });
-    await openConsole(page, "pagespeed_admin", "#/optimizer");
+    await openConsole(page, "pagespeed_admin", "#/html-cache");
     await expect(page.getByTestId("html-cache-mode")).toBeVisible();
     await settle(page);
     const breaker = mock.calls("html_cache_breaker");

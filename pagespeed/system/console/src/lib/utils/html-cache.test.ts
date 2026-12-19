@@ -728,8 +728,8 @@ describe("htmlCacheGaps", () => {
   });
 });
 
-describe("HtmlCachePanel gap list", () => {
-  const panel = readFileSync(new URL("../HtmlCachePanel.svelte", import.meta.url), "utf8");
+describe("HTML cache page gap list", () => {
+  const panel = readFileSync(new URL("../../pages/HtmlCache.svelte", import.meta.url), "utf8");
 
   it("lists the blocking pieces under the heading, each with its fix", () => {
     expect(HTML_CACHE_TEXT.gapsHeading).toBe("Serving is off because");

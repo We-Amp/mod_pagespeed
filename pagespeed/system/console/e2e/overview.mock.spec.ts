@@ -42,8 +42,9 @@ test.describe("Overview", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
     await expect(page.locator(".nav-item").first()).toHaveText("Overview");
     await expect(page.locator(".nav-item").nth(1)).toHaveText("Savings");
-    await expect(page.locator(".nav-item").nth(2)).toHaveText("Logs");
-    await expect(page.locator(".nav-item").nth(3)).toHaveText("Statistics");
+    await expect(page.locator(".nav-item").nth(2)).toHaveText("Graphs");
+    await expect(page.locator(".nav-item").nth(3)).toHaveText("Logs");
+    await expect(page.locator(".nav-item").nth(4)).toHaveText("Statistics");
     expect(errors).toEqual([]);
   });
 
@@ -1166,17 +1167,17 @@ test("a console marked public says what it is in one line under the tiles, links
   const intro = page.getByTestId("public-intro");
   await expect(intro.getByTestId("public-intro-links")).toHaveText(
     "Public console of a live web server. Figures are real. Most restart from zero when the web server restarts. " +
-      "Start with Savings or Optimizer status. What this console shows",
+      "Start with Savings or Cache. What this console shows",
   );
   await expect(intro).not.toContainText("purging");
   // The verdict comes first: the line sits under the tiles.
   const verdictBox = (await page.getByTestId("health-strip").boundingBox())!;
   const introBox = (await intro.boundingBox())!;
   expect(introBox.y).toBeGreaterThan(verdictBox.y + verdictBox.height);
-  // No statistics log configured: no Graphs link. An optimizer answers: Optimizer status.
+  // No statistics log configured: no Graphs link. An optimizer answers: Cache.
   await expect(intro.getByRole("link", { name: "Savings" })).toHaveAttribute("href", "#/savings");
   await expect(intro.getByRole("link", { name: "Graphs" })).toHaveCount(0);
-  await expect(intro.getByRole("link", { name: "Optimizer status" })).toHaveAttribute("href", "#/optimizer");
+  await expect(intro.getByRole("link", { name: "Cache" })).toHaveAttribute("href", "#/caches");
   // The sentences that say what the module and the optimizer are live on About.
   await expect(intro.getByRole("link", { name: "What this console shows" })).toHaveAttribute("href", "#/about");
   await intro.getByTestId("public-intro-hide").click();

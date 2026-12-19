@@ -61,13 +61,13 @@ test.describe("Console shell", () => {
     await openConsole(page, "pagespeed_admin");
     const nav = page.getByRole("navigation", { name: "Console pages" });
     // Logs holds the module's messages too: it is not filed under the optimizer.
-    await expect(nav.getByRole("list").first().getByRole("link")).toHaveText(["Overview", "Savings", "Logs"]);
+    await expect(nav.getByRole("list").first().getByRole("link")).toHaveText(["Overview", "Savings", "Graphs", "Logs"]);
     await expect(nav.getByRole("list", { name: "Module" }).getByRole("link")).toHaveText([
       "Statistics", "Histograms", "Caches", "Configuration", "Rule packs",
     ]);
     await expect(nav.getByRole("list", { name: "Optimizer" }).getByRole("link")).toHaveText(["Status"]);
     await expect(nav.getByRole("list", { name: "Help" }).getByRole("link")).toHaveText(["Help and diagnostics", "About"]);
-    await expect(page.locator(".nav-item")).toHaveCount(11);
+    await expect(page.locator(".nav-item")).toHaveCount(12);
   });
 
   test("the whole-server console's navigation gains the URLs page", async ({ page }) => {
@@ -77,9 +77,9 @@ test.describe("Console shell", () => {
     });
     await openConsole(page, "pagespeed_global_admin");
     const nav = page.getByRole("navigation", { name: "Console pages" });
-    await expect(nav.getByRole("list").first().getByRole("link")).toHaveText(["Overview", "Savings", "URLs", "Logs"]);
+    await expect(nav.getByRole("list").first().getByRole("link")).toHaveText(["Overview", "Savings", "Graphs", "URLs", "Logs"]);
     await expect(nav.getByRole("list", { name: "Optimizer" }).getByRole("link")).toHaveText(["Status"]);
-    await expect(page.locator(".nav-item")).toHaveCount(12);
+    await expect(page.locator(".nav-item")).toHaveCount(13);
   });
 
   test("Rule packs is a native console page, not a link to the server-rendered page", async ({ page }) => {
@@ -180,18 +180,25 @@ test.describe("Console shell", () => {
     await expect(page.locator(".nav-item[aria-keyshortcuts]")).toHaveCount(0);
   });
 
-  test("Graphs is a view of Statistics: the sidebar marks Statistics, and the views switch", async ({ page }) => {
+  test("Graphs has its own sidebar entry; the HTML cache has none and marks Cache", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/graphs");
     await expect(page.getByRole("heading", { level: 1, name: "Graphs" })).toBeVisible();
-    await expect(page.getByRole("link", { name: "Statistics", exact: true })).toHaveAttribute("aria-current", "page");
+    await expect(page.getByTestId("nav-graphs")).toHaveAttribute("aria-current", "page");
     await expect(page.locator('.nav-item[aria-current="page"]')).toHaveCount(1);
+    await expect(page.getByTestId("nav-html-cache")).toHaveCount(0);
+    // The views still switch, as a cross-link between the two pages.
     const views = page.getByRole("navigation", { name: "Statistics views" });
     await views.getByRole("link", { name: "Table" }).click();
     await expect(page).toHaveURL(/#\/statistics$/);
     await expect(page.getByRole("heading", { level: 1, name: "Statistics" })).toBeVisible();
     await views.getByRole("link", { name: "Graphs" }).click();
     await expect(page).toHaveURL(/#\/graphs$/);
+    await page.evaluate(() => {
+      location.hash = "#/html-cache";
+    });
+    await expect(page.getByTestId("nav-cache")).toHaveAttribute("aria-current", "page");
+    await expect(page.locator('.nav-item[aria-current="page"]')).toHaveCount(1);
   });
 
   test("phone: the drawer lists the same pages, without the shortcut hints", async ({ page }) => {
@@ -199,7 +206,7 @@ test.describe("Console shell", () => {
     await mockAdmin(page, "pagespeed_global_admin", { ...F.allReplies(), config: F.CONFIG_GLOBAL });
     await openConsole(page, "pagespeed_global_admin", "#/overview");
     await page.getByRole("button", { name: "Toggle menu" }).click();
-    await expect(page.locator(".nav-item")).toHaveCount(12);
+    await expect(page.locator(".nav-item")).toHaveCount(13);
     await expect(page.locator(".nav-key").first()).toBeHidden();
   });
 

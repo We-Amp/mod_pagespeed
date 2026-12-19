@@ -31,11 +31,11 @@ export interface IntroLink {
   what: string;
 }
 
-/** The pages the card points to: Savings always; Graphs with a statistics log; Optimizer status with an optimizer configured. */
+/** The pages the card points to: Savings always; Graphs with a statistics log; Cache with an optimizer configured. */
 export function introLinks(facts: IntroFacts, optimizerConfigured: boolean): IntroLink[] {
   const links: IntroLink[] = [{ href: "#/savings", label: "Savings", what: "what optimization saved" }];
   if (facts.statisticsLogging) links.push({ href: "#/graphs", label: "Graphs", what: "the recent hours" });
-  if (optimizerConfigured) links.push({ href: "#/optimizer", label: "Optimizer status", what: "what the optimizer holds" });
+  if (optimizerConfigured) links.push({ href: "#/caches", label: "Cache", what: "what the cache answered" });
   return links;
 }
 

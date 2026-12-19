@@ -4,17 +4,17 @@
 -->
 
 <script lang="ts">
-  // The HTML cache panel, from the module's own counters (html-cache.ts holds
-  // the arithmetic and the wording). A read that fails shows nothing here: the
-  // statistics page reports that on its own. The mode is read from the
+  // The HTML cache page, from the module's own counters (html-cache.ts holds
+  // the arithmetic and the wording). It is reached from the Cache page, which
+  // the sidebar marks while it is open. The mode is read from the
   // configuration once; until that read succeeds it is inferred, and a failed
   // read is tried again only after a growing wait, not on every poll.
-  import { tick } from "svelte";
   import { usePolling } from "$lib/api/polling.svelte";
-  import { router } from "$lib/router.svelte";
-  import { optimizerSection } from "$lib/utils/optimizer-status";
-  import { markProgrammaticFocus } from "$lib/utils/programmatic-focus";
+  import { routes } from "$lib/router.svelte";
   import { useConsole } from "$lib/api/context";
+  import PageHeader from "$lib/PageHeader.svelte";
+  import RefreshNotice from "$lib/RefreshNotice.svelte";
+  import LoadError from "$lib/LoadError.svelte";
   import { formatCount } from "$lib/utils/format";
   import { DOCS } from "$lib/data/product-facts-console";
   import {
@@ -50,27 +50,21 @@
   let previousServeUnavailable: number | null = null;
   // The same for daemon_html_serve_cached_html_unavailable (library below 1.15).
   let previousVariantsOnly: number | null = null;
-  // A link to this report (section=html-cache, the breaker finding's link):
-  // the report renders after its own first answer, later than the page's
-  // other sections, so it brings itself into view and takes the focus then.
-  const focusSection = optimizerSection(router.params.get("section")) === "html-cache";
-  let focusPending = focusSection;
-  async function focusWhenRendered(): Promise<void> {
-    for (let i = 0; i < 3 && poll.loading; i++) await tick();
-    await tick();
-    const heading = document.getElementById("optimizer-html-cache-heading");
-    if (heading === null) return;
-    focusPending = false;
-    document.getElementById("optimizer-html-cache")?.scrollIntoView({ block: "start" });
-    heading.setAttribute("tabindex", "-1");
-    markProgrammaticFocus(heading);
-    heading.focus({ preventScroll: true });
-  }
+  // The way back: the page the sidebar marks while this one is open.
+  const parent = routes.find((r) => r.path === "#/caches");
+  let updatedAt = $state<number | null>(null);
   const poll = usePolling(async () => {
     const result = await sample();
-    if (focusPending) void focusWhenRendered();
+    updatedAt = Date.now();
     return result;
   }, 15_000);
+  function toggleAutoRefresh() {
+    if (poll.autoRefresh) {
+      poll.stop();
+    } else {
+      poll.start();
+    }
+  }
   async function sample() {
     if (mode === null && Date.now() >= configRetryAt) {
       const config = await api.getConfig().then((c) => c, () => null);
@@ -190,9 +184,30 @@
   {/if}
 {/snippet}
 
+<div class="page">
+  <PageHeader
+    title={text.heading}
+    subtitle={text.subtitle}
+    {updatedAt}
+    refresh={{
+      autoRefresh: poll.autoRefresh,
+      intervalMs: 15_000,
+      onToggle: toggleAutoRefresh,
+      onRefresh: () => poll.refresh(),
+    }}
+  >
+    {#snippet toolbar()}
+      {#if parent}<a href={parent.path} data-testid="html-cache-back">Back to {parent.label}</a>{/if}
+    {/snippet}
+  </PageHeader>
+  <RefreshNotice error={poll.error} {updatedAt} nextAt={poll.nextAt} />
+{#if poll.loading && !view}
+  <p class="loading">Loading the HTML cache's counters…</p>
+{:else if !view && poll.error}
+  <LoadError error={poll.error} noun="the HTML cache's counters" onretry={() => poll.refresh()} />
+{/if}
 {#if view}
-  <section class="daemon-section" id="optimizer-html-cache" aria-labelledby="optimizer-html-cache-heading">
-    <h2 id="optimizer-html-cache-heading" class="section-title" data-page-focus={focusSection ? "" : undefined}>{text.heading}</h2>
+  <div class="daemon-section" id="html-cache-report">
     {#if view.state === "off"}
       <p class="note" data-testid="html-cache-off">{text.off}</p>
     {:else if view.state === "waiting"}
@@ -387,8 +402,9 @@
     {#if latencySince !== undefined}
       <HtmlCacheLatencyCard sinceMs={latencySince} />
     {/if}
-  </section>
+  </div>
 {/if}
+</div>
 
 <style>
   /* The report's lists and tables sit inside the section like the page's

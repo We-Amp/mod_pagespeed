@@ -26,7 +26,7 @@ describe("the public intro", () => {
   });
   it("offers only the pages that have something to show", () => {
     expect(introLinks({ statisticsLogging: false }, false).map((l) => l.label)).toEqual(["Savings"]);
-    expect(introLinks({ statisticsLogging: true }, true).map((l) => l.label)).toEqual(["Savings", "Graphs", "Optimizer status"]);
+    expect(introLinks({ statisticsLogging: true }, true).map((l) => l.label)).toEqual(["Savings", "Graphs", "Cache"]);
   });
   it("remembers a hidden card per console, and survives a storage that throws", () => {
     const s = memory();

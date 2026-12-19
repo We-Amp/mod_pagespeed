@@ -62,7 +62,15 @@ describe("ShortcutReader", () => {
     for (const letter of Object.keys(GO_KEYS)) {
       expect(SHORTCUT_HELP.some((h) => h.keys === `g ${letter}`)).toBe(true);
     }
-    expect(Object.keys(GO_KEYS).sort()).toEqual(["a", "c", "d", "g", "h", "l", "m", "o", "p", "s", "u", "v"]);
+    expect(Object.keys(GO_KEYS).sort()).toEqual(["a", "c", "d", "g", "h", "l", "m", "o", "p", "s", "t", "u", "v"]);
+  });
+
+  it("g then t goes to the HTML cache page; g then g to Graphs", () => {
+    const r = new ShortcutReader();
+    r.read(key("g"), 0);
+    expect(r.read(key("t"), 100)).toEqual({ kind: "go", path: "#/html-cache" });
+    r.read(key("g"), 1000);
+    expect(r.read(key("g"), 1100)).toEqual({ kind: "go", path: "#/graphs" });
   });
 
   it("g then p goes to Rule packs", () => {

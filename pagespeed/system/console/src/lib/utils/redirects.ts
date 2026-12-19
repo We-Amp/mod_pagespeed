@@ -25,6 +25,13 @@ export const REDIRECTS: Readonly<Record<string, string>> = {
  */
 export function redirectTarget(hash: string): string | null {
   const { path, params } = parseHash(hash);
+  // The HTML cache report was a section of Optimizer status; it is a page now.
+  if (path === "#/optimizer" && params.get("section") === "html-cache") {
+    const rest = new URLSearchParams(params);
+    rest.delete("section");
+    const query = rest.toString();
+    return query === "" ? "#/html-cache" : `#/html-cache?${query}`;
+  }
   if (!Object.prototype.hasOwnProperty.call(REDIRECTS, path)) return null;
   const target = parseHash(REDIRECTS[path]);
   const merged = new URLSearchParams(params);
