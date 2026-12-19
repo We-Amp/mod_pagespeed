@@ -2,8 +2,7 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 import { describe, expect, it } from "vitest";
-import { formatSignedBytes } from "./format";
-import { SPLIT_MIN_COVERAGE, serveSavingsView, splitCells, unsplitText } from "./serve-savings";
+import { SPLIT_MIN_COVERAGE, serveSavingsView } from "./serve-savings";
 
 // Fixture-only numbers: a text-heavy mix with one class that grew.
 const css = {
@@ -76,7 +75,6 @@ describe("the savings split", () => {
     const split = serveSavingsView({ css: grown })!.total!.split!;
     expect(split.encodingSaved).toBe(-12);
     expect(split.encodingSaved + split.rewriteSaved + split.unsplit).toBe(10);
-    expect(splitCells(split).encoding).toBe("−12.0 B");
   });
 
   it("adds an unsplit remainder so the three parts equal the headline at 95% coverage", () => {
@@ -95,18 +93,13 @@ describe("the savings split", () => {
     expect(split.rewriteSaved).toBe(22000);
     expect(split.unsplit).toBe(3000); // (100000 - 40000) - 35000 - 22000
     expect(split.encodingSaved + split.rewriteSaved + split.unsplit).toBe(view.total!.saved);
-    // The footer cells carry the same three parts, so they add up to "Saved".
-    const cells = splitCells(split);
-    expect(cells.unsplit).toBe(formatSignedBytes(3000));
-    expect(cells.encoding).toBe(formatSignedBytes(35000));
-    expect(cells.rewrite).toBe(formatSignedBytes(22000));
     // A class with no split at all counts wholly as unsplit in the total.
     const mixed = serveSavingsView({ css: partial, js: { hits: 1, original_bytes: 1000, optimized_bytes: 400 } })!;
     const mt = mixed.total!;
     expect(mt.split!.encodingSaved + mt.split!.rewriteSaved + mt.split!.unsplit).toBe(mt.saved);
   });
 
-  it("never shows a negative unattributed remainder", () => {
+  it("keeps a negative remainder as a number, and the excess beside it", () => {
     // The serves outside the split came out 29 B larger than their originals
     // (small scripts, as on a live server), so the raw remainder is -29 B.
     const skew = (extra: number) => ({
@@ -119,27 +112,12 @@ describe("the savings split", () => {
     expect(split.unsplit).toBe(-29);
     expect(split.encodingSaved + split.rewriteSaved + split.unsplit).toBe(60000);
     expect(split.unsplitOver).toBe(0);
-    expect(unsplitText(split)).toBe("0 B");
-    expect(splitCells(split).unsplit).toBe("0 B");
-    // Beyond 1% of the original bytes the deficit is said in words, still never negative.
+    // Beyond 1% of the original bytes the deficit is kept apart as the excess.
     const big = serveSavingsView({
       css: { ...skew(0), split: { original_bytes: 95000, compressed_original_bytes: 60000, optimized_bytes: 33000 } },
     })!.total!.split!;
     expect(big.unsplit).toBe(-2000);
     expect(big.unsplitOver).toBe(2000);
-    expect(unsplitText(big)).toBe("0 B (the rest came out 1.95 KB larger)");
-    expect(unsplitText(big)).not.toContain("−");
-  });
-
-  it("table cells are a dash unless the row's split is available; an all-zero row is not measured", () => {
-    const zero = { ...css, split: { original_bytes: 0, compressed_original_bytes: 0, optimized_bytes: 0 } };
-    const view = serveSavingsView({ css: zero, js })!;
-    const rows = Object.fromEntries(view.served.map((r) => [r.key, r]));
-    expect(splitCells(rows.css.split)).toEqual({ encoding: "—", rewrite: "—", unsplit: "—" });
-    expect(splitCells(rows.js.split).encoding).not.toBe("—");
-    expect(splitCells(null)).toEqual({ encoding: "—", rewrite: "—", unsplit: "—" });
-    const low = { ...css, split: { original_bytes: 50000, compressed_original_bytes: 30000, optimized_bytes: 20000 } };
-    expect(splitCells(serveSavingsView({ css: low })!.served[0].split).encoding).toBe("—");
   });
 
   it("flags the markup note only when the HTML class is a negative contributor", () => {

@@ -45,7 +45,7 @@
   import { formatBytes, formatCount, formatDuration } from "$lib/utils/format";
   import { foldStatus, optimizerSection, sampleStatus, statusView, type StatusSample } from "$lib/utils/optimizer-status";
   import { SAVINGS_QUALIFIER, serveSavingsView } from "$lib/utils/serve-savings";
-  import { optimizerTable } from "$lib/utils/savings-cards";
+  import { optimizerTable, optimizerTotalLine } from "$lib/utils/savings-cards";
   import { sinceLabel, sinceSentence } from "$lib/utils/since";
   import { TERMS } from "$lib/data/terms";
   import { hostSavingsView } from "$lib/utils/host-savings";
@@ -127,6 +127,9 @@
   );
   let savings = $derived(serveSavingsView(view.stats?.serve_savings));
   let health = $derived(healthWord(view.health?.status, view.health?.ready));
+  let healthTone = $derived<"ok" | "warning" | "error" | undefined>(
+    health === null ? undefined : health === "Failing" ? "error" : view.health?.ready === false ? "warning" : "ok",
+  );
   let sandbox = $derived(sandboxText(view.health?.browser_sandbox));
   let syscallFilter = $derived(syscallFilterText(view.health?.syscall_filter));
   let notifications = $derived(notificationsLine(view.stats));
@@ -134,6 +137,7 @@
   let formats = $derived(formatsLine(work.formats));
   let imageJobs = $derived(imageJobRows(view.stats));
   let optTable = $derived(optimizerTable(savings));
+  let totalLine = $derived(optimizerTotalLine(savings, optTable));
   // The settings-format check, the one the module's own messages depend on.
   let settingsCheck = $derived.by(() => {
     const found = checks.find(([name]) => name === "shared_config_version");
@@ -141,9 +145,10 @@
   });
   // Every figure counted over time on this page counts since the optimizer
   // started; its cards say so and mark it (data-window).
+  let optimizerSince = $derived(updatedAt === null ? null : sinceLabel(view.stats?.started_at_ms, updatedAt));
   let optimizerWindow = $derived.by(() => {
-    if (updatedAt === null) return null;
-    const sentence = sinceSentence(sinceLabel(view.stats?.started_at_ms, updatedAt), "optimizer", updatedAt);
+    if (updatedAt === null || optimizerSince === null) return null;
+    const sentence = sinceSentence(optimizerSince, "optimizer", updatedAt);
     return { sentence, mark: sentence.charAt(0).toLowerCase() + sentence.slice(1) };
   });
 
@@ -193,15 +198,16 @@
   {#if activeTab === "status"}
   {#if !poll.loading && view.health}
     <div class="stat-tiles optimizer-tiles" data-testid="optimizer-tiles">
-      <StatTile testid="tile-optimizer-health" label="Optimizer health" value={health ?? "Unknown"} />
+      <StatTile testid="tile-optimizer-health" label="Optimizer health" value={health ?? "Unknown"} tone={healthTone} live />
       {#if settingsCheck !== null}
         <StatTile
           testid="tile-settings-format"
           label="Settings format"
-          value={settingsCheck.pass === true ? "Same as the module" : settingsCheck.pass === false ? "Not the module's" : settingsCheck.text}
+          value={settingsCheck.pass === true ? "No difference seen" : settingsCheck.pass === false ? "Not the module's" : settingsCheck.text}
         >
           {#if settingsCheck.pass === false && settingsCheck.text !== "Fail"}
-            <p class="stat-tile-context">{settingsCheck.text}</p>
+            <!-- The value already says it failed: the optimizer's own words follow, without "Fail:". -->
+            <p class="stat-tile-context">{settingsCheck.text.replace(/^Fail: /, "")}</p>
           {/if}
         </StatTile>
       {/if}
@@ -364,7 +370,7 @@
       {/if}
       {#if work.byType.length > 0}
         <h3 class="card-title" id="work-done-heading">Work done</h3>
-        <p class="note">Optimized copies the optimizer wrote to its cache since it started. Time spent covers every request of that type, including those that wrote nothing. Waiting in the queue is not included.</p>
+        <p class="note">Optimized copies the optimizer wrote to its cache since it started. Time spent covers the requests of that type it handled to the end, whether they wrote a copy or not; requests that ended early and warm-ups are not in it. Waiting in the queue is not included.</p>
         <!-- A table that may scroll sideways is a named region that takes keyboard focus (WCAG 2.1.1). -->
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
         <div class="table-frame" role="region" aria-label="Work done" tabindex="0" data-window={optimizerWindow?.mark} data-source="optimizer">
@@ -401,7 +407,7 @@
         >
           <h3 class="card-title" id="work-image-jobs-heading">Optimizer: time per image job</h3>
           {#if optimizerWindow}<p class="note">{optimizerWindow.sentence}</p>{/if}
-          <p class="note">As the optimizer reports them. It serves these figures, not the buckets, so no distribution is drawn.</p>
+          <p class="note">As the optimizer reports them. A percentile is the upper end of its bucket: exact up to 100 ms, at most 10% high above that.</p>
           <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
           <div class="table-frame" role="region" aria-label="Time per image job" tabindex="0">
             <table class="data-inline" data-testid="work-image-jobs-table" aria-labelledby="work-image-jobs-heading">
@@ -510,7 +516,9 @@
           <p class="muted" data-testid="serve-savings-absent">This optimizer version does not report what its cache saved.</p>
         {:else}
           {#if optTable !== null}
-            <BytesTable table={optTable} testid="serve-savings-table" name={TERMS.countedByOptimizer} />
+            {#if totalLine}<p class="note" data-testid="serve-savings-total">{totalLine}</p>{/if}
+            <BytesTable table={optTable} testid="serve-savings-table" name={TERMS.countedByOptimizer} warming={optimizerSince?.warming ?? false} />
+            <p class="note">Bars are not on one scale: each is 100% of its own original.</p>
             {#if optTable.coverage}
               <p class="note" data-testid="serve-savings-coverage">{optTable.coverage}</p>
             {/if}

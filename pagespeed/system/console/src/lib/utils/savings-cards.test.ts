@@ -8,12 +8,15 @@ import {
   BYTES_PART,
   filesAnswered,
   FILES_UNTYPED_SERVES_NOTE,
+  optimizerTable,
   optimizerTableOf,
+  optimizerTotalLine,
   REQUEST_CLASSES,
   requestClasses,
   savedByCacheTable,
   shareOf,
 } from "./savings-cards";
+import { formatBytes, formatSignedBytes } from "./format";
 import { serveSavingsView } from "./serve-savings";
 
 const sum = (parts: ReadonlyArray<{ bytes: number }>) => parts.reduce((s, p) => s + p.bytes, 0);
@@ -113,6 +116,31 @@ describe("optimizerTable", () => {
   it("is null before the optimizer served anything", () => {
     expect(optimizerTableOf({ css: { hits: 0, original_bytes: 0, optimized_bytes: 0 } })).toBeNull();
     expect(optimizerTableOf(undefined)).toBeNull();
+  });
+
+  it("says the whole saving in words, and the split of the bytes it covers, never as parts of the whole", () => {
+    const line = (b: unknown) => {
+      const view = serveSavingsView(b);
+      return optimizerTotalLine(view, optimizerTable(view));
+    };
+    const whole = serveSavingsView(block)!.total!;
+    const full = optimizerTableOf(block)!;
+    expect(line(block)).toBe(
+      `Saved ${formatSignedBytes(whole.saved)} of ${formatBytes(whole.original)} in total: ` +
+        `${formatSignedBytes(full.optimization)} by optimization, ${formatSignedBytes(full.compression)} by compression.`,
+    );
+    // Partial coverage: the whole figure first; the split only of the bytes the rows hold.
+    const partial = { ...block, css: { ...block.css, split: split(7_150_000, 1_250_000, 1_205_000) } };
+    const all = serveSavingsView(partial)!.total!;
+    const rows = optimizerTableOf(partial)!;
+    expect(rows.total.saved).toBeLessThan(all.saved);
+    expect(line(partial)).toBe(
+      `Saved ${formatSignedBytes(all.saved)} of ${formatBytes(all.original)} in total. ` +
+        `Of the ${formatBytes(rows.total.original)} with a known split, ${formatSignedBytes(rows.optimization)} by optimization, ` +
+        `${formatSignedBytes(rows.compression)} by compression; the rows below cover those bytes.`,
+    );
+    expect(line({ css: { hits: 3, original_bytes: 1000, optimized_bytes: 400 } })).toBe(`Saved ${formatBytes(600)} of ${formatBytes(1000)} in total.`);
+    expect(optimizerTotalLine(null, null)).toBeNull();
   });
 
   it("draws sent as an outline, optimization solid and compression hatched", () => {

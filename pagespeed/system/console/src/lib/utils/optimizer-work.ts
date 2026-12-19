@@ -163,8 +163,8 @@ export interface ImageJobRow {
 }
 
 const JOB_KINDS: ReadonlyArray<{ key: ImageJobRow["key"]; label: string }> = [
-  { key: "decoded", label: "Jobs that decoded the image (all its variants)" },
-  { key: "skipped", label: "Jobs that ended before decoding (already done, unsupported type, or unreadable source)" },
+  { key: "decoded", label: "Jobs that reached the decode step (all the image's variants)" },
+  { key: "skipped", label: "Jobs that ended before decoding (for example already done, unsupported type, or unreadable source)" },
 ];
 
 /**

@@ -170,10 +170,10 @@ describe("imageJobRows", () => {
       },
     });
     expect(rows).toEqual([
-      { key: "decoded", label: "Jobs that decoded the image (all its variants)", jobs: 200, mean: 450, p50: 420, p90: 1_300, max: 2_400 },
+      { key: "decoded", label: "Jobs that reached the decode step (all the image's variants)", jobs: 200, mean: 450, p50: 420, p90: 1_300, max: 2_400 },
       {
         key: "skipped",
-        label: "Jobs that ended before decoding (already done, unsupported type, or unreadable source)",
+        label: "Jobs that ended before decoding (for example already done, unsupported type, or unreadable source)",
         jobs: 9,
         mean: 5,
         p50: 3,

@@ -19,6 +19,8 @@
     href,
     link,
     linkTestid,
+    tone,
+    live = false,
     children,
   }: {
     testid: string;
@@ -32,6 +34,10 @@
     href?: string;
     link?: string;
     linkTestid?: string;
+    /** A state's level: a dot before the value carries it in colour, the value in words. */
+    tone?: "ok" | "warning" | "error";
+    /** The value is a state that can change: a change is announced (role="status"). */
+    live?: boolean;
     children?: Snippet;
   } = $props();
 </script>
@@ -49,8 +55,9 @@
     data-testid={lead ? "overview-lead-figure" : `${testid}-value`}
     data-ratio={ratio === null ? undefined : (ratio.percent ?? "")}
     data-base={ratio?.base}
+    role={live ? "status" : undefined}
   >
-    {value}
+    {#if tone}<span class="status-dot status-dot-{tone}" aria-hidden="true"></span>{/if}{value}
   </p>
   {@render children?.()}
   {#if href !== undefined && link !== undefined}

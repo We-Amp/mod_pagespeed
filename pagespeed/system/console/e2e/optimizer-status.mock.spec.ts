@@ -616,7 +616,7 @@ test("Work says what the optimizer did, declined and failed at, one table each",
   // Time per image job: jobs, average, median, 90th percentile, longest; under 100 jobs the 90th percentile is a dash.
   await expect(page.getByTestId("work-image-jobs-decoded").getByRole("cell")).toHaveText(["31", "587 ms", "420 ms", "—", "2.4 s"]);
   await expect(page.getByTestId("work-image-jobs-skipped").getByRole("rowheader")).toHaveText(
-    "Jobs that ended before decoding (already done, unsupported type, or unreadable source)",
+    "Jobs that ended before decoding (for example already done, unsupported type, or unreadable source)",
   );
   await expect(page.getByTestId("work-declined").getByRole("row", { name: /purged meanwhile/ })).toContainText("3");
   await expect(page.getByTestId("work-trouble").getByRole("row", { name: /failed after every retry/ })).toContainText("10");
@@ -720,7 +720,7 @@ test("three plain tiles lead Status, and every figure counted over time states t
   await ready(page);
   const tiles = page.getByTestId("optimizer-tiles");
   await expect(tiles.locator(".stat-tile-label")).toHaveText(["Optimizer health", "Settings format", "Work queued or running"]);
-  await expect(page.getByTestId("tile-settings-format-value")).toHaveText("Same as the module");
+  await expect(page.getByTestId("tile-settings-format-value")).toHaveText("No difference seen");
   // Nothing else on the page holds their detail: no tile is a link.
   await expect(tiles.getByRole("link")).toHaveCount(0);
   await expect(page.getByRole("row", { name: /Module and optimizer use the same settings format/ })).toContainText("Pass");
@@ -747,6 +747,8 @@ test("a settings format the module does not share says so, with the optimizer's 
   const tile = page.getByTestId("tile-settings-format");
   await expect(tile.locator(".stat-tile-value")).toHaveText("Not the module's");
   await expect(tile).toContainText("Align the versions");
+  // The value says it failed; the optimizer's words follow without a second "Fail".
+  await expect(tile.locator(".stat-tile-context")).toHaveText(detail);
   await expect(page.getByRole("row", { name: /same settings format/ })).toContainText(`Fail: ${detail}`);
 });
 
@@ -774,4 +776,38 @@ test("a busy optimizer says so, and a field it does not report hides its row", a
   const declined = page.getByTestId("work-declined");
   await expect(declined.getByRole("row", { name: /purged meanwhile/ })).toBeVisible();
   await expect(declined.getByRole("row", { name: /Fetched answers not shared/ })).toHaveCount(0);
+});
+
+test("a failing optimizer's health tile is marked as an error and announced", async ({ page }) => {
+  const health = F.HEALTH_OK.body as Record<string, unknown>;
+  await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), "v1/daemon/health": { status: 200, body: { ...health, status: "degraded" } } });
+  await openConsole(page, "pagespeed_admin", "#/optimizer");
+  await ready(page);
+  const value = page.getByTestId("tile-optimizer-health-value");
+  await expect(value).toHaveText("Failing");
+  await expect(value).toHaveAttribute("role", "status");
+  await expect(value.locator(".status-dot-error")).toHaveCount(1);
+});
+
+test("with a split under partial coverage, the savings card says the whole total and the split of the bytes it covers", async ({ page }) => {
+  const stats = F.DAEMON_STATS.body as Record<string, unknown>;
+  const split = (original: number, compressed: number, optimized: number) => ({
+    original_bytes: original,
+    compressed_original_bytes: compressed,
+    optimized_bytes: optimized,
+  });
+  const serve_savings = {
+    // 9,500,000 of the CSS bytes carry the split; images carry none.
+    css: { hits: 40, original_bytes: 10_000_000, optimized_bytes: 2_000_000, split: split(9_500_000, 2_200_000, 1_900_000) },
+    image: { hits: 10, original_bytes: 900_000, optimized_bytes: 260_000 },
+  };
+  await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), "v1/daemon/stats": F.ok({ ...stats, serve_savings }) });
+  await openConsole(page, "pagespeed_admin", "#/optimizer?section=cache");
+  await ready(page);
+  const card = page.getByTestId("serve-savings-card");
+  await expect(card.getByTestId("serve-savings-total")).toHaveText(
+    "Saved 8.24 MB of 10.4 MB in total. Of the 9.06 MB with a known split, 293 KB by optimization, 6.96 MB by compression; the rows below cover those bytes.",
+  );
+  await expect(card.getByTestId("serve-savings-coverage")).toHaveText("Split known for 87% of these bytes.");
+  await expect(card).toContainText("Bars are not on one scale");
 });

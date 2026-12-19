@@ -19,7 +19,7 @@
  */
 import { num } from "$lib/alerts";
 import { figure, smallerByText, type DeliveredFamily } from "./delivered";
-import { formatShare } from "./format";
+import { formatBytes, formatShare, formatSignedBytes } from "./format";
 import { inPlaceCounts } from "./savings";
 import { serveSavingsView, type ServeSavingsView } from "./serve-savings";
 
@@ -154,6 +154,21 @@ export function optimizerTable(view: ServeSavingsView | null): OptimizerTable | 
     optimization: compressed - sent,
     compression: covered - compressed,
   };
+}
+
+/**
+ * The optimizer's whole saving in words, and its split where there is one:
+ * the table's rows can hold only the bytes with a known split, so its Total
+ * row is not always the whole figure. Under partial coverage the split is
+ * said of those bytes only, never as parts of the whole.
+ */
+export function optimizerTotalLine(view: ServeSavingsView | null, table: OptimizerTable | null): string | null {
+  if (view === null || view.total === null || table === null) return null;
+  const whole = `Saved ${formatSignedBytes(view.total.saved)} of ${formatBytes(view.total.original)} in total`;
+  if (!table.split || table.optimization === null || table.compression === null) return `${whole}.`;
+  const parts = `${formatSignedBytes(table.optimization)} by optimization, ${formatSignedBytes(table.compression)} by compression`;
+  if (table.coverage === null) return `${whole}: ${parts}.`;
+  return `${whole}. Of the ${formatBytes(table.total.original)} with a known split, ${parts}; the rows below cover those bytes.`;
 }
 
 /** optimizerTable straight from the optimizer's serve_savings block. */
