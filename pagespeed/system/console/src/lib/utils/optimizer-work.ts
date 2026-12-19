@@ -133,18 +133,52 @@ export function workView(stats: DaemonStatsResponse | null | undefined): WorkVie
   return { byType, formats, declined: rows(stats, DECLINED), trouble: rows(stats, TROUBLE) };
 }
 
+/** Below this many jobs a 90th percentile says little: the table shows a dash. */
+export const P90_MIN_JOBS = 100;
+
+export interface ImageJobRow {
+  key: "decoded" | "skipped";
+  label: string;
+  jobs: number;
+  /** Milliseconds; null when not reported (the mean is sum / count). */
+  mean: number | null;
+  p50: number | null;
+  /** Null when not reported or under P90_MIN_JOBS jobs. */
+  p90: number | null;
+  max: number | null;
+}
+
+const JOB_KINDS: ReadonlyArray<{ key: ImageJobRow["key"]; label: string }> = [
+  { key: "decoded", label: "Jobs that decoded the image (all its variants)" },
+  { key: "skipped", label: "Jobs that ended before decoding (already done, unsupported type, or unreadable source)" },
+];
+
 /**
- * "Image jobs that decoded the image took 120 ms at the median and 480 ms at
- * the 90th percentile." A job is one image notification or warm-up, from the
- * start of its handling to its end; null when not reported or no job ran.
+ * The time per image job, as the optimizer reports it: per kind the job
+ * count, the mean (its sum over its count), the median, the 90th percentile
+ * and the longest, in milliseconds. A job is one image notification or
+ * warm-up, from the start of its handling to its end; waiting in the queue
+ * is not part of it. A kind with no job, or not reported, has no row.
  */
-export function imageJobLine(stats: DaemonStatsResponse | null | undefined): string | null {
-  const decoded = at(stats, "image_jobs", "duration_ms", "decoded");
-  const count = counterValue(at(decoded, "count"));
-  const p50 = counterValue(at(decoded, "p50"));
-  const p90 = counterValue(at(decoded, "p90"));
-  if (count === null || count === 0 || p50 === null || p90 === null) return null;
-  return `Image jobs that decoded the image took ${formatJobMs(p50)} at the median and ${formatJobMs(p90)} at the 90th percentile.`;
+export function imageJobRows(stats: DaemonStatsResponse | null | undefined): ImageJobRow[] {
+  const out: ImageJobRow[] = [];
+  for (const { key, label } of JOB_KINDS) {
+    const summary = at(stats, "image_jobs", "duration_ms", key);
+    const jobs = counterValue(at(summary, "count"));
+    if (jobs === null || jobs === 0) continue;
+    const sum = counterValue(at(summary, "sum"));
+    const p90 = counterValue(at(summary, "p90"));
+    out.push({
+      key,
+      label,
+      jobs,
+      mean: sum === null ? null : sum / jobs,
+      p50: counterValue(at(summary, "p50")),
+      p90: jobs < P90_MIN_JOBS ? null : p90,
+      max: counterValue(at(summary, "max")),
+    });
+  }
+  return out;
 }
 
 /** "Images written as WebP 40, AVIF 12, JPEG 5, PNG 2." or null when no format is reported. */

@@ -36,7 +36,8 @@ import {
   formatMicros,
   formatsLine,
   healthWord,
-  imageJobLine,
+  imageJobRows,
+  P90_MIN_JOBS,
   notificationsLine,
   sandboxText,
   syscallFilterText,
@@ -131,15 +132,40 @@ describe("notificationsLine", () => {
   });
 });
 
-describe("imageJobLine", () => {
-  it("median and 90th percentile of the jobs that decoded the image", () => {
-    expect(imageJobLine({ image_jobs: { duration_ms: { decoded: { count: 31, p50: 420, p90: 1300 } } } })).toBe(
-      "Image jobs that decoded the image took 420 ms at the median and 1.3 s at the 90th percentile.",
-    );
+describe("imageJobRows", () => {
+  it("a row per kind with its jobs, mean, median, 90th percentile and longest", () => {
+    const rows = imageJobRows({
+      image_jobs: {
+        duration_ms: {
+          decoded: { count: 200, sum: 90_000, max: 2_400, p50: 420, p90: 1_300, p99: 2_000 },
+          skipped: { count: 9, sum: 45, max: 12, p50: 3, p90: 9, p99: 12 },
+        },
+      },
+    });
+    expect(rows).toEqual([
+      { key: "decoded", label: "Jobs that decoded the image (all its variants)", jobs: 200, mean: 450, p50: 420, p90: 1_300, max: 2_400 },
+      {
+        key: "skipped",
+        label: "Jobs that ended before decoding (already done, unsupported type, or unreadable source)",
+        jobs: 9,
+        mean: 5,
+        p50: 3,
+        // Under 100 jobs: no 90th percentile.
+        p90: null,
+        max: 12,
+      },
+    ]);
   });
-  it("absent with no job or no summary", () => {
-    expect(imageJobLine({ image_jobs: { duration_ms: { decoded: { count: 0, p50: 0, p90: 0 } } } })).toBeNull();
-    expect(imageJobLine(live)).toBeNull();
+  it("the 90th percentile from 100 jobs, a dash below", () => {
+    const at = (count: number) => imageJobRows({ image_jobs: { duration_ms: { decoded: { count, p90: 800 } } } })[0].p90;
+    expect(at(P90_MIN_JOBS - 1)).toBeNull();
+    expect(at(P90_MIN_JOBS)).toBe(800);
+  });
+  it("no mean without a sum; no row with no job or no summary", () => {
+    expect(imageJobRows({ image_jobs: { duration_ms: { decoded: { count: 3, p50: 5 } } } })[0].mean).toBeNull();
+    expect(imageJobRows({ image_jobs: { duration_ms: { decoded: { count: 0, sum: 0 } } } })).toEqual([]);
+    expect(imageJobRows(live)).toEqual([]);
+    expect(imageJobRows(null)).toEqual([]);
   });
 });
 

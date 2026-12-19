@@ -321,7 +321,7 @@ export function optimizerUnavailableNote(error: Error | null): { title: string; 
 const CHECK_LABELS: Record<string, string> = {
   cache_configured: "Cache directory configured",
   cache_open: "Cache open",
-  shared_config_version: "Module and optimizer versions match",
+  shared_config_version: "Module and optimizer use the same settings format",
 };
 
 /**

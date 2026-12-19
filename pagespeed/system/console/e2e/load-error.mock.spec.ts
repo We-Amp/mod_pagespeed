@@ -146,7 +146,7 @@ const CASES: Case[] = [
     title: "Could not load the optimizer's health.",
     cause: SERVER,
     raw: "HTTP 500: boom",
-    loaded: (page) => page.locator("#optimizer-health .info-grid").first(),
+    loaded: (page) => page.getByTestId("optimizer-facts"),
   },
   {
     name: "Optimizer status, statistics",
@@ -158,7 +158,7 @@ const CASES: Case[] = [
     title: "Could not load the optimizer's statistics.",
     cause: SERVER,
     raw: "HTTP 500: boom",
-    loaded: (page) => page.locator("#optimizer-load .info-grid").first(),
+    loaded: (page) => page.getByTestId("optimizer-load"),
   },
   {
     name: "Overview, module card",

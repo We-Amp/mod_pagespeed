@@ -23,6 +23,8 @@
   import EmptyState from "$lib/EmptyState.svelte";
   import LoadError from "$lib/LoadError.svelte";
   import HtmlCachePanel from "$lib/HtmlCachePanel.svelte";
+  import StatTile from "$lib/StatTile.svelte";
+  import BytesTable from "$lib/BytesTable.svelte";
   import Tabs from "$lib/Tabs.svelte";
   import PageHeader from "$lib/PageHeader.svelte";
   import RefreshNotice from "$lib/RefreshNotice.svelte";
@@ -40,19 +42,20 @@
     optimizerAbsence,
     optimizerAbsenceText,
   } from "$lib/utils/daemon";
-  import { formatBytes, formatCount, formatDuration, formatPercent, formatSignedBytes } from "$lib/utils/format";
+  import { formatBytes, formatCount, formatDuration } from "$lib/utils/format";
   import { foldStatus, optimizerSection, sampleStatus, statusView, type StatusSample } from "$lib/utils/optimizer-status";
-  import { SAVINGS_QUALIFIER, serveSavingsView, splitCells } from "$lib/utils/serve-savings";
-  import SavingsSplitLine from "$lib/SavingsSplitLine.svelte";
-  import { SPLIT_TEXT } from "$lib/data/split-text";
-  import { COLUMNS, TERMS } from "$lib/data/terms";
+  import { SAVINGS_QUALIFIER, serveSavingsView } from "$lib/utils/serve-savings";
+  import { optimizerTable } from "$lib/utils/savings-cards";
+  import { sinceLabel, sinceSentence } from "$lib/utils/since";
+  import { TERMS } from "$lib/data/terms";
   import { hostSavingsView } from "$lib/utils/host-savings";
   import { detailHref, displayUrl, entryKey } from "$lib/utils/urls-api";
   import {
+    formatJobMs,
     formatMicros,
     formatsLine,
     healthWord,
-    imageJobLine,
+    imageJobRows,
     notificationsLine,
     NOTIFICATIONS_HINT,
     sandboxText,
@@ -116,12 +119,6 @@
   let absence = $derived(view.allUnavailable ? optimizerAbsence(view.healthError, view.statsError) : null);
   let absenceText = $derived(absence === null ? null : optimizerAbsenceText(absence));
 
-  // The dot repeats the status word in colour: ok, anything else, or none.
-  let statusTone = $derived.by((): "ok" | "warning" | null => {
-    const status = view.health?.status;
-    if (!status) return null;
-    return status === "ok" ? "ok" : "warning";
-  });
   let checks = $derived(objectEntries(view.health?.checks));
   let browser = $derived(view.health?.browser);
   // Most time remaining first — the entries the operator is waiting on.
@@ -135,7 +132,20 @@
   let notifications = $derived(notificationsLine(view.stats));
   let work = $derived(workView(view.stats));
   let formats = $derived(formatsLine(work.formats));
-  let imageJobs = $derived(imageJobLine(view.stats));
+  let imageJobs = $derived(imageJobRows(view.stats));
+  let optTable = $derived(optimizerTable(savings));
+  // The settings-format check, the one the module's own messages depend on.
+  let settingsCheck = $derived.by(() => {
+    const found = checks.find(([name]) => name === "shared_config_version");
+    return found === undefined ? null : checkResult(found[1]);
+  });
+  // Every figure counted over time on this page counts since the optimizer
+  // started; its cards say so and mark it (data-window).
+  let optimizerWindow = $derived.by(() => {
+    if (updatedAt === null) return null;
+    const sentence = sinceSentence(sinceLabel(view.stats?.started_at_ms, updatedAt), "optimizer", updatedAt);
+    return { sentence, mark: sentence.charAt(0).toLowerCase() + sentence.slice(1) };
+  });
 
   function toggleAutoRefresh() {
     if (poll.autoRefresh) {
@@ -181,52 +191,59 @@
   />
   <div class="daemon-sections" role="tabpanel" id="optimizer-panel" aria-labelledby="optimizer-tab-{activeTab}" tabindex="0">
   {#if activeTab === "status"}
+  {#if !poll.loading && view.health}
+    <div class="stat-tiles optimizer-tiles" data-testid="optimizer-tiles">
+      <StatTile testid="tile-optimizer-health" label="Optimizer health" value={health ?? "Unknown"} />
+      {#if settingsCheck !== null}
+        <StatTile
+          testid="tile-settings-format"
+          label="Settings format"
+          value={settingsCheck.pass === true ? "Same as the module" : settingsCheck.pass === false ? "Not the module's" : settingsCheck.text}
+        >
+          {#if settingsCheck.pass === false && settingsCheck.text !== "Fail"}
+            <p class="stat-tile-context">{settingsCheck.text}</p>
+          {/if}
+        </StatTile>
+      {/if}
+      <StatTile testid="tile-requests-in-progress" label="Requests in progress" value={fieldValue(view.health.inflight)} />
+    </div>
+  {/if}
   <section class="daemon-section" id="optimizer-health" aria-labelledby="optimizer-health-heading">
     <h2 class="section-title" id="optimizer-health-heading" data-page-focus={section === "health" ? "" : undefined}>Health</h2>
     {#if poll.loading}
       <p class="loading">Loading the optimizer's health…</p>
     {:else if view.health}
       <div class="card status-card">
-        <div class="status-row">
-          <span class="status-word" role="status"><span
-              class="status-dot"
-              class:status-dot-ok={statusTone === "ok"}
-              class:status-dot-warning={statusTone === "warning"}
-              aria-hidden="true"
-            ></span>{health ?? "Unknown"}</span>
-        </div>
-        <div class="info-grid">
-          <div class="info-item">
-            <span class="info-label metric-label">Version</span>
-            <span class="info-value metric-value mono-value">{view.health.version ? (view.health.version.startsWith("v") ? view.health.version : `v${view.health.version}`) : "—"}</span>
-          </div>
-          <div class="info-item">
-            <span class="info-label metric-label">Uptime</span>
-            <span class="info-value metric-value num">{formatDuration(view.health.uptime_seconds)}</span>
-          </div>
-          <div class="info-item">
-            <span class="info-label metric-label">Requests in progress</span>
-            <span class="info-value metric-value num">{fieldValue(view.health.inflight)}</span>
-          </div>
-          {#if browser}
-            <div class="info-item" data-testid="browser-analysis-state">
-              <span class="info-label metric-label">Browser analysis</span>
-              <span class="info-value metric-value">{onOffText(browser.enabled)}</span>
-            </div>
-          {/if}
-          {#if sandbox !== null}
-            <div class="info-item" data-testid="browser-sandbox-state">
-              <span class="info-label metric-label">Browser sandbox</span>
-              <span class="info-value metric-value">{sandbox}</span>
-            </div>
-          {/if}
-          {#if syscallFilter !== null}
-            <div class="info-item" data-testid="syscall-filter-state">
-              <span class="info-label metric-label">System call filter</span>
-              <span class="info-value metric-value">{syscallFilter}</span>
-            </div>
-          {/if}
-        </div>
+        <table class="data-inline" data-testid="optimizer-facts" aria-labelledby="optimizer-health-heading">
+          <tbody>
+            <tr>
+              <th scope="row">Version</th>
+              <td class="mono-value">{view.health.version ? (view.health.version.startsWith("v") ? view.health.version : `v${view.health.version}`) : "—"}</td>
+            </tr>
+            <tr>
+              <th scope="row">Uptime</th>
+              <td class="num">{formatDuration(view.health.uptime_seconds)}</td>
+            </tr>
+            {#if browser}
+              <tr data-testid="browser-analysis-state">
+                <th scope="row">Browser analysis</th>
+                <td>{onOffText(browser.enabled)}</td>
+              </tr>
+            {/if}
+            {#if sandbox !== null}
+              <tr data-testid="browser-sandbox-state">
+                <th scope="row">Browser sandbox</th>
+                <td>{sandbox}</td>
+              </tr>
+            {/if}
+            {#if syscallFilter !== null}
+              <tr data-testid="syscall-filter-state">
+                <th scope="row">System call filter</th>
+                <td>{syscallFilter}</td>
+              </tr>
+            {/if}
+          </tbody>
+        </table>
       </div>
 
       {#if checks.length > 0}
@@ -262,28 +279,30 @@
       {/if}
 
       {#if browser?.enabled}
-        <h3 class="card-title">Browser analysis</h3>
-        <div class="info-grid card">
-          {#if browser.enabled}
-            {#if browser.chrome_running !== undefined}
-              <div class="info-item">
-                <span class="info-label metric-label">Browser running</span>
-                <span class="info-value metric-value num">{fieldValue(browser.chrome_running)}</span>
-              </div>
-            {/if}
-            {#if browser.chrome_consecutive_failures !== undefined}
-              <div class="info-item">
-                <span class="info-label metric-label">Consecutive failures</span>
-                <span class="info-value metric-value num">{fieldValue(browser.chrome_consecutive_failures)}</span>
-              </div>
-            {/if}
-            {#if typeof browser.chrome_restart_delay_ms === "number" && browser.chrome_restart_delay_ms > 0}
-              <div class="info-item">
-                <span class="info-label metric-label">Restart delay</span>
-                <span class="info-value metric-value num">{fieldValue(browser.chrome_restart_delay_ms)} ms</span>
-              </div>
-            {/if}
-          {/if}
+        <h3 class="card-title" id="optimizer-browser-heading">Browser analysis</h3>
+        <div class="card">
+          <table class="data-inline" aria-labelledby="optimizer-browser-heading">
+            <tbody>
+              {#if browser.chrome_running !== undefined}
+                <tr>
+                  <th scope="row">Browser running</th>
+                  <td class="num">{fieldValue(browser.chrome_running)}</td>
+                </tr>
+              {/if}
+              {#if browser.chrome_consecutive_failures !== undefined}
+                <tr>
+                  <th scope="row">Consecutive failures</th>
+                  <td class="num">{fieldValue(browser.chrome_consecutive_failures)}</td>
+                </tr>
+              {/if}
+              {#if typeof browser.chrome_restart_delay_ms === "number" && browser.chrome_restart_delay_ms > 0}
+                <tr>
+                  <th scope="row">Restart delay</th>
+                  <td class="num">{fieldValue(browser.chrome_restart_delay_ms)} ms</td>
+                </tr>
+              {/if}
+            </tbody>
+          </table>
         </div>
       {/if}
     {:else if view.healthError && !view.allUnavailable}
@@ -300,19 +319,19 @@
     {#if poll.loading}
       <p class="loading">Loading the optimizer's load…</p>
     {:else if view.stats}
-      <div class="info-grid card">
-        <div class="info-item">
-          <span class="info-label metric-label">Worker threads</span>
-          <span class="info-value metric-value num">
-            {fieldValue(view.stats.thread_pool?.inflight)} of {fieldValue(view.stats.thread_pool?.size)} busy
-          </span>
-        </div>
-        <div class="info-item">
-          <span class="info-label metric-label">Connections</span>
-          <span class="info-value metric-value num">
-            {fieldValue(view.stats.connections?.active)} of {fieldValue(view.stats.connections?.max)}
-          </span>
-        </div>
+      <div class="card">
+        <table class="data-inline" data-testid="optimizer-load" aria-labelledby="optimizer-load-heading">
+          <tbody>
+            <tr>
+              <th scope="row">Worker threads</th>
+              <td class="num">{fieldValue(view.stats.thread_pool?.inflight)} of {fieldValue(view.stats.thread_pool?.size)} busy</td>
+            </tr>
+            <tr>
+              <th scope="row">Connections</th>
+              <td class="num">{fieldValue(view.stats.connections?.active)} of {fieldValue(view.stats.connections?.max)}</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
       {#if notifications !== null}
         <p class="notifications-line" data-testid="notifications-line">{notifications}</p>
@@ -343,10 +362,10 @@
       {/if}
       {#if work.byType.length > 0}
         <h3 class="card-title" id="work-done-heading">Work done</h3>
-        <p class="note">Optimized copies the optimizer wrote to its cache since it started. Time spent covers every request of that type, including those that wrote nothing.</p>
+        <p class="note">Optimized copies the optimizer wrote to its cache since it started. Time spent covers every request of that type, including those that wrote nothing. Waiting in the queue is not included.</p>
         <!-- A table that may scroll sideways is a named region that takes keyboard focus (WCAG 2.1.1). -->
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <div class="table-frame" role="region" aria-label="Work done" tabindex="0">
+        <div class="table-frame" role="region" aria-label="Work done" tabindex="0" data-window={optimizerWindow?.mark} data-source="optimizer">
           <table class="data" data-testid="work-done" aria-labelledby="work-done-heading">
             <thead>
               <tr>
@@ -369,9 +388,47 @@
         {#if formats !== null}
           <p class="note" data-testid="work-formats">{formats}</p>
         {/if}
-        {#if imageJobs !== null}
-          <p class="note" data-testid="work-image-jobs">{imageJobs}</p>
-        {/if}
+      {/if}
+      {#if imageJobs.length > 0}
+        <section
+          class="card reads-across-container job-card"
+          data-testid="work-image-jobs"
+          data-window={optimizerWindow?.mark}
+          data-source="optimizer"
+          aria-labelledby="work-image-jobs-heading"
+        >
+          <h3 class="card-title" id="work-image-jobs-heading">Optimizer: time per image job</h3>
+          {#if optimizerWindow}<p class="note">{optimizerWindow.sentence}</p>{/if}
+          <p class="note">As the optimizer reports them. It serves these figures, not the buckets, so no distribution is drawn.</p>
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+          <div class="table-frame" role="region" aria-label="Time per image job" tabindex="0">
+            <table class="data-inline" data-testid="work-image-jobs-table" aria-labelledby="work-image-jobs-heading">
+              <thead>
+                <tr>
+                  <th scope="col">Job</th>
+                  <th scope="col" class="num">Jobs</th>
+                  <th scope="col" class="num">Average</th>
+                  <th scope="col" class="num">Median</th>
+                  <th scope="col" class="num">90th percentile</th>
+                  <th scope="col" class="num">Longest</th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each imageJobs as row (row.key)}
+                  <tr data-testid="work-image-jobs-{row.key}">
+                    <th scope="row" class="wrap-cell">{row.label}</th>
+                    <td class="value-cell">{formatCount(row.jobs)}</td>
+                    <td class="value-cell">{row.mean === null ? "—" : formatJobMs(row.mean)}</td>
+                    <td class="value-cell">{row.p50 === null ? "—" : formatJobMs(row.p50)}</td>
+                    <td class="value-cell">{row.p90 === null ? "—" : formatJobMs(row.p90)}</td>
+                    <td class="value-cell">{row.max === null ? "—" : formatJobMs(row.max)}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+          <p class="note">One job makes every variant of one image. Waiting in the queue is not included. The 90th percentile is shown from 100 jobs.</p>
+        </section>
       {/if}
       {#each [
         { id: "declined", title: "Declined, and why", meaning: "Work the optimizer chose not to keep or not to use. A decline is a decision, not a fault.", rows: work.declined },
@@ -381,7 +438,7 @@
           <h3 class="card-title" id="work-{table.id}-heading">{table.title}</h3>
           <p class="note">{table.meaning}</p>
           <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-          <div class="table-frame" role="region" aria-label={table.title} tabindex="0">
+          <div class="table-frame" role="region" aria-label={table.title} tabindex="0" data-window={optimizerWindow?.mark} data-source="optimizer">
             <table class="data" data-testid="work-{table.id}" aria-labelledby="work-{table.id}-heading">
               <thead>
                 <tr>
@@ -419,113 +476,68 @@
     {#if poll.loading}
       <p class="loading">Loading the statistics of the optimizer's cache…</p>
     {:else if view.stats}
-      <div class="info-grid card">
-        <div class="info-item">
-          <span class="info-label metric-label">Cache entries</span>
-          <span class="info-value metric-value num">{fieldValue(view.stats.cache?.entries)}</span>
-        </div>
-        <div class="info-item">
-          <span class="info-label metric-label">Cache size</span>
-          <span class="info-value metric-value num">{formatBytes(view.stats.cache?.size_bytes)}</span>
-        </div>
+      <div class="card">
+        <table class="data-inline" data-testid="optimizer-cache-size" aria-labelledby="optimizer-cache-heading">
+          <tbody>
+            <tr>
+              <th scope="row">Cache entries</th>
+              <td class="num">{fieldValue(view.stats.cache?.entries)}</td>
+            </tr>
+            <tr>
+              <th scope="row">Cache size</th>
+              <td class="num">{formatBytes(view.stats.cache?.size_bytes)}</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
 
-      <h3 class="card-title" id="serve-savings-heading">{TERMS.countedByOptimizer}</h3>
-      <p class="note" data-testid="serve-savings-source">
-        The optimizer's own tally. The module adds to it each time it serves an
-        optimized response from the optimizer's cache. {SAVINGS_QUALIFIER}
-      </p>
-      {#if savings === null}
-        <p class="muted" data-testid="serve-savings-absent">This optimizer version does not report what its cache saved.</p>
-      {:else}
-        {#if savings.served.length > 0}
-          <!-- A table that may scroll sideways is a named region that takes keyboard focus (WCAG 2.1.1). -->
-          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-          <div class="table-frame" role="region" aria-label={TERMS.countedByOptimizer} tabindex="0">
-            <table class="data" data-testid="serve-savings-table" aria-labelledby="serve-savings-heading">
+      <section
+        class="card reads-across-container savings-card"
+        data-testid="serve-savings-card"
+        data-window={optimizerWindow?.mark}
+        data-source="optimizer"
+        aria-labelledby="serve-savings-heading"
+      >
+        <h3 class="card-title" id="serve-savings-heading">{TERMS.countedByOptimizer}</h3>
+        {#if optimizerWindow}<p class="note" data-testid="serve-savings-window">{optimizerWindow.sentence}</p>{/if}
+        <p class="note" data-testid="serve-savings-source">
+          The optimizer's own tally. The module adds to it each time it serves an
+          optimized response from the optimizer's cache. {SAVINGS_QUALIFIER}
+        </p>
+        {#if savings === null}
+          <p class="muted" data-testid="serve-savings-absent">This optimizer version does not report what its cache saved.</p>
+        {:else}
+          {#if optTable !== null}
+            <BytesTable table={optTable} testid="serve-savings-table" name={TERMS.countedByOptimizer} />
+            {#if optTable.coverage}
+              <p class="note" data-testid="serve-savings-coverage">{optTable.coverage}</p>
+            {/if}
+            <p class="note" data-testid="serve-savings-basis">
+              Original is the file as the origin has it, uncompressed, so compression counts as saving.
+            </p>
+          {:else}
+            <p class="muted" data-testid="serve-savings-none">
+              No optimized responses have been served from the optimizer's cache yet.
+            </p>
+          {/if}
+          {#if savings.notServed.length > 0}
+            <p class="note" data-testid="serve-savings-not-served">Not served from the optimizer's cache on this server so far: {savings.notServed.join(", ")}.</p>
+          {/if}
+          <details class="raw" data-testid="serve-savings-raw">
+            <summary>Raw counters</summary>
+            <table class="data-raw">
               <thead>
-                <tr>
-                  <th scope="col">Content</th>
-                  <th scope="col" class="num">{COLUMNS.responses}</th>
-                  <th scope="col" class="num">{COLUMNS.original}</th>
-                  <th scope="col" class="num">{COLUMNS.sent}</th>
-                  <th scope="col" class="num">{COLUMNS.saved}</th>
-                  {#if savings.total?.split?.available}
-                    <th scope="col" class="num">{SPLIT_TEXT.encodingLabel}</th>
-                    <th scope="col" class="num">{SPLIT_TEXT.rewriteLabel}</th>
-                    {#if savings.total.split.coverage < 1}
-                      <th scope="col" class="num">{SPLIT_TEXT.unsplitLabel}</th>
-                    {/if}
-                  {/if}
-                </tr>
+                <tr><th scope="col">Counter</th><th scope="col">Value</th></tr>
               </thead>
               <tbody>
-                {#each savings.served as row (row.key)}
-                  <tr>
-                    <th scope="row" class="name-cell type-cell">{row.label}</th>
-                    <td class="value-cell">{formatCount(row.hits)}</td>
-                    <td class="value-cell">{formatBytes(row.original)}</td>
-                    <td class="value-cell">{formatBytes(row.served)}</td>
-                    <td class="value-cell">{formatSignedBytes(row.saved)}{row.percent !== null ? ` (${formatPercent(row.percent)})` : ""}</td>
-                    {#if savings.total?.split?.available}
-                      {@const cells = splitCells(row.split)}
-                      <td class="value-cell">{cells.encoding}</td>
-                      <td class="value-cell">{cells.rewrite}</td>
-                      {#if savings.total.split.coverage < 1}
-                        <td class="value-cell">{cells.unsplit}</td>
-                      {/if}
-                    {/if}
-                  </tr>
+                {#each counterRows(view.stats.serve_savings, "serve_savings") as row (row.name)}
+                  <tr><td>{row.name}</td><td>{row.value}</td></tr>
                 {/each}
               </tbody>
-              {#if savings.total}
-                {@const totalHits = savings.served.reduce((acc, row) => acc + row.hits, 0)}
-                {@const totalServed = savings.served.reduce((acc, row) => acc + row.served, 0)}
-                <tfoot>
-                  <tr data-testid="serve-savings-total">
-                    <th scope="row" class="name-cell">Total</th>
-                    <td class="value-cell">{formatCount(totalHits)}</td>
-                    <td class="value-cell">{formatBytes(savings.total.original)}</td>
-                    <td class="value-cell">{formatBytes(totalServed)}</td>
-                    <td class="value-cell">{formatSignedBytes(savings.total.saved)} ({formatPercent(savings.total.percent)})</td>
-                    {#if savings.total.split?.available}
-                      {@const cells = splitCells(savings.total.split)}
-                      <td class="value-cell">{cells.encoding}</td>
-                      <td class="value-cell">{cells.rewrite}</td>
-                      {#if savings.total.split.coverage < 1}
-                        <td class="value-cell">{cells.unsplit}</td>
-                      {/if}
-                    {/if}
-                  </tr>
-                </tfoot>
-              {/if}
             </table>
-          </div>
-          {#if savings.total}
-            <SavingsSplitLine split={savings.total.split} />
-          {/if}
-        {:else}
-          <p class="muted" data-testid="serve-savings-none">
-            No optimized responses have been served from the optimizer's cache yet.
-          </p>
+          </details>
         {/if}
-        {#if savings.notServed.length > 0}
-          <p class="note" data-testid="serve-savings-not-served">Not served from the optimizer's cache on this server so far: {savings.notServed.join(", ")}.</p>
-        {/if}
-        <details class="raw" data-testid="serve-savings-raw">
-          <summary>Raw counters</summary>
-          <table class="data-raw">
-            <thead>
-              <tr><th scope="col">Counter</th><th scope="col">Value</th></tr>
-            </thead>
-            <tbody>
-              {#each counterRows(view.stats.serve_savings, "serve_savings") as row (row.name)}
-                <tr><td>{row.name}</td><td>{row.value}</td></tr>
-              {/each}
-            </tbody>
-          </table>
-        </details>
-      {/if}
+      </section>
       <h3 class="card-title">URLs on hold</h3>
       <p class="note">After a failed attempt the optimizer waits before trying a URL again.</p>
       {#if view.cooldowns === null}
@@ -584,11 +596,18 @@
     margin-bottom: var(--ps-space-lg);
   }
 
-  .status-row {
-    display: flex;
-    align-items: center;
-    gap: var(--ps-space-sm);
-    margin-bottom: var(--ps-space-md);
+  /* The tiles span the row above the sections. */
+  .optimizer-tiles {
+    grid-column: 1 / -1;
+  }
+
+  .savings-card,
+  .job-card {
+    margin-top: var(--ps-space-md);
+  }
+
+  .wrap-cell {
+    white-space: normal;
   }
 
   .notifications-line {

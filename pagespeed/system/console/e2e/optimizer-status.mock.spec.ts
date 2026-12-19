@@ -23,22 +23,22 @@ test("health, load and cache on one page, every leaf read once per refresh", asy
   for (const name of ["Health", "Load"]) {
     await expect(page.getByRole("heading", { level: 2, name, exact: true })).toBeVisible();
   }
-  await expect(page.locator(".status-word")).toHaveText("Healthy, ready");
+  await expect(page.getByTestId("tile-optimizer-health-value")).toHaveText("Healthy, ready");
   await expect(page.getByTestId("notifications-line")).toBeVisible();
   // A switch reads as a state: one row of the health grid; its details under their own heading.
-  await expect(page.getByTestId("browser-analysis-state").locator(".info-value")).toHaveText("on");
+  await expect(page.getByTestId("browser-analysis-state").locator("td")).toHaveText("on");
   await expect(page.getByRole("heading", { level: 3, name: "Browser analysis" })).toBeVisible();
   // Connections are shown once, under Load.
-  await expect(page.locator(".info-item", { hasText: "Connections" })).toHaveCount(1);
+  await expect(page.getByRole("row", { name: /Connections/ })).toHaveCount(1);
   await page.getByRole("tab", { name: "Optimizer's cache" }).click();
   await expect(page.getByRole("heading", { level: 2, name: "Optimizer's cache", exact: true })).toBeVisible();
   await expect(page.getByText("Cache entries")).toBeVisible();
   await expect(page.getByRole("heading", { level: 3, name: "URLs on hold" })).toBeVisible();
   await page.getByRole("tab", { name: "Status" }).click();
-  await expect(page.locator(".info-item", { hasText: "Requests in progress" }).locator(".info-value")).toHaveText("0");
-  await expect(page.locator(".info-item", { hasText: "Worker threads" }).locator(".info-value")).toHaveText("0 of 2 busy");
+  await expect(page.getByTestId("tile-requests-in-progress-value")).toHaveText("0");
+  await expect(page.getByRole("row", { name: /Worker threads/ }).locator("td")).toHaveText("0 of 2 busy");
   // The commit is on About, not here.
-  await expect(page.locator(".info-item", { hasText: "Commit" })).toHaveCount(0);
+  await expect(page.getByRole("row", { name: /Commit/ })).toHaveCount(0);
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await expect.poll(() => mock.calls("v1/daemon/stats")).toBeGreaterThanOrEqual(2);
   await page.waitForTimeout(300);
@@ -181,7 +181,7 @@ test("the sections come back when the optimizer answers again", async ({ page })
   up = true;
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await expect(page.getByRole("heading", { level: 2, name: "Health", exact: true })).toBeVisible();
-  await expect(page.locator(".status-word")).toHaveText("Healthy, ready");
+  await expect(page.getByTestId("tile-optimizer-health-value")).toHaveText("Healthy, ready");
   await expect(page.getByTestId("optimizer-absent")).toHaveCount(0);
 });
 
@@ -246,7 +246,7 @@ test("health answers and statistics do not: each section says what it has", asyn
   });
   await openConsole(page, "pagespeed_admin", "#/optimizer");
   await ready(page);
-  await expect(page.locator(".status-word")).toHaveText("Healthy, ready");
+  await expect(page.getByTestId("tile-optimizer-health-value")).toHaveText("Healthy, ready");
   await expect(page.getByTestId("statistics-unavailable")).toHaveCount(1);
   await expect(page.getByTestId("statistics-unavailable")).toContainText("this optimizer version does not provide this panel");
   await expect(page.getByTestId("daemon-unreachable")).toHaveCount(0);
@@ -265,7 +265,7 @@ test("health answers and statistics get the optimizer's own 503: a refresh witho
   });
   await openConsole(page, "pagespeed_admin", "#/optimizer");
   await ready(page);
-  await expect(page.locator(".status-word")).toHaveText("Healthy, ready");
+  await expect(page.getByTestId("tile-optimizer-health-value")).toHaveText("Healthy, ready");
   const state = page.getByTestId("statistics-unavailable");
   await expect(state).toContainText("Statistics are not available: the optimizer did not answer this refresh.");
   await expect(state).not.toContainText("unreachable");
@@ -607,7 +607,11 @@ test("Work says what the optimizer did, declined and failed at, one table each",
   await expect(done.getByRole("row", { name: /^Images/ })).toContainText("42");
   await expect(done.getByRole("columnheader")).toHaveText(["Content", "Copies written", "Time spent"]);
   await expect(page.getByTestId("work-formats")).toHaveText("Images written as WebP 20, AVIF 14, JPEG 6, PNG 2.");
-  await expect(page.getByTestId("work-image-jobs")).toContainText("420 ms at the median");
+  // Time per image job: jobs, average, median, 90th percentile, longest; under 100 jobs the 90th percentile is a dash.
+  await expect(page.getByTestId("work-image-jobs-decoded").getByRole("cell")).toHaveText(["31", "587 ms", "420 ms", "—", "2.4 s"]);
+  await expect(page.getByTestId("work-image-jobs-skipped").getByRole("rowheader")).toHaveText(
+    "Jobs that ended before decoding (already done, unsupported type, or unreadable source)",
+  );
   await expect(page.getByTestId("work-declined").getByRole("row", { name: /purged meanwhile/ })).toContainText("3");
   await expect(page.getByTestId("work-trouble").getByRole("row", { name: /failed after every retry/ })).toContainText("10");
   await expect(page.getByTestId("work-trouble").getByRole("row", { name: /page work the module may not ask for/ })).toContainText("5");
@@ -648,8 +652,8 @@ test("health rows: the browser sandbox and the system call filter, worded as sta
   });
   await openConsole(page, "pagespeed_admin", "#/optimizer");
   await ready(page);
-  await expect(page.getByTestId("browser-sandbox-state").locator(".info-value")).toHaveText("on");
-  await expect(page.getByTestId("syscall-filter-state").locator(".info-value")).toHaveText("on");
+  await expect(page.getByTestId("browser-sandbox-state").locator("td")).toHaveText("on");
+  await expect(page.getByTestId("syscall-filter-state").locator("td")).toHaveText("on");
 });
 
 test("the chosen tab is in the address, so a reload opens it again", async ({ page }) => {
@@ -700,4 +704,49 @@ test("the tabs work from the keyboard: arrows, Home and End move the selection, 
   // One tab stop: Tab leaves the tab list for the panel.
   await page.keyboard.press("Tab");
   await expect(page.getByRole("tabpanel")).toBeFocused();
+});
+
+test("three plain tiles lead Status, and every figure counted over time states the optimizer's window", async ({ page }) => {
+  const health = F.HEALTH_OK.body as Record<string, unknown>;
+  const checks = { ...(health.checks as Record<string, unknown>), shared_config_version: { pass: true } };
+  await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), "v1/daemon/health": { status: 200, body: { ...health, checks } } });
+  await openConsole(page, "pagespeed_admin", "#/optimizer");
+  await ready(page);
+  const tiles = page.getByTestId("optimizer-tiles");
+  await expect(tiles.locator(".stat-tile-label")).toHaveText(["Optimizer health", "Settings format", "Requests in progress"]);
+  await expect(page.getByTestId("tile-settings-format-value")).toHaveText("Same as the module");
+  // Nothing else on the page holds their detail: no tile is a link.
+  await expect(tiles.getByRole("link")).toHaveCount(0);
+  await expect(page.getByRole("row", { name: /Module and optimizer use the same settings format/ })).toContainText("Pass");
+  for (const tab of ["Status", "Optimizer's cache", "Work"]) {
+    await page.getByRole("tab", { name: tab, exact: true }).click();
+    const windows = await page.locator("main [data-window]").evaluateAll((els) =>
+      els.map((el) => [el.getAttribute("data-window"), el.getAttribute("data-source")]),
+    );
+    for (const [window, source] of windows) {
+      expect(window).toMatch(/^since the optimizer /);
+      expect(source).toBe("optimizer");
+    }
+    if (tab !== "Status") expect(windows.length).toBeGreaterThan(0);
+  }
+});
+
+test("a settings format the module does not share says so, with the optimizer's own advice", async ({ page }) => {
+  const health = F.HEALTH_OK.body as Record<string, unknown>;
+  const detail = "Settings format differs from a component sharing this cache directory. Align the versions of the components sharing this cache directory.";
+  const checks = { ...(health.checks as Record<string, unknown>), shared_config_version: { pass: false, detail } };
+  await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), "v1/daemon/health": { status: 200, body: { ...health, checks } } });
+  await openConsole(page, "pagespeed_admin", "#/optimizer");
+  await ready(page);
+  const tile = page.getByTestId("tile-settings-format");
+  await expect(tile.locator(".stat-tile-value")).toHaveText("Not the module's");
+  await expect(tile).toContainText("Align the versions");
+  await expect(page.getByRole("row", { name: /same settings format/ })).toContainText(`Fail: ${detail}`);
+});
+
+test("an optimizer without the settings-format check has no tile for it", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", F.allReplies());
+  await openConsole(page, "pagespeed_admin", "#/optimizer");
+  await ready(page);
+  await expect(page.getByTestId("optimizer-tiles").locator(".stat-tile-label")).toHaveText(["Optimizer health", "Requests in progress"]);
 });

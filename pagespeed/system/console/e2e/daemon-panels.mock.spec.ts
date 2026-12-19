@@ -17,8 +17,9 @@ test.describe("Daemon panels", () => {
     await openConsole(page, "pagespeed_admin", "#/daemon/cache");
     await expect(page.getByTestId("serve-savings-source")).toContainText("The optimizer's own tally. The module adds to it");
     const table = page.getByTestId("serve-savings-table");
-    await expect(table.getByRole("rowheader")).toHaveText(["CSS", "Images", "Total"]);
-    await expect(table).toContainText("648 KB (72%)");
+    await expect(table.getByRole("rowheader")).toHaveText(["Images", "CSS", "Total"]);
+    await expect(page.getByTestId("serve-savings-table-image")).toContainText("648 KB");
+    await expect(page.getByTestId("serve-savings-table-image")).toContainText("72%");
     await expect(page.getByTestId("serve-savings-not-served")).toHaveText(
       "Not served from the optimizer's cache on this server so far: HTML, JavaScript.",
     );
@@ -60,11 +61,11 @@ test.describe("Daemon panels", () => {
       "v1/daemon/stats": F.DAEMON_STATS,
     });
     await openConsole(page, "pagespeed_admin", "#/daemon/cache");
-    const total = page.getByTestId("serve-savings-total");
-    await expect(total).toContainText("242");
+    const total = page.getByTestId("serve-savings-table-total");
     await expect(total).toContainText("21.4 MB");
     await expect(total).toContainText("20.7 MB");
-    await expect(total).toContainText("673 KB (3%)");
+    await expect(total).toContainText("673 KB");
+    await expect(total).toContainText("3%");
   });
 
   test("a stats endpoint the optimizer is too old for reads as unsupported", async ({ page }) => {
@@ -85,7 +86,7 @@ test.describe("Daemon panels", () => {
       "v1/daemon/stats": F.DAEMON_STATS,
     });
     await openConsole(page, "pagespeed_global_admin", "#/daemon/cache");
-    await expect(page.getByTestId("serve-savings-total")).toContainText("673 KB (3%)");
+    await expect(page.getByTestId("serve-savings-table-total")).toContainText("673 KB");
   });
 
   test("health checks read as pass or fail, not as JSON", async ({ page }) => {
@@ -99,19 +100,18 @@ test.describe("Daemon panels", () => {
     await expect(page.getByText('{"pass"')).toHaveCount(0);
   });
 
-  test("key-value panels lead with the value, and the status word reads in sentence case", async ({ page }) => {
+  test("the health facts are a table, and the status word reads in sentence case", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", {
       config: F.CONFIG_VHOST,
       "v1/daemon/health": F.HEALTH_OK,
       "v1/daemon/stats": F.DAEMON_STATS,
     });
     await openConsole(page, "pagespeed_admin", "#/daemon/status");
-    const uptime = page.locator(".info-item", { hasText: "Uptime" });
-    await expect(uptime.locator(".info-value")).toHaveCSS("font-size", "24px");
-    await expect(uptime.locator(".info-label")).toHaveCSS("text-transform", "none");
+    await expect(page.getByTestId("optimizer-facts").getByRole("row", { name: /Uptime/ })).toBeVisible();
     // The status is a sentence-case phrase, shown as written.
-    await expect(page.locator(".status-word")).toHaveText("Healthy, ready");
-    await expect(page.locator(".status-word")).toHaveCSS("text-transform", "none");
+    const status = page.getByTestId("tile-optimizer-health-value");
+    await expect(status).toHaveText("Healthy, ready");
+    await expect(status).toHaveCSS("text-transform", "none");
   });
 
   test("back-pressure explains the skipped notifications", async ({ page }) => {

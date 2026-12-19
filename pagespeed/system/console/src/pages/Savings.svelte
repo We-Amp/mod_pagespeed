@@ -36,6 +36,7 @@
   import CopyText from "$lib/CopyText.svelte";
   import PageHeader from "$lib/PageHeader.svelte";
   import ScopeChip from "$lib/ScopeChip.svelte";
+  import BytesTable from "$lib/BytesTable.svelte";
   import RefreshNotice from "$lib/RefreshNotice.svelte";
   import TimeSeriesChart from "$lib/TimeSeriesChart.svelte";
   import { mergeSavings, SAVINGS_LOG_VARIABLES, savingsFromLog } from "$lib/utils/savings-history";
@@ -44,7 +45,6 @@
   import { formatBytes, formatCount, formatCountOf, formatIsoTitle, formatPercent, formatShare, formatSignedBytes, formatSignedBytesRate } from "$lib/utils/format";
   import {
     BYTES_PART,
-    BYTES_PART_LABEL,
     FILES_ANSWERED_NOTE,
     FILES_UNTYPED_SERVES_NOTE,
     filesAnswered,
@@ -53,7 +53,6 @@
     requestClasses,
     savedByCacheTable,
     shareOf,
-    type BytesTable,
   } from "$lib/utils/savings-cards";
   import {
     deliveredFamilies,
@@ -591,7 +590,7 @@
             <h3 class="card-title" id="savings-cache-heading">{TERMS.savedByOptimizerCache} <ScopeChip label={moduleScopeLabel} shown={moduleChip} /></h3>
             <p class="since window-line">{moduleWindow}</p>
           </div>
-            {@render bytesTable(cacheTable, "savings-cache-table", TERMS.savedByOptimizerCache, false, moduleSince?.warming ?? false)}
+            <BytesTable table={cacheTable} testid="savings-cache-table" name={TERMS.savedByOptimizerCache} warming={moduleSince?.warming ?? false} />
             {#if cacheFamily.anyLarger}
               <p class="note" data-testid="savings-delivered-optimizer-cache-larger">
                 At least one type was sent larger than its originals; that counts as a negative saving here.
@@ -672,7 +671,7 @@
               {#if !optTable.split}
                 <p class="note" data-testid="savings-optimizer-unsplit">{SPLIT_TEXT.notReported}</p>
               {/if}
-              {@render bytesTable(optTable, "savings-optimizer-table", TERMS.countedByOptimizer, true, optimizerSince?.warming ?? false)}
+              <BytesTable table={optTable} testid="savings-optimizer-table" name={TERMS.countedByOptimizer} warming={optimizerSince?.warming ?? false} />
               {#if optTable.coverage}
                 <p class="note" data-testid="savings-optimizer-coverage">{optTable.coverage}</p>
               {/if}
@@ -1015,52 +1014,6 @@
   {/if}
 </div>
 
-{#snippet bytesTable(table: BytesTable, testid: string, name: string, optimizer: boolean, warming: boolean)}
-  <div class="bytes-legend" aria-hidden="true">
-    {#each table.legend as key (key)}
-      <span class="legend-item"><span class="split-swatch {BYTES_PART[key]}"></span>{BYTES_PART_LABEL[key]}</span>
-    {/each}
-  </div>
-  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-  <div class="table-scroll" role="region" aria-label="Sizes, {name}" tabindex="0">
-    <table class="data-inline breakdown bytes-table" data-testid={testid} aria-label="{name}, by type">
-      <thead>
-        <tr>
-          <th scope="col">{COLUMNS.type}</th>
-          <!-- The bars repeat the figures beside them: hidden from assistive technology, header and cells alike. -->
-          <th scope="col" class="graphic" aria-hidden="true"></th>
-          <th scope="col">{COLUMNS.original}</th>
-          <th scope="col">{COLUMNS.sent}</th>
-          <th scope="col">{COLUMNS.saved}</th>
-          <th scope="col">{COLUMNS.smallerBy}</th>
-        </tr>
-      </thead>
-      <tbody>
-        {#each [...table.rows, table.total] as r (r.key)}
-          <tr class:total-row={r.key === "total"} data-testid="{testid}-{r.key}">
-            <th scope="row">{r.label}</th>
-            <!-- The bar repeats the row's figures: the cells are what is read out. -->
-            <td class="graphic" aria-hidden="true">
-              <span class="split-bar bytes-bar">
-                {#each r.parts as p (p.key)}
-                  {#if p.bytes > 0}
-                    <span class="bar-fill {BYTES_PART[p.key]}" style:flex-grow={p.bytes} title="{r.label}: {p.label} {formatBytes(p.bytes)}"></span>
-                  {/if}
-                {/each}
-              </span>
-            </td>
-            <td class="num">{formatBytes(r.original)}</td>
-            <td class="num">{formatBytes(r.sent)}</td>
-            <td class="num">{formatSignedBytes(r.saved)}</td>
-            <!-- Too early on this card's clock: the share is said in words, as the module's table does. -->
-            <td class="num">{warming ? TOO_EARLY : r.smallerBy}</td>
-          </tr>
-        {/each}
-      </tbody>
-    </table>
-  </div>
-{/snippet}
-
 {#snippet byHostSection()}
   <section class="savings-section" data-testid="savings-by-host-section" aria-labelledby="savings-by-host-section-heading">
     <h2 class="section-title" id="savings-by-host-section-heading">By host</h2>
@@ -1177,32 +1130,6 @@
   }
   .tile dd {
     margin: 0;
-  }
-  .bytes-legend {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0 var(--ps-space-md);
-    margin: var(--ps-space-sm) 0 var(--ps-space-xs);
-    font-size: var(--ps-font-size-xs);
-    color: var(--ps-text-secondary);
-  }
-  /* The bar column takes the room the figures leave. */
-  .bytes-table {
-    width: 100%;
-  }
-  .bytes-table .graphic {
-    width: 40%;
-    min-width: 6rem;
-  }
-  .bytes-bar {
-    margin: 0;
-  }
-  /* In a narrow card the bars give way to the figures they repeat. */
-  @container (max-width: 30rem) {
-    .bytes-table .graphic,
-    .bytes-legend {
-      display: none;
-    }
   }
   .total-row {
     font-weight: 600;
