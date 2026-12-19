@@ -18,6 +18,7 @@ import { parseHash } from "./hash-route";
 import { cooldownReasonLabel, errorCode, NO_OPTIMIZER_CONFIGURED } from "./daemon";
 import { formatBytes, formatSpan } from "./format";
 import { describeLoadError } from "./load-error";
+import { NOT_OPTIMIZED, reasonRows, type Reason } from "./not-optimized";
 import { qualityTier, savingsPercent } from "./quality";
 import type { VariantRow } from "./url-detail";
 import { isOptimizedVariant, type UrlStatus } from "./url-status";
@@ -485,6 +486,31 @@ export function wholeServerLine(noOptimizer: boolean): { text: string; link: boo
     ? { text: `${NO_OPTIMIZER_CONFIGURED} The module's answer is the whole answer.`, link: false }
     : { text: "The whole-server console adds the optimizer's record of this URL.", link: true };
 }
+
+// ── What this server's counters say ──────────────────────────────────
+
+/**
+ * The not-optimized reasons whose counter is above zero, in the Savings
+ * table's order, with count and fix. Whole-server counts, not a verdict on
+ * the URL; nothing is filtered by the URL's host, since whether a host is
+ * authorized depends on the referring page's configuration. Empty while the
+ * web server warms up or before any counter moved.
+ */
+export function counterReasons(vars: Record<string, unknown> | null, atMs: number | undefined): { reason: Reason; count: number }[] {
+  return reasonRows(vars, atMs, NOT_OPTIMIZED) ?? [];
+}
+
+export const COUNTERS_NOTE = "These are whole-server counts, not a verdict on this URL.";
+
+/** "curl -sI 'https://www.example.test/a.css'": the URL quoted for a shell; -g for an IPv6 literal. */
+export function checkCommand(url: string): string {
+  const flags = /^https?:\/\/\[/i.test(url) ? "-gsI" : "-sI";
+  return `curl ${flags} '${url.replace(/'/g, "'\\''")}'`;
+}
+
+/** What to read in the answer the command prints. */
+export const CHECK_READ =
+  "Read Cache-Control in the answer: a private, no-store, no-transform or already expired response is left as it is.";
 
 // ── The reasons ──────────────────────────────────────────────────────
 

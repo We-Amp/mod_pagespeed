@@ -59,7 +59,11 @@
   import type { DiffMode } from "$lib/utils/image-diff";
   import { detailHref, displayUrl, globalConsoleHref, isFromIndex, parseDetailKey } from "$lib/utils/urls-api";
   import {
+    CHECK_READ,
+    COUNTERS_NOTE,
     cacheHolds,
+    checkCommand,
+    counterReasons,
     cooldownFor,
     cooldownText,
     smallerText,
@@ -74,6 +78,8 @@
   } from "$lib/utils/url-inspect";
   import type { CacheEntryResponse } from "$lib/api/types";
   import type { RecordAccess } from "$lib/utils/url-inspect";
+  import { reasonHref } from "$lib/utils/not-optimized";
+  import CopyButton from "$lib/CopyButton.svelte";
   import { resolveSite, stashUrlBack, takeUrlBack, withSite } from "$lib/utils/site-resolve";
   import {
     DEFAULT_VARIANT_SORT,
@@ -181,6 +187,8 @@
         refusal !== null ? Promise.reject(refusal) : api.daemonCacheAlternates(key),
         refusal !== null ? Promise.reject(refusal) : api.daemonCooldowns(),
         finalLookup === undefined ? api.getCacheEntry(shown) : null,
+        // The module's counters, for what this server's counters say (shared with the findings' reads).
+        api.getStats(),
       ] as const).then((results) => {
         const alternates = results[1];
         if (alternates.status === "rejected" && isBusyAnswer(alternates.reason))
@@ -197,7 +205,7 @@
         if (!busy) lastLookup = lookup;
         if (lookupIsFinal(moduleLookup(lookup).kind)) finalLookup = lookup;
         updatedAt = Date.now();
-        const data = { health: results[0], alternates, cooldowns: results[2], lookup: lastLookup ?? lookup };
+        const data = { health: results[0], alternates, cooldowns: results[2], lookup: lastLookup ?? lookup, stats: results[4] };
         if (
           key.site === undefined &&
           scope.isGlobal &&
@@ -309,8 +317,14 @@
       siteCheck: siteCheck === "unresolved" || siteCheck === "could-not-check" ? siteCheck : null,
     }),
   );
-  // The reasons follow when the verdict leaves the question open.
-  let reasonsShown = $derived(verdict.reasons);
+  // What this server's counters say, while the question is open; the usual
+  // reasons only where the URL was seen and no counter says more.
+  let stats = $derived(poll.data?.stats.status === "fulfilled" ? poll.data.stats.value : null);
+  let counters = $derived(
+    stats === null ? [] : counterReasons(stats.variables, typeof stats.timestamp_ms === "number" ? stats.timestamp_ms : Date.now()),
+  );
+  let countersShown = $derived(!["Optimized.", "Stored page.", "Being optimized now.", "Being rechecked."].includes(verdict.word));
+  let reasonsShown = $derived(verdict.reasons && counters.length === 0);
   // What the cache holds, from the record and the module's lookup only.
   let holds = $derived(
     cacheHolds({
@@ -421,6 +435,29 @@
           <a href={logsHrefFor(key, "module")}>Module log entries that name this URL</a>
         </p>
       </section>
+
+      {#if countersShown}
+        <section class="card" data-testid="url-counters" aria-labelledby="url-counters-heading">
+          <h2 class="card-title" id="url-counters-heading">What this server's counters say</h2>
+          {#if counters.length > 0}
+            <p class="note">{COUNTERS_NOTE}</p>
+            <ul class="reasons" data-testid="url-counter-reasons">
+              {#each counters as { reason, count } (reason.id)}
+                <li data-testid="url-counter-{reason.id}">
+                  <strong><a href={reasonHref(reason)}>{reason.label}</a>: {formatCount(count)}.</strong>
+                  {reason.fix ?? ""}
+                </li>
+              {/each}
+            </ul>
+          {/if}
+          <p class="check-title">Check it yourself</p>
+          <p class="check-line">
+            <code data-testid="url-check-command">{checkCommand(shown)}</code>
+            <CopyButton text={checkCommand(shown)} testid="url-check-copy" />
+          </p>
+          <p class="note">{CHECK_READ}</p>
+        </section>
+      {/if}
 
       {#if reasonsShown}
         <section class="card" aria-labelledby="url-reasons-heading">
@@ -739,6 +776,22 @@
     padding-left: var(--ps-space-lg);
     font-size: var(--ps-font-size-sm);
     line-height: 1.5;
+  }
+
+  .check-title {
+    margin: var(--ps-space-md) 0 var(--ps-space-xs);
+    font-weight: 600;
+    font-size: var(--ps-font-size-sm);
+  }
+  .check-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ps-space-sm);
+    margin: 0;
+  }
+  .check-line code {
+    word-break: break-all;
   }
 
   .reasons li + li {

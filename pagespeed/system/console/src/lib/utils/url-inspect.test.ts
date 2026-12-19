@@ -7,7 +7,10 @@ import { WEBSITE } from "$lib/data/product-facts-console";
 import type { CacheEntryResponse, DaemonCooldownEntry } from "$lib/api/types";
 import {
   INSPECT_INPUT_HELP,
+  CHECK_READ,
   cacheHolds,
+  checkCommand,
+  counterReasons,
   cooldownFor,
   cooldownText,
   inspectHrefForLink,
@@ -518,6 +521,36 @@ describe("what the cache holds", () => {
     );
     // An original URL is never looked up as rewritten, whatever the module said.
     expect(said({ lookup: CURRENT })["rewrite-result"]).toBe("Not applicable: the module's lookup answers only for rewritten URLs.");
+  });
+});
+
+describe("what this server's counters say", () => {
+  const T = 1_790_000_000_000;
+  const vars = (over: Record<string, number>) => ({ process_start_ms: T - 3_600_000, ...over });
+
+  it("lists only the not-optimized reasons whose counter is above zero, in table order, with count and fix", () => {
+    const rows = counterReasons(
+      vars({ num_cache_control_not_rewritable_resources: 3, resource_url_domain_rejections: 12, css_filter_parse_failures: 0 }),
+      T,
+    );
+    expect(rows.map((r) => [r.reason.id, r.count])).toEqual([
+      ["domain", 12],
+      ["not-safe", 3],
+    ]);
+    expect(rows.every((r) => (r.reason.fix ?? "").length > 0)).toBe(true);
+  });
+
+  it("is empty with no counter above zero, while the server warms up, or without the counters", () => {
+    expect(counterReasons(vars({ resource_url_domain_rejections: 0 }), T)).toEqual([]);
+    expect(counterReasons({ process_start_ms: T - 60_000, resource_url_domain_rejections: 9 }, T)).toEqual([]);
+    expect(counterReasons(null, T)).toEqual([]);
+  });
+
+  it("builds a copyable check command, quoted for a shell", () => {
+    expect(checkCommand("https://www.example.test/a.css?x=1&y=2")).toBe("curl -sI 'https://www.example.test/a.css?x=1&y=2'");
+    expect(checkCommand("https://www.example.test/it's.png")).toBe("curl -sI 'https://www.example.test/it'\\''s.png'");
+    expect(checkCommand("http://[2001:db8::1]/a.png")).toBe("curl -gsI 'http://[2001:db8::1]/a.png'");
+    expect(CHECK_READ).toMatch(/Cache-Control/);
   });
 });
 

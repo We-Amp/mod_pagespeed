@@ -711,6 +711,37 @@ test("the Cache lookup result links to the detail view with path, host and schem
   await expect(link).toHaveAttribute("href", DETAIL_HASH);
 });
 
+test("an open question: what this server's counters say, with a check to run, in place of the usual reasons", async ({ page }) => {
+  const at = Date.now();
+  const stats = F.ok({
+    variables: { process_start_ms: at - 3_600_000, resource_url_domain_rejections: 12, num_cache_control_not_rewritable_resources: 3, css_filter_parse_failures: 0 },
+    maxlength: 4,
+    timestamp_ms: at,
+  });
+  const record = F.ok({ alternates: [{ alternate_id: 1, is_sentinel: false, format: "original", content_type: "image", size: 500, original_size: 500 }] });
+  await mockAdmin(page, "pagespeed_global_admin", { ...globalDetail(record), stats_json: stats });
+  await openConsole(page, "pagespeed_global_admin", DETAIL_HASH);
+  await ready(page);
+  await expect(page.getByTestId("url-verdict")).toHaveText(/^Stored, not smaller\. /);
+  const card = page.getByTestId("url-counters");
+  await expect(card).toContainText("These are whole-server counts, not a verdict on this URL.");
+  await expect(page.getByTestId("url-counter-reasons").getByRole("listitem")).toHaveCount(2);
+  await expect(page.getByTestId("url-counter-domain")).toContainText("Domain not authorized: 12.");
+  await expect(page.getByTestId("url-counter-domain").getByRole("link")).toHaveAttribute("href", "#/savings?section=holding-back&reason=domain");
+  await expect(page.getByTestId("url-check-command")).toHaveText("curl -sI 'https://www.example.test/hero.png'");
+  await expect(card).toContainText("Cache-Control");
+  // A counter says more than the generic list: the list is not shown.
+  await expect(page.getByTestId("url-reasons")).toHaveCount(0);
+
+  // No counter above zero: the generic list stays, the check line too.
+  await mockAdmin(page, "pagespeed_global_admin", { ...globalDetail(record), stats_json: F.ok({ variables: { process_start_ms: at - 3_600_000 }, maxlength: 1, timestamp_ms: at }) });
+  await page.reload();
+  await ready(page);
+  await expect(page.getByTestId("url-counter-reasons")).toHaveCount(0);
+  await expect(page.getByTestId("url-check-command")).toBeVisible();
+  await expect(page.getByTestId("url-reasons").getByRole("listitem")).toHaveCount(4);
+});
+
 test("the answer comes first, in one plain line, before the evidence", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", { ...globalDetail(F.ALTERNATES_HERO), cache: F.cacheWithLookup(F.LOOKUP_CURRENT) });
   await openConsole(page, "pagespeed_global_admin", DETAIL_HASH);
