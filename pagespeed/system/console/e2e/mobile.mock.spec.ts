@@ -13,8 +13,8 @@ test.use({ locale: "en-US", timezoneId: "UTC" });
 
 const PHONE = { width: 390, height: 844 } as const;
 // The HTML cache page's height on a phone, serving, with everything at its
-// default. Measured on the first build with the latency card; only lowered.
-const HTML_CACHE_PHONE_HEIGHT = 5_100;
+// default. Measured with the latency card and whole figures; only lowered.
+const HTML_CACHE_PHONE_HEIGHT = 5_250;
 
 test.describe("the phone shell", () => {
   test("the drawer names which console it is", async ({ page }) => {

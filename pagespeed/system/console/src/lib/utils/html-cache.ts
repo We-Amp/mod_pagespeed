@@ -102,8 +102,12 @@ export const HTML_CACHE_PAGE_TEXT = {
   leadReportOnly: "Report only. Nothing is stored or served; this page shows what would be.",
   leadStopped: (why: string, served: string | null) =>
     `Not serving: ${why}.${served === null ? "" : ` ${served} pages were served from the cache since the web server started.`}`,
+  // A hit-path trip caps serving at serve-variants: stored pages stop, Markdown copies go on.
+  leadHitPath: (served: string | null) =>
+    `Not serving stored pages: the circuit breaker is tripped. Markdown copies are still served.${served === null ? "" : ` ${served} pages were served from the cache since the web server started.`}`,
   stopped: {
     breaker: "the circuit breaker is tripped",
+    "breaker-hit-path": "the circuit breaker is tripped",
     gap: "a requirement below is not met",
     blocked: "serving is not active now",
     "below-1.15": "the optimizer library is older than C API 1.15",
@@ -202,21 +206,27 @@ export function settingRows(st: HtmlCacheSettings, mode: HtmlCacheMode): Setting
 }
 
 /** What stops serving now, in the modes that serve; the lead says it first. */
-export type HtmlCacheStop = "breaker" | "gap" | "blocked" | "below-1.15";
+export type HtmlCacheStop = "breaker" | "breaker-hit-path" | "gap" | "blocked" | "below-1.15";
 
 /**
  * Why serving is stopped now, or null: a tripped breaker, a requirement the
  * module reports missing, serving blocked since the previous poll, or a
  * library below 1.15 in serve-cached-html. A tripped breaker stops serving at
- * once, so it is named first.
+ * once, so it is named first. By its state: a content trip (or a record that
+ * cannot be read) stops all serving; a hit-path trip caps the site at
+ * serve-variants, so in serve-cached-html stored pages stop and Markdown
+ * copies go on, and in serve-variants nothing changes.
  */
 export function htmlCacheStop(
   view: Pick<HtmlCacheView, "mode" | "servingBlocked" | "variantsOnlyNow">,
-  breakerTripped: boolean,
+  breaker: Pick<HtmlCacheBreakerView, "state" | "unreadable"> | null,
   blockingGaps: number,
 ): HtmlCacheStop | null {
   if (!servesFromStore(view.mode)) return null;
-  if (breakerTripped) return "breaker";
+  if (breaker !== null) {
+    if (breaker.unreadable || breaker.state === "content") return "breaker";
+    if (view.mode === "serve-cached-html") return "breaker-hit-path";
+  }
   if (view.variantsOnlyNow) return "below-1.15";
   if (view.servingBlocked) return "blocked";
   if (blockingGaps > 0) return "gap";
@@ -230,6 +240,7 @@ export function htmlCacheLead(
 ): string | null {
   if (view.state === "off") return HTML_CACHE_PAGE_TEXT.leadOff;
   if (view.state !== "reporting") return null;
+  if (stop === "breaker-hit-path") return HTML_CACHE_PAGE_TEXT.leadHitPath(view.servedHtml > 0 ? formatCount(view.servedHtml) : null);
   if (stop !== null) {
     return HTML_CACHE_PAGE_TEXT.leadStopped(HTML_CACHE_PAGE_TEXT.stopped[stop], view.servedHtml > 0 ? formatCount(view.servedHtml) : null);
   }

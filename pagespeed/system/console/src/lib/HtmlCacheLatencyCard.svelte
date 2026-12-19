@@ -183,6 +183,8 @@
     <ul class="band-legend" aria-hidden="true">
       {#each text.bands as name, i (name)}<li><span class="swatch {BAND_CLS[i]}"></span>{name}</li>{/each}
     </ul>
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <div class="fit-frame" role="region" aria-label={text.bandsCaption} tabindex="0">
     <table class="data-inline bands-table" data-testid="latency-bands">
       <caption class="visually-hidden">{text.bandsCaption}</caption>
       <thead>
@@ -216,6 +218,7 @@
         </tbody>
       {/each}
     </table>
+    </div>
     <p class="note" data-testid="latency-span">{text.span}</p>
 
     <details class="latency-block" open={wide} data-testid="latency-strips">
@@ -311,14 +314,20 @@
   .twin-table {
     width: 100%;
   }
+  .bands-table .num,
+  .twin-table .num {
+    white-space: nowrap;
+  }
+  /* Scrolls sideways inside itself on the narrowest screens, never the page. */
+  .fit-frame {
+    width: 0;
+    min-width: 100%;
+    overflow-x: auto;
+  }
   .bands-table th[scope="row"],
   .twin-table th[scope="row"] {
     font-weight: normal;
     text-align: left;
-    white-space: normal;
-  }
-  /* Column heads wrap ("Within / 100 ms") so the table fits a phone. */
-  .bands-table thead th {
     white-space: normal;
   }
   .total-row th[scope="row"],
@@ -379,9 +388,10 @@
     grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
     gap: var(--ps-space-md) var(--ps-space-lg);
   }
+  /* Wide enough that its four tick labels stand apart. */
   .ladder-col {
-    width: 9rem;
-    min-width: 7rem;
+    width: 13rem;
+    min-width: 13rem;
   }
   .ladder-ticks {
     position: relative;

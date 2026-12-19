@@ -50,6 +50,7 @@
               {row.label}
               {#if row.label !== row.code}<code class="row-code">{row.code}</code>{/if}
               {#if row.note}<span class="row-note">{row.note}</span>{/if}
+              <span class="bar-track phone-bar" aria-hidden="true"><span class="bar-fill {group.kind === 'fixable' ? fixableClass : barClass}" style:width="{width(row.count, row.percent)}%"></span></span>
             </th>
             <td class="num">{formatCount(row.count)}</td>
             {#if list.base !== null}<td class="num">{formatShare(row.percent)}</td>{/if}
@@ -72,16 +73,41 @@
     table-layout: fixed;
     margin: var(--ps-space-xs) 0 var(--ps-space-sm);
   }
-  .ranked-table th,
-  .ranked-table td {
+  /* The reason wraps between words; a figure and its head never break. */
+  .ranked-table th:not(.num),
+  .ranked-table td:not(.num) {
     white-space: normal;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
+  }
+  .ranked-table .num {
+    white-space: nowrap;
   }
   .reason-head {
     width: 45%;
   }
+  /* Room for six digits and the head ("Lookups"). */
   .num-head {
-    width: 3.75rem;
+    width: 5.5rem;
+  }
+  .phone-bar {
+    display: none;
+  }
+  /* A phone draws the bar under the reason, and the reason takes the room. */
+  @media (max-width: 639px) {
+    .reason-head {
+      width: auto;
+    }
+    .num-head {
+      width: 4.75rem;
+    }
+    .bar-head,
+    .bar-cell {
+      display: none;
+    }
+    .phone-bar {
+      display: block;
+      margin-top: 2px;
+    }
   }
   .ranked-table th[scope="row"] {
     font-weight: normal;

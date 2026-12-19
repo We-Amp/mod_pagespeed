@@ -782,20 +782,37 @@ describe("the HTML cache page's own lines", () => {
   it("never leads with serving while serving is stopped: breaker, below 1.15, blocked, a blocking gap", () => {
     const v = { state: "reporting" as const, mode: "serve-cached-html" as const, servedHtml: 30, modeInferred: false, servingBlocked: false, variantsOnlyNow: false };
     const lead = (stop: ReturnType<typeof htmlCacheStop>) => htmlCacheLead(v, stop);
-    expect(htmlCacheStop(v, false, 0)).toBeNull();
-    expect(htmlCacheStop(v, true, 1)).toBe("breaker");
-    expect(lead(htmlCacheStop(v, true, 0))).toBe(
+    const content = { state: "content" as const, unreadable: false };
+    expect(htmlCacheStop(v, null, 0)).toBeNull();
+    expect(htmlCacheStop(v, content, 1)).toBe("breaker");
+    expect(lead(htmlCacheStop(v, content, 0))).toBe(
       "Not serving: the circuit breaker is tripped. 30 pages were served from the cache since the web server started.",
     );
-    expect(htmlCacheStop({ ...v, variantsOnlyNow: true }, false, 0)).toBe("below-1.15");
+    expect(htmlCacheStop({ ...v, variantsOnlyNow: true }, null, 0)).toBe("below-1.15");
     expect(lead("below-1.15")).toMatch(/^Not serving: the optimizer library is older than C API 1\.15\./);
-    expect(htmlCacheStop({ ...v, servingBlocked: true }, false, 0)).toBe("blocked");
+    expect(htmlCacheStop({ ...v, servingBlocked: true }, null, 0)).toBe("blocked");
     expect(lead("blocked")).toMatch(/^Not serving: serving is not active now\./);
-    expect(htmlCacheStop(v, false, 2)).toBe("gap");
+    expect(htmlCacheStop(v, null, 2)).toBe("gap");
     expect(htmlCacheLead({ ...v, servedHtml: 0 }, "gap")).toBe("Not serving: a requirement below is not met.");
     // Report only does not serve: nothing to stop.
-    expect(htmlCacheStop({ ...v, mode: "report-only" }, true, 1)).toBeNull();
+    expect(htmlCacheStop({ ...v, mode: "report-only" }, content, 1)).toBeNull();
     for (const stop of ["breaker", "gap", "blocked", "below-1.15"] as const) expect(lead(stop)).not.toContain("Serving stored pages");
+  });
+
+  it("decides by the breaker's state: a hit-path trip stops stored pages only, and nothing in serve-variants", () => {
+    const v = { state: "reporting" as const, mode: "serve-cached-html" as const, servedHtml: 30, modeInferred: false, servingBlocked: false, variantsOnlyNow: false };
+    const hitPath = { state: "hit-path" as const, unreadable: false };
+    expect(htmlCacheStop(v, hitPath, 0)).toBe("breaker-hit-path");
+    expect(htmlCacheLead(v, htmlCacheStop(v, hitPath, 0))).toBe(
+      "Not serving stored pages: the circuit breaker is tripped. Markdown copies are still served. 30 pages were served from the cache since the web server started.",
+    );
+    // serve-variants serves Markdown copies only: a hit-path trip changes nothing it does.
+    const variants = { ...v, mode: "serve-variants" as const };
+    expect(htmlCacheStop(variants, hitPath, 0)).toBeNull();
+    expect(htmlCacheStop(variants, { state: "content", unreadable: false }, 0)).toBe("breaker");
+    // A record that cannot be read: treated as stopping everything, whatever the state.
+    expect(htmlCacheStop(v, { state: "hit-path", unreadable: true }, 0)).toBe("breaker");
+    expect(htmlCacheStop(variants, { state: "hit-path", unreadable: true }, 0)).toBe("breaker");
   });
 
   it("names each reason code in words, and prints an unknown code as it is", () => {

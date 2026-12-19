@@ -499,7 +499,7 @@ test("at a glance: hit rate with its base, answers within 100 ms, stores, and th
   await expect(page.getByTestId("html-cache-store-table").locator("tbody td:first-of-type")).toHaveText(["250", "540", "160", "50"]);
   const vary = page.getByTestId("html-cache-list-not-stored").locator('tr[data-reason="vary"]');
   await expect(vary.locator("td").nth(1)).toHaveText("2%");
-  await expect(vary.locator(".bar-fill")).toHaveAttribute("data-width", "2");
+  await expect(vary.locator(".bar-cell .bar-fill")).toHaveAttribute("data-width", "2");
   await expect(page.getByTestId("html-cache-list-lookup").locator('tr[data-reason="absent"] td').nth(1)).toHaveText("75%");
   await expect(page.getByTestId("html-cache-list-not-eligible").locator('tr[data-reason="method"]')).toContainText(
     "These pages are in 'Not looked up' above.",
@@ -585,31 +585,163 @@ test("a tripped breaker: the lead says serving is stopped, never 'Serving stored
   await expect(page.getByTestId("html-cache-breaker")).toContainText("daemon_html_hit_forbidden_header since");
 });
 
+/** A hit-path trip of the breaker: the site is capped at serve-variants. */
+const HIT_PATH_TRIP = F.ok({
+  available: true,
+  persisted: true,
+  state: "hit-path",
+  mode: "serve-variants",
+  unreadable: false,
+  record: { generation: "3", state: "hit-path", counter: "daemon_html_hit_forbidden_header", trip_time_s: 1790000000 },
+  write_pending: false,
+});
+
+test("a hit-path trip in serve-cached-html: stored pages stop, Markdown copies are still served", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    config: F.ok({ config: SERVE_CACHED, effective_config: SERVE_CACHED }),
+    stats_json: servingStats(),
+    histograms: outcomeHistograms(),
+    html_cache_breaker: HIT_PATH_TRIP,
+  });
+  await openConsole(page, "pagespeed_admin", "#/html-cache");
+  await ready(page);
+  await expect(page.getByTestId("html-cache-breaker")).toBeVisible();
+  await expect(page.getByTestId("html-cache-lead")).toHaveText(
+    "Not serving stored pages: the circuit breaker is tripped. Markdown copies are still served. 280 pages were served from the cache since the web server started.",
+  );
+});
+
+test("a hit-path trip in serve-variants changes nothing that mode serves: no 'Not serving' lead", async ({ page }) => {
+  const variants = "Version: 15: on\n\nOptions\n  DaemonHtmlCache (dhc)   serve-variants\n";
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    config: F.ok({ config: variants, effective_config: variants }),
+    stats_json: servingStats(),
+    histograms: outcomeHistograms(),
+    html_cache_breaker: HIT_PATH_TRIP,
+  });
+  await openConsole(page, "pagespeed_admin", "#/html-cache");
+  await ready(page);
+  await expect(page.getByTestId("html-cache-breaker")).toBeVisible();
+  await expect(page.getByTestId("html-cache-mode")).toContainText("serve-variants");
+  await expect(page.locator("#html-cache-report")).not.toContainText("Not serving");
+});
+
+/** Long settings, a gap and every reason, for the narrow-screen checks. */
+function longServing(): ReturnType<typeof F.allReplies> {
+  const config = [
+    "Version: 15: on",
+    "",
+    "Options",
+    "  DaemonHtmlCache (dhc)   serve-cached-html",
+    "  DaemonHtmlCacheServeScope (dhcss)   all",
+    "  DaemonHtmlCacheCredentialed (dhccr)   explicit-public",
+    "  DaemonHtmlCacheIgnoreCookie (dhcic)   cc_consent trk_* a_rather_long_cookie_name_for_the_test another_long_cookie_name",
+    "",
+  ].join("\n");
+  return {
+    ...F.allReplies(),
+    config: F.ok({ config, effective_config: config }),
+    stats_json: servingStats({ daemon_html_serve_gap_logdir_unset: 1_789_999_990, daemon_html_fallthrough_scope: 40 }),
+    histograms: outcomeHistograms(0, 1),
+  };
+}
+
 for (const width of [390, 320]) {
   test(`serving, at ${width} px with long settings and every counter open: nothing widens the page`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
-    const config = [
-      "Version: 15: on",
-      "",
-      "Options",
-      "  DaemonHtmlCache (dhc)   serve-cached-html",
-      "  DaemonHtmlCacheServeScope (dhcss)   all",
-      "  DaemonHtmlCacheCredentialed (dhccr)   explicit-public",
-      "  DaemonHtmlCacheIgnoreCookie (dhcic)   cc_consent trk_* a_rather_long_cookie_name_for_the_test another_long_cookie_name",
-      "",
-    ].join("\n");
-    await mockAdmin(page, "pagespeed_admin", {
-      ...F.allReplies(),
-      config: F.ok({ config, effective_config: config }),
-      stats_json: servingStats({ daemon_html_serve_gap_logdir_unset: 1_789_999_990, daemon_html_fallthrough_scope: 40 }),
-      histograms: outcomeHistograms(0, 1),
-    });
+    await mockAdmin(page, "pagespeed_admin", longServing());
     await openConsole(page, "pagespeed_admin", "#/html-cache");
     await ready(page);
     await expect(page.getByTestId("html-cache-settings")).toBeVisible();
     await page.getByTestId("html-cache-all-counters").getByText("All counters").click();
-    await expect(page.getByTestId("html-cache-all-counters").getByRole("row", { name: /daemon_html_latency_since_ms/ }).locator("td").nth(1)).toHaveText(/^\d{4}-\d\d-\d\d \d\d:\d\d$/);
+    await expect(page.getByTestId("html-cache-all-counters").getByRole("row", { name: /daemon_html_latency_since_ms/ })).toBeVisible();
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     expect(overflow).toBeLessThanOrEqual(0);
+  });
+}
+
+test("a counter that holds a time reads as a date and a time", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", longServing());
+  await openConsole(page, "pagespeed_admin", "#/html-cache");
+  await ready(page);
+  await page.getByTestId("html-cache-all-counters").getByText("All counters").click();
+  await expect(page.getByTestId("html-cache-all-counters").getByRole("row", { name: /daemon_html_latency_since_ms/ }).locator("td").nth(1)).toHaveText(/^\d{4}-\d\d-\d\d \d\d:\d\d$/);
+});
+
+/** The page's figures and their column heads that run over more than one line. */
+function brokenFigures(page: Page): Promise<string[]> {
+  return page.evaluate(() =>
+    [...document.querySelectorAll("main .num")]
+      .filter((el) => {
+        if ((el.textContent ?? "").trim() === "") return false;
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const tops = new Set([...range.getClientRects()].filter((r) => r.width > 0).map((r) => Math.round(r.top)));
+        return tops.size > 1;
+      })
+      .map((el) => (el.textContent ?? "").trim()),
+  );
+}
+
+/** Figures of a busy server's size: five digits in every table and list. */
+function busyServing(): ReturnType<typeof F.allReplies> {
+  const big = (name: string, fast: number, slow = 0) => ({
+    name,
+    count: fast + slow,
+    avg: 0,
+    stddev: 0,
+    min: 5_000,
+    median: null,
+    max: 155_000,
+    p90: null,
+    p95: null,
+    p99: null,
+    buckets: [...(fast > 0 ? [{ start: 5_000, limit: 5_100, count: fast }] : []), ...(slow > 0 ? [{ start: 150_000, limit: 160_000, count: slow }] : [])],
+  });
+  return {
+    ...F.allReplies(),
+    config: F.ok({ config: SERVE_CACHED, effective_config: SERVE_CACHED }),
+    stats_json: servingStats({
+      daemon_html_evaluated: 42_654,
+      daemon_html_refused: 29_464,
+      daemon_html_stored: 12_877,
+      daemon_html_served_html: 26_552,
+      daemon_html_refused_cookie_request: 50_000,
+      daemon_html_refused_private: 30_000,
+      daemon_html_refused_no_lifetime: 12_345,
+      daemon_html_refused_no_lifetime_absent: 12_345,
+      daemon_html_refused_no_lifetime_no_cache: 0,
+      daemon_html_fallthrough_absent: 50_000,
+      daemon_html_fallthrough_stale: 12_345,
+    }),
+    histograms: F.ok({
+      histograms: [
+        big("daemon_html_latency_served_agent_us", 12_552),
+        big("daemon_html_latency_served_browser_us", 13_000, 1_000),
+        big("daemon_html_latency_miss_agent_us", 6_000, 1_000),
+        big("daemon_html_latency_miss_browser_us", 10_000, 1_558),
+        big("daemon_html_latency_ineligible_us", 23_375),
+        big("daemon_html_latency_uncached_us", 11_574),
+        big("daemon_html_latency_ineligible_agent_us", 9_375),
+        big("daemon_html_latency_ineligible_browser_us", 14_000),
+        big("daemon_html_latency_uncached_agent_us", 1_574),
+        big("daemon_html_latency_uncached_browser_us", 10_000),
+      ],
+    }),
+  };
+}
+
+for (const width of [390, 320, 1440]) {
+  test(`at ${width} px no figure and no column head of a figure breaks over two lines`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await mockAdmin(page, "pagespeed_admin", busyServing());
+    await openConsole(page, "pagespeed_admin", "#/html-cache");
+    await ready(page);
+    await expect(page.getByTestId("html-cache-outcome-table")).toContainText("26,552");
+    await expect(page.getByTestId("html-cache-list-not-stored")).toContainText("30,000");
+    expect(await brokenFigures(page)).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
   });
 }

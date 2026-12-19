@@ -211,7 +211,7 @@
   const agentsLabel = $derived(signedSeen ? o.agentsWithSigned : o.agents);
   const sigNote = $derived(signatureNote(poll.data?.signed ?? null, scope.isGlobal));
   const missPages = $derived(outcomes ? outcomes.missAgent + outcomes.missOther : 0);
-  const stop = $derived(view ? htmlCacheStop(view, poll.data?.breaker != null, poll.data?.gaps?.blocking.length ?? 0) : null);
+  const stop = $derived(view ? htmlCacheStop(view, poll.data?.breaker ?? null, poll.data?.gaps?.blocking.length ?? 0) : null);
   const lead = $derived(view ? htmlCacheLead(view, stop) : null);
   const counters = $derived(poll.data?.counters ?? []);
   // The served count by class: the lead gives the total, so the line shows only with its classes.
@@ -371,6 +371,8 @@
         <p class="note">{latencyText.noSamples}.</p>
       {:else}
         <SegmentedBar {parts} label="{o.happened}: {formatCount(total)} pages" describedby="html-cache-outcome-table" testid="html-cache-outcome-bar" />
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div class="fit-frame" role="region" aria-label="{o.happened}" tabindex="0">
         <table class="data-inline outcome-table wrap-table" id="html-cache-outcome-table" data-testid="html-cache-outcome-table">
           <caption class="visually-hidden">{o.happened}</caption>
           <thead><tr><th scope="col">{o.part}</th><th scope="col" class="num">{o.count}</th><th scope="col" class="num">{o.share}</th></tr></thead>
@@ -384,6 +386,7 @@
             {/each}
           </tbody>
         </table>
+        </div>
         {#if outcomes.markdown > 0}<p class="note" data-testid="html-cache-markdown-note">{o.markdownNote(outcomes.markdown)}</p>{/if}
       {/if}
     </section>
@@ -400,6 +403,8 @@
           testid="html-cache-class-bar"
         />
       {/if}
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+      <div class="fit-frame" role="region" aria-label="{o.byClass}" tabindex="0">
       <table class="data-inline wrap-table" id="html-cache-class-table" data-testid="html-cache-class-table">
         <caption class="visually-hidden">{o.byClass}</caption>
         <thead>
@@ -427,6 +432,7 @@
           {/each}
         </tbody>
       </table>
+      </div>
       {#if outcomes.split}
         {#each rows as r (r.key)}
           {@const classParts = [
@@ -454,6 +460,8 @@
     testid="html-cache-store-bar"
     outlined={reportOnly}
   />
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+  <div class="fit-frame" role="region" aria-label="{formatCount(store.base)} pages fetched from the origin" tabindex="0">
   <table class="data-inline outcome-table wrap-table" id="html-cache-store-table" data-testid="html-cache-store-table">
     <caption class="visually-hidden">{formatCount(store.base)} pages fetched from the origin</caption>
     <thead><tr><th scope="col">{o.part}</th><th scope="col" class="num">{o.count}</th><th scope="col" class="num">{o.share}</th></tr></thead>
@@ -467,6 +475,7 @@
       {/each}
     </tbody>
   </table>
+  </div>
 {/snippet}
 
 {#snippet wouldHappen()}
@@ -678,11 +687,26 @@
   /* The settings' values are sentences and lists: they wrap on a narrow
      screen instead of widening the page. */
   .settings-table td,
-  .settings-table th,
-  .wrap-table th,
-  .wrap-table td {
+  .settings-table th {
     white-space: normal;
     overflow-wrap: anywhere;
+  }
+  /* A part's or a class's name and its meaning wrap between words; a figure
+     and its column head never break: a table wider than a phone scrolls in
+     its own frame. */
+  .wrap-table th:not(.num),
+  .wrap-table td:not(.num) {
+    white-space: normal;
+    overflow-wrap: break-word;
+  }
+  .wrap-table .num {
+    white-space: nowrap;
+  }
+  /* Scrolls sideways inside itself, never the page; no frame of its own. */
+  .fit-frame {
+    width: 0;
+    min-width: 100%;
+    overflow-x: auto;
   }
   .time {
     white-space: nowrap;
