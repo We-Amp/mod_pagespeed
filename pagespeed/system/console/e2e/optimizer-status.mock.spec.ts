@@ -36,7 +36,12 @@ test("health, load and cache on one page, every leaf read once per refresh", asy
   await expect(page.getByRole("heading", { level: 3, name: "URLs on hold" })).toBeVisible();
   await page.getByRole("tab", { name: "Status" }).click();
   await expect(page.getByTestId("tile-requests-in-progress-value")).toHaveText("0");
-  await expect(page.getByRole("row", { name: /Worker threads/ }).locator("td")).toHaveText("0 of 2 busy");
+  await expect(page.getByRole("row", { name: /Work queued or running/ }).locator("td")).toHaveText("0");
+  await expect(page.getByRole("row", { name: /Worker threads/ }).locator("td")).toHaveText("2");
+  // Load and the Work tab's Trouble table agree: the 5 refused messages are not handled.
+  await expect(page.getByTestId("notifications-line")).toHaveText(
+    "471 requests reported by the web server since the optimizer started: 51 handled, 415 already handled, 0 skipped, already being optimized, 5 refused.",
+  );
   // The commit is on About, not here.
   await expect(page.getByRole("row", { name: /Commit/ })).toHaveCount(0);
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
@@ -749,4 +754,23 @@ test("an optimizer without the settings-format check has no tile for it", async 
   await openConsole(page, "pagespeed_admin", "#/optimizer");
   await ready(page);
   await expect(page.getByTestId("optimizer-tiles").locator(".stat-tile-label")).toHaveText(["Optimizer health", "Requests in progress"]);
+});
+
+test("a busy optimizer says so, and a field it does not report hides its row", async ({ page }) => {
+  const health = F.HEALTH_OK.body as Record<string, unknown>;
+  const all = F.allReplies();
+  const stats = { ...((all["v1/daemon/stats"] as { body: Record<string, unknown> }).body) };
+  delete stats.subresource_refusals;
+  await mockAdmin(page, "pagespeed_admin", {
+    ...all,
+    "v1/daemon/health": { status: 200, body: { ...health, ready: false } },
+    "v1/daemon/stats": { status: 200, body: stats },
+  });
+  await openConsole(page, "pagespeed_admin", "#/optimizer");
+  await ready(page);
+  await expect(page.getByTestId("tile-optimizer-health-value")).toHaveText("Healthy, every worker thread busy");
+  await page.getByRole("tab", { name: "Work", exact: true }).click();
+  const declined = page.getByTestId("work-declined");
+  await expect(declined.getByRole("row", { name: /purged meanwhile/ })).toBeVisible();
+  await expect(declined.getByRole("row", { name: /Fetched answers not shared/ })).toHaveCount(0);
 });

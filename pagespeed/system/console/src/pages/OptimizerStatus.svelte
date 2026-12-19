@@ -322,9 +322,14 @@
       <div class="card">
         <table class="data-inline" data-testid="optimizer-load" aria-labelledby="optimizer-load-heading">
           <tbody>
+            <!-- Work queued and running can exceed the threads: two facts, not "N of M busy". -->
+            <tr>
+              <th scope="row">Work queued or running</th>
+              <td class="num">{fieldValue(view.stats.thread_pool?.inflight)}</td>
+            </tr>
             <tr>
               <th scope="row">Worker threads</th>
-              <td class="num">{fieldValue(view.stats.thread_pool?.inflight)} of {fieldValue(view.stats.thread_pool?.size)} busy</td>
+              <td class="num">{fieldValue(view.stats.thread_pool?.size)}</td>
             </tr>
             <tr>
               <th scope="row">Connections</th>

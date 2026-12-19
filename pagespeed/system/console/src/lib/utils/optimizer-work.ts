@@ -83,8 +83,8 @@ const FORMATS: ReadonlyArray<{ key: string; label: string }> = [
 
 /** Declined work: each row is a decision the optimizer took, not a fault. */
 const DECLINED: ReadonlyArray<{ key: string; label: string; path: string[] }> = [
-  { key: "size-webp", label: "WebP copies not smaller than the original's format", path: ["image_size_refused", "webp"] },
-  { key: "size-avif", label: "AVIF copies not smaller than the original's format", path: ["image_size_refused", "avif"] },
+  { key: "size-webp", label: "WebP copies not kept: not smaller than the original", path: ["image_size_refused", "webp"] },
+  { key: "size-avif", label: "AVIF copies not kept: not smaller than the original", path: ["image_size_refused", "avif"] },
   { key: "no-savings", label: "Image copies not kept: no smaller than the source", path: ["image_no_savings_skipped"] },
   { key: "quality", label: "Image copies refused by the quality check", path: ["ssimulacra2", "declines"] },
   { key: "fenced", label: "Writes dropped because the URL was purged meanwhile", path: ["alternates", "writes_fenced"] },
@@ -117,6 +117,20 @@ function rows(stats: DaemonStatsResponse, table: ReadonlyArray<{ key: string; la
   return out;
 }
 
+/**
+ * A WebP or AVIF copy refused for its size may still be rescued and kept:
+ * what was dropped is the refusals less the rescues, when the optimizer
+ * reports rescues; an optimizer that does not keeps the plain count.
+ */
+function declinedRows(stats: DaemonStatsResponse): CountRow[] {
+  return rows(stats, DECLINED).map((row) => {
+    const format = row.key === "size-webp" ? "webp" : row.key === "size-avif" ? "avif" : null;
+    if (format === null) return row;
+    const rescued = counterValue(at(stats, "image_budget_rescued", format));
+    return rescued === null ? row : { ...row, value: Math.max(0, row.value - rescued) };
+  });
+}
+
 export function workView(stats: DaemonStatsResponse | null | undefined): WorkView {
   if (!stats) return { byType: [], formats: [], declined: [], trouble: [] };
   const byType: WorkByType[] = [];
@@ -130,7 +144,7 @@ export function workView(stats: DaemonStatsResponse | null | undefined): WorkVie
     const value = counterValue(at(stats, "by_format", key));
     if (value !== null) formats.push({ key, label, value });
   }
-  return { byType, formats, declined: rows(stats, DECLINED), trouble: rows(stats, TROUBLE) };
+  return { byType, formats, declined: declinedRows(stats), trouble: rows(stats, TROUBLE) };
 }
 
 /** Below this many jobs a 90th percentile says little: the table shows a dash. */
@@ -187,21 +201,37 @@ export function formatsLine(formats: readonly CountRow[]): string | null {
   return `Images written as ${formats.map((f) => `${f.label} ${formatCount(f.value)}`).join(", ")}.`;
 }
 
+/** Refusals counted after the message was counted as received. */
+const DISPATCH_REFUSALS = [
+  "rejected_option_context",
+  "rejected_empty_site",
+  "rejected_hostname",
+  "rejected_module_render",
+  "rejected_sentinel",
+] as const;
+
 /**
- * "471 requests reported by the web server: 56 handled, 415 already handled,
- * 0 in progress." Handled is what remains of the received count after the
- * two skips; null when the optimizer does not report the received count.
+ * "471 requests reported by the web server since the optimizer started: 51
+ * handled, 415 already handled, 0 skipped, already being optimized, 5
+ * refused." Every part is a total since the optimizer started. Handled is
+ * what remains of the received count after the two skips and the refusals;
+ * refused is named only when not zero. Null when the optimizer does not
+ * report the received count.
  */
 export function notificationsLine(stats: DaemonStatsResponse | null | undefined): string | null {
   const received = counterValue(at(stats, "notifications", "received"));
   if (received === null) return null;
   const dedup = counterValue(at(stats, "notifications", "skipped_dedup")) ?? 0;
   const inflight = counterValue(at(stats, "notifications", "skipped_inflight")) ?? 0;
-  const handled = Math.max(0, received - dedup - inflight);
+  // Counted as received, then refused at or after dispatch: not handled.
+  // (A wrong version or a damaged message is refused before the count.)
+  const refused = DISPATCH_REFUSALS.reduce((sum, key) => sum + (counterValue(at(stats, "notifications", key)) ?? 0), 0);
+  const handled = Math.max(0, received - dedup - inflight - refused);
   const noun = received === 1 ? "request" : "requests";
   return (
-    `${formatCount(received)} ${noun} reported by the web server: ${formatCount(handled)} handled, ` +
-    `${formatCount(dedup)} already handled, ${formatCount(inflight)} in progress.`
+    `${formatCount(received)} ${noun} reported by the web server since the optimizer started: ${formatCount(handled)} handled, ` +
+    `${formatCount(dedup)} already handled, ${formatCount(inflight)} skipped, already being optimized` +
+    `${refused > 0 ? `, ${formatCount(refused)} refused` : ""}.`
   );
 }
 

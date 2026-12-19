@@ -30,6 +30,7 @@
 
 import { describe, expect, it } from "vitest";
 import live from "../../../test-fixtures/rig/daemon_stats.global.json";
+import type { DaemonStatsResponse } from "$lib/api/types";
 import {
   counterValue,
   formatJobMs,
@@ -62,7 +63,8 @@ describe("workView on a live answer", () => {
 
   it("declined rows come from the fields the answer has; missing ones are hidden", () => {
     expect(view.declined.map((r) => [r.key, r.value])).toEqual([
-      ["size-webp", 8],
+      // Refused less rescued: 8 - 2 WebP, 8 - 0 AVIF.
+      ["size-webp", 6],
       ["size-avif", 8],
       ["no-savings", 2],
       ["quality", 2],
@@ -87,7 +89,7 @@ describe("workView on a live answer", () => {
   });
 
   it("says the notifications as one line", () => {
-    expect(notificationsLine(live)).toBe("471 requests reported by the web server: 56 handled, 415 already handled, 0 in progress.");
+    expect(notificationsLine(live)).toBe("471 requests reported by the web server since the optimizer started: 56 handled, 415 already handled, 0 skipped, already being optimized.");
   });
 });
 
@@ -127,8 +129,33 @@ describe("notificationsLine", () => {
   });
   it("handled never goes below zero", () => {
     expect(notificationsLine({ notifications: { received: 1, skipped_dedup: 3 } })).toBe(
-      "1 request reported by the web server: 0 handled, 3 already handled, 0 in progress.",
+      "1 request reported by the web server since the optimizer started: 0 handled, 3 already handled, 0 skipped, already being optimized.",
     );
+  });
+  it("a message refused after it was counted is not handled, and is named", () => {
+    const notifications = { received: 471, skipped_dedup: 415, skipped_inflight: 2, rejected_module_render: 5, rejected_hostname: 1, rejected_version: 9 };
+    expect(notificationsLine({ notifications })).toBe(
+      "471 requests reported by the web server since the optimizer started: 48 handled, 415 already handled, 2 skipped, already being optimized, 6 refused.",
+    );
+  });
+});
+
+describe("declined image copies", () => {
+  const refused = { image_size_refused: { webp: 8, avif: 3 } };
+  const value = (stats: DaemonStatsResponse, key: string) => workView(stats).declined.find((r) => r.key === key)?.value;
+  it("count the refusals less the rescues when rescues are reported", () => {
+    expect(value({ ...refused, image_budget_rescued: { webp: 2 } }, "size-webp")).toBe(6);
+    expect(value({ ...refused, image_budget_rescued: { webp: 2 } }, "size-avif")).toBe(3);
+    expect(value({ ...refused, image_budget_rescued: { avif: 5 } }, "size-avif")).toBe(0);
+  });
+  it("keep the plain count from an optimizer that reports no rescues", () => {
+    expect(value(refused, "size-webp")).toBe(8);
+  });
+  it("compare the copy with the original", () => {
+    expect(workView(refused).declined.map((r) => r.label)).toEqual([
+      "WebP copies not kept: not smaller than the original",
+      "AVIF copies not kept: not smaller than the original",
+    ]);
   });
 });
 

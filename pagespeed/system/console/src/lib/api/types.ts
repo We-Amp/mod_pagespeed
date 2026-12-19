@@ -282,8 +282,10 @@ export interface DaemonStatsResponse {
   image_jobs?: {
     duration_ms?: { decoded?: DaemonJobSummary; skipped?: DaemonJobSummary };
   };
-  /** WebP and AVIF copies not smaller than the original's format. */
+  /** WebP and AVIF copies refused for not being smaller than the original. */
   image_size_refused?: { webp?: number; avif?: number };
+  /** Size refusals then rescued into a copy that is kept. */
+  image_budget_rescued?: { webp?: number; avif?: number };
   image_no_savings_skipped?: number;
   ssimulacra2?: { declines?: number; [key: string]: unknown };
   /** Fetched answers not used in shared output, by reason. */

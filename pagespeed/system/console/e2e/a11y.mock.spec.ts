@@ -26,7 +26,7 @@ const CONSOLES = [
 
 const ROUTES = [
   "#/overview", "#/savings", "#/statistics", "#/configuration", "#/histograms", "#/caches", "#/console", "#/messages",
-  "#/graphs", "#/graphs?counters=all", "#/optimizer", "#/optimizer?section=cache", "#/urls",
+  "#/graphs", "#/graphs?counters=all", "#/optimizer", "#/optimizer?section=cache", "#/optimizer?section=work", "#/urls",
   "#/urls/detail?url=%2Fhero.png&host=www.example.test&scheme=https", "#/rule-packs", "#/logs", "#/support", "#/about",
   // The "Show all" link only renders once a severity filter is present.
   "#/messages?level=warning",
