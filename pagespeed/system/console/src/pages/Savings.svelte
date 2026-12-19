@@ -261,6 +261,7 @@
   );
   /** "56% of the saving": a split part over the split's whole saving. */
   function partOfSaving(bytes: number): string {
+    if (optimizerSince?.warming) return TOO_EARLY;
     const whole = (optTable?.optimization ?? 0) + (optTable?.compression ?? 0);
     return `${formatShare(whole > 0 ? (Math.max(0, bytes) / whole) * 100 : null)} of the saving`;
   }
@@ -586,7 +587,7 @@
             <h3 class="card-title" id="savings-cache-heading">{TERMS.savedByOptimizerCache} <ScopeChip label={moduleScopeLabel} shown={moduleChip} /></h3>
             <p class="since window-line">{moduleWindow}</p>
           </div>
-            {@render bytesTable(cacheTable, "savings-cache-table", TERMS.savedByOptimizerCache, false)}
+            {@render bytesTable(cacheTable, "savings-cache-table", TERMS.savedByOptimizerCache, false, moduleSince?.warming ?? false)}
             {#if cacheFamily.anyLarger}
               <p class="note" data-testid="savings-delivered-optimizer-cache-larger">
                 At least one type was sent larger than its originals; that counts as a negative saving here.
@@ -668,7 +669,7 @@
               {#if !optTable.split}
                 <p class="note" data-testid="savings-optimizer-unsplit">{SPLIT_TEXT.notReported}</p>
               {/if}
-              {@render bytesTable(optTable, "savings-optimizer-table", TERMS.countedByOptimizer, true)}
+              {@render bytesTable(optTable, "savings-optimizer-table", TERMS.countedByOptimizer, true, optimizerSince?.warming ?? false)}
               {#if optTable.coverage}
                 <p class="note" data-testid="savings-optimizer-coverage">{optTable.coverage}</p>
               {/if}
@@ -805,7 +806,7 @@
                 <tr data-testid="files-answered-{r.key}">
                   <th scope="row"><span class="split-swatch {FILES_PART[r.key]}" aria-hidden="true"></span>{r.label}</th>
                   <td class="num">{formatCount(r.count)}</td>
-                  <td class="num">{shareOf(r.count, files.total)}</td>
+                  <td class="num">{moduleSince?.warming ? TOO_EARLY : shareOf(r.count, files.total)}</td>
                 </tr>
               {/each}
               <tr class="total-row">
@@ -1011,7 +1012,7 @@
   {/if}
 </div>
 
-{#snippet bytesTable(table: BytesTable, testid: string, name: string, optimizer: boolean)}
+{#snippet bytesTable(table: BytesTable, testid: string, name: string, optimizer: boolean, warming: boolean)}
   <div class="bytes-legend" aria-hidden="true">
     {#each table.legend as key (key)}
       <span class="legend-item"><span class="split-swatch {BYTES_PART[key]}"></span>{BYTES_PART_LABEL[key]}</span>
@@ -1047,7 +1048,8 @@
             <td class="num">{formatBytes(r.original)}</td>
             <td class="num">{formatBytes(r.sent)}</td>
             <td class="num">{formatSignedBytes(r.saved)}</td>
-            <td class="num">{r.smallerBy}</td>
+            <!-- Too early on this card's clock: the share is said in words, as the module's table does. -->
+            <td class="num">{warming ? TOO_EARLY : r.smallerBy}</td>
           </tr>
         {/each}
       </tbody>

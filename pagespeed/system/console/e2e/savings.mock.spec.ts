@@ -1007,6 +1007,25 @@ const DELIVERED = {
   "v1/daemon/stats": DAEMON_STATS,
 } as const;
 
+test("minutes after a start, every table on Savings says too early instead of a percentage", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", {
+    ...DELIVERED,
+    stats_json: F.statsDelivered(3 * 60_000),
+    "v1/daemon/stats": F.optStatsStarted(3 * 60_000),
+  });
+  await openConsole(page, "pagespeed_global_admin", "#/savings");
+  await expect(page.getByTestId("since-delivered").getByTestId("warming-pill")).toBeVisible();
+  for (const id of ["savings-cache-table", "files-answered-table", "savings-optimizer-table"]) {
+    const table = page.getByTestId(id);
+    await expect(table, id).toBeVisible();
+    await expect(table, id).toContainText("too early for figures");
+    await expect(table, id).not.toContainText("%");
+  }
+  for (const id of ["savings-optimizer-optimization", "savings-optimizer-compression"]) {
+    await expect(page.getByTestId(id).filter({ hasText: "%" }), id).toHaveCount(0);
+  }
+});
+
 test("delivered savings: per type, original, sent and how much smaller, for this server's own rewriting", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", DELIVERED);
   await openConsole(page, "pagespeed_global_admin", "#/savings");
