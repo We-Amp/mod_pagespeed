@@ -20,6 +20,7 @@
 import { num } from "$lib/alerts";
 import { figure, smallerByText, type DeliveredFamily } from "./delivered";
 import { formatShare } from "./format";
+import { inPlaceCounts } from "./savings";
 import { serveSavingsView, type ServeSavingsView } from "./serve-savings";
 
 /** The part classes of the byte bars (theme.css): what was sent is the
@@ -194,11 +195,17 @@ export interface FilesAnswered {
   total: number;
   /** "optimizable": CSS, JavaScript and images; "all-in-place": a module that does not count the types apart. */
   mode: "optimizable" | "all-in-place";
+  /** The cache's two rows are typed; false: they are totals over every type (an older module). */
+  servesTyped: boolean;
 }
 
 export const FILES_ANSWERED_NOTE =
   "Counts requests by a file's original URL. Rewritten .pagespeed. URLs are answered from the rewrite cache and are not counted here. " +
   "Requests whose type was never learned are not counted.";
+
+/** Added to the note when the module counts the cache's answers over every type only. */
+export const FILES_UNTYPED_SERVES_NOTE =
+  "This module version does not count the optimizer's cache answers by type, so its two rows include files of other types.";
 
 /**
  * Where CSS, JavaScript and image requests were answered from: an optimized
@@ -209,18 +216,15 @@ export const FILES_ANSWERED_NOTE =
  * that share does. Null before any request.
  */
 export function filesAnswered(vars: unknown): FilesAnswered | null {
-  const counter = (name: string) => Math.max(0, num(vars, name) ?? 0);
-  const types = ["css", "js", "image"].map((t) => num(vars, `ipro_daemon_fallthrough_${t}`));
-  const mode = types.some((v) => v === undefined) ? "all-in-place" : "optimizable";
-  const origin =
-    mode === "optimizable" ? types.reduce<number>((s, v) => s + Math.max(0, v ?? 0), 0) : counter("ipro_daemon_fallthrough");
+  const object = vars !== null && typeof vars === "object" && !Array.isArray(vars) ? (vars as Record<string, unknown>) : {};
+  const c = inPlaceCounts(object);
   const rows: CountRow[] = [
-    { key: "optimized", label: "The optimizer's cache, optimized copy", count: counter("ipro_daemon_served") },
-    { key: "original", label: "The optimizer's cache, stored original", count: counter("ipro_daemon_served_original") },
-    { key: "origin", label: "The origin", count: origin },
+    { key: "optimized", label: "The optimizer's cache, optimized copy", count: c.optimized },
+    { key: "original", label: "The optimizer's cache, stored original", count: c.original },
+    { key: "origin", label: "The origin", count: c.origin },
   ];
   const total = rows.reduce((s, r) => s + r.count, 0);
-  return total > 0 ? { rows, total, mode } : null;
+  return total > 0 ? { rows, total, mode: c.mode, servesTyped: c.servesTyped } : null;
 }
 
 /** A part of a count's whole, as the table writes it: "75%". */

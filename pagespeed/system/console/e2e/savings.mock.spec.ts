@@ -292,9 +292,11 @@ test("shows the served share where requests were answered from, with the exclude
   const count = async (id: string) => Number((await files.getByTestId(id).locator("td").first().innerText()).replace(/,/g, ""));
   const rows = (await count("files-answered-optimized")) + (await count("files-answered-original")) + (await count("files-answered-origin"));
   expect(rows).toBe(Number((await files.getByTestId("files-answered-total").innerText()).replace(/,/g, "")));
+  // This golden predates the per-type stored-original counters: the note says the cache's rows are totals.
   await expect(files.getByTestId("files-answered-note")).toHaveText(
     "Counts requests by a file's original URL. Rewritten .pagespeed. URLs are answered from the rewrite cache and are not counted here. " +
-      "Requests whose type was never learned are not counted.",
+      "Requests whose type was never learned are not counted. " +
+      "This module version does not count the optimizer's cache answers by type, so its two rows include files of other types.",
   );
   // The bar has a text alternative; the table is its twin.
   await expect(files.getByRole("img")).toHaveAccessibleName(/^The optimizer's cache, optimized copy: [\d,]+, /);

@@ -7,6 +7,7 @@ import { optimizedCopyHitRate } from "./savings";
 import {
   BYTES_PART,
   filesAnswered,
+  FILES_UNTYPED_SERVES_NOTE,
   optimizerTableOf,
   REQUEST_CLASSES,
   requestClasses,
@@ -139,32 +140,55 @@ describe("requestClasses", () => {
 });
 
 describe("filesAnswered", () => {
-  // Snapshot shape: 206 optimized, 32 stored originals, 36 from the origin, plus
-  // requests of other types the share does not count.
+  // Typed answers for CSS, JavaScript and images, plus answers of other
+  // types that the share does not count.
   const vars = {
-    ipro_daemon_served: 206,
-    ipro_daemon_served_original: 32,
+    ipro_daemon_served: 145,
+    ipro_daemon_served_css: 40,
+    ipro_daemon_served_js: 20,
+    ipro_daemon_served_image: 60,
+    ipro_daemon_served_other: 25,
+    ipro_daemon_served_original: 20,
+    ipro_daemon_served_original_css: 3,
+    ipro_daemon_served_original_js: 1,
+    ipro_daemon_served_original_image: 4,
+    ipro_daemon_served_original_other: 12,
     ipro_daemon_fallthrough: 50,
     ipro_daemon_fallthrough_css: 10,
     ipro_daemon_fallthrough_js: 6,
     ipro_daemon_fallthrough_image: 20,
   };
 
-  it("has three rows that sum to the base of Served optimized", () => {
+  it("has three typed rows that sum to the base of Served optimized; other types are in neither", () => {
     const files = filesAnswered(vars)!;
     expect(files.mode).toBe("optimizable");
+    expect(files.servesTyped).toBe(true);
     expect(files.rows.map((r) => [r.key, r.count])).toEqual([
-      ["optimized", 206],
-      ["original", 32],
+      ["optimized", 120],
+      ["original", 8],
       ["origin", 36],
     ]);
-    expect(files.total).toBe(274);
+    expect(files.total).toBe(164);
     expect(files.rows.reduce((s, r) => s + r.count, 0)).toBe(files.total);
-    // Served optimized over the same requests: other-type serves are not in the base.
     const rate = optimizedCopyHitRate(vars);
     expect(rate.total).toBe(files.total);
     expect(rate.served).toBe(files.rows[0].count);
-    expect(shareOf(files.rows[0].count, files.total)).toBe("75%");
+    // Other-type answers and untyped fall-throughs: 25 + 12 + 14.
+    expect(rate.excluded).toBe(51);
+    expect(shareOf(files.rows[0].count, files.total)).toBe("73%");
+  });
+
+  it("falls back to the cache's totals on a module that does not count its answers by type, and says so", () => {
+    const untyped: Record<string, number> = { ...vars };
+    for (const t of ["css", "js", "image", "other"]) {
+      delete untyped[`ipro_daemon_served_${t}`];
+      delete untyped[`ipro_daemon_served_original_${t}`];
+    }
+    const files = filesAnswered(untyped)!;
+    expect(files.servesTyped).toBe(false);
+    expect(files.rows.map((r) => r.count)).toEqual([145, 20, 36]);
+    expect(optimizedCopyHitRate(untyped).total).toBe(files.total);
+    expect(FILES_UNTYPED_SERVES_NOTE).toContain("include files of other types");
   });
 
   it("from a module that does not count the types apart: the same rows over requests of every type", () => {
@@ -176,6 +200,7 @@ describe("filesAnswered", () => {
   });
 
   it("is null before any request", () => {
-    expect(filesAnswered({ ...vars, ipro_daemon_served: 0, ipro_daemon_served_original: 0, ipro_daemon_fallthrough_css: 0, ipro_daemon_fallthrough_js: 0, ipro_daemon_fallthrough_image: 0 })).toBeNull();
+    const none = Object.fromEntries(Object.keys(vars).map((k) => [k, 0]));
+    expect(filesAnswered(none)).toBeNull();
   });
 });

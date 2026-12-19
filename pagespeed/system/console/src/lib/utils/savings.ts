@@ -178,40 +178,64 @@ export interface OptimizedCopyHitRate {
   mode: "optimizable" | "all-in-place";
 }
 
+/**
+ * Where in-place requests by their original URL were answered from: an
+ * optimized copy from the optimizer's cache, the stored original from it,
+ * or the origin. One source for "Served optimized" and its table.
+ *
+ * "optimizable": CSS, JavaScript and images, from the per-type counters.
+ * A module that counts the fall-throughs by type but not the cache's
+ * answers gives the cache's two rows as totals over every type
+ * (`servesTyped` false, which the page says). "all-in-place": a module that
+ * counts no type at all; every row is over every type.
+ */
+export interface InPlaceCounts {
+  optimized: number;
+  original: number;
+  origin: number;
+  mode: "optimizable" | "all-in-place";
+  servesTyped: boolean;
+  /** In-place requests outside the counted types (or whose type was never learned); null for "all-in-place". */
+  excluded: number | null;
+}
+
+const OPTIMIZABLE_TYPES = ["css", "js", "image"] as const;
+
+export function inPlaceCounts(vars: Record<string, unknown>): InPlaceCounts {
+  const served = Math.max(0, rawCounter(vars, "ipro_daemon_served"));
+  const original = Math.max(0, rawCounter(vars, "ipro_daemon_served_original"));
+  const fallthrough = Math.max(0, rawCounter(vars, "ipro_daemon_fallthrough"));
+  const typed = (prefix: string) => OPTIMIZABLE_TYPES.map((t) => num(vars, `${prefix}${t}`));
+  const sum = (values: Array<number | undefined>) => values.reduce<number>((s, v) => s + Math.max(0, v ?? 0), 0);
+  const missing = (values: Array<number | undefined>) => values.some((v) => v === undefined);
+  const fell = typed("ipro_daemon_fallthrough_");
+  if (missing(fell)) {
+    return { optimized: served, original, origin: fallthrough, mode: "all-in-place", servesTyped: false, excluded: null };
+  }
+  const typedServed = typed("ipro_daemon_served_");
+  const typedOriginal = typed("ipro_daemon_served_original_");
+  const servesTyped = !missing(typedServed) && !missing(typedOriginal);
+  const optimized = servesTyped ? sum(typedServed) : served;
+  const fromCache = servesTyped ? sum(typedOriginal) : original;
+  const origin = sum(fell);
+  return {
+    optimized,
+    original: fromCache,
+    origin,
+    mode: "optimizable",
+    servesTyped,
+    excluded: Math.max(0, served - optimized) + Math.max(0, original - fromCache) + Math.max(0, fallthrough - origin),
+  };
+}
+
 /** The share of optimizable in-place requests (CSS, JavaScript, images)
  * served from the optimizer's cache — the question "is the optimizer
- * working?" actually asks. Falls back to the all-requests rate, labelled as
- * such, when the per-class counters are absent (an older module).
- *
- * Stored-original serves (ipro_daemon_served_original: origin bytes the
- * volume answered with before any variant existed) count in the
- * denominator, not the numerator: the optimizer had no variant to give. */
+ * working?" actually asks (inPlaceCounts). Stored-original serves count in
+ * the denominator, not the numerator: the optimizer had no variant to give. */
 export function optimizedCopyHitRate(vars: Record<string, unknown>): OptimizedCopyHitRate {
-  const served = Math.max(0, rawCounter(vars, "ipro_daemon_served"));
-  const originalServes = Math.max(0, rawCounter(vars, "ipro_daemon_served_original"));
-  const fallthrough = Math.max(0, rawCounter(vars, "ipro_daemon_fallthrough"));
-  const css = num(vars, "ipro_daemon_fallthrough_css");
-  const js = num(vars, "ipro_daemon_fallthrough_js");
-  const image = num(vars, "ipro_daemon_fallthrough_image");
-  if (css === undefined || js === undefined || image === undefined) {
-    const total = served + originalServes + fallthrough;
-    return {
-      percent: clampPercent(served, total),
-      served,
-      total,
-      excluded: null,
-      mode: "all-in-place",
-    };
-  }
-  const classSum = Math.max(0, css) + Math.max(0, js) + Math.max(0, image);
-  const total = served + originalServes + classSum;
-  return {
-    percent: clampPercent(served, total),
-    served,
-    total,
-    excluded: Math.max(0, fallthrough - classSum),
-    mode: "optimizable",
-  };
+  const c = inPlaceCounts(vars);
+  const total = c.optimized + c.original + c.origin;
+  return { percent: clampPercent(c.optimized, total), served: c.optimized, total, excluded: c.excluded, mode: c.mode };
 }
 
 /** The words around a "Served optimized" figure: what it is a share of, and the caveat behind it. */

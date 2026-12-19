@@ -46,6 +46,7 @@
     BYTES_PART,
     BYTES_PART_LABEL,
     FILES_ANSWERED_NOTE,
+    FILES_UNTYPED_SERVES_NOTE,
     filesAnswered,
     optimizerTable,
     REQUEST_CLASSES_HEAD,
@@ -816,7 +817,9 @@
           </table>
         </div>
         <p class="note" data-testid="files-answered-note">
-          {files.mode === "optimizable" ? FILES_ANSWERED_NOTE : servedOptimizedText(files.mode).tooltip}
+          {files.mode === "optimizable"
+            ? `${FILES_ANSWERED_NOTE}${files.servesTyped ? "" : ` ${FILES_UNTYPED_SERVES_NOTE}`}`
+            : servedOptimizedText(files.mode).tooltip}
         </p>
         <p class="since" data-testid="since-hit-rate" title={moduleSince?.iso ?? undefined}>
           {sinceSentence(moduleSince, "web server", sampleAt ?? Date.now())}
