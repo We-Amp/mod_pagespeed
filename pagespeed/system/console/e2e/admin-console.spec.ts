@@ -6,11 +6,16 @@ import { LIVE_BASE } from "./support/live";
 
 const BASE = LIVE_BASE;
 
+/** The page heading is shown and nothing is still loading: the first answers have rendered. */
+async function settled(page) {
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
+  await expect(page.locator("main .loading")).toHaveCount(0, { timeout: 15000 });
+}
+
 // Helper: navigate to a hash route and wait for content to load.
 async function navigateTo(page, hash: string) {
   await page.goto(`${BASE}${hash}`);
-  // Wait for the "Loading…" text to disappear (or never appear).
-  await expect(page.locator("main")).toBeVisible();
+  await settled(page);
 }
 
 // ---------------------------------------------------------------------------
@@ -29,7 +34,17 @@ test.describe("App shell", () => {
     await page.goto(BASE);
     const items = page.locator(".nav-item");
     await expect(items).toHaveCount(12);
-    const labels = await items.allTextContents();
+    // The link's own text: Overview's findings count, which can arrive at
+    // any poll, is a child element and not part of the label.
+    const labels = await items.evaluateAll((els) =>
+      els.map((el) =>
+        Array.from(el.childNodes)
+          .filter((n) => n.nodeType === Node.TEXT_NODE)
+          .map((n) => n.textContent ?? "")
+          .join("")
+          .trim(),
+      ),
+    );
     expect(labels).toEqual(["Overview", "Savings", "Graphs", "Cache", "Logs", "Statistics", "Histograms", "Configuration", "Rule packs", "Status", "Help and diagnostics", "About"]);
   });
 
@@ -52,7 +67,7 @@ test.describe("App shell", () => {
     const errors: string[] = [];
     page.on("pageerror", (err) => errors.push(err.message));
     await page.goto(BASE);
-    await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
+    await settled(page);
     expect(errors).toEqual([]);
   });
 });
@@ -262,16 +277,17 @@ test("no JavaScript errors navigating through all pages", async ({ page }) => {
 
   const hashes = [
     "#/overview",
-    "#/statistics",
-    "#/configuration",
-    "#/histograms",
-    "#/caches",
-    "#/console",
-    "#/messages",
+    "#/savings",
     "#/graphs",
-    "#/daemon/status",
-    "#/daemon/cache",
-    "#/daemon/back-pressure",
+    "#/urls",
+    "#/caches",
+    "#/html-cache",
+    "#/logs",
+    "#/statistics",
+    "#/histograms",
+    "#/configuration",
+    "#/rule-packs",
+    "#/optimizer",
     "#/support",
     "#/about",
   ];
@@ -279,7 +295,7 @@ test("no JavaScript errors navigating through all pages", async ({ page }) => {
   await page.goto(BASE);
   for (const hash of hashes) {
     await page.goto(`${BASE}${hash}`);
-    await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
+    await settled(page);
   }
 
   if (errors.length > 0) {

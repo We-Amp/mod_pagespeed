@@ -267,10 +267,10 @@ test("keys every split figure to its bar colour with a swatch", async ({ page })
     await expect(swatch).toHaveAttribute("aria-hidden", "true");
     // The swatch paints the same fill as its bar segment.
     const fill = await swatch.evaluate((el) => getComputedStyle(el).backgroundColor);
+    // The fixture's CSS has no already-optimal bytes: that share draws no segment.
     const seg = split.locator(`.split-bar .${key}`);
-    if ((await seg.count()) > 0) {
-      expect(await seg.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(fill);
-    }
+    await expect(seg).toHaveCount(key === "part-neutral" ? 0 : 1);
+    if (key !== "part-neutral") expect(await seg.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(fill);
   }
 });
 

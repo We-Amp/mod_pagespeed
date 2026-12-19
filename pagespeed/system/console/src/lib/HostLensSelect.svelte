@@ -28,13 +28,13 @@
 
 {#if !applied}
   <!-- A page without per-host figures: the filter in words, not a control that does nothing here. -->
-  <span class="host-lens" data-testid={testid}>
+  <span class="host-lens" data-testid={testid} data-list-read={listRead ? "true" : "false"}>
     <span class="lens-text" data-testid="{testid}-text"
       >{TERMS.hostFilter}: <span class="lens-value">{host ?? "All hosts"} (not used on this page)</span></span
     >
   </span>
 {:else}
-<span class="host-lens" data-testid={testid}>
+<span class="host-lens" data-testid={testid} data-list-read={listRead ? "true" : "false"}>
   <label for={id}>{TERMS.hostFilter}</label>
   <select
     {id}

@@ -391,8 +391,10 @@ test.describe("wide windows", () => {
         expect(rights.length).toBeGreaterThan(1);
         const rowRight = Math.max(...rights);
         expect(Math.abs(rowRight - lens.right), `cards end at ${rowRight}, the Host selector at ${lens.right}`).toBeLessThanOrEqual(1);
+        // Savings draws its chart across the row; the Overview has none.
         const chart = page.locator("main .chart-card");
-        if ((await chart.count()) > 0) expect(Math.abs((await box(chart)).right - lens.right), "the chart spans the width").toBeLessThanOrEqual(1);
+        await expect(chart).toHaveCount(hash === "#/savings" ? 1 : 0);
+        if (hash === "#/savings") expect(Math.abs((await box(chart)).right - lens.right), "the chart spans the width").toBeLessThanOrEqual(1);
       });
     }
   }
@@ -849,15 +851,17 @@ test.describe("small fixes", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await mockAdmin(page, "pagespeed_global_admin", wholeServerReplies());
     const widths: number[] = [];
+    // Measured once the shell's host list has loaded, the state the width is kept for.
+    const listRead = () => expect(page.getByTestId("host-lens")).toHaveAttribute("data-list-read", "true", { timeout: 10000 });
     for (const hash of ["#/savings", "#/urls", "#/logs"]) {
       await openConsole(page, "pagespeed_global_admin", hash);
       await pageReady(page);
-      await page.waitForTimeout(300);
+      await listRead();
       widths.push((await box(page.getByTestId("host-lens").locator("select"))).width);
     }
     // Where the filter is words, they take the control's width.
     await openConsole(page, "pagespeed_global_admin", "#/about");
-    await page.waitForTimeout(300);
+    await listRead();
     widths.push((await box(page.getByTestId("host-lens").locator(".lens-value"))).width);
     expect(Math.max(...widths) - Math.min(...widths), `select widths ${widths.join(", ")}`).toBeLessThanOrEqual(1);
   });

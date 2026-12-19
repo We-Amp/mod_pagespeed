@@ -45,11 +45,17 @@ const lensSelect = (page: Page) => page.getByTestId("host-lens").getByRole("comb
 /** The active host filter, as the control or, on a page without per-host figures, as words. */
 const expectLens = async (page: Page, host: string): Promise<void> => {
   await expect(page.getByTestId("host-lens")).toBeVisible();
-  if ((await page.getByTestId("host-lens-text").count()) > 0) {
-    await expect(page.getByTestId("host-lens-text")).toHaveText(`Host filter: ${host === "" ? "All hosts" : host} (not used on this page)`);
-  } else {
-    await expect(lensSelect(page)).toHaveValue(host);
-  }
+  // One retried check over both forms: the control can swap between them
+  // while the page settles, and neither form passes when it is absent.
+  const text = page.getByTestId("host-lens-text");
+  const words = `Host filter: ${host === "" ? "All hosts" : host} (not used on this page)`;
+  await expect
+    .poll(async () => {
+      if (await text.isVisible()) return (await text.textContent())?.trim() === words;
+      const select = lensSelect(page);
+      return (await select.isVisible()) && (await select.inputValue()) === host;
+    })
+    .toBe(true);
 };
 
 async function urlsReady(page: Page) {
