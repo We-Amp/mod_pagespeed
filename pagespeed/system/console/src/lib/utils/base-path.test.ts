@@ -22,8 +22,16 @@ describe("detectBasePath", () => {
   });
 
   it("never makes the base a reference to another host", () => {
-    for (const path of ["//evil.example/pagespeed_admin/", "/\\evil.example/pagespeed_admin/", "//pagespeed_global_admin/"]) {
-      expect(at(path)).toEqual({ basePath: "", isGlobal: false });
+    for (const path of ["//evil.example/pagespeed_admin/", "/\\evil.example/pagespeed_admin/", "///\\evil.example/pagespeed_admin/"]) {
+      const { basePath } = at(path);
+      expect(basePath).toBe("/evil.example/pagespeed_admin");
+      expect(basePath.startsWith("//")).toBe(false);
     }
+  });
+
+  it("collapses leading slashes to one, so a doubled slash keeps the console working", () => {
+    expect(at("//pagespeed_admin/")).toEqual({ basePath: "/pagespeed_admin", isGlobal: false });
+    expect(at("//pagespeed_global_admin/")).toEqual({ basePath: "/pagespeed_global_admin", isGlobal: true });
+    expect(at("///secret-admin/console")).toEqual({ basePath: "/secret-admin", isGlobal: false });
   });
 });

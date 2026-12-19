@@ -292,7 +292,7 @@ test("a URL whose stored copy is being rechecked says so, without the reasons", 
   await openConsole(page, "pagespeed_global_admin", CSS_HASH);
   await ready(page);
   await expect(page.getByTestId("url-verdict")).toHaveText(
-    "Being rechecked. The optimizer holds it for a few seconds while the page's CSS is not yet cached, then optimizes it again.",
+    "Being rechecked. The optimizer holds it for a few seconds before it looks at the page again, for example while the page's CSS is not yet cached.",
   );
   await expect(page.getByTestId("url-reasons")).toHaveCount(0);
 });

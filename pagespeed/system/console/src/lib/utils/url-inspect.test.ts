@@ -348,7 +348,7 @@ describe("the verdict", () => {
     ]);
     expect(line({ notInIndex: true, cooldown: { reason: "revalidation" } })).toEqual([
       "rechecking",
-      "Being rechecked. The optimizer holds it for a few seconds while the page's CSS is not yet cached, then optimizes it again.",
+      "Being rechecked. The optimizer holds it for a few seconds before it looks at the page again, for example while the page's CSS is not yet cached.",
     ]);
     // No time to give: the sentence that needs one is left out.
     expect(line({ cooldown: { reason: "processing" } })[1]).toBe("Being optimized now.");

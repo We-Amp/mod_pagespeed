@@ -204,7 +204,7 @@ test.describe("Cache: purge", () => {
     await page.getByLabel("URL to purge", { exact: true }).fill("https://example.test/*");
     await page.getByRole("button", { name: "Purge URL" }).click();
     await expect(page.getByTestId("purge-result")).toHaveText(
-      /^Entire cache purged at \d\d:\d\d \("https:\/\/example\.test\/\*" ends in \*\)\. Rewrite cache and stored pages: cleared\. Optimized files: not cleared; replaced when their freshness time runs out\.$/,
+      /^Entire cache purged at \d\d:\d\d \("https:\/\/example\.test\/\*" ends in \*\)\. Rewrite cache and stored pages: cleared\. Optimized files: not removed yet; a file stored before this purge is not served again\.$/,
     );
     expect(purged).toEqual(["https://example.test/*"]);
   });
@@ -227,7 +227,7 @@ test.describe("Cache: purge", () => {
     await expect(page.getByTestId("purge-all-hint")).toHaveText(/^Clears the rewrite cache and stored pages for every host that shares this console's cache path\./);
     await page.getByRole("button", { name: "Purge entire cache" }).click();
     await expect.poll(() => dialogs).toEqual([
-      "Purge the entire cache? Rewritten files, rewrite results and stored pages are cleared, which adds load on the origin until the cache refills. Optimized files stay until their freshness time runs out.",
+      "Purge the entire cache? Rewritten files, rewrite results and stored pages are cleared, which adds load on the origin until the cache refills. Optimized files are not removed yet, but a file stored before the purge is not served again.",
     ]);
     await page.waitForTimeout(300);
     expect(purged).toEqual([]);

@@ -96,12 +96,12 @@ export const PURGE_TEXT = {
   fieldHint: "One full URL, with http or https, as visitors request it.",
   allHint:
     "Clears the rewrite cache and stored pages for every host that shares this console's cache path. Optimized files " +
-    "are not cleared; they are replaced when their freshness time runs out (at most 24 hours; 7 days for files marked " +
-    "immutable).",
+    "are not removed yet, but a file stored before the purge is not served again.",
   allHintNoOptimizer: "Clears the rewrite cache for every host that shares this console's cache path.",
   allConfirm:
     "Purge the entire cache? Rewritten files, rewrite results and stored pages are cleared, which adds load on the " +
-    "origin until the cache refills. Optimized files stay until their freshness time runs out.",
+    "origin until the cache refills. Optimized files are not removed yet, but a file stored before the purge is not " +
+    "served again.",
   allConfirmNoOptimizer:
     "Purge the entire cache? Rewritten files and rewrite results are cleared, which adds load on the origin until " +
     "the cache refills.",
@@ -152,6 +152,15 @@ const OPTIMIZER_WORDS: Readonly<Record<string, string>> = {
   not_cleared: "not cleared; replaced when their freshness time runs out",
 };
 
+// A purge of everything: what is not removed yet is still never served again,
+// since anything stored at or before the purge counts as purged.
+const ENTIRE_WORDS: Readonly<Record<string, string>> = {
+  cleared: "cleared",
+  none_stored: "none stored",
+  not_cleared: "not removed yet; a page stored before this purge is not served again",
+};
+const ENTIRE_FILES = "Optimized files: not removed yet; a file stored before this purge is not served again.";
+
 /**
  * The result line, from what was typed, when, the module's answer and the
  * server. A URL purge reports the module's cache, then (with an optimizer)
@@ -172,7 +181,7 @@ export function purgeResult(text: string, atMs: number, reply: PurgeResponse, no
       return {
         text:
           `Entire cache purged only in part at ${at}${typed}. Rewrite cache: cleared. ${notCleared("Stored pages")} ` +
-          "Optimized files: not cleared; replaced when their freshness time runs out.",
+          ENTIRE_FILES,
         ok: false,
       };
     }
@@ -181,12 +190,12 @@ export function purgeResult(text: string, atMs: number, reply: PurgeResponse, no
     if (noOptimizer) return { text: `${opened} Rewrite cache: cleared.`, ok: true };
     // The stored pages as the module answered for them; no answer claims nothing.
     const stored = reply.optimizer_cache ?? "not_cleared";
-    const files = "Optimized files: not cleared; replaced when their freshness time runs out.";
+    const files = ENTIRE_FILES;
     return {
       text:
         stored === "cleared"
           ? `${opened} Rewrite cache and stored pages: cleared. ${files}`
-          : `${opened} Rewrite cache: cleared. Stored pages: ${OPTIMIZER_WORDS[stored] ?? OPTIMIZER_WORDS.not_cleared}. ${files}`,
+          : `${opened} Rewrite cache: cleared. Stored pages: ${ENTIRE_WORDS[stored] ?? ENTIRE_WORDS.not_cleared}. ${files}`,
       ok: true,
     };
   }

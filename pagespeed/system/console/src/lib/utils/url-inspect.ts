@@ -324,7 +324,7 @@ function holdVerdict(
         { logLink: true, reasons: false },
       );
     case "revalidation":
-      return say("Being rechecked.", "The optimizer holds it for a few seconds while the page's CSS is not yet cached, then optimizes it again.", { reasons: false });
+      return say("Being rechecked.", "The optimizer holds it for a few seconds before it looks at the page again, for example while the page's CSS is not yet cached.", { reasons: false });
     default:
       return null;
   }

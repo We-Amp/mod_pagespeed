@@ -421,7 +421,7 @@ function grouped(
 /**
  * "Not eligible: why": lookups the request guard or the library kept from the
  * cache. Counts only. In report-only nothing is looked up, so the rows are
- * the store's refusals, one per page fetched from the origin.
+ * the store's refusals, one per page checked for storing.
  */
 export function notEligibleList(stats: Record<string, unknown>, reportOnly = false): RankedList {
   const counts = new Map<string, number>();
