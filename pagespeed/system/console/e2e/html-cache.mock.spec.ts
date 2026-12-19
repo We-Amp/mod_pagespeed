@@ -65,13 +65,18 @@ test("the HTML cache report keeps the store reasons under the Refused total and 
   });
   await openConsole(page, "pagespeed_admin", "#/html-cache");
   await ready(page);
-  // The share keeps its space: "Would store: 1,200 (24%)".
-  await expect(page.getByTestId("html-cache-totals")).toContainText("Would store: 1,200 (24%)");
+  await expect(page.getByTestId("html-cache-lead")).toHaveText("Report only. Nothing is stored or served; the counts below show what would be.");
+  // The totals are counters: under "All counters", closed, with what each means.
+  const all = page.getByTestId("html-cache-all-counters");
+  await expect(all).not.toHaveAttribute("open");
+  await all.getByText("All counters").click();
+  await expect(all.getByRole("row", { name: /daemon_html_would_store/ })).toContainText("1,200");
   const store = page.getByTestId("html-cache-reasons");
+  // A code without words prints as the code; a known one in words.
   await expect(store).toContainText("no_lifetime");
-  await expect(store).not.toContainText("cookie_request");
+  await expect(store).not.toContainText("request carries a cookie");
   const lookup = page.getByTestId("html-cache-lookup-reasons");
-  await expect(lookup).toContainText("cookie_request");
+  await expect(lookup).toContainText("request carries a cookie");
   await expect(lookup).toContainText("Responses and lookups");
   await expect(page.getByTestId("html-cache-lookup-note")).toContainText("more than the Refused total");
   await expect(page.getByTestId("html-cache-refused-lookup-reasons")).toHaveText("Refused at the store for a reason in the table below: 2,900");
@@ -103,14 +108,15 @@ test("serve-variants: mode, engine counters, the degraded causes as history and 
   const panel = page.locator("#html-cache-report");
   await expect(page.getByTestId("html-cache-mode")).toContainText("serve-variants");
   await expect(page.getByTestId("html-cache-degraded-history")).toContainText("optimizer library below 1.15");
-  await expect(page.getByTestId("html-cache-degraded-history")).toContainText("worker not in a markdown mode");
-  await expect(page.getByTestId("html-cache-degraded-history")).toContainText("worker agent-optimize off");
+  await expect(page.getByTestId("html-cache-degraded-history")).toContainText("the optimizer is not in a Markdown mode");
+  await expect(page.getByTestId("html-cache-degraded-history")).toContainText("the optimizer runs with agent optimization off");
   await expect(page.getByTestId("html-cache-degraded-history")).toContainText("3 requests could not use serving since the web server started");
   await expect(page.getByTestId("html-cache-agent-optimize")).toContainText("AgentOptimize off");
   await expect(page.getByTestId("html-cache-log")).toContainText("LogDir/daemon-html");
   await expect(page.getByTestId("html-cache-warnings")).toContainText("daemon_html_epoch_write_failed");
-  await expect(page.getByTestId("html-cache-engine")).toContainText("Markdown answers (200): 6");
-  await expect(panel.getByRole("table", { name: /Fall-throughs to the origin page/ })).toContainText("stale");
+  await page.getByTestId("html-cache-all-counters").getByText("All counters").click();
+  await expect(page.getByTestId("html-cache-all-counters").getByRole("row", { name: /daemon_markdown_served\b/ })).toContainText("6");
+  await expect(panel.getByRole("table", { name: /Fall-throughs to the origin page/ })).toContainText("stored copy expired");
   await expect(panel.getByRole("table", { name: /Fall-throughs on the stored entry/ })).toContainText("policy_mismatch");
   await expect(page.getByTestId("html-cache-cookie-names")).toContainText("cookie_request");
 });
@@ -154,14 +160,21 @@ test("serve-cached-html: settings, served by class, shadow sample, reasons and t
   });
   await openConsole(page, "pagespeed_admin", "#/html-cache");
   await ready(page);
-  await expect(page.getByTestId("html-cache-mode")).toContainText("serve-cached-html");
+  await expect(page.getByTestId("html-cache-lead")).toHaveText("Serving stored pages. 30 pages served from the cache since the web server started.");
+  await expect(page.getByTestId("html-cache-requirements")).toHaveText("Needs AgentOptimize on and optimizer library 1.15 or newer.");
   const settings = page.getByTestId("html-cache-settings");
-  await expect(settings).toContainText("600 s");
-  await expect(settings).toContainText("explicit-public");
+  await expect(settings.getByRole("row", { name: /Served to/ })).toContainText("every request");
+  await expect(settings.getByRole("row", { name: /Maximum age/ })).toContainText("10 min");
+  await expect(settings.getByRole("row", { name: /Requests with cookies/ })).toContainText("also stored and served for a page the origin marks public or s-maxage");
+  await expect(settings.getByRole("row", { name: /Ignore analytics cookies/ })).toContainText("off");
   await expect(settings).toContainText("trk_*");
-  await expect(settings).toContainText("Built-in ignore list of analytics cookies: off");
-  await expect(page.getByTestId("html-cache-served")).toContainText("60%");
-  await expect(page.getByTestId("html-cache-shadow")).toContainText("25% of 200 sampled");
+  await expect(page.getByTestId("html-cache-removed-after-write")).toHaveText(
+    "Removed after a write request: 2. A POST, PUT or DELETE to a page removes its stored copy.",
+  );
+  // The classes add up to the total, so they are shown.
+  await expect(page.getByTestId("html-cache-served")).toContainText("agent user-agent tokens 24");
+  await page.getByTestId("html-cache-all-counters").getByText("All counters").click();
+  await expect(page.getByTestId("html-cache-all-counters").getByRole("row", { name: /daemon_html_would_serve_html/ })).toContainText("50");
   await expect(page.getByTestId("html-cache-variants-only-history")).toContainText("below 1.15");
   await expect(page.getByTestId("html-cache-warnings")).toContainText("daemon_html_hit_recorded");
   await expect(page.locator("#html-cache-report").getByRole("table", { name: /Fall-throughs on the stored entry/ })).toContainText("scope");
@@ -345,4 +358,28 @@ test("a 403 without the module's reason (a proxy, an access rule) is a plain re-
     "Re-arm failed: HTTP 403: denied by an access rule",
   );
   await expect(page.getByTestId("breaker-rearm-refused")).toHaveCount(0);
+});
+
+test("off: the lead line and a way to turn it on, nothing else to read", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", F.allReplies());
+  await openConsole(page, "pagespeed_admin", "#/html-cache");
+  await ready(page);
+  const lead = page.getByTestId("html-cache-lead");
+  await expect(lead).toHaveText("Off. How to turn the HTML cache on");
+  await expect(lead.getByRole("link", { name: "How to turn the HTML cache on" })).toHaveAttribute("href", /\/docs\/html-cache\/$/);
+  await expect(page.getByTestId("html-cache-requirements")).toHaveCount(0);
+  await expect(page.getByTestId("html-cache-settings")).toHaveCount(0);
+});
+
+test("a served split that does not add up to its total shows the total only", async ({ page }) => {
+  const config = "Version: 15: on\n\nOptions\n  DaemonHtmlCache (dhc)   serve-cached-html\n";
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    config: F.ok({ config, effective_config: config }),
+    // One HEAD answer: in the total, in no class.
+    stats_json: F.ok({ variables: { daemon_html_served_html: 31, daemon_html_served_html_c3: 24, daemon_html_served_html_unclassed: 6 }, maxlength: 60, timestamp_ms: 1_790_000_000_000 }),
+  });
+  await openConsole(page, "pagespeed_admin", "#/html-cache");
+  await ready(page);
+  await expect(page.getByTestId("html-cache-served")).toHaveText("Stored pages served: 31.");
 });

@@ -2,6 +2,8 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 import { ApiError } from "$lib/api/client";
+import { describeStat } from "$lib/data/stat-descriptions";
+import { formatCount, formatDuration } from "./format";
 
 /**
  * The HTML cache panel (DaemonHtmlCache report-only, serve-variants and
@@ -53,7 +55,7 @@ export const HTML_CACHE_TEXT = {
   notifyLimited: "Notifications held back (rate limit)",
   markdownServed: "Markdown answers (200)",
   markdownNotModified: "Markdown answers (304)",
-  markdownCodings: "Markdown 200s by coding",
+  markdownCodings: "Markdown answers by compression",
   markdownBr: "brotli",
   markdownGzip: "gzip",
   markdownIdentity: "uncompressed",
@@ -71,8 +73,8 @@ export const HTML_CACHE_TEXT = {
   degradedHistory: "Serving was not active at some point since the web server started. If you have since fixed the cause, this count stops growing. Possible causes:",
   degradedCauses: [
     "optimizer library below 1.15",
-    "worker not in a markdown mode",
-    "worker agent-optimize off",
+    "the optimizer is not in a Markdown mode",
+    "the optimizer runs with agent optimization off",
     "the optimizer's shared cache is not open",
   ],
   variantsOnly: "Optimizer library below 1.15: nothing is stored or served",
@@ -142,6 +144,134 @@ export const HTML_CACHE_TEXT = {
   lookupCount: "Responses and lookups",
   refusedForLookupReasons: "Refused at the store for a reason in the table below",
 } as const;
+
+/** The page's own lines: the lead by mode, what serving needs, the settings and the counters. */
+export const HTML_CACHE_PAGE_TEXT = {
+  leadServing: (served: string) => `Serving stored pages. ${served} pages served from the cache since the web server started.`,
+  leadReportOnly: "Report only. Nothing is stored or served; the counts below show what would be.",
+  leadOff: "Off.",
+  howToTurnOn: "How to turn the HTML cache on",
+  requirements: "Needs AgentOptimize on and optimizer library 1.15 or newer.",
+  settingsHeading: "Current settings",
+  servedTo: "Served to",
+  servedToScope: { all: "every request", agents: "known agents, and requests that prefer Markdown" } as Readonly<Record<string, string>>,
+  maxAge: "Maximum age",
+  maxAgeNone: "no maximum (the origin's lifetime only)",
+  agentDefault: "Lifetime for pages with no caching header (agents only)",
+  withCookies: "Requests with cookies",
+  withCookiesValue: {
+    "anonymous-only": "stored and served only when every cookie is on the ignore list",
+    "explicit-public": "also stored and served for a page the origin marks public or s-maxage",
+  } as Readonly<Record<string, string>>,
+  ignoreAnalytics: "Ignore analytics cookies",
+  ignoreAdditions: "Cookie names added to the ignore list",
+  removedAfterWrite: (n: string) => `Removed after a write request: ${n}. A POST, PUT or DELETE to a page removes its stored copy.`,
+  allCounters: "All counters",
+  counter: "Counter",
+  value: "Value",
+  meaning: "What it means",
+  reasonsHeading: "Why pages were not served or stored",
+} as const;
+
+/** The reason codes in words; a code without one prints as the code. */
+export const REASON_WORDS: Readonly<Record<string, string>> = {
+  absent: "no stored copy",
+  stale: "stored copy expired",
+  capped: "older than the maximum age",
+  client_no_cache: "client asked for a fresh copy",
+  conditional: "conditional request",
+  range: "range request",
+  purged: "purged",
+  vary: "response has Vary",
+  set_cookie: "response sets a cookie",
+  private: "marked private",
+  cookie_request: "request carries a cookie",
+  auth: "request is authenticated",
+  nonce_csp: "page uses a CSP nonce",
+  size: "too large",
+};
+
+export function reasonWord(code: string): string {
+  return Object.prototype.hasOwnProperty.call(REASON_WORDS, code) ? REASON_WORDS[code] : code;
+}
+
+export interface SettingRow {
+  label: string;
+  value: string;
+  /** The value is a configuration word, set in code type. */
+  code?: boolean;
+}
+
+/** "Current settings" as label and value rows, for the modes that store or serve. */
+export function settingRows(st: HtmlCacheSettings, mode: HtmlCacheMode): SettingRow[] {
+  const t = HTML_CACHE_PAGE_TEXT;
+  const rows: SettingRow[] = [];
+  if (mode === "serve-cached-html") {
+    rows.push(
+      Object.prototype.hasOwnProperty.call(t.servedToScope, st.scope)
+        ? { label: t.servedTo, value: t.servedToScope[st.scope] }
+        : { label: t.servedTo, value: st.scope, code: true },
+    );
+    rows.push({
+      label: t.maxAge,
+      value: st.maxAgeS === null ? HTML_CACHE_TEXT.settingUnknown : st.maxAgeS === 0 ? t.maxAgeNone : formatDuration(st.maxAgeS),
+    });
+  }
+  if (servesFromStore(mode)) {
+    rows.push({
+      label: t.agentDefault,
+      value:
+        st.agentDefaultMaxAgeS === null
+          ? HTML_CACHE_TEXT.settingUnknown
+          : st.agentDefaultMaxAgeS === 0
+            ? HTML_CACHE_TEXT.settingAgentDefaultOff
+            : formatDuration(st.agentDefaultMaxAgeS),
+    });
+  }
+  rows.push(
+    Object.prototype.hasOwnProperty.call(t.withCookiesValue, st.credentialed)
+      ? { label: t.withCookies, value: t.withCookiesValue[st.credentialed] }
+      : { label: t.withCookies, value: st.credentialed, code: true },
+  );
+  rows.push({
+    label: t.ignoreAnalytics,
+    value: st.ignoreList === null ? HTML_CACHE_TEXT.settingUnknown : st.ignoreList ? HTML_CACHE_TEXT.settingIgnoreOn : HTML_CACHE_TEXT.settingIgnoreOff,
+  });
+  rows.push({ label: t.ignoreAdditions, value: st.additions.length === 0 ? HTML_CACHE_TEXT.settingNone : st.additions.join(", "), code: st.additions.length > 0 });
+  return rows;
+}
+
+/** The page's lead line by mode; null where the state's own sentence says it (waiting, unavailable). */
+export function htmlCacheLead(view: Pick<HtmlCacheView, "state" | "mode" | "servedHtml">): string | null {
+  if (view.state === "off") return HTML_CACHE_PAGE_TEXT.leadOff;
+  if (view.state !== "reporting") return null;
+  if (view.mode === "report-only") return HTML_CACHE_PAGE_TEXT.leadReportOnly;
+  if (view.mode === "serve-cached-html") return HTML_CACHE_PAGE_TEXT.leadServing(formatCount(view.servedHtml));
+  return null;
+}
+
+/**
+ * The served count by class, checked against its total: the classes are
+ * shown only when they add up to it (a HEAD answer is in the total and in
+ * no class), otherwise the total alone.
+ */
+export function servedSplitAgrees(view: Pick<HtmlCacheView, "servedHtml" | "servedHtmlC1" | "servedHtmlC3" | "servedHtmlMarkdownPreference" | "servedHtmlUnclassed">): boolean {
+  return view.servedHtmlC1 + view.servedHtmlC3 + view.servedHtmlMarkdownPreference + view.servedHtmlUnclassed === view.servedHtml;
+}
+
+export interface CounterRow {
+  name: string;
+  value: number;
+  meaning: string;
+}
+
+/** Every HTML cache and Markdown counter the module reports, by name, with what it means. */
+export function allHtmlCacheCounters(stats: Record<string, unknown>): CounterRow[] {
+  return Object.keys(stats)
+    .filter((n) => (n.startsWith("daemon_html_") || n.startsWith("daemon_markdown_")) && typeof stats[n] === "number" && Number.isFinite(stats[n]))
+    .sort()
+    .map((name) => ({ name, value: stats[name] as number, meaning: describeStat(name) }));
+}
 
 /**
  * The request-policy reasons the module counts at the store and again at

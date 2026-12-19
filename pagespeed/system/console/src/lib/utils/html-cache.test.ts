@@ -24,6 +24,11 @@ import {
   htmlCacheVariantsOnly,
   htmlCacheView,
   rearmMessage,
+  allHtmlCacheCounters,
+  htmlCacheLead,
+  reasonWord,
+  servedSplitAgrees,
+  settingRows,
 } from "./html-cache";
 
 describe("configRetryDelayMs", () => {
@@ -235,8 +240,8 @@ describe("serve-variants", () => {
   it("names the causes, including the optimizer's cache and the module's AgentOptimize", () => {
     expect(HTML_CACHE_TEXT.degradedCauses).toEqual([
       "optimizer library below 1.15",
-      "worker not in a markdown mode",
-      "worker agent-optimize off",
+      "the optimizer is not in a Markdown mode",
+      "the optimizer runs with agent optimization off",
       "the optimizer's shared cache is not open",
     ]);
     expect(HTML_CACHE_TEXT.agentOptimizeOff).toContain("AgentOptimize off");
@@ -751,5 +756,63 @@ describe("isRearmRefusal", () => {
     expect(isRearmRefusal(new ApiError(403, "Forbidden"))).toBe(false);
     expect(isRearmRefusal(new ApiError(500, "Re-arm is accepted from the server itself only while PublicAdminAccess is on."))).toBe(false);
     expect(isRearmRefusal(new Error("Re-arm is accepted from the server itself only"))).toBe(false);
+  });
+});
+
+describe("the HTML cache page's own lines", () => {
+  it("leads by mode: serving with the served count, report only, off; the waiting states say it themselves", () => {
+    expect(htmlCacheLead({ state: "reporting", mode: "serve-cached-html", servedHtml: 23_903 })).toBe(
+      "Serving stored pages. 23,903 pages served from the cache since the web server started.",
+    );
+    expect(htmlCacheLead({ state: "reporting", mode: "report-only", servedHtml: 0 })).toBe(
+      "Report only. Nothing is stored or served; the counts below show what would be.",
+    );
+    expect(htmlCacheLead({ state: "off", mode: "off", servedHtml: 0 })).toBe("Off.");
+    expect(htmlCacheLead({ state: "waiting", mode: "serve-cached-html", servedHtml: 0 })).toBeNull();
+    expect(htmlCacheLead({ state: "unavailable", mode: "serve-cached-html", servedHtml: 0 })).toBeNull();
+  });
+
+  it("names each reason code in words, and prints an unknown code as it is", () => {
+    expect(reasonWord("absent")).toBe("no stored copy");
+    expect(reasonWord("capped")).toBe("older than the maximum age");
+    expect(reasonWord("nonce_csp")).toBe("page uses a CSP nonce");
+    expect(reasonWord("some_new_reason")).toBe("some_new_reason");
+    expect(reasonWord("constructor")).toBe("constructor");
+  });
+
+  it("shows the settings as rows, durations in a fitting unit", () => {
+    const st = { scope: "all", maxAgeS: 3_600, agentDefaultMaxAgeS: 0, credentialed: "anonymous-only", ignoreList: true, additions: ["_ga_x"] };
+    expect(settingRows(st, "serve-cached-html")).toEqual([
+      { label: "Served to", value: "every request" },
+      { label: "Maximum age", value: "1 h" },
+      { label: "Lifetime for pages with no caching header (agents only)", value: "off" },
+      { label: "Requests with cookies", value: "stored and served only when every cookie is on the ignore list" },
+      { label: "Ignore analytics cookies", value: "on" },
+      { label: "Cookie names added to the ignore list", value: "_ga_x", code: true },
+    ]);
+    // Report only: no serving settings; an unknown word is printed as configured.
+    const rows = settingRows({ ...st, credentialed: "something-new", additions: [] }, "report-only");
+    expect(rows.map((r) => r.label)).toEqual(["Requests with cookies", "Ignore analytics cookies", "Cookie names added to the ignore list"]);
+    expect(rows[0]).toEqual({ label: "Requests with cookies", value: "something-new", code: true });
+  });
+
+  it("shows the served split by class only when it adds up to the total", () => {
+    const v = { servedHtml: 10, servedHtmlC1: 2, servedHtmlC3: 3, servedHtmlMarkdownPreference: 1, servedHtmlUnclassed: 4 };
+    expect(servedSplitAgrees(v)).toBe(true);
+    // A HEAD answer is in the total and in no class.
+    expect(servedSplitAgrees({ ...v, servedHtml: 11 })).toBe(false);
+  });
+
+  it("lists every HTML cache and Markdown counter by name, with what it means, counters with no other reader included", () => {
+    const rows = allHtmlCacheCounters({
+      daemon_html_stored: 4,
+      daemon_html_grace_refresh: 2,
+      daemon_html_log_dropped: 0,
+      daemon_markdown_served: 6,
+      css_filter_total_bytes_saved: 9,
+      daemon_html_weird: "x",
+    });
+    expect(rows.map((r) => r.name)).toEqual(["daemon_html_grace_refresh", "daemon_html_log_dropped", "daemon_html_stored", "daemon_markdown_served"]);
+    for (const r of rows) expect(r.meaning.length).toBeGreaterThan(0);
   });
 });

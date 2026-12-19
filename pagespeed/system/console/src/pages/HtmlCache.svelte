@@ -19,6 +19,12 @@
   import { DOCS } from "$lib/data/product-facts-console";
   import {
     HTML_CACHE_TEXT as text,
+    HTML_CACHE_PAGE_TEXT as page,
+    allHtmlCacheCounters,
+    htmlCacheLead,
+    reasonWord,
+    servedSplitAgrees,
+    settingRows,
     HTML_CACHE_BREAKER_TEXT as breakerText,
     configRetryDelayMs,
     htmlCacheBreakerView,
@@ -36,7 +42,6 @@
     type HtmlCacheMode,
     type HtmlCacheSettings,
   } from "$lib/utils/html-cache";
-  import { MARKDOWN_UNCONDITIONAL_TEXT as mdText, markdownUnconditionalView } from "$lib/utils/markdown-unconditional";
   import { latencySinceMs } from "$lib/utils/html-cache-latency";
   import HtmlCacheLatencyCard from "$lib/HtmlCacheLatencyCard.svelte";
 
@@ -90,14 +95,30 @@
       result,
       breaker,
       gaps: htmlCacheGaps(variables, stats.timestamp_ms ?? Date.now()),
-      unconditional: markdownUnconditionalView(variables),
       latencySince: latencySinceMs(variables),
+      counters: allHtmlCacheCounters(variables),
     };
   }
   const view = $derived(poll.data?.result);
+  const lead = $derived(view ? htmlCacheLead(view) : null);
+  const counters = $derived(poll.data?.counters ?? []);
+  // The served count and its classes: on a serving page, or once anything was served.
+  const servedSplit = $derived(view !== undefined && (view.mode === "serve-cached-html" || view.servedHtml > 0));
+  // The reason tables, each with its own unit: responses at the store, lookups, fall-throughs.
+  const reasonTables = $derived.by(() => {
+    if (!view) return [];
+    const all = [
+      { id: "store", testid: "html-cache-reasons", caption: text.reasons, countLabel: text.count, rows: view.reasons },
+      { id: "lookup", testid: "html-cache-lookup-reasons", caption: text.lookupReasons, countLabel: text.lookupCount, rows: view.lookupReasons },
+      { id: "engine", testid: "html-cache-store-refusals", caption: text.storeRefusals, countLabel: text.count, rows: servesFromStore(view.mode) ? view.storeRefusals : [] },
+      { id: "html", testid: "html-cache-html-fallthroughs", caption: text.htmlFallthroughs, countLabel: text.count, rows: servesFromStore(view.mode) ? view.htmlFallthroughs : [] },
+      { id: "markdown", testid: "html-cache-fallthroughs", caption: text.fallthroughs, countLabel: text.count, rows: servesFromStore(view.mode) ? view.fallthroughs : [] },
+      { id: "would", testid: "html-cache-would-fallthroughs", caption: text.shadowReasons, countLabel: text.count, rows: view.wouldFallthroughs },
+    ];
+    return all.filter((t) => t.rows.length > 0);
+  });
   const gaps: HtmlCacheGaps | null = $derived(poll.data?.gaps ?? null);
   const breaker = $derived(poll.data?.breaker ?? null);
-  const unconditional = $derived(poll.data?.unconditional ?? null);
   // undefined: a module without the latency histograms, so no card.
   const latencySince = $derived(poll.data?.latencySince);
   let rearmNote: string | null = $state(null);
@@ -207,30 +228,30 @@
   <LoadError error={poll.error} noun="the HTML cache's counters" onretry={() => poll.refresh()} />
 {/if}
 {#if view}
-  <div class="daemon-section" id="html-cache-report">
+  <div id="html-cache-report">
+    <!-- Lead by mode: what the HTML cache does on this server, in one line. -->
     {#if view.state === "off"}
-      <p class="note" data-testid="html-cache-off">{text.off}</p>
+      <p class="lead-line" data-testid="html-cache-lead">{page.leadOff} <a href={DOCS.htmlCache} target="_blank" rel="noopener noreferrer">{page.howToTurnOn}</a></p>
+    {:else if lead !== null}
+      <p class="lead-line" data-testid="html-cache-lead">{lead}</p>
     {:else if view.state === "waiting"}
       <p class="note" data-testid="html-cache-waiting">{view.mode === "report-only" ? text.waitingReportOnly : text.waiting}</p>
-      {@render gapsSection()}
-      {@render breakerSection()}
     {:else if view.state === "unavailable"}
-      {#if gaps && gaps.blocking.length > 0}
-        {@render gapsSection()}
-      {:else}
-        <p class="note" data-testid="html-cache-unavailable">{text.unavailable}</p>
-        {@render gapsSection()}
-      {/if}
-      {@render breakerSection()}
+      {#if !(gaps && gaps.blocking.length > 0)}<p class="note" data-testid="html-cache-unavailable">{text.unavailable}</p>{/if}
     {:else}
       <p class="note" data-testid="html-cache-mode">
         {text.mode}: {view.mode === null ? text.modeUnknown : text.modeNames[view.mode]}{view.modeInferred ? ` ${text.inferred}` : ""}.
-        {view.mode === "serve-cached-html" ? text.introCached : view.mode === "serve-variants" ? text.introServe : text.intro}
+        {view.mode === "serve-variants" ? text.introServe : text.intro}
       </p>
-      {#if servesFromStore(view.mode) && !gaps?.known}<p class="note" data-testid="html-cache-agent-optimize">{text.agentOptimizeOff}</p>{/if}
-      <p class="note" data-testid="html-cache-log">{text.decisionLog}</p>
-      {@render gapsSection()}
+    {/if}
+    {#if view.state !== "off"}
+      <p class="note" data-testid="html-cache-requirements">{page.requirements}</p>
+      <!-- A tripped breaker stays at the top: nothing below is served while it holds. -->
       {@render breakerSection()}
+      {@render gapsSection()}
+    {/if}
+    {#if view.state === "reporting"}
+      {#if servesFromStore(view.mode) && !gaps?.known}<p class="note" data-testid="html-cache-agent-optimize">{text.agentOptimizeOff}</p>{/if}
       {#if view.variantsOnlyNow || view.variantsOnlyTotal > 0}
         <div data-testid={view.variantsOnlyNow ? "html-cache-variants-only" : "html-cache-variants-only-history"}>
           {#if view.variantsOnlyNow}
@@ -254,159 +275,89 @@
       {/if}
       {#if view.warnings.length > 0}
         <div role="alert" data-testid="html-cache-warnings">
-          <h3 class="minor-title">{text.warnings}</h3>
+          <h2 class="section-title">{text.warnings}</h2>
           <ul class="report-list">
             {#each view.warnings as w (w.name)}<li><code>{w.name}</code>: {formatCount(w.count)}. {w.text}</li>{/each}
           </ul>
         </div>
       {/if}
-      {#if view.settings}
-        {@const st = view.settings}
-        <h3 class="minor-title" data-testid="html-cache-settings-title">{text.settings}</h3>
-        <ul class="report-list" data-testid="html-cache-settings" aria-label={text.settings}>
-          {#if view.mode === "serve-cached-html"}
-            <li>{text.settingScope}: <code>{st.scope}</code>{#if st.scope === "agents" || st.scope === "all"}{" "}({text.settingScopeNote[st.scope]}){/if}</li>
-            <li>{text.settingCap}: {st.maxAgeS === null ? text.settingUnknown : st.maxAgeS === 0 ? text.settingCapNone : `${formatCount(st.maxAgeS)} s`}</li>
-          {/if}
-          {#if servesFromStore(view.mode)}
-            <li>{text.settingAgentDefault}: {st.agentDefaultMaxAgeS === null ? text.settingUnknown : st.agentDefaultMaxAgeS === 0 ? text.settingAgentDefaultOff : `${formatCount(st.agentDefaultMaxAgeS)} s`}</li>
-          {/if}
-          <li>{text.settingCredentialed}: <code>{st.credentialed}</code>{#if st.credentialed === "anonymous-only" || st.credentialed === "explicit-public"}{" "}({text.settingCredentialedNote[st.credentialed]}){/if}</li>
-          <li>{text.settingIgnoreList}: {st.ignoreList === null ? text.settingUnknown : st.ignoreList ? text.settingIgnoreOn : text.settingIgnoreOff}</li>
-          <li>{text.settingAdditions}: {#if st.additions.length === 0}{text.settingNone}{:else}{#each st.additions as name, i (name)}{i > 0 ? ", " : ""}<code>{name}</code>{/each}{/if}</li>
-        </ul>
-        <p class="note">{text.settingsLibrary}</p>
+      {#if servedSplit}
+        <p class="note" data-testid="html-cache-served">
+          {text.served}: {formatCount(view.servedHtml)}{#if servedSplitAgrees(view)}
+            ({text.classC1} {formatCount(view.servedHtmlC1)}; {text.classC3} {formatCount(view.servedHtmlC3)}; {text.classPreference} {formatCount(view.servedHtmlMarkdownPreference)}; {text.classUnclassed} {formatCount(view.servedHtmlUnclassed)}){/if}.
+        </p>
       {/if}
-      {#if view.mode === "serve-cached-html" || view.servedHtml + view.agentHtmlRequests + view.shadowSampled > 0}
-        <ul class="report-list" data-testid="html-cache-served">
-          <li>{text.served}: {formatCount(view.servedHtml)}
-            ({text.classC1} {formatCount(view.servedHtmlC1)}; {text.classC3} {formatCount(view.servedHtmlC3)}; {text.classPreference} {formatCount(view.servedHtmlMarkdownPreference)}; {text.classUnclassed} {formatCount(view.servedHtmlUnclassed)})</li>
-          <li>{text.agentRequests}: {formatCount(view.agentHtmlRequests)}</li>
-          <li>{text.hitShare}: {view.hitSharePercent === null ? "n/a" : `${view.hitSharePercent}%`}. <span class="note">{text.hitShareNote}</span></li>
-          <li>{text.invalidated}: {formatCount(view.invalidatedUnsafe)}. <span class="note">{text.invalidatedNote}</span></li>
-          <li>{text.freshBodyChanged}: {formatCount(view.freshBodyChanged)}. <span class="note">{text.freshBodyChangedNote}</span></li>
-        </ul>
-        <ul class="report-list" data-testid="html-cache-shadow" aria-label={text.shadow}>
-          <li>{text.shadowSampled}: {formatCount(view.shadowSampled)}</li>
-          <li>{text.shadowWouldServe}: {formatCount(view.wouldServeHtml)}{#if view.wouldServePercent !== null} ({view.wouldServePercent}% of {formatCount(view.shadowSampled)} sampled){/if}</li>
-          <li>{text.shadowDiffers}: {formatCount(view.wouldServeBodyDiffers)}</li>
-        </ul>
-        {#if view.wouldFallthroughs.length > 0}
-          <table class="data-inline report-table">
-            <caption>{text.shadowReasons}</caption>
-            <thead><tr><th scope="col">{text.reason}</th><th scope="col" class="num">{text.count}</th></tr></thead>
-            <tbody>
-              {#each view.wouldFallthroughs as row (row.name)}
-                <tr><td><code>{row.name}</code></td><td class="num">{formatCount(row.count)}</td></tr>
-              {/each}
-            </tbody>
-          </table>
-        {/if}
-      {/if}
-      {#if servesFromStore(view.mode)}
-        {#if view.htmlFallthroughs.length > 0}
-          <table class="data-inline report-table">
-            <caption>{text.htmlFallthroughs}</caption>
-            <thead><tr><th scope="col">{text.reason}</th><th scope="col" class="num">{text.count}</th></tr></thead>
-            <tbody>
-              {#each view.htmlFallthroughs as row (row.name)}
-                <tr><td><code>{row.name}</code></td><td class="num">{formatCount(row.count)}</td></tr>
-              {/each}
-            </tbody>
-          </table>
-        {/if}
-        <p class="note" data-testid="html-cache-cookie-names">{text.blockingCookies}</p>
-      {/if}
-      {#if servesFromStore(view.mode) || view.stored > 0}
-        <ul class="report-list" data-testid="html-cache-engine">
-          <li>{text.stored}: {formatCount(view.stored)}. <span class="note">{text.storedNote}</span></li>
-          <li>{text.removed}: {formatCount(view.removed)} ({text.removedOnRefusal}: {formatCount(view.removedOnRefusal)})</li>
-          <li>{text.purgeRaceRefused}: {formatCount(view.purgeRaceRefused)}</li>
-          <li>{text.restoreSkipped}: {formatCount(view.restoreSkipped)}</li>
-          <li>{text.notifySent}: {formatCount(view.notifySent)}; {text.notifyLimited}: {formatCount(view.notifyLimited)}</li>
-          <li>{text.markdownServed}: {formatCount(view.markdownServed)}; {text.markdownNotModified}: {formatCount(view.markdownNotModified)}</li>
-          {#if view.markdownServedBr + view.markdownServedGzip + view.markdownServedIdentity > 0}
-            <li>{text.markdownCodings}: {text.markdownBr} {formatCount(view.markdownServedBr)}; {text.markdownGzip} {formatCount(view.markdownServedGzip)}; {text.markdownIdentity} {formatCount(view.markdownServedIdentity)}</li>
-          {/if}
-          {#if view.encodedCopyMissing + view.encodedCopyUnbound + view.compressDemandSent > 0}
-            <li>{text.encodedCopies}: {text.encodedMissing} {formatCount(view.encodedCopyMissing)}; {text.encodedUnbound} {formatCount(view.encodedCopyUnbound)}; {text.compressDemands} {formatCount(view.compressDemandSent)}</li>
-          {/if}
-          {#if view.codedFallback > 0}
-            <li>{text.codedFallback}: {formatCount(view.codedFallback)}</li>
-          {/if}
-        </ul>
-        {#if unconditional}
-          <ul class="report-list" data-testid="html-cache-unconditional-markdown" aria-label={mdText.heading}>
-            <li><strong>{mdText.heading}</strong>: {formatCount(unconditional.total)}{#if unconditional.hitPercent !== null}; {mdText.hitRate} {unconditional.hitPercent}%{/if}{#if unconditional.missNoCopyPerThousand !== null}; {mdText.missNoCopyRate}: {unconditional.missNoCopyPerThousand}{/if}</li>
-            <li>{mdText.hit}: {formatCount(unconditional.hit)}; {mdText.missNoCopy}: {formatCount(unconditional.missNoCopy)}; {mdText.missNoPage}: {formatCount(unconditional.missNoPage)}; {mdText.missStalePage}: {formatCount(unconditional.missStalePage)}; {mdText.excluded}: {formatCount(unconditional.excluded)}</li>
-            {#if unconditional.unmapped > 0}<li>{mdText.unmapped}: {formatCount(unconditional.unmapped)}</li>{/if}
-            <li class="note">{mdText.note}</li>
-          </ul>
-        {/if}
-        {#if view.storeRefusals.length > 0}
-          <table class="data-inline report-table">
-            <caption>{text.storeRefusals}</caption>
-            <thead><tr><th scope="col">{text.reason}</th><th scope="col" class="num">{text.count}</th></tr></thead>
-            <tbody>
-              {#each view.storeRefusals as row (row.name)}
-                <tr><td><code>{row.name}</code></td><td class="num">{formatCount(row.count)}</td></tr>
-              {/each}
-            </tbody>
-          </table>
-        {/if}
-        {#if view.fallthroughs.length > 0}
-          <table class="data-inline report-table">
-            <caption>{text.fallthroughs}</caption>
-            <thead><tr><th scope="col">{text.reason}</th><th scope="col" class="num">{text.count}</th></tr></thead>
-            <tbody>
-              {#each view.fallthroughs as row (row.name)}
-                <tr><td><code>{row.name}</code></td><td class="num">{formatCount(row.count)}</td></tr>
-              {/each}
-            </tbody>
-          </table>
-        {/if}
-      {/if}
-      <ul class="report-list" data-testid="html-cache-totals">
-        <li>{text.evaluated}: {formatCount(view.evaluated)}</li>
-        <li>{text.wouldStore}: {formatCount(view.wouldStore)}{#if view.wouldStorePercent !== null}{" "}({view.wouldStorePercent}%){/if}</li>
-        <li>{text.refused}: {formatCount(view.refused)}</li>
-        {#if view.unavailable > 0}<li>{text.unavailableCount}: {formatCount(view.unavailable)}</li>{/if}
-      </ul>
-      {#if view.reasons.length > 0}
-        <table class="data-inline report-table" data-testid="html-cache-reasons">
-          <caption>{text.reasons}</caption>
-          <thead><tr><th scope="col">{text.reason}</th><th scope="col" class="num">{text.count}</th></tr></thead>
-          <tbody>
-            {#each view.reasons as row (row.name)}
-              <tr><td><code>{row.name}</code></td><td class="num">{formatCount(row.count)}</td></tr>
-            {/each}
-          </tbody>
-        </table>
-      {/if}
-      {#if view.lookupReasons.length > 0}
-        {#if view.refusedForLookupReasons > 0}
-          <p class="note" data-testid="html-cache-refused-lookup-reasons">{text.refusedForLookupReasons}: {formatCount(view.refusedForLookupReasons)}</p>
-        {/if}
-        <table class="data-inline report-table" data-testid="html-cache-lookup-reasons">
-          <caption>{text.lookupReasons}</caption>
-          <thead><tr><th scope="col">{text.reason}</th><th scope="col" class="num">{text.lookupCount}</th></tr></thead>
-          <tbody>
-            {#each view.lookupReasons as row (row.name)}
-              <tr><td><code>{row.name}</code></td><td class="num">{formatCount(row.count)}</td></tr>
-            {/each}
-          </tbody>
-        </table>
-        <p class="note" data-testid="html-cache-lookup-note">{text.lookupReasonsNote}</p>
+      {#if view.markdownServedBr + view.markdownServedGzip + view.markdownServedIdentity > 0}
+        <p class="note" data-testid="html-cache-markdown-codings">
+          {text.markdownCodings}: {text.markdownBr} {formatCount(view.markdownServedBr)}; {text.markdownGzip} {formatCount(view.markdownServedGzip)}; {text.markdownIdentity} {formatCount(view.markdownServedIdentity)}.
+        </p>
       {/if}
     {/if}
     {#if latencySince !== undefined}
       <HtmlCacheLatencyCard sinceMs={latencySince} />
+    {/if}
+    {#if view.state === "reporting" && reasonTables.length > 0}
+      <section class="daemon-section" aria-labelledby="html-cache-reasons-heading">
+        <h2 class="section-title" id="html-cache-reasons-heading">{page.reasonsHeading}</h2>
+        {#each reasonTables as t (t.id)}
+          <table class="data-inline report-table" data-testid={t.testid}>
+            <caption>{t.caption}</caption>
+            <thead><tr><th scope="col">{text.reason}</th><th scope="col" class="num">{t.countLabel}</th></tr></thead>
+            <tbody>
+              {#each t.rows as row (row.name)}
+                <tr><td title={row.name}>{reasonWord(row.name)}</td><td class="num">{formatCount(row.count)}</td></tr>
+              {/each}
+            </tbody>
+          </table>
+          {#if t.id === "lookup"}
+            {#if view.refusedForLookupReasons > 0}
+              <p class="note" data-testid="html-cache-refused-lookup-reasons">{text.refusedForLookupReasons}: {formatCount(view.refusedForLookupReasons)}</p>
+            {/if}
+            <p class="note" data-testid="html-cache-lookup-note">{text.lookupReasonsNote}</p>
+          {/if}
+        {/each}
+        {#if servesFromStore(view.mode)}<p class="note" data-testid="html-cache-cookie-names">{text.blockingCookies}</p>{/if}
+        <p class="note" data-testid="html-cache-log">{text.decisionLog}</p>
+      </section>
+    {/if}
+    {#if view.state === "reporting" && view.settings}
+      <section class="daemon-section" aria-labelledby="html-cache-settings-heading">
+        <h2 class="section-title" id="html-cache-settings-heading" data-testid="html-cache-settings-title">{page.settingsHeading}</h2>
+        <table class="data-inline" data-testid="html-cache-settings" aria-labelledby="html-cache-settings-heading">
+          <tbody>
+            {#each settingRows(view.settings, view.mode) as row (row.label)}
+              <tr><th scope="row">{row.label}</th><td>{#if row.code}<code>{row.value}</code>{:else}{row.value}{/if}</td></tr>
+            {/each}
+          </tbody>
+        </table>
+        <p class="note">{text.settingsLibrary}</p>
+        {#if servesFromStore(view.mode)}
+          <p class="note" data-testid="html-cache-removed-after-write">{page.removedAfterWrite(formatCount(view.invalidatedUnsafe))}</p>
+        {/if}
+      </section>
+    {/if}
+    {#if counters.length > 0}
+      <details class="raw" data-testid="html-cache-all-counters">
+        <summary>{page.allCounters}</summary>
+        <table class="data">
+          <thead><tr><th scope="col">{page.counter}</th><th scope="col" class="num">{page.value}</th><th scope="col">{page.meaning}</th></tr></thead>
+          <tbody>
+            {#each counters as row (row.name)}
+              <tr><td><code>{row.name}</code></td><td class="num">{formatCount(row.value)}</td><td>{row.meaning}</td></tr>
+            {/each}
+          </tbody>
+        </table>
+      </details>
     {/if}
   </div>
 {/if}
 </div>
 
 <style>
+  .lead-line {
+    margin: 0 0 var(--ps-space-xs);
+    font-size: var(--ps-font-size-lg, 1.125rem);
+  }
   /* The report's lists and tables sit inside the section like the page's
      other cards: indented bullets, small tables with a caption apart from
      their column headers. */
@@ -420,8 +371,5 @@
   }
   .report-table {
     margin: var(--ps-space-sm) 0;
-  }
-  .report-table code {
-    overflow-wrap: anywhere;
   }
 </style>

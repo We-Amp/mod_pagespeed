@@ -164,7 +164,7 @@ test("a module without the latency histograms shows no card and never reads them
   });
   await openConsole(page, "pagespeed_admin", "#/html-cache");
   await ready(page);
-  await expect(page.getByTestId("html-cache-mode")).toBeVisible();
+  await expect(page.getByTestId("html-cache-lead")).toBeVisible();
   await expect(page.getByTestId("html-cache-latency")).toHaveCount(0);
   expect(mock.calls("histograms")).toBe(0);
 });
@@ -178,7 +178,7 @@ test("histograms that cannot be read show no card", async ({ page }) => {
   });
   await openConsole(page, "pagespeed_admin", "#/html-cache");
   await ready(page);
-  await expect(page.getByTestId("html-cache-mode")).toBeVisible();
+  await expect(page.getByTestId("html-cache-lead")).toBeVisible();
   await expect(page.getByTestId("html-cache-latency")).toHaveCount(0);
 });
 

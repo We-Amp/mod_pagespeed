@@ -202,7 +202,7 @@ test.describe("Polling", () => {
       histograms: F.ok({ histograms: [] }),
     });
     await openConsole(page, "pagespeed_admin", "#/html-cache");
-    await expect(page.getByTestId("html-cache-mode")).toBeVisible();
+    await expect(page.getByTestId("html-cache-lead")).toBeVisible();
     await settle(page);
     const breaker = mock.calls("html_cache_breaker");
     const histograms = mock.calls("histograms");
