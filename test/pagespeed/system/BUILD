@@ -890,6 +890,25 @@ pagespeed_cc_test(
     ],
 )
 
+# The file purge fence: what an admin purge does to the optimizer's copies of
+# the files a server serves in place.
+pagespeed_cc_test(
+    name = "daemon_file_purge_fence_test",
+    srcs = [
+        "daemon_file_purge_fence_test.cc",
+        "fake_daemon_volume.h",
+    ],
+    shard_count = 1,
+    deps = [
+        "//net/instaweb/rewriter",
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/cache",
+        "//pagespeed/system:daemon_file_purge_fence",
+        "//pagespeed/system:daemon_html_purge_observer",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
 # The HTML cache engine's own pieces: purge keys, the oracle's fail-closed
 # epoch and clamp, the byte budget, and the degrade path.
 pagespeed_cc_test(
@@ -907,6 +926,7 @@ pagespeed_cc_test(
         "//pagespeed/kernel/base:pagespeed_base",
         "//pagespeed/kernel/cache",
         "//pagespeed/kernel/util",
+        "//pagespeed/system:daemon_file_purge_fence",
         "//pagespeed/system:daemon_html_engine",
         "//pagespeed/system:daemon_html_purge_observer",
         "//pagespeed/system:daemon_html_serve_gaps",
@@ -1262,6 +1282,7 @@ pagespeed_cc_test(
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         "//net/instaweb/rewriter",
+        "//pagespeed/system:daemon_file_purge_fence",
         "//pagespeed/system:daemon_serve_arm",
         "//test/pagespeed/kernel/base:kernel_test_util",
         "//test/pagespeed/system:test_base_core",

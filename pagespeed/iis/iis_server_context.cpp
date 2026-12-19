@@ -376,11 +376,36 @@ namespace net_instaweb {
 			if (cache_path() != nullptr) {
 				cache_path()->AddPurgeObserver(daemon_html_engine_.get());
 				daemon_html_observing_ = true;
+				if (file_purge_fence_ != nullptr) {
+					file_purge_fence_->set_engine(daemon_html_engine_.get());
+				}
 			}
 			daemon_html_engine_built_.store(daemon_html_engine_.get(),
 				std::memory_order_release);
 		});
 		return daemon_html_engine_.get();
+	}
+
+	void IisServerContext::InitDaemonFilePurgeFence(uint32_t iis_site_id) {
+		if (file_purge_fence_ != nullptr) {
+			return;
+		}
+		file_purge_fence_ = NewDaemonFilePurgeFenceForServer(
+			daemon_adapter_, /*open_on_purge=*/true, global_options(),
+			file_system(),
+			{IisRequestSiteId(iis_site_id, iis_site_id,
+				global_options()->cache_fragment())},
+			timer(), message_handler(), /*runner=*/nullptr);
+		if (file_purge_fence_ != nullptr && cache_path() != nullptr) {
+			// An engine built before the fence still owns the HTML cache's
+			// removals for this site.
+			DaemonHtmlEngine* engine =
+				daemon_html_engine_built_.load(std::memory_order_acquire);
+			if (engine != nullptr && daemon_html_observing_) {
+				file_purge_fence_->set_engine(engine);
+			}
+			cache_path()->AddPurgeObserver(file_purge_fence_.get());
+		}
 	}
 
 	void IisServerContext::MaybeTickDaemonHtmlEngine() {
@@ -425,6 +450,12 @@ namespace net_instaweb {
 		// nothing of the engine's is in flight here but a tick: queued ones
 		// are dropped and a running one finishes before the engine goes.
 		daemon_html_tick_runner_.ShutDown();
+		if (file_purge_fence_ != nullptr) {
+			if (cache_path() != nullptr) {
+				cache_path()->RemovePurgeObserver(file_purge_fence_.get());
+			}
+			file_purge_fence_->set_engine(nullptr);
+		}
 		if (daemon_html_observing_ && cache_path() != nullptr) {
 			cache_path()->RemovePurgeObserver(daemon_html_engine_.get());
 		}

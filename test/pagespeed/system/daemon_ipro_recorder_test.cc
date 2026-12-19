@@ -53,6 +53,7 @@
 #include "pagespeed/kernel/util/platform.h"
 #include "pagespeed/kernel/util/simple_stats.h"
 #include "pagespeed/system/daemon_abi.h"
+#include "pagespeed/system/daemon_purge_check.h"
 #include "pagespeed/system/daemon_record_arm.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/kernel/base/mock_timer.h"
@@ -1520,6 +1521,112 @@ TEST_F(DaemonIproRecorderTest, NoRequestStartStampsFromConstruction) {
   ASSERT_TRUE(outcome.stored);
   const GoogleString log = CallLog();
   EXPECT_NE(GoogleString::npos, log.find("cache_inserted_at=1000 ")) << log;
+}
+
+// A purge check that covers every stamp at or before `purge_s`, from its
+// `from_call`th question on (counted from 1).
+class FakePurgeCheck : public DaemonPurgeCheck {
+ public:
+  bool Covers(StringPiece scheme, StringPiece host_and_port,
+              StringPiece path_and_query, uint32 stamp_s) override {
+    ++calls;
+    asked = StrCat(scheme, "://", host_and_port, path_and_query);
+    return calls >= from_call && purge_s >= 0 && stamp_s <= purge_s;
+  }
+  int64 purge_s = -1;
+  int from_call = 1;
+  int calls = 0;
+  GoogleString asked;
+};
+
+// Counts the removals the recorder makes, and passes them on.
+class RemoveCountingAbi : public RecordingDaemonAbi {
+ public:
+  explicit RemoveCountingAbi(const DaemonAbi* inner)
+      : RecordingDaemonAbi(inner) {}
+  int CacheRemoveSite(void* cache, const char* url, const char* host,
+                      const char* scheme, const char* site) const override {
+    removals.push_back(StrCat(scheme, " ", host, " ", url, " ", site));
+    return RecordingDaemonAbi::CacheRemoveSite(cache, url, host, scheme, site);
+  }
+  mutable std::vector<GoogleString> removals;
+};
+
+// A purge noted after the request started and before its response ended:
+// nothing is stored and the optimizer is not asked.
+TEST_F(DaemonIproRecorderTest, APurgeWhileTheResponseIsInFlightStoresNothing) {
+  request_.request_start_ms = 1000 * Timer::kSecondMs;
+  FakePurgeCheck check;
+  DaemonRecordOutcome outcome;
+  DaemonIproRecorder* recorder = new DaemonIproRecorder(
+      abi_.get(), &cache_token_, "/tmp/socket", request_,
+      kDefaultHttpOptionsForTests, &timer_, nullptr);
+  recorder->set_outcome_sink_for_testing(&outcome);
+  recorder->set_purge_fence(&check);
+  recorder->Write(kBody, nullptr);
+  timer_.AdvanceMs(5 * Timer::kSecondMs);
+  check.purge_s = 1003;
+  ResponseHeaders headers;
+  MakeOkHeaders(&headers);
+  recorder->DoneAndSetHeaders(&headers, true);
+
+  EXPECT_TRUE(outcome.gate_ran);
+  EXPECT_FALSE(outcome.stored);
+  EXPECT_FALSE(outcome.notified);
+  EXPECT_STREQ(daemon_record_reason::kPurged, outcome.reason);
+  EXPECT_EQ(1, check.calls);
+  EXPECT_EQ("http://example.com/a/style.css", check.asked);
+  const GoogleString log = CallLog();
+  EXPECT_EQ(GoogleString::npos, log.find("write_original")) << log;
+  EXPECT_EQ(GoogleString::npos, log.find("notify ")) << log;
+}
+
+// A purge noted while the entry was written: the entry is removed again, and
+// the optimizer is not asked.
+TEST_F(DaemonIproRecorderTest, APurgeDuringTheWriteRemovesTheEntry) {
+  FakePurgeCheck check;
+  check.purge_s = 1000;
+  check.from_call = 2;
+  RemoveCountingAbi abi(abi_.get());
+  DaemonRecordOutcome outcome;
+  DaemonIproRecorder* recorder = new DaemonIproRecorder(
+      &abi, &cache_token_, "/tmp/socket", request_, kDefaultHttpOptionsForTests,
+      &timer_, nullptr);
+  recorder->set_outcome_sink_for_testing(&outcome);
+  recorder->set_purge_fence(&check);
+  recorder->Write(kBody, nullptr);
+  ResponseHeaders headers;
+  MakeOkHeaders(&headers);
+  recorder->DoneAndSetHeaders(&headers, true);
+
+  EXPECT_FALSE(outcome.stored);
+  EXPECT_FALSE(outcome.notified);
+  EXPECT_STREQ(daemon_record_reason::kPurged, outcome.reason);
+  EXPECT_EQ(2, check.calls);
+  ASSERT_EQ(1u, abi.removals.size());
+  EXPECT_EQ(StrCat("http example.com /a/style.css ", kSite), abi.removals[0]);
+  const GoogleString log = CallLog();
+  EXPECT_NE(GoogleString::npos, log.find("write_original")) << log;
+  EXPECT_EQ(GoogleString::npos, log.find("notify ")) << log;
+}
+
+// A purge older than the request leaves the response stored and asked for.
+TEST_F(DaemonIproRecorderTest, AnOlderPurgeStoresAndNotifies) {
+  FakePurgeCheck check;
+  check.purge_s = 999;
+  DaemonRecordOutcome outcome;
+  DaemonIproRecorder* recorder = new DaemonIproRecorder(
+      abi_.get(), &cache_token_, "/tmp/socket", request_,
+      kDefaultHttpOptionsForTests, &timer_, nullptr);
+  recorder->set_outcome_sink_for_testing(&outcome);
+  recorder->set_purge_fence(&check);
+  recorder->Write(kBody, nullptr);
+  ResponseHeaders headers;
+  MakeOkHeaders(&headers);
+  recorder->DoneAndSetHeaders(&headers, true);
+  EXPECT_TRUE(outcome.stored);
+  EXPECT_TRUE(outcome.notified);
+  EXPECT_EQ(2, check.calls);
 }
 
 }  // namespace

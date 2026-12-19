@@ -11,6 +11,7 @@
 #include <mutex>
 
 #include "pagespeed/system/daemon_adapter.h"
+#include "pagespeed/system/daemon_file_purge_fence.h"
 #include "pagespeed/system/daemon_html_engine.h"
 #include "pagespeed/system/daemon_html_tick_runner.h"
 #include "pagespeed/system/daemon_serve_arm.h"
@@ -119,6 +120,18 @@ namespace net_instaweb {
 		// statistics tick per DaemonHtmlTickRunner::kStatisticsTickMs.
 		void MaybeTickDaemonHtmlEngine();
 
+		// Builds the fence that keeps a purged URL from being stored or
+		// served from the optimizer's cache (DaemonFilePurgeFence) for IIS
+		// site `iis_site_id`, and registers it as a purge observer of the
+		// cache path: once, when the site's server context is set up in this
+		// worker process, whatever the HTML cache does.  Builds nothing when
+		// the site does not use the optimizer.
+		void InitDaemonFilePurgeFence(uint32_t iis_site_id);
+		// The fence, or nullptr.  The record and serve arms ask it.
+		DaemonFilePurgeFence* file_purge_fence() {
+			return file_purge_fence_.get();
+		}
+
 		// The capture of an HTML response finished its body, so the engine
 		// will classify it, and store or remove, when IIS releases the
 		// request; and that work ran.  The two counters
@@ -197,6 +210,8 @@ namespace net_instaweb {
 		std::unique_ptr<DaemonHtmlPurgeSource> daemon_html_purge_source_;
 		std::unique_ptr<DaemonHtmlEngine> daemon_html_engine_;
 		std::atomic<DaemonHtmlEngine*> daemon_html_engine_built_{nullptr};
+		// After the engine, which it borrows.
+		std::unique_ptr<DaemonFilePurgeFence> file_purge_fence_;
 		bool daemon_html_observing_ = false;
 		// Runs the engine's ticks off the request threads; shut down before
 		// the engine goes.

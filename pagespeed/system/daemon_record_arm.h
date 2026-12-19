@@ -102,6 +102,11 @@ inline constexpr char kNoSiteId[] = "no-site-id";
 // for that one origin: its CORS headers would mark the durable original and
 // decline every other request for the URL.  Nothing is stored or asked for.
 inline constexpr char kCorsRequest[] = "cors-request";
+// An admin purge covers the response's stamp (DaemonPurgeCheck): the purge
+// was made after the request started, so what it fetched may be what the
+// purge meant to remove.  Nothing is stored or asked for; an entry written
+// before the purge was noticed is removed again.
+inline constexpr char kPurged[] = "purged";
 }  // namespace daemon_record_reason
 
 // One origin response header, name and value, exactly as the origin sent it.

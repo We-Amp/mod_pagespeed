@@ -268,6 +268,7 @@ cc_library(
     hdrs = [
         "daemon_ipro_recorder.h",
         "daemon_notify_params.h",
+        "daemon_purge_check.h",
         "daemon_record_arm.h",
     ],
     visibility = ["//visibility:public"],
@@ -466,6 +467,28 @@ cc_library(
     visibility = ["//visibility:public"],
     deps = [
         ":daemon_html_engine",
+        "//net/instaweb/rewriter",
+        "//pagespeed/kernel/base:pagespeed_base",
+    ],
+)
+
+# What an admin purge does to the optimizer's copies of the files a server
+# serves in place: the cache path's purge observer for one server context, and
+# the purge check its record and serve arms ask.
+cc_library(
+    name = "daemon_file_purge_fence",
+    srcs = ["daemon_file_purge_fence.cc"],
+    hdrs = ["daemon_file_purge_fence.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":daemon_adapter",
+        ":daemon_health",
+        ":daemon_html_engine",
+        ":daemon_html_purge_observer",
+        ":daemon_html_purge_source",
+        ":daemon_record_arm",
+        ":site_cache_fragment",
+        ":system_rewrite_options",
         "//net/instaweb/rewriter",
         "//pagespeed/kernel/base:pagespeed_base",
     ],

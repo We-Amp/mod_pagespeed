@@ -486,6 +486,21 @@ void DaemonIproRecorder::DoneAndSetHeaders(ResponseHeaders* response_headers,
       break;
     }
 
+    // ---- an admin purge made after the request started ---------------
+    // The response may be what the purge meant to remove: it is not stored,
+    // and the optimizer is not asked for it.  Behind a cache that sends
+    // `Age`, this also keeps a response older than the purge from being
+    // written on every request until that cache's copy is newer.
+    const uint32 stamp_s = decision.params.cache_inserted_at;
+    if (purge_fence_ != nullptr &&
+        purge_fence_->Covers(request_.scheme, request_.hostname, request_.url,
+                             stamp_s)) {
+      outcome.verdict = DaemonRecordVerdict::kRefuse;
+      outcome.reason = daemon_record_reason::kPurged;
+      outcome.notify_mask = 0;
+      break;
+    }
+
     DaemonRecordWriter writer(abi_, cache_);
     if (writer.Begin(input, decision) != kPsOk) {
       break;
@@ -495,6 +510,19 @@ void DaemonIproRecorder::DoneAndSetHeaders(ResponseHeaders* response_headers,
       break;
     }
     if (writer.Commit() != kPsOk) {
+      break;
+    }
+    // Asked again: a purge noted while the entry was written did not see
+    // it, so the entry is taken out again, and nobody is asked for it.
+    if (purge_fence_ != nullptr &&
+        purge_fence_->Covers(request_.scheme, request_.hostname, request_.url,
+                             stamp_s)) {
+      abi_->CacheRemoveSite(cache_, request_.url.c_str(),
+                            request_.hostname.c_str(), request_.scheme.c_str(),
+                            request_.site.c_str());
+      outcome.verdict = DaemonRecordVerdict::kRefuse;
+      outcome.reason = daemon_record_reason::kPurged;
+      outcome.notify_mask = 0;
       break;
     }
     outcome.stored = true;
@@ -524,23 +552,24 @@ namespace {
 IproRecorder* MakeDaemonIproRecorderWithHandle(
     DaemonAdapter* adapter, const DaemonRecordRequest& request,
     const HttpOptions& http_options, Timer* timer, MessageHandler* handler,
-    RewriteStats* stats, void* cache) {
+    RewriteStats* stats, DaemonPurgeCheck* fence, void* cache) {
   // Both callers have already checked `adapter` and its health.
   if (cache == nullptr || adapter->abi() == nullptr) {
     return nullptr;
   }
-  return new DaemonIproRecorder(adapter->abi(), cache, adapter->socket_path(),
-                                request, http_options, timer, handler, stats);
+  DaemonIproRecorder* recorder =
+      new DaemonIproRecorder(adapter->abi(), cache, adapter->socket_path(),
+                             request, http_options, timer, handler, stats);
+  recorder->set_purge_fence(fence);
+  return recorder;
 }
 
 }  // namespace
 
-IproRecorder* MakeDaemonIproRecorderIfReady(DaemonAdapter* adapter,
-                                            const DaemonRecordRequest& request,
-                                            const HttpOptions& http_options,
-                                            Timer* timer,
-                                            MessageHandler* handler,
-                                            RewriteStats* stats) {
+IproRecorder* MakeDaemonIproRecorderIfReady(
+    DaemonAdapter* adapter, const DaemonRecordRequest& request,
+    const HttpOptions& http_options, Timer* timer, MessageHandler* handler,
+    RewriteStats* stats, DaemonPurgeCheck* fence) {
   if (adapter == nullptr || adapter->health() != DaemonHealth::kReady) {
     return nullptr;
   }
@@ -548,23 +577,21 @@ IproRecorder* MakeDaemonIproRecorderIfReady(DaemonAdapter* adapter,
   // a volume this process cannot open would buffer a whole response body and
   // then throw it away, once per request.
   return MakeDaemonIproRecorderWithHandle(adapter, request, http_options, timer,
-                                          handler, stats,
+                                          handler, stats, fence,
                                           adapter->RecordCacheForRequest());
 }
 
-IproRecorder* MakeDaemonIproRecorderIfOpen(DaemonAdapter* adapter,
-                                           const DaemonRecordRequest& request,
-                                           const HttpOptions& http_options,
-                                           Timer* timer,
-                                           MessageHandler* handler,
-                                           RewriteStats* stats) {
+IproRecorder* MakeDaemonIproRecorderIfOpen(
+    DaemonAdapter* adapter, const DaemonRecordRequest& request,
+    const HttpOptions& http_options, Timer* timer, MessageHandler* handler,
+    RewriteStats* stats, DaemonPurgeCheck* fence) {
   if (adapter == nullptr || adapter->health() != DaemonHealth::kReady) {
     return nullptr;
   }
   // The same question, answered without the open: nullptr whenever this
   // process has no handle yet, and nothing is waited on or logged for it.
   return MakeDaemonIproRecorderWithHandle(adapter, request, http_options, timer,
-                                          handler, stats,
+                                          handler, stats, fence,
                                           adapter->RecordCacheIfOpen());
 }
 

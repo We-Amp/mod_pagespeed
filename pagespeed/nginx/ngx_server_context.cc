@@ -162,7 +162,29 @@ void NgxServerContext::InitDaemonHtmlEngine(
   });
 }
 
+void NgxServerContext::InitDaemonFilePurgeFence(
+    DaemonHtmlBlockingRunner* runner) {
+  if (file_purge_fence_ != nullptr) return;
+  file_purge_fence_ = NewDaemonFilePurgeFenceForServer(
+      daemon_adapter_.get(), /*open_on_purge=*/false, global_options(),
+      file_system(),
+      {SiteIdFromServerFragment(global_options()->cache_fragment())}, timer(),
+      message_handler(), runner);
+  if (file_purge_fence_ == nullptr || cache_path() == nullptr) return;
+  if (daemon_html_observing_) {
+    file_purge_fence_->set_engine(daemon_html_engine_.get());
+  }
+  cache_path()->AddPurgeObserver(file_purge_fence_.get());
+}
+
 void NgxServerContext::ShutDownDaemonHtmlEngine() {
+  if (file_purge_fence_ != nullptr) {
+    if (cache_path() != nullptr) {
+      cache_path()->RemovePurgeObserver(file_purge_fence_.get());
+    }
+    file_purge_fence_->set_engine(nullptr);
+    file_purge_fence_.reset();
+  }
   if (daemon_html_observing_ && cache_path() != nullptr) {
     cache_path()->RemovePurgeObserver(daemon_html_engine_.get());
   }

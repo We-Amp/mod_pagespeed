@@ -1147,6 +1147,9 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // for a global purge, before `done` is called.
   void OnAdminPurge(StringPiece url, bool global, int64 now_ms,
                     Done done) override;
+  // Whether OnAdminPurge removes and writes anything: the engine is bound and
+  // configured to serve variants or more.
+  bool RemovesOnAdminPurge() const;
 
   // The purge-poll tick: re-reads the serving conditions (logging a
   // change) and writes the epoch when the observed purge state advanced.

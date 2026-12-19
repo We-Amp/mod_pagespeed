@@ -34,6 +34,7 @@
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/system/daemon_adapter.h"
 #include "pagespeed/system/daemon_adapter_pool.h"
+#include "pagespeed/system/daemon_file_purge_fence.h"
 #include "pagespeed/system/daemon_html_engine.h"
 #include "pagespeed/system/daemon_html_tick_runner.h"
 #include "pagespeed/system/daemon_serve_arm.h"
@@ -134,6 +135,11 @@ class ApacheServerContext : public SystemServerContext {
   // never waits for their file I/O.  Called on every request, after
   // FlushCacheIfNecessary; cheap otherwise.
   void TickDaemonHtmlEngine();
+
+  // The fence that keeps a purged URL from being stored or served from the
+  // optimizer's cache (DaemonFilePurgeFence), built at ChildInit, or nullptr
+  // when this configuration does not use the optimizer.
+  DaemonFilePurgeFence* file_purge_fence() { return file_purge_fence_.get(); }
 
   // Creates the UDS-backed DaemonReader for the /v1/daemon/* admin
   // endpoints, from this server's DaemonApiSocketPath, or
@@ -263,6 +269,8 @@ class ApacheServerContext : public SystemServerContext {
   std::unique_ptr<DaemonHtmlEngine> daemon_html_engine_;
   // Whether the engine was registered as a purge observer of cache_path().
   bool daemon_html_observing_purges_ = false;
+  // After the engine and the adapter, which it borrows.
+  std::unique_ptr<DaemonFilePurgeFence> file_purge_fence_;
   // Runs the engine's ticks off the request threads; shut down before the
   // engine goes.
   std::unique_ptr<DaemonHtmlTickRunner> daemon_html_tick_runner_;

@@ -836,6 +836,29 @@ void DaemonServeReader::Compose(const DaemonServeRequest& request,
   }
   decision->origin_last_modified = abi_->ReadOriginLastModified(result_);
 
+  // ---- an admin purge that covers the entry ----------------------------
+  // Before the body is read: an entry stored at or before a purge of its URL,
+  // or of everything, is not served, whether it is an optimized copy or the
+  // durable original.  The optimizer can write a copy after the purge removed
+  // the URL, and a copy carries the stamp of the original it was built from,
+  // so this is what keeps a purged URL from being served again.  The same
+  // fall-through as an entry past its lifetime, without its expiry mark.
+  // Read once, here, for this check and for the freshness below: a reader
+  // with a fence makes the same library calls as one without.
+  const uint32_t inserted_at = abi_->ReadCacheInsertedAt(result_);
+  if (purge_fence_ != nullptr &&
+      purge_fence_->Covers(request.scheme, request.hostname, request.url,
+                           inserted_at)) {
+    decision->verdict = DaemonServeVerdict::kFallThrough;
+    decision->reason = daemon_serve_reason::kPurged;
+    decision->serve_class = kPsServeClassOriginalPending;
+    decision->selected = false;
+    decision->content_encoding = StringPiece();
+    decision->body = StringPiece();
+    decision->stale_variant_expired_by_age = false;
+    return;
+  }
+
   const uint8_t* data = nullptr;
   size_t length = 0;
   if (abi_->ReadContent(result_, &data, &length) != kPsOk || data == nullptr) {
@@ -867,7 +890,7 @@ void DaemonServeReader::Compose(const DaemonServeRequest& request,
   memset(&freshness_input, 0, sizeof(freshness_input));
   freshness_input.struct_size = sizeof(freshness_input);
   freshness_input.now_seconds = ClampToUint32(now_seconds);
-  freshness_input.cache_inserted_at = abi_->ReadCacheInsertedAt(result_);
+  freshness_input.cache_inserted_at = inserted_at;
   freshness_input.origin_max_age = abi_->ReadOriginMaxAge(result_);
   freshness_input.origin_s_maxage = abi_->ReadOriginSMaxAge(result_);
   freshness_input.content_type = content_type;

@@ -79,6 +79,14 @@ ApacheServerContext::ApacheServerContext(ApacheRewriteDriverFactory* factory,
 }
 
 ApacheServerContext::~ApacheServerContext() {
+  // The file purge fence leaves the admin purge path first, and lets go of
+  // the engine.
+  if (file_purge_fence_ != nullptr) {
+    if (cache_path() != nullptr) {
+      cache_path()->RemovePurgeObserver(file_purge_fence_.get());
+    }
+    file_purge_fence_->set_engine(nullptr);
+  }
   // The engine goes first: out of the admin purge path, then once nothing
   // it handed out is still running.
   if (daemon_html_engine_ != nullptr) {
@@ -111,10 +119,13 @@ ApacheServerContext::~ApacheServerContext() {
       // One more owner of the adapter, never released.
       auto* const adapter = new std::shared_ptr<DaemonAdapter>(  // NOLINT
           daemon_adapter_);
+      // The fence too: an interrupted request may hold it.
+      DaemonFilePurgeFence* const fence = file_purge_fence_.release();
       static_cast<void>(engine);
       static_cast<void>(in_flight);
       static_cast<void>(purge_source);
       static_cast<void>(adapter);
+      static_cast<void>(fence);
     }
   }
 }
@@ -268,6 +279,9 @@ DaemonHtmlEngine* ApacheServerContext::daemon_html_engine() {
     if (cache_path() != nullptr) {
       cache_path()->AddPurgeObserver(daemon_html_engine_.get());
       daemon_html_observing_purges_ = true;
+      if (file_purge_fence_ != nullptr) {
+        file_purge_fence_->set_engine(daemon_html_engine_.get());
+      }
     }
   });
   return daemon_html_engine_.get();
@@ -402,6 +416,30 @@ void ApacheServerContext::ChildInit(SystemRewriteDriverFactory* f) {
   // message buffer existed; repeat a refusal so the admin console's message
   // history shows it.
   if (daemon_adapter_ != nullptr) daemon_adapter_->ReannounceStartupRefusal();
+  // The fence that keeps a purged URL from being stored or served from the
+  // optimizer's cache, at child start whatever the HTML cache does: this
+  // record's site first, then those of the records that share this
+  // configuration, whose files are stored under their own sites.
+  std::vector<GoogleString> sites = {ApacheDaemonHtmlSiteId(server_rec_, this)};
+  for (const server_rec* server = apache_factory_->main_server();
+       server != nullptr; server = server->next) {
+    if (InstawebContext::ServerContextFromServerRec(
+            const_cast<server_rec*>(server)) != this) {
+      continue;
+    }
+    const GoogleString site = ApacheDaemonHtmlSiteId(server, this);
+    if (IsSiteId(site) &&
+        std::find(sites.begin(), sites.end(), site) == sites.end()) {
+      sites.push_back(site);
+    }
+  }
+  file_purge_fence_ = NewDaemonFilePurgeFenceForServer(
+      daemon_adapter_.get(), /*open_on_purge=*/true, global_options(),
+      file_system(), std::move(sites), timer(), message_handler(),
+      /*runner=*/nullptr);
+  if (file_purge_fence_ != nullptr && cache_path() != nullptr) {
+    cache_path()->AddPurgeObserver(file_purge_fence_.get());
+  }
 }
 
 namespace {

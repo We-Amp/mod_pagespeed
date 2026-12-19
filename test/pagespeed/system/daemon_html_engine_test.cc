@@ -30,6 +30,7 @@
 #include "pagespeed/kernel/util/platform.h"
 #include "pagespeed/kernel/util/simple_stats.h"
 #include "pagespeed/system/daemon_abi.h"
+#include "pagespeed/system/daemon_file_purge_fence.h"
 #include "pagespeed/system/daemon_html_purge_observer.h"
 #include "pagespeed/system/daemon_html_serve_gaps.h"
 #include "pagespeed/system/daemon_serve_arm.h"
@@ -2078,6 +2079,91 @@ DaemonHtmlPurgeOutcome PurgeOutcome(DaemonHtmlEngine* engine, StringPiece url,
       });
   EXPECT_TRUE(done) << url;
   return outcome;
+}
+
+// The file purge fence of the same server beside the engine: exactly one
+// removal per key.
+class DaemonHtmlEngineFileFenceTest : public DaemonHtmlEngineTest {
+ protected:
+  std::unique_ptr<DaemonFilePurgeFence> NewFence(DaemonHtmlEngine* engine) {
+    DaemonFilePurgeFence::Deps deps;
+    deps.abi = &abi_;
+    deps.cache_source = [this]() -> void* { return &volume_; };
+    deps.sites = {kSite};
+    deps.timer = &timer_;
+    auto fence = std::make_unique<DaemonFilePurgeFence>(
+        std::move(deps), std::make_unique<Source>());
+    fence->set_engine(engine);
+    return fence;
+  }
+
+  // Both observers asked, as the admin purge asks every observer of the
+  // cache path; returns the removals made, as "host url".
+  std::vector<GoogleString> PurgeBoth(DaemonHtmlEngine* engine,
+                                      DaemonFilePurgeFence* fence,
+                                      StringPiece url,
+                                      DaemonHtmlPurgeOutcome* reply) {
+    abi_.ResetHtmlCalls();
+    *reply = CombineDaemonHtmlPurgeOutcomes(PurgeOutcome(engine, url),
+                                            Purge(fence, url));
+    std::vector<GoogleString> removals;
+    for (const InjectedHtmlCall& c : abi_.html_calls()) {
+      if (c.fn == "ps_cache_remove_site" && c.args.size() == 4) {
+        removals.push_back(StrCat(c.args[1], " ", c.args[0]));
+      }
+    }
+    return removals;
+  }
+
+  static DaemonHtmlPurgeOutcome Purge(DaemonFilePurgeFence* fence,
+                                      StringPiece url) {
+    DaemonHtmlPurgeOutcome outcome = DaemonHtmlPurgeOutcome::kNotCleared;
+    fence->OnAdminPurge(
+        url, false, kNowMs,
+        [&](DaemonHtmlPurgeOutcome o, const GoogleString&) { outcome = o; });
+    return outcome;
+  }
+};
+
+TEST_F(DaemonHtmlEngineFileFenceTest, TheEngineReportsWhetherItRemoves) {
+  EXPECT_TRUE(NewEngine()->RemovesOnAdminPurge());
+  config_.mode = DaemonHtmlMode::kReportOnly;
+  EXPECT_FALSE(NewEngine()->RemovesOnAdminPurge());
+}
+
+TEST_F(DaemonHtmlEngineFileFenceTest, OnTheDefaultPortTheEngineRemovesOnce) {
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  ASSERT_TRUE(engine->RemovesOnAdminPurge());
+  std::unique_ptr<DaemonFilePurgeFence> fence = NewFence(engine.get());
+  DaemonHtmlPurgeOutcome reply;
+  EXPECT_EQ(std::vector<GoogleString>({"www.example.test /a.css"}),
+            PurgeBoth(engine.get(), fence.get(),
+                      "https://www.example.test/a.css", &reply));
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kCleared, reply);
+  // The fence still fences the URL in this process.
+  EXPECT_TRUE(fence->Covers("https", "www.example.test", "/a.css",
+                            static_cast<uint32>(kNowMs / 1000)));
+}
+
+TEST_F(DaemonHtmlEngineFileFenceTest, OnAnotherPortEachRemovesItsOwnKey) {
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  std::unique_ptr<DaemonFilePurgeFence> fence = NewFence(engine.get());
+  DaemonHtmlPurgeOutcome reply;
+  EXPECT_EQ(std::vector<GoogleString>(
+                {"www.example.test /a.css", "www.example.test:8080 /a.css"}),
+            PurgeBoth(engine.get(), fence.get(),
+                      "https://www.example.test:8080/a.css", &reply));
+}
+
+TEST_F(DaemonHtmlEngineFileFenceTest, BelowServeVariantsTheFenceRemoves) {
+  config_.mode = DaemonHtmlMode::kReportOnly;
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  std::unique_ptr<DaemonFilePurgeFence> fence = NewFence(engine.get());
+  DaemonHtmlPurgeOutcome reply;
+  EXPECT_EQ(std::vector<GoogleString>({"www.example.test /a.css"}),
+            PurgeBoth(engine.get(), fence.get(),
+                      "https://www.example.test/a.css", &reply));
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kCleared, reply);
 }
 
 TEST(DaemonHtmlPurgeOutcomeTest, NamesAndTheStrongestWins) {

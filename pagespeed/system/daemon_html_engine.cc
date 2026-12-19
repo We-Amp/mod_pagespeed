@@ -5749,6 +5749,11 @@ void DaemonHtmlEngine::NoteTransportConflict() {
   counters_->transport_conflict->Add(1);
 }
 
+bool DaemonHtmlEngine::RemovesOnAdminPurge() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return set_bound_ && config_.mode >= DaemonHtmlMode::kServeVariants;
+}
+
 void DaemonHtmlEngine::OnAdminPurge(StringPiece url, bool global, int64 now_ms,
                                     Done done) {
   bool bound = false;

@@ -351,6 +351,9 @@ IisServerContext* IisProcessContext::GetServerContext(const GoogleString& site_a
 				}
 			}
 		}
+		// A purge reaches the optimizer's copies of this site's files from
+		// the first request on, whatever the HTML cache does.
+		server_context->InitDaemonFilePurgeFence(site_id);
 
 		// Verify the cache path is configured, exists, and is writable by the
 		// worker identity. Each failure mode populates init_failure_kind_ +
