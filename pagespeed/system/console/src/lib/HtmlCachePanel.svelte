@@ -9,10 +9,13 @@
   // statistics page reports that on its own. The mode is read from the
   // configuration once; until that read succeeds it is inferred, and a failed
   // read is tried again only after a growing wait, not on every poll.
+  import { tick } from "svelte";
   import { usePolling } from "$lib/api/polling.svelte";
+  import { router } from "$lib/router.svelte";
+  import { optimizerSection } from "$lib/utils/optimizer-status";
+  import { markProgrammaticFocus } from "$lib/utils/programmatic-focus";
   import { useConsole } from "$lib/api/context";
   import { formatCount } from "$lib/utils/format";
-  import { ApiError } from "$lib/api/client";
   import { DOCS } from "$lib/data/product-facts-console";
   import {
     HTML_CACHE_TEXT as text,
@@ -25,6 +28,7 @@
     htmlCacheSettings,
     htmlCacheVariantsOnly,
     htmlCacheView,
+    isRearmRefusal,
     rearmMessage,
     type HtmlCacheBreakerView,
     type HtmlCacheGaps,
@@ -46,7 +50,28 @@
   let previousServeUnavailable: number | null = null;
   // The same for daemon_html_serve_cached_html_unavailable (library below 1.15).
   let previousVariantsOnly: number | null = null;
+  // A link to this report (section=html-cache, the breaker finding's link):
+  // the report renders after its own first answer, later than the page's
+  // other sections, so it brings itself into view and takes the focus then.
+  const focusSection = optimizerSection(router.params.get("section")) === "html-cache";
+  let focusPending = focusSection;
+  async function focusWhenRendered(): Promise<void> {
+    for (let i = 0; i < 3 && poll.loading; i++) await tick();
+    await tick();
+    const heading = document.getElementById("optimizer-html-cache-heading");
+    if (heading === null) return;
+    focusPending = false;
+    document.getElementById("optimizer-html-cache")?.scrollIntoView({ block: "start" });
+    heading.setAttribute("tabindex", "-1");
+    markProgrammaticFocus(heading);
+    heading.focus({ preventScroll: true });
+  }
   const poll = usePolling(async () => {
+    const result = await sample();
+    if (focusPending) void focusWhenRendered();
+    return result;
+  }, 15_000);
+  async function sample() {
     if (mode === null && Date.now() >= configRetryAt) {
       const config = await api.getConfig().then((c) => c, () => null);
       mode = htmlCacheMode(config);
@@ -74,7 +99,7 @@
       unconditional: markdownUnconditionalView(variables),
       latencySince: latencySinceMs(variables),
     };
-  }, 15_000);
+  }
   const view = $derived(poll.data?.result);
   const gaps: HtmlCacheGaps | null = $derived(poll.data?.gaps ?? null);
   const breaker = $derived(poll.data?.breaker ?? null);
@@ -82,8 +107,11 @@
   // undefined: a module without the latency histograms, so no card.
   const latencySince = $derived(poll.data?.latencySince);
   let rearmNote: string | null = $state(null);
-  // A 403: the server takes re-arms from itself only (its admin pages are
-  // public). Said in place of the generic error; nothing is retried.
+  // The module's own refusal (a 403 with its reason text): the server takes
+  // re-arms from itself only while its admin pages are public. Said in place
+  // of the generic error; any other 403 (a proxy, an access rule, a
+  // cross-origin refusal) gives the generic error with its reason. Nothing
+  // is retried.
   let rearmRefused = $state(false);
   let rearming = $state(false);
   async function rearm(b: HtmlCacheBreakerView) {
@@ -91,7 +119,7 @@
     rearming = true;
     rearmRefused = false;
     rearmNote = await api.rearmHtmlCacheBreaker(b.rearmGeneration, b.rearmTripTimeS).then(rearmMessage, (e: unknown) => {
-      if (e instanceof ApiError && e.status === 403) {
+      if (isRearmRefusal(e)) {
         rearmRefused = true;
         return null;
       }
@@ -116,7 +144,11 @@
       {#if !breaker.persisted}<p class="note">{breakerText.notPersisted}</p>{/if}
       {#if breaker.rearmable && scope.publicByConfig}
         <!-- Public by configuration: anyone who opens the console could press it. The state stays. -->
-        <p class="note" data-testid="html-cache-breaker-rearm-public">{breakerText.rearmPublic}</p>
+        <p class="note" data-testid="html-cache-breaker-rearm-public">
+          {breakerText.rearmPublic}
+          <a href={DOCS.htmlCacheBreaker} target="_blank" rel="noopener noreferrer">{breakerText.rearmRefusedDocLink}</a>
+          {breakerText.rearmRefusedDocRest}
+        </p>
       {:else if breaker.rearmable}
         {#if breaker.state === "content"}<p class="note">{breakerText.rearmContent}</p>{/if}
         <button type="button" class="btn btn-secondary" data-testid="html-cache-breaker-rearm" disabled={rearming} onclick={() => rearm(breaker)}>
@@ -160,7 +192,7 @@
 
 {#if view}
   <section class="daemon-section" id="optimizer-html-cache" aria-labelledby="optimizer-html-cache-heading">
-    <h2 id="optimizer-html-cache-heading" class="section-title">{text.heading}</h2>
+    <h2 id="optimizer-html-cache-heading" class="section-title" data-page-focus={focusSection ? "" : undefined}>{text.heading}</h2>
     {#if view.state === "off"}
       <p class="note" data-testid="html-cache-off">{text.off}</p>
     {:else if view.state === "waiting"}

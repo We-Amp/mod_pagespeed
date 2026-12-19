@@ -51,7 +51,8 @@
   // brings its section into view once the first answer has rendered, and
   // names its heading for the shell's focus move (data-page-focus).
   const section = optimizerSection(router.params.get("section"));
-  let scrollPending = section !== null;
+  // The HTML cache report brings itself into view once it has rendered (HtmlCachePanel).
+  let scrollPending = section !== null && section !== "html-cache";
 
   let updatedAt = $state<number | null>(null);
   // The previous folded sample, so a busy read keeps its last answer. Plain

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2024-2026 We-Amp B.V.
 
+import { ApiError } from "$lib/api/client";
+
 /**
  * The HTML cache panel (DaemonHtmlCache report-only, serve-variants and
  * serve-cached-html), from the module's own counters. In report-only it says what the policy would
@@ -662,6 +664,18 @@ export function htmlCacheView(
  * fault of the cached-page path to serve-variants. It stays tripped, in every
  * server process and across restarts, until an operator re-arms it here.
  */
+/**
+ * The module's reason text when it refuses a re-arm from another address
+ * while PublicAdminAccess is on ("Re-arm is accepted from the server itself
+ * only while PublicAdminAccess is on.").
+ */
+const REARM_REFUSED_REASON = "accepted from the server itself only";
+
+/** A re-arm the module refused because its admin pages are public: a 403 that carries its reason text. */
+export function isRearmRefusal(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 403 && e.message.includes(REARM_REFUSED_REASON);
+}
+
 export const HTML_CACHE_BREAKER_TEXT = {
   heading: "Circuit breaker",
   tripped: "Tripped",
@@ -683,8 +697,11 @@ export const HTML_CACHE_BREAKER_TEXT = {
   rearming: "Re-arming…",
   rearmContent: "Re-arming also purges this site's stored pages, so none stored before the trip is served again.",
   rearmFailed: "Re-arm failed",
-  /** On a console public by configuration Re-arm is not offered: a visitor could undo a safety trip. */
-  rearmPublic: "Re-arm from a console that is not public.",
+  /**
+   * On a console public by configuration Re-arm is not offered: a visitor
+   * could undo a safety trip. The same instruction as the breaker finding's.
+   */
+  rearmPublic: "Re-arm from the server itself after the cause is fixed.",
   /** A re-arm answered 403: the server refuses remote re-arms while its admin pages are public. */
   rearmRefused:
     "Re-arm requests are accepted from the server itself only, because this server's admin pages are public (PublicAdminAccess on).",

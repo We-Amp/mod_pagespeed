@@ -3,8 +3,10 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { ApiError } from "$lib/api/client";
 import { STAT_DESCRIPTIONS, statDescriptionSource } from "../data/stat-descriptions";
 import {
+  isRearmRefusal,
   HTML_CACHE_WARNINGS,
   HTML_CACHE_TEXT,
   CONFIG_RETRY_FIRST_MS,
@@ -739,5 +741,15 @@ describe("HtmlCachePanel gap list", () => {
   it("shows the generic unavailable text only when no piece is named", () => {
     const unavailable = panel.slice(panel.indexOf('view.state === "unavailable"'));
     expect(unavailable.indexOf("gaps.blocking.length > 0")).toBeLessThan(unavailable.indexOf("text.unavailable"));
+  });
+});
+
+describe("isRearmRefusal", () => {
+  it("is the module's own refusal only: a 403 with its reason text", () => {
+    expect(isRearmRefusal(new ApiError(403, "Re-arm is accepted from the server itself only while PublicAdminAccess is on."))).toBe(true);
+    expect(isRearmRefusal(new ApiError(403, "cross-origin request refused"))).toBe(false);
+    expect(isRearmRefusal(new ApiError(403, "Forbidden"))).toBe(false);
+    expect(isRearmRefusal(new ApiError(500, "Re-arm is accepted from the server itself only while PublicAdminAccess is on."))).toBe(false);
+    expect(isRearmRefusal(new Error("Re-arm is accepted from the server itself only"))).toBe(false);
   });
 });
