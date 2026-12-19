@@ -95,8 +95,14 @@ describe("logBins", () => {
     expect(spread.n).toBe(30);
     // Without the option it stays one spike at its middle.
     expect(logBins([{ start: 1, limit: 2, count: 30 }], "ms", axis).bins.filter((b) => b.count > 0)).toHaveLength(1);
-    // A bucket narrower than a bin is not split, even when asked.
+    // A narrow bucket inside one bin stays whole in it.
     expect(logBins([two(5_600, 9)], "us", axis, { spread: true }).bins.filter((b) => b.count > 0)).toHaveLength(1);
+    // A narrow bucket across a bin edge (10^0.7 ms, about 5.01 ms) is split by its log width on either side.
+    const across = logBins([two(5_000, 10)], "us", axis, { spread: true }).bins.filter((b) => b.count > 0);
+    expect(across).toHaveLength(2);
+    const edgeUs = 10 ** 3.7;
+    expect(across[0].count).toBeCloseTo((10 * Math.log10(edgeUs / 5_000)) / Math.log10(5_100 / 5_000), 9);
+    expect(across[0].count + across[1].count).toBeCloseTo(10, 9);
   });
 
   it("starts a bucket from 0 at the floor it is given: nothing left of it", () => {

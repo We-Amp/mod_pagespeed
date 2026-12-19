@@ -149,6 +149,35 @@ describe("a histogram recorded in whole milliseconds", () => {
   });
 });
 
+describe("a distribution even on the log scale", () => {
+  // The module's two-digit buckets from 100 µs to 10 ms ([100, 101) … [9,900, 10,000)), each
+  // holding samples in proportion to its log width: the same number per factor of ten.
+  const buckets: { start: number; limit: number; count: number }[] = [];
+  for (let start = 100; start < 10_000; ) {
+    const width = 10 ** (Math.floor(Math.log10(start)) - 1);
+    buckets.push({ start, limit: start + width, count: Math.round(1e6 * Math.log10((start + width) / start)) });
+    start += width;
+  }
+  const row: HistogramRow = { ...rowOf("Html Time us Histogram"), sample: { buckets, min: 100, max: 9_999 }, n: buckets.reduce((s, b) => s + b.count, 0) };
+  /** The densities of the bins wholly inside 100 µs to 10 ms. */
+  const inside = (axis: typeof TIME_AXIS) =>
+    logBins(row.sample.buckets, "us", axis, rowBinOptions(row)).bins.filter((b) => b.startUs >= 100 - 1e-6 && b.limitUs <= 10_000 + 1e-6).map((b) => b.density);
+
+  it("draws flat in its row, within 1%", () => {
+    const d = inside(TIME_AXIS);
+    expect(d).toHaveLength(20);
+    expect(Math.min(...d)).toBeGreaterThan(0.99);
+  });
+
+  it("draws flat in the detail too, at twice the bins, within 1%", () => {
+    const axis = detailAxis(row);
+    expect(axis.binsPerDecade).toBe(20);
+    const d = inside(axis);
+    expect(d).toHaveLength(40);
+    expect(Math.min(...d)).toBeGreaterThan(0.99);
+  });
+});
+
 describe("percentiles", () => {
   it("show a dash with fewer than ten samples above them", () => {
     const fetch = rowOf("http_fetch_latency_us");

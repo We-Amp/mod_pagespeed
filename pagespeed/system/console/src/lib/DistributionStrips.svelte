@@ -199,7 +199,8 @@
             </div>
           {/if}
           <div class="ends" aria-hidden="true">
-            {#each ends as g (g.us)}<span style:left="{g.x * 100}%">{tickFormat(g.us)}</span>{/each}
+            <!-- Keyed by position: with one gridline the first and the last tick are the same. -->
+            {#each ends as g, i (i)}<span style:left="{g.x * 100}%">{tickFormat(g.us)}</span>{/each}
           </div>
         </div>
       {/if}
@@ -239,6 +240,7 @@
   }
   .strip-head {
     display: flex;
+    max-width: none;
     flex-wrap: wrap;
     justify-content: space-between;
     gap: 0 var(--ps-space-sm);

@@ -99,11 +99,14 @@ export interface LogBins {
  * at its start. Samples off either end are drawn in the end bin and counted
  * in clampedLow / clampedHigh.
  *
- * With `options.spread`, a bucket wider than a bin (the one-unit buckets
- * below 10, a whole-millisecond bucket, an older server's wide buckets) is
- * spread over the bins it covers on the axis instead, in proportion to its
- * log width in each, so it is drawn as one block rather than a spike; its
- * bins' counts are then fractions (still summing to n), for drawing only.
+ * With `options.spread`, every bucket with a finite end is spread over the
+ * bins it covers on the axis instead, in proportion to its log width in
+ * each: a bucket wider than a bin (the one-unit buckets below 10, a
+ * whole-millisecond bucket, an older server's wide buckets) is drawn as one
+ * block rather than a spike, and a narrow one that straddles a bin edge is
+ * split across it, so a distribution even on the log scale draws flat at
+ * any number of bins per factor of ten. The bins' counts are then fractions
+ * (still summing to n), for drawing only.
  * With `options.zeroFloorUs`, a bucket from 0 starts there on the axis
  * (a whole-millisecond histogram's 0 to 1 ms bucket from 100 µs).
  */
@@ -131,7 +134,7 @@ export function logBins(buckets: readonly UnitBucket[], unit: HistogramUnit, axi
       const mid = Math.sqrt(start * limit);
       const lo = Math.max(start, axis.minUs);
       const hi = Math.min(limit, axis.maxUs);
-      if (mid >= axis.minUs && mid < axis.maxUs && hi > lo && Math.log10(limit / start) * axis.binsPerDecade > 1) {
+      if (mid >= axis.minUs && mid < axis.maxUs && hi > lo) {
         const first = Math.min(count - 1, Math.floor(axisX(lo, axis) * count));
         const last = Math.min(count - 1, Math.max(first, Math.ceil(axisX(hi, axis) * count) - 1));
         const span = Math.log10(hi / lo);
