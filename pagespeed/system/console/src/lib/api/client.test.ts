@@ -2,7 +2,7 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AdminApiClient, ApiError, REQUEST_TIMEOUT_MS } from "./client";
+import { AdminApiClient, ApiError, REQUEST_TIMEOUT_MS, recordedAnswers } from "./client";
 import { NetworkError, connection } from "./connection";
 import { detectedDialect, resetDialectForTesting } from "$lib/utils/dialect";
 
@@ -195,5 +195,23 @@ describe("daemonCacheUrls", () => {
     );
     await api.daemonCacheUrls(0, 50);
     expect(fetchMock.mock.calls[1][0]).toBe("/pagespeed_global_admin/v1/daemon/cache/urls?limit=50");
+  });
+});
+
+describe("the answers kept for reuse", () => {
+  it("stay bounded however many URLs that differ in a query value are read", async () => {
+    fetchMock.mockImplementation(() => Promise.resolve(json(200, { variables: {}, messages: [] })));
+    const api = new AdminApiClient("/bounded_admin");
+    const before = recordedAnswers();
+    for (let i = 0; i < 200; i++) {
+      await api.getGraphs({ start: i, end: i + 60_000 });
+      await api.getMessages(i);
+      await api.getStats();
+    }
+    // One slot for the latest history answer and one for /stats_json, on this admin path.
+    expect(recordedAnswers() - before).toBeLessThanOrEqual(2);
+    expect(api.recentReply("/stats_json", 60_000)).toBeDefined();
+    expect(api.recentReply("/message_history?since=5", 60_000)).toBeUndefined();
+    expect(api.latestHistoryAnswer()).toBeDefined();
   });
 });

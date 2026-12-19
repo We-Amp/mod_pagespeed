@@ -29,6 +29,7 @@ import type {
 
 import { noteServer } from "$lib/utils/dialect";
 import { parsePurgeSet } from "$lib/utils/purge";
+import { MESSAGE_WINDOW_SECONDS } from "$lib/utils/message-groups";
 import { NetworkError, connection } from "./connection";
 import { UNAVAILABLE_STATUSES, leafKey, rememberable, unavailable } from "./unavailable";
 
@@ -40,11 +41,31 @@ import { UNAVAILABLE_STATUSES, leafKey, rememberable, unavailable } from "./unav
 const inflight = new Map<string, Promise<unknown>>();
 
 /**
- * When each URL last answered, and with what: the console's findings read
- * what a page has just read instead of asking again (one record per URL,
+ * The leaves the console's findings reuse when a page has just read them,
+ * instead of asking again. Only these are recorded, so the record stays the
+ * same size however long a page that reads a new URL on every poll is open.
+ */
+const REUSED_LEAVES = new Set([
+  "/stats_json",
+  "/v1/daemon/health",
+  "/v1/daemon/stats",
+  "/html_cache_breaker",
+  `/message_history?${new URLSearchParams({ grouped: "1", window_s: String(MESSAGE_WINDOW_SECONDS) }).toString()}`,
+]);
+
+/**
+ * When each reused leaf last answered, and with what (one record per URL;
  * an HTTP error answer is an answer too; no answer at all stamps nothing).
  */
 const answered = new Map<string, { at: number; data?: unknown; error?: ApiError }>();
+
+/** The latest statistics-history answer, one slot per admin path. */
+const latestHistory = new Map<string, unknown>();
+
+/** How many answers are recorded (for tests: the record is bounded). */
+export function recordedAnswers(): number {
+  return answered.size + latestHistory.size;
+}
 
 /** Set in this browser session once any page has read the statistics history. */
 export const HISTORY_READ_MARK = "pagespeed-console-history-read";
@@ -133,11 +154,12 @@ export class AdminApiClient {
     const request = this.send<T>(path, url)
       .then(
         (data) => {
-          answered.set(url, { at: Date.now(), data });
+          if (REUSED_LEAVES.has(path)) answered.set(url, { at: Date.now(), data });
+          else if (path.startsWith("/graphs?")) latestHistory.set(this.basePath, data);
           return data;
         },
         (error: unknown) => {
-          if (error instanceof ApiError) answered.set(url, { at: Date.now(), error });
+          if (error instanceof ApiError && REUSED_LEAVES.has(path)) answered.set(url, { at: Date.now(), error });
           throw error;
         },
       )
@@ -161,12 +183,7 @@ export class AdminApiClient {
 
   /** The latest answer of any statistics-history read in this tab, or undefined. */
   latestHistoryAnswer(): ConsoleResponse | undefined {
-    let latest: { at: number; data?: unknown } | undefined;
-    for (const [url, hit] of answered) {
-      if (hit.error !== undefined) continue;
-      if (url.startsWith(`${this.basePath}/graphs?`) && (latest === undefined || hit.at > latest.at)) latest = hit;
-    }
-    return latest?.data as ConsoleResponse | undefined;
+    return latestHistory.get(this.basePath) as ConsoleResponse | undefined;
   }
 
   private async send<T>(path: string, url: string, init?: RequestInit): Promise<T> {
