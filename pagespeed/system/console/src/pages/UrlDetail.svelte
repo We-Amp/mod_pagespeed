@@ -411,7 +411,6 @@
 </script>
 
 <div class="page">
-  <p class="note"><a href={back.href} data-testid="url-back">Back to {back.label}</a></p>
   <PageHeader
     title={key === null ? "URL detail" : shown}
     addressTitle={key === null ? undefined : "url-detail-url"}
@@ -432,7 +431,11 @@
             ],
           }
     }
-  />
+  >
+    {#snippet toolbar()}
+      <a href={back.href} data-testid="url-back">Back to {back.label}</a>
+    {/snippet}
+  </PageHeader>
 
   {#if key === null}
     <div class="empty-state" data-testid="url-detail-misuse">

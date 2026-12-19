@@ -82,16 +82,13 @@
   });
 </script>
 
+<!-- Row 1: the title, with the refresh controls at the right. Row 2: the
+     page's one-line intro. Row 3: the page's own controls, from the left. -->
 <header class="page-header" class:sticky>
   <div class="page-title">
     <h1 class:address-title={addressTitle !== undefined} data-testid={addressTitle}>{title}</h1>
-    {#if subtitle}<p class="page-subtitle"><CopyText text={subtitle} /></p>{/if}
-  </div>
-  {#if refresh || toolbar}
-    <div class="page-toolbar control-row">
-      {#if toolbar}{@render toolbar()}{/if}
-      {#if refresh}
-        <div class="control-group">
+    {#if refresh}
+      <div class="page-refresh control-group">
         {#if refresh.onToggle}
           <!-- The state is in the words and in aria-pressed; the name stays the same. -->
           <button
@@ -136,20 +133,31 @@
           title={updatedAt === null ? undefined : formatIsoTitle(updatedAt)}
         >{updatedText(updatedAt, clock.now, refresh.autoRefresh ?? true, refresh.intervalMs)}</span>
         <span class="field-text page-updated" role="status" data-testid="refresh-result">{result}</span>
-        </div>
-      {/if}
-    </div>
+      </div>
+    {/if}
+  </div>
+  {#if subtitle}<p class="page-subtitle"><CopyText text={subtitle} /></p>{/if}
+  {#if toolbar}
+    <div class="page-toolbar control-row">{@render toolbar()}</div>
   {/if}
 </header>
 
 <style>
   .page-header {
     display: flex;
+    flex-direction: column;
+    gap: var(--ps-space-sm);
+    margin-bottom: var(--ps-space-md);
+  }
+  .page-title {
+    display: flex;
     flex-wrap: wrap;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
     gap: var(--ps-space-sm) var(--ps-space-md);
-    margin-bottom: var(--ps-space-md);
+  }
+  .page-refresh {
+    margin-left: auto;
   }
   .page-title h1 {
     margin: 0;
@@ -163,7 +171,7 @@
     word-break: break-all;
   }
   .page-subtitle {
-    margin: var(--ps-space-xs) 0 0;
+    margin: 0;
     font-size: var(--ps-font-size-sm);
     color: var(--ps-text-secondary);
   }
@@ -185,14 +193,8 @@
     cursor: progress;
     opacity: 0.6;
   }
-  /* On a desktop a toolbar that wraps below the title, or onto a second
-     line, stays flush right, under the host selector. (768px: the
-     console's phone breakpoint.) */
+  /* (768px: the console's phone breakpoint.) */
   @media (min-width: 769px) {
-    .page-toolbar {
-      margin-left: auto;
-      justify-content: flex-end;
-    }
     /* A sticky header sits under the top bar, over the page's content. */
     .page-header.sticky {
       position: sticky;

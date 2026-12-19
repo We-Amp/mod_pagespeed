@@ -203,6 +203,28 @@ for (const c of PART_CASES) {
   });
 }
 
+test("the header's rows: title and refresh, then the intro, then the page's controls", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await mockAdmin(page, "pagespeed_admin", F.allReplies());
+  await openConsole(page, "pagespeed_admin", "#/histograms");
+  const header = page.locator("main .page-header");
+  const h1 = await header.getByRole("heading", { level: 1 }).boundingBox();
+  const refresh = await header.locator(".page-refresh").boundingBox();
+  const toolbar = await header.locator(".page-toolbar").boundingBox();
+  // The refresh controls share the title's row, at its right.
+  expect(refresh!.y).toBeLessThan(h1!.y + h1!.height);
+  expect(refresh!.x).toBeGreaterThan(h1!.x + h1!.width);
+  // The page's controls are a row of their own below, starting where the title starts.
+  expect(toolbar!.y).toBeGreaterThanOrEqual(h1!.y + h1!.height);
+  expect(Math.abs(toolbar!.x - h1!.x)).toBeLessThanOrEqual(1);
+  const subtitle = header.locator(".page-subtitle");
+  if ((await subtitle.count()) > 0) {
+    const sub = await subtitle.boundingBox();
+    expect(sub!.y).toBeGreaterThanOrEqual(h1!.y + h1!.height - 1);
+    expect(toolbar!.y).toBeGreaterThanOrEqual(sub!.y + sub!.height - 1);
+  }
+});
+
 test("the Statistics header stays in view while the page scrolls; other pages scroll it away", async ({ page }) => {
   await mockAdmin(page, "pagespeed_admin", F.allReplies());
   await openConsole(page, "pagespeed_admin", "#/statistics");

@@ -276,20 +276,20 @@ async function expectGroup(page: Page, group: string): Promise<void> {
 }
 
 test.describe("rows of controls", () => {
-  // Every page's rows of controls: the header toolbar, and the filter and
-  // pager rows below it.
+  // Every page's rows of controls: the header's refresh controls, the
+  // page's toolbar row under the title, and the filter and pager rows below it.
   const ROWS: Array<[string, string, string[], string[]]> = [
-    ["Overview", "#/overview", [".page-toolbar"], []],
-    ["Savings", "#/savings", [".page-toolbar"], []],
-    ["URLs", "#/urls", [".page-toolbar"], ['[data-testid="urls-pager"]']],
-    ["URL Detail", "#/urls/detail?url=%2Fhero.png&host=www.example.test&scheme=https", [".page-toolbar"], []],
-    ["Statistics", "#/statistics", [".page-toolbar"], []],
-    ["Graphs", "#/graphs", [".page-toolbar"], []],
-    ["Histograms", "#/histograms", [".page-toolbar"], []],
-    ["Caches", "#/caches", [".page-toolbar"], []],
-    ["Configuration", "#/configuration", [".page-toolbar"], []],
-    ["Optimizer status", "#/optimizer", [".page-toolbar"], []],
-    ["Logs", "#/logs", [".page-toolbar", "main .controls"], ['[data-testid="logs-source-filter"]', '[data-testid="logs-level-filter"]']],
+    ["Overview", "#/overview", [], [".page-refresh"]],
+    ["Savings", "#/savings", [], [".page-refresh"]],
+    ["URLs", "#/urls", [], [".page-refresh", '[data-testid="urls-pager"]']],
+    ["URL Detail", "#/urls/detail?url=%2Fhero.png&host=www.example.test&scheme=https", [".page-toolbar"], [".page-refresh"]],
+    ["Statistics", "#/statistics", [".page-toolbar"], [".page-refresh"]],
+    ["Graphs", "#/graphs", [".page-toolbar"], [".page-refresh"]],
+    ["Histograms", "#/histograms", [".page-toolbar"], [".page-refresh"]],
+    ["Caches", "#/caches", [".page-toolbar"], [".page-refresh"]],
+    ["Configuration", "#/configuration", [".page-toolbar"], [".page-refresh"]],
+    ["Optimizer status", "#/optimizer", [], [".page-refresh"]],
+    ["Logs", "#/logs", ["main .controls"], [".page-refresh", '[data-testid="logs-source-filter"]', '[data-testid="logs-level-filter"]']],
   ];
 
   for (const width of [1440, 1920]) for (const [name, hash, rows, groups] of ROWS) {
@@ -363,8 +363,8 @@ test.describe("wide windows", () => {
         const lens = await box(page.getByTestId("host-lens"));
         const content = await box(page.locator("main .page").first());
         expect(Math.abs(content.right - lens.right), `page ends at ${content.right}, the Host selector at ${lens.right}`).toBeLessThanOrEqual(1);
-        const lastControl = await box(page.locator(".page-toolbar > :last-child").first());
-        expect(Math.abs(lastControl.right - lens.right), "the toolbar's last control lines up with the Host selector").toBeLessThanOrEqual(1);
+        const refresh = await box(page.locator("main .page-refresh").first());
+        expect(Math.abs(refresh.right - lens.right), "the refresh controls line up with the Host selector").toBeLessThanOrEqual(1);
         expect(await noHorizontalScroll(page)).toBe(true);
         // Running text keeps a readable measure: at most 80 characters of its font.
         const wide = await page.locator("main p").evaluateAll((ps) =>
@@ -743,18 +743,42 @@ test.describe("tables read across", () => {
   });
 });
 
-test.describe("a wrapped toolbar", () => {
-  test("stays flush right under the Host selector", async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 900 });
+test.describe("one page-header anatomy", () => {
+  // Title and refresh on row 1, the intro on row 2, the page's own controls on row 3 from the left.
+  const PAGES = [
+    "#/statistics",
+    "#/graphs",
+    "#/histograms",
+    "#/caches",
+    "#/configuration",
+    "#/urls/detail?url=%2Fhero.png&host=www.example.test&scheme=https",
+  ];
+  for (const width of [1280, 1920, 390]) {
+    test(`at ${width} the toolbar starts at the content's left edge, under the title and the intro`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await mockAdmin(page, "pagespeed_global_admin", wholeServerReplies());
+      for (const hash of PAGES) {
+        await openConsole(page, "pagespeed_global_admin", hash);
+        await pageReady(page);
+        const content = await box(page.locator("main .page").first());
+        const title = await box(page.locator("main .page-title"));
+        const toolbar = await box(page.locator("main .page-toolbar"));
+        expect(Math.abs(toolbar.left - content.left), `${hash}: toolbar at ${toolbar.left}, content at ${content.left}`).toBeLessThanOrEqual(1);
+        expect(toolbar.top, `${hash}: the toolbar is below the title row`).toBeGreaterThanOrEqual(title.bottom - 1);
+        const subtitle = page.locator("main .page-subtitle");
+        if ((await subtitle.count()) > 0) {
+          expect(toolbar.top, `${hash}: the toolbar is below the intro`).toBeGreaterThanOrEqual((await box(subtitle)).bottom - 1);
+        }
+      }
+    });
+  }
+
+  test("on a URL's page, Back to URLs sits in the toolbar row under the title", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
     await mockAdmin(page, "pagespeed_global_admin", wholeServerReplies());
-    await openConsole(page, "pagespeed_global_admin", "#/statistics");
+    await openConsole(page, "pagespeed_global_admin", "#/urls/detail?url=%2Fhero.png&host=www.example.test&scheme=https");
     await pageReady(page);
-    const title = await box(page.locator("main .page-title"));
-    const toolbar = await box(page.locator("main .page-toolbar"));
-    expect(toolbar.top, "the Statistics toolbar wraps below the title at 1280").toBeGreaterThanOrEqual(title.bottom - 1);
-    const lens = await box(page.getByTestId("host-lens"));
-    const last = await box(page.locator("main .page-toolbar > :last-child"));
-    expect(Math.abs(last.right - lens.right), `toolbar ends at ${last.right}, the Host selector at ${lens.right}`).toBeLessThanOrEqual(1);
+    await expect(page.locator("main .page-toolbar").getByTestId("url-back")).toHaveText("Back to URLs");
   });
 });
 
