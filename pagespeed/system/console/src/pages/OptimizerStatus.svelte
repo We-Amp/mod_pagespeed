@@ -16,6 +16,7 @@
   // Status, Daemon Back-pressure and Daemon Cache pages redirect here with a
   // section= parameter (redirects.ts).
   import { tick } from "svelte";
+  import { replaceViewParams } from "$lib/utils/view-address";
   import { usePolling } from "$lib/api/polling.svelte";
   import { useConsole } from "$lib/api/context";
   import { router } from "$lib/router.svelte";
@@ -69,14 +70,20 @@
   let scrollPending = section !== null && section !== "html-cache";
   // Three views: the optimizer's health and load, its cache, and the work it
   // did, declined and failed at. section=health and section=load open Status
-  // at that block; section=cache opens the cache.
+  // at that block; section=cache opens the cache and section=work the work.
+  // Choosing a tab writes it to the address in place, so a reload or a
+  // copied link opens the same tab.
   type OptimizerTab = "status" | "cache" | "work";
   const OPTIMIZER_TABS: ReadonlyArray<{ id: OptimizerTab; label: string }> = [
     { id: "status", label: "Status" },
     { id: "cache", label: "Optimizer's cache" },
     { id: "work", label: "Work" },
   ];
-  let activeTab = $state<OptimizerTab>(section === "cache" ? "cache" : "status");
+  let activeTab = $state<OptimizerTab>(section === "cache" || section === "work" ? section : "status");
+  function selectTab(id: OptimizerTab): void {
+    activeTab = id;
+    replaceViewParams({ section: id === "status" ? null : id });
+  }
 
   let updatedAt = $state<number | null>(null);
   // The previous folded sample, so a busy read keeps its last answer. Plain
@@ -170,7 +177,7 @@
     label="Optimizer status views"
     idPrefix="optimizer"
     panelId="optimizer-panel"
-    onselect={(id) => (activeTab = id as OptimizerTab)}
+    onselect={(id) => selectTab(id as OptimizerTab)}
   />
   <div class="daemon-sections" role="tabpanel" id="optimizer-panel" aria-labelledby="optimizer-tab-{activeTab}" tabindex="0">
   {#if activeTab === "status"}
@@ -327,7 +334,7 @@
 
   {:else if activeTab === "work"}
   <section class="daemon-section" id="optimizer-work" aria-labelledby="optimizer-work-heading">
-    <h2 class="section-title" id="optimizer-work-heading">Work</h2>
+    <h2 class="section-title" id="optimizer-work-heading" data-page-focus={section === "work" ? "" : undefined}>Work</h2>
     {#if poll.loading}
       <p class="loading">Loading the optimizer's statistics…</p>
     {:else if view.stats}

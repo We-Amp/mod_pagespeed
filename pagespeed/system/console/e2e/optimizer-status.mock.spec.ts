@@ -71,13 +71,15 @@ for (const [address, tab] of [
   ["#/daemon/status", "Status"],
   ["#/daemon/back-pressure", "Status"],
   ["#/daemon/cache", "Optimizer's cache"],
+  ["#/optimizer?section=work", "Work"],
 ] as const) {
   test(`${address} opens the ${tab} tab`, async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", address);
     await ready(page);
     await expect(page.getByRole("tab", { name: tab, exact: true })).toHaveAttribute("aria-selected", "true");
-    await expect(page.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", tab === "Status" ? "optimizer-tab-status" : "optimizer-tab-cache");
+    const id = tab === "Status" ? "status" : tab === "Work" ? "work" : "cache";
+    await expect(page.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", `optimizer-tab-${id}`);
   });
 }
 
@@ -648,4 +650,20 @@ test("health rows: the browser sandbox and the system call filter, worded as sta
   await ready(page);
   await expect(page.getByTestId("browser-sandbox-state").locator(".info-value")).toHaveText("on");
   await expect(page.getByTestId("syscall-filter-state").locator(".info-value")).toHaveText("on");
+});
+
+test("the chosen tab is in the address, so a reload opens it again", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", F.allReplies());
+  await openConsole(page, "pagespeed_admin", "#/optimizer");
+  await ready(page);
+  await page.getByRole("tab", { name: "Optimizer's cache" }).click();
+  await expect(page).toHaveURL(/#\/optimizer\?section=cache$/);
+  await page.getByRole("tab", { name: "Work", exact: true }).click();
+  await expect(page).toHaveURL(/#\/optimizer\?section=work$/);
+  await page.reload();
+  await ready(page);
+  await expect(page.getByRole("tab", { name: "Work", exact: true })).toHaveAttribute("aria-selected", "true");
+  // Status is the page's default: no section= for it, and no history entry for a tab.
+  await page.getByRole("tab", { name: "Status", exact: true }).click();
+  await expect(page).toHaveURL(/#\/optimizer$/);
 });
