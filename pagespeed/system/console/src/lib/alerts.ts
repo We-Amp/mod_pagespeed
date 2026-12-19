@@ -368,25 +368,10 @@ function hasOwnFinding(s: AlertSnapshot, g: MessageGroup): boolean {
 /** A note's fix that is no fix: the note says what is so, and nothing needs doing if it is meant. */
 export const NOTHING_TO_DO_IF_INTENDED = "Nothing to do if that is intended.";
 
-const SLOW_READ = /^Slow read operation on file (\S+?):? /;
-
-/**
- * The module's "slow read" line for its own statistics log (base name
- * stats_log_...). The log is read when this console draws its history, so
- * the line is the console's own doing, not a server problem: it is not
- * counted as a warning (Logs still lists it).
- */
-export function isStatisticsLogSlowRead(g: Pick<MessageGroup, "template">): boolean {
-  const file = SLOW_READ.exec(g.template)?.[1];
-  if (file === undefined) return false;
-  const base = file.split(/[\\/]/).pop() ?? "";
-  return base.startsWith("stats_log_");
-}
-
 /** Warning-or-worse groups seen within the window, with or without a finding of their own. */
 function allRecentWarnings(s: AlertSnapshot): MessageGroup[] | undefined {
   if (s.messages === undefined || s.messages === null) return undefined;
-  return s.messages.groups.filter((g) => g.level !== "info" && g.recent > 0 && !isStatisticsLogSlowRead(g));
+  return s.messages.groups.filter((g) => g.level !== "info" && g.recent > 0);
 }
 
 /**

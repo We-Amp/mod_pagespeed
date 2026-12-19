@@ -19,7 +19,6 @@ import {
   VOLUME_WINDOW_MS,
   failedChecks,
   healthSummary,
-  isStatisticsLogSlowRead,
   num,
   rankAlerts,
   type ActiveAlert,
@@ -645,23 +644,12 @@ describe("findings from the module's message log", () => {
     expect(out[1].message).toBe("2 warnings in the last 15 minutes, of 1 kind.");
   });
 
-  it("the console's own read of the statistics log is not a server warning; any other slow file still is", () => {
-    // The module's slow-read line, as the grouped log carries it (figures replaced by N).
-    const ownRead = "Slow read operation on file /var/log/pagespeed/stats_log_global: N.Nms; configure SlowFileLatencyUs to change threshold";
-    const other = "Slow read operation on file /var/cache/pagespeed/index.dat: N.Nms; configure SlowFileLatencyUs to change threshold";
-    expect(isStatisticsLogSlowRead({ template: ownRead })).toBe(true);
-    expect(isStatisticsLogSlowRead({ template: "Slow read operation on file C:\\logs\\stats_log_42: N.Nms" })).toBe(true);
-    expect(isStatisticsLogSlowRead({ template: other })).toBe(false);
-    expect(isStatisticsLogSlowRead({ template: "Slow write operation on file /var/log/pagespeed/stats_log_global: N.Nms" })).toBe(false);
-    expect(isStatisticsLogSlowRead({ template: "stats_log_global could not be opened" })).toBe(false);
-
-    const alone = new AlertTracker().evaluate(withLog([group(ownRead, { recent: 1 })]), T1);
-    expect(ids(alone)).toEqual([]);
-    expect(healthSummary(alone, true).text).toBe("Nothing needs action");
-    const both = new AlertTracker().evaluate(withLog([group(ownRead, { recent: 3 }), group(other, { recent: 1 })]), T1);
-    expect(ids(both)).toEqual(["recent-warnings"]);
-    expect(both[0].count).toBe(1);
-    expect(both[0].message).toBe("1 warning in the last 15 minutes, of 1 kind.");
+  it("a slow read of any file, the statistics log included, is a warning like any other", () => {
+    // The module no longer times the console's history read, so a slow read it logs is the server's own.
+    const statsLog = "Slow read operation on file /var/log/pagespeed/stats_log_global: N.Nms; configure SlowFileLatencyUs to change threshold";
+    const out = new AlertTracker().evaluate(withLog([group(statsLog, { recent: 2 })]), T1);
+    expect(ids(out)).toEqual(["recent-warnings"]);
+    expect(out[0].count).toBe(2);
   });
 
   it("recent-warnings: details carry template text verbatim (rendered as text by the page)", () => {
