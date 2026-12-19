@@ -944,17 +944,22 @@ describe("setupChecklist", () => {
       "Admin access restricted",
       "Optimizer: not configured (optional)",
     ]);
-    expect(states(base)).toEqual({ module: "done", rewriting: "done", traffic: "todo", admin: "done", optimizer: "optional" });
+    expect(states(base)).toEqual({ module: "done", rewriting: "done", traffic: "todo", admin: "unknown", optimizer: "optional" });
   });
   it("reads rewriting from the configuration's state line", () => {
     expect(states({ ...base, rewriting: "off" }).rewriting).toBe("warn");
     expect(setupChecklist({ ...base, rewriting: "standby" })[1].detail).toBe("The configuration sets rewriting standby.");
     expect(states({ ...base, rewriting: null }).rewriting).toBe("unknown");
   });
-  it("reads admin access from the admin rule, and says when the log cannot tell", () => {
+  it("reads admin access from the admin rule, never ticks it from a log line that is not there", () => {
     expect(states({ ...base, adminExposed: true }).admin).toBe("warn");
-    expect(states({ ...base, adminPublic: true }).admin).toBe("optional");
+    const pub = setupChecklist({ ...base, adminPublic: true })[3];
+    expect([pub.label, pub.state]).toEqual(["Admin access: public by configuration", "warn"]);
     expect(states({ ...base, logUnreadable: true }).admin).toBe("unknown");
+    const quiet = setupChecklist(base)[3];
+    expect([quiet.state, quiet.detail]).toEqual(["unknown", "No admin request from another address in the log so far."]);
+    for (const over of [{}, { adminPublic: true }, { logUnreadable: true }, { adminExposed: true }])
+      expect(states({ ...base, ...over }).admin).not.toBe("done");
   });
   it("names the optimizer's state", () => {
     expect(states({ ...base, optimizer: "ok" }).optimizer).toBe("done");

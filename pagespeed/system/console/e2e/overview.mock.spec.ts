@@ -420,6 +420,10 @@ test.describe("Overview verdict and tiles", () => {
     const share = page.getByTestId("tile-served").getByTestId("served-share");
     await expect(share).toHaveText(/^of [\d,]+ requests of every type so far\s*$/);
     await expect(page.getByTestId("tile-served").getByTestId("served-base")).toHaveCount(0);
+    // The table's percentage cells say "so far" while the clock is young.
+    const soFar = page.getByTestId("module-by-type").locator(".so-far");
+    await expect(soFar.first()).toBeVisible();
+    for (const cell of await soFar.all()) await expect(cell).toHaveText(/^(\S+ so far|—)$/);
   });
 
   test("in reading order: verdict, tiles, findings, one table by type, then Inspect a URL", async ({ page }) => {
@@ -572,6 +576,8 @@ test.describe("Overview verdict and tiles", () => {
     await expect(page.getByTestId("setup-traffic")).toHaveAttribute("data-state", "todo");
     await expect(page.getByTestId("setup-optimizer")).toContainText("Optimizer: not configured (optional)");
     await expect(page.getByTestId("setup-optimizer")).toHaveAttribute("data-state", "optional");
+    // No admin request in the log proves nothing: never a tick.
+    await expect(page.getByTestId("setup-admin")).toHaveAttribute("data-state", "unknown");
     // Inspect a URL waits for traffic.
     await expect(page.getByTestId("inspect-url-form")).toHaveCount(0);
     await expect(page.getByTestId("optimizer-card").getByTestId("optimizer-state")).toHaveText("Not configured");
@@ -607,6 +613,54 @@ test.describe("Overview verdict and tiles", () => {
     const tiles = (await page.getByTestId("overview-tiles").boundingBox())!;
     const findings = (await page.getByTestId("alerts").boundingBox())!;
     expect(findings.y).toBeGreaterThanOrEqual(tiles.y + tiles.height);
+  });
+
+  test("first run: Copy puts the check command on the clipboard and says so", async ({ page }) => {
+    // The mocked origin is not a secure context: the clipboard API is stood in for.
+    await page.addInitScript(() => {
+      const w = window as unknown as { copied: string | null };
+      w.copied = null;
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText: async (text: string) => void (w.copied = text) },
+        configurable: true,
+      });
+    });
+    await open(page, "pagespeed_admin", healthy({
+      stats_json: statsStarted(F.STATS_EMPTY, 2 * HOUR),
+      "v1/daemon/health": F.NOT_CONFIGURED,
+      "v1/daemon/stats": F.NOT_CONFIGURED,
+    }));
+    const command = (await page.getByTestId("overview-header-check").textContent())!.trim();
+    await page.getByTestId("overview-header-copy").click();
+    await expect(page.getByTestId("overview-header-copy-status")).toHaveText("Copied");
+    expect(await page.evaluate(() => (window as unknown as { copied: string | null }).copied)).toBe(command);
+    await expect(page.getByTestId("overview-header-copy")).toBeFocused();
+  });
+
+  test("first run: without the clipboard API, Copy falls back to a selected copy", async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+      const w = window as unknown as { copied: string | null };
+      w.copied = null;
+      document.execCommand = (cmd: string) => {
+        if (cmd !== "copy") return false;
+        const area = document.querySelector("textarea[readonly]");
+        w.copied = area instanceof HTMLTextAreaElement ? area.value : null;
+        return true;
+      };
+    });
+    await open(page, "pagespeed_admin", healthy({
+      stats_json: statsStarted(F.STATS_EMPTY, 2 * HOUR),
+      "v1/daemon/health": F.NOT_CONFIGURED,
+      "v1/daemon/stats": F.NOT_CONFIGURED,
+    }));
+    const command = (await page.getByTestId("overview-header-check").textContent())!.trim();
+    await page.getByTestId("overview-header-copy").click();
+    await expect(page.getByTestId("overview-header-copy-status")).toHaveText("Copied");
+    expect(await page.evaluate(() => (window as unknown as { copied: string | null }).copied)).toBe(command);
+    // The helper's textarea is gone, and focus is back on the button.
+    await expect(page.locator("textarea.visually-hidden")).toHaveCount(0);
+    await expect(page.getByTestId("overview-header-copy")).toBeFocused();
   });
 
   test("right after a web server restart the optimizer's figures still lead: tiles, no first-run steps", async ({ page }) => {

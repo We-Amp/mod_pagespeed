@@ -933,10 +933,11 @@ export function setupChecklist(input: SetupInput): SetupCheck[] {
   const admin: SetupCheck = input.adminExposed
     ? { id: "admin", label: "Admin access restricted", state: "warn", detail: "An admin page was requested from another address." }
     : input.adminPublic
-      ? { id: "admin", label: "Admin access restricted", state: "optional", detail: "This console is public by configuration." }
+      ? { id: "admin", label: "Admin access: public by configuration", state: "warn", detail: "Check that this is intended." }
       : input.logUnreadable
         ? { id: "admin", label: "Admin access restricted", state: "unknown", detail: "The message log this check reads is not readable." }
-        : { id: "admin", label: "Admin access restricted", state: "done", detail: "No admin request from another address in the log." };
+        : // No log line is no proof: the check only sees requests that reached an admin page.
+          { id: "admin", label: "Admin access restricted", state: "unknown", detail: "No admin request from another address in the log so far." };
   let optimizer: SetupCheck;
   switch (input.optimizer) {
     case "not-configured":
