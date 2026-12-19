@@ -308,6 +308,10 @@
     .stat-table-delta .value-col {
       width: var(--ps-value-column-width-compact);
     }
+    /* "Change since opened" is wider than its column there: it wraps rather than being cut off. */
+    .stat-table-delta :global(thead th) {
+      white-space: normal;
+    }
   }
 
   .stat-group {

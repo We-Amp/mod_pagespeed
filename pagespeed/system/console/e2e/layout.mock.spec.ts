@@ -614,10 +614,13 @@ test.describe("grouped tables on a phone", () => {
       table: t.getBoundingClientRect().width,
       frame: t.closest(".table-frame")!.getBoundingClientRect().width,
       clipped: [...t.querySelectorAll("tbody td.value-cell")].filter((c) => c.scrollWidth > c.clientWidth).length,
+      heads: [...t.querySelectorAll("thead th")].filter((c) => c.scrollWidth > c.clientWidth).map((c) => c.textContent?.trim()),
     }));
     expect(m.name, `name column ${m.name} of ${m.table}`).toBeGreaterThanOrEqual(130);
     expect(m.table, `table ${m.table} wider than its frame ${m.frame}`).toBeLessThanOrEqual(m.frame + 1);
     expect(m.clipped).toBe(0);
+    // A column header wraps instead of being cut off.
+    expect(m.heads).toEqual([]);
   });
 });
 
