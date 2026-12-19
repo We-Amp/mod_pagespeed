@@ -1783,7 +1783,8 @@ TEST_F(SystemCachesTest, CacheListingCarriesTheCacheFileFields) {
         server_context->global_system_rewrite_options(), cache_path, &fetch,
         system_caches_.get(), server_context->filesystem_metadata_cache(),
         server_context->http_cache(), server_context->metadata_cache(),
-        server_context->page_property_cache(), server_context);
+        server_context->page_property_cache(), server_context,
+        false /* public_admin_access */, false /* request_is_local */);
     ASSERT_TRUE(fetch.done());
     const GoogleString& body = fetch.buffer();
     EXPECT_THAT(body, ::testing::HasSubstr(StrCat(
