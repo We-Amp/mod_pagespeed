@@ -4,7 +4,7 @@
 -->
 
 <script lang="ts">
-  import { checkWholeServerReach } from "$lib/whole-server-reach.svelte";
+  import { checkWholeServerReach, wholeServerReach } from "$lib/whole-server-reach.svelte";
   import { onMount, tick, untrack, type Component } from "svelte";
   import { AdminApiClient } from "$lib/api/client";
   import { connection, optimizerPresence, type ConnectionView } from "$lib/api/connection";
@@ -32,6 +32,8 @@
   import { LensFollower, lensAddressRewrite, lensFromParams, lensStorageKey, loadLens, withLens } from "$lib/utils/host-lens";
   import { markProgrammaticFocus } from "$lib/utils/programmatic-focus";
   import { moduleTag } from "$lib/utils/versions";
+  import { SCOPE_CHIP_LINK_TITLE, scopeChipHref } from "$lib/utils/scope-chip";
+  import { globalConsoleHref } from "$lib/utils/urls-api";
   import { CONSOLE_TITLE, PRODUCT_DISPLAY_NAME, PRODUCT_NAME, WEBSITE, WEBSITE_HOST } from "$lib/data/product-facts-console";
 
   const { basePath, isGlobal: pathSaysGlobal } = detectBasePath();
@@ -196,6 +198,10 @@
   let stateWord = $derived(!autoOn ? "Paused" : checking ? "Checking…" : connected ? "Connected" : TERMS.notConnected);
   // The console's scope, in the top bar and at the head of the drawer.
   let scopeLabel = $derived(scope.isGlobal ? "Whole server" : scope.host || "This host");
+  // On a per-host console the chip leads to the whole-server console, unless that refuses visitors here.
+  let scopeHref = $derived(scopeChipHref(scope.isGlobal, globalConsoleHref(api.basePath, ""), wholeServerReach.state));
+  // A long host name is cut short in the chip: its title keeps the whole name.
+  let scopeLinkTitle = $derived(`${scopeLabel}\n${SCOPE_CHIP_LINK_TITLE}`);
   // A server without an optimizer: its pages stay listed, under a muted heading.
   let noOptimizer = $state(false);
   onMount(() =>
@@ -406,7 +412,11 @@
           <span class="topbar-status-word" data-testid="connection-state">{stateWord}</span>
         </span>
         <!-- Whose figures this console shows: the whole server, or one host. -->
-        <span class="topbar-chip" data-testid="console-scope" title={scopeLabel}><span class="visually-hidden">{"Scope: "}</span>{scopeLabel}</span>
+        {#if scopeHref !== null}
+          <a class="topbar-chip topbar-chip-link" data-testid="console-scope" href={scopeHref} title={scopeLinkTitle}><span class="visually-hidden">{"Scope: "}</span>{scopeLabel}</a>
+        {:else}
+          <span class="topbar-chip" data-testid="console-scope" title={scopeLabel}><span class="visually-hidden">{"Scope: "}</span>{scopeLabel}</span>
+        {/if}
         <button type="button" class="shortcuts-button" onclick={() => (helpOpen = true)} aria-label="Keyboard shortcuts" title={keysOn ? "Keyboard shortcuts (?)" : "Keyboard shortcuts (off)"}>?</button>
       </span>
     </span>
@@ -427,7 +437,11 @@
     bind:this={navEl}
   >
     <div class="drawer-scope">
-      <span class="drawer-chip">{scopeLabel}</span>
+      {#if scopeHref !== null}
+        <a class="drawer-chip drawer-chip-link" href={scopeHref} title={scopeLinkTitle}>{scopeLabel}</a>
+      {:else}
+        <span class="drawer-chip">{scopeLabel}</span>
+      {/if}
       <span class="drawer-status" data-testid="drawer-connection"><span class="status-dot" class:status-dot-ok={!neutral && connected} class:status-dot-warning={!neutral && !connected} class:status-dot-square={neutral}></span>{stateWord}</span>
       {#if scope.isGlobal}
         <HostLensSelect id="host-lens-drawer" testid="host-lens-drawer" host={lens.host} options={lens.options} listRead={lens.listRead} applied={router.currentRoute.hostAware === true} onselect={selectLens} />
@@ -834,6 +848,18 @@
      top-bar foreground. */
   .topbar :focus-visible {
     outline-color: var(--ps-topbar-fg);
+  }
+
+  /* The scope chip as a link (a per-host console): underlined, more so when pointed at. */
+  .topbar-chip-link,
+  .drawer-chip-link {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .topbar-chip-link:hover,
+  .drawer-chip-link:hover {
+    text-decoration-thickness: 2px;
   }
 
   .backdrop {

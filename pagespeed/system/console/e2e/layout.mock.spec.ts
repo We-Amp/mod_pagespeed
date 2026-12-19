@@ -168,7 +168,8 @@ test.describe("the top bar's spacing", () => {
       await openConsole(page, "pagespeed_admin", "#/overview");
       await pageReady(page);
       const chip = page.getByTestId("console-scope");
-      await expect(chip).toHaveAttribute("title", host);
+      // A per-host console's chip is a link: its title keeps the whole name, then says where it leads.
+      await expect(chip).toHaveAttribute("title", `${host}\nOpen the whole-server console`);
       await expect(chip).toHaveText(`Scope: ${host}`);
       expect(await chip.evaluate((el) => el.scrollWidth > el.clientWidth), "the chip is ellipsised").toBe(true);
       const help = await box(page.locator(".shortcuts-button"));

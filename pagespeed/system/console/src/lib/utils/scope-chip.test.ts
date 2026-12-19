@@ -2,7 +2,7 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 import { describe, expect, it } from "vitest";
-import { scopeChipShown } from "./scope-chip";
+import { scopeChipHref, scopeChipShown } from "./scope-chip";
 
 describe("scopeChipShown", () => {
   it("shows nothing on the whole-server console without a lens", () => {
@@ -21,5 +21,26 @@ describe("scopeChipShown", () => {
   it("never marks a card about the host the console covers", () => {
     expect(scopeChipShown(false, false, true)).toBe(false);
     expect(scopeChipShown(false, true, true)).toBe(false);
+  });
+});
+
+describe("scopeChipHref", () => {
+  const href = "/pagespeed_global_admin/";
+
+  it("leads a per-host console to the whole-server console", () => {
+    expect(scopeChipHref(false, href, "unknown")).toBe(href);
+    expect(scopeChipHref(false, href, "open")).toBe(href);
+  });
+
+  it("is no link where the whole-server console refuses visitors", () => {
+    expect(scopeChipHref(false, href, "closed")).toBeNull();
+  });
+
+  it("is no link without an address (a renamed admin path)", () => {
+    expect(scopeChipHref(false, null, "unknown")).toBeNull();
+  });
+
+  it("is no link on the whole-server console itself", () => {
+    expect(scopeChipHref(true, href, "open")).toBeNull();
   });
 });

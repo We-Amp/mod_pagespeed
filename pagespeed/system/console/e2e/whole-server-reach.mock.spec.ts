@@ -30,6 +30,10 @@ test("a closed whole-server console: no link to it on Overview, Savings, Logs or
   await expect(page.getByTestId("optimizer-scope-note")).toContainText("whole-server console");
   await expect(page.getByTestId("optimizer-scope-note").locator("a")).toHaveCount(0);
 
+  // The scope chip names the host and leads nowhere.
+  await expect(page.getByTestId("console-scope")).toContainText("Scope:");
+  await expect(page.locator("a[data-testid=console-scope]")).toHaveCount(0);
+
   await page.evaluate(() => (window.location.hash = "#/savings"));
   await expect(page.getByTestId("optimizer-scope-note")).toContainText("whole-server console");
   await expect(page.getByTestId("optimizer-scope-note").locator("a")).toHaveCount(0);
@@ -52,6 +56,28 @@ test("an open (or unknown) whole-server console keeps the link", async ({ page }
   await openConsole(page, "pagespeed_admin", "#/overview");
   await ready(page);
   await expect(page.getByTestId("optimizer-scope-note").locator("a")).toHaveAttribute("href", /pagespeed_global_admin\/#\/savings$/);
+});
+
+test("a per-host console's scope chip opens the whole-server console", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", F.allReplies());
+  await openConsole(page, "pagespeed_admin", "#/overview");
+  await ready(page);
+  const chip = page.getByRole("link", { name: /^Scope: / });
+  await expect(chip).toHaveAttribute("href", /\/pagespeed_global_admin\/$/);
+  await expect(chip).toHaveAttribute("title", /\nOpen the whole-server console$/);
+  await expect(chip).toHaveCSS("text-decoration-line", "underline");
+  // On a narrow phone the chip gives way to the head of the drawer, which leads to the same place.
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.getByRole("button", { name: "Toggle menu" }).click();
+  await expect(page.locator("a.drawer-chip")).toHaveAttribute("href", /\/pagespeed_global_admin\/$/);
+});
+
+test("the whole-server console's scope chip is not a link", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", { ...F.allReplies(), config: F.CONFIG_GLOBAL, stats_json: F.STATS_GLOBAL });
+  await openConsole(page, "pagespeed_global_admin", "#/overview");
+  await ready(page);
+  await expect(page.getByTestId("console-scope")).toHaveText("Scope: Whole server");
+  await expect(page.locator("a[data-testid=console-scope]")).toHaveCount(0);
 });
 
 test("Cache, Storage marks the Cyclone rows its Scope line says are per process", async ({ page }) => {
