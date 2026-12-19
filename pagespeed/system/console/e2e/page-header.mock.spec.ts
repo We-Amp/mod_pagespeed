@@ -209,7 +209,7 @@ test("each page opens with a one-line intro under its title", async ({ page }) =
     ["#/histograms", "How long operations took and how large cache entries are, as distributions."],
     ["#/caches", "What this server keeps so it does not do the same work twice."],
     ["#/logs", "Module log and optimizer log, newest first."],
-    ["#/optimizer", "Health, load and cache of the optimizer service."],
+    ["#/optimizer", "Health, load, cache and work of the optimizer service."],
     [
       "#/rule-packs",
       "A rule pack is a JSON file of rules for the head of your HTML pages. The packs this server loaded and what they decided.",

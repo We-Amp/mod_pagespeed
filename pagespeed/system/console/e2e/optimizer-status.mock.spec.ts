@@ -35,8 +35,9 @@ test("health, load and cache on one page, every leaf read once per refresh", asy
   await expect(page.getByText("Cache entries")).toBeVisible();
   await expect(page.getByRole("heading", { level: 3, name: "URLs on hold" })).toBeVisible();
   await page.getByRole("tab", { name: "Status" }).click();
-  await expect(page.getByTestId("tile-requests-in-progress-value")).toHaveText("0");
-  await expect(page.getByRole("row", { name: /Work queued or running/ }).locator("td")).toHaveText("0");
+  // Work queued or running is an instant value, shown once: the tile, not a row under Load.
+  await expect(page.getByTestId("tile-work-in-progress-value")).toHaveText("0");
+  await expect(page.getByRole("row", { name: /Work queued or running/ })).toHaveCount(0);
   await expect(page.getByRole("row", { name: /Worker threads/ }).locator("td")).toHaveText("2");
   // Load and the Work tab's Trouble table agree: the 5 refused messages are not handled.
   await expect(page.getByTestId("notifications-line")).toHaveText(
@@ -718,7 +719,7 @@ test("three plain tiles lead Status, and every figure counted over time states t
   await openConsole(page, "pagespeed_admin", "#/optimizer");
   await ready(page);
   const tiles = page.getByTestId("optimizer-tiles");
-  await expect(tiles.locator(".stat-tile-label")).toHaveText(["Optimizer health", "Settings format", "Requests in progress"]);
+  await expect(tiles.locator(".stat-tile-label")).toHaveText(["Optimizer health", "Settings format", "Work queued or running"]);
   await expect(page.getByTestId("tile-settings-format-value")).toHaveText("Same as the module");
   // Nothing else on the page holds their detail: no tile is a link.
   await expect(tiles.getByRole("link")).toHaveCount(0);
@@ -753,7 +754,7 @@ test("an optimizer without the settings-format check has no tile for it", async 
   await mockAdmin(page, "pagespeed_admin", F.allReplies());
   await openConsole(page, "pagespeed_admin", "#/optimizer");
   await ready(page);
-  await expect(page.getByTestId("optimizer-tiles").locator(".stat-tile-label")).toHaveText(["Optimizer health", "Requests in progress"]);
+  await expect(page.getByTestId("optimizer-tiles").locator(".stat-tile-label")).toHaveText(["Optimizer health", "Work queued or running"]);
 });
 
 test("a busy optimizer says so, and a field it does not report hides its row", async ({ page }) => {

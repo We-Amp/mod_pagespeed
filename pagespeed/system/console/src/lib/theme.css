@@ -914,7 +914,7 @@ p.note {
   text-overflow: ellipsis;
 }
 
-/* A state in one word after its dot, in sentence case ("Ok"). */
+/* A state after its dot, as written ("Healthy, ready"): bold, never re-cased. */
 .status-word {
   font-weight: 600;
 }

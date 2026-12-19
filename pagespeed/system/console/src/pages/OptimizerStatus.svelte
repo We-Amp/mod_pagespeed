@@ -4,8 +4,8 @@
 -->
 
 <script lang="ts">
-  // Optimizer status: the optimizer daemon's health, load and cache on one
-  // page, read through the module's read-only /v1/daemon/ proxy by ONE
+  // Optimizer status: the optimizer daemon's health, load, cache and work on
+  // one page, read through the module's read-only /v1/daemon/ proxy by ONE
   // composite poll (health, statistics, cooldowns; optimizer-status.ts).
   // Each section renders from its own read. An unavailable read (404: this
   // module serves no daemon endpoints; 501: this optimizer lacks the
@@ -159,7 +159,7 @@
 <div class="page">
   <PageHeader
     title="Optimizer status"
-    subtitle="Health, load and cache of the optimizer service."
+    subtitle="Health, load, cache and work of the optimizer service."
     {updatedAt}
     refresh={{
       autoRefresh: poll.autoRefresh,
@@ -205,7 +205,8 @@
           {/if}
         </StatTile>
       {/if}
-      <StatTile testid="tile-requests-in-progress" label="Requests in progress" value={fieldValue(view.health.inflight)} />
+      <!-- Work queued or running right now, not a total: can exceed the worker threads. -->
+      <StatTile testid="tile-work-in-progress" label="Work queued or running" value={fieldValue(view.health.inflight)} />
     </div>
   {/if}
   <section class="daemon-section" id="optimizer-health" aria-labelledby="optimizer-health-heading">
@@ -322,11 +323,7 @@
       <div class="card">
         <table class="data-inline" data-testid="optimizer-load" aria-labelledby="optimizer-load-heading">
           <tbody>
-            <!-- Work queued and running can exceed the threads: two facts, not "N of M busy". -->
-            <tr>
-              <th scope="row">Work queued or running</th>
-              <td class="num">{fieldValue(view.stats.thread_pool?.inflight)}</td>
-            </tr>
+            <!-- The work queued or running is the tile above; it can exceed the threads. -->
             <tr>
               <th scope="row">Worker threads</th>
               <td class="num">{fieldValue(view.stats.thread_pool?.size)}</td>
