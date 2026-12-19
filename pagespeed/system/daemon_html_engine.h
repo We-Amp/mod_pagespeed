@@ -1747,8 +1747,10 @@ bool ApplyDaemonHtmlPolicySettingsForPort(const DaemonAbi* abi,
 
 // Whether a port builds no HTML cache engine for this setting: off, or
 // report-only without an optimizer library that publishes the HTML store
-// policy (C API 1.12; `abi` null or DaemonAbi::PublishesHtmlStorePolicy
-// false).  A server without such a library pays nothing for report-only:
+// policy (`abi` null or DaemonAbi::PublishesHtmlStorePolicy false; every
+// library the module loads, C API 1.14 or later, publishes it, so in
+// practice: no optimizer library).  A server without one pays nothing for
+// report-only:
 // no engine, no per-request work, no warning.  The
 // serving modes are never quiet: an operator who asked for one is told,
 // in the log and the counters, that it cannot serve.

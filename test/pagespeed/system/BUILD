@@ -481,8 +481,8 @@ cc_binary(
     win_def_file = "daemon_stub_no_generation.def",
 )
 
-# A library that publishes the HTML cache policy (PS_API 1.12). The default stub
-# does not, which is what stands for an older library.
+# A library that publishes the HTML cache policy. The default stub does not,
+# which is what stands for a library without it.
 cc_binary(
     name = "libdaemon_stub_html_policy.so",
     testonly = True,
@@ -504,8 +504,8 @@ cc_binary(
 )
 
 # A library that publishes the HTML serve set (C API 1.13 + 1.14) beside the
-# 1.12 store policy. The set is bound only when the reported minor is 14 or
-# later, so the same library stands for a 1.12, a 1.13 and a 1.14 peer.
+# store policy. A library reporting less than 1.14 is refused at load, so a
+# case that sets a lower PS_STUB_MINOR stands for a refused peer.
 cc_binary(
     name = "libdaemon_stub_html_serve.so",
     testonly = True,
@@ -722,10 +722,10 @@ cc_binary(
     win_def_file = "daemon_stub_no_last_error.def",
 )
 
-# A library that REPORTS 1.12 but does not export the three _site cache entry
-# points. They are bound unconditionally, so the loader refuses it; without
-# this flavour "a 1.12 library without the sited calls is refused" would be a
-# comment. (No flavour exports the UNSITED cache calls at all: every suite that
+# A library that REPORTS the floor but does not export the three _site cache
+# entry points. They are bound unconditionally, so the loader refuses it;
+# without this flavour "a library without the sited calls is refused" would be
+# a comment. (No flavour exports the UNSITED cache calls at all: every suite that
 # loads a stub proves the module never resolves them.)
 cc_binary(
     name = "libdaemon_stub_no_site.so",
@@ -750,10 +750,11 @@ cc_binary(
 )
 
 # The ABI floor and the published layout the module binds: a library below
-# 1.12, and a 1.12 library without the sited cache calls, are refused; the
-# notification parameters are the published 88 bytes with the site and flags
-# where the peer reads them. The HTML serve set is bound only whole and only
-# from a 1.14 library, and its absence never refuses a library.
+# 1.14, and one that reports it without the sited cache calls or the three
+# purge-time calls, are refused; the notification parameters are the
+# published 88 bytes with the site and flags where the peer reads them. The
+# rest of the HTML serve set is bound only whole, and its absence never
+# refuses a library.
 pagespeed_cc_test(
     name = "daemon_abi_test",
     srcs = ["daemon_abi_test.cc"],

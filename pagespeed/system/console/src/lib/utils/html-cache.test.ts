@@ -137,12 +137,12 @@ describe("htmlCacheView", () => {
 
   it("marks the HTML cache experimental and says report-only is quiet without a capable library", () => {
     expect(HTML_CACHE_TEXT.heading).toContain("experimental");
-    expect(HTML_CACHE_TEXT.waitingReportOnly).toContain("C API 1.12");
+    expect(HTML_CACHE_TEXT.waitingReportOnly).toContain("C API 1.14");
     // The panel cannot tell which server it runs in: Envoy, which never reports, is named.
     expect(HTML_CACHE_TEXT.waitingReportOnly).toContain("on Envoy, which has no HTML cache, it does nothing");
     expect(HTML_CACHE_TEXT.off).toContain("Off (the default)");
     expect(HTML_CACHE_TEXT.off).toContain("Set DaemonHtmlCache report-only to see what could be cached");
-    expect(HTML_CACHE_TEXT.off).toContain("(C API 1.12 or newer), report-only counts");
+    expect(HTML_CACHE_TEXT.off).toContain("(C API 1.14 or newer), report-only counts");
     expect(HTML_CACHE_TEXT.off).toContain("without one it does nothing");
   });
 

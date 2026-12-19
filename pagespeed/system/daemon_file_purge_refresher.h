@@ -53,8 +53,12 @@ class DaemonFilePurgeRefresher {
 
   // Blocks every signal on the calling thread while it lives, then restores
   // the mask.  A prefork child's stop handler runs on the request thread and
-  // cancels a fence's refresh; it must never run while that thread holds the
-  // refresher's lock or a fence's.  Nothing on Windows.
+  // cancels a fence's refresh.  Post, and a fence's post, run under this
+  // block, so the handler never runs while that thread holds the
+  // refresher's lock.  A fence's own lock, taken briefly when a request is
+  // checked, is not held under it: a stop signal there, while the refresher
+  // thread refreshes the same fence, makes CancelFor time out, and the fence
+  // is then left to the process exit.  Nothing on Windows.
   class ScopedSignalBlock {
    public:
     ScopedSignalBlock() {
@@ -89,7 +93,9 @@ class DaemonFilePurgeRefresher {
   // when its work still runs, when the lock could not be taken within
   // `timeout_ms` (a server process stopping from a signal handler that
   // interrupted a request inside Post), or when called from the refresher
-  // thread while that work runs.  Never waits longer than `timeout_ms`.
+  // thread while that work runs.  Waits up to `timeout_ms` for the lock and
+  // then up to `timeout_ms` for the running work, so up to twice
+  // `timeout_ms` in all.
   bool CancelFor(const void* key, int64 timeout_ms);
   // As CancelFor, waiting as long as the running work takes.
   void Cancel(const void* key);
