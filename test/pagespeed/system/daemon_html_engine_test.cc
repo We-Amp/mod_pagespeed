@@ -2085,11 +2085,12 @@ DaemonHtmlPurgeOutcome PurgeOutcome(DaemonHtmlEngine* engine, StringPiece url,
 // removal per key.
 class DaemonHtmlEngineFileFenceTest : public DaemonHtmlEngineTest {
  protected:
-  std::unique_ptr<DaemonFilePurgeFence> NewFence(DaemonHtmlEngine* engine) {
+  std::unique_ptr<DaemonFilePurgeFence> NewFence(
+      DaemonHtmlEngine* engine, std::vector<GoogleString> sites = {kSite}) {
     DaemonFilePurgeFence::Deps deps;
     deps.abi = &abi_;
     deps.cache_source = [this]() -> void* { return &volume_; };
-    deps.sites = {kSite};
+    deps.sites = std::move(sites);
     deps.timer = &timer_;
     auto fence = std::make_unique<DaemonFilePurgeFence>(
         std::move(deps), std::make_unique<Source>());
@@ -2184,6 +2185,42 @@ TEST_F(DaemonHtmlEngineFileFenceTest, BelowServeVariantsTheFenceWritesIt) {
   EXPECT_EQ(DaemonHtmlPurgeOutcome::kCleared,
             Purge(fence.get(), "https://www.example.test/*", true));
   EXPECT_EQ(writes + 1, CallsOf("ps_cache_write_site_purge_epoch"));
+}
+
+// A host that is not one of the engine's configured names, with nothing
+// stored: the engine reports not cleared for a host it does not own, and
+// the fence, which left the removal to it, says nothing was stored.
+TEST_F(DaemonHtmlEngineFileFenceTest, AnUnlistedHostWithNothingIsNoneStored) {
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  std::unique_ptr<DaemonFilePurgeFence> fence = NewFence(engine.get());
+  abi_.mutable_injection()->remove_rc = kPsErrNotFound;
+  DaemonHtmlPurgeOutcome reply;
+  EXPECT_EQ(std::vector<GoogleString>({"other.test /a.css"}),
+            PurgeBoth(engine.get(), fence.get(), "https://other.test/a.css",
+                      &reply));
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kNoneStored, reply);
+}
+
+// Server records that share a configuration: the key under the engine's
+// own site is left to the engine wherever that site is in the list.
+TEST_F(DaemonHtmlEngineFileFenceTest, TheEnginesSiteIsLeftToItInAnyPlace) {
+  const char kOther[] =
+      "aa0942729434a062e91650377ed9ccf92bd3d92dc590bbb9b3ee5210ddcd4542";
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  std::unique_ptr<DaemonFilePurgeFence> fence =
+      NewFence(engine.get(), {kOther, kSite});
+  DaemonHtmlPurgeOutcome reply;
+  PurgeBoth(engine.get(), fence.get(), "https://www.example.test/a.css",
+            &reply);
+  int under_other = 0;
+  int under_engine_site = 0;
+  for (const InjectedHtmlCall& c : abi_.html_calls()) {
+    if (c.fn != "ps_cache_remove_site" || c.args.size() != 4) continue;
+    if (c.args[3] == kOther) ++under_other;
+    if (c.args[3] == kSite) ++under_engine_site;
+  }
+  EXPECT_EQ(1, under_other);
+  EXPECT_EQ(1, under_engine_site);
 }
 
 TEST_F(DaemonHtmlEngineFileFenceTest, OnAnotherPortEachRemovesItsOwnKey) {

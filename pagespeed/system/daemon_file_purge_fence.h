@@ -130,8 +130,9 @@ class DaemonFilePurgeFence : public DaemonPurgeCheck,
   // removed, kNoneStored when none was found, kFailed when a removal failed,
   // and kNotCleared when there is no library or no volume handle.  Where the
   // HTML cache engine of the same server removes the same key (set_engine:
-  // the first site, and a URL that names no port), that key is left to the
-  // engine, whose removal is the removal.  A purge of everything is noted;
+  // the engine's own site, and a URL that names no port), that key is left
+  // to the engine, whose removal is the removal; with nothing else to
+  // remove, this answers kNoneStored and the engine's outcome decides.  A purge of everything is noted;
   // then where that engine acts, it writes the purge time and this reports
   // kNotCleared, and otherwise the purge time is written for each of this
   // fence's sites: kCleared, kFailed when a write failed, kNotCleared with
@@ -139,9 +140,9 @@ class DaemonFilePurgeFence : public DaemonPurgeCheck,
   void OnAdminPurge(StringPiece url, bool global, int64 now_ms,
                     Done done) override;
 
-  // The HTML cache engine of the same server (its site is the first of
-  // `sites`), once it is registered as a purge observer, and null before it
-  // is unregistered.  Borrowed.
+  // The HTML cache engine of the same server (its site is one of `sites`),
+  // once it is registered as a purge observer, and null before it is
+  // unregistered.  Borrowed.
   void set_engine(const DaemonHtmlEngine* engine) { engine_.store(engine); }
 
   const std::vector<GoogleString>& sites() const { return deps_.sites; }

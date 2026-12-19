@@ -236,7 +236,11 @@ void DaemonFilePurgeFence::Refresh() {
 }
 
 void DaemonFilePurgeFence::NoteUrlPurge(StringPiece url, int64 now_ms) {
-  oracle_.NoteUrlPurge(DaemonHtmlNormalizePurgeUrl(url), now_ms);
+  // Keyed as Covers asks: a fragment names no other entry.
+  GoogleString key = DaemonHtmlNormalizePurgeUrl(url);
+  const size_t fragment = key.find('#');
+  if (fragment != GoogleString::npos) key.resize(fragment);
+  oracle_.NoteUrlPurge(key, now_ms);
 }
 
 void DaemonFilePurgeFence::NoteGlobalPurge(int64 now_ms) {
@@ -283,26 +287,30 @@ void DaemonFilePurgeFence::OnAdminPurge(StringPiece url, bool global,
     done(DaemonHtmlPurgeOutcome::kNotCleared, GoogleString());
     return;
   }
+  void* cache = deps_.cache_source ? deps_.cache_source() : nullptr;
+  if (deps_.abi == nullptr || cache == nullptr) {
+    done(DaemonHtmlPurgeOutcome::kNotCleared, GoogleString());
+    return;
+  }
   // The HTML cache engine of this server removes the entry under the host
-  // without its port, in its own site (the first).  With no port in the URL
-  // that is the same key as a file entry's, so the engine's removal is the
-  // one removal there and its outcome the answer; with a port, each removes
-  // its own key.
+  // without its port, in its own site.  With no port in the URL that is the
+  // same key as a file entry's, so the engine's removal is the one removal
+  // there and its outcome the answer; with a port, each removes its own key.
   const DaemonHtmlEngine* engine = engine_.load();
   const bool engine_removes = engine != nullptr &&
                               engine->RemovesOnAdminPurge() &&
                               !NamesPort(host_and_port);
   std::vector<GoogleString> sites;
-  for (size_t i = engine_removes ? 1 : 0; i < deps_.sites.size(); ++i) {
-    sites.push_back(deps_.sites[i]);
+  for (const GoogleString& site : deps_.sites) {
+    if (!engine_removes || site != engine->config().site) {
+      sites.push_back(site);
+    }
   }
   if (sites.empty()) {
-    done(DaemonHtmlPurgeOutcome::kNotCleared, GoogleString());
-    return;
-  }
-  void* cache = deps_.cache_source ? deps_.cache_source() : nullptr;
-  if (deps_.abi == nullptr || cache == nullptr) {
-    done(DaemonHtmlPurgeOutcome::kNotCleared, GoogleString());
+    // Left to the engine, which may answer kNotCleared for a host that is
+    // not one of its configured names: the removal ran, and nothing this
+    // fence vouches for was stored apart from what the engine reports.
+    done(DaemonHtmlPurgeOutcome::kNoneStored, GoogleString());
     return;
   }
   auto work = [this, cache, scheme, host_and_port, path_and_query,
@@ -334,8 +342,14 @@ std::unique_ptr<DaemonFilePurgeFence> NewDaemonFilePurgeFenceForServer(
     FileSystem* file_system, std::vector<GoogleString> sites, Timer* timer,
     MessageHandler* handler, DaemonHtmlBlockingRunner* runner,
     Statistics* statistics) {
+  // Only the sites a file entry can be stored under; a server record
+  // without one stores nothing.
+  sites.erase(
+      std::remove_if(sites.begin(), sites.end(),
+                     [](const GoogleString& site) { return !IsSiteId(site); }),
+      sites.end());
   if (adapter == nullptr || adapter->abi() == nullptr || options == nullptr ||
-      sites.empty() || !IsSiteId(sites[0])) {
+      sites.empty()) {
     return nullptr;
   }
   const SystemRewriteOptions* system_options =

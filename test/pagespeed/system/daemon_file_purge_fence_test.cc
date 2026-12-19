@@ -194,6 +194,18 @@ TEST_F(DaemonFilePurgeFenceTest, AUrlPurgeCoversOnlyThatUrlAtOrBeforeIt) {
   EXPECT_FALSE(fence->Covers(kSiteA, "http", "a.test:8080", "/x.css", now_s));
 }
 
+// A fragment names no other entry: the purge covers the URL without it.
+TEST_F(DaemonFilePurgeFenceTest, AFragmentIsDroppedFromThePurge) {
+  std::unique_ptr<DaemonFilePurgeFence> fence = NewFence({kSiteA});
+  ReadEpochs(fence.get());
+  const uint32 now_s = static_cast<uint32>(kNowMs / Timer::kSecondMs);
+  Purge(fence.get(), "http://a.test/x.css?v=1#top");
+  EXPECT_TRUE(fence->Covers(kSiteA, "http", "a.test", "/x.css?v=1", now_s));
+  EXPECT_EQ(std::vector<GoogleString>(
+                {StrCat("http a.test /x.css?v=1 ", kSiteA)}),
+            abi_.removals);
+}
+
 TEST_F(DaemonFilePurgeFenceTest, AnotherProcesssPurgeIsSeenThroughThePurgeSet) {
   Source* source = nullptr;
   std::unique_ptr<DaemonFilePurgeFence> fence =
