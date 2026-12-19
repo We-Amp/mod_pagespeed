@@ -762,6 +762,66 @@ test.describe("Overview verdict and tiles", () => {
   }
 });
 
+test.describe("Overview: the HTML cache in one line", () => {
+  const SERVING = "Options\n  DaemonHtmlCache (dhc)   serve-cached-html\n";
+  const HTML_VARS: Record<string, number> = {
+    daemon_html_served_html: 26_705,
+    daemon_html_agent_class_c3: 21_800,
+    daemon_html_agent_class_c4: 47_406,
+    daemon_html_lookup_served_agent: 8_100,
+    daemon_html_lookup_served_browser: 18_452,
+    daemon_html_lookup_miss_agent: 6_000,
+    daemon_html_lookup_miss_browser: 12_558,
+  };
+  const base = (F.STATS_GLOBAL.body as { variables: Record<string, number> }).variables;
+  const stats = (vars: Record<string, number>) =>
+    F.ok({ variables: { ...base, ...vars, process_start_ms: Date.now() - 6 * 3_600_000 }, maxlength: 60, timestamp_ms: Date.now() });
+  const config = (text: string) => F.ok({ config: text, effective_config: text, scope: "vhost", host: "site-a.test:80", per_host_statistics: true });
+  const replies = (text: string, vars: Record<string, number>): Partial<Record<Leaf, Responder>> => ({
+    ...F.allReplies(),
+    config: config(text),
+    stats_json: stats(vars),
+    "v1/daemon/health": F.HEALTH_OK,
+    "v1/daemon/stats": F.DAEMON_STATS,
+    message_history: F.messageGroups([]),
+  });
+
+  test("under the tiles, it says what the cache served and links to the HTML cache page; Cache agrees", async ({ page }) => {
+    await mockAdmin(page, "pagespeed_admin", replies(SERVING, HTML_VARS));
+    await openConsole(page, "pagespeed_admin", "#/overview");
+    const line = page.getByTestId("overview-html-cache");
+    await expect(line).toHaveText(
+      new RegExp(
+        "^HTML cache \\(experimental\\): 39% of HTML pages answered were served from the cache " +
+          "\\(26,705 of 69,206 since the web server started 6 h( \\d+ min)? ago\\); HTML cache hit rate 59% of 45,110 pages looked up\\.$",
+      ),
+    );
+    const tiles = await page.getByTestId("overview-tiles").boundingBox();
+    expect((await line.boundingBox())!.y).toBeGreaterThan(tiles!.y + tiles!.height);
+    // Every page is still rewritten: the line never says a cached page skips the module.
+    await expect(line).not.toContainText(/rewrit|skip|bypass|instead of/i);
+    await page.evaluate(() => (window.location.hash = "#/caches"));
+    await expect(page.getByTestId("cache-pages-served")).toHaveText("39%");
+    await page.evaluate(() => (window.location.hash = "#/overview"));
+    await line.getByRole("link", { name: "HTML cache (experimental)" }).click();
+    await expect(page).toHaveURL(/#\/html-cache$/);
+  });
+
+  test("not shown where the HTML cache is not set to serve", async ({ page }) => {
+    await mockAdmin(page, "pagespeed_admin", replies("Options\n  DaemonHtmlCache (dhc)   report-only\n", HTML_VARS));
+    await openConsole(page, "pagespeed_admin", "#/overview");
+    await expect(page.getByTestId("overview-tiles")).toBeVisible();
+    await expect(page.getByTestId("overview-html-cache")).toHaveCount(0);
+  });
+
+  test("not shown under 20 HTML pages answered", async ({ page }) => {
+    await mockAdmin(page, "pagespeed_admin", replies(SERVING, { daemon_html_served_html: 4, daemon_html_agent_class_c4: 19 }));
+    await openConsole(page, "pagespeed_admin", "#/overview");
+    await expect(page.getByTestId("overview-tiles")).toBeVisible();
+    await expect(page.getByTestId("overview-html-cache")).toHaveCount(0);
+  });
+});
+
 test.describe("Overview time bases and scope", () => {
   const golden = (): Partial<Record<Leaf, Responder>> => ({
     ...F.allReplies(),

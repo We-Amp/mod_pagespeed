@@ -5,7 +5,9 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiError } from "$lib/api/client";
 import { NetworkError } from "$lib/api/connection";
 import type { DaemonHealthResponse, DaemonStatsResponse, StatsResponse } from "$lib/api/types";
+import { htmlRow } from "./cache-answered";
 import {
+  htmlCacheLine,
   responseHeaderCheck,
   setupChecklist,
   soFarText,
@@ -973,5 +975,71 @@ describe("soFarText", () => {
   it("marks a figure as so far, and leaves a dash alone", () => {
     expect(soFarText("96%")).toBe("96% so far");
     expect(soFarText("—")).toBe("—");
+  });
+});
+
+describe("htmlCacheLine", () => {
+  const since = "since the web server started 6 h ago";
+  // 26,705 served (plus 300 Markdown answers, not counted as served) of 69,206 answered; 26,600 of 45,110 lookups served.
+  const vars = {
+    daemon_html_served_html: 27_005,
+    daemon_html_served_html_markdown_preference: 300,
+    daemon_html_agent_class_c1: 1_206,
+    daemon_html_agent_class_c3: 8_000,
+    daemon_html_agent_class_c4: 60_000,
+    daemon_html_lookup_served_agent: 6_600,
+    daemon_html_lookup_served_browser: 20_000,
+    daemon_html_lookup_miss_agent: 3_510,
+    daemon_html_lookup_miss_browser: 15_000,
+  };
+  const serving = { vars, mode: "serve-cached-html" as const, wholeServer: false, since };
+
+  it("says the share served, its counts and time base, and the hit rate", () => {
+    expect(htmlCacheLine(serving)).toEqual({
+      name: "HTML cache (experimental)",
+      text:
+        "39% of HTML pages answered were served from the cache (26,705 of 69,206 since the web server started 6 h ago); " +
+        "HTML cache hit rate 59% of 45,110 pages looked up.",
+    });
+  });
+
+  it("gives the same share as the Cache Summary's row on the same figures", () => {
+    const row = htmlRow({ vars, optimizer: "in-use", mode: "serve-cached-html", wholeServer: false, breakerLeaf: true });
+    expect(row.kind).toBe("rate");
+    const percent = row.kind === "rate" ? row.percent : "";
+    expect(htmlCacheLine(serving)?.text.startsWith(`${percent} of HTML pages answered`)).toBe(true);
+  });
+
+  it("is shown only where the HTML cache is set to serve", () => {
+    expect(htmlCacheLine({ ...serving, mode: "serve-variants" })).not.toBeNull();
+    expect(htmlCacheLine({ ...serving, mode: "report-only" })).toBeNull();
+    expect(htmlCacheLine({ ...serving, mode: "off" })).toBeNull();
+    expect(htmlCacheLine({ ...serving, mode: null })).toBeNull();
+    // The whole-server console counts every host: a host that served from the cache is enough.
+    expect(htmlCacheLine({ ...serving, mode: "off", wholeServer: true })).not.toBeNull();
+    expect(htmlCacheLine({ ...serving, mode: "off", wholeServer: true, vars: { ...vars, daemon_html_served_html: 0 } })).toBeNull();
+  });
+
+  it("waits for 20 HTML pages answered", () => {
+    const few = { daemon_html_served_html: 5, daemon_html_agent_class_c4: 19 };
+    expect(htmlCacheLine({ ...serving, vars: few })).toBeNull();
+    expect(htmlCacheLine({ ...serving, vars: { ...few, daemon_html_agent_class_c4: 20 } })?.text).toBe(
+      "25% of HTML pages answered were served from the cache (5 of 20 since the web server started 6 h ago).",
+    );
+  });
+
+  it("with class counting off, gives the pages served, from 20 on, without a hit rate", () => {
+    const noBase = { daemon_html_served_html: 26_705 };
+    expect(htmlCacheLine({ ...serving, vars: noBase })?.text).toBe(
+      "26,705 pages served from the cache since the web server started 6 h ago.",
+    );
+    expect(htmlCacheLine({ ...serving, vars: { daemon_html_served_html: 19 } })).toBeNull();
+  });
+
+  it("clamps the share at 100% (a served HEAD request is not in the base)", () => {
+    const over = { daemon_html_served_html: 50, daemon_html_agent_class_c4: 40 };
+    expect(htmlCacheLine({ ...serving, vars: over })?.text).toBe(
+      "100% of HTML pages answered were served from the cache (50 of 40 since the web server started 6 h ago).",
+    );
   });
 });

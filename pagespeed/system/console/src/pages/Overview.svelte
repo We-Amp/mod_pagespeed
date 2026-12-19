@@ -54,6 +54,7 @@
   import { consoleHostName, hostSavingsView, siteRow } from "$lib/utils/host-savings";
   import { globalConsoleHref } from "$lib/utils/urls-api";
   import { scopeChipShown } from "$lib/utils/scope-chip";
+  import { htmlCacheMode } from "$lib/utils/html-cache";
   import { activeLensHost } from "$lib/host-lens.svelte";
   import { useConsole } from "$lib/api/context";
   import { lastVisitKey, type SinceLastVisit } from "$lib/utils/last-visit";
@@ -65,6 +66,7 @@
     moduleSummary,
     unusableResourcesText,
     findingsMark,
+    htmlCacheLine,
     optimizerServes,
     optimizerStateText,
     OPTIMIZER_SETUP_DOC,
@@ -265,6 +267,17 @@
   let agentTraffic = $derived(agentTrafficView(vars));
   // What the HTML cache did for agents, and whether any agent can count as signed.
   let agentLookup = $derived(agentLookupLine(vars));
+  // The HTML cache in one line under the tiles, from this page's statistics and the configuration it already has.
+  let htmlCache = $derived(
+    vars === null
+      ? null
+      : htmlCacheLine({
+          vars,
+          mode: scope.configText === null ? null : htmlCacheMode({ config: scope.configText }),
+          wholeServer: scope.isGlobal,
+          since: moduleBase.text,
+        }),
+  );
   let agentSignatureNote = $derived(signatureNote(signaturesChecked(scope.configText, vars), scope.isGlobal));
   // The whole-server console leads with the optimizer's transfer savings, in
   // the second tile. A per-host console never states them as this site's:
@@ -626,6 +639,9 @@
           </span>
         </section>
       </div>
+      {#if htmlCache}
+        <p class="note" data-testid="overview-html-cache"><a href="#/html-cache">{htmlCache.name}</a>: {htmlCache.text}</p>
+      {/if}
     {/if}
 
     {#if scope.publicByConfig}

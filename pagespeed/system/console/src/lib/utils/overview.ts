@@ -16,12 +16,14 @@ import { TERMS, capitalize } from "$lib/data/terms";
 import { perHostLine, type ConfigScope } from "$lib/utils/config-scope";
 import { errorCode, NO_OPTIMIZER_CONFIGURED, OPTIMIZER_NOT_ANSWERING } from "$lib/utils/daemon";
 import { MESSAGE_WINDOW_MS, MESSAGE_WINDOW_SECONDS, toMessageDigest, type MessageDigest } from "$lib/utils/message-groups";
-import { formatBytes, formatClock, formatCount, formatRelative, formatSignedBytes } from "$lib/utils/format";
+import { formatBytes, formatClock, formatCount, formatRelative, formatShare, formatSignedBytes } from "$lib/utils/format";
 import { ratioOf, type Ratio } from "$lib/utils/figure";
 import { servedOptimizedText, type OptimizedCopyHitRate } from "$lib/utils/savings";
 import { leadSavings, serveSavingsView, type ServeSavingsTotal } from "$lib/utils/serve-savings";
 import { deliveredFamily, smallerText, type DeliveredFigure } from "$lib/utils/delivered";
 import { sinceLabel } from "$lib/utils/since";
+import { htmlCacheAnswered, MIN_PAGES_FOR_RATE, SUMMARY_TEXT } from "$lib/utils/cache-answered";
+import { servesFromStore, type HtmlCacheMode } from "$lib/utils/html-cache";
 
 export type Fetched<T> = { ok: true; data: T } | { ok: false; error: Error };
 
@@ -964,4 +966,50 @@ export function setupChecklist(input: SetupInput): SetupCheck[] {
     admin,
     optimizer,
   ];
+}
+
+/** The Overview's one line on the HTML cache, under the tiles: its name (the link to its page) and the rest. */
+export interface HtmlCacheLine {
+  name: string;
+  text: string;
+}
+
+export interface HtmlCacheLineInput {
+  vars: Record<string, unknown>;
+  /** The configured DaemonHtmlCache mode; null when unread or unknown. */
+  mode: HtmlCacheMode;
+  wholeServer: boolean;
+  /** The module's time base in words ("since the web server started 6 h ago"). */
+  since: string;
+}
+
+/**
+ * The HTML cache in one line, from the figures the Cache Summary's row
+ * uses (cache-answered.ts), so the two always agree. Shown only where the
+ * HTML cache is set to serve (on the whole-server console: some host
+ * served from it) and at least MIN_PAGES_FOR_RATE HTML pages were
+ * answered; with the agent-class counters off there is no base, and the
+ * line gives the pages served, again from MIN_PAGES_FOR_RATE on. The hit
+ * rate clause comes from the lookup counters and is left out while they
+ * are all zero.
+ */
+export function htmlCacheLine(input: HtmlCacheLineInput): HtmlCacheLine | null {
+  const a = htmlCacheAnswered(input.vars);
+  const serving = servesFromStore(input.mode) || (input.wholeServer && a.served > 0);
+  if (!serving) return null;
+  const lookups =
+    a.lookups === null
+      ? ""
+      : `; ${TERMS.htmlCacheHitRate} ${formatShare(a.lookups.percent)} of ${formatCount(a.lookups.total)} pages looked up`;
+  if (a.base === 0) {
+    if (a.served < MIN_PAGES_FOR_RATE) return null;
+    return { name: SUMMARY_TEXT.htmlName, text: `${formatCount(a.served)} pages served from the cache ${input.since}${lookups}.` };
+  }
+  if (a.base < MIN_PAGES_FOR_RATE) return null;
+  return {
+    name: SUMMARY_TEXT.htmlName,
+    text:
+      `${formatShare(a.percent)} of ${TERMS.htmlPagesAnswered} were served from the cache ` +
+      `(${formatCount(a.served)} of ${formatCount(a.base)} ${input.since})${lookups}.`,
+  };
 }
