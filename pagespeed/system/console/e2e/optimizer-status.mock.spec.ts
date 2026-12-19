@@ -667,3 +667,37 @@ test("the chosen tab is in the address, so a reload opens it again", async ({ pa
   await page.getByRole("tab", { name: "Status", exact: true }).click();
   await expect(page).toHaveURL(/#\/optimizer$/);
 });
+
+test("a section link followed on the page itself selects its tab and moves focus to its heading", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", F.allReplies());
+  await openConsole(page, "pagespeed_admin", "#/optimizer");
+  await ready(page);
+  await expect(page.getByRole("tab", { name: "Status", exact: true })).toHaveAttribute("aria-selected", "true");
+  await page.evaluate(() => {
+    location.hash = "#/optimizer?section=cache";
+  });
+  await expect(page.getByRole("tab", { name: "Optimizer's cache" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("heading", { level: 2, name: "Optimizer's cache", exact: true })).toBeFocused();
+});
+
+test("the tabs work from the keyboard: arrows, Home and End move the selection, Tab enters the panel", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", F.allReplies());
+  await openConsole(page, "pagespeed_admin", "#/optimizer");
+  await ready(page);
+  const tab = (name: string) => page.getByRole("tab", { name, exact: true });
+  await tab("Status").focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(tab("Optimizer's cache")).toBeFocused();
+  await expect(tab("Optimizer's cache")).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("End");
+  await expect(tab("Work")).toBeFocused();
+  await expect(tab("Work")).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("ArrowRight");
+  await expect(tab("Status")).toBeFocused();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Home");
+  await expect(tab("Status")).toHaveAttribute("aria-selected", "true");
+  // One tab stop: Tab leaves the tab list for the panel.
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("tabpanel")).toBeFocused();
+});
