@@ -149,7 +149,7 @@ export function globalConsoleHref(basePath: string, hash: string): string | null
  * page's own address has one leading "/" and resolves on the same origin;
  * an absolute http(s) address names its host itself.
  */
-function sameHostPath(path: string): boolean {
+export function sameHostPath(path: string): boolean {
   if (/^https?:\/\/[^/\\]/i.test(path)) return true;
   if (!path.startsWith("/") || path.startsWith("//") || path.startsWith("/\\")) return false;
   const here = "https://console.invalid";

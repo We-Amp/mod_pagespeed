@@ -12,6 +12,7 @@
 
 import { ApiError } from "$lib/api/client";
 import type { Sample } from "./graph-series";
+import { sameHostPath } from "./urls-api";
 
 export interface GraphSeries {
   name: string;
@@ -95,9 +96,14 @@ export function intervalLabel(timestamps: readonly number[]): string | null {
   return `${Math.round(median / 3_600_000)} h`;
 }
 
-/** This host's per-vhost console, next to the built-in global admin path; null when renamed. */
+/**
+ * This host's per-vhost console, next to the built-in global admin path;
+ * null when renamed, and null for a path that would not stay on this host
+ * (one that starts "//" or "/\", has no leading "/", or resolves to
+ * another origin).
+ */
 export function perVhostConsoleHref(basePath: string): string | null {
-  return /\/pagespeed_global_admin$/.test(basePath)
-    ? `${basePath.replace(/pagespeed_global_admin$/, "pagespeed_admin")}/#/graphs`
-    : null;
+  if (!/\/pagespeed_global_admin$/.test(basePath)) return null;
+  const path = `${basePath.replace(/pagespeed_global_admin$/, "pagespeed_admin")}/`;
+  return path.startsWith("/") && sameHostPath(path) ? `${path}#/graphs` : null;
 }

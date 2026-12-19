@@ -96,6 +96,27 @@ describe("perVhostConsoleHref", () => {
     expect(perVhostConsoleHref("/secret-admin")).toBeNull();
     expect(perVhostConsoleHref("")).toBeNull();
   });
+  it("is null for a path that would not stay on this host", () => {
+    for (const base of [
+      "//other.test/pagespeed_global_admin",
+      "///other.test/pagespeed_global_admin",
+      "/\\other.test/pagespeed_global_admin",
+      "\\\\other.test/pagespeed_global_admin",
+      "javascript:x/pagespeed_global_admin",
+      "https://other.test/pagespeed_global_admin",
+      "pagespeed_global_admin",
+    ]) {
+      expect(perVhostConsoleHref(base), base).toBeNull();
+    }
+  });
+  it("keeps a same-host path, whatever it holds after its first slash", () => {
+    expect(perVhostConsoleHref("/a//b/pagespeed_global_admin")).toBe("/a//b/pagespeed_admin/#/graphs");
+    expect(perVhostConsoleHref("/%2F%2Fother.test/pagespeed_global_admin")).toBe("/%2F%2Fother.test/pagespeed_admin/#/graphs");
+    const here = "https://site-a.test";
+    for (const base of ["/pagespeed_global_admin", "/site/pagespeed_global_admin", "/a//b/pagespeed_global_admin"]) {
+      expect(new URL(perVhostConsoleHref(base)!, here).origin).toBe(here);
+    }
+  });
 });
 
 describe("a counter the log does not record", () => {
