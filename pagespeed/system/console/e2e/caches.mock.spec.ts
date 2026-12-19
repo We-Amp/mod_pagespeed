@@ -447,6 +447,27 @@ test.describe("Cache: storage", () => {
     });
   }
 
+  test("the structure list and the raw counters are plain cards: a title, no band; counters as label and value rows", async ({ page }) => {
+    await openStorage(page);
+    const card = page.locator(".cache-card").first();
+    await expect(card).toBeVisible();
+    // The title sits on the card's own surface, not on a grey band.
+    const header = card.locator(".cache-header");
+    expect(await header.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe("rgba(0, 0, 0, 0)");
+    expect(await header.evaluate((el) => getComputedStyle(el).borderBottomStyle)).toBe("none");
+    await page.getByTestId("cache-raw-counters").locator("summary").click();
+    const counters = page.getByTestId("cache-raw-counters").locator("table.data-inline");
+    await expect(counters).toBeVisible();
+    const row = counters.locator("tbody tr", { hasText: "Current entries" }).first();
+    await expect(row.locator("th")).toHaveAttribute("scope", "row");
+    // The value sits next to its label, at the right of its column.
+    await expect(row.locator("td.num")).toHaveCSS("text-align", "right");
+    // The table takes its content's width: the values are not pushed to the card's far edge.
+    const table = (await counters.boundingBox())!;
+    const frame = (await page.getByTestId("cache-raw-counters").boundingBox())!;
+    expect(table.width).toBeLessThan(frame.width * 0.75);
+  });
+
   test("a console public by configuration shows each cache path by its number, no path", async ({ page }) => {
     await openStorage(page, { config: config("Options\n  PublicAdminAccess (paa)   on\n") });
     await expect(page.getByTestId("storage-table").locator("tbody th").nth(1)).toHaveText("The module's cache file, cache path 1");

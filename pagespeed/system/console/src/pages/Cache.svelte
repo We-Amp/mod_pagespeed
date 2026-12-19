@@ -777,18 +777,20 @@
               <div class="cache-body">
                 <p class="note stats-scope" data-testid="backend-stats-scope">Some of these counters are kept by each web-server process (here, the one that answered), so they can differ from Statistics.</p>
                 {#if stats.length > 0}
-                  <div class="stats-grid">
-                    {#each stats as stat}
-                      {#if isBackendStatNote(stat.key)}
-                        <p class="note stat-note">{stat.value}</p>
-                      {:else}
-                        <div class="stat-row">
-                          <span class="stat-key">{stat.key}</span>
-                          <span class="stat-value">{backendStatValue(stat.key, stat.value)}</span>
-                        </div>
-                      {/if}
-                    {/each}
-                  </div>
+                  <table class="data-inline stats-grid">
+                    <tbody>
+                      {#each stats as stat}
+                        {#if isBackendStatNote(stat.key)}
+                          <tr><td colspan="2" class="note stat-note">{stat.value}</td></tr>
+                        {:else}
+                          <tr>
+                            <th scope="row" class="stat-key">{stat.key}</th>
+                            <td class="num stat-value">{backendStatValue(stat.key, stat.value)}</td>
+                          </tr>
+                        {/if}
+                      {/each}
+                    </tbody>
+                  </table>
                 {:else}
                   <pre class="cache-summary-raw">{backendStats}</pre>
                 {/if}
@@ -1056,30 +1058,24 @@
     column-gap: var(--ps-space-md);
   }
 
-  /* A card in two parts, a header band and a body: the parts carry the padding. */
+  /* A cache is a plain card: its title, then its layers. */
   .cache-card {
     break-inside: avoid;
     margin-bottom: var(--ps-space-md);
-    padding: 0;
-    overflow: hidden;
   }
 
   .cache-header {
     display: flex;
-    align-items: center;
+    align-items: baseline;
     gap: var(--ps-space-sm);
-    padding: var(--ps-space-sm) var(--ps-space-md);
-    background: var(--ps-bg-tertiary);
-    border-bottom: 1px solid var(--ps-border-light);
   }
 
   .cache-name {
-    margin: 0;
     flex: 1;
   }
 
-  .cache-body {
-    padding: var(--ps-space-md);
+  .raw-counters:not([open]) .cache-name {
+    margin-bottom: 0;
   }
 
   .cache-empty {
@@ -1114,7 +1110,7 @@
     padding: var(--ps-space-sm) var(--ps-space-md);
     padding-left: calc(var(--ps-space-md) + var(--depth, 0) * var(--ps-space-lg));
     font-size: var(--ps-font-size-sm);
-    border-left: 2px solid var(--ps-border-light);
+    border-left: 2px solid var(--ps-border);
     margin-left: var(--ps-space-sm);
     position: relative;
   }
@@ -1137,7 +1133,7 @@
     height: calc(50% + 1px);
     top: 0;
     width: 2px;
-    background: var(--ps-border-light);
+    background: var(--ps-border);
   }
 
   .layer:last-child::after {
@@ -1203,49 +1199,21 @@
     text-transform: uppercase;
     letter-spacing: 0.05em;
     color: var(--ps-text-secondary);
-    padding: var(--ps-space-xs) var(--ps-space-md);
-    background: var(--ps-bg-secondary);
-    border-bottom: 1px solid var(--ps-border-light);
+    padding: var(--ps-space-sm) var(--ps-space-md) 0;
   }
 
   /* ---- Stats grid (Backend Stats) ---- */
 
   /* A section's Scope sentence spans the grid, in the page's note style. */
   .stat-note {
-    grid-column: 1 / -1;
-    margin: var(--ps-space-xs) 0;
+    padding-top: var(--ps-space-sm);
+    white-space: normal;
   }
 
-  .stats-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 0;
-  }
-
-  .stat-row {
-    display: contents;
-  }
-
+  /* A long counter name breaks instead of widening the page. */
   .stat-key {
-    /* A path or a long label breaks instead of widening the page. */
     overflow-wrap: anywhere;
-    min-width: 0;
-    font-size: var(--ps-font-size-sm);
-    font-weight: 500;
     color: var(--ps-text-secondary);
-    padding: var(--ps-space-xs) var(--ps-space-sm);
-    border-bottom: 1px solid var(--ps-border-light);
-  }
-
-  .stat-value {
-    font-size: var(--ps-font-size-sm);
-    font-variant-numeric: tabular-nums;
-    color: var(--ps-text);
-    padding: var(--ps-space-xs) var(--ps-space-sm);
-    border-bottom: 1px solid var(--ps-border-light);
-    text-align: right;
-    overflow-wrap: anywhere;
-    min-width: 0;
   }
 
   /* ---- Existing styles ---- */
