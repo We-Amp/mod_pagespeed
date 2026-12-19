@@ -847,8 +847,8 @@ void DaemonServeReader::Compose(const DaemonServeRequest& request,
   // with a fence makes the same library calls as one without.
   const uint32_t inserted_at = abi_->ReadCacheInsertedAt(result_);
   if (purge_fence_ != nullptr &&
-      purge_fence_->Covers(request.scheme, request.hostname, request.url,
-                           inserted_at)) {
+      purge_fence_->Covers(request.site, request.scheme, request.hostname,
+                           request.url, inserted_at)) {
     decision->verdict = DaemonServeVerdict::kFallThrough;
     decision->reason = daemon_serve_reason::kPurged;
     decision->serve_class = kPsServeClassOriginalPending;
@@ -2052,6 +2052,9 @@ void RecordDaemonServeCounters(RewriteStats* stats,
   if (stats == nullptr) return;
   if (decision.reason == daemon_serve_reason::kNoSiteId) {
     stats->daemon_serve_declined_no_site()->Add(1);
+  }
+  if (decision.reason == daemon_serve_reason::kPurged) {
+    stats->ipro_daemon_fallthrough_purged()->Add(1);
   }
   if (decision.verdict == DaemonServeVerdict::kServeOptimized) {
     stats->ipro_daemon_served()->Add(1);

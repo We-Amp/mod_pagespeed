@@ -482,6 +482,7 @@ cc_library(
     visibility = ["//visibility:public"],
     deps = [
         ":daemon_adapter",
+        ":daemon_file_purge_refresher",
         ":daemon_health",
         ":daemon_html_engine",
         ":daemon_html_purge_observer",
@@ -492,6 +493,16 @@ cc_library(
         "//net/instaweb/rewriter",
         "//pagespeed/kernel/base:pagespeed_base",
     ],
+)
+
+# The one thread per server process that refreshes the file purge fences on
+# Apache and IIS.
+cc_library(
+    name = "daemon_file_purge_refresher",
+    srcs = ["daemon_file_purge_refresher.cc"],
+    hdrs = ["daemon_file_purge_refresher.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//pagespeed/kernel/base:pagespeed_base"],
 )
 
 # The root process sets the statistics start-time gauge where the shared

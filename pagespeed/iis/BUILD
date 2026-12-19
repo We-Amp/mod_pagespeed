@@ -200,6 +200,7 @@ cc_library(
         "//net/instaweb/rewriter",
         "//pagespeed/automatic",
         "//pagespeed/system:daemon_file_purge_fence",
+        "//pagespeed/system:daemon_file_purge_refresher",
         "//pagespeed/system:daemon_html_purge_source",
         "//pagespeed/kernel/base:pagespeed_base",
         "//pagespeed/kernel/cache",

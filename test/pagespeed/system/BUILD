@@ -903,7 +903,28 @@ pagespeed_cc_test(
         "//net/instaweb/rewriter",
         "//pagespeed/kernel/base:pagespeed_base",
         "//pagespeed/kernel/cache",
+        "//pagespeed/kernel/util",
         "//pagespeed/system:daemon_file_purge_fence",
+        "//pagespeed/system:daemon_html_purge_observer",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
+# The one thread per server process that refreshes every file purge fence of
+# the process on Apache and IIS.
+pagespeed_cc_test(
+    name = "daemon_file_purge_refresher_test",
+    srcs = [
+        "daemon_file_purge_refresher_test.cc",
+        "fake_daemon_volume.h",
+    ],
+    shard_count = 1,
+    deps = [
+        "//net/instaweb/rewriter",
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/util",
+        "//pagespeed/system:daemon_file_purge_fence",
+        "//pagespeed/system:daemon_file_purge_refresher",
         "//pagespeed/system:daemon_html_purge_observer",
         "//test/pagespeed/kernel/base:kernel_test_util",
     ],
@@ -1272,6 +1293,7 @@ pagespeed_cc_test(
     name = "daemon_serve_arm_test",
     srcs = [
         "daemon_serve_arm_test.cc",
+        "fake_daemon_volume.h",
         "recording_daemon_abi.h",
     ],
     data = [

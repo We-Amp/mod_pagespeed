@@ -395,7 +395,7 @@ namespace net_instaweb {
 			file_system(),
 			{IisRequestSiteId(iis_site_id, iis_site_id,
 				global_options()->cache_fragment())},
-			timer(), message_handler(), /*runner=*/nullptr);
+			timer(), message_handler(), /*runner=*/nullptr, statistics());
 		if (file_purge_fence_ != nullptr && cache_path() != nullptr) {
 			// An engine built before the fence still owns the HTML cache's
 			// removals for this site.
@@ -455,6 +455,10 @@ namespace net_instaweb {
 				cache_path()->RemovePurgeObserver(file_purge_fence_.get());
 			}
 			file_purge_fence_->set_engine(nullptr);
+			// Its refresh on the process's refresher thread is dropped, or
+			// finishes, before the fence and the engine go.
+			DaemonFilePurgeRefresher::ForProcess()->Cancel(
+				file_purge_fence_.get());
 		}
 		if (daemon_html_observing_ && cache_path() != nullptr) {
 			cache_path()->RemovePurgeObserver(daemon_html_engine_.get());

@@ -68,6 +68,7 @@
 #include "pagespeed/system/siphash.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/kernel/base/mock_timer.h"
+#include "test/pagespeed/system/fake_daemon_volume.h"
 #include "test/pagespeed/system/recording_daemon_abi.h"
 
 namespace net_instaweb {
@@ -5076,13 +5077,34 @@ class DaemonServePurgeFenceTest : public DaemonServeArmTest {
  protected:
   DaemonServePurgeFenceTest()
       : timer_(new NullMutex, 1100 * Timer::kSecondMs),
-        fence_(MakeDeps(), nullptr) {}
+        fence_(MakeDeps(), nullptr) {
+    // The site's purge time read once, as the first request of the site
+    // has it read: none written yet.
+    ReadPurgeTime();
+  }
 
+  // The purge time beside the volume comes from epochs_.
   DaemonFilePurgeFence::Deps MakeDeps() {
     DaemonFilePurgeFence::Deps deps;
+    deps.abi = &epochs_;
+    deps.cache_source = [this]() -> void* { return &volume_token_; };
     deps.sites = {kSite};
     deps.timer = &timer_;
     return deps;
+  }
+
+  // A request for the site, and the read it makes due an interval later.
+  void ReadPurgeTime() {
+    fence_.Covers(kSite, "http", "warm.test", "/", 0);
+    fence_.Refresh();
+    timer_.AdvanceMs(DaemonFilePurgeFence::kEpochReadIntervalMs);
+  }
+
+  // A purge of everything, as another server process wrote it beside the
+  // volume, read in by this one.
+  void SetPurgeTime(uint64 purge_s) {
+    epochs_.CacheWriteSitePurgeEpoch(nullptr, kSite, purge_s);
+    ReadPurgeTime();
   }
 
   DaemonServeDecision ServeFenced(const DaemonServeRequest& request,
@@ -5102,6 +5124,8 @@ class DaemonServePurgeFenceTest : public DaemonServeArmTest {
   }
 
   MockTimer timer_;
+  FakeDaemonVolume epochs_;
+  int volume_token_ = 0;
   DaemonFilePurgeFence fence_;
 };
 
@@ -5167,6 +5191,64 @@ TEST_F(DaemonServePurgeFenceTest, APurgeOfAnotherUrlOrHostCoversNothing) {
             ServeFenced(Request("image/webp,*/*"), &fence_).verdict);
 }
 
+// The purge time beside the volume, for a variant and for an original: an
+// entry stored at it or before it falls through, one stored a second later
+// is served.
+TEST_F(DaemonServePurgeFenceTest, ThePurgeTimeCoversAVariantAtOrBelowIt) {
+  SetAlternates("09:00:1,0a:00:1,0c:00:0");
+  SetPurgeTime(1000);
+  setenv("PS_STUB_INSERTED_AT", "999", 1);
+  ExpectPurged(ServeFenced(Request("image/webp,*/*"), &fence_));
+  setenv("PS_STUB_INSERTED_AT", "1000", 1);
+  ExpectPurged(ServeFenced(Request("image/webp,*/*"), &fence_));
+  setenv("PS_STUB_INSERTED_AT", "1001", 1);
+  const DaemonServeDecision later =
+      ServeFenced(Request("image/webp,*/*"), &fence_);
+  EXPECT_EQ(DaemonServeVerdict::kServeOptimized, later.verdict);
+  EXPECT_FALSE(later.body.empty());
+}
+
+TEST_F(DaemonServePurgeFenceTest, ThePurgeTimeCoversAnOriginalAtOrBelowIt) {
+  SetAlternates("0c:00:0");
+  SetPurgeTime(1000);
+  setenv("PS_STUB_INSERTED_AT", "999", 1);
+  ExpectPurged(ServeFenced(Request("image/webp"), &fence_));
+  setenv("PS_STUB_INSERTED_AT", "1000", 1);
+  ExpectPurged(ServeFenced(Request("image/webp"), &fence_));
+  setenv("PS_STUB_INSERTED_AT", "1001", 1);
+  EXPECT_EQ(DaemonServeVerdict::kServeOriginal,
+            ServeFenced(Request("image/webp"), &fence_).verdict);
+}
+
+// Until the site's purge time has been read once, nothing of it is served.
+TEST_F(DaemonServePurgeFenceTest, AnUnreadPurgeTimeServesNothing) {
+  DaemonFilePurgeFence unread(MakeDeps(), nullptr);
+  SetAlternates("09:00:1,0a:00:1,0c:00:0");
+  ExpectPurged(ServeFenced(Request("image/webp,*/*"), &unread));
+  unread.Refresh();
+  EXPECT_EQ(DaemonServeVerdict::kServeOptimized,
+            ServeFenced(Request("image/webp,*/*"), &unread).verdict);
+}
+
+// A fall-through for a purge is counted as such.
+TEST_F(DaemonServePurgeFenceTest, APurgedFallThroughIsCounted) {
+  std::unique_ptr<ThreadSystem> thread_system(Platform::CreateThreadSystem());
+  SimpleStats stats(thread_system.get());
+  RewriteStats::InitStats(&stats);
+  RewriteStats rewrite_stats(false, &stats, thread_system.get(), nullptr);
+  SetAlternates("09:00:1,0a:00:1,0c:00:0");
+  const DaemonServeDecision served =
+      ServeFenced(Request("image/webp,*/*"), &fence_);
+  RecordDaemonServeCounters(&rewrite_stats, served, DaemonServeSent());
+  EXPECT_EQ(0, stats.GetVariable("ipro_daemon_fallthrough_purged")->Get());
+  fence_.NoteGlobalPurge(1000 * Timer::kSecondMs);
+  const DaemonServeDecision purged =
+      ServeFenced(Request("image/webp,*/*"), &fence_);
+  ExpectPurged(purged);
+  RecordDaemonServeCounters(&rewrite_stats, purged, DaemonServeSent());
+  EXPECT_EQ(1, stats.GetVariable("ipro_daemon_fallthrough_purged")->Get());
+}
+
 TEST_F(DaemonServePurgeFenceTest, NoFenceServesAsBefore) {
   SetAlternates("09:00:1,0a:00:1,0c:00:0");
   fence_.NoteUrlPurge("http://example.com/a/photo.png",
@@ -5179,7 +5261,8 @@ TEST_F(DaemonServePurgeFenceTest, NoFenceServesAsBefore) {
 // and one question to the fence.
 class CountingPurgeCheck : public DaemonPurgeCheck {
  public:
-  bool Covers(StringPiece, StringPiece, StringPiece, uint32) override {
+  bool Covers(StringPiece, StringPiece, StringPiece, StringPiece,
+              uint32) override {
     ++calls;
     return false;
   }
@@ -5216,7 +5299,8 @@ TEST_F(DaemonServePurgeFenceTest, TimeOfAMillionQuestions) {
   const auto start = std::chrono::steady_clock::now();
   for (int i = 0; i < kQuestions; ++i) {
     covered +=
-        fence_.Covers("http", "example.com", "/a/photo.png", 1000) ? 1 : 0;
+        fence_.Covers(kSite, "http", "example.com", "/a/photo.png", 1000) ? 1
+                                                                          : 0;
   }
   const auto elapsed = std::chrono::steady_clock::now() - start;
   EXPECT_EQ(0, covered);

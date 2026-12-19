@@ -169,7 +169,7 @@ void NgxServerContext::InitDaemonFilePurgeFence(
       daemon_adapter_.get(), /*open_on_purge=*/false, global_options(),
       file_system(),
       {SiteIdFromServerFragment(global_options()->cache_fragment())}, timer(),
-      message_handler(), runner);
+      message_handler(), runner, statistics());
   if (file_purge_fence_ == nullptr || cache_path() == nullptr) return;
   if (daemon_html_observing_) {
     file_purge_fence_->set_engine(daemon_html_engine_.get());

@@ -254,6 +254,12 @@ class RewriteStats {
   Variable* daemon_record_declined_no_site() {
     return daemon_record_declined_no_site_;
   }
+  // Requests for a stored entry an admin purge covers, sent to the origin.
+  // A purge of everything, and a URL purge after the purge set is full,
+  // move every older entry of the cache path here once.
+  Variable* ipro_daemon_fallthrough_purged() {
+    return ipro_daemon_fallthrough_purged_;
+  }
 
   Variable* downstream_cache_purge_attempts() {
     return downstream_cache_purge_attempts_;
@@ -379,6 +385,7 @@ class RewriteStats {
   Variable* ipro_daemon_heal_notify_failed_;
   Variable* daemon_serve_declined_no_site_;
   Variable* daemon_record_declined_no_site_;
+  Variable* ipro_daemon_fallthrough_purged_;
   Variable* downstream_cache_purge_attempts_;
   Variable* successful_downstream_cache_purges_;
   Variable* image_served_original_bytes_;

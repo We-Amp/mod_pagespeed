@@ -1527,9 +1527,10 @@ TEST_F(DaemonIproRecorderTest, NoRequestStartStampsFromConstruction) {
 // `from_call`th question on (counted from 1).
 class FakePurgeCheck : public DaemonPurgeCheck {
  public:
-  bool Covers(StringPiece scheme, StringPiece host_and_port,
+  bool Covers(StringPiece site, StringPiece scheme, StringPiece host_and_port,
               StringPiece path_and_query, uint32 stamp_s) override {
     ++calls;
+    asked_site = GoogleString(site);
     asked = StrCat(scheme, "://", host_and_port, path_and_query);
     return calls >= from_call && purge_s >= 0 && stamp_s <= purge_s;
   }
@@ -1537,6 +1538,7 @@ class FakePurgeCheck : public DaemonPurgeCheck {
   int from_call = 1;
   int calls = 0;
   GoogleString asked;
+  GoogleString asked_site;
 };
 
 // Counts the removals the recorder makes, and passes them on.
@@ -1576,6 +1578,7 @@ TEST_F(DaemonIproRecorderTest, APurgeWhileTheResponseIsInFlightStoresNothing) {
   EXPECT_STREQ(daemon_record_reason::kPurged, outcome.reason);
   EXPECT_EQ(1, check.calls);
   EXPECT_EQ("http://example.com/a/style.css", check.asked);
+  EXPECT_EQ(kSite, check.asked_site);
   const GoogleString log = CallLog();
   EXPECT_EQ(GoogleString::npos, log.find("write_original")) << log;
   EXPECT_EQ(GoogleString::npos, log.find("notify ")) << log;

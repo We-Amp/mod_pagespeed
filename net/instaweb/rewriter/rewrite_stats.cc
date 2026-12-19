@@ -199,6 +199,15 @@ const char kIproDaemonHealNotifyFailed[] = "ipro_daemon_heal_notify_failed";
 // Requests the optimizer-worker arms declined for naming no site.
 const char kDaemonServeDeclinedNoSite[] = "daemon_serve_declined_no_site";
 const char kDaemonRecordDeclinedNoSite[] = "daemon_record_declined_no_site";
+// A failed read of a site's purge time beside the optimizer's cache by the
+// file purge fence: the site's stored files are not served until a read
+// succeeds (DaemonFilePurgeFence::kEpochReadFailed).
+const char kIproDaemonPurgeEpochReadFailed[] =
+    "ipro_daemon_purge_epoch_read_failed";
+// Requests for a stored entry that an admin purge covers (the fall-through
+// reason "purged"): sent to the origin and stored again.  Already inside
+// `ipro_daemon_fallthrough`.
+const char kIproDaemonFallthroughPurged[] = "ipro_daemon_fallthrough_purged";
 
 const char* kWaveFormCounters[RewriteDriverFactory::kNumWorkerPools] = {
     "html-worker-queue-depth", "rewrite-worker-queue-depth",
@@ -759,6 +768,8 @@ void RewriteStats::InitStats(Statistics* statistics) {
   statistics->AddVariable(kIproDaemonHealNotifyFailed);
   statistics->AddVariable(kDaemonServeDeclinedNoSite);
   statistics->AddVariable(kDaemonRecordDeclinedNoSite);
+  statistics->AddVariable(kIproDaemonPurgeEpochReadFailed);
+  statistics->AddVariable(kIproDaemonFallthroughPurged);
   statistics->AddVariable(kDownstreamCachePurgeAttempts);
   statistics->AddVariable(kSuccessfulDownstreamCachePurges);
   statistics->AddVariable(kImageServedOriginalBytes);
@@ -863,6 +874,8 @@ RewriteStats::RewriteStats(bool has_waveforms, Statistics* stats,
           stats->GetVariable(kDaemonServeDeclinedNoSite)),
       daemon_record_declined_no_site_(
           stats->GetVariable(kDaemonRecordDeclinedNoSite)),
+      ipro_daemon_fallthrough_purged_(
+          stats->GetVariable(kIproDaemonFallthroughPurged)),
       downstream_cache_purge_attempts_(
           stats->GetVariable(kDownstreamCachePurgeAttempts)),
       successful_downstream_cache_purges_(

@@ -183,6 +183,7 @@ cc_library(
         # every port links.
         "//pagespeed/system:daemon_adapter",
         "//pagespeed/system:daemon_file_purge_fence",
+        "//pagespeed/system:daemon_file_purge_refresher",
         "//pagespeed/system:daemon_html_agent_class",
         "//pagespeed/system:daemon_html_engine",
         "//pagespeed/system:daemon_html_purge_source",

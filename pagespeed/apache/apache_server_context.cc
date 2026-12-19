@@ -79,13 +79,26 @@ ApacheServerContext::ApacheServerContext(ApacheRewriteDriverFactory* factory,
 }
 
 ApacheServerContext::~ApacheServerContext() {
+  // Bounded: a prefork child told to stop exits from its signal handler,
+  // and a frame it interrupted never resumes.
+  static constexpr int64 kInFlightWaitMs = 5000;
   // The file purge fence leaves the admin purge path first, and lets go of
-  // the engine.
+  // the engine.  Its refresh on the process's refresher thread is dropped,
+  // or waited for within the bound; one still running is left with the
+  // fence, and the adapter whose handle it reads, to the process exit.
   if (file_purge_fence_ != nullptr) {
     if (cache_path() != nullptr) {
       cache_path()->RemovePurgeObserver(file_purge_fence_.get());
     }
     file_purge_fence_->set_engine(nullptr);
+    if (!DaemonFilePurgeRefresher::ForProcess()->CancelFor(
+            file_purge_fence_.get(), kInFlightWaitMs)) {
+      DaemonFilePurgeFence* const fence = file_purge_fence_.release();
+      auto* const adapter = new std::shared_ptr<DaemonAdapter>(  // NOLINT
+          daemon_adapter_);
+      static_cast<void>(fence);
+      static_cast<void>(adapter);
+    }
   }
   // The engine goes first: out of the admin purge path, then once nothing
   // it handed out is still running.
@@ -101,7 +114,6 @@ ApacheServerContext::~ApacheServerContext() {
     // the engine's volume source hands out.
     // The tick thread first: its queued ticks are dropped, and a running
     // one is waited for within the same bound.
-    static constexpr int64 kInFlightWaitMs = 5000;
     if (daemon_html_tick_runner_->ShutDownFor(kInFlightWaitMs) &&
         daemon_html_in_flight_->WaitIdleFor(kInFlightWaitMs)) {
       daemon_html_engine_.reset();
@@ -436,7 +448,7 @@ void ApacheServerContext::ChildInit(SystemRewriteDriverFactory* f) {
   file_purge_fence_ = NewDaemonFilePurgeFenceForServer(
       daemon_adapter_.get(), /*open_on_purge=*/true, global_options(),
       file_system(), std::move(sites), timer(), message_handler(),
-      /*runner=*/nullptr);
+      /*runner=*/nullptr, statistics());
   if (file_purge_fence_ != nullptr && cache_path() != nullptr) {
     cache_path()->AddPurgeObserver(file_purge_fence_.get());
   }

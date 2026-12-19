@@ -3,18 +3,23 @@
 
 #include "pagespeed/system/daemon_file_purge_fence.h"
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <vector>
 
+#include "net/instaweb/rewriter/public/rewrite_stats.h"
 #include "pagespeed/kernel/base/null_mutex.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/timer.h"
 #include "pagespeed/kernel/cache/purge_set.h"
+#include "pagespeed/kernel/util/platform.h"
+#include "pagespeed/kernel/util/simple_stats.h"
 #include "pagespeed/system/daemon_abi.h"
 #include "pagespeed/system/daemon_html_purge_observer.h"
 #include "test/pagespeed/kernel/base/gtest.h"
+#include "test/pagespeed/kernel/base/mock_message_handler.h"
 #include "test/pagespeed/kernel/base/mock_timer.h"
 #include "test/pagespeed/system/fake_daemon_volume.h"
 
@@ -44,7 +49,8 @@ class Source : public DaemonHtmlPurgeSource {
   PurgeSet purge_set{1 << 16};
 };
 
-// The removals a fence asks for, with the answer set per site.
+// The removals a fence asks for, with the answer set per site, and its
+// reads and writes of the purge time.
 class RemoveAbi : public FakeDaemonVolume {
  public:
   int CacheRemoveSite(void* cache, const char* url, const char* hostname,
@@ -53,28 +59,85 @@ class RemoveAbi : public FakeDaemonVolume {
     auto rc = rc_by_site.find(site);
     return rc == rc_by_site.end() ? kPsErrNotFound : rc->second;
   }
+  int CacheReadSitePurgeEpoch(void* cache, const char* site,
+                              uint64_t* out) const override {
+    reads.push_back(site);
+    if (read_rc != kPsOk) return read_rc;
+    return FakeDaemonVolume::CacheReadSitePurgeEpoch(cache, site, out);
+  }
+  int CacheWriteSitePurgeEpoch(void* cache, const char* site,
+                               uint64_t epoch_s) const override {
+    writes.push_back(StrCat(site, " ", Integer64ToString(epoch_s)));
+    if (write_rc != kPsOk) return write_rc;
+    return FakeDaemonVolume::CacheWriteSitePurgeEpoch(cache, site, epoch_s);
+  }
+  // The purge time stored for `site`, or 0.
+  uint64_t Epoch(const char* site) const {
+    uint64_t epoch_s = 0;
+    FakeDaemonVolume::CacheReadSitePurgeEpoch(nullptr, site, &epoch_s);
+    return epoch_s;
+  }
   mutable std::vector<GoogleString> removals;
+  mutable std::vector<GoogleString> reads;
+  mutable std::vector<GoogleString> writes;
   std::map<GoogleString, int> rc_by_site;
+  int read_rc = kPsOk;
+  int write_rc = kPsOk;
 };
 
 class DaemonFilePurgeFenceTest : public testing::Test {
  protected:
-  DaemonFilePurgeFenceTest() : timer_(new NullMutex, kNowMs) {}
+  DaemonFilePurgeFenceTest()
+      : thread_system_(Platform::CreateThreadSystem()),
+        timer_(new NullMutex, kNowMs),
+        stats_(thread_system_.get()) {
+    RewriteStats::InitStats(&stats_);
+  }
 
+  // A fence whose refreshes are queued in posted_ (run with RunPosted).
   std::unique_ptr<DaemonFilePurgeFence> NewFence(
       std::vector<GoogleString> sites, bool with_cache = true,
       Source** source_out = nullptr) {
+    has_cache_ = with_cache;
     DaemonFilePurgeFence::Deps deps;
     deps.abi = &abi_;
-    deps.cache_source = [this, with_cache]() -> void* {
-      return with_cache ? &volume_token_ : nullptr;
+    deps.cache_source = [this]() -> void* {
+      return has_cache_ ? &volume_token_ : nullptr;
     };
     deps.sites = std::move(sites);
     deps.timer = &timer_;
+    deps.handler = &handler_;
+    deps.statistics = &stats_;
+    deps.post_refresh = [this](DaemonFilePurgeFence*,
+                               std::function<void()> work) {
+      posted_.push_back(std::move(work));
+      return true;
+    };
     auto source = std::make_unique<Source>();
     if (source_out != nullptr) *source_out = source.get();
     return std::make_unique<DaemonFilePurgeFence>(std::move(deps),
                                                   std::move(source));
+  }
+
+  // Runs the refreshes posted so far; returns how many there were.
+  int RunPosted() {
+    std::vector<std::function<void()>> posted;
+    posted.swap(posted_);
+    for (const auto& work : posted) work();
+    return static_cast<int>(posted.size());
+  }
+
+  // A request for each of the fence's sites, and the refresh it posts: the
+  // fence has read every site's purge time.
+  void ReadEpochs(DaemonFilePurgeFence* fence) {
+    for (const GoogleString& site : fence->sites()) {
+      fence->Covers(site, "http", "warm.test", "/", 0);
+    }
+    RunPosted();
+  }
+
+  int64 ReadFailures() {
+    return stats_.GetVariable(DaemonFilePurgeFence::kEpochReadFailed)->Get();
   }
 
   static DaemonHtmlPurgeOutcome Purge(DaemonFilePurgeFence* fence,
@@ -92,9 +155,14 @@ class DaemonFilePurgeFenceTest : public testing::Test {
     return outcome;
   }
 
+  std::unique_ptr<ThreadSystem> thread_system_;
   MockTimer timer_;
+  SimpleStats stats_;
+  MockMessageHandler handler_{new NullMutex};
   RemoveAbi abi_;
   int volume_token_ = 0;
+  bool has_cache_ = true;
+  std::vector<std::function<void()>> posted_;
 };
 
 TEST_F(DaemonFilePurgeFenceTest, SplitsAUrlAsTheFileEntriesAreKeyed) {
@@ -114,39 +182,90 @@ TEST_F(DaemonFilePurgeFenceTest, SplitsAUrlAsTheFileEntriesAreKeyed) {
 
 TEST_F(DaemonFilePurgeFenceTest, AUrlPurgeCoversOnlyThatUrlAtOrBeforeIt) {
   std::unique_ptr<DaemonFilePurgeFence> fence = NewFence({kSiteA});
+  ReadEpochs(fence.get());
   const uint32 now_s = static_cast<uint32>(kNowMs / Timer::kSecondMs);
-  EXPECT_FALSE(fence->Covers("http", "a.test", "/x.css", now_s));
+  EXPECT_FALSE(fence->Covers(kSiteA, "http", "a.test", "/x.css", now_s));
   fence->NoteUrlPurge("http://A.test/x.css", kNowMs);
-  EXPECT_TRUE(fence->Covers("http", "a.test", "/x.css", now_s));
-  EXPECT_TRUE(fence->Covers("http", "a.test:80", "/x.css", now_s - 60));
-  EXPECT_FALSE(fence->Covers("http", "a.test", "/x.css", now_s + 1));
-  EXPECT_FALSE(fence->Covers("http", "a.test", "/y.css", now_s));
-  EXPECT_FALSE(fence->Covers("https", "a.test", "/x.css", now_s));
-  EXPECT_FALSE(fence->Covers("http", "a.test:8080", "/x.css", now_s));
+  EXPECT_TRUE(fence->Covers(kSiteA, "http", "a.test", "/x.css", now_s));
+  EXPECT_TRUE(fence->Covers(kSiteA, "http", "a.test:80", "/x.css", now_s - 60));
+  EXPECT_FALSE(fence->Covers(kSiteA, "http", "a.test", "/x.css", now_s + 1));
+  EXPECT_FALSE(fence->Covers(kSiteA, "http", "a.test", "/y.css", now_s));
+  EXPECT_FALSE(fence->Covers(kSiteA, "https", "a.test", "/x.css", now_s));
+  EXPECT_FALSE(fence->Covers(kSiteA, "http", "a.test:8080", "/x.css", now_s));
 }
 
 TEST_F(DaemonFilePurgeFenceTest, AnotherProcesssPurgeIsSeenThroughThePurgeSet) {
   Source* source = nullptr;
   std::unique_ptr<DaemonFilePurgeFence> fence =
       NewFence({kSiteA}, true, &source);
+  ReadEpochs(fence.get());
   const uint32 now_s = static_cast<uint32>(kNowMs / Timer::kSecondMs);
   // The purge set keeps its times moving forward: the global purge first.
   source->purge_set.UpdateGlobalInvalidationTimestampMs(kNowMs - 10000);
   source->purge_set.Put("http://a.test:8080/x.css", kNowMs);
-  EXPECT_TRUE(fence->Covers("http", "a.test:8080", "/x.css", now_s));
-  EXPECT_FALSE(fence->Covers("http", "a.test:8080", "/x.css", now_s + 1));
-  EXPECT_TRUE(fence->Covers("http", "b.test", "/y.css", now_s - 10));
-  EXPECT_FALSE(fence->Covers("http", "b.test", "/y.css", now_s - 9));
+  EXPECT_TRUE(fence->Covers(kSiteA, "http", "a.test:8080", "/x.css", now_s));
+  EXPECT_FALSE(
+      fence->Covers(kSiteA, "http", "a.test:8080", "/x.css", now_s + 1));
+  EXPECT_TRUE(fence->Covers(kSiteA, "http", "b.test", "/y.css", now_s - 10));
+  EXPECT_FALSE(fence->Covers(kSiteA, "http", "b.test", "/y.css", now_s - 9));
 }
 
-TEST_F(DaemonFilePurgeFenceTest, APurgeOfEverythingIsNotedAndNotCleared) {
+// With no HTML cache engine acting on the server, a purge of everything
+// writes the purge time beside the volume for the fence's own site.
+TEST_F(DaemonFilePurgeFenceTest, APurgeOfEverythingWritesThePurgeTime) {
   std::unique_ptr<DaemonFilePurgeFence> fence = NewFence({kSiteA});
+  ReadEpochs(fence.get());
   const uint32 now_s = static_cast<uint32>(kNowMs / Timer::kSecondMs);
-  EXPECT_EQ(DaemonHtmlPurgeOutcome::kNotCleared,
+  // A purge time later than now is written as now.
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kCleared,
             Purge(fence.get(), "http://a.test/*", true));
   EXPECT_TRUE(abi_.removals.empty());
-  EXPECT_TRUE(fence->Covers("http", "b.test", "/y.css", now_s));
-  EXPECT_FALSE(fence->Covers("http", "b.test", "/y.css", now_s + 1));
+  EXPECT_EQ(std::vector<GoogleString>(
+                {StrCat(kSiteA, " ", Integer64ToString(now_s))}),
+            abi_.writes);
+  EXPECT_EQ(now_s, abi_.Epoch(kSiteA));
+  EXPECT_TRUE(fence->Covers(kSiteA, "http", "b.test", "/y.css", now_s));
+  EXPECT_FALSE(fence->Covers(kSiteA, "http", "b.test", "/y.css", now_s + 1));
+}
+
+TEST_F(DaemonFilePurgeFenceTest, AFailedPurgeTimeWriteIsFailedWithAReason) {
+  std::unique_ptr<DaemonFilePurgeFence> fence = NewFence({kSiteA});
+  abi_.write_rc = kPsErrNoSpace;
+  GoogleString reason;
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kFailed,
+            Purge(fence.get(), "http://a.test/*", true, &reason));
+  EXPECT_EQ("the optimizer cache's purge time could not be written", reason);
+  // Still covered in this process.
+  const uint32 now_s = static_cast<uint32>(kNowMs / Timer::kSecondMs);
+  abi_.write_rc = kPsOk;
+  ReadEpochs(fence.get());
+  EXPECT_TRUE(fence->Covers(kSiteA, "http", "b.test", "/y.css", now_s));
+}
+
+TEST_F(DaemonFilePurgeFenceTest, APurgeOfEverythingWithNoHandleIsNotCleared) {
+  std::unique_ptr<DaemonFilePurgeFence> fence = NewFence({kSiteA}, false);
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kNotCleared,
+            Purge(fence.get(), "http://a.test/*", true));
+  EXPECT_TRUE(abi_.writes.empty());
+}
+
+// Three servers on one cache path, none with an HTML cache engine: each
+// writes the purge time of its own site, once.
+TEST_F(DaemonFilePurgeFenceTest, EverySiteOnThePathWritesItsOwnPurgeTime) {
+  std::unique_ptr<DaemonFilePurgeFence> a = NewFence({kSiteA});
+  std::unique_ptr<DaemonFilePurgeFence> b = NewFence({kSiteB});
+  std::unique_ptr<DaemonFilePurgeFence> c = NewFence({kSiteC});
+  DaemonHtmlPurgeOutcome reply = DaemonHtmlPurgeOutcome::kNotCleared;
+  for (DaemonFilePurgeFence* fence : {a.get(), b.get(), c.get()}) {
+    reply = CombineDaemonHtmlPurgeOutcomes(
+        reply, Purge(fence, "http://a.test/*", true));
+  }
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kCleared, reply);
+  const GoogleString now = Integer64ToString(kNowMs / Timer::kSecondMs);
+  EXPECT_EQ(std::vector<GoogleString>({StrCat(kSiteA, " ", now),
+                                       StrCat(kSiteB, " ", now),
+                                       StrCat(kSiteC, " ", now)}),
+            abi_.writes);
 }
 
 // Every fence on the cache path removes, whatever host the URL names, under
@@ -205,13 +324,171 @@ TEST_F(DaemonFilePurgeFenceTest, NoHandleIsNotClearedButStillFenced) {
   EXPECT_EQ(DaemonHtmlPurgeOutcome::kNotCleared,
             Purge(fence.get(), "http://a.test/x.css"));
   EXPECT_TRUE(abi_.removals.empty());
-  EXPECT_TRUE(fence->Covers("http", "a.test", "/x.css", now_s));
+  EXPECT_TRUE(fence->Covers(kSiteA, "http", "a.test", "/x.css", now_s));
 }
 
 TEST_F(DaemonFilePurgeFenceTest, NoFenceWithoutALibraryOrASite) {
   EXPECT_EQ(nullptr, NewDaemonFilePurgeFenceForServer(
                          nullptr, false, nullptr, nullptr, {kSiteA}, &timer_,
-                         nullptr, nullptr));
+                         nullptr, nullptr, nullptr));
+}
+
+// ---------------------------------------------------------------------------
+// The purge time beside the volume, as the fence reads it.
+// ---------------------------------------------------------------------------
+
+TEST_F(DaemonFilePurgeFenceTest, AnUnreadSiteIsCoveredEntirely) {
+  std::unique_ptr<DaemonFilePurgeFence> fence = NewFence({kSiteA});
+  const uint32 later_s = static_cast<uint32>(kNowMs / Timer::kSecondMs) + 100;
+  EXPECT_TRUE(fence->Covers(kSiteA, "http", "a.test", "/x.css", later_s));
+  EXPECT_EQ(1, RunPosted());
+  EXPECT_EQ(std::vector<GoogleString>({kSiteA}), abi_.reads);
+  EXPECT_FALSE(fence->Covers(kSiteA, "http", "a.test", "/x.css", later_s));
+}
+
+// A site that is not one of the fence's is asked of the purges only.
+TEST_F(DaemonFilePurgeFenceTest, AnotherSiteIsAskedOfThePurgesOnly) {
+  std::unique_ptr<DaemonFilePurgeFence> fence = NewFence({kSiteA});
+  const uint32 now_s = static_cast<uint32>(kNowMs / Timer::kSecondMs);
+  EXPECT_FALSE(fence->Covers(kSiteC, "http", "a.test", "/x.css", now_s));
+  EXPECT_EQ(0, RunPosted());
+}
+
+TEST_F(DaemonFilePurgeFenceTest, NoReadBeforeAHandleExists) {
+  std::unique_ptr<DaemonFilePurgeFence> fence = NewFence({kSiteA}, false);
+  const uint32 now_s = static_cast<uint32>(kNowMs / Timer::kSecondMs);
+  EXPECT_TRUE(fence->Covers(kSiteA, "http", "a.test", "/x.css", now_s));
+  EXPECT_EQ(1, RunPosted());
+  EXPECT_TRUE(abi_.reads.empty());
+  // Not asked again before the interval is over, handle or not.
+  has_cache_ = true;
+  EXPECT_TRUE(fence->Covers(kSiteA, "http", "a.test", "/x.css", now_s));
+  EXPECT_EQ(0, RunPosted());
+  timer_.AdvanceMs(DaemonFilePurgeFence::kEpochReadIntervalMs);
+  EXPECT_TRUE(fence->Covers(kSiteA, "http", "a.test", "/x.css", now_s));
+  EXPECT_EQ(1, RunPosted());
+  EXPECT_EQ(std::vector<GoogleString>({kSiteA}), abi_.reads);
+}
+
+TEST_F(DaemonFilePurgeFenceTest, OneReadPerIntervalHoweverManyRequests) {
+  std::unique_ptr<DaemonFilePurgeFence> fence = NewFence({kSiteA});
+  const uint32 now_s = static_cast<uint32>(kNowMs / Timer::kSecondMs);
+  for (int i = 0; i < 100; ++i) {
+    fence->Covers(kSiteA, "http", "a.test", "/x.css", now_s);
+  }
+  // One refresh posted while one is queued, and one read.
+  EXPECT_EQ(1, RunPosted());
+  EXPECT_EQ(1u, abi_.reads.size());
+  timer_.AdvanceMs(DaemonFilePurgeFence::kEpochReadIntervalMs - 1);
+  for (int i = 0; i < 100; ++i) {
+    fence->Covers(kSiteA, "http", "a.test", "/x.css", now_s);
+  }
+  EXPECT_EQ(0, RunPosted());
+  timer_.AdvanceMs(1);
+  for (int i = 0; i < 100; ++i) {
+    fence->Covers(kSiteA, "http", "a.test", "/x.css", now_s);
+  }
+  EXPECT_EQ(1, RunPosted());
+  EXPECT_EQ(2u, abi_.reads.size());
+  // No request in the next interval: nothing is read.
+  timer_.AdvanceMs(DaemonFilePurgeFence::kEpochReadIntervalMs);
+  fence->Refresh();
+  EXPECT_EQ(2u, abi_.reads.size());
+}
+
+// A configuration several server records share reads the purge time of
+// each site that had a request, and of no other.
+TEST_F(DaemonFilePurgeFenceTest, OnlyASiteWithARequestIsRead) {
+  std::unique_ptr<DaemonFilePurgeFence> fence = NewFence({kSiteA, kSiteB});
+  const uint32 now_s = static_cast<uint32>(kNowMs / Timer::kSecondMs);
+  abi_.CacheWriteSitePurgeEpoch(nullptr, kSiteA, now_s - 10);
+  fence->Covers(kSiteA, "http", "a.test", "/x.css", now_s);
+  EXPECT_EQ(1, RunPosted());
+  EXPECT_EQ(std::vector<GoogleString>({kSiteA}), abi_.reads);
+  // Each site keeps its own purge time; the unread one covers everything.
+  EXPECT_TRUE(fence->Covers(kSiteA, "http", "a.test", "/x.css", now_s - 10));
+  EXPECT_FALSE(fence->Covers(kSiteA, "http", "a.test", "/x.css", now_s - 9));
+  EXPECT_TRUE(fence->Covers(kSiteB, "http", "b.test", "/x.css", now_s));
+  EXPECT_EQ(1, RunPosted());
+  EXPECT_EQ(std::vector<GoogleString>({kSiteA, kSiteB}), abi_.reads);
+  EXPECT_FALSE(fence->Covers(kSiteB, "http", "b.test", "/x.css", now_s - 9));
+}
+
+// The compare is the HTML cache's: an entry stored at the purge time, or
+// before, is covered, one stored a second later is not.
+TEST_F(DaemonFilePurgeFenceTest, ThePurgeTimeCoversAtAndBelow) {
+  std::unique_ptr<DaemonFilePurgeFence> fence = NewFence({kSiteA});
+  const uint32 purge_s = 1500;
+  abi_.CacheWriteSitePurgeEpoch(nullptr, kSiteA, purge_s);
+  ReadEpochs(fence.get());
+  EXPECT_TRUE(fence->Covers(kSiteA, "http", "a.test", "/x.css", purge_s - 1));
+  EXPECT_TRUE(fence->Covers(kSiteA, "http", "a.test", "/x.css", purge_s));
+  EXPECT_FALSE(fence->Covers(kSiteA, "http", "a.test", "/x.css", purge_s + 1));
+}
+
+TEST_F(DaemonFilePurgeFenceTest, AFailedReadFencesUntilAGoodReadLiftsIt) {
+  std::unique_ptr<DaemonFilePurgeFence> fence = NewFence({kSiteA});
+  const uint32 now_s = static_cast<uint32>(kNowMs / Timer::kSecondMs);
+  ReadEpochs(fence.get());
+  EXPECT_FALSE(fence->Covers(kSiteA, "http", "a.test", "/x.css", now_s));
+
+  abi_.read_rc = kPsErrNoSpace;
+  timer_.AdvanceMs(DaemonFilePurgeFence::kEpochReadIntervalMs);
+  ReadEpochs(fence.get());
+  EXPECT_TRUE(fence->Covers(kSiteA, "http", "a.test", "/x.css", now_s));
+  EXPECT_EQ(1, ReadFailures());
+  EXPECT_EQ(1, handler_.MessagesOfType(kWarning));
+
+  // Still failing: counted every time, logged once a minute at most.
+  timer_.AdvanceMs(DaemonFilePurgeFence::kEpochReadIntervalMs);
+  ReadEpochs(fence.get());
+  EXPECT_EQ(2, ReadFailures());
+  EXPECT_EQ(1, handler_.MessagesOfType(kWarning));
+  timer_.AdvanceMs(DaemonFilePurgeFence::kEpochFailureLogIntervalMs);
+  ReadEpochs(fence.get());
+  EXPECT_EQ(3, ReadFailures());
+  EXPECT_EQ(2, handler_.MessagesOfType(kWarning));
+
+  abi_.read_rc = kPsOk;
+  timer_.AdvanceMs(DaemonFilePurgeFence::kEpochReadIntervalMs);
+  ReadEpochs(fence.get());
+  EXPECT_FALSE(fence->Covers(kSiteA, "http", "a.test", "/x.css", now_s));
+  EXPECT_EQ(3, ReadFailures());
+}
+
+// A purge of everything another process made reaches this one through the
+// purge set; the refresh writes its purge time once, and again for a newer
+// one.
+TEST_F(DaemonFilePurgeFenceTest, ThePurgeTimeIsWrittenOncePerPurgeSeen) {
+  Source* source = nullptr;
+  std::unique_ptr<DaemonFilePurgeFence> fence =
+      NewFence({kSiteA}, true, &source);
+  source->purge_set.UpdateGlobalInvalidationTimestampMs(kNowMs - 5000);
+  ReadEpochs(fence.get());
+  const GoogleString first = StrCat(kSiteA, " ", Integer64ToString(1995));
+  EXPECT_EQ(std::vector<GoogleString>({first}), abi_.writes);
+
+  timer_.AdvanceMs(DaemonFilePurgeFence::kEpochReadIntervalMs);
+  ReadEpochs(fence.get());
+  EXPECT_EQ(std::vector<GoogleString>({first}), abi_.writes);
+
+  source->purge_set.UpdateGlobalInvalidationTimestampMs(kNowMs + 5000);
+  timer_.AdvanceMs(DaemonFilePurgeFence::kEpochReadIntervalMs);
+  ReadEpochs(fence.get());
+  EXPECT_EQ(std::vector<GoogleString>(
+                {first, StrCat(kSiteA, " ", Integer64ToString(2005))}),
+            abi_.writes);
+}
+
+// A purge of everything this process made and wrote is not written again.
+TEST_F(DaemonFilePurgeFenceTest, ItsOwnPurgeIsNotWrittenAgain) {
+  std::unique_ptr<DaemonFilePurgeFence> fence = NewFence({kSiteA});
+  ReadEpochs(fence.get());
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kCleared,
+            Purge(fence.get(), "http://a.test/*", true));
+  timer_.AdvanceMs(DaemonFilePurgeFence::kEpochReadIntervalMs);
+  ReadEpochs(fence.get());
+  EXPECT_EQ(1u, abi_.writes.size());
 }
 
 }  // namespace

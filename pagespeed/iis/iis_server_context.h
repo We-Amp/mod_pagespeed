@@ -12,6 +12,7 @@
 
 #include "pagespeed/system/daemon_adapter.h"
 #include "pagespeed/system/daemon_file_purge_fence.h"
+#include "pagespeed/system/daemon_file_purge_refresher.h"
 #include "pagespeed/system/daemon_html_engine.h"
 #include "pagespeed/system/daemon_html_tick_runner.h"
 #include "pagespeed/system/daemon_serve_arm.h"

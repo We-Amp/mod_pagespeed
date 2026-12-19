@@ -493,8 +493,8 @@ void DaemonIproRecorder::DoneAndSetHeaders(ResponseHeaders* response_headers,
     // written on every request until that cache's copy is newer.
     const uint32 stamp_s = decision.params.cache_inserted_at;
     if (purge_fence_ != nullptr &&
-        purge_fence_->Covers(request_.scheme, request_.hostname, request_.url,
-                             stamp_s)) {
+        purge_fence_->Covers(request_.site, request_.scheme, request_.hostname,
+                             request_.url, stamp_s)) {
       outcome.verdict = DaemonRecordVerdict::kRefuse;
       outcome.reason = daemon_record_reason::kPurged;
       outcome.notify_mask = 0;
@@ -515,8 +515,8 @@ void DaemonIproRecorder::DoneAndSetHeaders(ResponseHeaders* response_headers,
     // Asked again: a purge noted while the entry was written did not see
     // it, so the entry is taken out again, and nobody is asked for it.
     if (purge_fence_ != nullptr &&
-        purge_fence_->Covers(request_.scheme, request_.hostname, request_.url,
-                             stamp_s)) {
+        purge_fence_->Covers(request_.site, request_.scheme, request_.hostname,
+                             request_.url, stamp_s)) {
       abi_->CacheRemoveSite(cache_, request_.url.c_str(),
                             request_.hostname.c_str(), request_.scheme.c_str(),
                             request_.site.c_str());

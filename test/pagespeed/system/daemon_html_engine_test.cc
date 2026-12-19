@@ -2116,12 +2116,19 @@ class DaemonHtmlEngineFileFenceTest : public DaemonHtmlEngineTest {
   }
 
   static DaemonHtmlPurgeOutcome Purge(DaemonFilePurgeFence* fence,
-                                      StringPiece url) {
+                                      StringPiece url, bool global = false) {
     DaemonHtmlPurgeOutcome outcome = DaemonHtmlPurgeOutcome::kNotCleared;
     fence->OnAdminPurge(
-        url, false, kNowMs,
+        url, global, kNowMs,
         [&](DaemonHtmlPurgeOutcome o, const GoogleString&) { outcome = o; });
     return outcome;
+  }
+
+  // A request for the site, and the refresh it asks for: the fence has
+  // read the site's purge time.
+  static void ReadEpoch(DaemonFilePurgeFence* fence) {
+    fence->Covers(kSite, "https", "warm.test", "/", 0);
+    fence->Refresh();
   }
 };
 
@@ -2140,9 +2147,43 @@ TEST_F(DaemonHtmlEngineFileFenceTest, OnTheDefaultPortTheEngineRemovesOnce) {
             PurgeBoth(engine.get(), fence.get(),
                       "https://www.example.test/a.css", &reply));
   EXPECT_EQ(DaemonHtmlPurgeOutcome::kCleared, reply);
-  // The fence still fences the URL in this process.
-  EXPECT_TRUE(fence->Covers("https", "www.example.test", "/a.css",
+  // The fence still fences the URL in this process, and only that URL.
+  ReadEpoch(fence.get());
+  EXPECT_TRUE(fence->Covers(kSite, "https", "www.example.test", "/a.css",
                             static_cast<uint32>(kNowMs / 1000)));
+  EXPECT_FALSE(fence->Covers(kSite, "https", "www.example.test", "/b.css",
+                             static_cast<uint32>(kNowMs / 1000)));
+}
+
+// A purge of everything: the engine at serve-variants writes the purge time
+// for the site, and the fence of the same server writes nothing, then or
+// on its refresh.
+TEST_F(DaemonHtmlEngineFileFenceTest, WhereTheEngineActsOnlyItWritesThePurgeTime) {
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  ASSERT_TRUE(engine->RemovesOnAdminPurge());
+  std::unique_ptr<DaemonFilePurgeFence> fence = NewFence(engine.get());
+  const int writes = CallsOf("ps_cache_write_site_purge_epoch");
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kCleared,
+            PurgeOutcome(engine.get(), "https://www.example.test/*", true));
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kNotCleared,
+            Purge(fence.get(), "https://www.example.test/*", true));
+  ReadEpoch(fence.get());
+  EXPECT_EQ(writes + 1, CallsOf("ps_cache_write_site_purge_epoch"));
+  // Covered in this process all the same.
+  EXPECT_TRUE(fence->Covers(kSite, "https", "www.example.test", "/a.css",
+                            static_cast<uint32>(kNowMs / 1000)));
+}
+
+TEST_F(DaemonHtmlEngineFileFenceTest, BelowServeVariantsTheFenceWritesIt) {
+  config_.mode = DaemonHtmlMode::kReportOnly;
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  std::unique_ptr<DaemonFilePurgeFence> fence = NewFence(engine.get());
+  const int writes = CallsOf("ps_cache_write_site_purge_epoch");
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kNotCleared,
+            PurgeOutcome(engine.get(), "https://www.example.test/*", true));
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kCleared,
+            Purge(fence.get(), "https://www.example.test/*", true));
+  EXPECT_EQ(writes + 1, CallsOf("ps_cache_write_site_purge_epoch"));
 }
 
 TEST_F(DaemonHtmlEngineFileFenceTest, OnAnotherPortEachRemovesItsOwnKey) {
