@@ -29,7 +29,7 @@
 // case; each is read fresh on every call, so a test can change its mind
 // between loads.
 //
-//   PS_STUB_MAJOR / PS_STUB_MINOR  reported API version (default 1 / 12)
+//   PS_STUB_MAJOR / PS_STUB_MINOR  reported API version (default 1 / 14)
 //   PS_STUB_STRUCT_SIZE            what the UNSIZED initializer stamps into
 //                                  struct_size (default: the real size)
 //   PS_STUB_SCRIBBLE               bytes the SIZED initializer writes past
@@ -112,7 +112,7 @@
 //                                still load; the degrade is that an error
 //                                line carries the error class alone.
 //   PS_STUB_OMIT_SITE            no _site cache entry points, while still
-//                                REPORTING 1.12: refused, because they are
+//                                REPORTING the floor: refused, because they are
 //                                bound unconditionally.
 //   PS_STUB_HTML_SERVE           exports the HTML serve set (1.13 + 1.14).
 //                                Bound only when the reported minor is 14 or
@@ -1025,7 +1025,7 @@ bool WeakEqual(const char* begin, const char* end, const char* etag) {
 extern "C" {
 
 int ps_version_major() { return static_cast<int>(EnvOr("PS_STUB_MAJOR", 1)); }
-int ps_version_minor() { return static_cast<int>(EnvOr("PS_STUB_MINOR", 12)); }
+int ps_version_minor() { return static_cast<int>(EnvOr("PS_STUB_MINOR", 14)); }
 
 // The size-unaware spelling: writes its own struct's worth, and stamps its
 // own sizeof -- which is what makes a layout disagreement detectable.

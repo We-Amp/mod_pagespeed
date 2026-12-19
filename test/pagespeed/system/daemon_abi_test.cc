@@ -59,9 +59,9 @@ class DaemonAbiTest : public testing::Test {
   GoogleString error_;
 };
 
-TEST_F(DaemonAbiTest, TheFloorIsOneTwelve) {
+TEST_F(DaemonAbiTest, TheFloorIsOneFourteen) {
   EXPECT_EQ(1, kRequiredAbiMajor);
-  EXPECT_EQ(12, kRequiredAbiMinor);
+  EXPECT_EQ(14, kRequiredAbiMinor);
 }
 
 TEST_F(DaemonAbiTest, ALibraryReportingElevenIsRefused) {
@@ -70,22 +70,33 @@ TEST_F(DaemonAbiTest, ALibraryReportingElevenIsRefused) {
       LoadDaemonAbi(StubLibraryPath("libdaemon_stub.so"), &error_));
   EXPECT_TRUE(abi == nullptr);
   EXPECT_NE(GoogleString::npos, error_.find("reports API 1.11")) << error_;
-  EXPECT_NE(GoogleString::npos, error_.find("needs 1.12")) << error_;
+  EXPECT_NE(GoogleString::npos, error_.find("needs 1.14")) << error_;
 }
 
-TEST_F(DaemonAbiTest, ALibraryReportingTwelveLoads) {
-  setenv("PS_STUB_MINOR", "12", 1);
+// A library without the purge-time calls (below 1.14) is refused at load,
+// as every library below the floor is.
+TEST_F(DaemonAbiTest, ALibraryReportingThirteenIsRefused) {
+  setenv("PS_STUB_MINOR", "13", 1);
+  std::unique_ptr<DaemonAbi> abi(
+      LoadDaemonAbi(StubLibraryPath("libdaemon_stub.so"), &error_));
+  EXPECT_TRUE(abi == nullptr);
+  EXPECT_NE(GoogleString::npos, error_.find("reports API 1.13")) << error_;
+  EXPECT_NE(GoogleString::npos, error_.find("needs 1.14")) << error_;
+}
+
+TEST_F(DaemonAbiTest, ALibraryReportingFourteenLoads) {
+  setenv("PS_STUB_MINOR", "14", 1);
   std::unique_ptr<DaemonAbi> abi(
       LoadDaemonAbi(StubLibraryPath("libdaemon_stub.so"), &error_));
   ASSERT_TRUE(abi != nullptr) << error_;
-  EXPECT_EQ(12, abi->VersionMinor());
+  EXPECT_EQ(14, abi->VersionMinor());
 }
 
-TEST_F(DaemonAbiTest, ATwelveLibraryWithoutTheSitedCallsIsRefused) {
+TEST_F(DaemonAbiTest, AFourteenLibraryWithoutTheSitedCallsIsRefused) {
   // It reports the floor and lacks what the floor publishes.  The sited
   // cache calls are bound unconditionally, so the library is refused, naming
   // the first one it lacks; nothing falls back to an unsited call.
-  setenv("PS_STUB_MINOR", "12", 1);
+  setenv("PS_STUB_MINOR", "14", 1);
   std::unique_ptr<DaemonAbi> abi(
       LoadDaemonAbi(StubLibraryPath("libdaemon_stub_no_site.so"), &error_));
   EXPECT_TRUE(abi == nullptr);
@@ -538,26 +549,13 @@ TEST_F(HtmlServeSetTest, TheSidecarEpochAndRemovalReachTheLibrary) {
   abi->CacheClose(cache);
 }
 
-TEST_F(HtmlServeSetTest, AThirteenLibraryDoesNotBindTheSet) {
-  // The 1.13 half alone is not the set: the serve verdict is 1.14.
+// The set is the floor: a library reporting less is refused at load, even
+// when it exports the set's calls.
+TEST_F(HtmlServeSetTest, AThirteenLibraryIsRefused) {
   std::unique_ptr<DaemonAbi> abi = Load("13", "libdaemon_stub_html_serve.so");
-  ASSERT_TRUE(abi != nullptr) << error_;
-  EXPECT_FALSE(abi->HasHtmlServeSet());
-  const GoogleString reason = abi->HtmlServeSetUnavailableReason();
-  EXPECT_NE(GoogleString::npos, reason.find("1.13")) << reason;
-  EXPECT_NE(GoogleString::npos, reason.find("1.14")) << reason;
-  ExpectUnboundAnswers(*abi);
-  // The 1.12 store policy is unaffected.
-  EXPECT_TRUE(abi->PublishesHtmlStorePolicy());
-}
-
-TEST_F(HtmlServeSetTest, ATwelveLibraryDoesNotBindTheSet) {
-  std::unique_ptr<DaemonAbi> abi = Load("12", "libdaemon_stub_html_serve.so");
-  ASSERT_TRUE(abi != nullptr) << error_;
-  EXPECT_FALSE(abi->HasHtmlServeSet());
-  EXPECT_NE(GoogleString::npos,
-            abi->HtmlServeSetUnavailableReason().find("1.12"));
-  ExpectUnboundAnswers(*abi);
+  EXPECT_TRUE(abi == nullptr);
+  EXPECT_NE(GoogleString::npos, error_.find("reports API 1.13")) << error_;
+  EXPECT_NE(GoogleString::npos, error_.find("needs 1.14")) << error_;
 }
 
 TEST_F(HtmlServeSetTest, OneMissingSymbolLeavesTheWholeSetUnbound) {
@@ -903,13 +901,12 @@ TEST_F(HtmlServe15SetTest, AFifteenLibraryWithoutTheSetKeepsTheFourteenSet) {
   ExpectUnbound15Answers(*abi);
 }
 
-// Without the 1.14 set there is no 1.15 set either.
-TEST_F(HtmlServe15SetTest, NoFourteenSetMeansNoFifteenSet) {
+// A library below the floor is refused whatever later set it exports.
+TEST_F(HtmlServe15SetTest, ALibraryBelowTheFloorIsRefused) {
   std::unique_ptr<DaemonAbi> abi =
       Load("13", "libdaemon_stub_html_serve_15.so");
-  ASSERT_TRUE(abi != nullptr) << error_;
-  EXPECT_FALSE(abi->HasHtmlServeSet());
-  ExpectUnbound15Answers(*abi);
+  EXPECT_TRUE(abi == nullptr);
+  EXPECT_NE(GoogleString::npos, error_.find("needs 1.14")) << error_;
 }
 
 class HtmlServe16SetTest : public HtmlServe15SetTest {

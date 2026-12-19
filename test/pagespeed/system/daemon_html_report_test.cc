@@ -511,8 +511,6 @@ TEST_F(DaemonHtmlReportTest, TheFinalViewIsWhatIsReported) {
   // not.
   EXPECT_NE(std::string::npos, lines[0].find("vary=User-Agent, Cookie "))
       << lines[0];
-  // The library is 1.12 here: the line carries no vhost_added.
-  EXPECT_EQ(std::string::npos, lines[0].find("vhost_added")) << lines[0];
 }
 
 TEST_F(DaemonHtmlReportTest, VhostAddedNamesWhatTheServerAddedWithA114Library) {
@@ -709,7 +707,8 @@ TEST_F(DaemonHtmlReportTest, APortNamesWhatKeepsAgentServingOff) {
   EXPECT_FALSE(with->serving());
   EXPECT_EQ(warnings + 1 + 2 * n, handler_.MessagesOfType(kWarning));
   // Stamped by `without`; `with` does not clear it.
-  EXPECT_EQ(timer_.NowMs() / 1000, Gauge("daemon_html_serve_gap_module_agent_optimize_off"));
+  EXPECT_EQ(timer_.NowMs() / 1000,
+            Gauge("daemon_html_serve_gap_module_agent_optimize_off"));
 
   const int infos = handler_.MessagesOfType(kInfo);
   std::unique_ptr<DaemonHtmlEngine> report_only = NewDaemonHtmlEngineForPort(
@@ -720,7 +719,8 @@ TEST_F(DaemonHtmlReportTest, APortNamesWhatKeepsAgentServingOff) {
             report_only->serve_gaps());
   EXPECT_EQ(warnings + 1 + 2 * n, handler_.MessagesOfType(kWarning));
   EXPECT_EQ(infos + 1, handler_.MessagesOfType(kInfo));
-  EXPECT_EQ(timer_.NowMs() / 1000, Gauge("daemon_html_serve_gap_module_report_only"));
+  EXPECT_EQ(timer_.NowMs() / 1000,
+            Gauge("daemon_html_serve_gap_module_report_only"));
 
   // No library at all: both pieces are named.
   std::unique_ptr<DaemonHtmlEngine> no_library = NewDaemonHtmlEngineForPort(

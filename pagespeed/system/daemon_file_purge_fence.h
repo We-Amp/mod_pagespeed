@@ -195,8 +195,6 @@ class DaemonFilePurgeFence : public DaemonPurgeCheck,
   Variable* const read_failed_;
 
   std::mutex epoch_mutex_;
-  // The library has the purge-time and removal calls (its HTML serve set).
-  const bool purge_calls_;
   // One per site, in the order of deps_.sites.
   std::vector<SiteEpoch> epochs_;
   // The volume the purge time was last written beside, and the newest

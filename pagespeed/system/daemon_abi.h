@@ -171,8 +171,17 @@ inline constexpr int kPsErrNotFound = 1;
 // exactly what the site exists to prevent, so a library without the _site
 // entry points is refused here -- whatever version it reports -- and the
 // unsited ones are never bound.
+//
+// THE FLOOR IS 14 BECAUSE AN ADMIN PURGE REACHES THE OPTIMIZER'S COPIES.
+// 1.14 publishes the HTML serve set, which carries the per-site purge time
+// (ps_cache_{read,write}_site_purge_epoch) and the sited removal
+// (ps_cache_remove_site).  Every stored file is checked against its site's
+// purge time before it is served, and a site whose purge time cannot be
+// read is not served from the optimizer's cache at all, so a library
+// without the calls would never serve an optimized file.  It is refused
+// here instead, with the version it reports in the operator's log.
 inline constexpr int kRequiredAbiMajor = 1;
-inline constexpr int kRequiredAbiMinor = 12;
+inline constexpr int kRequiredAbiMinor = 14;
 
 // The durable-originals entry class: the bytes the origin sent, before any
 // optimization.  The ONLY class this module writes.  The optimizer owns every

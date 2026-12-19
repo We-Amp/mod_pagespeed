@@ -32,10 +32,10 @@
 #include "pagespeed/system/daemon_adapter.h"
 
 #ifndef _WIN32
+#include <signal.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
-#include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #else
@@ -1024,8 +1024,7 @@ const uint64_t kDaemonSize = 2ULL << 30;  // NOT the peer's compiled-in default
 bool WaitFor(std::atomic<bool>* flag, int timeout_ms) {
   const std::chrono::steady_clock::time_point deadline =
       std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-  while (!flag->load() &&
-         std::chrono::steady_clock::now() < deadline) {
+  while (!flag->load() && std::chrono::steady_clock::now() < deadline) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   return flag->load();
@@ -1885,7 +1884,8 @@ TEST_F(DaemonAdapterTest, TheRecoveryRetryNeverProbesALatchedPathAgain) {
   EXPECT_EQ(0, handler_.MessagesOfType(kInfo)) << Messages();
 }
 
-TEST_F(DaemonAdapterTest, AServingRecheckOfABackloggedListenerCostsTheShortDeadline) {
+TEST_F(DaemonAdapterTest,
+       AServingRecheckOfABackloggedListenerCostsTheShortDeadline) {
   // The optimizer was down at start, and now its socket exists but accepts
   // nothing.  The recheck runs on a request thread, so it spends the short
   // deadline, not the two seconds a start-up probe may spend, and it does
@@ -3002,10 +3002,9 @@ TEST_F(DaemonAdapterTest, ARefusalWhoseRemovalFailsStillRefuses) {
       // Held the way the cache library holds a volume: delete sharing
       // allowed, so a plain delete would succeed; only the share-mode
       // probe in the removal can see this holder.
-      held = CreateFileW(
-          wide.c_str(), GENERIC_READ,
-          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-          OPEN_EXISTING, 0, nullptr);
+      held = CreateFileW(wide.c_str(), GENERIC_READ,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         nullptr, OPEN_EXISTING, 0, nullptr);
     }
   };
 #else
@@ -3132,7 +3131,6 @@ void RemoveDirLike(const GoogleString& path) {
   rmdir(path.c_str());
 #endif
 }
-
 
 TEST_F(DaemonAdapterTest, ADirectoryShapedVolumePathTakesTheManualBranch) {
   // A configured path that IS a directory makes the scan count every
@@ -4828,7 +4826,6 @@ TEST_F(DaemonAdapterTest, ARequestPathHandleNeverWaitsOnAnOpenInFlight) {
   EXPECT_LT(elapsed_ms, 1000) << elapsed_ms;
 }
 
-
 TEST_F(DaemonAdapterTest, ARequestPathHandleIsTheOpenHandle) {
   const GoogleString socket_path = SocketPath("reqpath2.sock");
   ListeningSocket listener(socket_path);
@@ -5286,8 +5283,7 @@ TEST_F(DaemonAdapterTest, AStartupMirrorThatCannotTakeTheLockIsRetryable) {
     EXPECT_EQ(0, last_abi_->opens) << "B opened while A held the lock";
   }
   EXPECT_NE(GoogleString::npos,
-            DumpedMessages().find(
-                "another process of this server is opening"))
+            DumpedMessages().find("another process of this server is opening"))
       << DumpedMessages();
 
   release.store(true);
@@ -5420,8 +5416,7 @@ TEST_F(DaemonAdapterTest, TheOpenLockConflictsInsideOneProcessAndReleases) {
   const GoogleString shaped = StrCat(dir_, "/shaped");
   MakeDirLike(shaped);
   DaemonAdapter::VolumeOpenLockSlot shaped_slot;
-  EXPECT_TRUE(DaemonAdapter::HoldVolumeOpenLockForTesting(shaped,
-                                                          &shaped_slot))
+  EXPECT_TRUE(DaemonAdapter::HoldVolumeOpenLockForTesting(shaped, &shaped_slot))
       << "a directory-shaped path could not lock its own directory";
   // ... and a stem inside that directory locks the same directory the
   // directory-shaped path did: its parent.
@@ -5459,8 +5454,7 @@ TEST_F(DaemonAdapterTest, TheLockFileIsNeverAVolumeFile) {
   const std::vector<GoogleString> shaped_files =
       DaemonAdapter::VolumeFiles(shaped);
   ASSERT_EQ(1u, shaped_files.size()) << JoinCollection(shaped_files, ", ");
-  EXPECT_EQ(GoogleString::npos,
-            shaped_files[0].find(kOpenLockFileName))
+  EXPECT_EQ(GoogleString::npos, shaped_files[0].find(kOpenLockFileName))
       << JoinCollection(shaped_files, ", ");
 #ifdef _WIN32
   shaped_slot.reset();
@@ -5608,9 +5602,8 @@ TEST_F(DaemonAdapterTest, AReleasedOpenLockCanBeTakenByAForkedChild) {
   ASSERT_EQ(pid, waitpid(pid, &status, 0));
   ASSERT_TRUE(WIFEXITED(status));
   ASSERT_EQ(0, WEXITSTATUS(status));
-  EXPECT_EQ(1, took)
-      << "the child could not take the lock the parent released "
-         "before the fork";
+  EXPECT_EQ(1, took) << "the child could not take the lock the parent released "
+                        "before the fork";
   close(result[0]);
 }
 #endif  // !_WIN32
@@ -5765,7 +5758,7 @@ TEST_F(LoadDaemonAbiTest, RefusesAMinorBelowTheFloor) {
 TEST_F(LoadDaemonAbiTest, AcceptsALaterMinor) {
   // The minor is a FLOOR, not an equality: a newer daemon must still load, or
   // every daemon release would strand every module build before it.
-  setenv("PS_STUB_MINOR", "13", 1);
+  setenv("PS_STUB_MINOR", "15", 1);
   std::unique_ptr<DaemonAbi> abi(
       LoadDaemonAbi(StubPath("libdaemon_stub.so"), &error_));
   EXPECT_TRUE(abi != nullptr) << error_;
