@@ -27,6 +27,7 @@
   } from "$lib/utils/versions";
   import { GLOSSARY } from "$lib/data/terms";
   import { codeSegments } from "$lib/utils/format";
+  import CacheMap from "$lib/CacheMap.svelte";
 
   // Where the pages of the earlier console went: its name, and the page that holds it now.
   const OLD_CONSOLE_PAGES: ReadonlyArray<{ old: string; now: string; href: string }> = [
@@ -86,6 +87,9 @@
       service that prepares smaller versions of images, CSS and JavaScript; the module serves them from the
       optimizer's cache.
     </p>
+    <p data-testid="about-cache-page">The Cache page shows what the module and the optimizer keep as one cache.</p>
+    <!-- The full map: About makes no read of the server's state for it. -->
+    <CacheMap level={3} id="about-cache-map" />
   </section>
 
   <section class="about-section" aria-labelledby="about-glossary" data-testid="about-glossary">

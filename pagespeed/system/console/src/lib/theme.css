@@ -1408,6 +1408,45 @@ table.data-raw th {
     fill: Highlight !important;
   }
 
+  /* The cache map: outlines in the text colour, the decision boxes and
+   * the rewrite results box marked by a highlight outline and bar; a part
+   * not in use on this server in the muted text colour. */
+  .map-svg {
+    forced-color-adjust: none;
+  }
+
+  .map-svg .box {
+    fill: Canvas !important;
+    stroke: CanvasText !important;
+  }
+
+  .map-svg .box.accent {
+    stroke: Highlight !important;
+  }
+
+  .map-svg .accent-bar {
+    fill: Highlight !important;
+  }
+
+  .map-svg .conn {
+    stroke: CanvasText !important;
+  }
+
+  .map-svg .arrow,
+  .map-svg text {
+    fill: CanvasText !important;
+  }
+
+  .map-svg .muted .box,
+  .map-svg .muted .conn {
+    stroke: GrayText !important;
+  }
+
+  .map-svg .muted text,
+  .map-svg .lane-state {
+    fill: GrayText !important;
+  }
+
   .status-dot-bar-warning {
     border-color: CanvasText;
     background: Canvas !important;

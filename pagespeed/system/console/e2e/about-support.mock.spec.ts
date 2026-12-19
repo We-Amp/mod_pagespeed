@@ -39,11 +39,48 @@ test.describe("About and Support", () => {
     await openConsole(page, "pagespeed_admin", "#/about");
     const section = page.getByTestId("about-console");
     await expect(section.getByRole("heading", { level: 2 })).toHaveText("What this console shows");
-    await expect(section.locator("p")).toHaveText(
+    await expect(section.locator("p").first()).toHaveText(
       "The module runs inside the web server and rewrites pages as they are served. The optimizer is a separate " +
         "service that prepares smaller versions of images, CSS and JavaScript; the module serves them from the " +
         "optimizer's cache.",
     );
+  });
+
+  test("About: the Cache page in one sentence and the full cache map, with no read of its own", async ({ page }) => {
+    const asked: string[] = [];
+    page.on("request", (r) => asked.push(new URL(r.url()).pathname));
+    await mockAdmin(page, "pagespeed_admin", F.allReplies());
+    await openConsole(page, "pagespeed_admin", "#/about");
+    await expect(page.getByTestId("about-cache-page")).toHaveText(
+      "The Cache page shows what the module and the optimizer keep as one cache.",
+    );
+    const map = page.getByTestId("about-console").getByTestId("cache-map");
+    await expect(map.getByRole("heading", { level: 3 })).toHaveText("How the cache answers a request");
+    await expect(map.getByTestId("cache-map-picture")).toBeVisible();
+    // The full map: no lane is muted and no "not in use" note is drawn.
+    await expect(map.locator(".muted")).toHaveCount(0);
+    await expect(map).not.toContainText("not in use on this server");
+    await map.getByText("Read as text").click();
+    await expect(map.locator("ol li")).toHaveText([
+      "An HTML page request is answered from a stored page when the HTML cache has one it may use for this request, and by the origin when it does not.",
+      "Either way the module rewrites the page, and the web server compresses and sends it.",
+      "While rewriting, the module looks up earlier rewrite results, in memory first, then on disk.",
+      "A CSS, JavaScript or image request is answered with an optimized copy, or the stored original, when the optimizer's cache has one, and by the origin when it does not.",
+      "Stored pages and optimized files are kept in the optimizer's cache. Rewrite results and rewritten files are kept in the module's cache.",
+    ]);
+    // About asks for nothing the map would need: no statistics, histograms or cache read (the shell's
+    // own configuration read is on every page).
+    expect(asked.filter((p) => /stats_json|statistics|cache|histograms/.test(p))).toEqual([]);
+  });
+
+  test("About on a phone: the cache map is its open list, with no picture", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await mockAdmin(page, "pagespeed_admin", F.allReplies());
+    await openConsole(page, "pagespeed_admin", "#/about");
+    const map = page.getByTestId("cache-map");
+    await expect(map.getByTestId("cache-map-text")).toHaveAttribute("open", "");
+    await expect(map.locator("ol li")).toHaveCount(5);
+    await expect(map.locator("svg")).toHaveCount(0);
   });
 
   test("About: the rewrite cache in one glossary line, its option in mono", async ({ page }) => {
