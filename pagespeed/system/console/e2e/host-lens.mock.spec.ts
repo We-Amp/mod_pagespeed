@@ -495,7 +495,8 @@ test("a host's row in the Savings by-host table sets the host filter to it", asy
   const host = ((await link.textContent()) ?? "").trim();
   await link.click();
   await expectLens(page, host);
-  await expect(page).toHaveURL(new RegExp(`lens=${host.replace(/\./g, "\\.")}`));
+  // The host as a plain string: no pattern to escape.
+  await expect(page).toHaveURL((url) => url.hash.includes(`lens=${host}`));
 });
 
 test("a host link on Savings says what it does and keeps the page's own address", async ({ page }) => {

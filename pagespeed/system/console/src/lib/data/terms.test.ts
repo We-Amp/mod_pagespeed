@@ -112,7 +112,7 @@ const COPY_MODULES = [
 ];
 
 /** A regular expression literal, which may hold a quote of its own. */
-const REGEX_LITERAL = /(?<=[=(,:!&|?;]\s*)\/(?![*/])(?:\\.|\[(?:\\.|[^\]\n])*\]|[^/\\\n[])+\/[dgimsuy]*/g;
+const REGEX_LITERAL = /(?<=[=(,:!&|?;]\s*)\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\/[dgimsuy]*/g;
 
 /**
  * The string literals of some code, without their quotes. A template
@@ -205,6 +205,25 @@ function words(fragment: string): string[] {
   return plain === "" ? out : [plain, ...out];
 }
 
+/**
+ * The code without each `<tag …>…</tag>` element, each handed to `cut` as it
+ * is taken out. Found by position, not by pattern, in any letter case; an
+ * element left open runs to the end.
+ */
+function cutElements(code: string, tag: string, cut: (element: string) => void): string {
+  const lower = code.toLowerCase();
+  let out = "";
+  let from = 0;
+  for (let open = lower.indexOf(`<${tag}`, from); open !== -1; open = lower.indexOf(`<${tag}`, from)) {
+    const close = lower.indexOf(`</${tag}`, open);
+    const end = close === -1 ? code.length : lower.indexOf(">", close) + 1 || code.length;
+    out += code.slice(from, open);
+    cut(code.slice(open, end));
+    from = end;
+  }
+  return out + code.slice(from);
+}
+
 /** Attributes a reader sees or hears. */
 const READER_ATTRIBUTES = "aria-label|title|placeholder|alt|label|detail";
 
@@ -218,12 +237,11 @@ const READER_ATTRIBUTES = "aria-label|title|placeholder|alt|label|detail";
 function readerText(name: string, code: string): string[] {
   if (!name.endsWith(".svelte")) return literals(code);
   const out: string[] = [];
-  const markup = code
-    .replace(/<script[\s\S]*?<\/script>/g, (script) => {
-      out.push(...literals(script));
-      return "";
-    })
-    .replace(/<style[\s\S]*?<\/style>/g, "");
+  const markup = cutElements(
+    cutElements(code, "script", (script) => out.push(...literals(script))),
+    "style",
+    () => {},
+  );
   let start = 0;
   for (let i = 0; i < markup.length; i++) {
     const c = markup[i];
