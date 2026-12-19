@@ -67,7 +67,7 @@ test("report only: what would happen, outlined, and the reasons in three lists w
   });
   await openConsole(page, "pagespeed_admin", "#/html-cache");
   await ready(page);
-  await expect(page.getByTestId("html-cache-lead")).toHaveText("Report only. Nothing is stored or served; the counts below show what would be.");
+  await expect(page.getByTestId("html-cache-lead")).toHaveText("Report only. Nothing is stored or served; this page shows what would be.");
   // The totals are counters: under "All counters", closed, with what each means.
   const all = page.getByTestId("html-cache-all-counters");
   await expect(all).not.toHaveAttribute("open");
@@ -121,7 +121,7 @@ test("serve-variants: mode, engine counters, the degraded causes as history and 
   const panel = page.locator("#html-cache-report");
   await expect(page.getByTestId("html-cache-mode")).toContainText("serve-variants");
   await expect(page.getByTestId("html-cache-degraded-history")).toContainText("optimizer library below 1.15");
-  await expect(page.getByTestId("html-cache-degraded-history")).toContainText("the optimizer is not in a Markdown mode");
+  await expect(page.getByTestId("html-cache-degraded-history")).toContainText("the optimizer does not derive Markdown copies of stored pages");
   await expect(page.getByTestId("html-cache-degraded-history")).toContainText("the optimizer runs with agent optimization off");
   await expect(page.getByTestId("html-cache-degraded-history")).toContainText("3 requests could not use serving since the web server started");
   await expect(page.getByTestId("html-cache-agent-optimize")).toContainText("AgentOptimize off");
@@ -173,7 +173,7 @@ test("serve-cached-html: settings, served by class, shadow sample, reasons and t
   await openConsole(page, "pagespeed_admin", "#/html-cache");
   await ready(page);
   await expect(page.getByTestId("html-cache-lead")).toHaveText("Serving stored pages. 30 pages served from the cache since the web server started.");
-  await expect(page.getByTestId("html-cache-requirements")).toHaveText("Needs AgentOptimize on and optimizer library 1.15 or newer.");
+  await expect(page.getByTestId("html-cache-requirements")).toHaveText("Needs an optimizer with C API 1.15 or later.");
   const settings = page.getByTestId("html-cache-settings");
   await expect(settings.getByRole("row", { name: /Served to/ })).toContainText("every request");
   await expect(settings.getByRole("row", { name: /Maximum age/ })).toContainText("10 min");
@@ -181,7 +181,7 @@ test("serve-cached-html: settings, served by class, shadow sample, reasons and t
   await expect(settings.getByRole("row", { name: /Ignore analytics cookies/ })).toContainText("off");
   await expect(settings).toContainText("trk_*");
   await expect(page.getByTestId("html-cache-removed-after-write")).toHaveText(
-    "Removed after a write request: 2. A POST, PUT or DELETE to a page removes its stored copy.",
+    "Write requests that clear a stored copy (if any): 2. A request other than GET, HEAD, OPTIONS or TRACE (for example a POST, PUT or DELETE) that is answered with a status from 200 to 399 removes the stored copy of the page it names, if there is one.",
   );
   // The classes add up to the total, so they are shown.
   await expect(page.getByTestId("html-cache-served")).toContainText("agent user-agent tokens 24");
@@ -387,17 +387,25 @@ test("off: the lead line and a way to turn it on, nothing else to read", async (
   await expect(page.getByTestId("html-cache-settings")).toHaveCount(0);
 });
 
-test("a served split that does not add up to its total shows the total only", async ({ page }) => {
+test("the served classes show beside the lead's total within read drift, with no line far off it", async ({ page }) => {
   const config = "Version: 15: on\n\nOptions\n  DaemonHtmlCache (dhc)   serve-cached-html\n";
+  let total = 31;
   await mockAdmin(page, "pagespeed_admin", {
     ...F.allReplies(),
     config: F.ok({ config, effective_config: config }),
-    // One HEAD answer: in the total, in no class.
-    stats_json: F.ok({ variables: { daemon_html_served_html: 31, daemon_html_served_html_c3: 24, daemon_html_served_html_unclassed: 6 }, maxlength: 60, timestamp_ms: 1_790_000_000_000 }),
+    // The classes read one answer behind the total: within drift. Then far off it.
+    stats_json: () =>
+      F.ok({ variables: { daemon_html_served_html: total, daemon_html_served_html_c3: 24, daemon_html_served_html_unclassed: 6 }, maxlength: 60, timestamp_ms: 1_790_000_000_000 }),
   });
   await openConsole(page, "pagespeed_admin", "#/html-cache");
   await ready(page);
-  await expect(page.getByTestId("html-cache-served")).toHaveText("Stored pages served: 31.");
+  await expect(page.getByTestId("html-cache-served")).toHaveText(
+    "Stored pages served, by class of request: signed agents 0; agent user-agent tokens 24; Markdown preference, no copy sent 0; other requests 6.",
+  );
+  total = 60;
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(page.getByTestId("html-cache-lead")).toContainText("60 pages");
+  await expect(page.getByTestId("html-cache-served")).toHaveCount(0);
 });
 
 // ── At a glance, outcomes, by who asked, the reason lists ─────────────────
@@ -550,3 +558,58 @@ test("no fixable reason: the top reason reads None, and the lists are 'Why pages
   await expect(page.getByRole("heading", { level: 2, name: "Why pages were not served or stored" })).toBeVisible();
   await expect(page.getByTestId("html-cache-markdown-note")).toHaveCount(0);
 });
+
+test("a tripped breaker: the lead says serving is stopped, never 'Serving stored pages'", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    config: F.ok({ config: SERVE_CACHED, effective_config: SERVE_CACHED }),
+    stats_json: servingStats(),
+    histograms: outcomeHistograms(),
+    html_cache_breaker: F.ok({
+      available: true,
+      persisted: true,
+      state: "content",
+      mode: "report-only",
+      unreadable: false,
+      record: { generation: "3", state: "content", counter: "daemon_html_hit_forbidden_header", trip_time_s: 1790000000 },
+      write_pending: false,
+    }),
+  });
+  await openConsole(page, "pagespeed_admin", "#/html-cache");
+  await ready(page);
+  await expect(page.getByTestId("html-cache-breaker")).toBeVisible();
+  await expect(page.getByTestId("html-cache-lead")).toHaveText(
+    "Not serving: the circuit breaker is tripped. 280 pages were served from the cache since the web server started.",
+  );
+  // The breaker's lines keep their spaces.
+  await expect(page.getByTestId("html-cache-breaker")).toContainText("daemon_html_hit_forbidden_header since");
+});
+
+for (const width of [390, 320]) {
+  test(`serving, at ${width} px with long settings and every counter open: nothing widens the page`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    const config = [
+      "Version: 15: on",
+      "",
+      "Options",
+      "  DaemonHtmlCache (dhc)   serve-cached-html",
+      "  DaemonHtmlCacheServeScope (dhcss)   all",
+      "  DaemonHtmlCacheCredentialed (dhccr)   explicit-public",
+      "  DaemonHtmlCacheIgnoreCookie (dhcic)   cc_consent trk_* a_rather_long_cookie_name_for_the_test another_long_cookie_name",
+      "",
+    ].join("\n");
+    await mockAdmin(page, "pagespeed_admin", {
+      ...F.allReplies(),
+      config: F.ok({ config, effective_config: config }),
+      stats_json: servingStats({ daemon_html_serve_gap_logdir_unset: 1_789_999_990, daemon_html_fallthrough_scope: 40 }),
+      histograms: outcomeHistograms(0, 1),
+    });
+    await openConsole(page, "pagespeed_admin", "#/html-cache");
+    await ready(page);
+    await expect(page.getByTestId("html-cache-settings")).toBeVisible();
+    await page.getByTestId("html-cache-all-counters").getByText("All counters").click();
+    await expect(page.getByTestId("html-cache-all-counters").getByRole("row", { name: /daemon_html_latency_since_ms/ }).locator("td").nth(1)).toHaveText(/^\d{4}-\d\d-\d\d \d\d:\d\d$/);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow).toBeLessThanOrEqual(0);
+  });
+}

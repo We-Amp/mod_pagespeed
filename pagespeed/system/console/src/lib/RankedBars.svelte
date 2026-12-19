@@ -37,9 +37,9 @@
       <caption>{group.kind === "fixable" ? text.fixable : text.expected}</caption>
       <thead>
         <tr>
-          <th scope="col">{text.reason}</th>
-          <th scope="col" class="num">{list.countLabel}</th>
-          {#if list.base !== null}<th scope="col" class="num">{text.share}</th>{/if}
+          <th scope="col" class="reason-head">{text.reason}</th>
+          <th scope="col" class="num num-head">{list.countLabel}</th>
+          {#if list.base !== null}<th scope="col" class="num num-head">{text.share}</th>{/if}
           <th scope="col" class="bar-head"><span class="visually-hidden">{list.base === null ? text.longestScale : `Share of ${list.baseNoun}`}</span></th>
         </tr>
       </thead>
@@ -48,6 +48,7 @@
           <tr data-reason={row.code}>
             <th scope="row" title={row.code}>
               {row.label}
+              {#if row.label !== row.code}<code class="row-code">{row.code}</code>{/if}
               {#if row.note}<span class="row-note">{row.note}</span>{/if}
             </th>
             <td class="num">{formatCount(row.count)}</td>
@@ -64,24 +65,41 @@
 </div>
 
 <style>
+  /* A fixed layout: long option names in a note wrap inside their column,
+     so the list never widens a narrow page. */
   .ranked-table {
     width: 100%;
+    table-layout: fixed;
     margin: var(--ps-space-xs) 0 var(--ps-space-sm);
+  }
+  .ranked-table th,
+  .ranked-table td {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .reason-head {
+    width: 45%;
+  }
+  .num-head {
+    width: 3.75rem;
   }
   .ranked-table th[scope="row"] {
     font-weight: normal;
     text-align: left;
+  }
+  .row-code {
+    margin-left: var(--ps-space-xs);
+    font-size: var(--ps-font-size-xs);
+    color: var(--ps-text-secondary);
+    overflow-wrap: anywhere;
   }
   .row-note {
     display: block;
     font-size: var(--ps-font-size-xs);
     color: var(--ps-text-secondary);
   }
-  .bar-head {
-    width: 35%;
-  }
   .bar-cell {
-    min-width: 5rem;
+    min-width: 2rem;
   }
   .bar-track {
     display: block;

@@ -26,6 +26,8 @@ import {
   rearmMessage,
   allHtmlCacheCounters,
   htmlCacheLead,
+  htmlCacheStop,
+  counterValueText,
   reasonWord,
   servedSplitAgrees,
   settingRows,
@@ -240,7 +242,7 @@ describe("serve-variants", () => {
   it("names the causes, including the optimizer's cache and the module's AgentOptimize", () => {
     expect(HTML_CACHE_TEXT.degradedCauses).toEqual([
       "optimizer library below 1.15",
-      "the optimizer is not in a Markdown mode",
+      "the optimizer does not derive Markdown copies of stored pages",
       "the optimizer runs with agent optimization off",
       "the optimizer's shared cache is not open",
     ]);
@@ -761,15 +763,39 @@ describe("isRearmRefusal", () => {
 
 describe("the HTML cache page's own lines", () => {
   it("leads by mode: serving with the served count, report only, off; the waiting states say it themselves", () => {
-    expect(htmlCacheLead({ state: "reporting", mode: "serve-cached-html", servedHtml: 23_903 })).toBe(
+    const v = { modeInferred: false };
+    expect(htmlCacheLead({ ...v, state: "reporting", mode: "serve-cached-html", servedHtml: 23_903 })).toBe(
       "Serving stored pages. 23,903 pages served from the cache since the web server started.",
     );
-    expect(htmlCacheLead({ state: "reporting", mode: "report-only", servedHtml: 0 })).toBe(
-      "Report only. Nothing is stored or served; the counts below show what would be.",
+    expect(htmlCacheLead({ ...v, state: "reporting", mode: "report-only", servedHtml: 0 })).toBe(
+      "Report only. Nothing is stored or served; this page shows what would be.",
     );
-    expect(htmlCacheLead({ state: "off", mode: "off", servedHtml: 0 })).toBe("Off.");
-    expect(htmlCacheLead({ state: "waiting", mode: "serve-cached-html", servedHtml: 0 })).toBeNull();
-    expect(htmlCacheLead({ state: "unavailable", mode: "serve-cached-html", servedHtml: 0 })).toBeNull();
+    expect(htmlCacheLead({ ...v, state: "off", mode: "off", servedHtml: 0 })).toBe("Off.");
+    expect(htmlCacheLead({ ...v, state: "waiting", mode: "serve-cached-html", servedHtml: 0 })).toBeNull();
+    expect(htmlCacheLead({ ...v, state: "unavailable", mode: "serve-cached-html", servedHtml: 0 })).toBeNull();
+    // A mode read from the counters says so.
+    expect(htmlCacheLead({ state: "reporting", mode: "serve-cached-html", servedHtml: 3, modeInferred: true })).toBe(
+      "Serving stored pages. 3 pages served from the cache since the web server started. Mode: serve-cached-html (inferred from the counters).",
+    );
+  });
+
+  it("never leads with serving while serving is stopped: breaker, below 1.15, blocked, a blocking gap", () => {
+    const v = { state: "reporting" as const, mode: "serve-cached-html" as const, servedHtml: 30, modeInferred: false, servingBlocked: false, variantsOnlyNow: false };
+    const lead = (stop: ReturnType<typeof htmlCacheStop>) => htmlCacheLead(v, stop);
+    expect(htmlCacheStop(v, false, 0)).toBeNull();
+    expect(htmlCacheStop(v, true, 1)).toBe("breaker");
+    expect(lead(htmlCacheStop(v, true, 0))).toBe(
+      "Not serving: the circuit breaker is tripped. 30 pages were served from the cache since the web server started.",
+    );
+    expect(htmlCacheStop({ ...v, variantsOnlyNow: true }, false, 0)).toBe("below-1.15");
+    expect(lead("below-1.15")).toMatch(/^Not serving: the optimizer library is older than C API 1\.15\./);
+    expect(htmlCacheStop({ ...v, servingBlocked: true }, false, 0)).toBe("blocked");
+    expect(lead("blocked")).toMatch(/^Not serving: serving is not active now\./);
+    expect(htmlCacheStop(v, false, 2)).toBe("gap");
+    expect(htmlCacheLead({ ...v, servedHtml: 0 }, "gap")).toBe("Not serving: a requirement below is not met.");
+    // Report only does not serve: nothing to stop.
+    expect(htmlCacheStop({ ...v, mode: "report-only" }, true, 1)).toBeNull();
+    for (const stop of ["breaker", "gap", "blocked", "below-1.15"] as const) expect(lead(stop)).not.toContain("Serving stored pages");
   });
 
   it("names each reason code in words, and prints an unknown code as it is", () => {
@@ -796,11 +822,30 @@ describe("the HTML cache page's own lines", () => {
     expect(rows[0]).toEqual({ label: "Requests with cookies", value: "something-new", code: true });
   });
 
-  it("shows the served split by class only when it adds up to the total", () => {
-    const v = { servedHtml: 10, servedHtmlC1: 2, servedHtmlC3: 3, servedHtmlMarkdownPreference: 1, servedHtmlUnclassed: 4 };
+  it("shows the served split by class when it is within read drift of the total", () => {
+    const v = { servedHtml: 1_000, servedHtmlC1: 200, servedHtmlC3: 300, servedHtmlMarkdownPreference: 100, servedHtmlUnclassed: 400 };
     expect(servedSplitAgrees(v)).toBe(true);
-    // A HEAD answer is in the total and in no class.
-    expect(servedSplitAgrees({ ...v, servedHtml: 11 })).toBe(false);
+    // GET and HEAD answers are both in their class: the classes differ from the
+    // total only while a counter moves between the reads of one poll.
+    expect(servedSplitAgrees({ ...v, servedHtml: 1_008 })).toBe(true);
+    expect(servedSplitAgrees({ ...v, servedHtml: 1_200 })).toBe(false);
+    expect(servedSplitAgrees({ ...v, servedHtmlC1: 0, servedHtmlC3: 0, servedHtmlMarkdownPreference: 0, servedHtmlUnclassed: 0 })).toBe(false);
+  });
+
+  it("prints the counters that hold a time as times, not counts", () => {
+    const rows = allHtmlCacheCounters({
+      daemon_html_latency_since_ms: Date.UTC(2026, 11, 17, 9, 12),
+      daemon_html_serve_gap_logdir_unset: 0,
+      daemon_html_stored: 1_789_999_990,
+    });
+    expect(rows.map((r) => [r.name, r.kind])).toEqual([
+      ["daemon_html_latency_since_ms", "ms"],
+      ["daemon_html_serve_gap_logdir_unset", "s"],
+      ["daemon_html_stored", "count"],
+    ]);
+    expect(counterValueText(rows[0])).toMatch(/^2026-12-17 \d\d:12$/);
+    expect(counterValueText(rows[1])).toBe("never");
+    expect(counterValueText(rows[2])).toBe("1,789,999,990");
   });
 
   it("lists every HTML cache and Markdown counter by name, with what it means, counters with no other reader included", () => {

@@ -22,6 +22,8 @@
     HTML_CACHE_PAGE_TEXT as page,
     allHtmlCacheCounters,
     htmlCacheLead,
+    htmlCacheStop,
+    counterValueText,
     servedSplitAgrees,
     settingRows,
     HTML_CACHE_BREAKER_TEXT as breakerText,
@@ -213,10 +215,11 @@
   const agentsLabel = $derived(signedSeen ? o.agentsWithSigned : o.agents);
   const sigNote = $derived(signatureNote(poll.data?.signed ?? null, scope.isGlobal));
   const missPages = $derived(outcomes ? outcomes.missAgent + outcomes.missOther : 0);
-  const lead = $derived(view ? htmlCacheLead(view) : null);
+  const stop = $derived(view ? htmlCacheStop(view, poll.data?.breaker != null, poll.data?.gaps?.blocking.length ?? 0) : null);
+  const lead = $derived(view ? htmlCacheLead(view, stop) : null);
   const counters = $derived(poll.data?.counters ?? []);
-  // The served count and its classes: on a serving page, or once anything was served.
-  const servedSplit = $derived(view !== undefined && (view.mode === "serve-cached-html" || view.servedHtml > 0));
+  // The served count by class: the lead gives the total, so the line shows only with its classes.
+  const servedSplit = $derived(view !== undefined && view.servedHtml > 0 && servedSplitAgrees(view));
   const gaps: HtmlCacheGaps | null = $derived(poll.data?.gaps ?? null);
   const breaker = $derived(poll.data?.breaker ?? null);
   let rearmNote: string | null = $state(null);
@@ -246,12 +249,12 @@
 {#snippet breakerSection()}
   {#if breaker}
     <div role="alert" data-testid="html-cache-breaker">
-      <p class="note"><strong>{breakerText.heading}: {breakerText.tripped}</strong>{#if breaker.counter}: <code>{breaker.counter}</code>{/if}{#if breaker.since} {breakerText.since} {breaker.since}{/if}.
+      <p class="note"><strong>{breakerText.heading}: {breakerText.tripped}</strong>{#if breaker.counter}: <code>{breaker.counter}</code>{/if}{#if breaker.since}{" "}{breakerText.since} {breaker.since}{/if}.
         {breakerText.runsAt} {breaker.mode} ({breakerText.generation} {breaker.generation}).</p>
       {#if breaker.unreadable}
         <p class="note">{breakerText.unreadable}</p>
       {:else}
-        <p class="note">{breakerText.classes[breaker.state]}{#if breaker.counterText} ({breaker.counterText}){/if}</p>
+        <p class="note">{breakerText.classes[breaker.state]}{#if breaker.counterText}{" "}({breaker.counterText}){/if}</p>
       {/if}
       {#if breaker.writePending}<p class="note">{breakerText.pending}</p>{/if}
       {#if !breaker.persisted}<p class="note">{breakerText.notPersisted}</p>{/if}
@@ -372,7 +375,7 @@
         <p class="note">{latencyText.noSamples}.</p>
       {:else}
         <SegmentedBar {parts} label="{o.happened}: {formatCount(total)} pages" describedby="html-cache-outcome-table" testid="html-cache-outcome-bar" />
-        <table class="data-inline outcome-table" id="html-cache-outcome-table" data-testid="html-cache-outcome-table">
+        <table class="data-inline outcome-table wrap-table" id="html-cache-outcome-table" data-testid="html-cache-outcome-table">
           <caption class="visually-hidden">{o.happened}</caption>
           <thead><tr><th scope="col">{o.part}</th><th scope="col" class="num">{o.count}</th><th scope="col" class="num">{o.share}</th></tr></thead>
           <tbody>
@@ -401,7 +404,7 @@
           testid="html-cache-class-bar"
         />
       {/if}
-      <table class="data-inline" id="html-cache-class-table" data-testid="html-cache-class-table">
+      <table class="data-inline wrap-table" id="html-cache-class-table" data-testid="html-cache-class-table">
         <caption class="visually-hidden">{o.byClass}</caption>
         <thead>
           <tr>
@@ -455,7 +458,7 @@
     testid="html-cache-store-bar"
     outlined={reportOnly}
   />
-  <table class="data-inline outcome-table" id="html-cache-store-table" data-testid="html-cache-store-table">
+  <table class="data-inline outcome-table wrap-table" id="html-cache-store-table" data-testid="html-cache-store-table">
     <caption class="visually-hidden">{formatCount(store.base)} pages fetched from the origin</caption>
     <thead><tr><th scope="col">{o.part}</th><th scope="col" class="num">{o.count}</th><th scope="col" class="num">{o.share}</th></tr></thead>
     <tbody>
@@ -543,7 +546,7 @@
       </p>
     {/if}
     {#if view.state !== "off"}
-      <p class="note" data-testid="html-cache-requirements">{page.requirements}</p>
+      {#if servesFromStore(view.mode)}<p class="note" data-testid="html-cache-requirements">{page.requirements}</p>{/if}
       <!-- A tripped breaker stays at the top: nothing below is served while it holds. -->
       {@render breakerSection()}
       {@render gapsSection()}
@@ -587,8 +590,7 @@
       {/if}
       {#if servedSplit}
         <p class="note" data-testid="html-cache-served">
-          {text.served}: {formatCount(view.servedHtml)}{#if servedSplitAgrees(view)}
-            ({text.classC1} {formatCount(view.servedHtmlC1)}; {text.classC3} {formatCount(view.servedHtmlC3)}; {text.classPreference} {formatCount(view.servedHtmlMarkdownPreference)}; {text.classUnclassed} {formatCount(view.servedHtmlUnclassed)}){/if}.
+          {text.servedByClassLine}: {text.classC1} {formatCount(view.servedHtmlC1)}; {text.classC3} {formatCount(view.servedHtmlC3)}; {text.classPreference} {formatCount(view.servedHtmlMarkdownPreference)}; {text.classUnclassed} {formatCount(view.servedHtmlUnclassed)}.
         </p>
       {/if}
       {#if view.markdownServedBr + view.markdownServedGzip + view.markdownServedIdentity > 0}
@@ -606,7 +608,7 @@
     {#if view.state === "reporting" && view.settings}
       <section class="daemon-section" aria-labelledby="html-cache-settings-heading">
         <h2 class="section-title" id="html-cache-settings-heading" data-testid="html-cache-settings-title">{page.settingsHeading}</h2>
-        <table class="data-inline" data-testid="html-cache-settings" aria-labelledby="html-cache-settings-heading">
+        <table class="data-inline settings-table" data-testid="html-cache-settings" aria-labelledby="html-cache-settings-heading">
           <tbody>
             {#each settingRows(view.settings, view.mode) as row (row.label)}
               <tr><th scope="row">{row.label}</th><td>{#if row.code}<code>{row.value}</code>{:else}{row.value}{/if}</td></tr>
@@ -622,14 +624,17 @@
     {#if counters.length > 0}
       <details class="raw" data-testid="html-cache-all-counters">
         <summary>{page.allCounters}</summary>
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div class="table-frame" role="region" aria-label={page.allCounters} tabindex="0">
         <table class="data">
           <thead><tr><th scope="col">{page.counter}</th><th scope="col" class="num">{page.value}</th><th scope="col">{page.meaning}</th></tr></thead>
           <tbody>
             {#each counters as row (row.name)}
-              <tr><td><code>{row.name}</code></td><td class="num">{formatCount(row.value)}</td><td>{row.meaning}</td></tr>
+              <tr><td><code>{row.name}</code></td><td class={row.kind === "count" ? "num" : "num time"}>{counterValueText(row)}</td><td>{row.meaning}</td></tr>
             {/each}
           </tbody>
         </table>
+        </div>
       </details>
     {/if}
   </div>
@@ -673,6 +678,18 @@
     display: block;
     font-size: var(--ps-font-size-xs);
     color: var(--ps-text-secondary);
+  }
+  /* The settings' values are sentences and lists: they wrap on a narrow
+     screen instead of widening the page. */
+  .settings-table td,
+  .settings-table th,
+  .wrap-table th,
+  .wrap-table td {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .time {
+    white-space: nowrap;
   }
   .split-swatch {
     display: inline-block;
