@@ -75,6 +75,7 @@ export function axisX(us: number, axis: LogAxis): number {
 export interface LogBin {
   startUs: number;
   limitUs: number;
+  /** Samples drawn in the bin; a fraction where logBins spread a wide bucket. */
   count: number;
   /** count over the fullest bin of the same distribution: 0..1 (each strip its own height). */
   density: number;
@@ -97,8 +98,21 @@ export interface LogBins {
  * bin); a bucket from 0 is placed at half its limit and the open top bucket
  * at its start. Samples off either end are drawn in the end bin and counted
  * in clampedLow / clampedHigh.
+ *
+ * With `options.spread`, a bucket wider than a bin (the one-unit buckets
+ * below 10, a whole-millisecond bucket, an older server's wide buckets) is
+ * spread over the bins it covers on the axis instead, in proportion to its
+ * log width in each, so it is drawn as one block rather than a spike; its
+ * bins' counts are then fractions (still summing to n), for drawing only.
+ * With `options.zeroFloorUs`, a bucket from 0 starts there on the axis
+ * (a whole-millisecond histogram's 0 to 1 ms bucket from 100 µs).
  */
-export function logBins(buckets: readonly UnitBucket[], unit: HistogramUnit, axis: LogAxis): LogBins {
+export interface LogBinOptions {
+  spread?: boolean;
+  zeroFloorUs?: number;
+}
+
+export function logBins(buckets: readonly UnitBucket[], unit: HistogramUnit, axis: LogAxis, options: LogBinOptions = {}): LogBins {
   const decades = Math.log10(axis.maxUs / axis.minUs);
   const count = Math.max(1, Math.round(decades * axis.binsPerDecade));
   const edge = (i: number) => axis.minUs * 10 ** ((i * decades) / count);
@@ -109,8 +123,25 @@ export function logBins(buckets: readonly UnitBucket[], unit: HistogramUnit, axi
   for (const b of buckets) {
     if (!(b.count > 0)) continue;
     n += b.count;
-    const start = toMicros(b.start, unit);
+    let start = toMicros(b.start, unit);
     const limit = toMicros(b.limit, unit);
+    const floor = options.zeroFloorUs;
+    if (floor !== undefined && Number.isFinite(limit) && !(start > 0) && limit > floor) start = floor;
+    if (options.spread && start > 0 && Number.isFinite(limit) && limit > start) {
+      const mid = Math.sqrt(start * limit);
+      const lo = Math.max(start, axis.minUs);
+      const hi = Math.min(limit, axis.maxUs);
+      if (mid >= axis.minUs && mid < axis.maxUs && hi > lo && Math.log10(limit / start) * axis.binsPerDecade > 1) {
+        const first = Math.min(count - 1, Math.floor(axisX(lo, axis) * count));
+        const last = Math.min(count - 1, Math.max(first, Math.ceil(axisX(hi, axis) * count) - 1));
+        const span = Math.log10(hi / lo);
+        for (let i = first; i <= last; i++) {
+          const part = Math.log10(Math.min(hi, edge(i + 1)) / Math.max(lo, edge(i)));
+          if (part > 0) counts[i] += (b.count * part) / span;
+        }
+        continue;
+      }
+    }
     let at: number;
     if (!Number.isFinite(start)) at = -Infinity;
     else if (!Number.isFinite(limit)) at = start;

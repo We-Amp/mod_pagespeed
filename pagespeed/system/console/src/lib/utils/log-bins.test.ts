@@ -83,6 +83,33 @@ describe("logBins", () => {
     }
   });
 
+  it("spreads a bucket wider than a bin over the bins it covers, when asked", () => {
+    const axis = { minUs: 1, maxUs: 10_000_000, binsPerDecade: 10, gridUs: [10, 100, 1_000] };
+    // One whole-millisecond bucket, 1 to 2 ms: about three bins wide.
+    const spread = logBins([{ start: 1, limit: 2, count: 30 }], "ms", axis, { spread: true });
+    const drawn = spread.bins.filter((b) => b.count > 0);
+    expect(drawn.length).toBe(4);
+    expect(drawn[0].startUs).toBeCloseTo(1_000, 6);
+    expect(drawn[drawn.length - 1].limitUs).toBeGreaterThanOrEqual(2_000);
+    expect(spread.bins.reduce((s, b) => s + b.count, 0)).toBeCloseTo(30, 9);
+    expect(spread.n).toBe(30);
+    // Without the option it stays one spike at its middle.
+    expect(logBins([{ start: 1, limit: 2, count: 30 }], "ms", axis).bins.filter((b) => b.count > 0)).toHaveLength(1);
+    // A bucket narrower than a bin is not split, even when asked.
+    expect(logBins([two(5_600, 9)], "us", axis, { spread: true }).bins.filter((b) => b.count > 0)).toHaveLength(1);
+  });
+
+  it("starts a bucket from 0 at the floor it is given: nothing left of it", () => {
+    const axis = { minUs: 1, maxUs: 10_000_000, binsPerDecade: 10, gridUs: [10, 100, 1_000] };
+    const r = logBins([{ start: 0, limit: 1, count: 50 }, { start: 4, limit: 5, count: 10 }], "ms", axis, { spread: true, zeroFloorUs: 100 });
+    const drawn = r.bins.filter((b) => b.count > 0);
+    expect(drawn[0].startUs).toBeCloseTo(100, 6);
+    expect(r.bins.filter((b) => b.limitUs <= 100 + 1e-9).every((b) => b.count === 0)).toBe(true);
+    // The 0 to 1 ms bucket is one block over the ten bins from 100 µs to 1 ms, each a tenth of it.
+    expect(drawn.filter((b) => b.limitUs <= 1_000 + 1e-6).map((b) => +b.count.toFixed(6))).toEqual(new Array(10).fill(5));
+    expect(r.clampedLow).toBe(0);
+  });
+
   it("has nothing to draw without samples", () => {
     const r = logBins([], "us", LATENCY_AXIS);
     expect(r.n).toBe(0);

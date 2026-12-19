@@ -10,7 +10,8 @@
   // p99, each shown only with enough samples above it. Every strip of every
   // panel that uses the same axis puts one time at one x. A strip is one
   // image with a label; its bins are hover targets, not tab stops; the page
-  // puts a table with the same figures next to it (`describedby`).
+  // puts a table with the same figures next to it (`describedby`). A compact
+  // strip sits in a table row whose cells carry its name and figures.
   import { formatCount, formatCountOf } from "$lib/utils/format";
   import { formatMicros, formatPercentile, percentileFromBuckets } from "$lib/utils/html-cache-latency";
   import {
@@ -22,6 +23,7 @@
     toMicros,
     type DistributionStrip,
     type LogAxis,
+    type LogBinOptions,
   } from "$lib/utils/log-bins";
 
   let {
@@ -32,6 +34,13 @@
     testid,
     heading,
     axisLabels = true,
+    noun = ["page", "pages"],
+    compact = false,
+    height = 40,
+    valueFormat = formatPercentile,
+    tickFormat = tickLabel,
+    rangeFormat = formatMicros,
+    binOptions = {},
   }: {
     strips: readonly DistributionStrip[];
     /** One axis for every strip of a card. */
@@ -45,6 +54,20 @@
     heading?: string;
     /** The tick labels under the last strip (wide screens; a phone prints the first and last under each strip). */
     axisLabels?: boolean;
+    /** What a sample is, one and many ("page", "pages"). */
+    noun?: readonly [string, string];
+    /** A strip inside a table row: no name or count above it and no values beside the marks (the row's cells carry them). */
+    compact?: boolean;
+    /** The strip's height in px. */
+    height?: number;
+    /** A value on the axis (a mark, a bin's range) in words; the default reads microseconds ("5.6 ms"). */
+    valueFormat?: (v: number) => string;
+    /** A tick or an axis end in words ("10 ms"). */
+    tickFormat?: (v: number) => string;
+    /** A bin's ends in its hover text ("1.00 ms"). */
+    rangeFormat?: (v: number) => string;
+    /** How buckets become bins (logBins). */
+    binOptions?: LogBinOptions;
   } = $props();
 
   const W = 1000;
@@ -65,7 +88,7 @@
   }
 
   function view(strip: DistributionStrip) {
-    const { bins, clampedLow, clampedHigh, n } = logBins(strip.histogram.buckets, strip.unit, axis);
+    const { bins, clampedLow, clampedHigh, n } = logBins(strip.histogram.buckets, strip.unit, axis, binOptions);
     let d = `M0,${H}`;
     for (const b of bins) {
       const y = (H - (H - TOP) * b.density).toFixed(1);
@@ -79,15 +102,15 @@
       const v = percentileFromBuckets(sample, p);
       if (v === null) continue;
       const us = toMicros(v, strip.unit);
-      shown.push({ p, us, x: axisX(us, axis), text: `p${p} ${formatPercentile(us)}` });
+      shown.push({ p, us, x: axisX(us, axis), text: `p${p} ${valueFormat(us)}` });
     }
     const clamps = [
-      clampedLow > 0 ? `${formatCount(clampedLow)} under ${tickLabel(axis.minUs)}` : null,
-      clampedHigh > 0 ? `${formatCount(clampedHigh)} over ${tickLabel(axis.maxUs)}` : null,
+      clampedLow > 0 ? `${formatCount(clampedLow)} under ${tickFormat(axis.minUs)}` : null,
+      clampedHigh > 0 ? `${formatCount(clampedHigh)} over ${tickFormat(axis.maxUs)}` : null,
     ].filter((c) => c !== null);
     const label = [
-      `${strip.name ?? strip.label}: ${formatCountOf(n, "page", "pages")}`,
-      ...shown.map((m) => `p${m.p} ${formatPercentile(m.us)}`),
+      `${strip.name ?? strip.label}: ${formatCountOf(n, noun[0], noun[1])}`,
+      ...shown.map((m) => m.text),
       ...clamps,
     ].join(", ");
     return { bins, n, d, shown, clamps, label };
@@ -117,48 +140,61 @@
     });
   }
 
+  /** A bin's samples for its hover text: a spread bin holds a share of a bucket, said as about a whole number. */
+  function binCount(c: number): string {
+    if (Number.isInteger(c)) return formatCountOf(c, noun[0], noun[1]);
+    const whole = Math.max(1, Math.round(c));
+    return `about ${formatCountOf(whole, noun[0], noun[1])}`;
+  }
+
   let width = $state(0);
 </script>
 
-<div class="strips" data-testid={testid}>
+<div class="strips" class:compact data-testid={testid}>
   {#if heading}<p class="panel-heading">{heading}</p>{/if}
   {#each strips as strip (strip.key)}
     {@const v = view(strip)}
     <div class="strip" data-strip={strip.key} data-tone={strip.cls ?? "part-neutral"}>
-      <p class="strip-head">
-        <span class="strip-name">{strip.label}</span>
-        <span class="strip-count">{formatCountOf(v.n, "page", "pages")}{#if v.clamps.length > 0}{" "}({v.clamps.join(", ")}){/if}</span>
-      </p>
+      {#if !compact}
+        <p class="strip-head">
+          <span class="strip-name">{strip.label}</span>
+          <span class="strip-count">{formatCountOf(v.n, noun[0], noun[1])}{#if v.clamps.length > 0}{" "}({v.clamps.join(", ")}){/if}</span>
+        </p>
+      {/if}
       {#if v.n === 0}
         <p class="strip-empty">No samples yet.</p>
       {:else}
         <div class="strip-plot" role="img" aria-label={v.label} aria-describedby={describedby} data-chart="strip" bind:clientWidth={width}>
-          <svg viewBox="0 0 {W} {H}" preserveAspectRatio="none" class="strip-svg">
+          <svg viewBox="0 0 {W} {H}" preserveAspectRatio="none" class="strip-svg" style:height="{height}px">
             {#each gridX as g (g.us)}
               <line class="grid" x1={g.x * W} x2={g.x * W} y1="0" y2={H} data-grid={g.us} vector-effect="non-scaling-stroke" />
             {/each}
             <path class="area" d={v.d} vector-effect="non-scaling-stroke" />
             <line class="base" x1="0" x2={W} y1={H - 0.5} y2={H - 0.5} vector-effect="non-scaling-stroke" />
-            {#each v.bins as b, i (i)}
-              {#if b.count > 0}
-                <rect class="bin" x={axisX(b.startUs, axis) * W} width={(axisX(b.limitUs, axis) - axisX(b.startUs, axis)) * W} y="0" height={H}>
-                  <title>{formatMicros(b.startUs)} to {formatMicros(b.limitUs)}: {formatCountOf(b.count, "page", "pages")}</title>
-                </rect>
-              {/if}
-            {/each}
+            {#if !compact}
+              {#each v.bins as b, i (i)}
+                {#if b.count > 0}
+                  <rect class="bin" x={axisX(b.startUs, axis) * W} width={(axisX(b.limitUs, axis) - axisX(b.startUs, axis)) * W} y="0" height={H}>
+                    <title>{rangeFormat(b.startUs)} to {rangeFormat(b.limitUs)}: {binCount(b.count)}</title>
+                  </rect>
+                {/if}
+              {/each}
+            {/if}
             {#each v.shown as m (m.p)}
               <line class="mark" class:dashed={m.p === 99} x1={m.x * W} x2={m.x * W} y1={m.p === 99 ? H * 0.45 : 0} y2={H} data-mark={m.p} vector-effect="non-scaling-stroke" />
             {/each}
           </svg>
-          <div class="mark-labels">
-            {#each place(v.shown, width) as m (m.p)}
-              {#if m.side !== null}
-                <span class="mark-label" class:p99={m.p === 99} class:left={m.side === "left"} style:left="{m.x * 100}%">{m.text}</span>
-              {/if}
-            {/each}
-          </div>
+          {#if !compact}
+            <div class="mark-labels">
+              {#each place(v.shown, width) as m (m.p)}
+                {#if m.side !== null}
+                  <span class="mark-label" class:p99={m.p === 99} class:left={m.side === "left"} style:left="{m.x * 100}%">{m.text}</span>
+                {/if}
+              {/each}
+            </div>
+          {/if}
           <div class="ends" aria-hidden="true">
-            {#each ends as g (g.us)}<span style:left="{g.x * 100}%">{tickLabel(g.us)}</span>{/each}
+            {#each ends as g (g.us)}<span style:left="{g.x * 100}%">{tickFormat(g.us)}</span>{/each}
           </div>
         </div>
       {/if}
@@ -166,7 +202,7 @@
   {/each}
   {#if axisLabels}
     <div class="axis" aria-hidden="true">
-      {#each gridX as g (g.us)}<span style:left="{g.x * 100}%">{tickLabel(g.us)}</span>{/each}
+      {#each gridX as g (g.us)}<span style:left="{g.x * 100}%">{tickFormat(g.us)}</span>{/each}
     </div>
   {/if}
 </div>
