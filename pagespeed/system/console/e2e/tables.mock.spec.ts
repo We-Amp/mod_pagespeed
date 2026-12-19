@@ -31,8 +31,8 @@ test.describe("Tables", () => {
   test("Statistics: the delta column sorts from the keyboard", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/statistics");
-    await page.getByRole("checkbox", { name: "Δ since open" }).check();
-    const delta = page.getByRole("columnheader", { name: "Δ since open" }).first();
+    await page.getByRole("checkbox", { name: "Change since opened" }).check();
+    const delta = page.getByRole("columnheader", { name: "Change since opened" }).first();
     await expect(delta).toHaveAttribute("aria-sort", "none");
     await delta.getByRole("button").focus();
     await page.keyboard.press("Enter");
@@ -50,10 +50,10 @@ test.describe("Tables", () => {
     await expect(page.getByRole("heading", { level: 2, name: "Rewrite cache, shared memory" })).toBeVisible();
   });
 
-  test("Statistics shows descriptions as a second line until the toggle is turned off", async ({ page }) => {
+  test("Statistics shows descriptions in their own column until the toggle is turned off", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/statistics");
-    await expect(page.getByRole("columnheader", { name: "Description" })).toHaveCount(0);
+    await expect(page.getByRole("columnheader", { name: "Description" }).first()).toBeVisible();
     await expect(page.locator(".stat-desc").first()).toBeVisible();
   });
 
@@ -163,7 +163,7 @@ test.describe("A filter's result count", () => {
   const CASES = [
     {
       hash: "#/statistics",
-      box: (page: Page) => page.getByRole("searchbox", { name: "Search statistics" }),
+      box: (page: Page) => page.getByRole("searchbox", { name: "Search counters" }),
       status: "statistics-count-status",
       text: /^\d+ of \d+ counters$/,
       admin: "pagespeed_admin",

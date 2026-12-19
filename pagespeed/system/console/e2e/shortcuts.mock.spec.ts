@@ -103,7 +103,7 @@ test.describe("Keyboard shortcuts", () => {
   test("typing in a search box is not a shortcut", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/statistics");
-    const search = page.getByPlaceholder("Search name or description…");
+    const search = page.getByPlaceholder("Search counters");
     await search.click();
     await page.keyboard.type("gs?r");
     await expect(search).toHaveValue("gs?r");
@@ -114,7 +114,7 @@ test.describe("Keyboard shortcuts", () => {
   test("a checkbox does not take the keys: the shortcuts work from it", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/statistics");
-    const box = page.getByRole("checkbox", { name: "Description column" });
+    const box = page.getByRole("checkbox", { name: "Show descriptions" });
     await box.focus();
     await page.keyboard.press("g");
     await page.keyboard.press("h");
@@ -139,7 +139,7 @@ test.describe("Keyboard shortcuts", () => {
     await page.keyboard.press("r");
     await expect.poll(() => mock.calls("stats_json")).toBeGreaterThanOrEqual(before + 1);
     await page.keyboard.press("/");
-    await expect(page.getByPlaceholder("Search name or description…")).toBeFocused();
+    await expect(page.getByPlaceholder("Search counters")).toBeFocused();
   });
 });
 
@@ -200,7 +200,7 @@ test.describe("Keyboard shortcuts: the off switch", () => {
     await page.keyboard.press("h");
     await expect(page).toHaveURL(/#\/statistics$/);
     await page.keyboard.press("/");
-    await expect(page.getByPlaceholder("Search name or description…")).not.toBeFocused();
+    await expect(page.getByPlaceholder("Search counters")).not.toBeFocused();
 
     await page.reload();
     await expect(page.getByRole("heading", { level: 1, name: "Statistics" })).toBeVisible();

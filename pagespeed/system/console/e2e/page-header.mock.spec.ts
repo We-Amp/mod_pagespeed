@@ -250,7 +250,7 @@ test("the header's rows: title and refresh, then the intro, then the page's cont
 test("the Statistics header stays in view while the page scrolls; other pages scroll it away", async ({ page }) => {
   await mockAdmin(page, "pagespeed_admin", F.allReplies());
   await openConsole(page, "pagespeed_admin", "#/statistics");
-  const search = page.getByRole("searchbox", { name: "Search statistics" });
+  const search = page.getByRole("searchbox", { name: "Search counters" });
   await expect(search).toBeVisible();
   // Make the page long enough to scroll whatever the mock data holds.
   await page.addStyleTag({ content: "main { padding-bottom: 4000px; }" });

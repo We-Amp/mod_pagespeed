@@ -585,11 +585,13 @@ test.describe("grouped tables on a phone", () => {
     await mockAdmin(page, "pagespeed_global_admin", wholeServerReplies());
     await openConsole(page, "pagespeed_global_admin", "#/statistics");
     await pageReady(page);
-    const [name, table] = await page.locator("main details.stat-group table").first().evaluate((t) => [
+    // With descriptions in their own column the table scrolls sideways in its
+    // frame; the names keep most of the width the phone shows.
+    const [name, frame] = await page.locator("main details.stat-group table").first().evaluate((t) => [
       t.querySelector("thead th")!.getBoundingClientRect().width,
-      t.getBoundingClientRect().width,
+      t.closest(".table-frame")!.getBoundingClientRect().width,
     ]);
-    expect(name / table, `name column ${name} of ${table}`).toBeGreaterThanOrEqual(0.6);
+    expect(name / frame, `name column ${name} of ${frame}`).toBeGreaterThanOrEqual(0.6);
   });
 });
 

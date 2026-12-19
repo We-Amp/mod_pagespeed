@@ -56,6 +56,7 @@
   const deltaRequested = router.params.get("delta") === "1";
   if (deltaRequested) saveDeltaColumn(true);
   let showDelta = $state(deltaRequested || loadDeltaColumn());
+  let hideZero = $state(false);
 
   let deltas = $derived.by(() => {
     if (baseline === null || !stats.data?.variables) return null;
@@ -69,7 +70,7 @@
     return map;
   });
 
-  let entries = $derived(buildRows(stats.data?.variables, search, sort, deltas));
+  let entries = $derived(buildRows(stats.data?.variables, search, sort, deltas, hideZero));
   let groups = $derived(groupStatRows(entries));
 
   let totalCount = $derived(
@@ -136,8 +137,8 @@
       <input
         type="search"
         class="search-input field field-search"
-        placeholder="Search name or description…"
-        aria-label="Search statistics"
+        placeholder="Search counters"
+        aria-label="Search counters"
         bind:value={search}
         oninput={() => {
           groupToggled = {};
@@ -150,11 +151,15 @@
       <div class="control-group">
       <label class="toggle field-check">
         <input type="checkbox" checked={showDescriptions} onchange={toggleDescriptions} />
-        Description column
+        Show descriptions
       </label>
       <label class="toggle field-check">
         <input type="checkbox" checked={showDelta} onchange={toggleDeltaColumn} />
-        Δ since open
+        Change since opened
+      </label>
+      <label class="toggle field-check">
+        <input type="checkbox" bind:checked={hideZero} data-testid="statistics-hide-zero" />
+        Hide zero values
       </label>
       </div>
     {/snippet}
@@ -164,7 +169,7 @@
   <ViewSwitch
     label="Statistics views"
     views={[
-      { label: "Table", href: "#/statistics", current: true },
+      { label: "Counters", href: "#/statistics", current: true },
       { label: "Graphs", href: "#/graphs", current: false },
     ]}
   />
@@ -201,19 +206,21 @@
           aria-describedby={familyNote !== null ? `stat-group-note-${group.key}` : undefined}
           tabindex="0"
         >
-          <table class="data data-dense stat-table">
+          <table class="data data-dense stat-table" class:stat-table-described={showDescriptions}>
             <colgroup>
               <col />
               <col class="value-col" />
               {#if showDelta}<col class="value-col" />{/if}
+              {#if showDescriptions}<col class="desc-col" />{/if}
             </colgroup>
             <thead>
               <tr>
                 <SortableHeader label="Name" active={sort.key === "name"} ascending={sort.asc} onsort={() => toggleSort("name")} />
                 <SortableHeader label="Value" align="right" active={sort.key === "value"} ascending={sort.asc} onsort={() => toggleSort("value")} />
                 {#if showDelta}
-                  <SortableHeader label="Δ since open" align="right" active={sort.key === "delta"} ascending={sort.asc} onsort={() => toggleSort("delta")} />
+                  <SortableHeader label="Change since opened" align="right" active={sort.key === "delta"} ascending={sort.asc} onsort={() => toggleSort("delta")} />
                 {/if}
+                {#if showDescriptions}<th scope="col" class="desc-head">Description</th>{/if}
               </tr>
             </thead>
             <tbody>
@@ -221,9 +228,6 @@
                 <tr>
                   <th scope="row" class="name-cell" title={entry.description}>
                     {#each nameSegments(entry.name) as part, i (i)}{part}<wbr />{/each}
-                    <!-- The row header's name is the counter's name alone (a screen reader
-                         repeats it on every cell); the title carries the description. -->
-                    {#if showDescriptions}<div class="stat-desc" aria-hidden="true">{entry.description}</div>{/if}
                   </th>
                   <td class="value-cell num">{formatCount(entry.value)}</td>
                   {#if showDelta}
@@ -231,16 +235,17 @@
                       {entry.delta === null ? "—" : `${entry.delta > 0 ? "+" : ""}${formatCount(entry.delta)}`}
                     </td>
                   {/if}
+                  {#if showDescriptions}<td class="stat-desc">{entry.description}</td>{/if}
                 </tr>
               {:else}
-                <tr><td colspan={showDelta ? 3 : 2} class="empty">No matching counters found.</td></tr>
+                <tr><td colspan={2 + (showDelta ? 1 : 0) + (showDescriptions ? 1 : 0)} class="empty">No counter matches.</td></tr>
               {/each}
             </tbody>
           </table>
         </div>
       </details>
     {:else}
-      <p class="empty">No matching counters found.</p>
+      <p class="empty">No counter matches.</p>
     {/each}
     </div>
   {/if}
@@ -284,6 +289,11 @@
     .value-col {
       width: var(--ps-value-column-width-narrow);
     }
+    /* With descriptions, a phone's table is wider than the screen and scrolls
+       sideways in its frame, so the names keep their room. */
+    .stat-table-described {
+      min-width: 44rem;
+    }
   }
 
   .stat-group {
@@ -310,8 +320,13 @@
   }
 
   /* A sentence, not an identifier: the text face, not the name's mono. */
+  /* Name | Value | Description: the sentence gets the room left of the figures. */
+  .desc-col {
+    width: 45%;
+  }
+
   .stat-desc {
-    margin-top: 2px;
+    text-align: left;
     font-family: var(--ps-font-family);
     font-size: var(--ps-font-size-xs);
     color: var(--ps-text-secondary);

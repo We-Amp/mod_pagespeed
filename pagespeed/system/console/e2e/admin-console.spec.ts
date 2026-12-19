@@ -76,7 +76,7 @@ test.describe("Statistics page", () => {
     const rows = page.locator("main tbody tr");
     await expect(rows.first()).toBeVisible({ timeout: 10000 });
     const before = await rows.count();
-    await page.getByRole("searchbox", { name: "Search statistics" }).fill("cache_hits");
+    await page.getByRole("searchbox", { name: "Search counters" }).fill("cache_hits");
     await expect(async () => {
       const after = await rows.count();
       expect(after).toBeGreaterThan(0);

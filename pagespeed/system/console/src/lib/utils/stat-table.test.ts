@@ -364,3 +364,12 @@ describe("whole-server families on a per-host console", () => {
     expect(wholeServerFamilyNote("external")).toBe("Shared by every host on this server: these counters are not this host's alone.");
   });
 });
+
+describe("hide zero values", () => {
+  it("leaves out every counter at 0, and keeps the rest", () => {
+    const vars = { a_count: 0, b_count: 3, c_count: -1 };
+    const sort = { key: "name" as const, asc: true };
+    expect(buildRows(vars, "", sort, null, true).map((r) => r.name)).toEqual(["b_count", "c_count"]);
+    expect(buildRows(vars, "", sort, null).map((r) => r.name)).toEqual(["a_count", "b_count", "c_count"]);
+  });
+});

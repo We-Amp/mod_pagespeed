@@ -16,7 +16,7 @@ async function navigateToStats(page: Page) {
   await expect(page.locator(ROWS).first()).toBeVisible({ timeout: 10000 });
 }
 
-const search = (page: Page) => page.getByRole("searchbox", { name: "Search statistics" });
+const search = (page: Page) => page.getByRole("searchbox", { name: "Search counters" });
 
 test.describe("Statistics page - detailed checks", () => {
   test("table structure", async ({ page }) => {
@@ -77,7 +77,7 @@ test.describe("Statistics page - detailed checks", () => {
   test("search with no results shows an empty message", async ({ page }) => {
     await navigateToStats(page);
     await search(page).fill("zzzznonexistent_stat_name_xyzzy");
-    await expect(page.getByText("No matching counters found.")).toBeVisible();
+    await expect(page.getByText("No counter matches.")).toBeVisible();
     await expect(page.locator(ROWS)).toHaveCount(0);
   });
 

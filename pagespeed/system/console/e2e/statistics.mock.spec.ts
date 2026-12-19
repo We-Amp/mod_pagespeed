@@ -71,9 +71,9 @@ test("the delta column is opt-in and shows movement since the page opened", asyn
     stats_json: (call) => (call === 0 ? F.STATS_VHOST : secondReply),
   });
   await openConsole(page, "pagespeed_admin", "#/statistics");
-  await expect(page.getByRole("columnheader", { name: "Δ since open" })).toHaveCount(0);
-  await page.getByRole("checkbox", { name: "Δ since open" }).check();
-  await expect(page.getByRole("columnheader", { name: "Δ since open" }).first()).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "Change since opened" })).toHaveCount(0);
+  await page.getByRole("checkbox", { name: "Change since opened" }).check();
+  await expect(page.getByRole("columnheader", { name: "Change since opened" }).first()).toBeVisible();
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   const rewriting = page.locator(".stat-group", { hasText: "Page rewriting" });
   await expect(rewriting.locator("tr", { hasText: "num_flushes" })).toContainText("+25");
@@ -83,13 +83,13 @@ test("the delta column is opt-in and shows movement since the page opened", asyn
   await expect(page.locator(".delta-neg").first()).toBeVisible();
 });
 
-test("descriptions render as a second line in the name cell, only while the toggle is on", async ({ page }) => {
+test("descriptions render in their own column after the value, only while the toggle is on", async ({ page }) => {
   await mockAdmin(page, "pagespeed_admin", F.allReplies());
   await openConsole(page, "pagespeed_admin", "#/statistics");
-  await expect(page.getByRole("columnheader", { name: "Description" })).toHaveCount(0);
-  await expect(page.locator("tr", { hasText: "num_flushes" }).locator(".stat-desc")).toBeVisible();
-  await page.getByRole("checkbox", { name: "Description column" }).uncheck();
+  await expect(page.locator("tr", { hasText: "num_flushes" }).locator("td.stat-desc")).toBeVisible();
+  await page.getByRole("checkbox", { name: "Show descriptions" }).uncheck();
   await expect(page.locator(".stat-desc")).toHaveCount(0);
+  await expect(page.getByRole("columnheader", { name: "Description" })).toHaveCount(0);
 });
 
 test("the old Console page lands on Statistics with the Δ column on", async ({ page }) => {
@@ -97,8 +97,8 @@ test("the old Console page lands on Statistics with the Δ column on", async ({ 
   await openConsole(page, "pagespeed_admin", "#/console");
   await expect(page).toHaveURL(/#\/statistics\?delta=1$/);
   await expect(page.getByRole("heading", { level: 1, name: "Statistics" })).toBeVisible();
-  await expect(page.getByRole("checkbox", { name: "Δ since open" })).toBeChecked();
-  await expect(page.getByRole("button", { name: "Δ since open" }).first()).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: "Change since opened" })).toBeChecked();
+  await expect(page.getByRole("button", { name: "Change since opened" }).first()).toBeVisible();
 });
 
 test("a long counter list starts collapsed except page rewriting; a search opens the matches", async ({ page }) => {
@@ -118,7 +118,7 @@ test("a long counter list starts collapsed except page rewriting; a search opens
   await expect(css).toHaveJSProperty("open", true);
   await css.locator("summary").click();
   await expect(css).toHaveJSProperty("open", false);
-  await page.getByRole("searchbox", { name: "Search statistics" }).fill("javascript");
+  await page.getByRole("searchbox", { name: "Search counters" }).fill("javascript");
   await expect(page.locator(".stat-group", { hasText: "JavaScript" })).toHaveJSProperty("open", true);
 });
 
@@ -130,7 +130,7 @@ test("a new search opens a group the reader had closed", async ({ page }) => {
   const rewriting = page.locator(".stat-group", { hasText: "Page rewriting" });
   await rewriting.locator("summary").click();
   await expect(rewriting).toHaveJSProperty("open", false);
-  await page.getByRole("searchbox", { name: "Search statistics" }).fill("flushes");
+  await page.getByRole("searchbox", { name: "Search counters" }).fill("flushes");
   await expect(rewriting).toHaveJSProperty("open", true);
 });
 
@@ -144,7 +144,7 @@ test("a per-host console marks the shared cache families as whole-server, and sa
     },
   });
   await openConsole(page, "pagespeed_admin", "#/statistics");
-  await page.getByLabel("Search statistics").fill("cache_");
+  await page.getByLabel("Search counters").fill("cache_");
   await expect(page.getByTestId("stat-group-whole-server-cyclone")).toContainText("not this host's alone");
   await expect(page.getByTestId("stat-group-whole-server-file")).toContainText("not this host's alone");
   await expect(page.getByTestId("stat-group-whole-server-shm")).toContainText("shows zeros here");
@@ -157,6 +157,19 @@ test("a per-host console marks the shared cache families as whole-server, and sa
 test("the whole-server console shows no whole-server notes on its cache families", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", { config: F.CONFIG_GLOBAL, stats_json: F.STATS_GLOBAL });
   await openConsole(page, "pagespeed_global_admin", "#/statistics");
-  await page.getByLabel("Search statistics").fill("cache_");
+  await page.getByLabel("Search counters").fill("cache_");
   await expect(page.locator("[data-testid^=stat-group-whole-server-]")).toHaveCount(0);
+});
+
+test("counters read Name | Value | Description, and zero values can be hidden", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", F.allReplies());
+  await openConsole(page, "pagespeed_admin", "#/statistics");
+  const table = page.locator("table.stat-table").first();
+  await expect(table.getByRole("columnheader")).toHaveText([/Name/, /Value/, "Description"]);
+  const rows = page.locator("table.stat-table tbody tr");
+  const before = await rows.count();
+  await page.getByTestId("statistics-hide-zero").check();
+  await expect.poll(() => rows.count()).toBeLessThan(before);
+  for (const cell of await page.locator("table.stat-table .value-cell").allTextContents()) expect(cell.trim()).not.toBe("0");
+  await expect(page.getByRole("navigation", { name: "Statistics views" }).getByRole("link", { name: "Counters" })).toBeVisible();
 });

@@ -189,7 +189,7 @@ test.describe("Console shell", () => {
     await expect(page.getByTestId("nav-html-cache")).toHaveCount(0);
     // The views still switch, as a cross-link between the two pages.
     const views = page.getByRole("navigation", { name: "Statistics views" });
-    await views.getByRole("link", { name: "Table" }).click();
+    await views.getByRole("link", { name: "Counters" }).click();
     await expect(page).toHaveURL(/#\/statistics$/);
     await expect(page.getByRole("heading", { level: 1, name: "Statistics" })).toBeVisible();
     await views.getByRole("link", { name: "Graphs" }).click();
@@ -266,7 +266,7 @@ test.describe("Console shell", () => {
     await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/statistics");
     await ready(page);
-    const search = page.getByPlaceholder("Search name or description…");
+    const search = page.getByPlaceholder("Search counters");
     await tabTo(page, search);
     await expectVisibleFocus(search);
     // Statistics renders one table per family, so the "Name" sort button

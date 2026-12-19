@@ -473,7 +473,7 @@
   <ViewSwitch
     label="Statistics views"
     views={[
-      { label: "Table", href: "#/statistics", current: false },
+      { label: "Counters", href: "#/statistics", current: false },
       { label: "Graphs", href: "#/graphs", current: true },
     ]}
   />

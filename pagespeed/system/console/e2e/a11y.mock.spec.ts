@@ -285,7 +285,7 @@ for (const scheme of ["light", "dark"] as const) {
       });
       await openConsole(page, "pagespeed_admin", "#/statistics");
       await ready(page);
-      await page.getByRole("checkbox", { name: "Δ since open" }).check();
+      await page.getByRole("checkbox", { name: "Change since opened" }).check();
       await page.getByRole("button", { name: "Refresh", exact: true }).click();
       await expect.poll(() => mock.calls("stats_json")).toBeGreaterThanOrEqual(2);
       await expect(page.locator(".delta-pos").first()).toBeVisible();

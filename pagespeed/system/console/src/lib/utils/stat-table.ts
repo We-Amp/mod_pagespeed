@@ -157,6 +157,7 @@ export function buildRows(
   search: string,
   sort: SortState,
   deltas?: Map<string, number> | null,
+  hideZero = false,
 ): StatRow[] {
   if (!variables) return [];
 
@@ -168,6 +169,9 @@ export function buildRows(
     description: describeStat(name),
     delta: deltas?.get(name) ?? null,
   }));
+
+  // "Hide zero values": a counter at 0 is left out of every group.
+  if (hideZero) rows = rows.filter((row) => row.value !== 0);
 
   const query = search.trim().toLowerCase();
   if (query) {
@@ -245,7 +249,7 @@ function defaultStorage(): Storage | null {
 export const DELTA_COLUMN_STORAGE_KEY = "pagespeed.statistics.deltaColumn";
 
 /**
- * Whether the "Δ since open" column is shown. Off by default: it answers a
+ * Whether the "Change since opened" column is shown. Off by default: it answers a
  * question ("what moved?") rather than presenting the data itself.
  */
 export function loadDeltaColumn(
