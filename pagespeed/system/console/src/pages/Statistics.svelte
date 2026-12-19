@@ -60,10 +60,13 @@
   let hideZero = $state(false);
   // On a phone the description sits under the counter's name, so the name
   // and its value both fit the screen; a wider window gives it its own column.
+  // With the change column on, a phone has no room for it: the name's title
+  // still carries it.
   const PHONE_MAX_WIDTH = 640;
   let innerWidth = $state(window.innerWidth);
-  let descriptionsInline = $derived(showDescriptions && innerWidth <= PHONE_MAX_WIDTH);
-  let descriptionColumn = $derived(showDescriptions && !descriptionsInline);
+  let phone = $derived(innerWidth <= PHONE_MAX_WIDTH);
+  let descriptionsInline = $derived(showDescriptions && phone && !showDelta);
+  let descriptionColumn = $derived(showDescriptions && !phone);
 
   let deltas = $derived.by(() => {
     if (baseline === null || !stats.data?.variables) return null;
@@ -298,15 +301,15 @@
     width: var(--ps-value-column-width);
   }
 
-  /* A phone keeps the room for the names; a value still fits in full. With
-     the change column shown too, both value columns narrow further, so the
-     name keeps a readable width. */
+  /* A phone keeps the room for the names; a value still fits in full. */
   @media (max-width: 640px) {
     .value-col {
       width: var(--ps-value-column-width-narrow);
     }
-    .stat-table-delta .value-col {
-      width: var(--ps-value-column-width-compact);
+    /* With the change column on, the name keeps at least 100 px; on the
+       narrowest phones the table scrolls sideways in its frame instead. */
+    .stat-table-delta {
+      min-width: calc(6.25rem + 2 * var(--ps-value-column-width-narrow));
     }
     /* "Change since opened" is wider than its column there: it wraps rather than being cut off. */
     .stat-table-delta :global(thead th) {

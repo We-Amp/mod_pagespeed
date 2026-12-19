@@ -601,27 +601,60 @@ test.describe("grouped tables on a phone", () => {
     expect(m.desc).not.toBe("");
   });
 
-  test("with the change column on, the name keeps a readable width and every figure fits its cell", async ({ page }) => {
-    await page.setViewportSize({ width: 390, height: 844 });
-    await mockAdmin(page, "pagespeed_global_admin", wholeServerReplies());
-    await openConsole(page, "pagespeed_global_admin", "#/statistics");
-    await pageReady(page);
-    await page.getByRole("checkbox", { name: "Change since opened" }).check();
-    const table = page.locator("main details.stat-group table").first();
-    await expect(table.locator("tbody td.delta-cell").first()).toBeVisible();
-    const m = await table.evaluate((t) => ({
-      name: t.querySelector("thead th")!.getBoundingClientRect().width,
-      table: t.getBoundingClientRect().width,
-      frame: t.closest(".table-frame")!.getBoundingClientRect().width,
-      clipped: [...t.querySelectorAll("tbody td.value-cell")].filter((c) => c.scrollWidth > c.clientWidth).length,
-      heads: [...t.querySelectorAll("thead th")].filter((c) => c.scrollWidth > c.clientWidth).map((c) => c.textContent?.trim()),
-    }));
-    expect(m.name, `name column ${m.name} of ${m.table}`).toBeGreaterThanOrEqual(130);
-    expect(m.table, `table ${m.table} wider than its frame ${m.frame}`).toBeLessThanOrEqual(m.frame + 1);
-    expect(m.clipped).toBe(0);
-    // A column header wraps instead of being cut off.
-    expect(m.heads).toEqual([]);
-  });
+  // A busy server's byte counter, and a large change since the page opened.
+  const BIG_VALUE = 1_234_567_890;
+  const BIG_CHANGE = 123_456_789;
+  for (const width of [390, 320]) {
+    test(`with the change column on at ${width}, large figures do not overlap and the name keeps its width`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 844 });
+      const big = (add: number) => {
+        const variables: Record<string, number> = {};
+        for (const name of Object.keys((F.STATS_GLOBAL.body as { variables: Record<string, number> }).variables)) variables[name] = BIG_VALUE + add;
+        return F.ok({ variables, maxlength: 60, timestamp_ms: 1_790_000_000_000 });
+      };
+      await mockAdmin(page, "pagespeed_global_admin", {
+        ...wholeServerReplies(),
+        stats_json: (call) => (call === 0 ? big(0) : big(BIG_CHANGE)),
+      });
+      await openConsole(page, "pagespeed_global_admin", "#/statistics");
+      await pageReady(page);
+      await page.getByRole("checkbox", { name: "Change since opened" }).check();
+      await page.getByRole("button", { name: "Refresh", exact: true }).click();
+      const table = page.locator("main details.stat-group table").first();
+      await expect(table.locator("tbody td.delta-cell").first()).toHaveText("+123,456,789");
+      const m = await table.evaluate((t) => {
+        const textBox = (el: Element) => {
+          const r = document.createRange();
+          r.selectNodeContents(el);
+          return r.getBoundingClientRect();
+        };
+        const row = t.querySelector("tbody tr")!;
+        const value = textBox(row.querySelector("td.value-cell:not(.delta-cell)")!);
+        const change = textBox(row.querySelector("td.delta-cell")!);
+        const name = row.querySelector("th")!.getBoundingClientRect();
+        return {
+          name: t.querySelector("thead th")!.getBoundingClientRect().width,
+          nameRight: name.right,
+          valueLeft: value.left,
+          valueRight: value.right,
+          changeLeft: change.left,
+          changeRight: change.right,
+          tableRight: t.getBoundingClientRect().right,
+          inline: t.querySelectorAll(".stat-desc-inline").length,
+          heads: [...t.querySelectorAll("thead th")].filter((c) => c.scrollWidth > c.clientWidth).map((c) => c.textContent?.trim()),
+        };
+      });
+      expect(m.valueLeft, "value over the name").toBeGreaterThanOrEqual(m.nameRight);
+      expect(m.valueRight, "value over the change").toBeLessThanOrEqual(m.changeLeft);
+      expect(m.changeRight, "change past the table").toBeLessThanOrEqual(m.tableRight);
+      expect(m.name, `name column at ${width}`).toBeGreaterThanOrEqual(100);
+      // No room for the description under the name: the row header's title carries it.
+      expect(m.inline).toBe(0);
+      expect(await table.locator("tbody th.name-cell").first().getAttribute("title")).not.toBe("");
+      // A column header wraps instead of being cut off.
+      expect(m.heads).toEqual([]);
+    });
+  }
 });
 
 test.describe("the sidebar's rows", () => {
