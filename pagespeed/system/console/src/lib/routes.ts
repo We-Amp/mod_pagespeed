@@ -88,7 +88,7 @@ export const routes: Route[] = [
   },
   {
     path: "#/urls/detail",
-    label: "URL Detail",
+    label: "URL detail",
     icon: "link",
     group: "overview",
     hidden: true,

@@ -54,22 +54,26 @@
   import { knownPerVhostScope } from "$lib/utils/config-scope";
   import { MIN_OPTIMIZER_VERSION, optimizerFloor } from "$lib/utils/overview";
   import { computeUrlStatus } from "$lib/utils/url-status";
-  import { findMatchingOriginal, formatSavingsPercent } from "$lib/utils/quality";
+  import { findMatchingOriginal } from "$lib/utils/quality";
   import { createLimiter, PREVIEW_CONCURRENCY } from "$lib/utils/image-queue";
   import type { DiffMode } from "$lib/utils/image-diff";
   import { detailHref, displayUrl, globalConsoleHref, isFromIndex, parseDetailKey } from "$lib/utils/urls-api";
   import {
+    cacheHolds,
     cooldownFor,
     cooldownText,
+    smallerText,
     lookupIsFinal,
     logsHrefFor,
     moduleLookup,
     urlReasons,
     urlVerdict,
+    visualQualityText,
     wayBack,
     wholeServerLine,
   } from "$lib/utils/url-inspect";
   import type { CacheEntryResponse } from "$lib/api/types";
+  import type { RecordAccess } from "$lib/utils/url-inspect";
   import { resolveSite, stashUrlBack, takeUrlBack, withSite } from "$lib/utils/site-resolve";
   import {
     DEFAULT_VARIANT_SORT,
@@ -226,6 +230,9 @@
     healthData !== null && optimizerFloor(healthData.version) === "below",
   );
   let rows = $derived(sortVariantRows(toVariantRows(altData), sort));
+  // The variants table holds variants only; the bookkeeping records sit under "Internal records".
+  let variantRows = $derived(rows.filter((r) => !r.isSentinel));
+  let internalRows = $derived(rows.filter((r) => r.isSentinel));
   let previews = $derived(rows.filter(previewable));
 
   // The variant whose before/after diff is open (one at a time).
@@ -275,21 +282,27 @@
     altData !== null || (altError !== null && !perVhost && !noOptimizer && !isUnavailable(altError)),
   );
   let wholeServer = $derived(wholeServerLine(noOptimizer));
-  let notInIndex = $derived(errorCode(altError) === "no_record_returned");
+  // An optimizer below the floor cannot answer for the index: its "no record" says nothing.
+  let tooOld = $derived(belowFloor && altError instanceof ApiError && (altError.status === 404 || altError.status === 501));
+  let notInIndex = $derived(!tooOld && errorCode(altError) === "no_record_returned");
+  let access = $derived<RecordAccess>(
+    tooOld
+      ? "unreadable"
+      : altData !== null || notInIndex
+        ? "read"
+        : noOptimizer
+          ? "none"
+          : perVhost
+            ? "not-here"
+            : ["not-answering", "did-not-answer"].includes(optimizerAbsence(altError) ?? "")
+              ? "not-answering"
+              : "unreadable",
+  );
   let verdict = $derived(
     urlVerdict({
       record: altData === null ? null : { rows, status },
       notInIndex,
-      access:
-        altData !== null || notInIndex
-          ? "read"
-          : noOptimizer
-            ? "none"
-            : perVhost
-              ? "not-here"
-              : ["not-answering", "did-not-answer"].includes(optimizerAbsence(altError) ?? "")
-                ? "not-answering"
-                : "unreadable",
+      access,
       cooldown: cooldown ?? listedCooldown,
       lookup,
       listed,
@@ -298,8 +311,22 @@
   );
   // The reasons follow when the verdict leaves the question open.
   let reasonsShown = $derived(verdict.reasons);
+  // What the cache holds, from the record and the module's lookup only.
+  let holds = $derived(
+    cacheHolds({
+      url: shown,
+      rows: altData === null ? null : rows,
+      notInIndex,
+      access,
+      recordError: altError,
+      lookup,
+      lookupError: poll.data?.lookup.status === "rejected" ? poll.data.lookup.reason : null,
+    }),
+  );
   // This URL's page on the whole-server console (null when the admin path is renamed).
   let globalHref = $derived(key === null ? null : openHref(globalConsoleHref(api.basePath, detailHref(key, { fromIndex: listed })), wholeServerReach.state));
+
+  const QUALITY_TITLE = "Visual quality score (SSIMULACRA2), 0 to 100. 70 and up is good.";
 
   function onsort(sortKey: VariantSortState["key"]) {
     sort = nextVariantSortState(sort, sortKey);
@@ -327,7 +354,8 @@
 <div class="page">
   <p class="note"><a href={back.href} data-testid="url-back">Back to {back.label}</a></p>
   <PageHeader
-    title="URL Detail"
+    title={key === null ? "URL detail" : shown}
+    addressTitle={key === null ? undefined : "url-detail-url"}
     updatedAt={updatedAt}
     refresh={
       // Without a URL there is nothing to refresh, so no controls at all.
@@ -350,16 +378,12 @@
   {#if key === null}
     <div class="empty-state" data-testid="url-detail-misuse">
       <p class="empty-title">No URL to inspect</p>
-      <p class="empty-detail">
-        This view needs a cached entry's path, host and scheme. Open it from
-        the <a href="#/urls">URLs page</a> or the Cache page's lookup.
-      </p>
+      <p class="empty-detail">Enter a full URL below, or pick one from <a href="#/urls">URLs</a>.</p>
     </div>
     <InspectUrlForm />
   {:else if poll.loading || siteCheck === "checking"}
     <p class="loading">Looking up this URL…</p>
   {:else if poll.data}
-    <p class="detail-url" data-testid="url-detail-url"><code>{shown}</code></p>
     <!-- The answer first, in words; the evidence follows. -->
     <p
       class="health-strip"
@@ -379,14 +403,23 @@
     {/if}
 
     <div class="answer">
-      <section class="card" data-testid="url-module" aria-labelledby="url-module-heading">
-        <h2 class="card-title" id="url-module-heading">The module's answer</h2>
-        <ul class="facts">
-          <li data-testid="url-module-lookup">{lookup.text}</li>
-          <li data-testid="url-module-log">
-            <a href={logsHrefFor(key, "module")}>Module log entries that name this URL</a>
-          </li>
-        </ul>
+      <section class="card" data-testid="url-cache-holds" aria-labelledby="url-cache-holds-heading">
+        <h2 class="card-title" id="url-cache-holds-heading">What the cache holds for this URL</h2>
+        <dl class="holds">
+          {#each holds as row (row.id)}
+            <div class="holds-row" data-testid="url-holds-{row.id}">
+              <dt>{row.label}</dt>
+              <dd>
+                {#if row.wholeServer && globalHref !== null}<a href={globalHref}>{row.state}</a>{:else}<strong
+                  >{row.state}</strong
+                >{/if}{row.text ? ` ${row.text}` : ""}
+              </dd>
+            </div>
+          {/each}
+        </dl>
+        <p class="note" data-testid="url-module-log">
+          <a href={logsHrefFor(key, "module")}>Module log entries that name this URL</a>
+        </p>
       </section>
 
       {#if reasonsShown}
@@ -419,9 +452,9 @@
 
     {#if altData}
       <details class="raw" data-testid="url-detail-raw">
-        <summary>Raw metadata</summary>
+        <summary>Raw record (JSON)</summary>
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <pre class="raw-pre" role="region" aria-label="Raw metadata" tabindex="0">{JSON.stringify(altData, null, 2)}</pre>
+        <pre class="raw-pre" role="region" aria-label="Raw record (JSON)" tabindex="0">{JSON.stringify(altData, null, 2)}</pre>
       </details>
     {/if}
   {/if}
@@ -467,6 +500,15 @@
     {/if}
 {/snippet}
 
+<!-- A time cell: relative, with the exact time on hover. -->
+{#snippet when(ms: number | null)}
+  {#if ms !== null}
+    <time datetime={formatIsoTitle(ms)} title={formatIsoTitle(ms)}>{formatRelative(ms, Date.now())}</time>
+  {:else}
+    —
+  {/if}
+{/snippet}
+
 <!-- What the optimizer holds for the URL: its variants and their previews. -->
 {#snippet optimizerRecord()}
     <div class="info-grid card">
@@ -476,12 +518,12 @@
       </div>
       <div class="info-item">
         <span class="metric-label">Variants</span>
-        <span class="info-value" data-testid="url-detail-count">{rows.length}</span>
+        <span class="info-value" data-testid="url-detail-count">{variantRows.length}</span>
       </div>
     </div>
 
     <!-- The verdict already says a hold when the hold decided it. -->
-    {#if cooldown && !["Not optimized yet.", "Being optimized now.", "On hold.", "Being rechecked."].includes(verdict.word)}
+    {#if cooldown && !["Being optimized now.", "On hold.", "Being rechecked."].includes(verdict.word)}
       <p class="notice notice-warning cooldown-banner" data-testid="url-detail-cooldown">{cooldownText(cooldown)}</p>
     {/if}
 
@@ -491,39 +533,33 @@
       <table data-testid="variants-table" class="data card-table">
         <thead>
           <tr>
-            <th scope="col" class="num">ID</th>
             <SortableHeader label="Format" active={sort.key === "format"} ascending={sort.asc} onsort={() => onsort("format")} />
             <th scope="col">Viewport</th>
             <th scope="col">Density</th>
-            <th scope="col">Save-data</th>
-            <th scope="col">Encoding</th>
-            <th scope="col">Type</th>
+            <th scope="col">Data saver</th>
+            <th scope="col">Compression</th>
+            <th scope="col">Content type</th>
             <SortableHeader label="Size" active={sort.key === "size"} ascending={sort.asc} onsort={() => onsort("size")} align="right" />
-            <SortableHeader label="Quality" active={sort.key === "quality"} ascending={sort.asc} onsort={() => onsort("quality")} align="right" />
+            <SortableHeader label="Quality" title={QUALITY_TITLE} active={sort.key === "quality"} ascending={sort.asc} onsort={() => onsort("quality")} align="right" />
             <SortableHeader label="Responses" active={sort.key === "hits"} ascending={sort.asc} onsort={() => onsort("hits")} align="right" />
-            <SortableHeader label="Last access" active={sort.key === "lastAccess"} ascending={sort.asc} onsort={() => onsort("lastAccess")} align="right" />
-            <th scope="col" class="num">Cached</th>
+            <SortableHeader label="Last served" active={sort.key === "lastAccess"} ascending={sort.asc} onsort={() => onsort("lastAccess")} align="right" />
+            <th scope="col" class="num">Stored</th>
           </tr>
         </thead>
         <tbody>
-          {#each rows as row (row.rowKey)}
+          {#each variantRows as row (row.rowKey)}
             <tr>
-              <td class="num" data-label="ID">{row.id ?? "—"}</td>
               <td data-label="Format">
-                {#if row.isSentinel}
-                  <span class="sentinel">{sentinelLabel(row.sentinelName)}</span>
-                {:else}
-                  <FormatBadge format={row.format} />
-                  {#if row.contentClass}
-                    <ContentClassBadge contentClass={row.contentClass} />
-                  {/if}
+                <FormatBadge format={row.format} />
+                {#if row.contentClass}
+                  <ContentClassBadge contentClass={row.contentClass} />
                 {/if}
               </td>
               <td data-label="Viewport">{row.viewport || "—"}</td>
               <td data-label="Density">{row.density || "—"}</td>
-              <td data-label="Save-data">{row.saveData ? "yes" : "no"}</td>
-              <td data-label="Encoding">{row.encoding || "—"}</td>
-              <td class="mono" data-label="Type">{row.mimeType}</td>
+              <td data-label="Data saver">{row.saveData ? "yes" : "no"}</td>
+              <td data-label="Compression">{row.encoding === "" || row.encoding === "identity" ? "none" : row.encoding}</td>
+              <td class="mono" data-label="Content type">{row.mimeType}</td>
               <td class="num" data-label="Size">{row.size === null ? "—" : formatBytes(row.size)}</td>
               <td class="num" data-label="Quality">
                 {#if row.quality !== null}
@@ -533,31 +569,42 @@
                 {/if}
               </td>
               <td class="num" data-label="Responses">{formatCount(row.hits)}</td>
-              <td class="num" data-label="Last access">
-                {#if row.lastAccessMs !== null}
-                  <time
-                    datetime={formatIsoTitle(row.lastAccessMs)}
-                    title={formatIsoTitle(row.lastAccessMs)}
-                  >{formatRelative(row.lastAccessMs, Date.now())}</time>
-                {:else}
-                  —
-                {/if}
-              </td>
-              <td class="num" data-label="Cached">
-                {#if row.cachedAtMs !== null}
-                  <time
-                    datetime={formatIsoTitle(row.cachedAtMs)}
-                    title={formatIsoTitle(row.cachedAtMs)}
-                  >{formatRelative(row.cachedAtMs, Date.now())}</time>
-                {:else}
-                  —
-                {/if}
-              </td>
+              <td class="num" data-label="Last served">{@render when(row.lastAccessMs)}</td>
+              <td class="num" data-label="Stored">{@render when(row.cachedAtMs)}</td>
             </tr>
           {/each}
         </tbody>
       </table>
     </div>
+
+    {#if internalRows.length > 0}
+      <details class="internal" data-testid="url-internal-records">
+        <summary>Internal records ({internalRows.length})</summary>
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div class="table-frame" role="region" aria-label="Internal records" tabindex="0">
+          <table class="data card-table">
+            <thead>
+              <tr>
+                <th scope="col" class="num">ID</th>
+                <th scope="col">Record</th>
+                <th scope="col" class="num">Size</th>
+                <th scope="col" class="num">Stored</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each internalRows as row (row.rowKey)}
+                <tr>
+                  <td class="num" data-label="ID">{row.id ?? "—"}</td>
+                  <td data-label="Record"><span class="sentinel">{sentinelLabel(row.sentinelName)}</span></td>
+                  <td class="num" data-label="Size">{row.size === null ? "—" : formatBytes(row.size)}</td>
+                  <td class="num" data-label="Stored">{@render when(row.cachedAtMs)}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      </details>
+    {/if}
 
     {#if previews.length > 0}
       <section class="previews-section" aria-labelledby="previews-heading">
@@ -577,8 +624,11 @@
                 {#if row.size !== null}
                   <span class="preview-size">{formatBytes(row.size)}</span>
                 {/if}
-                {#if row.originalSize !== null && row.format !== "original"}
-                  <span class="preview-savings">{formatSavingsPercent(row.originalSize, row.size ?? 0)}</span>
+                {#if row.originalSize !== null && row.format !== "original" && row.size !== null && smallerText(row.originalSize, row.size) !== null}
+                  <span class="preview-savings">{smallerText(row.originalSize, row.size)}</span>
+                {/if}
+                {#if row.quality !== null}
+                  <span class="preview-quality">{visualQualityText(row.quality)}</span>
                 {/if}
                 {#if originalIdFor(row) !== null}
                   <button
@@ -642,13 +692,13 @@
   }
 
   .variants-frame {
-    /* Twelve columns: a tighter step between them keeps the table inside its
+    /* Eleven columns: a tighter step between them keeps the table inside its
        frame on a desktop, with wider glyphs too. */
     --ps-cell-pad-x: var(--ps-space-sm);
     margin-top: var(--ps-space-md);
   }
 
-  /* A plain header may wrap, to keep a twelve-column table in its frame. */
+  /* A plain header may wrap, to keep an eleven-column table in its frame. */
   .variants-frame thead th {
     white-space: normal;
   }
@@ -666,7 +716,24 @@
     margin-top: var(--ps-space-md);
   }
 
-  .facts,
+  .holds {
+    margin: 0;
+    font-size: var(--ps-font-size-sm);
+    line-height: 1.5;
+  }
+  .holds-row + .holds-row {
+    margin-top: var(--ps-space-sm);
+  }
+  .holds dt {
+    font-weight: 600;
+  }
+  .holds dd {
+    margin: 0;
+  }
+  .internal {
+    margin-top: var(--ps-space-sm);
+  }
+
   .reasons {
     margin: 0;
     padding-left: var(--ps-space-lg);
@@ -674,7 +741,6 @@
     line-height: 1.5;
   }
 
-  .facts li + li,
   .reasons li + li {
     margin-top: var(--ps-space-sm);
   }
@@ -684,10 +750,6 @@
     margin-top: var(--ps-space-md);
   }
 
-  .detail-url {
-    font-family: var(--ps-font-mono);
-    word-break: break-all;
-  }
   .mono {
     font-family: var(--ps-font-mono);
     font-size: var(--ps-font-size-xs);

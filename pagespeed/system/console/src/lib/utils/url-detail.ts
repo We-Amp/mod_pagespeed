@@ -176,8 +176,8 @@ const SENTINEL_LABELS: Record<string, string> = {
   agent_markdown: "Agent markdown record",
   llms_txt: "llms.txt record",
   llms_txt_meta: "llms.txt metadata record",
-  negative_verdict: "Negative verdict record",
-  decline_tombstone: "Decline record",
+  negative_verdict: "Marked: do not optimize",
+  decline_tombstone: "Marked: optimization declined",
 };
 
 /**

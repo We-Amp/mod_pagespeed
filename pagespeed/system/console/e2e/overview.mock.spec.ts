@@ -1090,7 +1090,7 @@ test.describe("Overview since your last visit", () => {
 });
 
 // "Why is this URL not optimized?" starts on Overview, on every console: a
-// pasted URL and Enter reach the reasons.
+// pasted URL and Enter reach the answer.
 test.describe("Inspect a URL", () => {
   const CONSOLES: Array<[string, Admin, Partial<Record<Leaf, Responder>>]> = [
     ["whole-server console", "pagespeed_global_admin", { ...F.allReplies(), config: F.CONFIG_GLOBAL, "v1/daemon/cache/urls": F.URLS_UNSITED, "v1/daemon/cache/alternates": F.ALTERNATES_NOT_IN_INDEX }],
@@ -1107,15 +1107,15 @@ test.describe("Inspect a URL", () => {
     ],
   ];
   for (const [name, admin, replies] of CONSOLES) {
-    test(`${name}: a pasted URL reaches the reasons in two interactions`, async ({ page }) => {
+    test(`${name}: a pasted URL reaches its answer in two interactions`, async ({ page }) => {
       await open(page, admin, { ...replies, cache: F.cacheWithLookup() });
       const input = page.getByRole("searchbox", { name: "Inspect a URL" });
       await input.fill("  https://www.example.test/a.css ");
       await input.press("Enter");
       await expect(page).toHaveURL(/#\/urls\/detail\?url=%2Fa\.css&host=www\.example\.test&scheme=https$/);
       await expect(page.getByTestId("url-detail-url")).toHaveText("https://www.example.test/a.css");
-      await expect(page.getByTestId("url-module-lookup")).toBeVisible();
-      await expect(page.getByTestId("url-reasons").getByRole("listitem")).toHaveCount(4);
+      await expect(page.getByTestId("url-verdict")).toBeVisible();
+      await expect(page.getByTestId("url-cache-holds")).toBeVisible();
       // Back returns to Overview.
       await page.goBack();
       await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();

@@ -263,8 +263,8 @@ test("Inspect a URL opens the URL's page, whether or not it is on this page of t
   await input.fill("https://www.example.test/never-listed.jpg");
   await input.press("Enter");
   await expect(page.getByTestId("url-detail-url")).toHaveText("https://www.example.test/never-listed.jpg");
-  await expect(page.getByTestId("url-detail-not-found")).toBeVisible();
-  await expect(page.getByTestId("url-reasons")).toBeVisible();
+  await expect(page.getByTestId("url-verdict")).toHaveText(/^No record\. /);
+  await expect(page.getByTestId("url-holds-stored-page")).toContainText("Not found.");
 });
 
 test("per-vhost console: the index is not shown, and a URL can still be inspected", async ({ page }) => {
@@ -274,8 +274,7 @@ test("per-vhost console: the index is not shown, and a URL can still be inspecte
   await expect(page.getByTestId("urls-per-vhost")).toBeVisible();
   await page.getByTestId("inspect-url").fill("https://www.example.test/a.css");
   await page.getByTestId("inspect-url").press("Enter");
-  await expect(page.getByTestId("url-module-lookup")).toBeVisible();
-  await expect(page.getByTestId("url-reasons")).toBeVisible();
+  await expect(page.getByTestId("url-cache-holds")).toBeVisible();
 });
 
 test("the way back from a URL's page returns to the same page of the list and filter", async ({ page }) => {
@@ -291,7 +290,7 @@ test("the way back from a URL's page returns to the same page of the list and fi
   // The view is in the address, written in place.
   await expect.poll(() => page.evaluate(() => window.location.hash)).toBe("#/urls?offset=2&q=app");
   await page.getByRole("link", { name: "http://cdn.example.test/app.js?v=2" }).click();
-  await expect(page.getByRole("heading", { level: 1, name: "URL Detail" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "http://cdn.example.test/app.js?v=2" })).toBeVisible();
   await page.getByRole("link", { name: "Back to URLs" }).click();
   await ready(page);
   await expect(page.getByTestId("urls-search")).toHaveValue("app");

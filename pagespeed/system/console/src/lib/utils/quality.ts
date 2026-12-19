@@ -22,11 +22,11 @@ export function qualityTier(score: number): QualityTier {
 export function qualityTierLabel(tier: QualityTier): string {
   switch (tier) {
     case "good":
-      return "Good quality: perceptually near-lossless";
+      return "Good: differences are hard to see";
     case "acceptable":
-      return "Acceptable quality: minor artifacts may be visible";
+      return "Acceptable: small differences may be visible";
     case "poor":
-      return "Poor quality: noticeable degradation";
+      return "Poor: visible loss of quality";
   }
 }
 

@@ -7,6 +7,7 @@ import { WEBSITE } from "$lib/data/product-facts-console";
 import type { CacheEntryResponse, DaemonCooldownEntry } from "$lib/api/types";
 import {
   INSPECT_INPUT_HELP,
+  cacheHolds,
   cooldownFor,
   cooldownText,
   inspectHrefForLink,
@@ -80,7 +81,7 @@ describe("the module's half", () => {
     expect(moduleLookup(fulfilled<CacheEntryResponse>({ url: "", value: dump(false) })).kind).toBe("not-current");
     const original = moduleLookup(fulfilled<CacheEntryResponse>({ url: "", value: "Unable to decode resource." }));
     expect(original.kind).toBe("original-url");
-    expect(original.text).toContain(".pagespeed.");
+    expect(original.text).toBe("The module's lookup answers only for rewritten URLs.");
   });
 
   it("an answer without a result is said, never read as a result", () => {
@@ -207,13 +208,14 @@ describe("the verdict", () => {
     const v = urlVerdict(input(over));
     const kind = {
       "Optimized.": "optimized",
-      "Not optimized yet.": "not-yet",
-      "Not optimized.": "kept",
       "Being optimized now.": "processing",
       "On hold.": "on-hold",
       "Being rechecked.": "rechecking",
+      "Stored, not smaller.": "kept",
+      "Stored page.": "stored-page",
       "No record returned.": "no-record-returned",
       "No record found.": "no-record-found",
+      "No record.": "no-record",
       "Unknown.": "unknown",
     }[v.word];
     return [kind, v.word + v.text];
@@ -242,7 +244,7 @@ describe("the verdict", () => {
       }),
     );
     expect(stale.kind).toBe("not-current");
-    expect(line({ access: "none", lookup: stale })[0]).toBe("not-yet");
+    expect(line({ access: "none", lookup: stale })[0]).toBe("no-record");
   });
 
   it("a variant whose metadata could not be read is no evidence either way", () => {
@@ -263,7 +265,7 @@ describe("the verdict", () => {
     ]);
     expect(line({ record: hero })).toEqual([
       "optimized",
-      "Optimized. Browsers that accept WebP get 30.3 KB instead of 44.2 KB (-31.5%). Visual score 92.5, good quality.",
+      "Optimized. Browsers that accept WebP get 30.3 KB instead of 44.2 KB, 31.5% smaller. Visual quality 92.5 (good).",
     ]);
   });
 
@@ -273,7 +275,7 @@ describe("the verdict", () => {
       variant({ format: "webp", size: 30984, original_size: 45210, hit_count: 13, ssimulacra2_score: 60 }),
     ]);
     expect(line({ record: real })[1]).toBe(
-      "Optimized. Browsers that accept WebP get 30.3 KB instead of 44.2 KB (-31.5%). Visual score 60.0, acceptable quality.",
+      "Optimized. Browsers that accept WebP get 30.3 KB instead of 44.2 KB, 31.5% smaller. Visual quality 60.0 (acceptable).",
     );
   });
 
@@ -283,7 +285,7 @@ describe("the verdict", () => {
       variant({ format: "jpeg", flags: 2, size: 30984, original_size: 45210, hit_count: 9 }),
     ]);
     expect(jpeg.status).toBe("partial");
-    expect(line({ record: jpeg })[1]).toBe("Optimized. Browsers get 30.3 KB instead of 44.2 KB (-31.5%).");
+    expect(line({ record: jpeg })[1]).toBe("Optimized. Browsers get 30.3 KB instead of 44.2 KB, 31.5% smaller.");
   });
 
   it("a compressed text variant names its encoding; without sizes the word stands alone", () => {
@@ -291,7 +293,7 @@ describe("the verdict", () => {
       variant({ content_type: "css", size: 9000, original_size: 9000 }),
       variant({ content_type: "css", encoding: "brotli", size: 2000, original_size: 9000, hit_count: 5 }),
     ]);
-    expect(line({ record: css })[1]).toBe("Optimized. Browsers that accept brotli get 1.95 KB instead of 8.79 KB (-77.8%).");
+    expect(line({ record: css })[1]).toBe("Optimized. Browsers that accept brotli get 1.95 KB instead of 8.79 KB, 77.8% smaller.");
     expect(line({ record: record([variant({ format: "avif" }), variant({ format: "webp" })]) })[1]).toBe("Optimized.");
   });
 
@@ -300,7 +302,7 @@ describe("the verdict", () => {
       "optimized",
       "Optimized. The module rewrote it.",
     ]);
-    expect(line({ access: "none", lookup: KEPT })).toEqual(["kept", "Not optimized. The module tried it and kept the original."]);
+    expect(line({ access: "none", lookup: KEPT })).toEqual(["kept", "Stored, not smaller. The module tried it and kept the original."]);
     expect(line({ access: "none", lookup: SILENT })).toEqual([
       "unknown",
       "Unknown. The module's result does not say.",
@@ -328,8 +330,10 @@ describe("the verdict", () => {
     expect(line({ cooldown: { reason: "write_failure" } })[1]).toBe("On hold. The optimizer could not store the result.");
     // Any other reason: the plain cooldown, its code printed.
     expect(line({ cooldown: { reason: "made_up", remaining_seconds: 60 } })[1]).toBe(
-      "Not optimized yet. On hold (made_up), 1 min remaining.",
+      "On hold. Reason: made_up, 1 min remaining.",
     );
+    expect(line({ cooldown: { remaining_seconds: 60 } })[1]).toBe("On hold. 1 min remaining.");
+    expect(line({ cooldown: {} })[1]).toBe("On hold.");
   });
 
   it("only a stored result that failed links to the optimizer log; no hold with a known reason lists the general reasons", () => {
@@ -339,12 +343,13 @@ describe("the verdict", () => {
     expect(v("revalidation")).toMatchObject({ logLink: false, reasons: false });
   });
 
-  it("a listed URL whose record is gone is not 'not optimized yet', and lists no reasons", () => {
+  it("a listed URL whose record did not come back says so for this time only, and lists no reasons", () => {
     const v = urlVerdict(input({ notInIndex: true, listed: true }));
     expect([v.word, v.level, v.reasons]).toEqual(["No record returned.", "neutral", false]);
     expect(v.word + v.text).toBe(
-      "No record returned. The URL index lists this URL, but its stored record has been removed. The next request for the URL stores it again.",
+      "No record returned. The URL index lists this URL, but no record came back for it this time. Look again in a moment.",
     );
+    expect(v.text).not.toMatch(/removed|never stored/);
   });
 
   it("a pasted address the console could not complete never reads as 'not optimized yet'", () => {
@@ -356,23 +361,66 @@ describe("the verdict", () => {
       "unknown",
       "Unknown. Could not check the URL index. Try again.",
     ]);
-    // A complete key that misses: the optimizer really has no record.
-    expect(line({ notInIndex: true })[1]).toBe("Not optimized yet. The optimizer has no record of it.");
+    // A complete key that misses: neither half has seen the URL.
+    expect(line({ notInIndex: true })).toEqual([
+      "no-record",
+      "No record. Neither the optimizer nor the module has seen this URL since they started. Check the spelling, request it once through this server, then press Refresh.",
+    ]);
   });
 
 
-  it("not yet: only when the optimizer's record was read, or there is no optimizer", () => {
+  it("a record without a smaller copy is stored, not smaller; a URL neither half knows has no record", () => {
     expect(line({ record: record([variant({ size: 1 }), variant({ size: 2 })]) })).toEqual([
-      "not-yet",
-      "Not optimized yet. The optimizer holds no optimized variant of it.",
+      "kept",
+      "Stored, not smaller. The optimizer holds no smaller copy of it.",
     ]);
     expect(line({ record: record([{ is_sentinel: true, sentinel_name: "content_hash" }]) })[1]).toBe(
-      "Not optimized yet. The optimizer holds no optimized variant of it.",
+      "Stored, not smaller. The optimizer holds no smaller copy of it.",
     );
-    expect(line({ notInIndex: true, lookup: ORIGINAL })[1]).toBe("Not optimized yet. The optimizer has no record of it.");
+    expect(line({ notInIndex: true, lookup: ORIGINAL })[0]).toBe("no-record");
     expect(line({ access: "none", lookup: NOT_CURRENT })[1]).toBe(
-      "Not optimized yet. The module holds no current rewrite result for this URL.",
+      "No record. The module has no up-to-date rewritten copy of this URL.",
     );
+  });
+
+  it("a page the HTML cache holds says what is stored", () => {
+    const page = record([
+      variant({ content_type: "html", size: 9000, original_size: 9000 }),
+      variant({ content_type: "html", encoding: "gzip", size: 3000, original_size: 9000 }),
+      { is_sentinel: true, sentinel_name: "agent_markdown", size: 2000 },
+    ]);
+    expect(line({ record: page })).toEqual([
+      "stored-page",
+      "Stored page. The HTML cache holds this page, 2 copies, and a Markdown copy for AI agents.",
+    ]);
+    expect(line({ record: record([variant({ content_type: "html" })]) })[1]).toBe("Stored page. The HTML cache holds this page.");
+    expect(urlVerdict(input({ record: page })).reasons).toBe(false);
+  });
+
+  it("the state table: every input lands on one of the nine states or unknown, never on 'not optimized yet'", () => {
+    const table: Array<[Parameters<typeof input>[0], string]> = [
+      [{ record: record([variant({ format: "webp", size: 1, original_size: 2 })]) }, "Optimized."],
+      [{ cooldown: { reason: "processing" } }, "Being optimized now."],
+      [{ notInIndex: true, cooldown: { reason: "processing" } }, "Being optimized now."],
+      [{ cooldown: { reason: "write_failure" } }, "On hold."],
+      [{ cooldown: { reason: "revalidation" } }, "Being rechecked."],
+      [{ record: record([variant({ size: 2, original_size: 2 })]) }, "Stored, not smaller."],
+      [{ record: record([variant({ content_type: "html" })]) }, "Stored page."],
+      [{ notInIndex: true, listed: true }, "No record returned."],
+      [{ notInIndex: true, siteCheck: "unresolved" }, "No record found."],
+      [{ notInIndex: true }, "No record."],
+      [{ access: "unreadable" }, "Unknown."],
+      [{ access: "not-answering" }, "Unknown."],
+    ];
+    for (const [over, word] of table) expect(urlVerdict(input(over)).word, JSON.stringify(over)).toBe(word);
+    expect(new Set(table.map(([, w]) => w)).size).toBe(10);
+  });
+
+  it("the usual reasons follow only with evidence the URL was seen and kept", () => {
+    expect(urlVerdict(input({ record: record([variant({ size: 2, original_size: 2 })]) })).reasons).toBe(true);
+    expect(urlVerdict(input({ cooldown: { reason: "made_up" } })).reasons).toBe(true);
+    for (const over of [{ notInIndex: true }, { notInIndex: true, siteCheck: "unresolved" as const }, { access: "unreadable" as const }])
+      expect(urlVerdict(input(over)).reasons, JSON.stringify(over)).toBe(false);
   });
 
   it("unknown always says why: the record out of reach here, or what the module could not say", () => {
@@ -388,7 +436,88 @@ describe("the verdict", () => {
     expect(line({ access: "none", lookup: OTHER_HOST })[1]).toBe(
       "Unknown. This URL belongs to another host; that host's console answers for it.",
     );
-    expect(line({ access: "none" })[1]).toBe("Unknown. The module gave no lookup result.");
+    expect(line({ access: "none" })[1]).toBe("Unknown. The module did not answer the lookup.");
+  });
+});
+
+describe("what the cache holds", () => {
+  const rows = (alternates: Record<string, unknown>[]) => toVariantRows({ alternates });
+  const lookupOf = (value: string) => moduleLookup(fulfilled<CacheEntryResponse>({ url: "", value }));
+  const CURRENT = lookupOf('cache_ok:true\npartitions:partition {\n  url: "https://www.example.test/a.css.pagespeed.cf.x.css"\n}\n');
+  const STALE = lookupOf("cache_ok:false\n");
+  const ORIGINAL = lookupOf("Unable to decode resource.");
+  const REWRITTEN = "https://www.example.test/a.css.pagespeed.cf.x.css";
+  const base = {
+    url: "https://www.example.test/hero.png",
+    rows: null,
+    notInIndex: false,
+    access: "read" as const,
+    recordError: null,
+    lookup: ORIGINAL,
+    lookupError: null,
+  };
+  const said = (over: Partial<Parameters<typeof cacheHolds>[0]>) =>
+    Object.fromEntries(cacheHolds({ ...base, ...over }).map((r) => [r.id, `${r.state}${r.text ? ` ${r.text}` : ""}`]));
+
+  it("has four rows in order, the optimizer's two from its record", () => {
+    const hero = rows([
+      { is_sentinel: true, sentinel_name: "original_content", size: 45210 },
+      { is_sentinel: false, format: "webp", content_type: "image", size: 30000, original_size: 45210 },
+      { is_sentinel: false, format: "avif", content_type: "image", size: 28000, original_size: 45210 },
+    ]);
+    expect(cacheHolds({ ...base, rows: hero }).map((r) => r.label)).toEqual([
+      "Stored page",
+      "Optimized files",
+      "Rewrite result",
+      "Rewritten file",
+    ]);
+    expect(said({ rows: hero })).toEqual({
+      "stored-page": "Not found.",
+      "optimized-files": "Found. 2 optimized copies (WebP, AVIF).",
+      "rewrite-result": "Not applicable: the module's lookup answers only for rewritten URLs.",
+      "rewritten-file": "Not applicable: the module's lookup answers only for rewritten URLs.",
+    });
+    const page = rows([{ is_sentinel: false, format: "original", content_type: "html", size: 9000 }]);
+    expect(said({ rows: page })["stored-page"]).toBe("Found. The HTML cache holds this page.");
+    expect(said({ rows: page })["optimized-files"]).toBe("Not found.");
+    expect(said({ rows: rows([{ is_sentinel: true, sentinel_name: "original_content", size: 1 }]) })["optimized-files"]).toBe(
+      "Not found. Only the original is stored.",
+    );
+  });
+
+  it("names where the record is when it is not read here", () => {
+    const perHost = cacheHolds({ ...base, access: "not-here" });
+    expect(perHost.slice(0, 2).map((r) => [r.state, r.wholeServer])).toEqual([
+      ["Open it on the whole-server console.", true],
+      ["Open it on the whole-server console.", true],
+    ]);
+    expect(said({ notInIndex: true })["stored-page"]).toBe("Not found.");
+    expect(said({ access: "none" })["optimized-files"]).toBe("Not applicable: no optimizer is configured.");
+    const failed = said({ access: "unreadable", recordError: new ApiError(500, "HTTP 500") })["stored-page"];
+    expect(failed).toMatch(/^Not readable from this console\. \S/);
+  });
+
+  it("reads the module's lookup only for a rewritten URL", () => {
+    expect(said({ url: REWRITTEN, lookup: CURRENT })).toMatchObject({
+      "rewrite-result": "Found. The module has an up-to-date rewrite result for this URL.",
+      "rewritten-file": "Found. The module has an up-to-date rewritten copy of this URL.",
+    });
+    expect(said({ url: REWRITTEN, lookup: STALE })).toMatchObject({
+      "rewrite-result": "Not found.",
+      "rewritten-file": "Not found. The module has no up-to-date rewritten copy of this URL.",
+    });
+    expect(said({ url: REWRITTEN, lookup: lookupOf("cache_ok:true\npartitions is NULL\n") })["rewritten-file"]).toBe(
+      "Unknown. The module's answer does not show whether a rewritten copy exists.",
+    );
+    expect(said({ url: REWRITTEN, lookup: moduleLookup(undefined) })["rewrite-result"]).toBe(
+      "No answer. The module did not answer the lookup.",
+    );
+    const error = new ApiError(500, "HTTP 500");
+    expect(said({ url: REWRITTEN, lookup: moduleLookup(rejected(error)), lookupError: error })["rewrite-result"]).toMatch(
+      /^Not readable from this console\. \S/,
+    );
+    // An original URL is never looked up as rewritten, whatever the module said.
+    expect(said({ lookup: CURRENT })["rewrite-result"]).toBe("Not applicable: the module's lookup answers only for rewritten URLs.");
   });
 });
 

@@ -14,12 +14,15 @@
     ascending,
     onsort,
     align = "left",
+    title,
   }: {
     label: string;
     active: boolean;
     ascending: boolean;
     onsort: () => void;
     align?: "left" | "right";
+    /** What the column holds, as a tooltip. */
+    title?: string;
   } = $props();
 </script>
 
@@ -28,6 +31,7 @@
   class="sortable"
   class:right={align === "right"}
   aria-sort={active ? (ascending ? "ascending" : "descending") : "none"}
+  {title}
 >
   <button type="button" class="sort-button" onclick={onsort}>
     {label}<span class="sort-indicator" aria-hidden="true">{active ? (ascending ? "▲" : "▼") : "↕"}</span>

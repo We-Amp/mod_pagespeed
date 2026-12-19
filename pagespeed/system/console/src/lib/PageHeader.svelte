@@ -37,9 +37,11 @@
      * Opt-in, and only on a desktop width: on a phone it would cover too much.
      */
     sticky?: boolean;
+    /** The title is an address: set in mono and broken anywhere, with this test id. */
+    addressTitle?: string;
   }
 
-  let { title, subtitle, updatedAt = null, refresh, toolbar, sticky = false }: Props = $props();
+  let { title, subtitle, updatedAt = null, refresh, toolbar, sticky = false, addressTitle }: Props = $props();
 
   let busy = $state(false);
   // What the last refresh the viewer asked for came to; never a timer's.
@@ -82,7 +84,7 @@
 
 <header class="page-header" class:sticky>
   <div class="page-title">
-    <h1>{title}</h1>
+    <h1 class:address-title={addressTitle !== undefined} data-testid={addressTitle}>{title}</h1>
     {#if subtitle}<p class="page-subtitle"><CopyText text={subtitle} /></p>{/if}
   </div>
   {#if refresh || toolbar}
@@ -154,6 +156,11 @@
     font-size: var(--ps-type-title-size);
     font-weight: var(--ps-type-title-weight);
     letter-spacing: var(--ps-type-title-tracking);
+  }
+  .page-title h1.address-title {
+    font-family: var(--ps-font-mono);
+    font-size: var(--ps-font-size-lg);
+    word-break: break-all;
   }
   .page-subtitle {
     margin: var(--ps-space-xs) 0 0;
