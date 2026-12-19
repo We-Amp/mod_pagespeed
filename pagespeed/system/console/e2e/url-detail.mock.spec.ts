@@ -742,6 +742,27 @@ test("an open question: what this server's counters say, with a check to run, in
   await expect(page.getByTestId("url-reasons").getByRole("listitem")).toHaveCount(4);
 });
 
+test("a page: the verdict first, then help for a page that looks wrong in place of the resource reasons", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", { ...globalDetail(F.ALTERNATES_NOT_IN_INDEX), cache: F.cacheWithLookup() });
+  await openConsole(page, "pagespeed_global_admin", "#/urls/detail?url=%2Fblog%2Fpost%3Fid%3D7&host=www.example.test&scheme=https");
+  await ready(page);
+  await expect(page.getByTestId("url-verdict")).toBeVisible();
+  const help = page.getByTestId("url-page-help");
+  await expect(help.getByRole("heading")).toHaveText("If this page looks wrong");
+  await expect(page.getByTestId("url-page-off")).toHaveAttribute("href", "https://www.example.test/blog/post?id=7&PageSpeed=off");
+  await expect(page.getByTestId("url-page-filter")).toHaveText("https://www.example.test/blog/post?id=7&PageSpeedFilters=-{filter}");
+  await expect(help).toContainText("(if request options are allowed on this server)");
+  await expect(help.getByTestId("snippet-code")).toContainText("Disallow");
+  await expect(page.getByTestId("url-counters")).toHaveCount(0);
+  await expect(page.getByTestId("url-reasons")).toHaveCount(0);
+  const top = async (testid: string) => (await page.getByTestId(testid).boundingBox())?.y ?? 0;
+  expect(await top("url-verdict")).toBeLessThan(await top("url-page-help"));
+  // A file gets no such card.
+  await openConsole(page, "pagespeed_global_admin", CSS_HASH);
+  await ready(page);
+  await expect(page.getByTestId("url-page-help")).toHaveCount(0);
+});
+
 test("the answer comes first, in one plain line, before the evidence", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", { ...globalDetail(F.ALTERNATES_HERO), cache: F.cacheWithLookup(F.LOOKUP_CURRENT) });
   await openConsole(page, "pagespeed_global_admin", DETAIL_HASH);

@@ -263,7 +263,8 @@ function says(pattern: RegExp, skip: readonly string[] = []): string[] {
 
 /** The names each glossary term replaced. A banned entry is a whole phrase, so ordinary words still pass. */
 const RETIRED: readonly { use: string; banned: readonly RegExp[] }[] = [
-  { use: "the module", banned: [/\bPageSpeed\b/, /\bthis server's (figure|optimized)\b/] },
+  // The query parameter PageSpeed=off is the module's own token, not a name for it.
+  { use: "the module", banned: [/\bPageSpeed\b(?!=)/, /\bthis server's (figure|optimized)\b/] },
   { use: "the web server", banned: [/\bthe server process\b/i] },
   { use: TERMS.optimizerCache, banned: [/\b(optimizer|module) cache\b/i] },
   { use: "No optimizer is configured", banned: [/no optimizer is connected/i] },

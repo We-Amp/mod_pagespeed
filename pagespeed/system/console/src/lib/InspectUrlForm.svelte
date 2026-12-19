@@ -59,15 +59,16 @@
       autocomplete="off"
       autocapitalize="off"
       spellcheck="false"
-      placeholder="https://www.example.com/image.jpg"
+      placeholder="https://www.example.com/page-or-file"
       data-testid="inspect-url"
-      aria-describedby="inspect-url-problem"
+      aria-describedby="inspect-url-help inspect-url-problem"
       aria-invalid={problem !== "" ? "true" : undefined}
       bind:value={text}
       oninput={() => (problem = "")}
     />
     <button class="btn btn-secondary" type="submit" aria-disabled={resolving}>Inspect</button>
   </form>
+  <p class="note inspect-help" id="inspect-url-help">A page, image, stylesheet or script URL</p>
   <!-- Always in the page, so a screen reader hears the line when it appears. -->
   <p class="note inspect-problem" id="inspect-url-problem" role="status" data-testid="inspect-url-problem">{problem}</p>
 </div>
@@ -83,6 +84,7 @@
     max-width: var(--ps-card-max);
   }
 
+  .inspect-help,
   .inspect-problem {
     margin: var(--ps-space-xs) 0 0;
   }

@@ -19,6 +19,7 @@ import { cooldownReasonLabel, errorCode, NO_OPTIMIZER_CONFIGURED } from "./daemo
 import { formatBytes, formatSpan } from "./format";
 import { describeLoadError } from "./load-error";
 import { NOT_OPTIMIZED, reasonRows, type Reason } from "./not-optimized";
+import type { Dialect } from "./dialect";
 import { qualityTier, savingsPercent } from "./quality";
 import type { VariantRow } from "./url-detail";
 import { isOptimizedVariant, type UrlStatus } from "./url-status";
@@ -511,6 +512,46 @@ export function checkCommand(url: string): string {
 /** What to read in the answer the command prints. */
 export const CHECK_READ =
   "Read Cache-Control in the answer: a private, no-store, no-transform or already expired response is left as it is.";
+
+// ── A page that looks wrong ──────────────────────────────────────────
+
+/**
+ * Whether the URL is a page: the optimizer stores it as HTML, or its last
+ * path segment has no file extension.
+ */
+export function isPageUrl(url: string, rows: readonly VariantRow[] = []): boolean {
+  if (htmlRows(rows).length > 0) return true;
+  let path: string;
+  try {
+    path = new URL(url).pathname;
+  } catch {
+    return false;
+  }
+  const last = path.slice(path.lastIndexOf("/") + 1);
+  return !/\.[A-Za-z0-9]{1,8}$/.test(last);
+}
+
+/** The URL with one more query parameter: "?" when it has none, "&" when it has one. */
+export function withQueryParameter(url: string, parameter: string): string {
+  const hash = url.indexOf("#");
+  const base = hash === -1 ? url : url.slice(0, hash);
+  const sep = !base.includes("?") ? "?" : base.endsWith("?") || base.endsWith("&") ? "" : "&";
+  return `${base}${sep}${parameter}`;
+}
+
+/** The two addresses of the page check: without optimization, and with one filter off. */
+export function pageCheckLinks(url: string): { off: string; oneFilterOff: string } {
+  return { off: withQueryParameter(url, "PageSpeed=off"), oneFilterOff: withQueryParameter(url, "PageSpeedFilters=-{filter}") };
+}
+
+/** Keeping the fix, per web server: one filter disabled, or the URL excluded. */
+export function pageFixSnippets(url: string): Partial<Record<Dialect, string>> {
+  return {
+    apache: `ModPagespeedDisableFilters {filter}\nModPagespeedDisallow "${url}"`,
+    nginx: `pagespeed DisableFilters {filter};\npagespeed Disallow "${url}";`,
+    iis: `pagespeed DisableFilters {filter}\npagespeed Disallow "${url}"`,
+  };
+}
 
 // ── The reasons ──────────────────────────────────────────────────────
 

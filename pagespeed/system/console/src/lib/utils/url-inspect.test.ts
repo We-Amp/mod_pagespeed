@@ -12,6 +12,10 @@ import {
   checkCommand,
   counterReasons,
   cooldownFor,
+  isPageUrl,
+  pageCheckLinks,
+  pageFixSnippets,
+  withQueryParameter,
   cooldownText,
   inspectHrefForLink,
   inspectTarget,
@@ -551,6 +555,35 @@ describe("what this server's counters say", () => {
     expect(checkCommand("https://www.example.test/it's.png")).toBe("curl -sI 'https://www.example.test/it'\\''s.png'");
     expect(checkCommand("http://[2001:db8::1]/a.png")).toBe("curl -gsI 'http://[2001:db8::1]/a.png'");
     expect(CHECK_READ).toMatch(/Cache-Control/);
+  });
+});
+
+describe("a page that looks wrong", () => {
+  it("is a page when stored as HTML or without a file extension", () => {
+    expect(isPageUrl("https://www.example.test/")).toBe(true);
+    expect(isPageUrl("https://www.example.test/blog/post?x=1")).toBe(true);
+    expect(isPageUrl("https://www.example.test/a.css")).toBe(false);
+    expect(isPageUrl("https://www.example.test/hero.png?v=2")).toBe(false);
+    const html = toVariantRows({ alternates: [{ is_sentinel: false, format: "original", content_type: "html" }] });
+    expect(isPageUrl("https://www.example.test/index.html", html)).toBe(true);
+    expect(isPageUrl("not a url")).toBe(false);
+  });
+
+  it("adds its parameter with ? or &, after an existing query string", () => {
+    expect(withQueryParameter("https://www.example.test/p", "PageSpeed=off")).toBe("https://www.example.test/p?PageSpeed=off");
+    expect(withQueryParameter("https://www.example.test/p?a=1", "PageSpeed=off")).toBe("https://www.example.test/p?a=1&PageSpeed=off");
+    expect(withQueryParameter("https://www.example.test/p?", "PageSpeed=off")).toBe("https://www.example.test/p?PageSpeed=off");
+    expect(pageCheckLinks("https://www.example.test/p?a=1")).toEqual({
+      off: "https://www.example.test/p?a=1&PageSpeed=off",
+      oneFilterOff: "https://www.example.test/p?a=1&PageSpeedFilters=-{filter}",
+    });
+  });
+
+  it("keeps the fix in each web server's form", () => {
+    const fix = pageFixSnippets("https://www.example.test/p");
+    expect(fix.nginx).toBe('pagespeed DisableFilters {filter};\npagespeed Disallow "https://www.example.test/p";');
+    expect(fix.apache).toBe('ModPagespeedDisableFilters {filter}\nModPagespeedDisallow "https://www.example.test/p"');
+    expect(fix.iis).toMatch(/^pagespeed DisableFilters \{filter\}\n/);
   });
 });
 

@@ -64,6 +64,9 @@
     cacheHolds,
     checkCommand,
     counterReasons,
+    isPageUrl,
+    pageCheckLinks,
+    pageFixSnippets,
     cooldownFor,
     cooldownText,
     smallerText,
@@ -80,6 +83,7 @@
   import type { RecordAccess } from "$lib/utils/url-inspect";
   import { reasonHref } from "$lib/utils/not-optimized";
   import CopyButton from "$lib/CopyButton.svelte";
+  import SnippetBlock from "$lib/SnippetBlock.svelte";
   import { resolveSite, stashUrlBack, takeUrlBack, withSite } from "$lib/utils/site-resolve";
   import {
     DEFAULT_VARIANT_SORT,
@@ -323,8 +327,11 @@
   let counters = $derived(
     stats === null ? [] : counterReasons(stats.variables, typeof stats.timestamp_ms === "number" ? stats.timestamp_ms : Date.now()),
   );
-  let countersShown = $derived(!["Optimized.", "Stored page.", "Being optimized now.", "Being rechecked."].includes(verdict.word));
-  let reasonsShown = $derived(verdict.reasons && counters.length === 0);
+  // A page gets help for a page that looks wrong in place of the resource reasons.
+  let isPage = $derived(isPageUrl(shown, rows));
+  let pageLinks = $derived(pageCheckLinks(shown));
+  let countersShown = $derived(!isPage && !["Optimized.", "Stored page.", "Being optimized now.", "Being rechecked."].includes(verdict.word));
+  let reasonsShown = $derived(!isPage && verdict.reasons && counters.length === 0);
   // What the cache holds, from the record and the module's lookup only.
   let holds = $derived(
     cacheHolds({
@@ -435,6 +442,31 @@
           <a href={logsHrefFor(key, "module")}>Module log entries that name this URL</a>
         </p>
       </section>
+
+      {#if isPage}
+        <section class="card" data-testid="url-page-help" aria-labelledby="url-page-help-heading">
+          <h2 class="card-title" id="url-page-help-heading">If this page looks wrong</h2>
+          <ol class="reasons">
+            <li>
+              Load it without optimization:
+              <a href={pageLinks.off} target="_blank" rel="noopener noreferrer" data-testid="url-page-off">{pageLinks.off}</a>
+              <CopyButton text={pageLinks.off} testid="url-page-off-copy" />
+              If it still looks wrong, the cause is elsewhere.
+            </li>
+            <li>
+              If that fixes it, turn filters off one at a time:
+              <code data-testid="url-page-filter">{pageLinks.oneFilterOff}</code>
+              <CopyButton text={pageLinks.oneFilterOff} testid="url-page-filter-copy" />
+              (if request options are allowed on this server).
+              <a href="#/configuration">Configuration</a> lists the filters in force.
+            </li>
+            <li>
+              Keep the fix: disable that filter, or exclude the URL with Disallow.
+              <SnippetBlock id="url-page-fix" snippets={pageFixSnippets(shown)} />
+            </li>
+          </ol>
+        </section>
+      {/if}
 
       {#if countersShown}
         <section class="card" data-testid="url-counters" aria-labelledby="url-counters-heading">
