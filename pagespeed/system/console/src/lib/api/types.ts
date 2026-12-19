@@ -138,6 +138,12 @@ export interface PurgeResponse {
   message?: string;
   /** Present on failure, e.g. "Purging not enabled: please add 'EnableCachePurge on'...". */
   error?: string;
+  /** The module's cache: the purge-set write. */
+  rewrite?: "cleared" | "failed";
+  /** What the HTML cache engines on this cache path reported for the optimizer's cache. */
+  optimizer_cache?: "cleared" | "none_stored" | "not_cleared" | "failed";
+  /** Whether the URL's host is a server name on this cache path, another one, or neither as spelled. */
+  cache_path?: "this" | "other" | "unknown";
   [key: string]: unknown;
 }
 

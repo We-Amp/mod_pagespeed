@@ -109,6 +109,24 @@ export const routes: Route[] = [
     hostAware: true,
     component: () => import("../pages/UrlDetail.svelte"),
   },
+  {
+    path: "#/caches",
+    label: "Cache",
+    navId: "cache",
+    icon: "database",
+    group: "overview",
+    component: () => import("../pages/Cache.svelte"),
+  },
+  // Reached from the Cache page (its Summary's first row), which the sidebar marks while it is open.
+  {
+    path: "#/html-cache",
+    label: "HTML cache (experimental)",
+    icon: "database",
+    group: "overview",
+    hidden: true,
+    parent: "#/caches",
+    component: () => import("../pages/HtmlCache.svelte"),
+  },
   // The module's messages and the optimizer log in one place: with the pages every reader starts from.
   {
     path: "#/logs",
@@ -133,24 +151,6 @@ export const routes: Route[] = [
     icon: "chart-area",
     group: "module",
     component: () => import("../pages/Histograms.svelte"),
-  },
-  {
-    path: "#/caches",
-    label: "Caches",
-    navId: "cache",
-    icon: "database",
-    group: "module",
-    component: () => import("../pages/Cache.svelte"),
-  },
-  // Reached from the Cache page, which the sidebar marks while it is open.
-  {
-    path: "#/html-cache",
-    label: "HTML cache (experimental)",
-    icon: "database",
-    group: "module",
-    hidden: true,
-    parent: "#/caches",
-    component: () => import("../pages/HtmlCache.svelte"),
   },
   {
     path: "#/configuration",

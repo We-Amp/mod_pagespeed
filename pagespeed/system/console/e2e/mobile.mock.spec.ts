@@ -66,11 +66,10 @@ test.describe("the phone shell", () => {
   });
 });
 
-test("the Purge tab fits a phone: its hints wrap instead of scrolling sideways", async ({ page }) => {
+test("the Purge view fits a phone: its hints wrap instead of scrolling sideways", async ({ page }) => {
   await page.setViewportSize(PHONE);
-  await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), cache: F.CACHE_STRUCTURE_PURGE_ON });
-  await openConsole(page, "pagespeed_admin", "#/caches");
-  await page.getByRole("tab", { name: "Purge" }).click();
+  await mockAdmin(page, "pagespeed_global_admin", { ...F.allReplies(), config: F.CONFIG_GLOBAL, cache: F.CACHE_STRUCTURE_PURGE_ON });
+  await openConsole(page, "pagespeed_global_admin", "#/caches?view=purge");
   const hint = page.getByTestId("purge-url-hint");
   await expect(hint).toBeVisible();
   await expect(page.getByTestId("purge-all-hint")).toBeVisible();

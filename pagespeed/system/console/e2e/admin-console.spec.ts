@@ -30,7 +30,7 @@ test.describe("App shell", () => {
     const items = page.locator(".nav-item");
     await expect(items).toHaveCount(11);
     const labels = await items.allTextContents();
-    expect(labels).toEqual(["Overview", "Savings", "Logs", "Statistics", "Histograms", "Caches", "Configuration", "Rule packs", "Status", "Help and diagnostics", "About"]);
+    expect(labels).toEqual(["Overview", "Savings", "Cache", "Logs", "Statistics", "Histograms", "Configuration", "Rule packs", "Status", "Help and diagnostics", "About"]);
   });
 
   test("clicking nav items changes the hash", async ({ page }) => {
@@ -145,41 +145,29 @@ test.describe("Histograms page", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Caches page
+// Cache page
 // ---------------------------------------------------------------------------
-test.describe("Caches page", () => {
+test.describe("Cache page", () => {
   test("shows the cache views", async ({ page }) => {
     await navigateTo(page, "#/caches");
     const tabs = page.getByRole("tablist", { name: "Cache views" }).getByRole("tab");
     await expect(tabs.first()).toBeVisible({ timeout: 10000 });
-    // The purge views appear only where purging is enabled.
-    const names = await tabs.allTextContents();
-    expect(names.slice(0, 2)).toEqual(["Cache structure", "Cache lookup"]);
-    expect([2, 4]).toContain(names.length);
+    await expect(tabs).toHaveText(["Summary", "Purge", "Storage"]);
   });
 
-  test("Cache Structure tab shows cache info", async ({ page }) => {
-    await navigateTo(page, "#/caches");
-    await expect(page.getByRole("heading", { name: "HTTP cache" })).toBeVisible({ timeout: 10000 });
+  test("Storage shows cache info", async ({ page }) => {
+    await navigateTo(page, "#/caches?view=storage");
+    await expect(page.getByTestId("cache-storage")).toBeVisible({ timeout: 10000 });
   });
 
-  test("Cache Lookup tab has URL input", async ({ page }) => {
-    await navigateTo(page, "#/caches");
-    await page.getByRole("tab", { name: "Cache lookup" }).click();
-    await expect(page.locator("#lookup-url")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Look up", exact: true })).toBeVisible();
-  });
-
-  test("Purge tab has URL input and Purge entire cache button", async ({ page }) => {
-    await navigateTo(page, "#/caches");
-    const purge = page.getByRole("tab", { name: "Purge", exact: true });
-    await expect(page.getByRole("tab", { name: "Cache structure" })).toBeVisible({ timeout: 10000 });
-    // Purging is off by default: the page then says how to turn it on and
-    // offers no purge view.
-    test.skip((await purge.count()) === 0, "purging is not enabled on this server");
-    await purge.click();
+  test("Purge has URL input, or says how to turn purging on", async ({ page }) => {
+    await navigateTo(page, "#/caches?view=purge");
+    await expect(page.getByTestId("purge-reach")).toBeVisible({ timeout: 10000 });
+    // Purging is off by default: the page then says how to turn it on.
+    const off = page.getByTestId("purge-disabled-note");
+    await expect(page.getByRole("button", { name: "Purge URL" }).or(off)).toBeVisible();
+    test.skip((await off.count()) > 0, "purging is not enabled on this server");
     await expect(page.getByRole("button", { name: "Purge URL" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Purge entire cache" })).toBeVisible();
   });
 });
 

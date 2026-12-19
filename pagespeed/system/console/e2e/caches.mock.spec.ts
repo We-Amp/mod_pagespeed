@@ -1,48 +1,60 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2024-2026 We-Amp B.V.
 
-// The Caches page. Self-contained (support/mock-admin.ts); run after build.sh.
+// The Cache page: Summary, Purge, Storage. Self-contained (support/mock-admin.ts); run after build.sh.
 
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import * as F from "./support/fixtures";
-import { mockAdmin, openConsole } from "./support/mock-admin";
+import { mockAdmin, openConsole, type Leaf, type Responder } from "./support/mock-admin";
 
 test.use({ locale: "en-US", timezoneId: "UTC" });
 
-test.describe("Caches", () => {
-  test("the views are a tablist operated with the arrow keys", async ({ page }) => {
+test.describe("Cache", () => {
+  test("the views are a tablist operated with the arrow keys, and the address keeps the view", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), cache: F.CACHE_STRUCTURE_PURGE_ON });
     await openConsole(page, "pagespeed_admin", "#/caches");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Cache");
     const tabs = page.getByRole("tablist", { name: "Cache views" }).getByRole("tab");
-    await expect(tabs).toHaveText(["Cache structure", "Cache lookup", "Purge"]);
+    await expect(tabs).toHaveText(["Summary", "Purge", "Storage"]);
     await expect(tabs.nth(0)).toHaveAttribute("aria-selected", "true");
     await tabs.nth(0).focus();
     await page.keyboard.press("ArrowRight");
     await expect(tabs.nth(1)).toBeFocused();
     await expect(tabs.nth(1)).toHaveAttribute("aria-selected", "true");
-    await expect(page.getByRole("tabpanel", { name: "Cache lookup" })).toBeVisible();
+    await expect(page.getByRole("tabpanel", { name: "Purge" })).toBeVisible();
+    await expect(page).toHaveURL(/#\/caches\?view=purge$/);
     await page.keyboard.press("End");
     await expect(tabs.nth(2)).toBeFocused();
+    await expect(page).toHaveURL(/#\/caches\?view=storage$/);
     await page.keyboard.press("Home");
     await expect(tabs.nth(0)).toBeFocused();
+    await expect(page).toHaveURL(/#\/caches$/);
+    // The lookup moved to URL detail: no lookup view here.
+    await expect(page.getByLabel("URL to look up")).toHaveCount(0);
   });
 
-  test("with purging off, the purge views are hidden and the page says how to turn it on", async ({ page }) => {
+  test("?view=storage opens Storage, ?view=purge&url= opens Purge with the field filled", async ({ page }) => {
+    await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), cache: F.CACHE_STRUCTURE_PURGE_ON });
+    await openConsole(page, "pagespeed_admin", "#/caches?view=storage");
+    await expect(page.getByRole("tab", { name: "Storage" })).toHaveAttribute("aria-selected", "true");
+    await openConsole(page, "pagespeed_admin", "#/caches?view=purge&url=https%3A%2F%2Fsite-a.test%2Fa.css");
+    await expect(page.getByRole("tab", { name: "Purge" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByLabel("URL to purge", { exact: true })).toHaveValue("https://site-a.test/a.css");
+  });
+
+  test("with purging off, Purge says how to turn it on and offers no purge", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), cache: F.CACHE_STRUCTURE });
-    await openConsole(page, "pagespeed_admin", "#/caches");
-    await expect(page.getByRole("tablist", { name: "Cache views" }).getByRole("tab")).toHaveText([
-      "Cache structure",
-      "Cache lookup",
-    ]);
+    await openConsole(page, "pagespeed_admin", "#/caches?view=purge");
     const off = page.getByTestId("purge-disabled-note");
     await expect(off.locator("p").first()).toHaveText("Purging is off. Turn it on with EnableCachePurge on.");
     await expect(off.getByTestId("snippet-code")).toContainText("EnableCachePurge on");
     await expect(page.getByText("Purging off", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Purge URL" })).toHaveCount(0);
   });
 
-  test("layers are described in words; their icons are hidden from screen readers", async ({ page }) => {
+  test("Storage: layers are described in words; their icons are hidden from screen readers", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), cache: F.CACHE_STRUCTURE });
-    await openConsole(page, "pagespeed_admin", "#/caches");
+    await openConsole(page, "pagespeed_admin", "#/caches?view=storage");
     const metadata = page.locator(".cache-card", { has: page.getByRole("heading", { name: "Metadata cache", exact: true }) });
     await expect(metadata).toContainText("Write-through (L1, then L2)");
     await expect(metadata).toContainText("Shared memory (64-byte blocks)");
@@ -51,9 +63,9 @@ test.describe("Caches", () => {
     await expect(page.locator(".layer-icon")).toHaveCount(0);
   });
 
-  test("a cohort column is wide enough that its layer labels do not stack four lines deep", async ({ page }) => {
+  test("Storage: a cohort column is wide enough that its layer labels do not stack four lines deep", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), cache: F.CACHE_STRUCTURE });
-    await openConsole(page, "pagespeed_admin", "#/caches");
+    await openConsole(page, "pagespeed_admin", "#/caches?view=storage");
     const property = page.locator(".cache-card", { hasText: "Property cache" });
     // Two cohorts each carry this layer; any one of them proves the width.
     const label = property.locator(".layer", { hasText: "Shared memory (64-byte blocks)" }).locator(".layer-label").first();
@@ -63,30 +75,13 @@ test.describe("Caches", () => {
     expect(height).toBeLessThanOrEqual(lineHeight * 2 + 1); // at most two lines
   });
 
-  test("a malformed cache summary does not stop the page", async ({ page }) => {
+  test("Storage: a malformed cache summary does not stop the page", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", {
       ...F.allReplies(),
       cache: { status: 200, body: { caches: [{ name: "Odd Cache", summary: "A((" }], purge_enabled: false } },
     });
-    await openConsole(page, "pagespeed_admin", "#/caches");
+    await openConsole(page, "pagespeed_admin", "#/caches?view=storage");
     await expect(page.getByRole("heading", { name: "Odd Cache" })).toBeVisible();
-  });
-
-  test("a lookup result with an error is announced", async ({ page }) => {
-    await mockAdmin(page, "pagespeed_admin", F.allReplies());
-    await page.route(/\/cache\?url=/, (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({ url: "https://example.test/x.jpg", error: "not found in cache" }),
-      }),
-    );
-    await openConsole(page, "pagespeed_admin", "#/caches");
-    await page.getByRole("tab", { name: "Cache lookup" }).click();
-    await page.getByLabel("URL to look up", { exact: true }).fill("https://example.test/x.jpg");
-    await page.getByRole("button", { name: "Look up", exact: true }).click();
-    const alert = page.getByRole("alert").filter({ hasText: "not found in cache" });
-    await expect(alert).toBeVisible();
   });
 
   test("a failed read of the purged URLs is announced with its cause", async ({ page }) => {
@@ -94,8 +89,7 @@ test.describe("Caches", () => {
     await page.route(/\/cache\?new_set=/, (route) =>
       route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "boom" }) }),
     );
-    await openConsole(page, "pagespeed_admin", "#/caches");
-    await page.getByRole("tab", { name: "Purge" }).click();
+    await openConsole(page, "pagespeed_admin", "#/caches?view=purge");
     const alert = page.getByTestId("purge-set-error");
     await expect(alert).toHaveAttribute("role", "alert");
     await expect(alert).toContainText(/^Could not read the purged URLs\. The web server/);
@@ -103,14 +97,25 @@ test.describe("Caches", () => {
   });
 });
 
-test.describe("Caches: purge", () => {
+test.describe("Cache: purge", () => {
   const PURGE_SET =
     "Global@Tue, 15 Dec 2026 10:00:00 GMT\n" +
     "https://example.test/old.css@Tue, 15 Dec 2026 11:00:00 GMT\n" +
     "https://example.test/new.js@Tue, 15 Dec 2026 12:30:00 GMT\n";
 
-  async function openPurge(page: import("@playwright/test").Page, purge: (url: string) => { status: number; body: unknown }) {
-    await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), cache: F.CACHE_STRUCTURE_PURGE_ON });
+  type Admin = "pagespeed_admin" | "pagespeed_global_admin";
+  async function openPurge(
+    page: Page,
+    purge: (url: string) => { status: number; body: unknown },
+    opts: { admin?: Admin; extra?: Partial<Record<Leaf, Responder>> } = {},
+  ) {
+    const admin = opts.admin ?? "pagespeed_global_admin";
+    await mockAdmin(page, admin, {
+      ...F.allReplies(),
+      ...(admin === "pagespeed_global_admin" ? { config: F.CONFIG_GLOBAL } : {}),
+      cache: F.CACHE_STRUCTURE_PURGE_ON,
+      ...opts.extra,
+    });
     const purged: string[] = [];
     let setReads = 0;
     await page.route(/\/cache\?new_set=/, (route) => {
@@ -123,11 +128,13 @@ test.describe("Caches: purge", () => {
       const reply = purge(url);
       return route.fulfill({ status: reply.status, contentType: "application/json", body: JSON.stringify(reply.body) });
     });
-    await openConsole(page, "pagespeed_admin", "#/caches");
-    await expect(page.getByText("Purging on", { exact: true })).toBeVisible();
+    await openConsole(page, admin, "#/caches");
+    await expect(page.getByTestId("cache-last-purge")).toBeVisible();
     await page.getByRole("tab", { name: "Purge" }).click();
+    await expect(page.getByText("Purging on", { exact: true })).toBeVisible();
     return { purged, setReads: () => setReads };
   }
+  const CLEARED = { success: true, rewrite: "cleared", optimizer_cache: "cleared", cache_path: "this" };
 
   for (const typed of ["*", "https://example.test/*"]) {
     test(`"${typed}" asks first, like Purge entire cache, and sends nothing on cancel`, async ({ page }) => {
@@ -149,36 +156,44 @@ test.describe("Caches: purge", () => {
   }
 
   test("a confirmed URL ending in * reports the entire cache purged, as the question said", async ({ page }) => {
-    const { purged } = await openPurge(page, () => ({ status: 200, body: { success: true } }));
+    const { purged } = await openPurge(page, () => ({ status: 200, body: { success: true, rewrite: "cleared", cache_path: "unknown" } }));
     page.on("dialog", (d) => void d.accept());
     await page.getByLabel("URL to purge", { exact: true }).fill("https://example.test/*");
     await page.getByRole("button", { name: "Purge URL" }).click();
     await expect(page.getByTestId("purge-result")).toHaveText(
-      /^Purged the entire cache at \d\d:\d\d:\d\d \("https:\/\/example\.test\/\*" ends in \*\)\.$/,
+      /^Entire cache purged at \d\d:\d\d:\d\d \("https:\/\/example\.test\/\*" ends in \*\)\. Rewrite cache and stored pages: cleared\. Optimized files: not cleared; replaced when their freshness time runs out\.$/,
     );
     expect(purged).toEqual(["https://example.test/*"]);
   });
 
-  test("Purge entire cache asks first and sends nothing on cancel", async ({ page }) => {
+  test("the reach card says what a purge clears, and Purge entire cache asks first and sends nothing on cancel", async ({ page }) => {
     const { purged } = await openPurge(page, () => ({ status: 200, body: { success: true } }));
+    await expect(page.getByTestId("purge-reach").locator("p")).toHaveText([
+      "Purging a URL clears its rewritten copy and rewrite results.",
+      "Where the HTML cache is set to serve (DaemonHtmlCache serve-variants or serve-cached-html) and the optimizer is connected, it also clears the stored page and the URL's optimized files.",
+      /^On other hosts optimized files are not cleared\. They are replaced when their freshness time runs out/,
+      "A purge from this console reaches the hosts that share its cache path. For a host on another cache path, purge from that host's console.",
+      "The result line says what was cleared.",
+      "A purge does not reach a CDN or a browser, and it takes one URL, not a pattern. A URL ending in * purges the entire cache.",
+    ]);
     const dialogs: string[] = [];
     page.on("dialog", (d) => {
       dialogs.push(d.message());
       void d.dismiss();
     });
-    await expect(page.getByText("Every cached resource is fetched and optimized again. Expect extra load on the origin while the cache refills.")).toBeVisible();
+    await expect(page.getByTestId("purge-all-hint")).toHaveText(/^Clears the rewrite cache and stored pages for every host that shares this console's cache path\./);
     await page.getByRole("button", { name: "Purge entire cache" }).click();
     await expect.poll(() => dialogs).toEqual([
-      "Purge the entire cache? Every cached resource is fetched and optimized again, which adds load on the origin until the cache refills.",
+      "Purge the entire cache? Rewritten files, rewrite results and stored pages are cleared, which adds load on the origin until the cache refills. Optimized files stay until their freshness time runs out.",
     ]);
     await page.waitForTimeout(300);
     expect(purged).toEqual([]);
   });
 
-  test("a purge says what was purged and when, and the purged URLs are read again, with their times", async ({ page }) => {
-    const { purged, setReads } = await openPurge(page, () => ({ status: 200, body: { success: true } }));
+  test("a purge says what was cleared and when, and the purged URLs are read again, with their times", async ({ page }) => {
+    const { purged, setReads } = await openPurge(page, () => ({ status: 200, body: CLEARED }));
     await expect(page.getByTestId("purge-url-hint")).toHaveText(
-      "Purges one URL from the module's cache. A URL ending in * purges the entire cache.",
+      "One full URL, with http or https, as visitors request it. A URL ending in * purges the entire cache.",
     );
     const table = page.getByTestId("purged-table");
     await expect(table.locator("thead th")).toHaveText(["URL", "Purged"]);
@@ -186,14 +201,56 @@ test.describe("Caches: purge", () => {
     await expect(table.locator("tbody td.url-cell")).toHaveText(["https://example.test/new.js", "https://example.test/old.css"]);
     await expect(table.locator("tbody time").first()).toHaveAttribute("title", "2026-12-15T12:30:00.000Z");
     await expect(page.getByTestId("purge-global")).toContainText("Entire cache last purged:");
-    await expect.poll(setReads).toBe(1);
+    // One read when the page opened, one when Purge was opened.
+    await expect.poll(setReads).toBe(2);
     await page.getByLabel("URL to purge", { exact: true }).fill("https://example.test/a.css");
     await page.getByRole("button", { name: "Purge URL" }).click();
     await expect(page.getByTestId("purge-result")).toHaveText(
-      /^Purged https:\/\/example\.test\/a\.css at \d\d:\d\d:\d\d\. It is fetched again on the next request\.$/,
+      /^Purged https:\/\/example\.test\/a\.css at \d\d:\d\d:\d\d\. Rewritten copy and rewrite results: cleared\. Stored page and optimized files: cleared\.$/,
     );
+    await expect(page.getByTestId("purge-result")).toHaveAttribute("role", "status");
+    await expect(page.getByTestId("purge-list-note")).toHaveText("A purged URL can stay in the console's URL list for a while after the purge.");
     expect(purged).toEqual(["https://example.test/a.css"]);
-    await expect.poll(setReads).toBe(2);
+    await expect.poll(setReads).toBe(3);
+  });
+
+  test("a host the optimizer's cache did not reach reads not cleared; another cache path makes no claim", async ({ page }) => {
+    let reply: unknown = { success: true, rewrite: "cleared", optimizer_cache: "not_cleared", cache_path: "this" };
+    await openPurge(page, () => ({ status: 200, body: reply }));
+    await page.getByLabel("URL to purge", { exact: true }).fill("https://example.test/a.css");
+    await page.getByRole("button", { name: "Purge URL" }).click();
+    await expect(page.getByTestId("purge-result")).toContainText(
+      "Stored page and optimized files: not cleared; replaced when their freshness time runs out.",
+    );
+    reply = { success: true, rewrite: "cleared", optimizer_cache: "not_cleared", cache_path: "other" };
+    await page.getByRole("button", { name: "Purge URL" }).click();
+    await expect(page.getByTestId("purge-result")).toHaveText(
+      "https://example.test/a.css: its host is on another cache path of this server. Purge it from that host's console.",
+    );
+    await expect(page.getByTestId("purge-result")).not.toContainText("cleared");
+  });
+
+  test("no optimizer configured: nothing about stored pages or optimized files, and the result has one part", async ({ page }) => {
+    await openPurge(page, () => ({ status: 200, body: { ...CLEARED, optimizer_cache: "not_cleared" } }), {
+      extra: { "v1/daemon/health": F.NOT_CONFIGURED },
+    });
+    const view = page.getByTestId("cache-purge");
+    await expect(view.getByTestId("purge-reach")).toContainText("Purging a URL clears its rewritten copy and rewrite results.");
+    await expect(page.getByTestId("purge-all-hint")).toHaveText("Clears the rewrite cache for every host that shares this console's cache path.");
+    await page.getByLabel("URL to purge", { exact: true }).fill("https://example.test/a.css");
+    await page.getByRole("button", { name: "Purge URL" }).click();
+    await expect(page.getByTestId("purge-result")).toHaveText(
+      /^Purged https:\/\/example\.test\/a\.css at \d\d:\d\d:\d\d\. Rewritten copy and rewrite results: cleared\.$/,
+    );
+    const text = (await view.textContent()) ?? "";
+    expect(text).not.toMatch(/stored page|optimized files|the optimizer's cache file/i);
+  });
+
+  test("a per-host console purges its own URLs only, says so, and offers no entire-cache purge", async ({ page }) => {
+    await openPurge(page, () => ({ status: 200, body: CLEARED }), { admin: "pagespeed_admin", extra: { config: F.CONFIG_VHOST } });
+    await expect(page.getByTestId("purge-per-host")).toHaveText(/^This console purges URLs of .+\. Purge the entire cache from the whole-server console\.$/);
+    await expect(page.getByRole("button", { name: "Purge entire cache" })).toHaveCount(0);
+    await expect(page.getByTestId("purge-url-hint")).toHaveText("One full URL, with http or https, as visitors request it.");
   });
 
   test("a purge the module refuses says so, with its reason; a failed request says why", async ({ page }) => {
@@ -218,8 +275,9 @@ test.describe("Caches: purge", () => {
       route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ purge_set: "" }) }),
     );
     await openConsole(page, "pagespeed_admin", "#/caches");
+    await expect(page.getByTestId("cache-last-purge")).toHaveText(/^Entire cache last purged:\s+never\.$/);
     await page.getByRole("tab", { name: "Purge" }).click();
     await expect(page.getByTestId("purged-empty")).toHaveText("No URLs purged.");
-    await expect(page.getByTestId("purge-global")).toHaveText(/^Entire cache last purged:\s+never$/);
+    await expect(page.getByTestId("purge-global")).toHaveText(/^Entire cache last purged:\s+never\.$/);
   });
 });

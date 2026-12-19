@@ -54,7 +54,7 @@ test("an open (or unknown) whole-server console keeps the link", async ({ page }
   await expect(page.getByTestId("optimizer-scope-note").locator("a")).toHaveAttribute("href", /pagespeed_global_admin\/#\/savings$/);
 });
 
-test("Caches marks the Cyclone rows its Scope line says are per process", async ({ page }) => {
+test("Cache, Storage marks the Cyclone rows its Scope line says are per process", async ({ page }) => {
   const backend = [
     "Cyclone cache '/cache/cyclone.dat' statistics:",
     "Scope: hit, read and eviction counts are for this server process since it started; entries, size and write buffer wraps are for the whole cache file",
@@ -68,7 +68,7 @@ test("Caches marks the Cyclone rows its Scope line says are per process", async 
     ...F.allReplies(),
     cache: { status: 200, body: { ...(F.CACHE_STRUCTURE.body as Record<string, unknown>), backend_stats: backend } },
   });
-  await openConsole(page, "pagespeed_admin", "#/caches");
+  await openConsole(page, "pagespeed_admin", "#/caches?view=storage");
   const grid = page.locator(".stats-grid");
   await expect(grid).toContainText("Reads served (RAM + disk) (this process)");
   await expect(grid).toContainText("RAM cache hits (this process)");

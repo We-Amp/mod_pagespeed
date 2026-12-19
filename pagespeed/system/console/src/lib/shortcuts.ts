@@ -52,7 +52,7 @@ const GO_NAMES: Readonly<Record<string, string>> = {
   s: "Statistics",
   g: "Graphs",
   h: "Histograms",
-  a: "Caches",
+  a: "Cache",
   t: "HTML cache (experimental)",
   c: "Configuration",
   p: "Rule packs",

@@ -65,9 +65,9 @@ const CASES: Case[] = [
     loaded: (page) => page.locator("main table").first(),
   },
   {
-    name: "Caches",
+    name: "Cache, Storage",
     admin: "pagespeed_admin",
-    hash: "#/caches",
+    hash: "#/caches?view=storage",
     leaf: "cache",
     failure: SERVER_ERROR,
     recovered: F.CACHE_STRUCTURE,
@@ -335,21 +335,6 @@ test("Logs says the module log could not be read when only that read fails", asy
   });
   await openConsole(page, "pagespeed_global_admin", "#/logs");
   await expect(page.getByTestId("logs-module-error")).toContainText(`Could not read the module log. ${SERVER}`);
-  expect(await textOutsideDetails(page)).not.toMatch(/HTTP \d{3}/);
-});
-
-test("a failed cache lookup says so in words, the transport message folded away", async ({ page }) => {
-  await mockAdmin(page, "pagespeed_admin", F.allReplies());
-  await page.route(/\/cache\?url=/, (route) =>
-    route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "boom" }) }),
-  );
-  await openConsole(page, "pagespeed_admin", "#/caches");
-  await page.getByRole("tab", { name: "Cache lookup" }).click();
-  await page.getByLabel("URL to look up").fill("https://example.test/x.jpg");
-  await page.getByRole("button", { name: /^Look ?up$/ }).click();
-  const failure = page.getByTestId("cache-lookup-error");
-  await expect(failure).toContainText(`Could not look up this URL. ${SERVER}`);
-  await expect(failure).toHaveAttribute("role", "alert");
   expect(await textOutsideDetails(page)).not.toMatch(/HTTP \d{3}/);
 });
 

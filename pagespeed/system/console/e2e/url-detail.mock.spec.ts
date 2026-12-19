@@ -243,6 +243,10 @@ test("whole-server console, a URL the optimizer does not hold: what the cache ho
     "href",
     `#/logs?source=module&level=debug&${CSS_LOGS}`,
   );
+  // The card's foot: the Cache page's Purge view, with this URL in its field.
+  const purge = page.getByTestId("url-purge-link").getByRole("link");
+  await expect(purge).toHaveText("Purge this URL");
+  await expect(purge).toHaveAttribute("href", "#/caches?view=purge&url=https%3A%2F%2Fwww.example.test%2Fa.css");
   await expect(page.getByTestId("url-optimizer-log").getByRole("link")).toHaveAttribute(
     "href",
     `#/logs?source=optimizer&level=debug&${CSS_LOGS}`,
@@ -460,8 +464,8 @@ test("an optimized URL: what the cache holds, from the record and the module, wi
   await expect(page.getByTestId("url-holds-stored-page")).toHaveText("Stored page Not found.");
   await expect(page.getByTestId("url-holds-optimized-files")).toHaveText(/^Optimized files Found\. \d+ optimized cop(y|ies) \(/);
   await expect(page.getByTestId("url-holds-rewrite-result")).toContainText("Not applicable");
-  // No purge link here.
-  await expect(page.getByTestId("url-cache-holds").getByRole("link", { name: /Purge/ })).toHaveCount(0);
+  // One way to purge it: the Cache page's Purge view.
+  await expect(page.getByTestId("url-cache-holds").getByRole("link", { name: /Purge/ })).toHaveText(["Purge this URL"]);
   await expect(page.getByTestId("url-module-log").getByRole("link")).toHaveText("Module log entries that name this URL");
   await expect(page.getByTestId("url-reasons")).toHaveCount(0);
 });
@@ -701,16 +705,6 @@ test("the variants table sorts from the keyboard", async ({ page }) => {
   // A second activation reverses the order: ascending, the smallest variant first.
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("variants-table").locator("tbody tr").first()).toContainText("AVIF");
-});
-
-test("the Cache lookup result links to the detail view with path, host and scheme", async ({ page }) => {
-  await mockAdmin(page, "pagespeed_admin", F.allReplies());
-  await openConsole(page, "pagespeed_admin", "#/caches");
-  await page.getByRole("tab", { name: "Cache lookup" }).click();
-  await page.getByLabel("URL to look up", { exact: true }).fill("https://www.example.test/hero.png");
-  await page.getByRole("button", { name: "Look up", exact: true }).click();
-  const link = page.getByRole("link", { name: "Inspect in the optimizer's URL index" });
-  await expect(link).toHaveAttribute("href", DETAIL_HASH);
 });
 
 test("with no counter above zero the counters card says so; a missing record leaves no second empty state", async ({ page }) => {

@@ -508,12 +508,14 @@ for (const scheme of ["light", "dark"] as const) {
         ["#/statistics", "main input.field", null],
         ["#/histograms", "main input.field", null],
         ["#/graphs", "main input.field", null],
-        ["#/caches", "#lookup-url", "Cache lookup"],
+        ["#/caches", "#inspect-url", null],
       ] as const) {
         await open(page, scheme, hash);
         if (tab !== null) await page.getByRole("tab", { name: tab }).click();
         const field = page.locator(selector);
         await expect(field).toBeVisible();
+        // Below the fold on a tall page: the ring is measured where it is painted.
+        await field.scrollIntoViewIfNeeded();
         const before = await ringOf(page, field);
         await field.focus();
         const after = await ringOf(page, field);

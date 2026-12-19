@@ -2,14 +2,15 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 /**
- * Cache purging, as the Caches page says it. A URL that ends in "*" purges
+ * Cache purging, as the Cache page says it. A URL that ends in "*" purges
  * the entire cache (the module treats it as a wildcard over everything),
- * so the page asks first, as it does for "Purge entire cache". The copy
- * names the module's cache only: whether other stores are purged too is
- * not claimed.
+ * so the page asks first, as it does for "Purge entire cache". What a purge
+ * clears is said as the module does it today; the result line reports what
+ * the module's answer says happened (its `rewrite`, `optimizer_cache` and
+ * `cache_path` fields).
  */
 
-import type { PurgeSetResponse, RawPurgeSetResponse } from "$lib/api/types";
+import type { PurgeResponse, PurgeSetResponse, RawPurgeSetResponse } from "$lib/api/types";
 import { formatClock } from "$lib/utils/format";
 
 /** A purged URL and when it was purged; null when the time does not parse. */
@@ -53,23 +54,138 @@ export function purgesEntireCache(text: string): boolean {
   return text.trim().endsWith("*");
 }
 
-export const PURGE_ALL_HINT =
-  "Every cached resource is fetched and optimized again. Expect extra load on the origin while the cache refills.";
-
-export const PURGE_ALL_CONFIRM =
-  "Purge the entire cache? Every cached resource is fetched and optimized again, which adds load on the origin until the cache refills.";
-
-export const PURGE_FIELD_HINT = "Purges one URL from the module's cache. A URL ending in * purges the entire cache.";
-
 /** The question before purging a typed URL that ends in "*". */
 export function wildcardConfirmText(text: string): string {
   return `"${text.trim()}" ends in *, which purges the entire cache, not only matching URLs. Continue?`;
 }
 
-/** The line after a successful purge. Any text ending in "*" purged the entire cache, and says so. */
-export function purgedText(text: string, atMs: number): string {
+/** Where the purge is made from, and what the server runs. */
+export interface PurgeContext {
+  /** The whole-server console (false: a per-host console). */
+  wholeServer: boolean;
+  /** No optimizer is configured: the optimizer's cache does not exist here. */
+  noOptimizer: boolean;
+  /**
+   * Per-host console: the configured DaemonHtmlCache mode is serve-variants or
+   * serve-cached-html (true), another mode (false), or not known (null).
+   */
+  hostServes: boolean | null;
+}
+
+const FRESHNESS =
+  "They are replaced when their freshness time runs out: at most 24 hours (7 days for files marked immutable); " +
+  "5 minutes for CSS and JavaScript and 1 hour for images when the origin gives none.";
+
+export const PURGE_TEXT = {
+  reachTitle: "What a purge clears",
+  always: "Purging a URL clears its rewritten copy and rewrite results.",
+  whereServing:
+    "Where the HTML cache is set to serve (DaemonHtmlCache serve-variants or serve-cached-html) and the optimizer is " +
+    "connected, it also clears the stored page and the URL's optimized files.",
+  otherHosts: `On other hosts optimized files are not cleared. ${FRESHNESS}`,
+  hostServes: "On this host the HTML cache is set to serve, so a purge also clears the stored page and the URL's optimized files.",
+  hostNotServing: `On this host the HTML cache is not set to serve, so optimized files are not cleared. ${FRESHNESS}`,
+  cachePath:
+    "A purge from this console reaches the hosts that share its cache path. For a host on another cache path, purge " +
+    "from that host's console.",
+  resultSays: "The result line says what was cleared.",
+  reach: "A purge does not reach a CDN or a browser, and it takes one URL, not a pattern.",
+  reachWildcard: "A URL ending in * purges the entire cache.",
+  fieldHint: "One full URL, with http or https, as visitors request it.",
+  allHint:
+    "Clears the rewrite cache and stored pages for every host that shares this console's cache path. Optimized files " +
+    "are not cleared; they are replaced when their freshness time runs out (at most 24 hours; 7 days for files marked " +
+    "immutable).",
+  allHintNoOptimizer: "Clears the rewrite cache for every host that shares this console's cache path.",
+  allConfirm:
+    "Purge the entire cache? Rewritten files, rewrite results and stored pages are cleared, which adds load on the " +
+    "origin until the cache refills. Optimized files stay until their freshness time runs out.",
+  allConfirmNoOptimizer:
+    "Purge the entire cache? Rewritten files and rewrite results are cleared, which adds load on the origin until " +
+    "the cache refills.",
+  /** Under the results and on the URL list. */
+  urlListNote: "A purged URL can stay in the console's URL list for a while after the purge.",
+} as const;
+
+/** The paragraphs of "What a purge clears", in order. */
+export function purgeReach(c: PurgeContext): string[] {
+  const out: string[] = [PURGE_TEXT.always];
+  if (!c.noOptimizer) {
+    if (c.wholeServer || c.hostServes === null) out.push(PURGE_TEXT.whereServing, PURGE_TEXT.otherHosts);
+    else out.push(c.hostServes ? PURGE_TEXT.hostServes : PURGE_TEXT.hostNotServing);
+  }
+  if (c.wholeServer) out.push(PURGE_TEXT.cachePath);
+  out.push(PURGE_TEXT.resultSays);
+  out.push(c.wholeServer ? `${PURGE_TEXT.reach} ${PURGE_TEXT.reachWildcard}` : PURGE_TEXT.reach);
+  return out;
+}
+
+/** The hint under "URL to purge". */
+export function purgeFieldHint(wholeServer: boolean): string {
+  return wholeServer ? `${PURGE_TEXT.fieldHint} ${PURGE_TEXT.reachWildcard}` : PURGE_TEXT.fieldHint;
+}
+
+/** The per-host console's line above the field. */
+export function perHostPurgeLine(host: string): string {
+  return `This console purges URLs of ${host}. Purge the entire cache from the whole-server console.`;
+}
+
+export function purgeAllHint(noOptimizer: boolean): string {
+  return noOptimizer ? PURGE_TEXT.allHintNoOptimizer : PURGE_TEXT.allHint;
+}
+
+export function purgeAllConfirm(noOptimizer: boolean): string {
+  return noOptimizer ? PURGE_TEXT.allConfirmNoOptimizer : PURGE_TEXT.allConfirm;
+}
+
+/** The result of one purge: its line, and whether it reads as a failure. */
+export interface PurgeResult {
+  text: string;
+  ok: boolean;
+}
+
+const OPTIMIZER_WORDS: Readonly<Record<string, string>> = {
+  cleared: "cleared",
+  none_stored: "none stored",
+  not_cleared: "not cleared; replaced when their freshness time runs out",
+};
+
+/**
+ * The result line, from what was typed, when, the module's answer and the
+ * server. A URL purge reports the module's cache, then (with an optimizer)
+ * the stored page and optimized files. A purge of the entire cache does not
+ * use `cache_path`: the module answers "unknown" for it.
+ */
+export function purgeResult(text: string, atMs: number, reply: PurgeResponse, noOptimizer: boolean): PurgeResult {
   const t = text.trim();
-  if (t === "*") return `Purged the entire cache at ${formatClock(atMs)}.`;
-  if (purgesEntireCache(t)) return `Purged the entire cache at ${formatClock(atMs)} ("${t}" ends in *).`;
-  return `Purged ${t} at ${formatClock(atMs)}. It is fetched again on the next request.`;
+  const reason = reply.error ?? reply.message ?? "";
+  const failed = (): PurgeResult => ({ text: `Could not purge.${reason ? ` ${reason}` : ""}`, ok: false });
+  const at = formatClock(atMs);
+  if (purgesEntireCache(t)) {
+    if (!reply.success || reply.error) return failed();
+    const opened = t === "*" ? `Entire cache purged at ${at}.` : `Entire cache purged at ${at} ("${t}" ends in *).`;
+    return {
+      text: noOptimizer
+        ? `${opened} Rewrite cache: cleared.`
+        : `${opened} Rewrite cache and stored pages: cleared. Optimized files: not cleared; replaced when their freshness time runs out.`,
+      ok: true,
+    };
+  }
+  // The module's own part failed: nothing below can be claimed.
+  if (reply.rewrite !== "cleared") return failed();
+  if (reply.cache_path === "other") {
+    // No claim that nothing was cleared: the same name can be an alias on this path.
+    return { text: `${t}: its host is on another cache path of this server. Purge it from that host's console.`, ok: true };
+  }
+  const first = `urged ${t} at ${at}. Rewritten copy and rewrite results: cleared.`;
+  const opened = reply.cache_path === "unknown" ? `For hosts on this console's cache path: p${first}` : `P${first}`;
+  if (noOptimizer) return { text: opened, ok: true };
+  const optimizer = reply.optimizer_cache ?? "not_cleared";
+  if (optimizer === "failed") {
+    return {
+      text: `${opened} Stored page and optimized files: could not be cleared${reason ? `: ${reason.replace(/\.+$/, "")}` : ""}.`,
+      ok: false,
+    };
+  }
+  return { text: `${opened} Stored page and optimized files: ${OPTIMIZER_WORDS[optimizer]}.`, ok: true };
 }

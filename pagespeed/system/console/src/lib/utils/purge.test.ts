@@ -2,7 +2,18 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 import { describe, expect, it } from "vitest";
-import { parsePurgeSet, purgedText, purgesEntireCache, wildcardConfirmText } from "./purge";
+import {
+  PURGE_TEXT,
+  parsePurgeSet,
+  perHostPurgeLine,
+  purgeAllConfirm,
+  purgeAllHint,
+  purgeFieldHint,
+  purgeReach,
+  purgeResult,
+  purgesEntireCache,
+  wildcardConfirmText,
+} from "./purge";
 
 describe("parsePurgeSet", () => {
   it("keeps each URL's time, newest first, and the whole-cache time apart", () => {
@@ -46,14 +57,126 @@ describe("purge wording", () => {
     expect(purgesEntireCache("https://x.example/*.css")).toBe(false);
   });
 
-  it("names the text typed in the question, and the purge in the answer", () => {
+  it("names the text typed in the question", () => {
     expect(wildcardConfirmText(" https://x/* ")).toBe(
       '"https://x/*" ends in *, which purges the entire cache, not only matching URLs. Continue?',
     );
-    const at = new Date(2026, 11, 15, 14, 2, 10).getTime();
-    expect(purgedText("https://x/a.css", at)).toBe("Purged https://x/a.css at 14:02:10. It is fetched again on the next request.");
-    expect(purgedText("*", at)).toBe("Purged the entire cache at 14:02:10.");
-    // A typed URL ending in * purged everything, as the confirmation said: never "Purged https://x/*".
-    expect(purgedText(" https://x/* ", at)).toBe('Purged the entire cache at 14:02:10 ("https://x/*" ends in *).');
+  });
+});
+
+describe("purge result", () => {
+  const at = new Date(2026, 11, 15, 14, 2, 10).getTime();
+  const url = "https://site-a.test/a.css";
+  const reply = (fields: Record<string, unknown>) => ({ success: true, message: "Purge successful", rewrite: "cleared", ...fields }) as never;
+  const opened = `Purged ${url} at 14:02:10. Rewritten copy and rewrite results: cleared.`;
+
+  it("a URL on this cache path: both parts, each from the answer", () => {
+    expect(purgeResult(url, at, reply({ optimizer_cache: "cleared", cache_path: "this" }), false)).toEqual({
+      text: `${opened} Stored page and optimized files: cleared.`,
+      ok: true,
+    });
+    expect(purgeResult(url, at, reply({ optimizer_cache: "none_stored", cache_path: "this" }), false).text).toBe(
+      `${opened} Stored page and optimized files: none stored.`,
+    );
+  });
+
+  it("not cleared says when the files are replaced, and no cause", () => {
+    expect(purgeResult(url, at, reply({ optimizer_cache: "not_cleared", cache_path: "this" }), false).text).toBe(
+      `${opened} Stored page and optimized files: not cleared; replaced when their freshness time runs out.`,
+    );
+  });
+
+  it("a host the configuration does not spell out: the line is opened for this cache path", () => {
+    expect(purgeResult(url, at, reply({ optimizer_cache: "not_cleared", cache_path: "unknown" }), false).text).toBe(
+      `For hosts on this console's cache path: purged ${url} at 14:02:10. Rewritten copy and rewrite results: cleared. ` +
+        "Stored page and optimized files: not cleared; replaced when their freshness time runs out.",
+    );
+  });
+
+  it("a host on another cache path: where to purge it, with no claim either way", () => {
+    const r = purgeResult(url, at, reply({ optimizer_cache: "not_cleared", cache_path: "other" }), false);
+    expect(r.text).toBe(`${url}: its host is on another cache path of this server. Purge it from that host's console.`);
+    expect(r.text).not.toMatch(/cleared|nothing|\d\d:\d\d/);
+  });
+
+  it("the optimizer's cache could not be cleared: its reason, as a failure", () => {
+    const r = purgeResult(
+      url,
+      at,
+      { success: false, error: "The optimizer did not answer.", rewrite: "cleared", optimizer_cache: "failed", cache_path: "this" },
+      false,
+    );
+    expect(r).toEqual({
+      text: `${opened} Stored page and optimized files: could not be cleared: The optimizer did not answer.`,
+      ok: false,
+    });
+  });
+
+  it("the entire cache: never the cache path, which a * purge answers as unknown", () => {
+    const all = reply({ optimizer_cache: "not_cleared", cache_path: "unknown" });
+    expect(purgeResult("*", at, all, false).text).toBe(
+      "Entire cache purged at 14:02:10. Rewrite cache and stored pages: cleared. Optimized files: not cleared; " +
+        "replaced when their freshness time runs out.",
+    );
+    // A typed URL ending in * purged everything, as the confirmation said.
+    expect(purgeResult(" https://x/* ", at, all, false).text).toMatch(/^Entire cache purged at 14:02:10 \("https:\/\/x\/\*" ends in \*\)\. /);
+    expect(purgeResult("*", at, all, true).text).toBe("Entire cache purged at 14:02:10. Rewrite cache: cleared.");
+  });
+
+  it("a refused purge says so with the module's reason", () => {
+    expect(purgeResult(url, at, { success: false, error: "Purging not enabled." }, false)).toEqual({
+      text: "Could not purge. Purging not enabled.",
+      ok: false,
+    });
+    expect(purgeResult(url, at, { success: false, error: "boom", rewrite: "failed", optimizer_cache: "not_cleared", cache_path: "this" }, false).text).toBe(
+      "Could not purge. boom",
+    );
+  });
+
+  it("no optimizer configured: the module's part only, whatever the answer says of the optimizer's cache", () => {
+    expect(purgeResult(url, at, reply({ optimizer_cache: "not_cleared", cache_path: "this" }), true)).toEqual({ text: opened, ok: true });
+  });
+});
+
+describe("what a purge clears", () => {
+  it("the whole-server console, with an optimizer", () => {
+    expect(purgeReach({ wholeServer: true, noOptimizer: false, hostServes: null })).toEqual([
+      PURGE_TEXT.always,
+      PURGE_TEXT.whereServing,
+      PURGE_TEXT.otherHosts,
+      PURGE_TEXT.cachePath,
+      PURGE_TEXT.resultSays,
+      "A purge does not reach a CDN or a browser, and it takes one URL, not a pattern. A URL ending in * purges the entire cache.",
+    ]);
+  });
+
+  it("a per-host console says the one sentence that applies, from the configured mode", () => {
+    expect(purgeReach({ wholeServer: false, noOptimizer: false, hostServes: true })).toEqual([
+      PURGE_TEXT.always,
+      "On this host the HTML cache is set to serve, so a purge also clears the stored page and the URL's optimized files.",
+      PURGE_TEXT.resultSays,
+      PURGE_TEXT.reach,
+    ]);
+    expect(purgeReach({ wholeServer: false, noOptimizer: false, hostServes: false })[1]).toMatch(
+      /^On this host the HTML cache is not set to serve, so optimized files are not cleared\. They are replaced when/,
+    );
+  });
+
+  it("no optimizer: nothing about stored pages, optimized files or freshness times", () => {
+    const reach = purgeReach({ wholeServer: true, noOptimizer: true, hostServes: null });
+    expect(reach).toEqual([PURGE_TEXT.always, PURGE_TEXT.cachePath, PURGE_TEXT.resultSays, `${PURGE_TEXT.reach} ${PURGE_TEXT.reachWildcard}`]);
+    for (const text of [...reach, purgeAllHint(true), purgeAllConfirm(true)]) {
+      expect(text).not.toMatch(/stored page|optimized files|freshness|24 hours/i);
+    }
+  });
+
+  it("the field hint, the per-host line and the entire-cache texts", () => {
+    expect(purgeFieldHint(true)).toBe("One full URL, with http or https, as visitors request it. A URL ending in * purges the entire cache.");
+    expect(purgeFieldHint(false)).toBe("One full URL, with http or https, as visitors request it.");
+    expect(perHostPurgeLine("site-a.test")).toBe(
+      "This console purges URLs of site-a.test. Purge the entire cache from the whole-server console.",
+    );
+    expect(purgeAllConfirm(false)).toMatch(/^Purge the entire cache\? Rewritten files, rewrite results and stored pages are cleared/);
+    expect(purgeAllHint(false)).toMatch(/^Clears the rewrite cache and stored pages for every host/);
   });
 });

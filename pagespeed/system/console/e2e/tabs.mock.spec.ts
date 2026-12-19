@@ -7,14 +7,14 @@ import { mockAdmin, openConsole } from "./support/mock-admin";
 
 test.use({ locale: "en-US", timezoneId: "UTC" });
 
-test.describe("Caches tabs", () => {
+test.describe("Cache views", () => {
   test("are a tablist with arrow-key navigation", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/caches");
     const tabs = page.getByRole("tablist", { name: "Cache views" });
     await expect(tabs).toBeVisible();
-    const structure = page.getByRole("tab", { name: "Cache structure" });
-    const lookup = page.getByRole("tab", { name: "Cache lookup" });
+    const structure = page.getByRole("tab", { name: "Summary" });
+    const lookup = page.getByRole("tab", { name: "Purge" });
     await expect(structure).toHaveAttribute("aria-selected", "true");
     await expect(lookup).toHaveAttribute("aria-selected", "false");
     await expect(lookup).toHaveAttribute("tabindex", "-1");

@@ -21,7 +21,7 @@ const ROUTES: Route[] = [
   { hash: "#/statistics", admin: "pagespeed_admin", h1: "Statistics", polls: true },
   { hash: "#/configuration", admin: "pagespeed_admin", h1: "Configuration", polls: false },
   { hash: "#/histograms", admin: "pagespeed_admin", h1: "Histograms", polls: true },
-  { hash: "#/caches", admin: "pagespeed_admin", h1: "Caches", polls: true },
+  { hash: "#/caches", admin: "pagespeed_admin", h1: "Cache", polls: true },
   { hash: "#/logs", admin: "pagespeed_admin", h1: "Logs", polls: true },
   { hash: "#/graphs", admin: "pagespeed_admin", h1: "Graphs", polls: true },
   { hash: "#/optimizer", admin: "pagespeed_admin", h1: "Optimizer status", polls: true },

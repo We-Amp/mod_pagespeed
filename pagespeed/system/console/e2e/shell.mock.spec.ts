@@ -61,9 +61,9 @@ test.describe("Console shell", () => {
     await openConsole(page, "pagespeed_admin");
     const nav = page.getByRole("navigation", { name: "Console pages" });
     // Logs holds the module's messages too: it is not filed under the optimizer.
-    await expect(nav.getByRole("list").first().getByRole("link")).toHaveText(["Overview", "Savings", "Graphs", "Logs"]);
+    await expect(nav.getByRole("list").first().getByRole("link")).toHaveText(["Overview", "Savings", "Graphs", "Cache", "Logs"]);
     await expect(nav.getByRole("list", { name: "Module" }).getByRole("link")).toHaveText([
-      "Statistics", "Histograms", "Caches", "Configuration", "Rule packs",
+      "Statistics", "Histograms", "Configuration", "Rule packs",
     ]);
     await expect(nav.getByRole("list", { name: "Optimizer" }).getByRole("link")).toHaveText(["Status"]);
     await expect(nav.getByRole("list", { name: "Help" }).getByRole("link")).toHaveText(["Help and diagnostics", "About"]);
@@ -77,7 +77,7 @@ test.describe("Console shell", () => {
     });
     await openConsole(page, "pagespeed_global_admin");
     const nav = page.getByRole("navigation", { name: "Console pages" });
-    await expect(nav.getByRole("list").first().getByRole("link")).toHaveText(["Overview", "Savings", "Graphs", "URLs", "Logs"]);
+    await expect(nav.getByRole("list").first().getByRole("link")).toHaveText(["Overview", "Savings", "Graphs", "URLs", "Cache", "Logs"]);
     await expect(nav.getByRole("list", { name: "Optimizer" }).getByRole("link")).toHaveText(["Status"]);
     await expect(page.locator(".nav-item")).toHaveCount(13);
   });
@@ -280,7 +280,7 @@ test.describe("Console shell", () => {
     await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), cache: F.CACHE_STRUCTURE_PURGE_ON });
     await openConsole(page, "pagespeed_admin", "#/caches");
     await ready(page);
-    const structureTab = page.getByRole("tab", { name: "Cache structure" });
+    const structureTab = page.getByRole("tab", { name: "Summary" });
     await tabTo(page, structureTab);
     await expectVisibleFocus(structureTab);
   });

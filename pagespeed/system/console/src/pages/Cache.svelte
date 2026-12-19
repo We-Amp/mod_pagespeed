@@ -4,6 +4,10 @@
 -->
 
 <script lang="ts">
+  // The Cache page: three views of one cache. Summary says what the cache
+  // answered, Purge clears a URL or the entire cache, Storage says where the
+  // cache is kept. The view is in the address (?view=), so a reload or a
+  // shared link opens the same one; &url= fills the Purge field.
   import { TERMS } from "$lib/data/terms";
   import { backendStatValue, isBackendStatNote } from "$lib/utils/backend-stats-text";
   import { usePolling } from "$lib/api/polling.svelte";
@@ -12,12 +16,13 @@
   import RefreshNotice from "$lib/RefreshNotice.svelte";
   import ReadFailure from "$lib/ReadFailure.svelte";
   import Tabs from "$lib/Tabs.svelte";
-  import type {
-    CacheEntryResponse,
-    PurgeResponse,
-    PurgeSetResponse,
-  } from "$lib/api/types";
+  import CacheMap from "$lib/CacheMap.svelte";
+  import InspectUrlForm from "$lib/InspectUrlForm.svelte";
+  import SnippetBlock from "$lib/SnippetBlock.svelte";
+  import type { CacheStructureResponse, PurgeSetResponse } from "$lib/api/types";
   import { useConsole } from "$lib/api/context";
+  import { router } from "$lib/router.svelte";
+  import { replaceViewParams } from "$lib/utils/view-address";
   import {
     flattenTree,
     cacheNameText,
@@ -27,64 +32,97 @@
     parseCacheSummary,
   } from "$lib/utils/cache-summary";
   import { formatIsoTitle, formatRelative } from "$lib/utils/format";
+  import { htmlCacheMode, servesFromStore } from "$lib/utils/html-cache";
+  import { optimizerAbsence } from "$lib/utils/daemon";
   import {
-    PURGE_ALL_CONFIRM,
-    PURGE_ALL_HINT,
-    PURGE_FIELD_HINT,
-    purgedText,
+    PURGE_TEXT,
+    perHostPurgeLine,
+    purgeAllConfirm,
+    purgeAllHint,
+    purgeFieldHint,
+    purgeReach,
+    purgeResult,
     purgesEntireCache,
     wildcardConfirmText,
+    type PurgeResult,
   } from "$lib/utils/purge";
-  import SnippetBlock from "$lib/SnippetBlock.svelte";
-  import { detailHref, entryKeyFromAbsoluteUrl } from "$lib/utils/urls-api";
 
-  const { api } = useConsole();
+  const { api, scope } = useConsole();
 
-  let updatedAt = $state<number | null>(null);
-  const cacheStructure = usePolling(
-    () =>
-      api.getCacheStructure().then((c) => {
-        updatedAt = Date.now();
-        return c;
-      }),
-    30000,
-  );
+  type CacheView = "summary" | "purge" | "storage";
+  const VIEWS: ReadonlyArray<{ id: CacheView; label: string }> = [
+    { id: "summary", label: "Summary" },
+    { id: "purge", label: "Purge" },
+    { id: "storage", label: "Storage" },
+  ];
+  const viewOf = (v: string | null): CacheView => (v === "purge" || v === "storage" ? v : "summary");
+  let view = $state<CacheView>(viewOf(router.params.get("view")));
 
-  type CacheTab = "structure" | "lookup" | "purge";
-
-  let activeTab = $state<CacheTab>("structure");
-
-  // -- Cache Lookup state --
-  let lookupUrl = $state("");
-  let lookupResult = $state<CacheEntryResponse | null>(null);
-  let lookupError = $state.raw<unknown>(null);
-  let lookupLoading = $state(false);
-
-  // The optimizer names an entry by path + host + scheme: split the
-  // looked-up URL with the URL API; no link when it is not an absolute
-  // http(s) URL.
-  let lookupEntry = $derived(
-    lookupResult ? entryKeyFromAbsoluteUrl(lookupResult.url || lookupUrl.trim()) : null,
-  );
-
-  async function doLookup() {
-    if (!lookupUrl.trim()) return;
-    lookupLoading = true;
-    lookupError = null;
-    lookupResult = null;
+  /** Whether an optimizer is configured here, and whether it answers. */
+  type OptimizerState = "in-use" | "not-usable" | "none";
+  async function readOptimizer(): Promise<OptimizerState> {
     try {
-      lookupResult = await api.getCacheEntry(lookupUrl.trim());
+      await api.daemonHealth();
+      return "in-use";
     } catch (err) {
-      lookupError = err;
-    } finally {
-      lookupLoading = false;
+      const absence = optimizerAbsence(err instanceof Error ? err : null);
+      return absence === "not-configured" || absence === "module-unsupported" ? "none" : "not-usable";
     }
   }
 
-  // -- Purge state --
-  let purgeUrl = $state("");
-  /** The last purge: what was typed, when, and the module's answer. */
-  let purgeDone = $state<{ text: string; at: number; result: PurgeResponse } | null>(null);
+  // Whether purging is on: read once, from the cache listing (Storage reads it on every poll anyway).
+  let purgeEnabledRead: boolean | undefined = undefined;
+
+  interface Sample {
+    view: CacheView;
+    optimizer: OptimizerState | null;
+    structure: CacheStructureResponse | null;
+  }
+
+  let updatedAt = $state<number | null>(null);
+  const poll = usePolling(async (): Promise<Sample> => {
+    const v = view;
+    let result: Sample;
+    if (v === "storage") {
+      const structure = await api.getCacheStructure();
+      purgeEnabledRead = structure.purge_enabled;
+      result = { view: v, optimizer: null, structure };
+    } else {
+      const optimizer = await readOptimizer();
+      if (v === "purge" && purgeEnabledRead === undefined) {
+        purgeEnabledRead = await api.getCacheStructure().then((c) => c.purge_enabled, () => undefined);
+      }
+      result = { view: v, optimizer, structure: null };
+    }
+    updatedAt = Date.now();
+    return result;
+  }, 30000);
+
+  let data = $derived(poll.data !== null && poll.data.view === view ? poll.data : null);
+  let structure = $derived(data?.structure ?? null);
+  let optimizer = $derived(poll.data?.optimizer ?? null);
+  let noOptimizer = $derived(optimizer === "none");
+  let purgeEnabled = $derived.by(() => {
+    void poll.data;
+    return purgeEnabledRead;
+  });
+
+  function selectView(id: CacheView) {
+    if (id === view) return;
+    view = id;
+    replaceViewParams({ view: id === "summary" ? null : id, url: null });
+    if (id === "purge") void fetchPurgeSet();
+    poll.invalidate();
+  }
+
+  function toggleAutoRefresh() {
+    if (poll.autoRefresh) poll.stop();
+    else poll.start();
+  }
+
+  // -- Purge --
+  let purgeUrl = $state(router.params.get("url") ?? "");
+  let purgeDone = $state<PurgeResult | null>(null);
   let purgeError = $state.raw<unknown>(null);
   let purgeLoading = $state(false);
 
@@ -93,10 +131,10 @@
     purgeError = null;
     purgeDone = null;
     try {
-      const result = await api.purgeUrl(text);
-      purgeDone = { text, at: Date.now(), result };
+      const reply = await api.purgeUrl(text);
+      purgeDone = purgeResult(text, Date.now(), reply, noOptimizer);
       // The list below shows the purge just made.
-      if (result.success && !result.error) void fetchPurgeSet();
+      if (reply.success && !reply.error) void fetchPurgeSet();
     } catch (err) {
       purgeError = err;
     } finally {
@@ -113,11 +151,15 @@
   }
 
   async function doPurgeAll() {
-    if (!window.confirm(PURGE_ALL_CONFIRM)) return;
+    if (!window.confirm(purgeAllConfirm(noOptimizer))) return;
     await purge("*");
   }
 
-  // -- Purged URLs --
+  // The configured HTML cache mode of this host, from the configuration the shell holds; null when unread.
+  let hostServes = $derived(scope.configText === null ? null : servesFromStore(htmlCacheMode({ config: scope.configText })));
+  let reach = $derived(purgeReach({ wholeServer: scope.isGlobal, noOptimizer, hostServes }));
+
+  // -- Purged URLs: read when the page opens, when Purge is opened, after a purge and on their Refresh button --
   let purgeSetData = $state<PurgeSetResponse | null>(null);
   let purgeSetError = $state.raw<unknown>(null);
   let purgeSetLoading = $state(false);
@@ -133,6 +175,7 @@
       purgeSetLoading = false;
     }
   }
+  void fetchPurgeSet();
 
   /** The option that turns purging on, in each server's syntax. */
   const PURGE_SNIPPETS = {
@@ -140,70 +183,39 @@
     nginx: "pagespeed EnableCachePurge on;",
   };
 
-  let caches = $derived.by(() => {
-    const d = cacheStructure.data;
-    if (!d) return null;
-    if (d.caches && d.caches.length > 0) return d.caches;
-    return null;
-  });
-
-  let purgeEnabled = $derived.by(() => {
-    const d = cacheStructure.data;
-    if (!d) return undefined;
-    return d.purge_enabled;
-  });
-
-  const TABS: ReadonlyArray<{ id: CacheTab; label: string; needsPurge: boolean }> = [
-    { id: "structure", label: "Cache structure", needsPurge: false },
-    { id: "lookup", label: "Cache lookup", needsPurge: false },
-    { id: "purge", label: "Purge", needsPurge: true },
-  ];
-
-  // The purge views are offered only where purging can work.
-  let visibleTabs = $derived(TABS.filter((t) => !t.needsPurge || purgeEnabled !== false));
-  let shownTab = $derived<CacheTab>(visibleTabs.some((t) => t.id === activeTab) ? activeTab : "structure");
-
-  let backendStats = $derived.by(() => {
-    const d = cacheStructure.data;
-    if (!d) return "";
-    return d.backend_stats ? String(d.backend_stats) : "";
-  });
-
+  // -- Storage --
+  let caches = $derived(structure?.caches && structure.caches.length > 0 ? structure.caches : null);
+  let backendStats = $derived(structure?.backend_stats ? String(structure.backend_stats) : "");
   let structureFallbackText = $derived.by(() => {
-    const d = cacheStructure.data;
-    if (!d) return "";
-    if (d.caches) return ""; // Using structured display instead.
-    return d.structure ??
-      (d as Record<string, unknown>)?.raw ?? "";
+    if (!structure || structure.caches) return "";
+    return structure.structure ?? (structure as Record<string, unknown>)?.raw ?? "";
   });
-
-  // The purged URLs are read when the Purge tab is opened (and on their
-  // Refresh button, and after a purge), from the handler -- not from an effect.
-  function selectTab(tab: CacheTab) {
-    activeTab = tab;
-    if (tab === "purge") void fetchPurgeSet();
-  }
-
-  function toggleAutoRefresh() {
-    if (cacheStructure.autoRefresh) {
-      cacheStructure.stop();
-    } else {
-      cacheStructure.start();
-    }
-  }
-
 </script>
+
+{#snippet lastPurge(testid: string)}
+  <p class="note" data-testid={testid}>
+    Entire cache last purged:
+    {#if purgeSetData?.global_invalidation_timestamp_ms}
+      <time title={formatIsoTitle(purgeSetData.global_invalidation_timestamp_ms)}>{formatRelative(purgeSetData.global_invalidation_timestamp_ms, Date.now())}</time>.
+    {:else}
+      never.
+    {/if}
+  </p>
+{/snippet}
 
 <div class="page">
   <PageHeader
-    title="Caches"
+    title="Cache"
     subtitle="What this server keeps so it does not do the same work twice."
     updatedAt={updatedAt}
     refresh={{
-      autoRefresh: cacheStructure.autoRefresh,
+      autoRefresh: poll.autoRefresh,
       intervalMs: 30000,
       onToggle: toggleAutoRefresh,
-      onRefresh: () => cacheStructure.refresh(),
+      onRefresh: () => {
+        if (view === "purge") void fetchPurgeSet();
+        return poll.refresh();
+      },
     }}
   >
     {#snippet toolbar()}
@@ -215,31 +227,156 @@
     {/snippet}
   </PageHeader>
 
-  {#if purgeEnabled === false}
-    <div class="note purge-off" data-testid="purge-disabled-note">
-      <p>Purging is off. Turn it on with <code>EnableCachePurge on</code>.</p>
-      <SnippetBlock id="enable-cache-purge" snippets={PURGE_SNIPPETS} />
-    </div>
-  {/if}
-
   <Tabs
-    tabs={visibleTabs}
-    active={shownTab}
+    tabs={VIEWS}
+    active={view}
     label="Cache views"
     idPrefix="cache"
     panelId="cache-panel"
-    onselect={(id) => selectTab(id as CacheTab)}
+    onselect={(id) => selectView(id as CacheView)}
   />
 
-  <div class="tab-content" role="tabpanel" id="cache-panel" aria-labelledby="cache-tab-{shownTab}" tabindex="0">
-    {#if shownTab === "structure"}
+  <div class="tab-content" role="tabpanel" id="cache-panel" aria-labelledby="cache-tab-{view}" tabindex="0">
+    {#if view === "summary"}
+      <div class="section" data-testid="cache-summary">
+        {#if purgeSetData}
+          {@render lastPurge("cache-last-purge")}
+        {/if}
+        <section class="card">
+          <CacheMap id="cache-summary-map" />
+        </section>
+        <section class="card" aria-labelledby="cache-inspect-heading">
+          <h2 class="card-title" id="cache-inspect-heading">Inspect a URL</h2>
+          <p class="note">See what the cache holds for one URL: its stored page, its optimized files and the module's rewrite results.</p>
+          <InspectUrlForm />
+        </section>
+      </div>
+
+    {:else if view === "purge"}
+      <div class="section" data-testid="cache-purge">
+        {#if purgeEnabled === false}
+          <div class="note purge-off" data-testid="purge-disabled-note">
+            <p>Purging is off. Turn it on with <code>EnableCachePurge on</code>.</p>
+            <SnippetBlock id="enable-cache-purge" snippets={PURGE_SNIPPETS} />
+          </div>
+        {/if}
+
+        <section class="card" aria-labelledby="purge-reach-heading" data-testid="purge-reach">
+          <h2 class="card-title" id="purge-reach-heading">{PURGE_TEXT.reachTitle}</h2>
+          {#each reach as line (line)}
+            <p class="reach-line">{line}</p>
+          {/each}
+        </section>
+
+        {#if purgeEnabled !== false}
+          <section class="card" aria-labelledby="purge-url-heading">
+            <h2 class="card-title" id="purge-url-heading">Purge a URL</h2>
+            {#if !scope.isGlobal && scope.host}
+              <p class="note" data-testid="purge-per-host">{perHostPurgeLine(scope.host)}</p>
+            {/if}
+            <form class="form-row" onsubmit={(e) => { e.preventDefault(); doPurge(); }}>
+              <label class="form-label" for="purge-url">URL to purge</label>
+              <input
+                id="purge-url"
+                type="text"
+                class="form-input field"
+                placeholder="https://www.example.com/page"
+                aria-describedby="purge-url-hint"
+                bind:value={purgeUrl}
+              />
+              <span class="hint field-text" id="purge-url-hint" data-testid="purge-url-hint">{purgeFieldHint(scope.isGlobal)}</span>
+              <button class="btn btn-primary" type="submit" disabled={purgeLoading || !purgeUrl.trim()}>
+                {purgeLoading ? "Purging…" : "Purge URL"}
+              </button>
+            </form>
+
+            {#if purgeError}
+              <div class="result-box">
+                <ReadFailure title="Could not purge." error={purgeError} tone="error" testid="purge-error" />
+              </div>
+            {/if}
+
+            {#if purgeDone}
+              <div
+                class="notice result-box"
+                class:notice-ok={purgeDone.ok}
+                class:notice-error={!purgeDone.ok}
+                role={purgeDone.ok ? "status" : "alert"}
+                data-testid="purge-result"
+              >
+                <p>{purgeDone.text}</p>
+              </div>
+            {/if}
+            <p class="note" data-testid="purge-list-note">{PURGE_TEXT.urlListNote}</p>
+          </section>
+
+          {#if scope.isGlobal}
+            <section class="card purge-all" aria-labelledby="purge-all-heading">
+              <h2 class="card-title" id="purge-all-heading">Entire cache</h2>
+              <div class="control-group">
+                <button class="btn btn-danger" onclick={doPurgeAll} disabled={purgeLoading}>
+                  Purge entire cache
+                </button>
+              </div>
+              <p class="hint" data-testid="purge-all-hint">{purgeAllHint(noOptimizer)}</p>
+            </section>
+          {/if}
+
+          <section class="purged" aria-labelledby="purged-title" data-testid="purged-urls">
+            <div class="section-header">
+              <h2 class="card-title" id="purged-title">Purged URLs</h2>
+              <button class="btn btn-secondary btn-compact" onclick={fetchPurgeSet} disabled={purgeSetLoading}>
+                {purgeSetLoading ? TERMS.loading : TERMS.refresh}
+              </button>
+            </div>
+            {#if purgeSetError}
+              <ReadFailure title="Could not read the purged URLs." error={purgeSetError} tone="error" testid="purge-set-error" />
+            {:else if purgeSetData}
+              {@render lastPurge("purge-global")}
+              {#if purgeSetData.purged && purgeSetData.purged.length > 0}
+                <div class="table-frame">
+                  <table class="data" data-testid="purged-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">URL</th>
+                        <th scope="col">Purged</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {#each purgeSetData.purged as row, i (i)}
+                        <tr>
+                          <td class="url-cell">{row.url}</td>
+                          <td class="time-cell">
+                            {#if row.atMs !== null}
+                              <time title={formatIsoTitle(row.atMs)}>{formatRelative(row.atMs, Date.now())}</time>
+                            {:else}
+                              —
+                            {/if}
+                          </td>
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                </div>
+              {:else}
+                <p class="muted" data-testid="purged-empty">No URLs purged.</p>
+              {/if}
+            {:else if purgeSetLoading}
+              <p class="loading">Loading purged URLs…</p>
+            {/if}
+          </section>
+        {/if}
+      </div>
+
+    {:else}
+      <div class="section" data-testid="cache-storage">
       <div class="section">
-        {#if cacheStructure.loading}
+        {#if poll.loading}
           <p class="loading">Loading cache structure…</p>
-        {:else if cacheStructure.error && !cacheStructure.data}
-          <LoadError error={cacheStructure.error} noun="the cache structure" onretry={() => cacheStructure.refresh()} />
+        {:else if poll.error && !structure}
+          <LoadError error={poll.error} noun="the cache structure" onretry={() => poll.refresh()} />
         {:else if caches}
-          <RefreshNotice error={cacheStructure.error} {updatedAt} nextAt={cacheStructure.nextAt} />
+          <RefreshNotice error={poll.error} {updatedAt} nextAt={poll.nextAt} />
           <div class="cache-list">
             {#each caches as cache}
               {@const cohorts = parseCacheCohorts(cache.summary)}
@@ -352,147 +489,6 @@
         {/if}
       </div>
 
-    {:else if shownTab === "lookup"}
-      <div class="section">
-        <form class="form-row" onsubmit={(e) => { e.preventDefault(); doLookup(); }}>
-          <label class="form-label" for="lookup-url">URL to look up</label>
-          <input
-            id="lookup-url"
-            type="text"
-            class="form-input field"
-            placeholder="https://example.com/image.jpg"
-            bind:value={lookupUrl}
-          />
-          <button class="btn btn-primary" type="submit" disabled={lookupLoading || !lookupUrl.trim()}>
-            {lookupLoading ? "Looking up…" : "Look up"}
-          </button>
-        </form>
-
-        {#if lookupError}
-          <div class="result-box">
-            <ReadFailure title="Could not look up this URL." error={lookupError} tone="error" testid="cache-lookup-error" />
-          </div>
-        {/if}
-
-        {#if lookupResult}
-          <div class="notice result-box" class:notice-error={!!lookupResult.error}>
-            <h2 class="notice-title result-title">Result for: <code class="lookup-url-display">{lookupResult.url || lookupUrl}</code></h2>
-            {#if lookupResult.error}
-              <p class="error" role="alert">{lookupResult.error}</p>
-            {:else if lookupResult.value}
-              <pre class="result-pre">{lookupResult.value}</pre>
-            {:else}
-              <p class="muted">No cache entry found for this URL.</p>
-            {/if}
-            {#if lookupEntry !== null}
-              <p class="result-actions">
-                <a href={detailHref(lookupEntry)}>Inspect in the optimizer's URL index</a>
-              </p>
-            {/if}
-          </div>
-        {/if}
-      </div>
-
-    {:else if shownTab === "purge"}
-      <div class="section">
-        <form class="form-row" onsubmit={(e) => { e.preventDefault(); doPurge(); }}>
-          <label class="form-label" for="purge-url">URL to purge</label>
-          <input
-            id="purge-url"
-            type="text"
-            class="form-input field"
-            placeholder="https://example.com/image.jpg"
-            aria-describedby="purge-url-hint"
-            bind:value={purgeUrl}
-          />
-          <span class="hint field-text" id="purge-url-hint" data-testid="purge-url-hint">{PURGE_FIELD_HINT}</span>
-          <button class="btn btn-primary" type="submit" disabled={purgeLoading || !purgeUrl.trim()}>
-            {purgeLoading ? "Purging…" : "Purge URL"}
-          </button>
-        </form>
-
-        <div class="purge-all-row control-group">
-          <button class="btn btn-danger" onclick={doPurgeAll} disabled={purgeLoading}>
-            Purge entire cache
-          </button>
-          <span class="hint field-text" data-testid="purge-all-hint">{PURGE_ALL_HINT}</span>
-        </div>
-
-        {#if purgeError}
-          <div class="result-box">
-            <ReadFailure title="Could not purge." error={purgeError} tone="error" testid="purge-error" />
-          </div>
-        {/if}
-
-        {#if purgeDone}
-          {@const ok = purgeDone.result.success && !purgeDone.result.error}
-          <div
-            class="notice result-box"
-            class:notice-ok={ok}
-            class:notice-error={!ok}
-            role={ok ? "status" : "alert"}
-            data-testid="purge-result"
-          >
-            <p>
-              {#if ok}
-                {purgedText(purgeDone.text, purgeDone.at)}
-              {:else}
-                Could not purge.{purgeDone.result.error ? ` ${purgeDone.result.error}` : purgeDone.result.message ? ` ${purgeDone.result.message}` : ""}
-              {/if}
-            </p>
-          </div>
-        {/if}
-
-        <section class="purged" aria-labelledby="purged-title" data-testid="purged-urls">
-          <div class="section-header">
-            <h2 class="card-title" id="purged-title">Purged URLs</h2>
-            <button class="btn btn-secondary btn-compact" onclick={fetchPurgeSet} disabled={purgeSetLoading}>
-              {purgeSetLoading ? TERMS.loading : TERMS.refresh}
-            </button>
-          </div>
-          {#if purgeSetError}
-            <ReadFailure title="Could not read the purged URLs." error={purgeSetError} tone="error" testid="purge-set-error" />
-          {:else if purgeSetData}
-            <p class="note" data-testid="purge-global">
-              Entire cache last purged:
-              {#if purgeSetData.global_invalidation_timestamp_ms}
-                <time title={formatIsoTitle(purgeSetData.global_invalidation_timestamp_ms)}>{formatRelative(purgeSetData.global_invalidation_timestamp_ms, Date.now())}</time>
-              {:else}
-                never
-              {/if}
-            </p>
-            {#if purgeSetData.purged && purgeSetData.purged.length > 0}
-              <div class="table-frame">
-                <table class="data" data-testid="purged-table">
-                  <thead>
-                    <tr>
-                      <th scope="col">URL</th>
-                      <th scope="col">Purged</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {#each purgeSetData.purged as row, i (i)}
-                      <tr>
-                        <td class="url-cell">{row.url}</td>
-                        <td class="time-cell">
-                          {#if row.atMs !== null}
-                            <time title={formatIsoTitle(row.atMs)}>{formatRelative(row.atMs, Date.now())}</time>
-                          {:else}
-                            —
-                          {/if}
-                        </td>
-                      </tr>
-                    {/each}
-                  </tbody>
-                </table>
-              </div>
-            {:else}
-              <p class="muted" data-testid="purged-empty">No URLs purged.</p>
-            {/if}
-          {:else if purgeSetLoading}
-            <p class="loading">Loading purged URLs…</p>
-          {/if}
-        </section>
       </div>
     {/if}
   </div>
@@ -533,9 +529,9 @@
     width: 100%;
   }
 
-  .purge-all-row {
-    padding-top: var(--ps-space-sm);
-    border-top: 1px solid var(--ps-border-light);
+  .reach-line {
+    margin: 0 0 var(--ps-space-sm);
+    max-width: 72ch;
   }
 
   /* A sentence or two beside a control: unlike a short .field-text, it wraps on a narrow screen. */
@@ -544,32 +540,9 @@
     white-space: normal;
   }
 
-  .lookup-url-display {
-    font-family: var(--ps-font-mono);
-    font-size: var(--ps-font-size-sm);
-    background: var(--ps-bg-tertiary);
-    padding: 1px 4px;
-    border-radius: 3px;
-  }
-
   /* A lookup's answer is a data dump, not a message: it takes the full width. */
   .result-box {
     max-width: none;
-  }
-
-  .result-title {
-    word-break: break-all;
-  }
-
-  .result-pre {
-    margin: 0;
-    white-space: pre-wrap;
-    word-break: break-all;
-    font-size: var(--ps-font-size-sm);
-  }
-
-  .result-actions {
-    margin-top: var(--ps-space-sm);
   }
 
   /* ---- Cache cards ---- */
@@ -815,10 +788,6 @@
   /* In the column forms a button keeps its own width. */
   .form-row .btn {
     align-self: flex-start;
-  }
-
-  .error {
-    color: var(--ps-error);
   }
 
   @media (max-width: 600px) {

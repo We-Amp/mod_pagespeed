@@ -57,6 +57,7 @@
   } from "$lib/utils/urls-api";
   import { router } from "$lib/router.svelte";
   import { replaceViewParams } from "$lib/utils/view-address";
+  import { PURGE_TEXT } from "$lib/utils/purge";
 
   const { api, scope, lens } = useConsole();
 
@@ -401,7 +402,7 @@
       {/if}
       {@render pager("bottom")}
       <p class="note" data-testid="urls-entries-note">Stored entries: optimized variants plus the original and bookkeeping records.</p>
-      <p class="note" data-testid="urls-purge-note">A purged URL can stay in this list for a few minutes.</p>
+      <p class="note" data-testid="urls-purge-note">{PURGE_TEXT.urlListNote}</p>
     {/if}
   {/if}
 

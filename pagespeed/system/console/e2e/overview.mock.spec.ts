@@ -43,8 +43,9 @@ test.describe("Overview", () => {
     await expect(page.locator(".nav-item").first()).toHaveText("Overview");
     await expect(page.locator(".nav-item").nth(1)).toHaveText("Savings");
     await expect(page.locator(".nav-item").nth(2)).toHaveText("Graphs");
-    await expect(page.locator(".nav-item").nth(3)).toHaveText("Logs");
-    await expect(page.locator(".nav-item").nth(4)).toHaveText("Statistics");
+    await expect(page.locator(".nav-item").nth(3)).toHaveText("Cache");
+    await expect(page.locator(".nav-item").nth(4)).toHaveText("Logs");
+    await expect(page.locator(".nav-item").nth(5)).toHaveText("Statistics");
     expect(errors).toEqual([]);
   });
 

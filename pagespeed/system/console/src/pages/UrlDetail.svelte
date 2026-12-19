@@ -107,6 +107,8 @@
   const { api, scope } = useConsole();
   const key = parseDetailKey(router.params);
   const shown = key === null ? "" : displayUrl(key);
+  /** The Cache page's Purge view with this URL in its field. */
+  const purgeHref = (url: string) => `#/caches?view=purge&url=${encodeURIComponent(url)}`;
   // Where the reader came from, as it was when this page opened; kept in
   // this history entry, so returning here with Back keeps the same way back.
   // A page that just added the site to its own address (below) handed the
@@ -498,6 +500,11 @@
         <p class="note" data-testid="url-module-log">
           <a href={logsHrefFor(key, "module")}>Module log entries that name this URL</a>
         </p>
+        {#if shown !== ""}
+          <p class="note" data-testid="url-purge-link">
+            <a href={purgeHref(shown)}>Purge this URL</a>
+          </p>
+        {/if}
       </section>
 
       {#if isPage}

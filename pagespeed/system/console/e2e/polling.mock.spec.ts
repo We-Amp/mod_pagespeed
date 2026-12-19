@@ -353,13 +353,13 @@ test.describe("Polling", () => {
     expect(spans).toEqual([1440 * 60 * 1000, 360 * 60 * 1000, 1440 * 60 * 1000]);
   });
 
-  test("Caches keeps its data when a refresh fails", async ({ page }) => {
+  test("Cache, Storage keeps its data when a refresh fails", async ({ page }) => {
     await page.clock.install();
     await mockAdmin(page, "pagespeed_admin", {
       config: F.CONFIG_VHOST,
       cache: (n) => (n === 0 ? F.CACHE_STRUCTURE : F.MODULE_FAILURE),
     });
-    await openConsole(page, "pagespeed_admin", "#/caches");
+    await openConsole(page, "pagespeed_admin", "#/caches?view=storage");
     await expect(page.getByRole("heading", { name: "HTTP cache" })).toBeVisible();
     await runFor(page, 30_000);
     await expect(page.getByTestId("refresh-notice")).toBeVisible();

@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import { SERVER_PAGE_LINKS, routes, type NavGroup } from "$lib/routes";
+import { shortcutHelp } from "$lib/shortcuts";
 import { isNavActive, navKeyHint, serverPageHref } from "./nav";
 
 const labels = (group: NavGroup, isGlobal: boolean) =>
@@ -11,12 +12,19 @@ const labels = (group: NavGroup, isGlobal: boolean) =>
 describe("the sidebar", () => {
   it("lists the primary pages by group, plus Help and diagnostics and About", () => {
     // Logs holds the module's messages too, so it sits with the pages every reader starts from.
-    expect(labels("overview", true)).toEqual(["Overview", "Savings", "Graphs", "URLs", "Logs"]);
-    expect(labels("module", true)).toEqual(["Statistics", "Histograms", "Caches", "Configuration", "Rule packs"]);
+    expect(labels("overview", true)).toEqual(["Overview", "Savings", "Graphs", "URLs", "Cache", "Logs"]);
+    expect(labels("module", true)).toEqual(["Statistics", "Histograms", "Configuration", "Rule packs"]);
     expect(labels("optimizer", true)).toEqual(["Status"]);
     expect(labels("optimizer", false)).toEqual(["Status"]);
     expect(labels("help", true)).toEqual(["Help and diagnostics", "About"]);
-    expect(labels("overview", false)).toEqual(["Overview", "Savings", "Graphs", "Logs"]);
+    expect(labels("overview", false)).toEqual(["Overview", "Savings", "Graphs", "Cache", "Logs"]);
+  });
+
+  it("names the cache page Cache, in the sidebar and in the shortcut list", () => {
+    // One cache, three features: never "Caches" as a label.
+    for (const r of routes) expect(r.label, r.path).not.toBe("Caches");
+    for (const h of shortcutHelp(true)) expect(h.description, h.keys).not.toMatch(/\bCaches\b/);
+    expect(shortcutHelp(true).find((h) => h.keys === "g a")?.description).toBe("Go to Cache");
   });
 
   it("every hidden page names a visible parent", () => {
@@ -50,7 +58,7 @@ describe("server-rendered page links", () => {
   it("Rule packs is a native console page after Configuration, no longer a link out", () => {
     expect(SERVER_PAGE_LINKS).toEqual([]);
     const module = routes.filter((r) => r.group === "module" && r.hidden !== true).map((r) => r.label);
-    expect(module).toEqual(["Statistics", "Histograms", "Caches", "Configuration", "Rule packs"]);
+    expect(module).toEqual(["Statistics", "Histograms", "Configuration", "Rule packs"]);
   });
 
   it("no link shadows a route's label, so each sidebar name stays unique", () => {

@@ -280,7 +280,7 @@ test.describe("rows of controls", () => {
     ["Statistics", "#/statistics", [".page-toolbar"], [".page-refresh"]],
     ["Graphs", "#/graphs", [".page-toolbar"], [".page-refresh"]],
     ["Histograms", "#/histograms", [".page-toolbar"], [".page-refresh"]],
-    ["Caches", "#/caches", [".page-toolbar"], [".page-refresh"]],
+    ["Cache", "#/caches?view=storage", [".page-toolbar"], [".page-refresh"]],
     ["Configuration", "#/configuration", [".page-toolbar"], [".page-refresh"]],
     ["Optimizer status", "#/optimizer", [], [".page-refresh"]],
     ["Logs", "#/logs", ["main .controls"], [".page-refresh", '[data-testid="logs-source-filter"]', '[data-testid="logs-level-filter"]']],
@@ -324,7 +324,7 @@ test.describe("rows of controls", () => {
     await openConsole(page, "pagespeed_global_admin", "#/caches");
     await pageReady(page);
     await page.getByRole("tab", { name: "Purge", exact: true }).click();
-    await expectGroup(page, ".purge-all-row");
+    await expectGroup(page, ".purge-all .control-group");
     await openConsole(page, "pagespeed_global_admin", "#/urls/detail?url=%2Fhero.png&host=www.example.test&scheme=https");
     await pageReady(page);
     await page.getByTestId("compare-1").click();
@@ -441,7 +441,7 @@ test.describe("wide windows", () => {
   ]) test(`the cache cards leave no hole between them at ${size.width}`, async ({ page }) => {
     await page.setViewportSize(size);
     await mockAdmin(page, "pagespeed_global_admin", wholeServerReplies());
-    await openConsole(page, "pagespeed_global_admin", "#/caches");
+    await openConsole(page, "pagespeed_global_admin", "#/caches?view=storage");
     await pageReady(page);
     const list = await box(page.locator("main .cache-list"));
     const cards = await page.locator("main .cache-list > .cache-card").evaluateAll((els) =>
@@ -1214,8 +1214,8 @@ test.describe("a 320 px window", () => {
     }
   });
 
-  test("Caches: a layer's name and its statistic's name are shown whole, inside their card", async ({ page }) => {
-    await open(page, "pagespeed_global_admin", consoles[0].replies(), "#/caches");
+  test("Cache, Storage: a layer's name and its statistic's name are shown whole, inside their card", async ({ page }) => {
+    await open(page, "pagespeed_global_admin", consoles[0].replies(), "#/caches?view=storage");
     await expect(page.locator(".layer").first()).toBeVisible();
     // Each run of text in a layer row, as painted, against the row and the
     // card that clips it (a card hides what overflows it, with no way to
@@ -1275,7 +1275,7 @@ test.describe("focused fields", () => {
     ["#/histograms", "filter", "main input.field", null],
     ["#/graphs", "counter search", "main input.field", null],
     ["#/graphs", "time range", "main select.field", null],
-    ["#/caches", "URL to look up", "#lookup-url", "Cache lookup"],
+    ["#/caches", "Inspect a URL", "#inspect-url", null],
   ] as const) {
     test(`${hash}: the ${name} field shows the focus ring`, async ({ page }) => {
       await page.setViewportSize({ width: 1280, height: 800 });
@@ -1413,7 +1413,7 @@ test.describe("focus rings inside a scrolling container", () => {
     });
 
   for (const [name, hash, role] of [
-    ["the Caches tabs", "#/caches", "tab"],
+    ["the Cache views", "#/caches", "tab"],
     ["the Table and Graphs views", "#/statistics", "view"],
   ] as const) {
     test(`${name}: the keyboard's ring is whole`, async ({ page }) => {
