@@ -200,11 +200,19 @@ test("filter and sort cover the current page, and say so", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.URLS_TWO_PAGES));
   await openConsole(page, "pagespeed_global_admin", "#/urls");
   await ready(page);
-  await expect(page.getByTestId("urls-filter-note")).toContainText("current page");
+  await expect(page.getByTestId("urls-filter-note")).toHaveText("Filter and sort apply to the 2 URLs on this page.");
+  await expect(page.getByTestId("urls-search")).toHaveAttribute("placeholder", "Filter URLs on this page");
   await page.getByTestId("urls-search").fill("hero");
   await expect(page.getByTestId("urls-table")).toContainText("hero.png");
   // Page 1 holds "/" and "/hero.png" of www.example.test: one row matches.
   await expect(page.getByTestId("urls-table").locator("tbody tr")).toHaveCount(1);
+  await expect(page.getByTestId("urls-count")).toHaveText("1 of 2");
+  // Nothing on this page matches: the line points to the lookup below.
+  await page.getByTestId("urls-search").fill("nothing-like-this");
+  await expect(page.getByTestId("urls-no-match")).toHaveText(
+    "No match on this page of 3. Paste the full URL in Look up any URL below.",
+  );
+  await expect(page.getByRole("heading", { level: 2, name: "Look up any URL" })).toBeVisible();
   await page.getByTestId("urls-search").fill("");
   // Sort by variants descending: the 3-variant row first.
   await page.getByRole("button", { name: "Stored entries" }).click();
@@ -213,11 +221,19 @@ test("filter and sort cover the current page, and say so", async ({ page }) => {
 });
 
 test("a row that is not in cooldown says so instead of showing nothing", async ({ page }) => {
-  await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.URLS_TWO_PAGES));
+  await mockAdmin(page, "pagespeed_global_admin", {
+    ...globalReplies(F.URLS_TWO_PAGES),
+    "v1/daemon/cooldowns": {
+      status: 200,
+      body: { cooldowns: [{ url: "/hero.png", hostname: "www.example.test", scheme: "https", reason: "processing", remaining_seconds: 42 }] },
+    },
+  });
   await openConsole(page, "pagespeed_global_admin", "#/urls");
   await ready(page);
-  const firstRow = page.getByTestId("urls-table").locator("tbody tr").first();
-  await expect(firstRow.locator("[data-label='On hold']")).toHaveText("—");
+  const firstRow = page.getByTestId("urls-table").locator("tbody tr", { hasText: "www.example.test/hero.png" }).first();
+  await expect(firstRow.locator("[data-label='On hold']")).not.toHaveText("—");
+  const otherRow = page.getByTestId("urls-table").locator("tbody tr", { hasNotText: "hero.png" }).first();
+  await expect(otherRow.locator("[data-label='On hold']")).toHaveText("—");
 });
 
 test("a row opens the entry's detail view, carrying its site to the lookups", async ({ page }) => {
@@ -322,14 +338,15 @@ test("the URL list starts with the hosts the optimizer served most", async ({ pa
   await openConsole(page, "pagespeed_global_admin", "#/urls");
   const first = page.getByTestId("urls-table").locator("tbody tr").first();
   await expect(first).toContainText("https://www.example.test/z-page");
-  await expect(page.getByTestId("urls-order")).toContainText("Order: most-served hosts first, then by URL.");
+  await expect(page.getByTestId("urls-order")).toHaveText("Sorted by host (busiest first), then URL.");
   await expect(page.getByTestId("urls-order-default")).toHaveCount(0);
   // Another order, then back to the default one.
   await page.getByRole("button", { name: "URL", exact: true }).click();
-  await expect(page.getByTestId("urls-order")).toContainText("Order: by URL, ascending.");
+  await expect(page.getByTestId("urls-order")).toContainText("Sorted by URL, ascending.");
+  await expect(page.getByTestId("urls-order-default")).toHaveText("Reset sort");
   await expect(first).toContainText("https://lab.example.test/a-fixture");
   await page.getByTestId("urls-order-default").click();
-  await expect(page.getByTestId("urls-order")).toContainText("most-served hosts first");
+  await expect(page.getByTestId("urls-order")).toContainText("Sorted by host (busiest first)");
   await expect(first).toContainText("https://www.example.test/z-page");
 });
 
@@ -344,4 +361,47 @@ test("a per-vhost console whose whole-server console refuses visitors shows no l
   await expect(page.getByTestId("urls-search")).toHaveCount(0);
   // Inspecting one URL still works on a per-host console.
   await expect(page.getByRole("button", { name: "Inspect" })).toBeVisible();
+});
+
+test("the list says what it is, pages above and below, and leaves out columns that say nothing", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", {
+    ...globalReplies(F.URLS_TWO_PAGES),
+    "v1/daemon/cooldowns": { status: 200, body: { cooldowns: [] } },
+  });
+  await openConsole(page, "pagespeed_global_admin", "#/urls");
+  await ready(page);
+  await expect(page.locator(".page-subtitle")).toHaveText("URLs the optimizer has seen since it started.");
+  await expect(page.getByTestId("urls-purge-note")).toHaveText("A purged URL can stay in this list for a few minutes.");
+  // One pager above the table and one below, in step.
+  await expect(page.getByTestId("urls-pager-top")).toContainText("1–2 of 3");
+  await page.getByTestId("urls-next-top").click();
+  await expect(page.getByTestId("urls-pager")).toContainText("3–3 of 3");
+  await expect(page.getByTestId("urls-pager-top")).toContainText("3–3 of 3");
+  // What a stored entry is, on its header.
+  await expect(page.getByRole("columnheader", { name: "Stored entries" })).toHaveAttribute(
+    "title",
+    "Optimized variants plus the original and bookkeeping records.",
+  );
+  // No row is on hold: no On hold column.
+  await expect(page.getByRole("columnheader", { name: "On hold" })).toHaveCount(0);
+  await expect(page.getByRole("columnheader", { name: "Host" })).toHaveCount(1);
+  // The path reads first; the scheme and host are the link's secondary part.
+  const link = page.getByRole("link", { name: "http://cdn.example.test/app.js?v=2" });
+  await expect(link.locator(".url-origin")).toHaveText("http://cdn.example.test");
+});
+
+test("under a host filter the Host column is left out", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.URLS_TWO_PAGES));
+  await openConsole(page, "pagespeed_global_admin", "#/urls?lens=www.example.test");
+  await ready(page);
+  await expect(page.getByTestId("urls-lens")).toBeVisible();
+  await expect(page.getByTestId("urls-table")).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "Host" })).toHaveCount(0);
+});
+
+test("an optimizer without the URL index says so", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.UNSUPPORTED));
+  await openConsole(page, "pagespeed_global_admin", "#/urls");
+  await ready(page);
+  await expect(page.getByTestId("urls-no-support")).toContainText("This optimizer version has no URL index.");
 });

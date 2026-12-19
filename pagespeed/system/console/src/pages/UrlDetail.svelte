@@ -57,7 +57,7 @@
   import { findMatchingOriginal } from "$lib/utils/quality";
   import { createLimiter, PREVIEW_CONCURRENCY } from "$lib/utils/image-queue";
   import type { DiffMode } from "$lib/utils/image-diff";
-  import { detailHref, displayUrl, globalConsoleHref, isFromIndex, parseDetailKey } from "$lib/utils/urls-api";
+  import { URL_LIST_SUMMARY, detailHref, displayUrl, globalConsoleHref, isFromIndex, parseDetailKey } from "$lib/utils/urls-api";
   import {
     CHECK_READ,
     COUNTERS_NOTE,
@@ -414,7 +414,7 @@
   {#if key === null}
     <div class="empty-state" data-testid="url-detail-misuse">
       <p class="empty-title">No URL to inspect</p>
-      <p class="empty-detail">Enter a full URL below, or pick one from <a href="#/urls">URLs</a>.</p>
+      <p class="empty-detail">Enter a full URL below, or pick one from <a href="#/urls" title={URL_LIST_SUMMARY}>URLs</a>.</p>
     </div>
     <InspectUrlForm />
   {:else if poll.loading || siteCheck === "checking"}

@@ -733,7 +733,7 @@ test.describe("tables read across", () => {
     expect(lines.every((n) => n === 1), `URL lines: ${lines.join(", ")}`).toBe(true);
     // The note under the pager has room to breathe.
     const pager = await box(page.getByTestId("urls-pager"));
-    const note = await box(page.getByTestId("urls-filter-note"));
+    const note = await box(page.getByTestId("urls-purge-note"));
     expect(note.top - pager.bottom).toBeGreaterThanOrEqual(16 - 1);
     await openConsole(page, "pagespeed_global_admin", "#/savings");
     await pageReady(page);

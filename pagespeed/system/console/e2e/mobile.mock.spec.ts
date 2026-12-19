@@ -362,7 +362,8 @@ test.describe("card tables", () => {
     await expect(hero).toBeVisible();
     await expect(hero.locator("[data-label='Host']")).toHaveText("www.example.test");
     await expect(hero.locator("[data-label='Stored entries']")).toHaveText("2");
-    await expect(hero.locator("[data-label='On hold']")).toHaveText("—");
+    // No row on this page is on hold: the column is left out.
+    await expect(hero.locator("[data-label='On hold']")).toHaveCount(0);
     expect(
       await page.evaluate(
         () => document.scrollingElement!.scrollWidth <= document.scrollingElement!.clientWidth + 1,

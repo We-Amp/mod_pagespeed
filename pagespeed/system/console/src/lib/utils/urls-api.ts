@@ -25,6 +25,8 @@ export interface UrlRow {
   /** Unique within one built page (position + display): duplicate entries key safe. */
   rowKey: string;
   display: string; // "https://www.example.test/hero.png"
+  /** The display's scheme and host part, "https://www.example.test"; the rest is the path. */
+  origin: string;
   host: string;
   variants: number;
   cooldown: DaemonCooldownEntry | null;
@@ -36,6 +38,12 @@ export interface PageWindow {
   total: number | null; // null when the daemon's total is missing/garbage
   hasMore: boolean;
 }
+
+/**
+ * What the list is, said on its page and on every link to it: the
+ * optimizer's index of the URLs it has seen, not a listing of the cache.
+ */
+export const URL_LIST_SUMMARY = "URLs the optimizer has seen since it started.";
 
 /** One page of the index is 50 rows; the module caps `limit` at 500. */
 export const URLS_PAGE_SIZE = 50;
@@ -180,11 +188,13 @@ export function buildUrlRows(
     const host = typeof entry.hostname === "string" ? entry.hostname : "";
     if (lensHost !== null && normalizeLensHost(host) !== lensHost) continue;
     const scheme = entry.scheme === "http" || entry.scheme === "https" ? entry.scheme : "";
-    const display = `${scheme}://${host}${entry.url}`;
+    const origin = `${scheme}://${host}`;
+    const display = `${origin}${entry.url}`;
     rows.push({
       key: entryKey(entry.url, host, scheme, entry.site),
       rowKey: `${rows.length}:${display}`,
       display,
+      origin,
       host,
       variants: asCount(entry.alternate_count),
       cooldown: cooldownByKey.get(cooldownKey(entry.url, host, scheme)) ?? null,

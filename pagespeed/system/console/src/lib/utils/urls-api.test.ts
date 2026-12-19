@@ -194,6 +194,8 @@ describe("buildUrlRows", () => {
     const hero = rows.find((r) => r.display === "https://www.example.test/hero.png");
     expect(hero?.key).toEqual(HERO);
     expect(hero?.variants).toBe(2);
+    // The scheme and host part, shown apart from the path.
+    expect(hero?.origin).toBe("https://www.example.test");
     expect(hero?.cooldown?.reason).toBe("processing");
     const home = rows.find((r) => r.display === "https://www.example.test/");
     expect(home?.cooldown).toBeNull(); // the "/" cooldown belongs to another host
