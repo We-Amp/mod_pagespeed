@@ -568,6 +568,9 @@ test.describe("Overview findings: a setting to paste", () => {
     await grantClipboard(page);
     await open(page, access());
     const finding = page.getByTestId("alert-admin-exposed");
+    // Named apart from the snippet's own Copy in the same finding.
+    await expect(finding.getByTestId("finding-copy-admin-exposed")).toHaveText("Copy finding");
+    await expect(finding.getByRole("button", { name: "Copy", exact: true })).toHaveCount(1);
     await finding.getByTestId("finding-copy-admin-exposed").click();
     await expect(finding.getByTestId("finding-copy-admin-exposed-status")).toHaveText("Copied");
     const text = (await copied(page)) ?? "";

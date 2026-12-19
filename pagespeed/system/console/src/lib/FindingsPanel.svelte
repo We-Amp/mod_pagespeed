@@ -55,7 +55,7 @@
 {#snippet links(finding: ActiveAlert)}
   <!-- Copy: the finding as text, redacted as the diagnostics bundle is. -->
   <p class="finding-links">
-    <CopyButton text={() => findingCopyText(finding, consoleVersion, Date.now())} testid="finding-copy-{finding.id}" />
+    <CopyButton text={() => findingCopyText(finding, consoleVersion, Date.now())} label="Copy finding" testid="finding-copy-{finding.id}" />
     {#if finding.link || finding.doc}
       {#if finding.link}
         <a href={finding.link}>Details</a>
