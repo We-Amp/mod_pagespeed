@@ -53,6 +53,9 @@ class Source : public DaemonHtmlPurgeSource {
 // reads and writes of the purge time.
 class RemoveAbi : public FakeDaemonVolume {
  public:
+  // False: a library older than the HTML serve set, which carries the
+  // purge-time and removal calls.
+  bool HasHtmlServeSet() const override { return has_set; }
   int CacheRemoveSite(void* cache, const char* url, const char* hostname,
                       const char* scheme, const char* site) const override {
     removals.push_back(StrCat(scheme, " ", hostname, " ", url, " ", site));
@@ -83,6 +86,7 @@ class RemoveAbi : public FakeDaemonVolume {
   std::map<GoogleString, int> rc_by_site;
   int read_rc = kPsOk;
   int write_rc = kPsOk;
+  bool has_set = true;
 };
 
 class DaemonFilePurgeFenceTest : public testing::Test {
@@ -201,9 +205,9 @@ TEST_F(DaemonFilePurgeFenceTest, AFragmentIsDroppedFromThePurge) {
   const uint32 now_s = static_cast<uint32>(kNowMs / Timer::kSecondMs);
   Purge(fence.get(), "http://a.test/x.css?v=1#top");
   EXPECT_TRUE(fence->Covers(kSiteA, "http", "a.test", "/x.css?v=1", now_s));
-  EXPECT_EQ(std::vector<GoogleString>(
-                {StrCat("http a.test /x.css?v=1 ", kSiteA)}),
-            abi_.removals);
+  EXPECT_EQ(
+      std::vector<GoogleString>({StrCat("http a.test /x.css?v=1 ", kSiteA)}),
+      abi_.removals);
 }
 
 TEST_F(DaemonFilePurgeFenceTest, AnotherProcesssPurgeIsSeenThroughThePurgeSet) {
@@ -471,6 +475,43 @@ TEST_F(DaemonFilePurgeFenceTest, AFailedReadFencesUntilAGoodReadLiftsIt) {
 // A purge of everything another process made reaches this one through the
 // purge set; the refresh writes its purge time once, and again for a newer
 // one.
+// A library without the purge-time and removal calls: each site counts as
+// read with no purge time, nothing is read, written or removed, and the
+// purges the purge set holds still cover the entries.
+TEST_F(DaemonFilePurgeFenceTest, ALibraryWithoutThePurgeCallsIsNotFenced) {
+  abi_.has_set = false;
+  Source* source = nullptr;
+  std::unique_ptr<DaemonFilePurgeFence> fence =
+      NewFence({kSiteA}, true, &source);
+  const uint32 now_s = static_cast<uint32>(kNowMs / Timer::kSecondMs);
+  EXPECT_FALSE(fence->Covers(kSiteA, "http", "a.test", "/x.css", now_s));
+  RunPosted();
+  EXPECT_FALSE(fence->Covers(kSiteA, "http", "a.test", "/x.css", now_s));
+  EXPECT_TRUE(abi_.reads.empty());
+  EXPECT_EQ(0, ReadFailures());
+  EXPECT_EQ(0, handler_.MessagesOfType(kWarning));
+
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kNotCleared,
+            Purge(fence.get(), "http://a.test/x.css"));
+  EXPECT_TRUE(abi_.removals.empty());
+  EXPECT_TRUE(fence->Covers(kSiteA, "http", "a.test", "/x.css", now_s));
+  EXPECT_EQ(DaemonHtmlPurgeOutcome::kNotCleared,
+            Purge(fence.get(), "http://a.test/*", true));
+  EXPECT_TRUE(abi_.writes.empty());
+  EXPECT_TRUE(fence->Covers(kSiteA, "http", "b.test", "/y.css", now_s));
+
+  // Another process's purge, seen through the purge set by the refresh.
+  std::unique_ptr<DaemonFilePurgeFence> peer =
+      NewFence({kSiteA}, true, &source);
+  source->purge_set.Put("http://a.test/z.css", kNowMs);
+  peer->Covers(kSiteA, "http", "a.test", "/z.css", now_s + 1);
+  RunPosted();
+  EXPECT_TRUE(peer->Covers(kSiteA, "http", "a.test", "/z.css", now_s));
+  EXPECT_FALSE(peer->Covers(kSiteA, "http", "a.test", "/w.css", now_s));
+  EXPECT_TRUE(abi_.reads.empty());
+  EXPECT_TRUE(abi_.writes.empty());
+}
+
 TEST_F(DaemonFilePurgeFenceTest, ThePurgeTimeIsWrittenOncePerPurgeSeen) {
   Source* source = nullptr;
   std::unique_ptr<DaemonFilePurgeFence> fence =

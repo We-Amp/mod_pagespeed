@@ -59,7 +59,16 @@ DaemonFilePurgeFence::DaemonFilePurgeFence(
       read_failed_(deps_.statistics == nullptr
                        ? nullptr
                        : deps_.statistics->FindVariable(kEpochReadFailed)),
-      epochs_(deps_.sites.size()) {}
+      purge_calls_(deps_.abi != nullptr && deps_.abi->HasHtmlServeSet()),
+      epochs_(deps_.sites.size()) {
+  // A library without the purge-time and removal calls (they belong to its
+  // HTML serve set) has no purge time to read: each site counts as read,
+  // with none, and only the purges the purge set holds cover its entries.
+  // The refresh still runs, for the purges other processes make.
+  if (!purge_calls_) {
+    for (SiteEpoch& epoch : epochs_) epoch.read_ok = true;
+  }
+}
 
 DaemonFilePurgeFence::~DaemonFilePurgeFence() = default;
 
@@ -183,9 +192,8 @@ bool DaemonFilePurgeFence::WriteEpoch(void* cache, uint64 epoch_s) {
 
 void DaemonFilePurgeFence::Refresh() {
   const int64 global_ms = oracle_.Observe();
-  void* cache = deps_.abi != nullptr && deps_.cache_source
-                    ? deps_.cache_source()
-                    : nullptr;
+  void* cache =
+      purge_calls_ && deps_.cache_source ? deps_.cache_source() : nullptr;
   const int64 now_ms = deps_.timer->NowMs();
   std::vector<size_t> due;
   bool write = false;
@@ -253,7 +261,7 @@ void DaemonFilePurgeFence::OnAdminPurge(StringPiece url, bool global,
     NoteGlobalPurge(now_ms);
     // Where the HTML cache engine of this server acts, it writes the purge
     // time for every site on the cache path.
-    void* cache = EngineActs() || deps_.abi == nullptr || !deps_.cache_source
+    void* cache = EngineActs() || !purge_calls_ || !deps_.cache_source
                       ? nullptr
                       : deps_.cache_source();
     if (cache == nullptr) {
@@ -287,8 +295,9 @@ void DaemonFilePurgeFence::OnAdminPurge(StringPiece url, bool global,
     done(DaemonHtmlPurgeOutcome::kNotCleared, GoogleString());
     return;
   }
-  void* cache = deps_.cache_source ? deps_.cache_source() : nullptr;
-  if (deps_.abi == nullptr || cache == nullptr) {
+  void* cache =
+      purge_calls_ && deps_.cache_source ? deps_.cache_source() : nullptr;
+  if (cache == nullptr) {
     done(DaemonHtmlPurgeOutcome::kNotCleared, GoogleString());
     return;
   }
