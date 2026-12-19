@@ -72,13 +72,17 @@ test("the lead names the two shares within 100 ms, and the bands and the table g
   const bar = page.getByTestId("latency-band-miss-all").locator("td.bar-col .band-bar");
   await expect(bar).toHaveAttribute("aria-hidden", "true");
   await expect(bar.locator(".bar-fill")).toHaveCount(3);
-  await expect(page.getByTestId("latency-span")).toHaveText("It includes the wait for the origin and the module's rewrite. The shares are exact.");
+  await expect(page.getByTestId("latency-span")).toHaveText(
+    "Each time includes the module's rewrite; for a page not served from the cache it also includes the wait for the origin. The shares are exact.",
+  );
+  // The card names the range it shows, in the toggle's words.
+  await expect(page.getByTestId("latency-range")).toHaveText("Since start");
 
-  // The table twin: pages, p50 / p90 / p99 under the rule, the two exact shares.
-  await expect(cells(page, "latency-row-served-agents")).toHaveText(["800", "5.64 ms", "5.70 ms", "—", "94%", "over 99%"]);
-  await expect(cells(page, "latency-row-miss-others")).toHaveText(["1,250", "2.77 ms", "157 ms", "278 ms", "76%", "76%"]);
-  // 18 pages: no percentile, and counts instead of shares.
-  await expect(cells(page, "latency-row-uncached")).toHaveText(["18", "—", "—", "—", "0", "10"]);
+  // The table twin: pages, p50 / p90 / p99 under the rule at the two digits a bucket holds, the two exact shares.
+  await expect(cells(page, "latency-row-served-agents")).toHaveText(["800", "5.6 ms", "5.7 ms", "—", "94%", "over 99%"]);
+  await expect(cells(page, "latency-row-miss-others")).toHaveText(["1,250", "2.8 ms", "160 ms", "280 ms", "76%", "76%"]);
+  // 18 pages: no percentile and no share, as the bands table prints "n pages" only.
+  await expect(cells(page, "latency-row-uncached")).toHaveText(["18", "—", "—", "—", "—", "—"]);
   await expect(page.getByTestId("latency-row-markdown")).toContainText("Sent as stored, not rewritten.");
   // The median of a miss is below the median of a served page; the card leads with neither.
   await expect(page.getByTestId("latency-strips")).toContainText("different pages");
@@ -215,6 +219,9 @@ test("the time range scopes the card: the last minutes come from two reads, and 
   await expect(page.getByTestId("html-cache-latency-since")).toContainText("Since 2026-12-17 09:12 (");
   await page.getByRole("button", { name: "Last 5 minutes" }).click();
   await expect(page.getByTestId("html-cache-latency-window")).toHaveText("The window starts at the next refresh: two reads are needed.");
+  // The card says which range it shows, and that it is still collecting, not that there are no samples.
+  await expect(page.getByTestId("latency-range")).toHaveText("Last 5 minutes");
+  await expect(page.getByTestId("latency-empty")).toHaveText("Collecting samples for this range.");
 
   await page.clock.runFor(60_000);
   await expect(page.getByTestId("html-cache-latency-window")).toHaveText(/^Over the last (\d+ s|1 min)\.$/);
@@ -228,7 +235,7 @@ test("the time range scopes the card: the last minutes come from two reads, and 
   await page.getByRole("button", { name: "Last 5 minutes" }).click();
   await page.clock.runFor(60_000);
   await expect(page.getByTestId("html-cache-latency-window")).toHaveText("The statistics started over; the window starts again.");
-  await expect(page.getByTestId("latency-empty")).toHaveText("No samples yet.");
+  await expect(page.getByTestId("latency-empty")).toHaveText("Collecting samples for this range.");
 });
 
 test("a module without the latency histograms shows no card and never reads them for it", async ({ page }) => {

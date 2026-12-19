@@ -19,6 +19,7 @@
     LATENCY_HISTOGRAMS as H,
     MS,
     formatMicros,
+    formatPercentile,
     latencyLead,
     latencyPercentiles,
     sampleCount,
@@ -34,11 +35,13 @@
   import { LATENCY_AXIS, axisX, tickLabel, type DistributionStrip } from "$lib/utils/log-bins";
   import DistributionStrips from "$lib/DistributionStrips.svelte";
   import PercentileLadder from "$lib/PercentileLadder.svelte";
+  import { scrollRegion } from "$lib/utils/scroll-region";
 
   let {
     samples,
     agentsLabel,
     timeRange,
+    range = "all",
     stale = false,
   }: {
     samples: LatencySamples | null;
@@ -46,6 +49,8 @@
     agentsLabel: string;
     /** The time range the figures cover ("since the web server started"). */
     timeRange: string;
+    /** The page's time range toggle: the card names it, and while the window has no samples it says it is collecting them. */
+    range?: "all" | "window";
     stale?: boolean;
   } = $props();
 
@@ -153,7 +158,7 @@
 
 {#snippet percentile(c: LatencyPercentile)}
   {#if c.cell.kind === "value"}
-    <td class="num">{formatMicros(c.cell.value)}</td>
+    <td class="num">{formatPercentile(c.cell.value)}</td>
   {:else if c.cell.kind === "under"}
     <td class="num coarse" title="In the bucket from 0 to {formatMicros(c.cell.limit)}: no finer value can be read">{text.under} {formatMicros(c.cell.limit)}</td>
   {:else if c.cell.kind === "range"}
@@ -175,17 +180,17 @@
 
 <section class="daemon-section latency-card" aria-labelledby="html-cache-latency-heading" data-testid="html-cache-latency" data-window={timeRange} data-source="module">
   <h2 class="section-title" id="html-cache-latency-heading">{text.heading}</h2>
+  <p class="note range-mark" data-testid="latency-range">{range === "window" ? text.viewWindow : text.viewAll}</p>
   {#if stale}<p class="note" role="status" data-testid="html-cache-latency-stale">{text.stale}</p>{/if}
   {#if samples === null || total === 0}
-    <p class="note" data-testid="latency-empty">{text.noSamples}.</p>
+    <p class="note" data-testid="latency-empty">{range === "window" ? text.collecting : `${text.noSamples}.`}</p>
   {:else}
     <p class="latency-lead" data-testid="latency-lead">{lead ?? text.tooFew}</p>
     <ul class="band-legend" aria-hidden="true">
       {#each text.bands as name, i (name)}<li><span class="swatch {BAND_CLS[i]}"></span>{name}</li>{/each}
     </ul>
-    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div class="fit-frame" role="region" aria-label={text.bandsCaption} tabindex="0">
-    <table class="data-inline bands-table" data-testid="latency-bands">
+    <div class="fit-frame" use:scrollRegion={text.bandsCaption}>
+    <table class="data-inline bands-table stack-table" data-testid="latency-bands">
       <caption class="visually-hidden">{text.bandsCaption}</caption>
       <thead>
         <tr>
@@ -208,10 +213,10 @@
                 <td class="num muted" colspan="5">{formatCountOf(b.n, "page", "pages")}</td>
               {:else}
                 <td class="bar-col">{#if b.n >= BAND_SHARE_MIN}{@render bandBar(b)}{/if}</td>
-                <td class="num">{bandCell(b.within10)}</td>
-                <td class="num">{bandCell(b.within100)}</td>
-                <td class="num">{formatCount(b.over1s)}</td>
-                <td class="num">{formatCount(b.n)}</td>
+                <td class="num" data-label={text.within10}>{bandCell(b.within10)}</td>
+                <td class="num" data-label={text.within100}>{bandCell(b.within100)}</td>
+                <td class="num" data-label={text.over1s}>{formatCount(b.over1s)}</td>
+                <td class="num" data-label={text.pages}>{formatCount(b.n)}</td>
               {/if}
             </tr>
           {/each}
@@ -272,8 +277,13 @@
                   {:else}
                     <td class="ladder-col" aria-hidden="true"><PercentileLadder p50={valueOf(ps, 50)} p90={valueOf(ps, 90)} p99={valueOf(ps, 99)} cls={r.cls} /></td>
                     {#each ps as c (c.p)}{@render percentile(c)}{/each}
-                    <td class="num">{bandCell(shareUnder(r.sample, 10 * MS))}</td>
-                    <td class="num">{bandCell(shareUnder(r.sample, 100 * MS))}</td>
+                    {#if n < BAND_COUNT_MIN}
+                      <td class="num" title={text.tooFewBands}>—</td>
+                      <td class="num" title={text.tooFewBands}>—</td>
+                    {:else}
+                      <td class="num">{bandCell(shareUnder(r.sample, 10 * MS))}</td>
+                      <td class="num">{bandCell(shareUnder(r.sample, 100 * MS))}</td>
+                    {/if}
                   {/if}
                 </tr>
               {/each}
@@ -410,9 +420,53 @@
     position: absolute;
     transform: translateX(-50%);
   }
+  .range-mark {
+    margin: 0 0 var(--ps-space-xs);
+  }
   @media (max-width: 639px) {
     .bands-table .bar-col {
       display: none;
+    }
+    /* A phone stacks each row: its name (and bar) on a line of its own, then
+       its figures as name and value pairs, so every figure is on screen. */
+    .stack-table,
+    .stack-table tbody {
+      display: block;
+    }
+    .stack-table thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+    .stack-table tbody tr {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0 var(--ps-space-md);
+      padding: var(--ps-space-xs) 0;
+    }
+    .stack-table tbody th {
+      display: block;
+      flex: 1 0 100%;
+      min-width: 0;
+    }
+    .stack-table.bands-table tbody th[scope="row"] {
+      min-width: 0;
+    }
+    .stack-table td.num {
+      display: flex;
+      flex-direction: column;
+      text-align: left;
+      padding-left: 0;
+    }
+    .stack-table td[data-label]::before {
+      content: attr(data-label);
+      content: attr(data-label) / "";
+      font-size: var(--ps-font-size-xs);
+      font-weight: normal;
+      color: var(--ps-text-secondary);
     }
     .bands-table th,
     .bands-table td {

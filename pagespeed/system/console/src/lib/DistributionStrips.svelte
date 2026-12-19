@@ -12,7 +12,7 @@
   // image with a label; its bins are hover targets, not tab stops; the page
   // puts a table with the same figures next to it (`describedby`).
   import { formatCount, formatCountOf } from "$lib/utils/format";
-  import { formatMicros, percentileFromBuckets } from "$lib/utils/html-cache-latency";
+  import { formatMicros, formatPercentile, percentileFromBuckets } from "$lib/utils/html-cache-latency";
   import {
     LATENCY_AXIS,
     axisX,
@@ -79,7 +79,7 @@
       const v = percentileFromBuckets(sample, p);
       if (v === null) continue;
       const us = toMicros(v, strip.unit);
-      shown.push({ p, us, x: axisX(us, axis), text: `p${p} ${formatMicros(us)}` });
+      shown.push({ p, us, x: axisX(us, axis), text: `p${p} ${formatPercentile(us)}` });
     }
     const clamps = [
       clampedLow > 0 ? `${formatCount(clampedLow)} under ${tickLabel(axis.minUs)}` : null,
@@ -87,7 +87,7 @@
     ].filter((c) => c !== null);
     const label = [
       `${strip.name ?? strip.label}: ${formatCountOf(n, "page", "pages")}`,
-      ...shown.map((m) => `p${m.p} ${formatMicros(m.us)}`),
+      ...shown.map((m) => `p${m.p} ${formatPercentile(m.us)}`),
       ...clamps,
     ].join(", ");
     return { bins, n, d, shown, clamps, label };
@@ -103,7 +103,8 @@
     if (width <= 0) return shown.map((m) => ({ ...m, side: null }));
     const taken: [number, number][] = [];
     return shown.map((m) => {
-      const w = (m.text.length * 7 + 6) / width;
+      // A generous estimate (7.5 px a character plus the padding): a label that does not fit is left out, never cut.
+      const w = (m.text.length * 7.5 + 8) / width;
       const sides: ("left" | "right")[] = m.p === 50 ? ["left", "right"] : ["right", "left"];
       for (const side of sides) {
         const span: [number, number] = side === "left" ? [m.x - w, m.x] : [m.x, m.x + w];

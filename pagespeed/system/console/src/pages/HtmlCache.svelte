@@ -82,6 +82,7 @@
   import SegmentedBar from "$lib/SegmentedBar.svelte";
   import RankedBars from "$lib/RankedBars.svelte";
   import StatTile from "$lib/StatTile.svelte";
+  import { scrollRegion } from "$lib/utils/scroll-region";
 
   const { api, scope } = useConsole();
   // The histograms are read once a minute, inside the statistics poll, in
@@ -379,8 +380,7 @@
         <p class="note">{latencyText.noSamples}.</p>
       {:else}
         <SegmentedBar {parts} label="{o.happened}: {formatCount(total)} pages" describedby="html-cache-outcome-table" testid="html-cache-outcome-bar" />
-        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <div class="fit-frame" role="region" aria-label="{o.happened}" tabindex="0">
+        <div class="fit-frame" use:scrollRegion={o.happened}>
         <table class="data-inline outcome-table wrap-table" id="html-cache-outcome-table" data-testid="html-cache-outcome-table">
           <caption class="visually-hidden">{o.happened}</caption>
           <thead><tr><th scope="col">{o.part}</th><th scope="col" class="num">{o.count}</th><th scope="col" class="num">{o.share}</th></tr></thead>
@@ -411,9 +411,8 @@
           testid="html-cache-class-bar"
         />
       {/if}
-      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-      <div class="fit-frame" role="region" aria-label="{o.byClass}" tabindex="0">
-      <table class="data-inline wrap-table" id="html-cache-class-table" data-testid="html-cache-class-table">
+      <div class="fit-frame" use:scrollRegion={o.byClass}>
+      <table class="data-inline wrap-table stack-table" id="html-cache-class-table" data-testid="html-cache-class-table">
         <caption class="visually-hidden">{o.byClass}</caption>
         <thead>
           <tr>
@@ -430,11 +429,11 @@
           {#each rows as r, i (r.key)}
             <tr data-testid={r.testid}>
               <th scope="row">{#if totals[i] !== null}<span class="split-swatch {i === 0 ? 'part-1' : 'part-2'}" aria-hidden="true"></span>{/if}{r.key === "agents" ? agentsLabel : o.others}</th>
-              <td class="num" data-ratio={r.hit.percent ?? ""} data-base="{formatCount(r.hit.whole)} pages looked up">{shareText(r.hit)}</td>
-              <td class="num">{formatCount(r.hit.whole)}</td>
+              <td class="num" data-label={o.hitRate} data-ratio={r.hit.percent ?? ""} data-base="{formatCount(r.hit.whole)} pages looked up">{shareText(r.hit)}</td>
+              <td class="num" data-label={o.lookedUp}>{formatCount(r.hit.whole)}</td>
               {#if outcomes.split}
-                <td class="num">{formatCount(r.ineligible)}</td>
-                <td class="num">{formatCount(r.uncached)}</td>
+                <td class="num" data-label={parts[2].label}>{formatCount(r.ineligible)}</td>
+                <td class="num" data-label={parts[3].label}>{formatCount(r.uncached)}</td>
               {/if}
             </tr>
           {/each}
@@ -468,8 +467,7 @@
     testid="html-cache-store-bar"
     outlined={reportOnly}
   />
-  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-  <div class="fit-frame" role="region" aria-label="{formatCount(store.base)} pages fetched from the origin" tabindex="0">
+  <div class="fit-frame" use:scrollRegion={`${formatCount(store.base)} pages fetched from the origin`}>
   <table class="data-inline outcome-table wrap-table" id="html-cache-store-table" data-testid="html-cache-store-table">
     <caption class="visually-hidden">{formatCount(store.base)} pages fetched from the origin</caption>
     <thead><tr><th scope="col">{o.part}</th><th scope="col" class="num">{o.count}</th><th scope="col" class="num">{o.share}</th></tr></thead>
@@ -618,7 +616,7 @@
       {/if}
     {/if}
     {#if hist && servesFromStore(view.mode)}
-      <HtmlCacheLatencyCard {samples} {agentsLabel} timeRange={rangeWindow} stale={hist.stale} />
+      <HtmlCacheLatencyCard {samples} {agentsLabel} {range} timeRange={rangeWindow} stale={hist.stale} />
     {/if}
     {#if view.state === "reporting" && lists.some((l) => l.groups.length > 0)}
       {@render reasons()}
@@ -725,6 +723,45 @@
     width: 0;
     min-width: 100%;
     overflow-x: auto;
+  }
+  /* A phone stacks each row of the by-class table: the class on a line of
+     its own, then its figures as name and value pairs, all on screen. */
+  @media (max-width: 639px) {
+    .stack-table,
+    .stack-table tbody {
+      display: block;
+    }
+    .stack-table thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+    .stack-table tbody tr {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0 var(--ps-space-md);
+      padding: var(--ps-space-xs) 0;
+    }
+    .stack-table.wrap-table tbody th[scope="row"] {
+      display: block;
+      flex: 1 0 100%;
+      min-width: 0;
+    }
+    .stack-table td.num {
+      display: flex;
+      flex-direction: column;
+      text-align: left;
+      padding-left: 0;
+    }
+    .stack-table td[data-label]::before {
+      content: attr(data-label);
+      content: attr(data-label) / "";
+      font-size: var(--ps-font-size-xs);
+      color: var(--ps-text-secondary);
+    }
   }
   .time {
     white-space: nowrap;

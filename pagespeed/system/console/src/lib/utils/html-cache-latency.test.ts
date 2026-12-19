@@ -9,6 +9,7 @@ import {
   bucketDelta,
   formatLocalMinute,
   formatMicros,
+  formatPercentile,
   latencyLead,
   latencyPercentiles,
   latencySamples,
@@ -259,6 +260,15 @@ describe("reads and labels", () => {
     expect(formatMicros(999_800)).toBe("1.00 s");
     expect(formatMicros(2_500_000)).toBe("2.50 s");
     expect(formatMicros(Number.NaN)).toBe("—");
+  });
+
+  it("prints a percentile to the two digits its bucket holds", () => {
+    expect(formatPercentile(5_650)).toBe("5.7 ms");
+    expect(formatPercentile(5_600)).toBe("5.6 ms");
+    expect(formatPercentile(157_000)).toBe("160 ms");
+    expect(formatPercentile(2_740)).toBe("2.7 ms");
+    expect(formatPercentile(850)).toBe("850 µs");
+    expect(formatPercentile(996)).toBe("1.0 ms");
   });
 });
 

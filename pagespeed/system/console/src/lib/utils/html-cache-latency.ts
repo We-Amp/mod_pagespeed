@@ -55,6 +55,7 @@ export const HTML_CACHE_HISTOGRAMS: readonly string[] = Object.values(LATENCY_HI
 export const HTML_CACHE_LATENCY_TEXT = {
   heading: "How quickly pages were answered",
   noSamples: "No samples yet",
+  collecting: "Collecting samples for this range.",
   tooFew: "Too few pages for a comparison yet.",
   whoAsked: "Who asked",
   all: "All visitors",
@@ -67,7 +68,8 @@ export const HTML_CACHE_LATENCY_TEXT = {
   pages: "Pages",
   // The span in words that hold on every port: where the clock starts and
   // stops is each port's own hook; the rewrite is the engine's on all three.
-  span: "It includes the wait for the origin and the module's rewrite. The shares are exact.",
+  span:
+    "Each time includes the module's rewrite; for a page not served from the cache it also includes the wait for the origin. The shares are exact.",
   stripsHeading: "The full picture: time to answer, by outcome",
   stripsIntro:
     "The two rows are different pages, not the same page with and without the cache, so compare the shares over 100 ms, not the medians.",
@@ -85,6 +87,7 @@ export const HTML_CACHE_LATENCY_TEXT = {
   under: "under",
   over: "over",
   tooFewFor: (p: number) => `Too few pages for a p${p}`,
+  tooFewBands: "Too few pages for a share",
   views: "Time range",
   viewAll: "Since start",
   viewWindow: "Last 5 minutes",
@@ -284,14 +287,23 @@ export function advanceWindow(history: readonly LatencySnapshot[], current: Late
 }
 
 /** A latency in microseconds, in the unit that reads best: "850 µs", "1.20 ms", "2.50 s". */
-export function formatMicros(us: number): string {
+export function formatMicros(us: number, digits = 3): string {
   if (!Number.isFinite(us)) return "—";
-  // The unit is picked after rounding to three digits, so 999.7 µs reads "1.00 ms".
-  const v = Number(us.toPrecision(3));
+  // The unit is picked after rounding, so 999.7 µs reads "1.00 ms".
+  const v = Number(us.toPrecision(digits));
   const abs = Math.abs(v);
-  if (abs < 1_000) return `${formatSig(v)} µs`;
-  if (abs < 1_000_000) return `${formatSig(v / 1_000)} ms`;
-  return `${formatSig(v / 1_000_000)} s`;
+  if (abs < 1_000) return `${formatSig(v, digits)} µs`;
+  if (abs < 1_000_000) return `${formatSig(v / 1_000, digits)} ms`;
+  return `${formatSig(v / 1_000_000, digits)} s`;
+}
+
+/**
+ * A percentile read from these histograms: their buckets are two significant
+ * digits wide, so a third digit would be the interpolation inside a bucket,
+ * not a measurement. "5.6 ms", "160 ms".
+ */
+export function formatPercentile(us: number): string {
+  return formatMicros(us, 2);
 }
 
 /** A share with both of its numbers; percent null when the whole is 0. */

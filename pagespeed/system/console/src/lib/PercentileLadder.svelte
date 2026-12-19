@@ -9,7 +9,7 @@
   // on to p99. A percentile the row has too few samples for is not drawn.
   // Hover shows the value; the marks are not tab stops (the row's cells are
   // the figures).
-  import { formatMicros } from "$lib/utils/html-cache-latency";
+  import { formatPercentile } from "$lib/utils/html-cache-latency";
   import { LATENCY_AXIS, axisX, tickLabel, type LogAxis } from "$lib/utils/log-bins";
 
   let {
@@ -39,14 +39,14 @@
       <line class="grid" x1={x(g)} x2={x(g)} y1="0" y2={H} vector-effect="non-scaling-stroke" />
     {/each}
     {#if p50 !== null && p90 !== null && p99 !== null}
-      <line class="tail" x1={x(p90)} x2={x(p99)} y1={H / 2} y2={H / 2} vector-effect="non-scaling-stroke"><title>p99 {formatMicros(p99)}</title></line>
+      <line class="tail" x1={x(p90)} x2={x(p99)} y1={H / 2} y2={H / 2} vector-effect="non-scaling-stroke"><title>p99 {formatPercentile(p99)}</title></line>
       <line class="tail" x1={x(p99)} x2={x(p99)} y1={H * 0.2} y2={H * 0.8} data-mark="99" vector-effect="non-scaling-stroke" />
     {/if}
     {#if p50 !== null && p90 !== null}
-      <rect class="body" x={x(p50)} width={Math.max(2, x(p90) - x(p50))} y={H / 2 - 2.5} height="5" data-mark="90"><title>p50 {formatMicros(p50)} to p90 {formatMicros(p90)}</title></rect>
+      <rect class="body" x={x(p50)} width={Math.max(2, x(p90) - x(p50))} y={H / 2 - 2.5} height="5" data-mark="90"><title>p50 {formatPercentile(p50)} to p90 {formatPercentile(p90)}</title></rect>
     {/if}
     {#if p50 !== null}
-      <line class="dot" x1={x(p50)} x2={x(p50)} y1={H / 2} y2={H / 2} data-mark="50" vector-effect="non-scaling-stroke"><title>p50 {formatMicros(p50)}</title></line>
+      <line class="dot" x1={x(p50)} x2={x(p50)} y1={H / 2} y2={H / 2} data-mark="50" vector-effect="non-scaling-stroke"><title>p50 {formatPercentile(p50)}</title></line>
     {/if}
   </svg>
   <span class="ends">{#each ends as g, i (i)}<span style:left="{axisX(g, axis) * 100}%">{tickLabel(g)}</span>{/each}</span>

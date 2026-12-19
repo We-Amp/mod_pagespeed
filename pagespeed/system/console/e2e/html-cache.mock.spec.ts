@@ -775,4 +775,47 @@ for (const width of [390, 320, 1440]) {
     expect(await brokenFigures(page)).toEqual([]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
   });
+
+  test(`at ${width} px every row of a reason list draws one bar`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await mockAdmin(page, "pagespeed_admin", busyServing());
+    await openConsole(page, "pagespeed_admin", "#/html-cache");
+    await ready(page);
+    const rows = page.locator(".ranked-table tbody tr");
+    expect(await rows.count()).toBeGreaterThan(0);
+    for (const row of await rows.all()) {
+      await expect(row.locator(".bar-track:visible")).toHaveCount(1);
+    }
+    // On a phone the bar is under the reason; from 640 px it has its own column.
+    if (width < 640) await expect(page.locator(".ranked-table .bar-cell:visible")).toHaveCount(0);
+    else await expect(page.locator(".ranked-table .phone-bar:visible")).toHaveCount(0);
+  });
+}
+
+for (const width of [390, 320]) {
+  test(`at ${width} px the speed bands and the hit rate by who asked are on screen, with no sideways scroll`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await mockAdmin(page, "pagespeed_admin", busyServing());
+    await openConsole(page, "pagespeed_admin", "#/html-cache");
+    await ready(page);
+    for (const id of ["latency-bands", "html-cache-class-table"]) {
+      const table = page.getByTestId(id);
+      await expect(table).toBeVisible();
+      // The frame does not scroll, so it is no tab stop and no landmark.
+      const frame = table.locator("xpath=..");
+      expect(await frame.evaluate((el) => el.scrollWidth - el.clientWidth), id).toBeLessThanOrEqual(1);
+      await expect(frame).not.toHaveAttribute("tabindex");
+      await expect(frame).not.toHaveAttribute("role");
+      const box = (await frame.boundingBox())!;
+      for (const cell of await table.locator("tbody td.num").all()) {
+        const b = (await cell.boundingBox())!;
+        expect(b.x + b.width, `${id}: ${await cell.innerText()}`).toBeLessThanOrEqual(box.x + box.width + 1);
+      }
+    }
+    // Each figure carries its column's name above it on a phone.
+    const under100 = page.getByTestId("latency-band-served-all").locator("td.num").nth(1);
+    expect(await under100.evaluate((el) => getComputedStyle(el, "::before").content)).toContain("Under 100 ms");
+    const hit = page.getByTestId("html-cache-class-table").locator("tbody td.num").first();
+    expect(await hit.evaluate((el) => getComputedStyle(el, "::before").content)).toContain("HTML cache hit rate");
+  });
 }

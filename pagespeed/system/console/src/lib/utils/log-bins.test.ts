@@ -71,6 +71,18 @@ describe("logBins", () => {
     expect(logBins([{ start: 0, limit: 1, count: 2 }], "ms", LATENCY_AXIS).clampedLow).toBe(0);
   });
 
+  it("splits the module's buckets at the 10 ms and 100 ms gridlines: the bucket below a gridline stays left of it", () => {
+    for (const gridUs of [10_000, 100_000]) {
+      // The bin edge nearest the gridline (10^0.3 is 1.995, so an edge falls just below it).
+      const { bins } = logBins([{ start: 1, limit: 2, count: 0 }], "us", LATENCY_AXIS);
+      const edge = bins.map((b) => b.startUs).reduce((a, b) => (Math.abs(b - gridUs) < Math.abs(a - gridUs) ? b : a));
+      const below = logBins([{ start: gridUs * 0.99, limit: gridUs, count: 1 }], "us", LATENCY_AXIS).bins.find((b) => b.count > 0)!;
+      const above = logBins([{ start: gridUs, limit: gridUs * 1.1, count: 1 }], "us", LATENCY_AXIS).bins.find((b) => b.count > 0)!;
+      expect(below.limitUs, `${gridUs}`).toBeLessThanOrEqual(edge + 1e-6);
+      expect(above.startUs, `${gridUs}`).toBeGreaterThanOrEqual(edge - 1e-6);
+    }
+  });
+
   it("has nothing to draw without samples", () => {
     const r = logBins([], "us", LATENCY_AXIS);
     expect(r.n).toBe(0);

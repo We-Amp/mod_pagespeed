@@ -89,7 +89,8 @@
   .num-head {
     width: 5.5rem;
   }
-  .phone-bar {
+  /* Selected with the track's class so it outranks the track's own display rule. */
+  .bar-track.phone-bar {
     display: none;
   }
   /* A phone draws the bar under the reason, and the reason takes the room. */
@@ -104,7 +105,7 @@
     .bar-cell {
       display: none;
     }
-    .phone-bar {
+    .bar-track.phone-bar {
       display: block;
       margin-top: 2px;
     }
