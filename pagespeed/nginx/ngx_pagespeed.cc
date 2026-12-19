@@ -95,6 +95,7 @@
 #include "pagespeed/kernel/webbotauth/key_directory_list.h"
 #include "pagespeed/kernel/webbotauth/key_directory_warmer.h"
 #include "pagespeed/kernel/webbotauth/webbotauth_counter_store.h"
+#include "pagespeed/system/admin_local_request.h"
 #include "pagespeed/system/admin_site.h"
 #include "pagespeed/system/daemon_html_engine.h"
 #include "pagespeed/system/daemon_html_latency.h"
@@ -108,6 +109,7 @@
 #include "pagespeed/system/ipro_recorder.h"
 #include "pagespeed/system/key_directory_fetch.h"
 #include "pagespeed/system/key_directory_warmers.h"
+#include "pagespeed/system/loopback_route_fetcher.h"
 #include "pagespeed/system/module_entity_tags.h"
 #include "pagespeed/system/optimization_thread_policy.h"
 #include "pagespeed/system/serve_host_names.h"
@@ -4476,6 +4478,44 @@ GoogleString ps_client_ip_for_admin_warning(ngx_http_request_t* r) {
   return GoogleString(reinterpret_cast<const char*>(addr.data), addr.len);
 }
 
+// True when the admin request `r` can only have been made on the server
+// itself: the connection's own socket peer, which no module rewrites, and the
+// client address nginx settled on (realip, the module's self-fetch label) are
+// both loopback, and the request was not relayed.  A connection without a
+// stream socket of its own, or whose peer cannot be read, has no peer to
+// judge and is not local; a Unix-socket peer is not a loopback address.
+bool ps_admin_request_is_local(ngx_http_request_t* r) {
+  ngx_connection_t* c = r->connection;
+  if (c == nullptr || c->sockaddr == nullptr) {
+    return false;
+  }
+  bool socket_peer_is_loopback = false;
+  if (c->fd != static_cast<ngx_socket_t>(-1) && !c->shared &&
+      c->type == SOCK_STREAM) {
+    struct sockaddr_storage peer;
+    socklen_t len = sizeof(peer);
+    socket_peer_is_loopback =
+        getpeername(c->fd, reinterpret_cast<struct sockaddr*>(&peer), &len) ==
+            0 &&
+        LoopbackRouteFetcher::IsLoopbackAddr(
+            reinterpret_cast<const struct sockaddr*>(&peer));
+  }
+  const bool settled_address_is_loopback =
+      LoopbackRouteFetcher::IsLoopbackAddr(c->sockaddr);
+#if defined(nginx_version) && nginx_version >= 1017006
+  bool relayed = c->proxy_protocol != nullptr;
+#else
+  bool relayed = c->proxy_protocol_addr.len != 0;
+#endif
+  NgxListIterator it(&(r->headers_in.headers.part));
+  for (ngx_table_elt_t* header = it.Next(); !relayed && header != nullptr;
+       header = it.Next()) {
+    relayed = IsProxyForwardingHeader(str_to_string_piece(header->key));
+  }
+  return AdminRequestIsLocal(socket_peer_is_loopback,
+                             settled_address_is_loopback, relayed);
+}
+
 // Emit the shared admin-exposure warning for an nginx admin request, mapping
 // the RequestRouting category to the AdminHandlerFamily + URL handler name.
 void ps_warn_admin_exposure(ngx_http_request_t* r,
@@ -5331,7 +5371,8 @@ ngx_int_t ps_resource_handler(ngx_http_request_t* r, bool html_rewrite,
           custom_options == nullptr ? cfg_s->server_context->config()
                                     : custom_options.get(),
           ctx->base_fetch, request_body,
-          VouchedServeHost(url.Host(), NgxConfiguredHostNames(r)));
+          VouchedServeHost(url.Host(), NgxConfiguredHostNames(r)),
+          ps_admin_request_is_local(r));
     } else if (response_category == RequestRouting::kCachePurge) {
       AdminSite* admin_site = cfg_s->server_context->admin_site();
       admin_site->PurgeHandler(url_string, cfg_s->server_context->cache_path(),

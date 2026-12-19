@@ -37,6 +37,7 @@ pagespeed_cc_test_library(
 pagespeed_cc_test(
     name = "apache",
     srcs = [
+        "apache_admin_local_request_test.cc",
         "apache_conditional_stash_test.cc",
         "apache_config_test.cc",
         "apache_daemon_html_agent_class_test.cc",

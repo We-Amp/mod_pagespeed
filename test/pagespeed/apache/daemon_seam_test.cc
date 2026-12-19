@@ -615,8 +615,10 @@ TEST_F(DaemonSeamTest, ThePerHostAdminConsoleIsGivenItsOwnServeHost) {
                       "handler.stripped_gurl().Host(),ApacheConfiguredHostNames("
                       "request->server,server_context->apache_factory()->"
                       "main_server(),server_context->apache_factory()->"
-                      "stated_server_names())))"))
-      << "the per-host admin console is not given its own serve host";
+                      "stated_server_names())),ApacheAdminRequestIsLocal("
+                      "request))"))
+      << "the per-host admin console is not given its own serve host and "
+         "whether the request is local";
 }
 
 TEST_F(DaemonSeamTest, StatedServerNamesAreReadOnceFromTheConfiguration) {

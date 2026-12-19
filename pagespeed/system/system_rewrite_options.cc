@@ -373,7 +373,8 @@ void SystemRewriteOptions::AddProperties() {
                     "loopback warning for admin handlers is replaced by one "
                     "informational line, and the console "
                     "shows an informational finding instead of the exposure "
-                    "warning. Access control is unchanged.",
+                    "warning. When on, HTML cache breaker re-arm requests are "
+                    "accepted from the server itself only.",
                     false);
   AddSystemProperty(false, &SystemRewriteOptions::fetch_with_gzip_, "afg",
                     "FetchWithGzip", kLegacyProcessScope,

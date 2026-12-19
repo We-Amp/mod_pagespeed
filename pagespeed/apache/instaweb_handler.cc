@@ -40,6 +40,7 @@
 #include "net/instaweb/rewriter/public/rewrite_query.h"
 #include "net/instaweb/rewriter/public/rewrite_stats.h"
 #include "net/instaweb/rewriter/public/static_asset_manager.h"
+#include "pagespeed/apache/apache_admin_local_request.h"
 #include "pagespeed/apache/apache_config.h"
 #include "pagespeed/apache/apache_daemon_html.h"
 #include "pagespeed/apache/apache_fetch.h"
@@ -1907,7 +1908,8 @@ apr_status_t InstawebHandler::instaweb_handler_impl(request_rec* request) {
             ApacheConfiguredHostNames(
                 request->server,
                 server_context->apache_factory()->main_server(),
-                server_context->apache_factory()->stated_server_names())));
+                server_context->apache_factory()->stated_server_names())),
+        ApacheAdminRequestIsLocal(request));
     ret = APACHE_OK;
   } else if (request_handler_str == kGlobalAdminHandler &&
              global_config->GlobalAdminAccessAllowed(gurl,
@@ -1938,7 +1940,8 @@ apr_status_t InstawebHandler::instaweb_handler_impl(request_rec* request) {
     server_context->AdminPage(
         true /* global */, instaweb_handler.stripped_gurl(),
         instaweb_handler.query_params(), instaweb_handler.options(),
-        admin_fetch, request_body);
+        admin_fetch, request_body, StringPiece() /* own_serve_host */,
+        ApacheAdminRequestIsLocal(request));
     ret = APACHE_OK;
   } else if (global_config->enable_cache_purge() &&
              !global_config->purge_method().empty() &&

@@ -203,10 +203,14 @@ class SystemServerContext : public ServerContext {
   // under -- the port computes it with VouchedServeHost from the request's
   // own configuration record; "" (the default) shows a per-virtual-host
   // console no site's row of the optimizer's serve savings.
+  // `request_is_local`: the request can only have been made on the server
+  // itself (AdminRequestIsLocal, computed by the port); see
+  // AdminSite::AdminPage.  The default counts it as not local.
   void AdminPage(bool is_global, const GoogleUrl& stripped_gurl,
                  const QueryParams& query_params, const RewriteOptions* options,
                  AsyncFetch* fetch, StringPiece request_body = StringPiece(),
-                 StringPiece own_serve_host = StringPiece());
+                 StringPiece own_serve_host = StringPiece(),
+                 bool request_is_local = false);
 
   // Handle a request for the legacy /*_pagespeed_statistics page, which also
   // serves as a launching point for a subset of the admin pages.  Because the

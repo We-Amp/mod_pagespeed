@@ -514,10 +514,12 @@ void SystemServerContext::PrintCaches(bool is_global,
                                       const QueryParams& query_params,
                                       const RewriteOptions* options,
                                       AsyncFetch* fetch) {
-  admin_site_->PrintCaches(is_global, source, stripped_gurl, query_params,
-                           options, cache_path(), fetch, system_caches_,
-                           filesystem_metadata_cache(), http_cache(),
-                           metadata_cache(), page_property_cache(), this);
+  admin_site_->PrintCaches(
+      is_global, source, stripped_gurl, query_params, options, cache_path(),
+      fetch, system_caches_, filesystem_metadata_cache(), http_cache(),
+      metadata_cache(), page_property_cache(), this,
+      global_system_rewrite_options()->public_admin_access(),
+      false /* request_is_local */);
 }
 
 void SystemServerContext::PrintConfig(AdminSite::AdminSource source,
@@ -539,13 +541,15 @@ void SystemServerContext::AdminPage(bool is_global,
                                     const QueryParams& query_params,
                                     const RewriteOptions* options,
                                     AsyncFetch* fetch, StringPiece request_body,
-                                    StringPiece own_serve_host) {
+                                    StringPiece own_serve_host,
+                                    bool request_is_local) {
   Statistics* stats = is_global ? factory()->statistics() : statistics();
-  admin_site_->AdminPage(
-      is_global, stripped_gurl, query_params, options, cache_path(), fetch,
-      system_caches_, filesystem_metadata_cache(), http_cache(),
-      metadata_cache(), page_property_cache(), this, stats, stats,
-      global_system_rewrite_options(), request_body, own_serve_host);
+  admin_site_->AdminPage(is_global, stripped_gurl, query_params, options,
+                         cache_path(), fetch, system_caches_,
+                         filesystem_metadata_cache(), http_cache(),
+                         metadata_cache(), page_property_cache(), this, stats,
+                         stats, global_system_rewrite_options(), request_body,
+                         own_serve_host, request_is_local);
 }
 
 void SystemServerContext::StatisticsPage(bool is_global,

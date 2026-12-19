@@ -437,6 +437,7 @@ cc_library(
     visibility = ["//visibility:public"],
     deps = [
         "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/system:admin_local_request",
     ],
 )
 

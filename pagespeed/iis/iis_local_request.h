@@ -27,13 +27,16 @@
 #include <functional>
 
 #include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/system/admin_local_request.h"
 
 namespace net_instaweb {
 
 // Request header names that identify a request relayed by a reverse proxy or
-// tunnel.  Compared by presence only.
-extern const char* const kIisForwardingHeaders[];
-extern const int kIisForwardingHeaderCount;
+// tunnel: the shared list of admin_local_request.h.  Compared by presence
+// only.
+inline constexpr const char* const* kIisForwardingHeaders =
+    kProxyForwardingHeaders;
+inline constexpr int kIisForwardingHeaderCount = kProxyForwardingHeaderCount;
 
 // True when the request has at least one of kIisForwardingHeaders.
 // `has_header` answers whether a request header (by name) is present.

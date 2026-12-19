@@ -358,8 +358,10 @@ TEST_F(NgxDaemonSeamTest, TheAdminConsoleIsGivenItsOwnServeHost) {
   EXPECT_NE(GoogleString::npos,
             cc.substr(call, end - call)
                 .find("ctx->base_fetch,request_body,VouchedServeHost(url."
-                      "Host(),NgxConfiguredHostNames(r)))"))
-      << "the admin console is not given its own serve host";
+                      "Host(),NgxConfiguredHostNames(r)),"
+                      "ps_admin_request_is_local(r))"))
+      << "the admin console is not given its own serve host and whether "
+         "the request is local";
 }
 
 TEST_F(NgxDaemonSeamTest, ARegularExpressionEntryIsNeverPassed) {

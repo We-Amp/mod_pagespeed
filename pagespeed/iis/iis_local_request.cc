@@ -5,20 +5,6 @@
 
 namespace net_instaweb {
 
-const char* const kIisForwardingHeaders[] = {
-    "X-Forwarded-For",   "X-Forwarded-Host",   "X-Forwarded-Proto",
-    "X-Forwarded-Server", "X-Forwarded-Port",  "Forwarded",
-    "X-ARR-ClientIP",    "X-ARR-SSL",          "X-ARR-LOG-ID",
-    "X-Real-IP",         "X-Client-IP",        "True-Client-IP",
-    "CF-Connecting-IP",  "CF-Ray",             "CDN-Loop",
-    "Via",               "X-Original-URL",     "X-Original-Host",
-    "X-Rewrite-URL",     "X-Azure-ClientIP",   "X-Azure-SocketIP",
-    "X-Azure-FDID",      "Fastly-Client-IP",   "X-Cluster-Client-IP",
-    "X-Envoy-External-Address",
-};
-const int kIisForwardingHeaderCount =
-    sizeof(kIisForwardingHeaders) / sizeof(kIisForwardingHeaders[0]);
-
 bool IisHasForwardingHeaders(
     const std::function<bool(const char*)>& has_header) {
   for (int i = 0; i < kIisForwardingHeaderCount; ++i) {
