@@ -6,16 +6,7 @@
 <script module lang="ts">
   import { leadSavings } from "$lib/utils/serve-savings";
   import { SPLIT_TEXT } from "$lib/data/split-text";
-  import { ALERT_RULES, AlertTracker, RATE_ALERT_HOLD_MS } from "$lib/alerts";
-  import { createAckStore } from "$lib/utils/finding-acks";
-  import { VisitOnce } from "$lib/utils/last-visit";
-
-  // One tracker per browser tab. Acknowledgements are remembered across page
-  // loads (finding-acks.ts) until the finding's condition clears.
-  const tracker = new AlertTracker(ALERT_RULES, RATE_ALERT_HOLD_MS, createAckStore());
-  // One comparison with the last visit per page open, kept when the
-  // Overview is opened again from another page (last-visit.ts).
-  const visit = new VisitOnce();
+  import { RATE_ALERT_HOLD_MS } from "$lib/alerts";
 </script>
 
 <script lang="ts">
@@ -32,10 +23,11 @@
   import { ApiError, isUnavailable } from "$lib/api/client";
   import UnavailableCard from "$lib/UnavailableCard.svelte";
   import type { StatsResponse } from "$lib/api/types";
-  import { healthSummary, needsAction, num, type ActiveAlert, type AlertSnapshot } from "$lib/alerts";
+  import { healthSummary, needsAction, num, type AlertSnapshot } from "$lib/alerts";
   import EmptyState from "$lib/EmptyState.svelte";
   import LoadError from "$lib/LoadError.svelte";
   import FindingsPanel from "$lib/FindingsPanel.svelte";
+  import { FINDINGS_COVER_TEXT } from "$lib/utils/findings";
   import InspectUrlForm from "$lib/InspectUrlForm.svelte";
   import CopyText from "$lib/CopyText.svelte";
   import PageHeader from "$lib/PageHeader.svelte";
@@ -85,7 +77,10 @@
     variablesOf,
   } from "$lib/utils/overview";
 
-  const { api, scope, lens } = useConsole();
+  const { api, scope, lens, findings: findingsService } = useConsole();
+  // The findings are the shell's (findings.svelte.ts): this page's poll is
+  // their poll while it is open, and their history outlives the page.
+  const visit = findingsService.visit;
   const moduleVersion = import.meta.env.VITE_APP_VERSION ?? "dev";
 
   // Latest good module statistics and latest settled optimizer view, so one
@@ -97,11 +92,8 @@
   // counts): the stamp is the age of the figures, this is the age of contact.
   let lastAnswerAt = $state<number | null>(null);
 
-  // This mount's first sample is a baseline for rate rules: nothing was
-  // sampled while the page was not shown.
-  tracker.resetBaseline();
-  let alerts = $state<ActiveAlert[]>(tracker.visible());
-  let acknowledged = $state<ActiveAlert[]>(tracker.acknowledged());
+  let alerts = $derived(findingsService.alerts);
+  let acknowledged = $derived(findingsService.acknowledged);
   // Read once at mount: the address that brought the reader here named no page.
   let unknownAddress = $state(router.unknownAddress);
   // The public intro says what the "public by configuration" note says, so
@@ -111,10 +103,10 @@
     scope.publicByConfig && !introDismissed ? alerts.filter((a) => a.id !== "admin-public") : alerts,
   );
   // The last sample's message-log read failed (404, 5xx, junk): the summary
-  // must then say the findings are unavailable, never "No findings".
-  let logUnavailable = $state(false);
-  // ... because the server has turned the message log off (a state, not a fault).
-  let logOff = $state(false);
+  // must then say the findings are unavailable, never "No findings";
+  // logOff: because the server has turned the message log off.
+  let logUnavailable = $derived(findingsService.logUnavailable);
+  let logOff = $derived(findingsService.logOff);
 
   // Per-sample bookkeeping runs inside the fetcher, not in an $effect: the
   // fetcher is called from the poll timer (or the Refresh button), outside any
@@ -130,7 +122,7 @@
   const poll = usePolling(
     () =>
       sampleOverview(api).then((sample) => {
-        const snap = toSnapshot(sample, daemonView, moduleVersion);
+        const snap = findingsService.record(sample, moduleVersion, RATE_ALERT_HOLD_MS, daemonView);
         // The stamp is the age of the module figures: a sample whose module
         // read failed does not move it.
         if (sample.module.ok) {
@@ -141,10 +133,6 @@
         if (snap.daemon !== "transient" || daemonView === null) daemonView = snap;
         // The hosts the optimizer served feed the lens (the best-ranked source).
         lens.observe(hostSavingsView(snap.daemonStats?.serve_savings_by_host)?.hosts.map((r) => r.host) ?? [], 0);
-        alerts = tracker.evaluate(snap, sample.at);
-        acknowledged = tracker.acknowledged();
-        logUnavailable = snap.messages === null;
-        logOff = sample.messages !== undefined && !sample.messages.ok && isUnavailable(sample.messages.error);
         if (!sample.module.ok) {
           const status = sample.module.error instanceof ApiError ? sample.module.error.status : null;
           if (isConnectionFailure("/stats_json", status)) throw sample.module.error;
@@ -187,17 +175,8 @@
     else poll.start();
   }
 
-  function acknowledge(id: string): void {
-    tracker.acknowledge(id);
-    alerts = tracker.visible();
-    acknowledged = tracker.acknowledged();
-  }
-
-  function unacknowledge(id: string): void {
-    tracker.unacknowledge(id);
-    alerts = tracker.visible();
-    acknowledged = tracker.acknowledged();
-  }
+  const acknowledge = (id: string): void => findingsService.acknowledge(id);
+  const unacknowledge = (id: string): void => findingsService.unacknowledge(id);
 
   // The poll fails exactly when the module read lost the connection (see the
   // fetcher above). What this page last read then says nothing about now:
@@ -630,6 +609,8 @@
         {acknowledged}
         onAcknowledge={acknowledge}
         onUnacknowledge={unacknowledge}
+        earlier={findingsService.earlier}
+        coverNote={findingsService.seeded ? null : FINDINGS_COVER_TEXT}
       />
     </div>
     {#if holding && !serverDown}

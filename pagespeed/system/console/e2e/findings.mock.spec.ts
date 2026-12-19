@@ -629,3 +629,98 @@ test.describe("Overview findings: a setting to paste", () => {
     ).toBe(true);
   });
 });
+
+test.describe("Findings on every page", () => {
+  const START = Date.parse("2026-09-26T10:00:00Z");
+  const PUBLIC = "Options\n  PublicAdminAccess (paa)   True\n";
+  const health = withBody(F.HEALTH_OK, { uptime_seconds: 7_200 });
+  const daemonStats = withBody(F.DAEMON_STATS, { started_at_ms: START - 7_200_000 });
+  /** In-place counters that fall through and never serve; `step` per read. */
+  const falling = (step: number): Responder => (call) => ({
+    status: 200,
+    body: {
+      variables: {
+        ...(F.STATS_GLOBAL.body as { variables: Record<string, number> }).variables,
+        process_start_ms: START - 7_200_000,
+        ipro_daemon_served: 100,
+        ipro_daemon_fallthrough_css: 10 + step * call,
+        ipro_daemon_fallthrough_js: 10,
+        ipro_daemon_fallthrough_image: 10,
+      },
+    },
+  });
+
+  test("an active finding is counted beside Overview on every page, in words for a screen reader", async ({ page }) => {
+    await open(page, { message_history: F.messageGroups([aclRow()]) });
+    const count = page.getByTestId("nav-findings-count");
+    await expect(count).toHaveText("1");
+    await expect(page.getByRole("navigation").getByRole("link", { name: /^Overview\b.*1 finding needs action$/ })).toBeVisible();
+    await page.goto(`${page.url().split("#")[0]}#/logs`);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    await expect(count).toHaveText("1");
+  });
+
+  test("navigation keeps the 15-minute history: the Overview does not start over", async ({ page }) => {
+    await page.clock.install({ time: START });
+    await mockAdmin(page, ADMIN, replies({ stats_json: falling(1), "v1/daemon/health": health, "v1/daemon/stats": daemonStats }));
+    await openConsole(page, ADMIN);
+    await expect(page.getByTestId("module-card")).toBeVisible();
+    // Ten minutes on the Overview, then six on Logs (the shell reads every 30 s there).
+    for (let i = 0; i < 120; i++) await page.clock.runFor(5_000);
+    await page.evaluate(() => (window.location.hash = "#/logs"));
+    for (let i = 0; i < 12; i++) await page.clock.runFor(30_000);
+    // The window is judged across both pages: the finding is up on Logs already.
+    await expect(page.getByTestId("nav-findings-count")).toHaveText("1");
+    await page.evaluate(() => (window.location.hash = "#/overview"));
+    await expect(page.getByTestId("alert-volume-not-opened")).toBeVisible();
+  });
+
+  test("a private whole-server console seeds from the statistics log once: the 15-minute rule fires on open", async ({ page }) => {
+    await page.clock.install({ time: START });
+    const times = Array.from({ length: 21 }, (_, i) => START - (20 - i) * 60_000);
+    const graphs: Responder = () =>
+      F.ok({
+        timestamps: times,
+        graphs: [
+          { name: "ipro_daemon_served", data: times.map(() => 100) },
+          { name: "ipro_daemon_fallthrough_css", data: times.map((_, i) => 10 + 5 * i) },
+          { name: "ipro_daemon_fallthrough_js", data: times.map(() => 10) },
+          { name: "ipro_daemon_fallthrough_image", data: times.map(() => 10) },
+          { name: "image_rewrites_dropped_due_to_load", data: times.map(() => 0) },
+        ],
+      });
+    const mock = await mockAdmin(
+      page,
+      ADMIN,
+      replies({ stats_json: falling(0), "v1/daemon/health": health, "v1/daemon/stats": daemonStats, graphs }),
+    );
+    await openConsole(page, ADMIN);
+    await expect(page.getByTestId("module-card")).toBeVisible();
+    await page.clock.runFor(5_000);
+    await expect(page.getByTestId("alert-volume-not-opened")).toContainText("in the last 15 minutes");
+    await expect(page.getByTestId("findings-cover")).toHaveCount(0);
+    expect(mock.calls("graphs")).toBe(1);
+    await page.reload();
+    await expect(page.getByTestId("module-card")).toBeVisible();
+    await page.clock.runFor(5_000);
+    // Once per browser session.
+    expect(mock.calls("graphs")).toBe(1);
+  });
+
+  test("a console public by configuration reads no history for its findings", async ({ page }) => {
+    const { mock } = await open(page, {
+      config: { status: 200, body: { config: PUBLIC, effective_config: PUBLIC, scope: "global", host: "" } },
+    });
+    await expect(page.getByTestId("findings-cover")).toHaveText("Findings cover the time this console has been open.");
+    await page.waitForTimeout(500);
+    expect(mock.calls("graphs")).toBe(0);
+  });
+
+  test("a busy statistics log is no seed, without a retry or an error", async ({ page }) => {
+    const { mock, errors } = await open(page, { graphs: { status: 429, body: { error: "busy" } } });
+    await expect(page.getByTestId("findings-cover")).toHaveText("Findings cover the time this console has been open.");
+    await page.waitForTimeout(1_500);
+    expect(mock.calls("graphs")).toBe(1);
+    expect(errors).toEqual([]);
+  });
+});

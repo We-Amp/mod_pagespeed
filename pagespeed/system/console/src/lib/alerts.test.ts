@@ -13,6 +13,9 @@ import {
   AlertTracker,
   MAX_HISTORY,
   RATE_ALERT_HOLD_MS,
+  RATE_ALERT_HOLD_SLOW_MS,
+  SEED_WINDOW_MS,
+  SEEDED_COUNTERS,
   VOLUME_WINDOW_MS,
   failedChecks,
   healthSummary,
@@ -830,7 +833,7 @@ describe("volume-not-opened from the counters", () => {
     const out = t.evaluate(sample(vars(100, 30, 30, 20), T1), T1);
     expect(ids(out)).toEqual(["volume-not-opened"]);
     expect(out[0].message).toBe(
-      "The optimizer is answering, but none of the last 50 CSS, JavaScript and image requests was served from its cache.",
+      "The optimizer is answering, but none of the last 50 CSS, JavaScript and image requests was served from its cache in the last 15 minutes.",
     );
     // Nothing in the log names the packages: the two paths are what to check.
     expect(out[0].fix).toBe(
@@ -838,6 +841,19 @@ describe("volume-not-opened from the counters", () => {
     );
     // The path fix comes with the path directive to paste.
     expect(out[0].snippets?.nginx).toBe("pagespeed DaemonVolumePath /var/cache/pagespeed-optimizer/v3/cache;");
+  });
+
+  it("a statistics-log seed lets the first live sample judge the last 15 minutes", () => {
+    const t = new AlertTracker();
+    const reading = (v: Record<string, number>, at: number) => ({ at_ms: at, counters: v });
+    expect(
+      t.seed([reading(vars(100, 0, 0, 0), T1 - 2 * W), reading(vars(100, 10, 10, 10), T1 - W - 60_000), reading(vars(100, 20, 20, 15), T1 - W / 2)], T1),
+    ).toBe(true);
+    expect(ids(t.evaluate(sample(vars(100, 30, 30, 20), T1), T1))).toEqual(["volume-not-opened"]);
+    // A reading that lacks one of the windowed counters is no evidence and is not kept.
+    const gap = new AlertTracker();
+    gap.seed([reading({ ipro_daemon_served: 100 }, T1 - W - 60_000)], T1);
+    expect(ids(gap.evaluate(sample(vars(100, 30, 30, 20), T1), T1))).toEqual([]);
   });
 
   it("a window shorter than 15 minutes is no evidence, however many requests fell through", () => {
@@ -1037,5 +1053,68 @@ describe("a fix that names a setting comes with the setting to paste", () => {
     expect(other.fix).toBe("Install the other package.");
     expect(other.snippets).toBeUndefined();
     expect(tracker.evaluate(snap(), T0 + 10_000)[0].snippets).toEqual({ apache: "ModPagespeedSomeSetting on" });
+  });
+});
+
+describe("active and earlier findings", () => {
+  const dropped = (n: number, at: number): AlertSnapshot =>
+    snap({ at, module: { image_rewrites_dropped_due_to_load: n, process_start_ms: T1 - 3 * WARMUP_MS } });
+
+  it("a rate finding is active for the hold after its last rise, then listed as earlier and not counted", () => {
+    const t = new AlertTracker();
+    t.evaluate(dropped(1, T1), T1);
+    expect(ids(t.evaluate(dropped(2, T1 + 5_000), T1 + 5_000))).toEqual(["image-work-dropped"]);
+    expect(ids(t.evaluate(dropped(2, T1 + 60_000), T1 + 60_000))).toEqual(["image-work-dropped"]);
+    expect(ids(t.evaluate(dropped(2, T1 + 70_000), T1 + 70_000))).toEqual([]);
+    expect(t.earlier()).toEqual([
+      { id: "image-work-dropped", label: "Image work dropped under load", severity: "warning", lastSeen: T1 + 5_000 },
+    ]);
+    // A new rise makes it active again and takes it off the earlier list.
+    expect(ids(t.evaluate(dropped(3, T1 + 75_000), T1 + 75_000))).toEqual(["image-work-dropped"]);
+    expect(t.earlier()).toEqual([]);
+  });
+
+  it("off the Overview the hold is 90 s, as samples are 30 s apart", () => {
+    expect(RATE_ALERT_HOLD_SLOW_MS).toBe(90_000);
+    const t = new AlertTracker();
+    t.evaluate(dropped(1, T1), T1, RATE_ALERT_HOLD_SLOW_MS);
+    t.evaluate(dropped(2, T1 + 30_000), T1 + 30_000, RATE_ALERT_HOLD_SLOW_MS);
+    expect(ids(t.evaluate(dropped(2, T1 + 90_000), T1 + 90_000, RATE_ALERT_HOLD_SLOW_MS))).toEqual(["image-work-dropped"]);
+    expect(ids(t.evaluate(dropped(2, T1 + 120_000), T1 + 120_000, RATE_ALERT_HOLD_SLOW_MS))).toEqual([]);
+    expect(t.earlier().map((e) => e.id)).toEqual(["image-work-dropped"]);
+  });
+
+  it("a state finding is active exactly while its state holds and is never listed as earlier", () => {
+    const t = new AlertTracker();
+    t.evaluate(snap({ at: T1, daemon: "unreachable", health: null, daemonStats: null }), T1);
+    t.evaluate(snap({ at: T1 + 5_000 }), T1 + 5_000);
+    expect(t.earlier()).toEqual([]);
+  });
+
+  it("a seeded rise within the last hour is earlier on open, from the log; an older one seeds nothing", () => {
+    expect(SEED_WINDOW_MS).toBe(60 * 60_000);
+    const t = new AlertTracker();
+    const reading = (n: number, at: number) => ({ at_ms: at, counters: { image_rewrites_dropped_due_to_load: n } });
+    expect(t.seed([reading(1, T1 - 40 * 60_000), reading(4, T1 - 30 * 60_000), reading(4, T1 - 60_000)], T1)).toBe(true);
+    expect(t.earlier()).toEqual([
+      { id: "image-work-dropped", label: "Image work dropped under load", severity: "warning", lastSeen: T1 - 30 * 60_000, fromLog: true },
+    ]);
+    // Not active: the event is over, so it does not raise the verdict.
+    expect(ids(t.evaluate(dropped(4, T1), T1))).toEqual([]);
+    const old = new AlertTracker();
+    expect(old.seed([reading(1, T1 - 3 * 3_600_000), reading(4, T1 - 2 * 3_600_000)], T1)).toBe(false);
+    expect(old.earlier()).toEqual([]);
+  });
+
+  it("only the two rules the statistics log can feed are seeded", () => {
+    expect([...SEEDED_COUNTERS].sort()).toEqual(
+      [
+        "image_rewrites_dropped_due_to_load",
+        "ipro_daemon_fallthrough_css",
+        "ipro_daemon_fallthrough_image",
+        "ipro_daemon_fallthrough_js",
+        "ipro_daemon_served",
+      ].sort(),
+    );
   });
 });

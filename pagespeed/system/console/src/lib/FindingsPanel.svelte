@@ -12,7 +12,8 @@
   // carry message-log text -- visitor-controlled URLs and host names -- so
   // everything here renders as text; the only links are the rule's own
   // route and documentation constants.
-  import { needsAction, NOTHING_TO_DO_IF_INTENDED, type ActiveAlert, type AlertSeverity } from "$lib/alerts";
+  import { needsAction, NOTHING_TO_DO_IF_INTENDED, type ActiveAlert, type AlertSeverity, type EarlierFinding } from "$lib/alerts";
+  import { formatClock } from "$lib/utils/format";
   import SnippetBlock from "./SnippetBlock.svelte";
 
   let {
@@ -20,11 +21,17 @@
     acknowledged,
     onAcknowledge,
     onUnacknowledge,
+    earlier = [],
+    coverNote = null,
   }: {
     findings: ActiveAlert[];
     acknowledged: ActiveAlert[];
     onAcknowledge: (id: string) => void;
     onUnacknowledge: (id: string) => void;
+    /** Rate findings that are over: listed, never counted. */
+    earlier?: EarlierFinding[];
+    /** What the findings cover, when the statistics log seeded none of them. */
+    coverNote?: string | null;
   } = $props();
 
   const SEVERITY_WORD: Record<AlertSeverity, string> = { error: "Error", warning: "Warning", info: "Info" };
@@ -156,7 +163,32 @@
   </details>
 {/if}
 
+{#if earlier.length > 0}
+  <ul class="findings-earlier" data-testid="findings-earlier">
+    {#each earlier as item (item.id)}
+      <li data-testid="earlier-{item.id}">
+        Earlier: {item.label}{item.fromLog ? " rose in the last hour" : ""}, last seen {formatClock(item.lastSeen)}
+      </li>
+    {/each}
+  </ul>
+{/if}
+{#if coverNote}
+  <p class="findings-cover" data-testid="findings-cover">{coverNote}</p>
+{/if}
+
 <style>
+  .findings-earlier,
+  .findings-cover {
+    margin: var(--ps-space-sm) 0 0;
+    color: var(--ps-text-secondary);
+    font-size: 0.875rem;
+  }
+
+  .findings-earlier {
+    padding: 0;
+    list-style: none;
+  }
+
   .findings {
     margin-bottom: var(--ps-space-md);
   }

@@ -77,7 +77,7 @@ test.describe("Polling", () => {
     await expect(page.getByTestId("optimizer-state")).toHaveText(/^Running\s*Last known state$/);
   });
 
-  test("the savings page never reads the message log", async ({ page }) => {
+  test("the savings page reads the message log only for the findings, once per 30 s", async ({ page }) => {
     await page.clock.install();
     const mock = await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/savings");
@@ -88,8 +88,36 @@ test.describe("Polling", () => {
     // It kept sampling the figures it shows...
     expect(mock.calls("stats_json")).toBeGreaterThanOrEqual(before + 4);
     expect(mock.calls("v1/daemon/stats")).toBeGreaterThanOrEqual(4);
-    // ...and not the log it never shows.
-    expect(mock.calls("message_history")).toBe(0);
+    // ...and the log it never shows only as the console's findings read, which
+    // reuses the figures the page just read.
+    expect(mock.calls("message_history")).toBeLessThanOrEqual(2);
+  });
+
+  test("the Overview's poll is the findings poll: nothing reads beside it", async ({ page }) => {
+    await page.clock.install();
+    const mock = await mockAdmin(page, "pagespeed_admin", F.allReplies());
+    await openConsole(page, "pagespeed_admin");
+    await expect(page.getByTestId("module-card")).toBeVisible();
+    const stats = mock.calls("stats_json");
+    const log = mock.calls("message_history");
+    await runFor(page, 60_000);
+    // One read per leaf per 5 s sample, and no other reader.
+    expect(mock.calls("stats_json") - stats).toBeLessThanOrEqual(13);
+    expect(mock.calls("message_history") - log).toBe(mock.calls("stats_json") - stats);
+    expect(mock.calls("graphs")).toBe(0);
+  });
+
+  test("off the Overview the findings cost at most one read per leaf every 30 s", async ({ page }) => {
+    await page.clock.install();
+    const mock = await mockAdmin(page, "pagespeed_admin", F.allReplies());
+    await openConsole(page, "pagespeed_admin", "#/logs");
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    await settle(page);
+    const stats = mock.calls("stats_json");
+    const health = mock.calls("v1/daemon/health");
+    await runFor(page, 60_000);
+    expect(mock.calls("stats_json") - stats).toBeLessThanOrEqual(2);
+    expect(mock.calls("v1/daemon/health") - health).toBeLessThanOrEqual(2);
   });
 
   test("a hidden tab makes no requests and refreshes at once when shown", async ({ page }) => {

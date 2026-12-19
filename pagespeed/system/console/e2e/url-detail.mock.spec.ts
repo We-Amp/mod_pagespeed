@@ -442,6 +442,10 @@ test("an optimized URL shows the module's half too, without the reasons", async 
 });
 
 test("per-vhost console: the module's half is the answer, with one line on what the whole-server console adds", async ({ page }) => {
+  const logReads: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().includes("/message_history") && !r.url().includes("grouped=1")) logReads.push(r.url());
+  });
   const admin = await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), cache: F.cacheWithLookup() });
   await openConsole(page, "pagespeed_admin", CSS_HASH);
   await ready(page);
@@ -473,7 +477,8 @@ test("per-vhost console: the module's half is the answer, with one line on what 
   expect(admin.calls("v1/daemon/cache/alternates")).toBe(asked);
   expect(asked).toBeLessThanOrEqual(1);
   expect(admin.calls("cache")).toBe(1);
-  expect(admin.calls("message_history")).toBe(0);
+  // The console's findings read the grouped log; this page reads none of it.
+  expect(logReads).toEqual([]);
 });
 
 test("a URL the module holds an optimized result for is not listed with reasons it is not optimized", async ({ page }) => {

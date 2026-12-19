@@ -441,7 +441,11 @@ test.describe("the optimizer log as a source", () => {
 
 test.describe("the raw optimizer stream (source=optimizer, group=0)", () => {
   test("reads only the optimizer log, lists it oldest to newest, and polls every 3 s", async ({ page }) => {
-    const mock = await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.logsStream(), F.MESSAGES));
+    const logReads: string[] = [];
+    page.on("request", (r) => {
+      if (r.url().includes("/message_history") && !r.url().includes("grouped=1")) logReads.push(r.url());
+    });
+    await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.logsStream(), F.MESSAGES));
     await openConsole(page, "pagespeed_global_admin", RAW);
     await ready(page);
     const rows = page.getByTestId("log-group");
@@ -451,7 +455,8 @@ test.describe("the raw optimizer stream (source=optimizer, group=0)", () => {
     // The next poll appends at the bottom.
     await expect(rows.last()).toContainText("stream entry 3", { timeout: 6000 });
     await expect(rows.first()).toContainText("stream entry 0");
-    expect(mock.calls("message_history")).toBe(0);
+    // The findings' grouped read is the console's, not this page's.
+    expect(logReads).toEqual([]);
     await expect(page.getByTestId("logs-timeline")).toHaveAttribute("role", "log");
   });
 
@@ -534,7 +539,9 @@ test.describe("the view controls change the view in place", () => {
   /** Marks the mounted page, so a later check can tell whether it was mounted afresh. */
   const markPage = (page: Page) => page.evaluate(() => document.querySelector("main h1")!.setAttribute("data-mark", "1"));
   const pageMark = (page: Page) => page.locator("main h1[data-mark='1']");
-  const fromStart = (requests: string[]) => requests.filter((url) => !new URL(url).searchParams.has("since")).length;
+  // The console's findings read the grouped log on every page; this page's own reads are the others.
+  const fromStart = (requests: string[]) =>
+    requests.filter((url) => !new URL(url).searchParams.has("since") && !new URL(url).searchParams.has("grouped")).length;
   const moduleReads = (page: Page) => {
     const urls: string[] = [];
     page.on("request", (r) => {

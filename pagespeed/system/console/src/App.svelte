@@ -17,6 +17,8 @@
   import { TERMS } from "$lib/data/terms";
   import HostLensSelect from "$lib/HostLensSelect.svelte";
   import { ConsoleScope } from "$lib/console-scope.svelte";
+  import { Findings } from "$lib/findings.svelte";
+  import { findingsCountText } from "$lib/utils/findings";
   import LoadError from "$lib/LoadError.svelte";
   import { NAV_GROUPS, router, routes } from "$lib/router.svelte";
   import { SERVER_PAGE_LINKS } from "$lib/routes";
@@ -44,7 +46,12 @@
   const lens = new HostLens(scope.isGlobal ? loadLens(undefined, lensKey) : null, lensKey);
   const linkedLens = lensFromParams(router.params);
   if (scope.isGlobal && linkedLens !== null) lens.select(linkedLens);
-  provideConsole({ api, scope, lens });
+  // The findings live here, not on the Overview: every page shows their
+  // count, and their history survives navigation (findings.svelte.ts).
+  const findings = new Findings();
+  findings.startSampler(api, import.meta.env.VITE_APP_VERSION ?? "dev", () => router.currentRoute.path === DEFAULT_PATH);
+  void scope.configRead.then(() => findings.seed(api, { isGlobal: scope.isGlobal, publicByConfig: scope.publicByConfig }));
+  provideConsole({ api, scope, lens, findings });
   let lensHost = $derived(activeLensHost(scope, lens));
 
   // A link followed later can carry lens= too, and a renamed whole-server
@@ -412,7 +419,10 @@
               aria-current={active ? "page" : undefined}
               aria-describedby={off ? `nav-off-${route.path.slice(2).replace(/\W+/g, "-")}` : undefined}
               onclick={closeDrawer}
-            >{route.label}</a>
+            >{route.label}{#if route.path === DEFAULT_PATH && findings.actionCount > 0}<span
+                  class="nav-count"
+                  data-testid="nav-findings-count"
+                  aria-hidden="true">{findings.actionCount}</span><span class="visually-hidden">, {findingsCountText(findings.actionCount)}</span>{/if}</a>
             <!-- The hint sits beside the link, not in it: the link's name stays the page's name. -->
             {#if off}
               <span class="nav-off" aria-hidden="true">off</span>
@@ -668,6 +678,17 @@
   }
 
   /* A page the server has turned off: still listed, quieter. */
+  .nav-count {
+    margin-inline-start: 0.5em;
+    padding: 0 0.45em;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    background: var(--ps-warning);
+    color: var(--ps-warning-contrast-text);
+    font-size: 0.75rem;
+    font-weight: 600;
+  }
+
   .nav-off {
     position: absolute;
     top: 50%;

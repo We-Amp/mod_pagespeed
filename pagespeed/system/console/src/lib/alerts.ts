@@ -163,6 +163,27 @@ export interface ActiveAlert {
 /** How long a rate finding stays up after the last time it fired. */
 export const RATE_ALERT_HOLD_MS = 60_000;
 
+/** The hold off the Overview, where samples are 30 s apart instead of 5 s. */
+export const RATE_ALERT_HOLD_SLOW_MS = 90_000;
+
+/** How far back the statistics log seeds a rise of `image-work-dropped`. */
+export const SEED_WINDOW_MS = 60 * 60_000;
+
+/**
+ * A rate finding whose hold ran out: listed under the findings as "Earlier",
+ * never counted and never part of the verdict. Kept while the console is
+ * open; a new rise makes the finding active again.
+ */
+export interface EarlierFinding {
+  id: string;
+  label: string;
+  severity: AlertSeverity;
+  /** Epoch ms of the last rise seen. */
+  lastSeen: number;
+  /** Seeded from the statistics log rather than seen while the console was open. */
+  fromLog?: boolean;
+}
+
 /** Optimizable requests within VOLUME_WINDOW_MS, all falling through, that mean the cache is not in use. */
 export const VOLUME_MIN_REQUESTS = 50;
 
@@ -375,6 +396,19 @@ const OPTIMIZABLE_FALLTHROUGH = [
 /** The module counters the windowed rules read; the only ones a kept sample holds. */
 const WINDOWED_COUNTERS = ["ipro_daemon_served", ...OPTIMIZABLE_FALLTHROUGH] as const;
 
+/**
+ * The only counters a finding can be seeded with: the two rate rules whose
+ * counters the statistics log holds (`image-work-dropped` and the windowed
+ * `volume-not-opened`). Every other rule starts when the console opens.
+ */
+export const SEEDED_COUNTERS: readonly string[] = [DUE_TO_LOAD, ...WINDOWED_COUNTERS];
+
+/** One statistics-log reading: its time and the seeded counters it holds (a gap is left out). */
+export interface LogReading {
+  at_ms: number;
+  counters: Record<string, number>;
+}
+
 /** The windowed counters of a sample's module answer; a missing or non-numeric one is left out. */
 function windowedCounters(module: Record<string, number>): Record<string, number> {
   const out: Record<string, number> = {};
@@ -494,7 +528,7 @@ export const ALERT_RULES: readonly AlertRule[] = [
       }
       return (
         `The optimizer is answering, but none of the last ${fmt(fallthroughWithoutServes(cur, history) ?? 0)} ` +
-        "CSS, JavaScript and image requests was served from its cache."
+        "CSS, JavaScript and image requests was served from its cache in the last 15 minutes."
       );
     },
     // The module's own line, as logged, behind the written sentence.
@@ -849,6 +883,7 @@ export class AlertTracker {
   /** Time and windowed counters of earlier samples with module counters, oldest first. */
   private history: CounterSample[] = [];
   private readonly state = new Map<string, RuleState>();
+  private readonly earlierById = new Map<string, EarlierFinding>();
 
   constructor(
     private readonly rules: readonly AlertRule[] = ALERT_RULES,
@@ -856,12 +891,17 @@ export class AlertTracker {
     private readonly acks: AckStore = memoryAckStore(),
   ) {}
 
-  /** Evaluate one sample; returns the findings that are not acknowledged, ranked. */
-  evaluate(cur: AlertSnapshot, nowMs: number): ActiveAlert[] {
+  /**
+   * Evaluate one sample; returns the findings that are not acknowledged,
+   * ranked. `holdMs` is the hold for this sample's cadence (the Overview's
+   * 5 s samples, or the shell's 30 s ones).
+   */
+  evaluate(cur: AlertSnapshot, nowMs: number, holdMs: number = this.holdMs): ActiveAlert[] {
     for (const rule of this.rules) {
       const result = rule.check(cur, this.prev, this.history);
       const st = this.state.get(rule.id);
       if (result === true) {
+        this.earlierById.delete(rule.id);
         const fixFor = rule.fixFor?.(cur, this.prev, this.history);
         this.state.set(rule.id, {
           since: st ? st.since : nowMs,
@@ -876,8 +916,12 @@ export class AlertTracker {
         });
         continue;
       }
-      if (st !== undefined && rule.kind === "rate" && nowMs - st.lastFired < this.holdMs) {
+      if (st !== undefined && rule.kind === "rate" && nowMs - st.lastFired < holdMs) {
         continue; // held: keep showing the last message
+      }
+      if (st !== undefined && rule.kind === "rate") {
+        // The hold ran out: the finding is over, listed as earlier.
+        this.earlierById.set(rule.id, { id: rule.id, label: rule.label, severity: rule.severity, lastSeen: st.lastFired });
       }
       if (st !== undefined && rule.kind === "state" && result === undefined) {
         continue; // transient sample: keep showing the last state and message
@@ -908,10 +952,47 @@ export class AlertTracker {
     this.acks.delete(id);
   }
 
+  /** Rate findings that were up and are over, the latest first. */
+  earlier(): EarlierFinding[] {
+    return [...this.earlierById.values()].sort((a, b) => b.lastSeen - a.lastSeen);
+  }
+
   /** Forget the previous sample: the next one is a baseline for rate rules. */
   resetBaseline(): void {
     this.prev = null;
     this.history = [];
+  }
+
+  /**
+   * Seed the two rules the statistics log can feed, from its readings
+   * (oldest first): the windowed counters join the history, so
+   * `volume-not-opened` judges its 15 minutes on the first live sample; a
+   * rise of `image-work-dropped` within SEED_WINDOW_MS is listed as earlier
+   * (an event that is over does not raise the verdict; a rise that goes on
+   * shows on the next live samples). Returns whether anything was seeded.
+   */
+  seed(readings: readonly LogReading[], nowMs: number): boolean {
+    const usable = readings.filter((r) => r.at_ms <= nowMs).sort((a, b) => a.at_ms - b.at_ms);
+    if (usable.length === 0) return false;
+    let lastRise: number | undefined;
+    for (let i = 1; i < usable.length; i++) {
+      const c = usable[i].counters[DUE_TO_LOAD];
+      const p = usable[i - 1].counters[DUE_TO_LOAD];
+      if (c !== undefined && p !== undefined && c > p && usable[i].at_ms >= nowMs - SEED_WINDOW_MS) lastRise = usable[i].at_ms;
+    }
+    const rule = this.rules.find((r) => r.id === "image-work-dropped");
+    if (lastRise !== undefined && rule !== undefined && !this.state.has(rule.id)) {
+      this.earlierById.set(rule.id, { id: rule.id, label: rule.label, severity: rule.severity, lastSeen: lastRise, fromLog: true });
+    }
+    const live = this.history[0]?.at_ms ?? Infinity;
+    const older = usable
+      .filter((r) => r.at_ms < live && WINDOWED_COUNTERS.every((n) => r.counters[n] !== undefined))
+      .map((r) => ({ at_ms: r.at_ms, counters: Object.fromEntries(WINDOWED_COUNTERS.map((n) => [n, r.counters[n]])) }));
+    const windowStart = nowMs - VOLUME_WINDOW_MS;
+    let drop = 0;
+    while (drop + 1 < older.length && older[drop + 1].at_ms <= windowStart) drop++;
+    this.history = [...older.slice(drop), ...this.history].slice(-MAX_HISTORY);
+    return lastRise !== undefined || older.length > 0;
   }
 
   /**
