@@ -121,8 +121,9 @@
 
   /* Type roles: what a piece of text is, not how big it happens to be. A
      page picks a role; the sizes are decided here, once. The title sets
-     the scale: with a 1.5rem title the matching set is section 1rem,
-     card title 0.875rem, metric 1.25rem and hero metric 2rem. */
+     the scale: with a 2rem title the set is section 1.125rem, card title
+     1rem, body 0.875rem, label 0.75rem, metric 1.5rem and hero metric
+     1.75rem. */
   --ps-type-title-size: 2rem;
   --ps-type-title-weight: 600;
   --ps-type-title-tracking: 0;
@@ -594,6 +595,14 @@ table.reads-across {
 
 /* Shared text and message classes: a page or a component uses these
  * instead of declaring its own copy. */
+
+/* A small text control (a link or a link-styled button in a row): at least
+ * 24 px tall, so a pointer or a finger has room to hit it. */
+.link-target {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+}
 
 /* Headings, one per type role. The page title is PageHeader's h1. */
 
@@ -1304,6 +1313,18 @@ table.data-raw th {
    * item, on its fill, so it takes the fill's own text colour. */
   [aria-pressed="true"]:focus-visible {
     outline-color: CanvasText;
+  }
+
+  /* The auto-refresh dot of a toggle that is on: drawn in the fill's text
+   * colour, so it stays visible on Highlight. */
+  [aria-pressed="true"] .refresh-dot {
+    background: HighlightText !important;
+    border-color: HighlightText !important;
+  }
+
+  /* A search box's hint is the palette's dimmed text, not its own colour. */
+  ::placeholder {
+    color: GrayText;
   }
 
   [aria-current="page"]:focus-visible,

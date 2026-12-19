@@ -58,10 +58,10 @@
     <CopyButton text={() => findingCopyText(finding, consoleVersion, Date.now())} label="Copy finding" testid="finding-copy-{finding.id}" />
     {#if finding.link || finding.doc}
       {#if finding.link}
-        <a href={finding.link}>Details</a>
+        <a class="link-target" href={finding.link}>Details</a>
       {/if}
       {#if finding.doc}
-        <a href={finding.doc} target="_blank" rel="noopener noreferrer">Documentation</a>
+        <a class="link-target" href={finding.doc} target="_blank" rel="noopener noreferrer">Documentation</a>
       {/if}
     {/if}
   </p>

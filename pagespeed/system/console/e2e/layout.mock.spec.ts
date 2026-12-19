@@ -1587,3 +1587,32 @@ test.describe("type roles", () => {
     }
   });
 });
+
+test.describe("small text controls", () => {
+  /** The rendered height of every element the selector matches. */
+  async function heights(page: Page, selector: string): Promise<number[]> {
+    return page.locator(selector).evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height));
+  }
+
+  test("a sort button, a log row's expander and a finding's links are at least 24 px tall", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await mockAdmin(page, "pagespeed_global_admin", { ...wholeServerReplies(), "v1/daemon/health": F.HEALTH_CHECK_FAILING });
+    await openConsole(page, "pagespeed_global_admin", "#/overview");
+    await pageReady(page);
+    await expect(page.locator(".finding-links a").first()).toBeVisible();
+    for (const h of await heights(page, ".finding-links a")) expect(h, "finding link").toBeGreaterThanOrEqual(24);
+
+    await openConsole(page, "pagespeed_global_admin", "#/statistics");
+    await pageReady(page);
+    await expect(page.locator(".sort-button").first()).toBeVisible();
+    for (const h of await heights(page, ".sort-button")) expect(h, "sort button").toBeGreaterThanOrEqual(24);
+    const arrows = await page.locator(".sort-indicator").evaluateAll((els) => els.map((el) => parseFloat(getComputedStyle(el).fontSize)));
+    for (const px of arrows) expect(px, "sort arrow").toBeGreaterThanOrEqual(11);
+
+    await mockAdmin(page, "pagespeed_admin", { config: F.CONFIG_VHOST, message_history: F.MESSAGES_REPEATS });
+    await openConsole(page, "pagespeed_admin", "#/logs");
+    await pageReady(page);
+    await expect(page.locator(".log-expand").first()).toBeVisible();
+    for (const h of await heights(page, ".log-expand")) expect(h, "log expander").toBeGreaterThanOrEqual(24);
+  });
+});

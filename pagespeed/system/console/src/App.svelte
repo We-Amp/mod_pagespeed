@@ -396,7 +396,7 @@
           <!-- Prompt chevron -->
           <text class="logo-accent" x="0" y="30" font-family="'JetBrains Mono', 'SF Mono', 'Fira Code', monospace" font-weight="700" font-size="26">&#x276F;</text>
           <!-- Name -->
-          <text x="24" y="30" font-family="Inter, system-ui, sans-serif" font-weight="700" font-size="32" fill="currentColor" letter-spacing="-1.2">{PRODUCT_NAME}</text>
+          <text x="24" y="30" font-family="Inter, system-ui, sans-serif" font-weight="700" font-size="32" fill="currentColor" letter-spacing="-1.2" textLength="284" lengthAdjust="spacingAndGlyphs">{PRODUCT_NAME}</text>
           <!-- Blinking cursor -->
           <rect class="logo-accent logo-cursor" x="312" y="6" width="2.5" height="28" rx="1"/>
         </svg>
@@ -579,8 +579,10 @@
     fill: var(--ps-topbar-accent);
   }
 
+  /* The cursor blinks three times, then stays. */
   .logo-cursor {
-    animation: blink 1.2s ease-in-out infinite;
+    opacity: 0.9;
+    animation: blink 1.2s ease-in-out 3;
   }
 
   @keyframes blink {
@@ -982,6 +984,18 @@
       top: var(--ps-topbar-height);
       background: rgba(0, 0, 0, 0.3);
       z-index: 15;
+    }
+  }
+
+  /* In dark mode the page behind an open drawer is dimmed further and the
+     drawer casts a shadow, so its edge reads against the dark page. */
+  @media (max-width: 768px) and (prefers-color-scheme: dark) {
+    .backdrop {
+      background: rgba(0, 0, 0, 0.6);
+    }
+
+    .sidebar.open {
+      box-shadow: var(--ps-shadow-lg);
     }
   }
 

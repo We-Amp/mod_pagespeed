@@ -600,7 +600,7 @@
             {#if row.count > 1}
               <button
                 type="button"
-                class="log-expand"
+                class="log-expand link-target"
                 aria-expanded={expanded[row.key] === true}
                 onclick={() => toggle(row.key)}
               >{expanded[row.key] ? "Hide entries" : expandLabel(row.count)}</button>

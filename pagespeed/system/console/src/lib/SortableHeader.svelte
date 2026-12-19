@@ -34,7 +34,7 @@
   aria-sort={active ? (ascending ? "ascending" : "descending") : "none"}
   {title}
 >
-  <button type="button" class="sort-button" onclick={onsort} aria-describedby={title ? `${uid}-what` : undefined}>
+  <button type="button" class="sort-button link-target" onclick={onsort} aria-describedby={title ? `${uid}-what` : undefined}>
     {label}<span class="sort-indicator" aria-hidden="true">{active ? (ascending ? "▲" : "▼") : "↕"}</span>
   </button>{#if title}<span hidden id="{uid}-what">{title}</span>{/if}
 </th>
@@ -71,7 +71,8 @@
 
   .sort-indicator {
     margin-left: var(--ps-space-xs);
-    font-size: 0.65em;
+    /* 11 px at least: the arrow is legible at the label size. */
+    font-size: max(0.6875rem, 0.65em);
     color: var(--ps-text-secondary);
   }
 
