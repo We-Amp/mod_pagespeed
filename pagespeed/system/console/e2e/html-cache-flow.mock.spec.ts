@@ -280,13 +280,22 @@ test("nine-digit counts at the switch width: the flow with every label clear", a
   expect(await flowOrBars(page, "nine digits at the switch")).toBe("flow");
 });
 
+/** Two frames: the flow measures its labels in the frame after a layout change, and the page answers. */
+async function settled(page: Page) {
+  await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  await expect(page.getByTestId("flow-pages")).toHaveAttribute("data-form", /^(flow|bars)$/);
+}
+
+const TEXT_SPACING = "* { line-height: 1.5 !important; letter-spacing: 0.12em !important; word-spacing: 0.16em !important; } p { margin-bottom: 2em !important; }";
+
+// Whether every label fits under the reader's text spacing depends on the
+// fonts: where one would not, the page shows the bar form instead. Either
+// way nothing overlaps.
 for (const [scale, at] of [[1, "the switch width"], [10_000, "the switch width"], [100, "1440 px"]] as const) {
-  test(`with the reader's text spacing (WCAG 1.4.12) at ${at}, ${String(scale * 26_552).length}-digit counts: the heads grow their row, every label stays clear`, async ({ page }) => {
+  test(`with the reader's text spacing (WCAG 1.4.12) at ${at}, ${String(scale * 26_552).length}-digit counts: the flow with its heads growing their row and every label clear, or the bar form`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await open(page, scale);
-    await page.addStyleTag({
-      content: "* { line-height: 1.5 !important; letter-spacing: 0.12em !important; word-spacing: 0.16em !important; } p { margin-bottom: 2em !important; }",
-    });
+    await page.addStyleTag({ content: TEXT_SPACING });
     const box = page.getByTestId("flow-pages");
     if (at === "the switch width") {
       const min = Number(await box.getAttribute("data-min-width"));
@@ -294,18 +303,38 @@ for (const [scale, at] of [[1, "the switch width"], [10_000, "the switch width"]
       await page.setViewportSize({ width: min + margin, height: 900 });
       await expect.poll(() => box.evaluate((el) => el.clientWidth)).toBe(min);
     }
-    await expect(box).toHaveAttribute("data-form", "flow");
+    await settled(page);
+    const form = await flowOrBars(page, `${at} with text spacing`);
+    if (form === "bars") return;
     // A head that wraps makes its row taller: no head reaches into the body under the row.
     const heads = await page.getByTestId("html-cache-flow").evaluate((flow) => {
       const body = flow.querySelector(".flow-body")!.getBoundingClientRect();
       return [...flow.querySelectorAll(".flow-head")].map((h) => ({ text: h.textContent, lines: Math.round(h.getBoundingClientRect().height / parseFloat(getComputedStyle(h).lineHeight)), below: h.getBoundingClientRect().bottom - body.top }));
     });
     for (const h of heads) expect(h.below, `${h.text}`).toBeLessThanOrEqual(0.5);
-    // A head wraps at the switch width; every head and label is in its column and clear of the marks.
+    // A head wraps at the switch width.
     if (at === "the switch width") expect(Math.max(...heads.map((h) => h.lines))).toBeGreaterThan(1);
-    expect(await flowOrBars(page, `${at} with text spacing`)).toBe("flow");
   });
 }
+
+test("labels that no longer fit their room give way to the bar form, and a wider window tries the flow again", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page, 100);
+  const box = page.getByTestId("flow-pages");
+  await expect(box).toHaveAttribute("data-form", "flow");
+  // Spacing far past what any font leaves room for.
+  const wide = await page.addStyleTag({ content: ".flow-label { letter-spacing: 0.6em !important; }" });
+  await settled(page);
+  expect(await flowOrBars(page, "labels too wide")).toBe("bars");
+  // Back to normal spacing at the same width: the bar form stays (no flip back and forth).
+  await wide.evaluate((el) => el.remove());
+  await settled(page);
+  expect(await flowOrBars(page, "same width")).toBe("bars");
+  // A wider window draws the flow again, its labels measured and clear.
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await expect(box).toHaveAttribute("data-form", "flow");
+  expect(await flowOrBars(page, "wider window")).toBe("flow");
+});
 
 test("on a wide screen the flow keeps to its widest and is centred", async ({ page }) => {
   await page.setViewportSize({ width: 2560, height: 1200 });

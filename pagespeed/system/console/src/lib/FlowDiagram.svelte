@@ -5,12 +5,32 @@
 
 <script lang="ts" module>
   /**
-   * The narrowest container the flow is drawn in, in px. Below it the page
-   * shows its bar form. It is the width at which every label still fits its
-   * column under the reader's own text spacing (WCAG 1.4.12) with five- to
-   * nine-digit counts.
+   * The narrowest container the flow is tried in, in px. Below it the page
+   * shows its bar form. From this width the flow shows only while its labels
+   * and heads, measured with the fonts and text spacing in force, fit their
+   * room (`onfit`); otherwise the page shows the bar form there too.
    */
   export const FLOW_MIN_WIDTH = 1120;
+
+  /**
+   * Whether a drawn flow's labels and heads fit: every label inside its
+   * column's room and clear of the marks, and no head wider than its column.
+   */
+  export function flowFits(flow: HTMLElement): boolean {
+    const origin = flow.getBoundingClientRect();
+    const marks = [...flow.querySelectorAll(".flow-mark")].map((m) => m.getBoundingClientRect());
+    const hits = (a: DOMRect, b: DOMRect) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+    for (const label of flow.querySelectorAll<HTMLElement>(".flow-label")) {
+      const box = label.getBoundingClientRect();
+      if (box.left < origin.left + Number(label.dataset.minX) - 0.5) return false;
+      if (box.right > origin.left + Number(label.dataset.maxX) + 0.5) return false;
+      if (marks.some((m) => hits(box, m))) return false;
+    }
+    for (const head of flow.querySelectorAll<HTMLElement>(".flow-head")) {
+      if (head.scrollWidth > head.clientWidth + 0.5) return false;
+    }
+    return true;
+  }
   /** The widest the flow is drawn, in px; a wider container centres it. */
   export const FLOW_MAX_WIDTH = 1400;
 </script>
@@ -30,6 +50,7 @@
     label,
     describedby,
     testid,
+    onfit,
   }: {
     spec: FlowSpec;
     /** The width to draw at, in px: the container's. */
@@ -39,10 +60,49 @@
     /** The id of the description (the flow as text). */
     describedby: string;
     testid: string;
+    /**
+     * Told whether the labels fit, after each layout: null when drawn and
+     * not yet measured, then true or false. Measured again when the flow, a
+     * label or a head changes size (another width, font or text spacing) and
+     * once the fonts are ready.
+     */
+    onfit?: (fits: boolean | null) => void;
   } = $props();
 
   const layout = $derived(flowLayout(spec, width));
   const px = (n: number) => `${Math.round(n * 100) / 100}px`;
+
+  // The measure runs in the next frame, after the layout has settled; its
+  // answer may replace the flow, which ends the watch.
+  function fitWatch(node: HTMLElement, _drawn: unknown) {
+    let frame = 0;
+    let gone = false;
+    const measure = () => {
+      frame = 0;
+      if (!gone) onfit?.(flowFits(node));
+    };
+    const schedule = () => {
+      if (frame === 0 && !gone) frame = requestAnimationFrame(measure);
+    };
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(schedule) : null;
+    const watch = () => {
+      observer?.disconnect();
+      observer?.observe(node);
+      for (const el of node.querySelectorAll(".flow-label, .flow-head")) observer?.observe(el);
+      schedule();
+    };
+    onfit?.(null);
+    watch();
+    void document.fonts?.ready.then(schedule);
+    return {
+      update: watch,
+      destroy() {
+        gone = true;
+        observer?.disconnect();
+        if (frame !== 0) cancelAnimationFrame(frame);
+      },
+    };
+  }
 </script>
 
 <div
@@ -53,6 +113,7 @@
   data-chart="flow"
   data-testid={testid}
   style:width={px(layout.width)}
+  use:fitWatch={layout}
 >
   <!-- The heads share one grid cell, each at its column's place, so the row is as tall as the tallest head. -->
   <div class="flow-heads" aria-hidden="true">

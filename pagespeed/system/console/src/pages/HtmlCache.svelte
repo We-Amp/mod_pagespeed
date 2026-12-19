@@ -222,8 +222,17 @@
   const agentsLabel = $derived(signedSeen ? o.agentsWithSigned : o.agents);
   const sigNote = $derived(signatureNote(poll.data?.signed ?? null, scope.isGlobal));
   // The width of the flow's container: the flow from FLOW_MIN_WIDTH, the bar form below it.
+  // The flow also gives way to the bar form where its labels, measured, do
+  // not fit; it is tried again only in a wider container, so the two forms
+  // never alternate.
   let flowBox = $state(0);
-  const flowWide = $derived(flowBox >= FLOW_MIN_WIDTH);
+  let flowMisfit = $state(0);
+  let flowFit: boolean | null = $state(null);
+  const flowWide = $derived(flowBox >= FLOW_MIN_WIDTH && flowBox > flowMisfit);
+  function onFlowFit(fits: boolean | null) {
+    flowFit = fits;
+    if (fits === false) flowMisfit = flowBox;
+  }
   const missPages = $derived(outcomes ? outcomes.missAgent + outcomes.missOther : 0);
   const stop = $derived(view ? htmlCacheStop(view, poll.data?.breaker ?? null, poll.data?.gaps?.blocking.length ?? 0) : null);
   const lead = $derived(view ? htmlCacheLead(view, stop) : null);
@@ -392,7 +401,7 @@
         {@const flowLines = flowTextLines(outcomes, samples ?? new Map(), rangeWindow)}
         {@const [, decided, comesFrom, sent] = flowText.heads}
         <!-- The flow where its container is wide enough for every label; the same figures as bars below that. -->
-        <div class="flow-box" bind:clientWidth={flowBox} data-testid="flow-pages" data-min-width={FLOW_MIN_WIDTH} data-form={flowWide ? "flow" : flowBox > 0 ? "bars" : ""}>
+        <div class="flow-box" bind:clientWidth={flowBox} data-testid="flow-pages" data-min-width={FLOW_MIN_WIDTH} data-form={flowWide ? (flowFit ? "flow" : "") : flowBox > 0 ? "bars" : ""}>
           {#if flowWide}
             <FlowDiagram
               spec={htmlFlowSpec(outcomes)}
@@ -400,6 +409,7 @@
               label="{flowText.heading}: {formatCount(total)} {TERMS.htmlPagesAnswered}. {parts.map((p) => `${p.label}: ${formatCount(p.count)}`).join('; ')}. {flowText.storedCopy}: {formatCount(source[0].count)}; {flowText.origin}: {formatCount(source[1].count)}. {flowText.stage}: {flowText.pages(total)}."
               describedby="html-cache-flow-text"
               testid="html-cache-flow"
+              onfit={onFlowFit}
             />
             <!-- The image's description, present while "Read as text" below is closed. -->
             <p id="html-cache-flow-text" hidden>{flowLines.join(" ")}</p>
