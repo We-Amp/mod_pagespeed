@@ -210,6 +210,24 @@ TEST_F(DaemonFilePurgeFenceTest, AFragmentIsDroppedFromThePurge) {
       abi_.removals);
 }
 
+// Another process sees a URL purge with a fragment only through the keys
+// the admin purge put in the purge set, and is fenced by them.
+TEST_F(DaemonFilePurgeFenceTest, APeerIsFencedByAPurgeWithAFragment) {
+  Source* source = nullptr;
+  std::unique_ptr<DaemonFilePurgeFence> peer =
+      NewFence({kSiteA}, true, &source);
+  ReadEpochs(peer.get());
+  const uint32 now_s = static_cast<uint32>(kNowMs / Timer::kSecondMs);
+  for (const GoogleString& key :
+       DaemonHtmlPurgeKeys("http://A.test:8080/x.css?v=1#top")) {
+    source->purge_set.Put(key, kNowMs);
+  }
+  EXPECT_TRUE(peer->Covers(kSiteA, "http", "a.test:8080", "/x.css?v=1", now_s));
+  EXPECT_FALSE(
+      peer->Covers(kSiteA, "http", "a.test:8080", "/x.css?v=1", now_s + 1));
+  EXPECT_FALSE(peer->Covers(kSiteA, "http", "a.test:8080", "/x.css", now_s));
+}
+
 TEST_F(DaemonFilePurgeFenceTest, AnotherProcesssPurgeIsSeenThroughThePurgeSet) {
   Source* source = nullptr;
   std::unique_ptr<DaemonFilePurgeFence> fence =

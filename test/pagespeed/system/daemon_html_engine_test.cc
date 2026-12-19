@@ -78,6 +78,14 @@ TEST(DaemonHtmlPurgeKeysTest, NormalisedFormOnlyWhenItDiffers) {
             DaemonHtmlNormalizePurgeUrl("https://example.test:80/a"));
   EXPECT_EQ("http://example.test:8080",
             DaemonHtmlNormalizePurgeUrl("http://Example.test:8080"));
+  // A fragment: also the normalised form without it.
+  EXPECT_EQ(std::vector<GoogleString>(
+                {"https://a.test/x.css#f", "https://a.test/x.css"}),
+            DaemonHtmlPurgeKeys("https://a.test/x.css#f"));
+  EXPECT_EQ(std::vector<GoogleString>({"https://A.test:443/x.css#f",
+                                       "https://a.test/x.css#f",
+                                       "https://a.test/x.css"}),
+            DaemonHtmlPurgeKeys("https://A.test:443/x.css#f"));
   // Not an http(s) URL: only itself.
   EXPECT_EQ(std::vector<GoogleString>({"/relative/Path"}),
             DaemonHtmlPurgeKeys("/relative/Path"));
@@ -533,8 +541,8 @@ class StoreAbi : public InjectedVerdictDaemonAbi {
     }
     const bool lifetime_explicit = max_age_present || expires;
     const bool needs_validation = max_age == 0 || no_cache;
-    *out_flags = (request_flags & 7u) == 0 ? kPsHtmlStoreFlagRequestAnonymous
-                                           : 0u;
+    *out_flags =
+        (request_flags & 7u) == 0 ? kPsHtmlStoreFlagRequestAnonymous : 0u;
     if (needs_validation) *out_flags |= kNeedsValidationBit;
     if (has_validators) *out_flags |= kHasValidatorsBit;
     *out_cc_flags = cc;
@@ -965,12 +973,10 @@ TEST_F(DaemonHtmlEngineTest, ServingIsTheEvaluationOfWhatWasRead) {
                   SCOPED_TRACE(testing::Message()
                                << "set14=" << set14 << " set15=" << set15
                                << " serve=" << serve << " agent=" << agent
-                               << " stamped=" << stamped
-                               << " stated=" << stated
+                               << " stamped=" << stamped << " stated=" << stated
                                << " markdown_mode=" << markdown_mode
                                << " entitled=" << entitled);
-                  HtmlServeInjection* fake =
-                      abi_.mutable_injection();
+                  HtmlServeInjection* fake = abi_.mutable_injection();
                   fake->has_set = set14;
                   fake->has_set_15 = set15;
                   fake->module_markdown = stated;
@@ -997,8 +1003,7 @@ TEST_F(DaemonHtmlEngineTest, ServingIsTheEvaluationOfWhatWasRead) {
                   // No volume path here: the library's -1 is all there is.
                   in.worker_config_present = entitled >= 0;
                   in.log_dir_set = false;
-                  const DaemonHtmlServeState want =
-                      EvaluateDaemonHtmlServe(in);
+                  const DaemonHtmlServeState want = EvaluateDaemonHtmlServe(in);
                   EXPECT_EQ(want.serving, engine->serving());
                   EXPECT_EQ(want.gaps, engine->serve_gaps());
                   // Each gap the engine has is stamped now; no other is.
@@ -1031,8 +1036,7 @@ TEST_F(DaemonHtmlEngineTest, EachMissingPieceIsLoggedOncePerState) {
   ASSERT_TRUE(engine->serving());
   EXPECT_EQ(0u, engine->serve_gaps() &
                     ~DaemonHtmlServeGapBit(DaemonHtmlServeGap::kLogDirUnset));
-  EXPECT_EQ(14,
-            stats_.GetUpDownCounter("daemon_optimizer_api_minor")->Get());
+  EXPECT_EQ(14, stats_.GetUpDownCounter("daemon_optimizer_api_minor")->Get());
   const int before = handler_.MessagesOfType(kWarning);
   abi_.mutable_injection()->agent_entitled = 0;
   abi_.mutable_injection()->html_mode = kPsHtmlModeFull;
@@ -2055,8 +2059,8 @@ TEST_F(DaemonHtmlEngineTest, AUrlPurgeWithoutAHandleIsStillFenced) {
   bool ok = false;
   engine.OnAdminPurge("https://www.example.test/page", false, kNowMs,
                       [&ok](DaemonHtmlPurgeOutcome o, const GoogleString&) {
-                         ok = o != DaemonHtmlPurgeOutcome::kFailed;
-                       });
+                        ok = o != DaemonHtmlPurgeOutcome::kFailed;
+                      });
   EXPECT_TRUE(ok);
   EXPECT_TRUE(engine.oracle()->Purged("https://www.example.test/page",
                                       static_cast<uint32>(kNowMs / 1000)));
@@ -2070,13 +2074,12 @@ DaemonHtmlPurgeOutcome PurgeOutcome(DaemonHtmlEngine* engine, StringPiece url,
                                     GoogleString* reason = nullptr) {
   bool done = false;
   DaemonHtmlPurgeOutcome outcome = DaemonHtmlPurgeOutcome::kNotCleared;
-  engine->OnAdminPurge(
-      url, global, kNowMs,
-      [&](DaemonHtmlPurgeOutcome o, const GoogleString& r) {
-        done = true;
-        outcome = o;
-        if (reason != nullptr) *reason = r;
-      });
+  engine->OnAdminPurge(url, global, kNowMs,
+                       [&](DaemonHtmlPurgeOutcome o, const GoogleString& r) {
+                         done = true;
+                         outcome = o;
+                         if (reason != nullptr) *reason = r;
+                       });
   EXPECT_TRUE(done) << url;
   return outcome;
 }
@@ -2159,7 +2162,8 @@ TEST_F(DaemonHtmlEngineFileFenceTest, OnTheDefaultPortTheEngineRemovesOnce) {
 // A purge of everything: the engine at serve-variants writes the purge time
 // for the site, and the fence of the same server writes nothing, then or
 // on its refresh.
-TEST_F(DaemonHtmlEngineFileFenceTest, WhereTheEngineActsOnlyItWritesThePurgeTime) {
+TEST_F(DaemonHtmlEngineFileFenceTest,
+       WhereTheEngineActsOnlyItWritesThePurgeTime) {
   std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
   ASSERT_TRUE(engine->RemovesOnAdminPurge());
   std::unique_ptr<DaemonFilePurgeFence> fence = NewFence(engine.get());
@@ -2195,9 +2199,9 @@ TEST_F(DaemonHtmlEngineFileFenceTest, AnUnlistedHostWithNothingIsNoneStored) {
   std::unique_ptr<DaemonFilePurgeFence> fence = NewFence(engine.get());
   abi_.mutable_injection()->remove_rc = kPsErrNotFound;
   DaemonHtmlPurgeOutcome reply;
-  EXPECT_EQ(std::vector<GoogleString>({"other.test /a.css"}),
-            PurgeBoth(engine.get(), fence.get(), "https://other.test/a.css",
-                      &reply));
+  EXPECT_EQ(
+      std::vector<GoogleString>({"other.test /a.css"}),
+      PurgeBoth(engine.get(), fence.get(), "https://other.test/a.css", &reply));
   EXPECT_EQ(DaemonHtmlPurgeOutcome::kNoneStored, reply);
 }
 
@@ -2250,8 +2254,7 @@ TEST(DaemonHtmlPurgeOutcomeTest, NamesAndTheStrongestWins) {
   EXPECT_STREQ("none_stored", DaemonHtmlPurgeOutcomeName(O::kNoneStored));
   EXPECT_STREQ("cleared", DaemonHtmlPurgeOutcomeName(O::kCleared));
   EXPECT_STREQ("failed", DaemonHtmlPurgeOutcomeName(O::kFailed));
-  const O kOrder[] = {O::kNotCleared, O::kNoneStored, O::kCleared,
-                      O::kFailed};
+  const O kOrder[] = {O::kNotCleared, O::kNoneStored, O::kCleared, O::kFailed};
   for (size_t i = 0; i < 4; ++i) {
     for (size_t j = 0; j < 4; ++j) {
       EXPECT_EQ(kOrder[std::max(i, j)],
@@ -2280,8 +2283,8 @@ TEST_F(DaemonHtmlEngineTest, AUrlPurgeReportsWhatTheRemovalDid) {
   abi_.mutable_injection()->remove_rc = kPsErrInvalidArg;
   GoogleString reason;
   EXPECT_EQ(DaemonHtmlPurgeOutcome::kFailed,
-            PurgeOutcome(engine.get(), "https://www.example.test/page",
-                         false, &reason));
+            PurgeOutcome(engine.get(), "https://www.example.test/page", false,
+                         &reason));
   EXPECT_FALSE(reason.empty());
 
   // The removal does not run: no scheme, or a target naming no entry.
@@ -2301,17 +2304,16 @@ TEST_F(DaemonHtmlEngineTest, APurgeThatDoesNotRunIsNotCleared) {
             PurgeOutcome(no_handle.get(), "https://www.example.test/page"));
   EXPECT_EQ(DaemonHtmlPurgeOutcome::kNotCleared,
             PurgeOutcome(no_handle.get(), "https://www.example.test/*", true));
-  std::unique_ptr<DaemonHtmlEngine> no_library =
-      NewEngine(/*with_abi=*/false);
+  std::unique_ptr<DaemonHtmlEngine> no_library = NewEngine(/*with_abi=*/false);
   EXPECT_EQ(DaemonHtmlPurgeOutcome::kNotCleared,
             PurgeOutcome(no_library.get(), "https://www.example.test/page"));
   config_.mode = DaemonHtmlMode::kReportOnly;
   std::unique_ptr<DaemonHtmlEngine> report_only = NewEngine();
   EXPECT_EQ(DaemonHtmlPurgeOutcome::kNotCleared,
             PurgeOutcome(report_only.get(), "https://www.example.test/page"));
-  EXPECT_EQ(DaemonHtmlPurgeOutcome::kNotCleared,
-            PurgeOutcome(report_only.get(), "https://www.example.test/*",
-                         true));
+  EXPECT_EQ(
+      DaemonHtmlPurgeOutcome::kNotCleared,
+      PurgeOutcome(report_only.get(), "https://www.example.test/*", true));
 }
 
 // A purge of everything: cleared when the purge time was written, failed
@@ -2322,9 +2324,9 @@ TEST_F(DaemonHtmlEngineTest, APurgeOfEverythingReportsTheEpochWrite) {
             PurgeOutcome(engine.get(), "https://www.example.test/*", true));
   abi_.mutable_injection()->epoch_write_rc = kPsErrInvalidArg;
   GoogleString reason;
-  EXPECT_EQ(DaemonHtmlPurgeOutcome::kFailed,
-            PurgeOutcome(engine.get(), "https://www.example.test/*", true,
-                         &reason));
+  EXPECT_EQ(
+      DaemonHtmlPurgeOutcome::kFailed,
+      PurgeOutcome(engine.get(), "https://www.example.test/*", true, &reason));
   EXPECT_FALSE(reason.empty());
 }
 
@@ -2349,16 +2351,16 @@ TEST_F(DaemonHtmlEngineTest, TwoEnginesOnOnePathCombineTheirReports) {
         from_b);
   };
   // A host of the path that has no engine: neither "not found" vouches.
-  EXPECT_EQ(DaemonHtmlPurgeOutcome::kNotCleared,
-            purge("https://c.example.test/page", kPsErrNotFound,
-                  kPsErrNotFound));
+  EXPECT_EQ(
+      DaemonHtmlPurgeOutcome::kNotCleared,
+      purge("https://c.example.test/page", kPsErrNotFound, kPsErrNotFound));
   // B with an entry under B's site.
   EXPECT_EQ(DaemonHtmlPurgeOutcome::kCleared,
             purge("https://b.example.test/page", kPsErrNotFound, kPsOk));
   // B with no entry: B says nothing was stored.
-  EXPECT_EQ(DaemonHtmlPurgeOutcome::kNoneStored,
-            purge("https://b.example.test/page", kPsErrNotFound,
-                  kPsErrNotFound));
+  EXPECT_EQ(
+      DaemonHtmlPurgeOutcome::kNoneStored,
+      purge("https://b.example.test/page", kPsErrNotFound, kPsErrNotFound));
   // One fails, one clears.
   EXPECT_EQ(DaemonHtmlPurgeOutcome::kFailed,
             purge("https://b.example.test/page", kPsErrInvalidArg, kPsOk));
@@ -2699,8 +2701,7 @@ TEST_F(DaemonHtmlEngineTest, AnAnalyticsCookieAloneIsAnonymousOnFifteen) {
   std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
   EXPECT_EQ(DaemonHtmlMode::kServeVariants, engine->effective_mode());
   ExpectAnalyticsCookieFlag(engine.get(), /*cookie_flag=*/false);
-  EXPECT_EQ(kPsHtmlServeRequestSize17,
-            abi_.serve_requests()[0].struct_size);
+  EXPECT_EQ(kPsHtmlServeRequestSize17, abi_.serve_requests()[0].struct_size);
   // Once for the serve, once for the capture, each with the Cookie line.
   EXPECT_EQ(2, CallsOf("ps_html_classify_cookies"));
   EXPECT_EQ(2, CallsOf("ps_html_request_guard"));
@@ -2882,9 +2883,8 @@ class DaemonHtmlNoLifetimeTest : public DaemonHtmlEngineTest {
               const DaemonHtmlRequestFacts* facts = nullptr,
               const DaemonHtmlHeaderLines* store_lines = nullptr,
               bool hidden_caching_line = false) {
-    std::unique_ptr<DaemonHtmlRecording> rec =
-        engine->StartRecording(facts == nullptr ? MarkdownRequest() : *facts,
-                               port);
+    std::unique_ptr<DaemonHtmlRecording> rec = engine->StartRecording(
+        facts == nullptr ? MarkdownRequest() : *facts, port);
     ASSERT_NE(nullptr, rec);
     rec->set_status(200);
     rec->SetOriginHeaders(origin);
@@ -2964,8 +2964,8 @@ TEST_F(DaemonHtmlNoLifetimeTest, NoLifetimeSplitsByWhatTheOriginSent) {
   };
   const Case kCases[] = {
       {"no caching header", kHtmlOnly, nullptr, nullptr, true},
-      {"the module's own no-cache", kHtmlOnly, &kModuleRewrote,
-       &kModuleRewrote, true},
+      {"the module's own no-cache", kHtmlOnly, &kModuleRewrote, &kModuleRewrote,
+       true},
       {"no-cache", kNoCache, nullptr, nullptr, false},
       {"max-age=0", with("Cache-Control", "max-age=0"), nullptr, nullptr,
        false},
@@ -3007,8 +3007,8 @@ TEST_F(DaemonHtmlNoLifetimeTest, NoLifetimeSplitsByWhatTheOriginSent) {
       const int64 absent = Count("daemon_html_refused_no_lifetime_absent");
       const int64 no_cache = Count("daemon_html_refused_no_lifetime_no_cache");
       const int64 total = Count("daemon_html_refused_no_lifetime");
-      Record(engine.get(), &port, c.origin, c.baseline, c.final_lines,
-             nullptr, c.store_lines, c.hidden);
+      Record(engine.get(), &port, c.origin, c.baseline, c.final_lines, nullptr,
+             c.store_lines, c.hidden);
       EXPECT_EQ(total + 1, Count("daemon_html_refused_no_lifetime")) << c.what;
       EXPECT_EQ(absent + (c.absent ? 1 : 0),
                 Count("daemon_html_refused_no_lifetime_absent"))
@@ -3057,8 +3057,7 @@ TEST_F(DaemonHtmlNoLifetimeTest, AgentDefaultStoresAnAbsentPageForAgents) {
     EXPECT_FALSE(StringCaseEqual(line.first, "Cache-Control")) << line.second;
   }
   ASSERT_EQ(1u, abi_.sidecar_stamps().size());
-  EXPECT_EQ(DaemonHtmlAgentDefaultStamp(0x5A5A, 300),
-            abi_.sidecar_stamps()[0]);
+  EXPECT_EQ(DaemonHtmlAgentDefaultStamp(0x5A5A, 300), abi_.sidecar_stamps()[0]);
   EXPECT_NE(0x5A5Au, abi_.sidecar_stamps()[0]);
   EXPECT_EQ(1, Count("daemon_html_stored"));
   EXPECT_EQ(1, Count("daemon_html_would_store"));
@@ -3223,21 +3222,33 @@ TEST_F(DaemonHtmlNoLifetimeTest, AgentDefaultStoresAValidatorOnlyPage) {
     const char* value;
   };
   const Case kCases[] = {
-      {"ETag", "/etag",
+      {"ETag",
+       "/etag",
        {{"Content-Type", "text/html"}, {"ETag", "\"v1\""}},
-       nullptr, "ETag", "\"v1\""},
-      {"Last-Modified", "/last-modified",
+       nullptr,
+       "ETag",
+       "\"v1\""},
+      {"Last-Modified",
+       "/last-modified",
        {{"Content-Type", "text/html"},
         {"Last-Modified", "Thu, 01 Jan 2026 00:00:00 GMT"}},
-       nullptr, "Last-Modified", "Thu, 01 Jan 2026 00:00:00 GMT"},
-      {"both", "/both",
+       nullptr,
+       "Last-Modified",
+       "Thu, 01 Jan 2026 00:00:00 GMT"},
+      {"both",
+       "/both",
        {{"Content-Type", "text/html"},
         {"ETag", "W/\"v2\""},
         {"Last-Modified", "Thu, 01 Jan 2026 00:00:00 GMT"}},
-       nullptr, "ETag", "W/\"v2\""},
-      {"an ETag the server removes after the store view", "/removed",
-       {{"Content-Type", "text/html"}, {"ETag", "\"v3\""}}, &kNoValidator,
-       "ETag", "\"v3\""},
+       nullptr,
+       "ETag",
+       "W/\"v2\""},
+      {"an ETag the server removes after the store view",
+       "/removed",
+       {{"Content-Type", "text/html"}, {"ETag", "\"v3\""}},
+       &kNoValidator,
+       "ETag",
+       "\"v3\""},
   };
   int64 lifted = 0;
   for (const Case& c : kCases) {
@@ -3276,8 +3287,7 @@ TEST_F(DaemonHtmlNoLifetimeTest, AgentDefaultStoresAValidatorOnlyPage) {
               abi_.sidecar_stamps()[0])
         << c.what;
     EXPECT_EQ(lifted, Count("daemon_html_stored")) << c.what;
-    EXPECT_EQ(lifted, Count("daemon_html_would_store_agent_default"))
-        << c.what;
+    EXPECT_EQ(lifted, Count("daemon_html_would_store_agent_default")) << c.what;
   }
   EXPECT_EQ(lifted, Count("daemon_html_would_store"));
   EXPECT_EQ(0, Count("daemon_html_would_store_validators_only"));
@@ -3299,11 +3309,13 @@ TEST_F(DaemonHtmlNoLifetimeTest, AgentDefaultNeverLiftsValidatorsWithALine) {
     DaemonHtmlHeaderLines origin;
   };
   const Case kCases[] = {
-      {"no-cache", "/no-cache",
+      {"no-cache",
+       "/no-cache",
        {{"Content-Type", "text/html"},
         {"ETag", "\"v1\""},
         {"Cache-Control", "no-cache"}}},
-      {"Expires: 0", "/expires",
+      {"Expires: 0",
+       "/expires",
        {{"Content-Type", "text/html"},
         {"Last-Modified", "Thu, 01 Jan 2026 00:00:00 GMT"},
         {"Expires", "0"}}},
@@ -5107,8 +5119,8 @@ TEST_F(DaemonHtmlRuleFillTest, NeverForARequestWithCredentials) {
        {kPsHtmlCredentialedAnonymousOnly, kPsHtmlCredentialedExplicitPublic}) {
     config_.credentialed = credentialed;
     for (const bool header : {true, false}) {
-      SCOPED_TRACE(StrCat(header ? "Authorization" : "authenticated user",
-                          " ", IntegerToString(credentialed)));
+      SCOPED_TRACE(StrCat(header ? "Authorization" : "authenticated user", " ",
+                          IntegerToString(credentialed)));
       std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
       InlinePort port;
       abi_.ResetHtmlCalls();

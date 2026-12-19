@@ -60,8 +60,18 @@ std::vector<GoogleString> DaemonHtmlPurgeKeys(StringPiece url) {
   std::vector<GoogleString> keys;
   keys.emplace_back(url.data(), url.size());
   GoogleString normalized = DaemonHtmlNormalizePurgeUrl(url);
+  // The normalised form without its fragment: a stored file is checked
+  // under that, and a fragment names no other entry.
+  GoogleString unfragmented;
+  const size_t fragment = normalized.find('#');
+  if (fragment != GoogleString::npos) {
+    unfragmented = normalized.substr(0, fragment);
+  }
   if (normalized != keys[0]) {
     keys.push_back(std::move(normalized));
+  }
+  if (!unfragmented.empty() && unfragmented != keys[0]) {
+    keys.push_back(std::move(unfragmented));
   }
   return keys;
 }

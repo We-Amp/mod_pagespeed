@@ -76,8 +76,9 @@ class DaemonHtmlPurgeObserver {
 // default port (":80" for http, ":443" for https) removed, which is the form
 // the HTML cache checks a stored entry under.  The normalised form is added
 // only when it differs, so an already-normal URL takes one purge-set entry,
-// not two.  A URL that does not start with "http://" or "https://" yields
-// only itself.
+// not two.  A URL with a fragment also yields the normalised form without
+// it, which is the form a stored file is checked under.  A URL that does not
+// start with "http://" or "https://" yields only itself.
 std::vector<GoogleString> DaemonHtmlPurgeKeys(StringPiece url);
 
 // The normalised form alone (see above); `url` itself when it has no
