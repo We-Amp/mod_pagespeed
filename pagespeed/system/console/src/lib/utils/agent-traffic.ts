@@ -72,13 +72,13 @@ const count = (vars: Record<string, number>, name: string): number => {
   return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
 };
 
-/** "HTML cache hit rate for known AI agents: 57% of 14,109 pages looked up"; null before the first lookup. */
+/** "HTML cache hit rate for AI agents (signed or known by User-Agent): 57% of 14,109 pages looked up"; null before the first lookup. */
 export function agentLookupLine(vars: Record<string, number> | null | undefined): string | null {
   if (!vars) return null;
   const served = count(vars, AGENT_LOOKUP_VARIABLES.served);
   const total = served + count(vars, AGENT_LOOKUP_VARIABLES.miss);
   if (total === 0) return null;
-  return `HTML cache hit rate for known AI agents: ${formatShare((served / total) * 100)} of ${formatCount(total)} ${
+  return `HTML cache hit rate for AI agents (signed or known by User-Agent): ${formatShare((served / total) * 100)} of ${formatCount(total)} ${
     total === 1 ? "page" : "pages"
   } looked up`;
 }

@@ -68,10 +68,10 @@ describe("the card's rows and note", () => {
 describe("agentLookupLine", () => {
   it("gives the HTML cache hit rate for agents over the pages looked up", () => {
     expect(agentLookupLine({ daemon_html_lookup_served_agent: 8042, daemon_html_lookup_miss_agent: 6067 })).toBe(
-      "HTML cache hit rate for known AI agents: 57% of 14,109 pages looked up",
+      "HTML cache hit rate for AI agents (signed or known by User-Agent): 57% of 14,109 pages looked up",
     );
     expect(agentLookupLine({ daemon_html_lookup_served_agent: 0, daemon_html_lookup_miss_agent: 1 })).toBe(
-      "HTML cache hit rate for known AI agents: 0% of 1 page looked up",
+      "HTML cache hit rate for AI agents (signed or known by User-Agent): 0% of 1 page looked up",
     );
   });
 

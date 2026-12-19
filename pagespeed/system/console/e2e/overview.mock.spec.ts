@@ -105,7 +105,7 @@ test.describe("Overview", () => {
     });
     await open(page, "pagespeed_global_admin", healthy({ stats_json: stats }));
     await expect(page.getByTestId("agent-traffic-lookup")).toHaveText(
-      "HTML cache hit rate for known AI agents: 57% of 14,109 pages looked up",
+      "HTML cache hit rate for AI agents (signed or known by User-Agent): 57% of 14,109 pages looked up",
     );
     await expect(page.getByTestId("agent-traffic-unsigned")).toHaveText(
       "Signatures are not checked on this server, so no agent counts as signed.",
