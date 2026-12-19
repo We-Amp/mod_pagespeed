@@ -46,7 +46,7 @@ test("per-vhost console explains the scope and links to the whole-server console
   await ready(page);
   await expect(page.getByTestId("urls-per-vhost")).toBeVisible();
   await expect(
-    page.getByRole("link", { name: "whole-server console" }),
+    page.getByRole("link", { name: "whole-server console", exact: true }),
   ).toHaveAttribute("href", "/pagespeed_global_admin/#/urls");
   // The nav entry is hidden on a per-vhost console.
   await expect(page.locator(".nav-item")).toHaveCount(12);
@@ -357,7 +357,7 @@ test("a per-vhost console whose whole-server console refuses visitors shows no l
   await openConsole(page, "pagespeed_admin", "#/urls");
   await ready(page);
   await expect(page.getByTestId("urls-per-vhost")).toBeVisible();
-  await expect(page.getByRole("link", { name: "whole-server console" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "whole-server console", exact: true })).toHaveCount(0);
   await expect(page.getByTestId("urls-search")).toHaveCount(0);
   // Inspecting one URL still works on a per-host console.
   await expect(page.getByRole("button", { name: "Inspect" })).toBeVisible();

@@ -21,6 +21,9 @@ export function scopeChipShown(coversWholeServer: boolean, isGlobal: boolean, le
 /** The top bar's scope chip as a link: what it says when pointed at. */
 export const SCOPE_CHIP_LINK_TITLE = "Open the whole-server console";
 
+/** The same, after the chip's text, for touch, keyboard and screen-reader users (the title is a hover only). */
+export const SCOPE_CHIP_LINK_SUFFIX = " — open the whole-server console";
+
 /**
  * Where the console's own scope chip (top bar, head of the drawer) leads:
  * on a per-host console, to the whole-server console next to it; null on

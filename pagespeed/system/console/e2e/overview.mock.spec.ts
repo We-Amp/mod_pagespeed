@@ -814,6 +814,45 @@ test.describe("Overview: the HTML cache in one line", () => {
     await expect(page.getByTestId("overview-html-cache")).toHaveCount(0);
   });
 
+  test("more pages served than the base counts: the pages served alone, as on the Cache page", async ({ page }) => {
+    await mockAdmin(page, "pagespeed_admin", replies(SERVING, { daemon_html_served_html: 50, daemon_html_agent_class_c4: 40 }));
+    await openConsole(page, "pagespeed_admin", "#/overview");
+    const line = page.getByTestId("overview-html-cache");
+    await expect(line).toHaveText(/^HTML cache \(experimental\): 50 pages served from the cache since the web server started 6 h( \d+ min)? ago\.$/);
+    await expect(line).not.toContainText(/%|50 of 40/);
+    await page.evaluate(() => (window.location.hash = "#/caches"));
+    await expect(page.getByTestId("cache-pages-served")).toHaveText("50 pages served from the cache");
+  });
+
+  const tripped = F.ok({
+    available: true,
+    persisted: true,
+    state: "content",
+    mode: "serve-cached-html",
+    unreadable: false,
+    record: { generation: "3", state: "content", counter: "daemon_html_hit_forbidden_header", trip_time_s: 1790000000 },
+    write_pending: false,
+  });
+  const states: Array<[string, Partial<Record<Leaf, Responder>>, RegExp]> = [
+    ["stopped by its breaker", { html_cache_breaker: tripped }, /^Stopped by its breaker/],
+    ["optimizer not connected", { "v1/daemon/health": F.UNREACHABLE, "v1/daemon/stats": F.UNREACHABLE }, /^Needs the optimizer, which is not connected\.$/],
+    ["nothing served on a base of 20 or more", { stats_json: stats({ ...HTML_VARS, daemon_html_served_html: 0 }) }, /^Set to serve, but not serving\./],
+  ];
+  for (const [name, extra, rowText] of states) {
+    test(`not shown where the Cache Summary's row says a state: ${name}`, async ({ page }) => {
+      await mockAdmin(page, "pagespeed_admin", { ...replies(SERVING, HTML_VARS), ...extra });
+      await openConsole(page, "pagespeed_admin", "#/overview");
+      await expect(page.getByTestId("overview-tiles")).toBeVisible();
+      await expect(page.getByTestId("health-summary")).not.toBeEmpty();
+      await expect(page.getByTestId("overview-html-cache")).toHaveCount(0);
+      await page.evaluate(() => (window.location.hash = "#/caches"));
+      await expect(page.getByTestId("cache-pages-served")).toHaveText(rowText);
+      await page.evaluate(() => (window.location.hash = "#/overview"));
+      await expect(page.getByTestId("overview-tiles")).toBeVisible();
+      await expect(page.getByTestId("overview-html-cache")).toHaveCount(0);
+    });
+  }
+
   test("not shown under 20 HTML pages answered", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", replies(SERVING, { daemon_html_served_html: 4, daemon_html_agent_class_c4: 19 }));
     await openConsole(page, "pagespeed_admin", "#/overview");

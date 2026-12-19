@@ -125,7 +125,7 @@ test.describe("Scope chips and the console label", () => {
     await mockAdmin(page, "pagespeed_admin", perHost());
     await openConsole(page, "pagespeed_admin", "#/overview");
     await expect(page.getByTestId("module-card")).toBeVisible();
-    await expect(page.getByTestId("console-scope")).toHaveText(/^Scope: \S+$/);
+    await expect(page.getByTestId("console-scope")).toHaveText(/^Scope: \S+ — open the whole-server console$/);
     await expect(page.getByTestId("console-scope")).not.toContainText("Whole server");
     await expect(page.locator(".topbar")).not.toContainText("Admin");
   });

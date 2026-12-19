@@ -32,7 +32,7 @@
   import { LensFollower, lensAddressRewrite, lensFromParams, lensStorageKey, loadLens, withLens } from "$lib/utils/host-lens";
   import { markProgrammaticFocus } from "$lib/utils/programmatic-focus";
   import { moduleTag } from "$lib/utils/versions";
-  import { SCOPE_CHIP_LINK_TITLE, scopeChipHref } from "$lib/utils/scope-chip";
+  import { SCOPE_CHIP_LINK_SUFFIX, SCOPE_CHIP_LINK_TITLE, scopeChipHref } from "$lib/utils/scope-chip";
   import { globalConsoleHref } from "$lib/utils/urls-api";
   import { CONSOLE_TITLE, PRODUCT_DISPLAY_NAME, PRODUCT_NAME, WEBSITE, WEBSITE_HOST } from "$lib/data/product-facts-console";
 
@@ -413,7 +413,7 @@
         </span>
         <!-- Whose figures this console shows: the whole server, or one host. -->
         {#if scopeHref !== null}
-          <a class="topbar-chip topbar-chip-link" data-testid="console-scope" href={scopeHref} title={scopeLinkTitle}><span class="visually-hidden">{"Scope: "}</span>{scopeLabel}</a>
+          <a class="topbar-chip topbar-chip-link" data-testid="console-scope" href={scopeHref} title={scopeLinkTitle}><span class="visually-hidden">{"Scope: "}</span>{scopeLabel}<span class="visually-hidden">{SCOPE_CHIP_LINK_SUFFIX}</span></a>
         {:else}
           <span class="topbar-chip" data-testid="console-scope" title={scopeLabel}><span class="visually-hidden">{"Scope: "}</span>{scopeLabel}</span>
         {/if}
@@ -438,7 +438,7 @@
   >
     <div class="drawer-scope">
       {#if scopeHref !== null}
-        <a class="drawer-chip drawer-chip-link" href={scopeHref} title={scopeLinkTitle}>{scopeLabel}</a>
+        <a class="drawer-chip drawer-chip-link" href={scopeHref} title={scopeLinkTitle}>{scopeLabel}<span class="visually-hidden">{SCOPE_CHIP_LINK_SUFFIX}</span></a>
       {:else}
         <span class="drawer-chip">{scopeLabel}</span>
       {/if}
@@ -851,8 +851,15 @@
   }
 
   /* The scope chip as a link (a per-host console): underlined, more so when pointed at. */
+  /* A link chip is a target: at least 24 px tall, the text still cut short
+     with an ellipsis. Its hidden suffix is placed, and clipped, inside it. */
   .topbar-chip-link,
   .drawer-chip-link {
+    position: relative;
+    display: inline-block;
+    vertical-align: middle;
+    line-height: 20px;
+    padding-block: 2px;
     text-decoration: underline;
     text-underline-offset: 2px;
   }

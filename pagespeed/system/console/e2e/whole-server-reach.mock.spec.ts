@@ -40,11 +40,11 @@ test("a closed whole-server console: no link to it on Overview, Savings, Logs or
 
   await page.evaluate(() => (window.location.hash = "#/logs?level=error"));
   await expect(page.getByTestId("logs-per-vhost")).toBeVisible();
-  await expect(page.getByRole("link", { name: "whole-server console" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "whole-server console", exact: true })).toHaveCount(0);
 
   await page.evaluate(() => (window.location.hash = "#/urls/detail?url=%2Fa.css&host=www.example.test&scheme=https"));
   await expect(page.getByTestId("url-detail-per-vhost")).toBeVisible();
-  await expect(page.getByRole("link", { name: "whole-server console" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "whole-server console", exact: true })).toHaveCount(0);
 
   // One HEAD for the whole tab, across every page.
   expect(closed.probes()).toBe(1);
@@ -62,14 +62,20 @@ test("a per-host console's scope chip opens the whole-server console", async ({ 
   await mockAdmin(page, "pagespeed_admin", F.allReplies());
   await openConsole(page, "pagespeed_admin", "#/overview");
   await ready(page);
-  const chip = page.getByRole("link", { name: /^Scope: / });
+  // Its name says where it leads, not only its title (a hover): the visible host, then the destination.
+  const chip = page.getByRole("link", { name: /^Scope: \S+ — open the whole-server console$/ });
   await expect(chip).toHaveAttribute("href", /\/pagespeed_global_admin\/$/);
   await expect(chip).toHaveAttribute("title", /\nOpen the whole-server console$/);
   await expect(chip).toHaveCSS("text-decoration-line", "underline");
+  // A target at least 24 px tall.
+  expect((await chip.boundingBox())!.height).toBeGreaterThanOrEqual(24);
   // On a narrow phone the chip gives way to the head of the drawer, which leads to the same place.
   await page.setViewportSize({ width: 390, height: 800 });
   await page.getByRole("button", { name: "Toggle menu" }).click();
-  await expect(page.locator("a.drawer-chip")).toHaveAttribute("href", /\/pagespeed_global_admin\/$/);
+  const drawerChip = page.locator("a.drawer-chip");
+  await expect(drawerChip).toHaveAttribute("href", /\/pagespeed_global_admin\/$/);
+  await expect(page.getByRole("link", { name: /^\S+ — open the whole-server console$/ })).toHaveAttribute("href", /\/pagespeed_global_admin\/$/);
+  expect((await drawerChip.boundingBox())!.height).toBeGreaterThanOrEqual(24);
 });
 
 test("the whole-server console's scope chip is not a link", async ({ page }) => {

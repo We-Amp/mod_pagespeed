@@ -22,8 +22,8 @@ import { servedOptimizedText, type OptimizedCopyHitRate } from "$lib/utils/savin
 import { leadSavings, serveSavingsView, type ServeSavingsTotal } from "$lib/utils/serve-savings";
 import { deliveredFamily, smallerText, type DeliveredFigure } from "$lib/utils/delivered";
 import { sinceLabel } from "$lib/utils/since";
-import { htmlCacheAnswered, MIN_PAGES_FOR_RATE, SUMMARY_TEXT } from "$lib/utils/cache-answered";
-import { servesFromStore, type HtmlCacheMode } from "$lib/utils/html-cache";
+import { htmlCacheAnswered, htmlRow, MIN_PAGES_FOR_RATE, SUMMARY_TEXT, type OptimizerState } from "$lib/utils/cache-answered";
+import type { HtmlCacheBreakerView, HtmlCacheMode } from "$lib/utils/html-cache";
 
 export type Fetched<T> = { ok: true; data: T } | { ok: false; error: Error };
 
@@ -981,6 +981,17 @@ export interface HtmlCacheLineInput {
   wholeServer: boolean;
   /** The module's time base in words ("since the web server started 6 h ago"). */
   since: string;
+  /** The optimizer as the Cache Summary reads it; null while not known yet. */
+  optimizer: OptimizerState | null;
+  /** The HTML cache breaker: its view when tripped, "armed" when not, null on a failed read, undefined when unread. */
+  breaker?: HtmlCacheBreakerView | "armed" | null;
+}
+
+/** The Overview's optimizer availability, as the Cache Summary names it; null while not known yet. */
+export function optimizerStateOf(availability: DaemonAvailability | null): OptimizerState | null {
+  if (availability === null) return null;
+  if (availability === "ok") return "in-use";
+  return availability === "not-configured" ? "none" : "not-usable";
 }
 
 /**
@@ -988,20 +999,33 @@ export interface HtmlCacheLineInput {
  * uses (cache-answered.ts), so the two always agree. Shown only where the
  * HTML cache is set to serve (on the whole-server console: some host
  * served from it) and at least MIN_PAGES_FOR_RATE HTML pages were
- * answered; with the agent-class counters off there is no base, and the
- * line gives the pages served, again from MIN_PAGES_FOR_RATE on. The hit
- * rate clause comes from the lookup counters and is left out while they
- * are all zero.
+ * answered, and never where the Summary's row says a state in place of a
+ * figure (stopped by its breaker, optimizer not connected, set to serve but
+ * nothing served). With the agent-class counters off there is no base, and
+ * the line gives the pages served, again from MIN_PAGES_FOR_RATE on; so it
+ * does when more pages were served than the base counts. The hit rate
+ * clause comes from the lookup counters and is left out while they are all
+ * zero.
  */
 export function htmlCacheLine(input: HtmlCacheLineInput): HtmlCacheLine | null {
+  if (input.optimizer === null) return null;
+  const breaker = input.breaker;
+  const row = htmlRow({
+    vars: input.vars,
+    optimizer: input.optimizer,
+    mode: input.mode,
+    wholeServer: input.wholeServer,
+    breakerLeaf: breaker !== undefined && breaker !== null,
+    breakerTrippedAtMs: typeof breaker === "object" && breaker !== null ? breaker.sinceMs : undefined,
+  });
+  // The row is a figure only where the HTML cache is set to serve (or, on the whole-server console, some host served).
+  if (row.kind !== "rate" && row.kind !== "count") return null;
   const a = htmlCacheAnswered(input.vars);
-  const serving = servesFromStore(input.mode) || (input.wholeServer && a.served > 0);
-  if (!serving) return null;
   const lookups =
     a.lookups === null
       ? ""
       : `; ${TERMS.htmlCacheHitRate} ${formatShare(a.lookups.percent)} of ${formatCount(a.lookups.total)} pages looked up`;
-  if (a.base === 0) {
+  if (a.base === 0 || a.overBase) {
     if (a.served < MIN_PAGES_FOR_RATE) return null;
     return { name: SUMMARY_TEXT.htmlName, text: `${formatCount(a.served)} pages served from the cache ${input.since}${lookups}.` };
   }

@@ -25,7 +25,7 @@ test.describe("the phone shell", () => {
     await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/overview");
     await page.getByRole("button", { name: "Toggle menu" }).click();
-    await expect(page.locator(".drawer-chip")).toHaveText("www.example.test:80");
+    await expect(page.locator(".drawer-chip")).toHaveText("www.example.test:80 — open the whole-server console");
   });
 
   test("the whole-server drawer says so", async ({ page }) => {

@@ -582,7 +582,7 @@ test("a server without an optimizer: the module's answer is the whole answer, wi
   await expect(page.getByTestId("url-detail-per-vhost")).toHaveText(
     "No optimizer is configured for this server; the module optimizes on its own. The module's answer is the whole answer.",
   );
-  await expect(page.getByRole("link", { name: "whole-server console" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "whole-server console", exact: true })).toHaveCount(0);
   await expect(page.locator("main")).not.toContainText(/unreachable|HTTP [45]\d\d/);
 });
 

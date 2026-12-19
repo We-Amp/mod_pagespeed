@@ -135,11 +135,29 @@ export function entryKeyFromAbsoluteUrl(absolute: string): CacheEntryKey | null 
 
 /** A page of the whole-server console next to the built-in per-vhost admin
  * path (a prefixed mount included); null when the admin path is renamed
- * (then no link is shown). `hash` is the route, e.g. "#/urls". */
+ * (then no link is shown), and null for a path that would not stay on this
+ * host (one a browser reads as another host, such as "//other.test/...").
+ * `hash` is the route, e.g. "#/urls". */
 export function globalConsoleHref(basePath: string, hash: string): string | null {
-  return /\/pagespeed_admin$/.test(basePath)
-    ? `${basePath.replace(/pagespeed_admin$/, "pagespeed_global_admin")}/${hash}`
-    : null;
+  if (!/\/pagespeed_admin$/.test(basePath)) return null;
+  const path = `${basePath.replace(/pagespeed_admin$/, "pagespeed_global_admin")}/`;
+  return sameHostPath(path) ? `${path}${hash}` : null;
+}
+
+/**
+ * A path that, as an href, stays on the host it names: a path from the
+ * page's own address has one leading "/" and resolves on the same origin;
+ * an absolute http(s) address names its host itself.
+ */
+function sameHostPath(path: string): boolean {
+  if (/^https?:\/\/[^/\\]/i.test(path)) return true;
+  if (!path.startsWith("/") || path.startsWith("//") || path.startsWith("/\\")) return false;
+  const here = "https://console.invalid";
+  try {
+    return new URL(path, here).origin === here;
+  } catch {
+    return false;
+  }
 }
 
 /** The whole-server console's URLs page next to the built-in per-vhost

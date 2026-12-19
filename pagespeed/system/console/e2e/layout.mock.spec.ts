@@ -170,7 +170,7 @@ test.describe("the top bar's spacing", () => {
       const chip = page.getByTestId("console-scope");
       // A per-host console's chip is a link: its title keeps the whole name, then says where it leads.
       await expect(chip).toHaveAttribute("title", `${host}\nOpen the whole-server console`);
-      await expect(chip).toHaveText(`Scope: ${host}`);
+      await expect(chip).toHaveText(`Scope: ${host} — open the whole-server console`);
       expect(await chip.evaluate((el) => el.scrollWidth > el.clientWidth), "the chip is ellipsised").toBe(true);
       const help = await box(page.locator(".shortcuts-button"));
       expect(help.right, "the shortcuts button stays inside the window").toBeLessThanOrEqual(width);
@@ -1137,6 +1137,27 @@ test.describe("tables fit their frame on a desktop", () => {
       }
     });
   }
+});
+
+test("a URL's variants table keeps room to spare in its frame at 1280, even with wider glyphs", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await mockAdmin(page, "pagespeed_global_admin", wholeServerReplies());
+  await openConsole(page, "pagespeed_global_admin", "#/urls/detail?url=%2Fhero.png&host=www.example.test&scheme=https");
+  await pageReady(page);
+  await widenText(page);
+  // The content type may break after its slash, and reads the same.
+  const type = page.locator('[data-testid="variants-table"] td[data-label="Content type"]').first();
+  await expect(type).toHaveText(/^image\/\w+$/);
+  expect(await type.locator("wbr").count()).toBe(1);
+  // The table at its narrowest still leaves at least 24 px of its frame free.
+  const { frame, narrowest } = await page.locator(".variants-frame").evaluate((f) => {
+    const table = f.querySelector("table") as HTMLElement;
+    table.style.width = "min-content";
+    const narrowest = table.getBoundingClientRect().width;
+    table.style.width = "";
+    return { frame: f.clientWidth, narrowest };
+  });
+  expect(frame - narrowest, `table ${narrowest} px in a ${frame} px frame`).toBeGreaterThanOrEqual(24);
 });
 
 // The Overview's two cards share a row only where each is wide enough for

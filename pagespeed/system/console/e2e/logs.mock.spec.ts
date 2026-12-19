@@ -295,7 +295,7 @@ test.describe("the optimizer log as a source", () => {
     await expect(page.getByTestId("logs-scope-note")).toHaveText(
       "The module log, which covers the whole server, newest first.",
     );
-    await expect(page.getByRole("link", { name: "whole-server console" })).toHaveAttribute(
+    await expect(page.getByRole("link", { name: "whole-server console", exact: true })).toHaveAttribute(
       "href",
       "/pagespeed_global_admin/#/logs?level=error",
     );

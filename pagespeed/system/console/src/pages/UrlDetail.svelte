@@ -689,7 +689,8 @@
               <td data-label="Density">{row.density || "—"}</td>
               <td data-label="Data saver">{row.saveData ? "yes" : "no"}</td>
               <td data-label="Compression">{row.encoding === "" || row.encoding === "identity" ? "none" : row.encoding}</td>
-              <td class="mono" data-label="Content type">{row.mimeType}</td>
+              <!-- A long type ("application/javascript") may break after its slash. -->
+              <td class="mono" data-label="Content type">{#each row.mimeType.split("/") as part, i (i)}{#if i > 0}/<wbr />{/if}{part}{/each}</td>
               <td class="num" data-label="Size">{row.size === null ? "—" : formatBytes(row.size)}</td>
               <td class="num" data-label="Quality">
                 {#if row.quality !== null}
@@ -827,8 +828,8 @@
 
   .variants-frame {
     /* Eleven columns: a tighter step between them keeps the table inside its
-       frame on a desktop, with wider glyphs too. */
-    --ps-cell-pad-x: var(--ps-space-sm);
+       frame on a desktop, with room to spare with wider glyphs too. */
+    --ps-cell-pad-x: calc(var(--ps-space-sm) * 0.75);
     margin-top: var(--ps-space-md);
   }
 

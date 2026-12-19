@@ -185,6 +185,30 @@ describe("globalConsoleHref", () => {
     expect(globalConsoleHref("/pagespeed_global_admin", "#/logs")).toBeNull();
     expect(globalConsoleHref("/renamed_admin", "#/logs")).toBeNull();
   });
+  it("is null for a path that would not stay on this host", () => {
+    for (const base of [
+      "//other.test/pagespeed_admin",
+      "///other.test/pagespeed_admin",
+      "/\\other.test/pagespeed_admin",
+      "\\\\other.test/pagespeed_admin",
+      "javascript:x/pagespeed_admin",
+      "pagespeed_admin",
+    ]) {
+      expect(globalConsoleHref(base, "#/logs"), base).toBeNull();
+      expect(globalConsoleUrlsHref(base), base).toBeNull();
+    }
+  });
+  it("keeps a same-host path, whatever it holds after its first slash", () => {
+    expect(globalConsoleHref("/a//b/pagespeed_admin", "")).toBe("/a//b/pagespeed_global_admin/");
+    expect(globalConsoleHref("/%2F%2Fother.test/pagespeed_admin", "#/urls")).toBe("/%2F%2Fother.test/pagespeed_global_admin/#/urls");
+    // An absolute address keeps its own host.
+    expect(globalConsoleHref("https://site.test/pagespeed_admin", "")).toBe("https://site.test/pagespeed_global_admin/");
+    // Every href built on a path stays on the page's host.
+    const here = "https://site-a.test";
+    for (const base of ["/pagespeed_admin", "/site/pagespeed_admin", "/a//b/pagespeed_admin"]) {
+      expect(new URL(globalConsoleHref(base, "#/logs")!, here).origin).toBe(here);
+    }
+  });
 });
 
 describe("buildUrlRows", () => {

@@ -67,6 +67,7 @@
     unusableResourcesText,
     findingsMark,
     htmlCacheLine,
+    optimizerStateOf,
     optimizerServes,
     optimizerStateText,
     OPTIMIZER_SETUP_DOC,
@@ -276,6 +277,9 @@
           mode: scope.configText === null ? null : htmlCacheMode({ config: scope.configText }),
           wholeServer: scope.isGlobal,
           since: moduleBase.text,
+          // The optimizer and the breaker as the Cache Summary's row reads them, so the line hides where the row says a state.
+          optimizer: optimizerStateOf(daemonView?.daemon ?? null),
+          breaker: daemonView?.breaker,
         }),
   );
   let agentSignatureNote = $derived(signatureNote(signaturesChecked(scope.configText, vars), scope.isGlobal));

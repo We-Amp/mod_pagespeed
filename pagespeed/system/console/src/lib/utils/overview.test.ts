@@ -6,8 +6,10 @@ import { ApiError } from "$lib/api/client";
 import { NetworkError } from "$lib/api/connection";
 import type { DaemonHealthResponse, DaemonStatsResponse, StatsResponse } from "$lib/api/types";
 import { htmlRow } from "./cache-answered";
+import type { HtmlCacheBreakerView } from "./html-cache";
 import {
   htmlCacheLine,
+  optimizerStateOf,
   responseHeaderCheck,
   setupChecklist,
   soFarText,
@@ -992,7 +994,7 @@ describe("htmlCacheLine", () => {
     daemon_html_lookup_miss_agent: 3_510,
     daemon_html_lookup_miss_browser: 15_000,
   };
-  const serving = { vars, mode: "serve-cached-html" as const, wholeServer: false, since };
+  const serving = { vars, mode: "serve-cached-html" as const, wholeServer: false, since, optimizer: "in-use" as const };
 
   it("says the share served, its counts and time base, and the hit rate", () => {
     expect(htmlCacheLine(serving)).toEqual({
@@ -1036,10 +1038,56 @@ describe("htmlCacheLine", () => {
     expect(htmlCacheLine({ ...serving, vars: { daemon_html_served_html: 19 } })).toBeNull();
   });
 
-  it("clamps the share at 100% (a served HEAD request is not in the base)", () => {
+  it("gives the pages served alone when more were served than the base counts (served HEAD requests)", () => {
     const over = { daemon_html_served_html: 50, daemon_html_agent_class_c4: 40 };
-    expect(htmlCacheLine({ ...serving, vars: over })?.text).toBe(
-      "100% of HTML pages answered were served from the cache (50 of 40 since the web server started 6 h ago).",
-    );
+    expect(htmlCacheLine({ ...serving, vars: over })?.text).toBe("50 pages served from the cache since the web server started 6 h ago.");
+    expect(htmlCacheLine({ ...serving, vars: over })?.text).not.toContain("50 of 40");
+    // The same form as the Cache Summary's row on these figures.
+    const row = htmlRow({ vars: over, optimizer: "in-use", mode: "serve-cached-html", wholeServer: false, breakerLeaf: true });
+    expect(row).toEqual({ kind: "count", text: "50 pages served from the cache" });
+    // Below 20 pages served it still waits.
+    expect(htmlCacheLine({ ...serving, vars: { daemon_html_served_html: 15, daemon_html_agent_class_c4: 10 } })).toBeNull();
+  });
+
+  it("is hidden wherever the Cache Summary's row says a state in place of a figure", () => {
+    const tripped = {
+      state: "content",
+      counter: "",
+      counterText: "",
+      since: null,
+      sinceMs: 1_700_000_000_000,
+    } as unknown as HtmlCacheBreakerView;
+    const cases = [
+      { ...serving, breaker: tripped },
+      { ...serving, optimizer: "not-usable" as const },
+      { ...serving, optimizer: "none" as const },
+      { ...serving, vars: { ...vars, daemon_html_served_html: 0, daemon_html_served_html_markdown_preference: 0 } },
+    ];
+    for (const input of cases) {
+      const row = htmlRow({
+        vars: input.vars,
+        optimizer: input.optimizer,
+        mode: input.mode,
+        wholeServer: input.wholeServer,
+        breakerLeaf: true,
+        breakerTrippedAtMs: "breaker" in input ? input.breaker.sinceMs : undefined,
+      });
+      expect(row.kind === "text" || row.kind === "absent").toBe(true);
+      expect(htmlCacheLine(input)).toBeNull();
+    }
+    // An armed breaker, or one not read, leaves the line.
+    expect(htmlCacheLine({ ...serving, breaker: "armed" })).not.toBeNull();
+    expect(htmlCacheLine({ ...serving, breaker: null })).not.toBeNull();
+    // Until the optimizer's state is known, nothing is said.
+    expect(htmlCacheLine({ ...serving, optimizer: null })).toBeNull();
+  });
+
+  it("names the optimizer's availability as the Cache Summary does", () => {
+    expect(optimizerStateOf(null)).toBeNull();
+    expect(optimizerStateOf("ok")).toBe("in-use");
+    expect(optimizerStateOf("not-configured")).toBe("none");
+    expect(optimizerStateOf("unreachable")).toBe("not-usable");
+    expect(optimizerStateOf("unsupported")).toBe("not-usable");
+    expect(optimizerStateOf("transient")).toBe("not-usable");
   });
 });

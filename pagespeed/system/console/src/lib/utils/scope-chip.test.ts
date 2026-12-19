@@ -2,7 +2,7 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 import { describe, expect, it } from "vitest";
-import { scopeChipHref, scopeChipShown } from "./scope-chip";
+import { SCOPE_CHIP_LINK_SUFFIX, SCOPE_CHIP_LINK_TITLE, scopeChipHref, scopeChipShown } from "./scope-chip";
 
 describe("scopeChipShown", () => {
   it("shows nothing on the whole-server console without a lens", () => {
@@ -42,5 +42,12 @@ describe("scopeChipHref", () => {
 
   it("is no link on the whole-server console itself", () => {
     expect(scopeChipHref(true, href, "open")).toBeNull();
+  });
+});
+
+describe("the scope chip link's words", () => {
+  it("say where it leads, after the chip's text", () => {
+    expect(SCOPE_CHIP_LINK_SUFFIX).toBe(" — open the whole-server console");
+    expect(SCOPE_CHIP_LINK_TITLE).toBe("Open the whole-server console");
   });
 });
