@@ -388,3 +388,113 @@ test.describe("Cache: storage", () => {
     expect(text).not.toMatch(/stored page|optimized files|the optimizer's cache file/i);
   });
 });
+
+test.describe("Cache: summary", () => {
+  const SERVING = "Options\n  DaemonHtmlCache (dhc)   serve-cached-html\n  InPlaceResourceOptimization (ipro)   on\n";
+  const VARS: Record<string, number> = {
+    daemon_html_served_html: 26_705,
+    daemon_html_agent_class_c3: 21_800,
+    daemon_html_agent_class_c4: 47_406,
+    daemon_html_lookup_served_agent: 8_100,
+    daemon_html_lookup_served_browser: 18_452,
+    daemon_html_lookup_miss_agent: 6_000,
+    daemon_html_lookup_miss_browser: 12_558,
+    ipro_daemon_served_css: 85,
+    ipro_daemon_served_js: 8,
+    ipro_daemon_served_image: 113,
+    ipro_daemon_served_original_css: 10,
+    ipro_daemon_served_original_js: 2,
+    ipro_daemon_served_original_image: 20,
+    ipro_daemon_fallthrough_css: 15,
+    ipro_daemon_fallthrough_js: 1,
+    ipro_daemon_fallthrough_image: 20,
+    cache_hits: 67,
+    cache_misses: 72,
+    cache_expirations: 41,
+  };
+  const stats = (vars: Record<string, number>) => F.ok({ variables: vars, maxlength: 4, timestamp_ms: Date.now() });
+  const config = (text: string) => F.ok({ config: text, effective_config: text, scope: "vhost", host: "site-a.test:80", per_host_statistics: true });
+  const ARMED = F.ok({ available: true, persisted: true, state: "armed", mode: "serve-cached-html", unreadable: false, record: { generation: "1", state: "armed", counter: "none", trip_time_s: 0 }, write_pending: false });
+
+  async function openSummary(page: Page, extra: Partial<Record<Leaf, Responder>> = {}) {
+    await mockAdmin(page, "pagespeed_admin", {
+      ...F.allReplies(),
+      config: config(SERVING),
+      stats_json: stats(VARS),
+      html_cache_breaker: ARMED,
+      cache: F.CACHE_STRUCTURE_PURGE_ON,
+      ...extra,
+    });
+    await openConsole(page, "pagespeed_admin", "#/caches");
+    await expect(page.getByTestId("cache-answered-table")).toBeVisible();
+  }
+
+  test("what the cache answered: one figure per feature, on its own base, under two store heads", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openSummary(page);
+    const table = page.getByTestId("cache-answered-table");
+    await expect(table.locator("thead th")).toHaveText(["Feature", "From the cache", "Out of"]);
+    await expect(page.getByTestId("cache-group-head")).toHaveText(["Kept in the optimizer's cache", "Kept in the module's cache (FileCachePath)"]);
+    await expect(table.locator("tbody th[scope=row] > a")).toHaveText(["HTML cache (experimental)", "In-place optimization", "Rewritten files and their inputs"]);
+    await expect(page.getByTestId("cache-pages-served")).toHaveText("39%");
+    await expect(table.locator('tr[data-feature="html-cache"]')).toContainText("26,705 of 69,206 HTML pages answered");
+    await expect(page.getByTestId("cache-html-hit-rate")).toHaveText("HTML cache hit rate: 59% of 45,110 pages looked up");
+    await expect(page.getByTestId("cache-files-served")).toHaveText("87%");
+    await expect(page.getByTestId("cache-files-split")).toHaveText("206 optimized (75%, 'Served optimized' on Overview and Savings), 32 as the stored original");
+    await expect(page.getByTestId("cache-files-fresh")).toHaveText("48%");
+    await expect(table.locator('tr[data-feature="rewritten-files"]')).toContainText("67 of 139 lookups; found but expired: 41");
+    // No sum row, no meter, no time cell, nothing called an eviction.
+    await expect(table.locator("tfoot")).toHaveCount(0);
+    await expect(page.getByTestId("cache-summary").locator("meter, progress, .bar-fill")).toHaveCount(0);
+    await expect(page.getByTestId("cache-summary")).not.toContainText(/evict/i);
+    // The answer is at the top: the last purge and the three figures end within the first 700 px; the map follows the table.
+    for (const id of ["cache-last-purge", "cache-pages-served", "cache-files-served", "cache-files-fresh"]) {
+      const b = await page.getByTestId(id).boundingBox();
+      expect(b!.y + b!.height, id).toBeLessThanOrEqual(700);
+    }
+    const tableBox = await table.boundingBox();
+    const mapBox = await page.locator("#cache-summary-map-title").boundingBox();
+    expect(mapBox!.y).toBeGreaterThan(tableBox!.y + tableBox!.height);
+    await expect(page.getByTestId("cache-answered-notes")).toContainText("Each row is counted in its own unit, so the rows do not add up to one rate.");
+  });
+
+  test("the HTML cache row is the way to the HTML cache page", async ({ page }) => {
+    await openSummary(page);
+    await page.getByTestId("cache-html-link").click();
+    await expect(page).toHaveURL(/#\/html-cache$/);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("HTML cache (experimental)");
+    await expect(page.getByTestId("nav-cache")).toHaveAttribute("aria-current", "page");
+  });
+
+  test("no optimizer configured: one line stands in for the first group, and the map mutes its lanes", async ({ page }) => {
+    await openSummary(page, { "v1/daemon/health": F.NOT_CONFIGURED });
+    await expect(page.getByTestId("cache-no-optimizer")).toHaveText(
+      "No optimizer is configured on this server, so the HTML cache and the optimizer's cache are not in use. " +
+        "In-place optimization runs in the module here: its files are kept in the rewrite cache and counted in 'Rewritten files and their inputs'.",
+    );
+    await expect(page.getByTestId("cache-group-head")).toHaveText(["Kept in the module's cache (FileCachePath)"]);
+    await expect(page.getByTestId("cache-pages-served")).toHaveCount(0);
+    await expect(page.getByTestId("cache-files-served")).toHaveCount(0);
+  });
+
+  test("HTML cache off on this host: the row is muted and says so; in-place is drawn as usual", async ({ page }) => {
+    await openSummary(page, { config: config("Options\n  InPlaceResourceOptimization (ipro)   on\n"), stats_json: stats({ ...VARS, daemon_html_served_html: 0 }) });
+    await expect(page.getByTestId("cache-pages-served")).toHaveText("Off on this host.");
+    await expect(page.getByTestId("cache-files-served")).toHaveText("87%");
+  });
+
+  test("a server with no HTML cache at all draws no HTML cache row, never 0%", async ({ page }) => {
+    const { daemon_html_served_html: _a, daemon_html_agent_class_c3: _b, daemon_html_agent_class_c4: _c, daemon_html_lookup_served_agent: _d, daemon_html_lookup_served_browser: _e, daemon_html_lookup_miss_agent: _f, daemon_html_lookup_miss_browser: _g, ...rest } = VARS;
+    await openSummary(page, { config: config(""), stats_json: stats(rest), html_cache_breaker: F.ok({ available: false }) });
+    await expect(page.getByTestId("cache-html-link")).toHaveCount(0);
+    await expect(page.getByTestId("cache-files-served")).toHaveText("87%");
+  });
+
+  test("how long each is kept is folded away, and says it as defaults", async ({ page }) => {
+    await openSummary(page);
+    const kept = page.getByTestId("cache-kept");
+    await expect(kept).not.toHaveAttribute("open", "");
+    await kept.locator("summary").click();
+    await expect(kept.locator("dt")).toHaveText(["HTML cache pages", "Optimized files", "Rewrite results"]);
+  });
+});

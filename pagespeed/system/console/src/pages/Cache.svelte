@@ -35,7 +35,17 @@
     parseCacheSummary,
   } from "$lib/utils/cache-summary";
   import { formatIsoTitle, formatRelative } from "$lib/utils/format";
-  import { htmlCacheMode, servesFromStore } from "$lib/utils/html-cache";
+  import { htmlCacheBreakerView, htmlCacheMode, servesFromStore } from "$lib/utils/html-cache";
+  import {
+    SUMMARY_TEXT as sum,
+    filesRow,
+    htmlRow,
+    htmlRowSentence,
+    inPlaceRow,
+    inPlaceRowSentence,
+  } from "$lib/utils/cache-answered";
+  import { lookupMissList, notEligibleList, notStoredList, topFix } from "$lib/utils/html-cache-outcomes";
+  import { holdingBack, reasonHref } from "$lib/utils/not-optimized";
   import { optimizerAbsence } from "$lib/utils/daemon";
   import {
     PURGE_TEXT,
@@ -84,6 +94,9 @@
     daemon: DaemonStatsResponse | null;
     vars: Record<string, unknown> | null;
     histograms: HistogramJson[] | null;
+    /** Summary: the breaker leaf's answer, when it was read. */
+    breaker?: { leaf: boolean; view: ReturnType<typeof htmlCacheBreakerView> } | null;
+    statsAt?: number;
   }
 
   // The lookup-time histograms are read once a minute, in one /histograms?names= read.
@@ -121,6 +134,22 @@
         readHistograms(),
       ]);
       result = { view: v, optimizer: daemon.optimizer, structure, daemon: daemon.daemon, vars, histograms };
+    } else if (v === "summary") {
+      const [optimizer, stats] = await Promise.all([readOptimizer(), api.getStats()]);
+      // The breaker, by the configured mode alone; a server without the leaf, or a failed read, has none.
+      const breaker = servesFromStore(configuredMode)
+        ? await api.getHtmlCacheBreaker().then((b) => ({ leaf: b.available === true, view: htmlCacheBreakerView(b) }), () => null)
+        : null;
+      result = {
+        view: v,
+        optimizer,
+        structure: null,
+        daemon: null,
+        vars: stats.variables as Record<string, unknown>,
+        histograms: null,
+        breaker,
+        statsAt: typeof stats.timestamp_ms === "number" ? stats.timestamp_ms : Date.now(),
+      };
     } else {
       const optimizer = await readOptimizer();
       if (v === "purge" && purgeEnabledRead === undefined) {
@@ -217,8 +246,35 @@
     nginx: "pagespeed EnableCachePurge on;",
   };
 
+  // -- Summary --
+  // The configured HTML cache mode, from the configuration the shell holds; null when unread.
+  let configuredMode = $derived(scope.configText === null ? null : htmlCacheMode({ config: scope.configText }));
+  let vars = $derived(data?.vars ?? null);
+  let html = $derived(
+    vars === null || optimizer === null
+      ? null
+      : htmlRow({
+          vars,
+          optimizer,
+          mode: configuredMode,
+          wholeServer: scope.isGlobal,
+          breakerLeaf: data?.breaker?.leaf ?? false,
+          breakerTrippedAtMs: data?.breaker?.view ? data.breaker.view.sinceMs : undefined,
+        }),
+  );
+  let ipro = $derived(vars === null || optimizer === null ? null : inPlaceRow(vars, optimizer));
+  let files = $derived(vars === null ? null : filesRow(vars));
+  let htmlInUse = $derived(html !== null && (html.kind === "rate" || html.kind === "count" || (html.kind === "text" && !html.muted)));
+  let mapInUse = $derived({ htmlCache: htmlInUse, optimizer: optimizer !== "none", inPlace: inPlaceOn(scope.configText) });
+  // "What to change": a line only as a finding with its figure.
+  let htmlFix = $derived(
+    vars === null || html === null || html.kind === "absent" ? null : topFix([notEligibleList(vars), notStoredList(vars), lookupMissList(vars)]),
+  );
+  let holding = $derived(vars === null ? null : holdingBack(vars, data?.statsAt));
+  let perHostOff = $derived(!scope.isGlobal && scope.config?.perHostStatistics === false);
+
   // -- Storage --
-  let inPlace = $derived(inPlaceOn(scope.configText));
+  let inPlace = $derived(mapInUse.inPlace);
   let storeRows = $derived(
     structure === null
       ? []
@@ -292,14 +348,125 @@
         {#if purgeSetData}
           {@render lastPurge("cache-last-purge")}
         {/if}
-        <section class="card">
-          <CacheMap id="cache-summary-map" />
+        <section class="card" aria-labelledby="answered-heading" data-testid="cache-answered" data-window={sum.window} data-source="module">
+          <div class="card-headline">
+            <h2 class="card-title" id="answered-heading">{sum.title}</h2>
+            <span class="window">{sum.window}</span>
+          </div>
+          {#if poll.loading && vars === null}
+            <p class="loading">{TERMS.loading}</p>
+          {:else if poll.error && vars === null}
+            <LoadError error={poll.error} noun="the cache figures" onretry={() => poll.refresh()} />
+          {:else if vars !== null && html !== null && ipro !== null && files !== null}
+            <RefreshNotice error={poll.error} {updatedAt} nextAt={poll.nextAt} />
+            <div class="table-frame">
+              <table class="data-inline card-table answered-table" data-testid="cache-answered-table">
+                <caption class="visually-hidden">{sum.title}</caption>
+                <thead>
+                  <tr>{#each sum.columns as c (c)}<th scope="col">{c}</th>{/each}</tr>
+                </thead>
+                {#if optimizer === "none"}
+                  <tbody>
+                    <tr>
+                      <td colspan="3" class="state-line" data-testid="cache-no-optimizer">{sum.noOptimizer}{inPlace ? ` ${sum.noOptimizerInPlace}` : ""}</td>
+                    </tr>
+                  </tbody>
+                {:else if html.kind !== "absent" || ipro.kind !== "absent"}
+                  <tbody data-group="optimizer">
+                    <tr class="group-head"><th scope="rowgroup" colspan="3" data-testid="cache-group-head">{sum.optimizerHead}</th></tr>
+                    {#if html.kind !== "absent"}
+                      {@const sentence = htmlRowSentence(html)}
+                      <tr data-feature="html-cache" class:muted-row={html.kind === "text" && html.muted}>
+                        <th scope="row">
+                          <a href="#/html-cache" data-testid="cache-html-link">{sum.htmlName}</a>
+                          <span class="row-note">{sum.htmlLine}</span>
+                          {#if sentence}<span class="row-sentence">{sentence}</span>{/if}
+                        </th>
+                        {#if html.kind === "rate"}
+                          <td data-label={sum.columns[1]}><strong class="figure" data-testid="cache-pages-served">{html.percent}</strong><span class="row-note">{TERMS.pagesServedFromCache}</span></td>
+                          <td data-label={sum.columns[2]}>{html.base}{#if html.lookups}<span class="row-note"><a href="#/html-cache" data-testid="cache-html-hit-rate">{html.lookups}</a></span>{/if}</td>
+                        {:else}
+                          <td colspan="2" class="state-line" data-testid="cache-pages-served">{html.text}{#if html.kind === "text" && html.seeWhy}{" "}<a href="#/html-cache">{sum.seeWhy}</a>{/if}</td>
+                        {/if}
+                      </tr>
+                    {/if}
+                    {#if ipro.kind !== "absent"}
+                      {@const sentence = inPlaceRowSentence(ipro)}
+                      <tr data-feature="in-place" class:muted-row={ipro.kind === "text" && ipro.muted}>
+                        <th scope="row">
+                          <a href="#/savings">{sum.inPlaceName}</a>
+                          <span class="row-note">{sum.inPlaceLine}</span>
+                          {#if sentence}<span class="row-sentence">{sentence}</span>{/if}
+                        </th>
+                        {#if ipro.kind === "rate"}
+                          <td data-label={sum.columns[1]}><strong class="figure" data-testid="cache-files-served">{ipro.percent}</strong><span class="row-note">{TERMS.filesServedFromCache}</span></td>
+                          <td data-label={sum.columns[2]}>{ipro.base}<span class="row-note" data-testid="cache-files-split">{ipro.split}</span></td>
+                        {:else}
+                          <td colspan="2" class="state-line" data-testid="cache-files-served">{ipro.text}</td>
+                        {/if}
+                      </tr>
+                    {/if}
+                  </tbody>
+                {/if}
+                <tbody data-group="module">
+                  <tr class="group-head"><th scope="rowgroup" colspan="3" data-testid="cache-group-head">{sum.moduleHead}</th></tr>
+                  <tr data-feature="rewritten-files">
+                    <th scope="row"><a href="#/caches?view=storage">{sum.filesName}</a></th>
+                    {#if files.kind === "rate"}
+                      <td data-label={sum.columns[1]}><strong class="figure" data-testid="cache-files-fresh">{files.percent}</strong><span class="row-note">{sum.filesFigure}</span></td>
+                      <td data-label={sum.columns[2]}>{files.base}</td>
+                    {:else}
+                      <td colspan="2" class="state-line" data-testid="cache-files-fresh">{files.text}</td>
+                    {/if}
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="answered-notes" data-testid="cache-answered-notes">
+              <p class="note">{sum.notes.units}</p>
+              <p class="note">{sum.notes.rewritten}</p>
+              {#if ipro.kind !== "absent"}<p class="note">{sum.notes.inPlace}</p>{/if}
+              <p class="note">{sum.notes.restart}{scope.isGlobal && html.kind !== "absent" ? ` ${sum.notes.allHosts}` : ""}</p>
+              {#if perHostOff}<p class="note" data-testid="cache-per-host-off">{sum.notes.perHostOff}</p>{/if}
+            </div>
+          {/if}
         </section>
+
+        <section class="card">
+          <CacheMap id="cache-summary-map" inUse={optimizer === null ? undefined : mapInUse} figuresNote />
+        </section>
+
         <section class="card" aria-labelledby="cache-inspect-heading">
-          <h2 class="card-title" id="cache-inspect-heading">Inspect a URL</h2>
-          <p class="note">See what the cache holds for one URL: its stored page, its optimized files and the module's rewrite results.</p>
+          <h2 class="card-title" id="cache-inspect-heading">{sum.inspectTitle}</h2>
           <InspectUrlForm />
         </section>
+
+        {#if htmlFix !== null || holding !== null}
+          <section class="card" aria-labelledby="cache-change-heading" data-testid="cache-what-to-change">
+            <h2 class="card-title" id="cache-change-heading">{sum.changeTitle}</h2>
+            <ul class="change-list">
+              {#if htmlFix !== null}
+                <li data-testid="cache-change-html">
+                  {sum.htmlName}: {htmlFix.row.label}, {formatCount(htmlFix.row.count)} {htmlFix.list.countLabel.toLowerCase()}.
+                  <a href="#/html-cache">{sum.seeWhy}</a>
+                </li>
+              {/if}
+              {#if holding !== null}
+                <li data-testid="cache-change-holding">{holding.text} <a href={reasonHref(holding.reason)}>How to fix</a></li>
+              {/if}
+            </ul>
+          </section>
+        {/if}
+
+        <details class="card kept" data-testid="cache-kept">
+          <summary><h2 class="card-title">{sum.keptTitle}</h2></summary>
+          <dl>
+            {#each sum.kept as [term, text] (term)}
+              <dt>{term}</dt>
+              <dd>{text}</dd>
+            {/each}
+          </dl>
+        </details>
       </div>
 
     {:else if view === "purge"}
@@ -452,7 +619,7 @@
             {#if anyWrapped}<p class="note" data-testid="storage-wrapped-note">{STORAGE_TEXT.wrappedNote}</p>{/if}
             {#if !noOptimizer}
               <p class="note">{STORAGE_TEXT.footOptimizer}</p>
-              <p class="note">{STORAGE_TEXT.footSized}</p>
+              {#if (structure.cache_files ?? []).length > 0}<p class="note">{STORAGE_TEXT.footSized}</p>{/if}
             {/if}
           </section>
         {/if}
@@ -679,6 +846,96 @@
     margin-right: var(--ps-space-xs);
     border-radius: 2px;
     vertical-align: baseline;
+  }
+
+  /* Sentences in cells: they wrap, and the table takes the card's width. */
+  .storage-table,
+  .answered-table {
+    width: 100%;
+  }
+
+  .storage-table td,
+  .answered-table td {
+    white-space: normal;
+  }
+
+  .storage-table tbody th {
+    min-width: 10rem;
+  }
+
+  .storage-table td:nth-child(2) {
+    min-width: 14rem;
+  }
+
+  .storage-table td.num {
+    white-space: nowrap;
+  }
+
+  .answered-table tbody th[scope="row"] {
+    max-width: 28rem;
+  }
+
+  .answered-table .group-head th {
+    font-size: var(--ps-font-size-xs);
+    font-weight: 600;
+    color: var(--ps-text-secondary);
+    text-transform: none;
+  }
+
+  .figure {
+    font-size: var(--ps-font-size-lg, 1.25rem);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .muted-row,
+  .state-line {
+    color: var(--ps-text-secondary);
+  }
+
+  /* A row's sentence leads its phone card; on a wide screen the row says it in its cells. */
+  .row-sentence {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
+  @media (max-width: 640px) {
+    .row-sentence {
+      position: static;
+      width: auto;
+      height: auto;
+      overflow: visible;
+      clip: auto;
+      white-space: normal;
+      display: block;
+      font-weight: 600;
+    }
+  }
+
+  .answered-notes > p,
+  .change-list {
+    margin: var(--ps-space-xs) 0 0;
+  }
+
+  .kept > summary {
+    cursor: pointer;
+  }
+
+  .kept > summary h2 {
+    display: inline;
+  }
+
+  .kept dt {
+    font-weight: 600;
+    margin-top: var(--ps-space-sm);
+  }
+
+  .kept dd {
+    margin: 0;
+    max-width: 72ch;
   }
 
   .raw-counters > summary {

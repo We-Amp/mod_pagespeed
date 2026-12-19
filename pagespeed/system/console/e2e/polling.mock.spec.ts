@@ -366,3 +366,39 @@ test.describe("Polling", () => {
     await expect(page.getByRole("heading", { name: "HTTP cache" })).toBeVisible();
   });
 });
+
+test.describe("Cache reads", () => {
+  test("Summary reads the statistics twice a minute and never the cache listing or the histograms; Storage reads the listing twice and the histograms once", async ({ page }) => {
+    await page.clock.install();
+    const mock = await mockAdmin(page, "pagespeed_admin", {
+      ...F.allReplies(),
+      config: F.CONFIG_VHOST,
+      cache: F.CACHE_STRUCTURE_PURGE_ON,
+      histograms: F.ok({ histograms: [] }),
+    });
+    // The cache listing is /cache with no query (a purge-set read is /cache?new_set=).
+    let listings = 0;
+    page.on("request", (r) => {
+      const u = new URL(r.url());
+      if (u.pathname.endsWith("/cache") && u.search === "") listings++;
+    });
+    await openConsole(page, "pagespeed_admin", "#/caches");
+    await expect(page.getByTestId("cache-answered-table")).toBeVisible();
+    await settle(page);
+    const stats = mock.calls("stats_json");
+    await runFor(page, 60_000);
+    expect(mock.calls("stats_json") - stats).toBeGreaterThanOrEqual(1);
+    expect(mock.calls("stats_json") - stats).toBeLessThanOrEqual(3);
+    expect(listings).toBe(0);
+    expect(mock.calls("histograms")).toBe(0);
+    await page.getByRole("tab", { name: "Storage" }).click();
+    await expect(page.getByTestId("storage-table")).toBeVisible();
+    await settle(page);
+    const cache = listings;
+    const histograms = mock.calls("histograms");
+    await runFor(page, 60_000);
+    expect(listings - cache).toBeGreaterThanOrEqual(1);
+    expect(listings - cache).toBeLessThanOrEqual(3);
+    expect(mock.calls("histograms") - histograms).toBeLessThanOrEqual(2);
+  });
+});
