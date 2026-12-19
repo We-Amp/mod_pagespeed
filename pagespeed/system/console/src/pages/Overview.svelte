@@ -46,9 +46,9 @@
   import { COLUMNS, PER_VIEW_NOTE, TERMS, UNUSABLE_RESOURCES } from "$lib/data/terms";
   import {
     AGENT_TRAFFIC_NOTE,
-    SIGNATURES_NOT_CHECKED,
     agentLookupLine,
     agentTrafficView,
+    signatureNote,
     signaturesChecked,
   } from "$lib/utils/agent-traffic";
   import { consoleHostName, hostSavingsView, siteRow } from "$lib/utils/host-savings";
@@ -265,7 +265,7 @@
   let agentTraffic = $derived(agentTrafficView(vars));
   // What the HTML cache did for agents, and whether any agent can count as signed.
   let agentLookup = $derived(agentLookupLine(vars));
-  let agentSigned = $derived(signaturesChecked(scope.configText, vars));
+  let agentSignatureNote = $derived(signatureNote(signaturesChecked(scope.configText, vars), scope.isGlobal));
   // The whole-server console leads with the optimizer's transfer savings, in
   // the second tile. A per-host console never states them as this site's:
   // there they stay in the muted whole-server card, and the module's figure leads.
@@ -766,8 +766,8 @@
           {#if agentLookup}
             <p class="agent-lookup" data-testid="agent-traffic-lookup">{agentLookup}</p>
           {/if}
-          {#if agentSigned === false}
-            <p class="note" data-testid="agent-traffic-unsigned">{SIGNATURES_NOT_CHECKED}</p>
+          {#if agentSignatureNote !== null}
+            <p class="note" data-testid="agent-traffic-unsigned">{agentSignatureNote}</p>
           {/if}
           <p class="note" data-testid="agent-traffic-note"><CopyText text={AGENT_TRAFFIC_NOTE} /></p>
         </section>

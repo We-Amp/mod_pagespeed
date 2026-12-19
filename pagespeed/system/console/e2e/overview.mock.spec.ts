@@ -94,7 +94,7 @@ test.describe("Overview", () => {
     await expectNoJunk(page);
   });
 
-  test("agent traffic: the HTML cache hit rate for agents, and no signed agents without signature checks", async ({ page }) => {
+  test("agent traffic: the HTML cache hit rate for agents, and what the whole-server console read about signatures", async ({ page }) => {
     const stats = F.ok({
       ...(F.STATS_AGENT_TRAFFIC.body as object),
       variables: {
@@ -107,10 +107,18 @@ test.describe("Overview", () => {
     await expect(page.getByTestId("agent-traffic-lookup")).toHaveText(
       "HTML cache hit rate for AI agents (signed or known by User-Agent): 57% of 14,109 pages looked up",
     );
+    // WebBotAuth is set per server block: the server-wide configuration does not say a site checks none.
+    await expect(page.getByTestId("agent-traffic-unsigned")).toHaveText(
+      "No signed page has been counted yet. Signatures are checked only where WebBotAuth is on.",
+    );
+    await expectNoJunk(page);
+  });
+
+  test("agent traffic: a per-host console whose configuration checks no signatures says no agent counts as signed", async ({ page }) => {
+    await open(page, "pagespeed_admin", healthy({ config: F.CONFIG_VHOST, stats_json: F.STATS_AGENT_TRAFFIC }));
     await expect(page.getByTestId("agent-traffic-unsigned")).toHaveText(
       "Signatures are not checked on this server, so no agent counts as signed.",
     );
-    await expectNoJunk(page);
   });
 
   test("agent traffic: no card before the first counted page", async ({ page }) => {

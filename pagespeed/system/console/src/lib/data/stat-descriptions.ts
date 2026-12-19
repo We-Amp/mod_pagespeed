@@ -203,7 +203,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_agent_class_c1:
     "HTML page responses (a 200 of an HTML type) and Markdown answers to a signed or verified agent (class 1; nginx and Apache with WebBotAuth on). Counted once per request on every server unless AgentClassCounters is off; no optimizer needed.",
   daemon_html_agent_class_c3:
-    "HTML page responses (a 200 of an HTML type) and Markdown answers whose User-Agent names a known AI agent (class 3). Counted once per request on every server unless AgentClassCounters is off; no optimizer needed.",
+    "HTML page responses (a 200 of an HTML type) and Markdown answers whose User-Agent names a known AI agent, or, with WebBotAuthAcceptUnknownSigners on, signed by an unknown signer (class 3). Counted once per request unless AgentClassCounters is off.",
   daemon_html_agent_class_c4:
     "HTML page responses (a 200 of an HTML type) and Markdown answers to everything else: browsers, search engine crawlers and unknown clients (class 4). Counted once per request on every server unless AgentClassCounters is off; no optimizer needed.",
   daemon_html_lookup_served_agent:
@@ -917,9 +917,9 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   web_bot_auth_key_directory_fetch_disabled:
     "1 while Web Bot Auth key-directory fetches are off for at least one server because its FetchHttps setting relaxes certificate or host-name checks; 0 otherwise. A local key file still works.",
   web_bot_auth_verified_signed_requests:
-    "On nginx, requests whose signature verified against a published key: either a confirmed bot or a signed agent. Needs both the classification option and its separate counting option turned on, and both default to off.",
+    "On nginx and Apache, requests whose signature verified against a published key: either a confirmed bot or a signed agent. Needs both the classification option and its separate counting option turned on, and both default to off.",
   web_bot_auth_other_signature_requests:
-    "On nginx, requests that carried signature material from a different signing scheme rather than the bot one. They are treated as unsigned; the counter keeps them visible instead of silently ignored.",
+    "On nginx and Apache, requests that carried signature material from a different signing scheme rather than the bot one. They are treated as unsigned; the counter keeps them visible instead of silently ignored.",
 
   "proxy-all-mode-all-requests":
     "Requests handled while the server acts as a full proxy for another origin. The denominator for the other counters in this family.",
@@ -1303,7 +1303,7 @@ export const STAT_FAMILY_DESCRIPTIONS: ReadonlyArray<readonly [string, string]> 
     ],
     [
       "web_bot_auth_",
-      "On nginx only: verification of signed automated clients, split into signatures that verified against a published key and signature material belonging to some other scheme. Counting needs its own option on top of the classification option, and both default to off, so zero usually just means they are off.",
+      "On nginx and Apache only: verification of signed automated clients, split into signatures that verified against a published key and signature material belonging to some other scheme. Counting needs its own option on top of the classification option, and both default to off, so zero usually just means they are off.",
     ],
     [
       "http_",

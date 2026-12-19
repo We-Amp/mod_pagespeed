@@ -52,8 +52,21 @@ const LABELS: Record<AgentTrafficKey, string> = {
 export const AGENT_TRAFFIC_NOTE =
   "HTML pages by who asked. Agents are recognized by User-Agent, and where the server checks them by a verified Web Bot Auth signature. Turn off with `AgentClassCounters off`.";
 
-/** Said when the server checks no signatures, so the signed row stays at zero. */
+/** Said on a per-host console when its configuration checks no signatures, so the signed row stays at zero. */
 export const SIGNATURES_NOT_CHECKED = "Signatures are not checked on this server, so no agent counts as signed.";
+
+/**
+ * The whole-server console reads the server-wide configuration only, and
+ * WebBotAuth is set per server block: it says what it read, never that no
+ * site checks signatures.
+ */
+export const SIGNATURES_NOT_SEEN = "No signed page has been counted yet. Signatures are checked only where WebBotAuth is on.";
+
+/** The note under the card when no agent can count as signed as far as the console knows; null otherwise. */
+export function signatureNote(checked: boolean | null, isGlobal: boolean): string | null {
+  if (checked !== false) return null;
+  return isGlobal ? SIGNATURES_NOT_SEEN : SIGNATURES_NOT_CHECKED;
+}
 
 /**
  * The HTML cache's lookups for agents (signed and known AI agents together):

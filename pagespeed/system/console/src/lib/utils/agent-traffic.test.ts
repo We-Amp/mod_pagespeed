@@ -8,6 +8,9 @@ import {
   AGENT_TRAFFIC_VARIABLES,
   agentLookupLine,
   agentTrafficView,
+  SIGNATURES_NOT_CHECKED,
+  SIGNATURES_NOT_SEEN,
+  signatureNote,
   signaturesChecked,
 } from "./agent-traffic";
 import { STAT_DESCRIPTIONS } from "$lib/data/stat-descriptions";
@@ -101,5 +104,17 @@ describe("signaturesChecked", () => {
   it("counts a signed page as proof, and knows nothing without the configuration", () => {
     expect(signaturesChecked(config(), { daemon_html_agent_class_c1: 2 })).toBe(true);
     expect(signaturesChecked(null, {})).toBeNull();
+  });
+});
+
+describe("signatureNote", () => {
+  it("says no agent counts as signed only on a per-host console; the whole-server console says what it read", () => {
+    expect(signatureNote(false, false)).toBe(SIGNATURES_NOT_CHECKED);
+    expect(signatureNote(false, true)).toBe(SIGNATURES_NOT_SEEN);
+    expect(SIGNATURES_NOT_SEEN).not.toMatch(/not checked on this server/);
+    for (const isGlobal of [true, false]) {
+      expect(signatureNote(true, isGlobal)).toBeNull();
+      expect(signatureNote(null, isGlobal)).toBeNull();
+    }
   });
 });
