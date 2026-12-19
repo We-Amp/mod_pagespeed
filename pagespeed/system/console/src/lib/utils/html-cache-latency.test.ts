@@ -165,7 +165,7 @@ const two = (start: number, count: number): LatencyBucket => ({ start, limit: st
 const SERVED = sample([two(1_500, 200), two(5_600, 700), two(12_000, 80), two(56_000, 19), two(150_000, 1)], 1_500, 155_000);
 const MISS = sample([two(2_600, 700), two(8_000, 50), two(150_000, 200), two(270_000, 45), two(1_200_000, 5)], 2_600, 1_250_000);
 
-describe("the share within a time (L1) and the speed bands", () => {
+describe("the share under a time and the speed bands", () => {
   it("counts the pages at or below a bucket edge exactly", () => {
     expect(shareUnder(SERVED, 100_000)).toEqual({ part: 999, whole: 1_000, percent: 99.9 });
     expect(shareUnder(MISS, 100_000)).toEqual({ part: 750, whole: 1_000, percent: 75 });
