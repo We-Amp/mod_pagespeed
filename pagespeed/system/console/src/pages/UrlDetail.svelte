@@ -67,7 +67,6 @@
     counterReasons,
     LOOKUP_AGENTS,
     lookupUserAgent,
-    NOT_READABLE,
     REWRITTEN_ONLY,
     isPageUrl,
     pageCheckLinks,
@@ -449,7 +448,8 @@
                 {#if row.wholeServer && globalHref !== null}<a href={globalHref}>{row.state}</a>{:else}<strong
                   >{row.state}</strong
                 >{/if}{row.text ? ` ${row.text}` : ""}
-                {#if row.id === "rewrite-result" && row.state !== REWRITTEN_ONLY && row.state !== NOT_READABLE}
+                <!-- On every rewritten URL, also after a failed or busy answer: the choice and the focus stay. -->
+                {#if row.id === "rewrite-result" && row.state !== REWRITTEN_ONLY}
                   <form class="look-as control-group" data-testid="url-look-as" onsubmit={(e) => { e.preventDefault(); void lookUpAs(); }}>
                     <label class="field-label" for="url-look-as">Look up as</label>
                     <select id="url-look-as" class="field" bind:value={lookAs} onchange={() => { if (lookAs !== "custom") void lookUpAs(); }}>

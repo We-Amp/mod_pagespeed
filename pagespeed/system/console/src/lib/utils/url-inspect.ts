@@ -264,7 +264,12 @@ function servedText(rows: readonly VariantRow[]): string {
   // A re-encode in the origin's own format goes to every browser.
   const name = f === "webp" ? "WebP" : f === "avif" || f === "svg" ? f.toUpperCase() : f === "gzip" || f === "brotli" ? f : "";
   const q = best.quality === null ? "" : ` ${visualQualityText(best.quality)}.`;
-  return ` Browsers${name === "" ? "" : ` that accept ${name}`} get ${formatBytes(best.size)} instead of ${formatBytes(best.originalSize)}, ${smallerText(best.originalSize, best.size)}.${q}`;
+  const sizes = `${formatBytes(best.size)} instead of ${formatBytes(best.originalSize)}, ${smallerText(best.originalSize, best.size)}`;
+  // One such copy: name the clients it is for. Several: the most-served one is
+  // one of them, and no single client class is said to get it.
+  const several = rows.filter((r) => !r.isSentinel && isOptimizedVariant(r.raw) && r.format === best.format && r.encoding === best.encoding).length > 1;
+  if (several) return ` The most-served ${name === "" ? "optimized" : name} copy is ${sizes}.${q}`;
+  return ` ${variantClients(best)}${name === "" ? "" : ` that accept ${name}`} get ${sizes}.${q}`;
 }
 
 const UNREADABLE = "The optimizer's record could not be read.";
@@ -406,6 +411,8 @@ export interface CacheHoldsRow {
 /** One wording wherever the optimizer's record is the whole-server console's. */
 export const WHOLE_SERVER_ONLY = "Open it on the whole-server console.";
 export const NOT_READABLE = "Not readable from this console.";
+/** A lookup the module refused because it was running another one. */
+export const LOOKUP_BUSY = "The server is running another lookup; try again in a moment.";
 export const REWRITTEN_ONLY = "Not applicable: the module's lookup answers only for rewritten URLs.";
 
 export interface CacheHoldsInput {
@@ -457,6 +464,9 @@ export function cacheHolds(input: CacheHoldsInput): CacheHoldsRow[] {
     const { lookup } = input;
     if (lookup.kind === "original-url" || !/\.pagespeed\./.test(input.url)) return row(REWRITTEN_ONLY);
     if (lookup.kind === "other-host") return row(NOT_READABLE, LOOKUP_TEXT["other-host"]);
+    // The module runs one lookup at a time; a second one is answered busy.
+    if (lookup.kind === "no-answer" && input.lookupError instanceof ApiError && input.lookupError.status === 429)
+      return row(LOOKUP_BUSY);
     if (lookup.kind === "no-answer")
       return input.lookupError === null
         ? row("No answer.", LOOKUP_TEXT["no-answer"])
@@ -516,31 +526,47 @@ export const CHECK_READ =
 // ── What a client gets ───────────────────────────────────────────────
 
 /**
- * "Browsers that accept AVIF get 21 KB; WebP 30 KB; others the original
- * 44 KB." By accepted format, from the variants the table shows: never by
- * browser name, which the table does not know. The most-served variant
- * stands for its format. Null without a modern image variant.
+ * The clients one variant is limited to, as the subject of a sentence:
+ * "Mobile browsers on high-density screens with data saver"; "Browsers"
+ * for a variant that names no viewport, density or data saver.
+ */
+export function variantClients(row: VariantRow): string {
+  const viewport = row.viewport.trim().toLowerCase();
+  const density = row.density.trim().toLowerCase();
+  const who = viewport === "" ? "Browsers" : `${viewport.charAt(0).toUpperCase()}${viewport.slice(1)} browsers`;
+  const screens =
+    density === "" ? "" : density === "2x+" ? " on high-density screens" : density === "1x" ? " on standard-density screens" : ` on ${density} screens`;
+  return `${who}${screens}${row.saveData ? " with data saver" : ""}`;
+}
+
+/**
+ * What a client gets, one sentence per accepted format, from the variants
+ * the table shows: never by browser name, which the table does not know.
+ * A format with one variant names the clients that variant is limited to
+ * ("Mobile browsers on high-density screens with data saver that accept
+ * AVIF get 27.5 KB."); a format with several gives their range, since
+ * which one a client gets depends on its device. One size is never given
+ * for a format that has several. Null without a modern image variant.
  */
 export function clientSentence(rows: readonly VariantRow[]): string | null {
   const variants = rows.filter((r) => !r.isSentinel && r.size !== null);
-  const best = (format: string): VariantRow | null =>
-    variants
-      .filter((r) => r.format === format)
-      .reduce<VariantRow | null>((a, r) => (a === null || r.hits > a.hits || (r.hits === a.hits && r.size! < a.size!) ? r : a), null);
-  const parts = (
+  const sentences = (
     [
       ["avif", "AVIF"],
       ["webp", "WebP"],
     ] as const
   ).flatMap(([format, name]) => {
-    const row = best(format);
-    return row === null ? [] : [{ name, size: formatBytes(row.size!) }];
+    const own = variants.filter((r) => r.format === format);
+    if (own.length === 0) return [];
+    if (own.length === 1) return [`${variantClients(own[0])} that accept ${name} get ${formatBytes(own[0].size!)}.`];
+    const sizes = own.map((r) => r.size!);
+    const low = formatBytes(Math.min(...sizes));
+    const high = formatBytes(Math.max(...sizes));
+    return [`Browsers that accept ${name} get ${low === high ? low : `${low} to ${high}`}, depending on the device.`];
   });
-  if (parts.length === 0) return null;
-  const original = best("original")?.size ?? variants.find((r) => r.originalSize !== null)?.originalSize ?? null;
-  const tail = original === null ? "" : `; others the original ${formatBytes(original)}`;
-  const [first, ...rest] = parts;
-  return `Browsers that accept ${first.name} get ${first.size}${rest.map((p) => `; ${p.name} ${p.size}`).join("")}${tail}.`;
+  if (sentences.length === 0) return null;
+  const original = variants.find((r) => r.format === "original")?.size ?? variants.find((r) => r.originalSize !== null)?.originalSize ?? null;
+  return [...sentences, ...(original === null ? [] : [`The original is ${formatBytes(original)}.`])].join(" ");
 }
 
 /** The clients the module's lookup can ask as: their User-Agent, sent as `user_agent`. */

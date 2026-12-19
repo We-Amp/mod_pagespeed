@@ -278,6 +278,22 @@ describe("the verdict", () => {
     ]);
   });
 
+  it("names the clients a single copy is for, and never one class for a format with several copies", () => {
+    const mobile = record([
+      variant({ size: 45210, original_size: 45210, hit_count: 1 }),
+      variant({ format: "avif", size: 28120, original_size: 45210, hit_count: 88, viewport: "mobile", density: "2x+", save_data: true }),
+    ]);
+    expect(line({ record: mobile })[1]).toBe(
+      "Optimized. Mobile browsers on high-density screens with data saver that accept AVIF get 27.5 KB instead of 44.2 KB, 37.8% smaller.",
+    );
+    const two = record([
+      variant({ size: 45210, original_size: 45210, hit_count: 1 }),
+      variant({ format: "webp", size: 30984, original_size: 45210, hit_count: 9, viewport: "desktop", density: "1x" }),
+      variant({ format: "webp", size: 20000, original_size: 45210, hit_count: 2, viewport: "mobile", density: "2x+" }),
+    ]);
+    expect(line({ record: two })[1]).toBe("Optimized. The most-served WebP copy is 30.3 KB instead of 44.2 KB, 31.5% smaller.");
+  });
+
   it("the optimizer's real shape: the original is a sentinel, one variant alone is optimized", () => {
     const real = record([
       { alternate_id: 12, size: 45210, is_sentinel: true, sentinel_name: "original_content" },
@@ -506,6 +522,17 @@ describe("what the cache holds", () => {
     expect(failed).toMatch(/^Not readable from this console\. \S/);
   });
 
+  it("says a busy lookup as busy, apart from one that failed", () => {
+    const busy = moduleLookup({ status: "rejected", reason: new ApiError(429, "HTTP 429") });
+    expect(said({ url: REWRITTEN, lookup: busy, lookupError: new ApiError(429, "HTTP 429") })["rewrite-result"]).toBe(
+      "The server is running another lookup; try again in a moment.",
+    );
+    const failed = moduleLookup({ status: "rejected", reason: new ApiError(500, "HTTP 500") });
+    expect(said({ url: REWRITTEN, lookup: failed, lookupError: new ApiError(500, "HTTP 500") })["rewrite-result"]).toMatch(
+      /^Not readable from this console\./,
+    );
+  });
+
   it("reads the module's lookup only for a rewritten URL", () => {
     expect(said({ url: REWRITTEN, lookup: CURRENT })).toMatchObject({
       "rewrite-result": "Found. The module has an up-to-date rewrite result for this URL.",
@@ -563,16 +590,23 @@ describe("what this server's counters say", () => {
 describe("what a client gets", () => {
   const rows = (alternates: Record<string, unknown>[]) => toVariantRows({ alternates });
   const v = (over: Record<string, unknown>) => ({ is_sentinel: false, content_type: "image", hit_count: 1, ...over });
-  it("says by accepted format what a client gets, the most-served variant for its format", () => {
+  it("says by accepted format what a client gets, never one size for a format with several variants", () => {
     const hero = rows([
       v({ format: "original", size: 45056 }),
-      v({ format: "webp", size: 30720, hit_count: 9 }),
-      v({ format: "webp", size: 20000, hit_count: 1 }),
-      v({ format: "avif", size: 21504 }),
+      v({ format: "webp", size: 30720, hit_count: 9, viewport: "desktop", density: "1x" }),
+      v({ format: "webp", size: 20000, hit_count: 1, viewport: "mobile", density: "2x+" }),
+      v({ format: "avif", size: 21504, viewport: "mobile", density: "2x+", save_data: true }),
     ]);
-    expect(clientSentence(hero)).toBe("Browsers that accept AVIF get 21.0 KB; WebP 30.0 KB; others the original 44.0 KB.");
+    expect(clientSentence(hero)).toBe(
+      "Mobile browsers on high-density screens with data saver that accept AVIF get 21.0 KB. " +
+        "Browsers that accept WebP get 19.5 KB to 30.0 KB, depending on the device. The original is 44.0 KB.",
+    );
+    // One variant for every client: no class to name.
     expect(clientSentence(rows([v({ format: "webp", size: 30720, original_size: 45056 })]))).toBe(
-      "Browsers that accept WebP get 30.0 KB; others the original 44.0 KB.",
+      "Browsers that accept WebP get 30.0 KB. The original is 44.0 KB.",
+    );
+    expect(clientSentence(rows([v({ format: "webp", size: 30720, viewport: "desktop", density: "1x" })]))).toBe(
+      "Desktop browsers on standard-density screens that accept WebP get 30.0 KB.",
     );
     expect(clientSentence(rows([v({ format: "original", size: 1 })]))).toBeNull();
     expect(clientSentence([])).toBeNull();
