@@ -621,9 +621,9 @@
         {/if}
 
         <section class="card stat-tile" data-testid="tile-fetch-failures" aria-labelledby="tile-failures-label">
-          <!-- Fetches that ended without usable content. The remembered answers are a part
-               of the number; the network-level failures are a counter of their own, said
-               apart and never added in. -->
+          <!-- Fetches that ended without usable content. The remembered answers and the
+               network-level failures are each a counter of their own, said apart and
+               never added in. -->
           <h2 class="stat-tile-label" id="tile-failures-label">{UNUSABLE_RESOURCES}</h2>
           <p class="stat-tile-value" data-testid="module-fetch-failures">
             {countText(summary.fetchFailures)}{#if unusable.scale}{" "}<span class="stat-tile-scale" data-testid="module-fetch-failures-scale">{unusable.scale}</span>{/if}

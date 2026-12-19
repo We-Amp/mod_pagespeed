@@ -547,7 +547,7 @@
         {/if}
       </section>
       <h3 class="card-title">URLs on hold</h3>
-      <p class="note">After a failed attempt the optimizer waits before trying a URL again.</p>
+      <p class="note">The optimizer holds a URL for a short while: while it works on it, after it could not store the result, or while the page's CSS is not yet cached.</p>
       {#if view.cooldowns === null}
         <p class="muted">The on-hold list is not available on this optimizer.</p>
       {:else if cooldownEntries.length === 0}

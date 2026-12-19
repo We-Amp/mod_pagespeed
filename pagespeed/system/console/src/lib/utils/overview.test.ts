@@ -872,10 +872,10 @@ describe("verdictLevel and findingsMark", () => {
 
 describe("unusableResourcesText", () => {
   const all = { fetchFailures: 24, rememberedUncacheable: 24, failedFetches: 5, resourceFetches: 1204 };
-  it("says the part and the separate counter in two sentences, never a sum", () => {
+  it("says the two separate counters in two sentences, never a sum", () => {
     expect(unusableResourcesText(all)).toEqual({
       scale: "of 1,204 fetched",
-      remembered: "Of these, 24 are remembered as not cacheable.",
+      remembered: "Remembered as not cacheable, counted separately: 24.",
       network: "Fetches that failed at the network level: 5.",
     });
     for (const line of Object.values(unusableResourcesText(all))) {
@@ -883,14 +883,16 @@ describe("unusableResourcesText", () => {
     }
   });
   it("either sentence can be absent on its own", () => {
-    expect(unusableResourcesText({ ...all, failedFetches: null })).toMatchObject({ network: null, remembered: "Of these, 24 are remembered as not cacheable." });
+    expect(unusableResourcesText({ ...all, failedFetches: null })).toMatchObject({ network: null, remembered: "Remembered as not cacheable, counted separately: 24." });
     expect(unusableResourcesText({ ...all, rememberedUncacheable: null })).toMatchObject({
       remembered: null,
       network: "Fetches that failed at the network level: 5.",
     });
-    expect(unusableResourcesText({ ...all, rememberedUncacheable: 1 }).remembered).toBe("Of these, 1 is remembered as not cacheable.");
-    // Nothing unusable: no "of these"; the network counter is its own.
-    expect(unusableResourcesText({ ...all, fetchFailures: 0, rememberedUncacheable: 0 })).toMatchObject({ remembered: null });
+    expect(unusableResourcesText({ ...all, rememberedUncacheable: 1 }).remembered).toBe("Remembered as not cacheable, counted separately: 1.");
+    // Its own counter: said beside a 0 tile too, and absent at 0.
+    expect(unusableResourcesText({ ...all, fetchFailures: 0 }).remembered).toBe("Remembered as not cacheable, counted separately: 24.");
+    expect(unusableResourcesText({ ...all, rememberedUncacheable: 0 })).toMatchObject({ remembered: null });
+    // The network counter is its own.
     expect(unusableResourcesText({ ...all, fetchFailures: 0, rememberedUncacheable: 0 }).network).toBe(
       "Fetches that failed at the network level: 5.",
     );

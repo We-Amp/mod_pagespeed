@@ -1370,7 +1370,7 @@ test("the unusable-resources tile says what the counters know: a part of its num
   const tile = page.getByTestId("tile-fetch-failures");
   await expect(tile.getByRole("heading")).toHaveText("Resources the module could not use");
   await expect(tile.getByTestId("module-fetch-failures")).toHaveText("10 of 1,204 fetched");
-  await expect(tile.getByTestId("module-fetch-failures-remembered")).toHaveText("Of these, 7 are remembered as not cacheable.");
+  await expect(tile.getByTestId("module-fetch-failures-remembered")).toHaveText("Remembered as not cacheable, counted separately: 7.");
   await expect(tile.getByTestId("module-fetch-failures-network")).toHaveText("Fetches that failed at the network level: 3.");
   await expect(tile).not.toContainText("includ");
 });

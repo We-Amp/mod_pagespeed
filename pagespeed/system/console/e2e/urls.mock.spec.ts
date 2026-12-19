@@ -370,7 +370,7 @@ test("the list says what it is, pages above and below, and leaves out columns th
   });
   await openConsole(page, "pagespeed_global_admin", "#/urls");
   await ready(page);
-  await expect(page.locator(".page-subtitle")).toHaveText("URLs the optimizer has seen since it started.");
+  await expect(page.locator(".page-subtitle")).toHaveText("URLs the optimizer holds copies for.");
   await expect(page.getByTestId("urls-purge-note")).toHaveText("A purged URL can stay in the console's URL list for a while after the purge.");
   // One pager above the table and one below, in step.
   await expect(page.getByTestId("urls-pager-top")).toContainText("1–2 of 3");

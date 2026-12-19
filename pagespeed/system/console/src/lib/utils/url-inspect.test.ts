@@ -348,7 +348,7 @@ describe("the verdict", () => {
     ]);
     expect(line({ notInIndex: true, cooldown: { reason: "revalidation" } })).toEqual([
       "rechecking",
-      "Being rechecked. The optimizer is checking the stored copy against the origin.",
+      "Being rechecked. The optimizer holds it for a few seconds while the page's CSS is not yet cached, then optimizes it again.",
     ]);
     // No time to give: the sentence that needs one is left out.
     expect(line({ cooldown: { reason: "processing" } })[1]).toBe("Being optimized now.");
@@ -386,16 +386,16 @@ describe("the verdict", () => {
       "unknown",
       "Unknown. Could not check the URL index. Try again.",
     ]);
-    // A complete key that misses, and the module answered that it has no result: neither half has seen it.
+    // A complete key that misses, and the module answered that it has no result: neither half holds a record of it.
     expect(line({ notInIndex: true, lookup: look({ status: "fulfilled", value: { url: "", value: "cache_ok:false\n" } }) })).toEqual([
       "no-record",
-      "No record. Neither the optimizer nor the module has seen this URL since they started. Check the spelling, request it once through this server, then press Refresh.",
+      "No record. The optimizer returned no record for this URL, and the module has no up-to-date rewritten copy of it. Check the spelling, request it once through this server, then press Refresh.",
     ]);
     // The module did not answer, or does not look up this URL: only the optimizer is named.
     for (const lookup of [look(undefined), look({ status: "fulfilled", value: { url: "", value: "Unable to decode resource." } })]) {
       expect(line({ notInIndex: true, lookup })).toEqual([
         "no-record",
-        "No record. The optimizer has not seen this URL since it started. Check the spelling, request it once through this server, then press Refresh.",
+        "No record. The optimizer returned no record for this URL. Check the spelling, request it once through this server, then press Refresh.",
       ]);
     }
     // A URL the list links to whose record misses for a moment never reads as unseen.

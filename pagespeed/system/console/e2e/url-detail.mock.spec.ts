@@ -168,7 +168,7 @@ test("an entry the optimizer holds nothing for says so", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", globalDetail(F.ALTERNATES_NOT_IN_INDEX));
   await openConsole(page, "pagespeed_global_admin", DETAIL_HASH);
   await ready(page);
-  await expect(page.getByTestId("url-verdict")).toHaveText(/^No record\. The optimizer has not seen this URL/);
+  await expect(page.getByTestId("url-verdict")).toHaveText(/^No record\. The optimizer returned no record for this URL\./);
   await expect(page.getByTestId("url-holds-stored-page")).toHaveText("Stored page Not found.");
   await expect(page.getByTestId("url-holds-optimized-files")).toHaveText("Optimized files Not found.");
   // The verdict says it; no second empty state repeats it.
@@ -292,7 +292,7 @@ test("a URL whose stored copy is being rechecked says so, without the reasons", 
   await openConsole(page, "pagespeed_global_admin", CSS_HASH);
   await ready(page);
   await expect(page.getByTestId("url-verdict")).toHaveText(
-    "Being rechecked. The optimizer is checking the stored copy against the origin.",
+    "Being rechecked. The optimizer holds it for a few seconds while the page's CSS is not yet cached, then optimizes it again.",
   );
   await expect(page.getByTestId("url-reasons")).toHaveCount(0);
 });
@@ -439,7 +439,7 @@ test("a pasted URL the console completed and the optimizer never stored stays 'n
   await page.getByTestId("inspect-url").press("Enter");
   await ready(page);
   const said =
-    "No record. The optimizer has not seen this URL since it started. Check the spelling, request it once through this server, then press Refresh.";
+    "No record. The optimizer returned no record for this URL. Check the spelling, request it once through this server, then press Refresh.";
   await expect(page.getByTestId("url-verdict")).toHaveText(said);
   // The site came from the host, not from this URL's row: the address carries no index marker.
   const hash = new URL(page.url()).hash;

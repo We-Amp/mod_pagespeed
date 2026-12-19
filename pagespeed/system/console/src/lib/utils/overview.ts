@@ -312,7 +312,11 @@ export function moduleSummary(vars: Record<string, number>): ModuleSummary {
 export interface UnusableResourcesText {
   /** "of 1,204 fetched": the scale of the tile's number; null when the fetch count is not reported. */
   scale: string | null;
-  /** "Of these, 24 are remembered as not cacheable."; null when the counter is absent or nothing is counted. */
+  /**
+   * "Remembered as not cacheable, counted separately: 24.": a counter of
+   * its own (a remembered answer never reaches the tile's counter); null
+   * when it is absent or 0.
+   */
   remembered: string | null;
   /**
    * "Fetches that failed at the network level: 5.": a counter of its own,
@@ -324,8 +328,8 @@ export interface UnusableResourcesText {
 
 /**
  * The tile's context lines. The two sentences are independent: the
- * remembered answers are a part of the tile's number, the network failures
- * are a separate counter, and no sentence adds them up.
+ * remembered answers and the network failures are each a counter of their
+ * own, neither a part of the tile's number, and no sentence adds them up.
  */
 export function unusableResourcesText(
   summary: Pick<ModuleSummary, "fetchFailures" | "rememberedUncacheable" | "failedFetches" | "resourceFetches">,
@@ -337,10 +341,7 @@ export function unusableResourcesText(
       ? null
       : `of ${formatCount(summary.resourceFetches)} fetched`;
   const r = summary.rememberedUncacheable;
-  const remembered =
-    total === null || total <= 0 || r === null || r <= 0
-      ? null
-      : `Of these, ${formatCount(r)} ${r === 1 ? "is" : "are"} remembered as not cacheable.`;
+  const remembered = r === null || r <= 0 ? null : `Remembered as not cacheable, counted separately: ${formatCount(r)}.`;
   const f = summary.failedFetches;
   // A healthy tile (nothing unusable, no network failure) carries no line about failures.
   const network =

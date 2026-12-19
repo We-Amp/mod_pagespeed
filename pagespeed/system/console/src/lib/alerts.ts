@@ -676,7 +676,7 @@ export const ALERT_RULES: readonly AlertRule[] = [
         rise(cur, prev, moduleOf, "num_resource_fetch_failures") ?? 0,
         "resource",
         "resources",
-      )} for optimization: a failed fetch, or an answer that could not be cached, remembered ones included ` +
+      )} for optimization: a failed fetch, or an answer that could not be cached ` +
       `(${fmt(num(cur.module, "num_resource_fetch_failures") ?? 0)} since the web server started); ` +
       "those are served as the origin sent them.",
     fix: "Check that the web server itself can reach the origin for these URLs, and that they are sent with caching headers that allow storing them; Logs lists them.",

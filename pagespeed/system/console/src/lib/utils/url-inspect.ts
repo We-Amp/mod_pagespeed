@@ -282,13 +282,17 @@ const UNREADABLE = "The optimizer's record could not be read.";
 export const NO_RECORD_RETURNED =
   "The URL index lists this URL, but no record came back for it this time. Look again in a moment.";
 
-/** Neither half knows the URL. */
+/**
+ * The optimizer returned no record and the module has no current result.
+ * "No record returned" is all the optimizer says: not that the URL was
+ * never stored (a stored URL can have been evicted since).
+ */
 export const NO_RECORD =
-  "Neither the optimizer nor the module has seen this URL since they started. Check the spelling, request it once through this server, then press Refresh.";
+  "The optimizer returned no record for this URL, and the module has no up-to-date rewritten copy of it. Check the spelling, request it once through this server, then press Refresh.";
 
-/** The optimizer does not know the URL; the module did not answer for it (not a rewritten URL, or no answer). */
+/** The optimizer returned no record; the module did not answer for it (not a rewritten URL, or no answer). */
 export const NO_RECORD_OPTIMIZER =
-  "The optimizer has not seen this URL since it started. Check the spelling, request it once through this server, then press Refresh.";
+  "The optimizer returned no record for this URL. Check the spelling, request it once through this server, then press Refresh.";
 
 /** A pasted address whose site the console could not resolve: the lookup may miss a stored URL. */
 export const NO_RECORD_FOUND = "A pasted address can miss a stored URL on this server. Open it from URLs to be sure.";
@@ -301,7 +305,7 @@ function remainingIn(entry: DaemonCooldownEntry): string {
 
 /**
  * A URL the optimizer is holding back, said by its reason: working on it
- * now, failed to store the result, or checking the stored copy. Null for
+ * now, failed to store the result, or waiting for the page's CSS. Null for
  * any other reason (the caller says the plain cooldown).
  */
 function holdVerdict(
@@ -320,7 +324,7 @@ function holdVerdict(
         { logLink: true, reasons: false },
       );
     case "revalidation":
-      return say("Being rechecked.", "The optimizer is checking the stored copy against the origin.", { reasons: false });
+      return say("Being rechecked.", "The optimizer holds it for a few seconds while the page's CSS is not yet cached, then optimizes it again.", { reasons: false });
     default:
       return null;
   }

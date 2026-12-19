@@ -41,9 +41,9 @@ export interface PageWindow {
 
 /**
  * What the list is, said on its page and on every link to it: the
- * optimizer's index of the URLs it has seen, not a listing of the cache.
+ * optimizer's index of the URLs it holds copies for, not a listing of the cache.
  */
-export const URL_LIST_SUMMARY = "URLs the optimizer has seen since it started.";
+export const URL_LIST_SUMMARY = "URLs the optimizer holds copies for.";
 
 /** One page of the index is 50 rows; the module caps `limit` at 500. */
 export const URLS_PAGE_SIZE = 50;
