@@ -182,6 +182,21 @@ describe("theme tokens", () => {
         expect(contrastRatio(t["--ps-text-inverse"], t[bg]), `inverse on ${bg}`).toBeGreaterThanOrEqual(AA);
       }
     });
+    it(`${scheme}: the severity rules are one set, each visible on every surface`, () => {
+      expect(t["--ps-severity-error"]).toBe(t["--ps-error"]);
+      expect(t["--ps-severity-info"]).toBe(t["--ps-text-secondary"]);
+      // Warning: the text colour in light (darker than the fill, 5.7:1), the fill in dark.
+      expect(t["--ps-severity-warning"]).toBe(scheme === "light" ? t["--ps-warning-text"] : t["--ps-warning"]);
+      for (const level of ["--ps-severity-info", "--ps-severity-warning", "--ps-severity-error"]) {
+        for (const bg of SURFACES) {
+          expect(contrastRatio(t[level], t[bg]), `${level} on ${bg}`).toBeGreaterThanOrEqual(3);
+        }
+      }
+      if (scheme === "light") {
+        expect(contrastRatio(t["--ps-severity-warning"], t["--ps-bg"])).toBeGreaterThanOrEqual(5.7);
+      }
+      expect(css).toMatch(/--ps-severity-rule-width:\s*3px;/);
+    });
     it(`${scheme}: text on a fixed-background badge passes AA`, () => {
       for (const [fg, bg] of FIXED_BADGES) {
         expect(contrastRatio(t[fg], t[bg]), `${fg} on ${bg}`).toBeGreaterThanOrEqual(AA);

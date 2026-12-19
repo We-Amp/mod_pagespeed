@@ -210,23 +210,23 @@
     gap: var(--ps-space-sm) var(--ps-space-md);
     padding: var(--ps-space-sm) var(--ps-space-md);
     border: 1px solid var(--ps-border);
-    border-left-width: 4px;
+    border-left-width: var(--ps-severity-rule-width);
     border-radius: var(--ps-border-radius);
     background: var(--ps-bg-secondary);
     color: var(--ps-text);
   }
 
   .finding-error {
-    border-left-color: var(--ps-error);
+    border-left-color: var(--ps-severity-error);
   }
 
   .finding-warning {
-    border-left-color: var(--ps-warning);
+    border-left-color: var(--ps-severity-warning);
   }
 
   /* A note needs no action: a neutral rule, not the accent colour. */
   .finding-note {
-    border-left-color: var(--ps-text-secondary);
+    border-left-color: var(--ps-severity-info);
   }
 
   /* The text keeps a readable measure and the button follows it; the bar
@@ -288,8 +288,10 @@
     color: var(--ps-primary);
   }
 
+  /* Acknowledge sits at the card's top right. */
   .finding-button {
     flex-shrink: 0;
+    margin-left: auto;
   }
 
   .finding-button:focus-visible {

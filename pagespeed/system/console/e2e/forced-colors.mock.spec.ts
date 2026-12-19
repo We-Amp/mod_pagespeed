@@ -306,6 +306,19 @@ for (const scheme of ["light", "dark"] as const) {
       expect(at[0], "the bar differs from its cell").not.toBe(at[1]);
     });
 
+    test("level badge: its edge is drawn, so the badge keeps its shape", async ({ page }) => {
+      await open(page, scheme, "#/logs");
+      const badge = page.getByTestId("logs-level-filter").locator(".level-badge").first();
+      await expect(badge).toBeVisible();
+      const edge = await badge.evaluate((el) => {
+        const s = getComputedStyle(el);
+        return { width: s.borderTopWidth, style: s.borderTopStyle, color: s.borderTopColor, page: getComputedStyle(document.body).backgroundColor };
+      });
+      expect(edge.width).toBe("1px");
+      expect(edge.style).toBe("solid");
+      expect(edge.color, "the edge differs from the page").not.toBe(edge.page);
+    });
+
     test("status dot: the dot before a state word is painted", async ({ page }) => {
       await open(page, scheme, "#/overview");
       const dots = [

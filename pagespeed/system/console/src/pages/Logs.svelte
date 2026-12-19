@@ -724,7 +724,7 @@
   .log-row {
     padding: var(--ps-space-sm) var(--ps-space-md);
     background: var(--ps-bg);
-    border-left: 3px solid transparent;
+    border-left: var(--ps-severity-rule-width) solid var(--ps-severity-info);
   }
 
   .log-row:nth-child(even) {
@@ -736,16 +736,14 @@
   }
 
   .log-row-error {
-    border-left-color: var(--ps-error);
+    border-left-color: var(--ps-severity-error);
   }
 
   .log-row-warning {
-    border-left-color: var(--ps-warning);
+    border-left-color: var(--ps-severity-warning);
   }
 
-  .log-row-info {
-    border-left-color: var(--ps-primary);
-  }
+  /* Info and debug rows keep the neutral rule. */
 
   .log-meta {
     display: flex;

@@ -18,6 +18,13 @@
   --ps-error: #d93025;
   /* Status colours as TEXT: the fills above are too light to read on white. */
   --ps-warning-text: #8a5a00;
+  /* One severity look for notices, the health strip, findings and log rows:
+   * a rule of one width in one of three colours. Info is neutral; warning is
+   * the warning text colour in light (5.7:1) and the warning fill in dark. */
+  --ps-severity-rule-width: 3px;
+  --ps-severity-info: #6b6560;
+  --ps-severity-warning: #8a5a00;
+  --ps-severity-error: #d93025;
   --ps-success-text: #146c2e;
   /*
    * These pair a fixed background with fixed text (the Logs page's "Fatal" tag,
@@ -195,6 +202,9 @@
     --ps-warning: #fdd663;
     --ps-error: #f28b82;
     --ps-warning-text: #fdd663;
+    --ps-severity-info: #bdb7b1;
+    --ps-severity-warning: #fdd663;
+    --ps-severity-error: #f28b82;
     --ps-success-text: #81c995;
 
     /* Planes, darkest first, each a visible step above the one before:
@@ -551,7 +561,9 @@ table.reads-across {
  * same colours, same shape, wherever a level appears. */
 .level-badge {
   display: inline-block;
-  padding: 1px var(--ps-space-sm);
+  padding: 0 var(--ps-space-sm);
+  /* Transparent, so forced colours draw the badge's edge. */
+  border: 1px solid transparent;
   border-radius: var(--ps-border-radius);
   font-size: var(--ps-font-size-xs);
   font-weight: 700;
@@ -645,7 +657,7 @@ p.note {
   max-width: var(--ps-card-max);
   padding: var(--ps-space-sm) var(--ps-space-md);
   border: 1px solid var(--ps-border);
-  border-inline-start: 3px solid var(--ps-primary);
+  border-inline-start: var(--ps-severity-rule-width) solid var(--ps-severity-info);
   border-radius: var(--ps-border-radius);
   background: var(--ps-bg-secondary);
   color: var(--ps-text);
@@ -658,15 +670,15 @@ p.note {
 }
 
 .notice-info {
-  border-inline-start-color: var(--ps-primary);
+  border-inline-start-color: var(--ps-severity-info);
 }
 
 .notice-warning {
-  border-inline-start-color: var(--ps-warning-text);
+  border-inline-start-color: var(--ps-severity-warning);
 }
 
 .notice-error {
-  border-inline-start-color: var(--ps-error);
+  border-inline-start-color: var(--ps-severity-error);
 }
 
 .notice-ok {
@@ -915,7 +927,7 @@ p.note {
   margin: 0 0 var(--ps-space-md);
   padding: var(--ps-space-sm) var(--ps-space-md);
   border: 1px solid var(--ps-border);
-  border-inline-start: 3px solid var(--ps-text-secondary);
+  border-inline-start: var(--ps-severity-rule-width) solid var(--ps-severity-info);
   border-radius: var(--ps-border-radius);
   background: var(--ps-bg-secondary);
   color: var(--ps-text);
@@ -934,15 +946,15 @@ p.note {
 }
 
 .health-strip-info {
-  border-inline-start-color: var(--ps-primary);
+  border-inline-start-color: var(--ps-severity-info);
 }
 
 .health-strip-warning {
-  border-inline-start-color: var(--ps-warning-text);
+  border-inline-start-color: var(--ps-severity-warning);
 }
 
 .health-strip-error {
-  border-inline-start-color: var(--ps-error);
+  border-inline-start-color: var(--ps-severity-error);
 }
 
 /* Facts side by side, each a label over its value; they wrap. Add .card
