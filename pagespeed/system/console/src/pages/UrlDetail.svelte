@@ -63,7 +63,12 @@
     COUNTERS_NOTE,
     cacheHolds,
     checkCommand,
+    clientSentence,
     counterReasons,
+    LOOKUP_AGENTS,
+    lookupUserAgent,
+    NOT_READABLE,
+    REWRITTEN_ONLY,
     isPageUrl,
     pageCheckLinks,
     pageFixSnippets,
@@ -80,7 +85,7 @@
     wholeServerLine,
   } from "$lib/utils/url-inspect";
   import type { CacheEntryResponse } from "$lib/api/types";
-  import type { RecordAccess } from "$lib/utils/url-inspect";
+  import type { LookupAs, RecordAccess } from "$lib/utils/url-inspect";
   import { reasonHref } from "$lib/utils/not-optimized";
   import CopyButton from "$lib/CopyButton.svelte";
   import SnippetBlock from "$lib/SnippetBlock.svelte";
@@ -174,6 +179,16 @@
     }
     return poll.refresh();
   }
+  // "Look up as": the client the module's lookup asks as. A change asks again at once.
+  let lookAs = $state<LookupAs>("desktop");
+  let customAgent = $state("");
+  let askedAgent: string | undefined = lookupUserAgent("desktop", "");
+  function lookUpAs() {
+    askedAgent = lookupUserAgent(lookAs, customAgent);
+    lastLookup = undefined;
+    finalLookup = undefined;
+    return poll.refresh();
+  }
   let lastLookup: PromiseSettledResult<CacheEntryResponse> | undefined;
   let finalLookup: PromiseSettledResult<CacheEntryResponse> | undefined;
 
@@ -190,7 +205,7 @@
         api.daemonHealth(),
         refusal !== null ? Promise.reject(refusal) : api.daemonCacheAlternates(key),
         refusal !== null ? Promise.reject(refusal) : api.daemonCooldowns(),
-        finalLookup === undefined ? api.getCacheEntry(shown) : null,
+        finalLookup === undefined ? api.getCacheEntry(shown, askedAgent) : null,
         // The module's counters, for what this server's counters say (shared with the findings' reads).
         api.getStats(),
       ] as const).then((results) => {
@@ -434,6 +449,20 @@
                 {#if row.wholeServer && globalHref !== null}<a href={globalHref}>{row.state}</a>{:else}<strong
                   >{row.state}</strong
                 >{/if}{row.text ? ` ${row.text}` : ""}
+                {#if row.id === "rewrite-result" && row.state !== REWRITTEN_ONLY && row.state !== NOT_READABLE}
+                  <form class="look-as control-group" data-testid="url-look-as" onsubmit={(e) => { e.preventDefault(); void lookUpAs(); }}>
+                    <label class="field-label" for="url-look-as">Look up as</label>
+                    <select id="url-look-as" class="field" bind:value={lookAs} onchange={() => { if (lookAs !== "custom") void lookUpAs(); }}>
+                      <option value="desktop">{LOOKUP_AGENTS.desktop.label}</option>
+                      <option value="phone">{LOOKUP_AGENTS.phone.label}</option>
+                      <option value="custom">Custom User-Agent</option>
+                    </select>
+                    {#if lookAs === "custom"}
+                      <input class="field" type="text" aria-label="Custom User-Agent" data-testid="url-look-as-custom" bind:value={customAgent} />
+                      <button class="btn btn-secondary" type="submit">Look up</button>
+                    {/if}
+                  </form>
+                {/if}
               </dd>
             </div>
           {/each}
@@ -596,6 +625,9 @@
       <p class="notice notice-warning cooldown-banner" data-testid="url-detail-cooldown">{cooldownText(cooldown)}</p>
     {/if}
 
+    {#if clientSentence(variantRows) !== null}
+      <p class="note client-gets" data-testid="url-client-gets">{clientSentence(variantRows)}</p>
+    {/if}
     <!-- A table that may scroll sideways is a named region that takes keyboard focus (WCAG 2.1.1). -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div class="table-frame variants-frame" role="region" aria-label="Variants" tabindex="0">
@@ -798,6 +830,12 @@
   }
   .holds dd {
     margin: 0;
+  }
+  .look-as {
+    margin: var(--ps-space-xs) 0;
+  }
+  .client-gets {
+    margin-top: var(--ps-space-md);
   }
   .internal {
     margin-top: var(--ps-space-sm);

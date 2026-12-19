@@ -513,6 +513,58 @@ export function checkCommand(url: string): string {
 export const CHECK_READ =
   "Read Cache-Control in the answer: a private, no-store, no-transform or already expired response is left as it is.";
 
+// ── What a client gets ───────────────────────────────────────────────
+
+/**
+ * "Browsers that accept AVIF get 21 KB; WebP 30 KB; others the original
+ * 44 KB." By accepted format, from the variants the table shows: never by
+ * browser name, which the table does not know. The most-served variant
+ * stands for its format. Null without a modern image variant.
+ */
+export function clientSentence(rows: readonly VariantRow[]): string | null {
+  const variants = rows.filter((r) => !r.isSentinel && r.size !== null);
+  const best = (format: string): VariantRow | null =>
+    variants
+      .filter((r) => r.format === format)
+      .reduce<VariantRow | null>((a, r) => (a === null || r.hits > a.hits || (r.hits === a.hits && r.size! < a.size!) ? r : a), null);
+  const parts = (
+    [
+      ["avif", "AVIF"],
+      ["webp", "WebP"],
+    ] as const
+  ).flatMap(([format, name]) => {
+    const row = best(format);
+    return row === null ? [] : [{ name, size: formatBytes(row.size!) }];
+  });
+  if (parts.length === 0) return null;
+  const original = best("original")?.size ?? variants.find((r) => r.originalSize !== null)?.originalSize ?? null;
+  const tail = original === null ? "" : `; others the original ${formatBytes(original)}`;
+  const [first, ...rest] = parts;
+  return `Browsers that accept ${first.name} get ${first.size}${rest.map((p) => `; ${p.name} ${p.size}`).join("")}${tail}.`;
+}
+
+/** The clients the module's lookup can ask as: their User-Agent, sent as `user_agent`. */
+export const LOOKUP_AGENTS = {
+  desktop: {
+    label: "Desktop",
+    userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  },
+  phone: {
+    label: "Phone",
+    userAgent:
+      "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+  },
+} as const;
+
+export type LookupAs = keyof typeof LOOKUP_AGENTS | "custom";
+
+/** The User-Agent a lookup is sent with; a blank custom one sends none. */
+export function lookupUserAgent(as: LookupAs, custom: string): string | undefined {
+  if (as !== "custom") return LOOKUP_AGENTS[as].userAgent;
+  const ua = custom.trim();
+  return ua === "" ? undefined : ua;
+}
+
 // ── A page that looks wrong ──────────────────────────────────────────
 
 /**

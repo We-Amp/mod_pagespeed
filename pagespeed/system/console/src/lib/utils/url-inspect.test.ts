@@ -10,7 +10,9 @@ import {
   CHECK_READ,
   cacheHolds,
   checkCommand,
+  clientSentence,
   counterReasons,
+  lookupUserAgent,
   cooldownFor,
   isPageUrl,
   pageCheckLinks,
@@ -555,6 +557,31 @@ describe("what this server's counters say", () => {
     expect(checkCommand("https://www.example.test/it's.png")).toBe("curl -sI 'https://www.example.test/it'\\''s.png'");
     expect(checkCommand("http://[2001:db8::1]/a.png")).toBe("curl -gsI 'http://[2001:db8::1]/a.png'");
     expect(CHECK_READ).toMatch(/Cache-Control/);
+  });
+});
+
+describe("what a client gets", () => {
+  const rows = (alternates: Record<string, unknown>[]) => toVariantRows({ alternates });
+  const v = (over: Record<string, unknown>) => ({ is_sentinel: false, content_type: "image", hit_count: 1, ...over });
+  it("says by accepted format what a client gets, the most-served variant for its format", () => {
+    const hero = rows([
+      v({ format: "original", size: 45056 }),
+      v({ format: "webp", size: 30720, hit_count: 9 }),
+      v({ format: "webp", size: 20000, hit_count: 1 }),
+      v({ format: "avif", size: 21504 }),
+    ]);
+    expect(clientSentence(hero)).toBe("Browsers that accept AVIF get 21.0 KB; WebP 30.0 KB; others the original 44.0 KB.");
+    expect(clientSentence(rows([v({ format: "webp", size: 30720, original_size: 45056 })]))).toBe(
+      "Browsers that accept WebP get 30.0 KB; others the original 44.0 KB.",
+    );
+    expect(clientSentence(rows([v({ format: "original", size: 1 })]))).toBeNull();
+    expect(clientSentence([])).toBeNull();
+  });
+  it("asks as the chosen client; a blank custom User-Agent sends none", () => {
+    expect(lookupUserAgent("desktop", "")).toMatch(/Windows NT/);
+    expect(lookupUserAgent("phone", "")).toMatch(/Mobile/);
+    expect(lookupUserAgent("custom", "  ExampleBot/1.0 ")).toBe("ExampleBot/1.0");
+    expect(lookupUserAgent("custom", " ")).toBeUndefined();
   });
 });
 

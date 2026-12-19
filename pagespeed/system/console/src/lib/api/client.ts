@@ -301,10 +301,10 @@ export class AdminApiClient {
     return this.get<CacheStructureResponse>("/cache");
   }
 
-  async getCacheEntry(url: string): Promise<CacheEntryResponse> {
-    return this.get<CacheEntryResponse>(
-      `/cache?url=${encodeURIComponent(url)}`,
-    );
+  /** The module's cache lookup for a URL; `userAgent` asks as that client would. */
+  async getCacheEntry(url: string, userAgent?: string): Promise<CacheEntryResponse> {
+    const ua = userAgent ? `&user_agent=${encodeURIComponent(userAgent)}` : "";
+    return this.get<CacheEntryResponse>(`/cache?url=${encodeURIComponent(url)}${ua}`);
   }
 
   async getPhysicalCaches(): Promise<PhysicalCachesResponse> {

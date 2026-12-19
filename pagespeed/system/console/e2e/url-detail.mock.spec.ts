@@ -615,7 +615,7 @@ test("the module's refusals are said in words: another host's URL, a lookup that
   await openConsole(page, "pagespeed_admin", REWRITTEN_HASH);
   await page.reload();
   await ready(page);
-  await expect(page.getByTestId("url-holds-rewrite-result")).toHaveText("Rewrite result No answer. The module did not answer the lookup.");
+  await expect(page.getByTestId("url-holds-rewrite-result")).toContainText("No answer. The module did not answer the lookup.");
   await expect(page.locator("main")).not.toContainText(/HTTP [45]\d\d|NaN|undefined/);
 });
 
@@ -761,6 +761,37 @@ test("a page: the verdict first, then help for a page that looks wrong in place 
   await openConsole(page, "pagespeed_global_admin", CSS_HASH);
   await ready(page);
   await expect(page.getByTestId("url-page-help")).toHaveCount(0);
+});
+
+test("what a client gets: one sentence by accepted format, and the lookup asks as the chosen client", async ({ page }) => {
+  const agents: Array<string | null> = [];
+  await mockAdmin(page, "pagespeed_global_admin", {
+    ...globalDetail(F.ALTERNATES_HERO),
+    cache: (_n, request) => {
+      if (!request.url.searchParams.has("url")) return F.CACHE_STRUCTURE;
+      agents.push(request.url.searchParams.get("user_agent"));
+      return F.LOOKUP_OPTIMIZED;
+    },
+  });
+  await openConsole(page, "pagespeed_global_admin", DETAIL_HASH);
+  await ready(page);
+  await expect(page.getByTestId("url-client-gets")).toHaveText(
+    "Browsers that accept AVIF get 27.5 KB; WebP 30.3 KB; others the original 44.2 KB.",
+  );
+  // An original URL: the module's rows do not apply, so there is nothing to look up as.
+  await expect(page.getByTestId("url-look-as")).toHaveCount(0);
+
+  await openConsole(page, "pagespeed_global_admin", REWRITTEN_HASH);
+  await ready(page);
+  const select = page.getByLabel("Look up as");
+  await expect(select).toHaveValue("desktop");
+  await expect.poll(() => agents.at(-1)).toMatch(/Windows NT/);
+  await select.selectOption("phone");
+  await expect.poll(() => agents.at(-1)).toMatch(/Mobile/);
+  await select.selectOption("custom");
+  await page.getByTestId("url-look-as-custom").fill("ExampleBot/1.0");
+  await page.getByRole("button", { name: "Look up", exact: true }).click();
+  await expect.poll(() => agents.at(-1)).toBe("ExampleBot/1.0");
 });
 
 test("the answer comes first, in one plain line, before the evidence", async ({ page }) => {
