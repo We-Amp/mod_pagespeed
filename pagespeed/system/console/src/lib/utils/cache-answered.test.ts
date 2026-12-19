@@ -73,6 +73,19 @@ describe("What the cache answered: the HTML cache row", () => {
     expect(htmlCacheAnswered({ daemon_html_served_html: 50, daemon_html_agent_class_c4: 40 }).percent).toBe(100);
   });
 
+  it("more pages served than answered is flagged, and the row then says the pages served alone, never 100%", () => {
+    const over = { daemon_html_served_html: 50, daemon_html_agent_class_c4: 40 };
+    expect(htmlCacheAnswered(over).overBase).toBe(true);
+    expect(htmlCacheAnswered({ daemon_html_served_html: 40, daemon_html_agent_class_c4: 40 }).overBase).toBe(false);
+    expect(htmlCacheAnswered({ daemon_html_served_html: 50 }).overBase).toBe(false);
+    expect(htmlRow(serving({ vars: over }))).toEqual({ kind: "count", text: "50 pages served from the cache" });
+    // Under the rate threshold too: no "50 of 12".
+    expect(htmlRow(serving({ vars: { daemon_html_served_html: 50, daemon_html_agent_class_c4: 12 } }))).toEqual({
+      kind: "count",
+      text: "50 pages served from the cache",
+    });
+  });
+
   it("the state table: each state's text takes the place of the figure", () => {
     expect(htmlRow(serving({ optimizer: "none" }))).toEqual({ kind: "absent" });
     expect(htmlRow(serving({ optimizer: "not-usable" }))).toMatchObject({ text: "Needs the optimizer, which is not connected." });

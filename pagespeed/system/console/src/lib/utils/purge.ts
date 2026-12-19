@@ -78,6 +78,8 @@ const FRESHNESS =
 
 export const PURGE_TEXT = {
   reachTitle: "What a purge clears",
+  /** Until the page knows whether purging is on, and whether an optimizer is configured. */
+  checking: "Checking whether purging is on…",
   always: "Purging a URL clears its rewritten copy and rewrite results.",
   whereServing:
     "Where the HTML cache is set to serve (DaemonHtmlCache serve-variants or serve-cached-html) and the optimizer is " +
@@ -160,10 +162,22 @@ export function purgeResult(text: string, atMs: number, reply: PurgeResponse, no
   const t = text.trim();
   const reason = reply.error ?? reply.message ?? "";
   const failed = (): PurgeResult => ({ text: `Could not purge.${reason ? ` ${reason}` : ""}`, ok: false });
-  const at = formatClock(atMs);
+  // The optimizer's part failed: its reason, without the module's closing stop.
+  const notCleared = (what: string) => `${what}: could not be cleared${reason ? `: ${reason.replace(/\.+$/, "")}` : ""}.`;
+  const at = formatClock(atMs, false);
   if (purgesEntireCache(t)) {
+    const typed = t === "*" ? "" : ` ("${t}" ends in *)`;
+    // The rewrite cache was cleared, the stored pages were not: say both, as a failure.
+    if (reply.rewrite === "cleared" && reply.optimizer_cache === "failed") {
+      return {
+        text:
+          `Entire cache purged only in part at ${at}${typed}. Rewrite cache: cleared. ${notCleared("Stored pages")} ` +
+          "Optimized files: not cleared; replaced when their freshness time runs out.",
+        ok: false,
+      };
+    }
     if (!reply.success || reply.error) return failed();
-    const opened = t === "*" ? `Entire cache purged at ${at}.` : `Entire cache purged at ${at} ("${t}" ends in *).`;
+    const opened = `Entire cache purged at ${at}${typed}.`;
     return {
       text: noOptimizer
         ? `${opened} Rewrite cache: cleared.`
@@ -175,17 +189,16 @@ export function purgeResult(text: string, atMs: number, reply: PurgeResponse, no
   if (reply.rewrite !== "cleared") return failed();
   if (reply.cache_path === "other") {
     // No claim that nothing was cleared: the same name can be an alias on this path.
-    return { text: `${t}: its host is on another cache path of this server. Purge it from that host's console.`, ok: true };
+    const where = `${t}: its host is on another cache path of this server. Purge it from that host's console.`;
+    if (!noOptimizer && reply.optimizer_cache === "failed") {
+      return { text: `${where} ${notCleared("Stored page and optimized files")}`, ok: false };
+    }
+    return { text: where, ok: true };
   }
   const first = `urged ${t} at ${at}. Rewritten copy and rewrite results: cleared.`;
   const opened = reply.cache_path === "unknown" ? `For hosts on this console's cache path: p${first}` : `P${first}`;
   if (noOptimizer) return { text: opened, ok: true };
   const optimizer = reply.optimizer_cache ?? "not_cleared";
-  if (optimizer === "failed") {
-    return {
-      text: `${opened} Stored page and optimized files: could not be cleared${reason ? `: ${reason.replace(/\.+$/, "")}` : ""}.`,
-      ok: false,
-    };
-  }
+  if (optimizer === "failed") return { text: `${opened} ${notCleared("Stored page and optimized files")}`, ok: false };
   return { text: `${opened} Stored page and optimized files: ${OPTIMIZER_WORDS[optimizer]}.`, ok: true };
 }

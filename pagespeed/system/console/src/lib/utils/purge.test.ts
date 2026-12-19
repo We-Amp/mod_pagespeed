@@ -68,7 +68,7 @@ describe("purge result", () => {
   const at = new Date(2026, 11, 15, 14, 2, 10).getTime();
   const url = "https://site-a.test/a.css";
   const reply = (fields: Record<string, unknown>) => ({ success: true, message: "Purge successful", rewrite: "cleared", ...fields }) as never;
-  const opened = `Purged ${url} at 14:02:10. Rewritten copy and rewrite results: cleared.`;
+  const opened = `Purged ${url} at 14:02. Rewritten copy and rewrite results: cleared.`;
 
   it("a URL on this cache path: both parts, each from the answer", () => {
     expect(purgeResult(url, at, reply({ optimizer_cache: "cleared", cache_path: "this" }), false)).toEqual({
@@ -88,7 +88,7 @@ describe("purge result", () => {
 
   it("a host the configuration does not spell out: the line is opened for this cache path", () => {
     expect(purgeResult(url, at, reply({ optimizer_cache: "not_cleared", cache_path: "unknown" }), false).text).toBe(
-      `For hosts on this console's cache path: purged ${url} at 14:02:10. Rewritten copy and rewrite results: cleared. ` +
+      `For hosts on this console's cache path: purged ${url} at 14:02. Rewritten copy and rewrite results: cleared. ` +
         "Stored page and optimized files: not cleared; replaced when their freshness time runs out.",
     );
   });
@@ -97,6 +97,32 @@ describe("purge result", () => {
     const r = purgeResult(url, at, reply({ optimizer_cache: "not_cleared", cache_path: "other" }), false);
     expect(r.text).toBe(`${url}: its host is on another cache path of this server. Purge it from that host's console.`);
     expect(r.text).not.toMatch(/cleared|nothing|\d\d:\d\d/);
+  });
+
+  it("another cache path whose optimizer's part failed keeps the failure", () => {
+    const r = purgeResult(
+      url,
+      at,
+      { success: false, error: "The optimizer did not answer.", rewrite: "cleared", optimizer_cache: "failed", cache_path: "other" },
+      false,
+    );
+    expect(r).toEqual({
+      text:
+        `${url}: its host is on another cache path of this server. Purge it from that host's console. ` +
+        "Stored page and optimized files: could not be cleared: The optimizer did not answer.",
+      ok: false,
+    });
+  });
+
+  it("an entire-cache purge that cleared the rewrite cache but not the stored pages says both", () => {
+    const half = { success: false, error: "The optimizer did not answer.", rewrite: "cleared", optimizer_cache: "failed", cache_path: "unknown" } as const;
+    expect(purgeResult("*", at, half, false)).toEqual({
+      text:
+        "Entire cache purged only in part at 14:02. Rewrite cache: cleared. Stored pages: could not be cleared: The " +
+        "optimizer did not answer. Optimized files: not cleared; replaced when their freshness time runs out.",
+      ok: false,
+    });
+    expect(purgeResult("https://x/*", at, half, false).text).toMatch(/^Entire cache purged only in part at 14:02 \("https:\/\/x\/\*" ends in \*\)\. Rewrite cache: cleared\. /);
   });
 
   it("the optimizer's cache could not be cleared: its reason, as a failure", () => {
@@ -115,12 +141,12 @@ describe("purge result", () => {
   it("the entire cache: never the cache path, which a * purge answers as unknown", () => {
     const all = reply({ optimizer_cache: "not_cleared", cache_path: "unknown" });
     expect(purgeResult("*", at, all, false).text).toBe(
-      "Entire cache purged at 14:02:10. Rewrite cache and stored pages: cleared. Optimized files: not cleared; " +
+      "Entire cache purged at 14:02. Rewrite cache and stored pages: cleared. Optimized files: not cleared; " +
         "replaced when their freshness time runs out.",
     );
     // A typed URL ending in * purged everything, as the confirmation said.
-    expect(purgeResult(" https://x/* ", at, all, false).text).toMatch(/^Entire cache purged at 14:02:10 \("https:\/\/x\/\*" ends in \*\)\. /);
-    expect(purgeResult("*", at, all, true).text).toBe("Entire cache purged at 14:02:10. Rewrite cache: cleared.");
+    expect(purgeResult(" https://x/* ", at, all, false).text).toMatch(/^Entire cache purged at 14:02 \("https:\/\/x\/\*" ends in \*\)\. /);
+    expect(purgeResult("*", at, all, true).text).toBe("Entire cache purged at 14:02. Rewrite cache: cleared.");
   });
 
   it("a refused purge says so with the module's reason", () => {

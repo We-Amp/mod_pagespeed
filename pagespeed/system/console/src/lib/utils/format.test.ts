@@ -281,6 +281,7 @@ describe("formatClock", () => {
   it("is the local wall-clock time, HH:MM:SS", () => {
     expect(formatClock(new Date(2026, 9, 2, 10, 25, 51).getTime())).toBe("10:25:51");
     expect(formatClock(new Date(2026, 0, 1, 1, 2, 3).getTime())).toBe("01:02:03");
+    expect(formatClock(new Date(2026, 0, 1, 1, 2, 3).getTime(), false)).toBe("01:02");
   });
   it("is a dash when there is no time to show", () => {
     expect(formatClock(0)).toBe("—");

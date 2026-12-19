@@ -265,21 +265,25 @@ export function lookupView(vars: Record<string, unknown>, histograms: readonly H
   const diskAsked = diskHits + diskMisses;
   if (total === 0 || memMisses === 0 || diskAsked === 0) return null;
   if (Math.abs(memMisses - diskAsked) > 0.01 * memMisses) return null;
-  const pct = (n: number) => (100 * n) / total;
+  // The three answers' own sum: memory's misses and disk's lookups may differ by up to 1%.
+  const answered = memHits + diskHits + diskMisses;
+  const pct = (n: number) => (100 * n) / answered;
   const hist = (name: string) => histograms?.find((h) => h.name === name);
   const memTime = lookupTime(hist(LOOKUP_HISTOGRAMS[0]));
   const diskTime = lookupTime(hist(LOOKUP_HISTOGRAMS[1]));
-  const steps: LookupStep[] = [
-    { id: "memory", step: STORAGE_TEXT.memory, asked: total, lookups: memHits, share: formatShare(pct(memHits), 1), time: memTime.text, timeLinks: memTime.links },
-    { id: "disk", step: STORAGE_TEXT.disk, asked: memMisses, lookups: diskHits, share: formatShare(pct(diskHits), 1), time: diskTime.text, timeLinks: diskTime.links },
-    { id: "neither", step: STORAGE_TEXT.neither, asked: null, lookups: diskMisses, share: formatShare(pct(diskMisses), 1), time: "", timeLinks: false },
-  ];
-  // Per 1,000, rounded so the three add up to 1,000.
-  const raw = [memHits, diskHits, diskMisses].map((n) => (1000 * n) / (memHits + diskHits + diskMisses));
+  // Per 1,000, rounded so the three add up to 1,000; the shares are the same tenths of a percent, so they add up to 100%.
+  const raw = [memHits, diskHits, diskMisses].map((n) => (1000 * n) / answered);
   const per = raw.map(Math.floor);
   const order = raw.map((r, i) => [r - Math.floor(r), i] as const).sort((a, b) => b[0] - a[0]);
   const missing = 1000 - per.reduce((a, b) => a + b, 0);
   for (let k = 0; k < missing; k++) per[order[k][1]] += 1;
+  // A step with lookups that rounds to nothing says "under 0.1%", never 0.
+  const share = (n: number, i: number) => formatShare(per[i] === 0 && n > 0 ? pct(n) : per[i] / 10, 1);
+  const steps: LookupStep[] = [
+    { id: "memory", step: STORAGE_TEXT.memory, asked: total, lookups: memHits, share: share(memHits, 0), time: memTime.text, timeLinks: memTime.links },
+    { id: "disk", step: STORAGE_TEXT.disk, asked: memMisses, lookups: diskHits, share: share(diskHits, 1), time: diskTime.text, timeLinks: diskTime.links },
+    { id: "neither", step: STORAGE_TEXT.neither, asked: null, lookups: diskMisses, share: share(diskMisses, 2), time: "", timeLinks: false },
+  ];
   return {
     total,
     steps,

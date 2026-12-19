@@ -85,6 +85,8 @@
 
   // Whether purging is on: read once, from the cache listing (Storage reads it on every poll anyway).
   let purgeEnabledRead: boolean | undefined = undefined;
+  // The last read of it failed, and it is still not known.
+  let purgeStateError: unknown = null;
 
   interface Sample {
     view: CacheView;
@@ -128,6 +130,7 @@
     if (v === "storage") {
       const structure = await api.getCacheStructure();
       purgeEnabledRead = structure.purge_enabled;
+      purgeStateError = null;
       const [daemon, vars, histograms] = await Promise.all([
         readDaemon(),
         api.getStats().then((st) => st.variables as Record<string, unknown>, () => null),
@@ -153,7 +156,12 @@
     } else {
       const optimizer = await readOptimizer();
       if (v === "purge" && purgeEnabledRead === undefined) {
-        purgeEnabledRead = await api.getCacheStructure().then((c) => c.purge_enabled, () => undefined);
+        try {
+          purgeEnabledRead = (await api.getCacheStructure()).purge_enabled;
+          purgeStateError = null;
+        } catch (err) {
+          purgeStateError = err;
+        }
       }
       result = { view: v, optimizer, structure: null, daemon: null, vars: null, histograms: null };
     }
@@ -169,6 +177,13 @@
     void poll.data;
     return purgeEnabledRead;
   });
+  let purgeReadError = $derived.by(() => {
+    void poll.data;
+    return purgeEnabledRead === undefined ? purgeStateError : null;
+  });
+  // The Purge view draws its texts and controls only once both are known: whether purging is on, and whether an
+  // optimizer is configured (its wording differs).
+  let purgeKnown = $derived(purgeEnabled !== undefined && optimizer !== null);
 
   function selectView(id: CacheView) {
     if (id === view) return;
@@ -326,9 +341,12 @@
   >
     {#snippet toolbar()}
       {#if purgeEnabled !== undefined}
-        <span class="badge" class:badge-tint-ok={purgeEnabled} class:badge-tint-warning={!purgeEnabled}>
+        <span class="badge" class:badge-tint-ok={purgeEnabled} class:badge-tint-warning={!purgeEnabled} data-testid="purge-state">
           {purgeEnabled ? "Purging on" : "Purging off"}
         </span>
+      {:else}
+        <!-- Not known yet: the badge's place is kept, so the tabs do not move when it arrives. -->
+        <span class="badge purge-state-slot" aria-hidden="true">&nbsp;</span>
       {/if}
     {/snippet}
   </PageHeader>
@@ -383,8 +401,8 @@
                           {#if sentence}<span class="row-sentence">{sentence}</span>{/if}
                         </th>
                         {#if html.kind === "rate"}
-                          <td data-label={sum.columns[1]}><strong class="figure" data-testid="cache-pages-served">{html.percent}</strong><span class="row-note">{TERMS.pagesServedFromCache}</span></td>
-                          <td data-label={sum.columns[2]}>{html.base}{#if html.lookups}<span class="row-note"><a href="#/html-cache" data-testid="cache-html-hit-rate">{html.lookups}</a></span>{/if}</td>
+                          <td class="figure-cell"><strong class="figure" data-testid="cache-pages-served">{html.percent}</strong><span class="row-note figure-name">{TERMS.pagesServedFromCache}</span></td>
+                          <td class="base-cell">{html.base}{#if html.lookups}<span class="row-note"><a href="#/html-cache" data-testid="cache-html-hit-rate">{html.lookups}</a></span>{/if}</td>
                         {:else}
                           <td colspan="2" class="state-line" data-testid="cache-pages-served">{html.text}{#if html.kind === "text" && html.seeWhy}{" "}<a href="#/html-cache">{sum.seeWhy}</a>{/if}</td>
                         {/if}
@@ -399,8 +417,8 @@
                           {#if sentence}<span class="row-sentence">{sentence}</span>{/if}
                         </th>
                         {#if ipro.kind === "rate"}
-                          <td data-label={sum.columns[1]}><strong class="figure" data-testid="cache-files-served">{ipro.percent}</strong><span class="row-note">{TERMS.filesServedFromCache}</span></td>
-                          <td data-label={sum.columns[2]}>{ipro.base}<span class="row-note" data-testid="cache-files-split">{ipro.split}</span></td>
+                          <td class="figure-cell"><strong class="figure" data-testid="cache-files-served">{ipro.percent}</strong><span class="row-note figure-name">{TERMS.filesServedFromCache}</span></td>
+                          <td class="base-cell">{ipro.base}<span class="row-note" data-testid="cache-files-split">{ipro.split}</span></td>
                         {:else}
                           <td colspan="2" class="state-line" data-testid="cache-files-served">{ipro.text}</td>
                         {/if}
@@ -413,8 +431,8 @@
                   <tr data-feature="rewritten-files">
                     <th scope="row"><a href="#/caches?view=storage">{sum.filesName}</a></th>
                     {#if files.kind === "rate"}
-                      <td data-label={sum.columns[1]}><strong class="figure" data-testid="cache-files-fresh">{files.percent}</strong><span class="row-note">{sum.filesFigure}</span></td>
-                      <td data-label={sum.columns[2]}>{files.base}</td>
+                      <td class="figure-cell"><strong class="figure" data-testid="cache-files-fresh">{files.percent}</strong><span class="row-note figure-name">{sum.filesFigure}</span></td>
+                      <td class="base-cell">{files.base}</td>
                     {:else}
                       <td colspan="2" class="state-line" data-testid="cache-files-fresh">{files.text}</td>
                     {/if}
@@ -471,6 +489,13 @@
 
     {:else if view === "purge"}
       <div class="section" data-testid="cache-purge">
+        {#if !purgeKnown}
+          {#if purgeReadError}
+            <LoadError error={purgeReadError} noun="whether purging is on" onretry={() => poll.refresh()} />
+          {:else}
+            <p class="loading" data-testid="purge-checking">{PURGE_TEXT.checking}</p>
+          {/if}
+        {:else}
         {#if purgeEnabled === false}
           <div class="note purge-off" data-testid="purge-disabled-note">
             <p>Purging is off. Turn it on with <code>EnableCachePurge on</code>.</p>
@@ -485,7 +510,7 @@
           {/each}
         </section>
 
-        {#if purgeEnabled !== false}
+        {#if purgeEnabled === true}
           <section class="card" aria-labelledby="purge-url-heading">
             <h2 class="card-title" id="purge-url-heading">Purge a URL</h2>
             {#if !scope.isGlobal && scope.host}
@@ -583,6 +608,7 @@
             {/if}
           </section>
         {/if}
+        {/if}
       </div>
 
     {:else}
@@ -606,11 +632,11 @@
                   {#each storeRows as row, i (i)}
                     <tr data-store={row.id}>
                       <th scope="row">{row.store}{#if row.storeNote}<span class="row-note">{row.storeNote}</span>{/if}</th>
-                      <td data-label={STORAGE_TEXT.columns[1]}>{row.holds}</td>
-                      <td class="num" data-label={STORAGE_TEXT.columns[2]}>{row.size}</td>
-                      <td class="num" data-label={STORAGE_TEXT.columns[3]}>{row.entries}</td>
-                      <td data-label={STORAGE_TEXT.columns[4]} data-testid={row.id === "module" ? "cache-wraps" : undefined}>{row.overwrites}</td>
-                      <td data-label={STORAGE_TEXT.columns[5]}>{#each codeSegments(row.sizedBy) as seg, k (k)}{#if seg.code}<code>{seg.text}</code>{:else}{seg.text}{/if}{/each}</td>
+                      <td data-label={STORAGE_TEXT.columns[1]}><span class="cell-value">{row.holds}</span></td>
+                      <td class="num" data-label={STORAGE_TEXT.columns[2]}><span class="cell-value">{row.size}</span></td>
+                      <td class="num" data-label={STORAGE_TEXT.columns[3]}><span class="cell-value">{row.entries}</span></td>
+                      <td data-label={STORAGE_TEXT.columns[4]} data-testid={row.id === "module" ? "cache-wraps" : undefined}><span class="cell-value">{row.overwrites}</span></td>
+                      <td data-label={STORAGE_TEXT.columns[5]}><span class="cell-value">{#each codeSegments(row.sizedBy) as seg, k (k)}{#if seg.code}<code>{seg.text}</code>{:else}{seg.text}{/if}{/each}</span></td>
                     </tr>
                   {/each}
                 </tbody>
@@ -635,7 +661,7 @@
               testid="storage-lookups-bar"
             />
             <div class="table-frame">
-              <table class="data-inline card-table" id="lookups-table" data-testid="storage-lookups-table">
+              <table class="data-inline card-table lookups-table" id="lookups-table" data-testid="storage-lookups-table">
                 <caption class="visually-hidden">{STORAGE_TEXT.lookupsTitle}</caption>
                 <thead>
                   <tr>{#each STORAGE_TEXT.lookupColumns as c, i (c)}<th scope="col" class:num={i > 0 && i < 4}>{c}</th>{/each}</tr>
@@ -644,10 +670,10 @@
                   {#each lookups.steps as st (st.id)}
                     <tr data-step={st.id}>
                       <th scope="row"><span class="split-swatch {LOOKUP_PART[st.id]}" aria-hidden="true"></span>{st.step}</th>
-                      <td class="num" data-label={STORAGE_TEXT.lookupColumns[1]}>{#if st.asked !== null}{formatCount(st.asked)}{#if st.id === "disk"}<span class="row-note">{STORAGE_TEXT.diskAsked}</span>{/if}{/if}</td>
-                      <td class="num" data-label={STORAGE_TEXT.lookupColumns[2]}>{formatCount(st.lookups)}</td>
-                      <td class="num" data-label={STORAGE_TEXT.lookupColumns[3]}>{st.share}</td>
-                      <td data-label={STORAGE_TEXT.lookupColumns[4]}>{#if st.timeLinks}<a href="#/histograms">{st.time}</a>{:else}{st.time}{/if}</td>
+                      <td class="num" data-label={STORAGE_TEXT.lookupColumns[1]}><span class="cell-value">{#if st.asked !== null}{formatCount(st.asked)}{#if st.id === "disk"}<span class="row-note">{STORAGE_TEXT.diskAsked}</span>{/if}{/if}</span></td>
+                      <td class="num" data-label={STORAGE_TEXT.lookupColumns[2]}><span class="cell-value">{formatCount(st.lookups)}</span></td>
+                      <td class="num" data-label={STORAGE_TEXT.lookupColumns[3]}><span class="cell-value">{st.share}</span></td>
+                      <td data-label={STORAGE_TEXT.lookupColumns[4]}><span class="cell-value">{#if st.timeLinks}<a href="#/histograms">{st.time}</a>{:else}{st.time}{/if}</span></td>
                     </tr>
                   {/each}
                 </tbody>
@@ -875,6 +901,11 @@
     max-width: 28rem;
   }
 
+  /* Kept in the header while whether purging is on is not known: the same height, nothing to see or hear. */
+  .purge-state-slot {
+    visibility: hidden;
+  }
+
   .answered-table .group-head th {
     font-size: var(--ps-font-size-xs);
     font-weight: 600;
@@ -922,6 +953,42 @@
 
     .answered-table td .row-note {
       flex-basis: 100%;
+    }
+
+    /* A card prints the figure's own name beside its value, never a column head. */
+    .answered-table td::before {
+      content: none;
+    }
+
+    .answered-table td.figure-cell .figure-name {
+      order: -1;
+      flex: 1 1 0;
+      min-width: 0;
+      font-size: var(--ps-font-size-sm);
+      color: var(--ps-text-secondary);
+    }
+
+    /* Storage and lookups: the card fits the screen. The store's name and its path stack, each value takes
+       the room beside its label and wraps inside it. */
+    .storage-table tbody th,
+    .storage-table td:nth-child(2) {
+      min-width: 0;
+    }
+
+    .storage-table td.num {
+      white-space: normal;
+    }
+
+    .storage-table tbody th,
+    .lookups-table tbody th {
+      display: block;
+    }
+
+    .storage-table .cell-value,
+    .lookups-table .cell-value {
+      min-width: 0;
+      text-align: right;
+      overflow-wrap: anywhere;
     }
 
     .row-sentence {

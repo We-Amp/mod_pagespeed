@@ -182,13 +182,14 @@ export function formatUnit(name: string): string | null {
   return null;
 }
 
-/** Local wall-clock time "10:25:51"; an em dash when there is no time. */
-export function formatClock(ms: number): string {
+/** Local wall-clock time "10:25:51" ("10:25" without seconds); an em dash when there is no time. */
+export function formatClock(ms: number, seconds = true): string {
   if (!Number.isFinite(ms) || ms <= 0) return "—";
   const d = new Date(ms);
   if (Number.isNaN(d.getTime())) return "—";
   const pad = (n: number) => n.toString().padStart(2, "0");
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return seconds ? `${hm}:${pad(d.getSeconds())}` : hm;
 }
 
 /**

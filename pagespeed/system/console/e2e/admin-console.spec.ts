@@ -25,12 +25,12 @@ test.describe("App shell", () => {
     await expect(page.getByTestId("console-scope")).not.toContainText("Whole server");
   });
 
-  test("sidebar has all 11 nav items", async ({ page }) => {
+  test("sidebar has all 12 nav items", async ({ page }) => {
     await page.goto(BASE);
     const items = page.locator(".nav-item");
-    await expect(items).toHaveCount(11);
+    await expect(items).toHaveCount(12);
     const labels = await items.allTextContents();
-    expect(labels).toEqual(["Overview", "Savings", "Cache", "Logs", "Statistics", "Histograms", "Configuration", "Rule packs", "Status", "Help and diagnostics", "About"]);
+    expect(labels).toEqual(["Overview", "Savings", "Graphs", "Cache", "Logs", "Statistics", "Histograms", "Configuration", "Rule packs", "Status", "Help and diagnostics", "About"]);
   });
 
   test("clicking nav items changes the hash", async ({ page }) => {
@@ -162,11 +162,16 @@ test.describe("Cache page", () => {
 
   test("Purge has URL input, or says how to turn purging on", async ({ page }) => {
     await navigateTo(page, "#/caches?view=purge");
+    // The form is drawn only once the page knows whether purging is on: read the settled badge first.
+    const badge = page.getByTestId("purge-state");
+    await expect(badge).toHaveText(/^Purging (on|off)$/, { timeout: 10000 });
     await expect(page.getByTestId("purge-reach")).toBeVisible({ timeout: 10000 });
     // Purging is off by default: the page then says how to turn it on.
-    const off = page.getByTestId("purge-disabled-note");
-    await expect(page.getByRole("button", { name: "Purge URL" }).or(off)).toBeVisible();
-    test.skip((await off.count()) > 0, "purging is not enabled on this server");
+    if ((await badge.textContent())?.trim() !== "Purging on") {
+      await expect(page.getByTestId("purge-disabled-note")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Purge URL" })).toHaveCount(0);
+      return;
+    }
     await expect(page.getByRole("button", { name: "Purge URL" })).toBeVisible();
   });
 });

@@ -132,6 +132,14 @@ describe("Storage: where rewrite cache lookups were answered", () => {
     );
   });
 
+  it("the shares add up to 100% when memory's misses and disk's lookups differ a little", () => {
+    // 1% apart: shares over the total would add up to 100.1%.
+    const v = lookupView({ shm_cache_hits: 900, shm_cache_misses: 100, file_cache_small_hits: 50, file_cache_small_misses: 51 }, null)!;
+    const shares = v.steps.map((s) => Number.parseFloat(s.share));
+    expect(shares.reduce((a, b) => a + b, 0)).toBeCloseTo(100, 6);
+    expect(v.parts.reduce((a, p) => a + p.percent, 0)).toBeCloseTo(100, 6);
+  });
+
   it("is drawn only when memory's misses are disk's lookups within 1%; zeros hide it", () => {
     expect(lookupView({ ...VARS, file_cache_small_misses: 73_689 + 700 }, null)).not.toBeNull();
     expect(lookupView({ ...VARS, file_cache_small_misses: 73_689 + 900 }, null)).toBeNull();

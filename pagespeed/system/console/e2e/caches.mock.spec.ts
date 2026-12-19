@@ -52,6 +52,49 @@ test.describe("Cache", () => {
     await expect(page.getByRole("button", { name: "Purge URL" })).toHaveCount(0);
   });
 
+  test("until purging is known to be on or off, Purge draws no form, and the tabs do not move when it is", async ({ page }) => {
+    // Purging off, the cache listing slow: no purge control is ever drawn.
+    await mockAdmin(page, "pagespeed_global_admin", { ...F.allReplies(), config: F.CONFIG_GLOBAL, cache: F.CACHE_STRUCTURE }, { delayMs: { cache: 1500 } });
+    await openConsole(page, "pagespeed_global_admin", "#/caches?view=purge");
+    const tabs = page.getByRole("tablist", { name: "Cache views" });
+    await expect(page.getByTestId("purge-checking")).toHaveText("Checking whether purging is on…");
+    const before = (await tabs.boundingBox())!.y;
+    await expect(page.getByRole("button", { name: "Purge URL" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Purge entire cache" })).toHaveCount(0);
+    await expect(page.getByTestId("purge-reach")).toHaveCount(0);
+    await expect(page.getByTestId("purge-state")).toHaveText("Purging off");
+    await expect(page.getByTestId("purge-disabled-note")).toBeVisible();
+    await expect(page.getByTestId("purge-checking")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Purge URL" })).toHaveCount(0);
+    expect((await tabs.boundingBox())!.y).toBe(before);
+  });
+
+  test("the purging badge's place is kept from the start: opening Purge does not move the tabs", async ({ page }) => {
+    await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), cache: F.CACHE_STRUCTURE_PURGE_ON });
+    await openConsole(page, "pagespeed_admin", "#/caches");
+    const tabs = page.getByRole("tablist", { name: "Cache views" });
+    await expect(page.getByTestId("cache-answered-table")).toBeVisible();
+    await expect(page.getByTestId("purge-state")).toHaveCount(0);
+    const before = (await tabs.boundingBox())!.y;
+    await page.getByRole("tab", { name: "Purge" }).click();
+    await expect(page.getByTestId("purge-state")).toHaveText("Purging on");
+    expect((await tabs.boundingBox())!.y).toBe(before);
+  });
+
+  test("with no optimizer, Purge waits for that answer too: never the with-optimizer wording first", async ({ page }) => {
+    await mockAdmin(
+      page,
+      "pagespeed_global_admin",
+      { ...F.allReplies(), config: F.CONFIG_GLOBAL, cache: F.CACHE_STRUCTURE_PURGE_ON, "v1/daemon/health": F.NOT_CONFIGURED },
+      { delayMs: { "v1/daemon/health": 1500 } },
+    );
+    await openConsole(page, "pagespeed_global_admin", "#/caches?view=purge&url=https%3A%2F%2Fexample.test%2Fa.css");
+    await expect(page.getByTestId("purge-checking")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Purge URL" })).toHaveCount(0);
+    await expect(page.getByTestId("purge-all-hint")).toHaveText("Clears the rewrite cache for every host that shares this console's cache path.");
+    await expect(page.getByTestId("cache-purge")).not.toContainText(/stored page|optimized files/i);
+  });
+
   test("Storage: layers are described in words; their icons are hidden from screen readers", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), cache: F.CACHE_STRUCTURE });
     await openConsole(page, "pagespeed_admin", "#/caches?view=storage");
@@ -161,7 +204,7 @@ test.describe("Cache: purge", () => {
     await page.getByLabel("URL to purge", { exact: true }).fill("https://example.test/*");
     await page.getByRole("button", { name: "Purge URL" }).click();
     await expect(page.getByTestId("purge-result")).toHaveText(
-      /^Entire cache purged at \d\d:\d\d:\d\d \("https:\/\/example\.test\/\*" ends in \*\)\. Rewrite cache and stored pages: cleared\. Optimized files: not cleared; replaced when their freshness time runs out\.$/,
+      /^Entire cache purged at \d\d:\d\d \("https:\/\/example\.test\/\*" ends in \*\)\. Rewrite cache and stored pages: cleared\. Optimized files: not cleared; replaced when their freshness time runs out\.$/,
     );
     expect(purged).toEqual(["https://example.test/*"]);
   });
@@ -206,7 +249,7 @@ test.describe("Cache: purge", () => {
     await page.getByLabel("URL to purge", { exact: true }).fill("https://example.test/a.css");
     await page.getByRole("button", { name: "Purge URL" }).click();
     await expect(page.getByTestId("purge-result")).toHaveText(
-      /^Purged https:\/\/example\.test\/a\.css at \d\d:\d\d:\d\d\. Rewritten copy and rewrite results: cleared\. Stored page and optimized files: cleared\.$/,
+      /^Purged https:\/\/example\.test\/a\.css at \d\d:\d\d\. Rewritten copy and rewrite results: cleared\. Stored page and optimized files: cleared\.$/,
     );
     await expect(page.getByTestId("purge-result")).toHaveAttribute("role", "status");
     await expect(page.getByTestId("purge-list-note")).toHaveText("A purged URL can stay in the console's URL list for a while after the purge.");
@@ -240,7 +283,7 @@ test.describe("Cache: purge", () => {
     await page.getByLabel("URL to purge", { exact: true }).fill("https://example.test/a.css");
     await page.getByRole("button", { name: "Purge URL" }).click();
     await expect(page.getByTestId("purge-result")).toHaveText(
-      /^Purged https:\/\/example\.test\/a\.css at \d\d:\d\d:\d\d\. Rewritten copy and rewrite results: cleared\.$/,
+      /^Purged https:\/\/example\.test\/a\.css at \d\d:\d\d\. Rewritten copy and rewrite results: cleared\.$/,
     );
     const text = (await view.textContent()) ?? "";
     expect(text).not.toMatch(/stored page|optimized files|the optimizer's cache file/i);
@@ -365,6 +408,45 @@ test.describe("Cache: storage", () => {
     expect(histogramReads).toEqual(["?names=shm_cache_hit_latency_us,file_cache_small_hit_latency_us"]);
   });
 
+  for (const width of [390, 320]) {
+    test(`on a ${width} px phone each store's card keeps every value inside its frame`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await openStorage(page);
+      for (const id of ["storage-table", "storage-lookups-table"]) {
+        const table = page.getByTestId(id);
+        await expect(table.locator("tbody tr").first()).toBeVisible();
+        const outside = await table.evaluate((t) => {
+          const frame = t.closest(".table-frame")!.getBoundingClientRect();
+          const bad: string[] = [];
+          for (const row of t.querySelectorAll("tbody tr")) {
+            for (const cell of row.querySelectorAll<HTMLElement>("th, td, .cell-value")) {
+              const r = cell.getBoundingClientRect();
+              const name = `${row.getAttribute("data-store") ?? row.getAttribute("data-step")} ${cell.getAttribute("data-label") ?? cell.className}`;
+              if (r.left < frame.left - 0.5 || r.right > frame.right + 0.5) bad.push(`${name}: ${r.left}-${r.right} outside ${frame.left}-${frame.right}`);
+              if (cell.scrollWidth > cell.clientWidth + 1) bad.push(`${name}: content ${cell.scrollWidth} wider than ${cell.clientWidth}`);
+            }
+          }
+          return bad;
+        });
+        expect(outside, id).toEqual([]);
+      }
+      // The store's name and its path stack: the path starts under the name, not beside it.
+      const head = page.getByTestId("storage-table").locator('tr[data-store="module"] th').first();
+      const name = await head.evaluate((th) => {
+        const range = document.createRange();
+        range.selectNodeContents(th.firstChild!);
+        return range.getBoundingClientRect().bottom;
+      });
+      const path = (await head.locator(".row-note").boundingBox())!;
+      expect(path.y).toBeGreaterThanOrEqual(name - 1);
+      // A lookup step's swatch sits beside its name.
+      const step = page.getByTestId("storage-lookups-table").locator('tr[data-step="memory"] th');
+      const swatch = (await step.locator(".split-swatch").boundingBox())!;
+      const stepBox = (await step.boundingBox())!;
+      expect(swatch.x - stepBox.x).toBeLessThan(24);
+    });
+  }
+
   test("a console public by configuration shows each cache path by its number, no path", async ({ page }) => {
     await openStorage(page, { config: config("Options\n  PublicAdminAccess (paa)   on\n") });
     await expect(page.getByTestId("storage-table").locator("tbody th").nth(1)).toHaveText("The module's cache file, cache path 1");
@@ -457,6 +539,29 @@ test.describe("Cache: summary", () => {
     expect(mapBox!.y).toBeGreaterThan(tableBox!.y + tableBox!.height);
     await expect(page.getByTestId("cache-answered-notes")).toContainText("Each row is counted in its own unit, so the rows do not add up to one rate.");
   });
+
+  for (const width of [390, 320]) {
+    test(`a ${width} px phone card prints each figure's name beside it, never the column heads`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 844 });
+      await openSummary(page);
+      const table = page.getByTestId("cache-answered-table");
+      const labels = await table.locator("tbody td").evaluateAll((cells) => cells.map((c) => getComputedStyle(c, "::before").content));
+      expect(labels.every((c) => c === "none" || c === "normal")).toBe(true);
+      for (const [id, figureName] of [
+        ["cache-pages-served", "Pages served from the cache"],
+        ["cache-files-served", "Files served from the cache"],
+        ["cache-files-fresh", "found fresh"],
+      ]) {
+        const cell = page.getByTestId(id).locator("xpath=..");
+        const nameBox = (await cell.locator(".figure-name").boundingBox())!;
+        const figureBox = (await page.getByTestId(id).boundingBox())!;
+        await expect(cell.locator(".figure-name")).toHaveText(figureName);
+        // Side by side, the name first: the figure starts beside the name, not under it.
+        expect(nameBox.x + nameBox.width).toBeLessThanOrEqual(figureBox.x + 0.5);
+        expect(figureBox.y).toBeLessThan(nameBox.y + nameBox.height);
+      }
+    });
+  }
 
   test("the HTML cache row is the way to the HTML cache page", async ({ page }) => {
     await openSummary(page);

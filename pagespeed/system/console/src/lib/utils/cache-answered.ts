@@ -9,7 +9,9 @@
  * Counting: `daemon_html_served_html` counts every stored page served, HEAD
  * answers included, and Markdown answers are counted apart; the base is the
  * agent-class counters (HTML 200 pages, once per request, Markdown answers
- * included, HEAD not). A rate is therefore clamped at 100%.
+ * included, HEAD not). A rate is therefore clamped at 100%, and when the
+ * pages served exceed the base (`overBase`) no rate is said at all: the
+ * figure is then the pages served alone.
  */
 
 import { formatClock, formatCount, formatShare } from "$lib/utils/format";
@@ -31,6 +33,8 @@ export interface HtmlCacheAnswered {
   base: number;
   /** 0 to 100, clamped; null with no base. */
   percent: number | null;
+  /** More pages were served from the cache than the base counts (HEAD answers): the rate would read as 100% of too few. */
+  overBase: boolean;
   /** The four lookup counters: stored page served over looked up; null when they are all zero. */
   lookups: { served: number; total: number; percent: number } | null;
 }
@@ -44,6 +48,7 @@ export function htmlCacheAnswered(vars: Record<string, unknown>): HtmlCacheAnswe
     served,
     base,
     percent: base > 0 ? Math.min(100, (100 * served) / base) : null,
+    overBase: base > 0 && served > base,
     lookups: lTotal > 0 ? { served: lServed, total: lTotal, percent: (100 * lServed) / lTotal } : null,
   };
 }
@@ -190,7 +195,8 @@ export function htmlRow(input: HtmlRowInput): HtmlRowState {
   if (a.base >= MIN_PAGES_FOR_RATE && a.served === 0) {
     return { kind: "text", text: SUMMARY_TEXT.htmlNotServing, muted: false, seeWhy: true };
   }
-  if (a.base === 0) return { kind: "count", text: `${formatCount(a.served)} pages served from the cache` };
+  // No base, or a base smaller than what was served: the pages served alone.
+  if (a.base === 0 || a.overBase) return { kind: "count", text: `${formatCount(a.served)} pages served from the cache` };
   if (a.base < MIN_PAGES_FOR_RATE) return { kind: "count", text: `${formatCount(a.served)} of ${formatCount(a.base)} HTML pages answered` };
   return {
     kind: "rate",

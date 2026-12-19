@@ -28,13 +28,13 @@ function tab(page: Page, label: string) {
   return page.getByRole("tab", { name: label, exact: true });
 }
 
-// The Purge view offers its form only where the server has purging enabled.
+// The Purge view offers its form only where the server has purging enabled. The badge says it once the page
+// knows; until then the view draws no form, so the answer is read from the settled badge, not from the form.
 async function purgeEnabled(page: Page): Promise<boolean> {
+  const badge = page.getByTestId("purge-state");
+  await expect(badge).toHaveText(/^Purging (on|off)$/, { timeout: 10000 });
   await expect(page.getByTestId("purge-reach")).toBeVisible({ timeout: 10000 });
-  await expect(page.getByRole("button", { name: "Purge URL" }).or(page.getByTestId("purge-disabled-note"))).toBeVisible({
-    timeout: 10000,
-  });
-  return (await page.getByTestId("purge-disabled-note").count()) === 0;
+  return (await badge.textContent())?.trim() === "Purging on";
 }
 
 /** The text of a panel, as words: never raw JSON or a stringified object. */
