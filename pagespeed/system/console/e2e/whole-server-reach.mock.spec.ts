@@ -69,6 +69,8 @@ test("Cache, Storage marks the Cyclone rows its Scope line says are per process"
     cache: { status: 200, body: { ...(F.CACHE_STRUCTURE.body as Record<string, unknown>), backend_stats: backend } },
   });
   await openConsole(page, "pagespeed_admin", "#/caches?view=storage");
+  // The raw counters are folded away under Storage; open them.
+  await page.getByTestId("cache-raw-counters").locator("summary").click();
   const grid = page.locator(".stats-grid");
   await expect(grid).toContainText("Reads served (RAM + disk) (this process)");
   await expect(grid).toContainText("RAM cache hits (this process)");

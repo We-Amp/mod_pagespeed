@@ -19,7 +19,10 @@
   import CacheMap from "$lib/CacheMap.svelte";
   import InspectUrlForm from "$lib/InspectUrlForm.svelte";
   import SnippetBlock from "$lib/SnippetBlock.svelte";
-  import type { CacheStructureResponse, PurgeSetResponse } from "$lib/api/types";
+  import type { CacheStructureResponse, DaemonStatsResponse, HistogramJson, PurgeSetResponse } from "$lib/api/types";
+  import SegmentedBar from "$lib/SegmentedBar.svelte";
+  import { codeSegments, formatCount } from "$lib/utils/format";
+  import { NO_OPTIMIZER_TEXT, inPlaceOn, LOOKUP_HISTOGRAMS, STORAGE_TEXT, lookupView, storageRows } from "$lib/utils/cache-storage";
   import { useConsole } from "$lib/api/context";
   import { router } from "$lib/router.svelte";
   import { replaceViewParams } from "$lib/utils/view-address";
@@ -77,6 +80,32 @@
     view: CacheView;
     optimizer: OptimizerState | null;
     structure: CacheStructureResponse | null;
+    /** Storage: the optimizer's own figures, the module's counters and the lookup-time histograms. */
+    daemon: DaemonStatsResponse | null;
+    vars: Record<string, unknown> | null;
+    histograms: HistogramJson[] | null;
+  }
+
+  // The lookup-time histograms are read once a minute, in one /histograms?names= read.
+  const HISTOGRAM_EVERY_MS = 60_000;
+  let histogramAt = 0;
+  let histogramsRead: HistogramJson[] | null = null;
+  async function readHistograms(): Promise<HistogramJson[] | null> {
+    if (Date.now() - histogramAt >= HISTOGRAM_EVERY_MS) {
+      histogramAt = Date.now();
+      histogramsRead = await api.getHistograms(LOOKUP_HISTOGRAMS).then((h) => h.histograms ?? [], () => histogramsRead);
+    }
+    return histogramsRead;
+  }
+
+  /** The optimizer's statistics, and from the same answer whether it is configured and answering. */
+  async function readDaemon(): Promise<{ optimizer: OptimizerState; daemon: DaemonStatsResponse | null }> {
+    try {
+      return { optimizer: "in-use", daemon: await api.daemonStats() };
+    } catch (err) {
+      const absence = optimizerAbsence(err instanceof Error ? err : null);
+      return { optimizer: absence === "not-configured" || absence === "module-unsupported" ? "none" : "not-usable", daemon: null };
+    }
   }
 
   let updatedAt = $state<number | null>(null);
@@ -86,13 +115,18 @@
     if (v === "storage") {
       const structure = await api.getCacheStructure();
       purgeEnabledRead = structure.purge_enabled;
-      result = { view: v, optimizer: null, structure };
+      const [daemon, vars, histograms] = await Promise.all([
+        readDaemon(),
+        api.getStats().then((st) => st.variables as Record<string, unknown>, () => null),
+        readHistograms(),
+      ]);
+      result = { view: v, optimizer: daemon.optimizer, structure, daemon: daemon.daemon, vars, histograms };
     } else {
       const optimizer = await readOptimizer();
       if (v === "purge" && purgeEnabledRead === undefined) {
         purgeEnabledRead = await api.getCacheStructure().then((c) => c.purge_enabled, () => undefined);
       }
-      result = { view: v, optimizer, structure: null };
+      result = { view: v, optimizer, structure: null, daemon: null, vars: null, histograms: null };
     }
     updatedAt = Date.now();
     return result;
@@ -184,6 +218,22 @@
   };
 
   // -- Storage --
+  let inPlace = $derived(inPlaceOn(scope.configText));
+  let storeRows = $derived(
+    structure === null
+      ? []
+      : storageRows({
+          optimizer: data?.daemon?.cache ? { entries: data.daemon.cache.entries ?? null, sizeBytes: data.daemon.cache.size_bytes ?? null } : null,
+          noOptimizer,
+          files: structure.cache_files ?? [],
+          backend: structure.backend_stats ? String(structure.backend_stats) : "",
+          configText: scope.configText,
+          publicByConfig: scope.publicByConfig,
+        }),
+  );
+  let anyWrapped = $derived((structure?.cache_files ?? []).some((f) => (f.write_buffer_wraps ?? 0) > 0));
+  let lookups = $derived(data?.vars ? lookupView(data.vars, data.histograms) : null);
+  const LOOKUP_PART: Record<string, string> = { memory: "part-1", disk: "part-2", neither: "part-4" };
   let caches = $derived(structure?.caches && structure.caches.length > 0 ? structure.caches : null);
   let backendStats = $derived(structure?.backend_stats ? String(structure.backend_stats) : "");
   let structureFallbackText = $derived.by(() => {
@@ -370,6 +420,78 @@
 
     {:else}
       <div class="section" data-testid="cache-storage">
+        {#if structure !== null}
+          <section class="card" aria-labelledby="storage-heading" data-testid="storage-where">
+            <div class="card-headline">
+              <h2 class="card-title" id="storage-heading">{STORAGE_TEXT.title}</h2>
+              <span class="window" data-testid="storage-scope">Whole server</span>
+            </div>
+            {#if noOptimizer}
+              <p class="note" data-testid="storage-no-optimizer">{NO_OPTIMIZER_TEXT.line}{inPlace ? ` ${NO_OPTIMIZER_TEXT.inPlace}` : ""}</p>
+            {/if}
+            <div class="table-frame">
+              <table class="data-inline card-table storage-table" data-testid="storage-table">
+                <caption class="visually-hidden">{STORAGE_TEXT.title}</caption>
+                <thead>
+                  <tr>{#each STORAGE_TEXT.columns as c, i (c)}<th scope="col" class:num={i === 2 || i === 3}>{c}</th>{/each}</tr>
+                </thead>
+                <tbody>
+                  {#each storeRows as row, i (i)}
+                    <tr data-store={row.id}>
+                      <th scope="row">{row.store}{#if row.storeNote}<span class="row-note">{row.storeNote}</span>{/if}</th>
+                      <td data-label={STORAGE_TEXT.columns[1]}>{row.holds}</td>
+                      <td class="num" data-label={STORAGE_TEXT.columns[2]}>{row.size}</td>
+                      <td class="num" data-label={STORAGE_TEXT.columns[3]}>{row.entries}</td>
+                      <td data-label={STORAGE_TEXT.columns[4]} data-testid={row.id === "module" ? "cache-wraps" : undefined}>{row.overwrites}</td>
+                      <td data-label={STORAGE_TEXT.columns[5]}>{#each codeSegments(row.sizedBy) as seg, k (k)}{#if seg.code}<code>{seg.text}</code>{:else}{seg.text}{/if}{/each}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
+            {#if anyWrapped}<p class="note" data-testid="storage-wrapped-note">{STORAGE_TEXT.wrappedNote}</p>{/if}
+            {#if !noOptimizer}
+              <p class="note">{STORAGE_TEXT.footOptimizer}</p>
+              <p class="note">{STORAGE_TEXT.footSized}</p>
+            {/if}
+          </section>
+        {/if}
+
+        {#if lookups !== null}
+          <section class="card" aria-labelledby="lookups-heading" data-testid="storage-lookups">
+            <h2 class="card-title" id="lookups-heading">{STORAGE_TEXT.lookupsTitle}</h2>
+            <p class="note">{STORAGE_TEXT.lookupsHead(lookups.total)}</p>
+            <SegmentedBar
+              parts={lookups.steps.map((st) => ({ key: st.id, label: st.step, count: st.lookups, cls: LOOKUP_PART[st.id] }))}
+              label={STORAGE_TEXT.lookupsTitle}
+              describedby="lookups-table"
+              testid="storage-lookups-bar"
+            />
+            <div class="table-frame">
+              <table class="data-inline card-table" id="lookups-table" data-testid="storage-lookups-table">
+                <caption class="visually-hidden">{STORAGE_TEXT.lookupsTitle}</caption>
+                <thead>
+                  <tr>{#each STORAGE_TEXT.lookupColumns as c, i (c)}<th scope="col" class:num={i > 0 && i < 4}>{c}</th>{/each}</tr>
+                </thead>
+                <tbody>
+                  {#each lookups.steps as st (st.id)}
+                    <tr data-step={st.id}>
+                      <th scope="row"><span class="split-swatch {LOOKUP_PART[st.id]}" aria-hidden="true"></span>{st.step}</th>
+                      <td class="num" data-label={STORAGE_TEXT.lookupColumns[1]}>{#if st.asked !== null}{formatCount(st.asked)}{#if st.id === "disk"}<span class="row-note">{STORAGE_TEXT.diskAsked}</span>{/if}{/if}</td>
+                      <td class="num" data-label={STORAGE_TEXT.lookupColumns[2]}>{formatCount(st.lookups)}</td>
+                      <td class="num" data-label={STORAGE_TEXT.lookupColumns[3]}>{st.share}</td>
+                      <td data-label={STORAGE_TEXT.lookupColumns[4]}>{#if st.timeLinks}<a href="#/histograms">{st.time}</a>{:else}{st.time}{/if}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
+            <p class="note">{STORAGE_TEXT.lookupsNote}</p>
+            <p class="note" data-testid="storage-per-thousand">{lookups.perThousand}</p>
+          </section>
+        {/if}
+
+        <h2 class="section-title">Structure</h2>
       <div class="section">
         {#if poll.loading}
           <p class="loading">Loading cache structure…</p>
@@ -455,10 +577,10 @@
 
           {#if backendStats}
             {@const stats = parseBackendStats(backendStats)}
-            <div class="card cache-card">
-              <div class="cache-header">
-                <h2 class="card-title cache-name">Backend statistics</h2>
-              </div>
+            <details class="card cache-card raw-counters" data-testid="cache-raw-counters">
+              <summary class="cache-header">
+                <h2 class="card-title cache-name">Raw counters</h2>
+              </summary>
               <div class="cache-body">
                 <p class="note stats-scope" data-testid="backend-stats-scope">Some of these counters are kept by each web-server process (here, the one that answered), so they can differ from Statistics.</p>
                 {#if stats.length > 0}
@@ -478,7 +600,7 @@
                   <pre class="cache-summary-raw">{backendStats}</pre>
                 {/if}
               </div>
-            </div>
+            </details>
           {/if}
         {:else if structureFallbackText}
           <div class="pre-wrapper">
@@ -527,6 +649,40 @@
   .form-input {
     font-family: var(--ps-font-mono);
     width: 100%;
+  }
+
+  .card-headline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--ps-space-sm);
+  }
+
+  .window {
+    font-size: var(--ps-font-size-xs);
+    color: var(--ps-text-secondary);
+  }
+
+  .row-note {
+    display: block;
+    font-size: var(--ps-font-size-xs);
+    font-weight: 400;
+    color: var(--ps-text-secondary);
+    overflow-wrap: anywhere;
+  }
+
+  .split-swatch {
+    display: inline-block;
+    width: 0.75em;
+    height: 0.75em;
+    margin-right: var(--ps-space-xs);
+    border-radius: 2px;
+    vertical-align: baseline;
+  }
+
+  .raw-counters > summary {
+    cursor: pointer;
   }
 
   .reach-line {

@@ -281,3 +281,110 @@ test.describe("Cache: purge", () => {
     await expect(page.getByTestId("purge-global")).toHaveText(/^Entire cache last purged:\s+never\.$/);
   });
 });
+
+test.describe("Cache: storage", () => {
+  const BACKEND = [
+    "",
+    "Shared memory metadata cache '/cache/site-a' statistics:",
+    "Entries used: 5453 (1.91%)",
+    "Blocks used: 39436 (15.06%)",
+    "",
+    "Cyclone cache '/var/cache/one' statistics:",
+    "Current entries: 65175",
+    "Write buffer wraps: 26",
+    "",
+    "Cyclone cache '/var/cache/two' statistics:",
+    "Current entries: 9604",
+    "Write buffer wraps: 0",
+  ].join("\n");
+  const CACHE = F.ok({
+    ...(F.CACHE_STRUCTURE.body as Record<string, unknown>),
+    backend_stats: BACKEND,
+    cache_files: [
+      { path: "/var/cache/one", configured_size_bytes: 1e9, reported_size_bytes: 554_000_000, write_buffer_wraps: 26 },
+      { path: "/var/cache/two", configured_size_bytes: 1e9, reported_size_bytes: 449_000_000, write_buffer_wraps: 0 },
+    ],
+  });
+  const STATS = F.ok({
+    variables: { shm_cache_hits: 835_011, shm_cache_misses: 78_235, file_cache_small_hits: 4_546, file_cache_small_misses: 73_689 },
+    maxlength: 4,
+  });
+  const HIST = (name: string, count: number, median: number, p90: number) => ({
+    name, count, avg: null, stddev: null, min: null, median, max: null, p90, p95: null, p99: null, buckets: [],
+  });
+  const HISTOGRAMS = F.ok({
+    histograms: [HIST("shm_cache_hit_latency_us", 836_000, 13.2, 57), HIST("file_cache_small_hit_latency_us", 4_546, 763, 30_400)],
+  });
+  const config = (text: string) => F.ok({ config: text, effective_config: text, scope: "global", host: "", per_host_statistics: true });
+
+  async function openStorage(page: Page, extra: Partial<Record<Leaf, Responder>> = {}) {
+    const histogramReads: string[] = [];
+    page.on("request", (r) => {
+      if (/\/histograms/.test(r.url())) histogramReads.push(new URL(r.url()).search);
+    });
+    await mockAdmin(page, "pagespeed_global_admin", {
+      ...F.allReplies(),
+      config: config(""),
+      cache: CACHE,
+      stats_json: STATS,
+      histograms: HISTOGRAMS,
+      "v1/daemon/stats": F.ok({ cache: { entries: 1379, size_bytes: 243_000_000 } }),
+      ...extra,
+    });
+    await openConsole(page, "pagespeed_global_admin", "#/caches?view=storage");
+    await expect(page.getByTestId("storage-table")).toBeVisible();
+    return { histogramReads };
+  }
+
+  test("where the cache is kept: one row per store, sizes as the files report them, overwrites as a state", async ({ page }) => {
+    const { histogramReads } = await openStorage(page);
+    const table = page.getByTestId("storage-table");
+    await expect(table.locator("thead th")).toHaveText(["Store", "Holds", "Size the cache file reports", "Entries", "Overwrites", "Sized by"]);
+    await expect(table.locator("tbody th")).toHaveText([
+      "The optimizer's cache file",
+      "The module's cache file, cache path 1/var/cache/one",
+      "The module's cache file, cache path 2/var/cache/two",
+      "Shared-memory metadata cachein front of the module's cache file",
+    ]);
+    await expect(page.getByTestId("cache-wraps")).toHaveText(["Has wrapped", "Not wrapped yet"]);
+    await expect(table.locator('tr[data-store="shm"] td').nth(1)).toHaveText("15% of blocks in use");
+    await expect(table.locator('tr[data-store="optimizer"] td').nth(3)).toHaveText("");
+    await expect(page.getByTestId("storage-wrapped-note")).toHaveText(
+      "The write position has wrapped: new entries are written over the oldest ones. That is normal for a busy server.",
+    );
+    await expect(page.getByTestId("storage-scope")).toHaveText("Whole server");
+    await expect(page.locator("main")).not.toContainText(/evict/i);
+    // Lookups: memory, then disk, then neither, with the lookup-time rule.
+    const lookups = page.getByTestId("storage-lookups-table");
+    await expect(lookups.locator("tbody tr")).toHaveCount(3);
+    await expect(lookups.locator('tr[data-step="memory"]')).toContainText("typically 13.2 µs");
+    await expect(lookups.locator('tr[data-step="disk"]').getByRole("link")).toHaveText("half within 763 µs, nine in ten within 30.4 ms");
+    await expect(page.getByTestId("storage-per-thousand")).toHaveText(/^Of every 1,000 lookups, 914 were answered by memory, 5 by disk and 81 by neither\./);
+    await expect(page.getByTestId("storage-lookups-bar")).toBeVisible();
+    // One histogram read, of the two lookup-time histograms only.
+    expect(histogramReads).toEqual(["?names=shm_cache_hit_latency_us,file_cache_small_hit_latency_us"]);
+  });
+
+  test("a console public by configuration shows each cache path by its number, no path", async ({ page }) => {
+    await openStorage(page, { config: config("Options\n  PublicAdminAccess (paa)   on\n") });
+    await expect(page.getByTestId("storage-table").locator("tbody th").nth(1)).toHaveText("The module's cache file, cache path 1");
+    await expect(page.getByTestId("storage-where")).not.toContainText("/var/cache/");
+  });
+
+  test("an external cache in the configuration gets its own row", async ({ page }) => {
+    await openStorage(page, { config: config("Options\n  MemcachedServers (ams)   cache-a.test:11211\n") });
+    const row = page.getByTestId("storage-table").locator('tr[data-store="external"]');
+    await expect(row.locator("th")).toHaveText("memcached");
+    await expect(row).toContainText("Outside this server. This console shows no size for it.");
+  });
+
+  test("no optimizer configured: no optimizer row and nothing about stored pages or optimized files", async ({ page }) => {
+    await openStorage(page, { "v1/daemon/stats": F.NOT_CONFIGURED, "v1/daemon/health": F.NOT_CONFIGURED });
+    await expect(page.getByTestId("storage-no-optimizer")).toHaveText(
+      "No optimizer is configured on this server, so the HTML cache and the optimizer's cache are not in use.",
+    );
+    await expect(page.getByTestId("storage-table").locator('tr[data-store="optimizer"]')).toHaveCount(0);
+    const text = (await page.getByTestId("cache-storage").textContent()) ?? "";
+    expect(text).not.toMatch(/stored page|optimized files|the optimizer's cache file/i);
+  });
+});

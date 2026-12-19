@@ -78,6 +78,13 @@ export interface CacheEntryResponse {
 export interface CacheStructureResponse {
   caches?: Array<{ name: string; summary: string }>;
   backend_stats?: string;
+  /** The module's cache files (one per cache path): what each reports, and its write-buffer wraps. */
+  cache_files?: Array<{
+    path: string;
+    configured_size_bytes?: number;
+    reported_size_bytes?: number;
+    write_buffer_wraps?: number;
+  }>;
   purge_enabled?: boolean;
   /** Legacy fallback: a single pre-formatted string */
   structure?: string;
