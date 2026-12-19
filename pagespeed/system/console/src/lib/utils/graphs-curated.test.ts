@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import type { DaemonStatsResponse } from "$lib/api/types";
 import type { GraphsView } from "./graphs-view";
+import { seriesSummary } from "./chart-summary";
 import {
   CURATED_CHARTS,
   CURATED_LOG_VARIABLES,
@@ -464,6 +465,34 @@ describe("each key graph's own samples, restarts and quiet intervals", () => {
     expect(fresh?.series).toEqual([null, 90, null, 90]);
     // 9 of 10 and 9 of 10, without the interval that holds the start (21 of 30).
     expect(fresh?.average).toBeCloseTo(90);
+  });
+
+  it("draws and counts one restart once a dense live tail follows the log", () => {
+    // 30 log samples a minute apart, then 30 minutes of live samples every 5 s.
+    const ts: number[] = [];
+    for (let i = 0; i < 30; i++) ts.push(i * 60);
+    for (let t = 29 * 60 + 5; t <= 59 * 60; t += 5) ts.push(t);
+    const raw = blank(ts.length);
+    // The web server restarts 45 s before the log sample at 660 s.
+    const start = 615;
+    raw.requests = ts.map((t) => (t < start ? 1000 + t : t - start));
+    raw.http_hits = ts.map((t) => (t < start ? 500 + t : Math.floor((t - start) / 2)));
+    raw.http_total = ts.map((t) => (t < start ? 1000 + t : t - start));
+    raw.fetch_failures = ts.map(() => 0);
+    const charts = curatedCharts(ts, raw, start).filter((c) => c.source === "module");
+    for (const chart of charts) {
+      expect(chart.markers, chart.id).toEqual([start]);
+      // One interval left out: the one ending at the sample after the start.
+      expect(chart.series[ts.indexOf(660)], chart.id).toBeNull();
+      if (chart.hasData) expect([chart.series[ts.indexOf(600)], chart.series[ts.indexOf(720)]], chart.id).not.toContain(null);
+    }
+    const requests = charts.find((c) => c.id === "requests");
+    const text = seriesSummary("Requests", [{ label: "Requests", data: requests?.series ?? [] }], String, {
+      restarts: requests?.markers,
+      spanSec: ts[ts.length - 1] - ts[0],
+      timeZone: "UTC",
+    });
+    expect(text).toMatch(/, 1 web server restart at 00:10$/);
   });
 
   it("finds the interval that holds a restart", () => {

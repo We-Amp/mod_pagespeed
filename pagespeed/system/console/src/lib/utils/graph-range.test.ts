@@ -133,10 +133,21 @@ describe("restartTimes", () => {
   });
   it("adds the current process start inside the span, once", () => {
     expect(restartTimes(ts, [[1, 2, 3, 4, 5]], 250)).toEqual([250]);
-    // A decrease within one interval of it already marks it.
-    expect(restartTimes(ts, [[10, 20, 5, 9, 12]], 280)).toEqual([300]);
+    // A decrease marks the sample after the start: one restart, at the start's time.
+    expect(restartTimes(ts, [[10, 20, 5, 9, 12]], 280)).toEqual([280]);
+    // A decrease within one interval of it, but not the one ending there, already marks it.
+    expect(restartTimes(ts, [[10, 20, 5, 9, 12]], 310)).toEqual([300]);
     // Before the span or after it: no marker.
     expect(restartTimes(ts, [[1, 2, 3, 4, 5]], 50)).toEqual([]);
     expect(restartTimes(ts, [[1, 2, 3, 4, 5]], 900)).toEqual([]);
+  });
+  it("counts one restart where log samples meet a dense live tail", () => {
+    // Ten-minute log samples, then live samples every 5 s: the average spacing
+    // is far below the log's, yet the start before a log sample is that sample's restart.
+    const mixed = [0, 600, 1200, 1800, 1805, 1810, 1815];
+    const counter = [10, 20, 3, 8, 9, 10, 11];
+    expect(restartTimes(mixed, [counter], 700)).toEqual([700]);
+    // A graph whose counter stayed put names the same time.
+    expect(restartTimes(mixed, [[0, 0, 0, 0, 0, 0, 0]], 700)).toEqual([700]);
   });
 });

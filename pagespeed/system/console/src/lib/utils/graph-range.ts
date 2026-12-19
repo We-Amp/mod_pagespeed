@@ -92,8 +92,10 @@ export function heldSpanText(view: GraphsView | null, rangeMinutes: number, nowM
  * does not record start times: a restart shows as a cumulative counter that
  * went down, so each decrease in `raw` (any of the given series) marks the
  * sample after it. The current process's start (`processStartSec`, from the
- * live statistics) is added when it lies inside the drawn span and no
- * decrease already marks it within one sampling interval.
+ * live statistics) is added when it lies inside the drawn span. When it falls
+ * in the interval that ends at a decrease marker, both are the same restart:
+ * the marker moves to the start's time, so every graph names one time. A
+ * start already marked within one sampling interval otherwise is not added.
  */
 export function restartTimes(
   timestamps: readonly number[],
@@ -101,16 +103,24 @@ export function restartTimes(
   processStartSec: number | null = null,
 ): number[] {
   const out: number[] = [];
+  const startOk = processStartSec !== null && Number.isFinite(processStartSec);
+  let startMarked = false;
   for (let i = 1; i < timestamps.length; i++) {
     const dropped = raw.some((s) => {
       const a = s[i - 1];
       const b = s[i];
       return a !== null && a !== undefined && b !== null && b !== undefined && b < a;
     });
-    if (dropped) out.push(timestamps[i]);
+    if (!dropped) continue;
+    if (startOk && timestamps[i - 1] < processStartSec && processStartSec <= timestamps[i]) {
+      out.push(processStartSec);
+      startMarked = true;
+    } else {
+      out.push(timestamps[i]);
+    }
   }
   const n = timestamps.length;
-  if (processStartSec !== null && Number.isFinite(processStartSec) && n >= 2) {
+  if (startOk && !startMarked && n >= 2) {
     const first = timestamps[0];
     const last = timestamps[n - 1];
     const interval = (last - first) / (n - 1);
