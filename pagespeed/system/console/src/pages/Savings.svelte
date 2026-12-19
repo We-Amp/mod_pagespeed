@@ -513,7 +513,7 @@
             <div class="table-scroll" role="region" aria-label="Sizes, {moduleFamily.label}" tabindex="0">
               <table class="data-inline breakdown reads-across" data-testid="savings-delivered-module-table" aria-label="{moduleFamily.label}, by type">
                 <thead>
-                  <tr><th scope="col">{COLUMNS.type}</th><th scope="col">{COLUMNS.original}</th><th scope="col">{COLUMNS.sent}</th><th scope="col">{COLUMNS.saved}</th><th scope="col">{COLUMNS.smallerBy}</th></tr>
+                  <tr><th scope="col">{COLUMNS.type}</th><th scope="col" class="num">{COLUMNS.original}</th><th scope="col" class="num">{COLUMNS.sent}</th><th scope="col" class="num">{COLUMNS.saved}</th><th scope="col" class="num">{COLUMNS.smallerBy}</th></tr>
                 </thead>
                 <tbody>
                   {#each moduleFamily.rows as row (row.key)}
@@ -696,7 +696,7 @@
                 <p class="minor-title" id="savings-classes-head">{REQUEST_CLASSES_HEAD}</p>
                 <table class="data-inline breakdown" data-testid="savings-request-classes" aria-labelledby="savings-classes-head">
                   <thead>
-                    <tr><th scope="col">Class</th><th scope="col">Requests</th></tr>
+                    <tr><th scope="col">Class</th><th scope="col" class="num">Requests</th></tr>
                   </thead>
                   <tbody>
                     {#each classes as c (c.key)}
@@ -801,7 +801,7 @@
         <div class="table-scroll" role="region" aria-label="Sent from" tabindex="0">
           <table class="data-inline breakdown reads-across" data-testid="files-answered-table" aria-label={filesHeading}>
             <thead>
-              <tr><th scope="col">Sent from</th><th scope="col">Requests</th><th scope="col">Share</th></tr>
+              <tr><th scope="col">Sent from</th><th scope="col" class="num">Requests</th><th scope="col" class="num">Share</th></tr>
             </thead>
             <tbody>
               {#each files.rows as r (r.key)}
@@ -901,7 +901,7 @@
             {/if}
             <table class="data-inline breakdown reads-across" data-testid="savings-module-table" aria-label="{TERMS.rewriteTimeSavings}, by type">
               <thead>
-                <tr><th scope="col">{COLUMNS.type}</th><th scope="col">{COLUMNS.saved}</th><th scope="col">{COLUMNS.original}</th><th scope="col">{COLUMNS.savedPercent}</th></tr>
+                <tr><th scope="col">{COLUMNS.type}</th><th scope="col" class="num">{COLUMNS.saved}</th><th scope="col" class="num">{COLUMNS.original}</th><th scope="col" class="num">{COLUMNS.savedPercent}</th></tr>
               </thead>
               <tbody>
                 {#each rows as row (row.key)}
@@ -1049,7 +1049,7 @@
         <div class="table-scroll" role="region" aria-label="Savings by host" tabindex="0">
           <table class="data-inline breakdown reads-across" data-testid="savings-by-host" aria-labelledby="savings-by-host-heading">
             <thead>
-              <tr><th scope="col">Host</th><th scope="col">{COLUMNS.responses}</th><th scope="col">{COLUMNS.saved}</th><th scope="col">{COLUMNS.original}</th><th scope="col">{COLUMNS.savedPercent}</th></tr>
+              <tr><th scope="col">Host</th><th scope="col" class="num">{COLUMNS.responses}</th><th scope="col" class="num">{COLUMNS.saved}</th><th scope="col" class="num">{COLUMNS.original}</th><th scope="col" class="num">{COLUMNS.savedPercent}</th></tr>
             </thead>
             <tbody>
               {#each hostTable.hosts as row (row.host)}

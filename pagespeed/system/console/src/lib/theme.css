@@ -556,6 +556,12 @@ table.reads-across {
     width: 1%;
     white-space: nowrap;
   }
+
+  /* The last column holds the spare width: its figures start where the
+   * column does, next to the figures before them, not at the far edge. */
+  table.reads-across .num:last-child {
+    text-align: left;
+  }
 }
 
 /* Present for assistive technology, invisible on screen. */

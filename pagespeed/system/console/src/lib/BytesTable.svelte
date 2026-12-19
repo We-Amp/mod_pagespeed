@@ -42,10 +42,10 @@
         <th scope="col">{COLUMNS.type}</th>
         <!-- The bars repeat the figures beside them: hidden from assistive technology, header and cells alike. -->
         <th scope="col" class="graphic" aria-hidden="true"></th>
-        <th scope="col">{COLUMNS.original}</th>
-        <th scope="col">{COLUMNS.sent}</th>
-        <th scope="col">{COLUMNS.saved}</th>
-        <th scope="col">{COLUMNS.smallerBy}</th>
+        <th scope="col" class="num">{COLUMNS.original}</th>
+        <th scope="col" class="num">{COLUMNS.sent}</th>
+        <th scope="col" class="num">{COLUMNS.saved}</th>
+        <th scope="col" class="num">{COLUMNS.smallerBy}</th>
       </tr>
     </thead>
     <tbody>

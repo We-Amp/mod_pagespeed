@@ -1616,3 +1616,57 @@ test.describe("small text controls", () => {
     for (const h of await heights(page, ".log-expand")) expect(h, "log expander").toBeGreaterThanOrEqual(24);
   });
 });
+
+// A figure sits at the right of its column, in every table style, and so
+// does the header over it. The one exception: the last column of a table
+// that reads across holds the spare width, so its figures and header start
+// where the column does.
+test.describe("figure columns", () => {
+  const ROUTES = [
+    "#/overview",
+    "#/savings",
+    "#/urls",
+    "#/urls/detail?url=%2Fhero.png&host=www.example.test&scheme=https",
+    "#/statistics",
+    "#/histograms",
+    "#/caches",
+    "#/caches?view=storage",
+    "#/rule-packs",
+    "#/optimizer",
+  ];
+  for (const hash of ROUTES) {
+    test(`on ${hash} a figure column's header is aligned with its figures`, async ({ page }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await mockAdmin(page, "pagespeed_global_admin", rigWholeServerReplies());
+      await openConsole(page, "pagespeed_global_admin", hash);
+      await pageReady(page);
+      const wrong = await page.evaluate(() => {
+        const out: string[] = [];
+        for (const table of Array.from(document.querySelectorAll("main table"))) {
+          const head = table.querySelector("thead tr:last-child");
+          if (!head) continue;
+          // Column index -> header cell, counting spans.
+          const headers: Element[] = [];
+          for (const th of Array.from(head.children)) for (let i = 0; i < (th as HTMLTableCellElement).colSpan; i++) headers.push(th);
+          for (const row of Array.from(table.querySelectorAll("tbody tr"))) {
+            let col = 0;
+            for (const cell of Array.from(row.children) as HTMLTableCellElement[]) {
+              const th = headers[col];
+              if (cell.colSpan === 1 && cell.classList.contains("num") && th && cell.offsetParent !== null) {
+                const align = getComputedStyle(cell).textAlign;
+                const headAlign = getComputedStyle(th).textAlign;
+                const spare = table.classList.contains("reads-across") && cell === row.lastElementChild;
+                if (align !== headAlign || (align !== "right" && !spare)) {
+                  out.push(`${table.getAttribute("data-testid") ?? table.className}: "${th.textContent?.trim()}" header ${headAlign}, cell ${align}`);
+                }
+              }
+              col += cell.colSpan;
+            }
+          }
+        }
+        return [...new Set(out)];
+      });
+      expect(wrong).toEqual([]);
+    });
+  }
+});
