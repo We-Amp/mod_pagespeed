@@ -976,6 +976,8 @@ test("a link to a reason opens Savings at its row", async ({ page }) => {
   await expect(row).toContainText("CSS that could not be parsed 7");
   await expect(row).toContainText("Logs lists the files.");
   await expect(row).toBeInViewport();
+  // The section's heading has the focus: a keyboard user goes on from the card, not the top.
+  await expect(page.locator("#savings-holding-back-heading")).toBeFocused();
   // "Which resources" opens the module log on the files' message.
   await expect(row.getByRole("link", { name: "Which resources" })).toHaveAttribute(
     "href",

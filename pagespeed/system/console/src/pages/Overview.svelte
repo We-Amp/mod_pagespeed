@@ -778,7 +778,7 @@
                 <tr data-testid="agent-traffic-{row.key}">
                   <th scope="row">{row.label}</th>
                   <td class="num">{formatCount(row.count)}</td>
-                  <td class="num">{formatPercent(row.percent, row.count)}</td>
+                  <td class="num">{formatShare(row.percent)}</td>
                 </tr>
               {/each}
             </tbody>

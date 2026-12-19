@@ -6,6 +6,7 @@
 <script module lang="ts">
   import { LIVE_POLL_SECONDS, liveSeries, pushSample, SAVINGS_GROUP, SAVINGS_SERIES } from "$lib/utils/live-series";
   import { tick } from "svelte";
+  import { markProgrammaticFocus } from "$lib/utils/programmatic-focus";
   import { router } from "$lib/router.svelte";
   import SnippetBlock from "$lib/SnippetBlock.svelte";
 
@@ -165,6 +166,14 @@
     for (let i = 0; i < 3 && poll.loading; i++) await tick();
     await tick();
     const row = linkedReason === null ? null : document.getElementById(`reason-${linkedReason}`);
+    // The section's heading renders with the first answer, after the shell
+    // has focused the page: it takes the focus now, without a focus box.
+    const heading = document.getElementById("savings-holding-back-heading");
+    if (heading !== null) {
+      if (!heading.hasAttribute("tabindex")) heading.setAttribute("tabindex", "-1");
+      markProgrammaticFocus(heading);
+      heading.focus({ preventScroll: true });
+    }
     (row ?? document.getElementById("savings-holding-back"))?.scrollIntoView({ block: "start" });
   }
 

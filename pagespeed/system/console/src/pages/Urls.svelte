@@ -70,6 +70,9 @@
   const remember = () => replaceViewParams(urlsViewParams({ offset, q: search }));
   let updatedAt = $state<number | null>(null);
   let lensHost = $derived(activeLensHost(scope, lens));
+  // A real refusal of the URL index, remembered for this page's lifetime:
+  // a later read (an auto-refresh turned back on) settles that slot locally.
+  let urlsRefusal: Error | null = null;
 
   const poll = usePolling(
     () =>
@@ -80,7 +83,9 @@
         // a per-vhost console). Once /config has settled the scope, asking
         // again would only reproduce the same 403 -- skip the request and
         // settle this slot locally instead.
-        knownPerVhostScope(scope.config, scope.isGlobal)
+        urlsRefusal !== null
+          ? Promise.reject(urlsRefusal)
+          : knownPerVhostScope(scope.config, scope.isGlobal)
           ? Promise.reject(wholeServerConsoleOnlyError())
           : api.daemonCacheUrls(offset, URLS_PAGE_SIZE, activeLensHost(scope, lens) ?? undefined),
         // The optimizer's serves per host order the list (most served first);
@@ -94,13 +99,15 @@
         }
         if (urls.status === "rejected" && isBusyAnswer(urls.reason)) throw urls.reason;
         // A real 403 reached before /config settled the scope (the race on
-        // first load): terminal for this page's lifetime -- one poller, its
-        // own stop(), never a second mechanism -- so it never asks again.
+        // first load): terminal for this page's lifetime. The poller stops,
+        // and the refusal is remembered, so turning auto-refresh back on
+        // never asks the refused leaf again.
         if (
           urls.status === "rejected" &&
           urls.reason instanceof Error &&
           (errorCode(urls.reason) === "whole_server_console_only" || isUnavailable(urls.reason))
         ) {
+          urlsRefusal = urls.reason;
           poll.stop();
         }
         updatedAt = Date.now();
