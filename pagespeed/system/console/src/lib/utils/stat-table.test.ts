@@ -21,6 +21,8 @@ import {
   type SortState,
   type StatRow,
   wholeServerFamilyNote,
+  CACHE_FAMILIES,
+  CACHE_STORAGE_HREF,
 } from "./stat-table";
 import { NEUTRAL_STAT_DESCRIPTION, NOT_RECORDED_COUNTERS, NOT_RECORDED_DESCRIPTION, STAT_DESCRIPTIONS } from "$lib/data/stat-descriptions";
 import statNames from "../../../test-fixtures/stat-names.fixture.json";
@@ -386,5 +388,14 @@ describe("hide zero values", () => {
     const sort = { key: "name" as const, asc: true };
     expect(buildRows(vars, "", sort, null, true).map((r) => r.name)).toEqual(["b_count", "c_count"]);
     expect(buildRows(vars, "", sort, null).map((r) => r.name)).toEqual(["a_count", "b_count", "c_count"]);
+  });
+});
+
+describe("the cache families", () => {
+  it("are families the table knows, and link to the Cache page's Storage view", () => {
+    const keys = new Set(STAT_FAMILIES.map(([key]) => key));
+    for (const key of CACHE_FAMILIES) expect(keys.has(key), key).toBe(true);
+    expect([...CACHE_FAMILIES].sort()).toEqual(["cyclone", "external", "file", "http", "pcache", "shm"]);
+    expect(CACHE_STORAGE_HREF).toBe("#/caches?view=storage");
   });
 });

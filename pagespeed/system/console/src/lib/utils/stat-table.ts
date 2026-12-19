@@ -92,6 +92,12 @@ export function wholeServerFamilyNote(key: string): string | null {
   return "Shared by every host on this server: these counters are not this host's alone.";
 }
 
+/** The cache families: their sizes and lookups are on the Cache page's Storage view. */
+export const CACHE_FAMILIES: ReadonlySet<string> = new Set(["http", "file", "shm", "cyclone", "external", "pcache"]);
+
+/** The Cache page's Storage view. */
+export const CACHE_STORAGE_HREF = "#/caches?view=storage";
+
 /** Where a counter no family claims goes: last, under an honest name. */
 export const OTHER_FAMILY = { key: "other", label: "Other" } as const;
 

@@ -205,3 +205,25 @@ test("counters this release never records sit in one closed group at the end", a
     "so 0 does not mean the policy blocks nothing.",
   );
 });
+
+test("a cache family links to the Cache page's Storage view", async ({ page }) => {
+  const stats = F.STATS_GLOBAL.body as { variables: Record<string, number> };
+  await mockAdmin(page, "pagespeed_global_admin", {
+    ...F.allReplies(),
+    config: F.CONFIG_GLOBAL,
+    stats_json: { status: 200, body: { ...stats, variables: { ...stats.variables, cyclone_cache_hits: 8_000, num_flushes: 22 } } },
+  });
+  await openConsole(page, "pagespeed_global_admin", "#/statistics");
+  await page.getByLabel("Search counters").fill("cache_");
+  const note = page.getByTestId("stat-group-storage-cyclone");
+  await expect(note).toBeVisible();
+  const link = note.getByRole("link", { name: "Storage, on the Cache page" });
+  await expect(link).toHaveAttribute("href", "#/caches?view=storage");
+  await link.click();
+  await expect(page.getByTestId("cache-storage")).toBeVisible();
+  // A family that is not a cache has no such link.
+  await page.goBack();
+  await page.getByLabel("Search counters").fill("num_flushes");
+  await expect(page.locator("details.stat-group").first()).toBeVisible();
+  await expect(page.locator("[data-testid^=stat-group-storage-]")).toHaveCount(0);
+});

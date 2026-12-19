@@ -13,6 +13,8 @@
   import ViewSwitch from "$lib/ViewSwitch.svelte";
   import {
     DEFAULT_SORT,
+    CACHE_FAMILIES,
+    CACHE_STORAGE_HREF,
     NOT_RECORDED_FAMILY,
     buildRows,
     groupStatRows,
@@ -210,6 +212,9 @@
         >{group.label} <span class="stat-group-count">{group.rows.length}</span>{#if !scope.isGlobal && WHOLE_SERVER_FAMILIES.has(group.key)}<ScopeChip label="whole server" />{/if}</summary>
         {#if familyNote !== null}
           <p class="note stat-group-note" id="stat-group-note-{group.key}" data-testid="stat-group-whole-server-{group.key}">{familyNote}</p>
+        {/if}
+        {#if CACHE_FAMILIES.has(group.key)}
+          <p class="note stat-group-note" data-testid="stat-group-storage-{group.key}">How large the caches are and how they answer lookups: <a href={CACHE_STORAGE_HREF}>Storage, on the Cache page</a>.</p>
         {/if}
         <!-- A table that may scroll sideways is a named region that takes keyboard focus (WCAG 2.1.1). -->
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
