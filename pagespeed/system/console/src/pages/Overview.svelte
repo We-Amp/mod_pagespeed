@@ -686,7 +686,7 @@
             <table class="data-inline breakdown reads-across card-table" data-testid="module-by-type">
               <caption>{TERMS.savedByModule}, by type, {moduleBase.text}</caption>
               <thead>
-                <tr><th scope="col">{COLUMNS.type}</th><th scope="col">{COLUMNS.original}</th><th scope="col">{COLUMNS.sent}</th><th scope="col">{COLUMNS.saved}</th><th scope="col">{COLUMNS.smallerBy}</th></tr>
+                <tr><th scope="col">{COLUMNS.type}</th><th scope="col" class="num">{COLUMNS.original}</th><th scope="col" class="num">{COLUMNS.sent}</th><th scope="col" class="num">{COLUMNS.saved}</th><th scope="col" class="num">{COLUMNS.smallerBy}</th></tr>
               </thead>
               <tbody>
                 {#each sentRows as row (row.key)}
@@ -704,7 +704,7 @@
             <table class="data-inline breakdown reads-across card-table" data-testid="module-by-type">
               <caption>{TERMS.rewriteTimeSavings}, by type</caption>
               <thead>
-                <tr><th scope="col">{COLUMNS.type}</th><th scope="col">{COLUMNS.saved}</th><th scope="col">{COLUMNS.original}</th><th scope="col">{COLUMNS.savedPercent}</th></tr>
+                <tr><th scope="col">{COLUMNS.type}</th><th scope="col" class="num">{COLUMNS.saved}</th><th scope="col" class="num">{COLUMNS.original}</th><th scope="col" class="num">{COLUMNS.savedPercent}</th></tr>
               </thead>
               <tbody>
                 {#each rows as row (row.key)}
@@ -771,7 +771,7 @@
           <table class="data-inline breakdown reads-across card-table" data-testid="agent-traffic">
             <caption>{formatCount(agentTraffic.total)} HTML {agentTraffic.total === 1 ? "page" : "pages"} {moduleBase.text}, by client</caption>
             <thead>
-              <tr><th scope="col">Client</th><th scope="col">Pages</th><th scope="col">Share</th></tr>
+              <tr><th scope="col">Client</th><th scope="col" class="num">Pages</th><th scope="col" class="num">Share</th></tr>
             </thead>
             <tbody>
               {#each agentTraffic.rows as row (row.key)}

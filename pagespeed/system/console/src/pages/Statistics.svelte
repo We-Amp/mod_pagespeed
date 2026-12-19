@@ -374,7 +374,6 @@
   }
 
   .value-cell {
-    font-family: var(--ps-font-mono);
     text-align: right;
     white-space: nowrap;
   }

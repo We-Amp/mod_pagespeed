@@ -332,15 +332,28 @@ a {
 }
 
 /* An identifier shown as a metric (a version, a commit): mono face, medium
- * weight. */
+ * weight.
+ *
+ * The monospace face means one thing: a name an operator would type or
+ * search for (an option, a counter, a path, a URL, a key, a commit). A
+ * figure, with or without its unit, and a prose label are never mono; a
+ * figure is .num instead. A page's own style sets the mono face only on
+ * a class listed in IDENTIFIER_CLASSES (lib/numeric-rule.test.ts). */
 .mono-value {
   font-family: var(--ps-font-mono);
   font-weight: 500;
 }
 
-/* Numeric cells and values line up their digits. */
+/* Numeric cells and values line up their digits; in a table of any style
+ * they also sit at the right of their column. */
 .num {
   font-variant-numeric: tabular-nums;
+}
+
+table .num,
+table.data-inline .num,
+table.data-raw .num {
+  text-align: right;
 }
 
 /* A page runs from the sidebar to the window's right edge, less the

@@ -1239,7 +1239,7 @@
 
   .stat-value {
     font-size: var(--ps-font-size-sm);
-    font-family: var(--ps-font-mono);
+    font-variant-numeric: tabular-nums;
     color: var(--ps-text);
     padding: var(--ps-space-xs) var(--ps-space-sm);
     border-bottom: 1px solid var(--ps-border-light);

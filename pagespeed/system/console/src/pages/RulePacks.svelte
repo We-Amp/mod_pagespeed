@@ -247,22 +247,22 @@
                   {/each}
                 </ul>
               {/if}
-              <dl class="facts">
-                <dt>Publisher</dt>
-                <dd>{pack.publisher ?? "—"}</dd>
-                <dt>Signature</dt>
-                <dd>{pack.keyId ? `verified with key ${pack.keyId}` : "not verified"}</dd>
-                <dt>SHA-256</dt>
-                <dd class="mono">{pack.sha256 ?? "—"}</dd>
-                <dt>Last event</dt>
-                <dd>{timeOf(pack.lastEventAt)}</dd>
-                {#if pack.license}
-                  <dt>Licence</dt>
-                  <dd data-testid="rp-license">
-                    {pack.license.label || "—"}{pack.license.expires ? `, expires ${pack.license.expires}` : ""}{pack.license.terms ? `; ${pack.license.terms}` : ""}
-                  </dd>
-                {/if}
-              </dl>
+              <table class="data-inline facts">
+                <tbody>
+                  <tr><th scope="row">Publisher</th><td>{pack.publisher ?? "—"}</td></tr>
+                  <tr><th scope="row">Signature</th><td>{pack.keyId ? `verified with key ${pack.keyId}` : "not verified"}</td></tr>
+                  <tr><th scope="row">SHA-256</th><td class="mono">{pack.sha256 ?? "—"}</td></tr>
+                  <tr><th scope="row">Last event</th><td>{timeOf(pack.lastEventAt)}</td></tr>
+                  {#if pack.license}
+                    <tr>
+                      <th scope="row">Licence</th>
+                      <td data-testid="rp-license">
+                        {pack.license.label || "—"}{pack.license.expires ? `, expires ${pack.license.expires}` : ""}{pack.license.terms ? `; ${pack.license.terms}` : ""}
+                      </td>
+                    </tr>
+                  {/if}
+                </tbody>
+              </table>
             </li>
           {/each}
         </ol>
@@ -526,19 +526,17 @@
   }
 
   .facts {
-    display: grid;
-    grid-template-columns: max-content minmax(0, 1fr);
-    gap: 2px var(--ps-space-md);
     margin: var(--ps-space-sm) 0 0;
-    font-size: var(--ps-font-size-sm);
   }
 
-  .facts dt {
+  .facts th {
     color: var(--ps-text-secondary);
+    white-space: nowrap;
   }
 
-  .facts dd {
-    margin: 0;
+  /* A digest or a licence's terms wrap inside the card. */
+  .facts td {
+    white-space: normal;
     overflow-wrap: anywhere;
   }
 

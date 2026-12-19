@@ -267,8 +267,8 @@
               {#each checks as [name, value] (name)}
                 {@const result = checkResult(value)}
                 <tr>
-                  <th scope="row" class="name-cell" title={name}>{checkLabel(name)}</th>
-                  <td class="check-cell">
+                  <th scope="row" title={name}>{checkLabel(name)}</th>
+                  <td>
                     <span class="check"><span
                       class="status-dot"
                       class:status-dot-ok={result.pass === true}
@@ -384,8 +384,8 @@
               {#each work.byType as row (row.key)}
                 <tr>
                   <th scope="row" class="type-cell">{row.label}</th>
-                  <td class="value-cell">{formatCount(row.written)}</td>
-                  <td class="value-cell">{row.timeUs === null ? "—" : formatMicros(row.timeUs)}</td>
+                  <td class="num">{formatCount(row.written)}</td>
+                  <td class="num">{row.timeUs === null ? "—" : formatMicros(row.timeUs)}</td>
                 </tr>
               {/each}
             </tbody>
@@ -423,11 +423,11 @@
                 {#each imageJobs as row (row.key)}
                   <tr data-testid="work-image-jobs-{row.key}">
                     <th scope="row" class="wrap-cell">{row.label}</th>
-                    <td class="value-cell">{formatCount(row.jobs)}</td>
-                    <td class="value-cell">{row.mean === null ? "—" : formatJobMs(row.mean)}</td>
-                    <td class="value-cell">{row.p50 === null ? "—" : formatJobMs(row.p50)}</td>
-                    <td class="value-cell">{row.p90 === null ? "—" : formatJobMs(row.p90)}</td>
-                    <td class="value-cell">{row.max === null ? "—" : formatJobMs(row.max)}</td>
+                    <td class="num">{formatCount(row.jobs)}</td>
+                    <td class="num">{row.mean === null ? "—" : formatJobMs(row.mean)}</td>
+                    <td class="num">{row.p50 === null ? "—" : formatJobMs(row.p50)}</td>
+                    <td class="num">{row.p90 === null ? "—" : formatJobMs(row.p90)}</td>
+                    <td class="num">{row.max === null ? "—" : formatJobMs(row.max)}</td>
                   </tr>
                 {/each}
               </tbody>
@@ -456,7 +456,7 @@
                 {#each table.rows as row (row.key)}
                   <tr>
                     <th scope="row">{row.label}</th>
-                    <td class="value-cell">{formatCount(row.value)}</td>
+                    <td class="num">{formatCount(row.value)}</td>
                   </tr>
                 {/each}
               </tbody>
@@ -535,11 +535,11 @@
             <summary>Raw counters</summary>
             <table class="data-raw">
               <thead>
-                <tr><th scope="col">Counter</th><th scope="col">Value</th></tr>
+                <tr><th scope="col">Counter</th><th scope="col" class="num">Value</th></tr>
               </thead>
               <tbody>
                 {#each counterRows(view.stats.serve_savings, "serve_savings") as row (row.name)}
-                  <tr><td>{row.name}</td><td>{row.value}</td></tr>
+                  <tr><td>{row.name}</td><td class="num">{row.value}</td></tr>
                 {/each}
               </tbody>
             </table>
@@ -571,10 +571,10 @@
               {#each cooldownEntries as entry, i (i)}
                 {@const key = entryKey(entry.url, entry.hostname, entry.scheme)}
                 <tr>
-                  <th scope="row" class="name-cell">{#if key !== null}<a href={detailHref(key)}>{displayUrl(key)}</a>{:else}{entry.url ?? "—"}{/if}</th>
+                  <th scope="row" class="url-cell">{#if key !== null}<a href={detailHref(key)}>{displayUrl(key)}</a>{:else}{entry.url ?? "—"}{/if}</th>
                   <td>{cooldownReasonLabel(entry.reason) ?? "—"}</td>
-                  <td class="value-cell">{formatDuration(entry.remaining_seconds)}</td>
-                  <td class="value-cell">{formatDuration(entry.duration_seconds)}</td>
+                  <td class="num">{formatDuration(entry.remaining_seconds)}</td>
+                  <td class="num">{formatDuration(entry.duration_seconds)}</td>
                 </tr>
               {/each}
             </tbody>
@@ -636,7 +636,8 @@
     scroll-margin-top: calc(var(--ps-topbar-height) + var(--ps-space-md));
   }
 
-  .name-cell {
+  /* A URL: the mono face of a name an operator would search for. */
+  .url-cell {
     font-family: var(--ps-font-mono);
     word-break: break-all;
   }
@@ -646,15 +647,6 @@
     white-space: nowrap;
   }
 
-  .check-cell {
-    font-family: var(--ps-font-mono);
-  }
-
-  .value-cell {
-    font-family: var(--ps-font-mono);
-    text-align: right;
-    white-space: nowrap;
-  }
 
   .raw {
     margin-top: var(--ps-space-sm);

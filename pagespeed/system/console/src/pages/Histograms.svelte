@@ -341,13 +341,15 @@
               {#if selected.kind === "size"}<span class="detail-unit"> · bytes</span>{/if}
               {#if selected.kind === "cls"}<span class="detail-unit"> · recorded times 1,000, shown as CLS</span>{/if}
             </p>
-            <dl class="detail-stats" data-testid="histogram-detail-stats">
-              <div><dt>Samples</dt><dd>{formatCount(selected.n)}</dd></div>
-              <div><dt>Mean</dt><dd>{statText(selected, selected.mean)}</dd></div>
-              <div><dt>Std dev</dt><dd>{statText(selected, selected.stddev)}</dd></div>
-              <div><dt>Min</dt><dd>{statText(selected, selected.sample.min)}</dd></div>
-              <div><dt>Max</dt><dd>{statText(selected, selected.sample.max)}</dd></div>
-            </dl>
+            <table class="data-inline detail-stats" data-testid="histogram-detail-stats">
+              <tbody>
+                <tr><th scope="row">Samples</th><td class="num">{formatCount(selected.n)}</td></tr>
+                <tr><th scope="row">Mean</th><td class="num">{statText(selected, selected.mean)}</td></tr>
+                <tr><th scope="row">Std dev</th><td class="num">{statText(selected, selected.stddev)}</td></tr>
+                <tr><th scope="row">Min</th><td class="num">{statText(selected, selected.sample.min)}</td></tr>
+                <tr><th scope="row">Max</th><td class="num">{statText(selected, selected.sample.max)}</td></tr>
+              </tbody>
+            </table>
             {#if drawn}
               <DistributionStrips
                 strips={[{ ...strip(selected), label: "Distribution", name: selected.name ?? selected.raw }]}
@@ -532,18 +534,10 @@
     color: var(--ps-text-secondary);
   }
   .detail-stats {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--ps-space-xs) var(--ps-space-lg);
     margin: 0 0 var(--ps-space-md);
   }
-  .detail-stats dt {
-    font-size: var(--ps-font-size-xs);
+  .detail-stats th {
     color: var(--ps-text-secondary);
-  }
-  .detail-stats dd {
-    margin: 0;
-    font-variant-numeric: tabular-nums;
   }
   .buckets {
     margin-top: var(--ps-space-md);
