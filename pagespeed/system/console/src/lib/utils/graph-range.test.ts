@@ -72,6 +72,13 @@ describe("heldSpanText", () => {
     const text = heldSpanText(data(tenMin(8, now)), 1440, now, now - 70 * 60_000);
     expect(text).toMatch(/^The statistics log holds 1 h 10 min of history \(since \d\d:13:00\), less than this range/);
   });
+  it("dates a held history that started on an earlier day", () => {
+    const oldest = now - 3 * 86_400_000;
+    const day = new Date(oldest).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+    const text = heldSpanText(data(tenMin(433, now)), 10080, now, oldest);
+    expect(text).toContain(`(since ${day} `);
+    expect(text).toMatch(/since [A-Z][a-z]{2} \d{1,2} \d\d:\d\d:\d\d\), less than this range\.$/);
+  });
   it("says nothing when the history fills the range to within an interval", () => {
     expect(heldSpanText(data(tenMin(8, now)), 60, now)).toBeNull();
     expect(heldSpanText(data(tenMin(7, now - 5 * 60_000)), 60, now)).toBeNull();

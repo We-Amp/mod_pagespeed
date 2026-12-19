@@ -960,6 +960,8 @@ test("a key graph draws its range average, breaks at a restart and marks the new
   expect(drawing.markers).toBe(1);
   expect(drawing.gapAtRestart).toBe(true);
   expect(drawing.latestDot).toBe("83%");
+  // The text alternative names the average and the restart, not only the line.
+  await expect(card.getByRole("img", { name: /average over the range 62%, \d+ points, 1 web server restart at \d\d:\d\d$/ })).toBeVisible();
   await expect(page.getByTestId("graphs-legend")).toContainText("average over the range");
   await expect(page.getByTestId("graphs-legend")).toContainText("web server restart: counters start again, the line breaks");
   // No graph is titled as a pooled hit rate.
@@ -977,6 +979,8 @@ test("when the newest interval of a share turns idle, the dot and its figure go"
   const card = page.getByTestId("curated-http_fresh");
   await expect(card.getByTestId("curated-latest")).toHaveText("No requests", { timeout: 20_000 });
   await expect(card.locator(".ts-chart")).not.toHaveAttribute("data-latest-dot");
+  // One rule for the head, the dot and the text alternative.
+  await expect(card.getByRole("img", { name: /^Rewritten files and their inputs: found fresh: latest no requests, average/ })).toBeVisible();
   expect((await chartDrawing(card)).reference).toMatch(/^average \d+%$/);
 });
 
@@ -1033,4 +1037,30 @@ test("samples decide whether a key graph draws; each graph marks its own restart
   const saved = page.getByTestId("curated-module_delivered");
   expect((await chartDrawing(saved)).reference).toMatch(/^average −\d/);
   expect(await valueAxisMin(saved)).toBeLessThan(0);
+});
+
+test("a log of several days dates the axis and the held note", async ({ page }) => {
+  // Three days of hourly samples ending an hour ago; the web server restarted 40 hours before the end.
+  const n = 72;
+  const ramp = (per: number) => Array.from({ length: n }, (_, i) => (i < 32 ? i : i - 32) * per);
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    stats_json: { status: 200, body: { variables: { ipro_daemon_served: 39 * 100, ipro_daemon_fallthrough: 39 * 10 }, timestamp_ms: 1_790_000_000_000, gauges: [] } },
+    graphs: () => {
+      const now = Date.now();
+      const timestamps = Array.from({ length: n }, (_, i) => now - (n - i) * 3_600_000);
+      return { status: 200, body: { timestamps, variables: { ipro_daemon_served: ramp(100), ipro_daemon_fallthrough: ramp(10) } } };
+    },
+  });
+  await openConsole(page, "pagespeed_admin", "#/graphs");
+  // The default range holds the whole log: a week.
+  await expect(page.getByLabel("Time range")).toHaveValue("10080");
+  await expect(page.getByTestId("graphs-held-span")).toHaveText(/since [A-Z][a-z]{2} \d{1,2} \d\d:\d\d:\d\d\), less than this range\.$/);
+  const card = page.getByTestId("curated-requests");
+  const chart = card.locator(".ts-chart");
+  await expect(chart).toHaveAttribute("data-time-labels", /[A-Z][a-z]{2} \d/);
+  const labels = (JSON.parse((await chart.getAttribute("data-time-labels")) ?? "[]") as string[]).filter((l) => l !== "");
+  expect(labels.length).toBeGreaterThan(0);
+  for (const label of labels) expect(label).toMatch(/^[A-Z][a-z]{2} \d{1,2}( \d\d:\d\d)?$/);
+  await expect(card.getByRole("img", { name: /1 web server restart at [A-Z][a-z]{2} \d{1,2} \d\d:\d\d$/ })).toBeVisible();
 });

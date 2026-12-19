@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2024-2026 We-Amp B.V.
 
+import { dateLabel } from "./chart-summary";
 import { formatClock, formatHistorySpan } from "./format";
 import { intervalLabel, type GraphsView } from "./graphs-view";
 
@@ -56,6 +57,12 @@ export function nextLogOldest(prev: number | null, view: GraphsView | null, rang
   return first;
 }
 
+/** A sample's time for the held note: "09:13:00" today, "Dec 17 09:13:00" on an earlier day. */
+function sinceText(ms: number, nowMs: number): string {
+  const sameDay = new Date(ms).toDateString() === new Date(nowMs).toDateString();
+  return sameDay ? formatClock(ms) : `${dateLabel(ms / 1000)} ${formatClock(ms)}`;
+}
+
 /**
  * A note when the selected range is not filled by logged samples. With the
  * log's oldest sample known (`logOldestMs`, see nextLogOldest) and inside
@@ -75,9 +82,9 @@ export function heldSpanText(view: GraphsView | null, rangeMinutes: number, nowM
   if (logOldestMs !== null && Math.abs(logOldestMs - oldest) < 1_000) {
     const span = formatHistorySpan((nowMs - oldest) / 1000);
     const lead = span.startsWith("About ") ? `about ${span.slice(6)}` : span;
-    return `The statistics log holds ${lead} of history (since ${formatClock(oldest)}), less than this range.`;
+    return `The statistics log holds ${lead} of history (since ${sinceText(oldest, nowMs)}), less than this range.`;
   }
-  return `This range has logged samples since ${formatClock(oldest)}.`;
+  return `This range has logged samples since ${sinceText(oldest, nowMs)}.`;
 }
 
 /**

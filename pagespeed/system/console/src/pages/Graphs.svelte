@@ -591,6 +591,7 @@
                     markers={chart.markers}
                     reference={chart.average === null ? null : { value: chart.average, label: `average ${format(chart.average)}` }}
                     latestDot={!share || latest !== null}
+                    latestText={share ? (latest !== null ? format(latest) : chart.noRequests ? "no requests" : "no value") : undefined}
                     tickValues={chart.unit === "bytes-per-second" ? bytesRateTicks : undefined}
                   />
                 {/if}

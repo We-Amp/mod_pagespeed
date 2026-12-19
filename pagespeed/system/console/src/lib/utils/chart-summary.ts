@@ -24,28 +24,63 @@ function latestValue(data: (number | null)[]): number | null {
   return null;
 }
 
+/** What a chart draws over its first series, for its text alternative. */
+export interface SummaryExtras {
+  /** The newest figure as the card's head words it, when the chart has its own rule for it (a share). */
+  latest?: string;
+  /** The average over the range, drawn as the dashed reference line. */
+  average?: number | null;
+  /** Web server restarts in the drawn span (epoch seconds), drawn as dotted lines. */
+  restarts?: readonly number[];
+  /** The span the time axis covers, in seconds: past a day, a restart's time carries its date. */
+  spanSec?: number;
+  timeZone?: string;
+}
+
+/** Past this many restarts the text alternative counts them without their times. */
+const MAX_RESTART_TIMES = 5;
+
+/** "a", "a and b", "a, b and c". */
+function listText(items: readonly string[]): string {
+  return items.length <= 1 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}
+
 /**
  * The chart's text alternative (its aria-label): the title plus, per series,
  * the latest value and the number of plottable points, so a screen reader
  * hears what a sighted user sees. `format` renders a latest value — pass the
  * page's unit formatter (e.g. `formatRate` for a rates chart) so the summary
- * carries the same unit the axes show.
+ * carries the same unit the axes show. `extras` adds what is drawn over the
+ * series: the average over the range and the web server restarts.
  */
 export function seriesSummary(
   title: string,
   series: ChartSeries[],
   format: (v: number) => string = String,
+  extras: SummaryExtras = {},
 ): string {
   if (series.length === 0) return `${title}: no data`;
-  const parts = series.map((s) => {
+  const parts = series.map((s, k) => {
     const v = latestValue(s.data);
     const points = s.data.filter((x) => x !== null && Number.isFinite(x)).length;
-    const latest = v === null ? "no data" : format(v);
+    const latest = k === 0 && extras.latest !== undefined ? extras.latest : v === null ? "no data" : format(v);
+    const average =
+      k === 0 && extras.average !== undefined && extras.average !== null && Number.isFinite(extras.average)
+        ? `, average over the range ${format(extras.average)}`
+        : "";
     // A single series named as the chart is not named twice.
     const name = series.length === 1 && s.label === title ? "" : `${s.label} `;
-    return `${name}latest ${latest}, ${points} ${points === 1 ? "point" : "points"}`;
+    return `${name}latest ${latest}${average}, ${points} ${points === 1 ? "point" : "points"}`;
   });
-  return `${title}: ${parts.join(", ")}`;
+  const restarts = extras.restarts ?? [];
+  let restartText = "";
+  if (restarts.length > 0) {
+    const withDate = (extras.spanSec ?? 0) > DAY_SECONDS;
+    const noun = restarts.length === 1 ? "web server restart" : "web server restarts";
+    const times = restarts.map((t) => timeTickLabel(t, 60, extras.timeZone, withDate));
+    restartText = restarts.length > MAX_RESTART_TIMES ? `, ${restarts.length} ${noun}` : `, ${restarts.length} ${noun} at ${listText(times)}`;
+  }
+  return `${title}: ${parts.join(", ")}${restartText}`;
 }
 
 /**
@@ -60,40 +95,59 @@ export function axisFont(family: string, sizePx = 12): string {
   return /\d+px/.test(f) ? f : `${sizePx}px ${f}`;
 }
 
+/** An axis longer than this (seconds) labels its ticks with their date. */
+export const DAY_SECONDS = 86_400;
+
+/** A day as a tick or a note names it: "Dec 17". `timeZone` is for tests. */
+export function dateLabel(tsSec: number, timeZone?: string): string {
+  return new Date(tsSec * 1000).toLocaleDateString("en-US", { month: "short", day: "numeric", ...(timeZone ? { timeZone } : {}) });
+}
+
 /**
  * A time-axis tick label: hours and minutes, plus seconds only when the ticks
  * are less than a minute apart, so labels stay short enough not to run into
- * each other. `timeZone` is for tests; the page uses the viewer's zone.
+ * each other. `withDate` (an axis over more than a day): the date in front,
+ * "Dec 17 14:00", and the date alone at midnight, "Dec 17". `timeZone` is
+ * for tests; the page uses the viewer's zone.
  */
-export function timeTickLabel(tsSec: number | null, incrSec: number, timeZone?: string): string {
+export function timeTickLabel(tsSec: number | null, incrSec: number, timeZone?: string, withDate = false): string {
   if (tsSec === null || !Number.isFinite(tsSec)) return "";
-  return new Date(tsSec * 1000).toLocaleTimeString("en-GB", {
+  const time = new Date(tsSec * 1000).toLocaleTimeString("en-GB", {
     hour: "2-digit",
     minute: "2-digit",
     ...(incrSec < 60 ? { second: "2-digit" } : {}),
     hour12: false,
     ...(timeZone ? { timeZone } : {}),
   });
+  if (!withDate) return time;
+  const date = dateLabel(tsSec, timeZone);
+  return time === "00:00" ? date : `${date} ${time}`;
 }
 
 /**
  * Labels for a whole time axis. The label precision follows the smallest gap
  * between ticks, and a label that an earlier tick already shows is left
  * blank, so no two ticks on an axis read the same ("17:18:18" twice for
- * ticks half a second apart).
+ * ticks half a second apart). An axis that spans more than a day
+ * (`spanSec`, the axis's own range; the ticks' spread when not given)
+ * carries dates.
  */
-export function timeTickLabels(splits: ReadonlyArray<number | null>, timeZone?: string): string[] {
+export function timeTickLabels(splits: ReadonlyArray<number | null>, timeZone?: string, spanSec?: number): string[] {
   let step = Infinity;
   let prev: number | null = null;
+  let first: number | null = null;
   for (const v of splits) {
     if (v === null || !Number.isFinite(v)) continue;
+    if (first === null) first = v;
     if (prev !== null && v - prev > 0) step = Math.min(step, v - prev);
     prev = v;
   }
   if (!Number.isFinite(step)) step = 60;
+  const span = spanSec ?? (first !== null && prev !== null ? prev - first : 0);
+  const withDate = span > DAY_SECONDS;
   const seen = new Set<string>();
   return splits.map((v) => {
-    const label = timeTickLabel(v, step, timeZone);
+    const label = timeTickLabel(v, step, timeZone, withDate);
     if (label === "" || seen.has(label)) return "";
     seen.add(label);
     return label;

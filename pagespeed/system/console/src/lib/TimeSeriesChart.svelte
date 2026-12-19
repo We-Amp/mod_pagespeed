@@ -16,6 +16,7 @@
   import {
     alignedData,
     axisFont,
+    DAY_SECONDS,
     seriesSummary,
     splitUnit,
     timeTickLabels,
@@ -49,9 +50,11 @@
     reference?: { value: number; label: string } | null;
     /** Mark the newest value with a dot and its figure (formatted with `formatValue`). */
     latestDot?: boolean;
+    /** The newest figure as the card's head words it, for the text alternative (default: the newest value). */
+    latestText?: string;
   }
 
-  let { title, timestamps, series, height = 200, aspect, maxHeight, showLegend, formatValue, unit = "", tickValues, scale = "zero", markers = [], reference = null, latestDot = false }: Props = $props();
+  let { title, timestamps, series, height = 200, aspect, maxHeight, showLegend, formatValue, unit = "", tickValues, scale = "zero", markers = [], reference = null, latestDot = false, latestText }: Props = $props();
   const uid = $props.id();
   const summaryId = `ts-chart-${uid}`;
 
@@ -70,6 +73,17 @@
   /** The unit the value axis's labels share, printed once above the plot. */
   let tickUnit = $state("");
   let axisUnit = $derived(unit !== "" ? unit : tickUnit);
+  /** The text alternative: the latest figure, the average and the restarts drawn, not only the line. */
+  let summary = $derived.by(() => {
+    const first = timestamps[0] ?? 0;
+    const last = timestamps[timestamps.length - 1] ?? 0;
+    return seriesSummary(title, series, formatValue, {
+      latest: latestText,
+      average: reference === null ? null : reference.value,
+      restarts: markers.filter((t) => t >= first && t <= last),
+      spanSec: last - first,
+    });
+  });
 
   function cssVar(name: string, fallback: string): string {
     const value = getComputedStyle(container).getPropertyValue(name).trim();
@@ -161,10 +175,15 @@
           grid,
           ticks,
           border,
-          // Room for an hh:mm:ss label between ticks; the step between
-          // ticks decides whether seconds are shown.
-          space: 80,
-          values: (_u, splits) => timeTickLabels(splits),
+          // Room for an hh:mm:ss label between ticks, or a dated one on an
+          // axis over more than a day; the step between ticks decides
+          // whether seconds are shown.
+          space: (_u, _axis, min, max) => (max - min > DAY_SECONDS ? 110 : 80),
+          values: (u, splits) => {
+            const labels = timeTickLabels(splits, undefined, (u.scales.x.max ?? 0) - (u.scales.x.min ?? 0));
+            container.dataset.timeLabels = JSON.stringify(labels);
+            return labels;
+          },
         },
         {
           stroke: text,
@@ -366,7 +385,7 @@
 
 {#if axisUnit !== ""}<p class="ts-unit" aria-hidden="true" data-testid="chart-unit">{axisUnit}</p>{/if}
 <div class="ts-chart" bind:this={container} role="img" aria-labelledby={summaryId} style:height="{shownHeight}px"></div>
-<p class="visually-hidden chart-summary-text" id={summaryId}>{seriesSummary(title, series, formatValue)}</p>
+<p class="visually-hidden chart-summary-text" id={summaryId}>{summary}</p>
 
 <style>
   .ts-chart {
