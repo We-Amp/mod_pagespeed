@@ -6459,6 +6459,9 @@ ngx_int_t ps_in_place_check_header_filter(ngx_http_request_t* r) {
       // server-scope fragment; a location's CacheFragment does not move it.
       record_request.site = SiteIdFromServerFragment(
           server_context->global_options()->cache_fragment());
+      // The stored original's age counts from here, as the HTML cache's does.
+      record_request.request_start_ms =
+          static_cast<int64>(r->start_sec) * Timer::kSecondMs + r->start_msec;
 
       RequestHeaders request_headers;
       copy_request_headers_from_ngx(r, &request_headers);

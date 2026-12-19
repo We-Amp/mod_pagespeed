@@ -81,6 +81,11 @@ struct DaemonRecordRequest {
   // a response is not recorded while InPlaceCorsGuard is on; see
   // daemon_record_reason::kCorsRequest.
   bool has_origin = false;
+
+  // When the request started, in milliseconds on the server's clock: the
+  // time the stored original's age counts from.  0 when the seam could not
+  // say, in which case the recorder's own construction time is used.
+  int64 request_start_ms = 0;
 };
 
 // What one recorder did, copied out before it deletes itself.
@@ -237,6 +242,10 @@ class DaemonIproRecorder : public IproRecorder {
   GoogleString saved_cache_control_;
 
   DaemonRecordOutcome* outcome_ = nullptr;
+
+  // The clock when this recorder was built, in ms; what the stored entry is
+  // stamped from when the request did not carry its start.
+  const int64 constructed_ms_;
 
   static AtomicInt32 num_constructed_;
 };

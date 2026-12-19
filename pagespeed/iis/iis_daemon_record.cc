@@ -151,9 +151,10 @@ void IisCapabilityHeaders(IHttpContext* http_context, StringPiece* accept,
 
 void BuildDaemonRecordRequest(IHttpContext* http_context, const GoogleUrl& url,
                               const RewriteOptions* options,
-                              const GoogleString& site,
+                              const GoogleString& site, int64 request_start_ms,
                               DaemonRecordRequest* request) {
   request->site = site;
+  request->request_start_ms = request_start_ms;
   request->request_properties = IisBeginRequestProperties(
       HasHeader(http_context, HttpAttributes::kCookie),
       HasHeader(http_context, HttpAttributes::kCookie2),
@@ -206,7 +207,7 @@ void IisCapabilityHeaders(IHttpContext*, StringPiece*, StringPiece*,
 
 void BuildDaemonRecordRequest(IHttpContext*, const GoogleUrl&,
                               const RewriteOptions*, const GoogleString&,
-                              DaemonRecordRequest*) {}
+                              int64, DaemonRecordRequest*) {}
 
 #endif  // _WIN32
 

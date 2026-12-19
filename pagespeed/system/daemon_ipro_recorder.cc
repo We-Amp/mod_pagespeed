@@ -19,6 +19,7 @@
 
 #include "pagespeed/system/daemon_ipro_recorder.h"
 
+#include <algorithm>
 #include <vector>
 
 #include "net/instaweb/rewriter/public/rewrite_stats.h"
@@ -99,7 +100,8 @@ DaemonIproRecorder::DaemonIproRecorder(const DaemonAbi* abi, void* cache,
       http_options_(http_options),
       timer_(timer),
       handler_(handler),
-      stats_(stats) {
+      stats_(stats),
+      constructed_ms_(timer == nullptr ? 0 : timer->NowMs()) {
   num_constructed_.BarrierIncrement(1);
 }
 
@@ -449,8 +451,14 @@ void DaemonIproRecorder::DoneAndSetHeaders(ResponseHeaders* response_headers,
     DaemonRecordInput input;
     BuildInput(*response_headers, &input);
 
+    // Judged by the clock now; stamped from the request's start, never from
+    // later than now.
+    const int64 now_ms = timer_ == nullptr ? 0 : timer_->NowMs();
+    const int64 start_ms = request_.request_start_ms > 0
+                               ? request_.request_start_ms
+                               : constructed_ms_;
     const DaemonRecordDecision decision = EvaluateDaemonRecordGate(
-        *abi_, input, timer_ == nullptr ? 0 : timer_->NowMs() / 1000);
+        *abi_, input, now_ms / 1000, std::min(start_ms, now_ms) / 1000);
     outcome.gate_ran = true;
     // A recorded response is a daemon fall-through that came back from the
     // origin, and this is the first moment its content class is known for

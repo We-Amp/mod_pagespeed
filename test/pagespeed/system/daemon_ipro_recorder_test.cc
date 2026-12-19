@@ -1483,6 +1483,45 @@ TEST_F(DaemonIproRecorderTest, TheSizeRecordNeverReachesThePeer) {
   EXPECT_EQ(plain_log, CallLog());
 }
 
+// The stored original is stamped from the start of its request, not from the
+// end of its response: a response that takes 30 s to arrive is stored with
+// the stamp its request started at.
+TEST_F(DaemonIproRecorderTest, TheStoredOriginalCarriesTheRequestStart) {
+  request_.request_start_ms = 990 * Timer::kSecondMs;
+  DaemonRecordOutcome outcome;
+  DaemonIproRecorder* recorder = new DaemonIproRecorder(
+      abi_.get(), &cache_token_, "/tmp/socket", request_,
+      kDefaultHttpOptionsForTests, &timer_, nullptr);
+  recorder->set_outcome_sink_for_testing(&outcome);
+  recorder->Write(kBody, nullptr);
+  timer_.AdvanceMs(30 * Timer::kSecondMs);
+  ResponseHeaders headers;
+  MakeOkHeaders(&headers);
+  recorder->DoneAndSetHeaders(&headers, true);
+  ASSERT_TRUE(outcome.stored);
+  const GoogleString log = CallLog();
+  EXPECT_NE(GoogleString::npos, log.find("cache_inserted_at=990 ")) << log;
+}
+
+// A seam that did not give the start stamps from the recorder's construction,
+// which is still before the slow response arrived.
+TEST_F(DaemonIproRecorderTest, NoRequestStartStampsFromConstruction) {
+  ASSERT_EQ(0, request_.request_start_ms);
+  DaemonRecordOutcome outcome;
+  DaemonIproRecorder* recorder = new DaemonIproRecorder(
+      abi_.get(), &cache_token_, "/tmp/socket", request_,
+      kDefaultHttpOptionsForTests, &timer_, nullptr);
+  recorder->set_outcome_sink_for_testing(&outcome);
+  recorder->Write(kBody, nullptr);
+  timer_.AdvanceMs(30 * Timer::kSecondMs);
+  ResponseHeaders headers;
+  MakeOkHeaders(&headers);
+  recorder->DoneAndSetHeaders(&headers, true);
+  ASSERT_TRUE(outcome.stored);
+  const GoogleString log = CallLog();
+  EXPECT_NE(GoogleString::npos, log.find("cache_inserted_at=1000 ")) << log;
+}
+
 }  // namespace
 
 }  // namespace net_instaweb

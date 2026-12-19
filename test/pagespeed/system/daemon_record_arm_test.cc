@@ -1010,6 +1010,35 @@ TEST_F(DaemonRecordArmTest, InboundAgeIsFoldedIntoTheInsertionTime) {
       EvaluateDaemonRecordGate(*abi_, absurd, 1000).params.cache_inserted_at);
 }
 
+TEST_F(DaemonRecordArmTest, TheStampCountsFromTheRequestStartMinusAge) {
+  DaemonRecordInput input = EligibleInput();
+  input.age_seconds = 120;
+  // Judged at 1030, the request started at 1000: the entry is stamped from
+  // the start, less the inbound Age, however long the response took.
+  EXPECT_EQ(880u, EvaluateDaemonRecordGate(*abi_, input, 1030, 1000)
+                      .params.cache_inserted_at);
+  DaemonRecordInput fresh = EligibleInput();
+  EXPECT_EQ(1000u, EvaluateDaemonRecordGate(*abi_, fresh, 1030, 1000)
+                       .params.cache_inserted_at);
+  // The three-argument form stamps from the clock it judges by.
+  EXPECT_EQ(1030u, EvaluateDaemonRecordGate(*abi_, fresh, 1030)
+                       .params.cache_inserted_at);
+}
+
+TEST_F(DaemonRecordArmTest, AnExpiresIsReadAgainstTheJudgingClock) {
+  // No Date: an Expires at 1100 judged at 1030 leaves 70 s, whatever the
+  // stamp says.
+  DaemonRecordInput input = EligibleInput();
+  input.cache_control_lines.clear();
+  input.response_headers = Headers({"Content-Type", "text/css", "Expires",
+                                    "Thu, 01 Jan 1970 00:18:20 GMT"});
+  const DaemonRecordDecision decision =
+      EvaluateDaemonRecordGate(*abi_, input, 1030, 1000);
+  ASSERT_NE(DaemonRecordVerdict::kRefuse, decision.verdict);
+  EXPECT_EQ(70u, decision.params.origin_max_age);
+  EXPECT_EQ(1000u, decision.params.cache_inserted_at);
+}
+
 TEST_F(DaemonRecordArmTest, TheAdjustedInsertionTimeReachesThePeer) {
   DaemonRecordInput input = EligibleInput();
   input.age_seconds = 120;

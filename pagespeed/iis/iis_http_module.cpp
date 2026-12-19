@@ -2240,6 +2240,7 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 							innerContext->process_context()->site_id(),
 							innerContext->server_context()
 								->global_options()->cache_fragment()),
+						innerContext->created_ms(),
 						&record_request);
 					innerContext->set_recorder(
 						MakeDaemonIproRecorderIfReady(

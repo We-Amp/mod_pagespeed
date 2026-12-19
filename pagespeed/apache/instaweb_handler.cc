@@ -637,6 +637,9 @@ void InstawebHandler::BuildDaemonRecordRequest(
   stripped_gurl_.HostAndPort().CopyToString(&request->hostname);
   stripped_gurl_.Scheme().CopyToString(&request->scheme);
   request->site = DaemonSiteId();
+  // When the request entered httpd: the stored original's age counts from
+  // here, as the HTML cache's does.
+  request->request_start_ms = apr_time_as_msec(request_->request_time);
 
   StringPiece accept, user_agent, save_data, accept_encoding, sec_ch_dpr;
   CapabilityHeaders(&accept, &user_agent, &save_data, &accept_encoding,
