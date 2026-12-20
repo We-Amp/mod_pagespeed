@@ -7,7 +7,7 @@
   import { hostSavingsView } from "$lib/utils/host-savings";
   import { wholeServerReach } from "$lib/whole-server-reach.svelte";
   import { openHref } from "$lib/utils/whole-server-reach";
-  // URLs: the optimizer's cached-URL index, one page at a time — the
+  // URLs: the optimizer's URL index, one page at a time — the
   // index-level answer to "what happened to URL X?". Whole-server console
   // only: the module gates the leaves (403 on a per-vhost console) and a
   // module without them answers 404; both render as explanations.
@@ -21,7 +21,7 @@
   import { onDestroy } from "svelte";
   import { usePolling } from "$lib/api/polling.svelte";
   import { activeLensHost } from "$lib/host-lens.svelte";
-  import { TERMS } from "$lib/data/terms";
+  import { TERMS, capitalize } from "$lib/data/terms";
   import { isBusyAnswer } from "$lib/api/poller";
   import { useConsole } from "$lib/api/context";
   import { ApiError, isUnavailable } from "$lib/api/client";
@@ -30,7 +30,7 @@
   import InspectUrlForm from "$lib/InspectUrlForm.svelte";
   import PageHeader from "$lib/PageHeader.svelte";
   import SortableHeader from "$lib/SortableHeader.svelte";
-  import { formatCount } from "$lib/utils/format";
+  import { formatCount, formatCountOf } from "$lib/utils/format";
   import { settledCount } from "$lib/utils/filter-status";
   import {
     cooldownReasonLabel,
@@ -44,6 +44,7 @@
   import { MIN_OPTIMIZER_VERSION, optimizerFloor } from "$lib/utils/overview";
   import {
     URLS_PAGE_SIZE,
+    URL_LIST_SUMMARY,
     buildUrlRows,
     DEFAULT_URL_SORT,
     detailHref,
@@ -56,6 +57,7 @@
   } from "$lib/utils/urls-api";
   import { router } from "$lib/router.svelte";
   import { replaceViewParams } from "$lib/utils/view-address";
+  import { PURGE_TEXT } from "$lib/utils/purge";
 
   const { api, scope, lens } = useConsole();
 
@@ -68,6 +70,9 @@
   const remember = () => replaceViewParams(urlsViewParams({ offset, q: search }));
   let updatedAt = $state<number | null>(null);
   let lensHost = $derived(activeLensHost(scope, lens));
+  // A real refusal of the URL index, remembered for this page's lifetime:
+  // a later read (an auto-refresh turned back on) settles that slot locally.
+  let urlsRefusal: Error | null = null;
 
   const poll = usePolling(
     () =>
@@ -78,7 +83,9 @@
         // a per-vhost console). Once /config has settled the scope, asking
         // again would only reproduce the same 403 -- skip the request and
         // settle this slot locally instead.
-        knownPerVhostScope(scope.config, scope.isGlobal)
+        urlsRefusal !== null
+          ? Promise.reject(urlsRefusal)
+          : knownPerVhostScope(scope.config, scope.isGlobal)
           ? Promise.reject(wholeServerConsoleOnlyError())
           : api.daemonCacheUrls(offset, URLS_PAGE_SIZE, activeLensHost(scope, lens) ?? undefined),
         // The optimizer's serves per host order the list (most served first);
@@ -92,13 +99,15 @@
         }
         if (urls.status === "rejected" && isBusyAnswer(urls.reason)) throw urls.reason;
         // A real 403 reached before /config settled the scope (the race on
-        // first load): terminal for this page's lifetime -- one poller, its
-        // own stop(), never a second mechanism -- so it never asks again.
+        // first load): terminal for this page's lifetime. The poller stops,
+        // and the refusal is remembered, so turning auto-refresh back on
+        // never asks the refused leaf again.
         if (
           urls.status === "rejected" &&
           urls.reason instanceof Error &&
           (errorCode(urls.reason) === "whole_server_console_only" || isUnavailable(urls.reason))
         ) {
+          urlsRefusal = urls.reason;
           poll.stop();
         }
         updatedAt = Date.now();
@@ -148,9 +157,23 @@
   let pageCount = $derived(
     urlsData && Array.isArray(urlsData.urls) ? urlsData.urls.length : 0,
   );
-  // The window spans the rows actually shown: entries the row builder drops
-  // as garbage do not count toward it.
-  let win = $derived(pageWindow(urlsData ?? undefined, offset, rows.length));
+  // The rows this page shows before the filter box: under a host filter only
+  // that host's, and never an entry the row builder drops as garbage.
+  let shownRows = $derived(buildUrlRows(urlsData ?? undefined, cooldowns, "", DEFAULT_URL_SORT, lensHost));
+  let shownCount = $derived(shownRows.length);
+  // The window spans the rows shown on this page of the index.
+  let win = $derived(pageWindow(urlsData ?? undefined, offset, shownCount));
+  // An optimizer that did not narrow its answer to the host filter sends
+  // other hosts' rows too: the range and the total would then count those,
+  // so the pager says how many of the host's URLs this page holds instead.
+  // The answer never says which host it was narrowed to, so under a host
+  // filter the total is left out even where every row on the page is the
+  // host's: it may still count every host.
+  let answerNarrowed = $derived(lensHost === null || shownCount === pageCount);
+  // Columns that would say nothing are left out: Host under a host filter
+  // (every row is that host), On hold when no row on the page is on hold.
+  let showHost = $derived(lensHost === null);
+  let showOnHold = $derived(shownRows.some((row) => row.cooldown !== null));
 
   // The count, read out once the filter box is quiet (never on a refresh).
   let countStatus = $state("");
@@ -185,13 +208,15 @@
     const dir = state.asc ? "ascending" : "descending";
     switch (state.key) {
       case "traffic":
-        return hostServes.size > 0 ? "most-served hosts first, then by URL" : "by host, then by URL (no serves per host reported yet)";
+        return hostServes.size > 0
+          ? "Sorted by host (busiest first), then URL."
+          : "Sorted by host, then URL (no responses per host reported yet).";
       case "url":
-        return `by URL, ${dir}`;
+        return `Sorted by URL, ${dir}.`;
       case "host":
-        return `by host, ${dir}`;
+        return `Sorted by host, ${dir}.`;
       default:
-        return state.asc ? "fewest stored entries first" : "most stored entries first";
+        return state.asc ? "Sorted by stored entries, fewest first." : "Sorted by stored entries, most first.";
     }
   }
 
@@ -203,6 +228,7 @@
 <div class="page">
   <PageHeader
     title="URLs"
+    subtitle={URL_LIST_SUMMARY}
     updatedAt={updatedAt}
     refresh={{
       autoRefresh: poll.autoRefresh,
@@ -211,45 +237,34 @@
       onRefresh: () => poll.refresh(),
       failedParts: () => [urlsError],
     }}
-  >
-    {#snippet toolbar()}
-      <!-- A per-host console has no list to filter: the index is the whole server's. -->
-      {#if !perVhostOnly}
-      <input
-        class="field field-search"
-        type="search"
-        placeholder="Filter this page by URL or host"
-        aria-label="Filter this page by URL or host"
-        data-testid="urls-search"
-        bind:value={search}
-        oninput={() => {
-          remember();
-          announceCount(() => `${formatCount(rows.length)} of ${formatCount(pageCount)} URLs on this page`);
-        }}
-      />
-      <span class="visually-hidden" role="status" data-testid="urls-count-status">{countStatus}</span>
-      {/if}
-    {/snippet}
-  </PageHeader>
+  />
 
   {#if lensHost !== null}
     <p class="note" data-testid="urls-lens">{TERMS.hostFilter}: URLs of {lensHost} only.</p>
   {/if}
 
-  <!-- A URL goes straight to its page: the list below shows one page of the index at a time. -->
-  <InspectUrlForm />
+  {#snippet pager(place: "top" | "bottom")}
+    <div class="pager control-group" data-testid={place === "bottom" ? "urls-pager" : "urls-pager-top"}>
+      <button class="btn btn-secondary" data-testid={place === "bottom" ? "urls-prev" : "urls-prev-top"} disabled={offset === 0} onclick={() => goToPage(offset - URLS_PAGE_SIZE)}>Previous</button>
+      <span class="pager-window field-text">
+        {#if answerNarrowed}{win.from}–{win.to}{win.total !== null && lensHost === null ? ` of ${win.total}` : ""}{:else}{formatCountOf(shownCount, "URL", "URLs")} of {lensHost} on this page{/if}
+      </span>
+      <button class="btn btn-secondary" data-testid={place === "bottom" ? "urls-next" : "urls-next-top"} disabled={!win.hasMore} onclick={() => goToPage(nextOffset)}>Next</button>
+    </div>
+  {/snippet}
 
   {#if poll.loading}
-    <p class="loading">Loading the URL index...</p>
+    <p class="loading">Loading the URL index…</p>
   {:else if urlsError && !urlsData}
     {#if errorCode(urlsError) === "whole_server_console_only"}
       <div class="empty-state" data-testid="urls-per-vhost">
         <p class="empty-title">Whole-server console only</p>
         <p class="empty-detail">
-          The URL index is shared by every virtual host on this server, so
-          this per-host console does not show it.
+          The optimizer keeps one URL index for all hosts.
           {#if globalHref !== null}
-            View it on the <a href={globalHref}>whole-server console</a>.
+            Open it on the <a href={globalHref}>whole-server console</a>.
+          {:else}
+            Open it on the whole-server console.
           {/if}
         </p>
       </div>
@@ -260,14 +275,12 @@
         <p class="empty-title">The URL index is not available here</p>
         <p class="empty-detail">
           {#if urlsError.status === 404}
-            This module version cannot show the optimizer's cached-URL
+            This module version cannot show the optimizer's URL
             index; the rest of the console works as before.
+          {:else if belowFloor && typeof healthData?.version === "string"}
+            The URL index needs optimizer {MIN_OPTIMIZER_VERSION} or newer. This one is {healthData.version}.
           {:else}
-            The connected optimizer does not serve the cached-URL index.
-          {/if}
-          {#if belowFloor && typeof healthData?.version === "string"}
-            The optimizer is {healthData.version}, below the minimum
-            {MIN_OPTIMIZER_VERSION} for the index endpoints.
+            This optimizer version has no URL index.
           {/if}
         </p>
       </div>
@@ -287,27 +300,77 @@
           The optimizer records URLs here as it optimizes them.
         </p>
       </div>
+    {:else if shownCount === 0}
+      <!-- Under a host filter, a page of the index can hold none of that host's URLs. -->
+      <div class="empty-state" data-testid="urls-none-shown">
+        <p class="empty-title">
+          {lensHost !== null ? `No URLs of ${lensHost} on this page of the index` : "No URLs to show on this page of the index"}
+        </p>
+        <p class="empty-detail">Paste the full URL in Look up any URL below.</p>
+      </div>
+      {#if offset > 0 || win.hasMore}
+        <div class="urls-toolbar">
+          <div class="pager control-group" data-testid="urls-pager">
+            <button class="btn btn-secondary" data-testid="urls-prev" disabled={offset === 0} onclick={() => goToPage(offset - URLS_PAGE_SIZE)}>Previous</button>
+            <button class="btn btn-secondary" data-testid="urls-next" disabled={!win.hasMore} onclick={() => goToPage(nextOffset)}>Next</button>
+          </div>
+        </div>
+      {/if}
     {:else}
+      <!-- The table's toolbar: the filter with its count, and the pager. -->
+      <div class="urls-toolbar" data-testid="urls-toolbar">
+        <div class="control-group">
+          <input
+            class="field field-search"
+            type="search"
+            placeholder="Filter URLs on this page"
+            aria-label="Filter URLs on this page"
+            aria-describedby="urls-filter-note"
+            data-testid="urls-search"
+            bind:value={search}
+            oninput={() => {
+              remember();
+              announceCount(() => `${formatCount(rows.length)} of ${formatCount(shownCount)} URLs on this page`);
+            }}
+          />
+          {#if search.trim() !== ""}
+            <span class="field-text urls-count" data-testid="urls-count">{formatCount(rows.length)} of {formatCount(shownCount)}</span>
+          {/if}
+          <span class="visually-hidden" role="status" data-testid="urls-count-status">{countStatus}</span>
+        </div>
+        {@render pager("top")}
+      </div>
+      <p class="note urls-filter-note" id="urls-filter-note" data-testid="urls-filter-note">
+        Filter and sort apply to the {formatCount(shownCount)} {shownCount === 1 ? "URL" : "URLs"} on this page.
+      </p>
       <!-- The order in force, and the way back to the default one. -->
       <p class="note urls-order" data-testid="urls-order">
-        Order: {orderText(sort)}.
+        {orderText(sort)}
         {#if sort.key !== "traffic"}
-          <button type="button" class="btn btn-secondary btn-compact" data-testid="urls-order-default" onclick={() => (sort = DEFAULT_URL_SORT)}>Most served hosts first</button>
+          <button type="button" class="btn btn-secondary btn-compact" data-testid="urls-order-default" onclick={() => (sort = DEFAULT_URL_SORT)}>Reset sort</button>
         {/if}
-      </p>
-      <p class="note" data-testid="urls-entries-note">
-        Stored entries: the URL's optimized variants plus the records the optimizer keeps with them (the original and its content hash).
       </p>
       <!-- A table that may scroll sideways is a named region that takes keyboard focus (WCAG 2.1.1). -->
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-      <div class="table-frame reads-across-container" role="region" aria-label="URL index" tabindex="0">
+      <div class="table-frame reads-across-container" role="region" aria-label={TERMS.urlIndex} tabindex="0">
         <table data-testid="urls-table" class="data card-table reads-across">
           <thead>
             <tr>
               <SortableHeader label="URL" active={sort.key === "url"} ascending={sort.asc} onsort={() => onsort("url")} />
-              <SortableHeader label="Host" active={sort.key === "host"} ascending={sort.asc} onsort={() => onsort("host")} />
-              <SortableHeader label="Stored entries" active={sort.key === "variants"} ascending={sort.asc} onsort={() => onsort("variants")} align="right" />
-              <th scope="col">Cooldown</th>
+              {#if showHost}
+                <SortableHeader label="Host" active={sort.key === "host"} ascending={sort.asc} onsort={() => onsort("host")} />
+              {/if}
+              <SortableHeader
+                label="Stored entries"
+                title="Optimized variants plus the original and bookkeeping records."
+                active={sort.key === "variants"}
+                ascending={sort.asc}
+                onsort={() => onsort("variants")}
+                align={showOnHold ? "right" : "left"}
+              />
+              {#if showOnHold}
+                <th scope="col">{capitalize(TERMS.onHold)}</th>
+              {/if}
             </tr>
           </thead>
           <tbody>
@@ -315,41 +378,46 @@
               <tr>
                 <th scope="row" class="url-cell" data-label="URL">
                   {#if row.key !== null}
-                    <a class="url-text" href={detailHref(row.key)}>{row.display}</a>
+                    <a class="url-text" href={detailHref(row.key, { fromIndex: true })}><span class="url-origin">{row.origin}</span>{row.display.slice(row.origin.length)}</a>
                   {:else}
-                    {row.display}
-                    <span class="url-note">(cannot be opened: incomplete entry)</span>
+                    <span class="url-origin">{row.origin}</span>{row.display.slice(row.origin.length)}
+                    <span class="url-note">(incomplete entry)</span>
                   {/if}
                 </th>
-                <td data-label="Host">{row.host}</td>
-                <td class="num" data-label="Stored entries">{formatCount(row.variants)}</td>
-                <td data-label="Cooldown">
-                  {#if row.cooldown}
-                    <span class="badge badge-tint-warning">{cooldownReasonLabel(row.cooldown.reason) ?? "In cooldown"}</span>
-                  {:else}
-                    —
-                  {/if}
-                </td>
+                {#if showHost}
+                  <td data-label="Host">{row.host}</td>
+                {/if}
+                <td class={showOnHold ? "num" : "count-last"} data-label="Stored entries">{formatCount(row.variants)}</td>
+                {#if showOnHold}
+                  <td data-label={capitalize(TERMS.onHold)}>
+                    {#if row.cooldown}
+                      <span class="badge badge-tint-warning">{cooldownReasonLabel(row.cooldown.reason) ?? capitalize(TERMS.onHold)}</span>
+                    {:else}
+                      —
+                    {/if}
+                  </td>
+                {/if}
               </tr>
             {/each}
           </tbody>
         </table>
       </div>
       {#if rows.length === 0}
-        <p class="muted no-match" data-testid="urls-no-match">No URLs on this page match the filter.</p>
+        <p class="muted no-match" data-testid="urls-no-match">
+          No match on this page{win.total !== null ? ` of ${formatCount(win.total)}` : ""}. Paste the full URL in Look up any URL below.
+        </p>
       {/if}
-      <div class="pager control-group" data-testid="urls-pager">
-        <button class="btn btn-secondary" data-testid="urls-prev" disabled={offset === 0} onclick={() => goToPage(offset - URLS_PAGE_SIZE)}>Previous</button>
-        <span class="pager-window field-text">
-          {win.from}–{win.to}{win.total !== null ? ` of ${win.total}` : ""}
-        </span>
-        <button class="btn btn-secondary" data-testid="urls-next" disabled={!win.hasMore} onclick={() => goToPage(nextOffset)}>Next</button>
-      </div>
-      <p class="note" data-testid="urls-filter-note">
-        Filtering and sorting cover the current page of the index only.
-      </p>
+      {@render pager("bottom")}
+      <p class="note" data-testid="urls-entries-note">Stored entries: optimized variants plus the original and bookkeeping records.</p>
+      <p class="note" data-testid="urls-purge-note">{PURGE_TEXT.urlListNote}</p>
     {/if}
   {/if}
+
+  <!-- A URL goes straight to its page: the list shows one page of the index at a time. -->
+  <section class="card urls-lookup" data-testid="urls-lookup" aria-labelledby="urls-lookup-heading">
+    <h2 class="card-title" id="urls-lookup-heading">Look up any URL</h2>
+    <InspectUrlForm />
+  </section>
 </div>
 
 <style>
@@ -386,6 +454,54 @@
       flex-shrink: 0;
       word-break: normal;
     }
+  }
+
+  /* The path reads first: the scheme and host part is secondary. Underlined
+     on hover and focus only, in this table. */
+  .url-text {
+    color: var(--ps-text);
+    text-decoration: none;
+  }
+
+  .url-text:hover,
+  .url-text:focus-visible {
+    text-decoration: underline;
+  }
+
+  .url-origin {
+    color: var(--ps-text-secondary);
+  }
+
+  /* As the last column it takes the spare width: its count starts at the
+     column's left, next to the column before it. */
+  .count-last {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .urls-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--ps-space-sm) var(--ps-space-md);
+  }
+
+  .urls-toolbar .pager {
+    margin: 0;
+  }
+
+  .urls-filter-note {
+    margin-top: var(--ps-space-xs);
+  }
+
+  .urls-count {
+    font-size: var(--ps-font-size-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .urls-lookup {
+    margin-top: var(--ps-space-lg);
   }
 
   .url-note {

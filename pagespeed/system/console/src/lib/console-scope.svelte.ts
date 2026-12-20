@@ -48,7 +48,7 @@ export class ConsoleScope {
     const r = resolveScope(this.#pathSaysGlobal, cfg, this.#requestHost);
     this.isGlobal = r.isGlobal;
     this.host = r.host;
-    this.config = { scope: cfg.scope, host: r.host };
+    this.config = { scope: cfg.scope, host: r.host, perHostStatistics: cfg.perHostStatistics };
     if (typeof configText === "string") this.configDigest = configDigest(configText);
     const text = typeof effectiveText === "string" ? effectiveText : configText;
     this.configText = typeof text === "string" ? text : null;

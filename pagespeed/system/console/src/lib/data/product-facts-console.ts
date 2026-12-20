@@ -60,6 +60,10 @@ export const DOCS = {
   neverOptimized: `${DOCS_BASE}/troubleshooting/#pages-are-never-served-optimized--cache-never-warms`,
   /** Why an image keeps its original format. */
   imagesNotConverting: `${DOCS_BASE}/troubleshooting/#images-not-converting-to-webpavif`,
+  /** The HTML cache: what it does and how to turn it on. */
+  htmlCache: `${DOCS_BASE}/html-cache/`,
+  /** The HTML cache's breaker: why it trips and how to re-arm it from the server. */
+  htmlCacheBreaker: `${DOCS_BASE}/html-cache/#the-breaker`,
   /** Cache-Control headers the origin should send. */
   cacheControl: `${DOCS_BASE}/cache-control/`,
   /** Authorizing other hosts' resources. */

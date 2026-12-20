@@ -20,8 +20,8 @@ const DETAIL_HASH = "#/urls/detail?url=%2Fhero.png&host=www.example.test&scheme=
 const unknownPage = (leaf: string): Reply => ({ status: 404, body: { error: `Unknown admin page: ${leaf}` } });
 const SERVER_ERROR: Reply = { status: 500, body: { error: "boom" } };
 
-const NOT_FOUND = "The server does not know this view.";
-const SERVER = "The server, or a proxy in front of it, reported an error while answering.";
+const NOT_FOUND = "The web server does not know this view.";
+const SERVER = "The web server, or a proxy in front of it, reported an error while answering.";
 
 interface Case {
   name: string;
@@ -65,9 +65,9 @@ const CASES: Case[] = [
     loaded: (page) => page.locator("main table").first(),
   },
   {
-    name: "Caches",
+    name: "Cache, Storage",
     admin: "pagespeed_admin",
-    hash: "#/caches",
+    hash: "#/caches?view=storage",
     leaf: "cache",
     failure: SERVER_ERROR,
     recovered: F.CACHE_STRUCTURE,
@@ -146,7 +146,7 @@ const CASES: Case[] = [
     title: "Could not load the optimizer's health.",
     cause: SERVER,
     raw: "HTTP 500: boom",
-    loaded: (page) => page.locator("#optimizer-health .info-grid").first(),
+    loaded: (page) => page.getByTestId("optimizer-facts"),
   },
   {
     name: "Optimizer status, statistics",
@@ -158,7 +158,7 @@ const CASES: Case[] = [
     title: "Could not load the optimizer's statistics.",
     cause: SERVER,
     raw: "HTTP 500: boom",
-    loaded: (page) => page.locator("#optimizer-load .info-grid").first(),
+    loaded: (page) => page.getByTestId("optimizer-load"),
   },
   {
     name: "Overview, module card",
@@ -281,7 +281,60 @@ test("a refused read names the refusal", async ({ page }) => {
   await openConsole(page, "pagespeed_admin", "#/histograms");
   const notice = page.getByTestId("load-error");
   await expect(notice.locator(".notice-title")).toHaveText("Could not load the histograms.");
-  await expect(notice.locator(".load-error-cause")).toContainText("The server refused this request.");
+  await expect(notice.locator(".load-error-cause")).toContainText("The web server, or a proxy in front of it, refuses this view.");
+  expect(await textOutsideDetails(page)).not.toMatch(/HTTP \d{3}/);
+});
+
+test("a failed refresh over figures on screen says how old they are, the cause in words, and when it tries again", async ({ page }) => {
+  let fail = false;
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    stats_json: () => (fail ? SERVER_ERROR : F.STATS_VHOST),
+  });
+  await openConsole(page, "pagespeed_admin", "#/statistics");
+  await expect(page.locator(".stat-group").first()).toBeVisible();
+  fail = true;
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  const notice = page.getByTestId("refresh-notice");
+  await expect(notice).toContainText(/Could not refresh\. Showing figures from \d\d:\d\d:\d\d\./);
+  await expect(notice).toContainText(SERVER);
+  // The countdown is shown, but outside the live region: a screen reader hears the
+  // fixed words once, not a new announcement every second.
+  await expect(notice.getByTestId("refresh-notice-retry")).toHaveText(/^Trying again in \d+ s\.$/);
+  const status = notice.getByRole("status");
+  await expect(status).toHaveCount(1);
+  await expect(status).toContainText(SERVER);
+  await expect(status).not.toContainText("Trying again");
+  await expect(notice.getByTestId("refresh-notice-retry").locator("xpath=ancestor::*[@role='status' or @aria-live]")).toHaveCount(0);
+  // The figures stay, and the transport message is only under Technical details.
+  await expect(page.locator(".stat-group").first()).toBeVisible();
+  expect(await textOutsideDetails(page)).not.toMatch(/HTTP \d{3}/);
+  await notice.getByText("Technical details").click();
+  await expect(notice.locator("details code")).toHaveText("HTTP 500: boom");
+});
+
+test("Logs names the log it could not read, with the cause in words", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", {
+    ...F.allReplies(),
+    config: F.CONFIG_GLOBAL,
+    message_history: F.MESSAGES,
+    "v1/daemon/logs": SERVER_ERROR,
+  });
+  await openConsole(page, "pagespeed_global_admin", "#/logs");
+  const note = page.getByTestId("logs-optimizer-error");
+  await expect(note).toContainText(`Could not read the optimizer log. ${SERVER}`);
+  expect(await textOutsideDetails(page)).not.toMatch(/HTTP \d{3}/);
+});
+
+test("Logs says the module log could not be read when only that read fails", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", {
+    ...F.allReplies(),
+    config: F.CONFIG_GLOBAL,
+    message_history: SERVER_ERROR,
+    "v1/daemon/logs": F.LOGS_LEVELS,
+  });
+  await openConsole(page, "pagespeed_global_admin", "#/logs");
+  await expect(page.getByTestId("logs-module-error")).toContainText(`Could not read the module log. ${SERVER}`);
   expect(await textOutsideDetails(page)).not.toMatch(/HTTP \d{3}/);
 });
 

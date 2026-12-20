@@ -4,6 +4,10 @@
  */
 
 :root {
+  /* Native controls (checkboxes, select popups, scrollbars) follow the
+     scheme: the dark block below changes the tokens only. */
+  color-scheme: light dark;
+
   /* Colors */
   --ps-primary: #1d4ed8;
   --ps-primary-hover: #1e40af;
@@ -14,6 +18,13 @@
   --ps-error: #d93025;
   /* Status colours as TEXT: the fills above are too light to read on white. */
   --ps-warning-text: #8a5a00;
+  /* One severity look for notices, the health strip, findings and log rows:
+   * a rule of one width in one of three colours. Info is neutral; warning is
+   * the warning text colour in light (5.7:1) and the warning fill in dark. */
+  --ps-severity-rule-width: 3px;
+  --ps-severity-info: #6b6560;
+  --ps-severity-warning: #8a5a00;
+  --ps-severity-error: #d93025;
   --ps-success-text: #146c2e;
   /*
    * These pair a fixed background with fixed text (the Logs page's "Fatal" tag,
@@ -55,6 +66,10 @@
   /* Borders */
   --ps-border: #e7e5e4;
   --ps-border-light: #f5f5f4;
+  /* The edge of a control (field, select, unpressed button): 3:1 on the
+     page and card planes (theme-contrast.test.ts). --ps-border stays for
+     cards and dividers. */
+  --ps-border-control: #8f8984;
 
   /* A card whose numbers cover more than the page's scope (the per-host
      console's whole-server optimizer card): dashed outline, and dimmed only
@@ -68,14 +83,28 @@
   --ps-split-optimal: #78716c;
   --ps-split-encoded: #15803d;
 
-  /* Chart series, in drawing order. None is a status colour: a line that
-     is red or amber would read as a verdict. Each clears 3:1 on the card
-     and on the muted card, and every pair stays apart for red-green
-     colour-blind readers too (pinned in theme-contrast.test.ts). */
+  /* Chart series, in drawing order, with the same hue in both schemes:
+     blue, orange-brown, teal, violet. None is a status colour: a line that
+     is red or amber would read as a verdict, and a miss is not a state.
+     Each clears 3:1 on the card and on the muted card. Slots 1 to 3, and
+     each slot with its neighbour, stay apart for red-green colour-blind
+     readers too; slot 4 against slot 1 is apart for normal vision only,
+     and its dash pattern carries the difference (pinned in
+     theme-contrast.test.ts). A chart draws at most four series, each line
+     with its dash pattern; a form whose parts touch (a segmented bar) uses
+     slots 1 to 3 only. */
   --ps-chart-1: #1d4ed8;
   --ps-chart-2: #92400e;
   --ps-chart-3: #0891b2;
-  --ps-chart-4: #44403c;
+  --ps-chart-4: #7c3aed;
+  /* Context marks: what was sent, kept on purpose, a baseline row. */
+  --ps-chart-neutral: #78716c;
+  /* The least important part of a whole. Below 3:1 on purpose: legal only
+     as a fill with a surface gap, a label or legend, and a table beside it,
+     never as the only mark in a chart. */
+  --ps-chart-neutral-2: #a8a29e;
+  /* Reference lines: a mean, a limit, a restart mark. */
+  --ps-chart-ref: #6b6560;
   /* Grid lines: lighter than the data. */
   --ps-chart-grid: #e7e5e4;
 
@@ -92,8 +121,9 @@
 
   /* Type roles: what a piece of text is, not how big it happens to be. A
      page picks a role; the sizes are decided here, once. The title sets
-     the scale: with a 1.5rem title the matching set is section 1rem,
-     card title 0.875rem, metric 1.25rem and hero metric 2rem. */
+     the scale: with a 2rem title the set is section 1.125rem, card title
+     1rem, body 0.875rem, label 0.75rem, metric 1.5rem and hero metric
+     1.75rem. */
   --ps-type-title-size: 2rem;
   --ps-type-title-weight: 600;
   --ps-type-title-tracking: 0;
@@ -173,6 +203,9 @@
     --ps-warning: #fdd663;
     --ps-error: #f28b82;
     --ps-warning-text: #fdd663;
+    --ps-severity-info: #bdb7b1;
+    --ps-severity-warning: #fdd663;
+    --ps-severity-error: #f28b82;
     --ps-success-text: #81c995;
 
     /* Planes, darkest first, each a visible step above the one before:
@@ -191,6 +224,7 @@
 
     --ps-border: #4c4743;
     --ps-border-light: #34302d;
+    --ps-border-control: #827b76;
 
     /* The muted card is a step darker than a card and dimmed as well; at
        0.8 every text colour on it stays above 4.5:1. */
@@ -199,10 +233,13 @@
     --ps-split-optimal: #948e89;
     --ps-split-encoded: #22a352;
 
-    --ps-chart-1: #93c5fd;
-    --ps-chart-2: #5eead4;
-    --ps-chart-3: #fdba74;
-    --ps-chart-4: #facc15;
+    --ps-chart-1: #5b9cf5;
+    --ps-chart-2: #e07b39;
+    --ps-chart-3: #12b5a5;
+    --ps-chart-4: #a07fe8;
+    --ps-chart-neutral: #948e89;
+    --ps-chart-neutral-2: #6b6560;
+    --ps-chart-ref: #bdb7b1;
     --ps-chart-grid: #34302d;
 
     /* On-image labels (the diff view's Original/Optimized chips): a fixed
@@ -295,15 +332,28 @@ a {
 }
 
 /* An identifier shown as a metric (a version, a commit): mono face, medium
- * weight. */
+ * weight.
+ *
+ * The monospace face means one thing: a name an operator would type or
+ * search for (an option, a counter, a path, a URL, a key, a commit). A
+ * figure, with or without its unit, and a prose label are never mono; a
+ * figure is .num instead. A page's own style sets the mono face only on
+ * a class listed in IDENTIFIER_CLASSES (lib/numeric-rule.test.ts). */
 .mono-value {
   font-family: var(--ps-font-mono);
   font-weight: 500;
 }
 
-/* Numeric cells and values line up their digits. */
+/* Numeric cells and values line up their digits; in a table of any style
+ * they also sit at the right of their column. */
 .num {
   font-variant-numeric: tabular-nums;
+}
+
+table .num,
+table.data-inline .num,
+table.data-raw .num {
+  text-align: right;
 }
 
 /* A page runs from the sidebar to the window's right edge, less the
@@ -367,7 +417,7 @@ main p {
   gap: var(--ps-space-xs);
   min-height: var(--ps-control-height);
   padding: 0 var(--ps-space-md);
-  border: 1px solid var(--ps-border);
+  border: 1px solid var(--ps-border-control);
   border-radius: var(--ps-border-radius);
   background: var(--ps-bg);
   color: var(--ps-text);
@@ -432,7 +482,7 @@ main p {
   height: var(--ps-control-height);
   min-width: 0;
   padding: var(--ps-space-sm) var(--ps-space-md);
-  border: 1px solid var(--ps-border);
+  border: 1px solid var(--ps-border-control);
   border-radius: var(--ps-border-radius);
   background: var(--ps-bg);
   color: var(--ps-text);
@@ -506,6 +556,12 @@ table.reads-across {
     width: 1%;
     white-space: nowrap;
   }
+
+  /* The last column holds the spare width: its figures start where the
+   * column does, next to the figures before them, not at the far edge. */
+  table.reads-across .num:last-child {
+    text-align: left;
+  }
 }
 
 /* Present for assistive technology, invisible on screen. */
@@ -521,11 +577,13 @@ table.reads-across {
   border: 0;
 }
 
-/* One level palette for the module's messages and the optimizer's log:
+/* One level palette for the module's messages and the optimizer log:
  * same colours, same shape, wherever a level appears. */
 .level-badge {
   display: inline-block;
-  padding: 1px var(--ps-space-sm);
+  padding: 0 var(--ps-space-sm);
+  /* Transparent, so forced colours draw the badge's edge. */
+  border: 1px solid transparent;
   border-radius: var(--ps-border-radius);
   font-size: var(--ps-font-size-xs);
   font-weight: 700;
@@ -556,6 +614,14 @@ table.reads-across {
 
 /* Shared text and message classes: a page or a component uses these
  * instead of declaring its own copy. */
+
+/* A small text control (a link or a link-styled button in a row): at least
+ * 24 px tall, so a pointer or a finger has room to hit it. */
+.link-target {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+}
 
 /* Headings, one per type role. The page title is PageHeader's h1. */
 
@@ -619,7 +685,7 @@ p.note {
   max-width: var(--ps-card-max);
   padding: var(--ps-space-sm) var(--ps-space-md);
   border: 1px solid var(--ps-border);
-  border-inline-start: 3px solid var(--ps-primary);
+  border-inline-start: var(--ps-severity-rule-width) solid var(--ps-severity-info);
   border-radius: var(--ps-border-radius);
   background: var(--ps-bg-secondary);
   color: var(--ps-text);
@@ -632,15 +698,15 @@ p.note {
 }
 
 .notice-info {
-  border-inline-start-color: var(--ps-primary);
+  border-inline-start-color: var(--ps-severity-info);
 }
 
 .notice-warning {
-  border-inline-start-color: var(--ps-warning-text);
+  border-inline-start-color: var(--ps-severity-warning);
 }
 
 .notice-error {
-  border-inline-start-color: var(--ps-error);
+  border-inline-start-color: var(--ps-severity-error);
 }
 
 .notice-ok {
@@ -662,6 +728,61 @@ p.note {
   display: block;
   min-width: 2px;
   background: var(--ps-primary);
+}
+
+/* The parts of one whole (a segmented bar) and their legend swatches: one
+ * class per part, the same on the part and on its swatch. Parts that touch
+ * use the first three series slots; a fourth, less important part is a
+ * neutral. "Saved by compression" is the only green. Forced colours give
+ * each part its own pattern (below). */
+.part-1 {
+  background: var(--ps-chart-1);
+}
+
+.part-2 {
+  background: var(--ps-chart-2);
+}
+
+.part-3 {
+  background: var(--ps-chart-3);
+}
+
+.part-4 {
+  background: var(--ps-chart-neutral-2);
+}
+
+.part-neutral {
+  background: var(--ps-chart-neutral);
+}
+
+/* The pages that come from the origin, the three outcomes that go there
+ * merged: the neutral colour, and in forced colours a pattern of its own. */
+.part-origin {
+  background: var(--ps-chart-neutral);
+}
+
+.part-compression {
+  background: var(--ps-split-encoded);
+}
+
+/* Speed bands, fast to slow: two steps of the first series for "within
+ * 10 ms" and "10-100 ms", two of the second for "100 ms to 1 s" and "over
+ * 1 s". The hue changes at 100 ms, the limit that matters; the gap and the
+ * row label carry it too. */
+.band-fast {
+  background: var(--ps-chart-1);
+}
+
+.band-ok {
+  background: color-mix(in srgb, var(--ps-chart-1) 42%, var(--ps-surface));
+}
+
+.band-slow {
+  background: color-mix(in srgb, var(--ps-chart-2) 48%, var(--ps-surface));
+}
+
+.band-vslow {
+  background: var(--ps-chart-2);
 }
 
 /* A framed surface that holds one subject: a table with its heading, a
@@ -739,6 +860,13 @@ p.note {
   font-size: 0.8125rem;
   color: var(--ps-text-secondary);
   overflow-wrap: anywhere;
+}
+
+/* "of 1,204 fetched": the scale beside a tile's number, in the context size. */
+.stat-tile-scale {
+  font-size: 0.8125rem;
+  font-weight: normal;
+  color: var(--ps-text-secondary);
 }
 
 /* The drill-down sits at the tile's foot, at least 24 px tall. */
@@ -820,10 +948,9 @@ p.note {
   text-overflow: ellipsis;
 }
 
-/* A state in one word after its dot, in sentence case ("Ok"). */
+/* A state after its dot, as written ("Healthy, ready"): bold, never re-cased. */
 .status-word {
   font-weight: 600;
-  text-transform: capitalize;
 }
 
 /* The one sentence a page opens with: what state the thing is in, with the
@@ -833,7 +960,7 @@ p.note {
   margin: 0 0 var(--ps-space-md);
   padding: var(--ps-space-sm) var(--ps-space-md);
   border: 1px solid var(--ps-border);
-  border-inline-start: 3px solid var(--ps-text-secondary);
+  border-inline-start: var(--ps-severity-rule-width) solid var(--ps-severity-info);
   border-radius: var(--ps-border-radius);
   background: var(--ps-bg-secondary);
   color: var(--ps-text);
@@ -852,15 +979,15 @@ p.note {
 }
 
 .health-strip-info {
-  border-inline-start-color: var(--ps-primary);
+  border-inline-start-color: var(--ps-severity-info);
 }
 
 .health-strip-warning {
-  border-inline-start-color: var(--ps-warning-text);
+  border-inline-start-color: var(--ps-severity-warning);
 }
 
 .health-strip-error {
-  border-inline-start-color: var(--ps-error);
+  border-inline-start-color: var(--ps-severity-error);
 }
 
 /* Facts side by side, each a label over its value; they wrap. Add .card
@@ -1123,6 +1250,52 @@ table.data-raw th {
   color: var(--ps-text-secondary);
 }
 
+/* A table of short figures stays a grid on a phone (it does not take
+ * .card-table): its cells sit closer, its type is a step smaller and a
+ * long header gives way to a short one (.col-long, .col-short; the long
+ * one stays the column's name for assistive technology). Card rows are
+ * for tables of URLs, log lines and decisions. */
+.col-short {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  table.phone-grid {
+    --ps-cell-pad-x: var(--ps-space-sm);
+    font-size: var(--ps-font-size-xs);
+  }
+
+  table.data-inline.phone-grid th,
+  table.data-inline.phone-grid td {
+    padding-right: var(--ps-cell-pad-x);
+  }
+
+  table.phone-grid .col-long {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
+  table.phone-grid .col-short {
+    display: inline;
+  }
+}
+
+/* The narrowest phones: a step less gutter, and cards keep their side
+ * padding but less above and below, so the text has the room. */
+@media (max-width: 430px) {
+  :root {
+    --ps-gutter: var(--ps-space-md);
+  }
+
+  .card {
+    padding: var(--ps-space-sm) var(--ps-space-md);
+  }
+}
+
 /* Phone tables: rows become label/value cards so no column is off-screen.
  * The header is clipped, not display:none — the columns stay in the
  * accessibility tree (opt-in: a page adds .card-table and data-labels). */
@@ -1207,6 +1380,18 @@ table.data-raw th {
     outline-color: CanvasText;
   }
 
+  /* The auto-refresh dot of a toggle that is on: drawn in the fill's text
+   * colour, so it stays visible on Highlight. */
+  [aria-pressed="true"] .refresh-dot {
+    background: HighlightText !important;
+    border-color: HighlightText !important;
+  }
+
+  /* A search box's hint is the palette's dimmed text, not its own colour. */
+  ::placeholder {
+    color: GrayText;
+  }
+
   [aria-current="page"]:focus-visible,
   [aria-selected="true"]:focus-visible {
     outline-color: HighlightText;
@@ -1244,6 +1429,139 @@ table.data-raw th {
   .status-dot {
     forced-color-adjust: none;
     background: CanvasText !important;
+  }
+
+  /* The parts of one whole keep apart by pattern, since no hue survives:
+   * part 1 solid, part 2 a 45-degree hatch, part 3 a fine 135-degree
+   * hatch, part 4 an outline; the speed bands follow the same four. A
+   * swatch carries its part's class, so it shows the same pattern. Each
+   * rule names the element and the class, so it outranks the general
+   * "every mark is CanvasText" rule above. */
+  span.part-1,
+  span.band-fast {
+    forced-color-adjust: none;
+    background: CanvasText !important;
+  }
+
+  span.part-2,
+  span.part-compression,
+  span.band-ok {
+    forced-color-adjust: none;
+    background: repeating-linear-gradient(45deg, CanvasText 0 2px, Canvas 2px 6px) !important;
+    box-shadow: inset 0 0 0 1px CanvasText;
+  }
+
+  span.part-3,
+  span.band-slow {
+    forced-color-adjust: none;
+    background: repeating-linear-gradient(135deg, CanvasText 0 1px, Canvas 1px 4px) !important;
+    box-shadow: inset 0 0 0 1px CanvasText;
+  }
+
+  span.part-4,
+  span.part-neutral,
+  span.band-vslow {
+    forced-color-adjust: none;
+    background: Canvas !important;
+    box-shadow: inset 0 0 0 1px CanvasText;
+  }
+
+  /* The origin, where three outcomes merge: level lines, so it reads apart
+   * from the outline of "Not looked up" that flows into it. */
+  span.part-origin {
+    forced-color-adjust: none;
+    background: repeating-linear-gradient(0deg, CanvasText 0 1px, Canvas 1px 4px) !important;
+    box-shadow: inset 0 0 0 1px CanvasText;
+  }
+
+  /* Distribution strips and percentile ladders (DistributionStrips,
+   * PercentileLadder) are drawn in the text colour on the canvas, the
+   * gridlines in the muted text colour: a strip's row name and the table
+   * beside it say which outcome it is, not a hue. */
+  .strip-svg,
+  .ladder-svg {
+    forced-color-adjust: none;
+  }
+
+  .strip-svg .grid,
+  .ladder-svg .grid {
+    stroke: GrayText !important;
+  }
+
+  .strip-svg .area {
+    fill: Canvas !important;
+    stroke: CanvasText !important;
+  }
+
+  .strip-svg .base,
+  .strip-svg .mark,
+  .ladder-svg .tail,
+  .ladder-svg .dot {
+    stroke: CanvasText !important;
+  }
+
+  .ladder-svg .body {
+    fill: CanvasText !important;
+  }
+
+  .strip-svg .bin:hover {
+    fill: Highlight !important;
+  }
+
+  /* The flow of HTML pages (FlowDiagram): its ribbons are outlines in the
+   * text colour; the edges are spans with the parts' classes, so they carry
+   * the four patterns above. */
+  .flow-svg {
+    forced-color-adjust: none;
+  }
+
+  .flow-svg .ribbon {
+    fill: Canvas !important;
+    stroke: CanvasText !important;
+    stroke-width: 1px;
+  }
+
+  .flow-svg .ribbon:hover {
+    fill: Highlight !important;
+  }
+
+  /* The cache map: outlines in the text colour, the decision boxes and
+   * the rewrite results box marked by a highlight outline and bar; a part
+   * not in use on this server in the muted text colour. */
+  .map-svg {
+    forced-color-adjust: none;
+  }
+
+  .map-svg .box {
+    fill: Canvas !important;
+    stroke: CanvasText !important;
+  }
+
+  .map-svg .box.accent {
+    stroke: Highlight !important;
+  }
+
+  .map-svg .accent-bar {
+    fill: Highlight !important;
+  }
+
+  .map-svg .conn {
+    stroke: CanvasText !important;
+  }
+
+  .map-svg .arrow,
+  .map-svg text {
+    fill: CanvasText !important;
+  }
+
+  .map-svg .muted .box,
+  .map-svg .muted .conn {
+    stroke: GrayText !important;
+  }
+
+  .map-svg .muted text,
+  .map-svg .lane-state {
+    fill: GrayText !important;
   }
 
   .status-dot-bar-warning {

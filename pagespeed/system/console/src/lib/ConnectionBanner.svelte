@@ -6,12 +6,14 @@
 <script lang="ts">
   // Shown while the console cannot reach the server. Every page keeps its
   // last data and, with auto-refresh on, retries on its own, less often the
-  // longer the outage lasts; paused, nothing retries until asked. "Retry
-  // now" asks every open panel again at once.
+  // longer the outage lasts; paused, nothing retries until asked. "Try
+  // again" asks every open panel again at once.
   import { onMount } from "svelte";
+  import { TERMS } from "$lib/data/terms";
   import { connection, type ConnectionView } from "$lib/api/connection";
   import { pollers } from "$lib/api/poller";
   import { useConsole } from "$lib/api/context";
+  import { router } from "$lib/router.svelte";
   import { autoRefreshOn, onAutoRefreshChange } from "$lib/api/auto-refresh";
 
   const { api } = useConsole();
@@ -51,13 +53,18 @@
 
 {#if view.status === "reconnecting"}
   <div class="connection-banner" role="alert" data-testid="connection-banner">
-    <p class="connection-text">
-      <strong>Cannot reach the server.</strong>
-      {autoOn ? "The console keeps trying, less often the longer this lasts" : "Auto-refresh is paused; use Retry now or turn auto-refresh on"}{#if view.lastAnsweredAt !== null}; the figures below are from {new Date(view.lastAnsweredAt).toLocaleTimeString()}{/if}.
+    <p class="connection-text" id="connection-banner-text">
+      <strong>Cannot reach the web server.</strong>
+      {autoOn ? "Retrying automatically." : "Auto-refresh is paused, so nothing retries."}{#if view.lastAnsweredAt !== null}{" "}Figures below are from {new Date(view.lastAnsweredAt).toLocaleTimeString()}.{/if}
     </p>
-    <button type="button" class="btn btn-primary" onclick={retryNow} disabled={retrying}>
-      {retrying ? "Retrying…" : "Retry now"}
+    <!-- A page's own "Try again" may show at the same time: each is described by the sentence above it. -->
+    <button type="button" class="btn btn-primary" aria-describedby="connection-banner-text" onclick={retryNow} disabled={retrying}>
+      {retrying ? "Trying again…" : TERMS.tryAgain}
     </button>
+    <!-- Not on the diagnostics page itself, where the link would lead nowhere. -->
+    {#if router.path !== "#/support"}
+      <a class="connection-diagnostics" href="#/support" data-testid="connection-diagnostics">Download diagnostics</a>
+    {/if}
   </div>
 {/if}
 
@@ -75,6 +82,10 @@
     border-radius: var(--ps-border-radius);
     background: var(--ps-bg-secondary);
     color: var(--ps-text);
+  }
+
+  .connection-diagnostics {
+    font-size: var(--ps-font-size-sm);
   }
 
   .connection-text {

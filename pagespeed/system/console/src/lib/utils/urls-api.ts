@@ -25,6 +25,8 @@ export interface UrlRow {
   /** Unique within one built page (position + display): duplicate entries key safe. */
   rowKey: string;
   display: string; // "https://www.example.test/hero.png"
+  /** The display's scheme and host part, "https://www.example.test"; the rest is the path. */
+  origin: string;
   host: string;
   variants: number;
   cooldown: DaemonCooldownEntry | null;
@@ -36,6 +38,12 @@ export interface PageWindow {
   total: number | null; // null when the daemon's total is missing/garbage
   hasMore: boolean;
 }
+
+/**
+ * What the list is, said on its page and on every link to it: the
+ * optimizer's index of the URLs it holds copies for, not a listing of the cache.
+ */
+export const URL_LIST_SUMMARY = "URLs the optimizer holds copies for.";
 
 /** One page of the index is 50 rows; the module caps `limit` at 500. */
 export const URLS_PAGE_SIZE = 50;
@@ -83,11 +91,24 @@ export function displayUrl(key: CacheEntryKey): string {
   return `${key.scheme}://${key.host}${key.url}`;
 }
 
-/** The detail route for an entry: path + query, host and scheme (and the site, when known) as hash parameters. */
-export function detailHref(key: CacheEntryKey): string {
+/**
+ * The detail route for an entry: path + query, host and scheme (and the
+ * site, when known) as hash parameters. `fromIndex` marks a link written
+ * from the URL index's own row for the URL (`from=index`): the address then
+ * says, across a reload or when shared, that the index lists this URL under
+ * this key. A key the console completed, or an address someone typed, has
+ * no marker.
+ */
+export function detailHref(key: CacheEntryKey, options: { fromIndex?: boolean } = {}): string {
   const params = new URLSearchParams({ url: key.url, host: key.host, scheme: key.scheme });
   if (key.site !== undefined) params.set("site", key.site);
+  if (options.fromIndex === true) params.set("from", "index");
   return `#/urls/detail?${params.toString()}`;
+}
+
+/** The detail address came from the URL index's own row for the URL (see detailHref). */
+export function isFromIndex(params: URLSearchParams): boolean {
+  return params.get("from") === "index";
 }
 
 /** The detail route's entry, or null when any of the three is missing or invalid. */
@@ -114,11 +135,29 @@ export function entryKeyFromAbsoluteUrl(absolute: string): CacheEntryKey | null 
 
 /** A page of the whole-server console next to the built-in per-vhost admin
  * path (a prefixed mount included); null when the admin path is renamed
- * (then no link is shown). `hash` is the route, e.g. "#/urls". */
+ * (then no link is shown), and null for a path that would not stay on this
+ * host (one a browser reads as another host, such as "//other.test/...").
+ * `hash` is the route, e.g. "#/urls". */
 export function globalConsoleHref(basePath: string, hash: string): string | null {
-  return /\/pagespeed_admin$/.test(basePath)
-    ? `${basePath.replace(/pagespeed_admin$/, "pagespeed_global_admin")}/${hash}`
-    : null;
+  if (!/\/pagespeed_admin$/.test(basePath)) return null;
+  const path = `${basePath.replace(/pagespeed_admin$/, "pagespeed_global_admin")}/`;
+  return sameHostPath(path) ? `${path}${hash}` : null;
+}
+
+/**
+ * A path that, as an href, stays on the host it names: a path from the
+ * page's own address has one leading "/" and resolves on the same origin;
+ * an absolute http(s) address names its host itself.
+ */
+export function sameHostPath(path: string): boolean {
+  if (/^https?:\/\/[^/\\]/i.test(path)) return true;
+  if (!path.startsWith("/") || path.startsWith("//") || path.startsWith("/\\")) return false;
+  const here = "https://console.invalid";
+  try {
+    return new URL(path, here).origin === here;
+  } catch {
+    return false;
+  }
 }
 
 /** The whole-server console's URLs page next to the built-in per-vhost
@@ -167,11 +206,13 @@ export function buildUrlRows(
     const host = typeof entry.hostname === "string" ? entry.hostname : "";
     if (lensHost !== null && normalizeLensHost(host) !== lensHost) continue;
     const scheme = entry.scheme === "http" || entry.scheme === "https" ? entry.scheme : "";
-    const display = `${scheme}://${host}${entry.url}`;
+    const origin = `${scheme}://${host}`;
+    const display = `${origin}${entry.url}`;
     rows.push({
       key: entryKey(entry.url, host, scheme, entry.site),
       rowKey: `${rows.length}:${display}`,
       display,
+      origin,
       host,
       variants: asCount(entry.alternate_count),
       cooldown: cooldownByKey.get(cooldownKey(entry.url, host, scheme)) ?? null,

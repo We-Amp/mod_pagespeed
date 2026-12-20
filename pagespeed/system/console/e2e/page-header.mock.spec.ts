@@ -21,13 +21,13 @@ const ROUTES: Route[] = [
   { hash: "#/statistics", admin: "pagespeed_admin", h1: "Statistics", polls: true },
   { hash: "#/configuration", admin: "pagespeed_admin", h1: "Configuration", polls: false },
   { hash: "#/histograms", admin: "pagespeed_admin", h1: "Histograms", polls: true },
-  { hash: "#/caches", admin: "pagespeed_admin", h1: "Caches", polls: true },
+  { hash: "#/caches", admin: "pagespeed_admin", h1: "Cache", polls: true },
   { hash: "#/logs", admin: "pagespeed_admin", h1: "Logs", polls: true },
   { hash: "#/graphs", admin: "pagespeed_admin", h1: "Graphs", polls: true },
   { hash: "#/optimizer", admin: "pagespeed_admin", h1: "Optimizer status", polls: true },
   { hash: "#/urls", admin: "pagespeed_global_admin", h1: "URLs", polls: true },
   { hash: "#/logs?source=optimizer", admin: "pagespeed_global_admin", h1: "Logs", polls: true },
-  { hash: "#/support", admin: "pagespeed_admin", h1: "Support", polls: false },
+  { hash: "#/support", admin: "pagespeed_admin", h1: "Help and diagnostics", polls: false },
   { hash: "#/about", admin: "pagespeed_admin", h1: "About", polls: false },
   { hash: "#/overview", admin: "pagespeed_admin", h1: "Overview", polls: true },
   { hash: "#/savings", admin: "pagespeed_admin", h1: "Savings", polls: true },
@@ -102,7 +102,7 @@ test("Configuration has the shared Refresh button and no auto-refresh; it and r 
   await page.locator("main h1").click();
   await page.keyboard.press("r");
   await expect.poll(() => mock.calls("config")).toBe(loaded + 2);
-  await expect(header).toContainText("this virtual host");
+  await expect(header).toContainText("this host");
 });
 
 test("Refresh says what it came to, and a timer's refresh says nothing", async ({ page }) => {
@@ -203,10 +203,54 @@ for (const c of PART_CASES) {
   });
 }
 
+test("each page opens with a one-line intro under its title", async ({ page }) => {
+  const INTROS: Array<[string, string]> = [
+    ["#/statistics", "Every counter the module keeps. Most reset when the web server restarts."],
+    ["#/histograms", "How long operations took and how large cache entries are, as distributions."],
+    ["#/caches", "What this server keeps so it does not do the same work twice."],
+    ["#/logs", "Module log and optimizer log, newest first."],
+    ["#/optimizer", "Health, load, cache and work of the optimizer service."],
+    [
+      "#/rule-packs",
+      "A rule pack is a JSON file of rules for the head of your HTML pages. The packs this server loaded and what they decided.",
+    ],
+  ];
+  await mockAdmin(page, "pagespeed_admin", F.allReplies());
+  for (const [hash, intro] of INTROS) {
+    await openConsole(page, "pagespeed_admin", hash);
+    await expect(page.locator("main .page-header .page-subtitle"), hash).toHaveText(intro);
+  }
+  // The statistics' scope stays on the page, under the header.
+  await openConsole(page, "pagespeed_admin", "#/statistics");
+  await expect(page.getByTestId("statistics-scope")).toHaveText(/^Statistics of this host/);
+});
+
+test("the header's rows: title and refresh, then the intro, then the page's controls", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await mockAdmin(page, "pagespeed_admin", F.allReplies());
+  await openConsole(page, "pagespeed_admin", "#/histograms");
+  const header = page.locator("main .page-header");
+  const h1 = await header.getByRole("heading", { level: 1 }).boundingBox();
+  const refresh = await header.locator(".page-refresh").boundingBox();
+  const toolbar = await header.locator(".page-toolbar").boundingBox();
+  // The refresh controls share the title's row, at its right.
+  expect(refresh!.y).toBeLessThan(h1!.y + h1!.height);
+  expect(refresh!.x).toBeGreaterThan(h1!.x + h1!.width);
+  // The page's controls are a row of their own below, starting where the title starts.
+  expect(toolbar!.y).toBeGreaterThanOrEqual(h1!.y + h1!.height);
+  expect(Math.abs(toolbar!.x - h1!.x)).toBeLessThanOrEqual(1);
+  const subtitle = header.locator(".page-subtitle");
+  if ((await subtitle.count()) > 0) {
+    const sub = await subtitle.boundingBox();
+    expect(sub!.y).toBeGreaterThanOrEqual(h1!.y + h1!.height - 1);
+    expect(toolbar!.y).toBeGreaterThanOrEqual(sub!.y + sub!.height - 1);
+  }
+});
+
 test("the Statistics header stays in view while the page scrolls; other pages scroll it away", async ({ page }) => {
   await mockAdmin(page, "pagespeed_admin", F.allReplies());
   await openConsole(page, "pagespeed_admin", "#/statistics");
-  const search = page.getByRole("searchbox", { name: "Search statistics" });
+  const search = page.getByRole("searchbox", { name: "Search counters" });
   await expect(search).toBeVisible();
   // Make the page long enough to scroll whatever the mock data holds.
   await page.addStyleTag({ content: "main { padding-bottom: 4000px; }" });

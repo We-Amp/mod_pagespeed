@@ -119,6 +119,17 @@ const char kIproDaemonFallthroughCss[] = "ipro_daemon_fallthrough_css";
 const char kIproDaemonFallthroughJs[] = "ipro_daemon_fallthrough_js";
 const char kIproDaemonFallthroughImage[] = "ipro_daemon_fallthrough_image";
 
+// The per-type split of ipro_daemon_served_original, by the stored entry's
+// content class.  Unlike the served split above it is a partition of its
+// total: a class that is not css, js or image (html included) counts as
+// other, so the four always add up to ipro_daemon_served_original.
+const char kIproDaemonServedOriginalCss[] = "ipro_daemon_served_original_css";
+const char kIproDaemonServedOriginalJs[] = "ipro_daemon_served_original_js";
+const char kIproDaemonServedOriginalImage[] =
+    "ipro_daemon_served_original_image";
+const char kIproDaemonServedOriginalOther[] =
+    "ipro_daemon_served_original_other";
+
 // NOT PART OF THE PARTITION ABOVE, and deliberately so.  This counts the
 // worker re-notifies sent on FALLBACK HITS -- serves of a variant that is not
 // the one the client's mask names on the viewport, density, Save-Data or
@@ -188,6 +199,15 @@ const char kIproDaemonHealNotifyFailed[] = "ipro_daemon_heal_notify_failed";
 // Requests the optimizer-worker arms declined for naming no site.
 const char kDaemonServeDeclinedNoSite[] = "daemon_serve_declined_no_site";
 const char kDaemonRecordDeclinedNoSite[] = "daemon_record_declined_no_site";
+// A failed read of a site's purge time beside the optimizer's cache by the
+// file purge fence: the site's stored files are not served until a read
+// succeeds (DaemonFilePurgeFence::kEpochReadFailed).
+const char kIproDaemonPurgeEpochReadFailed[] =
+    "ipro_daemon_purge_epoch_read_failed";
+// Requests for a stored entry that an admin purge covers (the fall-through
+// reason "purged"): sent to the origin and stored again.  Already inside
+// `ipro_daemon_fallthrough`.
+const char kIproDaemonFallthroughPurged[] = "ipro_daemon_fallthrough_purged";
 
 const char* kWaveFormCounters[RewriteDriverFactory::kNumWorkerPools] = {
     "html-worker-queue-depth", "rewrite-worker-queue-depth",
@@ -664,9 +684,19 @@ void RewriteStats::InitStats(Statistics* statistics) {
         "daemon_html_latency_miss_agent_us",
         "daemon_html_latency_miss_browser_us",
         "daemon_html_latency_ineligible_us", "daemon_html_latency_uncached_us",
-        "daemon_html_latency_markdown_served_us"}) {
+        "daemon_html_latency_markdown_served_us",
+        "daemon_html_latency_ineligible_agent_us",
+        "daemon_html_latency_ineligible_browser_us",
+        "daemon_html_latency_uncached_agent_us",
+        "daemon_html_latency_uncached_browser_us"}) {
     statistics->AddHistogram(name)->SetTwoDigitBuckets(
         kLatencyUsHistogramMaxPowerOfTen);
+  }
+  // One counter beside each served and miss histogram, counting its samples.
+  for (const char* name :
+       {"daemon_html_lookup_served_agent", "daemon_html_lookup_served_browser",
+        "daemon_html_lookup_miss_agent", "daemon_html_lookup_miss_browser"}) {
+    statistics->AddVariable(name);
   }
   statistics->AddVariable(kFallbackResponsesServed);
   statistics->AddVariable(kProactivelyFreshenUserFacingRequest);
@@ -719,6 +749,10 @@ void RewriteStats::InitStats(Statistics* statistics) {
   statistics->AddVariable(kIproDaemonFallthroughCss);
   statistics->AddVariable(kIproDaemonFallthroughJs);
   statistics->AddVariable(kIproDaemonFallthroughImage);
+  statistics->AddVariable(kIproDaemonServedOriginalCss);
+  statistics->AddVariable(kIproDaemonServedOriginalJs);
+  statistics->AddVariable(kIproDaemonServedOriginalImage);
+  statistics->AddVariable(kIproDaemonServedOriginalOther);
   // A gauge, not a counter: the console reads it raw and never differences
   // it (it rides stats_json's gauges list).
   statistics->AddUpDownCounter(kProcessStartMs);
@@ -734,6 +768,8 @@ void RewriteStats::InitStats(Statistics* statistics) {
   statistics->AddVariable(kIproDaemonHealNotifyFailed);
   statistics->AddVariable(kDaemonServeDeclinedNoSite);
   statistics->AddVariable(kDaemonRecordDeclinedNoSite);
+  statistics->AddVariable(kIproDaemonPurgeEpochReadFailed);
+  statistics->AddVariable(kIproDaemonFallthroughPurged);
   statistics->AddVariable(kDownstreamCachePurgeAttempts);
   statistics->AddVariable(kSuccessfulDownstreamCachePurges);
   statistics->AddVariable(kImageServedOriginalBytes);
@@ -813,6 +849,14 @@ RewriteStats::RewriteStats(bool has_waveforms, Statistics* stats,
       ipro_daemon_fallthrough_js_(stats->GetVariable(kIproDaemonFallthroughJs)),
       ipro_daemon_fallthrough_image_(
           stats->GetVariable(kIproDaemonFallthroughImage)),
+      ipro_daemon_served_original_css_(
+          stats->GetVariable(kIproDaemonServedOriginalCss)),
+      ipro_daemon_served_original_js_(
+          stats->GetVariable(kIproDaemonServedOriginalJs)),
+      ipro_daemon_served_original_image_(
+          stats->GetVariable(kIproDaemonServedOriginalImage)),
+      ipro_daemon_served_original_other_(
+          stats->GetVariable(kIproDaemonServedOriginalOther)),
       ipro_daemon_fallback_notified_(
           stats->GetVariable(kIproDaemonFallbackNotified)),
       ipro_daemon_fallback_notify_failed_(
@@ -830,6 +874,8 @@ RewriteStats::RewriteStats(bool has_waveforms, Statistics* stats,
           stats->GetVariable(kDaemonServeDeclinedNoSite)),
       daemon_record_declined_no_site_(
           stats->GetVariable(kDaemonRecordDeclinedNoSite)),
+      ipro_daemon_fallthrough_purged_(
+          stats->GetVariable(kIproDaemonFallthroughPurged)),
       downstream_cache_purge_attempts_(
           stats->GetVariable(kDownstreamCachePurgeAttempts)),
       successful_downstream_cache_purges_(

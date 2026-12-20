@@ -11,6 +11,7 @@
   // bytes never pass through JS. Explicit width/height come from the
   // measured natural size once loaded (the daemon exposes no dimensions).
   import { onDestroy, onMount } from "svelte";
+  import { TERMS } from "$lib/data/terms";
   import {
     loadWithRetry,
     realSleep,
@@ -104,7 +105,7 @@
 {#if outcome === "busy"}
   <p class="preview-note" role="status">
     The server is busy.
-    <button type="button" class="link-button" onclick={() => void run()}>Try again</button>
+    <button type="button" class="link-button" onclick={() => void run()}>{TERMS.tryAgain}</button>
   </p>
 {:else if outcome === "failed"}
   <p class="preview-note" role="status">Preview unavailable.</p>

@@ -26,6 +26,28 @@
  *     unrelated rows.
  */
 
+/** The description of a counter this release never records a value for. */
+export const NOT_RECORDED_DESCRIPTION = "Not recorded in this release. Always 0.";
+
+/** The same, for the property cache's delete counters, with the reason kept. */
+const NOT_RECORDED_NO_DELETE = "Not recorded in this release. Always 0: the property cache has no delete operation.";
+
+/** The counters this release never records a value for: they always read 0. */
+export const NOT_RECORDED_COUNTERS: ReadonlySet<string> = new Set([
+  "html-worker-queue-depth",
+  "rewrite-worker-queue-depth",
+  "low-priority-worked-queue-depth",
+  "statistics_404_count",
+  "curl_fetch_last_check_timestamp_ms",
+  "rule_pack_pages_skipped_error",
+  "image_rewrites_squashing_for_mobile_screen",
+  "critical_css_no_beacon_due_to_missing_data",
+  "critical_css_skipped_due_to_charset",
+  "pcache-cohorts-dom_deletes",
+  "pcache-cohorts-beacon_cohort_deletes",
+  "pcache-cohorts-dependencies_cohort_deletes",
+]);
+
 /** Shown when neither an exact nor a family entry matches. */
 export const NEUTRAL_STAT_DESCRIPTION =
   "No description available yet for this counter.";
@@ -46,7 +68,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   // In-place optimization (ipro)
   // ---------------------------------------------------------------------
   ipro_served:
-    "In-place requests answered under the original URL. It counts the serve, not the improvement: an unoptimized original served in place, and a not-modified response, are both counted here too.",
+    "In-place requests answered under the original URL. It counts the response, not the improvement: an unoptimized original served in place, and a not-modified response, are both counted here too.",
   ipro_not_in_cache:
     "In-place requests that found nothing cached for the URL, so the origin response is fetched and recorded for next time. Steady growth means cold or churning content.",
   ipro_not_rewritable:
@@ -130,7 +152,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_stored:
     "HTML responses stored for Markdown serving: entries written and kept. A store removed again because of a purge is counted as a store refused after a purge instead.",
   daemon_html_refused_budget:
-    "Store refusals: the process-wide buffer budget for HTML bodies was exhausted.",
+    "Store refusals: the buffer budget for HTML bodies, one per web server process and shared by its sites, was exhausted.",
   daemon_html_refused_url_disagree:
     "Store refusals: the server and the module disagree about the request's URL. Shown as a warning.",
   daemon_html_refused_request_header:
@@ -148,7 +170,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_removed_rule_off:
     "Stored copies removed because a DaemonHtmlCachePolicy off rule now covers their path, at the first plain request for each. Counted as removed too.",
   daemon_html_rule_positive_ignored:
-    "Responses whose path a DaemonHtmlCachePolicy rule with default-max-age=, grace= or scope= matched, but which hold a semicolon or a backslash, so the virtual host's values applied instead. An off rule still applies to such paths.",
+    "Responses whose path a DaemonHtmlCachePolicy rule with default-max-age=, grace= or scope= matched, but which hold a semicolon or a backslash, so the host's values applied instead. An off rule still applies to such paths.",
   daemon_html_restore_skipped:
     "Stores skipped because the entry already held the same body with the same freshness.",
   daemon_html_epoch_read_failed:
@@ -201,11 +223,19 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_serve_cached_html_unavailable:
     "HTML responses and Markdown requests seen while the optimizer library is below C API 1.15: serve-cached-html runs report-only on every server, so nothing is stored or served. Counts since start; a warning.",
   daemon_html_agent_class_c1:
-    "HTML page responses (a 200 of an HTML type) and Markdown answers to a signed or verified agent (class 1; nginx with Web Bot Auth only). Counted once per request on every server unless AgentClassCounters is off; no optimizer needed.",
+    "HTML page responses (a 200 of an HTML type) and Markdown answers to a signed or verified agent (class 1; nginx and Apache with WebBotAuth on). Counted once per request on every server unless AgentClassCounters is off; no optimizer needed.",
   daemon_html_agent_class_c3:
-    "HTML page responses (a 200 of an HTML type) and Markdown answers whose User-Agent names a known AI agent (class 3). Counted once per request on every server unless AgentClassCounters is off; no optimizer needed.",
+    "HTML page responses (a 200 of an HTML type) and Markdown answers whose User-Agent names a known AI agent, or, with WebBotAuthAcceptUnknownSigners on, signed by an unknown signer (class 3). Counted once per request unless AgentClassCounters is off.",
   daemon_html_agent_class_c4:
     "HTML page responses (a 200 of an HTML type) and Markdown answers to everything else: browsers, search engine crawlers and unknown clients (class 4). Counted once per request on every server unless AgentClassCounters is off; no optimizer needed.",
+  daemon_html_lookup_served_agent:
+    "HTML cache lookups for signed and known AI agents answered with a stored page. Counts only the requests the agent class counters count, so it stays at zero with AgentClassCounters off.",
+  daemon_html_lookup_miss_agent:
+    "HTML cache lookups for signed and known AI agents that found no stored page to serve. Counts only the requests the agent class counters count, so it stays at zero with AgentClassCounters off.",
+  daemon_html_lookup_served_browser:
+    "HTML cache lookups for other visitors (browsers, crawlers and unknown clients) answered with a stored page. Counts only the requests the agent class counters count, so it stays at zero with AgentClassCounters off.",
+  daemon_html_lookup_miss_browser:
+    "HTML cache lookups for other visitors (browsers, crawlers, unknown clients) that found no stored page to serve. Counts only the requests the agent class counters count: zero with AgentClassCounters off.",
   daemon_html_agent_class_c1_not_ready:
     "HTML page responses counted as unsigned because the signature check had no verdict yet. Part of the class 3 or class 4 count.",
   daemon_html_agent_class_signature_failed:
@@ -215,13 +245,13 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_served_html_c1:
     "Stored pages answered to a signed or verified agent.",
   daemon_html_served_html_c3:
-    "Stored pages answered to a request whose User-Agent names a known agent product token.",
+    "Stored pages answered to a request whose User-Agent names a known AI agent.",
   daemon_html_served_html_markdown_preference:
     "Stored pages answered to a request that prefers Markdown but for which no Markdown copy could be sent.",
   daemon_html_served_html_unclassed:
     "Stored pages answered to a request that is none of the above, which happens with the scope set to all.",
   daemon_html_agent_html_requests:
-    "GET and HEAD requests from a known agent, not preferring Markdown, that passed the URL and request checks in serve-cached-html mode, served or not. Images, styles and scripts count too (the type is known only once read). The hit-share denominator.",
+    "GET and HEAD requests from a signed or known AI agent, not preferring Markdown, that passed the URL and request checks in serve-cached-html mode, served or not. Images, styles and scripts count too (the type is known only once read). The hit-share denominator.",
   daemon_html_shadow_sampled:
     "One in 16 of the requests the scope kept from the cache, whose stored page was looked up, to learn what scope all would have served.",
   daemon_html_would_serve_html:
@@ -387,7 +417,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_markdown_fallthrough_no_acceptable_encoding:
     "Markdown requests that fell through to the origin page because they accept no coding the Markdown copy is stored in (for example identity;q=0 with no compressed copy ready).",
   daemon_markdown_fallthrough_fresh:
-    "Expected to stay at zero. Fresh is the reason the optimizer gives with a serve answer; this counter exists so every serve reason has one. A count means the library said fresh without serving the Markdown copy.",
+    "Expected to stay at zero. Fresh is the reason the optimizer gives when it has a copy to serve; this counter exists so every reason has one. A count means the library said fresh without serving the Markdown copy.",
   daemon_markdown_fallthrough_mode:
     "Expected to stay at zero: the optimizer did not read the request as asking for Markdown although the module did. Requests not served because of the mode or because serving is not active are not counted here (see the serving-unavailable counter).",
   daemon_markdown_fallthrough_auth_request:
@@ -452,31 +482,35 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Unconditional Markdown requests that ended with a reason this module has no bucket for. Must stay at zero; the first of each reason is logged.",
 
   ipro_daemon_served:
-    "In-place requests answered with an optimized variant from the optimizer's shared cache, including not-modified revalidations. This is the hit count for optimizer output.",
+    "In-place requests answered with an optimized variant from the optimizer's cache, including not-modified revalidations. This is the hit count for optimizer output.",
   ipro_daemon_served_original:
-    "In-place requests answered with the stored original's own bytes: the volume held no optimized variant yet, which is every serve while the optimizer is down or still working on the URL. The response carries the origin's own weak ETag, not the optimizer's.",
+    "In-place requests answered with the stored original's own bytes: the volume held no optimized variant yet, which is every response while the optimizer is down or still working on the URL. The response carries the origin's own weak ETag, not the optimizer's.",
   ipro_daemon_fallthrough:
     "In-place requests the optimizer declined (nothing cached, or only a stale variant) or could not be asked because this process had no usable handle on its cache volume; the ordinary path serves them.",
+  ipro_daemon_fallthrough_purged:
+    "In-place requests whose optimized copy is older than a purge; the ordinary path serves them until the optimizer makes a new one. Also rises after a restart, until the last purge time is read, and after a few hundred URL purges, as older files refresh once.",
+  ipro_daemon_purge_epoch_read_failed:
+    "Failed reads of the time of a site's last purge from the optimizer's cache. While the reads fail, the site's optimized files are not served from the optimizer's cache, and the ordinary path serves them. Normally zero.",
   ipro_daemon_served_css:
-    "In-place CSS requests answered from the optimizer's cache since the module started.",
+    "In-place CSS requests served from the optimizer's cache since the web server started.",
   ipro_daemon_served_js:
-    "In-place JavaScript requests answered from the optimizer's cache since the module started.",
+    "In-place JavaScript requests served from the optimizer's cache since the web server started.",
   ipro_daemon_served_image:
-    "In-place image requests answered from the optimizer's cache since the module started.",
+    "In-place image requests served from the optimizer's cache since the web server started.",
   ipro_daemon_served_image_original_bytes:
-    "Bytes of the originals behind the optimized images answered from the optimizer's cache, per response sent. For a stored compressed copy: the original's approximate size in that compression. HEAD and range requests and 304 responses are not counted.",
+    "Bytes of the originals behind the optimized images served from the optimizer's cache, per response sent. For a stored compressed copy: the original's approximate size in that compression. HEAD and range requests and 304 responses are not counted.",
   ipro_daemon_served_image_optimized_bytes:
-    "Bytes of the optimized images answered from the optimizer's cache, as sent, per response sent. Subtract it from the original bytes for the saving in delivery, which can be negative. Counted apart from what this server optimized itself.",
+    "Bytes of the optimized images served from the optimizer's cache, as sent, per response sent. Subtract it from the original bytes for the saving in delivery, which can be negative. Counted apart from what the module optimized itself.",
   ipro_daemon_served_css_original_bytes:
-    "Bytes of the originals behind the optimized stylesheets answered from the optimizer's cache, per response sent. For a stored compressed copy: the original's approximate size in that compression. HEAD and range requests and 304 responses are not counted.",
+    "Bytes of the originals behind the optimized stylesheets served from the optimizer's cache, per response sent. For a stored compressed copy: the original's approximate size in that compression. HEAD and range requests and 304 responses are not counted.",
   ipro_daemon_served_css_optimized_bytes:
-    "Bytes of the optimized stylesheets answered from the optimizer's cache, as sent, per response sent. Subtract it from the original bytes for the saving in delivery, which can be negative. Counted apart from what this server optimized itself.",
+    "Bytes of the optimized stylesheets served from the optimizer's cache, as sent, per response sent. Subtract it from the original bytes for the saving in delivery, which can be negative. Counted apart from what the module optimized itself.",
   ipro_daemon_served_js_original_bytes:
-    "Bytes of the originals behind the optimized scripts answered from the optimizer's cache, per response sent. For a stored compressed copy: the original's approximate size in that compression. HEAD and range requests and 304 responses are not counted.",
+    "Bytes of the originals behind the optimized scripts served from the optimizer's cache, per response sent. For a stored compressed copy: the original's approximate size in that compression. HEAD and range requests and 304 responses are not counted.",
   ipro_daemon_served_js_optimized_bytes:
-    "Bytes of the optimized scripts answered from the optimizer's cache, as sent, per response sent. Subtract it from the original bytes for the saving in delivery, which can be negative. Counted apart from what this server optimized itself.",
+    "Bytes of the optimized scripts served from the optimizer's cache, as sent, per response sent. Subtract it from the original bytes for the saving in delivery, which can be negative. Counted apart from what the module optimized itself.",
   ipro_daemon_served_other:
-    "In-place requests of other optimizable types answered from the optimizer's cache since the module started.",
+    "In-place requests of other optimizable types served from the optimizer's cache since the web server started.",
   ipro_daemon_fallthrough_css:
     "CSS requests the optimizer's cache declined; counted per class once the origin response names the type, so a decline whose type is never learned stays only in the total.",
   ipro_daemon_fallthrough_js:
@@ -492,7 +526,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   ipro_daemon_refresh_notify_failed:
     "Refresh signals that could not be delivered to the optimizer. Sustained growth points at a broken notification socket, leaving stale variants unhealed.",
   ipro_daemon_served_original_only:
-    "Stored-original serves with no optimized copy of any kind cached (stylesheets and scripts once per URL per time window, images on every serve). Climbing while the optimizer is healthy means it makes no copies for those URLs.",
+    "Stored-original responses with no optimized copy of any kind cached (stylesheets and scripts once per URL per time window, images on every response). Climbing while the optimizer is healthy means it makes no copies for those URLs.",
   ipro_daemon_heal_notified:
     "Requests to the optimizer to remake a missing optimized copy, sent after serving the stored original. Counts asks, not repairs.",
   ipro_daemon_heal_notify_failed:
@@ -507,9 +541,9 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Variant-request notifications that failed to send. Non-zero while near-match serves continue means variant sets will not converge; check the optimizer's notification socket.",
 
   ipro_recorder_resources:
-    "In-place recordings started, that is origin responses the server began capturing for future optimization. Each finished recording also lands in exactly one outcome counter, so the outcomes trail this one by whatever is still in flight.",
+    "In-place recordings started, that is origin responses the server began capturing for future optimization. Each finished recording also lands in exactly one outcome counter, so the outcomes trail this one by whatever is still in progress.",
   ipro_recorder_inserted_into_cache:
-    "Recordings that completed and stored the resource, so later requests for that URL can be optimized and served in place.",
+    "Recordings that completed and stored the resource, so later requests for that URL can be optimized in place.",
   ipro_recorder_not_cacheable:
     "Recordings abandoned because the response's caching headers forbid storing it. Expected for private responses; a large share means little content is eligible for in-place optimization.",
   ipro_recorder_failed:
@@ -536,15 +570,15 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   // Zero-copy serving
   // ---------------------------------------------------------------------
   zerocopy_serve_aliased:
-    "Cached optimized responses sent straight out of the shared memory region instead of being copied first, counted once per serve. Which requests qualify differs by server, so compare it against the other counters in this family rather than against total traffic.",
+    "Cached optimized responses sent straight out of the shared memory region instead of being copied first, counted once per response. Which requests qualify differs by server, so compare it with the other counters in this family rather than with total traffic.",
   zerocopy_serve_copied_out:
-    "Serves that copied the body rather than sending it in place. Structural on nginx (compression, HTTP/2 or 3, ranges, subrequests) and on IIS (always the last block of an aliased serve), so a near-total count is normal on both. Degradation only on Apache.",
+    "Responses that copied the body rather than sending it in place. Structural on nginx (compression, HTTP/2 or 3, ranges, subrequests) and on IIS (always the last block of an aliased response), so a near-total count is normal on both. Degradation only on Apache.",
   zerocopy_serve_renew_fail_reset:
     "Serves reset because the shared region was overwritten while the response was still being sent, so no correct body could be delivered. Any sustained rate warrants cache tuning.",
   zerocopy_serve_ineligible:
-    "On Apache, serves that could not send in place at all: any output filter outside a short allowlist -- TLS and HTTP/2 are outside it, so an HTTPS site always lands here -- plus buffered fetches, non-200 responses, subrequests, header-only and range requests.",
+    "On Apache, responses not sent in place at all: any output filter outside a short allowlist -- TLS and HTTP/2 are outside it, so an HTTPS site always lands here -- plus buffered fetches, non-200 responses, subrequests, header-only and range requests.",
   zerocopy_serve_aborted:
-    "On IIS, serves abandoned for reasons other than an overwritten region, namely memory allocation or submission failures. Non-zero indicates resource pressure in the serving path. Always zero on other servers.",
+    "On IIS, responses abandoned for reasons other than an overwritten region, namely memory allocation or submission failures. Non-zero indicates resource pressure in the serving path. Always zero on other servers.",
   zerocopy_serve_ring_refills:
     "On nginx, body windows handed to the client while streaming a large cached response over HTTP/2 or HTTP/3, counted once per window rather than once per response. Normal activity. Always zero on other servers, and on a site with no HTTP/2 or HTTP/3 traffic.",
   zerocopy_serve_stall_timeouts:
@@ -556,7 +590,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   num_fallback_responses_served:
     "Times a stale cached copy was served because the origin fetch returned an error, keeping the site up on stale content. Non-zero means the origin is failing for those resources.",
   num_fallback_responses_served_while_revalidate:
-    "Times a stale cached response was served immediately while a fresh copy was fetched in the background. Expected traffic when serving stale while revalidating is enabled.",
+    "Times a stale cached response was served immediately while a fresh copy was fetched in the background. Expected traffic when serving stale while revalidating is on.",
   slurp_404_count:
     "Requests in record-and-replay proxy mode that could not be satisfied and were answered with a not-found. Only meaningful on test or capture setups.",
   resource_404_count:
@@ -566,11 +600,11 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   // Reuse of optimization results, and the optimization workers
   // ---------------------------------------------------------------------
   rewrite_cached_output_hits:
-    "Optimizations that finished before the page had to be flushed, so their result could be applied to that page. A deadline outcome, not a cache outcome.",
+    "Optimizations that finished before the page's buffered output had to be sent, so their result could be applied to that page. A deadline outcome, not a cache outcome.",
   rewrite_cached_output_misses:
     "Lookups for a stored optimization decision that found nothing usable, so the work had to be redone. Sustained high values mean a cold, undersized or churning cache. Not comparable with the hits counter, which measures a deadline instead.",
   rewrite_cached_output_missed_deadline:
-    "Optimizations still unfinished when the page had to be flushed, so the original content went out and the result was kept for next time. Individual requests can ask to wait for every optimization instead, and those never land here.",
+    "Optimizations still unfinished when the page's buffered output had to be sent, so the original content went out and the result was kept for next time. Individual requests can ask to wait for every optimization instead, and those never land here.",
   num_rewrites_executed:
     "Optimization jobs actually started in the background. A rough measure of optimization work performed rather than reused from cache.",
   num_rewrites_dropped:
@@ -588,7 +622,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   total_rewrite_count:
     "HTML documents fully processed by the optimizer, counted once per document when parsing finishes. Effectively the volume of pages passing through optimization.",
   num_flushes:
-    "Flush points reached while parsing HTML, where buffered output had to be sent onward. Frequent flushes shrink the window available for optimizing, so they can reduce coverage.",
+    "Points reached while parsing HTML where buffered output had to be sent onward. Frequent ones shrink the window available for optimizing, so they can reduce coverage.",
   num_conditional_refreshes:
     "Revalidations where the origin answered not-modified and the stored copy was reused. High values are good: content is confirmed fresh without downloading it again.",
   num_proactively_freshen_user_facing_request:
@@ -624,7 +658,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   converted_meta_tags:
     "HTML meta tags whose equivalent was copied into the real response headers, letting caches and clients act on them without parsing the page.",
   csp_blocked_rewrites:
-    "Times a content security policy blocked loading a resource, using an optimized URL, or inlining an image as a data URI. Other refusals under the same policy are silent, so zero is not proof the policy costs you nothing.",
+    "Times a content security policy blocked loading a resource, using an optimized URL, or inlining an image as a data URI. Other refusals under the same policy are silent, so 0 does not mean the policy blocks nothing.",
   num_css_inlined:
     "Stylesheet references replaced by their content directly in the page, removing a separate request.",
   num_js_inlined:
@@ -633,8 +667,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Page load reports received from the browser instrumentation beacon. The denominator for the reported average load time.",
   total_page_load_ms:
     "Sum of the load times, in milliseconds, from those beacon reports. Divide by the page load count for the average; the two are not updated as one atomic step.",
-  statistics_404_count:
-    "Not-found responses accounted to the admin console's statistics endpoints. Nothing in this release ever records a value for it, so a flat zero is expected.",
+  statistics_404_count: NOT_RECORDED_DESCRIPTION,
 
   // ---------------------------------------------------------------------
   // The HTTP cache
@@ -654,20 +687,20 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   cache_inserts:
     "Responses written into the HTTP cache after passing cacheability checks. Near zero alongside heavy traffic means responses are being judged uncacheable.",
   cache_deletes:
-    "Explicit removals of entries from the HTTP cache. Normally low; a spike indicates invalidation activity.",
+    "Explicit removals of entries from the HTTP cache. A purge does not delete entries, so this normally stays at zero.",
   cache_time_us:
     "Total microseconds spent in HTTP cache operations. Dominated by lookups -- it is added to once per cache level per lookup, and again on each write -- so a rising total tracks cache latency, not write volume.",
   cache_flush_count:
-    "Cache flushes observed and applied. Not one per flush: a purge is counted once per configured site and once per worker process that applies it, so a single purge can move this by a large step.",
+    "Cache purges observed and applied. Not one per purge: a purge is counted once per configured site and once per worker process that applies it, so a single purge can move this by a large step.",
   cache_flush_timestamp_ms:
-    "When the most recently applied cache flush took effect, in milliseconds since 1970. A value, not a rate.",
+    "When the most recently applied cache purge took effect, in milliseconds since 1970. A value, not a rate. Set only when the cache is cleared by touching the cache.flush file; purges from this console do not change it.",
 
   cache_batcher_coalesced_gets:
-    "Lookups merged into an already in-flight request for the same key instead of hitting the cache again. High values mean the batcher is effectively suppressing duplicate work.",
+    "Lookups merged into a request already in progress for the same key instead of hitting the cache again. High values mean the batcher is effectively suppressing duplicate work.",
   cache_batcher_queued_gets:
     "Lookups held in a queue because the parallel-lookup limit was already reached. Steady growth means the external cache is not keeping up with request concurrency.",
   cache_batcher_dropped_gets:
-    "Lookups abandoned and answered as not-found because both the in-flight and queue limits were full. Any non-zero value means capacity limits are costing you hits under load.",
+    "Lookups abandoned and answered as not-found because the limits on requests in progress and on queued requests were both full. Any non-zero value means capacity limits are costing you hits under load.",
 
   compressed_cache_original_size:
     "Total bytes offered for storage before compression. The ratio to the compressed size is your effective compression rate.",
@@ -753,24 +786,21 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Page-structure lookups that found nothing, so that knowledge must be relearned. Expected on first views; persistently high means entries are being evicted.",
   "pcache-cohorts-dom_inserts":
     "Writes of page-structure properties back to the property cache.",
-  "pcache-cohorts-dom_deletes":
-    "Would count removals of page-structure properties, but the property cache has no delete operation, so it is always zero.",
+  "pcache-cohorts-dom_deletes": NOT_RECORDED_NO_DELETE,
   "pcache-cohorts-beacon_cohort_hits":
     "Property-cache hits for the measurement group, which holds what in-page beacons report about top-of-page images and style rules.",
   "pcache-cohorts-beacon_cohort_misses":
     "Measurement-group lookups that found nothing, so beacon-driven optimizations cannot apply yet. High values mean beacons are not coming back, or entries are evicted.",
   "pcache-cohorts-beacon_cohort_inserts":
     "Writes into the measurement group. Mostly ordinary page requests arming the next measurement rather than measurements coming back, so it tracks instrumented traffic more than beacon volume.",
-  "pcache-cohorts-beacon_cohort_deletes":
-    "Would count removals of measurement-group properties, but the property cache has no delete operation, so it is always zero.",
+  "pcache-cohorts-beacon_cohort_deletes": NOT_RECORDED_NO_DELETE,
   "pcache-cohorts-dependencies_cohort_hits":
     "Property-cache hits for the dependency group, which records the resource dependencies discovered for a page. The group is only looked up when an enabled filter asks for it, so a stock configuration leaves this at zero.",
   "pcache-cohorts-dependencies_cohort_misses":
     "Dependency-group lookups that found nothing. Unless an enabled filter needs dependency data the group is skipped entirely rather than looked up and missed, so a stock configuration leaves this at zero.",
   "pcache-cohorts-dependencies_cohort_inserts":
     "Writes of dependency information into the property cache, made only when an enabled filter asked for the dependency group. Zero in a stock configuration.",
-  "pcache-cohorts-dependencies_cohort_deletes":
-    "Would count removals of dependency-group properties, but the property cache has no delete operation, so it is always zero.",
+  "pcache-cohorts-dependencies_cohort_deletes": NOT_RECORDED_NO_DELETE,
 
   memcache_timeouts:
     "Memcached operations that failed because the server did not answer in time. Any sustained non-zero value points to an overloaded server or too tight a timeout.",
@@ -805,7 +835,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Purges to that downstream cache that were answered with success. A large gap below the attempt count means your proxy or CDN is rejecting them.",
 
   stdio_fs_outstanding_ops:
-    "Filesystem operations in flight right now. This can fall as well as rise; a value stuck high means input and output are blocked or stalled.",
+    "Filesystem operations in progress right now. This can fall as well as rise; a value stuck high means input and output are blocked or stalled.",
   stdio_fs_slow_ops:
     "Filesystem operations that took longer than the configured slow threshold; each also logs an error. Non-zero points to a slow or contended disk.",
   stdio_fs_total_ops:
@@ -821,21 +851,20 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   curl_fetch_time_duration_ms:
     "Total milliseconds spent on completed outgoing fetches. Divide by the request count for average origin latency; it grows faster than requests when origins slow down.",
   curl_fetch_cancel_count:
-    "Outgoing fetches cancelled before they finished, most often fetches still queued or in flight when a server process shuts down. Counted as neither a success nor a failure; a steady rise tracks process recycling, not origin trouble.",
+    "Outgoing fetches cancelled before they finished, most often fetches still queued or in progress when a server process shuts down. Counted as neither a success nor a failure; a steady rise tracks process recycling, not origin trouble.",
   curl_fetch_active_count:
-    "Outgoing fetches in flight right now. A persistently high value means fetches are piling up against a slow or unresponsive origin.",
+    "Outgoing fetches in progress right now. A persistently high value means fetches are piling up against a slow or unresponsive origin.",
   curl_fetch_timeout_count:
     "Outgoing fetches that hit the configured fetch timeout. A rising value points at an origin that is too slow or unreachable, or a timeout set too tight.",
   curl_fetch_failure_count:
-    "Outgoing fetches that ended in a transport-level failure, such as a connection error, a timeout, or a secure request refused because secure fetching is disabled.",
+    "Outgoing fetches that ended in a transport-level failure, such as a connection error, a timeout, or a secure request refused because secure fetching is off.",
   curl_fetch_cert_errors:
     "Fetches that failed on a certificate problem: untrusted, expired or unverifiable. Non-zero means an origin's certificate or your trust store needs attention.",
   curl_fetch_ultimate_success:
     "Fetches that completed and returned a usable final status. This is the usable-response count, as opposed to merely completed fetches.",
   curl_fetch_ultimate_failure:
     "Fetches with no usable outcome: a transport failure, a timeout, or a completed fetch whose status was an error. Client cancellations are excluded.",
-  curl_fetch_last_check_timestamp_ms:
-    "A timestamp belonging to the fetch counters. Nothing in this release ever records a value for it, so a flat zero is expected.",
+  curl_fetch_last_check_timestamp_ms: NOT_RECORDED_DESCRIPTION,
 
   http_fetches:
     "Fetches that finished, counted for this site alone. Per-site counting is on by default on nginx and IIS and off by default on Apache; where it is off, this stays at zero.",
@@ -877,12 +906,10 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   font_service_input_resource_recent_uncacheable_miss:
     "Times a remembered uncacheable or load-shed font service result was ignored and the resource fetched again, typically because the request was user-facing.",
 
-  "html-worker-queue-depth":
-    "Would report the depth of the HTML processing worker queue, but this release never records a value for worker queue depths, so a flat zero is expected.",
-  "rewrite-worker-queue-depth":
-    "Would report the depth of the main optimization worker queue, but this release never records a value for worker queue depths, so a flat zero is expected.",
-  "low-priority-worked-queue-depth":
-    "Would report the depth of the low-priority worker queue, but this release never records a value for worker queue depths, so a flat zero is expected. That queue also has no length limit, so nothing is shed from it.",
+  // The worker queue depths: three of NOT_RECORDED_COUNTERS.
+  "html-worker-queue-depth": NOT_RECORDED_DESCRIPTION,
+  "rewrite-worker-queue-depth": NOT_RECORDED_DESCRIPTION,
+  "low-priority-worked-queue-depth": NOT_RECORDED_DESCRIPTION,
 
   "named-lock-rewrite-scheduler-granted":
     "Times an optimization obtained the exclusive lock for its cache key and was allowed to proceed. Effectively the number of optimizations started under the scheduler.",
@@ -902,14 +929,16 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   beacon_overflow_count:
     "Browser measurement reports that arrived flagged as truncated because the payload exceeded its size budget. A high value means some measurement data is being lost.",
   timestamp_:
-    "When the most recent statistics snapshot was written to the console log, in milliseconds since 1970. Present only when statistics logging to a file is enabled.",
+    "When the most recent statistics snapshot was written to the console log, in milliseconds since 1970. Present only when statistics logging to a file is on.",
   _purge_poll_timestamp_ms:
     "When the purge file was last polled, in milliseconds since 1970. Internal bookkeeping used to pace polling, not a health signal.",
 
+  web_bot_auth_key_directory_fetch_disabled:
+    "1 while Web Bot Auth key-directory fetches are off for at least one server because its FetchHttps setting relaxes certificate or host-name checks; 0 otherwise. A local key file still works.",
   web_bot_auth_verified_signed_requests:
-    "On nginx, requests whose signature verified against a published key: either a confirmed bot or a signed agent. Needs both the classification option and its separate counting option turned on, and both default to off.",
+    "On nginx and Apache, requests whose signature verified against a published key: either a confirmed bot or a signed agent. Needs both the classification option and its separate counting option turned on, and both default to off.",
   web_bot_auth_other_signature_requests:
-    "On nginx, requests that carried signature material from a different signing scheme rather than the bot one. They are treated as unsigned; the counter keeps them visible instead of silently ignored.",
+    "On nginx and Apache, requests that carried signature material from a different signing scheme rather than the bot one. They are treated as unsigned; the counter keeps them visible instead of silently ignored.",
 
   "proxy-all-mode-all-requests":
     "Requests handled while the server acts as a full proxy for another origin. The denominator for the other counters in this family.",
@@ -959,8 +988,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Pages skipped: what a change touches had already been sent on.",
   rule_pack_pages_skipped_size_limit:
     "Pages skipped: the changes would add more bytes than one page may.",
-  rule_pack_pages_skipped_error:
-    "Reserved; nothing moves it in this release.",
+  rule_pack_pages_skipped_error: NOT_RECORDED_DESCRIPTION,
   rule_pack_decisions_applied:
     "Rule decisions carried out: an element or header added, changed or removed.",
   rule_pack_decisions_would_apply:
@@ -1011,8 +1039,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Images left untouched because their pixel dimensions exceeded the configured resolution limit, or could not be read as a positive width and height at all. The second case points at corrupt image headers.",
   image_resized_using_rendered_dimensions:
     "Images resized to the dimensions a real browser actually rendered, as reported by the measurement beacon, rather than to the dimensions in the markup. Requires beaconing.",
-  image_rewrites_squashing_for_mobile_screen:
-    "Would count images shrunk to suit a small mobile screen. Nothing in this release ever records a value for it, so a flat zero is expected.",
+  image_rewrites_squashing_for_mobile_screen: NOT_RECORDED_DESCRIPTION,
   image_rewrites_dropped_decode_failure:
     "Image optimizations abandoned because the optimized URL could not be decoded. Steady growth suggests malformed or tampered optimized URLs.",
   image_rewrites_dropped_due_to_load:
@@ -1118,7 +1145,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   javascript_libraries_identified:
     "Scripts recognised as known public libraries, so they can be redirected to a canonical copy instead of being optimized locally.",
   javascript_minification_disabled:
-    "Scripts skipped because external script rewriting is not enabled in the active configuration. Non-zero is a configuration signal, not an error.",
+    "Scripts skipped because external script rewriting is off in the active configuration. Non-zero is a configuration signal, not an error.",
   javascript_minification_failures:
     "Scripts the minifier could not process, usually because of a syntax error. The original code is preserved; the log names the files.",
   javascript_reducing_minifications:
@@ -1151,10 +1178,8 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Pages where script-based deferred loading was suppressed because the content security policy forbids inline script. Counted at most once per page.",
   critical_css_beacon_filter_script_added_count:
     "Pages that received the measurement script reporting which style rules are used at the top of the page. Each page is re-measured only once per interval, so this stays well below the page view count.",
-  critical_css_no_beacon_due_to_missing_data:
-    "Would count pages where the measurement script was withheld for lack of stored data. Nothing in this release ever records a value for it, so a flat zero is expected.",
-  critical_css_skipped_due_to_charset:
-    "Would count stylesheets skipped because their character encoding did not match the page. Nothing in this release ever records a value for it, so a flat zero is expected.",
+  critical_css_no_beacon_due_to_missing_data: NOT_RECORDED_DESCRIPTION,
+  critical_css_skipped_due_to_charset: NOT_RECORDED_DESCRIPTION,
   critical_images_beacon_filter_script_added_count:
     "Pages that received the measurement script reporting which images are visible at the top of the page. Each page is re-measured only once per interval, so this stays well below the page view count.",
   critical_images_valid_count:
@@ -1215,7 +1240,7 @@ export const STAT_FAMILY_DESCRIPTIONS: ReadonlyArray<readonly [string, string]> 
     ["daemon_markdown_fallthrough_", "Markdown requests that fell through to the origin page, for the reason this counter names."],
     [
       "ipro_",
-      "In-place optimization: requests for a stylesheet, script or image that are optimized and served under their original URL instead of a rewritten one. This family tracks whether such a request was answered from the optimized cache, missed it, or could not be optimized at all.",
+      "In-place optimization: requests for a stylesheet, script or image that are optimized and sent under their original URL instead of a rewritten one. This family tracks whether such a request was answered from the optimized cache, missed it, or could not be optimized at all.",
     ],
     [
       "ipro_daemon_",
@@ -1223,7 +1248,7 @@ export const STAT_FAMILY_DESCRIPTIONS: ReadonlyArray<readonly [string, string]> 
     ],
     [
       "ipro_recorder_",
-      "The recorder that captures an origin response the first time an in-place URL misses the cache. Each finished recording is counted in exactly one outcome, so the outcomes trail the recordings started by whatever is in flight. Where the optimizer owns the cache it records separately and moves none of these.",
+      "The recorder that captures an origin response the first time an in-place URL misses the cache. Each finished recording is counted in exactly one outcome, so the outcomes trail the recordings started by whatever is in progress. Where the optimizer owns the cache it records separately and moves none of these.",
     ],
     [
       "zerocopy_serve_",
@@ -1276,7 +1301,7 @@ export const STAT_FAMILY_DESCRIPTIONS: ReadonlyArray<readonly [string, string]> 
     ],
     [
       "purge_",
-      "The cache purge subsystem, which coordinates invalidation across worker processes through a shared purge file and a lock. It counts file reads, writes, failures, contention and abandoned purges.",
+      "The cache purge subsystem, which coordinates purges across worker processes through a shared purge file and a lock. It counts file reads, writes, failures, contention and abandoned purges.",
     ],
     [
       "downstream_cache_",
@@ -1284,7 +1309,7 @@ export const STAT_FAMILY_DESCRIPTIONS: ReadonlyArray<readonly [string, string]> 
     ],
     [
       "stdio_fs_",
-      "Filesystem activity performed through the server's file layer, counted only while latency tracking is configured. It shows operations in flight, operations in total, and those over the slow threshold.",
+      "Filesystem activity performed through the server's file layer, counted only while latency tracking is configured. It shows operations in progress, operations in total, and those over the slow threshold.",
     ],
 
     [
@@ -1293,7 +1318,7 @@ export const STAT_FAMILY_DESCRIPTIONS: ReadonlyArray<readonly [string, string]> 
     ],
     [
       "web_bot_auth_",
-      "On nginx only: verification of signed automated clients, split into signatures that verified against a published key and signature material belonging to some other scheme. Counting needs its own option on top of the classification option, and both default to off, so zero usually just means not enabled.",
+      "On nginx and Apache only: verification of signed automated clients, split into signatures that verified against a published key and signature material belonging to some other scheme. Counting needs its own option on top of the classification option, and both default to off, so zero usually just means they are off.",
     ],
     [
       "http_",
@@ -1318,7 +1343,7 @@ export const STAT_FAMILY_DESCRIPTIONS: ReadonlyArray<readonly [string, string]> 
 
     [
       "image_",
-      "Image optimization: recompression, format conversion, resizing, inlining and spriting. These counters cover successful rewrites, bytes saved, work in flight, and every reason a rewrite was abandoned.",
+      "Image optimization: recompression, format conversion, resizing, inlining and spriting. These counters cover successful rewrites, bytes saved, work in progress, and every reason a rewrite was abandoned.",
     ],
     [
       "image_rewrites_dropped_",

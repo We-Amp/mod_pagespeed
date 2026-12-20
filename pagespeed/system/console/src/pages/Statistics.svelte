@@ -13,6 +13,9 @@
   import ViewSwitch from "$lib/ViewSwitch.svelte";
   import {
     DEFAULT_SORT,
+    CACHE_FAMILIES,
+    CACHE_STORAGE_HREF,
+    NOT_RECORDED_FAMILY,
     buildRows,
     groupStatRows,
     WHOLE_SERVER_FAMILIES,
@@ -56,6 +59,16 @@
   const deltaRequested = router.params.get("delta") === "1";
   if (deltaRequested) saveDeltaColumn(true);
   let showDelta = $state(deltaRequested || loadDeltaColumn());
+  let hideZero = $state(false);
+  // On a phone the description sits under the counter's name, so the name
+  // and its value both fit the screen; a wider window gives it its own column.
+  // With the change column on, a phone has no room for it: the name's title
+  // still carries it.
+  const PHONE_MAX_WIDTH = 640;
+  let innerWidth = $state(window.innerWidth);
+  let phone = $derived(innerWidth <= PHONE_MAX_WIDTH);
+  let descriptionsInline = $derived(showDescriptions && phone && !showDelta);
+  let descriptionColumn = $derived(showDescriptions && !phone);
 
   let deltas = $derived.by(() => {
     if (baseline === null || !stats.data?.variables) return null;
@@ -69,7 +82,7 @@
     return map;
   });
 
-  let entries = $derived(buildRows(stats.data?.variables, search, sort, deltas));
+  let entries = $derived(buildRows(stats.data?.variables, search, sort, deltas, hideZero));
   let groups = $derived(groupStatRows(entries));
 
   let totalCount = $derived(
@@ -91,6 +104,8 @@
   // not hide a group the search found.
   function groupOpen(group: { key: string }): boolean {
     if (group.key in groupToggled) return groupToggled[group.key];
+    // Counters that always read 0 start closed; a search that finds them opens them.
+    if (group.key === NOT_RECORDED_FAMILY.key) return search.trim() !== "";
     if (search.trim() !== "" || entries.length <= COLLAPSE_ABOVE) return true;
     return group.key === KEY_GROUP;
   }
@@ -118,11 +133,13 @@
   }
 </script>
 
+<svelte:window bind:innerWidth />
+
 <div class="page">
   <PageHeader
     title="Statistics"
     sticky
-    subtitle={statisticsScopeLine(scope.isGlobal, scope.host)}
+    subtitle="Every counter the module keeps. Most reset when the web server restarts."
     updatedAt={updatedAt}
     refresh={{
       autoRefresh: stats.autoRefresh,
@@ -136,48 +153,53 @@
       <input
         type="search"
         class="search-input field field-search"
-        placeholder="Search name or description..."
-        aria-label="Search statistics"
+        placeholder="Search counters"
+        aria-label="Search counters"
         bind:value={search}
         oninput={() => {
           groupToggled = {};
-          announceCount(() => `${entries.length} of ${totalCount} variables`);
+          announceCount(() => `${entries.length} of ${totalCount} counters`);
         }}
       />
-      <span class="count field-text">{entries.length} of {totalCount} variables</span>
+      <span class="count field-text">{entries.length} of {totalCount} counters</span>
       <span class="visually-hidden" role="status" data-testid="statistics-count-status">{countStatus}</span>
       </div>
       <div class="control-group">
       <label class="toggle field-check">
         <input type="checkbox" checked={showDescriptions} onchange={toggleDescriptions} />
-        Description column
+        Show descriptions
       </label>
       <label class="toggle field-check">
         <input type="checkbox" checked={showDelta} onchange={toggleDeltaColumn} />
-        Δ since open
+        Change since opened
+      </label>
+      <label class="toggle field-check">
+        <input type="checkbox" bind:checked={hideZero} data-testid="statistics-hide-zero" />
+        Hide zero values
       </label>
       </div>
     {/snippet}
   </PageHeader>
+  <p class="note statistics-scope" data-testid="statistics-scope">{statisticsScopeLine(scope.isGlobal, scope.host, scope.config?.perHostStatistics)}</p>
 
   <ViewSwitch
     label="Statistics views"
     views={[
-      { label: "Table", href: "#/statistics", current: true },
+      { label: "Counters", href: "#/statistics", current: true },
       { label: "Graphs", href: "#/graphs", current: false },
     ]}
   />
 
   {#if stats.loading}
-    <p class="loading">Loading statistics...</p>
+    <p class="loading">Loading statistics…</p>
   {:else if stats.error && !stats.data}
     <LoadError error={stats.error} noun="the statistics" onretry={() => stats.refresh()} />
   {:else}
-    <RefreshNotice error={stats.error} />
+    <RefreshNotice error={stats.error} {updatedAt} nextAt={stats.nextAt} />
 
     <!-- On a wide window the groups flow into columns; with descriptions
          shown each column needs more room to stay readable. -->
-    <div class="stat-groups" class:stat-groups-described={showDescriptions}>
+    <div class="stat-groups" class:stat-groups-described={descriptionColumn}>
     {#each groups as group (group.key)}
       {@const familyNote = scope.isGlobal ? null : wholeServerFamilyNote(group.key)}
       <details class="stat-group" open={groupOpen(group)}>
@@ -191,6 +213,9 @@
         {#if familyNote !== null}
           <p class="note stat-group-note" id="stat-group-note-{group.key}" data-testid="stat-group-whole-server-{group.key}">{familyNote}</p>
         {/if}
+        {#if CACHE_FAMILIES.has(group.key)}
+          <p class="note stat-group-note" data-testid="stat-group-storage-{group.key}">How large the caches are and how they answer lookups: <a href={CACHE_STORAGE_HREF}>Storage, on the Cache page</a>.</p>
+        {/if}
         <!-- A table that may scroll sideways is a named region that takes keyboard focus (WCAG 2.1.1). -->
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
         <div
@@ -200,19 +225,21 @@
           aria-describedby={familyNote !== null ? `stat-group-note-${group.key}` : undefined}
           tabindex="0"
         >
-          <table class="data data-dense stat-table">
+          <table class="data data-dense stat-table" class:stat-table-delta={showDelta}>
             <colgroup>
               <col />
               <col class="value-col" />
               {#if showDelta}<col class="value-col" />{/if}
+              {#if descriptionColumn}<col class="desc-col" />{/if}
             </colgroup>
             <thead>
               <tr>
                 <SortableHeader label="Name" active={sort.key === "name"} ascending={sort.asc} onsort={() => toggleSort("name")} />
                 <SortableHeader label="Value" align="right" active={sort.key === "value"} ascending={sort.asc} onsort={() => toggleSort("value")} />
                 {#if showDelta}
-                  <SortableHeader label="Δ since open" align="right" active={sort.key === "delta"} ascending={sort.asc} onsort={() => toggleSort("delta")} />
+                  <SortableHeader label="Change since opened" align="right" active={sort.key === "delta"} ascending={sort.asc} onsort={() => toggleSort("delta")} />
                 {/if}
+                {#if descriptionColumn}<th scope="col" class="desc-head">Description</th>{/if}
               </tr>
             </thead>
             <tbody>
@@ -220,9 +247,9 @@
                 <tr>
                   <th scope="row" class="name-cell" title={entry.description}>
                     {#each nameSegments(entry.name) as part, i (i)}{part}<wbr />{/each}
-                    <!-- The row header's name is the counter's name alone (a screen reader
-                         repeats it on every cell); the title carries the description. -->
-                    {#if showDescriptions}<div class="stat-desc" aria-hidden="true">{entry.description}</div>{/if}
+                    <!-- On a phone: the row header's name is the counter's name alone (a screen
+                         reader repeats it on every cell); the title carries the description. -->
+                    {#if descriptionsInline}<div class="stat-desc stat-desc-inline" aria-hidden="true">{entry.description}</div>{/if}
                   </th>
                   <td class="value-cell num">{formatCount(entry.value)}</td>
                   {#if showDelta}
@@ -230,16 +257,17 @@
                       {entry.delta === null ? "—" : `${entry.delta > 0 ? "+" : ""}${formatCount(entry.delta)}`}
                     </td>
                   {/if}
+                  {#if descriptionColumn}<td class="stat-desc">{entry.description}</td>{/if}
                 </tr>
               {:else}
-                <tr><td colspan={showDelta ? 3 : 2} class="empty">No matching variables found.</td></tr>
+                <tr><td colspan={2 + (showDelta ? 1 : 0) + (descriptionColumn ? 1 : 0)} class="empty">No counter matches.</td></tr>
               {/each}
             </tbody>
           </table>
         </div>
       </details>
     {:else}
-      <p class="empty">No matching variables found.</p>
+      <p class="empty">No counter matches.</p>
     {/each}
     </div>
   {/if}
@@ -283,6 +311,15 @@
     .value-col {
       width: var(--ps-value-column-width-narrow);
     }
+    /* With the change column on, the name keeps at least 100 px; on the
+       narrowest phones the table scrolls sideways in its frame instead. */
+    .stat-table-delta {
+      min-width: calc(6.25rem + 2 * var(--ps-value-column-width-narrow));
+    }
+    /* "Change since opened" is wider than its column there: it wraps rather than being cut off. */
+    .stat-table-delta :global(thead th) {
+      white-space: normal;
+    }
   }
 
   .stat-group {
@@ -309,8 +346,18 @@
   }
 
   /* A sentence, not an identifier: the text face, not the name's mono. */
-  .stat-desc {
+  /* Name | Value | Description: the sentence gets the room left of the figures. */
+  .desc-col {
+    width: 45%;
+  }
+
+  .stat-desc-inline {
     margin-top: 2px;
+    font-weight: 400;
+  }
+
+  .stat-desc {
+    text-align: left;
     font-family: var(--ps-font-family);
     font-size: var(--ps-font-size-xs);
     color: var(--ps-text-secondary);
@@ -332,7 +379,6 @@
   }
 
   .value-cell {
-    font-family: var(--ps-font-mono);
     text-align: right;
     white-space: nowrap;
   }

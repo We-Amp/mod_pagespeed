@@ -695,6 +695,8 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
   // InPlaceCorsGuard: a CORS request is not answered from the volume.
   reader->set_cors_guard(iis_options == nullptr ||
                          iis_options->in_place_cors_guard());
+  // An entry an admin purge covers is not served.
+  reader->set_purge_fence(server_context->file_purge_fence());
   // Lets the arm notice, while it serves a stored original, that the URL's
   // optimized copy has gone missing (DaemonServeDecision::lost_optimized_copy).
   // The limiter is this process's own: one look per URL per window, however
@@ -2240,6 +2242,7 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 							innerContext->process_context()->site_id(),
 							innerContext->server_context()
 								->global_options()->cache_fragment()),
+						innerContext->created_ms(),
 						&record_request);
 					innerContext->set_recorder(
 						MakeDaemonIproRecorderIfReady(
@@ -2248,7 +2251,8 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 							options->ComputeHttpOptions(),
 							innerContext->server_context()->timer(),
 							innerContext->server_context()->message_handler(),
-							innerContext->server_context()->rewrite_stats()));
+							innerContext->server_context()->rewrite_stats(),
+							innerContext->server_context()->file_purge_fence()));
 					// A null recorder (no usable volume handle on the shared
 					// volume) leaves the response unrecorded; the response
 					// sites below already guard on a null recorder.

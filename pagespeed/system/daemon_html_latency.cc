@@ -29,6 +29,33 @@ const char* const kDaemonHtmlLatencyHistogramNames[] = {
     kDaemonHtmlLatencyIneligibleUs,     kDaemonHtmlLatencyUncachedUs,
     kDaemonHtmlLatencyMarkdownServedUs, nullptr,
 };
+const char kDaemonHtmlLatencyIneligibleAgentUs[] =
+    "daemon_html_latency_ineligible_agent_us";
+const char kDaemonHtmlLatencyIneligibleBrowserUs[] =
+    "daemon_html_latency_ineligible_browser_us";
+const char kDaemonHtmlLatencyUncachedAgentUs[] =
+    "daemon_html_latency_uncached_agent_us";
+const char kDaemonHtmlLatencyUncachedBrowserUs[] =
+    "daemon_html_latency_uncached_browser_us";
+const char* const kDaemonHtmlLatencyClassHistogramNames[] = {
+    kDaemonHtmlLatencyIneligibleAgentUs,
+    kDaemonHtmlLatencyIneligibleBrowserUs,
+    kDaemonHtmlLatencyUncachedAgentUs,
+    kDaemonHtmlLatencyUncachedBrowserUs,
+    nullptr,
+};
+const char kDaemonHtmlLookupServedAgent[] = "daemon_html_lookup_served_agent";
+const char kDaemonHtmlLookupServedBrowser[] =
+    "daemon_html_lookup_served_browser";
+const char kDaemonHtmlLookupMissAgent[] = "daemon_html_lookup_miss_agent";
+const char kDaemonHtmlLookupMissBrowser[] = "daemon_html_lookup_miss_browser";
+const char* const kDaemonHtmlLookupCounterNames[] = {
+    kDaemonHtmlLookupServedAgent,
+    kDaemonHtmlLookupServedBrowser,
+    kDaemonHtmlLookupMissAgent,
+    kDaemonHtmlLookupMissBrowser,
+    nullptr,
+};
 
 namespace {
 
@@ -95,6 +122,10 @@ Histogram* Find(Statistics* statistics, const char* name) {
   return statistics == nullptr ? nullptr : statistics->FindHistogram(name);
 }
 
+Variable* FindCounter(Statistics* statistics, const char* name) {
+  return statistics == nullptr ? nullptr : statistics->FindVariable(name);
+}
+
 bool IsAgent(int agent_class) {
   return agent_class == kDaemonHtmlAgentClassSigned ||
          agent_class == kDaemonHtmlAgentClassToken;
@@ -131,7 +162,19 @@ DaemonHtmlLatencyHistograms::DaemonHtmlLatencyHistograms(Statistics* statistics)
       miss_browser(Find(statistics, kDaemonHtmlLatencyMissBrowserUs)),
       ineligible(Find(statistics, kDaemonHtmlLatencyIneligibleUs)),
       uncached(Find(statistics, kDaemonHtmlLatencyUncachedUs)),
-      markdown_served(Find(statistics, kDaemonHtmlLatencyMarkdownServedUs)) {}
+      markdown_served(Find(statistics, kDaemonHtmlLatencyMarkdownServedUs)),
+      ineligible_agent(Find(statistics, kDaemonHtmlLatencyIneligibleAgentUs)),
+      ineligible_browser(
+          Find(statistics, kDaemonHtmlLatencyIneligibleBrowserUs)),
+      uncached_agent(Find(statistics, kDaemonHtmlLatencyUncachedAgentUs)),
+      uncached_browser(Find(statistics, kDaemonHtmlLatencyUncachedBrowserUs)),
+      lookup_served_agent(
+          FindCounter(statistics, kDaemonHtmlLookupServedAgent)),
+      lookup_served_browser(
+          FindCounter(statistics, kDaemonHtmlLookupServedBrowser)),
+      lookup_miss_agent(FindCounter(statistics, kDaemonHtmlLookupMissAgent)),
+      lookup_miss_browser(
+          FindCounter(statistics, kDaemonHtmlLookupMissBrowser)) {}
 
 Histogram* DaemonHtmlLatencyHistogramFor(
     const DaemonHtmlLatencyHistograms* histograms,
@@ -154,6 +197,44 @@ Histogram* DaemonHtmlLatencyHistogramFor(
   return nullptr;
 }
 
+Histogram* DaemonHtmlLatencyClassHistogramFor(
+    const DaemonHtmlLatencyHistograms* histograms,
+    DaemonHtmlLatencyOutcome outcome, int agent_class) {
+  if (histograms == nullptr) return nullptr;
+  switch (outcome) {
+    case DaemonHtmlLatencyOutcome::kIneligible:
+      return IsAgent(agent_class) ? histograms->ineligible_agent
+                                  : histograms->ineligible_browser;
+    case DaemonHtmlLatencyOutcome::kUncached:
+      return IsAgent(agent_class) ? histograms->uncached_agent
+                                  : histograms->uncached_browser;
+    case DaemonHtmlLatencyOutcome::kServed:
+    case DaemonHtmlLatencyOutcome::kMiss:
+    case DaemonHtmlLatencyOutcome::kMarkdownServed:
+      return nullptr;
+  }
+  return nullptr;
+}
+
+Variable* DaemonHtmlLookupCounterFor(
+    const DaemonHtmlLatencyHistograms* histograms,
+    DaemonHtmlLatencyOutcome outcome, int agent_class) {
+  if (histograms == nullptr) return nullptr;
+  switch (outcome) {
+    case DaemonHtmlLatencyOutcome::kServed:
+      return IsAgent(agent_class) ? histograms->lookup_served_agent
+                                  : histograms->lookup_served_browser;
+    case DaemonHtmlLatencyOutcome::kMiss:
+      return IsAgent(agent_class) ? histograms->lookup_miss_agent
+                                  : histograms->lookup_miss_browser;
+    case DaemonHtmlLatencyOutcome::kIneligible:
+    case DaemonHtmlLatencyOutcome::kUncached:
+    case DaemonHtmlLatencyOutcome::kMarkdownServed:
+      return nullptr;
+  }
+  return nullptr;
+}
+
 bool RecordDaemonHtmlLatency(const DaemonHtmlLatencyHistograms* histograms,
                              DaemonHtmlLatencyOutcome outcome, int agent_class,
                              int64 start_us, int64 end_us) {
@@ -161,7 +242,14 @@ bool RecordDaemonHtmlLatency(const DaemonHtmlLatencyHistograms* histograms,
   Histogram* histogram =
       DaemonHtmlLatencyHistogramFor(histograms, outcome, agent_class);
   if (histogram == nullptr) return false;
-  histogram->Add(static_cast<double>(end_us - start_us));
+  const double interval_us = static_cast<double>(end_us - start_us);
+  histogram->Add(interval_us);
+  Histogram* twin =
+      DaemonHtmlLatencyClassHistogramFor(histograms, outcome, agent_class);
+  if (twin != nullptr) twin->Add(interval_us);
+  Variable* counter =
+      DaemonHtmlLookupCounterFor(histograms, outcome, agent_class);
+  if (counter != nullptr) counter->Add(1);
   return true;
 }
 

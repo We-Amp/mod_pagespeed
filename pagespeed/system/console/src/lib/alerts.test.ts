@@ -13,6 +13,9 @@ import {
   AlertTracker,
   MAX_HISTORY,
   RATE_ALERT_HOLD_MS,
+  RATE_ALERT_HOLD_SLOW_MS,
+  SEED_WINDOW_MS,
+  SEEDED_COUNTERS,
   VOLUME_WINDOW_MS,
   failedChecks,
   healthSummary,
@@ -75,7 +78,7 @@ describe("ALERT_RULES", () => {
       expect(rule.fix.length, rule.id).toBeGreaterThan(0);
       if (rule.doc !== undefined) expect(rule.doc).toMatch(/^https:\/\/modpagespeed\.com\/docs\//);
     }
-    expect(seen.size).toBe(18);
+    expect(seen.size).toBe(20);
   });
 
   it("fix texts name the pages the sidebar has", () => {
@@ -83,12 +86,10 @@ describe("ALERT_RULES", () => {
       expect(rule.fix, rule.id).not.toMatch(/Daemon status|Optimizer Logs|\bMessages\b/i);
     }
     const fix = (id: string) => ALERT_RULES.find((r) => r.id === id)?.fix;
-    expect(fix("daemon-check-failed")).toBe("Optimizer status shows each check; the optimizer's log usually names the cause.");
+    expect(fix("daemon-check-failed")).toBe("Optimizer status shows each check; the optimizer log usually names the cause.");
     expect(fix("error-rate")).toBe("Logs (the optimizer's entries) lists the errors; most name the URL and the step that failed.");
     expect(fix("fetch-failures")).toBe("Check that the web server itself can reach the origin for these URLs, and that they are sent with caching headers that allow storing them; Logs lists them.");
-    expect(fix("recent-warnings")).toBe(
-      "Logs lists them grouped by kind, newest first; the kinds that need action have their own findings here.",
-    );
+    expect(fix("recent-warnings")).toBe("See Logs, grouped by kind. Kinds that need action get their own finding.");
   });
 });
 
@@ -188,7 +189,8 @@ describe("AlertTracker", () => {
       T0,
     );
     expect(ids(out)).toEqual(["daemon-check-failed"]);
-    expect(out[0].message).toBe("Optimizer health check failing: Cache opened.");
+    expect(out[0].label).toBe("Optimizer health check failing");
+    expect(out[0].message).toBe("Failing check: Cache open.");
     expect(out[0].link).toBe("#/optimizer");
   });
 
@@ -345,48 +347,50 @@ describe("healthSummary", () => {
     count,
     countNoun: withErrors ? { one: "warning or error", many: "warnings and errors" } : { one: "warning", many: "warnings" },
   });
-  it("says what needs attention, and stays calm when nothing does", () => {
-    expect(healthSummary([], true)).toEqual({ text: "No findings", level: "healthy" });
-    expect(healthSummary([], true, [a("warning"), a("error")])).toEqual({ text: "No findings · 2 acknowledged", level: "healthy" });
+  it("counts only what needs action as findings; info items are notes", () => {
+    expect(healthSummary([], true)).toEqual({ text: "Nothing needs action", level: "healthy" });
+    expect(healthSummary([], true, [a("warning"), a("error")])).toEqual({ text: "Nothing needs action · 2 acknowledged", level: "healthy" });
     expect(healthSummary([], false)).toEqual({ text: "Module statistics unavailable", level: "warning" });
-    expect(healthSummary([a("warning")], true)).toEqual({ text: "1 finding · 1 needs action", level: "warning" });
-    expect(healthSummary([a("warning"), a("error")], true)).toEqual({ text: "2 findings · 2 need action", level: "error" });
-    expect(healthSummary([a("info")], true)).toEqual({ text: "1 finding", level: "info" });
+    expect(healthSummary([a("warning")], true)).toEqual({ text: "1 finding needs action", level: "warning" });
+    expect(healthSummary([a("warning"), a("error")], true)).toEqual({ text: "2 findings need action", level: "error" });
+    // A healthy server with two notes: nothing needs action.
+    expect(healthSummary([a("info")], true)).toEqual({ text: "Nothing needs action · 1 note", level: "info" });
+    expect(healthSummary([a("info"), a("info")], true)).toEqual({ text: "Nothing needs action · 2 notes", level: "info" });
     expect(healthSummary([a("error"), a("info"), a("info")], true, [a("warning")])).toEqual({
-      text: "3 findings · 1 needs action · 1 acknowledged",
+      text: "1 finding needs action · 2 notes · 1 acknowledged",
       level: "error",
     });
   });
 
   it("states the recent-warning count whenever that finding is present, listed or acknowledged", () => {
-    expect(healthSummary([warnings(15)], true)).toEqual({ text: "1 finding · 15 warnings in the last 15 min", level: "info" });
+    expect(healthSummary([warnings(15)], true)).toEqual({ text: "Nothing needs action · 1 note · 15 warnings in the last 15 min", level: "info" });
     expect(healthSummary([a("error"), a("warning"), warnings(15)], true).text).toBe(
-      "3 findings · 2 need action · 15 warnings in the last 15 min",
+      "2 findings need action · 1 note · 15 warnings in the last 15 min",
     );
     expect(healthSummary([], true, [warnings(15)])).toEqual({
-      text: "No findings · 15 warnings in the last 15 min · 1 acknowledged",
+      text: "Nothing needs action · 15 warnings in the last 15 min · 1 acknowledged",
       level: "healthy",
     });
     expect(healthSummary([a("warning")], true, [warnings(1)]).text).toBe(
-      "1 finding · 1 needs action · 1 warning in the last 15 min · 1 acknowledged",
+      "1 finding needs action · 1 warning in the last 15 min · 1 acknowledged",
     );
   });
 
   it("says warnings and errors when the recent count includes errors", () => {
-    expect(healthSummary([warnings(14, true)], true).text).toBe("1 finding · 14 warnings and errors in the last 15 min");
+    expect(healthSummary([warnings(14, true)], true).text).toBe("Nothing needs action · 1 note · 14 warnings and errors in the last 15 min");
     expect(healthSummary([], true, [warnings(1, true)]).text).toBe(
-      "No findings · 1 warning or error in the last 15 min · 1 acknowledged",
+      "Nothing needs action · 1 warning or error in the last 15 min · 1 acknowledged",
     );
   });
 
-  it("never says 'No findings' when the message log could not be read", () => {
+  it("never says 'Nothing needs action' when the module log could not be read", () => {
     expect(healthSummary([], true, [], true)).toEqual({
-      text: "Findings unavailable: the message log could not be read",
+      text: "Findings unavailable: the module log could not be read",
       level: "info",
     });
     expect(healthSummary([], false, [], true)).toEqual({ text: "Module statistics unavailable", level: "warning" });
     // Findings that did fire are still counted.
-    expect(healthSummary([a("warning")], true, [], true)).toEqual({ text: "1 finding · 1 needs action", level: "warning" });
+    expect(healthSummary([a("warning")], true, [], true)).toEqual({ text: "1 finding needs action", level: "warning" });
   });
 });
 
@@ -479,7 +483,8 @@ describe("findings from the module's message log", () => {
     const out = new AlertTracker().evaluate(withLog([group(PUBLIC_LINE, { level: "info" })]), T1);
     expect(ids(out)).toEqual(["admin-public"]);
     expect(out[0].severity).toBe("info");
-    expect(out[0].message).toBe("PublicAdminAccess is on: the operator declared this console reachable from the network on purpose.");
+    expect(out[0].message).toBe("PublicAdminAccess is on, so anyone who can reach this address can open the console.");
+    expect(out[0].fix).toBe("Nothing to do if that is intended.");
     // The message says something the label does not (it repeated the label before).
     expect(out[0].message).not.toContain(out[0].label);
     // A warning logged before the option was turned on does not raise the exposure finding beside it.
@@ -623,13 +628,13 @@ describe("findings from the module's message log", () => {
       if (a.id !== "admin-exposed") expect(a.details.join("\n"), a.id).not.toContain("admin handler");
       if (a.id !== "volume-not-opened") expect(a.details.join("\n"), a.id).not.toContain("in-place optimization is OFF");
     }
-    expect(healthSummary(out, true).text).toBe("3 findings · 2 need action · 3 warnings in the last 15 min");
+    expect(healthSummary(out, true).text).toBe("2 findings need action · 1 note · 3 warnings in the last 15 min");
   });
 
   it("one cause is one finding: with nothing else in the log there is no warnings finding at all", () => {
     const out = new AlertTracker().evaluate(withLog([group(ACL, { recent: 4 }), group(VOLUME, { recent: 1 })]), T1);
     expect(ids(out)).toEqual(["volume-not-opened", "admin-exposed"]);
-    expect(healthSummary(out, true).text).toBe("2 findings · 2 need action");
+    expect(healthSummary(out, true).text).toBe("2 findings need action");
   });
 
   it("the admin warning stays an ordinary warning on a console that is public by configuration", () => {
@@ -637,6 +642,14 @@ describe("findings from the module's message log", () => {
     expect(ids(out)).toEqual(["admin-public", "recent-warnings"]);
     expect(out[1].count).toBe(2);
     expect(out[1].message).toBe("2 warnings in the last 15 minutes, of 1 kind.");
+  });
+
+  it("a slow read of any file, the statistics log included, is a warning like any other", () => {
+    // The module no longer times the console's history read, so a slow read it logs is the server's own.
+    const statsLog = "Slow read operation on file /var/log/pagespeed/stats_log_global: N.Nms; configure SlowFileLatencyUs to change threshold";
+    const out = new AlertTracker().evaluate(withLog([group(statsLog, { recent: 2 })]), T1);
+    expect(ids(out)).toEqual(["recent-warnings"]);
+    expect(out[0].count).toBe(2);
   });
 
   it("recent-warnings: details carry template text verbatim (rendered as text by the page)", () => {
@@ -808,7 +821,7 @@ describe("volume-not-opened from the counters", () => {
     const out = t.evaluate(sample(vars(100, 30, 30, 20), T1), T1);
     expect(ids(out)).toEqual(["volume-not-opened"]);
     expect(out[0].message).toBe(
-      "The optimizer is answering, but none of the last 50 CSS, JavaScript and image requests was served from its cache.",
+      "The optimizer is answering, but none of the last 50 CSS, JavaScript and image requests was served from its cache in the last 15 minutes.",
     );
     // Nothing in the log names the packages: the two paths are what to check.
     expect(out[0].fix).toBe(
@@ -816,6 +829,19 @@ describe("volume-not-opened from the counters", () => {
     );
     // The path fix comes with the path directive to paste.
     expect(out[0].snippets?.nginx).toBe("pagespeed DaemonVolumePath /var/cache/pagespeed-optimizer/v3/cache;");
+  });
+
+  it("a statistics-log seed lets the first live sample judge the last 15 minutes", () => {
+    const t = new AlertTracker();
+    const reading = (v: Record<string, number>, at: number) => ({ at_ms: at, counters: v });
+    expect(
+      t.seed([reading(vars(100, 0, 0, 0), T1 - 2 * W), reading(vars(100, 10, 10, 10), T1 - W - 60_000), reading(vars(100, 20, 20, 15), T1 - W / 2)], T1),
+    ).toBe(true);
+    expect(ids(t.evaluate(sample(vars(100, 30, 30, 20), T1), T1))).toEqual(["volume-not-opened"]);
+    // A reading that lacks one of the windowed counters is no evidence and is not kept.
+    const gap = new AlertTracker();
+    gap.seed([reading({ ipro_daemon_served: 100 }, T1 - W - 60_000)], T1);
+    expect(ids(gap.evaluate(sample(vars(100, 30, 30, 20), T1), T1))).toEqual([]);
   });
 
   it("a window shorter than 15 minutes is no evidence, however many requests fell through", () => {
@@ -954,7 +980,6 @@ describe("a fix that names a setting comes with the setting to paste", () => {
     expect(ALERT_RULES.filter((r) => NAMES_SETTING.test(r.fix)).map((r) => r.id)).toEqual([
       "volume-not-opened",
       "daemon-unreachable",
-      "admin-public",
       "image-work-dropped",
     ]);
     // The access rule's fix is a block per server, so its sentence names none of them.
@@ -1016,5 +1041,122 @@ describe("a fix that names a setting comes with the setting to paste", () => {
     expect(other.fix).toBe("Install the other package.");
     expect(other.snippets).toBeUndefined();
     expect(tracker.evaluate(snap(), T0 + 10_000)[0].snippets).toEqual({ apache: "ModPagespeedSomeSetting on" });
+  });
+});
+
+describe("active and earlier findings", () => {
+  const dropped = (n: number, at: number): AlertSnapshot =>
+    snap({ at, module: { image_rewrites_dropped_due_to_load: n, process_start_ms: T1 - 3 * WARMUP_MS } });
+
+  it("a rate finding is active for the hold after its last rise, then listed as earlier and not counted", () => {
+    const t = new AlertTracker();
+    t.evaluate(dropped(1, T1), T1);
+    expect(ids(t.evaluate(dropped(2, T1 + 5_000), T1 + 5_000))).toEqual(["image-work-dropped"]);
+    expect(ids(t.evaluate(dropped(2, T1 + 60_000), T1 + 60_000))).toEqual(["image-work-dropped"]);
+    expect(ids(t.evaluate(dropped(2, T1 + 70_000), T1 + 70_000))).toEqual([]);
+    expect(t.earlier()).toEqual([
+      { id: "image-work-dropped", label: "Image work dropped under load", severity: "warning", lastSeen: T1 + 5_000 },
+    ]);
+    // A new rise makes it active again and takes it off the earlier list.
+    expect(ids(t.evaluate(dropped(3, T1 + 75_000), T1 + 75_000))).toEqual(["image-work-dropped"]);
+    expect(t.earlier()).toEqual([]);
+  });
+
+  it("off the Overview the hold is 90 s, as samples are 30 s apart", () => {
+    expect(RATE_ALERT_HOLD_SLOW_MS).toBe(90_000);
+    const t = new AlertTracker();
+    t.evaluate(dropped(1, T1), T1, RATE_ALERT_HOLD_SLOW_MS);
+    t.evaluate(dropped(2, T1 + 30_000), T1 + 30_000, RATE_ALERT_HOLD_SLOW_MS);
+    expect(ids(t.evaluate(dropped(2, T1 + 90_000), T1 + 90_000, RATE_ALERT_HOLD_SLOW_MS))).toEqual(["image-work-dropped"]);
+    expect(ids(t.evaluate(dropped(2, T1 + 120_000), T1 + 120_000, RATE_ALERT_HOLD_SLOW_MS))).toEqual([]);
+    expect(t.earlier().map((e) => e.id)).toEqual(["image-work-dropped"]);
+  });
+
+  it("a state finding is active exactly while its state holds and is never listed as earlier", () => {
+    const t = new AlertTracker();
+    t.evaluate(snap({ at: T1, daemon: "unreachable", health: null, daemonStats: null }), T1);
+    t.evaluate(snap({ at: T1 + 5_000 }), T1 + 5_000);
+    expect(t.earlier()).toEqual([]);
+  });
+
+  it("a seeded rise within the last hour is earlier on open, from the log; an older one seeds nothing", () => {
+    expect(SEED_WINDOW_MS).toBe(60 * 60_000);
+    const t = new AlertTracker();
+    const reading = (n: number, at: number) => ({ at_ms: at, counters: { image_rewrites_dropped_due_to_load: n } });
+    expect(t.seed([reading(1, T1 - 40 * 60_000), reading(4, T1 - 30 * 60_000), reading(4, T1 - 60_000)], T1)).toBe(true);
+    expect(t.earlier()).toEqual([
+      { id: "image-work-dropped", label: "Image work dropped under load", severity: "warning", lastSeen: T1 - 30 * 60_000, fromLog: true },
+    ]);
+    // Not active: the event is over, so it does not raise the verdict.
+    expect(ids(t.evaluate(dropped(4, T1), T1))).toEqual([]);
+    const old = new AlertTracker();
+    expect(old.seed([reading(1, T1 - 3 * 3_600_000), reading(4, T1 - 2 * 3_600_000)], T1)).toBe(false);
+    expect(old.earlier()).toEqual([]);
+  });
+
+  it("only the two rules the statistics log can feed are seeded", () => {
+    expect([...SEEDED_COUNTERS].sort()).toEqual(
+      [
+        "image_rewrites_dropped_due_to_load",
+        "ipro_daemon_fallthrough_css",
+        "ipro_daemon_fallthrough_image",
+        "ipro_daemon_fallthrough_js",
+        "ipro_daemon_served",
+      ].sort(),
+    );
+  });
+});
+
+describe("the HTML cache breaker findings", () => {
+  const view = {
+    state: "content" as const,
+    counter: "daemon_html_hit_forbidden_header",
+    counterText: "",
+    since: "2026-09-21 14:13:20 UTC",
+    sinceMs: 1_790_000_000_000,
+    mode: "report-only",
+    generation: "3",
+    unreadable: false,
+    writePending: false,
+    persisted: true,
+    rearmable: true,
+    rearmGeneration: "3",
+    rearmTripTimeS: 1_790_000_000,
+  };
+  const rule = (id: string) => ALERT_RULES.find((r) => r.id === id)!;
+
+  it("is up exactly while the breaker is tripped; not read is clear, a failed read is no data", () => {
+    const r = rule("html-cache-tripped");
+    expect(r.severity).toBe("warning");
+    expect(r.kind).toBe("state");
+    expect(r.degraded).toBe(true);
+    expect(r.check(snap({ breaker: view }), null, [])).toBe(true);
+    expect(r.check(snap({ breaker: "armed" }), null, [])).toBe(false);
+    expect(r.check(snap({}), null, [])).toBe(false);
+    expect(r.check(snap({ breaker: null }), null, [])).toBeUndefined();
+    expect(r.message(snap({ breaker: view }), null, [])).toBe(
+      `The HTML cache stopped serving stored pages for this host (tripped at 2026-09-21 14:13:20 UTC by daemon_html_hit_forbidden_header).`,
+    );
+    expect(r.link).toBe("#/html-cache");
+    expect(r.doc).toBe("https://modpagespeed.com/docs/html-cache/#the-breaker");
+  });
+
+  it("tells a public console to re-arm from the server itself", () => {
+    const r = rule("html-cache-tripped");
+    expect(r.fix).toBe("Open the HTML cache report to see why. Re-arm after the cause is fixed.");
+    expect(r.fixFor?.(snap({ breaker: view, publicByConfig: true }), null, [])).toBe(
+      "Open the HTML cache report to see why. Re-arm from the server itself after the cause is fixed; the documentation gives the steps.",
+    );
+    expect(r.fixFor?.(snap({ breaker: view }), null, [])).toBeUndefined();
+  });
+
+  it("notes HTML requests that could not use serving since the console was opened", () => {
+    const r = rule("html-cache-serve-unavailable");
+    expect(r.severity).toBe("info");
+    const at = (n: number, atOpen: number | null) => snap({ module: { daemon_html_serve_unavailable: n }, serveUnavailableAtOpen: atOpen });
+    expect(r.check(at(5, 5), null, [])).toBe(false);
+    expect(r.check(at(7, 5), null, [])).toBe(true);
+    expect(r.check(at(7, null), null, [])).toBeUndefined();
+    expect(r.message(at(7, 5), null, [])).toBe("2 HTML requests could not be answered from the HTML cache since this console was opened.");
   });
 });

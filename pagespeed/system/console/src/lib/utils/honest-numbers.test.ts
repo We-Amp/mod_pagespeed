@@ -51,11 +51,11 @@ describe("a young message buffer states the window it covers", () => {
     const out = tracker.evaluate(snapshot(), now);
     const warnings = out.find((a) => a.id === "recent-warnings");
     expect(warnings).toBeDefined();
-    expect(warnings?.message).toContain("in the retained messages since ");
+    expect(warnings?.message).toContain("in the log kept since ");
     expect(warnings?.message).not.toContain("last 15 minutes");
-    expect(warnings?.countWindow).toMatch(/^in the retained messages since \d\d:\d\d$/);
+    expect(warnings?.countWindow).toMatch(/^in the log kept since \d\d:\d\d$/);
     const summary = healthSummary(out, true);
-    expect(summary.text).toContain("in the retained messages since ");
+    expect(summary.text).toContain("in the log kept since ");
     expect(summary.text).not.toContain("last 15 min");
   });
 

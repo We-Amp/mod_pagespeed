@@ -25,6 +25,9 @@
     optimizerVersionText,
     type OptimizerVersionsStatus,
   } from "$lib/utils/versions";
+  import { GLOSSARY } from "$lib/data/terms";
+  import { codeSegments } from "$lib/utils/format";
+  import CacheMap from "$lib/CacheMap.svelte";
 
   // Where the pages of the earlier console went: its name, and the page that holds it now.
   const OLD_CONSOLE_PAGES: ReadonlyArray<{ old: string; now: string; href: string }> = [
@@ -77,13 +80,32 @@
     </dl>
   </section>
 
+  <section class="about-section" aria-labelledby="about-console" data-testid="about-console">
+    <h2 class="section-title" id="about-console">What this console shows</h2>
+    <p>
+      The module runs inside the web server and rewrites pages as they are served. The optimizer is a separate
+      service that prepares smaller versions of images, CSS and JavaScript; the module serves them from the
+      optimizer's cache.
+    </p>
+    <p data-testid="about-cache-page">The Cache page shows what the module and the optimizer keep as one cache.</p>
+    <!-- The full map: About makes no read of the server's state for it. -->
+    <CacheMap level={3} id="about-cache-map" />
+  </section>
+
+  <section class="about-section" aria-labelledby="about-glossary" data-testid="about-glossary">
+    <h2 class="section-title" id="about-glossary">Words used on these pages</h2>
+    <p data-testid="about-glossary-rewrite-cache">
+      {#each codeSegments(GLOSSARY.rewriteCache) as part, i (i)}{#if part.code}<code>{part.text}</code>{:else}{part.text}{/if}{/each}
+    </p>
+  </section>
+
   <section class="about-section" aria-labelledby="about-docs">
     <h2 class="section-title" id="about-docs">Documentation</h2>
     <p><a href={DOCS_URL} target="_blank" rel="noopener noreferrer" class="legal-link">Admin console documentation</a></p>
   </section>
 
   <section class="about-section" aria-labelledby="about-old-console" data-testid="about-old-console">
-    <h2 class="section-title" id="about-old-console">Coming from the old console?</h2>
+    <h2 class="section-title" id="about-old-console">Coming from the old console</h2>
     <p class="note">Two pages of the earlier admin console have a new place. The others kept their names.</p>
     <dl class="old-console">
       {#each OLD_CONSOLE_PAGES as row (row.old)}

@@ -4,7 +4,7 @@
 -->
 
 <script lang="ts">
-  import { checkWholeServerReach } from "$lib/whole-server-reach.svelte";
+  import { checkWholeServerReach, wholeServerReach } from "$lib/whole-server-reach.svelte";
   import { onMount, tick, untrack, type Component } from "svelte";
   import { AdminApiClient } from "$lib/api/client";
   import { connection, optimizerPresence, type ConnectionView } from "$lib/api/connection";
@@ -17,6 +17,10 @@
   import { TERMS } from "$lib/data/terms";
   import HostLensSelect from "$lib/HostLensSelect.svelte";
   import { ConsoleScope } from "$lib/console-scope.svelte";
+  import { Findings } from "$lib/findings.svelte";
+  import { FINDINGS_INTERVAL_MS, sharedReads } from "$lib/utils/findings";
+  import { hostSavingsView } from "$lib/utils/host-savings";
+  import { findingsCountText } from "$lib/utils/findings";
   import LoadError from "$lib/LoadError.svelte";
   import { NAV_GROUPS, router, routes } from "$lib/router.svelte";
   import { SERVER_PAGE_LINKS } from "$lib/routes";
@@ -28,9 +32,16 @@
   import { LensFollower, lensAddressRewrite, lensFromParams, lensStorageKey, loadLens, withLens } from "$lib/utils/host-lens";
   import { markProgrammaticFocus } from "$lib/utils/programmatic-focus";
   import { moduleTag } from "$lib/utils/versions";
+  import { SCOPE_CHIP_LINK_SUFFIX, SCOPE_CHIP_LINK_TITLE, scopeChipHref } from "$lib/utils/scope-chip";
+  import { globalConsoleHref } from "$lib/utils/urls-api";
   import { CONSOLE_TITLE, PRODUCT_DISPLAY_NAME, PRODUCT_NAME, WEBSITE, WEBSITE_HOST } from "$lib/data/product-facts-console";
 
   const { basePath, isGlobal: pathSaysGlobal } = detectBasePath();
+  /** After the first page's own reads, so an answer it already has is reused. */
+  const HOST_LIST_DELAY_MS = 1500;
+  /** A failed host-list read is tried again this many times, first after this wait, then three times longer. */
+  const HOST_LIST_RETRIES = 2;
+  const HOST_LIST_RETRY_MS = 4000;
   const api = new AdminApiClient(basePath);
   // A per-host console asks once whether its whole-server console opens from
   // here; the links to it are hidden where it refuses visitors.
@@ -44,7 +55,39 @@
   const lens = new HostLens(scope.isGlobal ? loadLens(undefined, lensKey) : null, lensKey);
   const linkedLens = lensFromParams(router.params);
   if (scope.isGlobal && linkedLens !== null) lens.select(linkedLens);
-  provideConsole({ api, scope, lens });
+  // The findings live here, not on the Overview: every page shows their
+  // count, and their history survives navigation (findings.svelte.ts).
+  const findings = new Findings();
+  findings.bind(scope);
+  findings.startSampler(api, import.meta.env.VITE_APP_VERSION ?? "dev", () => router.currentRoute.path === DEFAULT_PATH);
+  void scope.configRead.then(() => findings.seed(api, { isGlobal: scope.isGlobal, publicByConfig: scope.publicByConfig }));
+  // The host filter's list, read once for the session from the optimizer's
+  // per-host serves (an answer a page or the findings read within the
+  // findings interval is reused), so every page offers the same hosts.
+  // Only the server's own hosts: hosts named in log lines are left out.
+  // Whether this is the whole-server console is known once the
+  // configuration has answered (a renamed admin path says nothing), so the
+  // scope is tested then, as the findings seed above does.
+  // A failed read (an optimizer restarting or busy as the console opens) is
+  // tried again, twice, after a longer wait each time. A retry reuses only
+  // a successful answer from the last second, never a failure.
+  const readHostList = (retriesLeft: number, nextDelayMs: number, retry = false) =>
+    sharedReads(api, retry ? 1000 : FINDINGS_INTERVAL_MS, !retry)
+      .daemonStats()
+      .then(
+        (stats) => {
+          lens.observe(hostSavingsView(stats?.serve_savings_by_host)?.hosts.map((r) => r.host) ?? [], 0);
+          lens.markListRead();
+        },
+        () => {
+          if (retriesLeft > 0) setTimeout(() => void readHostList(retriesLeft - 1, nextDelayMs * 3, true), nextDelayMs);
+        },
+      );
+  void scope.configRead.then(() => {
+    if (!scope.isGlobal) return;
+    setTimeout(() => void readHostList(HOST_LIST_RETRIES, HOST_LIST_RETRY_MS), HOST_LIST_DELAY_MS);
+  });
+  provideConsole({ api, scope, lens, findings });
   let lensHost = $derived(activeLensHost(scope, lens));
 
   // A link followed later can carry lens= too, and a renamed whole-server
@@ -84,7 +127,7 @@
   // compares with the last visit; no other read is made for it.
   function loadConfig(): void {
     api.getConfig().then(
-      (r) => scope.apply({ scope: r.scope, host: r.host }, r.config, r.effective_config),
+      (r) => scope.apply({ scope: r.scope, host: r.host, perHostStatistics: r.per_host_statistics }, r.config, r.effective_config),
       () => {},
     );
   }
@@ -152,9 +195,13 @@
     }),
   );
   let neutral = $derived(!autoOn || checking);
-  let stateWord = $derived(!autoOn ? "Paused" : checking ? "Checking…" : connected ? "Connected" : "Reconnecting…");
+  let stateWord = $derived(!autoOn ? "Paused" : checking ? "Checking…" : connected ? "Connected" : TERMS.notConnected);
   // The console's scope, in the top bar and at the head of the drawer.
   let scopeLabel = $derived(scope.isGlobal ? "Whole server" : scope.host || "This host");
+  // On a per-host console the chip leads to the whole-server console, unless that refuses visitors here.
+  let scopeHref = $derived(scopeChipHref(scope.isGlobal, globalConsoleHref(api.basePath, ""), wholeServerReach.state));
+  // A long host name is cut short in the chip: its title keeps the whole name.
+  let scopeLinkTitle = $derived(`${scopeLabel}\n${SCOPE_CHIP_LINK_TITLE}`);
   // A server without an optimizer: its pages stay listed, under a muted heading.
   let noOptimizer = $state(false);
   onMount(() =>
@@ -349,7 +396,7 @@
           <!-- Prompt chevron -->
           <text class="logo-accent" x="0" y="30" font-family="'JetBrains Mono', 'SF Mono', 'Fira Code', monospace" font-weight="700" font-size="26">&#x276F;</text>
           <!-- Name -->
-          <text x="24" y="30" font-family="Inter, system-ui, sans-serif" font-weight="700" font-size="32" fill="currentColor" letter-spacing="-1.2">{PRODUCT_NAME}</text>
+          <text x="24" y="30" font-family="Inter, system-ui, sans-serif" font-weight="700" font-size="32" fill="currentColor" letter-spacing="-1.2" textLength="284" lengthAdjust="spacingAndGlyphs">{PRODUCT_NAME}</text>
           <!-- Blinking cursor -->
           <rect class="logo-accent logo-cursor" x="312" y="6" width="2.5" height="28" rx="1"/>
         </svg>
@@ -365,13 +412,17 @@
           <span class="topbar-status-word" data-testid="connection-state">{stateWord}</span>
         </span>
         <!-- Whose figures this console shows: the whole server, or one host. -->
-        <span class="topbar-chip" data-testid="console-scope" title={scopeLabel}><span class="visually-hidden">{"Scope: "}</span>{scopeLabel}</span>
+        {#if scopeHref !== null}
+          <a class="topbar-chip topbar-chip-link" data-testid="console-scope" href={scopeHref} title={scopeLinkTitle}><span class="visually-hidden">{"Scope: "}</span>{scopeLabel}<span class="visually-hidden">{SCOPE_CHIP_LINK_SUFFIX}</span></a>
+        {:else}
+          <span class="topbar-chip" data-testid="console-scope" title={scopeLabel}><span class="visually-hidden">{"Scope: "}</span>{scopeLabel}</span>
+        {/if}
         <button type="button" class="shortcuts-button" onclick={() => (helpOpen = true)} aria-label="Keyboard shortcuts" title={keysOn ? "Keyboard shortcuts (?)" : "Keyboard shortcuts (off)"}>?</button>
       </span>
     </span>
     {#if scope.isGlobal}
       <span class="topbar-lens">
-        <HostLensSelect id="host-lens-top" testid="host-lens" host={lens.host} options={lens.options} applied={router.currentRoute.hostAware === true} onselect={selectLens} />
+        <HostLensSelect id="host-lens-top" testid="host-lens" host={lens.host} options={lens.options} listRead={lens.listRead} applied={router.currentRoute.hostAware === true} onselect={selectLens} />
       </span>
     {/if}
   </header>
@@ -386,10 +437,14 @@
     bind:this={navEl}
   >
     <div class="drawer-scope">
-      <span class="drawer-chip">{scopeLabel}</span>
+      {#if scopeHref !== null}
+        <a class="drawer-chip drawer-chip-link" href={scopeHref} title={scopeLinkTitle}>{scopeLabel}<span class="visually-hidden">{SCOPE_CHIP_LINK_SUFFIX}</span></a>
+      {:else}
+        <span class="drawer-chip">{scopeLabel}</span>
+      {/if}
       <span class="drawer-status" data-testid="drawer-connection"><span class="status-dot" class:status-dot-ok={!neutral && connected} class:status-dot-warning={!neutral && !connected} class:status-dot-square={neutral}></span>{stateWord}</span>
       {#if scope.isGlobal}
-        <HostLensSelect id="host-lens-drawer" testid="host-lens-drawer" host={lens.host} options={lens.options} applied={router.currentRoute.hostAware === true} onselect={selectLens} />
+        <HostLensSelect id="host-lens-drawer" testid="host-lens-drawer" host={lens.host} options={lens.options} listRead={lens.listRead} applied={router.currentRoute.hostAware === true} onselect={selectLens} />
       {/if}
     </div>
     {#each NAV_GROUPS as group (group.id)}
@@ -408,11 +463,15 @@
             <a
               class="nav-item"
               class:active
+              data-testid="nav-{route.navId ?? route.path.slice(2).replace(/\W+/g, '-')}"
               href={withLens(route.path, lensHost)}
               aria-current={active ? "page" : undefined}
               aria-describedby={off ? `nav-off-${route.path.slice(2).replace(/\W+/g, "-")}` : undefined}
               onclick={closeDrawer}
-            >{route.label}</a>
+            >{route.label}{#if route.path === DEFAULT_PATH && findings.actionCount > 0}<span
+                  class="nav-count"
+                  data-testid="nav-findings-count"
+                  aria-hidden="true">{findings.actionCount}</span><span class="visually-hidden">, {findingsCountText(findings.actionCount)}</span>{/if}</a>
             <!-- The hint sits beside the link, not in it: the link's name stays the page's name. -->
             {#if off}
               <span class="nav-off" aria-hidden="true">off</span>
@@ -450,7 +509,7 @@
       {@const Page = loadedComponent}
       <Page />
     {:else}
-      <p class="loading">Loading...</p>
+      <p class="loading">{TERMS.loading}</p>
     {/if}
   </main>
   <ShortcutHelp open={helpOpen} onclose={() => (helpOpen = false)} isGlobal={scope.isGlobal} on={keysOn} onchange={setKeysOn} />
@@ -520,8 +579,10 @@
     fill: var(--ps-topbar-accent);
   }
 
+  /* The cursor blinks three times, then stays. */
   .logo-cursor {
-    animation: blink 1.2s ease-in-out infinite;
+    opacity: 0.9;
+    animation: blink 1.2s ease-in-out 3;
   }
 
   @keyframes blink {
@@ -667,6 +728,18 @@
     visibility: visible;
   }
 
+  /* The count of findings that need action, beside a page's link. */
+  .nav-count {
+    margin-inline-start: 0.5em;
+    padding: 0 0.45em;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    background: var(--ps-warning);
+    color: var(--ps-warning-contrast-text);
+    font-size: 0.75rem;
+    font-weight: 600;
+  }
+
   /* A page the server has turned off: still listed, quieter. */
   .nav-off {
     position: absolute;
@@ -779,33 +852,31 @@
     outline-color: var(--ps-topbar-fg);
   }
 
+  /* The scope chip as a link (a per-host console): underlined, more so when pointed at. */
+  /* A link chip is a target: at least 24 px tall, the text still cut short
+     with an ellipsis. Its hidden suffix is placed, and clipped, inside it. */
+  .topbar-chip-link,
+  .drawer-chip-link {
+    position: relative;
+    display: inline-block;
+    vertical-align: middle;
+    line-height: 20px;
+    padding-block: 2px;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .topbar-chip-link:hover,
+  .drawer-chip-link:hover {
+    text-decoration-thickness: 2px;
+  }
+
   .backdrop {
     display: none;
   }
 
-  /* A narrow desktop window has no room for the "not applied" note beside
-     the host filter: the scope chip keeps its width, and the note stays the
-     control's description. The breakpoints leave room for a system font
-     wider than the usual ones. */
-  @media (max-width: 900px) {
-    .topbar-lens :global(.lens-off) {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      overflow: hidden;
-      clip-path: inset(50%);
-      white-space: nowrap;
-    }
-  }
-
-  /* Up to 1024 px the note takes the version's room, and up to 900 px the
-     host filter does: the version stays on the About page, as on a phone. */
-  @media (max-width: 1024px) {
-    .topbar:has(:global(.lens-off)) .topbar-subtitle {
-      display: none;
-    }
-  }
-
+  /* Up to 900 px the host filter takes the version's room: the version
+     stays on the About page, as on a phone. */
   @media (max-width: 900px) {
     .topbar:has(.topbar-lens) .topbar-subtitle {
       display: none;
@@ -913,6 +984,18 @@
       top: var(--ps-topbar-height);
       background: rgba(0, 0, 0, 0.3);
       z-index: 15;
+    }
+  }
+
+  /* In dark mode the page behind an open drawer is dimmed further and the
+     drawer casts a shadow, so its edge reads against the dark page. */
+  @media (max-width: 768px) and (prefers-color-scheme: dark) {
+    .backdrop {
+      background: rgba(0, 0, 0, 0.6);
+    }
+
+    .sidebar.open {
+      box-shadow: var(--ps-shadow-lg);
     }
   }
 

@@ -171,8 +171,21 @@ inline constexpr int kPsErrNotFound = 1;
 // exactly what the site exists to prevent, so a library without the _site
 // entry points is refused here -- whatever version it reports -- and the
 // unsited ones are never bound.
+//
+// THE FLOOR IS 14 BECAUSE AN ADMIN PURGE REACHES THE OPTIMIZER'S COPIES.
+// 1.14 publishes the HTML serve set, which carries the per-site purge time
+// (ps_cache_{read,write}_site_purge_epoch) and the sited removal
+// (ps_cache_remove_site).  Every stored file is checked against its site's
+// purge time before it is served, and a site whose purge time cannot be
+// read is not served from the optimizer's cache at all, so a library
+// without the calls would never serve an optimized file.  It is refused
+// instead: a library below 1.14 by its version, with the version it reports
+// in the operator's log, and one that reports 1.14 or later but lacks any of
+// the three calls by the loader, naming the first call it lacks.  The three
+// are bound unconditionally; the rest of the HTML serve set stays optional
+// (see kHtmlServeSetMinor).
 inline constexpr int kRequiredAbiMajor = 1;
-inline constexpr int kRequiredAbiMinor = 12;
+inline constexpr int kRequiredAbiMinor = 14;
 
 // The durable-originals entry class: the bytes the origin sent, before any
 // optimization.  The ONLY class this module writes.  The optimizer owns every
@@ -719,11 +732,13 @@ static_assert(sizeof(PsCacheControlInput) == 40,
 // and 1.14 (serve verdict, store parameters, stored facts, Markdown entity
 // tag, weak If-None-Match, the worker's HTML mode).
 //
-// BOUND OPTIONALLY AND AS ONE SET, and the floor does not move.  A library
-// below 1.14, or one that lacks any entry point of the set, still loads and
-// still records and serves exactly as before; the HTML cache then stays
-// report-only.  That keeps every 1.12 deployment working while the module
-// and the optimizer are upgraded in either order.  A partial set is treated
+// The floor is 1.14 (kRequiredAbiMinor), so every library this module loads
+// reports the set's minor.  The three purge-time calls of the set
+// (ps_cache_remove_site and ps_cache_{read,write}_site_purge_epoch) are
+// bound unconditionally with the floor: a library without them is refused.
+// THE REST IS BOUND OPTIONALLY AND AS ONE SET.  A library that lacks any
+// entry point of it still loads and still records and serves optimized
+// files; the HTML cache then stays report-only.  A partial set is treated
 // as no set: serving Markdown needs every piece (the verdict, the facts, the
 // sidecar pairing and the purge fence), and a cache that could store but not
 // fence a purge is the one combination that serves wrong bytes.
@@ -1278,7 +1293,11 @@ class DaemonAbi {
   // every method below answers its fail-closed value without reaching the
   // library: -1 for the int-returning policy calls, kPsErrInvalidArg for the
   // cache calls (never kPsErrNotFound, which a remover treats as success),
-  // nullptr, 0 or "HTML preferred" elsewhere.  The HTML cache stays
+  // nullptr, 0 or "HTML preferred" elsewhere.  The three purge-time calls
+  // (CacheRemoveSite, CacheWriteSitePurgeEpoch, CacheReadSitePurgeEpoch) are
+  // the exception: a loaded library always binds them (see
+  // kRequiredAbiMinor), so they reach it whether or not the set is bound;
+  // the kPsErrInvalidArg defaults below are for stand-ins only.  The HTML cache stays
   // report-only then; the caller logs HtmlServeSetUnavailableReason once.
   // Not pure, so a stand-in for an older library says so by saying nothing.
   virtual bool HasHtmlServeSet() const { return false; }

@@ -28,6 +28,7 @@
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/system/daemon_abi.h"
+#include "pagespeed/system/daemon_purge_check.h"
 
 namespace net_instaweb {
 
@@ -138,6 +139,11 @@ inline constexpr char kNoSiteId[] = "no-site-id";
 // -- so the request goes out by the plain path, where the server answers it
 // with its own CORS headers.  See DaemonServeReader::set_cors_guard.
 inline constexpr char kCorsRequest[] = "cors-request";
+// The entry, an optimized copy or the durable original, was stored at or
+// before an admin purge that covers its URL (DaemonPurgeCheck).  The request
+// goes to the origin, as for an entry past its lifetime; what the origin
+// answers is recorded again under a new stamp.
+inline constexpr char kPurged[] = "purged";
 }  // namespace daemon_serve_reason
 
 // Everything the arm reads about the request.  Every StringPiece is borrowed
@@ -1215,6 +1221,12 @@ class DaemonServeReader {
   // decision.
   void set_cors_guard(bool on) { cors_guard_ = on; }
 
+  // What tells this reader that an admin purge covers an entry: an entry
+  // stored at or before the purge falls through (daemon_serve_reason::
+  // kPurged), whether it is an optimized copy or the durable original.
+  // Borrowed; must outlive the reader.  Unset, no entry is checked.
+  void set_purge_fence(DaemonPurgeCheck* fence) { purge_fence_ = fence; }
+
   // Lets this reader recognise a lost optimized copy while it serves the
   // durable original (DaemonServeDecision::lost_optimized_copy).  Borrowed;
   // must outlive the reader.  Unset -- the default, and every port that has
@@ -1314,6 +1326,7 @@ class DaemonServeReader {
   bool honor_request_freshness_ = false;
   bool cors_guard_ = true;
   DaemonHealNotifyLimiter* heal_limiter_ = nullptr;
+  DaemonPurgeCheck* purge_fence_ = nullptr;
 };
 
 // The peer's serve-stats mmap, opened lazily and held for the process.

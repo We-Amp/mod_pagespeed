@@ -3,19 +3,22 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  codeSegments,
   formatBytes,
   formatBytesRate,
   formatClock,
   formatCount,
+  formatCountOf,
   formatDuration,
   formatHistorySpan,
   formatIsoTitle,
   formatPercent,
   formatRelative,
   formatSpan,
+  formatShare,
+  formatShares,
   formatSig,
   formatSignedBytesRate,
-  formatUnit,
 } from "./format";
 
 describe("formatBytes", () => {
@@ -35,6 +38,61 @@ describe("formatBytes", () => {
     expect(formatBytes(null)).toBe("—");
     expect(formatBytes(NaN)).toBe("—");
     expect(formatBytes(-5)).toBe("—");
+  });
+});
+
+describe("formatShares", () => {
+  it("rounds the parts of one whole together, so the percents sum to 100%", () => {
+    // One by one: 34% + 22% + 30% + 15% = 101%.
+    const counts = [26_552, 17_000, 23_300, 11_400];
+    expect(counts.map((n) => formatShare((n / 78_252) * 100))).toEqual(["34%", "22%", "30%", "15%"]);
+    const shares = formatShares(counts);
+    expect(shares.reduce((s, x) => s + Number.parseInt(x, 10), 0)).toBe(100);
+    expect(shares).toEqual(["34%", "22%", "30%", "14%"]);
+    expect(formatShares([1, 1, 1])).toEqual(["34%", "33%", "33%"]);
+  });
+
+  it("keeps the floor and the ceiling of a single share", () => {
+    expect(formatShares([995, 5])).toEqual(["over 99%", "under 1%"]);
+    expect(formatShares([10, 0])).toEqual(["100%", "0%"]);
+    expect(formatShares([0, 0])).toEqual(["—", "—"]);
+  });
+});
+
+describe("formatShare", () => {
+  it("rounds to whole percents, and never reads 100% unless it is", () => {
+    expect(formatShare(99.02)).toBe("99%");
+    expect(formatShare(99.49)).toBe("99%");
+    expect(formatShare(99.5)).toBe("over 99%");
+    expect(formatShare(99.65)).toBe("over 99%");
+    expect(formatShare(99.999)).toBe("over 99%");
+    expect(formatShare(100)).toBe("100%");
+    expect(formatShare(75.4)).toBe("75%");
+  });
+
+  it("never reads 0% unless it is", () => {
+    expect(formatShare(0)).toBe("0%");
+    expect(formatShare(0.004)).toBe("under 1%");
+    expect(formatShare(0.6)).toBe("under 1%");
+    expect(formatShare(1)).toBe("1%");
+  });
+
+  it("with one decimal, has its own floor and ceiling", () => {
+    expect(formatShare(0.04, 1)).toBe("under 0.1%");
+    expect(formatShare(0.1, 1)).toBe("0.1%");
+    expect(formatShare(12.34, 1)).toBe("12.3%");
+    expect(formatShare(99.94, 1)).toBe("99.9%");
+    expect(formatShare(99.96, 1)).toBe("over 99.9%");
+    expect(formatShare(0, 1)).toBe("0%");
+    expect(formatShare(100, 1)).toBe("100%");
+  });
+
+  it("clamps what is out of range, and has no value for what is not a number", () => {
+    expect(formatShare(120)).toBe("100%");
+    expect(formatShare(-3)).toBe("0%");
+    expect(formatShare(null)).toBe("—");
+    expect(formatShare(undefined)).toBe("—");
+    expect(formatShare(Number.NaN)).toBe("—");
   });
 });
 
@@ -61,6 +119,16 @@ describe("formatPercent", () => {
     expect(formatPercent(0, 0)).toBe("0%");
     expect(formatPercent(12, 512)).toBe("12%");
     expect(formatPercent(null, 512)).toBe("—");
+  });
+});
+
+describe("formatCountOf", () => {
+  it("uses the singular noun for exactly one", () => {
+    expect(formatCountOf(1, "request", "requests")).toBe("1 request");
+  });
+  it("uses the plural noun otherwise, with grouped thousands", () => {
+    expect(formatCountOf(0, "request", "requests")).toBe("0 requests");
+    expect(formatCountOf(1204, "request", "requests")).toBe("1,204 requests");
   });
 });
 
@@ -159,27 +227,20 @@ describe("formatIsoTitle", () => {
 });
 
 describe("formatDuration", () => {
-  it("composes d/h/m/s", () => {
-    expect(formatDuration(0)).toBe("0s");
-    expect(formatDuration(12)).toBe("12s");
-    expect(formatDuration(41 * 60 + 9)).toBe("41m 9s");
-    expect(formatDuration(5 * 3600 + 3 * 60)).toBe("5h 3m");
-    expect(formatDuration(2 * 86400 + 5 * 3600 + 3 * 60)).toBe("2d 5h 3m");
+  it("names the two largest units", () => {
+    expect(formatDuration(0)).toBe("0 s");
+    expect(formatDuration(12)).toBe("12 s");
+    expect(formatDuration(41 * 60 + 9)).toBe("41 min 9 s");
+    expect(formatDuration(5 * 60)).toBe("5 min");
+    expect(formatDuration(12 * 3600 + 58 * 60 + 30)).toBe("12 h 58 min");
+    expect(formatDuration(2 * 3600)).toBe("2 h");
+    expect(formatDuration(3 * 86400 + 7 * 3600 + 3 * 60)).toBe("3 d 7 h");
+    expect(formatDuration(2 * 86400 + 3 * 60)).toBe("2 d");
   });
   it("renders missing and nonsense input as an em dash", () => {
     expect(formatDuration(undefined)).toBe("—");
     expect(formatDuration(NaN)).toBe("—");
     expect(formatDuration(-1)).toBe("—");
-  });
-});
-
-describe("formatUnit", () => {
-  it("reads the unit from the counter suffix", () => {
-    expect(formatUnit("rewrite_latency_ms")).toBe("ms");
-    expect(formatUnit("cache_latency_us")).toBe("µs");
-    expect(formatUnit("image_inline_max_bytes")).toBe("B");
-    expect(formatUnit("cache_size_kb")).toBe("KB");
-    expect(formatUnit("requests")).toBeNull();
   });
 });
 
@@ -209,6 +270,7 @@ describe("formatClock", () => {
   it("is the local wall-clock time, HH:MM:SS", () => {
     expect(formatClock(new Date(2026, 9, 2, 10, 25, 51).getTime())).toBe("10:25:51");
     expect(formatClock(new Date(2026, 0, 1, 1, 2, 3).getTime())).toBe("01:02:03");
+    expect(formatClock(new Date(2026, 0, 1, 1, 2, 3).getTime(), false)).toBe("01:02");
   });
   it("is a dash when there is no time to show", () => {
     expect(formatClock(0)).toBe("—");
@@ -236,5 +298,21 @@ describe("formatBytesRate", () => {
     for (const v of [null, undefined, Number.NaN, -1, Number.POSITIVE_INFINITY]) {
       expect(formatBytesRate(v)).toBe("—");
     }
+  });
+});
+
+describe("codeSegments", () => {
+  it("cuts a sentence where it names an option", () => {
+    expect(codeSegments("If it is off (`UsePerVHostStatistics`), see.")).toEqual([
+      { text: "If it is off (", code: false },
+      { text: "UsePerVHostStatistics", code: true },
+      { text: "), see.", code: false },
+    ]);
+    expect(codeSegments("Whole server (all hosts)")).toEqual([{ text: "Whole server (all hosts)", code: false }]);
+    expect(codeSegments("`A` and `B`")).toEqual([
+      { text: "A", code: true },
+      { text: " and ", code: false },
+      { text: "B", code: true },
+    ]);
   });
 });

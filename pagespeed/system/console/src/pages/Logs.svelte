@@ -4,6 +4,8 @@
 -->
 
 <script lang="ts">
+  import { logEntriesFileName, logEntriesText } from "$lib/utils/share-text";
+  import { downloadText } from "$lib/utils/diagnostics";
   import { wholeServerReach } from "$lib/whole-server-reach.svelte";
   import { openHref } from "$lib/utils/whole-server-reach";
   // Logs: the module's message log and the optimizer daemon's log ring on
@@ -36,7 +38,7 @@
   // Per-sample bookkeeping (both cursors and buffers) lives INSIDE the
   // fetcher, never in an $effect (polling-discipline.test.ts).
   //
-  // The optimizer's log is whole-server only: once /config has settled the
+  // The optimizer log is whole-server only: once /config has settled the
   // scope a per-vhost console never asks for it, and a real 403 before that
   // switches it off for this page's lifetime.
   //
@@ -55,13 +57,14 @@
   import LoadError from "$lib/LoadError.svelte";
   import PageHeader from "$lib/PageHeader.svelte";
   import RefreshNotice from "$lib/RefreshNotice.svelte";
+  import ReadFailure from "$lib/ReadFailure.svelte";
   import { knownPerVhostScope } from "$lib/utils/config-scope";
   import { errorCode, isDaemonUnavailable, optimizerUnavailableNote, wholeServerConsoleOnlyError } from "$lib/utils/daemon";
   import { TERMS } from "$lib/data/terms";
   import { formatCount, formatIsoTitle } from "$lib/utils/format";
   import { linkSegments } from "$lib/utils/linkify";
   import { inspectHrefForLink } from "$lib/utils/url-inspect";
-  import { hostsInText, textNamesHost } from "$lib/utils/host-lens";
+  import { textNamesHost } from "$lib/utils/host-lens";
   import { replaceViewParams } from "$lib/utils/view-address";
   import { settledCount } from "$lib/utils/filter-status";
   import {
@@ -149,9 +152,6 @@
     if (mod.status === "fulfilled") {
       if (mod.value !== null) {
         messages = mergeMessages(messages, mod.value, MAX_RETAINED_MESSAGES);
-        // Hosts named in new lines feed the lens (the lowest rank: anyone can
-        // put a URL into a log line).
-        lens.observe((mod.value.messages ?? []).flatMap((m) => (typeof m?.message === "string" ? hostsInText(m.message) : [])), 2);
       }
       moduleError = null;
     } else if (!isBusyAnswer(asError(mod.reason))) {
@@ -159,10 +159,6 @@
     }
     if (opt.status === "fulfilled") {
       optimizer = opt.value.state;
-      lens.observe(
-        opt.value.state.rows.flatMap((row) => (row.kind === "entry" && row.id >= previousNextId ? hostsInText(row.message) : [])),
-        2,
-      );
       optimizerError = null;
       // Pin after Svelte renders the fold: a fetch-completion DOM write, not
       // an $effect (the old page's rule).
@@ -181,7 +177,7 @@
       // retries soon; a failure with nothing at all to show is the page's.
       if (isBusyAnswer(err)) throw err;
       // Turned off on purpose: the page's state, but only when the
-      // optimizer's log is no help either (the poller then stops for good);
+      // optimizer log is no help either (the poller then stops for good);
       // otherwise the optimizer's entries keep refreshing.
       const optimizerGone =
         opt.status === "rejected" && (isUnavailable(opt.reason) || errorCode(asError(opt.reason)) === "whole_server_console_only");
@@ -224,6 +220,13 @@
   let counts = $derived(levelCounts(sourceEntries));
   let filtered = $derived(filterEntries(allEntries, { source, levels: enabledLevels, text, host: lensHost }));
   let rows = $derived(groupTimeline(filtered, grouped));
+
+  let downloadStatus = $state("");
+  function downloadShown() {
+    const at = Date.now();
+    const text = logEntriesText(filtered, import.meta.env.VITE_APP_VERSION ?? "dev", at);
+    downloadStatus = downloadText(text, logEntriesFileName(at)) ? "Downloaded" : "Not downloaded: this browser cannot save the file";
+  }
   let visibleRows = $derived(rows.slice(0, TIMELINE_RENDER_CAP));
   let notes = $derived(streamNotes(optimizer.rows));
   let globalHref = $derived(openHref(globalConsoleLogsHref(api.basePath, levelParam), wholeServerReach.state));
@@ -340,6 +343,7 @@
 <div class="page">
   <PageHeader
     title="Logs"
+    subtitle="Module log and optimizer log, newest first."
     {updatedAt}
     refresh={{
       autoRefresh: poll.autoRefresh,
@@ -355,16 +359,16 @@
 
   <p class="note" data-testid="logs-scope-note">
     {#if raw}
-      The optimizer's own recent log, oldest to newest; the list follows
+      The optimizer log, oldest to newest; the list follows
       the newest entry until you scroll up.
     {:else if perVhost}
-      The module's messages (every virtual host of this server), newest first.
+      The module log, which covers the whole server, newest first.
     {:else}
-      The module's messages (every virtual host of this server) and the
-      optimizer's own recent log, newest first.
+      The module log and the
+      optimizer log, newest first.
     {/if}
   </p>
-  <p class="note" data-testid="logs-zone">Times are in your time zone ({localZoneText(Date.now())}); the module's messages are to the second.</p>
+  <p class="note" data-testid="logs-zone">Times are in your time zone ({localZoneText(Date.now())}); the module log is to the second.</p>
 
   {#if lensHost !== null}
     <p class="note" data-testid="logs-lens">
@@ -384,25 +388,25 @@
   {/if}
 
   {#if poll.loading}
-    <p class="loading">Loading logs...</p>
+    <p class="loading">Loading logs…</p>
   {:else if isUnavailable(poll.error)}
     <UnavailableCard testid="logs-unavailable" />
   {:else if poll.error && allEntries.length === 0}
     <LoadError error={poll.error} noun="the logs" onretry={() => poll.refresh()} />
   {:else}
-    <RefreshNotice error={poll.error} />
+    <RefreshNotice error={poll.error} {updatedAt} nextAt={poll.nextAt} />
 
     {#if isUnavailable(moduleError) && source !== "optimizer"}
       <p class="notice source-note" data-testid="logs-module-off">
-        The module's messages are turned off on this console.
+        The module log is turned off on this console.
       </p>
     {:else if moduleError && source !== "optimizer"}
-      <p class="notice source-note" data-testid="logs-module-error">The module's messages could not be read: {moduleError.message}</p>
+      <ReadFailure title="Could not read the module log." error={moduleError} testid="logs-module-error" />
     {/if}
     {#if perVhost}
       <p class="notice source-note" data-testid="logs-per-vhost">
-        The optimizer's log covers every virtual host on this server, so this
-        per-host console shows the module's messages only.
+        The optimizer log covers the whole server, so this
+        per-host console shows the module log only.
         {#if globalHref !== null}
           See both on the <a href={globalHref}>whole-server console</a>.
         {/if}
@@ -410,11 +414,11 @@
     {:else if source !== "module" && optimizerError}
       {#if isUnavailable(optimizerError)}
         <p class="notice source-note" data-testid="logs-optimizer-off">
-          The optimizer's log is turned off on this console.
+          The optimizer log is turned off on this console.
         </p>
       {:else if optimizerError instanceof ApiError && optimizerError.status === 404}
         <p class="notice source-note" data-testid="logs-no-support">
-          This module version cannot show the optimizer's log; the module's messages are below.
+          This module version cannot show the optimizer log; the module log is below.
         </p>
       {:else if optimizerError instanceof ApiError && optimizerError.status === 501}
         <p class="notice source-note" data-testid="logs-no-support">
@@ -427,10 +431,10 @@
         </p>
       {:else if isDaemonUnavailable(optimizerError)}
         <p class="notice source-note" data-testid="logs-unreachable">
-          The optimizer's log is not shown. {optimizerUnavailableNote(optimizerError).detail}
+          The optimizer log is not shown. {optimizerUnavailableNote(optimizerError).detail}
         </p>
       {:else}
-        <p class="notice source-note" data-testid="logs-optimizer-error">The optimizer's log could not be read: {optimizerError.message}</p>
+        <ReadFailure title="Could not read the optimizer log." error={optimizerError} testid="logs-optimizer-error" />
       {/if}
     {/if}
     {#if source !== "module" && !raw}
@@ -497,6 +501,9 @@
       <span class="count field-text">Showing {formatCount(filtered.length)} of {formatCount(sourceEntries.length)}</span>
       <span class="visually-hidden" role="status" data-testid="logs-count-status">{countStatus}</span>
       </div>
+      <!-- The entries the filters show, as a text file, redacted as the diagnostics bundle is. -->
+      <button type="button" class="btn btn-secondary" data-testid="logs-download" disabled={filtered.length === 0} onclick={downloadShown}>Download shown entries</button>
+      <span class="visually-hidden" role="status" data-testid="logs-download-status">{downloadStatus}</span>
     </div>
 
     {#if allEntries.length === 0 && raw && optimizerError}
@@ -593,7 +600,7 @@
             {#if row.count > 1}
               <button
                 type="button"
-                class="log-expand"
+                class="log-expand link-target"
                 aria-expanded={expanded[row.key] === true}
                 onclick={() => toggle(row.key)}
               >{expanded[row.key] ? "Hide entries" : expandLabel(row.count)}</button>
@@ -723,7 +730,7 @@
   .log-row {
     padding: var(--ps-space-sm) var(--ps-space-md);
     background: var(--ps-bg);
-    border-left: 3px solid transparent;
+    border-left: var(--ps-severity-rule-width) solid var(--ps-severity-info);
   }
 
   .log-row:nth-child(even) {
@@ -735,16 +742,14 @@
   }
 
   .log-row-error {
-    border-left-color: var(--ps-error);
+    border-left-color: var(--ps-severity-error);
   }
 
   .log-row-warning {
-    border-left-color: var(--ps-warning);
+    border-left-color: var(--ps-severity-warning);
   }
 
-  .log-row-info {
-    border-left-color: var(--ps-primary);
-  }
+  /* Info and debug rows keep the neutral rule. */
 
   .log-meta {
     display: flex;

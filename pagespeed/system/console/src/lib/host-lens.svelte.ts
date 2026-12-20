@@ -12,6 +12,8 @@ import { HostSet, LENS_STORAGE_KEY, normalizeLensHost, saveLens, type HostRank }
 export class HostLens {
   host = $state<string | null>(null);
   known = $state.raw<string[]>([]);
+  /** The shell's one read of the host list has answered (an empty list then means none seen). */
+  listRead = $state(false);
   readonly #hosts = new HostSet();
   readonly #listeners = new Set<(host: string | null) => void>();
   readonly #storageKey: string;
@@ -35,6 +37,11 @@ export class HostLens {
   /** Hosts a page has read (see HostRank). */
   observe(hosts: Iterable<unknown>, rank: HostRank): void {
     if (this.#hosts.add(hosts, rank)) this.known = this.#hosts.list();
+  }
+
+  /** The shell's read of the host list answered; its hosts were passed to observe. */
+  markListRead(): void {
+    this.listRead = true;
   }
 
   /** What the control offers: the known hosts, plus the selected one. */

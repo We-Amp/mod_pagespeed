@@ -17,7 +17,16 @@ test.describe("Graphs page", () => {
     // The selector is the labelled "Time range" control in the page toolbar.
     const select = page.getByLabel("Time range");
     await expect(select).toBeVisible({ timeout: 10000 });
-    await expect(select.locator("option")).toHaveCount(6);
+    await expect(select.locator("option")).toHaveText([
+      "Last 5 minutes",
+      "Last 15 minutes",
+      "Last 30 minutes",
+      "Last 1 hour",
+      "Last 6 hours",
+      "Last 24 hours",
+      "Last 7 days",
+      "All recorded",
+    ]);
 
     await select.selectOption("60");
     await expect(select).toHaveValue("60");
@@ -29,8 +38,8 @@ test.describe("Graphs page", () => {
     await navigateTo(page, "#/graphs");
 
     // Wait for the first statistics poll to settle the page: either the
-    // "At a glance" section or an error is drawn once the poll answers.
-    const glance = page.getByRole("heading", { name: "At a glance" });
+    // "Key graphs" section or an error is drawn once the poll answers.
+    const glance = page.getByRole("heading", { name: "Key graphs" });
     const failure = page.getByRole("alert");
     await expect(glance.or(failure).first()).toBeVisible({ timeout: 15000 });
 
@@ -78,10 +87,14 @@ test.describe("Graphs page", () => {
   test("no JavaScript errors", async ({ page }) => {
     const errors: string[] = [];
     page.on("pageerror", (err) => errors.push(err.message));
+    // Two statistics answers cover the first draw and a refresh.
+    let statsAnswers = 0;
+    page.on("response", (r) => {
+      if (new URL(r.url()).pathname.endsWith("/stats_json")) statsAnswers++;
+    });
     await navigateTo(page, "#/graphs");
-    // Two statistics polls (5 s apart) cover the first draw and a refresh.
     await expect(page.getByRole("heading", { name: "Graphs" })).toBeVisible();
-    await page.waitForTimeout(6000);
+    await expect.poll(() => statsAnswers, { timeout: 15000 }).toBeGreaterThanOrEqual(2);
     expect(errors).toEqual([]);
   });
 });

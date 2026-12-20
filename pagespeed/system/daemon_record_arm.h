@@ -102,6 +102,11 @@ inline constexpr char kNoSiteId[] = "no-site-id";
 // for that one origin: its CORS headers would mark the durable original and
 // decline every other request for the URL.  Nothing is stored or asked for.
 inline constexpr char kCorsRequest[] = "cors-request";
+// An admin purge covers the response's stamp (DaemonPurgeCheck): the purge
+// was made after the request started, so what it fetched may be what the
+// purge meant to remove.  Nothing is stored or asked for; an entry written
+// before the purge was noticed is removed again.
+inline constexpr char kPurged[] = "purged";
 }  // namespace daemon_record_reason
 
 // One origin response header, name and value, exactly as the origin sent it.
@@ -216,9 +221,21 @@ inline constexpr int64 kDaemonOriginalContentCapBytes = int64{16} * 1024 * 1024;
 
 // Evaluates the record gate.  `abi` supplies the peer's own predicates; it is
 // borrowed and must outlive the call.
+//
+// `now_seconds` is the clock the response is judged by (an `Expires` is read
+// against it).  `stamp_seconds` is the time the stored entry's age counts
+// from, before the inbound `Age` is taken off: the start of the request that
+// fetched it, so a response that took long to arrive is not stored as if it
+// had been generated when its last byte did.  The three-argument form stamps
+// from `now_seconds`.
 DaemonRecordDecision EvaluateDaemonRecordGate(const DaemonAbi& abi,
                                               const DaemonRecordInput& input,
-                                              int64 now_seconds);
+                                              int64 now_seconds,
+                                              int64 stamp_seconds);
+inline DaemonRecordDecision EvaluateDaemonRecordGate(
+    const DaemonAbi& abi, const DaemonRecordInput& input, int64 now_seconds) {
+  return EvaluateDaemonRecordGate(abi, input, now_seconds, now_seconds);
+}
 
 // True when EVERY header in `headers` is one a later serve from the stored
 // entry can put back -- i.e. when nothing about this response would be

@@ -12,14 +12,26 @@
  * warms up, and a counter the module does not report is left out, never 0.
  */
 
+import type { Dialect } from "./dialect";
 import { WARMUP_MS } from "./since";
 
 export interface Reason {
+  /** The row's anchor on Savings: `reason-<id>`. */
+  id: string;
   counter: string;
   label: string;
   fix?: string;
   /** The setting the fix names and its built-in default, shown with its current value. */
   option?: [name: string, fallback: string];
+  /** The fix as a configuration line, per web server. */
+  snippets?: Partial<Record<Dialect, string>>;
+  /** Text that finds these resources in the module log (a Logs `q=` filter). */
+  logs?: string;
+}
+
+/** One configuration line in the three web servers' forms. */
+function setting(name: string, value: string): Partial<Record<Dialect, string>> {
+  return { apache: `ModPagespeed${name} ${value}`, nginx: `pagespeed ${name} ${value};`, iis: `pagespeed ${name} ${value}` };
 }
 
 /** The one reason that is also a finding (alerts.ts): it is worth acting on while it rises. */
@@ -27,48 +39,111 @@ export const DUE_TO_LOAD = "image_rewrites_dropped_due_to_load";
 
 export const NOT_OPTIMIZED: readonly Reason[] = [
   {
+    id: "domain",
     counter: "resource_url_domain_rejections",
     label: "Domain not authorized",
     fix: "Authorize the domains you serve resources from, such as a CDN, with the Domain setting; third-party hosts can stay as they are.",
+    snippets: setting("Domain", "https://cdn.example.com"),
   },
   {
+    id: "not-safe",
     counter: "num_cache_control_not_rewritable_resources",
     label: "Not safe to optimize",
-    fix: "Send these resources with caching headers that allow storing them, without no-transform. Failed fetches count here too; see Resources not usable for optimization.",
+    fix: "Send these resources with caching headers that allow storing them, without no-transform. Failed fetches are counted here too.",
   },
   {
+    id: "css-parse",
     counter: "css_filter_parse_failures",
-    label: "CSS the parser could not read",
-    fix: "Logs names the files. They are served as they are, with only their URLs rewritten when Fallback Rewrite Css is on.",
+    label: "CSS that could not be parsed",
+    fix: "Logs lists the files.",
+    logs: "CSS parsing error",
   },
   {
+    id: "js-minify",
     counter: "javascript_minification_failures",
     label: "Scripts not minified",
     fix: "The minifier could not process these; Logs names them. They are served as they are.",
   },
   {
+    id: "load",
     counter: DUE_TO_LOAD,
-    label: "Image work dropped under load",
+    label: "Images skipped under load",
     fix: "Raise ImageMaxRewritesAtOnce if the server has spare CPU, or add capacity.",
     option: ["ImageMaxRewritesAtOnce", "8"],
+    snippets: setting("ImageMaxRewritesAtOnce", "16"),
   },
   {
+    id: "resolution",
     counter: "image_norewrites_high_resolution",
     label: "Images over the resolution limit",
     fix: "These images are larger than ImageResolutionLimitBytes allows (four bytes per pixel) and are served as they are. Raise the limit if the server has the memory to decode them. An image whose size cannot be read counts here too.",
     option: ["ImageResolutionLimitBytes", "33554432"],
+    snippets: setting("ImageResolutionLimitBytes", "67108864"),
   },
   {
+    id: "image-format",
     counter: "image_rewrites_dropped_mime_type_unknown",
-    label: "Image format unknown",
+    label: "Unrecognized image format",
     fix: "Check that those URLs serve real, intact images; Logs names them.",
   },
 ];
 
 export const ALREADY_GOOD: readonly Reason[] = [
-  { counter: "image_rewrites_dropped_nosaving_noresize", label: "Recompressed image no smaller" },
-  { counter: "image_rewrites_dropped_nosaving_resize", label: "Resized image no smaller" },
+  { id: "no-smaller", counter: "image_rewrites_dropped_nosaving_noresize", label: "Recompressed image was not smaller" },
+  { id: "resized-no-smaller", counter: "image_rewrites_dropped_nosaving_resize", label: "Resized image no smaller" },
 ];
+
+/**
+ * The reasons the Overview may name as the one thing holding savings back:
+ * each has an operator fix that is safe to recommend, and all count
+ * resources, so the largest is a fair pick. The HTML cache's refusals
+ * (cookies, authentication, private or no-store) are never candidates: they
+ * are the safe default working as designed, and they are counted per
+ * request, so they would always win on a site with traffic.
+ */
+export const HOLDING_BACK_CANDIDATES: readonly { counter: string; line: (n: number) => string }[] = [
+  {
+    counter: "resource_url_domain_rejections",
+    line: (n) => (n === 1 ? "1 resource skipped: its host is not authorized." : `${fmt(n)} resources skipped: their host is not authorized.`),
+  },
+  {
+    counter: "num_cache_control_not_rewritable_resources",
+    line: (n) =>
+      n === 1
+        ? "1 resource skipped: not safe to optimize (for example caching headers that do not allow storing, or a failed fetch)."
+        : `${fmt(n)} resources skipped: not safe to optimize (for example caching headers that do not allow storing, or a failed fetch).`,
+  },
+  {
+    counter: "css_filter_parse_failures",
+    line: (n) => (n === 1 ? "1 stylesheet skipped: its CSS could not be parsed." : `${fmt(n)} stylesheets skipped: their CSS could not be parsed.`),
+  },
+  { counter: DUE_TO_LOAD, line: (n) => (n === 1 ? "1 image skipped under load." : `${fmt(n)} images skipped under load.`) },
+];
+
+function fmt(n: number): string {
+  return n.toLocaleString("en-US");
+}
+
+/** The one reason the Overview names, with its line; null while warming up or when none counts. */
+export function holdingBack(
+  vars: Record<string, unknown> | null,
+  atMs: number | undefined,
+): { reason: Reason; count: number; text: string } | null {
+  if (!pastWarmup(vars, atMs)) return null;
+  let best: { reason: Reason; count: number; text: string } | null = null;
+  for (const candidate of HOLDING_BACK_CANDIDATES) {
+    const count = reasonCount(vars, candidate.counter) ?? 0;
+    const reason = NOT_OPTIMIZED.find((r) => r.counter === candidate.counter);
+    if (reason === undefined || count <= 0 || (best !== null && count <= best.count)) continue;
+    best = { reason, count, text: candidate.line(count) };
+  }
+  return best;
+}
+
+/** The Savings address of a reason's row. */
+export function reasonHref(reason: Reason): string {
+  return `#/savings?section=holding-back&reason=${reason.id}`;
+}
 
 /** A counter's value; undefined when absent or not a number. */
 export function reasonCount(vars: Record<string, unknown> | null, counter: string): number | undefined {

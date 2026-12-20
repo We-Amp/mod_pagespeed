@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2024-2026 We-Amp B.V.
 
+import { openHref, type Reach } from "./whole-server-reach";
+
 /**
  * Whether a card shows its scope chip ("whole server" / "this host"). A
  * chip is shown only where the card's scope differs from what the console
@@ -14,4 +16,20 @@
  */
 export function scopeChipShown(coversWholeServer: boolean, isGlobal: boolean, lensActive: boolean): boolean {
   return coversWholeServer && (!isGlobal || lensActive);
+}
+
+/** The top bar's scope chip as a link: what it says when pointed at. */
+export const SCOPE_CHIP_LINK_TITLE = "Open the whole-server console";
+
+/** The same, after the chip's text, for touch, keyboard and screen-reader users (the title is a hover only). */
+export const SCOPE_CHIP_LINK_SUFFIX = " — open the whole-server console";
+
+/**
+ * Where the console's own scope chip (top bar, head of the drawer) leads:
+ * on a per-host console, to the whole-server console next to it; null on
+ * the whole-server console, where the admin path is renamed (no address to
+ * build), or where the whole-server console refuses visitors.
+ */
+export function scopeChipHref(isGlobal: boolean, globalHref: string | null, reach: Reach): string | null {
+  return isGlobal ? null : openHref(globalHref, reach);
 }

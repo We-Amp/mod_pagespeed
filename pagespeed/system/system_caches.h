@@ -49,6 +49,12 @@
 
 namespace net_instaweb {
 
+// One Cyclone cache file's sizes and wrap count, for the cache listing.
+struct CycloneCacheFileStats {
+  GoogleString path;  // CycloneCache::Config::cache_path
+  CycloneCache::FileStats stats;
+};
+
 class AbstractSharedMem;
 #if PAGESPEED_ENABLE_MEMCACHED
 class MemcachedCache;
@@ -167,6 +173,22 @@ class SystemCaches {
   // safe to show on a per-vhost view. Appends nothing when cache_path is null
   // or its Cyclone backend is absent or unhealthy.
   void PrintCachePathStats(SystemCachePath* cache_path, GoogleString* out);
+
+  // The sizes and wrap count of every healthy Cyclone cache file, appended
+  // to *out.  Like PrintCacheStats with kGlobalView this lists every
+  // configured cache, so it is for the whole-server view only.
+  void CollectCycloneFileStats(std::vector<CycloneCacheFileStats>* out);
+
+  // The same for cache_path's own Cyclone cache file only, as
+  // PrintCachePathStats; appends nothing when cache_path is null or its
+  // Cyclone backend is absent or unhealthy.
+  void CollectCachePathCycloneFileStats(
+      SystemCachePath* cache_path, std::vector<CycloneCacheFileStats>* out);
+
+  // Whether a cache path other than `cache_path` has a server context named
+  // `host` (SystemCachePath::HasServerContextNamed).
+  bool HasServerContextNamedOnAnotherPath(
+      StringPiece host, const SystemCachePath* cache_path) const;
 
   // For cases where the thread limit isn't known at construction time, call
   // set_thread_limit() before calling any other methods.

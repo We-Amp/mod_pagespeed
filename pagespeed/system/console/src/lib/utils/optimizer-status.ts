@@ -29,7 +29,7 @@ export interface StatusApi {
 }
 
 /** The page's sections, in page order; a section= link names one. */
-export const OPTIMIZER_SECTIONS = ["health", "load", "cache"] as const;
+export const OPTIMIZER_SECTIONS = ["health", "load", "cache", "work"] as const;
 export type OptimizerSection = (typeof OPTIMIZER_SECTIONS)[number];
 
 export function optimizerSection(value: string | null): OptimizerSection | null {

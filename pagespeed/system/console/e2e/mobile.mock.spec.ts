@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2024-2026 We-Amp B.V.
 
-// The phone shell and card tables, at the audit's device: 390x844, and the
+// The phone shell and card tables, at a common phone size: 390x844, and the
 // drawer as a keyboard user meets it at 390, 320 and 640 px.
 // Self-contained (support/mock-admin.ts); run after build.sh.
 
@@ -12,6 +12,12 @@ import { mockAdmin, openConsole } from "./support/mock-admin";
 test.use({ locale: "en-US", timezoneId: "UTC" });
 
 const PHONE = { width: 390, height: 844 } as const;
+// The HTML cache page's height on a phone, serving, with everything at its
+// default. Measured with the latency card, whole figures and the bar form of
+// "How an HTML page is answered" with its timing table; only lowered.
+// Measured on the Linux fonts CI runs with (6,385 px), plus about 3%: the
+// same page is shorter with other systems' fonts.
+const HTML_CACHE_PHONE_HEIGHT = 6_580;
 
 test.describe("the phone shell", () => {
   test("the drawer names which console it is", async ({ page }) => {
@@ -19,7 +25,7 @@ test.describe("the phone shell", () => {
     await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/overview");
     await page.getByRole("button", { name: "Toggle menu" }).click();
-    await expect(page.locator(".drawer-chip")).toHaveText("www.example.test:80");
+    await expect(page.locator(".drawer-chip")).toHaveText("www.example.test:80 — open the whole-server console");
   });
 
   test("the whole-server drawer says so", async ({ page }) => {
@@ -61,6 +67,63 @@ test.describe("the phone shell", () => {
       ),
     ).toBe(true);
   });
+});
+
+test("the Purge view fits a phone: its hints wrap instead of scrolling sideways", async ({ page }) => {
+  await page.setViewportSize(PHONE);
+  await mockAdmin(page, "pagespeed_global_admin", { ...F.allReplies(), config: F.CONFIG_GLOBAL, cache: F.CACHE_STRUCTURE_PURGE_ON });
+  await openConsole(page, "pagespeed_global_admin", "#/caches?view=purge");
+  const hint = page.getByTestId("purge-url-hint");
+  await expect(hint).toBeVisible();
+  await expect(page.getByTestId("purge-all-hint")).toBeVisible();
+  // Both hints are longer than one phone line, so they are on more than one.
+  const lineHeight = await hint.evaluate((el) => {
+    const style = getComputedStyle(el);
+    return Number.parseFloat(style.lineHeight) || Number.parseFloat(style.fontSize) * 1.2;
+  });
+  expect(await hint.evaluate((el) => el.getBoundingClientRect().height)).toBeGreaterThan(lineHeight * 1.5);
+  expect(
+    await page.evaluate(
+      () => document.scrollingElement!.scrollWidth <= document.scrollingElement!.clientWidth + 1,
+    ),
+  ).toBe(true);
+});
+
+test("the HTML cache page on a phone: the hit rate before the latency lead, in a bounded page", async ({ page }) => {
+  await page.setViewportSize(PHONE);
+  const serving = "Version: 15: on\n\nOptions\n  DaemonHtmlCache (dhc)   serve-cached-html\n";
+  const base = F.STATS_VHOST.body as { variables: Record<string, number> };
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    config: F.ok({ config: serving, effective_config: serving }),
+    stats_json: F.ok({
+      ...base,
+      variables: {
+        ...base.variables,
+        daemon_html_latency_since_ms: 1_789_990_000_000,
+        daemon_html_evaluated: 4_000,
+        daemon_html_refused: 2_000,
+        daemon_html_stored: 1_500,
+        daemon_html_served_html: 2_460,
+        daemon_html_refused_cookie_request: 900,
+        daemon_html_refused_private: 300,
+        daemon_html_refused_no_lifetime: 200,
+        daemon_html_refused_no_lifetime_absent: 120,
+        daemon_html_refused_no_lifetime_no_cache: 80,
+        daemon_html_fallthrough_absent: 1_200,
+        daemon_html_fallthrough_stale: 500,
+        daemon_html_fallthrough_method: 18,
+      },
+    }),
+    histograms: F.htmlLatencyHistograms(),
+  });
+  await openConsole(page, "pagespeed_admin", "#/html-cache");
+  await expect(page.getByTestId("latency-lead")).toBeVisible();
+  const top = async (testid: string) => page.getByTestId(testid).evaluate((el) => el.getBoundingClientRect().top + window.scrollY);
+  // The hit rate comes first, the latency card's lead after the outcomes.
+  expect(await top("html-cache-hit-rate")).toBeLessThan(await top("latency-lead"));
+  // Everything at its default: the strips, the table and "All counters" closed.
+  expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeLessThanOrEqual(HTML_CACHE_PHONE_HEIGHT);
 });
 
 // The drawer layout applies to a phone and to a desktop window at 200% zoom
@@ -341,7 +404,8 @@ test.describe("card tables", () => {
     await expect(hero).toBeVisible();
     await expect(hero.locator("[data-label='Host']")).toHaveText("www.example.test");
     await expect(hero.locator("[data-label='Stored entries']")).toHaveText("2");
-    await expect(hero.locator("[data-label='Cooldown']")).toHaveText("—");
+    // No row on this page is on hold: the column is left out.
+    await expect(hero.locator("[data-label='On hold']")).toHaveCount(0);
     expect(
       await page.evaluate(
         () => document.scrollingElement!.scrollWidth <= document.scrollingElement!.clientWidth + 1,
@@ -374,6 +438,27 @@ test.describe("card tables", () => {
     await expect(table.locator("thead").first()).toHaveCSS("position", "absolute");
     const webp = table.locator("tbody tr", { hasText: "webp" });
     await expect(webp.locator("[data-label='Size']")).toContainText("KB");
-    await expect(webp.locator("[data-label='Hits']")).toHaveText("1,042");
+    await expect(webp.locator("[data-label='Responses']")).toHaveText("1,042");
+  });
+});
+
+test.describe("the narrowest phones", () => {
+  test("at 320 px the gutter is a step smaller, cards give the text room, and nothing scrolls sideways", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 800 });
+    await mockAdmin(page, "pagespeed_global_admin", { ...F.allReplies(), config: F.CONFIG_GLOBAL });
+    await openConsole(page, "pagespeed_global_admin", "#/overview");
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    await expect(page.locator("main .loading")).toHaveCount(0);
+    expect(await page.locator(".content").evaluate((el) => getComputedStyle(el).paddingLeft)).toBe("16px");
+    const card = page.locator("main .card").first();
+    await expect(card).toBeVisible();
+    const pad = await card.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return [s.paddingTop, s.paddingRight, s.paddingBottom, s.paddingLeft];
+    });
+    expect(pad).toEqual(["8px", "16px", "8px", "16px"]);
+    expect(
+      await page.evaluate(() => document.scrollingElement!.scrollWidth <= document.scrollingElement!.clientWidth + 1),
+    ).toBe(true);
   });
 });

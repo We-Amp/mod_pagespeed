@@ -16,6 +16,7 @@ import {
   daemonUnavailableReason,
   errorCode,
   fieldValue,
+  onOffText,
   isDaemonUnavailable,
   normalizeCooldowns,
   objectEntries,
@@ -129,8 +130,8 @@ describe("optimizerAbsenceText", () => {
     expect(optimizerAbsenceText("not-configured").title).toBe("No optimizer configured");
     expect(optimizerAbsenceText("not-answering").title).toBe("Optimizer not answering");
     expect(optimizerAbsenceText("did-not-answer").title).toBe("Optimizer did not answer");
-    expect(optimizerAbsenceText("optimizer-outdated").title).toBe("This build has no optimizer endpoints");
-    expect(optimizerAbsenceText("module-unsupported").title).toBe("This build has no optimizer endpoints");
+    expect(optimizerAbsenceText("optimizer-outdated").title).toBe("No optimizer status on this console");
+    expect(optimizerAbsenceText("module-unsupported").title).toBe("No optimizer status on this console");
   });
 
   it("never prints a transport status or a reason code", () => {
@@ -190,6 +191,15 @@ describe("objectEntries", () => {
     expect(objectEntries(null)).toEqual([]);
     expect(objectEntries("ok")).toEqual([]);
     expect(objectEntries([1, 2])).toEqual([]);
+  });
+});
+
+describe("onOffText", () => {
+  it("reads a switch as on or off, anything else as fieldValue does", () => {
+    expect(onOffText(true)).toBe("on");
+    expect(onOffText(false)).toBe("off");
+    expect(onOffText(undefined)).toBe("\u2014");
+    expect(onOffText("maybe")).toBe("maybe");
   });
 });
 
@@ -317,7 +327,7 @@ describe("optimizerUnavailableNote", () => {
 describe("checkLabel", () => {
   it("names the checks the console knows in plain words", () => {
     expect(checkLabel("cache_configured")).toBe("Cache directory configured");
-    expect(checkLabel("cache_open")).toBe("Cache opened");
+    expect(checkLabel("cache_open")).toBe("Cache open");
   });
 
   it("reads an unknown id as words, and never as a property of the table", () => {

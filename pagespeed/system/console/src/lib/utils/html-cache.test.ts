@@ -3,8 +3,10 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { ApiError } from "$lib/api/client";
 import { STAT_DESCRIPTIONS, statDescriptionSource } from "../data/stat-descriptions";
 import {
+  isRearmRefusal,
   HTML_CACHE_WARNINGS,
   HTML_CACHE_TEXT,
   CONFIG_RETRY_FIRST_MS,
@@ -22,6 +24,13 @@ import {
   htmlCacheVariantsOnly,
   htmlCacheView,
   rearmMessage,
+  allHtmlCacheCounters,
+  htmlCacheLead,
+  htmlCacheStop,
+  counterValueText,
+  reasonWord,
+  servedSplitAgrees,
+  settingRows,
 } from "./html-cache";
 
 describe("configRetryDelayMs", () => {
@@ -128,12 +137,12 @@ describe("htmlCacheView", () => {
 
   it("marks the HTML cache experimental and says report-only is quiet without a capable library", () => {
     expect(HTML_CACHE_TEXT.heading).toContain("experimental");
-    expect(HTML_CACHE_TEXT.waitingReportOnly).toContain("C API 1.12");
+    expect(HTML_CACHE_TEXT.waitingReportOnly).toContain("C API 1.14");
     // The panel cannot tell which server it runs in: Envoy, which never reports, is named.
     expect(HTML_CACHE_TEXT.waitingReportOnly).toContain("on Envoy, which has no HTML cache, it does nothing");
     expect(HTML_CACHE_TEXT.off).toContain("Off (the default)");
     expect(HTML_CACHE_TEXT.off).toContain("Set DaemonHtmlCache report-only to see what could be cached");
-    expect(HTML_CACHE_TEXT.off).toContain("(C API 1.12 or newer), report-only counts");
+    expect(HTML_CACHE_TEXT.off).toContain("(C API 1.14 or newer), report-only counts");
     expect(HTML_CACHE_TEXT.off).toContain("without one it does nothing");
   });
 
@@ -233,9 +242,9 @@ describe("serve-variants", () => {
   it("names the causes, including the optimizer's cache and the module's AgentOptimize", () => {
     expect(HTML_CACHE_TEXT.degradedCauses).toEqual([
       "optimizer library below 1.15",
-      "worker not in a markdown mode",
-      "worker agent-optimize off",
-      "the optimizer's shared cache is not open",
+      "the optimizer does not derive Markdown copies of stored pages",
+      "the optimizer runs with agent optimization off",
+      "the optimizer's cache is not open",
     ]);
     expect(HTML_CACHE_TEXT.agentOptimizeOff).toContain("AgentOptimize off");
     // The intro does not claim storing or serving in every state.
@@ -726,8 +735,8 @@ describe("htmlCacheGaps", () => {
   });
 });
 
-describe("HtmlCachePanel gap list", () => {
-  const panel = readFileSync(new URL("../HtmlCachePanel.svelte", import.meta.url), "utf8");
+describe("HTML cache page gap list", () => {
+  const panel = readFileSync(new URL("../../pages/HtmlCache.svelte", import.meta.url), "utf8");
 
   it("lists the blocking pieces under the heading, each with its fix", () => {
     expect(HTML_CACHE_TEXT.gapsHeading).toBe("Serving is off because");
@@ -739,5 +748,133 @@ describe("HtmlCachePanel gap list", () => {
   it("shows the generic unavailable text only when no piece is named", () => {
     const unavailable = panel.slice(panel.indexOf('view.state === "unavailable"'));
     expect(unavailable.indexOf("gaps.blocking.length > 0")).toBeLessThan(unavailable.indexOf("text.unavailable"));
+  });
+});
+
+describe("isRearmRefusal", () => {
+  it("is the module's own refusal only: a 403 with its reason text", () => {
+    expect(isRearmRefusal(new ApiError(403, "Re-arm is accepted from the server itself only while PublicAdminAccess is on."))).toBe(true);
+    expect(isRearmRefusal(new ApiError(403, "cross-origin request refused"))).toBe(false);
+    expect(isRearmRefusal(new ApiError(403, "Forbidden"))).toBe(false);
+    expect(isRearmRefusal(new ApiError(500, "Re-arm is accepted from the server itself only while PublicAdminAccess is on."))).toBe(false);
+    expect(isRearmRefusal(new Error("Re-arm is accepted from the server itself only"))).toBe(false);
+  });
+});
+
+describe("the HTML cache page's own lines", () => {
+  it("leads by mode: serving with the served count, report only, off; the waiting states say it themselves", () => {
+    const v = { modeInferred: false };
+    expect(htmlCacheLead({ ...v, state: "reporting", mode: "serve-cached-html", servedHtml: 23_903 })).toBe(
+      "Serving stored pages. 23,903 pages served from the cache since the web server started.",
+    );
+    expect(htmlCacheLead({ ...v, state: "reporting", mode: "report-only", servedHtml: 0 })).toBe(
+      "Report only. Nothing is stored or served; this page shows what would be.",
+    );
+    expect(htmlCacheLead({ ...v, state: "off", mode: "off", servedHtml: 0 })).toBe("Off.");
+    expect(htmlCacheLead({ ...v, state: "waiting", mode: "serve-cached-html", servedHtml: 0 })).toBeNull();
+    expect(htmlCacheLead({ ...v, state: "unavailable", mode: "serve-cached-html", servedHtml: 0 })).toBeNull();
+    // A mode read from the counters says so.
+    expect(htmlCacheLead({ state: "reporting", mode: "serve-cached-html", servedHtml: 3, modeInferred: true })).toBe(
+      "Serving stored pages. 3 pages served from the cache since the web server started. Mode: serve-cached-html (inferred from the counters).",
+    );
+  });
+
+  it("never leads with serving while serving is stopped: breaker, below 1.15, blocked, a blocking gap", () => {
+    const v = { state: "reporting" as const, mode: "serve-cached-html" as const, servedHtml: 30, modeInferred: false, servingBlocked: false, variantsOnlyNow: false };
+    const lead = (stop: ReturnType<typeof htmlCacheStop>) => htmlCacheLead(v, stop);
+    const content = { state: "content" as const, unreadable: false };
+    expect(htmlCacheStop(v, null, 0)).toBeNull();
+    expect(htmlCacheStop(v, content, 1)).toBe("breaker");
+    expect(lead(htmlCacheStop(v, content, 0))).toBe(
+      "Not serving: the circuit breaker is tripped. 30 pages were served from the cache since the web server started.",
+    );
+    expect(htmlCacheStop({ ...v, variantsOnlyNow: true }, null, 0)).toBe("below-1.15");
+    expect(lead("below-1.15")).toMatch(/^Not serving: the optimizer library is older than C API 1\.15\./);
+    expect(htmlCacheStop({ ...v, servingBlocked: true }, null, 0)).toBe("blocked");
+    expect(lead("blocked")).toMatch(/^Not serving: serving is not active now\./);
+    expect(htmlCacheStop(v, null, 2)).toBe("gap");
+    expect(htmlCacheLead({ ...v, servedHtml: 0 }, "gap")).toBe("Not serving: a requirement below is not met.");
+    // Report only does not serve: nothing to stop.
+    expect(htmlCacheStop({ ...v, mode: "report-only" }, content, 1)).toBeNull();
+    for (const stop of ["breaker", "gap", "blocked", "below-1.15"] as const) expect(lead(stop)).not.toContain("Serving stored pages");
+  });
+
+  it("decides by the breaker's state: a hit-path trip stops stored pages only, and nothing in serve-variants", () => {
+    const v = { state: "reporting" as const, mode: "serve-cached-html" as const, servedHtml: 30, modeInferred: false, servingBlocked: false, variantsOnlyNow: false };
+    const hitPath = { state: "hit-path" as const, unreadable: false };
+    expect(htmlCacheStop(v, hitPath, 0)).toBe("breaker-hit-path");
+    expect(htmlCacheLead(v, htmlCacheStop(v, hitPath, 0))).toBe(
+      "Not serving stored pages: the circuit breaker is tripped. Markdown copies are still served. 30 pages were served from the cache since the web server started.",
+    );
+    // serve-variants serves Markdown copies only: a hit-path trip changes nothing it does.
+    const variants = { ...v, mode: "serve-variants" as const };
+    expect(htmlCacheStop(variants, hitPath, 0)).toBeNull();
+    expect(htmlCacheStop(variants, { state: "content", unreadable: false }, 0)).toBe("breaker");
+    // A record that cannot be read: treated as stopping everything, whatever the state.
+    expect(htmlCacheStop(v, { state: "hit-path", unreadable: true }, 0)).toBe("breaker");
+    expect(htmlCacheStop(variants, { state: "hit-path", unreadable: true }, 0)).toBe("breaker");
+  });
+
+  it("names each reason code in words, and prints an unknown code as it is", () => {
+    expect(reasonWord("absent")).toBe("no stored copy");
+    expect(reasonWord("capped")).toBe("older than the maximum age");
+    expect(reasonWord("nonce_csp")).toBe("page uses a CSP nonce");
+    expect(reasonWord("some_new_reason")).toBe("some_new_reason");
+    expect(reasonWord("constructor")).toBe("constructor");
+  });
+
+  it("shows the settings as rows, durations in a fitting unit", () => {
+    const st = { scope: "all", maxAgeS: 3_600, agentDefaultMaxAgeS: 0, credentialed: "anonymous-only", ignoreList: true, additions: ["_ga_x"] };
+    expect(settingRows(st, "serve-cached-html")).toEqual([
+      { label: "Served to", value: "every request" },
+      { label: "Maximum age", value: "1 h" },
+      { label: "Lifetime for pages with no caching header (agents only)", value: "off" },
+      { label: "Requests with cookies", value: "stored and served only when every cookie is on the ignore list" },
+      { label: "Ignore analytics cookies", value: "on" },
+      { label: "Cookie names added to the ignore list", value: "_ga_x", code: true },
+    ]);
+    // Report only: no serving settings; an unknown word is printed as configured.
+    const rows = settingRows({ ...st, credentialed: "something-new", additions: [] }, "report-only");
+    expect(rows.map((r) => r.label)).toEqual(["Requests with cookies", "Ignore analytics cookies", "Cookie names added to the ignore list"]);
+    expect(rows[0]).toEqual({ label: "Requests with cookies", value: "something-new", code: true });
+  });
+
+  it("shows the served split by class when it is within read drift of the total", () => {
+    const v = { servedHtml: 1_000, servedHtmlC1: 200, servedHtmlC3: 300, servedHtmlMarkdownPreference: 100, servedHtmlUnclassed: 400 };
+    expect(servedSplitAgrees(v)).toBe(true);
+    // GET and HEAD answers are both in their class: the classes differ from the
+    // total only while a counter moves between the reads of one poll.
+    expect(servedSplitAgrees({ ...v, servedHtml: 1_008 })).toBe(true);
+    expect(servedSplitAgrees({ ...v, servedHtml: 1_200 })).toBe(false);
+    expect(servedSplitAgrees({ ...v, servedHtmlC1: 0, servedHtmlC3: 0, servedHtmlMarkdownPreference: 0, servedHtmlUnclassed: 0 })).toBe(false);
+  });
+
+  it("prints the counters that hold a time as times, not counts", () => {
+    const rows = allHtmlCacheCounters({
+      daemon_html_latency_since_ms: Date.UTC(2026, 11, 17, 9, 12),
+      daemon_html_serve_gap_logdir_unset: 0,
+      daemon_html_stored: 1_789_999_990,
+    });
+    expect(rows.map((r) => [r.name, r.kind])).toEqual([
+      ["daemon_html_latency_since_ms", "ms"],
+      ["daemon_html_serve_gap_logdir_unset", "s"],
+      ["daemon_html_stored", "count"],
+    ]);
+    expect(counterValueText(rows[0])).toMatch(/^2026-12-17 \d\d:12$/);
+    expect(counterValueText(rows[1])).toBe("never");
+    expect(counterValueText(rows[2])).toBe("1,789,999,990");
+  });
+
+  it("lists every HTML cache and Markdown counter by name, with what it means, counters with no other reader included", () => {
+    const rows = allHtmlCacheCounters({
+      daemon_html_stored: 4,
+      daemon_html_grace_refresh: 2,
+      daemon_html_log_dropped: 0,
+      daemon_markdown_served: 6,
+      css_filter_total_bytes_saved: 9,
+      daemon_html_weird: "x",
+    });
+    expect(rows.map((r) => r.name)).toEqual(["daemon_html_grace_refresh", "daemon_html_log_dropped", "daemon_html_stored", "daemon_markdown_served"]);
+    for (const r of rows) expect(r.meaning.length).toBeGreaterThan(0);
   });
 });

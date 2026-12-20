@@ -22,6 +22,7 @@
 
 #include <string>
 
+#include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/http/request_headers.h"
@@ -92,11 +93,14 @@ void IisCapabilityHeaders(IHttpContext* http_context, StringPiece* accept,
 // a configuration that cannot be named records nothing and asks for
 // nothing, which the gate answers.  `site` is the request's IIS site
 // (SiteIdFromServerFragment of its server context's fragment), never one
-// from `options`.
+// from `options`.  `request_start_ms` is when the request started (the
+// request context's creation), the time the stored original's age counts
+// from.
 void BuildDaemonRecordRequest(IHttpContext* http_context,
                               const GoogleUrl& url,
                               const RewriteOptions* options,
                               const GoogleString& site,
+                              int64 request_start_ms,
                               DaemonRecordRequest* request);
 
 }  // namespace net_instaweb

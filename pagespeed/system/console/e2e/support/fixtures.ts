@@ -85,11 +85,11 @@ export const MESSAGES = ok({
   ],
 });
 
-export const CONFIG_GLOBAL = ok({ config: "", effective_config: "", scope: "global", host: "" });
-export const CONFIG_VHOST = ok({ config: "", effective_config: "", scope: "vhost", host: "www.example.test:80" });
+export const CONFIG_GLOBAL = ok({ config: "", effective_config: "", scope: "global", host: "", per_host_statistics: true });
+export const CONFIG_VHOST = ok({ config: "", effective_config: "", scope: "vhost", host: "www.example.test:80", per_host_statistics: true });
 
 /** A per-vhost console whose server context has no name (the main server on a stock install). */
-export const CONFIG_VHOST_NAMELESS = ok({ config: "", effective_config: "", scope: "vhost", host: ":0" });
+export const CONFIG_VHOST_NAMELESS = ok({ config: "", effective_config: "", scope: "vhost", host: ":0", per_host_statistics: true });
 
 /** A vhost console whose config leaves carry text, so the Configuration
  *  tabs and their tabpanel content render (the stock fixtures ship
@@ -108,6 +108,7 @@ export const CONFIG_VHOST_WITH_TEXT = ok({
     "ModPagespeedStatistics on",
   scope: "vhost",
   host: "www.example.test:80",
+  per_host_statistics: true,
 });
 
 export const HEALTH_OK = ok({
@@ -147,10 +148,40 @@ export interface DaemonNumbers {
 export const daemonStats = (n: DaemonNumbers = {}): Reply =>
   ok({
     errors: { total: n.errorsTotal ?? 0, origin_misconfiguration: n.originMisconfiguration ?? 0, text_minify_parse_failures: 0 },
-    alternates: { write_failures: n.writeFailures ?? 0, writes: 67 },
+    alternates: { write_failures: n.writeFailures ?? 0, writes: 67, writes_fenced: 3 },
     thread_pool: { inflight: 0, size: 2 },
     connections: { active: 1, max: 32 },
     cache: { entries: 126, size_bytes: 97084216 },
+    notifications: {
+      received: 471,
+      skipped_dedup: 415,
+      skipped_inflight: 0,
+      rejected_version: 0,
+      rejected_malformed: 0,
+      rejected_sentinel: 0,
+      rejected_option_context: 0,
+      rejected_empty_site: 0,
+      rejected_hostname: 0,
+      rejected_module_render: 5,
+    },
+    by_type: {
+      html: { count: 12, time_us: 3_412_000 },
+      css: { count: 9, time_us: 214_000 },
+      js: { count: 4, time_us: 98_000 },
+      image: { count: 42, time_us: 18_950_000 },
+    },
+    by_format: { webp: 20, avif: 14, jpeg: 6, png: 2 },
+    image_jobs: {
+      duration_ms: {
+        decoded: { count: 31, sum: 18_200, max: 2_400, p50: 420, p90: 1_300, p99: 2_400 },
+        skipped: { count: 9, sum: 40, max: 12, p50: 3, p90: 9, p99: 12 },
+      },
+    },
+    image_size_refused: { webp: 4, avif: 2 },
+    image_no_savings_skipped: 7,
+    ssimulacra2: { checks: 40, reencodes: 3, declines: 1, tombstone_hits: 0, avg_score_x100: 8120 },
+    subresource_refusals: { cookie: 2, no_store: 0, private: 1, vary: 0, private_address: 0 },
+    cache_read_failures: 10,
     serve_savings: {
       css: { hits: 197, optimized_bytes: 21447548, original_bytes: 21472396 },
       html: { hits: 0, optimized_bytes: 0, original_bytes: 0 },
@@ -319,36 +350,64 @@ export const CACHE_STRUCTURE = ok({
 /** The same caches on a server with purging turned on. */
 export const CACHE_STRUCTURE_PURGE_ON = ok({ ...(CACHE_STRUCTURE.body as Record<string, unknown>), purge_enabled: true });
 
-/** A graphs reply: three samples one minute apart ending at the request, one series per name. */
+/** A graphs reply: four samples one minute apart ending at the request, one series per name. */
 export const graphsReply = (names: string[]): Reply => {
   const now = Date.now();
   return ok({
-    timestamps: [now - 120_000, now - 60_000, now],
-    variables: Object.fromEntries(names.map((name, i) => [name, [i, i + 2, i + 5]])),
+    timestamps: [now - 180_000, now - 120_000, now - 60_000, now],
+    variables: Object.fromEntries(names.map((name, i) => [name, [i, i + 2, i + 5, i + 9]])),
   });
 };
 
-/** Two populated histograms in the leaf's JSON shape. */
+/** A histogram in the leaf's JSON shape, from its buckets (an open end is null). */
+function histogramOf(name: string, buckets: { start: number; limit: number | null; count: number }[], stddev: number | null = 1) {
+  const count = buckets.reduce((s, b) => s + b.count, 0);
+  const mid = (b: { start: number; limit: number | null }) => (b.limit === null ? b.start : (b.start + b.limit) / 2);
+  const avg = buckets.reduce((s, b) => s + mid(b) * b.count, 0) / count;
+  const last = buckets[buckets.length - 1];
+  return {
+    name, count, avg, stddev, min: buckets[0].start, max: last.limit === null ? last.start : last.limit - 1,
+    median: null, p90: null, p95: null, p99: null, buckets,
+  };
+}
+
+/** A two-digit bucket of the module's layout from `start` (one unit wide below 100). */
+function twoDigit(start: number, count: number) {
+  return { start, limit: start + (start < 100 ? 1 : 10 ** (Math.floor(Math.log10(start)) - 1)), count };
+}
+
+/**
+ * The module's histograms as a server with some traffic serves them: the
+ * page rewrite in whole milliseconds (most pages in under 5 ms, a tail to
+ * 110 ms), the module's own fetches, both served-page histograms of the HTML
+ * cache, the three cache layers' reads and a write, the HTML filter's time,
+ * a few image rewrites, the backend's first byte (mostly under 1 ms, so its
+ * p50 is only a bound), a value size, a lookup count and the beacon's CLS.
+ */
 export const HISTOGRAMS = ok({
   histograms: [
-    {
-      name: "Html Time us", count: 4, avg: 1500, stddev: 200, min: 1200, median: 1500, max: 1800,
-      p90: 1750, p95: 1780, p99: 1800,
-      buckets: [{ start: 1000, limit: 1500, count: 2 }, { start: 1500, limit: 2000, count: 2 }],
-    },
-    {
-      name: "Rewrite Latency ms", count: 3, avg: 12, stddev: null, min: 10, median: 12, max: 14,
-      p90: null, p95: null, p99: null,
-      buckets: [{ start: 10, limit: 15, count: 3 }],
-    },
+    histogramOf("Rewrite Latency Histogram", [
+      { start: 0, limit: 1, count: 300 }, twoDigit(1, 200), twoDigit(2, 180), twoDigit(3, 150), twoDigit(4, 120),
+      twoDigit(5, 60), twoDigit(6, 40), twoDigit(8, 20), twoDigit(12, 15), twoDigit(25, 10), twoDigit(110, 5),
+    ], 9.5),
+    histogramOf("http_fetch_latency_us", [twoDigit(12_000, 40), twoDigit(23_000, 30), twoDigit(53_000, 10)]),
+    histogramOf("daemon_html_latency_served_agent_us", [twoDigit(5_600, 60)]),
+    histogramOf("daemon_html_latency_served_browser_us", [twoDigit(5_800, 90)]),
+    histogramOf("shm_cache_hit_latency_us", [twoDigit(13, 500), twoDigit(57, 50)]),
+    histogramOf("file_cache_small_hit_latency_us", [twoDigit(760, 40)]),
+    histogramOf("file_cache_hit_latency_us", [twoDigit(20_000, 12)]),
+    histogramOf("shm_cache_insert_latency_us", [twoDigit(8, 30)]),
+    histogramOf("Html Time us Histogram", [twoDigit(240, 300)]),
+    histogramOf("image_rewrite_latency_ok_ms", [twoDigit(8, 9)]),
+    histogramOf("Backend Fetch First Byte Latency Histogram", [{ start: 0, limit: 1, count: 60 }, twoDigit(1, 20), twoDigit(2, 20)]),
+    histogramOf("shm_cache_get_count", [twoDigit(1, 500)], 0),
+    histogramOf("file_cache_insert_size_bytes", [twoDigit(1_200, 40), twoDigit(15_000, 20)]),
+    histogramOf("Beacon Reported CLS (milli-units)", [twoDigit(50, 30)]),
   ],
 });
 
-/** The entry every detail fixture describes: https://www.example.test/hero.png. */
 /** The per-site cache namespace the optimizer reports on the hero list entry (64 lowercase hex). */
 export const HERO_SITE = "0123456789abcdef".repeat(4);
-
-export const HERO_KEY = { url: "/hero.png", host: "www.example.test", scheme: "https" } as const;
 
 /** Page 1/2 of a two-page index (the daemon's shape: path urls), branching on `offset`. */
 export const URLS_TWO_PAGES: Responder = (_call, request) => {
@@ -368,6 +427,31 @@ export const URLS_TWO_PAGES: Responder = (_call, request) => {
         offset: 2, limit: 50, next_offset: 3, has_more: false, total: 3,
       });
 };
+
+/**
+ * One host's rows of the URL index, as the leaf answers for `hostname=`:
+ * only the rows of the asked host. A row without `site` is an index whose
+ * cache is not partitioned by site.
+ */
+export const urlsByHost =
+  (rows: ReadonlyArray<Record<string, unknown>>): ((call: number, request: MockRequest) => Reply) =>
+  (_call, request) => {
+    const host = request.url.searchParams.get("hostname");
+    const limit = Number(request.url.searchParams.get("limit") ?? "50");
+    const matching = rows.filter((r) => host === null || r.hostname === host).slice(0, limit);
+    return ok({ urls: matching, offset: 0, limit, next_offset: matching.length, has_more: false, total: matching.length });
+  };
+
+/** An index whose www.example.test rows carry no site: a cache not partitioned by site. */
+export const URLS_UNSITED = urlsByHost([
+  { url: "/", hostname: "www.example.test", scheme: "https", alternate_count: 3, cache_key: "https://www.example.test/" },
+]);
+
+/** An index whose www.example.test rows carry HERO_SITE: a cache partitioned by site. */
+export const URLS_HERO_SITED = urlsByHost([
+  { url: "/", hostname: "www.example.test", scheme: "https", site: HERO_SITE, alternate_count: 3, cache_key: "https://www.example.test/" },
+  { url: "/hero.png", hostname: "www.example.test", scheme: "https", site: HERO_SITE, alternate_count: 2, cache_key: "https://www.example.test/hero.png" },
+]);
 
 export const URLS_EMPTY = ok({ urls: [], offset: 0, limit: 50, next_offset: 0, has_more: false, total: 0 });
 
@@ -464,7 +548,7 @@ export const ALTERNATES_SENTINEL_ORIGINAL = ok({
 });
 
 /** The module's answer for an entry the optimizer holds nothing for. */
-export const ALTERNATES_NOT_IN_INDEX: Reply = { status: 404, body: { error: "not_in_index" } };
+export const ALTERNATES_NOT_IN_INDEX: Reply = { status: 404, body: { error: "no_record_returned" } };
 
 /** Alternates garbage: a non-array list. */
 export const ALTERNATES_MALFORMED = ok({ url: "/hero.png", alternates: "no", count: "many" });
@@ -682,7 +766,7 @@ export const OPT_STATS_SITE_UNUSABLE: Reply = ok({
 });
 
 /** A per-vhost console for the golden capture's second host. */
-export const CONFIG_VHOST_STATIC = ok({ config: "", effective_config: "", scope: "vhost", host: "static.example.com:80" });
+export const CONFIG_VHOST_STATIC = ok({ config: "", effective_config: "", scope: "vhost", host: "static.example.com:80", per_host_statistics: true });
 
 /**
  * A real stats_json body, byte for byte: a copy of the module's committed
@@ -990,3 +1074,43 @@ export const MESSAGES_LONG_URL = ok({
     },
   ],
 });
+
+// ── The HTML cache page's latency histograms ─────────────────────────
+
+/** A histogram bucket in the leaf's JSON shape; null is an open end. */
+export type HtmlBucket = { start: number; limit: number | null; count: number };
+type B = HtmlBucket;
+/** A two-digit bucket of the module's layout, from its start (at least 100). */
+export const two = (start: number, count: number): B => ({ start, limit: start + 10 ** (Math.floor(Math.log10(start)) - 1), count });
+
+/** A histogram in the leaf's JSON shape; the leaf's own percentiles are not read. */
+function htmlHistogram(name: string, buckets: B[]) {
+  const count = buckets.reduce((s, b) => s + b.count, 0);
+  const min = buckets[0]?.start ?? 0;
+  const last = buckets[buckets.length - 1];
+  const max = last === undefined ? 0 : (last.limit ?? last.start) - 1;
+  return { name, count, avg: 0, stddev: 0, min, median: null, max, p90: null, p95: null, p99: null, buckets };
+}
+
+/**
+ * Two humps per row, as a live server shows them: served pages mostly near
+ * 5.7 ms, misses mostly near 2.6 ms (an origin that answers at once) with a
+ * second hump at 150 to 280 ms (an origin that builds the page).
+ */
+export const TWO_HUMPED: Record<string, B[]> = {
+  daemon_html_latency_served_agent_us: [two(1_500, 150), two(5_600, 600), two(12_000, 40), two(56_000, 9), two(150_000, 1)],
+  daemon_html_latency_served_browser_us: [two(1_500, 300), two(5_800, 1_200), two(21_000, 150), two(110_000, 10)],
+  daemon_html_latency_miss_agent_us: [two(2_600, 400), two(150_000, 150), two(280_000, 45), two(1_200_000, 5)],
+  daemon_html_latency_miss_browser_us: [two(2_700, 900), two(9_000, 50), two(150_000, 250), two(270_000, 45), two(1_500_000, 5)],
+  daemon_html_latency_ineligible_us: [two(4_400, 800), two(160_000, 200), two(310_000, 25)],
+  daemon_html_latency_uncached_us: [two(53_000, 10), two(160_000, 8)],
+  daemon_html_latency_markdown_served_us: [two(800, 3)],
+  daemon_html_latency_ineligible_agent_us: [two(4_400, 300), two(160_000, 100), two(310_000, 10)],
+  daemon_html_latency_ineligible_browser_us: [two(4_400, 500), two(160_000, 100), two(310_000, 15)],
+  daemon_html_latency_uncached_agent_us: [two(53_000, 4)],
+  daemon_html_latency_uncached_browser_us: [two(53_000, 6), two(160_000, 8)],
+};
+
+export function htmlLatencyHistograms(set: Record<string, B[]> = TWO_HUMPED) {
+  return ok({ histograms: [...Object.entries(set).map(([name, b]) => htmlHistogram(name, b)), htmlHistogram("Html Time us Histogram", [{ start: 10, limit: 11, count: 5 }])] });
+}

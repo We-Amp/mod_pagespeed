@@ -12,6 +12,8 @@ export type NavGroup = "overview" | "module" | "optimizer" | "help";
 export interface Route {
   path: string;
   label: string;
+  /** The sidebar entry's test id suffix (`nav-<id>`), when it is not the path's own name. */
+  navId?: string;
   /** The page's own title when it differs from its sidebar label (the tab title and the h1). */
   title?: string;
   icon: string;
@@ -77,6 +79,14 @@ export const routes: Route[] = [
     component: () => import("../pages/Savings.svelte"),
   },
   {
+    path: "#/graphs",
+    label: "Graphs",
+    icon: "chart-line",
+    group: "overview",
+    hostAware: true,
+    component: () => import("../pages/Graphs.svelte"),
+  },
+  {
     path: "#/urls",
     label: "URLs",
     icon: "link",
@@ -88,7 +98,7 @@ export const routes: Route[] = [
   },
   {
     path: "#/urls/detail",
-    label: "URL Detail",
+    label: "URL detail",
     icon: "link",
     group: "overview",
     hidden: true,
@@ -99,7 +109,25 @@ export const routes: Route[] = [
     hostAware: true,
     component: () => import("../pages/UrlDetail.svelte"),
   },
-  // The module's messages and the optimizer's log in one place: with the pages every reader starts from.
+  {
+    path: "#/caches",
+    label: "Cache",
+    navId: "cache",
+    icon: "database",
+    group: "overview",
+    component: () => import("../pages/Cache.svelte"),
+  },
+  // Reached from the Cache page (its Summary's first row), which the sidebar marks while it is open.
+  {
+    path: "#/html-cache",
+    label: "HTML cache (experimental)",
+    icon: "database",
+    group: "overview",
+    hidden: true,
+    parent: "#/caches",
+    component: () => import("../pages/HtmlCache.svelte"),
+  },
+  // The module's messages and the optimizer log in one place: with the pages every reader starts from.
   {
     path: "#/logs",
     label: "Logs",
@@ -118,28 +146,11 @@ export const routes: Route[] = [
     component: () => import("../pages/Statistics.svelte"),
   },
   {
-    path: "#/graphs",
-    label: "Graphs",
-    icon: "chart-line",
-    group: "module",
-    hidden: true,
-    parent: "#/statistics",
-    hostAware: true,
-    component: () => import("../pages/Graphs.svelte"),
-  },
-  {
     path: "#/histograms",
     label: "Histograms",
     icon: "chart-area",
     group: "module",
     component: () => import("../pages/Histograms.svelte"),
-  },
-  {
-    path: "#/caches",
-    label: "Caches",
-    icon: "database",
-    group: "module",
-    component: () => import("../pages/Cache.svelte"),
   },
   {
     path: "#/configuration",
@@ -168,7 +179,7 @@ export const routes: Route[] = [
   },
   {
     path: "#/support",
-    label: "Support",
+    label: "Help and diagnostics",
     icon: "heart",
     group: "help",
     component: () => import("../pages/Support.svelte"),

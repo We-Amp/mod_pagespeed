@@ -1147,6 +1147,9 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // for a global purge, before `done` is called.
   void OnAdminPurge(StringPiece url, bool global, int64 now_ms,
                     Done done) override;
+  // Whether OnAdminPurge removes and writes anything: the engine is bound and
+  // configured to serve variants or more.
+  bool RemovesOnAdminPurge() const;
 
   // The purge-poll tick: re-reads the serving conditions (logging a
   // change) and writes the epoch when the observed purge state advanced.
@@ -1744,8 +1747,10 @@ bool ApplyDaemonHtmlPolicySettingsForPort(const DaemonAbi* abi,
 
 // Whether a port builds no HTML cache engine for this setting: off, or
 // report-only without an optimizer library that publishes the HTML store
-// policy (C API 1.12; `abi` null or DaemonAbi::PublishesHtmlStorePolicy
-// false).  A server without such a library pays nothing for report-only:
+// policy (`abi` null or DaemonAbi::PublishesHtmlStorePolicy false; every
+// library the module loads, C API 1.14 or later, publishes it, so in
+// practice: no optimizer library).  A server without one pays nothing for
+// report-only:
 // no engine, no per-request work, no warning.  The
 // serving modes are never quiet: an operator who asked for one is told,
 // in the log and the counters, that it cannot serve.

@@ -9,7 +9,6 @@ import {
   moduleSavedRaw,
   moduleSavingsByType,
   moduleSavingsTotal,
-  notYetOptimized,
   optimizedCopyHitRate,
   perViewRowKey,
   savingsSplit,
@@ -116,7 +115,7 @@ describe("moduleSavedRaw", () => {
 });
 
 describe("cacheHitRate", () => {
-  it("is the share of in-place requests served from the optimizer cache", () => {
+  it("is the share of in-place requests served from the optimizer's cache", () => {
     const rate = cacheHitRate(GLOBAL);
     expect(rate.served).toBe(3122);
     expect(rate.total).toBe(12006);
@@ -225,7 +224,7 @@ describe("optimizedCopyHitRate", () => {
 
 describe("servedOptimizedText", () => {
   it("says what the share is a share of, for both counter sets", () => {
-    expect(servedOptimizedText("optimizable").of).toBe("requests for CSS, JavaScript and images");
+    expect(servedOptimizedText("optimizable").of).toBe("CSS, JavaScript and image requests");
     expect(servedOptimizedText("all-in-place").of).toBe("requests of every type");
   });
 
@@ -472,15 +471,6 @@ describe("savingsSplit summary", () => {
   });
 });
 
-describe("notYetOptimized", () => {
-  it("keeps the pending and cold classes apart: only pending is waiting to be optimized", () => {
-    expect(notYetOptimized({ serve_classes: { original_pending: 40, original_cold: 9_000 } })).toEqual({ pending: 40, cold: 9_000 });
-  });
-  it("is null without the classes (an older optimizer)", () => {
-    expect(notYetOptimized({})).toBeNull();
-    expect(notYetOptimized(null)).toBeNull();
-  });
-});
 
 describe("the inline scripts family (newer modules count it apart)", () => {
   const base = {

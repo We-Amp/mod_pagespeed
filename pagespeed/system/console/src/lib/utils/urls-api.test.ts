@@ -12,6 +12,7 @@ import {
   entryKeyFromAbsoluteUrl,
   globalConsoleHref,
   globalConsoleUrlsHref,
+  isFromIndex,
   isValidEntryPath,
   nextUrlSortState,
   pageWindow,
@@ -77,6 +78,14 @@ describe("detailHref / parseDetailKey", () => {
     expect(href.startsWith("#/urls/detail?")).toBe(true);
     const params = new URLSearchParams(href.split("?").slice(1).join("?"));
     expect(parseDetailKey(params)).toEqual(key);
+  });
+  it("marks a link from the index's own row, and only that link", () => {
+    const key = { url: "/hero.png", host: "www.example.test", scheme: "https", site: "0123456789abcdef".repeat(4) } as const;
+    const listed = new URLSearchParams(detailHref(key, { fromIndex: true }).split("?")[1]);
+    expect(isFromIndex(listed)).toBe(true);
+    expect(parseDetailKey(listed)).toEqual(key);
+    expect(isFromIndex(new URLSearchParams(detailHref(key).split("?")[1]))).toBe(false);
+    expect(isFromIndex(new URLSearchParams("from=elsewhere"))).toBe(false);
   });
   it("rejects a missing part, an absolute url, or bad values", () => {
     expect(parseDetailKey(new URLSearchParams())).toBeNull();
@@ -176,6 +185,30 @@ describe("globalConsoleHref", () => {
     expect(globalConsoleHref("/pagespeed_global_admin", "#/logs")).toBeNull();
     expect(globalConsoleHref("/renamed_admin", "#/logs")).toBeNull();
   });
+  it("is null for a path that would not stay on this host", () => {
+    for (const base of [
+      "//other.test/pagespeed_admin",
+      "///other.test/pagespeed_admin",
+      "/\\other.test/pagespeed_admin",
+      "\\\\other.test/pagespeed_admin",
+      "javascript:x/pagespeed_admin",
+      "pagespeed_admin",
+    ]) {
+      expect(globalConsoleHref(base, "#/logs"), base).toBeNull();
+      expect(globalConsoleUrlsHref(base), base).toBeNull();
+    }
+  });
+  it("keeps a same-host path, whatever it holds after its first slash", () => {
+    expect(globalConsoleHref("/a//b/pagespeed_admin", "")).toBe("/a//b/pagespeed_global_admin/");
+    expect(globalConsoleHref("/%2F%2Fother.test/pagespeed_admin", "#/urls")).toBe("/%2F%2Fother.test/pagespeed_global_admin/#/urls");
+    // An absolute address keeps its own host.
+    expect(globalConsoleHref("https://site.test/pagespeed_admin", "")).toBe("https://site.test/pagespeed_global_admin/");
+    // Every href built on a path stays on the page's host.
+    const here = "https://site-a.test";
+    for (const base of ["/pagespeed_admin", "/site/pagespeed_admin", "/a//b/pagespeed_admin"]) {
+      expect(new URL(globalConsoleHref(base, "#/logs")!, here).origin).toBe(here);
+    }
+  });
 });
 
 describe("buildUrlRows", () => {
@@ -185,6 +218,8 @@ describe("buildUrlRows", () => {
     const hero = rows.find((r) => r.display === "https://www.example.test/hero.png");
     expect(hero?.key).toEqual(HERO);
     expect(hero?.variants).toBe(2);
+    // The scheme and host part, shown apart from the path.
+    expect(hero?.origin).toBe("https://www.example.test");
     expect(hero?.cooldown?.reason).toBe("processing");
     const home = rows.find((r) => r.display === "https://www.example.test/");
     expect(home?.cooldown).toBeNull(); // the "/" cooldown belongs to another host

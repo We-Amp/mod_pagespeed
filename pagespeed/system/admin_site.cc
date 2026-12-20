@@ -513,18 +513,22 @@ GoogleString GroupedMessagesJson(MessageHandler* handler,
   return json;
 }
 
-// Provides a Done(bool, StringPiece) entry point for use as a Purge
-// callback. Translates the success into an Http status code for the
-// AsyncFetch, sending any failure reason in the response body as JSON.
+// Writes the JSON answer of one admin purge: success with a message, or
+// failure with the reason, and then what was done (see
+// AdminSite::PurgeHandler).
 class PurgeFetchCallbackGasket {
  public:
   PurgeFetchCallbackGasket(AsyncFetch* fetch, Timer* timer,
-                           MessageHandler* handler)
-      : fetch_(fetch), timer_(timer), message_handler_(handler) {}
-  void Done(bool success, StringPiece reason) {
+                           MessageHandler* handler, const char* cache_path)
+      : fetch_(fetch),
+        timer_(timer),
+        message_handler_(handler),
+        cache_path_(cache_path) {}
+  void Done(bool success, StringPiece reason, bool rewrite_cleared,
+            DaemonHtmlPurgeOutcome optimizer_cache) {
     GoogleString json;
     if (success) {
-      json = "{\"success\":true,\"message\":\"Purge successful\"}";
+      json = "{\"success\":true,\"message\":\"Purge successful\"";
     } else {
       GoogleString escaped_reason = JsonEscape(reason);
       GoogleString escaped_error = JsonEscape(error_);
@@ -532,8 +536,12 @@ class PurgeFetchCallbackGasket {
       if (!error_.empty()) {
         StrAppend(&json, " ", escaped_error);
       }
-      StrAppend(&json, "\"}");
+      StrAppend(&json, "\"");
     }
+    StrAppend(&json, ",\"rewrite\":\"", rewrite_cleared ? "cleared" : "failed",
+              "\",\"optimizer_cache\":\"",
+              DaemonHtmlPurgeOutcomeName(optimizer_cache),
+              "\",\"cache_path\":\"", cache_path_, "\"}");
     WriteJsonResponse(fetch_, json, timer_, message_handler_);
     delete this;
   }
@@ -544,6 +552,7 @@ class PurgeFetchCallbackGasket {
   AsyncFetch* fetch_;
   Timer* timer_;
   MessageHandler* message_handler_;
+  const char* cache_path_;
   GoogleString error_;
 
   PurgeFetchCallbackGasket(const PurgeFetchCallbackGasket&) = delete;
@@ -558,7 +567,21 @@ class PurgeBarrier {
   PurgeBarrier(PurgeFetchCallbackGasket* gasket, size_t pending)
       : gasket_(gasket), pending_(pending) {}
 
-  void Done(bool success, StringPiece reason) {
+  // A purge-set write finished.
+  void PurgeSetDone(bool success, StringPiece reason) {
+    Finish(success, reason, true /* purge_set */,
+           DaemonHtmlPurgeOutcome::kNotCleared);
+  }
+
+  // A purge observer finished.
+  void ObserverDone(DaemonHtmlPurgeOutcome outcome, StringPiece reason) {
+    Finish(outcome != DaemonHtmlPurgeOutcome::kFailed, reason,
+           false /* purge_set */, outcome);
+  }
+
+ private:
+  void Finish(bool success, StringPiece reason, bool purge_set,
+              DaemonHtmlPurgeOutcome outcome) {
     bool last = false;
     {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -566,20 +589,26 @@ class PurgeBarrier {
         success_ = false;
         reason.CopyToString(&reason_);
       }
+      if (purge_set && !success) {
+        rewrite_cleared_ = false;
+      }
+      optimizer_cache_ =
+          CombineDaemonHtmlPurgeOutcomes(optimizer_cache_, outcome);
       last = --pending_ == 0;
     }
     if (last) {
-      gasket_->Done(success_, reason_);
+      gasket_->Done(success_, reason_, rewrite_cleared_, optimizer_cache_);
       delete this;
     }
   }
 
- private:
   PurgeFetchCallbackGasket* gasket_;
   std::mutex mutex_;
   size_t pending_;
   bool success_ = true;
   GoogleString reason_;
+  bool rewrite_cleared_ = true;
+  DaemonHtmlPurgeOutcome optimizer_cache_ = DaemonHtmlPurgeOutcome::kNotCleared;
 
   PurgeBarrier(const PurgeBarrier&) = delete;
   PurgeBarrier& operator=(const PurgeBarrier&) = delete;
@@ -745,12 +774,28 @@ void AdminSite::ConsoleJsonHandler(const QueryParams& params, AsyncFetch* fetch,
   fetch->Done(true);
 }
 
-void AdminSite::PrintHistograms(AdminSource source, AsyncFetch* fetch,
-                                Statistics* stats) {
+void AdminSite::PrintHistograms(AdminSource source,
+                                const QueryParams& query_params,
+                                AsyncFetch* fetch, Statistics* stats) {
+  // names=a,b,c answers only the histograms named; an unknown name is
+  // skipped. Without names= every histogram is answered.
+  std::set<GoogleString> wanted;
+  GoogleString names_param;
+  const bool filter = query_params.Lookup1Unescaped("names", &names_param);
+  if (filter) {
+    StringPieceVector pieces;
+    SplitStringPieceToVector(names_param, ",", &pieces,
+                             true /* omit_empty_strings */);
+    for (StringPiece piece : pieces) {
+      TrimWhitespace(&piece);
+      if (!piece.empty()) wanted.emplace(piece.data(), piece.size());
+    }
+  }
   GoogleString json = "{\"histograms\":[";
   const char* separator = "";
   const StringVector& names = stats->HistogramNames();
   for (const GoogleString& name : names) {
+    if (filter && wanted.count(name) == 0) continue;
     Histogram* hist = stats->FindHistogram(name);
     if (hist == nullptr || hist->Count() == 0) continue;
     StrAppend(&json, separator, "{\"name\":\"", JsonEscape(name), "\"");
@@ -787,6 +832,23 @@ void AdminSite::PrintHistograms(AdminSource source, AsyncFetch* fetch,
   }
   json += "]}";
   WriteJsonResponse(fetch, json, timer_, message_handler_);
+}
+
+void AppendCacheFilesJson(const std::vector<CycloneCacheFileStats>& files,
+                          GoogleString* json) {
+  StrAppend(json, ",\"cache_files\":[");
+  const char* separator = "";
+  for (const CycloneCacheFileStats& file : files) {
+    StrAppend(json, separator, "{\"path\":\"", JsonEscape(file.path),
+              "\",\"configured_size_bytes\":",
+              Integer64ToString(file.stats.configured_size_bytes),
+              ",\"reported_size_bytes\":",
+              Integer64ToString(file.stats.reported_size_bytes),
+              ",\"write_buffer_wraps\":",
+              Integer64ToString(file.stats.write_buffer_wraps), "}");
+    separator = ",";
+  }
+  StrAppend(json, "]");
 }
 
 void AdminSite::PrintCaches(
@@ -911,10 +973,13 @@ void AdminSite::PrintCaches(
       return;
     }
     const GoogleString origin_spec = stripped_gurl.Origin().as_string();
-    auto dispatch_purge = [this, url, origin_spec, cache_path, fetch,
-                           is_global]() {
+    // Only the whole-server console's answer may say whether a host is on
+    // another cache path; a per-host console learns nothing of other hosts.
+    SystemCaches* answer_caches = is_global ? system_caches : nullptr;
+    auto dispatch_purge = [this, url, origin_spec, cache_path, fetch, is_global,
+                           answer_caches]() {
       if (url == "*") {
-        PurgeHandler(url, cache_path, fetch);
+        PurgeHandler(url, cache_path, fetch, answer_caches);
       } else if (url.empty()) {
         WriteJsonResponse(fetch, "{\"success\":false,\"error\":\"Empty URL\"}",
                           timer_, message_handler_);
@@ -929,7 +994,7 @@ void AdminSite::PrintCaches(
           WriteJsonResponse(fetch, json, timer_, message_handler_);
         } else {
           Purge(resolved.Spec(), cache_path, fetch,
-                is_global /* allow_eviction */);
+                is_global /* allow_eviction */, answer_caches);
         }
       }
     };
@@ -1010,6 +1075,7 @@ void AdminSite::PrintCaches(
     // Backend stats
     if (system_caches != nullptr) {
       GoogleString backend_stats;
+      std::vector<CycloneCacheFileStats> cache_files;
       if (is_global) {
         int flags =
             SystemCaches::kDefaultStatFlags | SystemCaches::kGlobalView |
@@ -1018,13 +1084,17 @@ void AdminSite::PrintCaches(
         // query; only the aggregate console pays for it.
         system_caches->PrintCacheStats(
             static_cast<SystemCaches::StatFlags>(flags), &backend_stats);
+        system_caches->CollectCycloneFileStats(&cache_files);
       } else if (cache_path != nullptr) {
         // Per-vhost: only this vhost's own cache path. Never enumerate the
         // full set of declared caches here (see SystemCaches::PrintCacheStats).
         system_caches->PrintCachePathStats(cache_path, &backend_stats);
+        system_caches->CollectCachePathCycloneFileStats(cache_path,
+                                                        &cache_files);
       }
       StrAppend(&json, ",\"backend_stats\":\"", JsonEscape(backend_stats),
                 "\"");
+      AppendCacheFilesJson(cache_files, &json);
     }
 
     // Purge enabled
@@ -1039,18 +1109,20 @@ void AdminSite::PrintCaches(
 void AdminSite::PrintConfig(AdminSource source, AsyncFetch* fetch,
                             const RewriteOptions& server_config,
                             const RewriteOptions& effective_options,
-                            bool is_global, StringPiece host) {
+                            bool is_global, StringPiece host,
+                            bool per_host_statistics) {
   ExpensiveSlot slot(this, ExpensiveLeaf::kConfig);
   if (!slot.held()) {
     WriteJsonBusy(fetch, message_handler_);
     return;
   }
-  GoogleString json =
-      StrCat("{\"config\":\"", JsonEscape(server_config.OptionsToString()),
-             "\",\"effective_config\":\"",
-             JsonEscape(effective_options.OptionsToString()), "\",\"scope\":\"",
-             is_global ? "global" : "vhost", "\",\"host\":\"", JsonEscape(host),
-             "\"}");
+  GoogleString json = StrCat(
+      "{\"config\":\"", JsonEscape(server_config.OptionsToString()),
+      "\",\"effective_config\":\"",
+      JsonEscape(effective_options.OptionsToString()), "\",\"scope\":\"",
+      is_global ? "global" : "vhost", "\",\"host\":\"", JsonEscape(host),
+      "\",\"per_host_statistics\":", per_host_statistics ? "true" : "false",
+      "}");
   WriteJsonResponse(fetch, json, timer_, message_handler_);
 }
 
@@ -1503,10 +1575,11 @@ void AdminSite::AdminPage(
     } else if (leaf == "graphs") {
       GraphsHandler(*options, kPageSpeedAdmin, query_params, fetch, statistics);
     } else if (leaf == "config") {
-      PrintConfig(
-          kPageSpeedAdmin, fetch, *global_system_rewrite_options, *options,
-          is_global,
-          static_cast<SystemServerContext*>(server_context)->display_host());
+      SystemServerContext* system_server_context =
+          static_cast<SystemServerContext*>(server_context);
+      PrintConfig(kPageSpeedAdmin, fetch, *global_system_rewrite_options,
+                  *options, is_global, system_server_context->display_host(),
+                  system_server_context->use_per_vhost_statistics());
     } else if (leaf == "rule_packs") {
       RulePacksPage(is_global, stripped_gurl.Host(), *options, query_params,
                     fetch, server_context, stats);
@@ -1523,7 +1596,7 @@ void AdminSite::AdminPage(
                   global_system_rewrite_options->public_admin_access(),
                   request_is_local);
     } else if (leaf == "histograms") {
-      PrintHistograms(kPageSpeedAdmin, fetch, stats);
+      PrintHistograms(kPageSpeedAdmin, query_params, fetch, stats);
     } else if (leaf == "html_cache_breaker") {
       HtmlCacheBreakerPage(query_params,
                            static_cast<SystemServerContext*>(server_context)
@@ -1549,11 +1622,13 @@ void AdminSite::StatisticsPage(
   if (query_params.Has("json")) {
     ConsoleJsonHandler(query_params, fetch, statistics);
   } else if (query_params.Has("config")) {
-    PrintConfig(
-        kStatistics, fetch, *global_system_rewrite_options, *options, is_global,
-        static_cast<SystemServerContext*>(server_context)->display_host());
+    SystemServerContext* system_server_context =
+        static_cast<SystemServerContext*>(server_context);
+    PrintConfig(kStatistics, fetch, *global_system_rewrite_options, *options,
+                is_global, system_server_context->display_host(),
+                system_server_context->use_per_vhost_statistics());
   } else if (query_params.Has("histograms")) {
-    PrintHistograms(kStatistics, fetch, stats);
+    PrintHistograms(kStatistics, query_params, fetch, stats);
   } else if (query_params.Has("graphs")) {
     GraphsHandler(*options, kStatistics, query_params, fetch, statistics);
   } else if (query_params.Has("cache")) {
@@ -1625,12 +1700,37 @@ void AdminSite::HtmlCacheBreakerPage(const QueryParams& query_params,
   WriteJsonResponse(fetch, json, timer_, message_handler_);
 }
 
+namespace {
+
+// The "cache_path" value of a purge answer (see AdminSite::PurgeHandler).
+const char* PurgeCachePathName(StringPiece url,
+                               const SystemCachePath* cache_path,
+                               const SystemCaches* system_caches) {
+  GoogleUrl gurl(url);
+  if (!gurl.IsWebValid()) {
+    return "unknown";
+  }
+  const StringPiece host = gurl.Host();
+  if (cache_path->HasServerContextNamed(host)) {
+    return "this";
+  }
+  if (system_caches != nullptr &&
+      system_caches->HasServerContextNamedOnAnotherPath(host, cache_path)) {
+    return "other";
+  }
+  return "unknown";
+}
+
+}  // namespace
+
 void AdminSite::Purge(StringPiece url, SystemCachePath* cache_path,
-                      AsyncFetch* fetch, bool allow_eviction) {
+                      AsyncFetch* fetch, bool allow_eviction,
+                      SystemCaches* system_caches) {
   PurgeContext* purge_context = cache_path->purge_context();
   int64 now_ms = timer_->NowMs();
-  PurgeFetchCallbackGasket* gasket =
-      new PurgeFetchCallbackGasket(fetch, timer_, message_handler_);
+  PurgeFetchCallbackGasket* gasket = new PurgeFetchCallbackGasket(
+      fetch, timer_, message_handler_,
+      PurgeCachePathName(url, cache_path, system_caches));
   const bool global = strings::EndsWith(url, "*");
   // A URL purge goes into the purge set as given and, when it differs, in
   // the normalised form the HTML cache checks a stored entry under.
@@ -1644,11 +1744,11 @@ void AdminSite::Purge(StringPiece url, SystemCachePath* cache_path,
       new PurgeBarrier(gasket, (global ? 1 : keys.size()) + observers.size());
   if (global) {
     purge_context->SetCachePurgeGlobalTimestampMs(
-        now_ms, NewCallback(barrier, &PurgeBarrier::Done));
+        now_ms, NewCallback(barrier, &PurgeBarrier::PurgeSetDone));
   } else {
     for (const GoogleString& key : keys) {
       PurgeContext::PurgeCallback* callback =
-          NewCallback(barrier, &PurgeBarrier::Done);
+          NewCallback(barrier, &PurgeBarrier::PurgeSetDone);
       if (allow_eviction) {
         purge_context->AddPurgeUrl(key, now_ms, callback);
       } else {
@@ -1657,10 +1757,11 @@ void AdminSite::Purge(StringPiece url, SystemCachePath* cache_path,
     }
   }
   for (DaemonHtmlPurgeObserver* observer : observers) {
-    observer->OnAdminPurge(url, global, now_ms,
-                           [barrier](bool ok, const GoogleString& reason) {
-                             barrier->Done(ok, reason);
-                           });
+    observer->OnAdminPurge(
+        url, global, now_ms,
+        [barrier](DaemonHtmlPurgeOutcome outcome, const GoogleString& reason) {
+          barrier->ObserverDone(outcome, reason);
+        });
   }
 }
 
@@ -1770,7 +1871,7 @@ void WarnIfNonLoopbackAdminAccess(StringPiece client_ip,
       "intended for loopback. Restrict access at the web-server layer "
       "(Apache: <Location> Require local; nginx: allow 127.0.0.1; deny all; "
       "IIS: InfoUrlsLocalOnly). See "
-      "https://www.modpagespeed.com/1.1/docs/admin-console/"
+      "https://modpagespeed.com/docs/admin-console/"
       "#url-path-acls-are-brittle",
       name_for_log.c_str(), ip_for_log.c_str());
 }

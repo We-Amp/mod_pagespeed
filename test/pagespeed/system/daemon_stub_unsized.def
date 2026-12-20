@@ -35,6 +35,9 @@ EXPORTS
   ps_cache_read_alternate_site
   ps_cache_read_best_site
   ps_cache_write_original_site
+  ps_cache_remove_site
+  ps_cache_write_site_purge_epoch
+  ps_cache_read_site_purge_epoch
   ps_classify
   ps_classify_content_type
   ps_evaluate_freshness

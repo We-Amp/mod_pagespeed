@@ -5,12 +5,15 @@ import { getContext, setContext } from "svelte";
 import type { AdminApiClient } from "./client";
 import type { ConsoleScope } from "$lib/console-scope.svelte";
 import type { HostLens } from "$lib/host-lens.svelte";
+import type { Findings } from "$lib/findings.svelte";
 
 /** What every page gets from the console shell. */
 export interface ConsoleContext {
   api: AdminApiClient;
   scope: ConsoleScope;
   lens: HostLens;
+  /** The tab's findings (findings.svelte.ts): one tracker for every page. */
+  findings: Findings;
 }
 
 const KEY = Symbol("admin-console");

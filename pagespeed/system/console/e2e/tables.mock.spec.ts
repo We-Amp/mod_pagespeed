@@ -31,8 +31,8 @@ test.describe("Tables", () => {
   test("Statistics: the delta column sorts from the keyboard", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/statistics");
-    await page.getByRole("checkbox", { name: "Δ since open" }).check();
-    const delta = page.getByRole("columnheader", { name: "Δ since open" }).first();
+    await page.getByRole("checkbox", { name: "Change since opened" }).check();
+    const delta = page.getByRole("columnheader", { name: "Change since opened" }).first();
     await expect(delta).toHaveAttribute("aria-sort", "none");
     await delta.getByRole("button").focus();
     await page.keyboard.press("Enter");
@@ -42,18 +42,18 @@ test.describe("Tables", () => {
   test("Histograms: a histogram is chosen with the keyboard", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), histograms: F.HISTOGRAMS });
     await openConsole(page, "pagespeed_admin", "#/histograms");
-    const second = page.getByRole("button", { name: "Rewrite Latency ms" });
+    const second = page.getByRole("button", { name: /^Rewrite cache, shared memory shm_cache_hit_latency_us$/ });
     await expect(second).toHaveAttribute("aria-pressed", "false");
     await second.focus();
     await page.keyboard.press("Enter");
     await expect(second).toHaveAttribute("aria-pressed", "true");
-    await expect(page.getByRole("heading", { level: 2, name: "Rewrite Latency ms" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 2, name: "Rewrite cache, shared memory" })).toBeVisible();
   });
 
-  test("Statistics shows descriptions as a second line until the toggle is turned off", async ({ page }) => {
+  test("Statistics shows descriptions in their own column until the toggle is turned off", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/statistics");
-    await expect(page.getByRole("columnheader", { name: "Description" })).toHaveCount(0);
+    await expect(page.getByRole("columnheader", { name: "Description" }).first()).toBeVisible();
     await expect(page.locator(".stat-desc").first()).toBeVisible();
   });
 
@@ -91,7 +91,7 @@ test.describe("Tables", () => {
 function headersWithoutScope(page: Page): Promise<string[]> {
   return page.locator("main").evaluate((m) =>
     [...m.querySelectorAll("th")]
-      .filter((th) => !["col", "row"].includes(th.getAttribute("scope") ?? ""))
+      .filter((th) => !["col", "row", "colgroup", "rowgroup"].includes(th.getAttribute("scope") ?? ""))
       .map((th) => th.textContent!.trim()),
   );
 }
@@ -133,8 +133,9 @@ test.describe("Table semantics", () => {
   test("Savings: each table has a name and each row a type or host as its header", async ({ page }) => {
     await mockAdmin(page, "pagespeed_global_admin", rigWholeServerReplies());
     await openConsole(page, "pagespeed_global_admin", "#/savings");
-    await expect(page.getByRole("table", { name: "Saved at rewrite time, by type" })).toBeVisible();
-    const optimizer = page.getByRole("table", { name: "Optimizer cache serves, by type" });
+    await page.getByTestId("savings-counted").locator("summary").click();
+    await expect(page.getByRole("table", { name: "Rewrite-time savings, by type" })).toBeVisible();
+    const optimizer = page.getByRole("table", { name: "Counted by the optimizer, by type" });
     await expect(optimizer).toBeVisible();
     await expect(optimizer.getByRole("rowheader", { name: "CSS" })).toBeVisible();
     const byHost = page.getByTestId("savings-by-host");
@@ -162,14 +163,14 @@ test.describe("A filter's result count", () => {
   const CASES = [
     {
       hash: "#/statistics",
-      box: (page: Page) => page.getByRole("searchbox", { name: "Search statistics" }),
+      box: (page: Page) => page.getByRole("searchbox", { name: "Search counters" }),
       status: "statistics-count-status",
-      text: /^\d+ of \d+ variables$/,
+      text: /^\d+ of \d+ counters$/,
       admin: "pagespeed_admin",
     },
     {
       hash: "#/histograms",
-      box: (page: Page) => page.getByRole("textbox", { name: "Filter histograms by name" }),
+      box: (page: Page) => page.getByRole("searchbox", { name: "Filter histograms by name" }),
       status: "histograms-count-status",
       text: /^\d+ of \d+ histograms$/,
       admin: "pagespeed_admin",

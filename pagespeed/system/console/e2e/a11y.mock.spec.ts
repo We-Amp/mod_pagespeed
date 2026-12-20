@@ -26,7 +26,7 @@ const CONSOLES = [
 
 const ROUTES = [
   "#/overview", "#/savings", "#/statistics", "#/configuration", "#/histograms", "#/caches", "#/console", "#/messages",
-  "#/graphs", "#/graphs?counters=all", "#/optimizer", "#/optimizer?section=cache", "#/urls",
+  "#/graphs", "#/graphs?counters=all", "#/optimizer", "#/optimizer?section=cache", "#/optimizer?section=work", "#/html-cache", "#/urls",
   "#/urls/detail?url=%2Fhero.png&host=www.example.test&scheme=https", "#/rule-packs", "#/logs", "#/support", "#/about",
   // The "Show all" link only renders once a severity filter is present.
   "#/messages?level=warning",
@@ -101,7 +101,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expectNoViolations(page);
       await openConsole(page, "pagespeed_global_admin", "#/statistics?lens=www.example.test");
       await ready(page);
-      await expect(page.getByTestId("host-lens-note")).toBeVisible();
+      await expect(page.getByTestId("host-lens-text")).toBeVisible();
       await expectNoViolations(page);
     });
 
@@ -145,8 +145,8 @@ for (const scheme of ["light", "dark"] as const) {
       await openConsole(page, "pagespeed_admin");
       await ready(page);
       await expect(page.getByTestId("alert-daemon-unreachable")).toBeVisible();
-      // The tile and the card are two landmarks with two names.
-      await expect(page.getByRole("region", { name: "Optimizer state" })).toHaveAttribute("data-testid", "tile-optimizer");
+      // The optimizer's state is in its card, one landmark with one name.
+      await expect(page.getByRole("region", { name: "Optimizer state" })).toHaveCount(0);
       await expect(page.getByRole("region", { name: /^Optimizer(?! state)/ })).toHaveAttribute(
         "data-testid",
         "optimizer-card",
@@ -206,7 +206,9 @@ for (const scheme of ["light", "dark"] as const) {
       });
       await openConsole(page, "pagespeed_global_admin", "#/savings");
       await ready(page);
+      await page.getByTestId("savings-counted").locator("summary").click();
       await expect(page.getByTestId("savings-split-css")).toBeVisible();
+      await expect(page.getByTestId("savings-request-classes")).toBeVisible();
       await expectNoViolations(page);
     });
 
@@ -283,7 +285,7 @@ for (const scheme of ["light", "dark"] as const) {
       });
       await openConsole(page, "pagespeed_admin", "#/statistics");
       await ready(page);
-      await page.getByRole("checkbox", { name: "Δ since open" }).check();
+      await page.getByRole("checkbox", { name: "Change since opened" }).check();
       await page.getByRole("button", { name: "Refresh", exact: true }).click();
       await expect.poll(() => mock.calls("stats_json")).toBeGreaterThanOrEqual(2);
       await expect(page.locator(".delta-pos").first()).toBeVisible();
@@ -330,6 +332,34 @@ for (const scheme of ["light", "dark"] as const) {
         "#/urls/detail?url=%2Fhero.png&host=www.example.test&scheme=https",
       );
       await ready(page);
+      await expectNoViolations(page);
+    });
+
+    test("#/urls/detail of a rewritten URL, with Look up as", async ({ page }) => {
+      await mockAdmin(page, "pagespeed_global_admin", {
+        ...F.allReplies(),
+        config: F.CONFIG_GLOBAL,
+        "v1/daemon/cache/alternates": F.ALTERNATES_HERO,
+        "v1/daemon/cache/content": F.CONTENT_HERO,
+        cache: F.cacheWithLookup(F.LOOKUP_OPTIMIZED),
+      });
+      await openConsole(page, "pagespeed_global_admin", "#/urls/detail?url=%2Fa.css.pagespeed.cf.x.css&host=www.example.test&scheme=https");
+      await ready(page);
+      await page.getByLabel("Look up as").selectOption("custom");
+      await expect(page.getByTestId("url-look-as-custom")).toBeVisible();
+      await expectNoViolations(page);
+    });
+
+    test("#/urls/detail of a page, with its help", async ({ page }) => {
+      await mockAdmin(page, "pagespeed_global_admin", {
+        ...F.allReplies(),
+        config: F.CONFIG_GLOBAL,
+        "v1/daemon/cache/alternates": F.ALTERNATES_NOT_IN_INDEX,
+        cache: F.cacheWithLookup(),
+      });
+      await openConsole(page, "pagespeed_global_admin", "#/urls/detail?url=%2Fblog%2Fpost&host=www.example.test&scheme=https");
+      await ready(page);
+      await expect(page.getByTestId("url-page-help")).toBeVisible();
       await expectNoViolations(page);
     });
   });
@@ -406,7 +436,7 @@ const LONG_CONFIG = Array.from(
 
 const MANY_HISTOGRAMS = ok({
   histograms: Array.from({ length: 40 }, (_, i) => ({
-    name: `Rewrite Latency Histogram Number ${i} ms`,
+    name: `image_rewrite_latency_number_${i}_ms`,
     count: 1000 + i, avg: 12.5, stddev: 3.2, min: 1, median: 11, max: 90, p90: 20, p95: 30, p99: 60,
     buckets: Array.from({ length: 30 }, (_, b) => ({ start: b * 5, limit: b * 5 + 5, count: 10 + b })),
   })),
@@ -429,7 +459,7 @@ for (const scheme of ["light", "dark"] as const) {
         await openConsole(page, "pagespeed_admin", "#/configuration");
         await ready(page);
         await page.addStyleTag({ content: "body { letter-spacing: 0.05em; }" });
-        const region = page.getByRole("region", { name: "This site's configuration" });
+        const region = page.getByRole("region", { name: "Configuration of this host" });
         expect(await region.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
         await expect(region).toHaveAttribute("tabindex", "0");
         expect(await noHorizontalScroll(page)).toBe(true);
@@ -442,10 +472,11 @@ for (const scheme of ["light", "dark"] as const) {
         await openConsole(page, "pagespeed_admin", "#/histograms");
         await ready(page);
         await page.addStyleTag({ content: "body { letter-spacing: 0.05em; }" });
-        await expect(page.getByRole("region", { name: "Histogram summary" })).toHaveAttribute("tabindex", "0");
-        const detail = page.getByRole("region", { name: /^Buckets of / });
-        expect(await detail.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
-        // The table scrolls inside its box: the page itself does not scroll sideways.
+        const summary = page.getByRole("region", { name: "Histogram summary" });
+        await expect(summary).toHaveAttribute("tabindex", "0");
+        // A wide screen keeps the table in a box that scrolls; a phone stacks its rows and the page scrolls them.
+        expect(await summary.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(size.width >= 640);
+        // The page itself does not scroll sideways.
         expect(await noHorizontalScroll(page)).toBe(true);
         await expectNoViolations(page);
       });

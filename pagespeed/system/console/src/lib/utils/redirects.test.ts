@@ -21,6 +21,12 @@ describe("redirectTarget", () => {
     expect(redirectTarget("#/daemon/cache?section=health")).toBe("#/optimizer?section=cache");
   });
 
+  it("sends the HTML cache report's old section address to its page, keeping other parameters", () => {
+    expect(redirectTarget("#/optimizer?section=html-cache")).toBe("#/html-cache");
+    expect(redirectTarget("#/optimizer?host=site-a.test&section=html-cache")).toBe("#/html-cache?host=site-a.test");
+    expect(redirectTarget("#/optimizer?section=cache")).toBeNull();
+  });
+
   it("leaves every real route and anything unknown alone", () => {
     for (const hash of ["#/optimizer", "#/optimizer?section=load", "#/overview", "#/logs?level=error", "#/graphs", "", "#", "#/nope", "#/daemon"]) {
       expect(redirectTarget(hash), hash).toBeNull();

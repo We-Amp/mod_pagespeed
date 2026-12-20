@@ -16,18 +16,18 @@ test.describe("Console scope", () => {
   test("a nameless configured host falls back to the request host", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", { config: F.CONFIG_VHOST_NAMELESS, stats_json: F.STATS_VHOST, ...daemon });
     await openConsole(page, "pagespeed_admin");
-    await expect(page.getByTestId("overview-scope")).toContainText("This virtual host (console.test)");
+    await expect(page.getByTestId("overview-scope")).toContainText("This host (console.test)");
     await expect(page.getByTestId("overview-scope")).not.toContainText(":0");
     await openConsole(page, "pagespeed_admin", "#/statistics");
-    await expect(page.getByText("Statistics of this virtual host (console.test)")).toBeVisible();
+    await expect(page.getByText("Statistics of this host (console.test)")).toBeVisible();
     await openConsole(page, "pagespeed_admin", "#/configuration");
-    await expect(page.getByText("Configuration of this virtual host (console.test)")).toBeVisible();
+    await expect(page.getByText("Configuration of this host (console.test)")).toBeVisible();
   });
 
   test("a renamed global admin path is labelled by the configuration", async ({ page }) => {
     await mockAdmin(page, "renamed_admin", { config: F.CONFIG_GLOBAL, stats_json: F.STATS_GLOBAL, ...daemon });
     await openConsole(page, "renamed_admin", "#/statistics");
-    await expect(page.getByText("Aggregate statistics across all virtual hosts (process-wide)")).toBeVisible();
+    await expect(page.getByText("Whole-server statistics")).toBeVisible();
     await expect(page.getByTestId("console-scope")).toHaveText("Scope: Whole server");
   });
 
@@ -59,6 +59,7 @@ test.describe("Scope chips and the console label", () => {
     await expect(page.getByTestId("module-card")).toHaveAccessibleName(/whole server/);
     await expect(page.getByTestId("optimizer-card")).toHaveAccessibleName(/whole server/);
     await openConsole(page, "pagespeed_global_admin", "#/savings");
+    await page.getByTestId("savings-counted").locator("summary").click();
     await expect(page.getByTestId("savings-module-card")).toBeVisible();
     await expect(page.locator("main .scope-chip")).toHaveCount(0);
     await expect(page.getByTestId("savings-module-card")).toHaveAccessibleName(/whole server/);
@@ -85,17 +86,46 @@ test.describe("Scope chips and the console label", () => {
     await expect(page.getByTestId("module-card")).toHaveAccessibleName(/this host/);
     await expect(page.getByTestId("optimizer-card").locator(".scope-chip")).toHaveText("whole server");
     await openConsole(page, "pagespeed_admin", "#/savings");
+    await page.getByTestId("savings-counted").locator("summary").click();
     await expect(page.getByTestId("savings-module-card")).toBeVisible();
     await expect(page.getByTestId("savings-module-card").locator(".scope-chip")).toHaveCount(0);
     await expect(page.getByTestId("savings-module-card")).toHaveAccessibleName(/this host/);
     await expect(page.getByTestId("savings-optimizer-card").locator(".scope-chip")).toHaveText("whole server");
   });
 
+  for (const on of [true, false]) {
+    test(`a per-host console with per-host statistics ${on ? "on" : "off"} ${on ? "names its host only" : "says its figures cover the whole server"}`, async ({ page }) => {
+      const config = F.ok({ ...(F.CONFIG_VHOST.body as Record<string, unknown>), per_host_statistics: on });
+      await mockAdmin(page, "pagespeed_admin", { ...perHost(), config });
+      const off = "Per-host statistics are off, so these figures cover the whole server.";
+      const lines: Array<[string, string, string]> = [
+        ["#/overview", "overview-scope", "This host (www.example.test:80)"],
+        ["#/savings", "savings-scope", "This host (www.example.test:80)"],
+      ];
+      for (const [hash, id, line] of lines) {
+        await openConsole(page, "pagespeed_admin", hash);
+        await expect(page.getByTestId(id)).toHaveText(on ? line : `${line}. ${off}`);
+      }
+      await openConsole(page, "pagespeed_admin", "#/statistics");
+      const statistics = page.getByText(/^Statistics of this host/);
+      await expect(statistics).toHaveText(on ? "Statistics of this host (www.example.test:80)" : `Statistics of this host (www.example.test:80). ${off}`);
+      await expect(page.getByText(off)).toHaveCount(on ? 0 : 1);
+    });
+  }
+
+  test("the whole-server console never says per-host statistics are off", async ({ page }) => {
+    const config = F.ok({ ...(F.CONFIG_GLOBAL.body as Record<string, unknown>), per_host_statistics: false });
+    await mockAdmin(page, "pagespeed_global_admin", { ...wholeServer(), config });
+    await openConsole(page, "pagespeed_global_admin", "#/overview");
+    await expect(page.getByTestId("overview-scope")).toHaveText("Whole server (all hosts)");
+    await expect(page.getByText(/Per-host statistics are off/)).toHaveCount(0);
+  });
+
   test("a per-host console names its host in the top bar", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", perHost());
     await openConsole(page, "pagespeed_admin", "#/overview");
     await expect(page.getByTestId("module-card")).toBeVisible();
-    await expect(page.getByTestId("console-scope")).toHaveText(/^Scope: \S+$/);
+    await expect(page.getByTestId("console-scope")).toHaveText(/^Scope: \S+ — open the whole-server console$/);
     await expect(page.getByTestId("console-scope")).not.toContainText("Whole server");
     await expect(page.locator(".topbar")).not.toContainText("Admin");
   });

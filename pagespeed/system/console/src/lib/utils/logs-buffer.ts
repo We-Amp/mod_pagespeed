@@ -2,7 +2,7 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 /**
- * The Logs page's client buffer for the optimizer's log: a bounded,
+ * The Logs page's client buffer for the optimizer log: a bounded,
  * ascending list of log rows fed one poll at a time (a poll may read
  * several pages to catch up), plus the pure helpers the page renders
  * through (level + text filters, the render window, local-time formatting).
@@ -19,7 +19,7 @@
 import type { DaemonLogEntry, DaemonLogsResponse } from "$lib/api/types";
 import { globalConsoleHref } from "$lib/utils/urls-api";
 
-/** The optimizer's log levels, most severe first. */
+/** The optimizer log levels, most severe first. */
 export const LOG_LEVELS = ["error", "warning", "info", "debug"] as const;
 export type LogLevel = (typeof LOG_LEVELS)[number];
 

@@ -288,9 +288,10 @@ class RewriteOptions {
   // (the HTML cache, experimental).  Off (the default) does nothing.
   // Report-only classifies each HTML response and reports whether the HTML
   // cache policy would store it: nothing is stored, nothing is served, and
-  // the response is not changed.  Without an optimizer library that
-  // publishes the store policy (C API 1.12) report-only builds no engine and
-  // does nothing at all (NewDaemonHtmlEngineForPort).  Serve-variants is the
+  // the response is not changed.  Without an optimizer library (every one
+  // the module loads, C API 1.14 or later, publishes the store policy)
+  // report-only builds no engine and does nothing at all
+  // (NewDaemonHtmlEngineForPort).  Serve-variants is the
   // mode that stores HTML pages and serves their Markdown copies to requests
   // that ask for one; a server that does not store and serve runs it
   // exactly as report-only.  Serve-cached-html also serves a stored page

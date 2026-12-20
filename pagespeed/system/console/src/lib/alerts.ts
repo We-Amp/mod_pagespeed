@@ -30,6 +30,7 @@
 
 import type { DaemonHealthResponse, DaemonStatsResponse } from "$lib/api/types";
 import { DOCS } from "$lib/data/product-facts-console";
+import { UNUSABLE_RESOURCES } from "$lib/data/terms";
 import { checkLabel, OPTIMIZER_NOT_ANSWERING, OPTIMIZER_NOT_ANSWERING_FIX } from "$lib/utils/daemon";
 import { memoryAckStore, type AckStore } from "$lib/utils/finding-acks";
 import type { Dialect } from "$lib/utils/dialect";
@@ -37,6 +38,7 @@ import { formatClock } from "$lib/utils/format";
 import { coveredWindowText, EMPTY_MESSAGE_TEXT, type MessageDigest, type MessageGroup } from "$lib/utils/message-groups";
 import { WARMUP_MS } from "$lib/utils/since";
 import { isDirtyBuild } from "$lib/utils/versions";
+import type { HtmlCacheBreakerView } from "$lib/utils/html-cache";
 import { DUE_TO_LOAD, pastWarmup } from "$lib/utils/not-optimized";
 
 /** What the daemon proxy said about the optimizer in one sample. */
@@ -68,6 +70,16 @@ export interface AlertSnapshot {
   buildStamp?: string;
   /** Epoch ms of the latest sample in which the optimizer did not answer; null when it always has. */
   daemonDownAt?: number | null;
+  /**
+   * The HTML cache breaker: its view when tripped, "armed" when not;
+   * null when the read failed; undefined when not read (the configured
+   * HTML cache mode is off, or not known yet).
+   */
+  breaker?: HtmlCacheBreakerView | "armed" | null;
+  /** PublicAdminAccess is on: a re-arm from the console is refused. */
+  publicByConfig?: boolean;
+  /** daemon_html_serve_unavailable when this console was opened; null when not known. */
+  serveUnavailableAtOpen?: number | null;
 }
 
 /**
@@ -116,6 +128,11 @@ export interface AlertRule {
   link?: string;
   /** A documentation page about it, when one exists. */
   doc?: string;
+  /**
+   * While it fires the product works at part strength (not a mere warning):
+   * the overview's first word is "Needs attention" instead of "Working".
+   */
+  degraded?: boolean;
   /** At most three lines of log text behind the written message (render as text; the page keeps them folded). */
   details?: (cur: AlertSnapshot, prev: AlertSnapshot | null) => string[];
   /** A count the overview's summary line states (recent-warnings only). */
@@ -150,10 +167,33 @@ export interface ActiveAlert {
   countWindow?: string;
   /** Epoch ms when the finding started firing (kept while it keeps firing). */
   since: number;
+  /** The rule's `degraded` mark (see AlertRule). */
+  degraded?: boolean;
 }
 
 /** How long a rate finding stays up after the last time it fired. */
 export const RATE_ALERT_HOLD_MS = 60_000;
+
+/** The hold off the Overview, where samples are 30 s apart instead of 5 s. */
+export const RATE_ALERT_HOLD_SLOW_MS = 90_000;
+
+/** How far back the statistics log seeds a rise of `image-work-dropped`. */
+export const SEED_WINDOW_MS = 60 * 60_000;
+
+/**
+ * A rate finding whose hold ran out: listed under the findings as "Earlier",
+ * never counted and never part of the verdict. Kept while the console is
+ * open; a new rise makes the finding active again.
+ */
+export interface EarlierFinding {
+  id: string;
+  label: string;
+  severity: AlertSeverity;
+  /** Epoch ms of the last rise seen. */
+  lastSeen: number;
+  /** Seeded from the statistics log rather than seen while the console was open. */
+  fromLog?: boolean;
+}
 
 /** Optimizable requests within VOLUME_WINDOW_MS, all falling through, that mean the cache is not in use. */
 export const VOLUME_MIN_REQUESTS = 50;
@@ -178,6 +218,19 @@ export const VOLUME_GENERATION_TEMPLATE =
 const DOC_ACCESS = DOCS.access;
 const DOC_MESSAGES = DOCS.messages;
 const DOC_DIAGNOSE = DOCS.diagnose;
+
+/** The breaker finding's fix, and its fix on a console whose re-arm requests are refused. */
+export const BREAKER_FIX = "Open the HTML cache report to see why. Re-arm after the cause is fixed.";
+export const BREAKER_FIX_PUBLIC =
+  "Open the HTML cache report to see why. Re-arm from the server itself after the cause is fixed; the documentation gives the steps.";
+
+function breakerMessage(b: HtmlCacheBreakerView): string {
+  // The panel's form, date and time zone included: a trip can stay for days.
+  const when = b.since === null ? "" : ` at ${b.since}`;
+  const by = b.counter === "" || b.counter === "none" ? "" : ` by ${b.counter}`;
+  const how = when === "" && by === "" ? "" : ` (tripped${when}${by})`;
+  return `The HTML cache stopped serving stored pages for this host${how}.`;
+}
 
 /** A finite number at a dotted path of an untrusted value, else undefined. */
 export function num(value: unknown, path: string): number | undefined {
@@ -312,6 +365,9 @@ function hasOwnFinding(s: AlertSnapshot, g: MessageGroup): boolean {
   return isAdminExposure(g) && !s.messages?.groups.some(isAdminPublic);
 }
 
+/** A note's fix that is no fix: the note says what is so, and nothing needs doing if it is meant. */
+export const NOTHING_TO_DO_IF_INTENDED = "Nothing to do if that is intended.";
+
 /** Warning-or-worse groups seen within the window, with or without a finding of their own. */
 function allRecentWarnings(s: AlertSnapshot): MessageGroup[] | undefined {
   if (s.messages === undefined || s.messages === null) return undefined;
@@ -348,6 +404,19 @@ const OPTIMIZABLE_FALLTHROUGH = [
 
 /** The module counters the windowed rules read; the only ones a kept sample holds. */
 const WINDOWED_COUNTERS = ["ipro_daemon_served", ...OPTIMIZABLE_FALLTHROUGH] as const;
+
+/**
+ * The only counters a finding can be seeded with: the two rate rules whose
+ * counters the statistics log holds (`image-work-dropped` and the windowed
+ * `volume-not-opened`). Every other rule starts when the console opens.
+ */
+export const SEEDED_COUNTERS: readonly string[] = [DUE_TO_LOAD, ...WINDOWED_COUNTERS];
+
+/** One statistics-log reading: its time and the seeded counters it holds (a gap is left out). */
+export interface LogReading {
+  at_ms: number;
+  counters: Record<string, number>;
+}
 
 /** The windowed counters of a sample's module answer; a missing or non-numeric one is left out. */
 function windowedCounters(module: Record<string, number>): Record<string, number> {
@@ -415,16 +484,17 @@ const NGINX_LOCAL = "{ allow 127.0.0.1; allow ::1; deny all; }";
 export const ALERT_RULES: readonly AlertRule[] = [
   {
     id: "daemon-check-failed",
-    label: "Optimizer health check",
+    label: "Optimizer health check failing",
     severity: "error",
     kind: "state",
     link: "#/optimizer",
     check: (cur) => (cur.health === null ? undefined : failedChecks(cur.health).length > 0),
     message: (cur) => {
       const names = failedChecks(cur.health);
-      return `Optimizer health ${names.length === 1 ? "check" : "checks"} failing: ${names.map(checkLabel).join(", ")}.`;
+      // The label says "failing"; the sentence names which.
+      return `${names.length === 1 ? "Failing check" : "Failing checks"}: ${names.map(checkLabel).join(", ")}.`;
     },
-    fix: "Optimizer status shows each check; the optimizer's log usually names the cause.",
+    fix: "Optimizer status shows each check; the optimizer log usually names the cause.",
     doc: DOC_DIAGNOSE,
   },
   {
@@ -444,7 +514,7 @@ export const ALERT_RULES: readonly AlertRule[] = [
   },
   {
     id: "volume-not-opened",
-    label: "Optimizer cache not in use",
+    label: "Optimizer's cache not in use",
     severity: "error",
     kind: "rate",
     link: "#/logs?source=module&level=warning",
@@ -467,7 +537,7 @@ export const ALERT_RULES: readonly AlertRule[] = [
       }
       return (
         `The optimizer is answering, but none of the last ${fmt(fallthroughWithoutServes(cur, history) ?? 0)} ` +
-        "CSS, JavaScript and image requests was served from its cache."
+        "CSS, JavaScript and image requests was served from its cache in the last 15 minutes."
       );
     },
     // The module's own line, as logged, behind the written sentence.
@@ -490,6 +560,7 @@ export const ALERT_RULES: readonly AlertRule[] = [
     label: "Optimizer not answering",
     severity: "warning",
     kind: "state",
+    degraded: true,
     link: "#/optimizer",
     check: (cur) => (cur.daemon === "transient" ? undefined : cur.daemon === "unreachable"),
     message: () => OPTIMIZER_NOT_ANSWERING,
@@ -499,9 +570,10 @@ export const ALERT_RULES: readonly AlertRule[] = [
   },
   {
     id: "daemon-outdated",
-    label: "Optimizer version",
+    label: "Optimizer outdated",
     severity: "warning",
     kind: "state",
+    degraded: true,
     link: "#/optimizer",
     check: (cur) =>
       cur.daemon === "transient"
@@ -560,8 +632,8 @@ export const ALERT_RULES: readonly AlertRule[] = [
       return groups === undefined ? undefined : groups.length > 0;
     },
     // Not the label again: what it means for whoever opens the address.
-    message: () => "PublicAdminAccess is on: the operator declared this console reachable from the network on purpose.",
-    fix: "Nothing to do: PublicAdminAccess is on, so the module does not warn about remote admin requests.",
+    message: () => "PublicAdminAccess is on, so anyone who can reach this address can open the console.",
+    fix: NOTHING_TO_DO_IF_INTENDED,
   },
   {
     id: "error-rate",
@@ -594,7 +666,7 @@ export const ALERT_RULES: readonly AlertRule[] = [
   },
   {
     id: "fetch-failures",
-    label: "Resources not usable for optimization",
+    label: UNUSABLE_RESOURCES,
     severity: "warning",
     kind: "rate",
     link: "#/logs?source=module&level=warning",
@@ -604,8 +676,8 @@ export const ALERT_RULES: readonly AlertRule[] = [
         rise(cur, prev, moduleOf, "num_resource_fetch_failures") ?? 0,
         "resource",
         "resources",
-      )} for optimization: a failed fetch, or an answer that could not be cached, remembered ones included ` +
-      `(${fmt(num(cur.module, "num_resource_fetch_failures") ?? 0)} since the server started); ` +
+      )} for optimization: a failed fetch, or an answer that could not be cached ` +
+      `(${fmt(num(cur.module, "num_resource_fetch_failures") ?? 0)} since the web server started); ` +
       "those are served as the origin sent them.",
     fix: "Check that the web server itself can reach the origin for these URLs, and that they are sent with caching headers that allow storing them; Logs lists them.",
   },
@@ -621,7 +693,7 @@ export const ALERT_RULES: readonly AlertRule[] = [
       return b.enabled === true && b.chrome_running === false;
     },
     message: () =>
-      "Browser analysis is enabled but the browser is not running; the optimizer falls back to heuristic analysis.",
+      "Browser analysis is on but the browser is not running; the optimizer falls back to heuristic analysis.",
     fix: "Restart the optimizer; if the browser keeps stopping, its log says why it exits.",
   },
   {
@@ -637,7 +709,7 @@ export const ALERT_RULES: readonly AlertRule[] = [
     },
     message: (cur) =>
       `All ${fmt(num(cur.daemonStats, "thread_pool.size") ?? 0)} optimizer threads are busy ` +
-      `(${fmt(num(cur.daemonStats, "thread_pool.inflight") ?? 0)} in flight); new work waits until current jobs finish.`,
+      `(${fmt(num(cur.daemonStats, "thread_pool.inflight") ?? 0)} in progress); new work waits until current jobs finish.`,
     fix: "If this persists, give the optimizer more threads or a machine with more cores.",
   },
   {
@@ -678,7 +750,7 @@ export const ALERT_RULES: readonly AlertRule[] = [
       const when = minutes < 1 ? "less than a minute ago" : `${minutes} min ago`;
       return `The optimizer started ${when}; its statistics cover only the time since then.`;
     },
-    fix: "Nothing to do after an update or a planned restart; if it restarts on its own, its log says why.",
+    fix: "Expected after an update or a planned restart. If it restarts on its own, the optimizer log says why.",
   },
   {
     id: "daemon-recovered",
@@ -735,7 +807,41 @@ export const ALERT_RULES: readonly AlertRule[] = [
     count: (cur) => (recentWarnings(cur) ?? []).reduce((n, g) => n + g.recent, 0),
     countNoun: (cur) => recentNoun(recentWarnings(cur) ?? []),
     countWindow: (cur) => recentWindow(cur),
-    fix: "Logs lists them grouped by kind, newest first; the kinds that need action have their own findings here.",
+    fix: "See Logs, grouped by kind. Kinds that need action get their own finding.",
+  },
+  {
+    id: "html-cache-tripped",
+    label: "HTML cache breaker tripped",
+    severity: "warning",
+    kind: "state",
+    degraded: true,
+    link: "#/html-cache",
+    doc: DOCS.htmlCacheBreaker,
+    check: (cur) => (cur.breaker === undefined || cur.breaker === "armed" ? false : cur.breaker === null ? undefined : true),
+    message: (cur) =>
+      typeof cur.breaker === "object" && cur.breaker !== null
+        ? breakerMessage(cur.breaker)
+        : "The HTML cache stopped serving stored pages for this host.",
+    fix: BREAKER_FIX,
+    fixFor: (cur) => (cur.publicByConfig === true ? BREAKER_FIX_PUBLIC : undefined),
+  },
+  {
+    id: "html-cache-serve-unavailable",
+    label: "HTML cache could not serve",
+    severity: "info",
+    kind: "state",
+    link: "#/html-cache",
+    check: (cur) => {
+      const now = num(cur.module, "daemon_html_serve_unavailable");
+      const atOpen = cur.serveUnavailableAtOpen;
+      if (now === undefined || atOpen === undefined || atOpen === null) return undefined;
+      return now > atOpen;
+    },
+    message: (cur) => {
+      const n = (num(cur.module, "daemon_html_serve_unavailable") ?? 0) - (cur.serveUnavailableAtOpen ?? 0);
+      return `${plural(n, "HTML request", "HTML requests")} could not be answered from the HTML cache since this console was opened.`;
+    },
+    fix: "The HTML cache report lists the causes.",
   },
   {
     id: "image-work-dropped",
@@ -759,17 +865,21 @@ export function rankAlerts(alerts: readonly ActiveAlert[]): ActiveAlert[] {
   return [...alerts].sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
 }
 
+/** A finding needs action (warning or error); an info item is a note, never counted as a finding. */
+export const needsAction = (a: Pick<ActiveAlert, "severity">): boolean => a.severity !== "info";
+
 export interface HealthSummary {
   text: string;
   level: "healthy" | "info" | "warning" | "error";
 }
 
 /**
- * One line for the top of the overview: how many findings, how many need
- * action, the recent-warning count whenever that finding is present (listed
- * or acknowledged), and how many are acknowledged. Missing data never reads
- * as health: an unreadable message log is "Findings unavailable", never
- * "No findings".
+ * One line for the top of the overview: how many findings need action, how
+ * many notes there are, the recent-warning count whenever that note is
+ * present (listed or acknowledged), and how many are acknowledged. Notes
+ * (info items) are never counted as findings. Missing data never reads as
+ * health: an unreadable message log is "Findings unavailable", never
+ * "Nothing needs action".
  */
 export function healthSummary(
   alerts: readonly ActiveAlert[],
@@ -784,17 +894,18 @@ export function healthSummary(
   const window = recent?.countWindow ?? "in the last 15 min";
   const warnings = n === undefined ? "" : ` · ${n.toLocaleString()} ${n === 1 ? noun.one : noun.many} ${window}`;
   const acked = acknowledged.length > 0 ? ` · ${acknowledged.length} acknowledged` : "";
+  const action = alerts.filter(needsAction).length;
+  const notes = alerts.length - action;
+  const noted = notes === 0 ? "" : notes === 1 ? " · 1 note" : ` · ${notes} notes`;
   if (alerts.length === 0) {
     if (!moduleOk) return { text: "Module statistics unavailable", level: "warning" };
-    if (logOff) return { text: "Findings from the message log are not available on this console", level: "info" };
-    if (logUnavailable) return { text: "Findings unavailable: the message log could not be read", level: "info" };
-    return { text: `No findings${warnings}${acked}`, level: "healthy" };
+    if (logOff) return { text: "No findings from the module log: it is turned off on this console", level: "info" };
+    if (logUnavailable) return { text: "Findings unavailable: the module log could not be read", level: "info" };
   }
-  const action = alerts.filter((a) => a.severity !== "info").length;
-  const head = alerts.length === 1 ? "1 finding" : `${alerts.length} findings`;
-  const needs = action === 0 ? "" : action === 1 ? " · 1 needs action" : ` · ${action} need action`;
-  const level = alerts.some((a) => a.severity === "error") ? "error" : action > 0 ? "warning" : "info";
-  return { text: `${head}${needs}${warnings}${acked}`, level };
+  if (action === 0) return { text: `Nothing needs action${noted}${warnings}${acked}`, level: notes > 0 ? "info" : "healthy" };
+  const head = action === 1 ? "1 finding needs action" : `${action} findings need action`;
+  const level = alerts.some((a) => a.severity === "error") ? "error" : "warning";
+  return { text: `${head}${noted}${warnings}${acked}`, level };
 }
 
 interface RuleState {
@@ -815,6 +926,7 @@ export class AlertTracker {
   /** Time and windowed counters of earlier samples with module counters, oldest first. */
   private history: CounterSample[] = [];
   private readonly state = new Map<string, RuleState>();
+  private readonly earlierById = new Map<string, EarlierFinding>();
 
   constructor(
     private readonly rules: readonly AlertRule[] = ALERT_RULES,
@@ -822,12 +934,17 @@ export class AlertTracker {
     private readonly acks: AckStore = memoryAckStore(),
   ) {}
 
-  /** Evaluate one sample; returns the findings that are not acknowledged, ranked. */
-  evaluate(cur: AlertSnapshot, nowMs: number): ActiveAlert[] {
+  /**
+   * Evaluate one sample; returns the findings that are not acknowledged,
+   * ranked. `holdMs` is the hold for this sample's cadence (the Overview's
+   * 5 s samples, or the shell's 30 s ones).
+   */
+  evaluate(cur: AlertSnapshot, nowMs: number, holdMs: number = this.holdMs): ActiveAlert[] {
     for (const rule of this.rules) {
       const result = rule.check(cur, this.prev, this.history);
       const st = this.state.get(rule.id);
       if (result === true) {
+        this.earlierById.delete(rule.id);
         const fixFor = rule.fixFor?.(cur, this.prev, this.history);
         this.state.set(rule.id, {
           since: st ? st.since : nowMs,
@@ -842,8 +959,12 @@ export class AlertTracker {
         });
         continue;
       }
-      if (st !== undefined && rule.kind === "rate" && nowMs - st.lastFired < this.holdMs) {
+      if (st !== undefined && rule.kind === "rate" && nowMs - st.lastFired < holdMs) {
         continue; // held: keep showing the last message
+      }
+      if (st !== undefined && rule.kind === "rate") {
+        // The hold ran out: the finding is over, listed as earlier.
+        this.earlierById.set(rule.id, { id: rule.id, label: rule.label, severity: rule.severity, lastSeen: st.lastFired });
       }
       if (st !== undefined && rule.kind === "state" && result === undefined) {
         continue; // transient sample: keep showing the last state and message
@@ -874,10 +995,47 @@ export class AlertTracker {
     this.acks.delete(id);
   }
 
+  /** Rate findings that were up and are over, the latest first. */
+  earlier(): EarlierFinding[] {
+    return [...this.earlierById.values()].sort((a, b) => b.lastSeen - a.lastSeen);
+  }
+
   /** Forget the previous sample: the next one is a baseline for rate rules. */
   resetBaseline(): void {
     this.prev = null;
     this.history = [];
+  }
+
+  /**
+   * Seed the two rules the statistics log can feed, from its readings
+   * (oldest first): the windowed counters join the history, so
+   * `volume-not-opened` judges its 15 minutes on the first live sample; a
+   * rise of `image-work-dropped` within SEED_WINDOW_MS is listed as earlier
+   * (an event that is over does not raise the verdict; a rise that goes on
+   * shows on the next live samples). Returns whether anything was seeded.
+   */
+  seed(readings: readonly LogReading[], nowMs: number): boolean {
+    const usable = readings.filter((r) => r.at_ms <= nowMs).sort((a, b) => a.at_ms - b.at_ms);
+    if (usable.length === 0) return false;
+    let lastRise: number | undefined;
+    for (let i = 1; i < usable.length; i++) {
+      const c = usable[i].counters[DUE_TO_LOAD];
+      const p = usable[i - 1].counters[DUE_TO_LOAD];
+      if (c !== undefined && p !== undefined && c > p && usable[i].at_ms >= nowMs - SEED_WINDOW_MS) lastRise = usable[i].at_ms;
+    }
+    const rule = this.rules.find((r) => r.id === "image-work-dropped");
+    if (lastRise !== undefined && rule !== undefined && !this.state.has(rule.id)) {
+      this.earlierById.set(rule.id, { id: rule.id, label: rule.label, severity: rule.severity, lastSeen: lastRise, fromLog: true });
+    }
+    const live = this.history[0]?.at_ms ?? Infinity;
+    const older = usable
+      .filter((r) => r.at_ms < live && WINDOWED_COUNTERS.every((n) => r.counters[n] !== undefined))
+      .map((r) => ({ at_ms: r.at_ms, counters: Object.fromEntries(WINDOWED_COUNTERS.map((n) => [n, r.counters[n]])) }));
+    const windowStart = nowMs - VOLUME_WINDOW_MS;
+    let drop = 0;
+    while (drop + 1 < older.length && older[drop + 1].at_ms <= windowStart) drop++;
+    this.history = [...older.slice(drop), ...this.history].slice(-MAX_HISTORY);
+    return lastRise !== undefined || older.length > 0;
   }
 
   /**
@@ -917,6 +1075,7 @@ export class AlertTracker {
         countNoun: st.countNoun,
         countWindow: st.countWindow,
         since: st.since,
+        ...(rule.degraded === true ? { degraded: true } : {}),
       });
     }
     return out;

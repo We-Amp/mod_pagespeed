@@ -2,6 +2,7 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 import { describe, expect, it } from "vitest";
+import { DEFINITIONS } from "$lib/data/terms";
 import {
   DELIVERED_VARIABLES,
   deliveredFamilies,
@@ -43,7 +44,8 @@ describe("deliveredFamilies", () => {
 
   it("gives original, sent, saved and the share per type, for this server's own rewriting", () => {
     const [module] = deliveredFamilies({ ...MODULE, ...OPTIMIZER_CACHE });
-    expect(module).toMatchObject({ key: "module", label: "Optimized by this server", reported: true, anyLarger: false });
+    expect(module).toMatchObject({ key: "module", label: "Saved by the module", reported: true, anyLarger: false });
+    expect(module.definition).toBe(DEFINITIONS.savedByModule);
     expect(module.rows.map((r) => r.label)).toEqual(["CSS", "JavaScript", "Images"]);
     expect(module.rows[0]).toMatchObject({ original: 200_000, sent: 150_000, saved: 50_000, percent: 25, direction: "smaller" });
     expect(module.rows[1]).toMatchObject({ original: 1_000_000, sent: 600_000, saved: 400_000, percent: 40 });
@@ -53,9 +55,9 @@ describe("deliveredFamilies", () => {
     expect(sizesText(module.total)).toBe("4.96 MB → 1.67 MB");
   });
 
-  it("keeps the optimizer cache's responses in a family of their own, never added to the first", () => {
+  it("keeps responses from the optimizer's cache in a family of their own, never added to the first", () => {
     const [module, cache] = deliveredFamilies({ ...MODULE, ...OPTIMIZER_CACHE });
-    expect(cache).toMatchObject({ key: "optimizer-cache", label: "Answered from the optimizer cache", reported: true });
+    expect(cache).toMatchObject({ key: "optimizer-cache", label: "Saved by the optimizer's cache", reported: true });
     expect(cache.total).toMatchObject({ original: 950_000, sent: 340_000, saved: 610_000 });
     // Neither total holds the other's bytes.
     expect(module.total.original + cache.total.original).toBe(6_150_000);
@@ -114,9 +116,9 @@ describe("deliveredFamilies", () => {
     });
   });
 
-  it("a real saving under half a percent reads <1%, and no change reads same size", () => {
+  it("a real saving under 1% reads under 1%, and no change reads same size", () => {
     const tiny = deliveredFamily({ image_served_original_bytes: 100_000, image_served_optimized_bytes: 99_900 }, "module");
-    expect(smallerText(tiny.rows[2])).toBe("<1% smaller");
+    expect(smallerText(tiny.rows[2])).toBe("under 1% smaller");
     const same = deliveredFamily({ image_served_original_bytes: 500, image_served_optimized_bytes: 500 }, "module");
     expect(same.rows[2]).toMatchObject({ saved: 0, direction: "same", counted: true });
     expect(smallerText(same.rows[2])).toBe("same size");
@@ -124,7 +126,7 @@ describe("deliveredFamilies", () => {
 
   it("never reads 100% smaller while bytes were sent", () => {
     const nearly = deliveredFamily({ image_served_original_bytes: 1_000_000, image_served_optimized_bytes: 1_200 }, "module");
-    expect(smallerText(nearly.rows[2])).toBe("more than 99% smaller");
+    expect(smallerText(nearly.rows[2])).toBe("over 99% smaller");
     expect(smallerText(nearly.rows[2])).not.toContain("100%");
     const below = deliveredFamily({ image_served_original_bytes: 1_000_000, image_served_optimized_bytes: 10_000 }, "module");
     expect(smallerText(below.rows[2])).toBe("99% smaller");

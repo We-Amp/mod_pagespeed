@@ -28,7 +28,7 @@ export async function valueAxisFit(chart: Locator): Promise<ValueAxisFit> {
   await expect(container).toHaveAttribute("data-value-labels", /\S/, { timeout: 15_000 });
   return container.evaluate((el: HTMLElement) => {
     const labels = (JSON.parse(el.dataset.valueLabels ?? "[]") as string[]).filter((s) => s !== "");
-    const family = getComputedStyle(el).getPropertyValue("--ps-font-mono").trim() || "monospace";
+    const family = getComputedStyle(el).getPropertyValue("--ps-font-family").trim() || "sans-serif";
     const font = /\d+px/.test(family) ? family : `12px ${family}`;
     const ctx = document.createElement("canvas").getContext("2d")!;
     ctx.font = font;
@@ -36,4 +36,32 @@ export async function valueAxisFit(chart: Locator): Promise<ValueAxisFit> {
     const plotLeft = (el.querySelector(".u-over") as HTMLElement).offsetLeft;
     return { labels, widest, plotLeft };
   });
+}
+
+/** The lowest value of a drawn chart's value axis (its scale minimum). */
+export async function valueAxisMin(chart: Locator): Promise<number> {
+  const container = chart.locator(".ts-chart");
+  await expect(container).toHaveAttribute("data-y-min", /\S/, { timeout: 15_000 });
+  return Number(await container.getAttribute("data-y-min"));
+}
+
+/** How many restart markers a drawn chart shows. */
+export async function restartMarkers(chart: Locator): Promise<number> {
+  const container = chart.locator(".ts-chart");
+  await expect(container).toHaveAttribute("data-markers", /\d/, { timeout: 15_000 });
+  return Number(await container.getAttribute("data-markers"));
+}
+
+/** What a drawn chart shows over its series: the reference line's label, restarts, the newest value's figure. */
+export async function chartDrawing(
+  chart: Locator,
+): Promise<{ reference: string; markers: number; gapAtRestart: boolean; latestDot: string }> {
+  const container = chart.locator(".ts-chart");
+  await expect(container).toHaveAttribute("data-markers", /\d/, { timeout: 15_000 });
+  return container.evaluate((el: HTMLElement) => ({
+    reference: el.dataset.reference ?? "",
+    markers: Number(el.dataset.markers ?? "0"),
+    gapAtRestart: el.dataset.gapAtRestart === "true",
+    latestDot: el.dataset.latestDot ?? "",
+  }));
 }

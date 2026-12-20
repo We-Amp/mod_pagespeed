@@ -3,7 +3,7 @@
 
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import type { Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
 // The committed console bundle: these specs exercise exactly what ships.
 // Rebuild with build.sh before running them.
@@ -164,4 +164,26 @@ export async function mockAdmin(
 
 export async function openConsole(page: Page, admin: Admin, hash = ""): Promise<void> {
   await page.goto(`${ORIGIN}/${admin}/${hash}`);
+}
+
+/**
+ * The clock `firstMs` on (a minute by default), and on until the page has
+ * made its next histograms read. A page reads its histograms inside its
+ * statistics poll, which is set an interval after the last poll's answer,
+ * and the answers are real: a poll still waiting for one when the clock
+ * jumps is set past the jump's end, so the clock is moved on in short steps
+ * until the read is made. Never past it: the next read is a minute later.
+ */
+export async function nextHistogramsRead(page: Page, mock: MockAdmin, firstMs = 60_000): Promise<void> {
+  const reads = mock.calls("histograms") + 1;
+  await page.clock.runFor(firstMs);
+  await expect
+    .poll(
+      async () => {
+        if (mock.calls("histograms") < reads) await page.clock.runFor(5_000);
+        return mock.calls("histograms");
+      },
+      { intervals: [250], timeout: 15_000 },
+    )
+    .toBe(reads);
 }

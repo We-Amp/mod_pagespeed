@@ -3,20 +3,28 @@
 
 import { describe, expect, it } from "vitest";
 import { SERVER_PAGE_LINKS, routes, type NavGroup } from "$lib/routes";
+import { shortcutHelp } from "$lib/shortcuts";
 import { isNavActive, navKeyHint, serverPageHref } from "./nav";
 
 const labels = (group: NavGroup, isGlobal: boolean) =>
   routes.filter((r) => r.group === group && r.hidden !== true && (r.globalOnly !== true || isGlobal)).map((r) => r.label);
 
 describe("the sidebar", () => {
-  it("lists the primary pages by group, plus Support and About", () => {
+  it("lists the primary pages by group, plus Help and diagnostics and About", () => {
     // Logs holds the module's messages too, so it sits with the pages every reader starts from.
-    expect(labels("overview", true)).toEqual(["Overview", "Savings", "URLs", "Logs"]);
-    expect(labels("module", true)).toEqual(["Statistics", "Histograms", "Caches", "Configuration", "Rule packs"]);
+    expect(labels("overview", true)).toEqual(["Overview", "Savings", "Graphs", "URLs", "Cache", "Logs"]);
+    expect(labels("module", true)).toEqual(["Statistics", "Histograms", "Configuration", "Rule packs"]);
     expect(labels("optimizer", true)).toEqual(["Status"]);
     expect(labels("optimizer", false)).toEqual(["Status"]);
-    expect(labels("help", true)).toEqual(["Support", "About"]);
-    expect(labels("overview", false)).toEqual(["Overview", "Savings", "Logs"]);
+    expect(labels("help", true)).toEqual(["Help and diagnostics", "About"]);
+    expect(labels("overview", false)).toEqual(["Overview", "Savings", "Graphs", "Cache", "Logs"]);
+  });
+
+  it("names the cache page Cache, in the sidebar and in the shortcut list", () => {
+    // One cache, three features: never "Caches" as a label.
+    for (const r of routes) expect(r.label, r.path).not.toBe("Caches");
+    for (const h of shortcutHelp(true)) expect(h.description, h.keys).not.toMatch(/\bCaches\b/);
+    expect(shortcutHelp(true).find((h) => h.keys === "g a")?.description).toBe("Go to Cache");
   });
 
   it("every hidden page names a visible parent", () => {
@@ -35,7 +43,7 @@ describe("isNavActive", () => {
     expect(isNavActive(entry("#/overview"), "#/urls/detail", routes, false)).toBe(true);
     expect(isNavActive(entry("#/urls"), "#/urls/detail", routes, false)).toBe(false);
     // A page with one parent keeps it on both consoles.
-    expect(isNavActive(entry("#/statistics"), "#/graphs", routes, false)).toBe(true);
+    expect(isNavActive(entry("#/caches"), "#/html-cache", routes, false)).toBe(true);
   });
 
   it("a per-vhost parent is an entry that console's sidebar shows", () => {
@@ -50,7 +58,7 @@ describe("server-rendered page links", () => {
   it("Rule packs is a native console page after Configuration, no longer a link out", () => {
     expect(SERVER_PAGE_LINKS).toEqual([]);
     const module = routes.filter((r) => r.group === "module" && r.hidden !== true).map((r) => r.label);
-    expect(module).toEqual(["Statistics", "Histograms", "Caches", "Configuration", "Rule packs"]);
+    expect(module).toEqual(["Statistics", "Histograms", "Configuration", "Rule packs"]);
   });
 
   it("no link shadows a route's label, so each sidebar name stays unique", () => {
@@ -93,9 +101,11 @@ describe("isNavActive", () => {
     expect(isNavActive(byPath("#/histograms"), "#/statistics", routes)).toBe(false);
   });
 
-  it("a hidden page marks its parent: Graphs marks Statistics", () => {
-    expect(isNavActive(byPath("#/statistics"), "#/graphs", routes)).toBe(true);
-    expect(isNavActive(byPath("#/histograms"), "#/graphs", routes)).toBe(false);
+  it("a hidden page marks its parent: the HTML cache marks Cache; Graphs marks itself", () => {
+    expect(isNavActive(byPath("#/caches"), "#/html-cache", routes)).toBe(true);
+    expect(isNavActive(byPath("#/optimizer"), "#/html-cache", routes)).toBe(false);
+    expect(isNavActive(byPath("#/statistics"), "#/graphs", routes)).toBe(false);
+    expect(isNavActive(byPath("#/graphs"), "#/graphs", routes)).toBe(true);
   });
 
   it("an unknown path marks nothing", () => {

@@ -65,7 +65,7 @@ struct DaemonEndpoint {
   uint32_t required_params;   // subset of allowed_params, must be present
   int max_in_flight;          // concurrent upstream reads admitted
   bool whole_server_only;     // 403 on a per-virtual-host console
-  bool not_found_is_answer;   // upstream 404 -> 404 "not_in_index"
+  bool not_found_is_answer;   // upstream 404 -> 404 "no_record_returned"
   bool serves_content;        // response bytes pass the content-type gate
   bool distinct_too_large;    // over-cap read -> 502 "response_too_large"
                               // (other JSON leaves: "daemon_unreachable")
@@ -395,12 +395,16 @@ class DaemonProxyFetch : public StringAsyncFetch {
     } else if (status == HttpStatus::kNotFound) {
       if (endpoint.not_found_is_answer) {
         // Every supported optimizer serves this route, so its 404 is
-        // the per-URL answer: the entry is not in the index.  The
-        // module writes its own reason code and drops the daemon's
-        // body -- the console never decides a state from text an
-        // untrusted socket peer controls.
+        // the per-URL answer: the optimizer returned no record for the
+        // URL.  That is all it shows.  The optimizer answers 404 for any
+        // failed lookup, and its cache can answer "not found" for a key
+        // another process is writing at that moment, so the answer does
+        // not say the URL was never stored.  The module writes its own
+        // reason code and drops the daemon's body -- the console never
+        // decides a state from text an untrusted socket peer controls.
         set_client_status(HttpStatus::kNotFound);
-        client_fetch_->Write("{\"error\":\"not_in_index\"}", message_handler_);
+        client_fetch_->Write("{\"error\":\"no_record_returned\"}",
+                             message_handler_);
       } else {
         // The endpoint table only names paths this module knows about;
         // on the other endpoints a 404 upstream means the running

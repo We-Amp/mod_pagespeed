@@ -239,10 +239,9 @@ const char kDefaultPolicyStamp[] = "5a17c0de00000001";
 // on a 1.15 library, the one every server needs to serve from the cache; a
 // row about an earlier library states its minor.
 bool NamesServeCachedHtmlSettings(const Json::Value& config) {
-  for (const char* key :
-       {"serve_scope", "max_age_s", "credentialed", "ignore_cookies",
-        "ignore_cookie", "policy_stamp", "grace_s",
-        "markdown_grace_when_serving"}) {
+  for (const char* key : {"serve_scope", "max_age_s", "credentialed",
+                          "ignore_cookies", "ignore_cookie", "policy_stamp",
+                          "grace_s", "markdown_grace_when_serving"}) {
     if (config.isMember(key)) return true;
   }
   return config.get("mode", "").asString() == "serve-cached-html";
@@ -1168,8 +1167,8 @@ class ConformanceAbi : public InjectedVerdictDaemonAbi {
                 /*ex=*/true);
     if (stub_ != nullptr) {
       return stub_->HtmlStoredFactsFromReadsCoded(original, markdown, withheld,
-                                                  sidecar_present, block,
-                                                  coded, coding, out);
+                                                  sidecar_present, block, coded,
+                                                  coding, out);
     }
     if (!HasHtmlServe16Set()) return -1;
     return FactsFromVolume(original, markdown, withheld, sidecar_present, block,
@@ -2288,7 +2287,9 @@ class EngineRowRunner : public DaemonHtmlEngine::TestHooks {
         source_.purge_set()->UpdateGlobalInvalidationTimestampMs(at);
         engine_->OnAdminPurge(
             StrCat("https://", kDefaultHost, "/*"), true, at,
-            [this](bool ok, const GoogleString&) { admin_ok_ = ok; });
+            [this](DaemonHtmlPurgeOutcome outcome, const GoogleString&) {
+              admin_ok_ = outcome != DaemonHtmlPurgeOutcome::kFailed;
+            });
       } else if (source == "flush_file") {
         source_.SetFlush(at);
       } else {  // other_process: its epoch file write, not yet seen here.
@@ -2626,7 +2627,9 @@ class EngineRowRunner : public DaemonHtmlEngine::TestHooks {
       }
       engine_->OnAdminPurge(
           url, global, Now(),
-          [this](bool ok, const GoogleString&) { admin_ok_ = ok; });
+          [this](DaemonHtmlPurgeOutcome outcome, const GoogleString&) {
+            admin_ok_ = outcome != DaemonHtmlPurgeOutcome::kFailed;
+          });
     } else {
       ADD_FAILURE() << kRunnerError << "unknown step kind " << kind;
     }
@@ -3311,8 +3314,8 @@ class RunnerShape {
     Keys("config", e["config"],
          {"mode", "agent_optimize", "max_bytes", "host_names", "budget_bytes",
           "sites", "serve_scope", "max_age_s", "credentialed", "ignore_cookies",
-          "ignore_cookie", "policy_stamp", "planted_forbidden_line",
-          "grace_s", "markdown_grace_when_serving"});
+          "ignore_cookie", "policy_stamp", "planted_forbidden_line", "grace_s",
+          "markdown_grace_when_serving"});
     Value("config planted_forbidden_line",
           e["config"]["planted_forbidden_line"], {"present", "absent"});
     Value("config mode", e["config"]["mode"],
@@ -3844,7 +3847,7 @@ TEST(DaemonHtmlEngineRowsMeta, EveryEngineRowIsRegistered) {
   EXPECT_EQ(engine_rows, kRegisteredRows);
   // Pinned, so a row cannot leave the run unnoticed: marking a row pending,
   // or adding one, changes these in the same change.
-  EXPECT_EQ(560, kRegisteredRows);
+  EXPECT_EQ(559, kRegisteredRows);
   EXPECT_EQ(0, pending_rows);
   std::printf("engine rows: %d registered, %d pending\n", kRegisteredRows,
               pending_rows);
@@ -3858,10 +3861,10 @@ TEST(DaemonHtmlEngineRowsMeta, EveryEngineRowIsRegistered) {
 // volume apply here; the same rows also run on the fake.
 const std::map<GoogleString, StubSetup>& StubRows() {
   static const auto* rows = new std::map<GoogleString, StubSetup>{
-      {"degrade-library-minor-12",
-       {"libdaemon_stub_html_serve.so", {{"PS_STUB_MINOR", "12"}}}},
+      // A library without the HTML serve set: it exports the purge-time
+      // calls, which the floor binds, and none of the rest of the set.
       {"degrade-symbol-missing",
-       {"libdaemon_stub_html_serve_partial.so", {{"PS_STUB_MINOR", "15"}}}},
+       {"libdaemon_stub_html_policy.so", {{"PS_STUB_MINOR", "15"}}}},
       {"degrade-worker-mode-full",
        {"libdaemon_stub_html_serve_15.so",
         {{"PS_STUB_MINOR", "15"}, {"PS_STUB_HTML_MODE", "3"}}}},

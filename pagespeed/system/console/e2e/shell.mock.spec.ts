@@ -61,13 +61,13 @@ test.describe("Console shell", () => {
     await openConsole(page, "pagespeed_admin");
     const nav = page.getByRole("navigation", { name: "Console pages" });
     // Logs holds the module's messages too: it is not filed under the optimizer.
-    await expect(nav.getByRole("list").first().getByRole("link")).toHaveText(["Overview", "Savings", "Logs"]);
+    await expect(nav.getByRole("list").first().getByRole("link")).toHaveText(["Overview", "Savings", "Graphs", "Cache", "Logs"]);
     await expect(nav.getByRole("list", { name: "Module" }).getByRole("link")).toHaveText([
-      "Statistics", "Histograms", "Caches", "Configuration", "Rule packs",
+      "Statistics", "Histograms", "Configuration", "Rule packs",
     ]);
     await expect(nav.getByRole("list", { name: "Optimizer" }).getByRole("link")).toHaveText(["Status"]);
-    await expect(nav.getByRole("list", { name: "Help" }).getByRole("link")).toHaveText(["Support", "About"]);
-    await expect(page.locator(".nav-item")).toHaveCount(11);
+    await expect(nav.getByRole("list", { name: "Help" }).getByRole("link")).toHaveText(["Help and diagnostics", "About"]);
+    await expect(page.locator(".nav-item")).toHaveCount(12);
   });
 
   test("the whole-server console's navigation gains the URLs page", async ({ page }) => {
@@ -77,9 +77,9 @@ test.describe("Console shell", () => {
     });
     await openConsole(page, "pagespeed_global_admin");
     const nav = page.getByRole("navigation", { name: "Console pages" });
-    await expect(nav.getByRole("list").first().getByRole("link")).toHaveText(["Overview", "Savings", "URLs", "Logs"]);
+    await expect(nav.getByRole("list").first().getByRole("link")).toHaveText(["Overview", "Savings", "Graphs", "URLs", "Cache", "Logs"]);
     await expect(nav.getByRole("list", { name: "Optimizer" }).getByRole("link")).toHaveText(["Status"]);
-    await expect(page.locator(".nav-item")).toHaveCount(12);
+    await expect(page.locator(".nav-item")).toHaveCount(13);
   });
 
   test("Rule packs is a native console page, not a link to the server-rendered page", async ({ page }) => {
@@ -174,24 +174,31 @@ test.describe("Console shell", () => {
     await expect(hintOf("Statistics")).toHaveText("g s");
     await expect(hintOf("Status")).toHaveText("g d");
     await expect(hintOf("Rule packs")).toHaveText("g p");
-    await expect(hintOf("Support")).toHaveCount(0);
+    await expect(hintOf("Help and diagnostics")).toHaveCount(0);
     // aria-keyshortcuts cannot express a two-key sequence ("g s" would
     // announce two single keys): the dialog is where the keys are explained.
     await expect(page.locator(".nav-item[aria-keyshortcuts]")).toHaveCount(0);
   });
 
-  test("Graphs is a view of Statistics: the sidebar marks Statistics, and the views switch", async ({ page }) => {
+  test("Graphs has its own sidebar entry; the HTML cache has none and marks Cache", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/graphs");
     await expect(page.getByRole("heading", { level: 1, name: "Graphs" })).toBeVisible();
-    await expect(page.getByRole("link", { name: "Statistics", exact: true })).toHaveAttribute("aria-current", "page");
+    await expect(page.getByTestId("nav-graphs")).toHaveAttribute("aria-current", "page");
     await expect(page.locator('.nav-item[aria-current="page"]')).toHaveCount(1);
+    await expect(page.getByTestId("nav-html-cache")).toHaveCount(0);
+    // The views still switch, as a cross-link between the two pages.
     const views = page.getByRole("navigation", { name: "Statistics views" });
-    await views.getByRole("link", { name: "Table" }).click();
+    await views.getByRole("link", { name: "Counters" }).click();
     await expect(page).toHaveURL(/#\/statistics$/);
     await expect(page.getByRole("heading", { level: 1, name: "Statistics" })).toBeVisible();
     await views.getByRole("link", { name: "Graphs" }).click();
     await expect(page).toHaveURL(/#\/graphs$/);
+    await page.evaluate(() => {
+      location.hash = "#/html-cache";
+    });
+    await expect(page.getByTestId("nav-cache")).toHaveAttribute("aria-current", "page");
+    await expect(page.locator('.nav-item[aria-current="page"]')).toHaveCount(1);
   });
 
   test("phone: the drawer lists the same pages, without the shortcut hints", async ({ page }) => {
@@ -199,7 +206,7 @@ test.describe("Console shell", () => {
     await mockAdmin(page, "pagespeed_global_admin", { ...F.allReplies(), config: F.CONFIG_GLOBAL });
     await openConsole(page, "pagespeed_global_admin", "#/overview");
     await page.getByRole("button", { name: "Toggle menu" }).click();
-    await expect(page.locator(".nav-item")).toHaveCount(12);
+    await expect(page.locator(".nav-item")).toHaveCount(13);
     await expect(page.locator(".nav-key").first()).toBeHidden();
   });
 
@@ -259,7 +266,7 @@ test.describe("Console shell", () => {
     await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/statistics");
     await ready(page);
-    const search = page.getByPlaceholder("Search name or description...");
+    const search = page.getByPlaceholder("Search counters");
     await tabTo(page, search);
     await expectVisibleFocus(search);
     // Statistics renders one table per family, so the "Name" sort button
@@ -273,15 +280,15 @@ test.describe("Console shell", () => {
     await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), cache: F.CACHE_STRUCTURE_PURGE_ON });
     await openConsole(page, "pagespeed_admin", "#/caches");
     await ready(page);
-    const structureTab = page.getByRole("tab", { name: "Cache structure" });
+    const structureTab = page.getByRole("tab", { name: "Summary" });
     await tabTo(page, structureTab);
     await expectVisibleFocus(structureTab);
   });
 
-  test("focus is visible on the connection banner's Retry now button", async ({ page }) => {
+  test("focus is visible on the connection banner's Try again button", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), config: NETWORK_ERROR, stats_json: NETWORK_ERROR });
     await openConsole(page, "pagespeed_admin", "#/statistics");
-    const retry = page.getByRole("button", { name: "Retry now" });
+    const retry = page.getByTestId("connection-banner").getByRole("button", { name: "Try again" });
     await expect(retry).toBeVisible();
     await tabTo(page, retry);
     await expectVisibleFocus(retry);
@@ -324,7 +331,7 @@ test.describe("Console shell", () => {
     // path; a later request succeeding (the refresh button) restores the
     // connection and the shell tries /config again.
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
-    await expect(page.locator(".page-subtitle")).toContainText("www.example.test:80");
+    await expect(page.getByTestId("statistics-scope")).toContainText("www.example.test:80");
   });
 
   for (const hash of ROUTES) {

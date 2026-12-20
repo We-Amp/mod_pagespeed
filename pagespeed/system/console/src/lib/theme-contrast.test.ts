@@ -8,7 +8,8 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { SERIES_TOKENS } from "./utils/chart-style";
+import { SERIES_DASHES, SERIES_TOKENS } from "./utils/chart-style";
+import { SPLIT_PART } from "./utils/savings";
 import { colorDistance, contrastRatio, themeTokens, type Vision } from "./utils/contrast";
 
 const LIB = fileURLToPath(new URL(".", import.meta.url));
@@ -46,7 +47,7 @@ const TOPBAR_PAIRS: ReadonlyArray<readonly [fg: string, bg: string]> = [
   ["--ps-topbar-fg", "--ps-topbar-bg"],
   ["--ps-topbar-fg-muted", "--ps-topbar-bg"],
 ];
-// One level palette shared by the module's messages and the optimizer's log.
+// One level palette shared by the module's messages and the optimizer log.
 // Every pairing is an existing token pair; this pins it in both schemes.
 const LEVEL_BADGE_PAIRS: ReadonlyArray<readonly [fg: string, bg: string]> = [
   ["--ps-text-inverse", "--ps-error"],
@@ -108,6 +109,21 @@ const DARK_PLANES: ReadonlyArray<readonly [name: string, a: string, b: string, f
 ];
 
 const CHART_SERIES = ["--ps-chart-1", "--ps-chart-2", "--ps-chart-3", "--ps-chart-4"];
+// The two planes a chart is drawn on: the card and the page.
+const PLANES = ["--ps-surface", "--ps-bg"];
+// The floor of a relief fill (see the chart palette's relief rule).
+const RELIEF_FLOOR = 2;
+
+/** The hue of a #rrggbb colour, in degrees. */
+function hue(hex: string): number {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  if (max === min) return 0;
+  const d = max - min;
+  const h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return (h * 60 + 360) % 360;
+}
 const VISIONS: readonly Vision[] = ["normal", "deuteranope", "protanope"];
 // Two thin lines closer than this read as one colour.
 const SERIES_APART = 20;
@@ -166,6 +182,21 @@ describe("theme tokens", () => {
         expect(contrastRatio(t["--ps-text-inverse"], t[bg]), `inverse on ${bg}`).toBeGreaterThanOrEqual(AA);
       }
     });
+    it(`${scheme}: the severity rules are one set, each visible on every surface`, () => {
+      expect(t["--ps-severity-error"]).toBe(t["--ps-error"]);
+      expect(t["--ps-severity-info"]).toBe(t["--ps-text-secondary"]);
+      // Warning: the text colour in light (darker than the fill, 5.7:1), the fill in dark.
+      expect(t["--ps-severity-warning"]).toBe(scheme === "light" ? t["--ps-warning-text"] : t["--ps-warning"]);
+      for (const level of ["--ps-severity-info", "--ps-severity-warning", "--ps-severity-error"]) {
+        for (const bg of SURFACES) {
+          expect(contrastRatio(t[level], t[bg]), `${level} on ${bg}`).toBeGreaterThanOrEqual(3);
+        }
+      }
+      if (scheme === "light") {
+        expect(contrastRatio(t["--ps-severity-warning"], t["--ps-bg"])).toBeGreaterThanOrEqual(5.7);
+      }
+      expect(css).toMatch(/--ps-severity-rule-width:\s*3px;/);
+    });
     it(`${scheme}: text on a fixed-background badge passes AA`, () => {
       for (const [fg, bg] of FIXED_BADGES) {
         expect(contrastRatio(t[fg], t[bg]), `${fg} on ${bg}`).toBeGreaterThanOrEqual(AA);
@@ -195,6 +226,11 @@ describe("theme tokens", () => {
     it(`${scheme}: the shared level badges pass AA in both schemes`, () => {
       for (const [fg, bg] of LEVEL_BADGE_PAIRS) {
         expect(contrastRatio(t[fg], t[bg]), `${fg} on ${bg}`).toBeGreaterThanOrEqual(AA);
+      }
+    });
+    it(`${scheme}: a control's edge is visible (3:1) on the page and card planes and on its own fill`, () => {
+      for (const bg of SURFACES) {
+        expect(contrastRatio(t["--ps-border-control"], t[bg]), `--ps-border-control on ${bg}`).toBeGreaterThanOrEqual(3);
       }
     });
     it(`${scheme}: text passes AA on a hovered row or control`, () => {
@@ -287,13 +323,37 @@ describe("chart palette", () => {
         }
       }
     });
-    it(`${scheme}: every pair of series stays apart, also for red-green colour-blind readers`, () => {
+    // Slots 1 to 3 are the parts that can touch (a segmented bar): every
+    // pair stays apart. Slot 4 is only ever a fourth line, which has its own
+    // dash pattern, so it is checked against its neighbour in the order.
+    it(`${scheme}: every pair of the first three series stays apart, also for red-green colour-blind readers`, () => {
+      const touching = CHART_SERIES.slice(0, 3);
       for (const vision of VISIONS) {
-        for (const [i, a] of CHART_SERIES.entries()) {
-          for (const b of CHART_SERIES.slice(i + 1)) {
+        for (const [i, a] of touching.entries()) {
+          for (const b of touching.slice(i + 1)) {
             expect(colorDistance(t[a], t[b], vision), `${a} and ${b}, ${vision}`).toBeGreaterThanOrEqual(SERIES_APART);
           }
         }
+      }
+    });
+    it(`${scheme}: neighbouring series stay apart, also for red-green colour-blind readers`, () => {
+      for (const vision of VISIONS) {
+        for (let i = 1; i < CHART_SERIES.length; i++) {
+          const [a, b] = [CHART_SERIES[i - 1], CHART_SERIES[i]];
+          expect(colorDistance(t[a], t[b], vision), `${a} and ${b}, ${vision}`).toBeGreaterThanOrEqual(SERIES_APART);
+        }
+      }
+    });
+    // Slot 4 is apart from slot 1 for normal vision, not for red-green colour-blind readers:
+    // a fourth line is told from the first by its dash pattern.
+    it(`${scheme}: the fourth series stays apart from the first for normal vision, and its dash differs`, () => {
+      expect(colorDistance(t["--ps-chart-1"], t["--ps-chart-4"], "normal")).toBeGreaterThanOrEqual(SERIES_APART);
+      expect(SERIES_DASHES[3]).not.toEqual(SERIES_DASHES[0]);
+      expect(SERIES_DASHES[3].length).toBeGreaterThan(0);
+    });
+    it(`${scheme}: the first series stays apart from the compression green`, () => {
+      for (const vision of VISIONS) {
+        expect(colorDistance(t["--ps-chart-1"], t["--ps-split-encoded"], vision), vision).toBeGreaterThanOrEqual(SERIES_APART);
       }
     });
     it(`${scheme}: no series can be taken for a status colour`, () => {
@@ -309,7 +369,57 @@ describe("chart palette", () => {
         expect(grid, series).toBeLessThan(contrastRatio(t[series], t["--ps-surface"]));
       }
     });
+    it(`${scheme}: the neutral and the reference line pass 3:1 on the card and the page`, () => {
+      for (const token of ["--ps-chart-neutral", "--ps-chart-ref"]) {
+        expect(t[token], token).toMatch(/^#[0-9a-f]{6}$/i);
+        for (const bg of PLANES) {
+          expect(contrastRatio(t[token], t[bg]), `${token} on ${bg}`).toBeGreaterThanOrEqual(3);
+        }
+      }
+    });
+    // Relief rule: the second neutral and the two light band steps sit below
+    // 3:1 on purpose (the least important part of a whole; a lighter step of
+    // a series). They are legal only as fills with a 2 px surface gap, a
+    // legend or row label, and a table beside the chart, and never as the
+    // only mark in a chart. They are pinned at their own floor.
+    it(`${scheme}: the relief fills stay at their own floor (2:1) on the card and the page`, () => {
+      const relief: [string, string][] = [
+        ["--ps-chart-neutral-2", t["--ps-chart-neutral-2"]],
+        ["10-100 ms band", mix(t["--ps-chart-1"], 42, t["--ps-surface"])],
+        ["100 ms to 1 s band", mix(t["--ps-chart-2"], 48, t["--ps-surface"])],
+      ];
+      for (const [name, fill] of relief) {
+        for (const bg of PLANES) {
+          expect(contrastRatio(fill, t[bg]), `${name} on ${bg}`).toBeGreaterThanOrEqual(RELIEF_FLOOR);
+        }
+      }
+    });
+    it(`${scheme}: the four speed bands are four steps, fast to slow, apart from their neighbours`, () => {
+      const bands = [
+        t["--ps-chart-1"],
+        mix(t["--ps-chart-1"], 42, t["--ps-surface"]),
+        mix(t["--ps-chart-2"], 48, t["--ps-surface"]),
+        t["--ps-chart-2"],
+      ];
+      for (let i = 1; i < bands.length; i++) {
+        expect(bands[i], `band ${i}`).not.toBe(bands[i - 1]);
+      }
+      // The two middle steps are close in lightness: the 100 ms limit is
+      // carried by the change of hue, the gap and the row label, so their
+      // distance is checked for normal vision only.
+      expect(colorDistance(bands[1], bands[2]), "10-100 ms and 100 ms to 1 s").toBeGreaterThanOrEqual(SERIES_APART);
+      for (const vision of VISIONS) {
+        expect(colorDistance(bands[0], bands[1], vision), `fast steps, ${vision}`).toBeGreaterThanOrEqual(SERIES_APART);
+        expect(colorDistance(bands[2], bands[3], vision), `slow steps, ${vision}`).toBeGreaterThanOrEqual(SERIES_APART);
+      }
+    });
   }
+  it("keeps one hue order in both schemes: a series is the same colour, lighter or darker", () => {
+    for (const series of CHART_SERIES) {
+      const delta = Math.abs(hue(tokens.light[series]) - hue(tokens.dark[series]));
+      expect(Math.min(delta, 360 - delta), series).toBeLessThanOrEqual(30);
+    }
+  });
 });
 
 describe("type roles", () => {
@@ -389,7 +499,7 @@ describe("level badges", () => {
     expect(css).toMatch(/\.level-badge-info,\s*\.level-badge-debug/);
   });
   it("no page ships its own level colours", () => {
-    // Logs shows the module's messages and the optimizer's log alike.
+    // Logs shows the module's messages and the optimizer log alike.
     for (const page of ["Logs"]) {
       const src = readFileSync(join(SRC, "pages", `${page}.svelte`), "utf8");
       expect(src, page).toContain("level-badge");
@@ -517,22 +627,22 @@ describe("forced colours", () => {
   });
 });
 
-// The savings split's stacked bar: each share is a .bar-fill whose colour
-// must stand out from the bar's track (which also shows as the gap between
-// two shares) and from the card behind it, the muted per-host card
-// included. Two shares are told apart by that gap, not by their hues: the
-// fills are close in lightness, and a forced palette paints them alike.
+// The savings split's stacked bar: each share is a .bar-fill with the part
+// class of its share (SPLIT_PART), the same class its legend swatch takes.
+// Each fill must stand out from the bar's track (which also shows as the gap
+// between two shares) and from the card behind it, the muted per-host card
+// included. Under forced colours each part has its own pattern.
 describe("savings split bar", () => {
   const savings = readFileSync(join(SRC, "pages/Savings.svelte"), "utf8");
-  const background = (selector: string): string => {
-    const block = new RegExp(`\\${selector}\\s*\\{([^}]*)\\}`).exec(savings);
+  const background = (source: string, selector: string): string => {
+    const block = new RegExp(`(?<![\\w-])\\${selector}\\s*\\{([^}]*)\\}`).exec(source);
     const token = block && /background:\s*var\((--ps-[\w-]+)\)/.exec(block[1]);
     expect(token, `${selector} background token`).not.toBeNull();
     return (token as RegExpExecArray)[1];
   };
-  const order = [".split-already-optimal", ".split-optimized-served", ".split-served-encoded"];
-  const fills = order.map(background);
-  const track = background(".split-bar");
+  const order = Object.values(SPLIT_PART).map((part) => `.${part}`);
+  const fills = order.map((selector) => background(css, selector));
+  const track = background(savings, ".split-bar");
   for (const scheme of ["light", "dark"] as const) {
     const t = tokens[scheme];
     it(`${scheme}: every share passes 4.5:1 on the track and the card`, () => {
@@ -550,11 +660,27 @@ describe("savings split bar", () => {
   it("separates two shares with a gap in the track colour", () => {
     expect(savings).toMatch(/\.split-bar\s*\{[^}]*\bgap:\s*[1-9]/);
   });
-  it("draws every share as a .bar-fill, the mark the forced-colours rules keep painted", () => {
-    expect(savings).toMatch(/class="bar-fill split-\{seg\.key\}"/);
-    expect(readFileSync(join(SRC, "lib/theme.css"), "utf8")).toMatch(
-      /@media \(forced-colors: active\)[\s\S]*\.bar-fill[^{]*\{[^}]*forced-color-adjust:\s*none/,
-    );
+  it("draws every share and its swatch with the share's part class", () => {
+    expect(savings).toMatch(/class="bar-fill \{SPLIT_PART\[seg\.key\]\}"/);
+    expect(savings.match(/class="split-swatch \{SPLIT_PART\[s\.segments\[\d\]\.key\]\}"/g)).toHaveLength(3);
+  });
+  it("gives each part its own pattern under forced colours, outranking the plain mark rule", () => {
+    const forced = /@media \(forced-colors: active\) \{([\s\S]*)\}\s*$/.exec(css)?.[1] ?? "";
+    expect(forced).toMatch(/\.bar-fill[^{]*\{[^}]*forced-color-adjust:\s*none/);
+    const ruleFor = (part: string) => {
+      const rule = new RegExp(`span\\.${part}\\b[^{]*\\{([^}]*)\\}`).exec(forced);
+      expect(rule, part).not.toBeNull();
+      return (rule as RegExpExecArray)[1].replace(/\s+/g, " ");
+    };
+    const patterns = Object.values(SPLIT_PART).map((part) => /background:([^;]*)/.exec(ruleFor(part))?.[1].trim());
+    expect(new Set(patterns).size).toBe(patterns.length);
+    // The four bands and the four parts have four different patterns.
+    const parts = ["part-1", "part-2", "part-3", "part-4"].map((part) => /background:([^;]*)/.exec(ruleFor(part))?.[1].trim());
+    expect(new Set(parts).size).toBe(4);
+    const bands = ["band-fast", "band-ok", "band-slow", "band-vslow"].map((band) => /background:([^;]*)/.exec(ruleFor(band))?.[1].trim());
+    expect(new Set(bands).size).toBe(4);
+    // The bands take the parts' patterns in the same order.
+    expect(bands).toEqual(parts);
   });
 });
 

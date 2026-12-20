@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2024-2026 We-Amp B.V.
 
-// Logs: the module's messages and the optimizer's log on one timeline,
+// Logs: the module's messages and the optimizer log on one timeline,
 // every state mocked end to end. Data states run on the whole-server
 // console unless a case says otherwise; on the per-vhost console the
 // optimizer's leaf answers 403 (allReplies()). Live-ring cases use
@@ -11,6 +11,7 @@
 // oldest to newest, follow the tail, jump to newest, inline markers, 3 s
 // poll. Self-contained (support/mock-admin.ts); run after build.sh.
 
+import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import { EMPTY_MESSAGE_TEXT } from "../src/lib/utils/message-groups";
 import * as F from "./support/fixtures";
@@ -55,6 +56,31 @@ test.describe("the timeline", () => {
     await page.getByRole("radio", { name: "Module" }).click();
     await expect(page).toHaveURL(/#\/logs\?level=debug&source=module$/);
     await expect(rows).toHaveCount(3);
+  });
+
+  test("Download shown entries saves the entries the filters show, redacted, as a text file", async ({ page }) => {
+    await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.LOGS_LEVELS, F.MESSAGES));
+    await openConsole(page, "pagespeed_global_admin", "#/logs?level=debug");
+    await ready(page);
+    await page.getByTestId("logs-search").fill("a.css");
+    const [download] = await Promise.all([page.waitForEvent("download"), page.getByTestId("logs-download").click()]);
+    expect(download.suggestedFilename()).toMatch(/^log-entries-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\dZ\.txt$/);
+    const text = readFileSync(await download.path(), "utf8");
+    expect(text).toMatch(/^Log entries shown in the console \(\d+\)\n/);
+    expect(text).toContain("https://www.example.test/a.css");
+    expect(text).not.toContain("parsed 42 directives");
+    await expect(page.getByTestId("logs-download-status")).toHaveText("Downloaded");
+  });
+
+  test("a browser that cannot save a file is told so, not that the entries were downloaded", async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(URL, "createObjectURL", { value: undefined, configurable: true });
+    });
+    await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.LOGS_LEVELS, F.MESSAGES));
+    await openConsole(page, "pagespeed_global_admin", "#/logs?level=debug");
+    await ready(page);
+    await page.getByTestId("logs-download").click();
+    await expect(page.getByTestId("logs-download-status")).toHaveText("Not downloaded: this browser cannot save the file");
   });
 
   test("one poll reads both logs, each from its own cursor", async ({ page }) => {
@@ -259,27 +285,27 @@ test.describe("links and inert text", () => {
   });
 });
 
-test.describe("the optimizer's log as a source", () => {
-  test("per-vhost console: the module's messages, and the whole-server console for the optimizer's log", async ({ page }) => {
+test.describe("the optimizer log as a source", () => {
+  test("per-vhost console: the module's messages, and the whole-server console for the optimizer log", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), message_history: F.MESSAGES });
     await openConsole(page, "pagespeed_admin", "#/logs?level=error");
     await ready(page);
     await expect(page.getByTestId("logs-per-vhost")).toBeVisible();
-    // The subtitle follows the scope: it does not promise the optimizer's log the note below says is elsewhere.
+    // The subtitle follows the scope: it does not promise the optimizer log the note below says is elsewhere.
     await expect(page.getByTestId("logs-scope-note")).toHaveText(
-      "The module's messages (every virtual host of this server), newest first.",
+      "The module log, which covers the whole server, newest first.",
     );
-    await expect(page.getByRole("link", { name: "whole-server console" })).toHaveAttribute(
+    await expect(page.getByRole("link", { name: "whole-server console", exact: true })).toHaveAttribute(
       "href",
       "/pagespeed_global_admin/#/logs?level=error",
     );
     await expect(page.getByTestId("logs-source-filter")).toHaveCount(0);
     await expect(page.getByText("Fetch of https://www.example.test/a.css failed")).toBeVisible();
-    await expect(page.locator(".nav-item")).toHaveCount(11);
+    await expect(page.locator(".nav-item")).toHaveCount(12);
     await expect(page.getByRole("link", { name: "Logs", exact: true })).toBeVisible();
   });
 
-  test("a per-vhost console stops asking the optimizer's log after its one whole_server_console_only answer", async ({ page }) => {
+  test("a per-vhost console stops asking the optimizer log after its one whole_server_console_only answer", async ({ page }) => {
     const mock = await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), message_history: F.MESSAGES });
     await openConsole(page, "pagespeed_admin", "#/logs");
     await ready(page);
@@ -289,7 +315,7 @@ test.describe("the optimizer's log as a source", () => {
     expect(mock.calls("message_history")).toBeGreaterThanOrEqual(2);
   });
 
-  test("a console that already knows it is per-vhost never asks the optimizer's log", async ({ page }) => {
+  test("a console that already knows it is per-vhost never asks the optimizer log", async ({ page }) => {
     const mock = await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/overview");
     await expect.poll(() => mock.calls("config")).toBeGreaterThan(0);
@@ -324,7 +350,7 @@ test.describe("the optimizer's log as a source", () => {
     await openConsole(page, "pagespeed_global_admin", "#/logs");
     await ready(page);
     await expect(page.getByTestId("logs-scope-note")).toHaveText(
-      "The module's messages (every virtual host of this server) and the optimizer's own recent log, newest first.",
+      "The module log and the optimizer log, newest first.",
     );
   });
 
@@ -334,7 +360,7 @@ test.describe("the optimizer's log as a source", () => {
     await ready(page);
     const note = page.getByTestId("logs-unreachable");
     await expect(note).toHaveText(
-      "The optimizer's log is not shown. The optimizer did not answer this refresh; the next refresh tries again.",
+      "The optimizer log is not shown. The optimizer did not answer this refresh; the next refresh tries again.",
     );
     await expect(note).not.toContainText(/unreachable/i);
   });
@@ -344,7 +370,7 @@ test.describe("the optimizer's log as a source", () => {
     await openConsole(page, "pagespeed_global_admin", "#/logs?level=info");
     await ready(page);
     await expect(page.getByTestId("logs-unreachable")).toHaveText(
-      "The optimizer's log is not shown. The optimizer is configured but not answering. Its data appears here once it answers.",
+      "The optimizer log is not shown. The optimizer is configured but not answering. Its data appears here once it answers.",
     );
     await expect(page.getByText("CycloneCache enabled", { exact: false })).toBeVisible();
   });
@@ -422,7 +448,7 @@ test.describe("the optimizer's log as a source", () => {
     await page.waitForTimeout(150);
     await expect(page.getByText("stream entry 0", { exact: true })).toBeVisible();
     await expect(page.locator("main [role='alert']")).toHaveCount(0);
-    await expect(page.getByText("Last refresh failed")).toHaveCount(0);
+    await expect(page.getByTestId("refresh-notice")).toHaveCount(0);
   });
 
   test("the overview's optimizer-errors alert links to the optimizer's error entries", async ({ page }) => {
@@ -440,8 +466,12 @@ test.describe("the optimizer's log as a source", () => {
 });
 
 test.describe("the raw optimizer stream (source=optimizer, group=0)", () => {
-  test("reads only the optimizer's log, lists it oldest to newest, and polls every 3 s", async ({ page }) => {
-    const mock = await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.logsStream(), F.MESSAGES));
+  test("reads only the optimizer log, lists it oldest to newest, and polls every 3 s", async ({ page }) => {
+    const logReads: string[] = [];
+    page.on("request", (r) => {
+      if (r.url().includes("/message_history") && !r.url().includes("grouped=1")) logReads.push(r.url());
+    });
+    await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.logsStream(), F.MESSAGES));
     await openConsole(page, "pagespeed_global_admin", RAW);
     await ready(page);
     const rows = page.getByTestId("log-group");
@@ -451,7 +481,8 @@ test.describe("the raw optimizer stream (source=optimizer, group=0)", () => {
     // The next poll appends at the bottom.
     await expect(rows.last()).toContainText("stream entry 3", { timeout: 6000 });
     await expect(rows.first()).toContainText("stream entry 0");
-    expect(mock.calls("message_history")).toBe(0);
+    // The findings' grouped read is the console's, not this page's.
+    expect(logReads).toEqual([]);
     await expect(page.getByTestId("logs-timeline")).toHaveAttribute("role", "log");
   });
 
@@ -534,7 +565,9 @@ test.describe("the view controls change the view in place", () => {
   /** Marks the mounted page, so a later check can tell whether it was mounted afresh. */
   const markPage = (page: Page) => page.evaluate(() => document.querySelector("main h1")!.setAttribute("data-mark", "1"));
   const pageMark = (page: Page) => page.locator("main h1[data-mark='1']");
-  const fromStart = (requests: string[]) => requests.filter((url) => !new URL(url).searchParams.has("since")).length;
+  // The console's findings read the grouped log on every page; this page's own reads are the others.
+  const fromStart = (requests: string[]) =>
+    requests.filter((url) => !new URL(url).searchParams.has("since") && !new URL(url).searchParams.has("grouped")).length;
   const moduleReads = (page: Page) => {
     const urls: string[] = [];
     page.on("request", (r) => {

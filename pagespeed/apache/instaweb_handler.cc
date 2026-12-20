@@ -637,6 +637,9 @@ void InstawebHandler::BuildDaemonRecordRequest(
   stripped_gurl_.HostAndPort().CopyToString(&request->hostname);
   stripped_gurl_.Scheme().CopyToString(&request->scheme);
   request->site = DaemonSiteId();
+  // When the request entered httpd: the stored original's age counts from
+  // here, as the HTML cache's does.
+  request->request_start_ms = apr_time_as_msec(request_->request_time);
 
   StringPiece accept, user_agent, save_data, accept_encoding, sec_ch_dpr;
   CapabilityHeaders(&accept, &user_agent, &save_data, &accept_encoding,
@@ -849,6 +852,8 @@ bool InstawebHandler::ServeFromDaemonSubstrate() {
   // InPlaceCorsGuard: a CORS request is not answered from the volume.
   reader->set_cors_guard(options_ == nullptr ||
                          options_->in_place_cors_guard());
+  // An entry an admin purge covers is not served.
+  reader->set_purge_fence(server_context_->file_purge_fence());
 
   // Lets the arm notice, while it serves a stored original, that the URL's
   // optimized copy has gone missing (DaemonServeDecision::lost_optimized_copy).
@@ -1241,7 +1246,8 @@ bool InstawebHandler::HandleAsInPlace() {
       IproRecorder* recorder = MakeDaemonIproRecorderIfReady(
           server_context_->daemon_adapter(), record_request,
           options_->ComputeHttpOptions(), server_context_->timer(),
-          server_context_->message_handler(), server_context_->rewrite_stats());
+          server_context_->message_handler(), server_context_->rewrite_stats(),
+          server_context_->file_purge_fence());
       if (recorder != nullptr) {
         AttachInPlaceRecorder(recorder, false /* rewrite_caching_headers */);
       }

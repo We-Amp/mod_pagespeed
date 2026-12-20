@@ -192,6 +192,19 @@ class RewriteStats {
   Variable* ipro_daemon_fallthrough_image() {
     return ipro_daemon_fallthrough_image_;
   }
+  // Per-type split of ipro_daemon_served_original; the four add up to it.
+  Variable* ipro_daemon_served_original_css() {
+    return ipro_daemon_served_original_css_;
+  }
+  Variable* ipro_daemon_served_original_js() {
+    return ipro_daemon_served_original_js_;
+  }
+  Variable* ipro_daemon_served_original_image() {
+    return ipro_daemon_served_original_image_;
+  }
+  Variable* ipro_daemon_served_original_other() {
+    return ipro_daemon_served_original_other_;
+  }
 
   // Worker re-notifies sent on fallback hits, and sends that FAILED.  NOT
   // partition members: every fallback hit is already counted in
@@ -240,6 +253,12 @@ class RewriteStats {
   }
   Variable* daemon_record_declined_no_site() {
     return daemon_record_declined_no_site_;
+  }
+  // Requests for a stored entry an admin purge covers, sent to the origin.
+  // A purge of everything, and a URL purge after the purge set is full,
+  // move every older entry of the cache path here once.
+  Variable* ipro_daemon_fallthrough_purged() {
+    return ipro_daemon_fallthrough_purged_;
   }
 
   Variable* downstream_cache_purge_attempts() {
@@ -353,6 +372,10 @@ class RewriteStats {
   Variable* ipro_daemon_fallthrough_css_;
   Variable* ipro_daemon_fallthrough_js_;
   Variable* ipro_daemon_fallthrough_image_;
+  Variable* ipro_daemon_served_original_css_;
+  Variable* ipro_daemon_served_original_js_;
+  Variable* ipro_daemon_served_original_image_;
+  Variable* ipro_daemon_served_original_other_;
   Variable* ipro_daemon_fallback_notified_;
   Variable* ipro_daemon_fallback_notify_failed_;
   Variable* ipro_daemon_refresh_notified_;
@@ -362,6 +385,7 @@ class RewriteStats {
   Variable* ipro_daemon_heal_notify_failed_;
   Variable* daemon_serve_declined_no_site_;
   Variable* daemon_record_declined_no_site_;
+  Variable* ipro_daemon_fallthrough_purged_;
   Variable* downstream_cache_purge_attempts_;
   Variable* successful_downstream_cache_purges_;
   Variable* image_served_original_bytes_;

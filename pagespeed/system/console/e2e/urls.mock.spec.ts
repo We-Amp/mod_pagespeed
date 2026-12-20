@@ -46,10 +46,10 @@ test("per-vhost console explains the scope and links to the whole-server console
   await ready(page);
   await expect(page.getByTestId("urls-per-vhost")).toBeVisible();
   await expect(
-    page.getByRole("link", { name: "whole-server console" }),
+    page.getByRole("link", { name: "whole-server console", exact: true }),
   ).toHaveAttribute("href", "/pagespeed_global_admin/#/urls");
   // The nav entry is hidden on a per-vhost console.
-  await expect(page.locator(".nav-item")).toHaveCount(11);
+  await expect(page.locator(".nav-item")).toHaveCount(12);
   await expect(page.getByRole("link", { name: "URLs", exact: true })).toHaveCount(0);
 });
 
@@ -188,7 +188,7 @@ test("a busy (429) refresh keeps the table and the pager", async ({ page }) => {
   await expect(page.getByText("https://www.example.test/hero.png")).toBeVisible();
   await expect(page.getByTestId("urls-pager")).toContainText("1–2 of 3");
   await expect(page.locator("main [role='alert']")).toHaveCount(0);
-  await expect(page.getByText("Last refresh failed")).toHaveCount(0);
+  await expect(page.getByTestId("refresh-notice")).toHaveCount(0);
   // A busy answer is not a failure: the next refresh recovers on its own.
   busy = false;
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
@@ -200,11 +200,19 @@ test("filter and sort cover the current page, and say so", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.URLS_TWO_PAGES));
   await openConsole(page, "pagespeed_global_admin", "#/urls");
   await ready(page);
-  await expect(page.getByTestId("urls-filter-note")).toContainText("current page");
+  await expect(page.getByTestId("urls-filter-note")).toHaveText("Filter and sort apply to the 2 URLs on this page.");
+  await expect(page.getByTestId("urls-search")).toHaveAttribute("placeholder", "Filter URLs on this page");
   await page.getByTestId("urls-search").fill("hero");
   await expect(page.getByTestId("urls-table")).toContainText("hero.png");
   // Page 1 holds "/" and "/hero.png" of www.example.test: one row matches.
   await expect(page.getByTestId("urls-table").locator("tbody tr")).toHaveCount(1);
+  await expect(page.getByTestId("urls-count")).toHaveText("1 of 2");
+  // Nothing on this page matches: the line points to the lookup below.
+  await page.getByTestId("urls-search").fill("nothing-like-this");
+  await expect(page.getByTestId("urls-no-match")).toHaveText(
+    "No match on this page of 3. Paste the full URL in Look up any URL below.",
+  );
+  await expect(page.getByRole("heading", { level: 2, name: "Look up any URL" })).toBeVisible();
   await page.getByTestId("urls-search").fill("");
   // Sort by variants descending: the 3-variant row first.
   await page.getByRole("button", { name: "Stored entries" }).click();
@@ -213,11 +221,19 @@ test("filter and sort cover the current page, and say so", async ({ page }) => {
 });
 
 test("a row that is not in cooldown says so instead of showing nothing", async ({ page }) => {
-  await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.URLS_TWO_PAGES));
+  await mockAdmin(page, "pagespeed_global_admin", {
+    ...globalReplies(F.URLS_TWO_PAGES),
+    "v1/daemon/cooldowns": {
+      status: 200,
+      body: { cooldowns: [{ url: "/hero.png", hostname: "www.example.test", scheme: "https", reason: "processing", remaining_seconds: 42 }] },
+    },
+  });
   await openConsole(page, "pagespeed_global_admin", "#/urls");
   await ready(page);
-  const firstRow = page.getByTestId("urls-table").locator("tbody tr").first();
-  await expect(firstRow.locator("[data-label='Cooldown']")).toHaveText("—");
+  const firstRow = page.getByTestId("urls-table").locator("tbody tr", { hasText: "www.example.test/hero.png" }).first();
+  await expect(firstRow.locator("[data-label='On hold']")).not.toHaveText("—");
+  const otherRow = page.getByTestId("urls-table").locator("tbody tr", { hasNotText: "hero.png" }).first();
+  await expect(otherRow.locator("[data-label='On hold']")).toHaveText("—");
 });
 
 test("a row opens the entry's detail view, carrying its site to the lookups", async ({ page }) => {
@@ -229,7 +245,7 @@ test("a row opens the entry's detail view, carrying its site to the lookups", as
     (_call, request) => {
       const site = request.url.searchParams.get("site");
       sites.push(site);
-      return site === F.HERO_SITE ? reply : { status: 404, body: { error: "not_in_index" } };
+      return site === F.HERO_SITE ? reply : { status: 404, body: { error: "no_record_returned" } };
     };
   await mockAdmin(page, "pagespeed_global_admin", {
     ...globalReplies(F.URLS_TWO_PAGES),
@@ -239,7 +255,8 @@ test("a row opens the entry's detail view, carrying its site to the lookups", as
   await openConsole(page, "pagespeed_global_admin", "#/urls");
   await ready(page);
   await page.getByRole("link", { name: "https://www.example.test/hero.png" }).click();
-  expect(page.url()).toContain(`#/urls/detail?url=%2Fhero.png&host=www.example.test&scheme=https&site=${F.HERO_SITE}`);
+  // The row's link carries its site, and marks the address as the index's own row.
+  expect(page.url()).toContain(`#/urls/detail?url=%2Fhero.png&host=www.example.test&scheme=https&site=${F.HERO_SITE}&from=index`);
   await expect(page.getByTestId("url-detail-url")).toHaveText("https://www.example.test/hero.png");
   await expect(page.getByTestId("variants-table")).toBeVisible();
   expect(sites.length).toBeGreaterThan(0);
@@ -262,8 +279,8 @@ test("Inspect a URL opens the URL's page, whether or not it is on this page of t
   await input.fill("https://www.example.test/never-listed.jpg");
   await input.press("Enter");
   await expect(page.getByTestId("url-detail-url")).toHaveText("https://www.example.test/never-listed.jpg");
-  await expect(page.getByTestId("url-detail-not-found")).toBeVisible();
-  await expect(page.getByTestId("url-reasons")).toBeVisible();
+  await expect(page.getByTestId("url-verdict")).toHaveText(/^No record\. /);
+  await expect(page.getByTestId("url-holds-stored-page")).toContainText("Not found.");
 });
 
 test("per-vhost console: the index is not shown, and a URL can still be inspected", async ({ page }) => {
@@ -273,8 +290,7 @@ test("per-vhost console: the index is not shown, and a URL can still be inspecte
   await expect(page.getByTestId("urls-per-vhost")).toBeVisible();
   await page.getByTestId("inspect-url").fill("https://www.example.test/a.css");
   await page.getByTestId("inspect-url").press("Enter");
-  await expect(page.getByTestId("url-module-lookup")).toBeVisible();
-  await expect(page.getByTestId("url-reasons")).toBeVisible();
+  await expect(page.getByTestId("url-cache-holds")).toBeVisible();
 });
 
 test("the way back from a URL's page returns to the same page of the list and filter", async ({ page }) => {
@@ -290,7 +306,7 @@ test("the way back from a URL's page returns to the same page of the list and fi
   // The view is in the address, written in place.
   await expect.poll(() => page.evaluate(() => window.location.hash)).toBe("#/urls?offset=2&q=app");
   await page.getByRole("link", { name: "http://cdn.example.test/app.js?v=2" }).click();
-  await expect(page.getByRole("heading", { level: 1, name: "URL Detail" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "http://cdn.example.test/app.js?v=2" })).toBeVisible();
   await page.getByRole("link", { name: "Back to URLs" }).click();
   await ready(page);
   await expect(page.getByTestId("urls-search")).toHaveValue("app");
@@ -322,14 +338,15 @@ test("the URL list starts with the hosts the optimizer served most", async ({ pa
   await openConsole(page, "pagespeed_global_admin", "#/urls");
   const first = page.getByTestId("urls-table").locator("tbody tr").first();
   await expect(first).toContainText("https://www.example.test/z-page");
-  await expect(page.getByTestId("urls-order")).toContainText("Order: most-served hosts first, then by URL.");
+  await expect(page.getByTestId("urls-order")).toHaveText("Sorted by host (busiest first), then URL.");
   await expect(page.getByTestId("urls-order-default")).toHaveCount(0);
   // Another order, then back to the default one.
   await page.getByRole("button", { name: "URL", exact: true }).click();
-  await expect(page.getByTestId("urls-order")).toContainText("Order: by URL, ascending.");
+  await expect(page.getByTestId("urls-order")).toContainText("Sorted by URL, ascending.");
+  await expect(page.getByTestId("urls-order-default")).toHaveText("Reset sort");
   await expect(first).toContainText("https://lab.example.test/a-fixture");
   await page.getByTestId("urls-order-default").click();
-  await expect(page.getByTestId("urls-order")).toContainText("most-served hosts first");
+  await expect(page.getByTestId("urls-order")).toContainText("Sorted by host (busiest first)");
   await expect(first).toContainText("https://www.example.test/z-page");
 });
 
@@ -340,8 +357,118 @@ test("a per-vhost console whose whole-server console refuses visitors shows no l
   await openConsole(page, "pagespeed_admin", "#/urls");
   await ready(page);
   await expect(page.getByTestId("urls-per-vhost")).toBeVisible();
-  await expect(page.getByRole("link", { name: "whole-server console" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "whole-server console", exact: true })).toHaveCount(0);
   await expect(page.getByTestId("urls-search")).toHaveCount(0);
   // Inspecting one URL still works on a per-host console.
   await expect(page.getByRole("button", { name: "Inspect" })).toBeVisible();
+});
+
+test("the list says what it is, pages above and below, and leaves out columns that say nothing", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", {
+    ...globalReplies(F.URLS_TWO_PAGES),
+    "v1/daemon/cooldowns": { status: 200, body: { cooldowns: [] } },
+  });
+  await openConsole(page, "pagespeed_global_admin", "#/urls");
+  await ready(page);
+  await expect(page.locator(".page-subtitle")).toHaveText("URLs the optimizer holds copies for.");
+  await expect(page.getByTestId("urls-purge-note")).toHaveText("A purged URL can stay in the console's URL list for a while after the purge.");
+  // One pager above the table and one below, in step.
+  await expect(page.getByTestId("urls-pager-top")).toContainText("1–2 of 3");
+  await page.getByTestId("urls-next-top").click();
+  await expect(page.getByTestId("urls-pager")).toContainText("3–3 of 3");
+  await expect(page.getByTestId("urls-pager-top")).toContainText("3–3 of 3");
+  // What a stored entry is, on its header.
+  await expect(page.getByRole("columnheader", { name: "Stored entries" })).toHaveAttribute(
+    "title",
+    "Optimized variants plus the original and bookkeeping records.",
+  );
+  // No row is on hold: no On hold column.
+  await expect(page.getByRole("columnheader", { name: "On hold" })).toHaveCount(0);
+  await expect(page.getByRole("columnheader", { name: "Host" })).toHaveCount(1);
+  // The path reads first; the scheme and host are the link's secondary part.
+  const link = page.getByRole("link", { name: "http://cdn.example.test/app.js?v=2" });
+  await expect(link.locator(".url-origin")).toHaveText("http://cdn.example.test");
+});
+
+test("under a host filter the Host column is left out", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.URLS_TWO_PAGES));
+  await openConsole(page, "pagespeed_global_admin", "#/urls?lens=www.example.test");
+  await ready(page);
+  await expect(page.getByTestId("urls-lens")).toBeVisible();
+  await expect(page.getByTestId("urls-table")).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "Host" })).toHaveCount(0);
+});
+
+test("under a host filter the counts are of that host's rows, and a page without any says so", async ({ page }) => {
+  // The answer here is not narrowed to the host: page 1 holds two rows of www.example.test only.
+  await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.URLS_TWO_PAGES));
+  await openConsole(page, "pagespeed_global_admin", "#/urls?lens=cdn.example.test");
+  await ready(page);
+  await expect(page.getByTestId("urls-none-shown")).toContainText("No URLs of cdn.example.test on this page of the index");
+  await expect(page.getByTestId("urls-table")).toHaveCount(0);
+  await expect(page.getByTestId("urls-filter-note")).toHaveCount(0);
+  await expect(page.getByTestId("urls-no-match")).toHaveCount(0);
+  await expect(page.getByText("0–0")).toHaveCount(0);
+  // The next page of the index is still reachable, and holds the host's row.
+  await page.getByTestId("urls-next").click();
+  await expect(page.getByTestId("urls-filter-note")).toHaveText("Filter and sort apply to the 1 URL on this page.");
+  await expect(page.getByTestId("urls-table").locator("tbody tr")).toHaveCount(1);
+});
+
+test("under a host filter an answer that was not narrowed to the host gives no range or total", async ({ page }) => {
+  // The optimizer ignored hostname=: the page holds two hosts' rows, and the total counts every host.
+  await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.ok({
+    urls: [
+      { url: "/", hostname: "www.example.test", scheme: "https", alternate_count: 3, cache_key: "https://www.example.test/" },
+      { url: "/app.js", hostname: "cdn.example.test", scheme: "https", alternate_count: 1, cache_key: "https://cdn.example.test/app.js" },
+    ],
+    offset: 0, limit: 50, next_offset: 2, has_more: true, total: 56,
+  })));
+  await openConsole(page, "pagespeed_global_admin", "#/urls?lens=cdn.example.test");
+  await ready(page);
+  const pagerWindow = page.getByTestId("urls-pager").locator(".pager-window");
+  await expect(pagerWindow).toHaveText("1 URL of cdn.example.test on this page");
+  await expect(pagerWindow).not.toContainText("56");
+});
+
+test("under a host filter the pager gives no total, even when every row on the page is the host's", async ({ page }) => {
+  // The answer does not say whether it was narrowed: its total may count every host.
+  await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.ok({
+    urls: [
+      { url: "/a.js", hostname: "cdn.example.test", scheme: "https", alternate_count: 1, cache_key: "https://cdn.example.test/a.js" },
+      { url: "/b.js", hostname: "cdn.example.test", scheme: "https", alternate_count: 1, cache_key: "https://cdn.example.test/b.js" },
+    ],
+    offset: 0, limit: 50, next_offset: 2, has_more: true, total: 400,
+  })));
+  await openConsole(page, "pagespeed_global_admin", "#/urls?lens=cdn.example.test");
+  await ready(page);
+  const pagerWindow = page.getByTestId("urls-pager").locator(".pager-window");
+  await expect(pagerWindow).toHaveText("1–2");
+  await expect(page.getByTestId("urls-next")).toBeEnabled();
+});
+
+test("an optimizer without the URL index says so", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.UNSUPPORTED));
+  await openConsole(page, "pagespeed_global_admin", "#/urls");
+  await ready(page);
+  await expect(page.getByTestId("urls-no-support")).toContainText("This optimizer version has no URL index.");
+});
+
+test("an optimizer older than the URL index needs names the version it needs and its own", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", {
+    ...globalReplies(F.UNSUPPORTED),
+    "v1/daemon/health": F.HEALTH_BELOW_FLOOR,
+  });
+  await openConsole(page, "pagespeed_global_admin", "#/urls");
+  await ready(page);
+  await expect(page.getByTestId("urls-no-support")).toContainText("The URL index needs optimizer 2.0.41 or newer. This one is 2.0.3.");
+});
+
+test("the list says what Stored entries counts, in words under the table", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.URLS_TWO_PAGES));
+  await openConsole(page, "pagespeed_global_admin", "#/urls");
+  await ready(page);
+  await expect(page.getByTestId("urls-entries-note")).toHaveText(
+    "Stored entries: optimized variants plus the original and bookkeeping records.",
+  );
 });

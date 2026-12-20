@@ -294,7 +294,8 @@ bool UrlIsKeySafe(StringPiece url) {
 
 DaemonRecordDecision EvaluateDaemonRecordGate(const DaemonAbi& abi,
                                               const DaemonRecordInput& input,
-                                              int64 now_seconds) {
+                                              int64 now_seconds,
+                                              int64 stamp_seconds) {
   DaemonRecordDecision decision;
 
   // ---- the site ----------------------------------------------------------
@@ -507,8 +508,14 @@ DaemonRecordDecision EvaluateDaemonRecordGate(const DaemonAbi& abi,
   // the local clock would silently grant it N extra seconds of freshness.
   // Behind a CDN that is systematic and invisible -- the entry just serves
   // stale bytes as fresh for the whole of Age.
+  //
+  // The local half is the start of the request, not the end of the response
+  // (RFC 9111 4.2.3 counts age from the request): a response that took 30 s
+  // to arrive was generated no later than the request began, and a purge
+  // made while it was in flight must still find the entry older than the
+  // purge.
   decision.params.cache_inserted_at = abi.AgeAdjustedInsertTime(
-      ClampToUint32(now_seconds), ClampToUint32(input.age_seconds));
+      ClampToUint32(stamp_seconds), ClampToUint32(input.age_seconds));
 
   // The two POINTER fields -- the origin's Content-Type and its ETag, both
   // carried verbatim because they belong to the origin's plane and are never

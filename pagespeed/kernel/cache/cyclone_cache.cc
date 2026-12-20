@@ -566,6 +566,22 @@ void CycloneCache::PrintStats(GoogleString* out) const {
             "\n");
 }
 
+bool CycloneCache::GetFileStats(FileStats* out) const {
+  if (is_shut_down_.load(std::memory_order_acquire)) {
+    return false;
+  }
+  std::shared_lock<std::shared_mutex> lock(handle_mutex_);
+  if (cache_ == nullptr) {
+    return false;
+  }
+  CycloneCacheStats stats = {};
+  cyclone_cache_get_stats(cache_, &stats);
+  out->configured_size_bytes = static_cast<int64>(config_.cache_size_bytes);
+  out->reported_size_bytes = static_cast<int64>(stats.current_size_bytes);
+  out->write_buffer_wraps = static_cast<int64>(stats.write_buffer_wraps);
+  return true;
+}
+
 bool CycloneCache::IsHealthy() const {
   if (is_shut_down_.load(std::memory_order_acquire)) {
     return false;

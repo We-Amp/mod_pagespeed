@@ -287,7 +287,7 @@ export interface Refreshable {
   refresh(): Promise<unknown>;
 }
 
-/** Every poller of the pages currently shown, for "Retry now" and the refresh shortcut. */
+/** Every poller of the pages currently shown, for "Try again" and the refresh shortcut. */
 export class PollerRegistry {
   private readonly members = new Set<Refreshable>();
 

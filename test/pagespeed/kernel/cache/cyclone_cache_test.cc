@@ -43,6 +43,7 @@
 #include "pagespeed/kernel/base/google_message_handler.h"
 #include "pagespeed/kernel/base/null_mutex.h"
 #include "pagespeed/kernel/base/null_statistics.h"
+#include "pagespeed/kernel/base/shared_string.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/string_writer.h"
@@ -293,6 +294,55 @@ TEST_F(CycloneCacheTest, PrintStatsLabelsWhatIsMeasured) {
   EXPECT_NE(GoogleString::npos, out.find("RAM cache misses: "));
   EXPECT_EQ(GoogleString::npos, out.find("Disk cache hits"));
   EXPECT_EQ(GoogleString::npos, out.find("Disk cache misses"));
+}
+
+// The file's sizes and wrap count as values: the count PrintStats prints,
+// read from a cache whose write buffers have wrapped, and still the same
+// count after the cache is shut down and the file opened again, as a server
+// restart does.
+TEST_F(CycloneCacheTest, FileStatsKeepTheWrapCountAcrossAReopen) {
+  if (!IsHealthyTest()) {
+    GTEST_SKIP() << "CycloneCache not available";
+  }
+  CycloneCache::FileStats stats;
+  ASSERT_TRUE(cache_->GetFileStats(&stats));
+  EXPECT_EQ(10 * 1024 * 1024, stats.configured_size_bytes);
+  EXPECT_EQ(0, stats.write_buffer_wraps);
+
+  // Write until every write buffer has gone round at least once: a 10 MB
+  // cache takes a few times its size in 64 KB values.
+  const GoogleString value(64 * 1024, 'w');
+  for (int i = 0; i < 2000 && stats.write_buffer_wraps == 0; ++i) {
+    cache_->Put(StrCat("wrap_key_", IntegerToString(i)), SharedString(value));
+    if (i % 16 == 15) {
+      ASSERT_TRUE(cache_->GetFileStats(&stats));
+    }
+  }
+  ASSERT_TRUE(cache_->GetFileStats(&stats));
+  ASSERT_GT(stats.write_buffer_wraps, 0);
+  const int64 wraps = stats.write_buffer_wraps;
+  // The reported size is where the write buffers stand, within the file.
+  EXPECT_GT(stats.reported_size_bytes, 0);
+  EXPECT_LE(stats.reported_size_bytes, stats.configured_size_bytes);
+  GoogleString text;
+  cache_->PrintStats(&text);
+  EXPECT_NE(GoogleString::npos,
+            text.find(StrCat("Write buffer wraps: ", Integer64ToString(wraps),
+                             "\n")));
+  EXPECT_NE(GoogleString::npos,
+            text.find(StrCat("Current size bytes: ",
+                             Integer64ToString(stats.reported_size_bytes),
+                             "\n")));
+
+  cache_->ShutDown();
+  EXPECT_FALSE(cache_->GetFileStats(&stats));
+  CycloneCache::Config config = cache_->config();
+  cache_ = std::make_unique<CycloneCache>(config, stats_.get(), handler_.get());
+  ASSERT_TRUE(cache_->IsHealthy());
+  CycloneCache::FileStats reopened;
+  ASSERT_TRUE(cache_->GetFileStats(&reopened));
+  EXPECT_EQ(wraps, reopened.write_buffer_wraps);
+  EXPECT_EQ(stats.configured_size_bytes, reopened.configured_size_bytes);
 }
 
 // Test basic put/get operations

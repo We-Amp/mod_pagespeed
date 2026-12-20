@@ -33,14 +33,15 @@ pagespeed DaemonHtmlCache report-only;
 
 On IIS, in the configuration file: `pagespeed DaemonHtmlCache report-only`.
 
-- **What it does.** With an optimizer library that publishes the HTML store
-  policy (C API 1.12 or later), it judges each HTML response the module
-  rewrites (a `200` with a body, not a `HEAD`) and counts whether the policy
-  would store it (`daemon_html_evaluated`, `daemon_html_would_store`,
-  `daemon_html_refused_<reason>`). It never stores or serves anything, never
-  changes a response or its headers, and sends nothing to the optimizer
-  worker. Without such a library, and on Envoy, it does no HTML cache work:
-  no per-request work, no HTML cache counters, no log line.
+- **What it does.** With an optimizer library configured (C API 1.14 or
+  later, which publishes the HTML store policy), it judges each HTML response
+  the module rewrites (a `200` with a body, not a `HEAD`) and counts whether
+  the policy would store it (`daemon_html_evaluated`,
+  `daemon_html_would_store`, `daemon_html_refused_<reason>`). It never stores
+  or serves anything, never changes a response or its headers, and sends
+  nothing to the optimizer worker. Without an optimizer library, and on
+  Envoy, it does no HTML cache work: no per-request work, no HTML cache
+  counters, no log line.
 - **Agent-class counters are separate.** `daemon_html_agent_class_c1`, `_c3`
   and `_c4` count agent traffic on every server, Envoy included, with or
   without a library and whatever `DaemonHtmlCache` says: once per client

@@ -41,7 +41,7 @@ export const DIAGNOSTICS_MESSAGES = 50;
 /**
  * The module counters the bundle lists: the ones a support reply asks for
  * first (traffic, the optimizer's serves and fall-throughs, fetches,
- * rewrites, the module cache).
+ * rewrites, the module's cache).
  */
 export const KEY_COUNTERS: readonly string[] = [
   "page_load_count",
@@ -58,7 +58,7 @@ export const KEY_COUNTERS: readonly string[] = [
   "cache_misses",
 ];
 
-/** At most this many lines of the module cache's own statistics. */
+/** At most this many lines of the statistics of the module's cache. */
 const CACHE_BACKEND_LINES = 20;
 /** One cache summary is cut at this many characters. */
 const CACHE_SUMMARY_CHARS = 300;
@@ -91,7 +91,7 @@ export interface DiagnosticsCache {
 }
 
 export interface DiagnosticsPurge {
-  /** Epoch ms of the last whole-cache invalidation; null for none. */
+  /** Epoch ms of the last whole-cache purge; null for none. */
   globalMs: number | null;
   /** URLs in the purge set (their addresses are left out). */
   urls: number;
@@ -490,7 +490,7 @@ function checksLines(checks: DiagnosticsCheck[] | null): string[] {
 function countersLines(counters: Record<string, number> | null): string[] {
   if (counters === null) return [`Key counters: ${UNREAD}`];
   return [
-    "Key counters (since the module started):",
+    "Key counters (since the web server started):",
     ...KEY_COUNTERS.map((name) => `  ${name}: ${name in counters ? String(counters[name]) : "not reported"}`),
   ];
 }
@@ -505,13 +505,13 @@ function cacheLines(cache: DiagnosticsCache | null, purge: DiagnosticsPurge | nu
     for (const line of cache.backend) out.push(`  ${line}`);
   }
   const enabled = cache?.purgeEnabled;
-  const purging = enabled === true ? "enabled" : enabled === false ? "not enabled" : "unknown";
+  const purging = enabled === true ? "on" : enabled === false ? "off" : "unknown";
   if (purge === null) {
     out.push(`Purging: ${purging}; purge set ${UNREAD}`);
   } else {
     const urls = purge.urls === 1 ? "1 URL" : `${purge.urls} URLs`;
     const global = purge.globalMs === null ? "none" : iso(purge.globalMs);
-    out.push(`Purging: ${purging}; last whole-cache invalidation: ${global}; ${urls} in the purge set`);
+    out.push(`Purging: ${purging}; last whole-cache purge: ${global}; ${urls} in the purge set`);
   }
   return out;
 }

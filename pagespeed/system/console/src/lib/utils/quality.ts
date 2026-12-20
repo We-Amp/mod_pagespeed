@@ -22,11 +22,11 @@ export function qualityTier(score: number): QualityTier {
 export function qualityTierLabel(tier: QualityTier): string {
   switch (tier) {
     case "good":
-      return "Good quality: perceptually near-lossless";
+      return "Good: differences are hard to see";
     case "acceptable":
-      return "Acceptable quality: minor artifacts may be visible";
+      return "Acceptable: small differences may be visible";
     case "poor":
-      return "Poor quality: noticeable degradation";
+      return "Poor: visible loss of quality";
   }
 }
 
@@ -39,12 +39,6 @@ export function savingsPercent(originalSize: number, optimizedSize: number): num
   if (originalSize <= 0) return 0;
   const pct = ((originalSize - optimizedSize) / originalSize) * 100;
   return Math.min(100, Math.max(0, pct));
-}
-
-/** Format a savings percentage (e.g. "-84.5%", "0%"). Never "+". */
-export function formatSavingsPercent(originalSize: number, optimizedSize: number): string {
-  const pct = savingsPercent(originalSize, optimizedSize);
-  return pct === 0 ? "0%" : `-${pct.toFixed(1)}%`;
 }
 
 /** Derive the actual MIME type from a variant's format field. */

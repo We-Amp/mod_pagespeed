@@ -481,8 +481,8 @@ cc_binary(
     win_def_file = "daemon_stub_no_generation.def",
 )
 
-# A library that publishes the HTML cache policy (PS_API 1.12). The default stub
-# does not, which is what stands for an older library.
+# A library that publishes the HTML cache policy. The default stub does not,
+# which is what stands for a library without it.
 cc_binary(
     name = "libdaemon_stub_html_policy.so",
     testonly = True,
@@ -504,8 +504,8 @@ cc_binary(
 )
 
 # A library that publishes the HTML serve set (C API 1.13 + 1.14) beside the
-# 1.12 store policy. The set is bound only when the reported minor is 14 or
-# later, so the same library stands for a 1.12, a 1.13 and a 1.14 peer.
+# store policy. A library reporting less than 1.14 is refused at load, so a
+# case that sets a lower PS_STUB_MINOR stands for a refused peer.
 cc_binary(
     name = "libdaemon_stub_html_serve.so",
     testonly = True,
@@ -529,9 +529,9 @@ cc_binary(
     win_def_file = "daemon_stub_html_serve.def",
 )
 
-# The HTML serve set less one entry point, while reporting 1.14. The set is
-# bound as a whole, so this library loads and none of the set is used; it is
-# what tells "bound as a set" from "bound symbol by symbol".
+# The HTML serve set less ps_cache_read_site_purge_epoch, while reporting 1.14.
+# The three purge-time calls are bound with the floor, so the loader refuses
+# this library, naming the call it lacks.
 cc_binary(
     name = "libdaemon_stub_html_serve_partial.so",
     testonly = True,
@@ -722,10 +722,10 @@ cc_binary(
     win_def_file = "daemon_stub_no_last_error.def",
 )
 
-# A library that REPORTS 1.12 but does not export the three _site cache entry
-# points. They are bound unconditionally, so the loader refuses it; without
-# this flavour "a 1.12 library without the sited calls is refused" would be a
-# comment. (No flavour exports the UNSITED cache calls at all: every suite that
+# A library that REPORTS the floor but does not export the three _site cache
+# entry points. They are bound unconditionally, so the loader refuses it;
+# without this flavour "a library without the sited calls is refused" would be
+# a comment. (No flavour exports the UNSITED cache calls at all: every suite that
 # loads a stub proves the module never resolves them.)
 cc_binary(
     name = "libdaemon_stub_no_site.so",
@@ -750,10 +750,11 @@ cc_binary(
 )
 
 # The ABI floor and the published layout the module binds: a library below
-# 1.12, and a 1.12 library without the sited cache calls, are refused; the
-# notification parameters are the published 88 bytes with the site and flags
-# where the peer reads them. The HTML serve set is bound only whole and only
-# from a 1.14 library, and its absence never refuses a library.
+# 1.14, and one that reports it without the sited cache calls or the three
+# purge-time calls, are refused; the notification parameters are the
+# published 88 bytes with the site and flags where the peer reads them. The
+# rest of the HTML serve set is bound only whole, and its absence never
+# refuses a library.
 pagespeed_cc_test(
     name = "daemon_abi_test",
     srcs = ["daemon_abi_test.cc"],
@@ -846,10 +847,10 @@ pagespeed_cc_test(
     ],
     copts = ["-DDAEMON_HTML_CONFORMANCE_ON_STUB"],
     data = [
+        ":libdaemon_stub_html_policy.so",
         ":libdaemon_stub_html_serve.so",
         ":libdaemon_stub_html_serve_15.so",
         ":libdaemon_stub_html_serve_17.so",
-        ":libdaemon_stub_html_serve_partial.so",
         "//test/system/daemon_html:conformance_cases.json",
     ],
     shard_count = 1,
@@ -890,6 +891,46 @@ pagespeed_cc_test(
     ],
 )
 
+# The file purge fence: what an admin purge does to the optimizer's copies of
+# the files a server serves in place.
+pagespeed_cc_test(
+    name = "daemon_file_purge_fence_test",
+    srcs = [
+        "daemon_file_purge_fence_test.cc",
+        "fake_daemon_volume.h",
+    ],
+    shard_count = 1,
+    deps = [
+        "//net/instaweb/rewriter",
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/cache",
+        "//pagespeed/kernel/util",
+        "//pagespeed/system:daemon_file_purge_fence",
+        "//pagespeed/system:daemon_html_purge_observer",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
+# The one thread per server process that refreshes every file purge fence of
+# the process on Apache and IIS.
+pagespeed_cc_test(
+    name = "daemon_file_purge_refresher_test",
+    srcs = [
+        "daemon_file_purge_refresher_test.cc",
+        "fake_daemon_volume.h",
+    ],
+    shard_count = 1,
+    deps = [
+        "//net/instaweb/rewriter",
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/util",
+        "//pagespeed/system:daemon_file_purge_fence",
+        "//pagespeed/system:daemon_file_purge_refresher",
+        "//pagespeed/system:daemon_html_purge_observer",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
 # The HTML cache engine's own pieces: purge keys, the oracle's fail-closed
 # epoch and clamp, the byte budget, and the degrade path.
 pagespeed_cc_test(
@@ -907,6 +948,7 @@ pagespeed_cc_test(
         "//pagespeed/kernel/base:pagespeed_base",
         "//pagespeed/kernel/cache",
         "//pagespeed/kernel/util",
+        "//pagespeed/system:daemon_file_purge_fence",
         "//pagespeed/system:daemon_html_engine",
         "//pagespeed/system:daemon_html_purge_observer",
         "//pagespeed/system:daemon_html_serve_gaps",
@@ -1252,6 +1294,7 @@ pagespeed_cc_test(
     name = "daemon_serve_arm_test",
     srcs = [
         "daemon_serve_arm_test.cc",
+        "fake_daemon_volume.h",
         "recording_daemon_abi.h",
     ],
     data = [
@@ -1262,6 +1305,7 @@ pagespeed_cc_test(
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         "//net/instaweb/rewriter",
+        "//pagespeed/system:daemon_file_purge_fence",
         "//pagespeed/system:daemon_serve_arm",
         "//test/pagespeed/kernel/base:kernel_test_util",
         "//test/pagespeed/system:test_base_core",

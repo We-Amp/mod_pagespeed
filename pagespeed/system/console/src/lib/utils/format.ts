@@ -60,10 +60,55 @@ export function formatPercent(percent: number | null | undefined, amount?: numbe
   return `${Math.round(clamped)}%`;
 }
 
+/**
+ * A share of a whole, the one form every share on the console takes. It
+ * never reads 0% or 100% unless it is exactly that: with whole percents a
+ * share from 99.5% up is "over 99%" and one below 1% is "under 1%"; with
+ * one decimal the floor and the ceiling are "under 0.1%" and "over 99.9%".
+ * Out-of-range values are clamped first; no value is "—".
+ */
+export function formatShare(value: number | null | undefined, decimals: 0 | 1 = 0): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  const share = Math.min(100, Math.max(0, value));
+  if (share === 0 || share === 100) return `${share}%`;
+  const step = decimals === 1 ? 0.1 : 1;
+  if (share < step) return `under ${step.toFixed(decimals)}%`;
+  if (share >= 100 - step / 2) return `over ${(100 - step).toFixed(decimals)}%`;
+  return `${share.toFixed(decimals)}%`;
+}
+
+/**
+ * The shares of the parts of one whole, as formatShare gives them, rounded
+ * together so the whole percents sum to 100%: each part is rounded down and
+ * the points left go to the largest remainders (ties to the earlier part).
+ * A part below 1% still reads "under 1%" and one from 99.5% up "over 99%".
+ */
+export function formatShares(counts: readonly number[]): string[] {
+  const v = counts.map((n) => (Number.isFinite(n) && n > 0 ? n : 0));
+  const total = v.reduce((s, n) => s + n, 0);
+  if (total <= 0) return v.map(() => "—");
+  const exact = v.map((n) => (n / total) * 100);
+  const whole = exact.map((x) => Math.floor(x));
+  const left = 100 - whole.reduce((s, n) => s + n, 0);
+  const order = exact.map((x, i) => i).sort((a, b) => exact[b] - whole[b] - (exact[a] - whole[a]) || a - b);
+  for (const i of order.slice(0, left)) whole[i] += 1;
+  return v.map((n, i) => {
+    if (n === 0 || n === total) return formatShare(exact[i]);
+    if (exact[i] < 1) return "under 1%";
+    if (exact[i] >= 99.5) return "over 99%";
+    return `${whole[i]}%`;
+  });
+}
+
 /** Grouped thousands: 1,234,567. */
 export function formatCount(n: number | null | undefined): string {
   if (n === null || n === undefined || !Number.isFinite(n)) return "—";
   return countFormat.format(n);
+}
+
+/** A count with its noun in the right number: "1 request", "1,204 requests". */
+export function formatCountOf(n: number, one: string, many: string): string {
+  return `${formatCount(n)} ${n === 1 ? one : many}`;
 }
 
 /** A span of time in the console's sentences: "12 s" / "5 min" / "3 h" / "2 d" (rounded down). */
@@ -110,7 +155,7 @@ export function formatIsoTitle(ms: number): string {
   return new Date(ms).toISOString();
 }
 
-/** "12s" / "41m 9s" / "5h 3m" / "2d 5h 3m". */
+/** The one duration format, the two largest units: "12 s" / "41 min 9 s" / "12 h 58 min" / "2 h" / "3 d 7 h". */
 export function formatDuration(seconds: number | null | undefined): string {
   if (seconds === null || seconds === undefined || !Number.isFinite(seconds) || seconds < 0) {
     return "—";
@@ -120,26 +165,31 @@ export function formatDuration(seconds: number | null | undefined): string {
   const h = Math.floor((total % 86400) / 3600);
   const m = Math.floor((total % 3600) / 60);
   const s = total % 60;
-  if (d > 0) return `${d}d ${h}h ${m}m`;
-  if (h > 0) return `${h}h ${m}m`;
-  if (m > 0) return `${m}m ${s}s`;
-  return `${s}s`;
+  const two = (big: number, bigUnit: string, small: number, smallUnit: string) =>
+    small > 0 ? `${big} ${bigUnit} ${small} ${smallUnit}` : `${big} ${bigUnit}`;
+  if (d > 0) return two(d, "d", h, "h");
+  if (h > 0) return two(h, "h", m, "min");
+  if (m > 0) return two(m, "min", s, "s");
+  return `${s} s`;
 }
 
-/** The display unit implied by a counter suffix, or null when none is known. */
-export function formatUnit(name: string): string | null {
-  if (name.endsWith("_us")) return "µs";
-  if (name.endsWith("_ms")) return "ms";
-  if (name.endsWith("_bytes")) return "B";
-  if (name.endsWith("_kb")) return "KB";
-  return null;
-}
-
-/** Local wall-clock time "10:25:51"; an em dash when there is no time. */
-export function formatClock(ms: number): string {
+/** Local wall-clock time "10:25:51" ("10:25" without seconds); an em dash when there is no time. */
+export function formatClock(ms: number, seconds = true): string {
   if (!Number.isFinite(ms) || ms <= 0) return "—";
   const d = new Date(ms);
   if (Number.isNaN(d.getTime())) return "—";
   const pad = (n: number) => n.toString().padStart(2, "0");
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return seconds ? `${hm}:${pad(d.getSeconds())}` : hm;
+}
+
+/**
+ * A sentence cut where it names an option: the parts between backticks are
+ * option names, set in mono (CopyText). Text without backticks is one part.
+ */
+export function codeSegments(text: string): { text: string; code: boolean }[] {
+  return text
+    .split("`")
+    .map((part, i) => ({ text: part, code: i % 2 === 1 }))
+    .filter((part) => part.text !== "");
 }

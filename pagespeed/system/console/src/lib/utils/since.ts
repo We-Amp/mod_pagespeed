@@ -41,18 +41,18 @@ export function sinceLabel(
   return { text, iso: formatIsoTitle(start), warming: ageMs < WARMUP_MS };
 }
 
-/** What a counter's time base starts at, as a sentence ends it. */
-export type SinceEvent = "web server restart or reload" | "optimizer restart";
+/** Whose start a counter's time base begins at. */
+export type SinceEvent = "web server" | "optimizer";
 
 /**
- * A figure's time base as a sentence, to the minute, with the history
- * span's rounding: "For 6 h 50 min, since the web server restart or
- * reload", "For about 7 h, since …", "For under 1 min, since …"; "Since the
- * last optimizer restart" when the start is unknown.
+ * A figure's time base, the console's one "since" sentence, to the minute,
+ * with the history span's rounding: "Since the web server started 6 h 50 min
+ * ago", "Since the optimizer started about 7 h ago", "… under 1 min ago";
+ * "Since the optimizer last started" when the start is unknown.
  */
 export function sinceSentence(label: SinceLabel | null, event: SinceEvent, nowMs: number): string {
   const start = label === null || label.iso === null ? NaN : Date.parse(label.iso);
-  if (!Number.isFinite(start)) return `Since the last ${event}`;
+  if (!Number.isFinite(start)) return `Since the ${event} last started`;
   const span = formatHistorySpan(Math.max(0, nowMs - start) / 1000);
-  return `For ${span.charAt(0).toLowerCase()}${span.slice(1)}, since the ${event}`;
+  return `Since the ${event} started ${span.charAt(0).toLowerCase()}${span.slice(1)} ago`;
 }

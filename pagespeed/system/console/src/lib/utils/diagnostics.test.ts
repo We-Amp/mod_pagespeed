@@ -131,9 +131,9 @@ describe("diagnosticsText", () => {
         "Build: v1.16.0-86-g0cdb738df",
         "Web server: Apache (from the Server response header; a proxy in front of the web server sets its own)",
         "Browser: Mozilla/5.0 (X11; Linux x86_64) Test/1.0",
-        "Module started: 2026-10-01T08:25:51.000Z (running for 1d 2h 0m)",
+        "Module started: 2026-10-01T08:25:51.000Z (running for 1 d 2 h)",
         "Optimizer: 2.1.0 (affafd3)",
-        "Optimizer started: 2026-10-02T09:25:51.000Z (running for 1h 0m)",
+        "Optimizer started: 2026-10-02T09:25:51.000Z (running for 1 h)",
         `Configuration SHA-256: ${EMPTY_SHA}`,
         "",
         "Findings (1, from one reading):",
@@ -144,13 +144,13 @@ describe("diagnosticsText", () => {
         "  cache_open: pass",
         "  shared_config_version: FAIL",
         "",
-        "Key counters (since the module started):",
+        "Key counters (since the web server started):",
         ...KEY_COUNTERS.map((n) => `  ${n}: ${n === "page_load_count" ? "12" : n === "cache_hits" ? "3" : "not reported"}`),
         "",
         "Caches:",
         "  HTTP cache: Stats(http,Compressed(Fallback(File)))",
         "  Current entries: 74",
-        "Purging: enabled; last whole-cache invalidation: none; 2 URLs in the purge set",
+        "Purging: on; last whole-cache purge: none; 2 URLs in the purge set",
         "",
         "The last warning or error:",
         "[warning] [Fri, 02 Oct 2026 10:25:51 GMT] [Warning] [531] slow 1",
@@ -206,7 +206,7 @@ describe("diagnosticsText", () => {
     const text = diagnosticsText(data({ checks: [], cache: { caches: [], backend: [], purgeEnabled: false } }), WHOLE);
     expect(text).toContain("\nFindings: none in one reading\n");
     expect(text).toContain("\nOptimizer checks: none reported\n");
-    expect(text).toContain("\nCaches: none reported\nPurging: not enabled;");
+    expect(text).toContain("\nCaches: none reported\nPurging: off;");
   });
 
   it("the diagnostics bundle is plain text: one line per message, markup kept as characters", () => {
@@ -527,7 +527,7 @@ describe("scrubSecrets and stripQueryStrings", () => {
       "sig=[redacted] X-Amz-Signature=[redacted] session=[redacted] PHPSESSID=[redacted] JSESSIONID=[redacted] " +
         "session_id=[redacted] sid: [redacted]",
     );
-    const plain = "Key counters (since the module started):\n  keyword: css\n  page=2 monkeys: 3 cache_hits: 4";
+    const plain = "Key counters (since the web server started):\n  keyword: css\n  page=2 monkeys: 3 cache_hits: 4";
     expect(scrubSecrets(plain)).toBe(plain);
   });
   it("keep a cache key, and still replace a key", () => {
@@ -542,7 +542,7 @@ describe("scrubSecrets and stripQueryStrings", () => {
     expect(scrubSecrets("key: k1 api_key=k2 signing key: k3")).toBe("key: [redacted] api_key=[redacted] signing key: [redacted]");
   });
   it("leave ordinary text alone", () => {
-    const plain = "Purging: enabled; 3 URLs in the purge set\n/var/cache/mod_pagespeed/ is fine? yes.";
+    const plain = "Purging: on; 3 URLs in the purge set\n/var/cache/mod_pagespeed/ is fine? yes.";
     expect(scrubSecrets(plain)).toBe(plain);
     expect(stripQueryStrings(plain)).toBe(plain);
   });
@@ -629,7 +629,7 @@ describe("configHash", () => {
 describe("collectDiagnostics", () => {
   const ctx = { build: "v1.16.0", userAgent: "UA/1", server: "nginx" as const };
   const api = (over: Partial<DiagnosticsApi> = {}): DiagnosticsApi => ({
-    getConfig: async () => ({ config: "", effective_config: "abc" }),
+    getConfig: async () => ({ config: "", effective_config: "abc", per_host_statistics: true }),
     getStats: async () => ({ variables: { page_load_count: 7, process_start_ms: AT - 60_000 }, maxlength: 60 }),
     daemonHealth: async () => ({ status: "ok", version: "2.1.0", git_commit: "affafd3", checks: { cache_open: { pass: true } } }),
     daemonStats: async () => ({ started_at_ms: AT - 120_000 }),
@@ -643,14 +643,14 @@ describe("collectDiagnostics", () => {
     const text = diagnosticsText(d, WHOLE);
     expect(text).toContain("Web server: nginx (from the Server response header");
     expect(text).toContain("Browser: UA/1\n");
-    expect(text).toContain("Module started: 2026-10-02T10:24:51.000Z (running for 1m 0s)\n");
+    expect(text).toContain("Module started: 2026-10-02T10:24:51.000Z (running for 1 min)\n");
     expect(text).toContain("Optimizer: 2.1.0 (affafd3)\n");
-    expect(text).toContain("Optimizer started: 2026-10-02T10:23:51.000Z (running for 2m 0s)\n");
+    expect(text).toContain("Optimizer started: 2026-10-02T10:23:51.000Z (running for 2 min)\n");
     expect(text).toContain("Configuration SHA-256: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n");
     expect(text).toContain("Optimizer checks:\n  cache_open: pass\n");
     expect(text).toContain("  page_load_count: 7\n");
     expect(text).toContain("Caches:\n  HTTP: File\n");
-    expect(text).toContain("Purging: enabled; last whole-cache invalidation: 2026-10-02T10:25:50.000Z; 1 URL in the purge set\n");
+    expect(text).toContain("Purging: on; last whole-cache purge: 2026-10-02T10:25:50.000Z; 1 URL in the purge set\n");
     expect(text).not.toContain("a.example");
     expect(text).toContain("[error] boom\n");
     expect(d.findings).not.toBeNull();
@@ -683,7 +683,7 @@ describe("collectDiagnostics", () => {
   it("never includes the configuration text by default, only its fingerprint", async () => {
     const marker = "pagespeed-config-marker-7f3a";
     const d = await collectDiagnostics(
-      api({ getConfig: async () => ({ config: `ModPagespeedDomain ${marker}-a`, effective_config: `DownstreamCachePurgeLocationPrefix ${marker}-b` }) }),
+      api({ getConfig: async () => ({ config: `ModPagespeedDomain ${marker}-a`, effective_config: `DownstreamCachePurgeLocationPrefix ${marker}-b`, per_host_statistics: true }) }),
       ctx,
       () => AT,
     );

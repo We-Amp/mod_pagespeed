@@ -14,6 +14,10 @@ test.use({ locale: "en-US", timezoneId: "UTC" });
 /** Let the page handle replies it already has (real time; the page clock may be paused). */
 const settle = (page: Page) => page.waitForTimeout(150);
 
+const HTML_CACHE_CONFIG = "Version: 14: on\n\nOptions\n  DaemonHtmlCache (dhc)   serve-variants\n";
+const HTML_CACHE_ON = F.ok({ config: HTML_CACHE_CONFIG, effective_config: HTML_CACHE_CONFIG });
+const ARMED = F.ok({ available: true, persisted: true, state: "armed", mode: "serve-variants", unreadable: false, write_pending: false });
+
 async function runFor(page: Page, ms: number) {
   for (let t = 0; t < ms; t += 5_000) {
     await page.clock.runFor(5_000);
@@ -77,7 +81,7 @@ test.describe("Polling", () => {
     await expect(page.getByTestId("optimizer-state")).toHaveText(/^Running\s*Last known state$/);
   });
 
-  test("the savings page never reads the message log", async ({ page }) => {
+  test("the savings page reads the message log only for the findings, at most twice in 30 s", async ({ page }) => {
     await page.clock.install();
     const mock = await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/savings");
@@ -88,8 +92,90 @@ test.describe("Polling", () => {
     // It kept sampling the figures it shows...
     expect(mock.calls("stats_json")).toBeGreaterThanOrEqual(before + 4);
     expect(mock.calls("v1/daemon/stats")).toBeGreaterThanOrEqual(4);
-    // ...and not the log it never shows.
-    expect(mock.calls("message_history")).toBe(0);
+    // ...and the log it never shows only as the console's findings read, which
+    // reuses the figures the page just read.
+    expect(mock.calls("message_history")).toBeLessThanOrEqual(2);
+  });
+
+  test("the Overview's poll is the findings poll: nothing reads beside it", async ({ page }) => {
+    await page.clock.install();
+    const mock = await mockAdmin(page, "pagespeed_admin", F.allReplies());
+    await openConsole(page, "pagespeed_admin");
+    await expect(page.getByTestId("module-card")).toBeVisible();
+    const stats = mock.calls("stats_json");
+    const log = mock.calls("message_history");
+    await runFor(page, 60_000);
+    // One read per leaf per 5 s sample, and no other reader.
+    expect(mock.calls("stats_json") - stats).toBeLessThanOrEqual(13);
+    expect(mock.calls("message_history") - log).toBe(mock.calls("stats_json") - stats);
+    expect(mock.calls("graphs")).toBe(0);
+  });
+
+  test("off the Overview the findings cost at most one read per leaf every 30 s", async ({ page }) => {
+    await page.clock.install();
+    const mock = await mockAdmin(page, "pagespeed_admin", F.allReplies());
+    await openConsole(page, "pagespeed_admin", "#/logs");
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    await settle(page);
+    const stats = mock.calls("stats_json");
+    const health = mock.calls("v1/daemon/health");
+    await runFor(page, 60_000);
+    expect(mock.calls("stats_json") - stats).toBeLessThanOrEqual(2);
+    expect(mock.calls("v1/daemon/health") - health).toBeLessThanOrEqual(2);
+  });
+
+  test("off the Overview every leaf the findings read costs at most one read per 30 s", async ({ page }) => {
+    await page.clock.install();
+    const mock = await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), config: HTML_CACHE_ON, html_cache_breaker: ARMED });
+    // About reads none of these leaves itself: every read below is the findings'.
+    await openConsole(page, "pagespeed_admin", "#/about");
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    await settle(page);
+    const leaves = ["stats_json", "v1/daemon/health", "v1/daemon/stats", "message_history", "html_cache_breaker"] as const;
+    const before = leaves.map((leaf) => mock.calls(leaf));
+    await runFor(page, 60_000);
+    leaves.forEach((leaf, i) => expect(mock.calls(leaf) - before[i], leaf).toBeLessThanOrEqual(2));
+    expect(mock.calls("html_cache_breaker") - before[4]).toBeGreaterThanOrEqual(1);
+  });
+
+  test("on the Overview the breaker is read at most once per 30 s", async ({ page }) => {
+    await page.clock.install();
+    const mock = await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), config: HTML_CACHE_ON, html_cache_breaker: ARMED });
+    await openConsole(page, "pagespeed_admin");
+    await expect(page.getByTestId("module-card")).toBeVisible();
+    await settle(page);
+    const breaker = mock.calls("html_cache_breaker");
+    const stats = mock.calls("stats_json");
+    await runFor(page, 60_000);
+    // Twelve samples, two breaker reads.
+    expect(mock.calls("stats_json") - stats).toBeGreaterThanOrEqual(10);
+    expect(mock.calls("html_cache_breaker") - breaker).toBeLessThanOrEqual(2);
+  });
+
+  test("a URL's page reads the module's counters once per poll, and looks an original URL up once", async ({ page }) => {
+    await page.clock.install();
+    const lookups: string[] = [];
+    const mock = await mockAdmin(page, "pagespeed_global_admin", {
+      ...F.allReplies(),
+      config: F.CONFIG_GLOBAL,
+      "v1/daemon/cache/alternates": F.ALTERNATES_HERO,
+      "v1/daemon/cache/content": F.CONTENT_HERO,
+      cache: (_n, request) => {
+        if (!request.url.searchParams.has("url")) return F.CACHE_STRUCTURE;
+        lookups.push(request.url.searchParams.get("url") ?? "");
+        return F.ok({ value: "Unable to decode resource." });
+      },
+    });
+    await openConsole(page, "pagespeed_global_admin", "#/urls/detail?url=%2Fhero.png&host=www.example.test&scheme=https");
+    await expect(page.getByTestId("url-verdict")).toBeVisible();
+    await settle(page);
+    const stats = mock.calls("stats_json");
+    await runFor(page, 60_000);
+    // The page polls every 10 s; the findings share its read.
+    expect(mock.calls("stats_json") - stats).toBeLessThanOrEqual(7);
+    expect(mock.calls("stats_json") - stats).toBeGreaterThanOrEqual(5);
+    // The module's lookup answers only for rewritten URLs: an original URL is asked once.
+    expect(lookups).toHaveLength(1);
   });
 
   test("a hidden tab makes no requests and refreshes at once when shown", async ({ page }) => {
@@ -103,6 +189,29 @@ test.describe("Polling", () => {
     expect(mock.calls("stats_json")).toBe(before);
     await setHidden(page, false);
     await expect.poll(() => mock.calls("stats_json")).toBeGreaterThanOrEqual(before + 1);
+  });
+
+  test("the HTML cache page reads every 15 s, its latency card every 60 s", async ({ page }) => {
+    const config = "Version: 15: on\n\nOptions\n  DaemonHtmlCache (dhc)   serve-cached-html\n";
+    const base = F.STATS_VHOST.body as { variables: Record<string, number> };
+    await page.clock.install();
+    const mock = await mockAdmin(page, "pagespeed_admin", {
+      ...F.allReplies(),
+      config: F.ok({ config, effective_config: config }),
+      stats_json: F.ok({ ...base, variables: { ...base.variables, daemon_html_stored: 4, daemon_html_latency_since_ms: Date.now() - 3_600_000 } }),
+      histograms: F.ok({ histograms: [] }),
+    });
+    await openConsole(page, "pagespeed_admin", "#/html-cache");
+    await expect(page.getByTestId("html-cache-lead")).toBeVisible();
+    await settle(page);
+    const breaker = mock.calls("html_cache_breaker");
+    const histograms = mock.calls("histograms");
+    await runFor(page, 60_000);
+    // Bounds, not exact counts: the page clock also moves during the real-time settles.
+    expect(mock.calls("html_cache_breaker") - breaker).toBeGreaterThanOrEqual(3);
+    expect(mock.calls("html_cache_breaker") - breaker).toBeLessThanOrEqual(5);
+    expect(mock.calls("histograms") - histograms).toBeGreaterThanOrEqual(1);
+    expect(mock.calls("histograms") - histograms).toBeLessThanOrEqual(2);
   });
 
   test("another tab's busy read is invisible on the optimizer's Cache panel", async ({ page }) => {
@@ -119,7 +228,7 @@ test.describe("Polling", () => {
       page.getByRole("button", { name: "Refresh", exact: true }).click(),
     ]);
     await settle(page);
-    await expect(page.getByText("Last refresh failed")).toHaveCount(0);
+    await expect(page.getByTestId("refresh-notice")).toHaveCount(0);
     await expect(page.getByText("Cache entries")).toBeVisible();
   });
 
@@ -148,6 +257,7 @@ test.describe("Polling", () => {
     await openConsole(page, "pagespeed_admin");
     await expect.poll(() => mock.calls("v1/daemon/stats")).toBe(1);
     await page.locator(".nav-item", { hasText: "Status" }).click();
+    await page.getByRole("tab", { name: "Optimizer's cache" }).click();
     await expect(page.getByText("Cache entries")).toBeVisible();
     expect(mock.busyReplies("v1/daemon/stats")).toBe(0);
     expect(mock.calls("v1/daemon/stats")).toBe(1);
@@ -240,19 +350,55 @@ test.describe("Polling", () => {
     await expect(page.getByRole("heading", { name: "range_2" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "range_1" })).toHaveCount(0);
     expect(mock.calls("graphs")).toBe(3);
-    expect(spans).toEqual([1440 * 60 * 1000, 360 * 60 * 1000, 1440 * 60 * 1000]);
+    expect(spans).toEqual([10080 * 60 * 1000, 360 * 60 * 1000, 1440 * 60 * 1000]);
   });
 
-  test("Caches keeps its data when a refresh fails", async ({ page }) => {
+  test("Cache, Storage keeps its data when a refresh fails", async ({ page }) => {
     await page.clock.install();
     await mockAdmin(page, "pagespeed_admin", {
       config: F.CONFIG_VHOST,
       cache: (n) => (n === 0 ? F.CACHE_STRUCTURE : F.MODULE_FAILURE),
     });
-    await openConsole(page, "pagespeed_admin", "#/caches");
+    await openConsole(page, "pagespeed_admin", "#/caches?view=storage");
     await expect(page.getByRole("heading", { name: "HTTP cache" })).toBeVisible();
     await runFor(page, 30_000);
-    await expect(page.getByText("Last refresh failed")).toBeVisible();
+    await expect(page.getByTestId("refresh-notice")).toBeVisible();
     await expect(page.getByRole("heading", { name: "HTTP cache" })).toBeVisible();
+  });
+});
+
+test.describe("Cache reads", () => {
+  test("Summary reads the statistics twice a minute and never the cache listing or the histograms; Storage reads the listing twice and the histograms once", async ({ page }) => {
+    await page.clock.install();
+    const mock = await mockAdmin(page, "pagespeed_admin", {
+      ...F.allReplies(),
+      config: F.CONFIG_VHOST,
+      cache: F.CACHE_STRUCTURE_PURGE_ON,
+      histograms: F.ok({ histograms: [] }),
+    });
+    // The cache listing is /cache with no query (a purge-set read is /cache?new_set=).
+    let listings = 0;
+    page.on("request", (r) => {
+      const u = new URL(r.url());
+      if (u.pathname.endsWith("/cache") && u.search === "") listings++;
+    });
+    await openConsole(page, "pagespeed_admin", "#/caches");
+    await expect(page.getByTestId("cache-answered-table")).toBeVisible();
+    await settle(page);
+    const stats = mock.calls("stats_json");
+    await runFor(page, 60_000);
+    expect(mock.calls("stats_json") - stats).toBeGreaterThanOrEqual(1);
+    expect(mock.calls("stats_json") - stats).toBeLessThanOrEqual(3);
+    expect(listings).toBe(0);
+    expect(mock.calls("histograms")).toBe(0);
+    await page.getByRole("tab", { name: "Storage" }).click();
+    await expect(page.getByTestId("storage-table")).toBeVisible();
+    await settle(page);
+    const cache = listings;
+    const histograms = mock.calls("histograms");
+    await runFor(page, 60_000);
+    expect(listings - cache).toBeGreaterThanOrEqual(1);
+    expect(listings - cache).toBeLessThanOrEqual(3);
+    expect(mock.calls("histograms") - histograms).toBeLessThanOrEqual(2);
   });
 });

@@ -5,29 +5,39 @@
 export interface ConfigScope {
   scope?: "global" | "vhost";
   host?: string;
+  /** The reply's `per_host_statistics`: false when the server keeps one set of statistics for all hosts. */
+  perHostStatistics?: boolean;
 }
 
 /** A one-line description of which configuration scope is being shown. */
 export function scopeLine(r: ConfigScope): string {
   if (r.scope === "vhost") {
-    return `Configuration of this virtual host (${r.host ?? "unknown host"})`;
+    return `Configuration of this host (${r.host ?? "unknown host"})`;
   }
   if (r.scope === "global") {
-    return "Server-wide configuration (all virtual hosts)";
+    return "Whole-server configuration";
   }
   return "Configuration";
 }
 
+/**
+ * On a per-host console of a server that does not count per host (the
+ * configuration reply's `per_host_statistics` is false): what its figures are.
+ */
+export const PER_HOST_STATISTICS_OFF = "Per-host statistics are off, so these figures cover the whole server.";
+
+/** A per-host scope line, with the caveat when the server does not count per host. */
+export function perHostLine(line: string, perHostStatistics: boolean | undefined): string {
+  return perHostStatistics === false ? `${line}. ${PER_HOST_STATISTICS_OFF}` : line;
+}
+
 /** A one-line description of which statistics scope is being shown. */
-export function statisticsScopeLine(isGlobal: boolean, host = ""): string {
+export function statisticsScopeLine(isGlobal: boolean, host = "", perHostStatistics?: boolean): string {
   if (isGlobal) {
-    return "Aggregate statistics across all virtual hosts (process-wide)";
+    return "Whole-server statistics";
   }
   const named = host ? ` (${host})` : "";
-  return (
-    `Statistics of this virtual host${named}. They are separate from other hosts only ` +
-    "when per-virtual-host statistics are enabled"
-  );
+  return perHostLine(`Statistics of this host${named}`, perHostStatistics);
 }
 
 /**

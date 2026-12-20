@@ -17,7 +17,10 @@ import { routes } from "$lib/routes";
 import { parseHash } from "./hash-route";
 import { cooldownReasonLabel, errorCode, NO_OPTIMIZER_CONFIGURED } from "./daemon";
 import { formatBytes, formatSpan } from "./format";
-import { formatSavingsPercent, qualityTier } from "./quality";
+import { describeLoadError } from "./load-error";
+import { NOT_OPTIMIZED, reasonRows, type Reason } from "./not-optimized";
+import type { Dialect } from "./dialect";
+import { qualityTier, savingsPercent } from "./quality";
 import type { VariantRow } from "./url-detail";
 import { isOptimizedVariant, type UrlStatus } from "./url-status";
 import { detailHref, displayUrl, entryKeyFromAbsoluteUrl } from "./urls-api";
@@ -55,7 +58,9 @@ export function logsHrefFor(key: CacheEntryKey, source: "module" | "optimizer"):
  */
 export function inspectHrefForLink(href: string): string | null {
   const key = entryKeyFromAbsoluteUrl(href);
-  return key === null || key.host === WEBSITE_HOST ? null : detailHref(key);
+  // The website answers at both its name and www.: compare without the www.
+  const bare = (host: string) => host.toLowerCase().replace(/^www\./, "");
+  return key === null || bare(key.host) === bare(WEBSITE_HOST) ? null : detailHref(key);
 }
 
 /**
@@ -85,11 +90,11 @@ export interface ModuleLookup {
 }
 
 const LOOKUP_TEXT: Record<ModuleLookupKind, string> = {
-  current: "The module holds a current rewrite result for this URL.",
-  "not-current": "The module holds no current rewrite result for this URL.",
-  "original-url": "This is an original URL; the module's cache lookup answers only for rewritten (.pagespeed.) URLs.",
+  current: "The module has an up-to-date rewrite result for this URL.",
+  "not-current": "The module has no up-to-date rewritten copy of this URL.",
+  "original-url": "The module's lookup answers only for rewritten URLs.",
   "other-host": "This URL belongs to another host; that host's console answers for it.",
-  "no-answer": "The module gave no lookup result.",
+  "no-answer": "The module did not answer the lookup.",
 };
 
 const lookup = (kind: ModuleLookupKind): ModuleLookup => ({ kind, text: LOOKUP_TEXT[kind] });
@@ -148,25 +153,64 @@ export function cooldownFor(cooldowns: readonly DaemonCooldownEntry[], key: Cach
   return null;
 }
 
-/** "In cooldown (Processing), 2 min remaining." A missing reason or time is left out, never guessed. */
-export function cooldownText(entry: DaemonCooldownEntry): string {
-  const reason = cooldownReasonLabel(entry.reason);
+/** A reason code the console has no words for is printed as it is (a short code, never free text). */
+const REASON_CODE = /^[a-z][a-z0-9_]{0,40}$/;
+
+function cooldownParts(entry: DaemonCooldownEntry): { reason: string | null; remaining: string | null } {
+  const reason =
+    cooldownReasonLabel(entry.reason) ??
+    (typeof entry.reason === "string" && REASON_CODE.test(entry.reason) ? entry.reason : null);
   const remaining =
     typeof entry.remaining_seconds === "number" && Number.isFinite(entry.remaining_seconds)
-      ? `, ${formatSpan(Math.round(entry.remaining_seconds))} remaining`
-      : "";
-  return `In cooldown${reason !== null ? ` (${reason})` : ""}${remaining}.`;
+      ? `${formatSpan(Math.round(entry.remaining_seconds))} remaining`
+      : null;
+  return { reason, remaining };
+}
+
+/** "On hold (Processing), 2 min remaining." A missing reason or time is left out, never guessed. */
+export function cooldownText(entry: DaemonCooldownEntry): string {
+  const { reason, remaining } = cooldownParts(entry);
+  return `On hold${reason !== null ? ` (${reason})` : ""}${remaining !== null ? `, ${remaining}` : ""}.`;
+}
+
+/** The verdict's sentence for a hold: "Reason: Processing, 2 min remaining."; "" when it knows neither. */
+function holdDetail(entry: DaemonCooldownEntry): string {
+  const { reason, remaining } = cooldownParts(entry);
+  if (reason === null) return remaining === null ? "" : `${remaining[0].toUpperCase()}${remaining.slice(1)}.`;
+  return `Reason: ${reason}${remaining !== null ? `, ${remaining}` : ""}.`;
 }
 
 // ── The verdict ──────────────────────────────────────────────────────
 
-/** The verdict in a word or two; the page styles and tests by it. */
-export type UrlVerdictWord = "Optimized." | "Not optimized yet." | "Not optimized." | "Unknown.";
+/**
+ * The verdict in a word or two; the page styles and tests by it. Nine
+ * states, and "Unknown." for a record that cannot be read or an optimizer
+ * that does not answer.
+ */
+export type UrlVerdictWord =
+  | "Optimized."
+  | "Being optimized now."
+  | "On hold."
+  | "Being rechecked."
+  | "Stored, not smaller."
+  | "Stored page."
+  | "No record returned."
+  | "No record found."
+  | "No record."
+  | "Unknown.";
+
+/** How the verdict strip is marked: green, informational, or neutral. */
+export type UrlVerdictLevel = "ok" | "info" | "neutral";
 
 export interface UrlVerdict {
   word: UrlVerdictWord;
   /** The sentence that backs the word. */
   text: string;
+  level: UrlVerdictLevel;
+  /** Whether the usual reasons a URL is not optimized follow the verdict. */
+  reasons: boolean;
+  /** Whether the verdict links to the optimizer log entries that name the URL. */
+  logLink: boolean;
 }
 
 /**
@@ -184,9 +228,29 @@ export interface UrlVerdictInput {
   access: RecordAccess;
   cooldown: DaemonCooldownEntry | null;
   lookup: ModuleLookup;
+  /**
+   * The key came from the URL index itself (a list row's link): the index
+   * lists this URL under this site. False for a pasted or typed address.
+   */
+  listed?: boolean;
+  /**
+   * A pasted address without a site that missed: "unresolved" when the URL
+   * index named no site for the host, "could-not-check" when the index
+   * stayed busy. Null or absent when no such check was made.
+   */
+  siteCheck?: "unresolved" | "could-not-check" | null;
 }
 
-/** " Browsers that accept WebP get 30.3 KB instead of 44.2 KB (-31.5%). Visual score 92.5, good quality." */
+/** "31.5% smaller"; null when the copy is not smaller. */
+export function smallerText(originalSize: number, size: number): string | null {
+  const pct = savingsPercent(originalSize, size);
+  return pct > 0 ? `${pct.toFixed(1)}% smaller` : null;
+}
+
+/** "Visual quality 92.5 (good)" */
+export const visualQualityText = (score: number): string => `Visual quality ${score.toFixed(1)} (${qualityTier(score)})`;
+
+/** " Browsers that accept WebP get 30.3 KB instead of 44.2 KB, 31.5% smaller. Visual quality 92.5 (good)." */
 function servedText(rows: readonly VariantRow[]): string {
   // The most-served optimized variant stands for what browsers get.
   let best: VariantRow | null = null;
@@ -199,11 +263,84 @@ function servedText(rows: readonly VariantRow[]): string {
   const f = best.format === "original" ? best.encoding : best.format;
   // A re-encode in the origin's own format goes to every browser.
   const name = f === "webp" ? "WebP" : f === "avif" || f === "svg" ? f.toUpperCase() : f === "gzip" || f === "brotli" ? f : "";
-  const q = best.quality === null ? "" : ` Visual score ${best.quality.toFixed(1)}, ${qualityTier(best.quality)} quality.`;
-  return ` Browsers${name === "" ? "" : ` that accept ${name}`} get ${formatBytes(best.size)} instead of ${formatBytes(best.originalSize)} (${formatSavingsPercent(best.originalSize, best.size)}).${q}`;
+  const q = best.quality === null ? "" : ` ${visualQualityText(best.quality)}.`;
+  const sizes = `${formatBytes(best.size)} instead of ${formatBytes(best.originalSize)}, ${smallerText(best.originalSize, best.size)}`;
+  // One such copy: name the clients it is for. Several: the most-served one is
+  // one of them, and no single client class is said to get it.
+  const several = rows.filter((r) => !r.isSentinel && isOptimizedVariant(r.raw) && r.format === best.format && r.encoding === best.encoding).length > 1;
+  if (several) return ` The most-served ${name === "" ? "optimized" : name} copy is ${sizes}.${q}`;
+  return ` ${variantClients(best)}${name === "" ? "" : ` that accept ${name}`} get ${sizes}.${q}`;
 }
 
 const UNREADABLE = "The optimizer's record could not be read.";
+
+/**
+ * A URL the index lists whose record did not come back. A lookup can miss
+ * for a moment while the entry is being written, so this says only what
+ * happened this time.
+ */
+export const NO_RECORD_RETURNED =
+  "The URL index lists this URL, but no record came back for it this time. Look again in a moment.";
+
+/**
+ * The optimizer returned no record and the module has no current result.
+ * "No record returned" is all the optimizer says: not that the URL was
+ * never stored (a stored URL can have been evicted since).
+ */
+export const NO_RECORD =
+  "The optimizer returned no record for this URL, and the module has no up-to-date rewritten copy of it. Check the spelling, request it once through this server, then press Refresh.";
+
+/** The optimizer returned no record; the module did not answer for it (not a rewritten URL, or no answer). */
+export const NO_RECORD_OPTIMIZER =
+  "The optimizer returned no record for this URL. Check the spelling, request it once through this server, then press Refresh.";
+
+/** A pasted address whose site the console could not resolve: the lookup may miss a stored URL. */
+export const NO_RECORD_FOUND = "A pasted address can miss a stored URL on this server. Open it from URLs to be sure.";
+
+/** " in 42 s" for a cooldown that says how long it has left; "" when it does not. */
+function remainingIn(entry: DaemonCooldownEntry): string {
+  const s = entry.remaining_seconds;
+  return typeof s === "number" && Number.isFinite(s) && s > 0 ? ` in ${formatSpan(Math.round(s))}` : "";
+}
+
+/**
+ * A URL the optimizer is holding back, said by its reason: working on it
+ * now, failed to store the result, or waiting for the page's CSS. Null for
+ * any other reason (the caller says the plain cooldown).
+ */
+function holdVerdict(
+  entry: DaemonCooldownEntry,
+  say: (word: UrlVerdictWord, text: string, over?: Partial<UrlVerdict>) => UrlVerdict,
+): UrlVerdict | null {
+  const when = remainingIn(entry);
+  switch (entry.reason) {
+    case "processing":
+      return say("Being optimized now.", when === "" ? "" : `Check again${when}.`, { reasons: false });
+    case "write_failure":
+      return say(
+        "On hold.",
+        `The optimizer could not store the result.${when === "" ? "" : ` It tries again${when}.`}`,
+        // The reason is known and the log names it; the general list would guess.
+        { logLink: true, reasons: false },
+      );
+    case "revalidation":
+      return say("Being rechecked.", "The optimizer holds it for a few seconds before it looks at the page again, for example while the page's CSS is not yet cached.", { reasons: false });
+    default:
+      return null;
+  }
+}
+
+/** The record's stored HTML pages (the HTML cache's entries), not its bookkeeping records. */
+const htmlRows = (rows: readonly VariantRow[]): VariantRow[] => rows.filter((r) => !r.isSentinel && r.typeClass === "html");
+
+/** Whether the record holds the Markdown copy the HTML cache answers agents with. */
+const hasMarkdown = (rows: readonly VariantRow[]): boolean => rows.some((r) => r.isSentinel && r.sentinelName === "agent_markdown");
+
+/** "The HTML cache holds this page, 2 copies, and a Markdown copy for AI agents." */
+export function storedPageText(rows: readonly VariantRow[]): string {
+  const n = htmlRows(rows).length;
+  return `The HTML cache holds this page${n > 1 ? `, ${n} copies` : ""}${hasMarkdown(rows) ? ", and a Markdown copy for AI agents" : ""}.`;
+}
 
 /**
  * Whether this URL is optimized, in one plain line, from what the page
@@ -216,19 +353,43 @@ const UNREADABLE = "The optimizer's record could not be read.";
 export function urlVerdict(input: UrlVerdictInput): UrlVerdict {
   const { record, cooldown, lookup, access } = input;
   const status = record?.status ?? null;
-  const say = (word: UrlVerdictWord, text: string): UrlVerdict => ({ word, text: ` ${text}` });
+  const say = (word: UrlVerdictWord, text: string, over: Partial<UrlVerdict> = {}): UrlVerdict => ({
+    word,
+    text: text === "" ? "" : ` ${text}`,
+    level: word === "Optimized." ? "ok" : word === "Unknown." || word.startsWith("No record") ? "neutral" : "info",
+    // The usual reasons only where there is evidence the URL was seen and kept as it is.
+    reasons: word === "Stored, not smaller." || word === "On hold.",
+    logLink: false,
+    ...over,
+  });
+  // A page the HTML cache holds: what is stored, before any file verdict.
+  if (record !== null && htmlRows(record.rows).length > 0) return say("Stored page.", storedPageText(record.rows));
   if (status === "complete" || status === "partial" || status === "revalidating")
-    return { word: "Optimized.", text: servedText(record!.rows) };
+    return say("Optimized.", servedText(record!.rows).trimStart());
   if (lookup.outcome === "optimized") return say("Optimized.", "The module rewrote it.");
-  if (cooldown !== null) return say("Not optimized yet.", cooldownText(cooldown));
-  if (lookup.outcome === "kept") return say("Not optimized.", "The module tried it and kept the original.");
+  if (cooldown !== null) {
+    const hold = holdVerdict(cooldown, say);
+    if (hold !== null) return hold;
+    return say("On hold.", holdDetail(cooldown));
+  }
+  if (lookup.outcome === "kept") return say("Stored, not smaller.", "The module tried it and kept the original.");
   // A variant without its content class is one whose metadata could not be read: no evidence either way.
+  // A record without a single entry says nothing either way.
+  if (record !== null && record.rows.length === 0) return say("Unknown.", "The optimizer's record for it is empty.");
   if (record !== null)
     return record.rows.some((r) => !r.isSentinel && r.typeClass === "")
       ? say("Unknown.", UNREADABLE)
-      : say("Not optimized yet.", "The optimizer holds no optimized variant of it.");
-  if (input.notInIndex) return say("Not optimized yet.", "The optimizer has no record of it.");
-  if (access === "none" && lookup.kind === "not-current") return say("Not optimized yet.", LOOKUP_TEXT["not-current"]);
+      : say("Stored, not smaller.", "The optimizer holds no smaller copy of it.");
+  if (input.notInIndex) {
+    // The index lists the URL under this very key, yet no record came back.
+    if (input.listed === true) return say("No record returned.", NO_RECORD_RETURNED);
+    if (input.siteCheck === "could-not-check") return say("Unknown.", "Could not check the URL index. Try again.");
+    if (input.siteCheck === "unresolved") return say("No record found.", NO_RECORD_FOUND);
+    // "Nor the module" only when the module answered for this URL.
+    if (lookup.kind === "not-current") return say("No record.", NO_RECORD);
+    if (lookup.kind !== "current") return say("No record.", NO_RECORD_OPTIMIZER);
+  }
+  if (access === "none" && lookup.kind === "not-current") return say("No record.", LOOKUP_TEXT["not-current"]);
   return say(
     "Unknown.",
     access === "not-here"
@@ -245,6 +406,98 @@ export function urlVerdict(input: UrlVerdictInput): UrlVerdict {
   );
 }
 
+// ── What the cache holds ─────────────────────────────────────────────
+
+export interface CacheHoldsRow {
+  id: "stored-page" | "optimized-files" | "rewrite-result" | "rewritten-file";
+  label: string;
+  /** The state, said first: "Found.", "Not found.", or why there is no answer. */
+  state: string;
+  /** What backs the state; "" when the state says it all. */
+  text: string;
+  /** The state is a link to this URL's page on the whole-server console. */
+  wholeServer?: boolean;
+}
+
+/** One wording wherever the optimizer's record is the whole-server console's. */
+export const WHOLE_SERVER_ONLY = "Open it on the whole-server console.";
+export const NOT_READABLE = "Not readable from this console.";
+/** A lookup the module refused because it was running another one. */
+export const LOOKUP_BUSY = "The server is running another lookup; try again in a moment.";
+export const REWRITTEN_ONLY = "Not applicable: the module's lookup answers only for rewritten URLs.";
+
+export interface CacheHoldsInput {
+  /** The URL as the page shows it. */
+  url: string;
+  /** The optimizer's entry record, when it was read. */
+  rows: readonly VariantRow[] | null;
+  notInIndex: boolean;
+  access: RecordAccess;
+  /** The failed read of the record, for its cause. */
+  recordError: unknown;
+  lookup: ModuleLookup;
+  /** The failed lookup, for its cause; null when the module answered. */
+  lookupError: unknown;
+}
+
+/** "WebP" for a variant's format, or its encoding for a compressed original; "" when neither names one. */
+function formatName(row: VariantRow): string {
+  const f = row.format === "original" ? row.encoding : row.format;
+  return f === "webp" ? "WebP" : f === "avif" || f === "svg" ? f.toUpperCase() : f === "gzip" || f === "brotli" ? f : "";
+}
+
+/**
+ * The card "What the cache holds for this URL", from the two reads the page
+ * has and nothing else: the optimizer's entry record (the stored page and
+ * the optimized files) and the module's lookup (its rewrite result and the
+ * rewritten file). The module answers only for rewritten URLs.
+ */
+export function cacheHolds(input: CacheHoldsInput): CacheHoldsRow[] {
+  const optimizer = (id: "stored-page" | "optimized-files", label: string): CacheHoldsRow => {
+    const row = (state: string, text = "", over: Partial<CacheHoldsRow> = {}): CacheHoldsRow => ({ id, label, state, text, ...over });
+    if (input.access === "not-here") return row(WHOLE_SERVER_ONLY, "", { wholeServer: true });
+    if (input.access === "none") return row("Not applicable:", "no optimizer is configured.");
+    if (input.rows === null)
+      return input.notInIndex ? row("Not found.") : row(NOT_READABLE, describeLoadError(input.recordError, "the record").cause);
+    const rows = input.rows;
+    if (id === "stored-page") return htmlRows(rows).length > 0 ? row("Found.", storedPageText(rows)) : row("Not found.");
+    const optimized = rows.filter((r) => !r.isSentinel && r.typeClass !== "html" && isOptimizedVariant(r.raw));
+    if (optimized.length === 0) {
+      const original = rows.some((r) => (!r.isSentinel && r.typeClass !== "html") || r.sentinelName === "original_content");
+      return row("Not found.", original ? "Only the original is stored." : "");
+    }
+    const names = [...new Set(optimized.map(formatName).filter((n) => n !== ""))];
+    const n = optimized.length;
+    return row("Found.", `${n} optimized ${n === 1 ? "copy" : "copies"}${names.length > 0 ? ` (${names.join(", ")})` : ""}.`);
+  };
+  const module = (id: "rewrite-result" | "rewritten-file", label: string): CacheHoldsRow => {
+    const row = (state: string, text = ""): CacheHoldsRow => ({ id, label, state, text });
+    const { lookup } = input;
+    if (lookup.kind === "original-url" || !/\.pagespeed\./.test(input.url)) return row(REWRITTEN_ONLY);
+    if (lookup.kind === "other-host") return row(NOT_READABLE, LOOKUP_TEXT["other-host"]);
+    // The module runs one lookup at a time; a second one is answered busy.
+    if (lookup.kind === "no-answer" && input.lookupError instanceof ApiError && input.lookupError.status === 429)
+      return row(LOOKUP_BUSY);
+    if (lookup.kind === "no-answer")
+      return input.lookupError === null
+        ? row("No answer.", LOOKUP_TEXT["no-answer"])
+        : row(NOT_READABLE, describeLoadError(input.lookupError, "the lookup").cause);
+    if (id === "rewrite-result") return lookup.kind === "current" ? row("Found.", LOOKUP_TEXT.current) : row("Not found.");
+    if (lookup.kind === "not-current") return row("Not found.", LOOKUP_TEXT["not-current"]);
+    return lookup.outcome === "optimized"
+      ? row("Found.", "The module has an up-to-date rewritten copy of this URL.")
+      : lookup.outcome === "kept"
+        ? row("Not found.", "The module tried it and kept the original.")
+        : row("Unknown.", "The module's answer does not show whether a rewritten copy exists.");
+  };
+  return [
+    optimizer("stored-page", "Stored page"),
+    optimizer("optimized-files", "Optimized files"),
+    module("rewrite-result", "Rewrite result"),
+    module("rewritten-file", "Rewritten file"),
+  ];
+}
+
 /**
  * What a page that does not show the optimizer's record says about it, in
  * one line: that there is no optimizer, so the module's answer is the whole
@@ -254,6 +507,157 @@ export function wholeServerLine(noOptimizer: boolean): { text: string; link: boo
   return noOptimizer
     ? { text: `${NO_OPTIMIZER_CONFIGURED} The module's answer is the whole answer.`, link: false }
     : { text: "The whole-server console adds the optimizer's record of this URL.", link: true };
+}
+
+// ── What this server's counters say ──────────────────────────────────
+
+/**
+ * The not-optimized reasons whose counter is above zero, in the Savings
+ * table's order, with count and fix. Whole-server counts, not a verdict on
+ * the URL; nothing is filtered by the URL's host, since whether a host is
+ * authorized depends on the referring page's configuration. Empty while the
+ * web server warms up or before any counter moved.
+ */
+export function counterReasons(vars: Record<string, unknown> | null, atMs: number | undefined): { reason: Reason; count: number }[] {
+  return reasonRows(vars, atMs, NOT_OPTIMIZED) ?? [];
+}
+
+export const COUNTERS_NOTE = "These are whole-server counts, not a verdict on this URL.";
+/** The card's line when none of those counters is above zero. */
+export const COUNTERS_NONE = "No counter on this server shows a file left as it is.";
+
+/** "curl -sI 'https://www.example.test/a.css'": the URL quoted for a shell; -g for an IPv6 literal. */
+export function checkCommand(url: string): string {
+  const flags = /^https?:\/\/\[/i.test(url) ? "-gsI" : "-sI";
+  return `curl ${flags} '${url.replace(/'/g, "'\\''")}'`;
+}
+
+/** What to read in the answer the command prints. */
+export const CHECK_READ =
+  "Read Cache-Control in the answer: a private, no-store, no-transform or already expired response is left as it is.";
+
+// ── What a client gets ───────────────────────────────────────────────
+
+/**
+ * The clients one variant is limited to, as the subject of a sentence:
+ * "Mobile browsers on high-density screens with data saver"; "Browsers"
+ * for a variant that names no viewport, density or data saver. A variant
+ * that names a viewport or density and not data saver is for clients
+ * without it, and says so.
+ */
+export function variantClients(row: Pick<VariantRow, "viewport" | "density" | "saveData">): string {
+  return clientsOf(row.viewport, row.density, row.saveData);
+}
+
+/** The clients all of `rows` are limited to: only what they share is named. */
+function sharedClients(rows: readonly VariantRow[]): string {
+  const same = (values: string[]) => (values.every((v) => v === values[0]) ? values[0] : "");
+  const viewport = same(rows.map((r) => r.viewport.trim().toLowerCase()));
+  const density = same(rows.map((r) => r.density.trim().toLowerCase()));
+  const saveData = rows.every((r) => r.saveData) ? true : rows.every((r) => !r.saveData) ? false : null;
+  return clientsOf(viewport, density, saveData);
+}
+
+function clientsOf(viewportIn: string, densityIn: string, saveData: boolean | null): string {
+  const viewport = viewportIn.trim().toLowerCase();
+  const density = densityIn.trim().toLowerCase();
+  const who = viewport === "" ? "Browsers" : `${viewport.charAt(0).toUpperCase()}${viewport.slice(1)} browsers`;
+  const screens =
+    density === "" ? "" : density === "2x+" ? " on high-density screens" : density === "1x" ? " on standard-density screens" : ` on ${density} screens`;
+  const saver = saveData === true ? " with data saver" : saveData === false && (viewport !== "" || density !== "") ? " without data saver" : "";
+  return `${who}${screens}${saver}`;
+}
+
+/**
+ * What a client gets, one sentence per accepted format, from the variants
+ * the table shows: never by browser name, which the table does not know.
+ * A format with one variant names the clients that variant is limited to
+ * ("Mobile browsers on high-density screens with data saver that accept
+ * AVIF get 27.5 KB."); a format with several gives their range, since
+ * which one a client gets depends on its device. One size is never given
+ * for a format that has several. Null without a modern image variant.
+ */
+export function clientSentence(rows: readonly VariantRow[]): string | null {
+  const variants = rows.filter((r) => !r.isSentinel && r.size !== null);
+  const sentences = (
+    [
+      ["avif", "AVIF"],
+      ["webp", "WebP"],
+    ] as const
+  ).flatMap(([format, name]) => {
+    const own = variants.filter((r) => r.format === format);
+    if (own.length === 0) return [];
+    if (own.length === 1) return [`${variantClients(own[0])} that accept ${name} get ${formatBytes(own[0].size!)}.`];
+    const sizes = own.map((r) => r.size!);
+    const low = formatBytes(Math.min(...sizes));
+    const high = formatBytes(Math.max(...sizes));
+    return [`${sharedClients(own)} that accept ${name} get ${low === high ? low : `${low} to ${high}`}, depending on the device.`];
+  });
+  if (sentences.length === 0) return null;
+  const original = variants.find((r) => r.format === "original")?.size ?? variants.find((r) => r.originalSize !== null)?.originalSize ?? null;
+  return [...sentences, ...(original === null ? [] : [`The original is ${formatBytes(original)}.`])].join(" ");
+}
+
+/** The clients the module's lookup can ask as: their User-Agent, sent as `user_agent`. */
+export const LOOKUP_AGENTS = {
+  desktop: {
+    label: "Desktop",
+    userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  },
+  phone: {
+    label: "Phone",
+    userAgent:
+      "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+  },
+} as const;
+
+export type LookupAs = keyof typeof LOOKUP_AGENTS | "custom";
+
+/** The User-Agent a lookup is sent with; a blank custom one sends none. */
+export function lookupUserAgent(as: LookupAs, custom: string): string | undefined {
+  if (as !== "custom") return LOOKUP_AGENTS[as].userAgent;
+  const ua = custom.trim();
+  return ua === "" ? undefined : ua;
+}
+
+// ── A page that looks wrong ──────────────────────────────────────────
+
+/**
+ * Whether the URL is a page: the optimizer stores it as HTML, or its last
+ * path segment has no file extension.
+ */
+export function isPageUrl(url: string, rows: readonly VariantRow[] = []): boolean {
+  if (htmlRows(rows).length > 0) return true;
+  let path: string;
+  try {
+    path = new URL(url).pathname;
+  } catch {
+    return false;
+  }
+  const last = path.slice(path.lastIndexOf("/") + 1);
+  return !/\.[A-Za-z0-9]{1,8}$/.test(last);
+}
+
+/** The URL with one more query parameter: "?" when it has none, "&" when it has one. */
+export function withQueryParameter(url: string, parameter: string): string {
+  const hash = url.indexOf("#");
+  const base = hash === -1 ? url : url.slice(0, hash);
+  const sep = !base.includes("?") ? "?" : base.endsWith("?") || base.endsWith("&") ? "" : "&";
+  return `${base}${sep}${parameter}`;
+}
+
+/** The two addresses of the page check: without optimization, and with one filter off. */
+export function pageCheckLinks(url: string): { off: string; oneFilterOff: string } {
+  return { off: withQueryParameter(url, "PageSpeed=off"), oneFilterOff: withQueryParameter(url, "PageSpeedFilters=-{filter}") };
+}
+
+/** Keeping the fix, per web server: one filter disabled, or the URL excluded. */
+export function pageFixSnippets(url: string): Partial<Record<Dialect, string>> {
+  return {
+    apache: `ModPagespeedDisableFilters {filter}\nModPagespeedDisallow "${url}"`,
+    nginx: `pagespeed DisableFilters {filter};\npagespeed Disallow "${url}";`,
+    iis: `pagespeed DisableFilters {filter}\npagespeed Disallow "${url}"`,
+  };
 }
 
 // ── The reasons ──────────────────────────────────────────────────────
@@ -300,10 +704,18 @@ const REASONS: ReadonlyArray<Omit<UrlReason, "evidence">> = [
  * A reason this console has evidence for comes first and carries it: a
  * cooldown means the URL was tried.
  */
-export function urlReasons(cooldown: DaemonCooldownEntry | null): UrlReason[] {
+export function urlReasons(cooldown: DaemonCooldownEntry | null, rows: readonly VariantRow[] = []): UrlReason[] {
+  // Tried and kept: the record holds variants and none is smaller than the
+  // original. A cooldown alone is no such evidence (the optimizer may be
+  // working on the URL right now).
+  const variants = rows.filter((r) => !r.isSentinel);
+  const kept =
+    variants.length > 0 &&
+    !variants.some((r) => r.size !== null && r.originalSize !== null && r.size < r.originalSize);
+  const evidence = kept ? (cooldown !== null ? cooldownText(cooldown) : "No stored variant is smaller than the original.") : null;
   const reasons = REASONS.map((reason): UrlReason => ({
     ...reason,
-    evidence: reason.id === "original-kept" && cooldown !== null ? cooldownText(cooldown) : null,
+    evidence: reason.id === "original-kept" ? evidence : null,
   }));
   return [...reasons.filter((r) => r.evidence !== null), ...reasons.filter((r) => r.evidence === null)];
 }

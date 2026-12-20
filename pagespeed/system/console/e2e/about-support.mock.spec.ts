@@ -34,11 +34,71 @@ test.describe("About and Support", () => {
     );
   });
 
+  test("About: what this console shows, the module and the optimizer in two sentences", async ({ page }) => {
+    await mockAdmin(page, "pagespeed_admin", F.allReplies());
+    await openConsole(page, "pagespeed_admin", "#/about");
+    const section = page.getByTestId("about-console");
+    await expect(section.getByRole("heading", { level: 2 })).toHaveText("What this console shows");
+    await expect(section.locator("p").first()).toHaveText(
+      "The module runs inside the web server and rewrites pages as they are served. The optimizer is a separate " +
+        "service that prepares smaller versions of images, CSS and JavaScript; the module serves them from the " +
+        "optimizer's cache.",
+    );
+  });
+
+  test("About: the Cache page in one sentence and the full cache map, with no read of its own", async ({ page }) => {
+    const asked: string[] = [];
+    page.on("request", (r) => asked.push(new URL(r.url()).pathname));
+    await mockAdmin(page, "pagespeed_admin", F.allReplies());
+    await openConsole(page, "pagespeed_admin", "#/about");
+    await expect(page.getByTestId("about-cache-page")).toHaveText(
+      "The Cache page shows what the module and the optimizer keep as one cache.",
+    );
+    const map = page.getByTestId("about-console").getByTestId("cache-map");
+    await expect(map.getByRole("heading", { level: 3 })).toHaveText("How the cache answers a request");
+    await expect(map.getByTestId("cache-map-picture")).toBeVisible();
+    // The full map: no lane is muted and no "not in use" note is drawn.
+    await expect(map.locator(".muted")).toHaveCount(0);
+    await expect(map).not.toContainText("not in use on this server");
+    await map.getByText("Read as text").click();
+    await expect(map.locator("ol li")).toHaveText([
+      "An HTML page request is answered from a stored page when the HTML cache has one it may use for this request, and by the origin when it does not.",
+      "Either way the module rewrites the page, and the web server compresses and sends it.",
+      "While rewriting, the module looks up earlier rewrite results, by default in memory first, then on disk.",
+      "A CSS, JavaScript or image request is answered with an optimized copy, or the stored original, when the optimizer's cache has one, and by the origin when it does not.",
+      "Stored pages and optimized files are kept in the optimizer's cache. Rewrite results and rewritten files are kept in the module's cache.",
+    ]);
+    // About asks for nothing the map would need: no statistics, histograms or cache read (the shell's
+    // own configuration read is on every page).
+    expect(asked.filter((p) => /stats_json|statistics|cache|histograms/.test(p))).toEqual([]);
+  });
+
+  test("About on a phone: the cache map is its open list, with no picture", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await mockAdmin(page, "pagespeed_admin", F.allReplies());
+    await openConsole(page, "pagespeed_admin", "#/about");
+    const map = page.getByTestId("cache-map");
+    await expect(map.getByTestId("cache-map-text")).toHaveAttribute("open", "");
+    await expect(map.locator("ol li")).toHaveCount(5);
+    await expect(map.locator("svg")).toHaveCount(0);
+  });
+
+  test("About: the rewrite cache in one glossary line, its option in mono", async ({ page }) => {
+    await mockAdmin(page, "pagespeed_admin", F.allReplies());
+    await openConsole(page, "pagespeed_admin", "#/about");
+    const line = page.getByTestId("about-glossary-rewrite-cache");
+    await expect(line).toHaveText(
+      "Rewrite cache: the module's cache. Its rewrite results are what the documentation calls the metadata cache; " +
+        "by default they are kept in shared memory and in the cache file under FileCachePath.",
+    );
+    await expect(line.locator("code")).toHaveText("FileCachePath");
+  });
+
   test("About: where the pages of the old console went", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/about");
     const section = page.getByTestId("about-old-console");
-    await expect(section.getByRole("heading", { level: 2 })).toHaveText("Coming from the old console?");
+    await expect(section.getByRole("heading", { level: 2 })).toHaveText("Coming from the old console");
     await expect(section.locator("dt")).toHaveText(["Console (graphs)", "Message History"]);
     await expect(section.getByRole("link", { name: "Statistics, Graphs view" })).toHaveAttribute("href", "#/graphs");
     await section.getByRole("link", { name: "Logs, Module source" }).click();
@@ -138,7 +198,7 @@ test.describe("About and Support", () => {
   test("Support: the diagnostics bundle is shown when the page opens, read once from this console's pages", async ({ page }) => {
     const mock = await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/support");
-    await expect(page.getByRole("heading", { name: "Diagnostics" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Diagnostics", exact: true })).toBeVisible();
     const area = page.getByLabel("Diagnostics text");
     await expect(area).toHaveAttribute("readonly", "");
     await expect(area).toHaveValue(/^mod_pagespeed diagnostics\n/);
@@ -153,7 +213,7 @@ test.describe("About and Support", () => {
     expect(text).toContain("Configuration SHA-256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n");
     expect(text).toMatch(/^(Findings \(\d+, from one reading\):|Findings: none in one reading)$/m);
     expect(text).toMatch(/^Optimizer checks/m);
-    expect(text).toContain("Key counters (since the module started):\n  page_load_count: ");
+    expect(text).toContain("Key counters (since the web server started):\n  page_load_count: ");
     expect(text).toMatch(/^Caches/m);
     expect(text).toMatch(/^Purging: /m);
     expect(text).toContain("[error] [Sat, 26 Sep 2026 10:04:00 GMT] [Error] [531] Fetch of https://www.example.test/a.css failed\n");

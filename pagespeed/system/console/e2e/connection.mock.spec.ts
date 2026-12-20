@@ -36,20 +36,35 @@ test.describe("Connection", () => {
     const banner = page.getByTestId("connection-banner");
     await expect(banner).toBeVisible();
     await expect(banner).toHaveAttribute("role", "alert");
-    await expect(banner).toContainText("Cannot reach the server.");
-    await expect(banner).toContainText("the figures below are from");
-    await expect(page.getByTestId("connection-state")).toHaveText("Reconnecting…");
+    await expect(banner).toContainText("Cannot reach the web server.");
+    await expect(banner).toContainText("Figures below are from");
+    await expect(page.getByTestId("connection-state")).toHaveText("Not connected");
     await expect(page.getByText("css_filter_total_bytes_saved")).toBeVisible();
-    await expect(page.getByText("Last refresh failed: cannot reach the server.")).toBeVisible();
+    await expect(page.getByTestId("refresh-notice")).toContainText("Could not refresh. Showing figures from");
 
     down = false;
-    await banner.getByRole("button", { name: "Retry now" }).click();
+    await banner.getByRole("button", { name: "Try again" }).click();
     await expect(banner).toHaveCount(0);
     await expect(page.getByTestId("connection-state")).toHaveText("Connected");
-    await expect(page.getByText("Last refresh failed")).toHaveCount(0);
+    await expect(page.getByTestId("refresh-notice")).toHaveCount(0);
   });
 
-  test("Retry now works on a page that does not poll", async ({ page }) => {
+  test("down before the first figures: two Try again buttons, each described by its own message", async ({ page }) => {
+    await mockAdmin(page, "pagespeed_admin", { config: F.CONFIG_VHOST, stats_json: F.STATS_VHOST }, { down: () => true });
+    await openConsole(page, "pagespeed_admin", "#/statistics");
+    const banner = page.getByTestId("connection-banner");
+    const pageError = page.getByTestId("load-error");
+    await expect(banner).toBeVisible();
+    await expect(pageError).toBeVisible();
+    await expect(banner.getByRole("button", { name: "Try again" })).toHaveAccessibleDescription(/^Cannot reach the web server\./);
+    const title = await pageError.locator(".notice-title").innerText();
+    await expect(pageError.getByRole("button", { name: "Try again" })).toHaveAccessibleDescription(title);
+    // Both point to the diagnostics bundle.
+    await expect(banner.getByRole("link", { name: "Download diagnostics" })).toHaveAttribute("href", "#/support");
+    await expect(pageError.getByRole("link", { name: "Download diagnostics" })).toHaveAttribute("href", "#/support");
+  });
+
+  test("Try again works on a page that does not poll", async ({ page }) => {
     let down = false;
     // `down` covers every leaf (via MockOptions.down below), not just the two
     // this page polls: navigating to About, which reads the optimizer's
@@ -69,16 +84,22 @@ test.describe("Connection", () => {
     await page.locator(".nav-item", { hasText: "About" }).click();
     await expect(page.getByRole("heading", { level: 1, name: "About" })).toBeVisible();
     await expect(banner).toBeVisible();
+    await expect(banner.getByRole("link", { name: "Download diagnostics" })).toHaveCount(1);
+    // On the diagnostics page itself the banner does not link to it.
+    await page.locator(".nav-item", { hasText: "Help and diagnostics" }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Help and diagnostics" })).toBeVisible();
+    await expect(banner).toBeVisible();
+    await expect(banner.getByRole("link", { name: "Download diagnostics" })).toHaveCount(0);
     down = false;
-    await banner.getByRole("button", { name: "Retry now" }).click();
+    await banner.getByRole("button", { name: "Try again" }).click();
     await expect(banner).toHaveCount(0);
   });
 
-  test("Retry now proves the server is back even when only an optimizer page is open", async ({ page }) => {
+  test("Try again proves the server is back even when only an optimizer page is open", async ({ page }) => {
     // The server is unreachable outright (a real outage), then it recovers
     // while the optimizer keeps answering its own 5xx with no proxy reason
     // code -- the daemon page's own poller alone can never tell the two
-    // apart, and must not be the only thing "Retry now" asks.
+    // apart, and must not be the only thing "Try again" asks.
     let outage = false;
     let daemonOwnFailure = false;
     const daemonGateway5xx = { status: 502, body: { error: "gateway timeout" } };
@@ -98,14 +119,14 @@ test.describe("Connection", () => {
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
     const banner = page.getByTestId("connection-banner");
     await expect(banner).toBeVisible();
-    await expect(page.getByTestId("connection-state")).toHaveText("Reconnecting…");
+    await expect(page.getByTestId("connection-state")).toHaveText("Not connected");
 
     // The server is back, but the optimizer's own health check is still
     // failing on its own terms -- a plain 5xx, not one of the proxy's
     // reason codes, so it stays neutral for the connection state.
     outage = false;
     daemonOwnFailure = true;
-    await banner.getByRole("button", { name: "Retry now" }).click();
+    await banner.getByRole("button", { name: "Try again" }).click();
     await expect(banner).toHaveCount(0);
     await expect(page.getByTestId("connection-state")).toHaveText("Connected");
   });
@@ -131,8 +152,8 @@ test.describe("Connection", () => {
     await mockAdmin(page, "pagespeed_admin", { config: NETWORK_ERROR, stats_json: NETWORK_ERROR });
     await openConsole(page, "pagespeed_admin", "#/statistics");
     const banner = page.getByTestId("connection-banner");
-    await expect(banner).toContainText("Cannot reach the server.");
-    await expect(banner).not.toContainText("the figures below are from");
+    await expect(banner).toContainText("Cannot reach the web server.");
+    await expect(banner).not.toContainText("Figures below are from");
   });
 
   test("the Overview claims nothing while the server is down: no fresh stamp, no verdict, no green", async ({ page }) => {
@@ -165,11 +186,11 @@ test.describe("Connection", () => {
     down = true;
     await runFor(page, 20_000);
     await expect(page.getByTestId("connection-banner")).toBeVisible();
-    await expect(stamp).toHaveText(/^refresh overdue · updated \d+ s ago$/);
+    await expect(stamp).toHaveText(/^not updating · last updated \d+ s ago$/);
     const age = Number(/updated (\d+) s ago/.exec((await stamp.textContent()) ?? "")?.[1]);
     expect(age).toBeGreaterThanOrEqual(20);
 
-    await expect(health).toHaveText(/^Status unknown\. Last answer \d/);
+    await expect(health).toHaveText(/^Status unknown\. The web server has not answered since \d/);
     // The banner and the verdict say it; no third notice repeats it above the tiles.
     await expect(page.locator("main .refresh-notice")).toHaveCount(0);
     // No figure from before the outage, and no findings count either.
@@ -179,10 +200,10 @@ test.describe("Connection", () => {
     expect(await borderColour()).not.toBe(verdictBorder);
     expect(await stripDotColour()).not.toBe(green);
     // The value stays the state word; that it is the last known state is a line of context.
-    await expect(optimizer.locator(".stat-tile-value")).toHaveText("Running");
+    await expect(optimizer.locator(".metric-value")).toHaveText("Running");
     await expect(optimizer).toHaveText(/^Running\s*Last known state$/);
     await expect(page.getByTestId("optimizer-last-known")).toHaveText("Last known state");
-    expect((await optimizer.locator(".stat-tile-value").boundingBox())!.height, "the state word is one line").toBeLessThan(45);
+    expect((await optimizer.locator(".metric-value").boundingBox())!.height, "the state word is one line").toBeLessThan(45);
     await expect(dot).not.toHaveClass(/status-dot-ok|status-dot-warning/);
     expect(await dotColour()).not.toBe(green);
     // The last figures stay on screen.
@@ -190,7 +211,7 @@ test.describe("Connection", () => {
 
     // Back: the verdict, the green dot and a fresh stamp return.
     down = false;
-    await page.getByTestId("connection-banner").getByRole("button", { name: "Retry now" }).click();
+    await page.getByTestId("connection-banner").getByRole("button", { name: "Try again" }).click();
     await expect(page.getByTestId("connection-banner")).toHaveCount(0);
     await expect(health).toHaveText(/^Working\. /);
     await expect(optimizer).toHaveText("Running");
@@ -204,8 +225,8 @@ test.describe("Connection", () => {
     await mockAdmin(page, "pagespeed_admin", F.allReplies(), { down: () => true });
     await openConsole(page, "pagespeed_admin");
     await expect(page.getByTestId("connection-banner")).toBeVisible();
-    await expect(page.getByTestId("health-summary")).toHaveText("Status unknown. The server has not answered.");
-    await expect(page.getByTestId("page-updated")).toHaveText("updated —");
+    await expect(page.getByTestId("health-summary")).toHaveText("Status unknown. The web server has not answered.");
+    await expect(page.getByTestId("page-updated")).toHaveText("not updated yet");
   });
 
   test("a server that answered with an error and then went down still has a last answer", async ({ page }) => {
@@ -222,15 +243,15 @@ test.describe("Connection", () => {
     await expect(health).toHaveText("Status unknown. Module statistics unavailable.");
     await expect(page.getByTestId("health-strip")).not.toHaveClass(/health-strip-(ok|info)/);
     // No figures were ever read: the stamp has nothing to age.
-    await expect(page.getByTestId("page-updated")).toHaveText("updated —");
+    await expect(page.getByTestId("page-updated")).toHaveText("not updated yet");
 
     down = true;
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
     await expect(page.getByTestId("connection-banner")).toBeVisible();
     // The server did answer before it went down, so the line carries that time.
-    await expect(health).toHaveText(/^Status unknown\. Last answer \d/);
-    await expect(health).not.toContainText("has not answered");
-    await expect(page.getByTestId("page-updated")).toHaveText("updated —");
+    await expect(health).toHaveText(/^Status unknown\. The web server has not answered since \d/);
+    await expect(health).not.toHaveText("Status unknown. The web server has not answered.");
+    await expect(page.getByTestId("page-updated")).toHaveText("not updated yet");
   });
 
   test("a gateway 5xx on every Overview leaf keeps the banner steady and the Overview backs off", async ({ page }) => {
@@ -257,14 +278,14 @@ test.describe("Connection", () => {
     // gateway's own 504.
     await runFor(page, 5_000);
     await expect(banner).toBeVisible();
-    await expect(state).toHaveText("Reconnecting…");
+    await expect(state).toHaveText("Not connected");
     const figuresAtFirstCycle = await banner.textContent();
 
     // A second cycle: no flicker back to "connected" from the daemon
     // leaves' own 504s, and the same pinned time.
     await runFor(page, 5_000);
     await expect(banner).toBeVisible();
-    await expect(state).toHaveText("Reconnecting…");
+    await expect(state).toHaveText("Not connected");
     expect(await banner.textContent()).toBe(figuresAtFirstCycle);
 
     // A fixed five-second cadence would have asked the module leaf about
@@ -300,7 +321,7 @@ test.describe("the connection pill", () => {
       down = true;
       await page.getByRole("button", { name: "Refresh", exact: true }).click();
       await expect(dot).toHaveClass(/status-dot-bar-warning/);
-      await expect(pill).toHaveText("Reconnecting…");
+      await expect(pill).toHaveText("Not connected");
       // A ring, not a disc: the dot alone tells the states apart by shape.
       await expect(dot).toHaveCSS("border-top-width", "2px");
       await expect(dot).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
@@ -308,7 +329,7 @@ test.describe("the connection pill", () => {
         // The drawer's head says it in full.
         await page.getByRole("button", { name: "Toggle menu" }).click();
         await expect(page.getByTestId("drawer-connection")).toBeVisible();
-        await expect(page.getByTestId("drawer-connection")).toHaveText("Reconnecting…");
+        await expect(page.getByTestId("drawer-connection")).toHaveText("Not connected");
       }
     });
   }
@@ -359,7 +380,7 @@ test.describe("paused auto-refresh", () => {
     await page.getByRole("button", { name: /auto-refresh/i }).click();
     await expect(pill).toHaveText("Checking…");
     await expect(pill.locator(".status-dot")).toHaveClass(/status-dot-square/);
-    await expect(pill).toHaveText("Reconnecting…", { timeout: 10_000 });
+    await expect(pill).toHaveText("Not connected", { timeout: 10_000 });
     expect(seen.map((t) => t.trim())).not.toContain("Connected");
   });
 
@@ -382,11 +403,11 @@ test.describe("paused auto-refresh", () => {
     await openConsole(page, "pagespeed_admin", "#/statistics");
     const banner = page.getByTestId("connection-banner");
     await expect(banner).toBeVisible();
-    await expect(banner).toContainText("Auto-refresh is paused; use Retry now or turn auto-refresh on");
-    await expect(banner).not.toContainText("keeps trying");
+    await expect(banner).toContainText("Auto-refresh is paused, so nothing retries.");
+    await expect(banner).not.toContainText("Retrying automatically");
     await expect(page.getByTestId("connection-pill")).toHaveText("Paused");
     down = false;
-    await banner.getByRole("button", { name: "Retry now" }).click();
+    await banner.getByRole("button", { name: "Try again" }).click();
     await expect(banner).toHaveCount(0);
     await expect(page.getByText("css_filter_total_bytes_saved")).toBeVisible();
   });

@@ -63,6 +63,8 @@
 #include "pagespeed/kernel/cache/threadsafe_cache.h"
 #include "pagespeed/kernel/cache/write_through_cache.h"
 #include "pagespeed/kernel/http/content_type.h"
+#include "pagespeed/kernel/http/google_url.h"
+#include "pagespeed/kernel/http/query_params.h"
 #include "pagespeed/kernel/http/request_headers.h"
 #include "pagespeed/kernel/http/response_headers.h"
 #include "pagespeed/kernel/sharedmem/inprocess_shared_mem.h"
@@ -142,8 +144,10 @@ const char kUrl2[] = "http://example.com/b.css";
 
 class SystemServerContextNoProxyHtml : public SystemServerContext {
  public:
-  explicit SystemServerContextNoProxyHtml(RewriteDriverFactory* factory)
-      : SystemServerContext(factory, "fake_hostname", 80 /* fake port */) {}
+  explicit SystemServerContextNoProxyHtml(RewriteDriverFactory* factory,
+                                          StringPiece hostname = "fake_hostname",
+                                          int port = 80 /* fake port */)
+      : SystemServerContext(factory, hostname, port) {}
 
   bool ProxiesHtml() const override { return false; }
 
@@ -320,9 +324,11 @@ class SystemCachesTest : public CustomRewriteTestBase<SystemRewriteOptions> {
   }
 
   // Takes ownership of config.
-  SystemServerContext* SetupServerContext(SystemRewriteOptions* config) {
+  SystemServerContext* SetupServerContext(
+      SystemRewriteOptions* config, StringPiece hostname = "fake_hostname",
+      int port = 80) {
     std::unique_ptr<SystemServerContext> server_context(
-        new SystemServerContextNoProxyHtml(factory()));
+        new SystemServerContextNoProxyHtml(factory(), hostname, port));
     server_context->reset_global_options(config);
     server_context->set_statistics(factory()->statistics());
     server_context->set_timer(factory()->timer());
@@ -1744,6 +1750,59 @@ TEST_F(SystemCachesTest, FileCacheNoConflictTwoPaths) {
   EXPECT_EQ(0, message_handler()->MessagesOfType(kWarning));
 }
 
+// The cache listing carries each Cyclone cache file's sizes and wrap count as
+// fields: on the whole-server listing every file, on a host's listing that
+// host's own file.
+TEST_F(SystemCachesTest, CacheListingCarriesTheCacheFileFields) {
+  SystemServerContext* server_context = PopulateCacheForPurgeTest();
+  server_context->PostInitHook();
+  SystemCachePath* cache_path = server_context->cache_path();
+  ASSERT_TRUE(cache_path != nullptr);
+  const int64 configured =
+      server_context->global_system_rewrite_options()
+          ->file_cache_clean_size_kb() *
+      1024;
+
+  std::vector<CycloneCacheFileStats> own;
+  system_caches_->CollectCachePathCycloneFileStats(cache_path, &own);
+  ASSERT_EQ(1u, own.size());
+  EXPECT_EQ(StrCat(kCachePath, "/cyclone.dat"), own[0].path);
+  EXPECT_EQ(configured, own[0].stats.configured_size_bytes);
+  EXPECT_EQ(0, own[0].stats.write_buffer_wraps);
+  std::vector<CycloneCacheFileStats> all;
+  system_caches_->CollectCycloneFileStats(&all);
+  ASSERT_EQ(1u, all.size());
+  EXPECT_EQ(own[0].path, all[0].path);
+  std::vector<CycloneCacheFileStats> none;
+  system_caches_->CollectCachePathCycloneFileStats(nullptr, &none);
+  EXPECT_TRUE(none.empty());
+
+  RequestContextPtr request_context(
+      RequestContext::NewTestRequestContext(thread_system_.get()));
+  for (bool is_global : {true, false}) {
+    StringAsyncFetch fetch(request_context);
+    QueryParams no_params;
+    server_context->admin_site()->PrintCaches(
+        is_global, AdminSite::kPageSpeedAdmin, GoogleUrl(), no_params,
+        server_context->global_system_rewrite_options(), cache_path, &fetch,
+        system_caches_.get(), server_context->filesystem_metadata_cache(),
+        server_context->http_cache(), server_context->metadata_cache(),
+        server_context->page_property_cache(), server_context,
+        false /* public_admin_access */, false /* request_is_local */);
+    ASSERT_TRUE(fetch.done());
+    const GoogleString& body = fetch.buffer();
+    EXPECT_THAT(body, ::testing::HasSubstr(StrCat(
+                          "\"cache_files\":[{\"path\":\"", kCachePath,
+                          "/cyclone.dat\",\"configured_size_bytes\":",
+                          Integer64ToString(configured))))
+        << "global=" << is_global;
+    EXPECT_THAT(body, ::testing::HasSubstr(",\"reported_size_bytes\":"));
+    EXPECT_THAT(body, ::testing::HasSubstr(",\"write_buffer_wraps\":0}]"));
+    // The text block the listing printed before is still there.
+    EXPECT_THAT(body, ::testing::HasSubstr("Write buffer wraps: 0"));
+  }
+}
+
 TEST_F(SystemCachesTest, PurgeUrl) {
   options_->set_enable_cache_purge(true);
   SystemServerContext* server_context = PopulateCacheForPurgeTest();
@@ -1784,22 +1843,25 @@ TEST_F(SystemCachesTest, PurgeUrl) {
                                  &value, &headers));
 }
 
-// Records the admin purges it is given and answers with `ok`.
+// Records the admin purges it is given and answers with `outcome`.
 class RecordingPurgeObserver : public DaemonHtmlPurgeObserver {
  public:
-  explicit RecordingPurgeObserver(bool ok) : ok_(ok) {}
+  explicit RecordingPurgeObserver(DaemonHtmlPurgeOutcome outcome)
+      : outcome_(outcome) {}
   void OnAdminPurge(StringPiece url, bool global, int64 now_ms,
                     Done done) override {
     urls.emplace_back(url.data(), url.size());
     globals.push_back(global);
-    done(ok_, ok_ ? GoogleString() : GoogleString("observer refused"));
+    done(outcome_, outcome_ == DaemonHtmlPurgeOutcome::kFailed
+                       ? GoogleString("observer refused")
+                       : GoogleString());
   }
 
   std::vector<GoogleString> urls;
   std::vector<bool> globals;
 
  private:
-  bool ok_;
+  DaemonHtmlPurgeOutcome outcome_;
 };
 
 TEST_F(SystemCachesTest, PurgeUrlAddsTheNormalisedForm) {
@@ -1831,8 +1893,8 @@ TEST_F(SystemCachesTest, PurgeReachesEveryObserverAndFailsWithOne) {
   server_context->PostInitHook();
   RequestContextPtr request_context(
       RequestContext::NewTestRequestContext(thread_system_.get()));
-  RecordingPurgeObserver good(true);
-  RecordingPurgeObserver bad(false);
+  RecordingPurgeObserver good(DaemonHtmlPurgeOutcome::kCleared);
+  RecordingPurgeObserver bad(DaemonHtmlPurgeOutcome::kFailed);
   SystemCachePath* cache_path = server_context->cache_path();
   cache_path->AddPurgeObserver(&good);
 
@@ -1859,6 +1921,171 @@ TEST_F(SystemCachesTest, PurgeReachesEveryObserverAndFailsWithOne) {
   cache_path->RemovePurgeObserver(&good);
   cache_path->RemovePurgeObserver(&bad);
   EXPECT_TRUE(cache_path->purge_observers().empty());
+}
+
+// A purge target ending in '*' is a purge of the whole cache, whatever comes
+// before the star: observers hear each one as global.  Only a target without
+// a trailing star is a single-URL purge.
+TEST_F(SystemCachesTest, PurgeTargetEndingInStarIsGlobal) {
+  options_->set_enable_cache_purge(true);
+  SystemServerContext* server_context = PopulateCacheForPurgeTest();
+  server_context->PostInitHook();
+  RequestContextPtr request_context(
+      RequestContext::NewTestRequestContext(thread_system_.get()));
+  RecordingPurgeObserver observer(DaemonHtmlPurgeOutcome::kCleared);
+  SystemCachePath* cache_path = server_context->cache_path();
+  cache_path->AddPurgeObserver(&observer);
+
+  const char* const kTargets[] = {"*", "https://example.com/*",
+                                  "https://example.com/a*",
+                                  "https://example.com/a.css"};
+  for (const char* target : kTargets) {
+    StringAsyncFetch fetch(request_context);
+    server_context->admin_site()->PurgeHandler(target, cache_path, &fetch);
+    ASSERT_TRUE(fetch.done()) << target;
+    EXPECT_THAT(fetch.buffer(), ::testing::HasSubstr("\"success\":true"))
+        << target;
+  }
+  ASSERT_EQ(4u, observer.globals.size());
+  EXPECT_TRUE(observer.globals[0]);
+  EXPECT_TRUE(observer.globals[1]);
+  EXPECT_TRUE(observer.globals[2]);
+  EXPECT_FALSE(observer.globals[3]);
+
+  cache_path->RemovePurgeObserver(&observer);
+}
+
+// The purge answer says what was done: the purge-set write ("rewrite"),
+// the strongest report of the HTML cache engines on the path
+// ("optimizer_cache"), and whose cache path the URL's host is on.
+TEST_F(SystemCachesTest, PurgeAnswerSaysWhatWasDone) {
+  options_->set_enable_cache_purge(true);
+  SystemServerContext* server_context = PopulateCacheForPurgeTest();
+  server_context->PostInitHook();
+  RequestContextPtr request_context(
+      RequestContext::NewTestRequestContext(thread_system_.get()));
+  SystemCachePath* cache_path = server_context->cache_path();
+  auto purge = [&](StringPiece url) {
+    StringAsyncFetch fetch(request_context);
+    server_context->admin_site()->PurgeHandler(url, cache_path, &fetch,
+                                               system_caches_.get());
+    EXPECT_TRUE(fetch.done()) << url;
+    return fetch.buffer();
+  };
+
+  // No engine on the path.
+  EXPECT_EQ(
+      "{\"success\":true,\"message\":\"Purge successful\","
+      "\"rewrite\":\"cleared\",\"optimizer_cache\":\"not_cleared\","
+      "\"cache_path\":\"unknown\"}",
+      purge(kUrl1));
+
+  using O = DaemonHtmlPurgeOutcome;
+  struct Case {
+    std::vector<O> reports;
+    const char* expected;
+  };
+  const Case kCases[] = {
+      {{O::kNotCleared}, "not_cleared"},
+      {{O::kNotCleared, O::kNoneStored}, "none_stored"},
+      {{O::kNoneStored, O::kCleared, O::kNotCleared}, "cleared"},
+      {{O::kCleared, O::kFailed, O::kNoneStored}, "failed"},
+  };
+  for (const Case& c : kCases) {
+    std::vector<std::unique_ptr<RecordingPurgeObserver>> observers;
+    for (O report : c.reports) {
+      observers.push_back(std::make_unique<RecordingPurgeObserver>(report));
+      cache_path->AddPurgeObserver(observers.back().get());
+    }
+    for (const char* target : {kUrl1, "http://example.com/*"}) {
+      const GoogleString body = purge(target);
+      EXPECT_THAT(body, ::testing::HasSubstr(StrCat(
+                            "\"optimizer_cache\":\"", c.expected, "\"")))
+          << target;
+      EXPECT_THAT(body, ::testing::HasSubstr("\"rewrite\":\"cleared\""));
+      const bool failed = StringPiece(c.expected) == "failed";
+      EXPECT_THAT(body, ::testing::HasSubstr(failed ? "\"success\":false"
+                                                    : "\"success\":true"))
+          << target;
+      if (failed) {
+        EXPECT_THAT(body, ::testing::HasSubstr("observer refused"));
+      }
+    }
+    for (const auto& observer : observers) {
+      cache_path->RemovePurgeObserver(observer.get());
+    }
+  }
+}
+
+// A purge-set write that fails says so, whatever the engines did.
+TEST_F(SystemCachesTest, PurgeAnswerSaysTheRewriteCacheFailed) {
+  options_->set_enable_cache_purge(false);
+  SystemServerContext* server_context = PopulateCacheForPurgeTest();
+  server_context->PostInitHook();
+  RequestContextPtr request_context(
+      RequestContext::NewTestRequestContext(thread_system_.get()));
+  SystemCachePath* cache_path = server_context->cache_path();
+  RecordingPurgeObserver observer(DaemonHtmlPurgeOutcome::kCleared);
+  cache_path->AddPurgeObserver(&observer);
+  StringAsyncFetch fetch(request_context);
+  server_context->admin_site()->PurgeHandler(kUrl1, cache_path, &fetch);
+  ASSERT_TRUE(fetch.done());
+  EXPECT_THAT(fetch.buffer(), ::testing::HasSubstr("\"success\":false"));
+  EXPECT_THAT(fetch.buffer(), ::testing::HasSubstr("\"rewrite\":\"failed\""));
+  EXPECT_THAT(fetch.buffer(),
+              ::testing::HasSubstr("\"optimizer_cache\":\"cleared\""));
+  cache_path->RemovePurgeObserver(&observer);
+}
+
+// "cache_path" is decided by exact server names: a name of a server on the
+// answering path is "this", one on another path "other", anything else
+// "unknown".
+TEST_F(SystemCachesTest, PurgeAnswerSaysWhoseCachePath) {
+  SystemRewriteOptions* here = options_->NewOptions();
+  here->set_file_cache_path(kCachePath);
+  here->set_enable_cache_purge(true);
+  SystemRewriteOptions* there = options_->NewOptions();
+  there->set_file_cache_path(kAltCachePath);
+  there->set_enable_cache_purge(true);
+  system_caches_->RegisterConfig(here);
+  system_caches_->RegisterConfig(there);
+  system_caches_->RootInit();
+  system_caches_->ChildInit();
+  std::unique_ptr<SystemServerContext> a(
+      SetupServerContext(here, "a.example", 0));
+  std::unique_ptr<SystemServerContext> b(
+      SetupServerContext(there, "b.example", 8080));
+  a->PostInitHook();
+  SystemCachePath* cache_path = a->cache_path();
+  ASSERT_NE(cache_path, b->cache_path());
+  RequestContextPtr request_context(
+      RequestContext::NewTestRequestContext(thread_system_.get()));
+  auto cache_path_of = [&](StringPiece url, SystemCaches* caches) {
+    StringAsyncFetch fetch(request_context);
+    a->admin_site()->PurgeHandler(url, cache_path, &fetch, caches);
+    EXPECT_TRUE(fetch.done()) << url;
+    EXPECT_THAT(fetch.buffer(), ::testing::HasSubstr("\"success\":true"))
+        << url;
+    const GoogleString& body = fetch.buffer();
+    const size_t at = body.find("\"cache_path\":\"");
+    if (at == GoogleString::npos) return GoogleString("(none)");
+    const size_t start = at + strlen("\"cache_path\":\"");
+    return body.substr(start, body.find('"', start) - start);
+  };
+  SystemCaches* caches = system_caches_.get();
+  EXPECT_EQ("this", cache_path_of("http://a.example/x.css", caches));
+  // Without case and without a port.
+  EXPECT_EQ("this", cache_path_of("http://A.Example:8080/x.css", caches));
+  EXPECT_EQ("this", cache_path_of("https://a.example/*", caches));
+  EXPECT_EQ("other", cache_path_of("http://b.example/x.css", caches));
+  EXPECT_EQ("other", cache_path_of("http://b.example:8080/x.css", caches));
+  // An alias, a host no server lists, a target with no host.
+  EXPECT_EQ("unknown", cache_path_of("http://www.a.example/x.css", caches));
+  EXPECT_EQ("unknown", cache_path_of("http://c.example/x.css", caches));
+  EXPECT_EQ("unknown", cache_path_of("*", caches));
+  // Without the caches object only the answering path is known.
+  EXPECT_EQ("this", cache_path_of("http://a.example/x.css", nullptr));
+  EXPECT_EQ("unknown", cache_path_of("http://b.example/x.css", nullptr));
 }
 
 TEST_F(SystemCachesTest, InvalidateWithPurgeDisabled) {

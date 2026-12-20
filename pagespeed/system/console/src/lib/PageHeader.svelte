@@ -5,6 +5,8 @@
   import { onDestroy, type Snippet } from "svelte";
   import { setAutoRefresh } from "./api/auto-refresh";
   import { pollers, type RefreshOutcome } from "./api/poller";
+  import CopyText from "./CopyText.svelte";
+  import { TERMS } from "./data/terms";
   import { clock } from "./now.svelte";
   import { formatIsoTitle } from "./utils/format";
   import { REFRESH_RESULT_MS, pageOutcome, refreshResultText, updatedText } from "./utils/page-header";
@@ -35,9 +37,11 @@
      * Opt-in, and only on a desktop width: on a phone it would cover too much.
      */
     sticky?: boolean;
+    /** The title is an address: set in mono and broken anywhere, with this test id. */
+    addressTitle?: string;
   }
 
-  let { title, subtitle, updatedAt = null, refresh, toolbar, sticky = false }: Props = $props();
+  let { title, subtitle, updatedAt = null, refresh, toolbar, sticky = false, addressTitle }: Props = $props();
 
   let busy = $state(false);
   // What the last refresh the viewer asked for came to; never a timer's.
@@ -69,7 +73,7 @@
     setAutoRefresh(on);
   }
 
-  // The refresh shortcut and "Retry now" refresh every poller on screen:
+  // The refresh shortcut and "Try again" refresh every poller on screen:
   // through this member they get the same feedback as the button.
   const unregister = pollers.add({ refresh: refreshNow });
   onDestroy(() => {
@@ -78,23 +82,20 @@
   });
 </script>
 
+<!-- Row 1: the title, with the refresh controls at the right. Row 2: the
+     page's one-line intro. Row 3: the page's own controls, from the left. -->
 <header class="page-header" class:sticky>
   <div class="page-title">
-    <h1>{title}</h1>
-    {#if subtitle}<p class="page-subtitle">{subtitle}</p>{/if}
-  </div>
-  {#if refresh || toolbar}
-    <div class="page-toolbar control-row">
-      {#if toolbar}{@render toolbar()}{/if}
-      {#if refresh}
-        <div class="control-group">
+    <h1 class:address-title={addressTitle !== undefined} data-testid={addressTitle}>{title}</h1>
+    {#if refresh}
+      <div class="page-refresh control-group">
         {#if refresh.onToggle}
           <!-- The state is in the words and in aria-pressed; the name stays the same. -->
           <button
             type="button"
             class="btn refresh-toggle"
             aria-pressed={refresh.autoRefresh}
-            title={refresh.autoRefresh ? "Pause on every page, also after a reload" : "Refresh automatically again"}
+            title={refresh.autoRefresh ? "Pause auto-refresh on every page. Stays paused after a reload." : "Turn auto-refresh back on"}
             onclick={toggle}
           >
             <span class="refresh-dot" aria-hidden="true"></span>Auto-refresh<span aria-hidden="true"
@@ -105,7 +106,7 @@
         <button
           type="button"
           class="btn btn-icon"
-          aria-label="Refresh"
+          aria-label={TERMS.refresh}
           aria-busy={busy}
           title="Refresh now"
           onclick={refreshNow}
@@ -132,20 +133,31 @@
           title={updatedAt === null ? undefined : formatIsoTitle(updatedAt)}
         >{updatedText(updatedAt, clock.now, refresh.autoRefresh ?? true, refresh.intervalMs)}</span>
         <span class="field-text page-updated" role="status" data-testid="refresh-result">{result}</span>
-        </div>
-      {/if}
-    </div>
+      </div>
+    {/if}
+  </div>
+  {#if subtitle}<p class="page-subtitle"><CopyText text={subtitle} /></p>{/if}
+  {#if toolbar}
+    <div class="page-toolbar control-row">{@render toolbar()}</div>
   {/if}
 </header>
 
 <style>
   .page-header {
     display: flex;
+    flex-direction: column;
+    gap: var(--ps-space-sm);
+    margin-bottom: var(--ps-space-md);
+  }
+  .page-title {
+    display: flex;
     flex-wrap: wrap;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
     gap: var(--ps-space-sm) var(--ps-space-md);
-    margin-bottom: var(--ps-space-md);
+  }
+  .page-refresh {
+    margin-left: auto;
   }
   .page-title h1 {
     margin: 0;
@@ -153,8 +165,13 @@
     font-weight: var(--ps-type-title-weight);
     letter-spacing: var(--ps-type-title-tracking);
   }
+  .page-title h1.address-title {
+    font-family: var(--ps-font-mono);
+    font-size: var(--ps-font-size-lg);
+    word-break: break-all;
+  }
   .page-subtitle {
-    margin: var(--ps-space-xs) 0 0;
+    margin: 0;
     font-size: var(--ps-font-size-sm);
     color: var(--ps-text-secondary);
   }
@@ -176,14 +193,8 @@
     cursor: progress;
     opacity: 0.6;
   }
-  /* On a desktop a toolbar that wraps below the title, or onto a second
-     line, stays flush right, under the host selector. (768px: the
-     console's phone breakpoint.) */
+  /* (768px: the console's phone breakpoint.) */
   @media (min-width: 769px) {
-    .page-toolbar {
-      margin-left: auto;
-      justify-content: flex-end;
-    }
     /* A sticky header sits under the top bar, over the page's content. */
     .page-header.sticky {
       position: sticky;

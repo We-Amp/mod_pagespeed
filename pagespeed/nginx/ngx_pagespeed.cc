@@ -4836,6 +4836,8 @@ ngx_int_t PsServeFromDaemonSubstrate(ngx_http_request_t* r,
       config != nullptr && config->daemon_serve_honor_request_freshness());
   // InPlaceCorsGuard: a CORS request is not answered from the volume.
   reader->set_cors_guard(config == nullptr || config->in_place_cors_guard());
+  // An entry an admin purge covers is not served.
+  reader->set_purge_fence(server_context->file_purge_fence());
   // Lets the arm notice, while it serves a stored original, that the URL's
   // optimized copy has gone missing.  This worker process's own limiter:
   // one look per URL per window.  The look is one more read of the mapped
@@ -6459,6 +6461,9 @@ ngx_int_t ps_in_place_check_header_filter(ngx_http_request_t* r) {
       // server-scope fragment; a location's CacheFragment does not move it.
       record_request.site = SiteIdFromServerFragment(
           server_context->global_options()->cache_fragment());
+      // The stored original's age counts from here, as the HTML cache's does.
+      record_request.request_start_ms =
+          static_cast<int64>(r->start_sec) * Timer::kSecondMs + r->start_msec;
 
       RequestHeaders request_headers;
       copy_request_headers_from_ngx(r, &request_headers);
@@ -6512,7 +6517,8 @@ ngx_int_t ps_in_place_check_header_filter(ngx_http_request_t* r) {
         recorder = MakeDaemonIproRecorderIfOpen(
             server_context->daemon_adapter(), record_request,
             options->ComputeHttpOptions(), server_context->timer(),
-            cfg_s->handler, server_context->rewrite_stats());
+            cfg_s->handler, server_context->rewrite_stats(),
+            server_context->file_purge_fence());
       }
       if (recorder != nullptr) {
         ctx->recorder = recorder;
@@ -8705,6 +8711,10 @@ ngx_int_t ps_init_child_process(ngx_cycle_t* cycle) {
                                        : *cfg_s->host_names,
           sites[cfg_s->server_context->cache_path()],
           g_daemon_html_admin_runner, g_daemon_html_budget);
+      // Whatever the HTML cache does: a purge reaches the optimizer's copies
+      // of this server's files from the first request on.
+      cfg_s->server_context->InitDaemonFilePurgeFence(
+          g_daemon_html_admin_runner);
       DaemonHtmlEngine* engine = cfg_s->server_context->daemon_html_engine();
       // Test equipment, read once per process (the engine logs one error
       // line while it is set).

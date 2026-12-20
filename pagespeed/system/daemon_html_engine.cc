@@ -5749,6 +5749,11 @@ void DaemonHtmlEngine::NoteTransportConflict() {
   counters_->transport_conflict->Add(1);
 }
 
+bool DaemonHtmlEngine::RemovesOnAdminPurge() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return set_bound_ && config_.mode >= DaemonHtmlMode::kServeVariants;
+}
+
 void DaemonHtmlEngine::OnAdminPurge(StringPiece url, bool global, int64 now_ms,
                                     Done done) {
   bool bound = false;
@@ -5756,8 +5761,10 @@ void DaemonHtmlEngine::OnAdminPurge(StringPiece url, bool global, int64 now_ms,
     std::lock_guard<std::mutex> lock(mutex_);
     bound = set_bound_;
   }
+  // The configured mode, not the effective one: a tripped breaker caps what
+  // is served, not what a purge removes.
   if (!bound || config_.mode < DaemonHtmlMode::kServeVariants) {
-    done(true, GoogleString());
+    done(DaemonHtmlPurgeOutcome::kNotCleared, GoogleString());
     return;
   }
   // The key a URL purge names, and the fence for it in this process: noted
@@ -5775,7 +5782,7 @@ void DaemonHtmlEngine::OnAdminPurge(StringPiece url, bool global, int64 now_ms,
     const GoogleString key = DaemonHtmlNormalizePurgeUrl(url);
     const size_t sep = key.find("://");
     if (sep == GoogleString::npos) {
-      done(true, GoogleString());
+      done(DaemonHtmlPurgeOutcome::kNotCleared, GoogleString());
       return;
     }
     parts.scheme = key.substr(0, sep);
@@ -5794,7 +5801,7 @@ void DaemonHtmlEngine::OnAdminPurge(StringPiece url, bool global, int64 now_ms,
     // No volume this process can vouch for: nothing is served from one
     // either, and the purge is fenced above.  A process with a handle
     // writes the global epoch on its purge-poll tick.
-    done(true, GoogleString());
+    done(DaemonHtmlPurgeOutcome::kNotCleared, GoogleString());
     return;
   }
   if (global) {
@@ -5804,7 +5811,8 @@ void DaemonHtmlEngine::OnAdminPurge(StringPiece url, bool global, int64 now_ms,
       bool all_ok = true;
       WriteEpoch(cache, epoch_s, &all_ok);
       if (!all_ok) {
-        done(false, "the HTML cache's purge epoch could not be written");
+        done(DaemonHtmlPurgeOutcome::kFailed,
+             "the HTML cache's purge epoch could not be written");
         return;
       }
       {
@@ -5813,31 +5821,40 @@ void DaemonHtmlEngine::OnAdminPurge(StringPiece url, bool global, int64 now_ms,
             std::max(epoch_written_s_, static_cast<int64>(epoch_s));
       }
       oracle_.RaiseSiteEpoch(epoch_s);
-      done(true, GoogleString());
+      done(DaemonHtmlPurgeOutcome::kCleared, GoogleString());
     });
     return;
   }
   if (!IsVolumePath(parts.path)) {
     // Names no volume entry; the fence above still holds.
-    done(true, GoogleString());
+    done(DaemonHtmlPurgeOutcome::kNotCleared, GoogleString());
     return;
   }
+  // The removal is under this engine's own site, whatever host the URL
+  // names: finding nothing says "nothing stored" only for a host that is
+  // one of this site's exact names; for another host it says nothing.
+  const bool own_host = HostExactlyConfigured(parts.host, config_.host_names);
   RunOn(deps_.runner, [this, cache, cache_url, hostname, host = parts.host,
-                       path = parts.path, scheme = parts.scheme, done] {
+                       path = parts.path, scheme = parts.scheme, own_host,
+                       done] {
     const int rc = deps_.substrate.abi->CacheRemoveSite(
         cache, VolumeUrl(cache_url).c_str(), hostname.c_str(), scheme.c_str(),
         config_.site.c_str());
-    if (rc == kPsOk || rc == kPsErrNotFound) {
-      if (rc == kPsOk) {
-        counters_->removed->Add(1);
-        LogServeSide("purged", GoogleString(), host, path, 0, 0, 0, nullptr,
-                     -1);
-      }
-      done(true, GoogleString());
+    if (rc == kPsOk) {
+      counters_->removed->Add(1);
+      LogServeSide("purged", GoogleString(), host, path, 0, 0, 0, nullptr, -1);
+      done(DaemonHtmlPurgeOutcome::kCleared, GoogleString());
+      return;
+    }
+    if (rc == kPsErrNotFound) {
+      done(own_host ? DaemonHtmlPurgeOutcome::kNoneStored
+                    : DaemonHtmlPurgeOutcome::kNotCleared,
+           GoogleString());
       return;
     }
     counters_->purge_remove_failed->Add(1);
-    done(false, "the HTML cache's stored copy could not be removed");
+    done(DaemonHtmlPurgeOutcome::kFailed,
+         "the HTML cache's stored copy could not be removed");
   });
 }
 

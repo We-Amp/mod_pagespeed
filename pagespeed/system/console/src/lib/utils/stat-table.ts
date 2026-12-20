@@ -8,7 +8,7 @@
  * Kept out of the component so the behaviour is unit-testable.
  */
 
-import { describeStat } from "$lib/data/stat-descriptions";
+import { describeStat, NOT_RECORDED_COUNTERS } from "$lib/data/stat-descriptions";
 
 export type SortKey = "name" | "value" | "delta";
 
@@ -69,7 +69,7 @@ export const STAT_FAMILIES: ReadonlyArray<readonly [key: string, label: string, 
   ["images", "Images", "image_ num_dedup_inlined_images_ lazyload_ critical_images_ prioritize_critical_images"],
   ["css", "CSS", "css_ flatten_imports_ num_css_ critical_css_ critical_selectors_"],
   ["js", "JavaScript", "javascript_ js_ num_js_"],
-  ["purge", "Purges and cache flushes", "purge_ _purge_ downstream_ successful_downstream_ cache_flush_"],
+  ["purge", "Purges", "purge_ _purge_ downstream_ successful_downstream_ cache_flush_"],
   ["beacons", "Beacons, ads and local storage", "page_load_ total_page_load_ beacon_ instrumentation_ show_ads_ num_local_storage_"],
   ["proxy", "Proxy-all mode", "proxy-all-mode-"],
   ["botauth", "Web bot authentication", "web_bot_auth_"],
@@ -92,8 +92,17 @@ export function wholeServerFamilyNote(key: string): string | null {
   return "Shared by every host on this server: these counters are not this host's alone.";
 }
 
+/** The cache families: their sizes and lookups are on the Cache page's Storage view. */
+export const CACHE_FAMILIES: ReadonlySet<string> = new Set(["http", "file", "shm", "cyclone", "external", "pcache"]);
+
+/** The Cache page's Storage view. */
+export const CACHE_STORAGE_HREF = "#/caches?view=storage";
+
 /** Where a counter no family claims goes: last, under an honest name. */
 export const OTHER_FAMILY = { key: "other", label: "Other" } as const;
+
+/** The counters this release never records a value for: one closed group after every other. */
+export const NOT_RECORDED_FAMILY = { key: "not-recorded", label: "Not recorded in this release" } as const;
 
 const PATTERNS: ReadonlyArray<readonly [pattern: string, family: number]> = STAT_FAMILIES.flatMap(
   ([, , patterns], i) => patterns.split(" ").map((p) => [p, i] as const),
@@ -115,6 +124,7 @@ function familyIndex(name: string): number {
 
 /** The key of the family a counter belongs to ("other" when none claims it). */
 export function statGroupKey(name: string): string {
+  if (NOT_RECORDED_COUNTERS.has(name)) return NOT_RECORDED_FAMILY.key;
   const i = familyIndex(name);
   return i < 0 ? OTHER_FAMILY.key : STAT_FAMILIES[i][0];
 }
@@ -126,14 +136,20 @@ export interface StatGroup {
   rows: StatRow[];
 }
 
-/** Group rows by family, in the families' own order, Other last. Rows keep
+/** Group rows by family, in the families' own order, then Other, then the
+ * counters this release never records. Rows keep
  * the order they arrive in (the caller's sort). A family with no rows is
  * left out: the caller passes the rows it wants shown (already
  * search-filtered). */
 export function groupStatRows(rows: StatRow[]): StatGroup[] {
   const buckets: StatRow[][] = STAT_FAMILIES.map(() => []);
   const other: StatRow[] = [];
+  const notRecorded: StatRow[] = [];
   for (const row of rows) {
+    if (NOT_RECORDED_COUNTERS.has(row.name)) {
+      notRecorded.push(row);
+      continue;
+    }
     const i = familyIndex(row.name);
     (i < 0 ? other : buckets[i]).push(row);
   }
@@ -142,6 +158,7 @@ export function groupStatRows(rows: StatRow[]): StatGroup[] {
     if (b.length) groups.push({ key: STAT_FAMILIES[i][0], label: STAT_FAMILIES[i][1], rows: b });
   });
   if (other.length) groups.push({ ...OTHER_FAMILY, rows: other });
+  if (notRecorded.length) groups.push({ ...NOT_RECORDED_FAMILY, rows: notRecorded });
   return groups;
 }
 
@@ -157,6 +174,7 @@ export function buildRows(
   search: string,
   sort: SortState,
   deltas?: Map<string, number> | null,
+  hideZero = false,
 ): StatRow[] {
   if (!variables) return [];
 
@@ -168,6 +186,9 @@ export function buildRows(
     description: describeStat(name),
     delta: deltas?.get(name) ?? null,
   }));
+
+  // "Hide zero values": a counter at 0 is left out of every group.
+  if (hideZero) rows = rows.filter((row) => row.value !== 0);
 
   const query = search.trim().toLowerCase();
   if (query) {
@@ -245,7 +266,7 @@ function defaultStorage(): Storage | null {
 export const DELTA_COLUMN_STORAGE_KEY = "pagespeed.statistics.deltaColumn";
 
 /**
- * Whether the "Δ since open" column is shown. Off by default: it answers a
+ * Whether the "Change since opened" column is shown. Off by default: it answers a
  * question ("what moved?") rather than presenting the data itself.
  */
 export function loadDeltaColumn(

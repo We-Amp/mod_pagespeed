@@ -29,6 +29,7 @@
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/http/http_options.h"
 #include "pagespeed/kernel/http/request_headers.h"
+#include "pagespeed/system/daemon_purge_check.h"
 #include "pagespeed/system/daemon_record_arm.h"
 #include "pagespeed/system/ipro_recorder.h"
 
@@ -81,6 +82,11 @@ struct DaemonRecordRequest {
   // a response is not recorded while InPlaceCorsGuard is on; see
   // daemon_record_reason::kCorsRequest.
   bool has_origin = false;
+
+  // When the request started, in milliseconds on the server's clock: the
+  // time the stored original's age counts from.  0 when the seam could not
+  // say, in which case the recorder's own construction time is used.
+  int64 request_start_ms = 0;
 };
 
 // What one recorder did, copied out before it deletes itself.
@@ -179,6 +185,14 @@ class DaemonIproRecorder : public IproRecorder {
     outcome_ = sink;
   }
 
+  // What tells this recorder that an admin purge covers the response: one
+  // made after the request started.  Asked before the write, and again after
+  // it, because the purge may land while the entry is being written: a
+  // covered response is not stored, or its entry is removed again, and the
+  // optimizer is not asked for it (daemon_record_reason::kPurged).
+  // Borrowed; must outlive the response.  Unset, nothing is checked.
+  void set_purge_fence(DaemonPurgeCheck* fence) { purge_fence_ = fence; }
+
   // Bytes of response body currently held.  Test seam only.
   size_t buffered_bytes_for_testing() const { return body_.size(); }
 
@@ -237,6 +251,11 @@ class DaemonIproRecorder : public IproRecorder {
   GoogleString saved_cache_control_;
 
   DaemonRecordOutcome* outcome_ = nullptr;
+  DaemonPurgeCheck* purge_fence_ = nullptr;
+
+  // The clock when this recorder was built, in ms; what the stored entry is
+  // stamped from when the request did not carry its start.
+  const int64 constructed_ms_;
 
   static AtomicInt32 num_constructed_;
 };
@@ -270,19 +289,17 @@ class DaemonAdapter;
 // Either way the recorder BORROWS the handle until DoneAndSetHeaders: a port
 // that closes the adapter's handle (CloseRecordCache) must have completed or
 // destroyed every recorder first.
-IproRecorder* MakeDaemonIproRecorderIfReady(DaemonAdapter* adapter,
-                                            const DaemonRecordRequest& request,
-                                            const HttpOptions& http_options,
-                                            Timer* timer,
-                                            MessageHandler* handler,
-                                            RewriteStats* stats = nullptr);
+//
+// `fence`, when not null, is handed to the recorder (set_purge_fence).
+IproRecorder* MakeDaemonIproRecorderIfReady(
+    DaemonAdapter* adapter, const DaemonRecordRequest& request,
+    const HttpOptions& http_options, Timer* timer, MessageHandler* handler,
+    RewriteStats* stats = nullptr, DaemonPurgeCheck* fence = nullptr);
 
-IproRecorder* MakeDaemonIproRecorderIfOpen(DaemonAdapter* adapter,
-                                           const DaemonRecordRequest& request,
-                                           const HttpOptions& http_options,
-                                           Timer* timer,
-                                           MessageHandler* handler,
-                                           RewriteStats* stats = nullptr);
+IproRecorder* MakeDaemonIproRecorderIfOpen(
+    DaemonAdapter* adapter, const DaemonRecordRequest& request,
+    const HttpOptions& http_options, Timer* timer, MessageHandler* handler,
+    RewriteStats* stats = nullptr, DaemonPurgeCheck* fence = nullptr);
 
 }  // namespace net_instaweb
 

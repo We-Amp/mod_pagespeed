@@ -6,6 +6,7 @@ import {
   DEFAULT_SORT,
   DELTA_COLUMN_STORAGE_KEY,
   DESCRIPTION_COLUMN_STORAGE_KEY,
+  NOT_RECORDED_FAMILY,
   OTHER_FAMILY,
   STAT_FAMILIES,
   buildRows,
@@ -20,8 +21,10 @@ import {
   type SortState,
   type StatRow,
   wholeServerFamilyNote,
+  CACHE_FAMILIES,
+  CACHE_STORAGE_HREF,
 } from "./stat-table";
-import { NEUTRAL_STAT_DESCRIPTION, STAT_DESCRIPTIONS } from "$lib/data/stat-descriptions";
+import { NEUTRAL_STAT_DESCRIPTION, NOT_RECORDED_COUNTERS, NOT_RECORDED_DESCRIPTION, STAT_DESCRIPTIONS } from "$lib/data/stat-descriptions";
 import statNames from "../../../test-fixtures/stat-names.fixture.json";
 import apacheStatNames from "../../../test-fixtures/stat-names.apache-2.8.1.fixture.json";
 
@@ -242,7 +245,7 @@ describe("statGroupKey", () => {
     expect(statGroupKey("daemon_html_refused_vary")).toBe("html");
     expect(statGroupKey("daemon_markdown_served")).toBe("html");
     expect(statGroupKey("named-lock-rewrite-scheduler-granted")).toBe("rewriting");
-    expect(statGroupKey("low-priority-worked-queue-depth")).toBe("rewriting");
+    expect(statGroupKey("low-priority-worked-queue-depth")).toBe(NOT_RECORDED_FAMILY.key);
     expect(statGroupKey("pcache-cohorts-dom_hits")).toBe("pcache");
   });
   it("lets the longest pattern win", () => {
@@ -290,6 +293,20 @@ describe("the family table", () => {
 
 describe("groupStatRows", () => {
   const row = (name: string): StatRow => ({ name, value: 0, description: "", delta: null });
+  it("puts exactly the counters this release never records in one group, after Other", () => {
+    const groups = groupStatRows([row("html-worker-queue-depth"), row("zzz_unknown_a"), row("num_flushes"), row("rewrite-worker-queue-depth")]);
+    expect(groups.map((g) => g.label)).toEqual(["Page rewriting", "Other", "Not recorded in this release"]);
+    expect(groups[2].rows.map((r) => r.name)).toEqual(["html-worker-queue-depth", "rewrite-worker-queue-depth"]);
+    // Every counter in the group says so, and no description outside it says
+    // that nothing records the counter. "Always zero on other servers" names a
+    // counter one server records, so it does not count.
+    const standard = NOT_RECORDED_DESCRIPTION.replace(/\.$/, "");
+    for (const name of NOT_RECORDED_COUNTERS) expect(STAT_DESCRIPTIONS[name], name).toMatch(new RegExp(`^${standard}[.:]`));
+    const unrecorded = /records a value|nothing moves it|always zero(?! on )|not recorded in this release/i;
+    const outside = Object.entries(STAT_DESCRIPTIONS).filter(([n, d]) => !NOT_RECORDED_COUNTERS.has(n) && unrecorded.test(d)).map(([n]) => n);
+    expect(outside).toEqual([]);
+    expect(KNOWN_NAMES.filter((n) => statGroupKey(n) === NOT_RECORDED_FAMILY.key).sort()).toEqual([...NOT_RECORDED_COUNTERS].sort());
+  });
   it("orders groups by the family table, Other last", () => {
     const groups = groupStatRows([
       row("zzz_unknown_a"), row("javascript_rewrites"), row("cache_hits"),
@@ -362,5 +379,23 @@ describe("whole-server families on a per-host console", () => {
   it("only the shared-memory family says it reads zero here; an all-zero other family gets the neutral note", () => {
     expect(wholeServerFamilyNote("shm")).toContain("shows zeros here");
     expect(wholeServerFamilyNote("external")).toBe("Shared by every host on this server: these counters are not this host's alone.");
+  });
+});
+
+describe("hide zero values", () => {
+  it("leaves out every counter at 0, and keeps the rest", () => {
+    const vars = { a_count: 0, b_count: 3, c_count: -1 };
+    const sort = { key: "name" as const, asc: true };
+    expect(buildRows(vars, "", sort, null, true).map((r) => r.name)).toEqual(["b_count", "c_count"]);
+    expect(buildRows(vars, "", sort, null).map((r) => r.name)).toEqual(["a_count", "b_count", "c_count"]);
+  });
+});
+
+describe("the cache families", () => {
+  it("are families the table knows, and link to the Cache page's Storage view", () => {
+    const keys = new Set(STAT_FAMILIES.map(([key]) => key));
+    for (const key of CACHE_FAMILIES) expect(keys.has(key), key).toBe(true);
+    expect([...CACHE_FAMILIES].sort()).toEqual(["cyclone", "external", "file", "http", "pcache", "shm"]);
+    expect(CACHE_STORAGE_HREF).toBe("#/caches?view=storage");
   });
 });

@@ -32,6 +32,8 @@ export interface ConfigResponse {
   effective_config?: string;
   scope?: "global" | "vhost";
   host?: string;
+  /** Whether the server keeps statistics for each host (UsePerVHostStatistics). */
+  per_host_statistics: boolean;
   [key: string]: unknown;
 }
 
@@ -76,6 +78,13 @@ export interface CacheEntryResponse {
 export interface CacheStructureResponse {
   caches?: Array<{ name: string; summary: string }>;
   backend_stats?: string;
+  /** The module's cache files (one per cache path): what each reports, and its write-buffer wraps. */
+  cache_files?: Array<{
+    path: string;
+    configured_size_bytes?: number;
+    reported_size_bytes?: number;
+    write_buffer_wraps?: number;
+  }>;
   purge_enabled?: boolean;
   /** Legacy fallback: a single pre-formatted string */
   structure?: string;
@@ -136,6 +145,12 @@ export interface PurgeResponse {
   message?: string;
   /** Present on failure, e.g. "Purging not enabled: please add 'EnableCachePurge on'...". */
   error?: string;
+  /** The module's cache: the purge-set write. */
+  rewrite?: "cleared" | "failed";
+  /** What the HTML cache engines on this cache path reported for the optimizer's cache. */
+  optimizer_cache?: "cleared" | "none_stored" | "not_cleared" | "failed";
+  /** Whether the URL's host is a server name on this cache path, another one, or neither as spelled. */
+  cache_path?: "this" | "other" | "unknown";
   [key: string]: unknown;
 }
 
@@ -149,6 +164,8 @@ export interface RawPurgeSetResponse {
 /** Parsed purge-set data used by the UI. */
 export interface PurgeSetResponse {
   purge_set?: string[];
+  /** The purged URLs with their times, newest first. */
+  purged?: Array<{ url: string; atMs: number | null }>;
   global_invalidation_timestamp_ms?: number;
   purge_enabled?: boolean;
   [key: string]: unknown;
@@ -231,7 +248,21 @@ export interface DaemonHealthResponse {
     chrome_consecutive_failures?: number;
     chrome_restart_delay_ms?: number;
   };
+  /** The browser sandbox: "disabled" (browser analysis off) | "on" | "unavailable" (analysis refused) | "off". */
+  browser_sandbox?: string;
+  /** Whether some system call filter is attached to the optimizer: "unknown" | "none" | "filtered". */
+  syscall_filter?: string;
   [key: string]: unknown;
+}
+
+/** One duration or size summary the optimizer keeps for image jobs. */
+export interface DaemonJobSummary {
+  count?: number;
+  sum?: number;
+  max?: number;
+  p50?: number;
+  p90?: number;
+  p99?: number;
 }
 
 /** GET /v1/daemon/stats */
@@ -248,7 +279,33 @@ export interface DaemonStatsResponse {
     received?: number;
     skipped_dedup?: number;
     skipped_inflight?: number;
+    rejected_version?: number;
+    rejected_malformed?: number;
+    rejected_sentinel?: number;
+    rejected_option_context?: number;
+    rejected_empty_site?: number;
+    rejected_hostname?: number;
+    rejected_module_render?: number;
   };
+  /** Optimized copies written per type, and the time spent on every notification of that type. */
+  by_type?: Record<string, { count?: number; time_us?: number }>;
+  /** Images written per output format. */
+  by_format?: { webp?: number; avif?: number; jpeg?: number; png?: number };
+  /** Image job time in milliseconds, split by whether the job decoded the image. */
+  image_jobs?: {
+    duration_ms?: { decoded?: DaemonJobSummary; skipped?: DaemonJobSummary };
+  };
+  /** WebP and AVIF copies refused for not being smaller than the original. */
+  image_size_refused?: { webp?: number; avif?: number };
+  /** Size refusals then rescued into a copy that is kept. */
+  image_budget_rescued?: { webp?: number; avif?: number };
+  image_no_savings_skipped?: number;
+  ssimulacra2?: { declines?: number; [key: string]: unknown };
+  /** Fetched answers not used in shared output, by reason. */
+  subresource_refusals?: { cookie?: number; no_store?: number; private?: number; vary?: number; [key: string]: unknown };
+  /** Source reads that failed after every retry. */
+  cache_read_failures?: number;
+  browser?: { chrome_crashes?: number; [key: string]: unknown };
   cache?: {
     entries?: number;
     size_bytes?: number;
@@ -275,6 +332,8 @@ export interface DaemonStatsResponse {
   alternates?: {
     writes?: number;
     write_failures?: number;
+    /** Writes dropped because a purge of the URL came after the work started. */
+    writes_fenced?: number;
   };
   [key: string]: unknown;
 }
@@ -320,7 +379,7 @@ export interface DaemonCacheUrlEntry {
   [key: string]: unknown;
 }
 
-/** GET /v1/daemon/cache/urls — one page of the cached-URL index. */
+/** GET /v1/daemon/cache/urls — one page of the URL index. */
 export interface DaemonCacheUrlsResponse {
   urls?: DaemonCacheUrlEntry[];
   offset?: number;
@@ -407,7 +466,7 @@ export interface DaemonLogEntry {
   [key: string]: unknown;
 }
 
-/** A page of the optimizer's log ring (ascending seq), plus poll cursors. */
+/** A page of the optimizer log ring (ascending seq), plus poll cursors. */
 export interface DaemonLogsResponse {
   entries?: DaemonLogEntry[];
   /** The cursor the next poll passes as `since`. */

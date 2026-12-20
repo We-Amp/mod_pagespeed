@@ -91,7 +91,7 @@ test.describe("the top bar's spacing", () => {
     test(`separates groups and items by the spacing scale at ${width}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 800 });
       await mockAdmin(page, "pagespeed_global_admin", wholeServerReplies());
-      await openConsole(page, "pagespeed_global_admin", "#/overview");
+      await openConsole(page, "pagespeed_global_admin", "#/savings");
       await pageReady(page);
       expect(await gap(page, ".topbar-logo-link", ".topbar-subtitle"), "logo to the version line").toBeCloseTo(GROUP, 0);
       expect(await gap(page, ".topbar-subtitle", ".topbar-status"), "version to the connection state").toBeCloseTo(GROUP, 0);
@@ -110,9 +110,9 @@ test.describe("the top bar's spacing", () => {
     });
   }
 
-  // With a host filter on a page that ignores it, the control carries a
-  // "not applied" note: still nothing may be cut short or wrap, also where
-  // the system's font is wider (widenText).
+  // With a host filter on a page that ignores it, the filter is said in
+  // words in the control's place: still nothing may be cut short or wrap,
+  // also where the system's font is wider (widenText).
   const NARROW = [
     { width: 769, hash: "#/overview" },
     { width: 769, hash: "#/statistics?lens=www.example.test" },
@@ -127,22 +127,16 @@ test.describe("the top bar's spacing", () => {
       await page.setViewportSize({ width: 1440, height: 800 });
       await openConsole(page, "pagespeed_global_admin", hash);
       await pageReady(page);
-      const select = page.getByTestId("host-lens").locator("select");
-      const wide = (await box(select)).width;
+      const filter = page.getByTestId("host-lens").locator("select, .lens-value");
+      const wide = (await box(filter)).width;
       await widenText(page);
       await page.setViewportSize({ width, height: 800 });
-      const label = await box(page.getByTestId("host-lens").locator("label"));
-      expect(label.bottom - label.top, "the Host filter label stays on one line").toBeLessThan(24);
       const bar = await box(page.locator(".topbar"));
       expect((await box(page.locator(".topbar-lens"))).right, "the host filter stays inside the bar").toBeLessThanOrEqual(bar.right);
       expect(await page.evaluate(() => document.scrollingElement!.scrollWidth <= document.scrollingElement!.clientWidth)).toBe(true);
-      if (hash.includes("lens=")) {
-        await expect(page.getByRole("combobox", { name: "Host" }).first()).toHaveAccessibleDescription("(not applied on this page)");
-        // Shown beside the control where the bar has room for it...
-        expect((await box(page.getByTestId("host-lens-note"))).width > 1).toBe(width > 900);
-      }
-      // ...before the version line, which gives way first.
-      expect(await page.locator(".topbar-subtitle").isVisible(), "the version line").toBe(width > (hash.includes("lens=") ? 1024 : 900));
+      await expect(page.getByTestId("host-lens-text")).toContainText("(not used on this page)");
+      // The version line gives way first.
+      expect(await page.locator(".topbar-subtitle").isVisible(), "the version line").toBe(width > 900);
       const parts = await page
         .locator(".topbar-logo-link, .topbar-subtitle, .topbar-status, .topbar-chip, .shortcuts-button, .topbar-lens")
         .evaluateAll((els) =>
@@ -159,7 +153,7 @@ test.describe("the top bar's spacing", () => {
       }
       const chip = page.locator(".topbar-chip");
       expect(await chip.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-      expect((await box(select)).width).toBeCloseTo(wide, 0);
+      expect((await box(filter)).width).toBeCloseTo(wide, 0);
     });
   }
 
@@ -174,8 +168,9 @@ test.describe("the top bar's spacing", () => {
       await openConsole(page, "pagespeed_admin", "#/overview");
       await pageReady(page);
       const chip = page.getByTestId("console-scope");
-      await expect(chip).toHaveAttribute("title", host);
-      await expect(chip).toHaveText(`Scope: ${host}`);
+      // A per-host console's chip is a link: its title keeps the whole name, then says where it leads.
+      await expect(chip).toHaveAttribute("title", `${host}\nOpen the whole-server console`);
+      await expect(chip).toHaveText(`Scope: ${host} — open the whole-server console`);
       expect(await chip.evaluate((el) => el.scrollWidth > el.clientWidth), "the chip is ellipsised").toBe(true);
       const help = await box(page.locator(".shortcuts-button"));
       expect(help.right, "the shortcuts button stays inside the window").toBeLessThanOrEqual(width);
@@ -276,20 +271,20 @@ async function expectGroup(page: Page, group: string): Promise<void> {
 }
 
 test.describe("rows of controls", () => {
-  // Every page's rows of controls: the header toolbar, and the filter and
-  // pager rows below it.
+  // Every page's rows of controls: the header's refresh controls, the
+  // page's toolbar row under the title, and the filter and pager rows below it.
   const ROWS: Array<[string, string, string[], string[]]> = [
-    ["Overview", "#/overview", [".page-toolbar"], []],
-    ["Savings", "#/savings", [".page-toolbar"], []],
-    ["URLs", "#/urls", [".page-toolbar"], ['[data-testid="urls-pager"]']],
-    ["URL Detail", "#/urls/detail?url=%2Fhero.png&host=www.example.test&scheme=https", [".page-toolbar"], []],
-    ["Statistics", "#/statistics", [".page-toolbar"], []],
-    ["Graphs", "#/graphs", [".page-toolbar"], []],
-    ["Histograms", "#/histograms", [".page-toolbar"], []],
-    ["Caches", "#/caches", [".page-toolbar"], []],
-    ["Configuration", "#/configuration", [".page-toolbar"], []],
-    ["Optimizer status", "#/optimizer", [".page-toolbar"], []],
-    ["Logs", "#/logs", [".page-toolbar", "main .controls"], ['[data-testid="logs-source-filter"]', '[data-testid="logs-level-filter"]']],
+    ["Overview", "#/overview", [], [".page-refresh"]],
+    ["Savings", "#/savings", [], [".page-refresh"]],
+    ["URLs", "#/urls", [], [".page-refresh", '[data-testid="urls-pager"]']],
+    ["URL Detail", "#/urls/detail?url=%2Fhero.png&host=www.example.test&scheme=https", [".page-toolbar"], [".page-refresh"]],
+    ["Statistics", "#/statistics", [".page-toolbar"], [".page-refresh"]],
+    ["Graphs", "#/graphs", [".page-toolbar"], [".page-refresh"]],
+    ["Histograms", "#/histograms", [".page-toolbar"], [".page-refresh"]],
+    ["Cache", "#/caches?view=storage", [".page-toolbar"], [".page-refresh"]],
+    ["Configuration", "#/configuration", [".page-toolbar"], [".page-refresh"]],
+    ["Optimizer status", "#/optimizer", [], [".page-refresh"]],
+    ["Logs", "#/logs", ["main .controls"], [".page-refresh", '[data-testid="logs-source-filter"]', '[data-testid="logs-level-filter"]']],
   ];
 
   for (const width of [1440, 1920]) for (const [name, hash, rows, groups] of ROWS) {
@@ -330,7 +325,7 @@ test.describe("rows of controls", () => {
     await openConsole(page, "pagespeed_global_admin", "#/caches");
     await pageReady(page);
     await page.getByRole("tab", { name: "Purge", exact: true }).click();
-    await expectGroup(page, ".purge-all-row");
+    await expectGroup(page, ".purge-all .control-group");
     await openConsole(page, "pagespeed_global_admin", "#/urls/detail?url=%2Fhero.png&host=www.example.test&scheme=https");
     await pageReady(page);
     await page.getByTestId("compare-1").click();
@@ -363,8 +358,8 @@ test.describe("wide windows", () => {
         const lens = await box(page.getByTestId("host-lens"));
         const content = await box(page.locator("main .page").first());
         expect(Math.abs(content.right - lens.right), `page ends at ${content.right}, the Host selector at ${lens.right}`).toBeLessThanOrEqual(1);
-        const lastControl = await box(page.locator(".page-toolbar > :last-child").first());
-        expect(Math.abs(lastControl.right - lens.right), "the toolbar's last control lines up with the Host selector").toBeLessThanOrEqual(1);
+        const refresh = await box(page.locator("main .page-refresh").first());
+        expect(Math.abs(refresh.right - lens.right), "the refresh controls line up with the Host selector").toBeLessThanOrEqual(1);
         expect(await noHorizontalScroll(page)).toBe(true);
         // Running text keeps a readable measure: at most 80 characters of its font.
         const wide = await page.locator("main p").evaluateAll((ps) =>
@@ -392,12 +387,14 @@ test.describe("wide windows", () => {
         await openConsole(page, "pagespeed_global_admin", hash);
         await pageReady(page);
         const lens = await box(page.getByTestId("host-lens"));
-        const rights = await page.locator("main .cards > .card, main .chart-card").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().right));
+        const rights = await page.locator("main .cards > .card, main .chart-card, main .savings-section > .card").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().right));
         expect(rights.length).toBeGreaterThan(1);
         const rowRight = Math.max(...rights);
         expect(Math.abs(rowRight - lens.right), `cards end at ${rowRight}, the Host selector at ${lens.right}`).toBeLessThanOrEqual(1);
+        // Savings draws its chart across the row; the Overview has none.
         const chart = page.locator("main .chart-card");
-        if ((await chart.count()) > 0) expect(Math.abs((await box(chart)).right - lens.right), "the chart spans the width").toBeLessThanOrEqual(1);
+        await expect(chart).toHaveCount(hash === "#/savings" ? 1 : 0);
+        if (hash === "#/savings") expect(Math.abs((await box(chart)).right - lens.right), "the chart spans the width").toBeLessThanOrEqual(1);
       });
     }
   }
@@ -416,7 +413,8 @@ test.describe("wide windows", () => {
       await pageReady(page);
       const lens = await box(page.getByTestId("host-lens"));
       const cards = page.locator("main .curated .charts > .card");
-      await expect(cards.first().locator(".ts-chart .u-over")).toHaveCount(1);
+      // A graph is drawn from its third sample on; live-only figures take a few polls.
+      await expect(page.locator("main .curated .ts-chart .u-over").first()).toBeVisible({ timeout: 25_000 });
       const right = Math.max(...(await cards.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().right))));
       expect(Math.abs(right - lens.right), `charts end at ${right}, the Host selector at ${lens.right}`).toBeLessThanOrEqual(1);
       await expect
@@ -447,7 +445,7 @@ test.describe("wide windows", () => {
   ]) test(`the cache cards leave no hole between them at ${size.width}`, async ({ page }) => {
     await page.setViewportSize(size);
     await mockAdmin(page, "pagespeed_global_admin", wholeServerReplies());
-    await openConsole(page, "pagespeed_global_admin", "#/caches");
+    await openConsole(page, "pagespeed_global_admin", "#/caches?view=storage");
     await pageReady(page);
     const list = await box(page.locator("main .cache-list"));
     const cards = await page.locator("main .cache-list > .cache-card").evaluateAll((els) =>
@@ -552,7 +550,8 @@ async function expectHeadersOverNumbers(page: Page, table: string): Promise<void
       return range.getBoundingClientRect().right;
     };
     const heads = [...t.querySelectorAll("thead th")];
-    const row = t.querySelector("tbody tr");
+    // The first row with a cell per column (a group's heading row spans them all).
+    const row = [...t.querySelectorAll("tbody tr")].find((r) => r.children.length === heads.length) ?? null;
     const cells = row ? [...row.querySelectorAll("td, th")] : [];
     const out: string[] = [];
     cells.forEach((cell, i) => {
@@ -573,8 +572,9 @@ test.describe("numeric column headers", () => {
       await mockAdmin(page, "pagespeed_global_admin", wholeServerReplies());
       await openConsole(page, "pagespeed_global_admin", "#/histograms");
       await pageReady(page);
-      await expectHeadersOverNumbers(page, "main table.histogram-table");
-      await expectHeadersOverNumbers(page, "main table.detail-table");
+      await expectHeadersOverNumbers(page, "main table#histograms-timings-table");
+      await page.getByTestId("histogram-buckets").locator("summary").click();
+      await expectHeadersOverNumbers(page, "main table.buckets-table");
       await openConsole(page, "pagespeed_global_admin", "#/urls/detail?url=%2Fhero.png&host=www.example.test&scheme=https");
       await pageReady(page);
       await expectHeadersOverNumbers(page, 'main [data-testid="variants-table"]');
@@ -583,17 +583,81 @@ test.describe("numeric column headers", () => {
 });
 
 test.describe("grouped tables on a phone", () => {
-  test("the statistics name column keeps most of a phone's width", async ({ page }) => {
+  test("the statistics name column keeps most of a phone's width, and the value is in view", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await mockAdmin(page, "pagespeed_global_admin", wholeServerReplies());
     await openConsole(page, "pagespeed_global_admin", "#/statistics");
     await pageReady(page);
-    const [name, table] = await page.locator("main details.stat-group table").first().evaluate((t) => [
-      t.querySelector("thead th")!.getBoundingClientRect().width,
-      t.getBoundingClientRect().width,
-    ]);
-    expect(name / table, `name column ${name} of ${table}`).toBeGreaterThanOrEqual(0.6);
+    // Descriptions are on (the default): on a phone they sit under the name,
+    // so the table fits its frame and the first value needs no sideways scroll.
+    await expect(page.getByRole("checkbox", { name: "Show descriptions" })).toBeChecked();
+    const m = await page.locator("main details.stat-group table").first().evaluate((t) => ({
+      name: t.querySelector("thead th")!.getBoundingClientRect().width,
+      table: t.getBoundingClientRect().width,
+      frame: t.closest(".table-frame")!.getBoundingClientRect().width,
+      value: t.querySelector("tbody td.value-cell")!.getBoundingClientRect().right,
+      desc: t.querySelector("tbody .stat-desc")?.textContent ?? "",
+    }));
+    expect(m.name / m.table, `name column ${m.name} of ${m.table}`).toBeGreaterThanOrEqual(0.6);
+    expect(m.table, `table ${m.table} wider than its frame ${m.frame}`).toBeLessThanOrEqual(m.frame + 1);
+    expect(m.value, `first value ends at ${m.value}`).toBeLessThanOrEqual(390);
+    expect(m.desc).not.toBe("");
   });
+
+  // A busy server's byte counter, and a large change since the page opened.
+  const BIG_VALUE = 1_234_567_890;
+  const BIG_CHANGE = 123_456_789;
+  for (const width of [390, 320]) {
+    test(`with the change column on at ${width}, large figures do not overlap and the name keeps its width`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 844 });
+      const big = (add: number) => {
+        const variables: Record<string, number> = {};
+        for (const name of Object.keys((F.STATS_GLOBAL.body as { variables: Record<string, number> }).variables)) variables[name] = BIG_VALUE + add;
+        return F.ok({ variables, maxlength: 60, timestamp_ms: 1_790_000_000_000 });
+      };
+      await mockAdmin(page, "pagespeed_global_admin", {
+        ...wholeServerReplies(),
+        stats_json: (call) => (call === 0 ? big(0) : big(BIG_CHANGE)),
+      });
+      await openConsole(page, "pagespeed_global_admin", "#/statistics");
+      await pageReady(page);
+      await page.getByRole("checkbox", { name: "Change since opened" }).check();
+      await page.getByRole("button", { name: "Refresh", exact: true }).click();
+      const table = page.locator("main details.stat-group table").first();
+      await expect(table.locator("tbody td.delta-cell").first()).toHaveText("+123,456,789");
+      const m = await table.evaluate((t) => {
+        const textBox = (el: Element) => {
+          const r = document.createRange();
+          r.selectNodeContents(el);
+          return r.getBoundingClientRect();
+        };
+        const row = t.querySelector("tbody tr")!;
+        const value = textBox(row.querySelector("td.value-cell:not(.delta-cell)")!);
+        const change = textBox(row.querySelector("td.delta-cell")!);
+        const name = row.querySelector("th")!.getBoundingClientRect();
+        return {
+          name: t.querySelector("thead th")!.getBoundingClientRect().width,
+          nameRight: name.right,
+          valueLeft: value.left,
+          valueRight: value.right,
+          changeLeft: change.left,
+          changeRight: change.right,
+          tableRight: t.getBoundingClientRect().right,
+          inline: t.querySelectorAll(".stat-desc-inline").length,
+          heads: [...t.querySelectorAll("thead th")].filter((c) => c.scrollWidth > c.clientWidth).map((c) => c.textContent?.trim()),
+        };
+      });
+      expect(m.valueLeft, "value over the name").toBeGreaterThanOrEqual(m.nameRight);
+      expect(m.valueRight, "value over the change").toBeLessThanOrEqual(m.changeLeft);
+      expect(m.changeRight, "change past the table").toBeLessThanOrEqual(m.tableRight);
+      expect(m.name, `name column at ${width}`).toBeGreaterThanOrEqual(100);
+      // No room for the description under the name: the row header's title carries it.
+      expect(m.inline).toBe(0);
+      expect(await table.locator("tbody th.name-cell").first().getAttribute("title")).not.toBe("");
+      // A column header wraps instead of being cut off.
+      expect(m.heads).toEqual([]);
+    });
+  }
 });
 
 test.describe("the sidebar's rows", () => {
@@ -667,10 +731,12 @@ test.describe("findings", () => {
     });
     await openConsole(page, "pagespeed_global_admin", "#/overview");
     await pageReady(page);
-    const findings = page.locator('[data-testid="alerts"] li.finding');
+    const findings = page.locator("main li.finding");
     await expect(findings.first()).toBeVisible();
+    // The warnings in the log are a note: open the notes too.
+    await page.getByTestId("notes-list").locator(":scope > summary").click();
     // The log lines are folded; the geometry is pinned with every one of them open.
-    const folds = page.locator('[data-testid="alerts"] details.finding-log');
+    const folds = page.locator("main details.finding-log");
     await expect(folds).toHaveCount(2);
     for (const fold of await folds.all()) await fold.locator("summary").click();
     const cards = await box(page.locator("main .cards"));
@@ -681,8 +747,10 @@ test.describe("findings", () => {
       const body = await finding.locator(".finding-body").evaluate((el) => ({
         right: Math.max(...[...el.children].map((c) => c.getBoundingClientRect().right)),
       }));
-      const button = await box(finding.getByRole("button"));
-      expect(button.left - body.right, "the button sits right after the text").toBeLessThanOrEqual(16 + 1);
+      const button = await box(finding.getByRole("button", { name: /^Acknowledge/ }));
+      // Acknowledge sits at the card's top right, never over the text.
+      expect(row.right - button.right, "the button sits at the card's right edge").toBeLessThanOrEqual(16 + 1);
+      expect(Math.abs(button.top - row.top), "the button sits at the card's top").toBeLessThanOrEqual(16 + 1);
       expect(button.left).toBeGreaterThanOrEqual(body.right);
       for (const line of await finding.locator(".finding-details li").all()) {
         expect((await box(line)).right).toBeLessThanOrEqual(body.right + 1);
@@ -729,28 +797,52 @@ test.describe("tables read across", () => {
     expect(lines.every((n) => n === 1), `URL lines: ${lines.join(", ")}`).toBe(true);
     // The note under the pager has room to breathe.
     const pager = await box(page.getByTestId("urls-pager"));
-    const note = await box(page.getByTestId("urls-filter-note"));
+    const note = await box(page.getByTestId("urls-purge-note"));
     expect(note.top - pager.bottom).toBeGreaterThanOrEqual(16 - 1);
     await openConsole(page, "pagespeed_global_admin", "#/savings");
     await pageReady(page);
+    await openCounted(page);
     await expectReadsAcross(page, 'main [data-testid="savings-module-table"]');
-    await expectReadsAcross(page, 'main [data-testid="savings-optimizer-table"]');
     await expectReadsAcross(page, 'main [data-testid="savings-by-host"]');
   });
 });
 
-test.describe("a wrapped toolbar", () => {
-  test("stays flush right under the Host selector", async ({ page }) => {
+test.describe("one page-header anatomy", () => {
+  // Title and refresh on row 1, the intro on row 2, the page's own controls on row 3 from the left.
+  const PAGES = [
+    "#/statistics",
+    "#/graphs",
+    "#/histograms",
+    "#/caches",
+    "#/configuration",
+    "#/urls/detail?url=%2Fhero.png&host=www.example.test&scheme=https",
+  ];
+  for (const width of [1280, 1920, 390]) {
+    test(`at ${width} the toolbar starts at the content's left edge, under the title and the intro`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await mockAdmin(page, "pagespeed_global_admin", wholeServerReplies());
+      for (const hash of PAGES) {
+        await openConsole(page, "pagespeed_global_admin", hash);
+        await pageReady(page);
+        const content = await box(page.locator("main .page").first());
+        const title = await box(page.locator("main .page-title"));
+        const toolbar = await box(page.locator("main .page-toolbar"));
+        expect(Math.abs(toolbar.left - content.left), `${hash}: toolbar at ${toolbar.left}, content at ${content.left}`).toBeLessThanOrEqual(1);
+        expect(toolbar.top, `${hash}: the toolbar is below the title row`).toBeGreaterThanOrEqual(title.bottom - 1);
+        const subtitle = page.locator("main .page-subtitle");
+        if ((await subtitle.count()) > 0) {
+          expect(toolbar.top, `${hash}: the toolbar is below the intro`).toBeGreaterThanOrEqual((await box(subtitle)).bottom - 1);
+        }
+      }
+    });
+  }
+
+  test("on a URL's page, Back to URLs sits in the toolbar row under the title", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await mockAdmin(page, "pagespeed_global_admin", wholeServerReplies());
-    await openConsole(page, "pagespeed_global_admin", "#/statistics");
+    await openConsole(page, "pagespeed_global_admin", "#/urls/detail?url=%2Fhero.png&host=www.example.test&scheme=https");
     await pageReady(page);
-    const title = await box(page.locator("main .page-title"));
-    const toolbar = await box(page.locator("main .page-toolbar"));
-    expect(toolbar.top, "the Statistics toolbar wraps below the title at 1440").toBeGreaterThanOrEqual(title.bottom - 1);
-    const lens = await box(page.getByTestId("host-lens"));
-    const last = await box(page.locator("main .page-toolbar > :last-child"));
-    expect(Math.abs(last.right - lens.right), `toolbar ends at ${last.right}, the Host selector at ${lens.right}`).toBeLessThanOrEqual(1);
+    await expect(page.locator("main .page-toolbar").getByTestId("url-back")).toHaveText("Back to URLs");
   });
 });
 
@@ -759,12 +851,18 @@ test.describe("small fixes", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await mockAdmin(page, "pagespeed_global_admin", wholeServerReplies());
     const widths: number[] = [];
-    for (const hash of ["#/about", "#/overview", "#/logs"]) {
+    // Measured once the shell's host list has loaded, the state the width is kept for.
+    const listRead = () => expect(page.getByTestId("host-lens")).toHaveAttribute("data-list-read", "true", { timeout: 10000 });
+    for (const hash of ["#/savings", "#/urls", "#/logs"]) {
       await openConsole(page, "pagespeed_global_admin", hash);
       await pageReady(page);
-      await page.waitForTimeout(300);
+      await listRead();
       widths.push((await box(page.getByTestId("host-lens").locator("select"))).width);
     }
+    // Where the filter is words, they take the control's width.
+    await openConsole(page, "pagespeed_global_admin", "#/about");
+    await listRead();
+    widths.push((await box(page.getByTestId("host-lens").locator(".lens-value"))).width);
     expect(Math.max(...widths) - Math.min(...widths), `select widths ${widths.join(", ")}`).toBeLessThanOrEqual(1);
   });
 
@@ -773,7 +871,8 @@ test.describe("small fixes", () => {
     await mockAdmin(page, "pagespeed_global_admin", wholeServerReplies());
     await openConsole(page, "pagespeed_global_admin", "#/savings");
     await pageReady(page);
-    await expect(page.getByTestId("savings-optimizer-card").getByText("Served optimized", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("savings-hit-rate")).toBeVisible();
+    await expect(page.getByTestId("savings-hit-rate")).toHaveText(/^Served optimized: /);
     await openConsole(page, "pagespeed_global_admin", "#/urls/detail?url=%2Fhero.png&host=www.example.test&scheme=https");
     await pageReady(page);
     const above = await page.locator("#previews-heading").evaluate((h) => {
@@ -784,6 +883,12 @@ test.describe("small fixes", () => {
     expect(above).toBeGreaterThanOrEqual(24 - 1);
   });
 });
+
+/** Opens Savings' "How these figures are counted", closed by default. */
+async function openCounted(page: Page): Promise<void> {
+  const counted = page.getByTestId("savings-counted");
+  if ((await counted.getAttribute("open")) === null) await counted.locator("summary").click();
+}
 
 /** The table's frame spans its container: its right edge is the container's inner right edge. */
 async function expectFullWidthTable(page: Page, table: string, container: string): Promise<void> {
@@ -814,7 +919,8 @@ test.describe("full-width tables whose columns stay together", () => {
     await expectReadsAcross(page, 'main [data-testid="urls-table"]');
     await openConsole(page, "pagespeed_global_admin", "#/savings");
     await pageReady(page);
-    for (const t of ["savings-module-table", "savings-optimizer-table", "savings-by-host"]) {
+    await openCounted(page);
+    for (const t of ["savings-module-table", "savings-by-host"]) {
       await expectFullWidthTable(page, `main [data-testid="${t}"]`, ".card");
       await expectReadsAcross(page, `main [data-testid="${t}"]`);
       // With room to spare, a header stays on one line.
@@ -861,61 +967,44 @@ test.describe("full-width tables whose columns stay together", () => {
   }
 });
 
-// Savings on a laptop window: never a short card beside a long one. With a
-// per-host table there are two columns of comparable height; without one
-// the module card and the optimizer card stack, each as wide as the page.
-test.describe("Savings columns", () => {
+// Savings on a laptop window: full-width rows, one under another, in the
+// order of the reader's questions; with a host selected its section leads.
+test.describe("Savings rows", () => {
   const WIDE = { width: 1440, height: 900 };
-
-  test("whole server: the per-host card fills the column under the module card, within a factor of two of the optimizer card", async ({ page }) => {
-    await page.setViewportSize(WIDE);
-    await mockAdmin(page, "pagespeed_global_admin", wholeServerReplies());
-    await openConsole(page, "pagespeed_global_admin", "#/savings");
-    await pageReady(page);
-    const [module, optimizer, hosts] = await Promise.all(
-      ["savings-module-card", "savings-optimizer-card", "savings-by-host-card"].map((id) => box(page.getByTestId(id))),
-    );
-    // Two columns, their tops level.
-    expect(Math.abs(module.top - optimizer.top)).toBeLessThanOrEqual(1);
-    expect(optimizer.left).toBeGreaterThan(module.right);
-    expect(Math.abs(optimizer.width - module.width)).toBeLessThanOrEqual(1);
-    // The per-host card: the module card's column, one gap below it.
-    expect(Math.abs(hosts.left - module.left)).toBeLessThanOrEqual(1);
-    expect(Math.abs(hosts.width - module.width)).toBeLessThanOrEqual(1);
-    expect(hosts.top - module.bottom).toBeGreaterThan(0);
-    expect(hosts.top - module.bottom).toBeLessThanOrEqual(24);
-    const [left, right] = [hosts.bottom - module.top, optimizer.height];
-    expect(Math.max(left, right) / Math.min(left, right), `column heights ${left} and ${right}`).toBeLessThan(2);
-  });
-
+  const ORDER = ["savings-how-much", "savings-chart-card", "savings-by-host-section", "files-answered", "holding-back-card", "savings-counted"];
   const withoutPerHostFigures = (): ReturnType<typeof wholeServerReplies> => {
     const stats = JSON.parse(F.OPT_STATS_PAGE_BYTES) as Record<string, unknown>;
     delete stats.serve_savings_by_host;
     return { ...wholeServerReplies(), "v1/daemon/stats": F.ok(stats) };
   };
-  for (const [name, admin, replies, hash] of [
-    ["a per-host console", "pagespeed_admin", perHostReplies, "#/savings"],
-    ["the whole server with a host selected", "pagespeed_global_admin", wholeServerReplies, "#/savings?lens=static.example.com"],
-    ["an optimizer without per-host figures", "pagespeed_global_admin", withoutPerHostFigures, "#/savings"],
+  for (const [name, admin, replies, hash, lead] of [
+    ["whole server", "pagespeed_global_admin", wholeServerReplies, "#/savings", false],
+    ["a per-host console", "pagespeed_admin", perHostReplies, "#/savings", false],
+    ["the whole server with a host selected", "pagespeed_global_admin", wholeServerReplies, "#/savings?lens=static.example.com", true],
+    ["an optimizer without per-host figures", "pagespeed_global_admin", withoutPerHostFigures, "#/savings", false],
   ] as const) {
-    test(`${name}: the two cards stack at full width, and the types' bars share a row`, async ({ page }) => {
+    test(`${name}: every card spans the page, in reading order`, async ({ page }) => {
       await page.setViewportSize(WIDE);
       await mockAdmin(page, admin, replies());
       await openConsole(page, admin, hash);
       await pageReady(page);
-      await expect(page.getByTestId("savings-by-host-card")).toHaveCount(0);
-      const cards = await page.locator("main .cards > .card").all();
-      expect(cards).toHaveLength(2);
-      const [module, optimizer] = [await box(cards[0]), await box(cards[1])];
-      expect(optimizer.top).toBeGreaterThan(module.bottom);
-      expect(Math.abs(optimizer.left - module.left)).toBeLessThanOrEqual(1);
-      expect(Math.abs(optimizer.width - module.width)).toBeLessThanOrEqual(1);
+      const ids = await page
+        .locator(ORDER.map((id) => `main [data-testid="${id}"]`).join(", "))
+        .evaluateAll((els) => els.map((el) => (el as HTMLElement).dataset.testid ?? ""));
+      const present = ORDER.filter((id) => ids.includes(id));
+      const expected = lead ? ["savings-by-host-section", ...present.filter((id) => id !== "savings-by-host-section")] : present;
+      expect(ids).toEqual(expected);
+      if (lead) await expect(page.getByTestId("savings-whole-server")).toHaveText("Whole-server figures (not filtered)");
+      else await expect(page.getByTestId("savings-whole-server")).toHaveCount(0);
       const main = await box(page.locator("main .page"));
-      expect(module.width).toBeGreaterThanOrEqual(main.width - 1);
-      // A card this wide lays the three types out across it.
-      const tops = await page.locator('main [data-testid^="savings-split-"].split').evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)));
-      expect(tops).toHaveLength(3);
-      expect(new Set(tops).size, `tops ${tops.join(", ")}`).toBe(1);
+      const cards = await page.locator("main .savings-section > .card, main .page > .card").all();
+      let previous = -Infinity;
+      for (const card of cards) {
+        const b = await box(card);
+        expect(b.width, "a card spans the page").toBeGreaterThanOrEqual(main.width - 1);
+        expect(b.top, "cards stack").toBeGreaterThan(previous);
+        previous = b.top;
+      }
       expect(await noHorizontalScroll(page)).toBe(true);
     });
   }
@@ -1054,6 +1143,27 @@ test.describe("tables fit their frame on a desktop", () => {
   }
 });
 
+test("a URL's variants table keeps room to spare in its frame at 1280, even with wider glyphs", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await mockAdmin(page, "pagespeed_global_admin", wholeServerReplies());
+  await openConsole(page, "pagespeed_global_admin", "#/urls/detail?url=%2Fhero.png&host=www.example.test&scheme=https");
+  await pageReady(page);
+  await widenText(page);
+  // The content type may break after its slash, and reads the same.
+  const type = page.locator('[data-testid="variants-table"] td[data-label="Content type"]').first();
+  await expect(type).toHaveText(/^image\/\w+$/);
+  expect(await type.locator("wbr").count()).toBe(1);
+  // The table at its narrowest still leaves at least 24 px of its frame free.
+  const { frame, narrowest } = await page.locator(".variants-frame").evaluate((f) => {
+    const table = f.querySelector("table") as HTMLElement;
+    table.style.width = "min-content";
+    const narrowest = table.getBoundingClientRect().width;
+    table.style.width = "";
+    return { frame: f.clientWidth, narrowest };
+  });
+  expect(frame - narrowest, `table ${narrowest} px in a ${frame} px frame`).toBeGreaterThanOrEqual(24);
+});
+
 // The Overview's two cards share a row only where each is wide enough for
 // its by-type table: across the desktop widths, also in a wider system font,
 // no table runs past its card and the page never scrolls sideways.
@@ -1070,7 +1180,6 @@ test.describe("the Overview's by-type tables", () => {
       await pageReady(page);
       await widenText(page);
       await expect(page.getByTestId("module-by-type")).toBeVisible();
-      if (admin === "pagespeed_global_admin") await expect(page.getByTestId("optimizer-by-type")).toBeVisible();
       for (let width = 769; width <= 1440; width += 8) {
         await page.setViewportSize({ width, height: 800 });
         const overruns = await page.evaluate(() =>
@@ -1148,12 +1257,13 @@ test.describe("a 320 px window", () => {
 
   test("Statistics shows the whole fixture, so the reflow is of a real page", async ({ page }) => {
     await open(page, "pagespeed_global_admin", consoles[0].replies(), "#/statistics");
-    await expect(page.locator("main")).toContainText(/of 3\d\d variables/);
+    await expect(page.locator("main")).toContainText(/of 3\d\d counters/);
   });
 
   for (const { admin, replies } of consoles) {
     test(`${admin} Savings: the by-type tables stay inside their cards, figures on one line`, async ({ page }) => {
       await open(page, admin, replies(), "#/savings");
+      await openCounted(page);
       // With room to spare: also where the system's font is wider.
       await widenText(page);
       const tables = admin === "pagespeed_global_admin" ? ["savings-module-table", "savings-optimizer-table"] : ["savings-module-table"];
@@ -1165,11 +1275,14 @@ test.describe("a 320 px window", () => {
           const s = getComputedStyle(card);
           return r.right - parseFloat(s.borderRightWidth) - parseFloat(s.paddingRight);
         });
-        expect((await box(table)).right, id).toBeLessThanOrEqual(inner + 0.5);
+        // The bar table scrolls inside its own named region, like the delivered tables: the region stays inside.
+        const frame = id === "savings-optimizer-table" ? table.locator("xpath=ancestor::div[@role='region'][1]") : table;
+        expect((await box(frame)).right, id).toBeLessThanOrEqual(inner + 0.5);
         // Still a table: a row's cells share one line, and a figure keeps its unit beside it.
         const row = table.locator("tbody tr").first();
-        const cells = await Promise.all((await row.locator("th, td").all()).map((c) => box(c)));
-        expect(cells.length).toBe(4);
+        const cells = await Promise.all((await row.locator("th:visible, td:visible").all()).map((c) => box(c)));
+        // The bar table drops its bars in a narrow card: the figures are what is left.
+        expect(cells.length).toBe(id === "savings-optimizer-table" ? 5 : 4);
         for (const c of cells) expect(Math.abs(c.top - cells[0].top)).toBeLessThanOrEqual(1);
         expect(await row.locator("td").first().evaluate((el) => getComputedStyle(el).whiteSpace)).toBe("nowrap");
       }
@@ -1194,8 +1307,8 @@ test.describe("a 320 px window", () => {
     }
   });
 
-  test("Caches: a layer's name and its statistic's name are shown whole, inside their card", async ({ page }) => {
-    await open(page, "pagespeed_global_admin", consoles[0].replies(), "#/caches");
+  test("Cache, Storage: a layer's name and its statistic's name are shown whole, inside their card", async ({ page }) => {
+    await open(page, "pagespeed_global_admin", consoles[0].replies(), "#/caches?view=storage");
     await expect(page.locator(".layer").first()).toBeVisible();
     // Each run of text in a layer row, as painted, against the row and the
     // card that clips it (a card hides what overflows it, with no way to
@@ -1255,7 +1368,7 @@ test.describe("focused fields", () => {
     ["#/histograms", "filter", "main input.field", null],
     ["#/graphs", "counter search", "main input.field", null],
     ["#/graphs", "time range", "main select.field", null],
-    ["#/caches", "URL to look up", "#lookup-url", "Cache lookup"],
+    ["#/caches", "Inspect a URL", "#inspect-url", null],
   ] as const) {
     test(`${hash}: the ${name} field shows the focus ring`, async ({ page }) => {
       await page.setViewportSize({ width: 1280, height: 800 });
@@ -1393,7 +1506,7 @@ test.describe("focus rings inside a scrolling container", () => {
     });
 
   for (const [name, hash, role] of [
-    ["the Caches tabs", "#/caches", "tab"],
+    ["the Cache views", "#/caches", "tab"],
     ["the Table and Graphs views", "#/statistics", "view"],
   ] as const) {
     test(`${name}: the keyboard's ring is whole`, async ({ page }) => {
@@ -1477,4 +1590,87 @@ test.describe("type roles", () => {
       expect(new Set(cards), route).toEqual(new Set(["16px"]));
     }
   });
+});
+
+test.describe("small text controls", () => {
+  /** The rendered height of every element the selector matches. */
+  async function heights(page: Page, selector: string): Promise<number[]> {
+    return page.locator(selector).evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height));
+  }
+
+  test("a sort button, a log row's expander and a finding's links are at least 24 px tall", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await mockAdmin(page, "pagespeed_global_admin", { ...wholeServerReplies(), "v1/daemon/health": F.HEALTH_CHECK_FAILING });
+    await openConsole(page, "pagespeed_global_admin", "#/overview");
+    await pageReady(page);
+    await expect(page.locator(".finding-links a").first()).toBeVisible();
+    for (const h of await heights(page, ".finding-links a")) expect(h, "finding link").toBeGreaterThanOrEqual(24);
+
+    await openConsole(page, "pagespeed_global_admin", "#/statistics");
+    await pageReady(page);
+    await expect(page.locator(".sort-button").first()).toBeVisible();
+    for (const h of await heights(page, ".sort-button")) expect(h, "sort button").toBeGreaterThanOrEqual(24);
+    const arrows = await page.locator(".sort-indicator").evaluateAll((els) => els.map((el) => parseFloat(getComputedStyle(el).fontSize)));
+    for (const px of arrows) expect(px, "sort arrow").toBeGreaterThanOrEqual(11);
+
+    await mockAdmin(page, "pagespeed_admin", { config: F.CONFIG_VHOST, message_history: F.MESSAGES_REPEATS });
+    await openConsole(page, "pagespeed_admin", "#/logs");
+    await pageReady(page);
+    await expect(page.locator(".log-expand").first()).toBeVisible();
+    for (const h of await heights(page, ".log-expand")) expect(h, "log expander").toBeGreaterThanOrEqual(24);
+  });
+});
+
+// A figure sits at the right of its column, in every table style, and so
+// does the header over it. The one exception: the last column of a table
+// that reads across holds the spare width, so its figures and header start
+// where the column does.
+test.describe("figure columns", () => {
+  const ROUTES = [
+    "#/overview",
+    "#/savings",
+    "#/urls",
+    "#/urls/detail?url=%2Fhero.png&host=www.example.test&scheme=https",
+    "#/statistics",
+    "#/histograms",
+    "#/caches",
+    "#/caches?view=storage",
+    "#/rule-packs",
+    "#/optimizer",
+  ];
+  for (const hash of ROUTES) {
+    test(`on ${hash} a figure column's header is aligned with its figures`, async ({ page }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await mockAdmin(page, "pagespeed_global_admin", rigWholeServerReplies());
+      await openConsole(page, "pagespeed_global_admin", hash);
+      await pageReady(page);
+      const wrong = await page.evaluate(() => {
+        const out: string[] = [];
+        for (const table of Array.from(document.querySelectorAll("main table"))) {
+          const head = table.querySelector("thead tr:last-child");
+          if (!head) continue;
+          // Column index -> header cell, counting spans.
+          const headers: Element[] = [];
+          for (const th of Array.from(head.children)) for (let i = 0; i < (th as HTMLTableCellElement).colSpan; i++) headers.push(th);
+          for (const row of Array.from(table.querySelectorAll("tbody tr"))) {
+            let col = 0;
+            for (const cell of Array.from(row.children) as HTMLTableCellElement[]) {
+              const th = headers[col];
+              if (cell.colSpan === 1 && cell.classList.contains("num") && th && cell.offsetParent !== null) {
+                const align = getComputedStyle(cell).textAlign;
+                const headAlign = getComputedStyle(th).textAlign;
+                const spare = table.classList.contains("reads-across") && cell === row.lastElementChild;
+                if (align !== headAlign || (align !== "right" && !spare)) {
+                  out.push(`${table.getAttribute("data-testid") ?? table.className}: "${th.textContent?.trim()}" header ${headAlign}, cell ${align}`);
+                }
+              }
+              col += cell.colSpan;
+            }
+          }
+        }
+        return [...new Set(out)];
+      });
+      expect(wrong).toEqual([]);
+    });
+  }
 });

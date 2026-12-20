@@ -108,8 +108,9 @@ describe("statusView", () => {
 });
 
 describe("optimizerSection", () => {
-  it("names only the three sections", () => {
+  it("names only the page's sections", () => {
     expect(optimizerSection("load")).toBe("load");
+    expect(optimizerSection("work")).toBe("work");
     expect(optimizerSection("cache")).toBe("cache");
     expect(optimizerSection("health")).toBe("health");
     expect(optimizerSection("Load")).toBeNull();

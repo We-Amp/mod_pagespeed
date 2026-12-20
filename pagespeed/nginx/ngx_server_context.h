@@ -29,6 +29,7 @@
 
 #include "ngx_message_handler.h"
 #include "pagespeed/system/daemon_adapter.h"
+#include "pagespeed/system/daemon_file_purge_fence.h"
 #include "pagespeed/system/daemon_html_engine.h"
 #include "pagespeed/system/daemon_serve_arm.h"
 #include "pagespeed/system/system_server_context.h"
@@ -109,9 +110,19 @@ class NgxServerContext : public SystemServerContext {
                             DaemonHtmlBlockingRunner* runner,
                             DaemonHtmlByteBudget* budget);
 
-  // Unregisters and destroys the engine.  The caller has joined every
-  // thread that runs the engine's work first (the record pool), so nothing
-  // is in flight.  Idempotent.
+  // Builds the fence that keeps a purged URL from being stored or served
+  // from the optimizer's cache (DaemonFilePurgeFence) in a serving worker,
+  // before any request and after InitDaemonHtmlEngine, and registers it as a
+  // purge observer of the cache path.  `runner` runs its removals and must
+  // outlive ShutDownDaemonHtmlEngine.  Builds nothing when this server does
+  // not use the optimizer.
+  void InitDaemonFilePurgeFence(DaemonHtmlBlockingRunner* runner);
+  // The fence, or nullptr.  The record and serve arms ask it.
+  DaemonFilePurgeFence* file_purge_fence() { return file_purge_fence_.get(); }
+
+  // Unregisters and destroys the fence and the engine.  The caller has
+  // joined every thread that runs the engine's work first (the record pool),
+  // so nothing is in flight.  Idempotent.
   void ShutDownDaemonHtmlEngine();
 
   // The engine's ticks, called on the request path next to
@@ -168,6 +179,8 @@ class NgxServerContext : public SystemServerContext {
   std::unique_ptr<DaemonHtmlPurgeSource> daemon_html_purge_source_;
   std::unique_ptr<DaemonHtmlEngine> daemon_html_engine_;
   bool daemon_html_observing_ = false;
+  // After the engine, which it borrows.
+  std::unique_ptr<DaemonFilePurgeFence> file_purge_fence_;
   std::atomic<int64> daemon_html_last_poll_tick_ms_{0};
   std::atomic<int64> daemon_html_last_stats_tick_ms_{0};
   std::unique_ptr<DaemonServeStats> daemon_serve_stats_;

@@ -60,6 +60,16 @@ class Router {
     return routes.find((r) => r.path === this.path) ?? routes[0];
   }
 
+  /**
+   * The address names no page (and no retired one, which getHash already
+   * swapped): the fallback to the first route fired, and Overview says so.
+   * "#/" alone is the console's root, not an unknown address.
+   */
+  get unknownAddress(): boolean {
+    const path = this.path;
+    return path !== "#/" && !routes.some((r) => r.path === path);
+  }
+
   navigate(path: string): void {
     window.location.hash = path;
   }

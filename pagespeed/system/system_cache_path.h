@@ -115,6 +115,12 @@ class SystemCachePath {
   // Disassociates a server context with this CachePath -- used on shutdown.
   void RemoveServerContext(SystemServerContext* server_context);
 
+  // Whether a server context of this CachePath has `host` as its own name
+  // (SystemServerContext::display_host()).  Exact names only, compared
+  // without case and without a ":port" on either side; an alias or a
+  // wildcard name is not known here.
+  bool HasServerContextNamed(StringPiece host) const;
+
   // Entry-point for flushing the cache, either via the legacy method
   // of "touch .../cache.flush" or the newer method of purging via
   // /pagespeed_admin/cache?purge=... or a PURGE method, depending on whether

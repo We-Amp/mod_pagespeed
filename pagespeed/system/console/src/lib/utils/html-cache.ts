@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2024-2026 We-Amp B.V.
 
+import { ApiError } from "$lib/api/client";
+import { describeStat } from "$lib/data/stat-descriptions";
+import { formatCount, formatDuration } from "./format";
+import { formatLocalMinute } from "./html-cache-latency";
+
 /**
  * The HTML cache panel (DaemonHtmlCache report-only, serve-variants and
  * serve-cached-html), from the module's own counters. In report-only it says what the policy would
@@ -17,19 +22,20 @@
  */
 
 export const HTML_CACHE_TEXT = {
-  heading: "HTML cache report (experimental)",
-  off: "Off (the default). Set DaemonHtmlCache report-only to see what could be cached. With an optimizer library that publishes the HTML store policy (C API 1.12 or newer), report-only counts what the policy would store and writes a decision log under LogDir; without one it does nothing. Nothing is stored or served. Serving Markdown copies (serve-variants) needs C API 1.15 or newer.",
+  heading: "HTML cache (experimental)",
+  subtitle: "What the HTML cache stored and served, and why a page was not.",
+  off: "Off (the default). Set DaemonHtmlCache report-only to see what could be cached. With an optimizer library configured (C API 1.14 or newer), report-only counts what the policy would store and writes a decision log under LogDir; without one it does nothing. Nothing is stored or served. Serving Markdown copies (serve-variants) needs C API 1.15 or newer.",
   unavailable:
     "Unavailable: a serving mode is set, but no optimizer is configured, the optimizer library is older than the HTML store policy, or this server (Envoy) has no HTML cache.",
   waiting: "On. No HTML response has been evaluated yet.",
   waitingReportOnly:
-    "Report-only. No HTML response has been evaluated yet. Report-only reports only on Apache, nginx and IIS, with an optimizer library that publishes the HTML store policy (C API 1.12 or newer). Without such a library, and on Envoy, which has no HTML cache, it does nothing and these counters stay at zero.",
+    "Report-only. No HTML response has been evaluated yet. Report-only reports only on Apache, nginx and IIS, with an optimizer library configured (C API 1.14 or newer). Without one, and on Envoy, which has no HTML cache, it does nothing and these counters stay at zero.",
   intro: "Report only: nothing is stored or served because of these numbers.",
   introServe:
     "Serve variants: where this server, the optimizer library (C API 1.15 or newer) and the optimizer support it and AgentOptimize is on, pages the policy allows are stored and requests that prefer Markdown are answered from the stored copy. Whether that is happening shows in the counters below and in the list of reasons serving may be off; otherwise the numbers are the report.",
   inferred: "(inferred from the counters)",
   decisionLog: "Per-request decisions are in the decision log under LogDir/daemon-html on the server.",
-  unavailableSince: "requests could not use serving since the server started",
+  unavailableSince: "requests could not use serving since the web server started",
   mode: "Mode",
   introCached:
     "Serve cached HTML: where this server, the optimizer library (C API 1.15 or newer) and the optimizer support it and AgentOptimize is on, a stored page the origin marked fresh is answered to the requests the scope admits, after the page's own rewriting, and Markdown preferences are answered as in serve-variants. Whether that is happening shows in the counters below.",
@@ -50,95 +56,247 @@ export const HTML_CACHE_TEXT = {
   notifyLimited: "Notifications held back (rate limit)",
   markdownServed: "Markdown answers (200)",
   markdownNotModified: "Markdown answers (304)",
-  markdownCodings: "Markdown 200s by coding",
+  markdownCodings: "Markdown answers by compression",
   markdownBr: "brotli",
   markdownGzip: "gzip",
   markdownIdentity: "uncompressed",
-  encodedCopies: "Compressed copies not sent",
-  encodedMissing: "missing",
-  encodedUnbound: "out of date",
-  compressDemands: "asked of the optimizer",
-  codedFallback: "Compressed copies sent uncompressed (a body filter of the server)",
-  storeRefusals: "Store refusals by the engine",
-  fallthroughs: "Fall-throughs to the origin page, by reason",
-  htmlFallthroughs: "Fall-throughs on the stored entry and the page, by reason",
   degraded: "Serving is not active",
   degradedIntro:
     "The module is not serving, so it runs as report-only. Usually one of these holds; the server log names which one:",
-  degradedHistory: "Serving was not active at some point since the server started. If you have since fixed the cause, this count stops growing. Possible causes:",
+  degradedHistory: "Serving was not active at some point since the web server started. If you have since fixed the cause, this count stops growing. Possible causes:",
   degradedCauses: [
     "optimizer library below 1.15",
-    "worker not in a markdown mode",
-    "worker agent-optimize off",
-    "the optimizer's shared cache is not open",
+    "the optimizer does not derive Markdown copies of stored pages",
+    "the optimizer runs with agent optimization off",
+    "the optimizer's cache is not open",
   ],
   variantsOnly: "Optimizer library below 1.15: nothing is stored or served",
   variantsOnlyIntro:
     "The mode is serve-cached-html but the optimizer library is older than C API 1.15, so this server runs report-only: nothing is stored or served from the HTML cache, Markdown copies included. Update the optimizer library to serve.",
   variantsOnlyHistory:
-    "HTML responses or Markdown requests were seen with the optimizer library below 1.15 at some point since the server started: nothing was stored or served then. If you have since updated the library, this count stops growing.",
-  settings: "Settings in force",
-  settingScope: "Scope",
-  settingScopeNote: {
-    agents: "requests of known agents, and requests that prefer Markdown",
-    all: "every request",
-  },
-  settingCap: "Longest a stored page is served",
-  settingCapNone: "no cap (the origin's lifetime only)",
-  settingCapDefault: "default",
-  settingAgentDefault: "Lifetime for pages with no caching header (agents only)",
+    "HTML responses or Markdown requests were seen with the optimizer library below 1.15 at some point since the web server started: nothing was stored or served then. If you have since updated the library, this count stops growing.",
   settingAgentDefaultOff: "off",
-  settingCredentialed: "Credentialed option",
-  settingCredentialedNote: {
-    "anonymous-only": "a request with a cookie is stored and served only when every cookie is on the ignore list",
-    "explicit-public": "a request with a cookie is also stored and served for a page the origin marks public or s-maxage",
-  },
-  settingIgnoreList: "Built-in ignore list of analytics cookies",
   settingIgnoreOn: "on",
   settingIgnoreOff: "off",
-  settingAdditions: "Cookie names added to the ignore list",
   settingNone: "none",
   settingUnknown: "unknown",
   settingsLibrary: "The credentialed option and the ignore list need optimizer C API 1.15, as serving does; with an older library nothing is stored or served.",
-  served: "Stored pages served",
-  servedByClass: "by class of request",
-  classC1: "signed agents",
-  classC3: "agent user-agent tokens",
+  servedByClassLine: "Stored pages served, by class of request",
+  classC1: "signed AI agents",
+  classC3: "known AI agents (by User-Agent)",
   classPreference: "Markdown preference, no copy sent",
   classUnclassed: "other requests",
-  agentRequests: "Agent HTML requests",
-  hitShare: "Share served from the stored page",
-  hitShareNote: "pages served to agents (signed, known by token, or preferring Markdown) of agent HTML requests",
-  shadow: "Shadow sample (requests the scope kept from the cache)",
-  shadowSampled: "Requests sampled",
-  shadowWouldServe: "Would have been served under scope all",
-  shadowWouldServeShare: "Would-serve share of the sample",
-  shadowDiffers: "Of those, the origin then answered with another body",
-  shadowReasons: "Would have fallen through, by reason",
-  invalidated: "Unsafe-method invalidations",
-  invalidatedNote: "Unsafe requests (POST, PUT, DELETE and similar) the origin answered without an error, which fenced the page they name and asked for its removal",
-  freshBodyChanged: "Stored again with another body while still fresh",
-  freshBodyChangedNote: "Information only: a sign of a page that varies in ways the policy did not see.",
-  blockingCookies:
-    "The name of the cookie that blocks a request is in the decision log: look for the lines with reason cookie_request; the detail field names the cookie. Cookie values are never recorded.",
   agentOptimizeOff: "With the module's AgentOptimize off, the module only reports and no counter shows it.",
   gapsHeading: "Serving is off because",
   gapFix: "Fix",
   gapNotes: "Notes",
   warnings: "Warnings",
-  evaluated: "HTML responses evaluated",
-  unavailableCount: "Not evaluated (unavailable)",
-  wouldStore: "Would store",
-  refused: "Refused",
   reasons: "Refusals at the store, by reason",
-  lookupReasons: "Refusals at the store or at a lookup, by reason",
-  lookupReasonsNote:
-    "These reasons are counted once when a response is not stored, and again at every cache lookup they block, so they can add up to more than the Refused total above.",
   reason: "Reason",
   count: "Responses",
-  lookupCount: "Responses and lookups",
-  refusedForLookupReasons: "Refused at the store for a reason in the table below",
 } as const;
+
+/** The page's own lines: the lead by mode, what serving needs, the settings and the counters. */
+export const HTML_CACHE_PAGE_TEXT = {
+  leadServing: (served: string) => `Serving stored pages. ${served} pages served from the cache since the web server started.`,
+  leadReportOnly: "Report only. Nothing is stored or served; this page shows what would be.",
+  leadStopped: (why: string, served: string | null) =>
+    `Not serving: ${why}.${served === null ? "" : ` ${served} pages were served from the cache since the web server started.`}`,
+  // A hit-path trip caps serving at serve-variants: stored pages stop, Markdown copies go on.
+  leadHitPath: (served: string | null) =>
+    `Not serving stored pages: the circuit breaker is tripped. Markdown copies are still served.${served === null ? "" : ` ${served} pages were served from the cache since the web server started.`}`,
+  stopped: {
+    breaker: "the circuit breaker is tripped",
+    "breaker-hit-path": "the circuit breaker is tripped",
+    gap: "a requirement below is not met",
+    blocked: "serving is not active now",
+    "below-1.15": "the optimizer library is older than C API 1.15",
+  } satisfies Record<HtmlCacheStop, string>,
+  leadOff: "Off.",
+  howToTurnOn: "How to turn the HTML cache on",
+  requirements: "Needs an optimizer with C API 1.15 or later.",
+  settingsHeading: "Current settings",
+  servedTo: "Served to",
+  servedToScope: { all: "every request", agents: "AI agents (signed or known by User-Agent), and requests that prefer Markdown" } as Readonly<Record<string, string>>,
+  maxAge: "Maximum age",
+  maxAgeNone: "no maximum (the origin's lifetime only)",
+  agentDefault: "Lifetime for pages with no caching header (agents only)",
+  withCookies: "Requests with cookies",
+  withCookiesValue: {
+    "anonymous-only": "stored and served only when every cookie is on the ignore list",
+    "explicit-public": "also stored and served for a page the origin marks public or s-maxage",
+  } as Readonly<Record<string, string>>,
+  ignoreAnalytics: "Ignore analytics cookies",
+  ignoreAdditions: "Cookie names added to the ignore list",
+  removedAfterWrite: (n: string) =>
+    `Write requests that clear a stored copy (if any): ${n}. A request other than GET, HEAD, OPTIONS or TRACE (for example a POST, PUT or DELETE) that is answered with a status from 200 to 399 removes the stored copy of the page it names, if there is one.`,
+  allCounters: "All counters",
+  counter: "Counter",
+  value: "Value",
+  meaning: "What it means",
+  reasonsHeading: "Why pages were not served or stored",
+} as const;
+
+/** The reason codes in words; a code without one prints as the code. */
+export const REASON_WORDS: Readonly<Record<string, string>> = {
+  absent: "no stored copy",
+  stale: "stored copy expired",
+  capped: "older than the maximum age",
+  client_no_cache: "client asked for a fresh copy",
+  conditional: "conditional request",
+  range: "range request",
+  purged: "purged",
+  vary: "response varies on more than its encoding",
+  set_cookie: "response sets a cookie",
+  private: "marked private",
+  cookie_request: "request carries a cookie",
+  auth: "request is authenticated",
+  nonce_csp: "page uses a CSP nonce",
+  size: "too large",
+};
+
+export function reasonWord(code: string): string {
+  return Object.prototype.hasOwnProperty.call(REASON_WORDS, code) ? REASON_WORDS[code] : code;
+}
+
+export interface SettingRow {
+  label: string;
+  value: string;
+  /** The value is a configuration word, set in code type. */
+  code?: boolean;
+}
+
+/** "Current settings" as label and value rows, for the modes that store or serve. */
+export function settingRows(st: HtmlCacheSettings, mode: HtmlCacheMode): SettingRow[] {
+  const t = HTML_CACHE_PAGE_TEXT;
+  const rows: SettingRow[] = [];
+  if (mode === "serve-cached-html") {
+    rows.push(
+      Object.prototype.hasOwnProperty.call(t.servedToScope, st.scope)
+        ? { label: t.servedTo, value: t.servedToScope[st.scope] }
+        : { label: t.servedTo, value: st.scope, code: true },
+    );
+    rows.push({
+      label: t.maxAge,
+      value: st.maxAgeS === null ? HTML_CACHE_TEXT.settingUnknown : st.maxAgeS === 0 ? t.maxAgeNone : formatDuration(st.maxAgeS),
+    });
+  }
+  if (servesFromStore(mode)) {
+    rows.push({
+      label: t.agentDefault,
+      value:
+        st.agentDefaultMaxAgeS === null
+          ? HTML_CACHE_TEXT.settingUnknown
+          : st.agentDefaultMaxAgeS === 0
+            ? HTML_CACHE_TEXT.settingAgentDefaultOff
+            : formatDuration(st.agentDefaultMaxAgeS),
+    });
+  }
+  rows.push(
+    Object.prototype.hasOwnProperty.call(t.withCookiesValue, st.credentialed)
+      ? { label: t.withCookies, value: t.withCookiesValue[st.credentialed] }
+      : { label: t.withCookies, value: st.credentialed, code: true },
+  );
+  rows.push({
+    label: t.ignoreAnalytics,
+    value: st.ignoreList === null ? HTML_CACHE_TEXT.settingUnknown : st.ignoreList ? HTML_CACHE_TEXT.settingIgnoreOn : HTML_CACHE_TEXT.settingIgnoreOff,
+  });
+  rows.push({ label: t.ignoreAdditions, value: st.additions.length === 0 ? HTML_CACHE_TEXT.settingNone : st.additions.join(", "), code: st.additions.length > 0 });
+  return rows;
+}
+
+/** What stops serving now, in the modes that serve; the lead says it first. */
+export type HtmlCacheStop = "breaker" | "breaker-hit-path" | "gap" | "blocked" | "below-1.15";
+
+/**
+ * Why serving is stopped now, or null: a tripped breaker, a requirement the
+ * module reports missing, serving blocked since the previous poll, or a
+ * library below 1.15 in serve-cached-html. A tripped breaker stops serving at
+ * once, so it is named first. By its state: a content trip (or a record that
+ * cannot be read) stops all serving; a hit-path trip caps the site at
+ * serve-variants, so in serve-cached-html stored pages stop and Markdown
+ * copies go on, and in serve-variants nothing changes.
+ */
+export function htmlCacheStop(
+  view: Pick<HtmlCacheView, "mode" | "servingBlocked" | "variantsOnlyNow">,
+  breaker: Pick<HtmlCacheBreakerView, "state" | "unreadable"> | null,
+  blockingGaps: number,
+): HtmlCacheStop | null {
+  if (!servesFromStore(view.mode)) return null;
+  if (breaker !== null) {
+    if (breaker.unreadable || breaker.state === "content") return "breaker";
+    if (view.mode === "serve-cached-html") return "breaker-hit-path";
+  }
+  if (view.variantsOnlyNow) return "below-1.15";
+  if (view.servingBlocked) return "blocked";
+  if (blockingGaps > 0) return "gap";
+  return null;
+}
+
+/** The page's lead line by mode and state; null where the state's own sentence says it (waiting, unavailable). */
+export function htmlCacheLead(
+  view: Pick<HtmlCacheView, "state" | "mode" | "servedHtml" | "modeInferred">,
+  stop: HtmlCacheStop | null = null,
+): string | null {
+  if (view.state === "off") return HTML_CACHE_PAGE_TEXT.leadOff;
+  if (view.state !== "reporting") return null;
+  if (stop === "breaker-hit-path") return HTML_CACHE_PAGE_TEXT.leadHitPath(view.servedHtml > 0 ? formatCount(view.servedHtml) : null);
+  if (stop !== null) {
+    return HTML_CACHE_PAGE_TEXT.leadStopped(HTML_CACHE_PAGE_TEXT.stopped[stop], view.servedHtml > 0 ? formatCount(view.servedHtml) : null);
+  }
+  if (view.mode === "report-only") return HTML_CACHE_PAGE_TEXT.leadReportOnly;
+  if (view.mode === "serve-cached-html") {
+    const lead = HTML_CACHE_PAGE_TEXT.leadServing(formatCount(view.servedHtml));
+    // A mode read from the counters, not the configuration, is said to be inferred.
+    return view.modeInferred ? `${lead} ${HTML_CACHE_TEXT.mode}: serve-cached-html ${HTML_CACHE_TEXT.inferred}.` : lead;
+  }
+  return null;
+}
+
+/**
+ * The served count by class. Every stored page answered, GET or HEAD, is
+ * counted in the total and in one class, so the classes sum to the total;
+ * they differ only when the counters are read while one of them moves. The
+ * split is shown when it is within that drift of the total.
+ */
+export function servedSplitAgrees(view: Pick<HtmlCacheView, "servedHtml" | "servedHtmlC1" | "servedHtmlC3" | "servedHtmlMarkdownPreference" | "servedHtmlUnclassed">): boolean {
+  const sum = view.servedHtmlC1 + view.servedHtmlC3 + view.servedHtmlMarkdownPreference + view.servedHtmlUnclassed;
+  if (sum === 0) return false;
+  return Math.abs(sum - view.servedHtml) <= Math.max(2, view.servedHtml * 0.01);
+}
+
+export interface CounterRow {
+  name: string;
+  value: number;
+  /** A count, or a time: Unix milliseconds or seconds (0: never set). */
+  kind: "count" | "ms" | "s";
+  meaning: string;
+}
+
+/** The gauges among the counters that hold a time, not a count. */
+function counterKind(name: string, value: number): CounterRow["kind"] {
+  if (name.startsWith(SERVE_GAP_PREFIX)) return "s";
+  if (name.endsWith("_ms") && (value === 0 || value > 1e12)) return "ms";
+  return "count";
+}
+
+/** Every HTML cache and Markdown counter the module reports, by name, with what it means. */
+export function allHtmlCacheCounters(stats: Record<string, unknown>): CounterRow[] {
+  return Object.keys(stats)
+    .filter((n) => (n.startsWith("daemon_html_") || n.startsWith("daemon_markdown_")) && typeof stats[n] === "number" && Number.isFinite(stats[n]))
+    .sort()
+    .map((name) => {
+      const value = stats[name] as number;
+      return { name, value, kind: counterKind(name, value), meaning: describeStat(name) };
+    });
+}
+
+/** A counter's value in words: a count, or a time in local time ("never" when unset). */
+export function counterValueText(row: Pick<CounterRow, "value" | "kind">): string {
+  if (row.kind === "count") return formatCount(row.value);
+  if (row.value <= 0) return "never";
+  return formatLocalMinute(row.kind === "s" ? row.value * 1000 : row.value);
+}
 
 /**
  * The request-policy reasons the module counts at the store and again at
@@ -274,7 +432,7 @@ export const HTML_CACHE_WARNINGS: ReadonlyArray<readonly [string, string]> = [
   ["daemon_html_hit_recorded", "A recording started for a request the stored page answered. Must stay at zero."],
   ["daemon_html_hit_forbidden_header", "A stored header block held a line a hit never carries (a cookie, a validator, a coding or a range); the hit was refused. Must stay at zero."],
   ["daemon_html_unexpected_validate", "A validation was asked for although the request ruled it out. Must stay at zero."],
-  ["daemon_html_served_credentialed_refused", "A serve the credentialed policy forbids was refused at the last step. Must stay at zero."],
+  ["daemon_html_served_credentialed_refused", "A response the credentialed policy forbids was refused at the last step. Must stay at zero."],
   ["daemon_html_would_serve_body_differs", "A page the shadow sample says scope all would have served was answered by the origin with another body while still fresh. Expected near zero on pages that do not vary within their lifetime; read it, next to the would-serve count, before widening the scope to all."],
   ["daemon_html_invalidate_failed", "A stored page could not be removed after an unsafe request."],
   ["daemon_html_serve_cached_html_unavailable", "HTML responses and Markdown requests while the optimizer library is below 1.15: serve-cached-html runs report-only on every server, so nothing is stored or served."],
@@ -372,7 +530,7 @@ export interface HtmlCacheView {
   modeInferred: boolean;
   /** True in serve-variants while serving is blocked now: the counter rose since the previous sample. */
   servingBlocked: boolean;
-  /** HTML responses that could not use serving since the server started. */
+  /** HTML responses that could not use serving since the web server started. */
   servingUnavailableTotal: number;
   /** Warning counters that moved. */
   warnings: HtmlCacheWarning[];
@@ -662,6 +820,18 @@ export function htmlCacheView(
  * fault of the cached-page path to serve-variants. It stays tripped, in every
  * server process and across restarts, until an operator re-arms it here.
  */
+/**
+ * The module's reason text when it refuses a re-arm from another address
+ * while PublicAdminAccess is on ("Re-arm is accepted from the server itself
+ * only while PublicAdminAccess is on.").
+ */
+const REARM_REFUSED_REASON = "accepted from the server itself only";
+
+/** A re-arm the module refused because its admin pages are public: a 403 that carries its reason text. */
+export function isRearmRefusal(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 403 && e.message.includes(REARM_REFUSED_REASON);
+}
+
 export const HTML_CACHE_BREAKER_TEXT = {
   heading: "Circuit breaker",
   tripped: "Tripped",
@@ -680,9 +850,19 @@ export const HTML_CACHE_BREAKER_TEXT = {
     "This server process tripped the breaker and could not write its record yet; it stays tripped and tries again at every breaker tick.",
   notPersisted: "The record is kept in this process's memory only: no volume path is configured.",
   rearm: "Re-arm",
-  rearming: "Re-arming...",
+  rearming: "Re-arming…",
   rearmContent: "Re-arming also purges this site's stored pages, so none stored before the trip is served again.",
   rearmFailed: "Re-arm failed",
+  /**
+   * On a console public by configuration Re-arm is not offered: a visitor
+   * could undo a safety trip. The same instruction as the breaker finding's.
+   */
+  rearmPublic: "Re-arm from the server itself after the cause is fixed.",
+  /** A re-arm answered 403: the server refuses remote re-arms while its admin pages are public. */
+  rearmRefused:
+    "Re-arm requests are accepted from the server itself only, because this server's admin pages are public (PublicAdminAccess on).",
+  rearmRefusedDocLink: "The documentation",
+  rearmRefusedDocRest: "gives the steps.",
   counters: {
     daemon_html_hit_forbidden_header: "a stored page held a header line a cached answer never carries",
     daemon_html_served_credentialed_refused: "the optimizer library allowed an answer the credential policy forbids",
@@ -702,6 +882,8 @@ export interface HtmlCacheBreakerView {
   counterText: string;
   /** When it tripped, "YYYY-MM-DD HH:MM:SS UTC"; null when unknown. */
   since: string | null;
+  /** When it tripped, epoch ms; null when unknown. */
+  sinceMs: number | null;
   /** The mode the site runs at now. */
   mode: string;
   /** The record's generation (a decimal string: it is a 64-bit value). */
@@ -767,6 +949,7 @@ export function htmlCacheBreakerView(answer: unknown): HtmlCacheBreakerView | nu
     counter,
     counterText: HTML_CACHE_BREAKER_TEXT.counters[counter] ?? "",
     since: unreadable ? null : breakerTime(shown?.trip_time_s ?? 0),
+    sinceMs: unreadable || breakerTime(shown?.trip_time_s ?? 0) === null ? null : (shown?.trip_time_s ?? 0) * 1000,
     mode: typeof a.mode === "string" ? a.mode : "",
     generation: record?.generation ?? "0",
     unreadable,

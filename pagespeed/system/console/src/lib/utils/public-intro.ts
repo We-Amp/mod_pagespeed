@@ -2,13 +2,11 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 /**
- * The intro card of a console its operator marked public
+ * The intro line of a console its operator marked public
  * (PublicAdminAccess). The option declares intent and controls no access,
- * so the card claims nothing about who can reach the console, nor that
- * nothing can be changed from it (other controls, such as the HTML cache
- * breaker's re-arm, do not depend on purging). It says "Cache purging is
- * off" where the cache leaf says so, and offers a page only where that page
- * has something to show.
+ * so the line claims nothing about who can reach the console, nor that
+ * nothing can be changed from it. It offers a page only where that page has
+ * something to show.
  */
 
 /** What the configuration text says that the card depends on (it lists the options set away from their defaults). */
@@ -33,11 +31,11 @@ export interface IntroLink {
   what: string;
 }
 
-/** The pages the card points to: Savings always; Graphs with a statistics log; Optimizer status with an optimizer configured. */
+/** The pages the card points to: Savings always; Graphs with a statistics log; Cache with an optimizer configured. */
 export function introLinks(facts: IntroFacts, optimizerConfigured: boolean): IntroLink[] {
   const links: IntroLink[] = [{ href: "#/savings", label: "Savings", what: "what optimization saved" }];
   if (facts.statisticsLogging) links.push({ href: "#/graphs", label: "Graphs", what: "the recent hours" });
-  if (optimizerConfigured) links.push({ href: "#/optimizer", label: "Optimizer status", what: "what the optimizer holds" });
+  if (optimizerConfigured) links.push({ href: "#/caches", label: "Cache", what: "what the cache answered" });
   return links;
 }
 

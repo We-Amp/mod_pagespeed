@@ -50,26 +50,47 @@
     optimizerUnavailableNote,
     wholeServerConsoleOnlyError,
   } from "$lib/utils/daemon";
-  import { formatBytes, formatCount, formatIsoTitle, formatRelative } from "$lib/utils/format";
+  import { formatBytes, formatCount, formatIsoTitle, formatSpan } from "$lib/utils/format";
   import { knownPerVhostScope } from "$lib/utils/config-scope";
   import { MIN_OPTIMIZER_VERSION, optimizerFloor } from "$lib/utils/overview";
   import { computeUrlStatus } from "$lib/utils/url-status";
-  import { findMatchingOriginal, formatSavingsPercent } from "$lib/utils/quality";
+  import { findMatchingOriginal } from "$lib/utils/quality";
   import { createLimiter, PREVIEW_CONCURRENCY } from "$lib/utils/image-queue";
   import type { DiffMode } from "$lib/utils/image-diff";
-  import { detailHref, displayUrl, globalConsoleHref, parseDetailKey } from "$lib/utils/urls-api";
+  import { URL_LIST_SUMMARY, detailHref, displayUrl, globalConsoleHref, isFromIndex, parseDetailKey } from "$lib/utils/urls-api";
   import {
+    CHECK_READ,
+    COUNTERS_NONE,
+    COUNTERS_NOTE,
+    cacheHolds,
+    checkCommand,
+    clientSentence,
+    counterReasons,
+    LOOKUP_AGENTS,
+    lookupUserAgent,
+    REWRITTEN_ONLY,
+    isPageUrl,
+    pageCheckLinks,
+    pageFixSnippets,
     cooldownFor,
     cooldownText,
+    smallerText,
     lookupIsFinal,
     logsHrefFor,
     moduleLookup,
     urlReasons,
     urlVerdict,
+    visualQualityText,
     wayBack,
     wholeServerLine,
   } from "$lib/utils/url-inspect";
   import type { CacheEntryResponse } from "$lib/api/types";
+  import type { LookupAs, RecordAccess } from "$lib/utils/url-inspect";
+  import { reasonHref } from "$lib/utils/not-optimized";
+  import CopyButton from "$lib/CopyButton.svelte";
+  import { urlAnswerText } from "$lib/utils/share-text";
+  import SnippetBlock from "$lib/SnippetBlock.svelte";
+  import { resolveSite, stashUrlBack, takeUrlBack, withSite } from "$lib/utils/site-resolve";
   import {
     DEFAULT_VARIANT_SORT,
     nextVariantSortState,
@@ -86,9 +107,14 @@
   const { api, scope } = useConsole();
   const key = parseDetailKey(router.params);
   const shown = key === null ? "" : displayUrl(key);
+  /** The Cache page's Purge view with this URL in its field. */
+  const purgeHref = (url: string) => `#/caches?view=purge&url=${encodeURIComponent(url)}`;
   // Where the reader came from, as it was when this page opened; kept in
   // this history entry, so returning here with Back keeps the same way back.
-  const cameFrom: string = history.state?.urlBack ?? router.previous;
+  // A page that just added the site to its own address (below) handed the
+  // way back over in session storage: that rewrite started a fresh state.
+  const handedBack = takeUrlBack();
+  const cameFrom: string = history.state?.urlBack ?? handedBack ?? router.previous;
   history.replaceState({ ...history.state, urlBack: cameFrom }, "");
   let back = $derived(wayBack(cameFrom, scope.isGlobal));
   // Every content-leaf image on this page (previews and the diff) loads
@@ -110,6 +136,62 @@
   //   last one, and an answer that cannot change (an original URL, another
   //   host's URL, which is a refusal) is not asked for again.
   let optimizerRefusal: Error | null = null;
+  // A pasted address without a site that the optimizer does not hold may
+  // be stored under the host's site (a cache partitioned by site). One row
+  // of the URL index for the host names that site: with it, the page
+  // rewrites its own address and mounts again with the sited key. Only an
+  // unsited key on the whole-server console asks, so this cannot loop. A
+  // busy index (one read at a time on the server) is asked again at the
+  // next poll, three times at most, and is never read as "no record"; a
+  // failed read is "could not check" at once. Refresh asks again after
+  // either.
+  const SITE_TRIES = 3;
+  let siteTries = 0;
+  let siteCheck = $state<"checking" | "unresolved" | "could-not-check" | "complete" | null>(null);
+  // The key came from the URL index's own row for this URL: the list link
+  // marks its address, so the fact holds across a reload and in a shared
+  // link. An address the console completed from the host has no marker.
+  const listed = key !== null && isFromIndex(router.params);
+
+  async function checkSite(sitelessKey: NonNullable<typeof key>): Promise<void> {
+    if (siteCheck === "unresolved" || siteCheck === "could-not-check" || siteCheck === "complete") return;
+    const resolution = await resolveSite(sitelessKey, (host) => api.daemonCacheUrls(0, 1, host));
+    if (resolution.kind === "site") {
+      const sited = detailHref(withSite(sitelessKey, resolution));
+      stashUrlBack(cameFrom);
+      siteCheck = "checking";
+      location.replace(`${location.pathname}${location.search}${sited}`);
+      return;
+    }
+    if (resolution.kind === "busy") {
+      siteTries += 1;
+      siteCheck = siteTries >= SITE_TRIES ? "could-not-check" : "checking";
+      return;
+    }
+    // The host's rows carry no site: the cache is not partitioned, the key
+    // was complete. No row for the host: unresolved. A read that failed
+    // says nothing about the index.
+    siteCheck = resolution.kind === "unpartitioned" ? "complete" : resolution.kind === "none" ? "unresolved" : "could-not-check";
+  }
+
+  /** Refresh: after "could not check", the index is asked again. */
+  function refresh() {
+    if (siteCheck === "could-not-check") {
+      siteTries = 0;
+      siteCheck = "checking";
+    }
+    return poll.refresh();
+  }
+  // "Look up as": the client the module's lookup asks as. A change asks again at once.
+  let lookAs = $state<LookupAs>("desktop");
+  let customAgent = $state("");
+  let askedAgent: string | undefined = lookupUserAgent("desktop", "");
+  function lookUpAs() {
+    askedAgent = lookupUserAgent(lookAs, customAgent);
+    lastLookup = undefined;
+    finalLookup = undefined;
+    return poll.refresh();
+  }
   let lastLookup: PromiseSettledResult<CacheEntryResponse> | undefined;
   let finalLookup: PromiseSettledResult<CacheEntryResponse> | undefined;
 
@@ -126,7 +208,9 @@
         api.daemonHealth(),
         refusal !== null ? Promise.reject(refusal) : api.daemonCacheAlternates(key),
         refusal !== null ? Promise.reject(refusal) : api.daemonCooldowns(),
-        finalLookup === undefined ? api.getCacheEntry(shown) : null,
+        finalLookup === undefined ? api.getCacheEntry(shown, askedAgent) : null,
+        // The module's counters, for what this server's counters say (shared with the findings' reads).
+        api.getStats(),
       ] as const).then((results) => {
         const alternates = results[1];
         if (alternates.status === "rejected" && isBusyAnswer(alternates.reason))
@@ -143,7 +227,18 @@
         if (!busy) lastLookup = lookup;
         if (lookupIsFinal(moduleLookup(lookup).kind)) finalLookup = lookup;
         updatedAt = Date.now();
-        return { health: results[0], alternates, cooldowns: results[2], lookup: lastLookup ?? lookup };
+        const data = { health: results[0], alternates, cooldowns: results[2], lookup: lastLookup ?? lookup, stats: results[4] };
+        if (
+          key.site === undefined &&
+          scope.isGlobal &&
+          alternates.status === "rejected" &&
+          errorCode(alternates.reason) === "no_record_returned"
+        ) {
+          return checkSite(key).then(() => data);
+        }
+        // A check that was asked again is settled by this answer.
+        if (siteCheck === "checking") siteCheck = null;
+        return data;
       });
     },
     10000,
@@ -165,6 +260,9 @@
     healthData !== null && optimizerFloor(healthData.version) === "below",
   );
   let rows = $derived(sortVariantRows(toVariantRows(altData), sort));
+  // The variants table holds variants only; the bookkeeping records sit under "Internal records".
+  let variantRows = $derived(rows.filter((r) => !r.isSentinel));
+  let internalRows = $derived(rows.filter((r) => r.isSentinel));
   let previews = $derived(rows.filter(previewable));
 
   // The variant whose before/after diff is open (one at a time).
@@ -202,41 +300,94 @@
       ? cooldownFor(normalizeCooldowns(poll.data.cooldowns.value), key)
       : null,
   );
-  let reasons = $derived(urlReasons(cooldown ?? listedCooldown));
+  let reasons = $derived(urlReasons(cooldown ?? listedCooldown, rows));
   let perVhost = $derived(errorCode(altError) === "whole_server_console_only");
   // A server without an optimizer: an ordinary state, on either console.
   let noOptimizer = $derived(
     errorCode(altError) === "daemon_not_configured" ||
       ["not-configured", "module-unsupported"].includes(optimizerAbsence(healthError) ?? ""),
   );
-  // The optimizer's log is the whole-server console's, and only where an optimizer is connected.
+  // The optimizer log is the whole-server console's, and only where an optimizer is connected.
   let optimizerLogShown = $derived(
     altData !== null || (altError !== null && !perVhost && !noOptimizer && !isUnavailable(altError)),
   );
   let wholeServer = $derived(wholeServerLine(noOptimizer));
-  let notInIndex = $derived(errorCode(altError) === "not_in_index");
+  // An optimizer below the floor cannot answer for the index: its "no record" says nothing.
+  let tooOld = $derived(belowFloor && altError instanceof ApiError && (altError.status === 404 || altError.status === 501));
+  let notInIndex = $derived(!tooOld && errorCode(altError) === "no_record_returned");
+  let access = $derived<RecordAccess>(
+    tooOld
+      ? "unreadable"
+      : altData !== null || notInIndex
+        ? "read"
+        : noOptimizer
+          ? "none"
+          : perVhost
+            ? "not-here"
+            : ["not-answering", "did-not-answer"].includes(optimizerAbsence(altError) ?? "")
+              ? "not-answering"
+              : "unreadable",
+  );
   let verdict = $derived(
     urlVerdict({
       record: altData === null ? null : { rows, status },
       notInIndex,
-      access:
-        altData !== null || notInIndex
-          ? "read"
-          : noOptimizer
-            ? "none"
-            : perVhost
-              ? "not-here"
-              : ["not-answering", "did-not-answer"].includes(optimizerAbsence(altError) ?? "")
-                ? "not-answering"
-                : "unreadable",
+      access,
       cooldown: cooldown ?? listedCooldown,
       lookup,
+      listed,
+      siteCheck: siteCheck === "unresolved" || siteCheck === "could-not-check" ? siteCheck : null,
     }),
   );
-  // The reasons follow whenever the verdict is not "Optimized".
-  let reasonsShown = $derived(verdict.word !== "Optimized.");
+  // What this server's counters say, while the question is open; the usual
+  // reasons only where the URL was seen and no counter says more.
+  let stats = $derived(poll.data?.stats.status === "fulfilled" ? poll.data.stats.value : null);
+  let counters = $derived(
+    stats === null ? [] : counterReasons(stats.variables, typeof stats.timestamp_ms === "number" ? stats.timestamp_ms : Date.now()),
+  );
+  // A page gets help for a page that looks wrong in place of the resource reasons.
+  let isPage = $derived(isPageUrl(shown, rows));
+  let pageLinks = $derived(pageCheckLinks(shown));
+  let countersShown = $derived(!isPage && !["Optimized.", "Stored page.", "Being optimized now.", "Being rechecked."].includes(verdict.word));
+  let reasonsShown = $derived(!isPage && verdict.reasons && counters.length === 0);
+  // What the cache holds, from the record and the module's lookup only.
+  let holds = $derived(
+    cacheHolds({
+      url: shown,
+      rows: altData === null ? null : rows,
+      notInIndex,
+      access,
+      recordError: altError,
+      lookup,
+      lookupError: poll.data?.lookup.status === "rejected" ? poll.data.lookup.reason : null,
+    }),
+  );
   // This URL's page on the whole-server console (null when the admin path is renamed).
-  let globalHref = $derived(key === null ? null : openHref(globalConsoleHref(api.basePath, detailHref(key)), wholeServerReach.state));
+  let globalHref = $derived(key === null ? null : openHref(globalConsoleHref(api.basePath, detailHref(key, { fromIndex: listed })), wholeServerReach.state));
+
+  // "Copy this answer": the verdict, the sizes and the reasons the page shows, as text.
+  const consoleVersion = import.meta.env.VITE_APP_VERSION ?? "dev";
+  function answerText(): string {
+    const shownReasons =
+      countersShown && counters.length > 0
+        ? counters.map(({ reason, count }) => `${reason.label}: ${formatCount(count)}.`)
+        : reasonsShown
+          ? reasons.map((reason) => `${reason.title}.`)
+          : [];
+    return urlAnswerText(
+      {
+        url: shown,
+        verdict: `${verdict.word}${verdict.text}`,
+        holds: holds.map((row) => `${row.label}: ${row.state}${row.text ? ` ${row.text}` : ""}`),
+        sizes: clientSentence(variantRows),
+        reasons: shownReasons,
+      },
+      consoleVersion,
+      Date.now(),
+    );
+  }
+
+  const QUALITY_TITLE = "Visual quality score (SSIMULACRA2), 0 to 100. 70 and up is good.";
 
   function onsort(sortKey: VariantSortState["key"]) {
     sort = nextVariantSortState(sort, sortKey);
@@ -262,9 +413,9 @@
 </script>
 
 <div class="page">
-  <p class="note"><a href={back.href} data-testid="url-back">Back to {back.label}</a></p>
   <PageHeader
-    title="URL Detail"
+    title={key === null ? "URL detail" : shown}
+    addressTitle={key === null ? undefined : "url-detail-url"}
     updatedAt={updatedAt}
     refresh={
       // Without a URL there is nothing to refresh, so no controls at all.
@@ -274,7 +425,7 @@
             autoRefresh: poll.autoRefresh,
             intervalMs: 10000,
             onToggle: () => (poll.autoRefresh ? poll.stop() : poll.start()),
-            onRefresh: () => poll.refresh(),
+            onRefresh: refresh,
             failedParts: () => [
               healthError,
               altError,
@@ -282,31 +433,32 @@
             ],
           }
     }
-  />
+  >
+    {#snippet toolbar()}
+      <a href={back.href} data-testid="url-back">Back to {back.label}</a>
+    {/snippet}
+  </PageHeader>
 
   {#if key === null}
     <div class="empty-state" data-testid="url-detail-misuse">
       <p class="empty-title">No URL to inspect</p>
-      <p class="empty-detail">
-        This view needs a cached entry's path, host and scheme. Open it from
-        the <a href="#/urls">URLs page</a> or the Cache page's lookup.
-      </p>
+      <p class="empty-detail">Enter a full URL below, or pick one from <a href="#/urls" title={URL_LIST_SUMMARY}>URLs</a>.</p>
     </div>
     <InspectUrlForm />
-  {:else if poll.loading}
-    <p class="loading">Looking up this URL...</p>
+  {:else if poll.loading || siteCheck === "checking"}
+    <p class="loading">Looking up this URL…</p>
   {:else if poll.data}
-    <p class="detail-url" data-testid="url-detail-url"><code>{shown}</code></p>
     <!-- The answer first, in words; the evidence follows. -->
     <p
       class="health-strip"
-      class:health-strip-ok={verdict.word === "Optimized."}
-      class:health-strip-info={verdict.word === "Not optimized yet."}
+      class:health-strip-ok={verdict.level === "ok"}
+      class:health-strip-info={verdict.level === "info"}
       data-testid="url-verdict"
-    ><strong>{verdict.word}</strong>{verdict.text}</p>
+    ><strong>{verdict.word}</strong>{verdict.text}{#if verdict.logLink}{" "}<a href={logsHrefFor(key, "optimizer")} data-testid="url-verdict-log">Optimizer log</a>{/if}</p>
+    <p class="copy-answer"><CopyButton text={answerText} label="Copy this answer" testid="url-copy-answer" /></p>
     {#if altData}
       {@render optimizerRecord()}
-    {:else if altError && !perVhost && !noOptimizer}
+    {:else if altError && !perVhost && !noOptimizer && (tooOld || errorCode(altError) !== "no_record_returned")}
       {@render optimizerNote(altError)}
     {/if}
     {#if optimizerLogShown}
@@ -316,15 +468,94 @@
     {/if}
 
     <div class="answer">
-      <section class="card" data-testid="url-module" aria-labelledby="url-module-heading">
-        <h2 class="card-title" id="url-module-heading">The module's answer</h2>
-        <ul class="facts">
-          <li data-testid="url-module-lookup">{lookup.text}</li>
-          <li data-testid="url-module-log">
-            <a href={logsHrefFor(key, "module")}>Module log entries that name this URL</a>
-          </li>
-        </ul>
+      <section class="card" data-testid="url-cache-holds" aria-labelledby="url-cache-holds-heading">
+        <h2 class="card-title" id="url-cache-holds-heading">What the cache holds for this URL</h2>
+        <dl class="holds">
+          {#each holds as row (row.id)}
+            <div class="holds-row" data-testid="url-holds-{row.id}">
+              <dt>{row.label}</dt>
+              <dd>
+                {#if row.wholeServer && globalHref !== null}<a href={globalHref}>{row.state}</a>{:else}<strong
+                  >{row.state}</strong
+                >{/if}{row.text ? ` ${row.text}` : ""}
+                <!-- On every rewritten URL, also after a failed or busy answer: the choice and the focus stay. -->
+                {#if row.id === "rewrite-result" && row.state !== REWRITTEN_ONLY}
+                  <form class="look-as control-group" data-testid="url-look-as" onsubmit={(e) => { e.preventDefault(); void lookUpAs(); }}>
+                    <label class="field-label" for="url-look-as">Look up as</label>
+                    <select id="url-look-as" class="field" bind:value={lookAs} onchange={() => { if (lookAs !== "custom") void lookUpAs(); }}>
+                      <option value="desktop">{LOOKUP_AGENTS.desktop.label}</option>
+                      <option value="phone">{LOOKUP_AGENTS.phone.label}</option>
+                      <option value="custom">Custom User-Agent</option>
+                    </select>
+                    {#if lookAs === "custom"}
+                      <input class="field" type="text" aria-label="Custom User-Agent" data-testid="url-look-as-custom" bind:value={customAgent} />
+                      <button class="btn btn-secondary" type="submit">Look up</button>
+                    {/if}
+                  </form>
+                {/if}
+              </dd>
+            </div>
+          {/each}
+        </dl>
+        <p class="note" data-testid="url-module-log">
+          <a href={logsHrefFor(key, "module")}>Module log entries that name this URL</a>
+        </p>
+        {#if shown !== ""}
+          <p class="note" data-testid="url-purge-link">
+            <a href={purgeHref(shown)}>Purge this URL</a>
+          </p>
+        {/if}
       </section>
+
+      {#if isPage}
+        <section class="card" data-testid="url-page-help" aria-labelledby="url-page-help-heading">
+          <h2 class="card-title" id="url-page-help-heading">If this page looks wrong</h2>
+          <ol class="reasons">
+            <li>
+              Load it without optimization:
+              <a href={pageLinks.off} target="_blank" rel="noopener noreferrer" data-testid="url-page-off">{pageLinks.off}</a>
+              <CopyButton text={pageLinks.off} testid="url-page-off-copy" />
+              If it still looks wrong, the cause is elsewhere.
+            </li>
+            <li>
+              If that fixes it, turn filters off one at a time:
+              <code data-testid="url-page-filter">{pageLinks.oneFilterOff}</code>
+              <CopyButton text={pageLinks.oneFilterOff} testid="url-page-filter-copy" />
+              (if request options are allowed on this server).
+              <a href="#/configuration">Configuration</a> lists the filters in force.
+            </li>
+            <li>
+              Keep the fix: disable that filter, or exclude the URL with Disallow.
+              <SnippetBlock id="url-page-fix" snippets={pageFixSnippets(shown)} />
+            </li>
+          </ol>
+        </section>
+      {/if}
+
+      {#if countersShown}
+        <section class="card" data-testid="url-counters" aria-labelledby="url-counters-heading">
+          <h2 class="card-title" id="url-counters-heading">What this server's counters say</h2>
+          {#if counters.length === 0}
+            <p class="note" data-testid="url-counters-none">{COUNTERS_NONE}</p>
+          {:else}
+            <p class="note">{COUNTERS_NOTE}</p>
+            <ul class="reasons" data-testid="url-counter-reasons">
+              {#each counters as { reason, count } (reason.id)}
+                <li data-testid="url-counter-{reason.id}">
+                  <strong><a href={reasonHref(reason)}>{reason.label}</a>: {formatCount(count)}.</strong>
+                  {reason.fix ?? ""}
+                </li>
+              {/each}
+            </ul>
+          {/if}
+          <p class="check-title">Check it yourself</p>
+          <p class="check-line">
+            <code data-testid="url-check-command">{checkCommand(shown)}</code>
+            <CopyButton text={checkCommand(shown)} testid="url-check-copy" />
+          </p>
+          <p class="note">{CHECK_READ}</p>
+        </section>
+      {/if}
 
       {#if reasonsShown}
         <section class="card" aria-labelledby="url-reasons-heading">
@@ -356,9 +587,9 @@
 
     {#if altData}
       <details class="raw" data-testid="url-detail-raw">
-        <summary>Raw metadata</summary>
+        <summary>Raw record (JSON)</summary>
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <pre class="raw-pre" role="region" aria-label="Raw metadata" tabindex="0">{JSON.stringify(altData, null, 2)}</pre>
+        <pre class="raw-pre" role="region" aria-label="Raw record (JSON)" tabindex="0">{JSON.stringify(altData, null, 2)}</pre>
       </details>
     {/if}
   {/if}
@@ -377,23 +608,14 @@
         </p>
       </div>
     {:else if altError instanceof ApiError && altError.status === 404}
-      {#if errorCode(altError) === "not_in_index"}
-        <div class="empty-state" data-testid="url-detail-not-found">
-          <p class="empty-title">Not in the optimizer's index</p>
-          <p class="empty-detail">
-            The optimizer holds nothing for <code>{shown}</code>. It records
-            URLs as it optimizes them.
-          </p>
-        </div>
-      {:else}
-        <div class="empty-state" data-testid="url-detail-no-support">
-          <p class="empty-title">The URL index is not available here</p>
-          <p class="empty-detail">
-            This module version cannot show the optimizer's cached-URL
-            index; the rest of the console works as before.
-          </p>
-        </div>
-      {/if}
+      <!-- A missing record is said by the verdict and the card's rows; this is the leaf itself missing. -->
+      <div class="empty-state" data-testid="url-detail-no-support">
+        <p class="empty-title">The URL index is not available here</p>
+        <p class="empty-detail">
+          This module version cannot show the optimizer's URL
+          index; the rest of the console works as before.
+        </p>
+      </div>
     {:else if isDaemonUnavailable(altError)}
       <div class="empty-state" data-testid="url-detail-unreachable">
         <p class="empty-title">{optimizerUnavailableNote(altError).title}</p>
@@ -402,6 +624,16 @@
     {:else}
       <LoadError error={altError} noun="this URL's variants" onretry={() => poll.refresh()} />
     {/if}
+{/snippet}
+
+<!-- A time cell: relative, with the exact time on hover. -->
+{#snippet when(ms: number | null)}
+  {#if ms !== null}
+    <!-- Where the column is narrow the time breaks before "ago", never inside "89 d". -->
+    <time datetime={formatIsoTitle(ms)} title={formatIsoTitle(ms)}><span class="span">{formatSpan((Date.now() - ms) / 1000)}</span> ago</time>
+  {:else}
+    —
+  {/if}
 {/snippet}
 
 <!-- What the optimizer holds for the URL: its variants and their previews. -->
@@ -413,53 +645,52 @@
       </div>
       <div class="info-item">
         <span class="metric-label">Variants</span>
-        <span class="info-value" data-testid="url-detail-count">{rows.length}</span>
+        <span class="info-value" data-testid="url-detail-count">{variantRows.length}</span>
       </div>
     </div>
 
-    {#if cooldown && verdict.word !== "Not optimized yet."}
+    <!-- The verdict already says a hold when the hold decided it. -->
+    {#if cooldown && !["Being optimized now.", "On hold.", "Being rechecked."].includes(verdict.word)}
       <p class="notice notice-warning cooldown-banner" data-testid="url-detail-cooldown">{cooldownText(cooldown)}</p>
     {/if}
 
+    {#if clientSentence(variantRows) !== null}
+      <p class="note client-gets" data-testid="url-client-gets">{clientSentence(variantRows)}</p>
+    {/if}
     <!-- A table that may scroll sideways is a named region that takes keyboard focus (WCAG 2.1.1). -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div class="table-frame variants-frame" role="region" aria-label="Variants" tabindex="0">
       <table data-testid="variants-table" class="data card-table">
         <thead>
           <tr>
-            <th scope="col" class="num">ID</th>
             <SortableHeader label="Format" active={sort.key === "format"} ascending={sort.asc} onsort={() => onsort("format")} />
             <th scope="col">Viewport</th>
             <th scope="col">Density</th>
-            <th scope="col">Save-data</th>
-            <th scope="col">Encoding</th>
-            <th scope="col">Type</th>
+            <th scope="col">Data saver</th>
+            <th scope="col">Compression</th>
+            <th scope="col">Content type</th>
             <SortableHeader label="Size" active={sort.key === "size"} ascending={sort.asc} onsort={() => onsort("size")} align="right" />
-            <SortableHeader label="Quality" active={sort.key === "quality"} ascending={sort.asc} onsort={() => onsort("quality")} align="right" />
-            <SortableHeader label="Hits" active={sort.key === "hits"} ascending={sort.asc} onsort={() => onsort("hits")} align="right" />
-            <SortableHeader label="Last access" active={sort.key === "lastAccess"} ascending={sort.asc} onsort={() => onsort("lastAccess")} align="right" />
-            <th scope="col" class="num">Cached</th>
+            <SortableHeader label="Quality" title={QUALITY_TITLE} active={sort.key === "quality"} ascending={sort.asc} onsort={() => onsort("quality")} align="right" />
+            <SortableHeader label="Responses" active={sort.key === "hits"} ascending={sort.asc} onsort={() => onsort("hits")} align="right" />
+            <SortableHeader label="Last served" active={sort.key === "lastAccess"} ascending={sort.asc} onsort={() => onsort("lastAccess")} align="right" />
+            <th scope="col" class="num">Stored</th>
           </tr>
         </thead>
         <tbody>
-          {#each rows as row (row.rowKey)}
+          {#each variantRows as row (row.rowKey)}
             <tr>
-              <td class="num" data-label="ID">{row.id ?? "—"}</td>
               <td data-label="Format">
-                {#if row.isSentinel}
-                  <span class="sentinel">{sentinelLabel(row.sentinelName)}</span>
-                {:else}
-                  <FormatBadge format={row.format} />
-                  {#if row.contentClass}
-                    <ContentClassBadge contentClass={row.contentClass} />
-                  {/if}
+                <FormatBadge format={row.format} />
+                {#if row.contentClass}
+                  <ContentClassBadge contentClass={row.contentClass} />
                 {/if}
               </td>
               <td data-label="Viewport">{row.viewport || "—"}</td>
               <td data-label="Density">{row.density || "—"}</td>
-              <td data-label="Save-data">{row.saveData ? "yes" : "no"}</td>
-              <td data-label="Encoding">{row.encoding || "—"}</td>
-              <td class="mono" data-label="Type">{row.mimeType}</td>
+              <td data-label="Data saver">{row.saveData ? "yes" : "no"}</td>
+              <td data-label="Compression">{row.encoding === "" || row.encoding === "identity" ? "none" : row.encoding}</td>
+              <!-- A long type ("application/javascript") may break after its slash. -->
+              <td class="mono" data-label="Content type">{#each row.mimeType.split("/") as part, i (i)}{#if i > 0}/<wbr />{/if}{part}{/each}</td>
               <td class="num" data-label="Size">{row.size === null ? "—" : formatBytes(row.size)}</td>
               <td class="num" data-label="Quality">
                 {#if row.quality !== null}
@@ -468,32 +699,47 @@
                   —
                 {/if}
               </td>
-              <td class="num" data-label="Hits">{formatCount(row.hits)}</td>
-              <td class="num" data-label="Last access">
-                {#if row.lastAccessMs !== null}
-                  <time
-                    datetime={formatIsoTitle(row.lastAccessMs)}
-                    title={formatIsoTitle(row.lastAccessMs)}
-                  >{formatRelative(row.lastAccessMs, Date.now())}</time>
-                {:else}
-                  —
-                {/if}
-              </td>
-              <td class="num" data-label="Cached">
-                {#if row.cachedAtMs !== null}
-                  <time
-                    datetime={formatIsoTitle(row.cachedAtMs)}
-                    title={formatIsoTitle(row.cachedAtMs)}
-                  >{formatRelative(row.cachedAtMs, Date.now())}</time>
-                {:else}
-                  —
-                {/if}
-              </td>
+              <td class="num" data-label="Responses">{formatCount(row.hits)}</td>
+              <td class="num when" data-label="Last served">{@render when(row.lastAccessMs)}</td>
+              <td class="num when" data-label="Stored">{@render when(row.cachedAtMs)}</td>
             </tr>
           {/each}
         </tbody>
       </table>
     </div>
+    <!-- The Quality header's explanation, readable without a pointer. -->
+    {#if variantRows.some((row) => row.quality !== null)}
+      <p class="note" data-testid="url-quality-note">Quality: {QUALITY_TITLE}</p>
+    {/if}
+
+    {#if internalRows.length > 0}
+      <details class="internal" data-testid="url-internal-records">
+        <summary>Internal records ({internalRows.length})</summary>
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div class="table-frame" role="region" aria-label="Internal records" tabindex="0">
+          <table class="data card-table">
+            <thead>
+              <tr>
+                <th scope="col" class="num">ID</th>
+                <th scope="col">Record</th>
+                <th scope="col" class="num">Size</th>
+                <th scope="col" class="num">Stored</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each internalRows as row (row.rowKey)}
+                <tr>
+                  <td class="num" data-label="ID">{row.id ?? "—"}</td>
+                  <td data-label="Record"><span class="sentinel">{sentinelLabel(row.sentinelName)}</span></td>
+                  <td class="num" data-label="Size">{row.size === null ? "—" : formatBytes(row.size)}</td>
+                  <td class="num" data-label="Stored">{@render when(row.cachedAtMs)}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      </details>
+    {/if}
 
     {#if previews.length > 0}
       <section class="previews-section" aria-labelledby="previews-heading">
@@ -513,8 +759,11 @@
                 {#if row.size !== null}
                   <span class="preview-size">{formatBytes(row.size)}</span>
                 {/if}
-                {#if row.originalSize !== null && row.format !== "original"}
-                  <span class="preview-savings">{formatSavingsPercent(row.originalSize, row.size ?? 0)}</span>
+                {#if row.originalSize !== null && row.format !== "original" && row.size !== null && smallerText(row.originalSize, row.size) !== null}
+                  <span class="preview-savings">{smallerText(row.originalSize, row.size)}</span>
+                {/if}
+                {#if row.quality !== null}
+                  <span class="preview-quality">{visualQualityText(row.quality)}</span>
                 {/if}
                 {#if originalIdFor(row) !== null}
                   <button
@@ -578,15 +827,24 @@
   }
 
   .variants-frame {
-    /* Twelve columns: a tighter step between them keeps the table inside its
-       frame on a desktop, with wider glyphs too. */
-    --ps-cell-pad-x: var(--ps-space-sm);
+    /* Eleven columns: a tighter step between them keeps the table inside its
+       frame on a desktop, with room to spare with wider glyphs too. */
+    --ps-cell-pad-x: calc(var(--ps-space-sm) * 0.75);
     margin-top: var(--ps-space-md);
   }
 
-  /* A plain header may wrap, to keep a twelve-column table in its frame. */
-  .variants-frame thead th {
+  /* A header may wrap at its spaces ("Last served"), and a time before its
+     "ago", to keep an eleven-column table in its frame with wider glyphs. */
+  .variants-frame :global(thead th) {
     white-space: normal;
+  }
+
+  .variants-frame td.when {
+    white-space: normal;
+  }
+
+  .span {
+    white-space: nowrap;
   }
 
   .raw {
@@ -602,7 +860,34 @@
     margin-top: var(--ps-space-md);
   }
 
-  .facts,
+  .holds {
+    margin: 0;
+    font-size: var(--ps-font-size-sm);
+    line-height: 1.5;
+  }
+  .holds-row + .holds-row {
+    margin-top: var(--ps-space-sm);
+  }
+  .holds dt {
+    font-weight: 600;
+  }
+  .holds dd {
+    margin: 0;
+  }
+  .look-as {
+    margin: var(--ps-space-xs) 0;
+  }
+  .copy-answer {
+    margin: 0 0 var(--ps-space-md);
+  }
+
+  .client-gets {
+    margin-top: var(--ps-space-md);
+  }
+  .internal {
+    margin-top: var(--ps-space-sm);
+  }
+
   .reasons {
     margin: 0;
     padding-left: var(--ps-space-lg);
@@ -610,7 +895,22 @@
     line-height: 1.5;
   }
 
-  .facts li + li,
+  .check-title {
+    margin: var(--ps-space-md) 0 var(--ps-space-xs);
+    font-weight: 600;
+    font-size: var(--ps-font-size-sm);
+  }
+  .check-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ps-space-sm);
+    margin: 0;
+  }
+  .check-line code {
+    word-break: break-all;
+  }
+
   .reasons li + li {
     margin-top: var(--ps-space-sm);
   }
@@ -620,10 +920,6 @@
     margin-top: var(--ps-space-md);
   }
 
-  .detail-url {
-    font-family: var(--ps-font-mono);
-    word-break: break-all;
-  }
   .mono {
     font-family: var(--ps-font-mono);
     font-size: var(--ps-font-size-xs);

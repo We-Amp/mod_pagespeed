@@ -26,19 +26,19 @@ test.describe("Histograms page", () => {
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
 
     // Should have a structured table with histogram data.
-    const table = page.locator("table.histogram-table");
+    const table = page.locator("table#histograms-timings-table");
     await expect(table).toBeVisible({ timeout: 10000 });
 
     // Table should have header columns.
     const headers = table.locator("thead th");
     await expect(headers.first()).toBeVisible();
     const headerTexts = await headers.allTextContents();
-    expect(headerTexts).toContain("Histogram");
-    expect(headerTexts).toContain("Count");
-    expect(headerTexts).toContain("Avg");
+    expect(headerTexts).toContain("What is timed");
+    expect(headerTexts).toContain("Samples");
+    expect(headerTexts).toContain("p50");
 
     // Table should have at least one data row.
-    const rows = table.locator("tbody tr");
+    const rows = table.locator("tbody tr.summary-row");
     const rowCount = await rows.count();
     expect(rowCount).toBeGreaterThan(0);
   });
@@ -69,22 +69,21 @@ test.describe("Histograms page", () => {
     await navigateTo(page, "#/histograms");
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
 
-    const table = page.locator("table.histogram-table");
+    const table = page.locator("table#histograms-timings-table");
     await expect(table).toBeVisible({ timeout: 10000 });
 
     // Get the first data row's cells and verify they contain individual values.
-    const firstRow = table.locator("tbody tr").first();
+    const firstRow = table.locator("tbody tr.summary-row").first();
     const cells = firstRow.locator("td");
     const cellCount = await cells.count();
 
-    // Ten value cells after the name: unit, count, avg, stddev, min, median,
-    // max, p90, p95, p99.
-    expect(cellCount).toBe(10);
+    // Five cells after the name: samples, the distribution, p50, p90, p99.
+    expect(cellCount).toBe(5);
 
-    // The unit cell is a unit, and the count cell a clean number.
-    await expect(cells.nth(0)).toHaveText(/\S/);
-    const countText = await cells.nth(1).textContent();
+    // The samples cell is a clean number, and the distribution a strip.
+    const countText = await cells.nth(0).textContent();
     expect(countText?.trim()).toMatch(/^[\d,]+$/);
+    await expect(cells.nth(1).locator('[data-chart="strip"]')).toBeVisible();
   });
 
   test("clicking a histogram row shows its bucket detail", async ({
@@ -93,48 +92,45 @@ test.describe("Histograms page", () => {
     await navigateTo(page, "#/histograms");
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
 
-    const table = page.locator("table.histogram-table");
+    const table = page.locator("table#histograms-timings-table");
     await expect(table).toBeVisible({ timeout: 10000 });
 
     // Click the first row.
-    await table.locator("tbody tr").first().click();
+    await table.locator("tbody tr.summary-row").first().click();
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
 
-    // A detail section should appear.
-    const detailTable = page.locator("table.detail-table");
-    await expect(detailTable).toBeVisible({ timeout: 5000 });
+    // A detail section should appear, with its distribution drawn large.
+    const detail = page.getByTestId("histogram-detail");
+    await expect(detail).toBeVisible({ timeout: 5000 });
+    await expect(detail.locator('[data-chart="strip"]')).toBeVisible();
 
-    // Should have bucket rows.
-    const bucketRows = detailTable.locator("tbody tr");
+    // Its buckets as a table, in ranges.
+    await detail.getByText("Buckets as a table").click();
+    const bucketRows = detail.locator("table.buckets-table tbody tr");
     const bucketCount = await bucketRows.count();
     expect(bucketCount).toBeGreaterThan(0);
-
-    // Distribution bars should be present.
-    const bars = detailTable.locator(".bar");
-    const barCount = await bars.count();
-    expect(barCount).toBeGreaterThan(0);
   });
 
   test("search filter narrows histogram rows", async ({ page }) => {
     await navigateTo(page, "#/histograms");
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
 
-    const table = page.locator("table.histogram-table");
+    const table = page.locator("table#histograms-timings-table");
     await expect(table).toBeVisible({ timeout: 10000 });
 
-    const totalBefore = await table.locator("tbody tr").count();
+    const totalBefore = await table.locator("tbody tr.summary-row").count();
 
     // Type a filter that should match only some histograms.
     await page.getByLabel("Filter histograms by name").fill("Rewrite");
 
     await expect(async () => {
-      const totalAfter = await table.locator("tbody tr").count();
+      const totalAfter = await table.locator("tbody tr.summary-row").count();
       expect(totalAfter).toBeGreaterThan(0);
       expect(totalAfter).toBeLessThan(totalBefore);
     }).toPass({ timeout: 5000 });
 
     // The visible row should contain "Rewrite" in its name.
-    await expect(table.locator("tbody tr").first().getByRole("button")).toContainText(/rewrite/i);
+    await expect(table.locator("tbody tr.summary-row").first().getByRole("button")).toContainText(/rewrite/i);
   });
 
   test("auto-refresh controls work", async ({ page }) => {

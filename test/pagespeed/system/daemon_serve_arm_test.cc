@@ -44,6 +44,7 @@
 #include "pagespeed/system/daemon_serve_arm.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -61,11 +62,14 @@
 #include "pagespeed/kernel/util/platform.h"
 #include "pagespeed/kernel/util/simple_stats.h"
 #include "pagespeed/system/daemon_abi.h"
+#include "pagespeed/system/daemon_file_purge_fence.h"
+#include "pagespeed/system/daemon_purge_check.h"
 #include "pagespeed/system/daemon_record_arm.h"
 #include "pagespeed/system/siphash.h"
-#include "test/pagespeed/system/recording_daemon_abi.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/kernel/base/mock_timer.h"
+#include "test/pagespeed/system/fake_daemon_volume.h"
+#include "test/pagespeed/system/recording_daemon_abi.h"
 
 namespace net_instaweb {
 
@@ -4533,7 +4537,8 @@ const char kOtherSite[] =
 TEST_F(DaemonServeArmTest, ARequestWithoutASiteMakesNoCallAtAll) {
   UseStylesheetFamily();
   for (const char* site :
-       {"", "abc", "2007F4B98AF3E43F6C81272C8606EA77A35978DD7A5C0EE623F15036EDAC5831",
+       {"", "abc",
+        "2007F4B98AF3E43F6C81272C8606EA77A35978DD7A5C0EE623F15036EDAC5831",
         "2007f4b98af3e43f6c81272c8606ea77a35978dd7a5c0ee623f15036edac583",
         "site:896d7b6145f1c83a9a4528fb99321bf8"}) {
     RecordingDaemonAbi recording(abi_.get());
@@ -4838,6 +4843,57 @@ TEST_F(DaemonServedSizesTest, AStoredOriginalIsNotCounted) {
   EXPECT_EQ(1, Value("ipro_daemon_served_original"));
 }
 
+// The per-type split of stored-original serves adds up to its total, a 304
+// and a HEAD count as they do in the total, and an optimized serve moves
+// none of it.
+TEST_F(DaemonServedSizesTest, StoredOriginalServesSplitByType) {
+  auto original = [](int ps_content_type) {
+    DaemonServeDecision decision = Optimized(ps_content_type);
+    decision.verdict = DaemonServeVerdict::kServeOriginal;
+    decision.serve_class = kPsServeClassOriginalPending;
+    return decision;
+  };
+  auto split_sum = [this]() {
+    return Value("ipro_daemon_served_original_css") +
+           Value("ipro_daemon_served_original_js") +
+           Value("ipro_daemon_served_original_image") +
+           Value("ipro_daemon_served_original_other");
+  };
+  Record(original(kPsContentCss), Sent());
+  Record(original(kPsContentJs), Sent());
+  Record(original(kPsContentImage), Sent());
+  Record(original(kPsContentOther), Sent());
+  // A class with no counter of its own counts as other.
+  Record(original(kPsContentHtml), Sent());
+  EXPECT_EQ(1, Value("ipro_daemon_served_original_css"));
+  EXPECT_EQ(1, Value("ipro_daemon_served_original_js"));
+  EXPECT_EQ(1, Value("ipro_daemon_served_original_image"));
+  EXPECT_EQ(2, Value("ipro_daemon_served_original_other"));
+  EXPECT_EQ(5, Value("ipro_daemon_served_original"));
+  EXPECT_EQ(split_sum(), Value("ipro_daemon_served_original"));
+
+  // A 304: counted in the total, so in the split too.
+  DaemonServeDecision not_modified = original(kPsContentImage);
+  not_modified.not_modified = true;
+  DaemonServeSent no_body = Sent();
+  no_body.body_sent = false;
+  Record(not_modified, no_body);
+  EXPECT_EQ(2, Value("ipro_daemon_served_original_image"));
+  // A HEAD: likewise.
+  DaemonServeSent head = Sent();
+  head.get_request = false;
+  head.body_sent = false;
+  Record(original(kPsContentCss), head);
+  EXPECT_EQ(2, Value("ipro_daemon_served_original_css"));
+  EXPECT_EQ(7, Value("ipro_daemon_served_original"));
+  EXPECT_EQ(split_sum(), Value("ipro_daemon_served_original"));
+
+  // An optimized serve moves neither the total nor its split.
+  Record(Optimized(kPsContentCss), Sent());
+  EXPECT_EQ(7, Value("ipro_daemon_served_original"));
+  EXPECT_EQ(split_sum(), Value("ipro_daemon_served_original"));
+}
+
 TEST_F(DaemonServedSizesTest, AnEntryTheOptimizerDidNotProduceIsNotCounted) {
   DaemonServeDecision decision = Optimized(kPsContentImage);
   decision.worker_processed = false;
@@ -5010,6 +5066,247 @@ TEST(DaemonHealNotifyLimiterTest, TheSameUrlInTwoSitesIsTwoKeys) {
             limiter.UrlKey(kOtherSite, "http", "a.test", "/x.css"));
   EXPECT_EQ(limiter.UrlKey(kSite, "http", "a.test", "/x.css"),
             limiter.UrlKey(kSite, "http", "A.test:80", "/x.css"));
+}
+
+// ---------------------------------------------------------------------------
+// An admin purge: an entry stored at or before it is not served, an optimized
+// copy and the durable original alike, and one stored a second later is.
+// ---------------------------------------------------------------------------
+
+class DaemonServePurgeFenceTest : public DaemonServeArmTest {
+ protected:
+  DaemonServePurgeFenceTest()
+      : timer_(new NullMutex, 1100 * Timer::kSecondMs),
+        fence_(MakeDeps(), nullptr) {
+    // The site's purge time read once, as the first request of the site
+    // has it read: none written yet.
+    ReadPurgeTime();
+  }
+
+  // The purge time beside the volume comes from epochs_.
+  DaemonFilePurgeFence::Deps MakeDeps() {
+    DaemonFilePurgeFence::Deps deps;
+    deps.abi = &epochs_;
+    deps.cache_source = [this]() -> void* { return &volume_token_; };
+    deps.sites = {kSite};
+    deps.timer = &timer_;
+    return deps;
+  }
+
+  // A request for the site, and the read it makes due an interval later.
+  void ReadPurgeTime() {
+    fence_.Covers(kSite, "http", "warm.test", "/", 0);
+    fence_.Refresh();
+    timer_.AdvanceMs(DaemonFilePurgeFence::kEpochReadIntervalMs);
+  }
+
+  // A purge of everything, as another server process wrote it beside the
+  // volume, read in by this one.
+  void SetPurgeTime(uint64 purge_s) {
+    epochs_.CacheWriteSitePurgeEpoch(nullptr, kSite, purge_s);
+    ReadPurgeTime();
+  }
+
+  DaemonServeDecision ServeFenced(const DaemonServeRequest& request,
+                                  DaemonPurgeCheck* fence) {
+    DaemonServeReader reader(abi_.get(), cache_);
+    reader.set_purge_fence(fence);
+    return reader.Serve(request, 1100 /* now_seconds */);
+  }
+
+  void ExpectPurged(const DaemonServeDecision& decision) {
+    EXPECT_EQ(DaemonServeVerdict::kFallThrough, decision.verdict);
+    EXPECT_STREQ(daemon_serve_reason::kPurged, decision.reason);
+    EXPECT_EQ(kPsServeClassOriginalPending, decision.serve_class);
+    EXPECT_FALSE(decision.selected);
+    EXPECT_TRUE(decision.body.empty());
+    EXPECT_FALSE(decision.stale_variant_expired_by_age);
+  }
+
+  MockTimer timer_;
+  FakeDaemonVolume epochs_;
+  int volume_token_ = 0;
+  DaemonFilePurgeFence fence_;
+};
+
+TEST_F(DaemonServePurgeFenceTest,
+       AVariantStoredAtOrBeforeAUrlPurgeFallsThrough) {
+  SetAlternates("09:00:1,0a:00:1,0c:00:0");
+  // Half a second after the stamp of the stored entries (1000 s), spelled as
+  // an operator may type it: the key is normalised as the entry's is.
+  fence_.NoteUrlPurge("http://EXAMPLE.com:80/a/photo.png",
+                      1000 * Timer::kSecondMs + 500);
+  ExpectPurged(ServeFenced(Request("image/webp,*/*"), &fence_));
+
+  // Stored a second later: served.
+  setenv("PS_STUB_INSERTED_AT", "1001", 1);
+  const DaemonServeDecision later =
+      ServeFenced(Request("image/webp,*/*"), &fence_);
+  EXPECT_EQ(DaemonServeVerdict::kServeOptimized, later.verdict);
+  EXPECT_FALSE(later.body.empty());
+}
+
+TEST_F(DaemonServePurgeFenceTest,
+       AnOriginalStoredAtOrBeforeAUrlPurgeFallsThrough) {
+  SetAlternates("0c:00:0");
+  fence_.NoteUrlPurge("http://example.com/a/photo.png",
+                      1000 * Timer::kSecondMs);
+  ExpectPurged(ServeFenced(Request("image/webp"), &fence_));
+
+  setenv("PS_STUB_INSERTED_AT", "1001", 1);
+  EXPECT_EQ(DaemonServeVerdict::kServeOriginal,
+            ServeFenced(Request("image/webp"), &fence_).verdict);
+}
+
+TEST_F(DaemonServePurgeFenceTest,
+       AVariantWithNoOriginalAndAnOldStampFallsThrough) {
+  // The optimizer wrote a copy after the purge removed the URL; the copy
+  // carries the stamp of the original it was built from.
+  SetAlternates("09:00:1,0a:00:1");
+  fence_.NoteUrlPurge("http://example.com/a/photo.png",
+                      1000 * Timer::kSecondMs);
+  ExpectPurged(ServeFenced(Request("image/webp,*/*"), &fence_));
+}
+
+TEST_F(DaemonServePurgeFenceTest, APurgeOfEverythingCoversBothAndOnlyTheOlder) {
+  fence_.NoteGlobalPurge(1000 * Timer::kSecondMs + 500);
+  SetAlternates("09:00:1,0a:00:1,0c:00:0");
+  ExpectPurged(ServeFenced(Request("image/webp,*/*"), &fence_));
+  SetAlternates("0c:00:0");
+  ExpectPurged(ServeFenced(Request("image/webp"), &fence_));
+  setenv("PS_STUB_INSERTED_AT", "1001", 1);
+  EXPECT_EQ(DaemonServeVerdict::kServeOriginal,
+            ServeFenced(Request("image/webp"), &fence_).verdict);
+}
+
+TEST_F(DaemonServePurgeFenceTest, APurgeOfAnotherUrlOrHostCoversNothing) {
+  SetAlternates("09:00:1,0a:00:1,0c:00:0");
+  fence_.NoteUrlPurge("http://example.com/a/other.png",
+                      1000 * Timer::kSecondMs);
+  fence_.NoteUrlPurge("http://example.com:8080/a/photo.png",
+                      1000 * Timer::kSecondMs);
+  fence_.NoteUrlPurge("https://example.com/a/photo.png",
+                      1000 * Timer::kSecondMs);
+  EXPECT_EQ(DaemonServeVerdict::kServeOptimized,
+            ServeFenced(Request("image/webp,*/*"), &fence_).verdict);
+}
+
+// The purge time beside the volume, for a variant and for an original: an
+// entry stored at it or before it falls through, one stored a second later
+// is served.
+TEST_F(DaemonServePurgeFenceTest, ThePurgeTimeCoversAVariantAtOrBelowIt) {
+  SetAlternates("09:00:1,0a:00:1,0c:00:0");
+  SetPurgeTime(1000);
+  setenv("PS_STUB_INSERTED_AT", "999", 1);
+  ExpectPurged(ServeFenced(Request("image/webp,*/*"), &fence_));
+  setenv("PS_STUB_INSERTED_AT", "1000", 1);
+  ExpectPurged(ServeFenced(Request("image/webp,*/*"), &fence_));
+  setenv("PS_STUB_INSERTED_AT", "1001", 1);
+  const DaemonServeDecision later =
+      ServeFenced(Request("image/webp,*/*"), &fence_);
+  EXPECT_EQ(DaemonServeVerdict::kServeOptimized, later.verdict);
+  EXPECT_FALSE(later.body.empty());
+}
+
+TEST_F(DaemonServePurgeFenceTest, ThePurgeTimeCoversAnOriginalAtOrBelowIt) {
+  SetAlternates("0c:00:0");
+  SetPurgeTime(1000);
+  setenv("PS_STUB_INSERTED_AT", "999", 1);
+  ExpectPurged(ServeFenced(Request("image/webp"), &fence_));
+  setenv("PS_STUB_INSERTED_AT", "1000", 1);
+  ExpectPurged(ServeFenced(Request("image/webp"), &fence_));
+  setenv("PS_STUB_INSERTED_AT", "1001", 1);
+  EXPECT_EQ(DaemonServeVerdict::kServeOriginal,
+            ServeFenced(Request("image/webp"), &fence_).verdict);
+}
+
+// Until the site's purge time has been read once, nothing of it is served.
+TEST_F(DaemonServePurgeFenceTest, AnUnreadPurgeTimeServesNothing) {
+  DaemonFilePurgeFence unread(MakeDeps(), nullptr);
+  SetAlternates("09:00:1,0a:00:1,0c:00:0");
+  ExpectPurged(ServeFenced(Request("image/webp,*/*"), &unread));
+  unread.Refresh();
+  EXPECT_EQ(DaemonServeVerdict::kServeOptimized,
+            ServeFenced(Request("image/webp,*/*"), &unread).verdict);
+}
+
+// A fall-through for a purge is counted as such.
+TEST_F(DaemonServePurgeFenceTest, APurgedFallThroughIsCounted) {
+  std::unique_ptr<ThreadSystem> thread_system(Platform::CreateThreadSystem());
+  SimpleStats stats(thread_system.get());
+  RewriteStats::InitStats(&stats);
+  RewriteStats rewrite_stats(false, &stats, thread_system.get(), nullptr);
+  SetAlternates("09:00:1,0a:00:1,0c:00:0");
+  const DaemonServeDecision served =
+      ServeFenced(Request("image/webp,*/*"), &fence_);
+  RecordDaemonServeCounters(&rewrite_stats, served, DaemonServeSent());
+  EXPECT_EQ(0, stats.GetVariable("ipro_daemon_fallthrough_purged")->Get());
+  fence_.NoteGlobalPurge(1000 * Timer::kSecondMs);
+  const DaemonServeDecision purged =
+      ServeFenced(Request("image/webp,*/*"), &fence_);
+  ExpectPurged(purged);
+  RecordDaemonServeCounters(&rewrite_stats, purged, DaemonServeSent());
+  EXPECT_EQ(1, stats.GetVariable("ipro_daemon_fallthrough_purged")->Get());
+}
+
+TEST_F(DaemonServePurgeFenceTest, NoFenceServesAsBefore) {
+  SetAlternates("09:00:1,0a:00:1,0c:00:0");
+  fence_.NoteUrlPurge("http://example.com/a/photo.png",
+                      1000 * Timer::kSecondMs);
+  EXPECT_EQ(DaemonServeVerdict::kServeOptimized,
+            ServeFenced(Request("image/webp,*/*"), nullptr).verdict);
+}
+
+// What a fence costs a serve: the same library calls as a serve without one,
+// and one question to the fence.
+class CountingPurgeCheck : public DaemonPurgeCheck {
+ public:
+  bool Covers(StringPiece, StringPiece, StringPiece, StringPiece,
+              uint32) override {
+    ++calls;
+    return false;
+  }
+  int calls = 0;
+};
+
+TEST_F(DaemonServePurgeFenceTest, AFenceAddsNoLibraryCallAndOneQuestion) {
+  for (const char* alternates : {"09:00:1,0a:00:1,0c:00:0", "0c:00:0"}) {
+    SetAlternates(alternates);
+    RecordingDaemonAbi without(abi_.get());
+    DaemonServeReader plain(&without, cache_);
+    const DaemonServeDecision a = plain.Serve(Request("image/webp,*/*"), 1100);
+
+    RecordingDaemonAbi with(abi_.get());
+    CountingPurgeCheck check;
+    DaemonServeReader fenced(&with, cache_);
+    fenced.set_purge_fence(&check);
+    const DaemonServeDecision b = fenced.Serve(Request("image/webp,*/*"), 1100);
+
+    EXPECT_EQ(a.verdict, b.verdict) << alternates;
+    EXPECT_EQ(without.calls(), with.calls()) << alternates;
+    EXPECT_EQ(1, check.calls) << alternates;
+  }
+}
+
+// Reported, not asserted: the time one million fence questions take with a
+// URL purge, a global purge and the purge-set lookup in place.
+TEST_F(DaemonServePurgeFenceTest, TimeOfAMillionQuestions) {
+  fence_.NoteUrlPurge("http://example.com/a/other.png",
+                      1000 * Timer::kSecondMs);
+  fence_.NoteGlobalPurge(900 * Timer::kSecondMs);
+  constexpr int kQuestions = 1000 * 1000;
+  int covered = 0;
+  const auto start = std::chrono::steady_clock::now();
+  for (int i = 0; i < kQuestions; ++i) {
+    covered +=
+        fence_.Covers(kSite, "http", "example.com", "/a/photo.png", 1000) ? 1
+                                                                          : 0;
+  }
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+  EXPECT_EQ(0, covered);
+  const double ns = std::chrono::duration<double, std::nano>(elapsed).count();
+  printf("PURGE_FENCE_TIMING: %d Covers calls in %.1f ms, %.0f ns each\n",
+         kQuestions, ns / 1e6, ns / kQuestions);
 }
 
 }  // namespace net_instaweb

@@ -225,6 +225,13 @@ class SystemServerContext : public ServerContext {
   // Tests that never run PostInitHook use this to install the AdminSite.
   void SetAdminSiteForTesting(std::unique_ptr<AdminSite> admin_site);
 
+  // Whether this server keeps statistics per host (UsePerVHostStatistics):
+  // the factory's setting, copied in ChildInit; false before then.
+  bool use_per_vhost_statistics() const { return use_per_vhost_statistics_; }
+  void set_use_per_vhost_statistics_for_testing(bool x) {
+    use_per_vhost_statistics_ = x;
+  }
+
  protected:
   // Flush the cache by updating the cache flush timestamp in the global
   // options.  This will change its signature, which is part of the cache key,

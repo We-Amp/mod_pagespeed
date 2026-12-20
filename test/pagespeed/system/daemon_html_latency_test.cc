@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <vector>
 
 #include "net/instaweb/rewriter/public/rewrite_stats.h"
 #include "pagespeed/kernel/base/google_message_handler.h"
@@ -60,9 +61,7 @@ class DaemonHtmlLatencyTest : public testing::Test {
 
   ~DaemonHtmlLatencyTest() override { stats_->GlobalCleanup(&handler_); }
 
-  double Count(const char* name) {
-    return stats_->GetHistogram(name)->Count();
-  }
+  double Count(const char* name) { return stats_->GetHistogram(name)->Count(); }
 
   // The sum of all seven histograms' counts.
   double Total() {
@@ -72,6 +71,30 @@ class DaemonHtmlLatencyTest : public testing::Test {
       total += Count(*name);
     }
     return total;
+  }
+
+  // The sum of the four class twins' counts.
+  double ClassTotal() {
+    double total = 0;
+    for (const char* const* name = kDaemonHtmlLatencyClassHistogramNames;
+         *name != nullptr; ++name) {
+      total += Count(*name);
+    }
+    return total;
+  }
+
+  int64 Counter(const char* name) { return stats_->GetVariable(name)->Get(); }
+
+  // Each lookup counter equals its histogram's sample count.
+  void ExpectCountersMatchHistograms() {
+    EXPECT_EQ(Count(kDaemonHtmlLatencyServedAgentUs),
+              static_cast<double>(Counter(kDaemonHtmlLookupServedAgent)));
+    EXPECT_EQ(Count(kDaemonHtmlLatencyServedBrowserUs),
+              static_cast<double>(Counter(kDaemonHtmlLookupServedBrowser)));
+    EXPECT_EQ(Count(kDaemonHtmlLatencyMissAgentUs),
+              static_cast<double>(Counter(kDaemonHtmlLookupMissAgent)));
+    EXPECT_EQ(Count(kDaemonHtmlLatencyMissBrowserUs),
+              static_cast<double>(Counter(kDaemonHtmlLookupMissBrowser)));
   }
 
   static int BucketOf(Histogram* h, double value) {
@@ -127,16 +150,16 @@ TEST_F(DaemonHtmlLatencyTest, ReasonGroups) {
   for (const char* reason :
        {"scope", "mode", "auth_request", "cookie_request", "credentialed",
         "client_no_cache", "conditional", "method", "range", "cors",
-        "no_transform", "path", "rule_off", "rule_noncanonical",
-        "url_disagree", "request_header", "internal"}) {
+        "no_transform", "path", "rule_off", "rule_noncanonical", "url_disagree",
+        "request_header", "internal"}) {
     EXPECT_EQ(Outcome::kIneligible,
               DaemonHtmlLatencyOutcomeOfFallThrough(reason))
         << reason;
   }
   // Not looked up at all.
   bool known = false;
-  EXPECT_EQ(Outcome::kUncached, DaemonHtmlLatencyOutcomeOfFallThrough(
-                                    "", &known));
+  EXPECT_EQ(Outcome::kUncached,
+            DaemonHtmlLatencyOutcomeOfFallThrough("", &known));
   EXPECT_TRUE(known);
   // A reason without a row is a miss, and says so.
   EXPECT_EQ(Outcome::kMiss,
@@ -177,8 +200,16 @@ TEST_F(DaemonHtmlLatencyTest, LookedUpOnlyForAPageOrAMarkdownRequest) {
 }
 
 TEST_F(DaemonHtmlLatencyTest, RegisteredWithTwoDigitMicrosecondBuckets) {
-  for (const char* const* name = kDaemonHtmlLatencyHistogramNames;
-       *name != nullptr; ++name) {
+  std::vector<const char*> all;
+  for (const char* const* list : {kDaemonHtmlLatencyHistogramNames,
+                                  kDaemonHtmlLatencyClassHistogramNames}) {
+    for (const char* const* name = list; *name != nullptr; ++name) {
+      all.push_back(*name);
+    }
+  }
+  EXPECT_EQ(11u, all.size());
+  for (const char* const* name = all.data(); name != all.data() + all.size();
+       ++name) {
     Histogram* h = stats_->FindHistogram(*name);
     ASSERT_NE(nullptr, h) << *name << " is not registered by InitStats";
     EXPECT_EQ(kBuckets, h->NumBuckets()) << *name;
@@ -212,6 +243,10 @@ TEST_F(DaemonHtmlLatencyTest, HistogramsResolveOnce) {
   EXPECT_NE(nullptr, histograms_->ineligible);
   EXPECT_NE(nullptr, histograms_->uncached);
   EXPECT_NE(nullptr, histograms_->markdown_served);
+  EXPECT_NE(nullptr, histograms_->ineligible_agent);
+  EXPECT_NE(nullptr, histograms_->ineligible_browser);
+  EXPECT_NE(nullptr, histograms_->uncached_agent);
+  EXPECT_NE(nullptr, histograms_->uncached_browser);
   // Without statistics nothing resolves, and nothing is recorded.
   DaemonHtmlLatencyHistograms none(nullptr);
   EXPECT_EQ(nullptr, none.served_agent);
@@ -262,6 +297,197 @@ TEST_F(DaemonHtmlLatencyTest, RecordRoutesByOutcomeAndClass) {
   Histogram* h = stats_->GetHistogram(kDaemonHtmlLatencyMarkdownServedUs);
   EXPECT_EQ(250, h->Maximum());
   EXPECT_EQ(250, h->Minimum());
+}
+
+// Every outcome and class lands in exactly one of the seven histograms; a
+// sample that is not eligible or not looked up also lands in exactly one
+// class twin, so the two totals keep counting every such request.
+TEST_F(DaemonHtmlLatencyTest, ClassTwinsSplitTheTwoTotals) {
+  struct Case {
+    Outcome outcome;
+    int agent_class;
+    const char* histogram;
+    const char* twin;  // null: no twin
+  };
+  const Case cases[] = {
+      {Outcome::kIneligible, kDaemonHtmlAgentClassSigned,
+       kDaemonHtmlLatencyIneligibleUs, kDaemonHtmlLatencyIneligibleAgentUs},
+      {Outcome::kIneligible, kDaemonHtmlAgentClassToken,
+       kDaemonHtmlLatencyIneligibleUs, kDaemonHtmlLatencyIneligibleAgentUs},
+      {Outcome::kIneligible, kDaemonHtmlAgentClassUnknown,
+       kDaemonHtmlLatencyIneligibleUs, kDaemonHtmlLatencyIneligibleBrowserUs},
+      {Outcome::kUncached, kDaemonHtmlAgentClassSigned,
+       kDaemonHtmlLatencyUncachedUs, kDaemonHtmlLatencyUncachedAgentUs},
+      {Outcome::kUncached, kDaemonHtmlAgentClassToken,
+       kDaemonHtmlLatencyUncachedUs, kDaemonHtmlLatencyUncachedAgentUs},
+      {Outcome::kUncached, kDaemonHtmlAgentClassUnknown,
+       kDaemonHtmlLatencyUncachedUs, kDaemonHtmlLatencyUncachedBrowserUs},
+      {Outcome::kServed, kDaemonHtmlAgentClassToken,
+       kDaemonHtmlLatencyServedAgentUs, nullptr},
+      {Outcome::kServed, kDaemonHtmlAgentClassUnknown,
+       kDaemonHtmlLatencyServedBrowserUs, nullptr},
+      {Outcome::kMiss, kDaemonHtmlAgentClassToken,
+       kDaemonHtmlLatencyMissAgentUs, nullptr},
+      {Outcome::kMiss, kDaemonHtmlAgentClassUnknown,
+       kDaemonHtmlLatencyMissBrowserUs, nullptr},
+      {Outcome::kMarkdownServed, kDaemonHtmlAgentClassToken,
+       kDaemonHtmlLatencyMarkdownServedUs, nullptr},
+  };
+  for (const Case& c : cases) {
+    const double before = Count(c.histogram);
+    const double total_before = Total();
+    const double twins_before = ClassTotal();
+    const double twin_before = c.twin != nullptr ? Count(c.twin) : 0;
+    EXPECT_TRUE(RecordDaemonHtmlLatency(histograms_.get(), c.outcome,
+                                        c.agent_class, 1000, 1300))
+        << c.histogram;
+    EXPECT_EQ(before + 1, Count(c.histogram)) << c.histogram;
+    EXPECT_EQ(total_before + 1, Total()) << c.histogram;
+    if (c.twin == nullptr) {
+      EXPECT_EQ(twins_before, ClassTotal()) << c.histogram;
+    } else {
+      EXPECT_EQ(twins_before + 1, ClassTotal()) << c.twin;
+      EXPECT_EQ(twin_before + 1, Count(c.twin)) << c.twin;
+      EXPECT_EQ(300, stats_->GetHistogram(c.twin)->Maximum()) << c.twin;
+    }
+  }
+  // The twins add up to their totals.
+  EXPECT_EQ(Count(kDaemonHtmlLatencyIneligibleUs),
+            Count(kDaemonHtmlLatencyIneligibleAgentUs) +
+                Count(kDaemonHtmlLatencyIneligibleBrowserUs));
+  EXPECT_EQ(Count(kDaemonHtmlLatencyUncachedUs),
+            Count(kDaemonHtmlLatencyUncachedAgentUs) +
+                Count(kDaemonHtmlLatencyUncachedBrowserUs));
+}
+
+// With the agent-class counters off the server holds no histograms and no
+// request is counted, so nothing is recorded: not in a twin, and not in a
+// total either.  Where a twin is not registered, the total still records.
+TEST_F(DaemonHtmlLatencyTest, NothingInATwinWithoutClassCounting) {
+  EXPECT_FALSE(RecordDaemonHtmlLatency(nullptr, Outcome::kIneligible,
+                                       kDaemonHtmlAgentClassToken, 10, 20));
+  DaemonHtmlAgentClassSlot slot;
+  slot.Resolve("curl/8.0", DaemonHtmlAgentSignature::kNone);
+  slot.StampLatencyStart(1000);
+  slot.set_latency_outcome(Outcome::kUncached);
+  slot.CountOnce(nullptr);
+  EXPECT_FALSE(slot.counted());
+  EXPECT_FALSE(slot.RecordLatencyOnce(histograms_.get(), 2000));
+  EXPECT_EQ(0, Total());
+  EXPECT_EQ(0, ClassTotal());
+
+  DaemonHtmlLatencyHistograms no_twins(stats_.get());
+  no_twins.ineligible_agent = nullptr;
+  no_twins.ineligible_browser = nullptr;
+  no_twins.uncached_agent = nullptr;
+  no_twins.uncached_browser = nullptr;
+  EXPECT_TRUE(RecordDaemonHtmlLatency(&no_twins, Outcome::kIneligible,
+                                      kDaemonHtmlAgentClassUnknown, 10, 20));
+  EXPECT_EQ(1, Count(kDaemonHtmlLatencyIneligibleUs));
+  EXPECT_EQ(0, ClassTotal());
+}
+
+// The histograms leaf answers every registered histogram name, so the four
+// twins are in the list it serves.
+TEST_F(DaemonHtmlLatencyTest, TwinsAreInTheRegisteredNameList) {
+  const StringVector& names = stats_->HistogramNames();
+  for (const char* const* name = kDaemonHtmlLatencyClassHistogramNames;
+       *name != nullptr; ++name) {
+    EXPECT_NE(names.end(), std::find(names.begin(), names.end(), *name))
+        << *name;
+  }
+  for (const char* name : {"daemon_html_latency_ineligible_agent_us",
+                           "daemon_html_latency_ineligible_browser_us",
+                           "daemon_html_latency_uncached_agent_us",
+                           "daemon_html_latency_uncached_browser_us"}) {
+    EXPECT_NE(names.end(), std::find(names.begin(), names.end(), name)) << name;
+  }
+}
+
+// The four lookup counters count exactly the samples their histograms take:
+// a sample the histogram drops is not counted either, and an outcome without
+// a lookup counter moves none.
+TEST_F(DaemonHtmlLatencyTest, LookupCountersCountTheirHistogramsSamples) {
+  for (const char* const* name = kDaemonHtmlLookupCounterNames;
+       *name != nullptr; ++name) {
+    ASSERT_NE(nullptr, stats_->FindVariable(*name))
+        << *name << " is not registered by InitStats";
+  }
+  EXPECT_NE(nullptr, histograms_->lookup_served_agent);
+  EXPECT_NE(nullptr, histograms_->lookup_served_browser);
+  EXPECT_NE(nullptr, histograms_->lookup_miss_agent);
+  EXPECT_NE(nullptr, histograms_->lookup_miss_browser);
+
+  struct Step {
+    Outcome outcome;
+    int agent_class;
+    int64 start_us;
+    int64 end_us;
+  };
+  const Step steps[] = {
+      {Outcome::kServed, kDaemonHtmlAgentClassSigned, 100, 200},
+      {Outcome::kServed, kDaemonHtmlAgentClassToken, 100, 300},
+      {Outcome::kServed, kDaemonHtmlAgentClassUnknown, 100, 400},
+      {Outcome::kMiss, kDaemonHtmlAgentClassToken, 100, 200},
+      {Outcome::kMiss, kDaemonHtmlAgentClassUnknown, 100, 200},
+      {Outcome::kMiss, kDaemonHtmlAgentClassUnknown, 100, 250},
+      // Dropped by the histogram, so not counted: no start, and a clock
+      // that went backwards.
+      {Outcome::kServed, kDaemonHtmlAgentClassToken, 0, 300},
+      {Outcome::kMiss, kDaemonHtmlAgentClassUnknown, 500, 400},
+      // Outcomes without a lookup counter.
+      {Outcome::kIneligible, kDaemonHtmlAgentClassToken, 100, 200},
+      {Outcome::kUncached, kDaemonHtmlAgentClassUnknown, 100, 200},
+      {Outcome::kMarkdownServed, kDaemonHtmlAgentClassToken, 100, 200},
+  };
+  for (const Step& s : steps) {
+    RecordDaemonHtmlLatency(histograms_.get(), s.outcome, s.agent_class,
+                            s.start_us, s.end_us);
+    ExpectCountersMatchHistograms();
+  }
+  EXPECT_EQ(2, Counter(kDaemonHtmlLookupServedAgent));
+  EXPECT_EQ(1, Counter(kDaemonHtmlLookupServedBrowser));
+  EXPECT_EQ(1, Counter(kDaemonHtmlLookupMissAgent));
+  EXPECT_EQ(2, Counter(kDaemonHtmlLookupMissBrowser));
+
+  // Through the once-per-request slot: an uncounted request takes no sample
+  // and moves no counter; a counted one moves exactly one, once.
+  DaemonHtmlAgentClassCounters counters(stats_.get());
+  DaemonHtmlAgentClassSlot slot;
+  slot.Resolve("Mozilla/5.0 (compatible; GPTBot/1.2)",
+               DaemonHtmlAgentSignature::kNone);
+  slot.StampLatencyStart(1000);
+  slot.set_latency_outcome(Outcome::kServed);
+  EXPECT_FALSE(slot.RecordLatencyOnce(histograms_.get(), 2000));
+  ExpectCountersMatchHistograms();
+  slot.CountOnce(&counters);
+  EXPECT_TRUE(slot.RecordLatencyOnce(histograms_.get(), 2000));
+  EXPECT_FALSE(slot.RecordLatencyOnce(histograms_.get(), 3000));
+  ExpectCountersMatchHistograms();
+  EXPECT_EQ(3, Counter(kDaemonHtmlLookupServedAgent));
+}
+
+// With the agent-class counters off the server resolves no histograms and
+// counts no request, so all four lookup counters stay at zero.
+TEST_F(DaemonHtmlLatencyTest, LookupCountersStayZeroWithoutClassCounting) {
+  for (Outcome outcome : {Outcome::kServed, Outcome::kMiss}) {
+    for (int agent_class :
+         {kDaemonHtmlAgentClassSigned, kDaemonHtmlAgentClassToken,
+          kDaemonHtmlAgentClassUnknown}) {
+      EXPECT_FALSE(
+          RecordDaemonHtmlLatency(nullptr, outcome, agent_class, 100, 200));
+      DaemonHtmlAgentClassSlot slot;
+      slot.Resolve("curl/8.0", DaemonHtmlAgentSignature::kNone);
+      slot.StampLatencyStart(100);
+      slot.set_latency_outcome(outcome);
+      slot.CountOnce(nullptr);
+      EXPECT_FALSE(slot.RecordLatencyOnce(histograms_.get(), 200));
+    }
+  }
+  for (const char* const* name = kDaemonHtmlLookupCounterNames;
+       *name != nullptr; ++name) {
+    EXPECT_EQ(0, Counter(*name)) << *name;
+  }
 }
 
 TEST_F(DaemonHtmlLatencyTest, RecordDropsMissingStartsAndBackwardClocks) {

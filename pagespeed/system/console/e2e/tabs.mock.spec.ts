@@ -7,14 +7,14 @@ import { mockAdmin, openConsole } from "./support/mock-admin";
 
 test.use({ locale: "en-US", timezoneId: "UTC" });
 
-test.describe("Caches tabs", () => {
+test.describe("Cache views", () => {
   test("are a tablist with arrow-key navigation", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/caches");
     const tabs = page.getByRole("tablist", { name: "Cache views" });
     await expect(tabs).toBeVisible();
-    const structure = page.getByRole("tab", { name: "Cache structure" });
-    const lookup = page.getByRole("tab", { name: "Cache lookup" });
+    const structure = page.getByRole("tab", { name: "Summary" });
+    const lookup = page.getByRole("tab", { name: "Purge" });
     await expect(structure).toHaveAttribute("aria-selected", "true");
     await expect(lookup).toHaveAttribute("aria-selected", "false");
     await expect(lookup).toHaveAttribute("tabindex", "-1");
@@ -32,10 +32,10 @@ test.describe("Configuration tabs", () => {
     await openConsole(page, "pagespeed_admin", "#/configuration");
     const tabs = page.getByRole("tablist", { name: "Configuration view" });
     await expect(tabs).toBeVisible();
-    const site = page.getByRole("tab", { name: "This site" });
+    const site = page.getByRole("tab", { name: "This host" });
     const effective = page.getByRole("tab", { name: "Effective" });
     await expect(site).toHaveAttribute("aria-selected", "true");
-    await expect(page.getByRole("tabpanel", { name: "This site" })).toBeVisible();
+    await expect(page.getByRole("tabpanel", { name: "This host" })).toBeVisible();
     await site.focus();
     await page.keyboard.press("ArrowRight");
     await expect(effective).toHaveAttribute("aria-selected", "true");

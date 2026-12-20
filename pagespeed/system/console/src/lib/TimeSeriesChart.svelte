@@ -16,12 +16,14 @@
   import {
     alignedData,
     axisFont,
+    DAY_SECONDS,
     seriesSummary,
+    splitUnit,
     timeTickLabels,
     valueAxisWidth,
     type ChartSeries,
   } from "./utils/chart-summary";
-  import { opaque, SERIES_TOKENS, seriesStyle, type ChartColours } from "./utils/chart-style";
+  import { opaque, SERIES_TOKENS, seriesStyle, yRange, ySplits, type ChartColours, type YScale } from "./utils/chart-style";
 
   interface Props {
     title: string;
@@ -36,13 +38,23 @@
     showLegend?: boolean;
     /** Formats the latest values in the text summary (e.g. formatRate). */
     formatValue?: (v: number) => string;
-    /** Appended to the y-axis tick labels (e.g. "B/s"). */
+    /** The value axis's unit, printed once above the axis (e.g. "per second"). */
     unit?: string;
-    /** The y-axis labels for the axis's splits (e.g. bytesRateTicks); overrides `unit`. */
+    /** The y-axis labels for the axis's splits (e.g. bytesRateTicks); a unit they share is printed once instead. */
     tickValues?: (splits: ReadonlyArray<number | null>) => string[];
+    /** "zero": the value axis starts at 0; "percent": 0 to 100, or a floor that shows at least 10 points. */
+    scale?: YScale;
+    /** Web server restarts inside the drawn span (epoch seconds): a dotted vertical line each, named "restart". */
+    markers?: readonly number[];
+    /** A dashed horizontal reference line, named on the line (e.g. "average 91.7%"). */
+    reference?: { value: number; label: string } | null;
+    /** Mark the newest value with a dot and its figure (formatted with `formatValue`). */
+    latestDot?: boolean;
+    /** The newest figure as the card's head words it, for the text alternative (default: the newest value). */
+    latestText?: string;
   }
 
-  let { title, timestamps, series, height = 200, aspect, maxHeight, showLegend, formatValue, unit = "", tickValues }: Props = $props();
+  let { title, timestamps, series, height = 200, aspect, maxHeight, showLegend, formatValue, unit = "", tickValues, scale = "zero", markers = [], reference = null, latestDot = false, latestText }: Props = $props();
   const uid = $props.id();
   const summaryId = `ts-chart-${uid}`;
 
@@ -58,6 +70,20 @@
   let plotHeight = $state(0);
   let shownHeight = $derived(plotHeight > 0 ? plotHeight : height);
   let observer: ResizeObserver | null = null;
+  /** The unit the value axis's labels share, printed once above the plot. */
+  let tickUnit = $state("");
+  let axisUnit = $derived(unit !== "" ? unit : tickUnit);
+  /** The text alternative: the latest figure, the average and the restarts drawn, not only the line. */
+  let summary = $derived.by(() => {
+    const first = timestamps[0] ?? 0;
+    const last = timestamps[timestamps.length - 1] ?? 0;
+    return seriesSummary(title, series, formatValue, {
+      latest: latestText,
+      average: reference === null ? null : reference.value,
+      restarts: markers.filter((t) => t >= first && t <= last),
+      spanSec: last - first,
+    });
+  });
 
   function cssVar(name: string, fallback: string): string {
     const value = getComputedStyle(container).getPropertyValue(name).trim();
@@ -131,13 +157,17 @@
     const ticks = { stroke: colours.grid, width: 1 };
     const border = { show: true, stroke: colours.axis, width: 1 };
     container.dataset.dashRatio = String(ratio);
-    const font = axisFont(cssVar("--ps-font-mono", "monospace"));
+    // Axis labels in the body face, as the rest of the card's text.
+    const font = axisFont(cssVar("--ps-font-family", "sans-serif"));
     return {
       width,
       height: plot,
       legend: { show: showLegend ?? series.length > 1 },
       cursor: { show: true },
-      scales: { x: { time: true } },
+      scales: {
+        x: { time: true },
+        y: { range: (_u, min, max) => yRange(min, max, scale) },
+      },
       axes: [
         {
           stroke: text,
@@ -145,10 +175,15 @@
           grid,
           ticks,
           border,
-          // Room for an hh:mm:ss label between ticks; the step between
-          // ticks decides whether seconds are shown.
-          space: 80,
-          values: (_u, splits) => timeTickLabels(splits),
+          // Room for an hh:mm:ss label between ticks, or a dated one on an
+          // axis over more than a day; the step between ticks decides
+          // whether seconds are shown.
+          space: (_u, _axis, min, max) => (max - min > DAY_SECONDS ? 110 : 80),
+          values: (u, splits) => {
+            const labels = timeTickLabels(splits, undefined, (u.scales.x.max ?? 0) - (u.scales.x.min ?? 0));
+            container.dataset.timeLabels = JSON.stringify(labels);
+            return labels;
+          },
         },
         {
           stroke: text,
@@ -157,15 +192,21 @@
           ticks,
           border,
           size: valueAxisSize,
-          values: (_u, splits) => {
-            const labels = tickValues ? tickValues(splits) : splits.map((v) => (v === null ? "" : axisValue(v) + unit));
+          splits: (self) => ySplits(self.scales.y.min ?? 0, self.scales.y.max ?? 1),
+          values: (self, splits) => {
+            const formatted = tickValues ? tickValues(splits) : splits.map((v) => (v === null ? "" : axisValue(v)));
+            const split = splitUnit(formatted);
+            tickUnit = split.unit;
+            const labels = split.labels;
             // The labels as drawn (the formatter's own output, nothing else),
             // so the axis width can be checked against them.
             container.dataset.valueLabels = JSON.stringify(labels);
+            container.dataset.yMin = String(self.scales.y.min ?? "");
             return labels;
           },
         },
       ],
+      hooks: { draw: [drawMarkers] },
       series: [
         {},
         ...series.map((s, i) => {
@@ -175,7 +216,10 @@
             stroke: style.stroke,
             width: style.width,
             dash: style.dash.map((d) => d * ratio),
-            ...(style.fill === undefined ? {} : { fill: style.fill }),
+            // No area under a line whose axis does not start at zero: its height would mean nothing.
+            ...(style.fill === undefined
+              ? {}
+              : { fill: (u: uPlot) => ((u.scales.y.min ?? 0) > 0 ? "transparent" : (style.fill as string)) }),
             // Markers only where samples lie at least 14 px apart (as with
             // the former 2 px line): a lone sample shows, a dense tail does not.
             points: { space: 14 },
@@ -184,6 +228,102 @@
         }),
       ],
     };
+  }
+
+  /** Text on the plot with a halo in the card's colour, so a line under it does not cross it. */
+  function haloText(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, colour: string, halo: string): void {
+    ctx.lineWidth = 3 * (uPlot.pxRatio || 1);
+    ctx.strokeStyle = halo;
+    ctx.setLineDash([]);
+    ctx.strokeText(text, x, y);
+    ctx.fillStyle = colour;
+    ctx.fillText(text, x, y);
+  }
+
+  /**
+   * Drawn over the series: a dotted vertical line named "restart" at each
+   * restart in the span, the dashed reference line named on the line, and
+   * the newest value as a dot with its figure.
+   */
+  function drawMarkers(self: uPlot): void {
+    const min = self.scales.x.min;
+    const max = self.scales.x.max;
+    let drawn = 0;
+    // Each marker's line break, checked on the first sample at or after it.
+    let checked = 0;
+    let gapsAtRestarts = true;
+    const colours = chartColours();
+    const halo = colours.forced ? systemColour("Canvas") : cssVar("--ps-surface", "Canvas");
+    const ctx = self.ctx;
+    const ratio = uPlot.pxRatio || 1;
+    const { left, top, width: w, height: h } = self.bbox;
+    ctx.save();
+    ctx.font = axisFont(cssVar("--ps-font-family", "sans-serif"), 11 * ratio);
+    if (min !== undefined && max !== undefined) {
+      for (const t of markers) {
+        if (t < min || t > max) continue;
+        const x = Math.round(self.valToPos(t, "x", true));
+        ctx.strokeStyle = colours.text;
+        ctx.lineWidth = ratio;
+        ctx.setLineDash([2 * ratio, 3 * ratio]);
+        ctx.beginPath();
+        ctx.moveTo(x, top);
+        ctx.lineTo(x, top + h);
+        ctx.stroke();
+        ctx.textAlign = "left";
+        ctx.textBaseline = "top";
+        haloText(ctx, "restart", x + 3 * ratio, top + 2 * ratio, colours.text, halo);
+        // The line breaks at a restart: the first sample at or after it has no value.
+        const i = timestamps.findIndex((ts) => ts >= t);
+        if (i >= 0) {
+          checked++;
+          const v = series[0]?.data[i];
+          if (v !== null && v !== undefined) gapsAtRestarts = false;
+        }
+        drawn++;
+      }
+    }
+    if (reference !== null && Number.isFinite(reference.value)) {
+      const y = Math.round(self.valToPos(reference.value, "y", true));
+      const refColour = colours.forced ? colours.text : cssVar("--ps-chart-ref", colours.text);
+      ctx.strokeStyle = refColour;
+      ctx.lineWidth = ratio;
+      ctx.setLineDash([6 * ratio, 4 * ratio]);
+      ctx.beginPath();
+      ctx.moveTo(left, y);
+      ctx.lineTo(left + w, y);
+      ctx.stroke();
+      ctx.textAlign = "left";
+      ctx.textBaseline = "bottom";
+      haloText(ctx, reference.label, left + 4 * ratio, y - 2 * ratio, refColour, halo);
+    }
+    container.dataset.reference = reference === null ? "" : reference.label;
+    // Set again below only when a dot is drawn: a figure from an earlier draw never stays.
+    delete container.dataset.latestDot;
+    if (latestDot && series.length > 0) {
+      const data = series[0].data;
+      let i = data.length - 1;
+      while (i >= 0 && (data[i] === null || !Number.isFinite(data[i] as number))) i--;
+      if (i >= 0) {
+        const v = data[i] as number;
+        const x = self.valToPos(timestamps[i], "x", true);
+        const y = self.valToPos(v, "y", true);
+        const stroke = colours.series[0];
+        ctx.setLineDash([]);
+        ctx.fillStyle = stroke;
+        ctx.beginPath();
+        ctx.arc(x, y, 3.5 * ratio, 0, 2 * Math.PI);
+        ctx.fill();
+        ctx.textAlign = "right";
+        ctx.textBaseline = "bottom";
+        const label = formatValue ? formatValue(v) : axisValue(v);
+        haloText(ctx, label, x - 5 * ratio, y - 4 * ratio, colours.text, halo);
+        container.dataset.latestDot = label;
+      }
+    }
+    ctx.restore();
+    container.dataset.markers = String(drawn);
+    container.dataset.gapAtRestart = String(drawn > 0 && checked === drawn && gapsAtRestarts);
   }
 
   function draw(): void {
@@ -243,12 +383,19 @@
   });
 </script>
 
+{#if axisUnit !== ""}<p class="ts-unit" aria-hidden="true" data-testid="chart-unit">{axisUnit}</p>{/if}
 <div class="ts-chart" bind:this={container} role="img" aria-labelledby={summaryId} style:height="{shownHeight}px"></div>
-<p class="visually-hidden chart-summary-text" id={summaryId}>{seriesSummary(title, series, formatValue)}</p>
+<p class="visually-hidden chart-summary-text" id={summaryId}>{summary}</p>
 
 <style>
   .ts-chart {
     width: 100%;
+  }
+
+  .ts-unit {
+    margin: 0 0 var(--ps-space-xs);
+    font-size: var(--ps-font-size-xs);
+    color: var(--ps-text-secondary);
   }
 
   .ts-chart :global(.u-over),

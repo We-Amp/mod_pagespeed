@@ -28,6 +28,8 @@ export interface LoadErrorText {
   raw: string | null;
 }
 
+import { formatClock, formatSpan } from "./format";
+
 const STATUS_PREFIX = /^HTTP (\d{3})\b/;
 
 /** The message of an error or a string; null for anything without one. */
@@ -70,16 +72,16 @@ export function loadErrorKind(error: unknown): LoadErrorKind {
 }
 
 const CAUSES: Record<LoadErrorKind, string> = {
-  "no-answer": "The server did not answer. It may be stopped or restarting, or the connection to it is down.",
+  "no-answer": "The web server did not answer. It may be stopped or restarting, or the connection to it is down.",
   "not-found":
-    "The server does not know this view. The module on this server may be older than this console, or the view is not served at this address.",
-  unauthorized: "The server refused this request. This view may need a sign-in, or be restricted for this address.",
-  refused: "The server refused this request. Access to the admin pages may be restricted for this address or this view.",
-  rejected: "The server did not accept this request.",
-  server: "The server, or a proxy in front of it, reported an error while answering. The web server's error log may say why.",
+    "The web server does not know this view. The module on this web server may be older than this console, or the view is not served at this address.",
+  unauthorized: "The web server refused this request. This view may need a sign-in, or be restricted for this address.",
+  refused: "The web server, or a proxy in front of it, refuses this view. Access rules in the server configuration decide who may open it.",
+  rejected: "The web server did not accept this request.",
+  server: "The web server, or a proxy in front of it, reported an error while answering. The web server's error log may say why.",
   unreadable:
-    "The server answered, but not with the data this view expects. Something between this console and the server may have changed the answer.",
-  other: "Something went wrong while loading. The technical details have the message.",
+    "The web server answered, but not with the data this view expects. Something between this console and the web server may have changed the answer.",
+  other: "The load failed for a reason this console does not recognize. See Technical details.",
 };
 
 /**
@@ -89,4 +91,41 @@ const CAUSES: Record<LoadErrorKind, string> = {
 export function describeLoadError(error: unknown, noun: string): LoadErrorText {
   const kind = loadErrorKind(error);
   return { kind, title: `Could not load ${noun}.`, cause: CAUSES[kind], raw: rawMessage(error) };
+}
+
+export interface RefreshNoticeText {
+  /** "Could not refresh. Showing figures from 14:02:10." Fixed while the failure lasts. */
+  line: string;
+  /** "Trying again in 20 s.", or null when no attempt is scheduled. Changes every second. */
+  retry: string | null;
+  /** The likely cause in words (describeLoadError). */
+  cause: string;
+  /** The transport message, for "Technical details" only. */
+  raw: string | null;
+}
+
+/**
+ * The words of a failed refresh above figures already on screen: how old the
+ * figures are (`updatedAt`, epoch ms of the last answer, when the page knows
+ * it) and when the next attempt is (`nextAt`, the poller's schedule; none
+ * while auto-refresh is paused). Never claims data the page does not have.
+ * The countdown is apart from `line` so a page can announce the fixed words
+ * once and show the countdown outside its live region.
+ */
+export function refreshNoticeText(
+  error: unknown,
+  updatedAt: number | null,
+  nextAt: number | null,
+  now: number,
+): RefreshNoticeText {
+  const parts = ["Could not refresh."];
+  if (updatedAt !== null && Number.isFinite(updatedAt) && updatedAt > 0) {
+    parts.push(`Showing figures from ${formatClock(updatedAt)}.`);
+  }
+  const retry =
+    nextAt !== null && Number.isFinite(nextAt) && nextAt > now
+      ? `Trying again in ${formatSpan(Math.ceil((nextAt - now) / 1000))}.`
+      : null;
+  const text = describeLoadError(error, "");
+  return { line: parts.join(" "), retry, cause: text.cause, raw: text.raw };
 }

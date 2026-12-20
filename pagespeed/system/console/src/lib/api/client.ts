@@ -28,6 +28,8 @@ import type {
 } from "./types";
 
 import { noteServer } from "$lib/utils/dialect";
+import { parsePurgeSet } from "$lib/utils/purge";
+import { MESSAGE_WINDOW_SECONDS } from "$lib/utils/message-groups";
 import { NetworkError, connection } from "./connection";
 import { UNAVAILABLE_STATUSES, leafKey, rememberable, unavailable } from "./unavailable";
 
@@ -37,6 +39,44 @@ import { UNAVAILABLE_STATUSES, leafKey, rememberable, unavailable } from "./unav
 // The shared answer is one object handed to every caller: callers treat it
 // as read-only (none mutates it today).
 const inflight = new Map<string, Promise<unknown>>();
+
+/**
+ * The leaves the console's findings reuse when a page has just read them,
+ * instead of asking again. Only these are recorded, so the record stays the
+ * same size however long a page that reads a new URL on every poll is open.
+ */
+const REUSED_LEAVES = new Set([
+  "/stats_json",
+  "/v1/daemon/health",
+  "/v1/daemon/stats",
+  "/html_cache_breaker",
+  `/message_history?${new URLSearchParams({ grouped: "1", window_s: String(MESSAGE_WINDOW_SECONDS) }).toString()}`,
+]);
+
+/**
+ * When each reused leaf last answered, and with what (one record per URL;
+ * an HTTP error answer is an answer too; no answer at all stamps nothing).
+ */
+const answered = new Map<string, { at: number; data?: unknown; error?: ApiError }>();
+
+/** The latest statistics-history answer, one slot per admin path. */
+const latestHistory = new Map<string, unknown>();
+
+/** How many answers are recorded (for tests: the record is bounded). */
+export function recordedAnswers(): number {
+  return answered.size + latestHistory.size;
+}
+
+/** Set in this browser session once any page has read the statistics history. */
+export const HISTORY_READ_MARK = "pagespeed-console-history-read";
+
+function markHistoryRead(): void {
+  try {
+    sessionStorage.setItem(HISTORY_READ_MARK, "1");
+  } catch {
+    // No session storage: the mark is simply absent.
+  }
+}
 
 /** Every request is aborted after this long and reported as "no answer". */
 export const REQUEST_TIMEOUT_MS = 15_000;
@@ -111,11 +151,39 @@ export class AdminApiClient {
     }
     const shared = inflight.get(url);
     if (shared !== undefined) return shared as Promise<T>;
-    const request = this.send<T>(path, url).finally(() => {
-      inflight.delete(url);
-    });
+    const request = this.send<T>(path, url)
+      .then(
+        (data) => {
+          if (REUSED_LEAVES.has(path)) answered.set(url, { at: Date.now(), data });
+          else if (path.startsWith("/graphs?")) latestHistory.set(this.basePath, data);
+          return data;
+        },
+        (error: unknown) => {
+          if (error instanceof ApiError && REUSED_LEAVES.has(path)) answered.set(url, { at: Date.now(), error });
+          throw error;
+        },
+      )
+      .finally(() => {
+        inflight.delete(url);
+      });
     inflight.set(url, request);
     return request;
+  }
+
+  /**
+   * The answer `path` last gave, when it answered within `maxAgeMs`: its
+   * body, or its error answer; undefined when it was never answered or
+   * answered earlier.
+   */
+  recentReply<T>(path: string, maxAgeMs: number, now: number = Date.now()): { data: T } | { error: ApiError } | undefined {
+    const hit = answered.get(`${this.basePath}${path}`);
+    if (hit === undefined || now - hit.at > maxAgeMs) return undefined;
+    return hit.error !== undefined ? { error: hit.error } : { data: hit.data as T };
+  }
+
+  /** The latest answer of any statistics-history read in this tab, or undefined. */
+  latestHistoryAnswer(): ConsoleResponse | undefined {
+    return latestHistory.get(this.basePath) as ConsoleResponse | undefined;
   }
 
   private async send<T>(path: string, url: string, init?: RequestInit): Promise<T> {
@@ -223,8 +291,10 @@ export class AdminApiClient {
 
   // ── Histograms ─────────────────────────────────────────────
 
-  async getHistograms(): Promise<HistogramsResponse> {
-    return this.get<HistogramsResponse>("/histograms");
+  /** Every histogram, or with `names` only those (one read; an unknown name is skipped). */
+  async getHistograms(names?: readonly string[]): Promise<HistogramsResponse> {
+    const query = names === undefined ? "" : `?names=${names.map(encodeURIComponent).join(",")}`;
+    return this.get<HistogramsResponse>(`/histograms${query}`);
   }
 
   // ── Caches ─────────────────────────────────────────────────
@@ -233,10 +303,10 @@ export class AdminApiClient {
     return this.get<CacheStructureResponse>("/cache");
   }
 
-  async getCacheEntry(url: string): Promise<CacheEntryResponse> {
-    return this.get<CacheEntryResponse>(
-      `/cache?url=${encodeURIComponent(url)}`,
-    );
+  /** The module's cache lookup for a URL; `userAgent` asks as that client would. */
+  async getCacheEntry(url: string, userAgent?: string): Promise<CacheEntryResponse> {
+    const ua = userAgent ? `&user_agent=${encodeURIComponent(userAgent)}` : "";
+    return this.get<CacheEntryResponse>(`/cache?url=${encodeURIComponent(url)}${ua}`);
   }
 
   async getPhysicalCaches(): Promise<PhysicalCachesResponse> {
@@ -262,50 +332,7 @@ export class AdminApiClient {
 
   async getPurgeSet(): Promise<PurgeSetResponse> {
     const raw = await this.get<RawPurgeSetResponse>("/cache?new_set=");
-    return AdminApiClient.parsePurgeSet(raw);
-  }
-
-  /**
-   * Parse the raw purge_set string from the backend into the structured
-   * format expected by the UI.
-   *
-   * Raw format: "Global@datestring\nurl1@datestring\nurl2@datestring\n..."
-   * Parsed:
-   *   - global_invalidation_timestamp_ms: unix-ms from the "Global@" line
-   *   - purge_set: array of URL strings from non-Global lines
-   */
-  private static parsePurgeSet(raw: RawPurgeSetResponse): PurgeSetResponse {
-    const result: PurgeSetResponse = {};
-    const rawStr = raw.purge_set;
-    if (typeof rawStr !== "string" || rawStr.length === 0) {
-      return result;
-    }
-
-    const lines = rawStr.split("\n").filter((l) => l.length > 0);
-    const urls: string[] = [];
-
-    for (const line of lines) {
-      const atIdx = line.lastIndexOf("@");
-      if (atIdx === -1) continue;
-
-      const key = line.substring(0, atIdx);
-      const dateStr = line.substring(atIdx + 1);
-
-      if (key === "Global") {
-        const ts = Date.parse(dateStr);
-        if (!isNaN(ts)) {
-          result.global_invalidation_timestamp_ms = ts;
-        }
-      } else {
-        urls.push(key);
-      }
-    }
-
-    if (urls.length > 0) {
-      result.purge_set = urls;
-    }
-
-    return result;
+    return parsePurgeSet(raw);
   }
 
   // ── Console ────────────────────────────────────────────────
@@ -365,6 +392,7 @@ export class AdminApiClient {
     if (params?.granularity_ms !== undefined)
       query.set("granularity", String(params.granularity_ms));
     const qs = query.toString();
+    markHistoryRead();
     return this.get<ConsoleResponse>(`/graphs${qs ? `?${qs}` : ""}`);
   }
 
@@ -462,7 +490,7 @@ export class AdminApiClient {
   // cap — all render as explanations, not raw errors.
 
   /**
-   * A page of the optimizer's log ring: at most 500 entries (the daemon's
+   * A page of the optimizer log ring: at most 500 entries (the daemon's
    * maximum page, which it also bounds in bytes). `since` is the last
    * page's `next_since`, passed back verbatim; absent, the newest entries.
    */

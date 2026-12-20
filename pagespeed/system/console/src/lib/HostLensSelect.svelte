@@ -12,26 +12,34 @@
     testid: string;
     host: string | null;
     options: readonly string[];
-    /** False on a page without per-host figures: a chosen host is then said not to apply. */
+    /** False on a page without per-host figures: the filter is then text, said not to be used here. */
     applied?: boolean;
+    /** The host list has been read: only then does an empty list mean no hosts seen. */
+    listRead?: boolean;
     onselect: (value: string) => void;
   }
 
   import { TERMS } from "$lib/data/terms";
 
-  let { id, testid, host, options, applied = true, onselect }: Props = $props();
-  // Nothing to choose from yet: say so, rather than offer a list of one.
-  let empty = $derived(options.length === 0 && host === null);
-  let notApplied = $derived(host !== null && !applied);
+  let { id, testid, host, options, applied = true, listRead = false, onselect }: Props = $props();
+  // Nothing to choose from: say so, rather than offer a list of one.
+  let empty = $derived(listRead && options.length === 0 && host === null);
 </script>
 
-<span class="host-lens" data-testid={testid}>
+{#if !applied}
+  <!-- A page without per-host figures: the filter in words, not a control that does nothing here. -->
+  <span class="host-lens" data-testid={testid} data-list-read={listRead ? "true" : "false"}>
+    <span class="lens-text" data-testid="{testid}-text"
+      >{TERMS.hostFilter}: <span class="lens-value">{host ?? "All hosts"} (not used on this page)</span></span
+    >
+  </span>
+{:else}
+<span class="host-lens" data-testid={testid} data-list-read={listRead ? "true" : "false"}>
   <label for={id}>{TERMS.hostFilter}</label>
   <select
     {id}
     value={host ?? ""}
     disabled={empty}
-    aria-describedby={notApplied ? `${id}-note` : undefined}
     onchange={(e) => onselect(e.currentTarget.value)}
   >
     <option value="">{empty ? "No hosts seen yet" : "All hosts"}</option>
@@ -39,10 +47,8 @@
       <option value={option}>{option}</option>
     {/each}
   </select>
-  {#if notApplied}
-    <span class="lens-off" id="{id}-note" data-testid="{testid}-note">(not applied on this page)</span>
-  {/if}
 </span>
+{/if}
 
 <style>
   .host-lens {
@@ -67,7 +73,7 @@
     min-width: 0;
     height: var(--ps-control-height-compact);
     padding: 0 var(--ps-space-sm);
-    border: 1px solid var(--ps-border);
+    border: 1px solid var(--ps-border-control);
     border-radius: var(--ps-border-radius);
     background: var(--ps-bg);
     color: var(--ps-text);
@@ -75,10 +81,15 @@
     text-overflow: ellipsis;
   }
 
-  /* Two short lines at most, so the band keeps its height. */
-  .lens-off {
-    max-width: 7rem;
+  /* The words take the control's place and width, two short lines at
+     most, so the band keeps its height and the top bar does not shift. */
+  .lens-value {
+    display: inline-block;
+    width: var(--ps-lens-width);
+    max-width: 100%;
     font-weight: 400;
     line-height: 1.2;
+    vertical-align: middle;
+    overflow-wrap: anywhere;
   }
 </style>

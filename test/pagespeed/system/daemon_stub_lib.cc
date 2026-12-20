@@ -29,7 +29,7 @@
 // case; each is read fresh on every call, so a test can change its mind
 // between loads.
 //
-//   PS_STUB_MAJOR / PS_STUB_MINOR  reported API version (default 1 / 12)
+//   PS_STUB_MAJOR / PS_STUB_MINOR  reported API version (default 1 / 14)
 //   PS_STUB_STRUCT_SIZE            what the UNSIZED initializer stamps into
 //                                  struct_size (default: the real size)
 //   PS_STUB_SCRIBBLE               bytes the SIZED initializer writes past
@@ -112,20 +112,23 @@
 //                                still load; the degrade is that an error
 //                                line carries the error class alone.
 //   PS_STUB_OMIT_SITE            no _site cache entry points, while still
-//                                REPORTING 1.12: refused, because they are
+//                                REPORTING the floor: refused, because they are
 //                                bound unconditionally.
-//   PS_STUB_HTML_SERVE           exports the HTML serve set (1.13 + 1.14).
-//                                Bound only when the reported minor is 14 or
-//                                later, so a case sets PS_STUB_MINOR.  Its
-//                                answers are steered by PS_STUB_HTML_SERVE_*,
-//                                PS_STUB_HTML_MODE, PS_STUB_AGENT_ENTITLED,
-//                                PS_STUB_SIDECAR_WRITE_STATUS,
+//   PS_STUB_HTML_SERVE           exports the rest of the HTML serve set
+//                                (1.13 + 1.14).  Every flavour exports its
+//                                three purge-time calls, which the floor
+//                                binds; their answers are steered by
 //                                PS_STUB_REMOVE_STATUS and
-//                                PS_STUB_EPOCH_{WRITE,READ}_STATUS.
+//                                PS_STUB_EPOCH_{WRITE,READ}_STATUS.  The
+//                                set's answers are steered by
+//                                PS_STUB_HTML_SERVE_*, PS_STUB_HTML_MODE,
+//                                PS_STUB_AGENT_ENTITLED and
+//                                PS_STUB_SIDECAR_WRITE_STATUS.
 //   PS_STUB_OMIT_SITE_PURGE_EPOCH_READ
-//                                with PS_STUB_HTML_SERVE: the set without
-//                                ps_cache_read_site_purge_epoch.  The set is
-//                                bound as a whole, so none of it is used.
+//                                no ps_cache_read_site_purge_epoch, while
+//                                still REPORTING the floor: refused, because
+//                                the purge-time calls are bound
+//                                unconditionally.
 //   PS_STUB_HTML_SERVE_15        with PS_STUB_HTML_SERVE: also the 1.15 set
 //                                (request guard, cookie classification, the
 //                                ignore-list guard, policy stamp, the
@@ -889,6 +892,23 @@ void SiteLog(const char* op, const char* site, const char* url) {
   fclose(f);
 }
 
+// The per-site purge times.  Every flavour exports the three purge-time calls
+// (the floor binds them), so this state is outside the HTML serve set's.
+constexpr size_t kEpochSlots = 8;
+
+struct StubEpoch {
+  int used;
+  char site[kSiteIdChars + 1];
+  uint64_t value;
+};
+
+StubEpoch g_epochs[kEpochSlots];
+
+// A site the sited-only entry points accept: exactly kSiteIdChars hex.
+bool StubSiteIsNamed(const char* site) {
+  return site != nullptr && *site != '\0' && StubSiteIsValid(site);
+}
+
 #ifdef PS_STUB_HTML_SERVE
 // ---------------------------------------------------------------------------
 // The HTML serve set's state: a few fixed slots, no C++ runtime (see above).
@@ -974,19 +994,6 @@ struct StubSidecar {
 
 StubSidecar g_sidecars[kSidecarSlots];
 
-struct StubEpoch {
-  int used;
-  char site[kSiteIdChars + 1];
-  uint64_t value;
-};
-
-StubEpoch g_epochs[kSidecarSlots];
-
-// A site the sited-only entry points accept: exactly kSiteIdChars hex.
-bool StubSiteIsNamed(const char* site) {
-  return site != nullptr && *site != '\0' && StubSiteIsValid(site);
-}
-
 StubSidecar* FindSidecar(const char* url, const char* site) {
   for (size_t i = 0; i < kSidecarSlots; ++i) {
     StubSidecar* s = &g_sidecars[i];
@@ -1025,7 +1032,7 @@ bool WeakEqual(const char* begin, const char* end, const char* etag) {
 extern "C" {
 
 int ps_version_major() { return static_cast<int>(EnvOr("PS_STUB_MAJOR", 1)); }
-int ps_version_minor() { return static_cast<int>(EnvOr("PS_STUB_MINOR", 12)); }
+int ps_version_minor() { return static_cast<int>(EnvOr("PS_STUB_MINOR", 14)); }
 
 // The size-unaware spelling: writes its own struct's worth, and stamps its
 // own sizeof -- which is what makes a layout disagreement detectable.
@@ -1868,7 +1875,11 @@ int ps_read_shared_config_module_markdown(const char* cache_path) {
 #endif  // PS_STUB_HTML_SERVE_17
 #endif  // PS_STUB_HTML_SERVE_16
 #endif  // PS_STUB_HTML_SERVE_15
+#endif  // PS_STUB_HTML_SERVE
 
+// The three purge-time calls, exported by every flavour: the loader binds
+// them with the floor.  Without the HTML serve set there is no sidecar to
+// remove, so a removal finds nothing.
 int ps_cache_remove_site(void* cache, const char* url, const char* hostname,
                          const char* scheme, const char* site) {
   if (cache == nullptr || url == nullptr || hostname == nullptr ||
@@ -1878,10 +1889,14 @@ int ps_cache_remove_site(void* cache, const char* url, const char* hostname,
   const long forced = EnvOr("PS_STUB_REMOVE_STATUS", 0);
   if (forced != 0) return static_cast<int>(forced);
   SiteLog("remove", site, url);
+#ifdef PS_STUB_HTML_SERVE
   StubSidecar* found = FindSidecar(url, site);
   if (found == nullptr) return kErrNotFound;
   memset(found, 0, sizeof(*found));
   return kOk;
+#else
+  return kErrNotFound;
+#endif
 }
 
 int ps_cache_write_site_purge_epoch(void* cache, const char* site,
@@ -1893,12 +1908,12 @@ int ps_cache_write_site_purge_epoch(void* cache, const char* site,
     return kErrInvalidArg;
   }
   StubEpoch* slot = nullptr;
-  for (size_t i = 0; i < kSidecarSlots; ++i) {
+  for (size_t i = 0; i < kEpochSlots; ++i) {
     if (g_epochs[i].used && strcmp(g_epochs[i].site, site) == 0) {
       slot = &g_epochs[i];
     }
   }
-  for (size_t i = 0; slot == nullptr && i < kSidecarSlots; ++i) {
+  for (size_t i = 0; slot == nullptr && i < kEpochSlots; ++i) {
     if (!g_epochs[i].used) {
       slot = &g_epochs[i];
       slot->used = 1;
@@ -1919,7 +1934,7 @@ int ps_cache_read_site_purge_epoch(void* cache, const char* site,
   }
   const long forced = EnvOr("PS_STUB_EPOCH_READ_STATUS", 0);
   if (forced != 0) return static_cast<int>(forced);
-  for (size_t i = 0; i < kSidecarSlots; ++i) {
+  for (size_t i = 0; i < kEpochSlots; ++i) {
     if (g_epochs[i].used && strcmp(g_epochs[i].site, site) == 0) {
       *out_epoch_s = g_epochs[i].value;
       return kOk;
@@ -1929,7 +1944,6 @@ int ps_cache_read_site_purge_epoch(void* cache, const char* site,
   return kOk;
 }
 #endif  // PS_STUB_OMIT_SITE_PURGE_EPOCH_READ
-#endif  // PS_STUB_HTML_SERVE
 
 int ps_cache_open(const StubCacheConfig* config, void** out_cache) {
   if (out_cache == nullptr) return 5;

@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "$lib/api/client";
 import { NetworkError } from "$lib/api/connection";
-import { describeLoadError, loadErrorKind, loadErrorStatus } from "./load-error";
+import { describeLoadError, loadErrorKind, loadErrorStatus, refreshNoticeText } from "./load-error";
 
 describe("loadErrorStatus", () => {
   it("reads the status of an API error", () => {
@@ -100,5 +100,37 @@ describe("describeLoadError", () => {
       }
       expect(text.cause.length).toBeGreaterThan(0);
     }
+  });
+});
+
+describe("refreshNoticeText", () => {
+  const now = new Date(2026, 0, 5, 14, 2, 30).getTime();
+  const at = new Date(2026, 0, 5, 14, 2, 10).getTime();
+
+  it("says how old the figures are and when it tries again, with the cause in words", () => {
+    const text = refreshNoticeText(new ApiError(502, "Bad Gateway"), at, now + 20_000, now);
+    expect(text.line).toBe("Could not refresh. Showing figures from 14:02:10.");
+    // The countdown is apart, so the announced line does not change every second.
+    expect(text.retry).toBe("Trying again in 20 s.");
+    expect(text.cause).toMatch(/^The web server, or a proxy in front of it, reported an error/);
+    expect(text.raw).toBe("HTTP 502: Bad Gateway");
+  });
+
+  it("claims no figures and no retry it does not have", () => {
+    expect(refreshNoticeText(new NetworkError(), null, null, now).line).toBe("Could not refresh.");
+    // Paused: no next attempt is scheduled.
+    expect(refreshNoticeText(new NetworkError(), at, null, now)).toMatchObject({
+      line: "Could not refresh. Showing figures from 14:02:10.",
+      retry: null,
+    });
+    // A schedule already due is not "in 0 s".
+    expect(refreshNoticeText(new NetworkError(), at, now, now).retry).toBeNull();
+  });
+
+  it("never puts the transport message in the line", () => {
+    const text = refreshNoticeText("HTTP 500: Internal Server Error", at, now + 5_000, now);
+    expect(text.line).not.toContain("HTTP");
+    expect(text.retry).not.toContain("HTTP");
+    expect(text.raw).toBe("HTTP 500: Internal Server Error");
   });
 });

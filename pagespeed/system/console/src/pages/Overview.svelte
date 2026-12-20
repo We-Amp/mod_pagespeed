@@ -4,18 +4,9 @@
 -->
 
 <script module lang="ts">
-  import { LEAD_QUALIFIER, leadSavings, SAVINGS_QUALIFIER } from "$lib/utils/serve-savings";
+  import { leadSavings } from "$lib/utils/serve-savings";
   import { SPLIT_TEXT } from "$lib/data/split-text";
-  import { ALERT_RULES, AlertTracker, RATE_ALERT_HOLD_MS } from "$lib/alerts";
-  import { createAckStore } from "$lib/utils/finding-acks";
-  import { VisitOnce } from "$lib/utils/last-visit";
-
-  // One tracker per browser tab. Acknowledgements are remembered across page
-  // loads (finding-acks.ts) until the finding's condition clears.
-  const tracker = new AlertTracker(ALERT_RULES, RATE_ALERT_HOLD_MS, createAckStore());
-  // One comparison with the last visit per page open, kept when the
-  // Overview is opened again from another page (last-visit.ts).
-  const visit = new VisitOnce();
+  import { RATE_ALERT_HOLD_MS } from "$lib/alerts";
 </script>
 
 <script lang="ts">
@@ -32,26 +23,38 @@
   import { ApiError, isUnavailable } from "$lib/api/client";
   import UnavailableCard from "$lib/UnavailableCard.svelte";
   import type { StatsResponse } from "$lib/api/types";
-  import { healthSummary, num, type ActiveAlert, type AlertSnapshot } from "$lib/alerts";
+  import { healthSummary, needsAction, num, type AlertSnapshot } from "$lib/alerts";
   import EmptyState from "$lib/EmptyState.svelte";
   import LoadError from "$lib/LoadError.svelte";
-  import SavingsSplitLine from "$lib/SavingsSplitLine.svelte";
   import FindingsPanel from "$lib/FindingsPanel.svelte";
+  import { FINDINGS_COVER_TEXT } from "$lib/utils/findings";
   import InspectUrlForm from "$lib/InspectUrlForm.svelte";
+  import CopyText from "$lib/CopyText.svelte";
+  import CopyButton from "$lib/CopyButton.svelte";
+  import { parseConfigText } from "$lib/utils/config-text";
   import PageHeader from "$lib/PageHeader.svelte";
   import PublicIntro from "$lib/PublicIntro.svelte";
-  import { introFacts } from "$lib/utils/public-intro";
+  import { router } from "$lib/router.svelte";
+  import { introFacts, introHidden } from "$lib/utils/public-intro";
   import RefreshNotice from "$lib/RefreshNotice.svelte";
   import ScopeChip from "$lib/ScopeChip.svelte";
-  import { formatBytes, formatCount, formatDuration, formatPercent, formatSignedBytes } from "$lib/utils/format";
-  import { sizesText, smallerText } from "$lib/utils/delivered";
+  import { formatBytes, formatCount, formatDuration, formatPercent, formatShare, formatSignedBytes } from "$lib/utils/format";
+  import StatTile from "$lib/StatTile.svelte";
+  import { holdingBack, NOT_OPTIMIZED, reasonHref } from "$lib/utils/not-optimized";
+  import { deliveredFamily, smallerByText } from "$lib/utils/delivered";
   import { moduleSavingsByType, optimizedCopyHitRate, perViewRowKey, servedOptimizedText } from "$lib/utils/savings";
-  import { PER_VIEW_NOTE, TERMS, UNUSABLE_RESOURCES } from "$lib/data/terms";
-  import { serveSavingsView } from "$lib/utils/serve-savings";
-  import { AGENT_TRAFFIC_NOTE, agentTrafficView } from "$lib/utils/agent-traffic";
+  import { COLUMNS, COLUMNS_SHORT, PER_VIEW_NOTE, TERMS, UNUSABLE_RESOURCES } from "$lib/data/terms";
+  import {
+    AGENT_TRAFFIC_NOTE,
+    agentLookupLine,
+    agentTrafficView,
+    signatureNote,
+    signaturesChecked,
+  } from "$lib/utils/agent-traffic";
   import { consoleHostName, hostSavingsView, siteRow } from "$lib/utils/host-savings";
   import { globalConsoleHref } from "$lib/utils/urls-api";
   import { scopeChipShown } from "$lib/utils/scope-chip";
+  import { htmlCacheMode } from "$lib/utils/html-cache";
   import { activeLensHost } from "$lib/host-lens.svelte";
   import { useConsole } from "$lib/api/context";
   import { lastVisitKey, type SinceLastVisit } from "$lib/utils/last-visit";
@@ -61,15 +64,24 @@
     daemonServeSavings,
     MIN_OPTIMIZER_VERSION,
     moduleSummary,
+    unusableResourcesText,
     findingsMark,
+    htmlCacheLine,
+    optimizerStateOf,
     optimizerServes,
     optimizerStateText,
     OPTIMIZER_SETUP_DOC,
     overviewScopeLine,
     overviewVerdict,
-    RESPONSE_HEADER_CHECK,
-    SAVINGS_RELATION,
-    SERVED_COUNTS_RELATION,
+    responseHeaderCheck,
+    setupChecklist,
+    soFarText,
+    SETUP_MARK,
+    deliveredRatio,
+    deliveredTileText,
+    notIncludedIn,
+    servedBaseText,
+    servedRatio,
     serveShareJudgement,
     timeBase,
     verdictLevel,
@@ -79,7 +91,10 @@
     variablesOf,
   } from "$lib/utils/overview";
 
-  const { api, scope, lens } = useConsole();
+  const { api, scope, lens, findings: findingsService } = useConsole();
+  // The findings are the shell's (findings.svelte.ts): this page's poll is
+  // their poll while it is open, and their history outlives the page.
+  const visit = findingsService.visit;
   const moduleVersion = import.meta.env.VITE_APP_VERSION ?? "dev";
 
   // Latest good module statistics and latest settled optimizer view, so one
@@ -91,16 +106,21 @@
   // counts): the stamp is the age of the figures, this is the age of contact.
   let lastAnswerAt = $state<number | null>(null);
 
-  // This mount's first sample is a baseline for rate rules: nothing was
-  // sampled while the page was not shown.
-  tracker.resetBaseline();
-  let alerts = $state<ActiveAlert[]>(tracker.visible());
-  let acknowledged = $state<ActiveAlert[]>(tracker.acknowledged());
+  let alerts = $derived(findingsService.alerts);
+  let acknowledged = $derived(findingsService.acknowledged);
+  // Read once at mount: the address that brought the reader here named no page.
+  let unknownAddress = $state(router.unknownAddress);
+  // The public intro says what the "public by configuration" note says, so
+  // the note waits while the intro is shown (and the viewer has not hidden it).
+  let introDismissed = $state(introHidden(api.basePath));
+  let shownAlerts = $derived(
+    scope.publicByConfig && !introDismissed ? alerts.filter((a) => a.id !== "admin-public") : alerts,
+  );
   // The last sample's message-log read failed (404, 5xx, junk): the summary
-  // must then say the findings are unavailable, never "No findings".
-  let logUnavailable = $state(false);
-  // ... because the server has turned the message log off (a state, not a fault).
-  let logOff = $state(false);
+  // must then say the findings are unavailable, never "No findings";
+  // logOff: because the server has turned the message log off.
+  let logUnavailable = $derived(findingsService.logUnavailable);
+  let logOff = $derived(findingsService.logOff);
 
   // Per-sample bookkeeping runs inside the fetcher, not in an $effect: the
   // fetcher is called from the poll timer (or the Refresh button), outside any
@@ -113,10 +133,16 @@
   // isConnectionFailure covers no answer at all and a gateway's 502/503/504
   // in front of the module -- so the poller counts a failure and backs off
   // the same way every single-leaf page does.
+  // The breaker is read beside the sample; on the first one it waits for the
+  // configuration's answer within the sample, so the first verdict has it.
+  function sampleWithBreaker() {
+    const sampling = sampleOverview(api);
+    return Promise.all([sampling, findingsService.readBreaker(api, sampling)]);
+  }
   const poll = usePolling(
     () =>
-      sampleOverview(api).then((sample) => {
-        const snap = toSnapshot(sample, daemonView, moduleVersion);
+      sampleWithBreaker().then(([sample, breaker]) => {
+        const snap = findingsService.record(sample, moduleVersion, RATE_ALERT_HOLD_MS, daemonView, breaker);
         // The stamp is the age of the module figures: a sample whose module
         // read failed does not move it.
         if (sample.module.ok) {
@@ -127,10 +153,6 @@
         if (snap.daemon !== "transient" || daemonView === null) daemonView = snap;
         // The hosts the optimizer served feed the lens (the best-ranked source).
         lens.observe(hostSavingsView(snap.daemonStats?.serve_savings_by_host)?.hosts.map((r) => r.host) ?? [], 0);
-        alerts = tracker.evaluate(snap, sample.at);
-        acknowledged = tracker.acknowledged();
-        logUnavailable = snap.messages === null;
-        logOff = sample.messages !== undefined && !sample.messages.ok && isUnavailable(sample.messages.error);
         if (!sample.module.ok) {
           const status = sample.module.error instanceof ApiError ? sample.module.error.status : null;
           if (isConnectionFailure("/stats_json", status)) throw sample.module.error;
@@ -173,17 +195,8 @@
     else poll.start();
   }
 
-  function acknowledge(id: string): void {
-    tracker.acknowledge(id);
-    alerts = tracker.visible();
-    acknowledged = tracker.acknowledged();
-  }
-
-  function unacknowledge(id: string): void {
-    tracker.unacknowledge(id);
-    alerts = tracker.visible();
-    acknowledged = tracker.acknowledged();
-  }
+  const acknowledge = (id: string): void => findingsService.acknowledge(id);
+  const unacknowledge = (id: string): void => findingsService.unacknowledge(id);
 
   // The poll fails exactly when the module read lost the connection (see the
   // fetcher above). What this page last read then says nothing about now:
@@ -196,6 +209,9 @@
   });
   let vars = $derived(lastModule ? variablesOf(lastModule) : null);
   let summary = $derived(vars ? moduleSummary(vars) : null);
+  let unusable = $derived(
+    summary === null ? { scale: null, remembered: null, network: null } : unusableResourcesText(summary),
+  );
   let cacheRate = $derived(vars ? optimizedCopyHitRate(vars) : null);
   // Each card states its own time base (a start of 0 or less is unknown).
   let sampleAt = $derived(poll.data?.at ?? null);
@@ -230,21 +246,43 @@
     const site = siteRow(view, consoleHostName(scope.host));
     return site.row === null ? null : site.row;
   });
-  let serveLeadLabel = $derived(serveLead?.kind === "optimization" ? SPLIT_TEXT.rewriteLabel : TERMS.savedByOptimizerCache);
+  let serveLeadLabel = $derived(serveLead?.kind === "optimization" ? SPLIT_TEXT.rewriteLabel : TERMS.countedByOptimizer);
   // This sample's module read failed (the server answered, or not at all):
   // the figures on the page, if any, are the last good ones.
   let moduleStale = $derived(moduleError !== null);
   // The findings' count line; it closes the verdict sentence.
-  let findings = $derived(healthSummary(alerts, lastModule !== null && !moduleStale, acknowledged, logUnavailable, logOff));
+  let findings = $derived(healthSummary(shownAlerts, lastModule !== null && !moduleStale, acknowledged, logUnavailable, logOff));
   // A finding that needs action is marked in words next to the count; the
   // strip's own colour stays with the verdict's word.
-  let mark = $derived(findingsMark(findings.level, alerts.some((a) => a.severity !== "info")));
+  let mark = $derived(findingsMark(findings.level, shownAlerts.some(needsAction)));
   // The module's figures by type, and the optimizer's serves by type (whole server).
   let rows = $derived(vars ? moduleSavingsByType(vars) : null);
+  // What visitors received, by type: the module's delivered pairs, once one was sent; null otherwise
+  // (a module that does not count them keeps the rewrite-time table, named as such).
+  let sentRows = $derived.by(() => {
+    if (vars === null || summary?.delivered?.counted !== true) return null;
+    return deliveredFamily(vars, "module").rows.filter((row) => row.counted);
+  });
   // HTML pages by agent class (AgentClassCounters, on by default): null
   // until the first counted page.
   let agentTraffic = $derived(agentTrafficView(vars));
-  let serveRows = $derived(serveSavingsView(daemonView?.daemonStats?.serve_savings)?.served ?? []);
+  // What the HTML cache did for agents, and whether any agent can count as signed.
+  let agentLookup = $derived(agentLookupLine(vars));
+  // The HTML cache in one line under the tiles, from this page's statistics and the configuration it already has.
+  let htmlCache = $derived(
+    vars === null
+      ? null
+      : htmlCacheLine({
+          vars,
+          mode: scope.configText === null ? null : htmlCacheMode({ config: scope.configText }),
+          wholeServer: scope.isGlobal,
+          since: moduleBase.text,
+          // The optimizer and the breaker as the Cache Summary's row reads them, so the line hides where the row says a state.
+          optimizer: optimizerStateOf(daemonView?.daemon ?? null),
+          breaker: daemonView?.breaker,
+        }),
+  );
+  let agentSignatureNote = $derived(signatureNote(signaturesChecked(scope.configText, vars), scope.isGlobal));
   // The whole-server console leads with the optimizer's transfer savings, in
   // the second tile. A per-host console never states them as this site's:
   // there they stay in the muted whole-server card, and the module's figure leads.
@@ -253,13 +291,49 @@
   // or the optimizer's serves right after a web server restart. Without one
   // (no traffic yet, or no module figures at all) the two cards carry the page.
   let tiles = $derived(summary !== null && (summary.active || optimizerFigures));
-  let optimizerLeads = $derived(tiles && optimizerFigures);
   // No traffic in this console's scope: the first-run steps.
   let idle = $derived(summary !== null && !tiles);
-  let cacheTile = $derived(
-    optimizerLeads || !(daemonView?.daemon === "not-configured" || summary === null || summary.inPlaceRequests === 0),
+  // The first-run check, on this site's own address.
+  const headerCheck = responseHeaderCheck(window.location.origin);
+  // The first-run checklist, from what this page already read.
+  let setup = $derived(
+    idle
+      ? setupChecklist({
+          rewriting: scope.configText === null ? null : parseConfigText(scope.configText).state,
+          traffic: false,
+          adminExposed: alerts.some((a) => a.id === "admin-exposed"),
+          adminPublic: scope.publicByConfig,
+          logUnreadable: logOff || logUnavailable,
+          optimizer: daemonView?.daemon ?? null,
+        })
+      : [],
   );
+  let optimizerConfigured = $derived(daemonView?.daemon !== "not-configured");
+  // The second tile: what responses from the optimizer's cache saved, as the
+  // module counts it on the first tile's time base. A module that does not
+  // count it falls back to the optimizer's own figure (whole server), or on a
+  // per-host console to the optimizer's figure for this site.
+  let cacheTile = $derived.by((): "delivered" | "optimizer" | "site" | null => {
+    if (summary === null || !tiles) return null;
+    if (summary.cacheDelivered !== null) return summary.cacheDelivered.counted || optimizerConfigured ? "delivered" : null;
+    if (optimizerFigures) return "optimizer";
+    return siteServes !== null ? "site" : null;
+  });
+  // The third tile: the share of requests answered with an optimized copy.
+  let servedTile = $derived(optimizerConfigured && summary !== null && summary.inPlaceRequests !== 0);
+  // The tile whose figure the sentence states first carries the page's one lead figure.
+  let leadTile = $derived.by((): "module" | "cache" => {
+    if (verdict.lead === "optimizer" && cacheTile === "optimizer") return "cache";
+    if (verdict.lead === "delivered" && summary?.delivered?.counted !== true && cacheTile === "delivered") return "cache";
+    return "module";
+  });
   let judgement = $derived(serveShareJudgement(cacheRate, moduleBase.warming));
+  // The one reason holding savings back, under the findings while none needs action.
+  let holding = $derived(
+    vars === null || shownAlerts.some(needsAction) ? null : holdingBack(vars, sampleAt ?? undefined),
+  );
+  // Failed fetches are counted with the resources not safe to optimize: the tile's "Why" leads there.
+  const NOT_SAFE = NOT_OPTIMIZED.find((r) => r.id === "not-safe")!;
   // The verdict reads this sample only: a failed module read states no figure.
   let verdict = $derived(
     overviewVerdict({
@@ -271,17 +345,23 @@
       staleFiguresAt: lastModule !== null ? updatedAt : null,
       optimizer: {
         availability: daemonView?.daemon ?? "transient",
-        stateWord: optimizer?.word ?? "",
         serves: daemonView?.daemon === "ok" ? optimizerServes(daemonView.daemonStats) : null,
         startMs: optimizerStart,
         site: siteServes === null ? null : { host: siteServes.host, saved: siteServes.saved, hits: siteServes.hits },
       },
+      // Only active findings that need action weigh in; notes never do.
+      findings: shownAlerts.filter(needsAction).map((a) => ({
+        id: a.id,
+        label: a.label,
+        severity: a.severity === "error" ? "error" : "warning",
+        degraded: a.degraded,
+      })),
     }),
   );
-  let level = $derived(verdictLevel(verdict.state));
+  let level = $derived(verdictLevel(verdict.state, verdict.attention ?? null));
   // The verdict of a failed module read already says the statistics could
   // not be read: the findings count would only say it again.
-  let findingsSaid = $derived(moduleStale && lastModule !== null && alerts.length === 0);
+  let findingsSaid = $derived(moduleStale && lastModule !== null && shownAlerts.length === 0);
 
   // The findings count is a link to the findings, which follow the tiles
   // (two screens down on a phone): it scrolls there and moves focus.
@@ -313,34 +393,43 @@
       failedParts: () => [moduleError, daemonView?.daemon === "unreachable"],
     }}
   />
-  <p class="note scope-line" data-testid="overview-scope">{scopeLine}</p>
-  {#if scope.publicByConfig}
-    <!-- A console public by configuration says what a visitor is looking at. -->
-    <PublicIntro
-      facts={introFacts(scope.configText)}
-      optimizerConfigured={daemonView !== null && daemonView.daemon !== "not-configured"}
-      basePath={api.basePath}
-    />
+  {#if unknownAddress}
+    <div class="notice notice-info unknown-address" role="status" data-testid="unknown-address">
+      <p>No page at that address. This is the Overview.</p>
+      <button type="button" class="btn btn-secondary btn-compact" onclick={() => (unknownAddress = false)}>Dismiss</button>
+    </div>
   {/if}
+  <p class="note scope-line" data-testid="overview-scope"><CopyText text={scopeLine} /></p>
   {#if poll.loading}
-    <p class="loading">Loading overview...</p>
+    <p class="loading">Loading overview…</p>
   {:else}
     <!-- The answer first: the state in a word, the figures behind it, the findings' count. -->
-    <div class="health-strip" class:health-strip-ok={level === "ok"} class:health-strip-info={level === "info"} data-testid="health-strip">
-      <p class="verdict" data-testid="health-summary">
-        <span
+    <div
+      class="health-strip"
+      class:health-strip-ok={level === "ok"}
+      class:health-strip-info={level === "info"}
+      class:health-strip-warning={level === "warning"}
+      class:health-strip-error={level === "error"}
+      data-testid="health-strip"
+    >
+      <div class="verdict" data-testid="health-summary">
+        <p class="verdict-text"><span
           class="status-dot"
           class:status-dot-ok={level === "ok"}
           class:status-dot-info={level === "info"}
+          class:status-dot-warning={level === "warning"}
+          class:status-dot-error={level === "error"}
           data-testid="health-dot"
-        ></span><strong class="verdict-word">{verdict.word}</strong>{verdict.text.slice(verdict.word.length)}{#if !serverDown && !findingsSaid}{" "}{#if mark}<span
-              class="level-badge level-badge-{mark.level}"
-              data-testid="findings-mark">{mark.word}</span
-            >{" "}{/if}<span data-testid="findings-summary" role="status"
-            >{#if alerts.length > 0}<a href="#/overview" data-testid="findings-link" onclick={showFindings}>{findings.text}</a
-              >{:else}{findings.text}{/if}</span
-          >.{/if}
-      </p>
+        ></span><strong class="verdict-word">{verdict.word}</strong>{verdict.text.slice(verdict.word.length)}</p
+        >{#if !serverDown && !findingsSaid}{" "}<span class="verdict-findings">{#if mark}<span
+                class="level-badge level-badge-{mark.level}"
+                data-testid="findings-mark">{mark.word}</span
+              >{" "}{/if}<span data-testid="findings-summary" role="status"
+              >{#if shownAlerts.length > 0}<a href="#/overview" data-testid="findings-link" onclick={showFindings}>{findings.text}</a
+                >{:else}{findings.text}{/if}</span
+            >.</span
+          >{/if}
+      </div>
     </div>
     {#if sinceVisit}
       <p class="note since-visit" data-testid="since-last-visit" title={sinceVisit.iso}>{sinceVisit.text}</p>
@@ -353,7 +442,7 @@
     {#snippet since(base: TimeBase, testid: string)}
       <span data-testid={testid} title={base.iso ?? undefined}>{base.text}</span>{#if base.warming}{" "}<span
           class="badge badge-outline-warning"
-          data-testid="warming-pill">warming up</span
+          data-testid="warming-pill">{TERMS.tooEarly}</span
         >{/if}
     {/snippet}
 
@@ -379,8 +468,8 @@
             </p>
             <p class={lead ? "stat-tile-context" : "note figure-context"}>
               {optimizerBase.warming
-                ? `of ${formatBytes(serveSavings.original)} so far,`
-                : `${formatPercent(serveSavings.percent, serveSavings.saved)} of ${formatBytes(serveSavings.original)}`}
+                ? `saved of ${formatBytes(serveSavings.original)} so far,`
+                : `saved, ${formatPercent(serveSavings.percent, serveSavings.saved)} of ${formatBytes(serveSavings.original)}`}
               {@render since(optimizerBase, "since-optimizer")}
             </p>
           {/if}
@@ -388,35 +477,8 @@
       {/if}
     {/snippet}
 
-    <!-- What the module counted as served from the optimizer's cache, with its share. -->
-    {#snippet servedShare(hero: boolean)}
-      {#if summary}
-        <div data-testid="module-served">
-          {#if hero}
-            <p class="stat-tile-value">{countText(summary.servedByOptimizer)}</p>
-          {/if}
-          {#if cacheRate && cacheRate.percent !== null}
-            {@const words = servedOptimizedText(cacheRate.mode)}
-            <p class={hero ? "stat-tile-context" : "note"} title={words.tooltip}>
-              {#if !hero}The module counted {countText(summary.servedByOptimizer)} responses served optimized:{/if}
-              {moduleBase.warming
-                ? `of ${formatCount(cacheRate.total)}`
-                : `${formatPercent(cacheRate.percent, cacheRate.served)} of ${formatCount(cacheRate.total)}`}
-              {words.of}{moduleBase.warming ? " so far" : ""}
-            </p>
-          {:else if !hero}
-            <p class="note">The module counted {countText(summary.servedByOptimizer)} responses served optimized.</p>
-          {/if}
-          {#if !hero}<p class="note" data-testid="served-counts-relation">{SERVED_COUNTS_RELATION}</p>{/if}
-        </div>
-        {#if judgement}
-          <p class={hero ? "stat-tile-context" : "note"} data-testid="serve-share-judgement">{judgement}</p>
-        {/if}
-      {/if}
-    {/snippet}
-
-    <!-- The optimizer's state: the fourth tile, or the optimizer card when there
-         are no tiles. The value is the state word alone; "last known" is context. -->
+    <!-- The optimizer's state, in the optimizer card. The value is the state word
+         alone; "last known" is context. -->
     {#snippet optimizerState(valueClass: string, contextClass: string)}
       {#if optimizer && daemonView}
         <div class="state" data-testid="optimizer-state">
@@ -453,137 +515,204 @@
     {#if tiles && summary}
       <!-- Stale figures say so above them, with the reason. While the server
            is down the connection banner and the verdict already say it. -->
-      <RefreshNotice error={serverDown ? null : moduleError} />
+      <RefreshNotice error={serverDown ? null : moduleError} {updatedAt} nextAt={poll.nextAt} />
       <div class="stat-tiles" data-testid="overview-tiles">
-        <section class="card stat-tile" data-testid="tile-rewriting" aria-labelledby="tile-rewriting-label">
-          {#if summary.delivered !== null}
-            <!-- What visitors received from this server's own rewriting: the sizes of the optimized responses sent,
-                 from the cache as well. Responses answered from the optimizer cache are not in it. -->
-            <h2 class="stat-tile-label" id="tile-rewriting-label">{TERMS.savedInDeliveryOwn}</h2>
+        {#if summary.delivered !== null}
+          <!-- What visitors received from this server's own rewriting: the sizes of the optimized responses sent,
+               from the cache as well. Responses answered from the optimizer's cache are the next tile. -->
+          {@const shown = deliveredTileText(summary.delivered, moduleBase.warming, "no optimized response sent yet")}
+          <StatTile
+            testid="tile-rewriting"
+            label={TERMS.savedByModule}
+            value={shown.value}
+            ratio={deliveredRatio(summary.delivered, moduleBase.text)}
+            lead={leadTile === "module"}
+            href="#/savings"
+            link="Savings"
+          >
+            <p class="stat-tile-context" data-testid="module-bytes-saved">
+              {shown.context}{" "}{@render since(moduleBase, "since-module")}
+            </p>
+          </StatTile>
+        {:else}
+          <section class="card stat-tile" data-testid="tile-rewriting" aria-labelledby="tile-rewriting-label">
+            <h2 class="stat-tile-label" id="tile-rewriting-label">{TERMS.rewriteTimeSavings}</h2>
             <div data-testid="module-bytes-saved">
-              <p class="stat-tile-value" data-testid={optimizerLeads ? undefined : "overview-lead-figure"}>
-                {summary.delivered.counted ? formatSignedBytes(summary.delivered.saved) : "—"}
-              </p>
-              <p class="stat-tile-context">
-                {#if !summary.delivered.counted}
-                  no optimized response sent yet
-                {:else if moduleBase.warming}
-                  {sizesText(summary.delivered)} so far,
-                {:else}
-                  {smallerText(summary.delivered)} · {sizesText(summary.delivered)}
-                {/if}
-                {@render since(moduleBase, "since-module")}
-              </p>
-            </div>
-          {:else}
-            <h2 class="stat-tile-label" id="tile-rewriting-label">{TERMS.savedByRewriting}</h2>
-            <div data-testid="module-bytes-saved">
-              <p class="stat-tile-value" data-testid={optimizerLeads ? undefined : "overview-lead-figure"}>
+              <p class="stat-tile-value" data-testid={leadTile === "module" ? "overview-lead-figure" : undefined}>
                 {formatBytes(summary.bytesSaved)}
               </p>
               <p class="stat-tile-context">
                 {#if summary.savedPercent !== null && summary.originalBytes !== null}
                   {moduleBase.warming
                     ? `of ${formatBytes(summary.originalBytes)} so far,`
-                    : `${formatPercent(summary.savedPercent, summary.bytesSaved ?? 0)} of ${formatBytes(summary.originalBytes)}`}
+                    : `${formatShare(summary.savedPercent)} of ${formatBytes(summary.originalBytes)}`}
                 {/if}
                 {@render since(moduleBase, "since-module")}
               </p>
             </div>
-          {/if}
-          <a class="stat-tile-link" href="#/savings">Savings</a>
-        </section>
+            <a class="stat-tile-link" href="#/savings">Savings</a>
+          </section>
+        {/if}
 
-        {#if cacheTile}
+        {#if cacheTile === "delivered" && summary.cacheDelivered !== null}
+          <!-- Responses answered from the optimizer's cache, counted by the module on the same time base. -->
+          {@const shown = deliveredTileText(summary.cacheDelivered, moduleBase.warming, "no response from the optimizer's cache yet")}
+          <StatTile
+            testid="tile-cache"
+            label={TERMS.savedByOptimizerCache}
+            value={shown.value}
+            ratio={deliveredRatio(summary.cacheDelivered, moduleBase.text)}
+            lead={leadTile === "cache"}
+            href="#/savings"
+            link="Savings"
+            linkTestid="module-served-link"
+          >
+            <p class="stat-tile-context" data-testid="cache-bytes-saved">
+              {shown.context}{" "}{@render since(moduleBase, "since-cache")}
+            </p>
+            <p class="stat-tile-context" data-testid="savings-relation">{notIncludedIn(TERMS.savedByModule)}</p>
+          </StatTile>
+        {:else if cacheTile === "optimizer"}
+          <!-- A module that does not count delivered sizes: the optimizer's own figure, named as such. -->
           <section class="card stat-tile" data-testid="tile-cache" aria-labelledby="tile-cache-label">
-            {#if optimizerLeads}
-              <h2 class="stat-tile-label" id="tile-cache-label">{serveLeadLabel}</h2>
-              {@render optimizerSavings(true)}
-              <p class="stat-tile-context" data-testid="savings-relation">{SAVINGS_RELATION}</p>
-            {:else if siteServes !== null}
-              <!-- A per-host console: what the optimizer's cache saved for this site. Its
-                   per-host figures do not split compression out, so the label says so. -->
-              <h2 class="stat-tile-label" id="tile-cache-label">{TERMS.savedByOptimizerCache}</h2>
-              <div data-testid="site-optimizer-savings">
-                <p class="stat-tile-value">{formatBytes(siteServes.saved)}</p>
-                <p class="stat-tile-context">
-                  {formatCount(siteServes.hits)} {siteServes.hits === 1 ? "response" : "responses"} for {siteServes.host}, compression included
-                </p>
-                {#if cacheRate && cacheRate.percent !== null && !moduleBase.warming}
-                  <p class="stat-tile-context">{TERMS.servedOptimized}: {formatPercent(cacheRate.percent, cacheRate.served)} of {formatCount(cacheRate.total)} {servedOptimizedText(cacheRate.mode).of}</p>
-                {/if}
-              </div>
-            {:else}
-              <h2 class="stat-tile-label" id="tile-cache-label">{TERMS.servedOptimized}</h2>
-              {@render servedShare(true)}
-            {/if}
+            <h2 class="stat-tile-label" id="tile-cache-label">{serveLeadLabel}</h2>
+            {@render optimizerSavings(leadTile === "cache")}
+            <p class="stat-tile-context" data-testid="savings-relation">{notIncludedIn(TERMS.rewriteTimeSavings)}</p>
+            <a class="stat-tile-link" href="#/savings" data-testid="module-served-link">Savings</a>
+          </section>
+        {:else if cacheTile === "site" && siteServes !== null}
+          <!-- A per-host console of a module that does not count delivered sizes: what the optimizer's
+               cache saved for this site. Its per-host figures do not split compression out, so the label says so. -->
+          <section class="card stat-tile" data-testid="tile-cache" aria-labelledby="tile-cache-label">
+            <h2 class="stat-tile-label" id="tile-cache-label">{TERMS.countedByOptimizer}</h2>
+            <div data-testid="site-optimizer-savings">
+              <p class="stat-tile-value">{formatBytes(siteServes.saved)}</p>
+              <p class="stat-tile-context">
+                saved on {formatCount(siteServes.hits)} {siteServes.hits === 1 ? "response" : "responses"} for {siteServes.host}, compression included
+              </p>
+            </div>
             <a class="stat-tile-link" href="#/savings" data-testid="module-served-link">Savings</a>
           </section>
         {/if}
 
-        <section class="card stat-tile" data-testid="tile-fetch-failures" aria-labelledby="tile-failures-label">
-          <!-- Fetches that ended without usable content: failed, uncacheable, or remembered
-               as uncacheable. Their parts, where the module counts them, say which. -->
-          <h2 class="stat-tile-label" id="tile-failures-label">{UNUSABLE_RESOURCES}</h2>
-          <p class="stat-tile-value" data-testid="module-fetch-failures">{countText(summary.fetchFailures)}</p>
-          {#if (summary.fetchFailures ?? 0) > 0 && (summary.rememberedUncacheable !== null || summary.failedFetches !== null)}
-            <p class="stat-tile-context" data-testid="module-fetch-failures-parts">
-              {[
-                summary.failedFetches === null ? null : `${formatCount(summary.failedFetches)} failed ${summary.failedFetches === 1 ? "fetch" : "fetches"}`,
-                summary.rememberedUncacheable === null ? null : `${formatCount(summary.rememberedUncacheable)} remembered as uncacheable`,
-              ]
-                .filter((x) => x !== null)
-                .join(" · ")}
-            </p>
-          {/if}
-          <a class="stat-tile-link" href="#/logs?source=module&level=warning" data-testid="module-fetch-failures-link"
-            >Module log</a
+        {#if servedTile && cacheRate && cacheRate.percent !== null}
+          <!-- Optimized copies only: the Cache page's share of files served counts stored originals too. -->
+          {@const words = servedOptimizedText(cacheRate.mode)}
+          <StatTile
+            testid="tile-served"
+            label={TERMS.servedOptimized}
+            value={moduleBase.warming ? formatCount(cacheRate.served) : formatShare(cacheRate.percent)}
+            ratio={moduleBase.warming ? null : servedRatio(cacheRate, moduleBase.text)}
+            href="#/savings"
+            link="Savings"
           >
-        </section>
+            <div data-testid="served-share" title={words.tooltip}>
+              <p class="stat-tile-context">
+                {moduleBase.warming ? `of ${formatCount(cacheRate.total)} ${words.of} so far` : `of ${words.of}`}
+              </p>
+              {#if !moduleBase.warming}
+                <p class="stat-tile-context" data-testid="served-base">{servedBaseText(cacheRate)}</p>
+              {/if}
+            </div>
+            {#if judgement}
+              <p class="stat-tile-context" data-testid="serve-share-judgement">{judgement}</p>
+            {/if}
+          </StatTile>
+        {/if}
 
-        <!-- Named apart from the Optimizer card below: two landmarks, two names. -->
-        <section class="card stat-tile" data-testid="tile-optimizer" aria-label="Optimizer state">
-          <h2 class="stat-tile-label">
-            Optimizer <ScopeChip label="whole server" shown={optimizerChip} />
-          </h2>
-          {@render optimizerState("stat-tile-value", "stat-tile-context")}
-          <a class="stat-tile-link" href="#/optimizer">Optimizer status</a>
+        <section class="card stat-tile" data-testid="tile-fetch-failures" aria-labelledby="tile-failures-label">
+          <!-- Fetches that ended without usable content. The remembered answers and the
+               network-level failures are each a counter of their own, said apart and
+               never added in. -->
+          <h2 class="stat-tile-label" id="tile-failures-label">{UNUSABLE_RESOURCES}</h2>
+          <p class="stat-tile-value" data-testid="module-fetch-failures">
+            {countText(summary.fetchFailures)}{#if unusable.scale}{" "}<span class="stat-tile-scale" data-testid="module-fetch-failures-scale">{unusable.scale}</span>{/if}
+          </p>
+          {#if unusable.remembered}
+            <p class="stat-tile-context" data-testid="module-fetch-failures-remembered">{unusable.remembered}</p>
+          {/if}
+          {#if unusable.network}
+            <p class="stat-tile-context" data-testid="module-fetch-failures-network">{unusable.network}</p>
+          {/if}
+          <span class="tile-links">
+            <a class="stat-tile-link" href="#/logs?source=module&level=warning" data-testid="module-fetch-failures-link"
+              >Module log</a
+            >{#if (summary.fetchFailures ?? 0) > 0}<a class="stat-tile-link" href={reasonHref(NOT_SAFE)} data-testid="module-fetch-failures-why"
+                >Why</a
+              >{/if}
+          </span>
         </section>
       </div>
+      {#if htmlCache}
+        <p class="note" data-testid="overview-html-cache"><a href="#/html-cache">{htmlCache.name}</a>: {htmlCache.text}</p>
+      {/if}
     {/if}
 
-    <!-- "Why is this URL not optimized?" starts here, on every console. -->
-    <InspectUrlForm />
+    {#if scope.publicByConfig}
+      <!-- A console public by configuration says what a visitor is looking at, under the answer. -->
+      <PublicIntro
+        facts={introFacts(scope.configText)}
+        optimizerConfigured={daemonView !== null && daemonView.daemon !== "not-configured"}
+        basePath={api.basePath}
+        onhide={() => (introDismissed = true)}
+      />
+    {/if}
 
     <div class="findings-anchor" bind:this={findingsEl} data-testid="findings-anchor">
       <FindingsPanel
-        findings={alerts}
+        findings={shownAlerts}
         {acknowledged}
         onAcknowledge={acknowledge}
         onUnacknowledge={unacknowledge}
+        earlier={findingsService.earlier}
+        coverNote={findingsService.seeded ? null : FINDINGS_COVER_TEXT}
       />
     </div>
+    {#if holding && !serverDown}
+      <p class="note holding-back" data-testid="overview-next-step">
+        {holding.text} <a href={reasonHref(holding.reason)} data-testid="holding-back-link">How to fix</a>
+      </p>
+    {/if}
 
     <div class="cards">
       <section class="card reads-across-container" data-testid="module-card" aria-labelledby="module-heading">
-        <h2 class="card-title" id="module-heading">Module <span class="version">{moduleVersion}</span> <ScopeChip label={moduleScopeLabel} shown={moduleChip} /></h2>
+        <h2 class="card-title" id="module-heading">By type <ScopeChip label={moduleScopeLabel} shown={moduleChip} /></h2>
         {#if summary}
           {#if !tiles}
-            <RefreshNotice error={serverDown ? null : moduleError} />
+            <RefreshNotice error={serverDown ? null : moduleError} {updatedAt} nextAt={poll.nextAt} />
           {/if}
-          {#if summary.active && rows}
-            <table class="data-inline breakdown reads-across card-table" data-testid="module-by-type">
-              <caption>{TERMS.savedByRewriting}, by type</caption>
+          {#if summary.active && sentRows !== null}
+            <!-- What visitors received, by type: the first tile's figure, on its time base. -->
+            <table class="data-inline breakdown reads-across phone-grid" data-testid="module-by-type">
+              <caption>{TERMS.savedByModule}, by type, {moduleBase.text}</caption>
               <thead>
-                <tr><th scope="col">Type</th><th scope="col">Saved</th><th scope="col">Of original</th><th scope="col">Saved %</th></tr>
+                <tr><th scope="col">{COLUMNS.type}</th><th scope="col" class="num">{COLUMNS.original}</th><th scope="col" class="num">{COLUMNS.sent}</th><th scope="col" class="num">{COLUMNS.saved}</th><th scope="col" class="num"><span class="col-long">{COLUMNS.smallerBy}</span><span class="col-short" aria-hidden="true">{COLUMNS_SHORT.percent}</span></th></tr>
+              </thead>
+              <tbody>
+                {#each sentRows as row (row.key)}
+                  <tr>
+                    <th scope="row">{row.label}</th>
+                    <td class="num">{formatBytes(row.original)}</td>
+                    <td class="num">{formatBytes(row.sent)}</td>
+                    <td class="num">{formatSignedBytes(row.saved)}</td>
+                    <td class="num">{#if moduleBase.warming}<span class="so-far">{soFarText(smallerByText(row))}</span>{:else}{smallerByText(row)}{/if}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          {:else if summary.active && rows}
+            <table class="data-inline breakdown reads-across phone-grid" data-testid="module-by-type">
+              <caption>{TERMS.rewriteTimeSavings}, by type</caption>
+              <thead>
+                <tr><th scope="col">{COLUMNS.type}</th><th scope="col" class="num">{COLUMNS.saved}</th><th scope="col" class="num">{COLUMNS.original}</th><th scope="col" class="num"><span class="col-long">{COLUMNS.savedPercent}</span><span class="col-short" aria-hidden="true">{COLUMNS_SHORT.percent}</span></th></tr>
               </thead>
               <tbody>
                 {#each rows as row (row.key)}
                   <tr>
-                    <th scope="row" data-label="Type">{row.label}</th>
-                    <td class="num" data-label="Saved">{formatBytes(row.saved)}{#if row.regressed} <span class="note">(no net savings)</span>{/if}</td>
-                    <td class="num" data-label="Of original">{formatBytes(row.original)}</td>
-                    <td class="num" data-label="Saved %">{moduleBase.warming ? "warming up" : formatPercent(row.percent, row.saved)}</td>
+                    <th scope="row">{row.label}</th>
+                    <td class="num">{formatBytes(row.saved)}{#if row.regressed} <span class="note">(no net savings)</span>{/if}</td>
+                    <td class="num">{formatBytes(row.original)}</td>
+                    <td class="num">{#if moduleBase.warming}<span class="so-far">{soFarText(formatPercent(row.percent, row.saved))}</span>{:else}{formatPercent(row.percent, row.saved)}{/if}</td>
                   </tr>
                 {/each}
               </tbody>
@@ -595,17 +724,31 @@
             <!-- Nothing counted yet: what to do next, in order. -->
             <EmptyState
               testid="overview-empty"
-              title="The module is running and ready."
-              detail="Nothing has been optimized yet. Once this web server serves pages, this overview shows what the module and the optimizer are doing."
+              title="The module is running. Nothing has been optimized yet."
+              detail="Once this web server serves pages, this overview shows what the module and the optimizer are doing."
             />
+            <ul class="setup-checklist" data-testid="overview-setup">
+              {#each setup as check (check.id)}
+                <li data-testid="setup-{check.id}" data-state={check.state}>
+                  <span class="setup-mark setup-mark-{check.state}" aria-hidden="true">{SETUP_MARK[check.state].glyph}</span>
+                  <span class="visually-hidden">{SETUP_MARK[check.state].word}:</span>
+                  <span class="setup-label">{check.label}</span>
+                  <span class="setup-detail">{check.detail}</span>
+                  {#if check.id === "optimizer" && check.state === "optional"}
+                    <a href={OPTIMIZER_SETUP_DOC} target="_blank" rel="noopener noreferrer">Set up the optimizer</a>
+                  {/if}
+                </li>
+              {/each}
+            </ul>
             <h3 class="minor-title steps-title">Next steps</h3>
             <ol class="next-steps" data-testid="overview-next-steps">
               <li>Load a page of this site in a browser, twice: the first request starts the optimization.</li>
               <li>
                 Check the response header. The module adds its own header to the pages it handles:
-                <code class="command" data-testid="overview-header-check">{RESPONSE_HEADER_CHECK}</code>
+                <code class="command" data-testid="overview-header-check">{headerCheck}</code>
+                <CopyButton text={headerCheck} testid="overview-header-copy" />
               </li>
-              <li>Come back here: the figures appear with the first optimized response.</li>
+              <li>Return to this page. Figures appear with the first optimized response.</li>
             </ol>
           {:else}
             <!-- The optimizer has served; the module's own counters started over. -->
@@ -624,23 +767,29 @@
 
       {#if agentTraffic}
         <section class="card reads-across-container" data-testid="agent-traffic-card" aria-labelledby="agent-traffic-heading">
-          <h2 class="card-title" id="agent-traffic-heading">Agent traffic <ScopeChip label={moduleScopeLabel} shown={moduleChip} /></h2>
-          <table class="data-inline breakdown reads-across card-table" data-testid="agent-traffic">
+          <h2 class="card-title" id="agent-traffic-heading">AI agent traffic <ScopeChip label={moduleScopeLabel} shown={moduleChip} /></h2>
+          <table class="data-inline breakdown reads-across phone-grid" data-testid="agent-traffic">
             <caption>{formatCount(agentTraffic.total)} HTML {agentTraffic.total === 1 ? "page" : "pages"} {moduleBase.text}, by client</caption>
             <thead>
-              <tr><th scope="col">Client</th><th scope="col">Pages</th><th scope="col">Share</th></tr>
+              <tr><th scope="col">Client</th><th scope="col" class="num">Pages</th><th scope="col" class="num">Share</th></tr>
             </thead>
             <tbody>
               {#each agentTraffic.rows as row (row.key)}
                 <tr data-testid="agent-traffic-{row.key}">
-                  <th scope="row" data-label="Client">{row.label}</th>
-                  <td class="num" data-label="Pages">{formatCount(row.count)}</td>
-                  <td class="num" data-label="Share">{formatPercent(row.percent, row.count)}</td>
+                  <th scope="row">{row.label}</th>
+                  <td class="num">{formatCount(row.count)}</td>
+                  <td class="num">{formatShare(row.percent)}</td>
                 </tr>
               {/each}
             </tbody>
           </table>
-          <p class="note" data-testid="agent-traffic-note">{AGENT_TRAFFIC_NOTE}</p>
+          {#if agentLookup}
+            <p class="agent-lookup" data-testid="agent-traffic-lookup">{agentLookup}</p>
+          {/if}
+          {#if agentSignatureNote !== null}
+            <p class="note" data-testid="agent-traffic-unsigned">{agentSignatureNote}</p>
+          {/if}
+          <p class="note" data-testid="agent-traffic-note"><CopyText text={AGENT_TRAFFIC_NOTE} /></p>
         </section>
       {/if}
 
@@ -655,51 +804,15 @@
           {#if typeof daemonView?.health?.version === "string" && daemonView.health.version}<span class="version">{daemonView.health.version}</span>{/if}
           <ScopeChip label="whole server" shown={optimizerChip} />
         </h2>
-        {#if !scope.isGlobal}
+        {#if !scope.isGlobal && optimizer}
           <p class="note" data-testid="optimizer-scope-note">
-            Server-wide numbers. The per-host view is on the
+            The optimizer serves all hosts, so its state is the whole server's. Per-host figures are on the
             {#if wholeServerHref}<a href={wholeServerHref}>whole-server console</a>{:else}whole-server console{/if}.
           </p>
         {/if}
-        {#if !tiles}
-          {@render optimizerState("metric-value figure", "note")}
-        {/if}
+        {@render optimizerState("metric-value figure", "note")}
         {#if optimizer && daemonView}
-          {#if serveSavings && !optimizerLeads}
-            <p class="metric-label">{serveLeadLabel}</p>
-            {@render optimizerSavings(false)}
-          {:else if !serveSavings}
-            <p class="note">Counters {@render since(optimizerBase, "since-optimizer")}</p>
-          {/if}
-          {#if serveSavings}
-            <p class="note" data-testid="savings-qualifier">{serveLead?.kind === "optimization" ? LEAD_QUALIFIER : SAVINGS_QUALIFIER}</p>
-          {/if}
-          {#if optimizerLeads}
-            <!-- The module's own count of those serves, with its share. -->
-            {@render servedShare(false)}
-          {/if}
-          {#if scope.isGlobal && serveRows.length > 0}
-            <table class="data-inline breakdown reads-across card-table" data-testid="optimizer-by-type">
-              <caption>Served from the optimizer's cache, by type</caption>
-              <thead>
-                <tr><th scope="col">Type</th><th scope="col">Responses</th><th scope="col">Saved</th><th scope="col">Of original</th><th scope="col">Saved %</th></tr>
-              </thead>
-              <tbody>
-                {#each serveRows as row (row.key)}
-                  <tr>
-                    <th scope="row" data-label="Type">{row.label}</th>
-                    <td class="num" data-label="Responses">{formatCount(row.hits)}</td>
-                    <td class="num" data-label="Saved">{formatSignedBytes(row.saved)}</td>
-                    <td class="num" data-label="Of original">{formatBytes(row.original)}</td>
-                    <td class="num" data-label="Saved %">{optimizerBase.warming ? "warming up" : formatPercent(row.percent, row.saved)}</td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          {/if}
-          {#if serveSavings}
-            <SavingsSplitLine split={serveSavings.split} />
-          {/if}
+          <!-- The optimizer's own figures are on Savings, under how the figures are counted. -->
           {#if daemonView.belowFloor}
             <p class="note" data-testid="optimizer-below-floor">
               This optimizer version is older than {MIN_OPTIMIZER_VERSION}, the oldest this console
@@ -708,7 +821,7 @@
           {/if}
           {#if daemonView.daemonStatsUnsupported}
             <p class="note" data-testid="optimizer-outdated">
-              This optimizer version does not provide statistics, so its savings and the alerts
+              This optimizer version does not provide statistics, so its savings and the findings
               that need them are unavailable. Update the optimizer package.
             </p>
           {/if}
@@ -717,14 +830,14 @@
             <EmptyState
               testid="optimizer-empty"
               title={availability.detail}
-              detail="This page asks again on every refresh."
+              detail="Retrying on every refresh."
             />
           {:else}
             <p class="note">{availability.detail}</p>
             {#if daemonView?.daemon === "not-configured"}
               <p class="more">
                 <a href={OPTIMIZER_SETUP_DOC} target="_blank" rel="noopener noreferrer" data-testid="add-optimizer"
-                  >Add the optimizer</a
+                  >Set up the optimizer</a
                 >
               </p>
             {/if}
@@ -733,14 +846,36 @@
         <p class="more"><a href="#/optimizer">Optimizer status</a></p>
       </section>
     </div>
+
+    <!-- "Why is this URL not optimized?" starts here, on every console, once there is traffic. -->
+    {#if !idle}
+      <InspectUrlForm />
+    {/if}
   {/if}
 </div>
 
 <style>
 
-  /* The verdict is one sentence at the reading size; its first word is the state. */
+  /* The verdict is one sentence at the reading size; its first word is the
+     state. The row spans the strip, so the findings count sits at the strip's
+     right edge, on one line; the sentence keeps the reading measure. On a
+     narrow screen the count moves under the sentence whole. */
   .verdict {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: var(--ps-space-md);
+  }
+
+  .verdict-text {
+    flex: 1 1 20rem;
+    min-width: 0;
     margin: 0;
+  }
+
+  .verdict-findings {
+    margin-left: auto;
+    white-space: nowrap;
   }
 
   .verdict-word {
@@ -795,11 +930,23 @@
   .cards {
     display: grid;
     /* The cards share the full width in equal columns; more cards, more
-       columns. A card is never narrower than its by-type table needs
-       (five columns of figures, also in a wide system font). */
+       columns, and a last card is never left alone on a row of its own
+       width. A card is never narrower than the table by type needs (five
+       columns of figures, also in a wide system font). */
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 30rem), 1fr));
     gap: var(--ps-space-md);
     /* The two cards are of a size: they share one height. */
+  }
+
+  /* A tile's links side by side at its foot. */
+  .tile-links {
+    display: flex;
+    gap: var(--ps-space-md);
+    margin-top: auto;
+  }
+
+  .holding-back {
+    margin-top: 0;
   }
 
   .version {
@@ -825,6 +972,62 @@
     margin-top: var(--ps-space-xs);
   }
 
+  /* The first-run checklist: a mark, the check, and its detail in the secondary colour. */
+  .setup-checklist {
+    list-style: none;
+    margin: var(--ps-space-sm) 0 var(--ps-space-md);
+    padding: 0;
+  }
+
+  .setup-checklist li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: var(--ps-space-sm);
+  }
+
+  .setup-checklist li + li {
+    margin-top: var(--ps-space-xs);
+  }
+
+  .setup-mark {
+    display: inline-block;
+    width: 1.25em;
+    text-align: center;
+    font-weight: 600;
+  }
+
+  .setup-mark-done {
+    color: var(--ps-success-text);
+  }
+
+  .setup-mark-warn {
+    color: var(--ps-warning-text);
+  }
+
+  .setup-mark-todo,
+  .setup-mark-unknown,
+  .setup-mark-optional {
+    color: var(--ps-text-secondary);
+  }
+
+  .setup-label {
+    font-weight: 600;
+  }
+
+  .setup-detail {
+    color: var(--ps-text-secondary);
+  }
+
+  .agent-lookup {
+    margin: var(--ps-space-sm) 0 0;
+  }
+
+  /* A percentage from a young clock: shown, greyed, with "so far". */
+  .so-far {
+    color: var(--ps-text-secondary);
+  }
+
   /* A command to copy: on its own line, wrapping instead of scrolling. */
   .command {
     display: block;
@@ -838,4 +1041,15 @@
     overflow-wrap: anywhere;
   }
 
+  .unknown-address {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--ps-space-md);
+    margin-bottom: var(--ps-space-md);
+  }
+
+  .unknown-address p {
+    margin: 0;
+  }
 </style>

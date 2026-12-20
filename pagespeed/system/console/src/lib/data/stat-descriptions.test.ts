@@ -100,6 +100,26 @@ describe("the description table", () => {
   });
 });
 
+describe("what the cache counters say the module does", () => {
+  it("cache_deletes: a purge deletes nothing, so it normally stays at zero", () => {
+    const text = describeStat("cache_deletes");
+    expect(text).not.toMatch(/purge activity/i);
+    expect(text).toContain("A purge does not delete entries, so this normally stays at zero.");
+  });
+
+  it("cache_flush_timestamp_ms: only the cache.flush file sets it, never a purge from the console", () => {
+    expect(describeStat("cache_flush_timestamp_ms")).toContain(
+      "Set only when the cache is cleared by touching the cache.flush file; purges from this console do not change it.",
+    );
+  });
+
+  it("daemon_html_refused_budget: one budget per web server process, shared by its sites", () => {
+    const text = describeStat("daemon_html_refused_budget");
+    expect(text).toContain("one per web server process and shared by its sites");
+    expect(text).not.toMatch(/whole web server process/i);
+  });
+});
+
 describe("coverage of the counters a running server emits", () => {
   // test-fixtures/stat-names.fixture.json is captured from a running server.
   // Regenerate it with scripts/refresh-stat-fixture.sh when counters are added

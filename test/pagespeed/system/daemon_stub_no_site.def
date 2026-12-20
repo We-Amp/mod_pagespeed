@@ -25,7 +25,7 @@
 ; turns those tests red with the symbol's name in the message -- see
 ; daemon_adapter_test's loader cases.
 ; This flavour deliberately OMITS the three _site cache entry points while
-; reporting 1.12, so the loader must refuse it.
+; reporting the floor, so the loader must refuse it.
 EXPORTS
   ps_age_adjusted_insert_time
   ps_build_cache_control
@@ -33,6 +33,9 @@ EXPORTS
   ps_cache_config_init
   ps_cache_config_init_sized
   ps_cache_open
+  ps_cache_remove_site
+  ps_cache_write_site_purge_epoch
+  ps_cache_read_site_purge_epoch
   ps_classify
   ps_classify_content_type
   ps_evaluate_freshness

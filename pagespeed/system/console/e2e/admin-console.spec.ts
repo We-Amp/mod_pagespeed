@@ -6,11 +6,16 @@ import { LIVE_BASE } from "./support/live";
 
 const BASE = LIVE_BASE;
 
+/** The page heading is shown and nothing is still loading: the first answers have rendered. */
+async function settled(page) {
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
+  await expect(page.locator("main .loading")).toHaveCount(0, { timeout: 15000 });
+}
+
 // Helper: navigate to a hash route and wait for content to load.
 async function navigateTo(page, hash: string) {
   await page.goto(`${BASE}${hash}`);
-  // Wait for the "Loading..." text to disappear (or never appear).
-  await expect(page.locator("main")).toBeVisible();
+  await settled(page);
 }
 
 // ---------------------------------------------------------------------------
@@ -25,12 +30,22 @@ test.describe("App shell", () => {
     await expect(page.getByTestId("console-scope")).not.toContainText("Whole server");
   });
 
-  test("sidebar has all 11 nav items", async ({ page }) => {
+  test("sidebar has all 12 nav items", async ({ page }) => {
     await page.goto(BASE);
     const items = page.locator(".nav-item");
-    await expect(items).toHaveCount(11);
-    const labels = await items.allTextContents();
-    expect(labels).toEqual(["Overview", "Savings", "Logs", "Statistics", "Histograms", "Caches", "Configuration", "Rule packs", "Status", "Support", "About"]);
+    await expect(items).toHaveCount(12);
+    // The link's own text: Overview's findings count, which can arrive at
+    // any poll, is a child element and not part of the label.
+    const labels = await items.evaluateAll((els) =>
+      els.map((el) =>
+        Array.from(el.childNodes)
+          .filter((n) => n.nodeType === Node.TEXT_NODE)
+          .map((n) => n.textContent ?? "")
+          .join("")
+          .trim(),
+      ),
+    );
+    expect(labels).toEqual(["Overview", "Savings", "Graphs", "Cache", "Logs", "Statistics", "Histograms", "Configuration", "Rule packs", "Status", "Help and diagnostics", "About"]);
   });
 
   test("clicking nav items changes the hash", async ({ page }) => {
@@ -52,7 +67,7 @@ test.describe("App shell", () => {
     const errors: string[] = [];
     page.on("pageerror", (err) => errors.push(err.message));
     await page.goto(BASE);
-    await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
+    await settled(page);
     expect(errors).toEqual([]);
   });
 });
@@ -76,7 +91,7 @@ test.describe("Statistics page", () => {
     const rows = page.locator("main tbody tr");
     await expect(rows.first()).toBeVisible({ timeout: 10000 });
     const before = await rows.count();
-    await page.getByRole("searchbox", { name: "Search statistics" }).fill("cache_hits");
+    await page.getByRole("searchbox", { name: "Search counters" }).fill("cache_hits");
     await expect(async () => {
       const after = await rows.count();
       expect(after).toBeGreaterThan(0);
@@ -145,41 +160,34 @@ test.describe("Histograms page", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Caches page
+// Cache page
 // ---------------------------------------------------------------------------
-test.describe("Caches page", () => {
+test.describe("Cache page", () => {
   test("shows the cache views", async ({ page }) => {
     await navigateTo(page, "#/caches");
     const tabs = page.getByRole("tablist", { name: "Cache views" }).getByRole("tab");
     await expect(tabs.first()).toBeVisible({ timeout: 10000 });
-    // The purge views appear only where purging is enabled.
-    const names = await tabs.allTextContents();
-    expect(names.slice(0, 2)).toEqual(["Cache structure", "Cache lookup"]);
-    expect([2, 4]).toContain(names.length);
+    await expect(tabs).toHaveText(["Summary", "Purge", "Storage"]);
   });
 
-  test("Cache Structure tab shows cache info", async ({ page }) => {
-    await navigateTo(page, "#/caches");
-    await expect(page.getByRole("heading", { name: "HTTP cache" })).toBeVisible({ timeout: 10000 });
+  test("Storage shows cache info", async ({ page }) => {
+    await navigateTo(page, "#/caches?view=storage");
+    await expect(page.getByTestId("cache-storage")).toBeVisible({ timeout: 10000 });
   });
 
-  test("Cache Lookup tab has URL input", async ({ page }) => {
-    await navigateTo(page, "#/caches");
-    await page.getByRole("tab", { name: "Cache lookup" }).click();
-    await expect(page.locator("#lookup-url")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Lookup", exact: true })).toBeVisible();
-  });
-
-  test("Purge tab has URL input and Purge All button", async ({ page }) => {
-    await navigateTo(page, "#/caches");
-    const purge = page.getByRole("tab", { name: "Purge", exact: true });
-    await expect(page.getByRole("tab", { name: "Cache structure" })).toBeVisible({ timeout: 10000 });
-    // Purging is off by default: the page then says how to turn it on and
-    // offers no purge view.
-    test.skip((await purge.count()) === 0, "purging is not enabled on this server");
-    await purge.click();
+  test("Purge has URL input, or says how to turn purging on", async ({ page }) => {
+    await navigateTo(page, "#/caches?view=purge");
+    // The form is drawn only once the page knows whether purging is on: read the settled badge first.
+    const badge = page.getByTestId("purge-state");
+    await expect(badge).toHaveText(/^Purging (on|off)$/, { timeout: 10000 });
+    await expect(page.getByTestId("purge-reach")).toBeVisible({ timeout: 10000 });
+    // Purging is off by default: the page then says how to turn it on.
+    if ((await badge.textContent())?.trim() !== "Purging on") {
+      await expect(page.getByTestId("purge-disabled-note")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Purge URL" })).toHaveCount(0);
+      return;
+    }
     await expect(page.getByRole("button", { name: "Purge URL" })).toBeVisible();
-    await expect(page.getByRole("button", { name: /^Purge All/ })).toBeVisible();
   });
 });
 
@@ -269,16 +277,17 @@ test("no JavaScript errors navigating through all pages", async ({ page }) => {
 
   const hashes = [
     "#/overview",
-    "#/statistics",
-    "#/configuration",
-    "#/histograms",
-    "#/caches",
-    "#/console",
-    "#/messages",
+    "#/savings",
     "#/graphs",
-    "#/daemon/status",
-    "#/daemon/cache",
-    "#/daemon/back-pressure",
+    "#/urls",
+    "#/caches",
+    "#/html-cache",
+    "#/logs",
+    "#/statistics",
+    "#/histograms",
+    "#/configuration",
+    "#/rule-packs",
+    "#/optimizer",
     "#/support",
     "#/about",
   ];
@@ -286,7 +295,7 @@ test("no JavaScript errors navigating through all pages", async ({ page }) => {
   await page.goto(BASE);
   for (const hash of hashes) {
     await page.goto(`${BASE}${hash}`);
-    await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
+    await settled(page);
   }
 
   if (errors.length > 0) {

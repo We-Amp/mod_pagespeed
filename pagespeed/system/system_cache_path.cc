@@ -320,6 +320,38 @@ void SystemCachePath::RemovePurgeObserver(DaemonHtmlPurgeObserver* observer) {
       purge_observers_.end());
 }
 
+namespace {
+
+// `host` without a trailing ":port" ("[v6]:port" keeps its brackets).
+StringPiece HostWithoutPort(StringPiece host) {
+  if (!host.empty() && host[0] == '[') {
+    const size_t close = host.find(']');
+    return close == StringPiece::npos ? host : host.substr(0, close + 1);
+  }
+  const size_t colon = host.rfind(':');
+  if (colon != StringPiece::npos && host.find(':') == colon) {
+    return host.substr(0, colon);
+  }
+  return host;
+}
+
+}  // namespace
+
+bool SystemCachePath::HasServerContextNamed(StringPiece host) const {
+  const StringPiece wanted = HostWithoutPort(host);
+  if (wanted.empty()) {
+    return false;
+  }
+  ScopedMutex lock(mutex_.get());
+  for (const SystemServerContext* server_context : server_context_set_) {
+    if (StringCaseEqual(HostWithoutPort(server_context->display_host()),
+                        wanted)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 std::vector<DaemonHtmlPurgeObserver*> SystemCachePath::purge_observers() const {
   ScopedMutex lock(mutex_.get());
   return purge_observers_;

@@ -2,14 +2,14 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 /**
- * Delivered savings: the sizes of optimized images, stylesheets and scripts,
+ * What visitors received: the sizes of optimized images, stylesheets and scripts,
  * counted each time one is sent, from the cache as well. Two families of
  * module variables, shown side by side and never added together:
  *
  * - "module": responses this server optimized itself
  *   (`image_served_*_bytes`, `css_served_*_bytes`, `javascript_served_*_bytes`),
  *   in sizes before compression;
- * - "optimizer-cache": responses answered from the optimizer cache
+ * - "optimizer-cache": responses answered from the optimizer's cache
  *   (`ipro_daemon_served_{image,css,js}_*_bytes`), which are sizes after
  *   compression where a stored compressed copy was sent.
  *
@@ -21,7 +21,8 @@
  */
 
 import { num } from "$lib/alerts";
-import { formatBytes, formatHistorySpan, formatPercent } from "./format";
+import { DEFINITIONS, TERMS } from "$lib/data/terms";
+import { formatBytes, formatHistorySpan, formatShare } from "./format";
 import type { GraphsView } from "./graphs-view";
 
 export type DeliveredFamilyKey = "module" | "optimizer-cache";
@@ -38,13 +39,16 @@ interface TypeDef {
 export interface DeliveredFamilyDef {
   key: DeliveredFamilyKey;
   label: string;
+  /** What the figure counts, shown under its name. */
+  definition: string;
   types: readonly TypeDef[];
 }
 
 export const DELIVERED_FAMILIES: readonly DeliveredFamilyDef[] = [
   {
     key: "module",
-    label: "Optimized by this server",
+    label: TERMS.savedByModule,
+    definition: DEFINITIONS.savedByModule,
     types: [
       { key: "css", label: "CSS", noun: "stylesheets", original: "css_served_original_bytes", optimized: "css_served_optimized_bytes" },
       {
@@ -59,7 +63,8 @@ export const DELIVERED_FAMILIES: readonly DeliveredFamilyDef[] = [
   },
   {
     key: "optimizer-cache",
-    label: "Answered from the optimizer cache",
+    label: TERMS.savedByOptimizerCache,
+    definition: DEFINITIONS.savedByOptimizerCache,
     types: [
       {
         key: "css",
@@ -119,6 +124,7 @@ export interface DeliveredRow extends DeliveredFigure {
 export interface DeliveredFamily {
   key: DeliveredFamilyKey;
   label: string;
+  definition: string;
   /** False when the module reports none of the family's variables (an older module). */
   reported: boolean;
   rows: DeliveredRow[];
@@ -128,7 +134,8 @@ export interface DeliveredFamily {
   anyLarger: boolean;
 }
 
-function figure(original: number, sent: number): DeliveredFigure {
+/** One pair of sizes as a figure: see DeliveredFigure. */
+export function figure(original: number, sent: number): DeliveredFigure {
   const counted = original > 0 || sent > 0;
   const saved = original - sent;
   const share = original > 0 ? (Math.abs(saved) / original) * 100 : null;
@@ -159,6 +166,7 @@ function familyOf(def: DeliveredFamilyDef, vars: unknown): DeliveredFamily {
   return {
     key: def.key,
     label: def.label,
+    definition: def.definition,
     reported: def.types.some((t) => num(vars, t.original) !== undefined || num(vars, t.optimized) !== undefined),
     rows,
     total: figure(
@@ -169,7 +177,7 @@ function familyOf(def: DeliveredFamilyDef, vars: unknown): DeliveredFamily {
   };
 }
 
-/** The two families, in page order: this server's own, then the optimizer cache's. */
+/** The two families, in page order: this server's own, then the family of the optimizer's cache. */
 export function deliveredFamilies(vars: unknown): DeliveredFamily[] {
   return DELIVERED_FAMILIES.map((def) => familyOf(def, vars));
 }
@@ -180,18 +188,27 @@ export function deliveredFamily(vars: unknown, key: DeliveredFamilyKey): Deliver
 }
 
 /**
- * How much smaller, in words: "82% smaller", "<1% smaller", "4% larger",
+ * How much smaller, in words: "82% smaller", "under 1% smaller", "4% larger",
  * "same size"; "—" while nothing was sent. Never a bare "0%": a pair that
- * reads 0 / 0 has no percentage, and a real difference under half a percent
- * reads "<1%".
+ * reads 0 / 0 has no percentage, and a real difference under 1% reads
+ * "under 1%".
  */
 export function smallerText(f: DeliveredFigure): string {
   if (!f.counted || f.direction === null || f.percent === null) return "—";
   if (f.direction === "same") return "same size";
   if (f.percentOver) return `more than 100% ${f.direction}`;
-  // Bytes were sent, so it was not 100% smaller, whatever the rounding says.
-  if (f.direction === "smaller" && f.sent > 0 && f.percent >= 99.5) return "more than 99% smaller";
-  return `${formatPercent(f.percent, Math.abs(f.saved))} ${f.direction}`;
+  // A share in the console's one form (formatShare): bytes were sent, so
+  // it is never "100% smaller", and a real difference is never "0%".
+  return `${formatShare(f.percent)} ${f.direction}`;
+}
+
+/**
+ * The "Smaller by" cell of a delivered row: the share alone when the copy
+ * was smaller ("96%"), else the direction in words ("5% larger", "same size").
+ */
+export function smallerByText(f: DeliveredFigure): string {
+  if (f.counted && f.direction === "smaller" && !f.percentOver) return formatShare(f.percent);
+  return smallerText(f);
 }
 
 /** "1.2 MB → 310 KB": the originals and what was sent for them. */

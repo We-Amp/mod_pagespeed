@@ -183,6 +183,25 @@ class CycloneCache : public CacheInterface {
   // "Label: value" lines.  No-op when the cache is unavailable.
   void PrintStats(GoogleString* out) const;
 
+  // The cache file's sizes and write-buffer wrap count, as values.
+  struct FileStats {
+    // The size the cache was configured with (Config::cache_size_bytes).
+    int64 configured_size_bytes = 0;
+    // The size the cache file reports, PrintStats' "Current size bytes":
+    // how far each write buffer has advanced since its last wrap, summed
+    // over the file.  It falls back when a buffer wraps, so it is not the
+    // space held by live entries.
+    int64 reported_size_bytes = 0;
+    // PrintStats' "Write buffer wraps": the wraps recorded in the cache
+    // file by every process that writes it.  The count is kept in the file,
+    // so it carries across a server restart that reopens the file.
+    int64 write_buffer_wraps = 0;
+  };
+
+  // Fills *out and returns true; returns false, leaving *out alone, when the
+  // cache is unavailable.
+  bool GetFileStats(FileStats* out) const;
+
   // Returns the configuration used to create this cache.
   const Config& config() const { return config_; }
 

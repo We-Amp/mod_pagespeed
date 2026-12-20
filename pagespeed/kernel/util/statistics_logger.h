@@ -54,7 +54,9 @@ class StatisticsLogger {
   // Writes filtered variable data in JSON format to the given writer.
   // Variable data is a time series collected from with data points from
   // start_time to end_time. Granularity is the minimum time difference
-  // between each successive data point.
+  // between each successive data point.  This is the admin console's read of
+  // the history: on a StdioFileSystem it reads the log through an untimed
+  // handle, so a large log does not log a slow-operation warning.
   void DumpJSON(bool dump_for_graphs, const StringSet& var_titles,
                 int64 start_time, int64 end_time, int64 granularity_ms,
                 Writer* writer, MessageHandler* message_handler) const;

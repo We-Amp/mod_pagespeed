@@ -7,11 +7,11 @@ import { displayHost, knownPerVhostScope, publicByConfiguration, resolveScope, s
 describe("scopeLine", () => {
   it("names the vhost for a per-vhost console", () => {
     expect(scopeLine({ scope: "vhost", host: "site-b.test:81" })).toBe(
-      "Configuration of this virtual host (site-b.test:81)");
+      "Configuration of this host (site-b.test:81)");
   });
-  it("names the aggregate for the global console", () => {
+  it("names the whole server on the whole-server console", () => {
     expect(scopeLine({ scope: "global", host: "" })).toBe(
-      "Server-wide configuration (all virtual hosts)");
+      "Whole-server configuration");
   });
   it("falls back when the backend predates the scope field", () => {
     expect(scopeLine({})).toBe("Configuration");
@@ -19,14 +19,12 @@ describe("scopeLine", () => {
 });
 
 describe("statisticsScopeLine", () => {
-  it("names the aggregate for the global console", () => {
+  it("names the whole server on the whole-server console", () => {
     expect(statisticsScopeLine(true)).toBe(
-      "Aggregate statistics across all virtual hosts (process-wide)");
+      "Whole-server statistics");
   });
   it("names the vhost for a per-vhost console", () => {
-    expect(statisticsScopeLine(false)).toBe(
-      "Statistics of this virtual host. They are separate from other hosts only " +
-      "when per-virtual-host statistics are enabled");
+    expect(statisticsScopeLine(false)).toBe("Statistics of this host");
   });
 });
 
@@ -77,13 +75,17 @@ describe("knownPerVhostScope", () => {
 
 describe("statisticsScopeLine with a host", () => {
   it("names the host of a per-vhost console", () => {
-    expect(statisticsScopeLine(false, "www.example.test")).toBe(
-      "Statistics of this virtual host (www.example.test). They are separate from other hosts only " +
-      "when per-virtual-host statistics are enabled");
+    expect(statisticsScopeLine(false, "www.example.test")).toBe("Statistics of this host (www.example.test)");
+    expect(statisticsScopeLine(false, "www.example.test", true)).toBe("Statistics of this host (www.example.test)");
+  });
+  it("says the figures are the whole server's exactly when per-host statistics are off", () => {
+    expect(statisticsScopeLine(false, "www.example.test", false)).toBe(
+      "Statistics of this host (www.example.test). Per-host statistics are off, so these figures cover the whole server.");
+    expect(statisticsScopeLine(true, "", false)).toBe("Whole-server statistics");
   });
   it("ignores the host on the global console", () => {
     expect(statisticsScopeLine(true, "www.example.test")).toBe(
-      "Aggregate statistics across all virtual hosts (process-wide)");
+      "Whole-server statistics");
   });
 });
 

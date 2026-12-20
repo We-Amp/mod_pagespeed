@@ -1136,6 +1136,74 @@ TEST_F(StatisticsLoggerTrimFaultTest, LogThatKeepsFailingStaysBounded) {
   EXPECT_FALSE(TrimFileExists());
 }
 
+// A clock on which every reading is a second after the one before, so every
+// timed file operation is slow.
+class EverySecondTimer : public Timer {
+ public:
+  int64 NowUs() const override {
+    now_us_ += Timer::kSecondUs;
+    return now_us_;
+  }
+  void SleepUs(int64 us) override { now_us_ += us; }
+
+ private:
+  mutable int64 now_us_ = MockTimer::kApr_5_2010_ms * Timer::kMsUs;
+};
+
+// The admin console's read of the history does not log a slow-operation
+// warning for a log that takes long to read; a read through the server's
+// timed file system still does.
+TEST_F(StatisticsLoggerTest, ConsoleHistoryReadLogsNoSlowReadWarning) {
+  StdioFileSystem file_system;
+  const GoogleString dir = StrCat(GTestTempDir(), "/statistics_logger_slow");
+  ASSERT_TRUE(file_system.RecursivelyMakeDir(dir, &handler_));
+  const GoogleString log_file = StrCat(dir, "/stats.log");
+  file_system.RemoveFile(log_file.c_str(), &handler_);
+
+  // A log of many records, written before the file system is timed.
+  StatisticsLogger logger(kLoggingIntervalMs, 1024 /* max log kb */, log_file,
+                          stats_.AddVariable("timestamp_slow_")->impl(),
+                          &handler_, &stats_, &file_system, &timer_);
+  logger.Init();
+  const int64 start_ms = timer_.NowMs();
+  for (int i = 0; i < 200; ++i) {
+    timer_.AdvanceMs(kLoggingIntervalMs);
+    logger.UpdateAndDumpIfRequired();
+  }
+  int64 size_bytes = 0;
+  ASSERT_TRUE(file_system.Size(log_file, &size_bytes, &handler_));
+  EXPECT_GT(size_bytes, 10000);
+
+  // Every operation through the server's file system now takes a second,
+  // far over the 1 ms threshold.
+  SimpleStats timing_stats(thread_system_.get());
+  StdioFileSystem::InitStats(&timing_stats);
+  EverySecondTimer slow_clock;
+  MockMessageHandler slow_handler(thread_system_->NewMutex());
+  file_system.TrackTiming(1000 /* us */, &slow_clock, &timing_stats,
+                          &slow_handler);
+
+  GoogleString json;
+  StringWriter writer(&json);
+  logger.DumpJSON(true /* dump_for_graphs */, StringSet(), start_ms,
+                  timer_.NowMs(), kLoggingIntervalMs, &writer, &handler_);
+  EXPECT_THAT(json, ::testing::HasSubstr("\"timestamps\""));
+  EXPECT_EQ(0, slow_handler.MessagesOfType(kWarning));
+
+  // The same file read through the timed file system warns.
+  GoogleString contents;
+  ASSERT_TRUE(file_system.ReadFile(log_file.c_str(), &contents, &handler_));
+  EXPECT_LE(1, slow_handler.MessagesOfType(kWarning));
+  GoogleString messages;
+  StringWriter message_writer(&messages);
+  slow_handler.Dump(&message_writer);
+  EXPECT_THAT(messages, ::testing::HasSubstr(
+                            StrCat(" operation on file ", log_file, ": ")));
+  EXPECT_THAT(messages, ::testing::HasSubstr("Slow "));
+
+  file_system.RemoveFile(log_file.c_str(), &handler_);
+}
+
 #ifndef _WIN32
 // On a real file system, a log that has been trimmed has the permissions of a
 // newly created log.

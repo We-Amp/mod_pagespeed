@@ -4,14 +4,14 @@
 import { describe, expect, it } from "vitest";
 import type { HistogramsResponse } from "$lib/api/types";
 import {
-  BIN_EDGES,
-  LATENCY_ROWS,
+  HTML_CACHE_HISTOGRAMS,
   advanceWindow,
   bucketDelta,
   formatLocalMinute,
   formatMicros,
-  latencyBins,
-  latencyRows,
+  formatPercentile,
+  latencyLead,
+  latencyPercentiles,
   latencySamples,
   latencySinceMs,
   latencySinceText,
@@ -19,6 +19,8 @@ import {
   normalizeBuckets,
   percentileFromBuckets,
   sampleCount,
+  shareUnder,
+  speedBands,
   windowSamples,
   type LatencyBucket,
   type LatencySample,
@@ -111,7 +113,7 @@ describe("bucketDelta and the window", () => {
     sinceMs,
     histograms: new Map(Object.entries(buckets)),
   });
-  const served = LATENCY_ROWS[0].histogram;
+  const served = HTML_CACHE_HISTOGRAMS[0];
 
   it("subtracts bucket by bucket, keeping only buckets that grew", () => {
     expect(bucketDelta([unit(5, 3), unit(9, 1)], [unit(5, 3), unit(9, 4), unit(12, 2)])).toEqual([unit(9, 3), unit(12, 2)]);
@@ -138,8 +140,7 @@ describe("bucketDelta and the window", () => {
     const state = advanceWindow(history, reads[3], 300_000);
     expect(state.base?.at).toBe(60_000);
     expect(state.history.map((s) => s.at)).toEqual([60_000, 120_000, 400_000]);
-    const rows = latencyRows(windowSamples(state.base!, reads[3])!);
-    expect(rows[0].count).toBe(2);
+    expect(sampleCount(windowSamples(state.base!, reads[3])!.get(served))).toBe(2);
   });
 
   it("has no base after a single read, and starts over after a restart", () => {
@@ -151,7 +152,73 @@ describe("bucketDelta and the window", () => {
   });
 });
 
-describe("rows, bins and labels", () => {
+/** A two-digit bucket of the module's layout, from its start (at least 100). */
+const two = (start: number, count: number): LatencyBucket => ({ start, limit: start + 10 ** (Math.floor(Math.log10(start)) - 1), count });
+
+/**
+ * Two humps each, as the live server shows them: pages served from the cache
+ * mostly at 5.6 ms with a smaller hump at 1.5 ms; pages looked up and not
+ * served mostly at 2.6 ms (an origin that answers at once) and a second hump
+ * at 150 to 280 ms (an origin that builds the page). The median of the
+ * misses is below the median of the served pages; the share under 100 ms
+ * is not.
+ */
+const SERVED = sample([two(1_500, 200), two(5_600, 700), two(12_000, 80), two(56_000, 19), two(150_000, 1)], 1_500, 155_000);
+const MISS = sample([two(2_600, 700), two(8_000, 50), two(150_000, 200), two(270_000, 45), two(1_200_000, 5)], 2_600, 1_250_000);
+
+describe("the share under a time and the speed bands", () => {
+  it("counts the pages at or below a bucket edge exactly", () => {
+    expect(shareUnder(SERVED, 100_000)).toEqual({ part: 999, whole: 1_000, percent: 99.9 });
+    expect(shareUnder(MISS, 100_000)).toEqual({ part: 750, whole: 1_000, percent: 75 });
+    expect(shareUnder(MISS, 10_000).part).toBe(750);
+    // One population over two histograms (a row's two classes).
+    expect(shareUnder([SERVED, MISS], 100_000)).toEqual({ part: 1_749, whole: 2_000, percent: 87.45 });
+    expect(shareUnder(undefined, 100_000)).toEqual({ part: 0, whole: 0, percent: null });
+  });
+
+  it("does not take the lower median for the quicker answer", () => {
+    const p50 = (s: LatencySample) => percentileFromBuckets(s, 50) as number;
+    expect(p50(MISS)).toBeLessThan(p50(SERVED));
+    expect(shareUnder(MISS, 100_000).percent as number).toBeLessThan(shareUnder(SERVED, 100_000).percent as number);
+  });
+
+  it("splits a row into four bands that add up to its pages", () => {
+    const b = speedBands(MISS);
+    expect(b.counts).toEqual([750, 0, 245, 5]);
+    expect(b.counts.reduce((x, y) => x + y, 0)).toBe(b.n);
+    expect(b.over1s).toBe(5);
+    expect(b.under10.part).toBe(750);
+    expect(b.under100.part).toBe(750);
+    expect(speedBands(SERVED).counts).toEqual([900, 99, 1, 0]);
+    // The open top bucket is over 1 s; a bucket below 500 µs is under 10 ms.
+    expect(speedBands(sample([unit(300, 3), { start: 6_000_000, limit: Infinity, count: 2 }])).counts).toEqual([3, 0, 0, 2]);
+  });
+
+  it("leads with the two shares under 100 ms, each from 100 pages", () => {
+    expect(latencyLead(shareUnder(SERVED, 100_000), shareUnder(MISS, 100_000))).toBe(
+      "Over 99% of pages served from the cache were ready in under 100 ms. Of pages the cache looked up but could not serve, 75% were.",
+    );
+    const few = shareUnder(sample([two(2_600, 99)]), 100_000);
+    expect(latencyLead(shareUnder(SERVED, 100_000), few)).toBe("Over 99% of pages served from the cache were ready in under 100 ms.");
+    expect(latencyLead(few, shareUnder(MISS, 100_000))).toBe("75% of pages the cache looked up but could not serve were ready in under 100 ms.");
+    expect(latencyLead(few, few)).toBeNull();
+  });
+
+  it("shows a percentile only with at least ten pages above it", () => {
+    const shown = (n: number) => latencyPercentiles(sample([two(5_600, n)], 5_600, 5_699)).map((c) => c.value !== null);
+    expect(shown(19)).toEqual([false, false, false]);
+    expect(shown(20)).toEqual([true, false, false]);
+    expect(shown(100)).toEqual([true, true, false]);
+    expect(shown(1_000)).toEqual([true, true, true]);
+    expect(latencyPercentiles(undefined).map((c) => c.cell.kind)).toEqual(["none", "none", "none"]);
+    const miss = latencyPercentiles(MISS);
+    expect(miss.map((c) => c.p)).toEqual([50, 90, 99]);
+    expect(miss[1].value as number).toBeGreaterThanOrEqual(150_000);
+    expect(miss[1].value as number).toBeLessThan(160_000);
+  });
+});
+
+describe("reads and labels", () => {
   const response: HistogramsResponse = {
     histograms: [
       {
@@ -171,42 +238,19 @@ describe("rows, bins and labels", () => {
     ],
   };
 
-  it("gives every row, with no samples where the module served no histogram", () => {
-    const rows = latencyRows(latencySamples(response));
-    expect(rows.map((r) => r.key)).toEqual(LATENCY_ROWS.map((r) => r.key));
-    expect(rows[0].count).toBe(6);
-    expect(rows[0].cells.map((c) => c.kind)).toEqual(["value", "value", "value"]);
-    for (const r of rows.slice(1)) {
-      expect(r.count).toBe(0);
-      expect(r.cells).toEqual([]);
-      expect(r.bins).toEqual([]);
-    }
+  it("reads the page's eleven histograms by name, outcomes first", () => {
+    expect(HTML_CACHE_HISTOGRAMS).toHaveLength(11);
+    expect(HTML_CACHE_HISTOGRAMS[0]).toBe("daemon_html_latency_served_agent_us");
+    expect(new Set(HTML_CACHE_HISTOGRAMS).size).toBe(11);
+    const samples = latencySamples(response);
+    expect([...samples.keys()]).toEqual(["daemon_html_latency_served_agent_us"]);
+    expect(sampleCount(samples.get("daemon_html_latency_served_agent_us"))).toBe(6);
   });
 
   it("only reads the latency histograms into a snapshot", () => {
     const s = latencySnapshot(response, 5, 1);
     expect([...s.histograms.keys()]).toEqual(["daemon_html_latency_served_agent_us"]);
     expect(sampleCount({ buckets: s.histograms.get("daemon_html_latency_served_agent_us")!, min: null, max: null })).toBe(6);
-  });
-
-  it("regroups buckets into 1-2-5 bins between the first and last with samples", () => {
-    expect(BIN_EDGES[0]).toBe(10);
-    expect(BIN_EDGES[BIN_EDGES.length - 1]).toBe(10_000_000);
-    const bins = latencyBins([unit(3, 2), unit(55, 4), { start: 1200, limit: 1300, count: 8 }]);
-    expect(bins[0]).toEqual({ label: "under 10 µs", count: 2, width: 25 });
-    expect(bins.map((b) => b.label)).toEqual([
-      "under 10 µs",
-      "10 µs–20 µs",
-      "20 µs–50 µs",
-      "50 µs–100 µs",
-      "100 µs–200 µs",
-      "200 µs–500 µs",
-      "500 µs–1 ms",
-      "1 ms–2 ms",
-    ]);
-    expect(bins[bins.length - 1]).toEqual({ label: "1 ms–2 ms", count: 8, width: 100 });
-    expect(latencyBins([{ start: 10_000_000, limit: Infinity, count: 1 }])).toEqual([{ label: "10 s or more", count: 1, width: 100 }]);
-    expect(latencyBins([])).toEqual([]);
   });
 
   it("formats microseconds in the unit that reads best", () => {
@@ -216,6 +260,15 @@ describe("rows, bins and labels", () => {
     expect(formatMicros(999_800)).toBe("1.00 s");
     expect(formatMicros(2_500_000)).toBe("2.50 s");
     expect(formatMicros(Number.NaN)).toBe("—");
+  });
+
+  it("prints a percentile to the two digits its bucket holds", () => {
+    expect(formatPercentile(5_650)).toBe("5.7 ms");
+    expect(formatPercentile(5_600)).toBe("5.6 ms");
+    expect(formatPercentile(157_000)).toBe("160 ms");
+    expect(formatPercentile(2_740)).toBe("2.7 ms");
+    expect(formatPercentile(850)).toBe("850 µs");
+    expect(formatPercentile(996)).toBe("1.0 ms");
   });
 });
 

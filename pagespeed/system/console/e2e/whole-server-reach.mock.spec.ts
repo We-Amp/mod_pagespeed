@@ -30,17 +30,21 @@ test("a closed whole-server console: no link to it on Overview, Savings, Logs or
   await expect(page.getByTestId("optimizer-scope-note")).toContainText("whole-server console");
   await expect(page.getByTestId("optimizer-scope-note").locator("a")).toHaveCount(0);
 
+  // The scope chip names the host and leads nowhere.
+  await expect(page.getByTestId("console-scope")).toContainText("Scope:");
+  await expect(page.locator("a[data-testid=console-scope]")).toHaveCount(0);
+
   await page.evaluate(() => (window.location.hash = "#/savings"));
   await expect(page.getByTestId("optimizer-scope-note")).toContainText("whole-server console");
   await expect(page.getByTestId("optimizer-scope-note").locator("a")).toHaveCount(0);
 
   await page.evaluate(() => (window.location.hash = "#/logs?level=error"));
   await expect(page.getByTestId("logs-per-vhost")).toBeVisible();
-  await expect(page.getByRole("link", { name: "whole-server console" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "whole-server console", exact: true })).toHaveCount(0);
 
   await page.evaluate(() => (window.location.hash = "#/urls/detail?url=%2Fa.css&host=www.example.test&scheme=https"));
   await expect(page.getByTestId("url-detail-per-vhost")).toBeVisible();
-  await expect(page.getByRole("link", { name: "whole-server console" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "whole-server console", exact: true })).toHaveCount(0);
 
   // One HEAD for the whole tab, across every page.
   expect(closed.probes()).toBe(1);
@@ -54,7 +58,35 @@ test("an open (or unknown) whole-server console keeps the link", async ({ page }
   await expect(page.getByTestId("optimizer-scope-note").locator("a")).toHaveAttribute("href", /pagespeed_global_admin\/#\/savings$/);
 });
 
-test("Caches marks the Cyclone rows its Scope line says are per process", async ({ page }) => {
+test("a per-host console's scope chip opens the whole-server console", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", F.allReplies());
+  await openConsole(page, "pagespeed_admin", "#/overview");
+  await ready(page);
+  // Its name says where it leads, not only its title (a hover): the visible host, then the destination.
+  const chip = page.getByRole("link", { name: /^Scope: \S+ — open the whole-server console$/ });
+  await expect(chip).toHaveAttribute("href", /\/pagespeed_global_admin\/$/);
+  await expect(chip).toHaveAttribute("title", /\nOpen the whole-server console$/);
+  await expect(chip).toHaveCSS("text-decoration-line", "underline");
+  // A target at least 24 px tall.
+  expect((await chip.boundingBox())!.height).toBeGreaterThanOrEqual(24);
+  // On a narrow phone the chip gives way to the head of the drawer, which leads to the same place.
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.getByRole("button", { name: "Toggle menu" }).click();
+  const drawerChip = page.locator("a.drawer-chip");
+  await expect(drawerChip).toHaveAttribute("href", /\/pagespeed_global_admin\/$/);
+  await expect(page.getByRole("link", { name: /^\S+ — open the whole-server console$/ })).toHaveAttribute("href", /\/pagespeed_global_admin\/$/);
+  expect((await drawerChip.boundingBox())!.height).toBeGreaterThanOrEqual(24);
+});
+
+test("the whole-server console's scope chip is not a link", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", { ...F.allReplies(), config: F.CONFIG_GLOBAL, stats_json: F.STATS_GLOBAL });
+  await openConsole(page, "pagespeed_global_admin", "#/overview");
+  await ready(page);
+  await expect(page.getByTestId("console-scope")).toHaveText("Scope: Whole server");
+  await expect(page.locator("a[data-testid=console-scope]")).toHaveCount(0);
+});
+
+test("Cache, Storage marks the Cyclone rows its Scope line says are per process", async ({ page }) => {
   const backend = [
     "Cyclone cache '/cache/cyclone.dat' statistics:",
     "Scope: hit, read and eviction counts are for this server process since it started; entries, size and write buffer wraps are for the whole cache file",
@@ -68,7 +100,9 @@ test("Caches marks the Cyclone rows its Scope line says are per process", async 
     ...F.allReplies(),
     cache: { status: 200, body: { ...(F.CACHE_STRUCTURE.body as Record<string, unknown>), backend_stats: backend } },
   });
-  await openConsole(page, "pagespeed_admin", "#/caches");
+  await openConsole(page, "pagespeed_admin", "#/caches?view=storage");
+  // The raw counters are folded away under Storage; open them.
+  await page.getByTestId("cache-raw-counters").locator("summary").click();
   const grid = page.locator(".stats-grid");
   await expect(grid).toContainText("Reads served (RAM + disk) (this process)");
   await expect(grid).toContainText("RAM cache hits (this process)");

@@ -41,6 +41,7 @@
 #include "net/instaweb/rewriter/public/server_context.h"
 #include "pagespeed/kernel/base/json.h"
 #include "pagespeed/kernel/base/null_mutex.h"
+#include "pagespeed/kernel/base/null_shared_mem.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/string_writer.h"
@@ -62,6 +63,7 @@
 #include "pagespeed/system/daemon_reader.h"
 #include "pagespeed/system/rule_pack_decision_log.h"
 #include "pagespeed/system/rule_pack_store.h"
+#include "pagespeed/system/system_caches.h"
 #include "pagespeed/system/system_rewrite_options.h"
 #include "pagespeed/system/system_server_context.h"
 #include "test/net/instaweb/rewriter/custom_rewrite_test_base.h"
@@ -1099,7 +1101,8 @@ class AdminSiteExpensiveReadsTest : public AdminSiteTest {
     StringAsyncFetch fetch(rewrite_driver()->request_context(), &answer.body);
     admin_site_->PrintConfig(AdminSite::kPageSpeedAdmin, &fetch,
                              *(rewrite_driver()->options()),
-                             *(rewrite_driver()->options()), true, "host");
+                             *(rewrite_driver()->options()), true, "host",
+                             false /* per_host_statistics */);
     answer.status = fetch.response_headers()->status_code();
     return answer;
   }
@@ -1586,6 +1589,20 @@ TEST_F(AdminExposureWarningTest, WarningMentionsHandlerAndIp) {
   EXPECT_THAT(dump, ::testing::HasSubstr("pagespeed_admin"));
   EXPECT_THAT(dump, ::testing::HasSubstr("10.20.30.40"));
   EXPECT_THAT(dump, ::testing::HasSubstr("loopback"));
+}
+
+// The warning links the documentation page's section on web-server access
+// rules at its current address.
+TEST_F(AdminExposureWarningTest, WarningLinksTheAccessRulesSection) {
+  WarnIfNonLoopbackAdminAccess("10.20.30.40", AdminHandlerFamily::kAdmin,
+                               "pagespeed_admin", handler_.get());
+  GoogleString dump;
+  StringWriter writer(&dump);
+  handler_->Dump(&writer);
+  EXPECT_THAT(dump,
+              ::testing::HasSubstr("See https://modpagespeed.com/docs/"
+                                   "admin-console/#url-path-acls-are-brittle"));
+  EXPECT_THAT(dump, ::testing::Not(::testing::HasSubstr("/1.1/docs/")));
 }
 
 TEST_F(AdminExposureWarningTest, ConsolePublicOffStillWarns) {
@@ -3222,11 +3239,12 @@ TEST_F(AdminSiteDaemonTest, AlternatesIsWholeServerConsoleOnly) {
   EXPECT_EQ(0, fake_reader_->call_count_);
 }
 
-TEST_F(AdminSiteDaemonTest, AlternatesUpstream404BecomesNotInIndex) {
+TEST_F(AdminSiteDaemonTest, AlternatesUpstream404BecomesNoRecordReturned) {
   // "No alternates found for URL" is the per-URL answer (every supported
-  // optimizer serves the route).  The module answers with its OWN reason
-  // code and drops the daemon's body: the console never decides a state
-  // from text an untrusted socket peer controls.
+  // optimizer serves the route): the optimizer returned no record.  The
+  // module answers with its OWN reason code, which does not claim the URL
+  // was never stored, and drops the daemon's body: the console never
+  // decides a state from text an untrusted socket peer controls.
   fake_reader_->hold_path_ =
       "/v1/cache/alternates?url=%2fnone.png"
       "&hostname=www.example.test&scheme=https";
@@ -3243,13 +3261,44 @@ TEST_F(AdminSiteDaemonTest, AlternatesUpstream404BecomesNotInIndex) {
       404, "{\"error\":\"No alternates found for URL Unknown\"}");
   ASSERT_TRUE(fetch->done());
   EXPECT_EQ(HttpStatus::kNotFound, fetch->response_headers()->status_code());
-  EXPECT_EQ("{\"error\":\"not_in_index\"}", buffer);
+  EXPECT_EQ("{\"error\":\"no_record_returned\"}", buffer);
   EXPECT_THAT(buffer, ::testing::Not(::testing::HasSubstr("No alternates")));
   EXPECT_STREQ("application/json", fetch->response_headers()->Lookup1(
                                        HttpAttributes::kContentType));
   EXPECT_EQ("no-store, private", fetch->response_headers()->LookupJoined(
                                      HttpAttributes::kCacheControl));
   EXPECT_FALSE(fetch->response_headers()->Has("X-Upstream-Only"));
+}
+
+TEST_F(AdminSiteDaemonTest, PerUrlUpstream404AnswerIgnoresTheDaemonBody) {
+  // Whatever the optimizer's 404 body says on a per-URL leaf -- its
+  // "not found" for a missing entry, a lookup that failed another way, or
+  // no body at all -- the module's answer is the same reason code: the
+  // optimizer returned no record.  Nothing of the body reaches the client,
+  // and no answer says the URL is absent from the index.
+  for (const char* body :
+       {"{\"error\":\"No alternates found for URL\"}",
+        "{\"error\":\"not_in_index\"}", "{\"error\":\"Not found\"}",
+        ""}) {
+    fake_reader_->held_fetch_ = nullptr;
+    fake_reader_->hold_path_ =
+        "/v1/cache/alternates?url=%2fnone.png"
+        "&hostname=www.example.test&scheme=https";
+    GoogleString buffer;
+    auto fetch = FetchAdminPage(
+        daemon_site_.get(),
+        StrCat("http://localhost/pagespeed_global_admin/v1/daemon/cache/"
+               "alternates?url=%2Fnone.png",
+               kHeroEntry),
+        RequestHeaders::kGet, &buffer);
+    ASSERT_FALSE(fetch->done()) << body;
+    ASSERT_TRUE(fake_reader_->held_fetch_ != nullptr) << body;
+    fake_reader_->CompleteWithStatus(404, body);
+    ASSERT_TRUE(fetch->done()) << body;
+    EXPECT_EQ(HttpStatus::kNotFound, fetch->response_headers()->status_code())
+        << body;
+    EXPECT_EQ("{\"error\":\"no_record_returned\"}", buffer) << body;
+  }
 }
 
 TEST_F(AdminSiteDaemonTest, JsonLeavesStateTheJsonCap) {
@@ -3552,7 +3601,7 @@ TEST_F(AdminSiteDaemonTest, ContentErrorResponsesCarryHardeningHeaders) {
                                   RequestHeaders::kGet, &buffer404);
   EXPECT_EQ(HttpStatus::kNotFound,
             not_found->response_headers()->status_code());
-  EXPECT_EQ("{\"error\":\"not_in_index\"}", buffer404);
+  EXPECT_EQ("{\"error\":\"no_record_returned\"}", buffer404);
   ExpectContentHardening(*not_found, "404");
 
   fake_reader_->fail_ = true;
@@ -4318,6 +4367,22 @@ TEST_F(AdminSiteDaemonTest, VhostPurgeWholeCacheSpellingsAreGlobalOnly) {
   }
 }
 
+TEST_F(AdminSiteDaemonTest, VhostPurgeRefusesEveryTargetEndingInStar) {
+  // Any target ending in '*' purges the whole cache, not a prefix of it:
+  // the bare star, a host's root, and a path prefix alike.  A per-host
+  // console refuses each of them and points at the global admin console.
+  for (const char* target :
+       {"*", "https://example.com/*", "https://example.com/a*"}) {
+    GoogleString body;
+    auto fetch = FetchAdminPage(
+        daemon_site_.get(),
+        StrCat("http://example.com/pagespeed_admin/cache?purge=", target),
+        RequestHeaders::kPost, &body, false /* vhost */, "XMLHttpRequest");
+    EXPECT_EQ(403, fetch->response_headers()->status_code()) << target;
+    EXPECT_THAT(body, ::testing::HasSubstr("global admin")) << target;
+  }
+}
+
 TEST_F(AdminSiteDaemonTest, VhostPurgeOwnHostSingleUrlStillReachesPurgeGate) {
   // An ordinary purge of a same-host URL still passes the scope gates, in
   // both spellings; with purging disabled it lands on the "not enabled"
@@ -4417,10 +4482,11 @@ class PurgeRecordingAdminSite : public AdminSite {
       : AdminSite(timer, handler, nullptr /* daemon_reader */) {}
 
   void Purge(StringPiece url, SystemCachePath* cache_path, AsyncFetch* fetch,
-             bool allow_eviction) override {
+             bool allow_eviction, SystemCaches* system_caches) override {
     ++num_purges_;
     url.CopyToString(&last_url_);
     last_allow_eviction_ = allow_eviction;
+    last_system_caches_ = system_caches;
     fetch->response_headers()->SetStatusAndReason(HttpStatus::kOK);
     fetch->Write("{}", nullptr);
     fetch->Done(true);
@@ -4429,6 +4495,7 @@ class PurgeRecordingAdminSite : public AdminSite {
   int num_purges_ = 0;
   GoogleString last_url_;
   bool last_allow_eviction_ = true;
+  SystemCaches* last_system_caches_ = nullptr;
 };
 
 TEST_F(AdminSiteDaemonTest, VhostConsolePurgeMayNotEvict) {
@@ -4471,6 +4538,52 @@ TEST_F(AdminSiteDaemonTest, VhostConsolePurgeMayNotEvict) {
   EXPECT_TRUE(site.last_allow_eviction_);
 }
 
+TEST_F(AdminSiteDaemonTest, VhostConsolePurgeAnswerKnowsNoOtherCachePath) {
+  // The purge answer's "cache_path" says "other" only with the server's
+  // caches in hand.  A per-host console's purge must go without them, so
+  // its answer never says whether a host is a server on another cache path;
+  // the whole-server console's purge gets them.
+  std::unique_ptr<RewriteOptions> options(rewrite_driver()->options()->Clone());
+  options->set_enable_cache_purge(true);
+  NullSharedMem shm;
+  SystemCaches caches(factory(), &shm, 1 /* thread_limit */);
+  PurgeRecordingAdminSite site(timer(), message_handler());
+  auto purge = [&](bool is_global) {
+    GoogleString body;
+    StringAsyncFetch fetch(rewrite_driver()->request_context(), &body);
+    fetch.request_headers()->set_method(RequestHeaders::kPost);
+    fetch.request_headers()->Add("X-Requested-With", "XMLHttpRequest");
+    GoogleUrl gurl(
+        StrCat("http://example.com/",
+               is_global ? "pagespeed_global_admin" : "pagespeed_admin",
+               "/cache?purge=http://example.com/x.css"));
+    QueryParams query_params;
+    query_params.ParseFromUrl(gurl);
+    SystemServerContext* system_server_context =
+        static_cast<SystemServerContext*>(server_context_.get());
+    site.AdminPage(
+        is_global, gurl, query_params, options.get(), nullptr /* cache_path */,
+        &fetch, &caches, nullptr /* filesystem_metadata_cache */,
+        nullptr /* http_cache */, nullptr /* metadata_cache */,
+        nullptr /* page_property_cache */, system_server_context,
+        factory()->statistics(), factory()->statistics(),
+        system_server_context->global_system_rewrite_options(),
+        "" /* request_body */, StringPiece());
+    ASSERT_TRUE(fetch.done());
+  };
+
+  purge(false /* vhost */);
+  ASSERT_EQ(1, site.num_purges_);
+  EXPECT_EQ("http://example.com/x.css", site.last_url_);
+  EXPECT_EQ(nullptr, site.last_system_caches_);
+
+  purge(true /* global */);
+  ASSERT_EQ(2, site.num_purges_);
+  EXPECT_EQ(&caches, site.last_system_caches_);
+
+  caches.ShutDown(message_handler());
+}
+
 TEST_F(AdminSiteDaemonTest, VhostLookupRejectsForeignHost) {
   GoogleString body;
   auto fetch = FetchAdminPage(daemon_site_.get(),
@@ -4506,6 +4619,27 @@ TEST_F(AdminSiteDaemonTest, ConfigLeafCarriesScopeHostAndEffectiveOptions) {
       daemon_site_.get(), "http://example.com/pagespeed_global_admin/config",
       RequestHeaders::kGet, &body, true /* global */);
   EXPECT_THAT(body, ::testing::HasSubstr("\"scope\":\"global\""));
+}
+
+TEST_F(AdminSiteDaemonTest, ConfigLeafSaysWhetherStatisticsArePerHost) {
+  SystemServerContext* system_server_context =
+      static_cast<SystemServerContext*>(server_context_.get());
+  for (bool per_host : {true, false}) {
+    system_server_context->set_use_per_vhost_statistics_for_testing(per_host);
+    const GoogleString expected =
+        StrCat("\"per_host_statistics\":", per_host ? "true" : "false", "}");
+    for (bool is_global : {true, false}) {
+      GoogleString body;
+      auto fetch = FetchAdminPage(
+          daemon_site_.get(),
+          is_global ? "http://example.com/pagespeed_global_admin/config"
+                    : "http://example.com/pagespeed_admin/config",
+          RequestHeaders::kGet, &body, is_global);
+      EXPECT_EQ(200, fetch->response_headers()->status_code());
+      EXPECT_THAT(body, ::testing::EndsWith(expected))
+          << "per_host=" << per_host << " global=" << is_global;
+    }
+  }
 }
 
 TEST_F(AdminSiteDaemonTest, StatsJsonCarriesScopeHostTimestampAndGauges) {
@@ -4639,14 +4773,82 @@ TEST_F(AdminSiteDaemonTest, HistogramsLeafIsStructuredJson) {
   GoogleString bucket_body;
   StringAsyncFetch bucket_fetch(rewrite_driver()->request_context(),
                                 &bucket_body);
-  daemon_site_->PrintHistograms(AdminSite::kPageSpeedAdmin, &bucket_fetch,
-                                &bucketed_stats);
+  QueryParams no_params;
+  daemon_site_->PrintHistograms(AdminSite::kPageSpeedAdmin, no_params,
+                                &bucket_fetch, &bucketed_stats);
   EXPECT_THAT(bucket_body,
               ::testing::HasSubstr("{\"start\":10,\"limit\":20,\"count\":1}"));
   EXPECT_THAT(bucket_body,
               ::testing::HasSubstr("{\"start\":20,\"limit\":30,\"count\":1}"));
   EXPECT_THAT(bucket_body,
               ::testing::HasSubstr("{\"start\":30,\"limit\":40,\"count\":1}"));
+}
+
+TEST(AppendCacheFilesJsonTest, OneObjectPerCacheFile) {
+  GoogleString json = "{";
+  AppendCacheFilesJson({}, &json);
+  EXPECT_EQ("{,\"cache_files\":[]", json);
+
+  std::vector<CycloneCacheFileStats> files(2);
+  files[0].path = "/var/cache/a\"b/cyclone.dat";
+  files[0].stats.configured_size_bytes = 104857600;
+  files[0].stats.reported_size_bytes = 5242880;
+  files[0].stats.write_buffer_wraps = 3;
+  files[1].path = "/var/cache/c/cyclone.dat";
+  json.clear();
+  AppendCacheFilesJson(files, &json);
+  EXPECT_EQ(
+      ",\"cache_files\":["
+      "{\"path\":\"/var/cache/a\\\"b/cyclone.dat\","
+      "\"configured_size_bytes\":104857600,"
+      "\"reported_size_bytes\":5242880,\"write_buffer_wraps\":3},"
+      "{\"path\":\"/var/cache/c/cyclone.dat\",\"configured_size_bytes\":0,"
+      "\"reported_size_bytes\":0,\"write_buffer_wraps\":0}]",
+      json);
+}
+
+TEST_F(AdminSiteDaemonTest, HistogramsLeafNamesParameterSelectsHistograms) {
+  factory()->statistics()->AddHistogram("names_a_us")->Add(1);
+  factory()->statistics()->AddHistogram("names_b_us")->Add(2);
+  factory()->statistics()->AddHistogram("names_c_us")->Add(3);
+  const char kLeaf[] = "http://example.com/pagespeed_global_admin/histograms";
+
+  // A subset: only the histograms named, in the leaf's usual shape.
+  GoogleString body;
+  auto fetch = FetchAdminPage(daemon_site_.get(),
+                              StrCat(kLeaf, "?names=names_a_us,names_c_us"),
+                              RequestHeaders::kGet, &body);
+  EXPECT_EQ(200, fetch->response_headers()->status_code());
+  EXPECT_THAT(body, ::testing::StartsWith("{\"histograms\":[{\"name\":"));
+  EXPECT_THAT(body, ::testing::HasSubstr("\"name\":\"names_a_us\""));
+  EXPECT_THAT(body, ::testing::HasSubstr("\"name\":\"names_c_us\""));
+  EXPECT_THAT(body, ::testing::Not(::testing::HasSubstr("names_b_us")));
+  EXPECT_THAT(body, ::testing::HasSubstr("\"buckets\":["));
+
+  // An unknown name is skipped; the known one is still answered.
+  GoogleString unknown_body;
+  FetchAdminPage(daemon_site_.get(),
+                 StrCat(kLeaf, "?names=no_such_histogram,names_b_us"),
+                 RequestHeaders::kGet, &unknown_body);
+  EXPECT_THAT(unknown_body, ::testing::HasSubstr("\"name\":\"names_b_us\""));
+  EXPECT_THAT(unknown_body,
+              ::testing::Not(::testing::HasSubstr("no_such_histogram")));
+  EXPECT_THAT(unknown_body, ::testing::Not(::testing::HasSubstr("names_a_us")));
+
+  // An empty value names no histogram, so none is answered.
+  GoogleString empty_body;
+  auto empty_fetch =
+      FetchAdminPage(daemon_site_.get(), StrCat(kLeaf, "?names="),
+                     RequestHeaders::kGet, &empty_body);
+  EXPECT_EQ(200, empty_fetch->response_headers()->status_code());
+  EXPECT_EQ("{\"histograms\":[]}", empty_body);
+
+  // Without the parameter every histogram is answered, as before.
+  GoogleString all_body;
+  FetchAdminPage(daemon_site_.get(), kLeaf, RequestHeaders::kGet, &all_body);
+  EXPECT_THAT(all_body, ::testing::HasSubstr("\"name\":\"names_a_us\""));
+  EXPECT_THAT(all_body, ::testing::HasSubstr("\"name\":\"names_b_us\""));
+  EXPECT_THAT(all_body, ::testing::HasSubstr("\"name\":\"names_c_us\""));
 }
 
 // =============================================================================

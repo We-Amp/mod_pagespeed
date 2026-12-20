@@ -12,12 +12,11 @@
  */
 
 import { num } from "$lib/alerts";
-import { formatBytes, formatPercent, formatSignedBytes } from "./format";
 
 /** The share of served bytes the split must cover before it is shown. */
 export const SPLIT_MIN_COVERAGE = 0.9;
 
-/** The share of the original bytes within which a negative remainder shows as 0 B (see unsplitText). */
+/** The share of the original bytes within which a negative remainder shows as 0 B (the unsplit remainder). */
 export const UNSPLIT_SKEW = 0.01;
 
 /**
@@ -199,9 +198,6 @@ export function serveSavingsView(block: unknown): ServeSavingsView | null {
 /** The note every headline of served-response savings carries: the figure is not optimization alone. */
 export const SAVINGS_QUALIFIER = "Measured in transfer bytes, includes compression.";
 
-/** The same note where the headline is optimization alone (see leadSavings). */
-export const LEAD_QUALIFIER = "Measured in transfer bytes; what compression saved is counted apart.";
-
 /**
  * The figure a savings headline leads with. Where the optimizer splits its
  * savings, the headline is what optimization saved, and compression is its
@@ -223,37 +219,3 @@ export function leadSavings(total: ServeSavingsTotal | null): LeadSavings | null
   return { kind: "combined", total };
 }
 
-/** "Not yet attributed" is shown from this many bytes either way; below it is rounding noise. */
-export const UNSPLIT_SHOWN_BYTES = 1024;
-
-/** "Together with compression: 18.8 MB, 84% of 22.3 MB." — the combined figure, as a footnote to the lead. */
-export function togetherText(total: ServeSavingsTotal): string {
-  return `Together with compression: ${formatSignedBytes(total.saved)}, ${formatPercent(total.percent, total.saved)} of ${formatBytes(total.original)}.`;
-}
-
-/** The two table cells of a split: signed bytes, or a dash unless the split
- *  is available (covered enough) -- an all-zero block never reads as measured. */
-export function splitCells(split: EncodingSplit | null): { encoding: string; rewrite: string; unsplit: string } {
-  if (split === null || !split.available) return { encoding: "—", rewrite: "—", unsplit: "—" };
-  return {
-    encoding: formatSignedBytes(split.encodingSaved),
-    rewrite: formatSignedBytes(split.rewriteSaved),
-    unsplit: unsplitText(split),
-  };
-}
-
-/**
- * The remainder as shown, never a negative saving. It is the saving of the
- * serves the split does not cover, so it falls below 0 when those serves
- * came out larger than their originals (seen on a live server: small scripts
- * served a few bytes larger). A second, smaller cause: the optimizer reads its
- * totals and its split one counter at a time, so a serve counted in between
- * is in the split but not in the totals. A deficit within UNSPLIT_SKEW of the
- * original bytes is immaterial and shows as 0 B; a larger one is said in words.
- */
-export function unsplitText(split: EncodingSplit): string {
-  const zero = formatBytes(0);
-  return split.unsplitOver > 0
-    ? `${zero} (the rest came out ${formatBytes(split.unsplitOver)} larger)`
-    : formatBytes(Math.max(0, split.unsplit));
-}

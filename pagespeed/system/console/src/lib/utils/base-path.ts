@@ -17,7 +17,11 @@ export interface BasePathInfo {
  * and the dev proxy forwards requests to the backend.
  */
 export function detectBasePath(): BasePathInfo {
-  const path = window.location.pathname;
+  // A path that starts "//" or "/\" would make every API call a
+  // network-path reference to another host: its leading slashes and
+  // backslashes collapse to one "/", which a server that merges slashes
+  // serves the same way.
+  const path = window.location.pathname.replace(/^[/\\]+/, "/");
 
   // Derive the base from the ACTUAL serving path, not the two built-in
   // defaults. The admin endpoint is operator-configurable (Apache

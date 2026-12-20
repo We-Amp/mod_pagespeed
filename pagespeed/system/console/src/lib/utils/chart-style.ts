@@ -98,3 +98,53 @@ export function seriesStyle(index: number, count: number, colours: ChartColours)
   }
   return style;
 }
+
+/**
+ * What a chart's value axis shows: "zero" for counters, rates, bytes and
+ * counts (the axis starts at 0, so a line's height is its size); "percent"
+ * for a share (0 to 100, or a floor that still shows at least 10 points).
+ */
+export type YScale = "zero" | "percent";
+
+/** The least number of labelled values on a value axis. */
+export const MIN_Y_TICKS = 3;
+
+/**
+ * The value axis's range for data from `dataMin` to `dataMax` (null when
+ * nothing is drawn). "zero": 0 to the data maximum plus a tenth, at least one
+ * unit, reaching below 0 (by a tenth more) only when a value does. "percent": 0 to 100, or, when every value lies at 60 or above, from
+ * the tens below the lowest value (at most 90) to 100.
+ */
+export function yRange(dataMin: number | null, dataMax: number | null, scale: YScale): [number, number] {
+  if (scale === "percent") {
+    if (dataMin === null || !Number.isFinite(dataMin) || dataMin < 60) return [0, 100];
+    return [Math.min(90, Math.floor(dataMin / 10) * 10), 100];
+  }
+  const max = dataMax === null || !Number.isFinite(dataMax) ? 0 : dataMax;
+  const min = dataMin !== null && Number.isFinite(dataMin) && dataMin < 0 ? dataMin * 1.1 : 0;
+  return [min, Math.max(1, max * 1.1)];
+}
+
+/**
+ * The values to label on a value axis from `min` to `max`: round steps
+ * (1, 2 or 5 times a power of ten) taken so the axis has at least
+ * MIN_Y_TICKS labels and at most six.
+ */
+export function ySplits(min: number, max: number): number[] {
+  if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) return [min];
+  const span = max - min;
+  const raw = span / (MIN_Y_TICKS + 1);
+  const pow = Math.pow(10, Math.floor(Math.log10(raw)));
+  let step = pow;
+  for (const m of [1, 2, 5, 10]) {
+    if (span / (pow * m) <= 5) {
+      step = pow * m;
+      break;
+    }
+  }
+  // Too coarse a step for three labels: take the next smaller round step.
+  while (Math.floor(max / step) - Math.ceil(min / step) + 1 < MIN_Y_TICKS) step /= 2;
+  const out: number[] = [];
+  for (let v = Math.ceil(min / step) * step; v <= max + step * 1e-9; v += step) out.push(Number(v.toPrecision(12)));
+  return out;
+}
