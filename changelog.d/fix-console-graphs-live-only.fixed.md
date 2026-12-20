@@ -1,0 +1,1 @@
+- Admin console, Graphs: with all counters shown, one note above the charts now says how many counters have logged history, those counters come first, and the others carry a short "Live only" tag instead of repeating "No logged history for this counter." on every card.
