@@ -10,7 +10,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import * as F from "./support/fixtures";
-import { mockAdmin, openConsole, type Reply } from "./support/mock-admin";
+import { mockAdmin, openConsole, type MockAdmin, type Reply } from "./support/mock-admin";
 
 test.use({ locale: "en-US", timezoneId: "UTC" });
 
@@ -48,6 +48,27 @@ async function open(page: Page, replies: Record<string, unknown> = {}) {
   });
   await openConsole(page, "pagespeed_admin", "#/html-cache");
   await ready(page);
+}
+
+/**
+ * The clock a minute on, and on until the page has made its next histograms
+ * read. The statistics poll that makes it is set 15 s after the last one's
+ * answer, and the answers are real: a poll still waiting for one when the
+ * clock jumps is set past the jump's end, so the clock is moved on in short
+ * steps until the read is made.
+ */
+async function nextRead(page: Page, mock: MockAdmin) {
+  const reads = mock.calls("histograms") + 1;
+  await page.clock.runFor(60_000);
+  await expect
+    .poll(
+      async () => {
+        if (mock.calls("histograms") < reads) await page.clock.runFor(5_000);
+        return mock.calls("histograms");
+      },
+      { intervals: [250], timeout: 15_000 },
+    )
+    .toBe(reads);
 }
 
 /** A row's figures: its cells without the drawn columns (the bar and the ladder). */
@@ -207,7 +228,7 @@ test("too few pages: no lead figure, counts instead of shares, and 'n pages' und
 test("the time range scopes the card: the last minutes come from two reads, and start over when the statistics do", async ({ page }) => {
   const more = { ...TWO_HUMPED, daemon_html_latency_served_agent_us: [...TWO_HUMPED.daemon_html_latency_served_agent_us, two(900, 10)] };
   const restarted = { daemon_html_latency_served_agent_us: [two(900, 2)] };
-  await mockAdmin(page, "pagespeed_admin", {
+  const mock = await mockAdmin(page, "pagespeed_admin", {
     ...F.allReplies(),
     config: F.ok({ config: SERVE_CACHED, effective_config: SERVE_CACHED }),
     stats_json: stats(true),
@@ -225,7 +246,7 @@ test("the time range scopes the card: the last minutes come from two reads, and 
   await expect(page.getByTestId("latency-range")).toHaveText("Last 5 minutes");
   await expect(page.getByTestId("latency-empty")).toHaveText("Collecting samples for this range.");
 
-  await page.clock.runFor(60_000);
+  await nextRead(page, mock);
   await expect(page.getByTestId("html-cache-latency-window")).toHaveText(/^Over the last (\d+ s|1 min)\.$/);
   // Only the ten pages added between the reads.
   await expect(cells(page, "latency-row-served-agents").first()).toHaveText("10");
@@ -235,7 +256,7 @@ test("the time range scopes the card: the last minutes come from two reads, and 
   await expect(cells(page, "latency-row-served-agents").first()).toHaveText("810");
 
   await page.getByRole("button", { name: "Last 5 minutes" }).click();
-  await page.clock.runFor(60_000);
+  await nextRead(page, mock);
   await expect(page.getByTestId("html-cache-latency-window")).toHaveText("The statistics started over; the window starts again.");
   await expect(page.getByTestId("latency-empty")).toHaveText("Collecting samples for this range.");
 });
@@ -260,7 +281,7 @@ test("histograms that cannot be read show no card", async ({ page }) => {
 });
 
 test("a later read that fails keeps the last figures and says so", async ({ page }) => {
-  await mockAdmin(page, "pagespeed_admin", {
+  const mock = await mockAdmin(page, "pagespeed_admin", {
     ...F.allReplies(),
     config: F.ok({ config: SERVE_CACHED, effective_config: SERVE_CACHED }),
     stats_json: stats(true),
@@ -271,7 +292,7 @@ test("a later read that fails keeps the last figures and says so", async ({ page
   await ready(page);
   await expect(cells(page, "latency-row-served-agents").first()).toHaveText("800");
   await expect(page.getByTestId("html-cache-latency-stale")).toHaveCount(0);
-  await page.clock.runFor(60_000);
+  await nextRead(page, mock);
   await expect(page.getByTestId("html-cache-latency-stale")).toContainText("could not be read");
   await expect(cells(page, "latency-row-served-agents").first()).toHaveText("800");
 });

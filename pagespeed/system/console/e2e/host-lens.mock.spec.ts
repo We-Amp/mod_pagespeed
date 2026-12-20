@@ -47,14 +47,22 @@ const expectLens = async (page: Page, host: string): Promise<void> => {
   await expect(page.getByTestId("host-lens")).toBeVisible();
   // One retried check over both forms: the control can swap between them
   // while the page settles, and neither form passes when it is absent.
-  const text = page.getByTestId("host-lens-text");
+  // Each check reads the page in one step: a locator read of a form that
+  // is swapped out between two steps would wait for it, not try again.
   const words = `Host filter: ${host === "" ? "All hosts" : host} (not used on this page)`;
   await expect
-    .poll(async () => {
-      if (await text.isVisible()) return (await text.textContent())?.trim() === words;
-      const select = lensSelect(page);
-      return (await select.isVisible()) && (await select.inputValue()) === host;
-    })
+    .poll(() =>
+      page.evaluate(
+        ({ host, words }) => {
+          const lens = document.querySelector('[data-testid="host-lens"]');
+          const text = lens?.querySelector('[data-testid="host-lens-text"]');
+          if (text) return text.textContent?.trim() === words;
+          const select = lens?.querySelector("select");
+          return select !== null && select !== undefined && select.value === host;
+        },
+        { host, words },
+      ),
+    )
     .toBe(true);
 };
 
@@ -128,6 +136,7 @@ test("the lens is remembered across a reload; a page without per-host data says 
   await expect(page.getByTestId("lens-note")).toHaveCount(0);
   // A page with per-host figures has the control, with the remembered host.
   await page.getByRole("link", { name: "URLs", exact: true }).click();
+  await urlsReady(page);
   await expectLens(page, "example.test");
   await expect(page.getByTestId("host-lens").locator("label")).toHaveText("Host filter");
   await lensSelect(page).selectOption("");
