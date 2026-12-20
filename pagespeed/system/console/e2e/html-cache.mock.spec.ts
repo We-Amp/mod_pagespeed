@@ -7,7 +7,7 @@
 
 import { expect, test, type Page } from "@playwright/test";
 import * as F from "./support/fixtures";
-import { mockAdmin, openConsole, type MockRequest, type Reply } from "./support/mock-admin";
+import { mockAdmin, nextHistogramsRead, openConsole, type MockRequest, type Reply } from "./support/mock-admin";
 
 test.use({ locale: "en-US", timezoneId: "UTC" });
 
@@ -541,7 +541,7 @@ test("the histograms are read once a minute, by name, and the time range scopes 
   const urls: string[] = [];
   await page.clock.install({ time: 1_790_000_000_000 });
   await page.clock.pauseAt(1_790_000_001_000);
-  await mockAdmin(page, "pagespeed_admin", {
+  const mock = await mockAdmin(page, "pagespeed_admin", {
     ...F.allReplies(),
     config: F.ok({ config: SERVE_CACHED, effective_config: SERVE_CACHED }),
     stats_json: servingStats(),
@@ -555,8 +555,8 @@ test("the histograms are read once a minute, by name, and the time range scopes 
   await expect(page.getByTestId("html-cache-hit-rate-value")).toHaveText("60%");
   await page.clock.runFor(30_000);
   expect(urls).toHaveLength(1);
-  await page.clock.runFor(30_000);
-  await expect.poll(() => urls.length).toBe(2);
+  await nextHistogramsRead(page, mock, 30_000);
+  expect(urls).toHaveLength(2);
   expect(decodeURIComponent(urls[0])).toContain("names=daemon_html_latency_served_agent_us,");
   expect(decodeURIComponent(urls[0])).toContain("daemon_html_latency_uncached_browser_us");
   // Since start: 300 of 485; the last minutes: only the 20 served pages added.
