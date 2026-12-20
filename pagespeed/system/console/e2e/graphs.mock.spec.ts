@@ -20,6 +20,9 @@ const flushingWithoutGauges = (n: number) => ({
   body: { variables: { num_flushes: n }, timestamp_ms: 1_790_000_000_000 },
 });
 
+/** The live-only tag's text: "Live only" on screen, the rest for assistive technology. */
+const LIVE_ONLY_NAME = "Live only — no logged history; samples since this page opened";
+
 test("a fresh page draws the logged history immediately", async ({ page }) => {
   const mock = await mockAdmin(page, "pagespeed_admin", {
     config: F.CONFIG_VHOST,
@@ -244,9 +247,113 @@ test("a counter the log does not have is marked live-only", async ({ page }) => 
   });
   await openConsole(page, "pagespeed_admin", "#/graphs?counters=all");
   const card = page.getByTestId("graph-card-num_flushes");
-  await expect(card.getByTestId("graph-live-only")).toHaveText("No logged history for this counter.");
-  // The logged counter carries no such note.
+  await expect(card.getByTestId("graph-live-only")).toHaveText(LIVE_ONLY_NAME);
+  // The logged counter carries no such tag.
   await expect(page.getByTestId("graph-card-cache_hits").getByTestId("graph-live-only")).toHaveCount(0);
+});
+
+/** stats_json with four counters; the caller's history logs some of them. */
+const fourCounters = (n: number) => ({
+  status: 200,
+  body: {
+    variables: { aaa_live: n, cache_hits: 10 + n, num_flushes: 100 + n * 10, zzz_live: 2 * n },
+    timestamp_ms: 1_790_000_000_000,
+    gauges: [],
+  },
+});
+
+/** The cards' counter names, in page order. */
+const cardOrder = (page: Page) =>
+  page.locator('[data-testid^="graph-card-"]').evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")!.slice("graph-card-".length)));
+
+test("all counters: one note says how many have logged history, and those come first", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", {
+    config: F.CONFIG_VHOST,
+    stats_json: fourCounters,
+    graphs: F.graphsReply(["num_flushes", "cache_hits"]),
+  });
+  await openConsole(page, "pagespeed_admin", "#/graphs?counters=all");
+  const note = page.getByTestId("graphs-history-note");
+  await expect(note).toHaveText(
+    "History is logged for 2 of these counters. The others show only the samples taken while this page is open.",
+  );
+  await expect(note).toHaveCount(1);
+  // Logged first, then live-only; by name within each group.
+  await expect.poll(() => cardOrder(page)).toEqual(["cache_hits", "num_flushes", "aaa_live", "zzz_live"]);
+  // The note sits above the first card.
+  const [n, first] = await Promise.all([note.boundingBox(), page.getByTestId("graph-card-cache_hits").boundingBox()]);
+  expect(n!.y + n!.height).toBeLessThanOrEqual(first!.y);
+  // No card repeats a sentence: a live-only card has a short tag in its head.
+  await expect(page.getByText("No logged history for this counter.")).toHaveCount(0);
+  for (const name of ["aaa_live", "zzz_live"]) {
+    const card = page.getByTestId(`graph-card-${name}`);
+    const tag = card.getByTestId("graph-live-only");
+    await expect(tag).toHaveText(LIVE_ONLY_NAME);
+    // On screen it reads "Live only"; the rest is read out, not shown.
+    await expect(tag.locator(".visually-hidden")).toHaveText(" — no logged history; samples since this page opened");
+    expect(await tag.evaluate((e) => (e.firstChild as Text).data)).toBe("Live only");
+    // In the head: above the plot area, on the "Latest" line.
+    const [t, latest] = await Promise.all([tag.boundingBox(), card.getByTestId("graph-latest").boundingBox()]);
+    expect(t!.y).toBeLessThan(latest!.y + latest!.height);
+    expect(t!.y + t!.height).toBeGreaterThan(latest!.y);
+  }
+  for (const name of ["cache_hits", "num_flushes"]) {
+    await expect(page.getByTestId(`graph-card-${name}`).getByTestId("graph-live-only")).toHaveCount(0);
+  }
+  // A filter counts only the counters it shows.
+  await page.getByLabel("Filter graphs").fill("_live");
+  await expect(note).toHaveText(
+    "No history is logged for these counters. They show only the samples taken while this page is open.",
+  );
+  await page.getByLabel("Filter graphs").fill("num_");
+  await expect(note).toHaveCount(0);
+});
+
+test("all counters: no note when every counter has logged history", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", {
+    config: F.CONFIG_VHOST,
+    stats_json: fourCounters,
+    graphs: F.graphsReply(["aaa_live", "cache_hits", "num_flushes", "zzz_live"]),
+  });
+  await openConsole(page, "pagespeed_admin", "#/graphs?counters=all");
+  await expect(page.getByTestId("graph-card-zzz_live")).toBeVisible();
+  await expect.poll(() => cardOrder(page)).toEqual(["aaa_live", "cache_hits", "num_flushes", "zzz_live"]);
+  await expect(page.getByTestId("graphs-history-note")).toHaveCount(0);
+  await expect(page.getByTestId("graph-live-only")).toHaveCount(0);
+});
+
+test("all counters: a history read that failed keeps its notice and claims no count", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", {
+    config: F.CONFIG_VHOST,
+    stats_json: fourCounters,
+    graphs: { status: 500, body: { error: "boom" } },
+  });
+  await openConsole(page, "pagespeed_admin", "#/graphs?counters=all");
+  await expect(page.getByTestId("graphs-history-failed")).toBeVisible();
+  await expect(page.getByTestId("graph-card-aaa_live").getByTestId("graph-live-only")).toHaveText(LIVE_ONLY_NAME);
+  await expect(page.getByTestId("graphs-history-note")).toHaveCount(0);
+});
+
+test("all counters on a phone: the note and the tags fit the width", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await mockAdmin(page, "pagespeed_admin", {
+    config: F.CONFIG_VHOST,
+    stats_json: fourCounters,
+    graphs: F.graphsReply(["num_flushes", "cache_hits"]),
+  });
+  await openConsole(page, "pagespeed_admin", "#/graphs?counters=all");
+  const note = page.getByTestId("graphs-history-note");
+  await expect(note).toBeVisible();
+  const card = page.getByTestId("graph-card-aaa_live");
+  const tag = card.getByTestId("graph-live-only");
+  await expect(tag).toBeVisible();
+  const [c, t, n] = await Promise.all([card.boundingBox(), tag.boundingBox(), note.boundingBox()]);
+  // The tag stays inside its card; the note inside the window.
+  expect(t!.x).toBeGreaterThanOrEqual(c!.x);
+  expect(t!.x + t!.width).toBeLessThanOrEqual(c!.x + c!.width);
+  expect(n!.x + n!.width).toBeLessThanOrEqual(375);
+  // Nothing scrolls sideways.
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
 });
 
 test("more than 48 counters page through a show-more button", async ({ page }) => {
@@ -682,7 +789,7 @@ test.describe("the default charts", () => {
     await openConsole(page, "pagespeed_admin", "#/graphs?counters=num_flushes");
     const card = page.getByTestId("graph-card-num_flushes");
     await expect(card).toBeVisible({ timeout: 15_000 });
-    await expect(card.getByTestId("graph-live-only")).toHaveText("No logged history for this counter.");
+    await expect(card.getByTestId("graph-live-only")).toHaveText(LIVE_ONLY_NAME);
   });
 
   test("add a counter pins it next to the curated charts, and the address keeps it", async ({ page }) => {

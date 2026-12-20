@@ -3,7 +3,16 @@
 
 import { describe, expect, it } from "vitest";
 import { ApiError } from "$lib/api/client";
-import { graphsView, intervalLabel, isGraphsAbsent, isStatisticsLogOff, perVhostConsoleHref } from "./graphs-view";
+import {
+  graphsView,
+  historyFirst,
+  historyNoteText,
+  intervalLabel,
+  isGraphsAbsent,
+  isStatisticsLogOff,
+  LIVE_ONLY_SUFFIX,
+  perVhostConsoleHref,
+} from "./graphs-view";
 
 describe("isStatisticsLogOff", () => {
   it("is the module's own 404 while it writes no statistics log, and no other refusal", () => {
@@ -129,5 +138,37 @@ describe("a counter the log does not record", () => {
     if (v.kind !== "data") return;
     expect(v.graphs.map((g) => g.name)).toEqual(["num_flushes"]);
     expect(v.graphs[0].data).toEqual([1, null, 3]);
+  });
+});
+
+describe("historyFirst", () => {
+  it("puts the counters with logged history first and keeps the order within each group", () => {
+    const logged = new Set(["b", "e"]);
+    expect(historyFirst(["a", "b", "c", "d", "e"], (n) => logged.has(n))).toEqual({ names: ["b", "e", "a", "c", "d"], logged: 2 });
+  });
+  it("leaves a list that is all one kind as it is", () => {
+    expect(historyFirst(["a", "b"], () => true)).toEqual({ names: ["a", "b"], logged: 2 });
+    expect(historyFirst(["a", "b"], () => false)).toEqual({ names: ["a", "b"], logged: 0 });
+    expect(historyFirst([], () => true)).toEqual({ names: [], logged: 0 });
+  });
+});
+
+describe("historyNoteText", () => {
+  it("says how many of the counters have logged history", () => {
+    expect(historyNoteText(3, 40)).toBe(
+      "History is logged for 3 of these counters. The others show only the samples taken while this page is open.",
+    );
+  });
+  it("says nothing when every counter has history, or there are none", () => {
+    expect(historyNoteText(5, 5)).toBeNull();
+    expect(historyNoteText(0, 0)).toBeNull();
+  });
+  it("does not say \"0 of\" when none has history", () => {
+    expect(historyNoteText(0, 4)).toBe(
+      "No history is logged for these counters. They show only the samples taken while this page is open.",
+    );
+  });
+  it("gives the live-only tag a suffix that says what it means", () => {
+    expect(`Live only${LIVE_ONLY_SUFFIX}`).toBe("Live only — no logged history; samples since this page opened");
   });
 });

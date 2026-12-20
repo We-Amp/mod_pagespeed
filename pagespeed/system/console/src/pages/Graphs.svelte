@@ -54,7 +54,10 @@
   import { mergeSeries, sliceSince } from "$lib/utils/merge-series";
   import {
     graphsView,
+    historyFirst,
+    historyNoteText,
     isGraphsAbsent,
+    LIVE_ONLY_SUFFIX,
     perVhostConsoleHref,
     type GraphsView,
   } from "$lib/utils/graphs-view";
@@ -276,8 +279,13 @@
   }
 
   interface GraphsPage {
-    /** Sorted, filtered names with at least one point in the selected range. */
+    /**
+     * Filtered names with at least one point in the selected range: those
+     * with logged history first, each group sorted by name.
+     */
     names: string[];
+    /** The one note on how many of `names` have logged history; null when all do or the history was not read. */
+    historyNote: string | null;
     /** The merged cards for the rendered page of `names`. */
     charts: ChartCard[];
   }
@@ -322,8 +330,13 @@
       const liveNewest = liveSeries.newestTimestamp(name);
       if ((liveNewest !== null && liveNewest >= sinceSec) || logInWindow(name)) listed.push(name);
     }
+    // The module logs history for a fixed list of counters: those come
+    // first, and one note says how many, instead of a sentence on each of
+    // the others. Only a history read that answered counts them.
+    const ordered = historyFirst(listed, logInWindow);
+    const historyNote = lv !== null && lv.kind === "data" ? historyNoteText(ordered.logged, listed.length) : null;
     const charts: ChartCard[] = [];
-    for (const name of listed.slice(0, shownCount)) {
+    for (const name of ordered.names.slice(0, shownCount)) {
       const log = sliceSince(logTimestampsSec, logged.get(name) ?? [], sinceSec);
       const liveView = liveSeries.get(name);
       const live =
@@ -353,7 +366,7 @@
         samples: merged.values.filter((v) => v !== null && Number.isFinite(v)).length,
       });
     }
-    return { names: listed, charts };
+    return { names: ordered.names, historyNote, charts };
   });
 
   // The key graphs over the selected range: the statistics log's module
@@ -630,6 +643,9 @@
       <p class="note" data-testid="graphs-no-match">No counter matches this filter.</p>
     {/if}
   {:else}
+    {#if view.historyNote !== null}
+      <p class="note" data-testid="graphs-history-note">{view.historyNote}</p>
+    {/if}
     <div class="charts">
       {#each rendered as chart (chart.name)}
         {@const values = plotted(chart.series)}
@@ -639,6 +655,9 @@
             <p class="chart-figure">
               <span class="metric-label">Latest</span>
               <span class="chart-figure-value" data-testid="graph-latest" title={latestTitle(chart.timestamps, chart.series)}>{formatSample(latestForDisplay(chart.series), chart.isRate)}</span>
+              {#if chart.liveOnly}
+                <span class="badge badge-outline live-only-tag" data-testid="graph-live-only">Live only<span class="visually-hidden">{LIVE_ONLY_SUFFIX}</span></span>
+              {/if}
             </p>
           </div>
           {#if !showAll}
@@ -668,9 +687,6 @@
             <p class="note" data-testid="graph-live-since">
               Live since {new Date(chart.liveSince * 1000).toLocaleTimeString()}.
             </p>
-          {/if}
-          {#if chart.liveOnly}
-            <p class="note" data-testid="graph-live-only">No logged history for this counter.</p>
           {/if}
           <details>
             <summary>Raw data</summary>
@@ -796,6 +812,11 @@
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     color: var(--ps-text);
+  }
+  /* The live-only tag sits at the end of the "Latest" line, on its baseline. */
+  .live-only-tag {
+    margin-left: auto;
+    align-self: center;
   }
   .chart-figure-none {
     font-size: var(--ps-font-size-sm);
