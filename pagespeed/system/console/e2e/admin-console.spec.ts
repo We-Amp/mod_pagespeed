@@ -30,10 +30,10 @@ test.describe("App shell", () => {
     await expect(page.getByTestId("console-scope")).not.toContainText("Whole server");
   });
 
-  test("sidebar has all 12 nav items", async ({ page }) => {
+  test("sidebar has all 13 nav items", async ({ page }) => {
     await page.goto(BASE);
     const items = page.locator(".nav-item");
-    await expect(items).toHaveCount(12);
+    await expect(items).toHaveCount(13);
     // The link's own text: Overview's findings count, which can arrive at
     // any poll, is a child element and not part of the label.
     const labels = await items.evaluateAll((els) =>
@@ -45,7 +45,10 @@ test.describe("App shell", () => {
           .trim(),
       ),
     );
-    expect(labels).toEqual(["Overview", "Savings", "Graphs", "Cache", "Logs", "Statistics", "Histograms", "Configuration", "Rule packs", "Status", "Help and diagnostics", "About"]);
+    expect(labels).toEqual([
+      "Overview", "Savings", "Graphs", "Cache", "HTML cache", "Logs", "Optimizer",
+      "Statistics", "Histograms", "Configuration", "Rule packs", "Help and diagnostics", "About",
+    ]);
   });
 
   test("clicking nav items changes the hash", async ({ page }) => {
