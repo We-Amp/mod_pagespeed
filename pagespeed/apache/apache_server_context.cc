@@ -450,9 +450,26 @@ void ApacheServerContext::ChildInit(SystemRewriteDriverFactory* f) {
       daemon_adapter_.get(), /*open_on_purge=*/true, global_options(),
       file_system(), std::move(sites), timer(), message_handler(),
       /*runner=*/nullptr, statistics());
-  if (file_purge_fence_ != nullptr && cache_path() != nullptr) {
+  if (file_purge_fence_ == nullptr) return;
+  if (cache_path() != nullptr) {
     cache_path()->AddPurgeObserver(file_purge_fence_.get());
   }
+  // The child's volume handle is opened now, before it serves, as an nginx
+  // worker does at start: the open waits for the volume-open lock, which the
+  // children that start together take in turn, so each ends with a handle.
+  // Opened on another thread instead, a request arriving while that thread
+  // waits finds the open under way and goes to the origin, neither served
+  // from the HTML cache nor stored in it.
+  if (daemon_adapter_->ServingHealth() == DaemonHealth::kReady) {
+    daemon_adapter_->RecordCacheAtWorkerStart();
+  }
+  // The purge time is read now, on this process's refresher thread, with
+  // that handle, rather than on this child's first request: until it is
+  // read, every file of the fence's sites is neither stored nor served, and
+  // with prefork each child would otherwise fence its own first request.
+  // The HTML cache engine is built on first use, so it is not set on the
+  // fence yet.
+  file_purge_fence_->RequestRead();
 }
 
 namespace {

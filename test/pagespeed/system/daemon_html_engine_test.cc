@@ -2089,14 +2089,15 @@ DaemonHtmlPurgeOutcome PurgeOutcome(DaemonHtmlEngine* engine, StringPiece url,
 class DaemonHtmlEngineFileFenceTest : public DaemonHtmlEngineTest {
  protected:
   std::unique_ptr<DaemonFilePurgeFence> NewFence(
-      DaemonHtmlEngine* engine, std::vector<GoogleString> sites = {kSite}) {
+      DaemonHtmlEngine* engine, std::vector<GoogleString> sites = {kSite},
+      std::unique_ptr<Source> source = std::make_unique<Source>()) {
     DaemonFilePurgeFence::Deps deps;
     deps.abi = &abi_;
     deps.cache_source = [this]() -> void* { return &volume_; };
     deps.sites = std::move(sites);
     deps.timer = &timer_;
-    auto fence = std::make_unique<DaemonFilePurgeFence>(
-        std::move(deps), std::make_unique<Source>());
+    auto fence = std::make_unique<DaemonFilePurgeFence>(std::move(deps),
+                                                        std::move(source));
     fence->set_engine(engine);
     return fence;
   }
@@ -2177,6 +2178,30 @@ TEST_F(DaemonHtmlEngineFileFenceTest,
   // Covered in this process all the same.
   EXPECT_TRUE(fence->Covers(kSite, "https", "www.example.test", "/a.css",
                             static_cast<uint32>(kNowMs / 1000)));
+}
+
+// A purge of everything is on record when a serving process starts.  The
+// read it asks for at start, run once the engine is set, leaves the purge
+// time to the engine; run before, the fence writes the same time itself.
+TEST_F(DaemonHtmlEngineFileFenceTest,
+       TheReadAskedForAtStartLeavesThePurgeTimeToTheEngine) {
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  ASSERT_TRUE(engine->RemovesOnAdminPurge());
+  for (const bool engine_set : {true, false}) {
+    SCOPED_TRACE(engine_set ? "engine set" : "engine not set yet");
+    auto source = std::make_unique<Source>();
+    source->purge_set.UpdateGlobalInvalidationTimestampMs(kNowMs - 5000);
+    std::unique_ptr<DaemonFilePurgeFence> fence = NewFence(
+        engine_set ? engine.get() : nullptr, {kSite}, std::move(source));
+    const int writes = CallsOf("ps_cache_write_site_purge_epoch");
+    fence->RequestRead();
+    fence->Refresh();
+    EXPECT_EQ(writes + (engine_set ? 0 : 1),
+              CallsOf("ps_cache_write_site_purge_epoch"));
+    // Read either way: a later file is not covered.
+    EXPECT_FALSE(fence->Covers(kSite, "https", "www.example.test", "/a.css",
+                               static_cast<uint32>(kNowMs / 1000) + 1));
+  }
 }
 
 TEST_F(DaemonHtmlEngineFileFenceTest, BelowServeVariantsTheFenceWritesIt) {
