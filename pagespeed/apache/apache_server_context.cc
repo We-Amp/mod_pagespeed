@@ -458,8 +458,17 @@ void ApacheServerContext::ChildInit(SystemRewriteDriverFactory* f) {
   // than on this child's first request: until it is read, every file of the
   // fence's sites is neither stored nor served, and with prefork each child
   // would otherwise fence its own first request.  The HTML cache engine is
-  // built on first use, so it is not set on the fence yet.
-  file_purge_fence_->RequestRead();
+  // built on first use, so it is not set on the fence yet.  The child's
+  // volume handle is opened first, on that thread, waiting for the
+  // volume-open lock as an nginx worker does at start: children that start
+  // together contend for it, and a start read without a handle would leave
+  // the sites fenced for a whole read interval.
+  DaemonAdapter* const adapter = daemon_adapter_.get();
+  file_purge_fence_->RequestRead([adapter] {
+    if (adapter->ServingHealth() == DaemonHealth::kReady) {
+      adapter->RecordCacheAtWorkerStart();
+    }
+  });
 }
 
 namespace {

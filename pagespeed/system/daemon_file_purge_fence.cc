@@ -117,19 +117,22 @@ bool DaemonFilePurgeFence::Covers(StringPiece site, StringPiece scheme,
                         stamp_s);
 }
 
-void DaemonFilePurgeFence::RequestRead() {
+void DaemonFilePurgeFence::RequestRead(std::function<void()> before_read) {
   {
     std::lock_guard<std::mutex> lock(epoch_mutex_);
     for (SiteEpoch& epoch : epochs_) epoch.requested = true;
   }
-  PostRefresh();
+  PostRefresh(std::move(before_read));
 }
 
-void DaemonFilePurgeFence::PostRefresh() {
+void DaemonFilePurgeFence::PostRefresh(std::function<void()> before) {
   if (!deps_.post_refresh || refresh_queued_.exchange(true)) return;
   DaemonFilePurgeRefresher::ScopedSignalBlock no_signals;
   std::lock_guard<std::mutex> lock(post_mutex_);
-  if (closed_ || !deps_.post_refresh(this, [this] { Refresh(); })) {
+  if (closed_ || !deps_.post_refresh(this, [this, before = std::move(before)] {
+        if (before) before();
+        Refresh();
+      })) {
     refresh_queued_.store(false);
   }
 }

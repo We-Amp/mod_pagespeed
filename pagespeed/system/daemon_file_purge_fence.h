@@ -126,8 +126,12 @@ class DaemonFilePurgeFence : public DaemonPurgeCheck,
   // calls it once at start: until a site's first good read every entry of
   // it is covered, so without it each process refuses to store or serve the
   // site's files until a request has come in and that read has run, which
-  // a server with many processes spreads over many requests.
-  void RequestRead();
+  // a server with many processes spreads over many requests.  `before_read`,
+  // when given, runs on the refresh's thread just before it: a process whose
+  // volume handle is opened on first use (Apache) opens it there, so the
+  // start read has a handle to read with.  A refresh already queued runs
+  // without it.
+  void RequestRead(std::function<void()> before_read = nullptr);
 
   // A URL purge (the full URL), and a purge of everything, at `now_ms`.
   void NoteUrlPurge(StringPiece url, int64 now_ms);
@@ -186,7 +190,8 @@ class DaemonFilePurgeFence : public DaemonPurgeCheck,
   // The index of `site` in deps_.sites, or -1.
   int SiteIndex(StringPiece site) const;
   static bool ReadDue(const SiteEpoch& epoch, int64 now_ms);
-  void PostRefresh();
+  // `before`, when given, runs just before the refresh, on its thread.
+  void PostRefresh(std::function<void()> before = nullptr);
   // Writes `epoch_s` for every site; true when every write succeeded, and
   // then each site's purge time is raised to it.
   bool WriteEpoch(void* cache, uint64 epoch_s);
