@@ -57,3 +57,22 @@ export function withParams(hash: string, changes: Readonly<Record<string, string
 export function replaceViewParams(changes: Readonly<Record<string, string | null>>): void {
   history.replaceState(history.state, "", withParams(window.location.hash || DEFAULT_PATH, changes));
 }
+
+/**
+ * The parameter's value as the page should write it: `shown` (null for the
+ * default view, which has no parameter). Undefined when the address already
+ * says that, so there is nothing to write.
+ */
+export function normalParam(raw: string | null, shown: string | null): string | null | undefined {
+  return raw === shown ? undefined : shown;
+}
+
+/**
+ * An address that names a view the page does not have ("view=bogus") shows
+ * the default view; the address is put right in place, so it says the view
+ * shown and a copied link opens that.
+ */
+export function normaliseViewParam(name: string, raw: string | null, shown: string | null): void {
+  const value = normalParam(raw, shown);
+  if (value !== undefined) replaceViewParams({ [name]: value });
+}

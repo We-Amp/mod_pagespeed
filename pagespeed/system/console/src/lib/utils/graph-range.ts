@@ -66,8 +66,8 @@ function sinceText(ms: number, nowMs: number): string {
 /**
  * A note when the selected range is not filled by logged samples. With the
  * log's oldest sample known (`logOldestMs`, see nextLogOldest) and inside
- * the range: "The statistics log holds 1 h 10 min of history (since
- * 09:13:00), less than this range." Otherwise
+ * the range: "The statistics log holds 1 h 10 min of history, since
+ * 09:13:00." Otherwise
  * only what this reply shows: "This range has logged samples since
  * 09:13:00." — never a claim about the whole log. Null when the samples
  * fill the range to within one logging interval, or there is no history.
@@ -82,7 +82,7 @@ export function heldSpanText(view: GraphsView | null, rangeMinutes: number, nowM
   if (logOldestMs !== null && Math.abs(logOldestMs - oldest) < 1_000) {
     const span = formatHistorySpan((nowMs - oldest) / 1000);
     const lead = span.startsWith("About ") ? `about ${span.slice(6)}` : span;
-    return `The statistics log holds ${lead} of history (since ${sinceText(oldest, nowMs)}), less than this range.`;
+    return `The statistics log holds ${lead} of history, since ${sinceText(oldest, nowMs)}.`;
   }
   return `This range has logged samples since ${sinceText(oldest, nowMs)}.`;
 }

@@ -4,6 +4,7 @@
 -->
 
 <script lang="ts">
+  import { tick } from "svelte";
   // Every histogram the module keeps, as a distribution: the timings on one
   // shared logarithmic axis (1 µs to 10 s) so one time sits at one x in every
   // row, grouped so the rows an operator reads first come first; sizes on a
@@ -77,6 +78,16 @@
 
   let search = $state("");
   let selectedKey = $state<string | null>(null);
+  let detailEl = $state<HTMLElement | null>(null);
+  /** Select a row; when its detail (under the lists) is off screen, bring it into view. */
+  function choose(key: string): void {
+    if (selectedKey === key && detailEl !== null) return;
+    selectedKey = key;
+    void tick().then(() => {
+      const top = detailEl?.getBoundingClientRect().top;
+      if (detailEl !== null && top !== undefined && (top < 0 || top > window.innerHeight - 48)) detailEl.scrollIntoView({ block: "start" });
+    });
+  }
 
   let page = $derived(histogramPage(histograms.data?.histograms ?? [], search));
   let timeRows = $derived(page.groups.flatMap((g) => g.rows));
@@ -128,7 +139,7 @@
 {#snippet raw(text: string)}{#each nameSegments(text) as part, i (i)}{part}<wbr />{/each}{/snippet}
 
 {#snippet pick(row: HistogramRow)}
-  <button type="button" class="row-select" aria-pressed={selected?.key === row.key} onclick={() => (selectedKey = row.key)}>
+  <button type="button" class="row-select" aria-pressed={selected?.key === row.key} onclick={() => choose(row.key)}>
     {@render name(row)}
   </button>
   {#if row.link !== null}<a class="row-link" href={row.link.href}>{row.link.text}</a>{/if}
@@ -152,7 +163,7 @@
 {#snippet stripRows(rows: HistogramRow[], axis: LogAxis, idPrefix: string)}
   {#each rows as row, i (row.key)}
     {@const f = stripFormats(row)}
-    <tr id="{idPrefix}-{i}" class="summary-row" class:selected={selected?.key === row.key} data-testid="histogram-row-{row.key}" onclick={() => (selectedKey = row.key)}>
+    <tr id="{idPrefix}-{i}" class="summary-row" class:selected={selected?.key === row.key} data-testid="histogram-row-{row.key}" onclick={() => choose(row.key)}>
       <th scope="row" class="name-cell">{@render pick(row)}</th>
       <td class="num" data-label="Samples">{formatCount(row.n)}</td>
       <td class="strip-cell">
@@ -222,9 +233,9 @@
               <h2 class="minor-title" id="histograms-timings-heading">Timings</h2>
               <p class="note" data-testid="histograms-since">{since} · select a row to see its buckets</p>
             </div>
-            <!-- A table that scrolls (it is kept to half the window) is a named region that takes keyboard focus (WCAG 2.1.1). -->
+            <!-- The page scrolls the rows, not a box inside it. A table that scrolls sideways is a named region that takes keyboard focus (WCAG 2.1.1). -->
             <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-            <div class="table-frame table-frame-tall timings-frame" role="region" aria-label="Histogram summary" tabindex="0">
+            <div class="table-frame timings-frame" role="region" aria-label="Histogram summary" tabindex="0">
               <table class="data data-dense histogram-table" id="histograms-timings-table">
                 <thead>
                   <tr>
@@ -290,7 +301,7 @@
                 </thead>
                 <tbody>
                   {#each page.others as row (row.key)}
-                    <tr class="summary-row" class:selected={selected?.key === row.key} data-testid="histogram-row-{row.key}" onclick={() => (selectedKey = row.key)}>
+                    <tr class="summary-row" class:selected={selected?.key === row.key} data-testid="histogram-row-{row.key}" onclick={() => choose(row.key)}>
                       <th scope="row" class="name-cell">{@render pick(row)}</th>
                       <td class="num" data-label="Samples">{formatCount(row.n)}</td>
                       {@render percentiles(row)}
@@ -317,7 +328,7 @@
                 </thead>
                 <tbody>
                   {#each page.uninformative as row (row.key)}
-                    <tr class="summary-row" class:selected={selected?.key === row.key} data-testid="histogram-row-{row.key}" onclick={() => (selectedKey = row.key)}>
+                    <tr class="summary-row" class:selected={selected?.key === row.key} data-testid="histogram-row-{row.key}" onclick={() => choose(row.key)}>
                       <th scope="row" class="name-cell">{@render pick(row)}</th>
                       <td class="num" data-label="Samples">{formatCount(row.n)}</td>
                       <td class="num" data-label="Mean">{statText(row, row.mean)}</td>
@@ -333,7 +344,7 @@
           {@const ranges = rangeRows(selected)}
           {@const f = stripFormats(selected)}
           {@const drawn = selected.kind === "time" || selected.kind === "size"}
-          <section class="card detail" aria-labelledby="histogram-detail-heading" data-testid="histogram-detail">
+          <section class="card detail" aria-labelledby="histogram-detail-heading" data-testid="histogram-detail" bind:this={detailEl}>
             <h2 class="minor-title" id="histogram-detail-heading">{detailTitle(selected)}</h2>
             <p class="detail-raw">
               <span class="row-raw">{@render raw(selected.raw)}</span>
@@ -557,10 +568,6 @@
      across the width (the axis's first and last tick under it), then its
      figures as name and value pairs, so every figure is on screen. */
   @media (max-width: 639px) {
-    /* The stacked rows are tall: the page scrolls them, not a frame half the window high. */
-    .timings-frame {
-      max-height: none;
-    }
     .histogram-table,
     .histogram-table tbody {
       display: block;

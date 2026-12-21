@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  formatLocalDateTime,
   codeSegments,
   formatBytes,
   formatBytesRate,
@@ -32,6 +33,12 @@ describe("formatBytes", () => {
     expect(formatBytes(2306867)).toBe("2.20 MB");
     expect(formatBytes(1.5 * 1024 ** 3)).toBe("1.50 GB");
     expect(formatBytes(2 * 1024 ** 4)).toBe("2.00 TB");
+  });
+  it("prints a whole count below 1 KB whole, and a fraction with its figures", () => {
+    expect(formatBytes(2)).toBe("2 B");
+    expect(formatBytes(32)).toBe("32 B");
+    expect(formatBytes(50)).toBe("50 B");
+    expect(formatBytes(2.5)).toBe("2.50 B");
   });
   it("renders missing and nonsense input as an em dash", () => {
     expect(formatBytes(undefined)).toBe("—");
@@ -230,6 +237,11 @@ describe("formatDuration", () => {
   it("names the two largest units", () => {
     expect(formatDuration(0)).toBe("0 s");
     expect(formatDuration(12)).toBe("12 s");
+    // Below ten seconds, one decimal: 1.768 s is not "1 s".
+    expect(formatDuration(1.768222)).toBe("1.8 s");
+    expect(formatDuration(2)).toBe("2 s");
+    expect(formatDuration(9.97)).toBe("10 s");
+    expect(formatDuration(0.04)).toBe("0 s");
     expect(formatDuration(41 * 60 + 9)).toBe("41 min 9 s");
     expect(formatDuration(5 * 60)).toBe("5 min");
     expect(formatDuration(12 * 3600 + 58 * 60 + 30)).toBe("12 h 58 min");
@@ -314,5 +326,13 @@ describe("codeSegments", () => {
       { text: " and ", code: false },
       { text: "B", code: true },
     ]);
+  });
+});
+
+describe("formatLocalDateTime", () => {
+  it("is the reader's local date and time to the second", () => {
+    expect(formatLocalDateTime(new Date(2026, 11, 20, 8, 19, 9).getTime())).toBe("2026-12-20 08:19:09");
+    expect(formatLocalDateTime(0)).toBe("—");
+    expect(formatLocalDateTime(Number.NaN)).toBe("—");
   });
 });

@@ -2,6 +2,7 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 import { describe, it, expect } from "vitest";
+import { localZoneText } from "./format";
 import {
   DEFAULT_SORT,
   DELTA_COLUMN_STORAGE_KEY,
@@ -23,6 +24,7 @@ import {
   wholeServerFamilyNote,
   CACHE_FAMILIES,
   CACHE_STORAGE_HREF,
+  statValueText,
 } from "./stat-table";
 import { NEUTRAL_STAT_DESCRIPTION, NOT_RECORDED_COUNTERS, NOT_RECORDED_DESCRIPTION, STAT_DESCRIPTIONS } from "$lib/data/stat-descriptions";
 import statNames from "../../../test-fixtures/stat-names.fixture.json";
@@ -397,5 +399,19 @@ describe("the cache families", () => {
     for (const key of CACHE_FAMILIES) expect(keys.has(key), key).toBe(true);
     expect([...CACHE_FAMILIES].sort()).toEqual(["cyclone", "external", "file", "http", "pcache", "shm"]);
     expect(CACHE_STORAGE_HREF).toBe("#/caches?view=storage");
+  });
+});
+
+describe("statValueText", () => {
+  it("shows a moment as a local date and time, and every other counter as a count", () => {
+    const at = new Date(2026, 11, 20, 7, 0, 0).getTime();
+    expect(statValueText("process_start_ms", at)).toEqual({ text: "2026-12-20 07:00:00", title: `${localZoneText(at)}; ${new Date(at).toISOString()} (${at})` });
+    expect(statValueText("cache_flush_timestamp_ms", at).text).toBe("2026-12-20 07:00:00");
+    expect(statValueText("daemon_html_latency_since_ms", at).text).toBe("2026-12-20 07:00:00");
+    // Never set: a 0 stays a count.
+    expect(statValueText("cache_flush_timestamp_ms", 0)).toEqual({ text: "0", title: null });
+    // Durations in milliseconds are amounts.
+    expect(statValueText("curl_fetch_time_duration_ms", 1_800_000_000_000)).toEqual({ text: "1,800,000,000,000", title: null });
+    expect(statValueText("num_flushes", 1204)).toEqual({ text: "1,204", title: null });
   });
 });

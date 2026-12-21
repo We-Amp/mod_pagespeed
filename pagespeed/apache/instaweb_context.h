@@ -68,6 +68,10 @@ const char kPagespeedInPlaceUri[] = "mod_pagespeed_in_place_uri";
 const char kPagespeedInPlaceFilename[] = "mod_pagespeed_in_place_filename";
 const char kPagespeedInPlaceHandler[] = "mod_pagespeed_in_place_handler";
 
+// Set by the first instance of the HTML output filter that looks at a
+// response (see InstawebContext::ClaimHtmlFilterDecision).
+const char kPagespeedHtmlFilterDecided[] = "mod_pagespeed_html_filter_decided";
+
 // Saved beside it: the method of the request the client sent (see
 // InstawebContext::SaveClientMethod).
 const char kPagespeedClientMethod[] = "mod_pagespeed_client_method";
@@ -211,6 +215,16 @@ class InstawebContext {
   // subrequests made while serving one.  The module leaves such a request to
   // httpd.
   static bool IsErrorPass(const request_rec* request);
+
+  // True the first time it is called for `request`, false after.  The HTML
+  // output filter decides once per response whether to rewrite it: a
+  // configuration that names MOD_PAGESPEED_OUTPUT_FILTER twice (the
+  // package's server-wide AddOutputFilterByType plus one in a virtual host)
+  // runs two instances, and the first strips the PageSpeed option lines from
+  // the response as it reads them, so a second instance that decided again
+  // would rewrite a response that said "PageSpeed: off" (the admin console
+  // among them).
+  static bool ClaimHtmlFilterDecision(request_rec* request);
 
   // Saves the file and handler the request is mapped to, in the fixups
   // phase before mod_rewrite (see InstawebHandler::RegisterInPlaceTargetHooks),

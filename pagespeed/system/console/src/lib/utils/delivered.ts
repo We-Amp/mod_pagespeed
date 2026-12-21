@@ -263,6 +263,59 @@ export function growthAcross(series: Readonly<Record<string, ReadonlyArray<numbe
   return grown;
 }
 
+/** How far behind the newest logged sample may be for the live counters to extend the log (a few logging intervals). */
+export const LIVE_TAIL_MAX_GAP_MS = 30 * 60_000;
+
+/**
+ * The log with the live counters appended as its newest sample, so a window
+ * over the log runs up to now, as the graphs do. Unchanged when there are no
+ * live counters, the sample is not newer than the log, or the log stopped
+ * long before it (a gap the counters may have restarted in).
+ */
+export function withLiveSample(view: GraphsView | null, vars: Record<string, unknown> | null, atMs: number | null): GraphsView | null {
+  if (view === null || view.kind !== "data" || vars === null || atMs === null || view.timestamps.length === 0) return view;
+  const last = view.timestamps[view.timestamps.length - 1];
+  if (atMs <= last || atMs - last > LIVE_TAIL_MAX_GAP_MS) return view;
+  return {
+    kind: "data",
+    timestamps: [...view.timestamps, atMs],
+    graphs: view.graphs.map((g) => {
+      const v = vars[g.name];
+      return { ...g, data: [...g.data, typeof v === "number" && Number.isFinite(v) ? v : null] };
+    }),
+  };
+}
+
+/**
+ * The live counters a console may end its log with: on the whole-server
+ * console its own counters; on a per-host console too, for the module
+ * serves a console's log from the same statistics as its counters (with
+ * per-host statistics, the host's own log; without them, both are the
+ * whole server's). As a check that the two are one scope, a per-host
+ * console's counters are used only when none is below the log's newest
+ * value for it, unless the web server started after that sample (the
+ * counters then started over). Null otherwise. The check is one-sided: it
+ * catches a host's counters on the whole server's log (they fall below
+ * it), not the whole server's counters on a host's log, and after a start
+ * it takes the counters unchecked until the next log read. Both would need
+ * a module that serves the log and the counters from different statistics.
+ */
+export function liveTailVars(view: GraphsView | null, vars: Record<string, unknown> | null, wholeServer: boolean): Record<string, unknown> | null {
+  if (vars === null || wholeServer) return vars;
+  if (view === null || view.kind !== "data" || view.timestamps.length === 0) return null;
+  const lastAt = view.timestamps[view.timestamps.length - 1];
+  const start = vars.process_start_ms;
+  if (typeof start === "number" && Number.isFinite(start) && start > lastAt) return vars;
+  for (const g of view.graphs) {
+    if (!DELIVERED_VARIABLES.includes(g.name)) continue;
+    const logged = [...g.data].reverse().find((v): v is number => typeof v === "number" && Number.isFinite(v));
+    const live = vars[g.name];
+    if (logged === undefined) continue;
+    if (typeof live !== "number" || !Number.isFinite(live) || live < logged) return null;
+  }
+  return vars;
+}
+
 export function deliveredWindow(view: GraphsView | null): DeliveredWindow {
   if (view === null || view.kind === "absent") return { kind: "unavailable" };
   if (view.kind === "no-log" || view.kind === "empty-range") return { kind: "no-log" };

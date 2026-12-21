@@ -10,7 +10,7 @@
   // the cards that count savings in bytes.
   import { formatBytes, formatSignedBytes } from "$lib/utils/format";
   import { BYTES_PART, BYTES_PART_LABEL, type BytesTable } from "$lib/utils/savings-cards";
-  import { COLUMNS, TERMS } from "$lib/data/terms";
+  import { COLUMNS, COLUMNS_SHORT, TERMS } from "$lib/data/terms";
 
   let {
     table,
@@ -35,23 +35,25 @@
   {/each}
 </div>
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-<div class="table-scroll" role="region" aria-label="Sizes, {name}" tabindex="0">
-  <table class="data-inline breakdown bytes-table" data-testid={testid} aria-label="{name}, by type">
+<div class="table-scroll scroll-cue" role="region" aria-label="Sizes, {name}" tabindex="0">
+  <!-- phone-grid: on a phone the cells close up and "Smaller by" gives way to "Smaller", so five columns fit at 320 px. -->
+  <table class="data-inline breakdown bytes-table phone-grid" data-testid={testid} aria-label="{name}, by type">
     <thead>
       <tr>
         <th scope="col">{COLUMNS.type}</th>
         <!-- The bars repeat the figures beside them: hidden from assistive technology, header and cells alike. -->
         <th scope="col" class="graphic" aria-hidden="true"></th>
-        <th scope="col" class="num">{COLUMNS.original}</th>
+        <th scope="col" class="num col-original">{COLUMNS.original}</th>
         <th scope="col" class="num">{COLUMNS.sent}</th>
         <th scope="col" class="num">{COLUMNS.saved}</th>
-        <th scope="col" class="num">{COLUMNS.smallerBy}</th>
+        <th scope="col" class="num"><span class="col-long">{COLUMNS.smallerBy}</span><span class="col-short" aria-hidden="true">{COLUMNS_SHORT.smallerBy}</span></th>
       </tr>
     </thead>
     <tbody>
       {#each [...table.rows, table.total] as r (r.key)}
         <tr class:total-row={r.key === "total"} data-testid="{testid}-{r.key}">
-          <th scope="row">{r.label}</th>
+          <!-- Below 375 px the Original column gives way, and the row names its original size under the type. -->
+          <th scope="row">{r.label}<span class="row-original">{COLUMNS.original} <span class="figure">{formatBytes(r.original)}</span></span></th>
           <!-- The bar repeats the row's figures: the cells are what is read out. -->
           <td class="graphic" aria-hidden="true">
             <span class="split-bar bytes-bar">
@@ -62,11 +64,12 @@
               {/each}
             </span>
           </td>
-          <td class="num">{formatBytes(r.original)}</td>
+          <td class="num col-original">{formatBytes(r.original)}</td>
           <td class="num">{formatBytes(r.sent)}</td>
           <td class="num">{formatSignedBytes(r.saved)}</td>
           <!-- Too early on this card's clock: the share is said in words, as the module's table does. -->
-          <td class="num">{warming ? TOO_EARLY : r.smallerBy}</td>
+          <!-- On a phone a dash stands for it; "too early" stays the cell's text for assistive technology. -->
+          <td class="num">{#if warming}<span class="col-long">{TOO_EARLY}</span><span class="col-short" aria-hidden="true">–</span>{:else}{r.smallerBy}{/if}</td>
         </tr>
       {/each}
     </tbody>
@@ -102,6 +105,34 @@
   }
   .total-row {
     font-weight: 600;
+  }
+
+  /* Where the table is still wider than its card, a shade at the edge that
+     has more says it scrolls; it goes once that edge is reached. */
+  .scroll-cue {
+    background:
+      linear-gradient(to right, var(--ps-surface) 30%, transparent) left / 1.5rem 100% no-repeat local,
+      linear-gradient(to left, var(--ps-surface) 30%, transparent) right / 1.5rem 100% no-repeat local,
+      linear-gradient(to right, var(--ps-shadow-edge), transparent) left / 0.75rem 100% no-repeat scroll,
+      linear-gradient(to left, var(--ps-shadow-edge), transparent) right / 0.75rem 100% no-repeat scroll;
+  }
+  /* Original is Sent plus Saved: on the narrowest phones its column gives
+     way, and the row names it under the type, so "Smaller" stays in view. */
+  .row-original {
+    display: none;
+  }
+  @media (max-width: 374px) {
+    .col-original {
+      display: none;
+    }
+    .row-original {
+      display: block;
+      font-weight: 400;
+      color: var(--ps-text-secondary);
+    }
+    .row-original .figure {
+      white-space: nowrap;
+    }
   }
   /* In a very narrow window the table steps down a size, sets its headings
      lighter and closes its columns up, so it stays inside the card. */

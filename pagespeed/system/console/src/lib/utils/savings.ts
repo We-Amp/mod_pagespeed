@@ -8,7 +8,7 @@
  * - Module rewrites: the module's own *_total_bytes_saved /
  *   *_total_original_bytes counter families (bytes the module's filters
  *   saved while rewriting responses).
- * - Counted by the optimizer: the daemon's serve_savings block (bytes saved
+ * - The optimizer's own count: the daemon's serve_savings block (bytes saved
  *   on responses served from the optimizer's cache).
  *
  * Both endpoints are untrusted: every counter is read through num(), byte
@@ -285,8 +285,8 @@ export interface SavingsSegment {
 export interface SavingsSplit {
   key: string;
   label: string;
-  /** Always three, in order: already optimal, optimized and served,
-   *  served compressed. */
+  /** Always three, in order: already optimal, sent uncompressed, sent
+   *  compressed. */
   segments: SavingsSegment[];
   verdict: SplitVerdict | null;
   /** True when the optimizer reports serves by transfer encoding. */
@@ -370,8 +370,8 @@ function segments(
 ): SavingsSegment[] {
   return [
     { key: "already-optimal", label: "Already optimal", count: alreadyOptimal, bytes: alreadyBytes },
-    { key: "optimized-served", label: "Optimized", count: served, bytes: servedBytes },
-    { key: "served-encoded", label: "Served compressed", count: encoded, bytes: encodedBytes },
+    { key: "optimized-served", label: "Sent uncompressed", count: served, bytes: servedBytes },
+    { key: "served-encoded", label: "Sent compressed", count: encoded, bytes: encodedBytes },
   ];
 }
 

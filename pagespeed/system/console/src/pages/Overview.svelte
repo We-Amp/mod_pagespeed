@@ -6,7 +6,7 @@
 <script module lang="ts">
   import { leadSavings } from "$lib/utils/serve-savings";
   import { SPLIT_TEXT } from "$lib/data/split-text";
-  import { RATE_ALERT_HOLD_MS } from "$lib/alerts";
+  import { OVERVIEW_SAMPLE_MS, RATE_ALERT_HOLD_MS } from "$lib/alerts";
 </script>
 
 <script lang="ts">
@@ -28,6 +28,12 @@
   import LoadError from "$lib/LoadError.svelte";
   import FindingsPanel from "$lib/FindingsPanel.svelte";
   import { FINDINGS_COVER_TEXT } from "$lib/utils/findings";
+  import { liveTailVars, withLiveSample } from "$lib/utils/delivered";
+  import { mostlyOf, mostlyText } from "$lib/utils/module-host-savings";
+  import { recentPeriods, recentPeriodsText } from "$lib/utils/ledger";
+  import { cacheHeadlineWindow, headlineWindow, loggedDay, LAST_DAY_WINDOW } from "$lib/utils/headline-window";
+  import { cacheWindowTile, moduleWindowTile } from "$lib/utils/showcase";
+  import { HostSplitState, RecentLogState } from "$lib/recent-reads.svelte";
   import InspectUrlForm from "$lib/InspectUrlForm.svelte";
   import CopyText from "$lib/CopyText.svelte";
   import CopyButton from "$lib/CopyButton.svelte";
@@ -40,10 +46,11 @@
   import ScopeChip from "$lib/ScopeChip.svelte";
   import { formatBytes, formatCount, formatDuration, formatPercent, formatShare, formatSignedBytes } from "$lib/utils/format";
   import StatTile from "$lib/StatTile.svelte";
-  import { holdingBack, NOT_OPTIMIZED, reasonHref } from "$lib/utils/not-optimized";
+  import { holdingBack, NOT_OPTIMIZED, reasonHref, TUNING } from "$lib/utils/not-optimized";
   import { deliveredFamily, smallerByText } from "$lib/utils/delivered";
   import { moduleSavingsByType, optimizedCopyHitRate, perViewRowKey, servedOptimizedText } from "$lib/utils/savings";
-  import { COLUMNS, COLUMNS_SHORT, PER_VIEW_NOTE, TERMS, UNUSABLE_RESOURCES } from "$lib/data/terms";
+  import { shareOf } from "$lib/utils/savings-cards";
+  import { capitalize, COLUMNS, COLUMNS_SHORT, PER_VIEW_NOTE, TERMS, UNUSABLE_RESOURCES } from "$lib/data/terms";
   import {
     AGENT_TRAFFIC_NOTE,
     agentLookupLine,
@@ -51,6 +58,7 @@
     signatureNote,
     signaturesChecked,
   } from "$lib/utils/agent-traffic";
+  import { SIGNERS_TEXT } from "$lib/utils/web-bot-auth-signers";
   import { consoleHostName, hostSavingsView, siteRow } from "$lib/utils/host-savings";
   import { globalConsoleHref } from "$lib/utils/urls-api";
   import { scopeChipShown } from "$lib/utils/scope-chip";
@@ -67,6 +75,7 @@
     unusableResourcesText,
     findingsMark,
     htmlCacheLine,
+    minorCacheFigure,
     optimizerStateOf,
     optimizerServes,
     optimizerStateText,
@@ -122,6 +131,14 @@
   let logUnavailable = $derived(findingsService.logUnavailable);
   let logOff = $derived(findingsService.logOff);
 
+  // The last day and week, from the statistics log (it counts across
+  // restarts): read inside the poll when the page opens and then at most
+  // every 15 minutes, the last 7 days only, in 10-minute steps, so the
+  // landing page adds one small read of the log. Off: said in one line; no
+  // endpoint, busy or failed: nothing is said.
+  const logState = new RecentLogState((range, names) => api.getGraphs(range, names));
+  const hostSplit = new HostSplitState(() => api.getSavingsByHost());
+
   // Per-sample bookkeeping runs inside the fetcher, not in an $effect: the
   // fetcher is called from the poll timer (or the Refresh button), outside any
   // reactive context, so these writes cannot re-arm the poll. A transient
@@ -149,10 +166,14 @@
           lastModule = sample.module.data;
           updatedAt = sample.at;
           if (visit.begin()) settleVisit(sample.at, sample.module.data, snap);
+          // Not awaited: the recent-period line must not hold up the figures.
+          logState.read();
+          // The module's saving by host, whole-server console only, at most one read a minute.
+          if (scope.isGlobal) hostSplit.read(moduleSummary(variablesOf(sample.module.data)).delivered);
         }
         if (snap.daemon !== "transient" || daemonView === null) daemonView = snap;
         // The hosts the optimizer served feed the lens (the best-ranked source).
-        lens.observe(hostSavingsView(snap.daemonStats?.serve_savings_by_host)?.hosts.map((r) => r.host) ?? [], 0);
+        lens.observe(hostSavingsView(snap.daemonStats?.serve_savings_by_host)?.hosts.map((r) => r.host) ?? []);
         if (!sample.module.ok) {
           const status = sample.module.error instanceof ApiError ? sample.module.error.status : null;
           if (isConnectionFailure("/stats_json", status)) throw sample.module.error;
@@ -160,7 +181,7 @@
         lastAnswerAt = sample.at;
         return sample;
       }),
-    5000,
+    OVERVIEW_SAMPLE_MS,
   );
 
   // What changed since this browser's last visit: settled from this page
@@ -210,11 +231,17 @@
   let vars = $derived(lastModule ? variablesOf(lastModule) : null);
   let summary = $derived(vars ? moduleSummary(vars) : null);
   let unusable = $derived(
-    summary === null ? { scale: null, remembered: null, network: null } : unusableResourcesText(summary),
+    summary === null ? { scale: null, remembered: null, network: null, notFound: null } : unusableResourcesText(summary),
   );
   let cacheRate = $derived(vars ? optimizedCopyHitRate(vars) : null);
   // Each card states its own time base (a start of 0 or less is unknown).
   let sampleAt = $derived(poll.data?.at ?? null);
+  // The live counters end the log, so the periods run up to the newest sample.
+  let recentAt = $derived(Math.max(logState.readAt, sampleAt ?? 0));
+  // A console's log is of the same scope as its counters, on a per-host console too (liveTailVars).
+  let recentLog = $derived(withLiveSample(logState.view, liveTailVars(logState.view, vars, scope.isGlobal), sampleAt));
+  let recent = $derived(logState.readAt > 0 ? recentPeriods(recentLog, recentAt) : null);
+  let recentLines = $derived(recent !== null ? recentPeriodsText(recent, recentAt, recentLog !== logState.view) : []);
   let moduleStart = $derived.by(() => {
     const v = vars === null ? undefined : num(vars, "process_start_ms");
     return v !== undefined && v > 0 ? v : null;
@@ -230,6 +257,10 @@
   // Neither card follows the host lens: the module's figures cover the
   // console's scope, the optimizer's the whole server.
   let lensActive = $derived(activeLensHost(scope, lens) !== null);
+  // The split is since the start, as the tile is: the sentence names the host only in that window.
+  // Kept under a host filter: the tile's figure is the whole server's there too.
+  let moduleMostlyHost = $derived(scope.isGlobal ? mostlyOf(hostSplit.split, summary?.delivered ?? null) : null);
+  let moduleMostly = $derived(mostlyText(moduleMostlyHost));
   let moduleChip = $derived(scopeChipShown(scope.isGlobal, scope.isGlobal, lensActive));
   let optimizerChip = $derived(scopeChipShown(true, scope.isGlobal, lensActive));
   let wholeServerHref = $derived(openHref(globalConsoleHref(api.basePath, "#/savings"), wholeServerReach.state));
@@ -313,9 +344,20 @@
   // module counts it on the first tile's time base. A module that does not
   // count it falls back to the optimizer's own figure (whole server), or on a
   // per-host console to the optimizer's figure for this site.
-  let cacheTile = $derived.by((): "delivered" | "optimizer" | "site" | null => {
+  let cacheTile = $derived.by((): "delivered" | "html" | "optimizer" | "site" | null => {
     if (summary === null || !tiles) return null;
-    if (summary.cacheDelivered !== null) return summary.cacheDelivered.counted || optimizerConfigured ? "delivered" : null;
+    // A per-host console led by the optimizer's figure for the site: that figure takes the tile.
+    if (verdict.lead === "site" && siteServes !== null) return "site";
+    if (summary.cacheDelivered !== null) {
+      // A minor figure stays on Savings; the HTML cache's share takes the tile where there is one. While the
+      // sentence leads with the log's last 24 hours, that day's figures decide, as they do for the sentence.
+      const minor =
+        headWindow.kind === "day"
+          ? headWindow.day.cache !== null && minorCacheFigure(headWindow.day.cache, headWindow.day.module)
+          : summary.cacheDelivered.counted && minorCacheFigure(summary.cacheDelivered, summary.delivered);
+      if (minor) return htmlCache !== null ? "html" : null;
+      return summary.cacheDelivered.counted || optimizerConfigured ? "delivered" : null;
+    }
     if (optimizerFigures) return "optimizer";
     return siteServes !== null ? "site" : null;
   });
@@ -324,9 +366,13 @@
   // The tile whose figure the sentence states first carries the page's one lead figure.
   let leadTile = $derived.by((): "module" | "cache" => {
     if (verdict.lead === "optimizer" && cacheTile === "optimizer") return "cache";
-    if (verdict.lead === "delivered" && summary?.delivered?.counted !== true && cacheTile === "delivered") return "cache";
+    if (verdict.lead === "site" && cacheTile === "site") return "cache";
+    // While the sentence leads with the log's last 24 hours, it states the module's day first.
+    if (verdict.lead === "delivered" && summary?.delivered?.counted !== true && headWindow.kind !== "day" && cacheTile === "delivered") return "cache";
     return "module";
   });
+  // A per-host console led by the site's figure shows that tile first.
+  let siteFirst = $derived(cacheTile === "site" && leadTile === "cache");
   let judgement = $derived(serveShareJudgement(cacheRate, moduleBase.warming));
   // The one reason holding savings back, under the findings while none needs action.
   let holding = $derived(
@@ -334,6 +380,12 @@
   );
   // Failed fetches are counted with the resources not safe to optimize: the tile's "Why" leads there.
   const NOT_SAFE = NOT_OPTIMIZED.find((r) => r.id === "not-safe")!;
+  // The window the sentence's module figure leads with: the log's last 24 hours while the figure since the start is young.
+  let headWindow = $derived(headlineWindow(summary?.delivered ?? null, moduleStart, sampleAt ?? 0, loggedDay(recent?.periods), !logState.settled));
+  // The optimizer's cache's tile by the same rule: the sentence's day, or its own window, never a near-zero figure.
+  let cacheWindow = $derived(
+    cacheHeadlineWindow(summary?.cacheDelivered ?? null, headWindow, moduleStart, sampleAt ?? 0, recent?.periods, !logState.settled),
+  );
   // The verdict reads this sample only: a failed module read states no figure.
   let verdict = $derived(
     overviewVerdict({
@@ -341,13 +393,13 @@
       at: sampleAt ?? 0,
       down: serverDown,
       lastAnswerAt,
-      module: summary !== null && !moduleStale ? { summary, startMs: moduleStart } : null,
+      module: summary !== null && !moduleStale ? { summary, startMs: moduleStart, window: headWindow, cacheWindow, mostly: moduleMostlyHost } : null,
       staleFiguresAt: lastModule !== null ? updatedAt : null,
       optimizer: {
         availability: daemonView?.daemon ?? "transient",
         serves: daemonView?.daemon === "ok" ? optimizerServes(daemonView.daemonStats) : null,
         startMs: optimizerStart,
-        site: siteServes === null ? null : { host: siteServes.host, saved: siteServes.saved, hits: siteServes.hits },
+        site: siteServes === null ? null : { host: siteServes.host, saved: siteServes.saved, hits: siteServes.hits, original: siteServes.original },
       },
       // Only active findings that need action weigh in; notes never do.
       findings: shownAlerts.filter(needsAction).map((a) => ({
@@ -399,6 +451,15 @@
       <button type="button" class="btn btn-secondary btn-compact" onclick={() => (unknownAddress = false)}>Dismiss</button>
     </div>
   {/if}
+  {#if scope.publicByConfig}
+    <!-- A console public by configuration says what a visitor is looking at, first. -->
+    <PublicIntro
+      facts={introFacts(scope.configText)}
+      optimizerConfigured={daemonView !== null && daemonView.daemon !== "not-configured"}
+      basePath={api.basePath}
+      onhide={() => (introDismissed = true)}
+    />
+  {/if}
   <p class="note scope-line" data-testid="overview-scope"><CopyText text={scopeLine} /></p>
   {#if poll.loading}
     <p class="loading">Loading overview…</p>
@@ -433,6 +494,16 @@
     </div>
     {#if sinceVisit}
       <p class="note since-visit" data-testid="since-last-visit" title={sinceVisit.iso}>{sinceVisit.text}</p>
+    {/if}
+    {#if recentLines.length > 0}
+      <!-- The last day and week from the statistics log, restarts included; a period the log does not cover says so. -->
+      <p class="note since-visit recent-periods" data-testid="overview-recent">
+        {#each recentLines as line, i (line.key)}<span data-testid="overview-recent-{line.key}">{line.text}</span>{i < recentLines.length - 1 ? " " : ""}{/each}
+      </p>
+    {:else if logState.view?.kind === "no-log"}
+      <p class="note since-visit recent-periods" data-testid="overview-recent-no-log">
+        Last 24 hours and last 7 days: statistics logging is off, so there are no figures for them.
+      </p>
     {/if}
     {#if logOff}
       <UnavailableCard testid="overview-log-unavailable" />
@@ -512,12 +583,48 @@
       {/if}
     {/snippet}
 
+    {#snippet siteTile(site: NonNullable<typeof siteServes>)}
+      <!-- A per-host console: what the optimizer's cache served for this site, by the optimizer's own count.
+           Its per-host figures do not split compression out, so the label says so. -->
+      <section class="card stat-tile" data-testid="tile-cache" aria-labelledby="tile-cache-label">
+        <h2 class="stat-tile-label" id="tile-cache-label">{TERMS.countedByOptimizer}</h2>
+        <div data-testid="site-optimizer-savings">
+          <p class="stat-tile-value" data-testid={leadTile === "cache" ? "overview-lead-figure" : undefined}>{formatBytes(site.saved)}</p>
+          <p class="stat-tile-context">
+            saved on {formatCount(site.hits)} {site.hits === 1 ? "response" : "responses"} for {site.host}, compression included
+          </p>
+        </div>
+        <a class="stat-tile-link" href="#/savings" data-testid="module-served-link">Savings<span class="visually-hidden">{` (${TERMS.countedByOptimizer})`}</span></a>
+      </section>
+    {/snippet}
+
     {#if tiles && summary}
       <!-- Stale figures say so above them, with the reason. While the server
            is down the connection banner and the verdict already say it. -->
       <RefreshNotice error={serverDown ? null : moduleError} {updatedAt} nextAt={poll.nextAt} />
       <div class="stat-tiles" data-testid="overview-tiles">
-        {#if summary.delivered !== null}
+        {#if siteFirst && siteServes !== null}
+          <!-- The figure the sentence leads with comes first, under the same name. -->
+          {@render siteTile(siteServes)}
+        {/if}
+        {#if summary.delivered !== null && headWindow.kind !== "since-start"}
+          <!-- A figure since the start that is young or near zero is not the value: the tile follows the
+               sentence's window (the log's last 24 hours, reading, too early, not enough traffic yet), as
+               the visitor view does, with the figure since the start in the context. -->
+          {@const shown = moduleWindowTile(summary.delivered, headWindow, moduleBase.text, moduleBase.warming)}
+          <StatTile
+            testid="tile-rewriting"
+            label={TERMS.savedByModule}
+            value={shown.value}
+            ratio={headWindow.kind === "day" ? deliveredRatio(headWindow.day.module, LAST_DAY_WINDOW) : null}
+            state={shown.state === true}
+            lead={leadTile === "module"}
+            href="#/savings"
+            link="Savings"
+          >
+            <p class="stat-tile-context" data-testid="module-bytes-saved">{shown.detail}</p>
+          </StatTile>
+        {:else if summary.delivered !== null}
           <!-- What visitors received from this server's own rewriting: the sizes of the optimized responses sent,
                from the cache as well. Responses answered from the optimizer's cache are the next tile. -->
           {@const shown = deliveredTileText(summary.delivered, moduleBase.warming, "no optimized response sent yet")}
@@ -533,6 +640,10 @@
             <p class="stat-tile-context" data-testid="module-bytes-saved">
               {shown.context}{" "}{@render since(moduleBase, "since-module")}
             </p>
+            {#if moduleMostly}
+              <!-- One host behind most of the figure: named, so one site does not pass for the server. -->
+              <p class="stat-tile-context" data-testid="module-mostly-host">{capitalize(moduleMostly)}.</p>
+            {/if}
           </StatTile>
         {:else}
           <section class="card stat-tile" data-testid="tile-rewriting" aria-labelledby="tile-rewriting-label">
@@ -550,11 +661,30 @@
                 {@render since(moduleBase, "since-module")}
               </p>
             </div>
-            <a class="stat-tile-link" href="#/savings">Savings</a>
+            <a class="stat-tile-link" href="#/savings">Savings<span class="visually-hidden">{` (${TERMS.rewriteTimeSavings})`}</span></a>
           </section>
         {/if}
 
-        {#if cacheTile === "delivered" && summary.cacheDelivered !== null}
+        {#if cacheTile === "delivered" && summary.cacheDelivered !== null && cacheWindow.kind !== "since-start"}
+          <!-- A figure since the start that is young or near zero is not the value: the tile states the log's
+               last 24 hours (the sentence's window where it leads with them), reading, too early or not enough
+               traffic yet, as the visitor view does. -->
+          {@const shown = cacheWindowTile(summary.cacheDelivered, cacheWindow, moduleBase.text, moduleBase.warming)}
+          <StatTile
+            testid="tile-cache"
+            label={TERMS.savedByOptimizerCache}
+            value={shown.value}
+            ratio={cacheWindow.kind === "day" && cacheWindow.day.cache !== null ? deliveredRatio(cacheWindow.day.cache, LAST_DAY_WINDOW) : null}
+            state={shown.state === true}
+            lead={leadTile === "cache"}
+            href="#/savings"
+            link="Savings"
+            linkTestid="module-served-link"
+          >
+            <p class="stat-tile-context" data-testid="cache-bytes-saved">{shown.detail}</p>
+            <p class="stat-tile-context" data-testid="savings-relation">{notIncludedIn(TERMS.savedByModule)}</p>
+          </StatTile>
+        {:else if cacheTile === "delivered" && summary.cacheDelivered !== null}
           <!-- Responses answered from the optimizer's cache, counted by the module on the same time base. -->
           {@const shown = deliveredTileText(summary.cacheDelivered, moduleBase.warming, "no response from the optimizer's cache yet")}
           <StatTile
@@ -572,27 +702,22 @@
             </p>
             <p class="stat-tile-context" data-testid="savings-relation">{notIncludedIn(TERMS.savedByModule)}</p>
           </StatTile>
+        {:else if cacheTile === "html" && htmlCache !== null}
+          <!-- The optimizer's cache saved little beside the module: the HTML cache's share leads here instead. -->
+          <StatTile testid="tile-html-cache" label={htmlCache.name} value={htmlCache.tile.value} href="#/html-cache" link="HTML cache">
+            <p class="stat-tile-context" data-testid="tile-html-cache-context">{htmlCache.tile.context}</p>
+            {#if htmlCache.tile.base}<p class="stat-tile-context" data-testid="tile-html-cache-base">{htmlCache.tile.base}</p>{/if}
+          </StatTile>
         {:else if cacheTile === "optimizer"}
           <!-- A module that does not count delivered sizes: the optimizer's own figure, named as such. -->
           <section class="card stat-tile" data-testid="tile-cache" aria-labelledby="tile-cache-label">
             <h2 class="stat-tile-label" id="tile-cache-label">{serveLeadLabel}</h2>
             {@render optimizerSavings(leadTile === "cache")}
             <p class="stat-tile-context" data-testid="savings-relation">{notIncludedIn(TERMS.rewriteTimeSavings)}</p>
-            <a class="stat-tile-link" href="#/savings" data-testid="module-served-link">Savings</a>
+            <a class="stat-tile-link" href="#/savings" data-testid="module-served-link">Savings<span class="visually-hidden">{` (${serveLeadLabel})`}</span></a>
           </section>
-        {:else if cacheTile === "site" && siteServes !== null}
-          <!-- A per-host console of a module that does not count delivered sizes: what the optimizer's
-               cache saved for this site. Its per-host figures do not split compression out, so the label says so. -->
-          <section class="card stat-tile" data-testid="tile-cache" aria-labelledby="tile-cache-label">
-            <h2 class="stat-tile-label" id="tile-cache-label">{TERMS.countedByOptimizer}</h2>
-            <div data-testid="site-optimizer-savings">
-              <p class="stat-tile-value">{formatBytes(siteServes.saved)}</p>
-              <p class="stat-tile-context">
-                saved on {formatCount(siteServes.hits)} {siteServes.hits === 1 ? "response" : "responses"} for {siteServes.host}, compression included
-              </p>
-            </div>
-            <a class="stat-tile-link" href="#/savings" data-testid="module-served-link">Savings</a>
-          </section>
+        {:else if cacheTile === "site" && siteServes !== null && !siteFirst}
+          {@render siteTile(siteServes)}
         {/if}
 
         {#if servedTile && cacheRate && cacheRate.percent !== null}
@@ -601,7 +726,7 @@
           <StatTile
             testid="tile-served"
             label={TERMS.servedOptimized}
-            value={moduleBase.warming ? formatCount(cacheRate.served) : formatShare(cacheRate.percent)}
+            value={moduleBase.warming ? formatCount(cacheRate.served) : shareOf(cacheRate.served, cacheRate.total)}
             ratio={moduleBase.warming ? null : servedRatio(cacheRate, moduleBase.text)}
             href="#/savings"
             link="Savings"
@@ -634,6 +759,9 @@
           {#if unusable.network}
             <p class="stat-tile-context" data-testid="module-fetch-failures-network">{unusable.network}</p>
           {/if}
+          {#if unusable.notFound}
+            <p class="stat-tile-context" data-testid="module-optimized-not-found">{unusable.notFound}</p>
+          {/if}
           <span class="tile-links">
             <a class="stat-tile-link" href="#/logs?source=module&level=warning" data-testid="module-fetch-failures-link"
               >Module log</a
@@ -643,19 +771,9 @@
           </span>
         </section>
       </div>
-      {#if htmlCache}
+      {#if htmlCache && cacheTile !== "html"}
         <p class="note" data-testid="overview-html-cache"><a href="#/html-cache">{htmlCache.name}</a>: {htmlCache.text}</p>
       {/if}
-    {/if}
-
-    {#if scope.publicByConfig}
-      <!-- A console public by configuration says what a visitor is looking at, under the answer. -->
-      <PublicIntro
-        facts={introFacts(scope.configText)}
-        optimizerConfigured={daemonView !== null && daemonView.daemon !== "not-configured"}
-        basePath={api.basePath}
-        onhide={() => (introDismissed = true)}
-      />
     {/if}
 
     <div class="findings-anchor" bind:this={findingsEl} data-testid="findings-anchor">
@@ -670,7 +788,7 @@
     </div>
     {#if holding && !serverDown}
       <p class="note holding-back" data-testid="overview-next-step">
-        {holding.text} <a href={reasonHref(holding.reason)} data-testid="holding-back-link">How to fix</a>
+        {TUNING.label} {holding.text} <a href={reasonHref(holding.reason)} data-testid="holding-back-link">{TUNING.link}</a>
       </p>
     {/if}
 
@@ -790,6 +908,9 @@
             <p class="note" data-testid="agent-traffic-unsigned">{agentSignatureNote}</p>
           {/if}
           <p class="note" data-testid="agent-traffic-note"><CopyText text={AGENT_TRAFFIC_NOTE} /></p>
+          {#if agentTraffic.rows.some((r) => r.key === "signed" && r.count > 0)}
+            <p class="more" data-testid="agent-traffic-signers"><a href="#/html-cache">{SIGNERS_TEXT.overviewLink}</a></p>
+          {/if}
         </section>
       {/if}
 
@@ -845,12 +966,15 @@
         {/if}
         <p class="more"><a href="#/optimizer">Optimizer status</a></p>
       </section>
-    </div>
 
-    <!-- "Why is this URL not optimized?" starts here, on every console, once there is traffic. -->
-    {#if !idle}
-      <InspectUrlForm />
-    {/if}
+      <!-- "Why is this URL not optimized?" starts here, on every console, once there is traffic:
+           a card beside the others, not a loose line under them. -->
+      {#if !idle}
+        <div class="card inspect-card" data-testid="inspect-card">
+          <InspectUrlForm />
+        </div>
+      {/if}
+    </div>
   {/if}
 </div>
 
@@ -876,6 +1000,16 @@
   .verdict-findings {
     margin-left: auto;
     white-space: nowrap;
+  }
+
+  /* On a phone the count is its own line and may wrap: a count with notes
+     ("Nothing needs action · 1 note · 1 warning in the last 15 min") is
+     wider than the screen. */
+  @media (max-width: 600px) {
+    .verdict-findings {
+      margin-left: 0;
+      white-space: normal;
+    }
   }
 
   .verdict-word {
@@ -936,6 +1070,17 @@
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 30rem), 1fr));
     gap: var(--ps-space-md);
     /* The two cards are of a size: they share one height. */
+  }
+
+  /* Inspect a URL as a card: the card spaces it. */
+  .inspect-card :global(.inspect) {
+    margin: 0;
+  }
+
+  /* The last card: where it would sit alone in the left half of a row of
+     two (an odd child), it takes the whole row instead. */
+  .inspect-card:nth-child(odd) {
+    grid-column: 1 / -1;
   }
 
   /* A tile's links side by side at its foot. */

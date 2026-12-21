@@ -27,9 +27,8 @@
   import LoadError from "$lib/LoadError.svelte";
   import { describeLoadError } from "$lib/utils/load-error";
   import TimeSeriesChart from "$lib/TimeSeriesChart.svelte";
-  import { bytesRateTicks } from "$lib/utils/chart-summary";
-  import ViewSwitch from "$lib/ViewSwitch.svelte";
-  import { formatCount, formatIsoTitle, formatPercent, formatSignedBytesRate } from "$lib/utils/format";
+  import { averageRateText, bytesRateTicks } from "$lib/utils/chart-summary";
+  import { formatClock, formatCount, formatIsoTitle, formatPercent, formatSignedBytesRate, formatSpan, localZoneText } from "$lib/utils/format";
   import {
     formatRate,
     graphTitle,
@@ -54,16 +53,19 @@
   import { mergeSeries, sliceSince } from "$lib/utils/merge-series";
   import {
     graphsView,
+    historyFirst,
+    historyNoteText,
     isGraphsAbsent,
+    LIVE_ONLY_SUFFIX,
     perVhostConsoleHref,
     type GraphsView,
   } from "$lib/utils/graphs-view";
   import { LIVE_POLL_SECONDS, liveSeries, pushSample, SAVINGS_GROUP } from "$lib/utils/live-series";
   import type { DaemonStatsResponse } from "$lib/api/types";
-  import EmptyState from "$lib/EmptyState.svelte";
   import { activeLensHost } from "$lib/host-lens.svelte";
   import { TERMS } from "$lib/data/terms";
   import { router } from "$lib/router.svelte";
+  import { replaceViewParams } from "$lib/utils/view-address";
   import {
     CURATED_GROUP,
     CURATED_LOG_VARIABLES,
@@ -76,6 +78,7 @@
     curatedSample,
     keepFocus,
     mergeCurated,
+    MIN_SHARE_BASE,
     parseCountersParam,
     type CuratedChart,
     type CuratedUnit,
@@ -106,13 +109,30 @@
   // otherwise the whole server.
   let focusHost = $derived(lensHost ?? siteHost);
 
-  let timeRange = $state("15");
+  const timeRangeOptions = [
+    { label: "Last 5 minutes", value: "5" },
+    { label: "Last 15 minutes", value: "15" },
+    { label: "Last 30 minutes", value: "30" },
+    { label: "Last 1 hour", value: "60" },
+    { label: "Last 6 hours", value: "360" },
+    { label: "Last 24 hours", value: "1440" },
+    { label: "Last 7 days", value: "10080" },
+    { label: "All recorded", value: ALL_RECORDED },
+  ];
+  const RANGE_VALUES: readonly string[] = timeRangeOptions.map((o) => o.value);
+
+  // range= in the address: a reload or a shared link opens the same range.
+  // A value this page does not offer is dropped from the address.
+  const linkedRange = router.params.get("range");
+  const linkedRangeKnown = linkedRange !== null && RANGE_VALUES.includes(linkedRange);
+  let timeRange = $state(linkedRangeKnown ? (linkedRange as string) : "15");
+  if (linkedRange !== null && !linkedRangeKnown) replaceViewParams({ range: null });
   /**
    * False until the viewer picks a range: until then the first read asks for
    * the widest range and the page starts on the narrowest one that holds the
    * whole logged history.
    */
-  let rangeChosen = false;
+  let rangeChosen = linkedRangeKnown;
   /** True once the default range has been set from the log (or there was none to set it from). */
   let rangeDefaulted = false;
   /** null: the viewer never chose — the default follows the reply's gauges field. */
@@ -139,16 +159,7 @@
   /** When the web server process that answered the statistics read started (epoch seconds); null when unknown. */
   let processStartSec = $state<number | null>(null);
 
-  const timeRangeOptions = [
-    { label: "Last 5 minutes", value: "5" },
-    { label: "Last 15 minutes", value: "15" },
-    { label: "Last 30 minutes", value: "30" },
-    { label: "Last 1 hour", value: "60" },
-    { label: "Last 6 hours", value: "360" },
-    { label: "Last 24 hours", value: "1440" },
-    { label: "Last 7 days", value: "10080" },
-    { label: "All recorded", value: ALL_RECORDED },
-  ];
+
 
   function buildParams(minutes = rangeMinutesOf(timeRange)): TimeRangeParams {
     const now = Date.now();
@@ -174,7 +185,7 @@
     const daemon = await daemonRead;
     const at = Date.now() / 1000;
     const byHost = hostSavingsView(daemon?.serve_savings_by_host);
-    if (byHost !== null) lens.observe(byHost.hosts.map((r) => r.host), 0);
+    if (byHost !== null) lens.observe(byHost.hosts.map((r) => r.host));
     // A per-vhost console's site: the module's marker, or its own name.
     siteHost = !scope.isGlobal && byHost !== null ? siteRow(byHost, consoleHostName(scope.host)).host : null;
     // The sample is recorded with the host it was read for, so a later
@@ -242,6 +253,7 @@
   function changeRange(value: string) {
     rangeChosen = true;
     timeRange = value;
+    replaceViewParams({ range: value });
     logRequested = true;
     graphs.invalidate();
   }
@@ -276,8 +288,13 @@
   }
 
   interface GraphsPage {
-    /** Sorted, filtered names with at least one point in the selected range. */
+    /**
+     * Filtered names with at least one point in the selected range: those
+     * with logged history first, each group sorted by name.
+     */
     names: string[];
+    /** The one note on how many of `names` have logged history; null when all do or the history was not read. */
+    historyNote: string | null;
     /** The merged cards for the rendered page of `names`. */
     charts: ChartCard[];
   }
@@ -322,8 +339,13 @@
       const liveNewest = liveSeries.newestTimestamp(name);
       if ((liveNewest !== null && liveNewest >= sinceSec) || logInWindow(name)) listed.push(name);
     }
+    // The module logs history for a fixed list of counters: those come
+    // first, and one note says how many, instead of a sentence on each of
+    // the others. Only a history read that answered counts them.
+    const ordered = historyFirst(listed, logInWindow);
+    const historyNote = lv !== null && lv.kind === "data" ? historyNoteText(ordered.logged, listed.length) : null;
     const charts: ChartCard[] = [];
-    for (const name of listed.slice(0, shownCount)) {
+    for (const name of ordered.names.slice(0, shownCount)) {
       const log = sliceSince(logTimestampsSec, logged.get(name) ?? [], sinceSec);
       const liveView = liveSeries.get(name);
       const live =
@@ -353,7 +375,7 @@
         samples: merged.values.filter((v) => v !== null && Number.isFinite(v)).length,
       });
     }
-    return { names: listed, charts };
+    return { names: ordered.names, historyNote, charts };
   });
 
   // The key graphs over the selected range: the statistics log's module
@@ -370,7 +392,10 @@
     const merged = mergeCurated(curatedFromLog(logView), liveSeries.get(CURATED_GROUP), sinceSec);
     const charts = curatedCharts(merged.timestamps, keepFocus(merged.timestamps, merged.raw, curatedFocus, focusHost), processStartSec)
       .filter((c) => scope.isGlobal || c.globalOnly !== true);
-    const shown = (c: CuratedChart) => c.hasData || c.samples >= 2;
+    // A key graph gets a card once it has a value, or enough samples to say
+    // it had none; until then it is named in one line of what is waiting. A
+    // single sample has no time axis to draw on, so it waits for a second.
+    const shown = (c: CuratedChart) => c.timestamps.length >= 2 && (c.hasData || c.samples >= MIN_SAMPLES);
     return { shown: charts.filter(shown), hidden: charts.filter((c) => !shown(c)) };
   });
 
@@ -476,13 +501,6 @@
     {/snippet}
   </PageHeader>
 
-  <ViewSwitch
-    label="Statistics views"
-    views={[
-      { label: "Counters", href: "#/statistics", current: false },
-      { label: "Graphs", href: "#/graphs", current: true },
-    ]}
-  />
   {#if graphs.data !== null}
     <RefreshNotice error={graphs.error} {updatedAt} nextAt={graphs.nextAt} />
   {/if}
@@ -552,13 +570,19 @@
         <p class="note graphs-legend" data-testid="graphs-legend">
           <span class="legend-key legend-average" aria-hidden="true"></span> Dashed line: average over the range.
           <span class="legend-key legend-restart" aria-hidden="true"></span> Dotted line: web server restart: counters start again, the line breaks.
+          A share's point covers at least {MIN_SHARE_BASE} requests or lookups, joining earlier intervals within the hour when one counted fewer.
+          Times are in your time zone ({localZoneText(Date.now())}).
         </p>
         {#if curated.shown.length > 0}
           <div class="charts">
             {#each curated.shown as chart (chart.id)}
               {@const title = curatedTitle(chart)}
               {@const format = curatedFormat(chart.unit)}
-              {@const latest = chart.unit === "percent" ? lastSampleForDisplay(chart.series) : latestForDisplay(chart.series)}
+              {@const newest = chart.unit === "percent" ? lastSampleForDisplay(chart.series) : latestForDisplay(chart.series)}
+              <!-- A share over a handful of requests swings between 0 and 100%: not shown. The newest
+                   point may be a joined one, or a gap when even the hour holds too few: the count is said either way. -->
+              {@const few = chart.unit === "percent" && chart.latestBase !== null && chart.latestBase > 0 && chart.latestBase < MIN_SHARE_BASE}
+              {@const latest = few ? null : newest}
               <!-- A share is per interval: its figure is the newest interval's, and
                    an interval without requests says so instead of a bare dash. -->
               {@const share = chart.unit === "percent"}
@@ -568,16 +592,36 @@
               <section class="card chart-card" data-testid="curated-{chart.id}">
                 <div class="chart-head">
                   <h3 class="card-title chart-title" {title}>{title}</h3>
-                  <p class="chart-figure">
-                    <span class="metric-label">Latest</span>
-                    <span class="chart-figure-value" class:chart-figure-none={share && latest === null && chart.noRequests} data-testid="curated-latest" title={latest === null ? undefined : latestTitle(chart.timestamps, chart.series)}>{latest !== null ? format(latest) : share && chart.noRequests ? `No ${idle}` : "—"}</span>
-                  </p>
+                  {#if chart.average !== null}
+                    <!-- The range's figure leads; the newest interval follows with its span. -->
+                    <p class="chart-figure">
+                      <span class="metric-label"><span class="legend-key legend-average" aria-hidden="true"></span> Average over the range</span>
+                      <span class="chart-figure-value" data-testid="curated-average">{chart.unit === "per-second" ? averageRateText(chart.average) : format(chart.average)}</span>
+                    </p>
+                  {:else}
+                    <p class="chart-figure">
+                      <span class="metric-label">Latest</span>
+                      <span class="chart-figure-value" class:chart-figure-none={share && latest === null && chart.noRequests} data-testid="curated-latest" title={latest === null ? undefined : latestTitle(chart.timestamps, chart.series)}>{latest !== null ? format(latest) : share && chart.noRequests ? `No ${idle}` : "—"}</span>
+                    </p>
+                  {/if}
                 </div>
-                {#if chart.samples < MIN_SAMPLES}
-                  <p class="note chart-collecting" data-testid="graph-collecting">Collecting samples. The first point arrives after one minute.</p>
-                {:else if !chart.hasData}
+                {#if chart.average !== null}
+                  <p class="note chart-latest" data-testid="curated-latest-line">
+                    Latest{chart.latestSpanS !== null ? ` ${formatSpan(chart.latestSpanS)}` : ""}:
+                    <span class="num" data-testid="curated-latest" title={latest === null ? undefined : latestTitle(chart.timestamps, chart.series)}
+                      >{latest !== null
+                        ? format(latest)
+                        : few
+                          ? `${formatCount(chart.latestBase ?? 0)} ${idle}, too few for a share`
+                          : share && chart.noRequests
+                            ? `no ${idle}`
+                            : "—"}</span
+                    >
+                  </p>
+                {/if}
+                {#if !chart.hasData}
                   <!-- Enough samples, no value: a share whose counters did not move in the range. -->
-                  <p class="note chart-collecting" data-testid="graph-quiet">{share ? `No ${idle} in this range.` : "No values in this range."}</p>
+                  <p class="note chart-collecting" data-testid="graph-quiet">{share ? (chart.thinIntervals > 0 ? `Too few ${idle} in this range for a share: a point needs at least ${MIN_SHARE_BASE} within an hour.` : `No ${idle} in this range.`) : "No values in this range."}</p>
                 {:else}
                   <TimeSeriesChart
                     {title}
@@ -591,22 +635,21 @@
                     unit={curatedAxisUnit(chart.unit)}
                     scale={share ? "percent" : "zero"}
                     markers={chart.markers}
-                    reference={chart.average === null ? null : { value: chart.average, label: `average ${format(chart.average)}` }}
+                    reference={chart.average === null ? null : { value: chart.average, label: `average ${format(chart.average)}`, inHead: true }}
                     latestDot={!share || latest !== null}
-                    latestText={share ? (latest !== null ? format(latest) : chart.noRequests ? `no ${idle}` : "no value") : undefined}
+                    latestText={share ? (latest !== null ? format(latest) : few ? `${formatCount(chart.latestBase ?? 0)} ${idle}, too few for a share` : chart.noRequests ? `no ${idle}` : "no value") : undefined}
                     tickValues={chart.unit === "bytes-per-second" ? bytesRateTicks : undefined}
                   />
+                  {#if share && chart.thinIntervals > 0}
+                    <p class="note chart-pool" data-testid="graph-pool">Gaps: fewer than {MIN_SHARE_BASE} {idle} within the hour.</p>
+                  {/if}
                 {/if}
               </section>
             {/each}
           </div>
         {/if}
         {#if curated.hidden.length > 0}
-          <EmptyState
-            testid="curated-hidden"
-            title={`Waiting for data: ${curated.hidden.map((c) => c.title).join(", ")}.`}
-            detail="A rate needs two refreshes."
-          />
+          <p class="note" data-testid="curated-hidden">Waiting for data: {curated.hidden.map((c) => c.title).join(", ")}. A graph needs two refreshes to draw a line.</p>
         {/if}
       </section>
     {/if}
@@ -630,6 +673,9 @@
       <p class="note" data-testid="graphs-no-match">No counter matches this filter.</p>
     {/if}
   {:else}
+    {#if view.historyNote !== null}
+      <p class="note" data-testid="graphs-history-note">{view.historyNote}</p>
+    {/if}
     <div class="charts">
       {#each rendered as chart (chart.name)}
         {@const values = plotted(chart.series)}
@@ -639,6 +685,9 @@
             <p class="chart-figure">
               <span class="metric-label">Latest</span>
               <span class="chart-figure-value" data-testid="graph-latest" title={latestTitle(chart.timestamps, chart.series)}>{formatSample(latestForDisplay(chart.series), chart.isRate)}</span>
+              {#if chart.liveOnly}
+                <span class="badge badge-outline live-only-tag" data-testid="graph-live-only">Live only<span class="visually-hidden">{LIVE_ONLY_SUFFIX}</span></span>
+              {/if}
             </p>
           </div>
           {#if !showAll}
@@ -666,11 +715,8 @@
           </p>
           {#if chart.liveSince !== null}
             <p class="note" data-testid="graph-live-since">
-              Live since {new Date(chart.liveSince * 1000).toLocaleTimeString()}.
+              Live since {formatClock(chart.liveSince * 1000)}.
             </p>
-          {/if}
-          {#if chart.liveOnly}
-            <p class="note" data-testid="graph-live-only">No logged history for this counter.</p>
           {/if}
           <details>
             <summary>Raw data</summary>
@@ -679,7 +725,7 @@
               <tbody>
                 {#each chart.timestamps as ts, i (ts)}
                   <tr>
-                    <td>{new Date(ts * 1000).toLocaleTimeString()}</td>
+                    <td>{formatClock(ts * 1000)}</td>
                     <td>{formatSample(chart.series[i] ?? null, chart.isRate)}</td>
                   </tr>
                 {/each}
@@ -785,6 +831,10 @@
   .chart-collecting {
     margin: var(--ps-space-md) 0;
   }
+  /* The newest interval, small, under the range's figure. */
+  .chart-latest {
+    margin: 0;
+  }
   .chart-figure {
     display: flex;
     align-items: baseline;
@@ -796,6 +846,11 @@
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     color: var(--ps-text);
+  }
+  /* The live-only tag sits at the end of the "Latest" line, on its baseline. */
+  .live-only-tag {
+    margin-left: auto;
+    align-self: center;
   }
   .chart-figure-none {
     font-size: var(--ps-font-size-sm);

@@ -96,17 +96,18 @@ test.describe("the top bar's spacing", () => {
       expect(await gap(page, ".topbar-logo-link", ".topbar-subtitle"), "logo to the version line").toBeCloseTo(GROUP, 0);
       expect(await gap(page, ".topbar-subtitle", ".topbar-status"), "version to the connection state").toBeCloseTo(GROUP, 0);
       expect(await gap(page, ".topbar-status", ".topbar-chip"), "connection state to the scope chip").toBeCloseTo(ITEM, 0);
-      expect(await gap(page, ".topbar-chip", ".shortcuts-button"), "scope chip to the shortcuts button").toBeCloseTo(ITEM, 0);
       const lens = page.getByTestId("host-lens");
       expect(await gap(page, '[data-testid="host-lens"] label', '[data-testid="host-lens"] select'), "Host label to its select").toBeCloseTo(ITEM, 0);
-      // The lens ends at the top bar's padding, and that padding is the content's.
+      // The shortcuts button follows the lens and ends at the top bar's padding, and that padding is the content's.
+      expect(await gap(page, ".topbar-lens", ".shortcuts-button"), "host filter to the shortcuts button").toBeCloseTo(GROUP, 0);
       const [barPad, contentPad] = await page.evaluate(() => [
         parseFloat(getComputedStyle(document.querySelector(".topbar")!).paddingRight),
         parseFloat(getComputedStyle(document.querySelector("main.content")!).paddingRight),
       ]);
       expect(barPad).toBe(contentPad);
       const bar = await box(page.locator(".topbar"));
-      expect(Math.abs(bar.right - barPad - (await box(lens)).right)).toBeLessThanOrEqual(1);
+      expect(Math.abs(bar.right - barPad - (await box(page.locator(".shortcuts-button"))).right)).toBeLessThanOrEqual(1);
+      await expect(lens).toBeVisible();
     });
   }
 
@@ -114,7 +115,7 @@ test.describe("the top bar's spacing", () => {
   // words in the control's place: still nothing may be cut short or wrap,
   // also where the system's font is wider (widenText).
   const NARROW = [
-    { width: 769, hash: "#/overview" },
+    { width: 769, hash: "#/overview?lens=www.example.test" },
     { width: 769, hash: "#/statistics?lens=www.example.test" },
     { width: 880, hash: "#/statistics?lens=www.example.test" },
     { width: 901, hash: "#/statistics?lens=www.example.test" },
@@ -134,11 +135,11 @@ test.describe("the top bar's spacing", () => {
       const bar = await box(page.locator(".topbar"));
       expect((await box(page.locator(".topbar-lens"))).right, "the host filter stays inside the bar").toBeLessThanOrEqual(bar.right);
       expect(await page.evaluate(() => document.scrollingElement!.scrollWidth <= document.scrollingElement!.clientWidth)).toBe(true);
-      await expect(page.getByTestId("host-lens-text")).toContainText("(not used on this page)");
+      await expect(page.getByTestId("host-lens-text")).toContainText("(not on this page)");
       // The version line gives way first.
       expect(await page.locator(".topbar-subtitle").isVisible(), "the version line").toBe(width > 900);
       const parts = await page
-        .locator(".topbar-logo-link, .topbar-subtitle, .topbar-status, .topbar-chip, .shortcuts-button, .topbar-lens")
+        .locator(".topbar-logo-link, .topbar-subtitle, .topbar-status, .topbar-chip, .topbar-lens, .shortcuts-button")
         .evaluateAll((els) =>
           els
             .filter((el) => el.getClientRects().length > 0)
@@ -355,11 +356,12 @@ test.describe("wide windows", () => {
         await mockAdmin(page, "pagespeed_global_admin", wholeServerReplies());
         await openConsole(page, "pagespeed_global_admin", hash);
         await pageReady(page);
-        const lens = await box(page.getByTestId("host-lens"));
+        // The top bar ends with the shortcuts button, after the Host selector.
+        const lens = await box(page.locator(".topbar .shortcuts-button"));
         const content = await box(page.locator("main .page").first());
-        expect(Math.abs(content.right - lens.right), `page ends at ${content.right}, the Host selector at ${lens.right}`).toBeLessThanOrEqual(1);
+        expect(Math.abs(content.right - lens.right), `page ends at ${content.right}, the top bar's last control at ${lens.right}`).toBeLessThanOrEqual(1);
         const refresh = await box(page.locator("main .page-refresh").first());
-        expect(Math.abs(refresh.right - lens.right), "the refresh controls line up with the Host selector").toBeLessThanOrEqual(1);
+        expect(Math.abs(refresh.right - lens.right), "the refresh controls line up with the top bar's last control").toBeLessThanOrEqual(1);
         expect(await noHorizontalScroll(page)).toBe(true);
         // Running text keeps a readable measure: at most 80 characters of its font.
         const wide = await page.locator("main p").evaluateAll((ps) =>
@@ -381,16 +383,17 @@ test.describe("wide windows", () => {
   }
   for (const width of [1440, 1920, 2560]) {
     for (const hash of ["#/overview", "#/savings"]) {
-      test(`the card row of ${hash} ends at the Host selector at ${width}`, async ({ page }) => {
+      test(`the card row of ${hash} ends at the top bar's last control at ${width}`, async ({ page }) => {
         await page.setViewportSize({ width, height: 900 });
         await mockAdmin(page, "pagespeed_global_admin", wholeServerReplies());
         await openConsole(page, "pagespeed_global_admin", hash);
         await pageReady(page);
-        const lens = await box(page.getByTestId("host-lens"));
+        // The top bar ends with the shortcuts button, after the Host selector.
+        const lens = await box(page.locator(".topbar .shortcuts-button"));
         const rights = await page.locator("main .cards > .card, main .chart-card, main .savings-section > .card").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().right));
         expect(rights.length).toBeGreaterThan(1);
         const rowRight = Math.max(...rights);
-        expect(Math.abs(rowRight - lens.right), `cards end at ${rowRight}, the Host selector at ${lens.right}`).toBeLessThanOrEqual(1);
+        expect(Math.abs(rowRight - lens.right), `cards end at ${rowRight}, the top bar's last control at ${lens.right}`).toBeLessThanOrEqual(1);
         // Savings draws its chart across the row; the Overview has none.
         const chart = page.locator("main .chart-card");
         await expect(chart).toHaveCount(hash === "#/savings" ? 1 : 0);
@@ -411,17 +414,20 @@ test.describe("wide windows", () => {
       await mockAdmin(page, "pagespeed_global_admin", wholeServerReplies());
       await openConsole(page, "pagespeed_global_admin", "#/graphs");
       await pageReady(page);
-      const lens = await box(page.getByTestId("host-lens"));
+      // The top bar ends with the shortcuts button, after the Host selector.
+      const lens = await box(page.locator(".topbar .shortcuts-button"));
       const cards = page.locator("main .curated .charts > .card");
       // A graph is drawn from its third sample on; live-only figures take a few polls.
       await expect(page.locator("main .curated .ts-chart .u-over").first()).toBeVisible({ timeout: 25_000 });
       const right = Math.max(...(await cards.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().right))));
-      expect(Math.abs(right - lens.right), `charts end at ${right}, the Host selector at ${lens.right}`).toBeLessThanOrEqual(1);
+      expect(Math.abs(right - lens.right), `charts end at ${right}, the top bar's last control at ${lens.right}`).toBeLessThanOrEqual(1);
+      // A key graph joins the row once it has data, so the row fills over a few polls.
       await expect
         .poll(async () =>
           (await page.locator("main .curated .ts-chart").evaluateAll((els) =>
             els.map((el) => el.getBoundingClientRect().width / el.getBoundingClientRect().height),
           )).every((r) => r >= PLOT_RATIO.min && r <= PLOT_RATIO.max),
+          { timeout: 20_000 },
         )
         .toBe(true);
     });
@@ -447,6 +453,7 @@ test.describe("wide windows", () => {
     await mockAdmin(page, "pagespeed_global_admin", wholeServerReplies());
     await openConsole(page, "pagespeed_global_admin", "#/caches?view=storage");
     await pageReady(page);
+    await page.getByTestId("cache-structure").locator("summary").click();
     const list = await box(page.locator("main .cache-list"));
     const cards = await page.locator("main .cache-list > .cache-card").evaluateAll((els) =>
       els.map((el) => {
@@ -493,11 +500,16 @@ test.describe("wide windows", () => {
       await mockAdmin(page, "pagespeed_admin", perHostReplies());
       await openConsole(page, "pagespeed_admin", hash);
       await pageReady(page);
-      const cards = await page.locator("main .cards > .card").all();
+      // The two data cards; "Inspect a URL" is a card of its own on the next row.
+      const cards = await page.locator("main .cards > .card:not(.inspect-card)").all();
       expect(cards).toHaveLength(2);
       const [a, b] = [await box(cards[0]), await box(cards[1])];
       expect(Math.abs(a.top - b.top)).toBeLessThanOrEqual(1);
       expect(b.left).toBeGreaterThan(a.right);
+      // Alone on its row, "Inspect a URL" takes the whole row, not its left half.
+      const inspect = await box(page.getByTestId("inspect-card"));
+      expect(Math.abs(inspect.left - a.left)).toBeLessThanOrEqual(1);
+      expect(Math.abs(inspect.right - b.right)).toBeLessThanOrEqual(1);
     });
   }
 });
@@ -859,8 +871,8 @@ test.describe("small fixes", () => {
       await listRead();
       widths.push((await box(page.getByTestId("host-lens").locator("select"))).width);
     }
-    // Where the filter is words, they take the control's width.
-    await openConsole(page, "pagespeed_global_admin", "#/about");
+    // Where the filter does not apply, a selected host is words in the control's width; with none selected there is no filter.
+    await openConsole(page, "pagespeed_global_admin", "#/about?lens=www.example.test");
     await listRead();
     widths.push((await box(page.getByTestId("host-lens").locator(".lens-value"))).width);
     expect(Math.max(...widths) - Math.min(...widths), `select widths ${widths.join(", ")}`).toBeLessThanOrEqual(1);
@@ -914,8 +926,9 @@ test.describe("full-width tables whose columns stay together", () => {
     await pageReady(page);
     await expectFullWidthTable(page, 'main [data-testid="urls-table"]', ".table-frame");
     const wrapper = await box(page.locator("main .table-frame").first());
-    const lens = await box(page.getByTestId("host-lens"));
-    expect(Math.abs(wrapper.right - lens.right), "the URL table's frame ends under the Host selector").toBeLessThanOrEqual(1);
+    // The top bar ends with the shortcuts button, after the Host selector.
+    const lens = await box(page.locator(".topbar .shortcuts-button"));
+    expect(Math.abs(wrapper.right - lens.right), "the URL table's frame ends under the top bar's last control").toBeLessThanOrEqual(1);
     await expectReadsAcross(page, 'main [data-testid="urls-table"]');
     await openConsole(page, "pagespeed_global_admin", "#/savings");
     await pageReady(page);
@@ -1118,7 +1131,7 @@ test.describe("card heights", () => {
       await mockAdmin(page, "pagespeed_global_admin", wholeServerReplies());
       await openConsole(page, "pagespeed_global_admin", "#/overview");
       await pageReady(page);
-      const bottoms = await page.locator("main .cards > .card").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().bottom));
+      const bottoms = await page.locator("main .cards > .card:not(.inspect-card)").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().bottom));
       expect(bottoms).toHaveLength(2);
       expect(Math.abs(bottoms[0] - bottoms[1]), `card bottoms ${bottoms.join(", ")}`).toBeLessThanOrEqual(1);
     });
@@ -1281,8 +1294,9 @@ test.describe("a 320 px window", () => {
         // Still a table: a row's cells share one line, and a figure keeps its unit beside it.
         const row = table.locator("tbody tr").first();
         const cells = await Promise.all((await row.locator("th:visible, td:visible").all()).map((c) => box(c)));
-        // The bar table drops its bars in a narrow card: the figures are what is left.
-        expect(cells.length).toBe(id === "savings-optimizer-table" ? 5 : 4);
+        // The bar table drops its bars in a narrow card, and at 320 px its Original column moves
+        // under the type: the type and three figures are what is left, as in the module's table.
+        expect(cells.length).toBe(4);
         for (const c of cells) expect(Math.abs(c.top - cells[0].top)).toBeLessThanOrEqual(1);
         expect(await row.locator("td").first().evaluate((el) => getComputedStyle(el).whiteSpace)).toBe("nowrap");
       }
@@ -1309,6 +1323,7 @@ test.describe("a 320 px window", () => {
 
   test("Cache, Storage: a layer's name and its statistic's name are shown whole, inside their card", async ({ page }) => {
     await open(page, "pagespeed_global_admin", consoles[0].replies(), "#/caches?view=storage");
+    await page.getByTestId("cache-structure").locator("summary").click();
     await expect(page.locator(".layer").first()).toBeVisible();
     // Each run of text in a layer row, as painted, against the row and the
     // card that clips it (a card hides what overflows it, with no way to
@@ -1507,7 +1522,6 @@ test.describe("focus rings inside a scrolling container", () => {
 
   for (const [name, hash, role] of [
     ["the Cache views", "#/caches", "tab"],
-    ["the Table and Graphs views", "#/statistics", "view"],
   ] as const) {
     test(`${name}: the keyboard's ring is whole`, async ({ page }) => {
       await page.setViewportSize({ width: 1280, height: 800 });
@@ -1673,4 +1687,18 @@ test.describe("figure columns", () => {
       expect(wrong).toEqual([]);
     });
   }
+});
+
+test("on a phone the refresh controls start at the title's edge; the current page's nav row keeps the others' weight", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockAdmin(page, "pagespeed_global_admin", wholeServerReplies());
+  await openConsole(page, "pagespeed_global_admin", "#/statistics");
+  await pageReady(page);
+  const title = (await page.locator(".page-title h1").boundingBox())!;
+  const refresh = (await page.locator(".page-refresh").boundingBox())!;
+  // Wrapped under the title (as on a phone): it starts where the title does.
+  if (refresh.y > title.y + title.height / 2) expect(Math.abs(refresh.x - title.x)).toBeLessThanOrEqual(1);
+  else expect(refresh.x).toBeGreaterThan(title.x + title.width);
+  const weights = await page.locator("a.nav-item").evaluateAll((els) => [...new Set(els.map((el) => getComputedStyle(el).fontWeight))]);
+  expect(weights).toHaveLength(1);
 });

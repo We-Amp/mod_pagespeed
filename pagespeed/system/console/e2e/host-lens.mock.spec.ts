@@ -34,27 +34,36 @@ const MESSAGES_HOSTS = F.ok({
   ],
 });
 
+/** The optimizer served the three hosts the index holds: the lens offers the hosts the optimizer served. */
+const SERVED_HOSTS = F.ok({
+  ...(F.DAEMON_STATS.body as Record<string, unknown>),
+  serve_savings_by_host: {
+    hosts: ["www.example.test", "example.test", "cdn.example.test"].map((host, i) => ({ host, hits: 30 - i, original_bytes: 9_000, optimized_bytes: 3_000 })),
+  },
+});
+
 const globalReplies = () => ({
   ...F.allReplies(),
   config: F.CONFIG_GLOBAL,
+  "v1/daemon/stats": SERVED_HOSTS,
   "v1/daemon/cache/urls": urlsByHost,
   message_history: MESSAGES_HOSTS,
 });
 
 const lensSelect = (page: Page) => page.getByTestId("host-lens").getByRole("combobox", { name: "Host" });
-/** The active host filter, as the control or, on a page without per-host figures, as words. */
+/** The active host filter: the control, or on a page without per-host figures the words (a host) or nothing (all hosts). */
 const expectLens = async (page: Page, host: string): Promise<void> => {
-  await expect(page.getByTestId("host-lens")).toBeVisible();
   // One retried check over both forms: the control can swap between them
   // while the page settles, and neither form passes when it is absent.
   // Each check reads the page in one step: a locator read of a form that
   // is swapped out between two steps would wait for it, not try again.
-  const words = `Host filter: ${host === "" ? "All hosts" : host} (not used on this page)`;
+  const words = `Host filter: ${host} (not on this page)`;
   await expect
     .poll(() =>
       page.evaluate(
         ({ host, words }) => {
           const lens = document.querySelector('[data-testid="host-lens"]');
+          if (lens === null) return host === "";
           const text = lens?.querySelector('[data-testid="host-lens-text"]');
           if (text) return text.textContent?.trim() === words;
           const select = lens?.querySelector("select");
@@ -131,7 +140,7 @@ test("the lens is remembered across a reload; a page without per-host data says 
   await page.reload();
   await expect(page.getByRole("heading", { level: 1, name: "Statistics" })).toBeVisible();
   // In words where the control would be, not above the page: no control that does nothing here.
-  await expect(page.getByTestId("host-lens-text")).toHaveText("Host filter: example.test (not used on this page)");
+  await expect(page.getByTestId("host-lens-text")).toHaveText("Host filter: example.test (not on this page)");
   await expect(lensSelect(page)).toHaveCount(0);
   await expect(page.getByTestId("lens-note")).toHaveCount(0);
   // A page with per-host figures has the control, with the remembered host.
@@ -141,7 +150,9 @@ test("the lens is remembered across a reload; a page without per-host data says 
   await expect(page.getByTestId("host-lens").locator("label")).toHaveText("Host filter");
   await lensSelect(page).selectOption("");
   await page.getByRole("link", { name: "Statistics", exact: true }).click();
-  await expect(page.getByTestId("host-lens-text")).toHaveText("Host filter: All hosts (not used on this page)");
+  // No host selected: no filter at all where it would do nothing.
+  await expect(page.getByRole("heading", { level: 1, name: "Statistics" })).toBeVisible();
+  await expect(page.getByTestId("host-lens")).toHaveCount(0);
   await expect(page).toHaveURL(/#\/statistics$/);
 });
 
@@ -154,7 +165,7 @@ test("a whole-server console on a renamed admin path remembers the lens too", as
   await page.goto(`${ORIGIN}/renamed_admin/#/statistics`);
   await page.reload();
   await expect(page.getByRole("heading", { level: 1, name: "Statistics" })).toBeVisible();
-  await expect(page.getByTestId("host-lens-text")).toHaveText("Host filter: example.test (not used on this page)");
+  await expect(page.getByTestId("host-lens-text")).toHaveText("Host filter: example.test (not on this page)");
 });
 
 test("a whole-server console on a renamed admin path reads the host list too", async ({ page }) => {
@@ -290,22 +301,22 @@ test("phone: the lens sits in the drawer, and nothing scrolls sideways", async (
   await expect(page.getByRole("heading", { level: 1, name: "Statistics" })).toBeVisible();
   await expect(page.getByTestId("lens-note")).toBeVisible();
   await page.getByRole("button", { name: "Toggle menu" }).click();
-  await expect(page.getByTestId("host-lens-drawer-text")).toHaveText("Host filter: www.example.test (not used on this page)");
+  await expect(page.getByTestId("host-lens-drawer-text")).toHaveText("Host filter: www.example.test (not on this page)");
 });
 
 test("the shell reads the host list once: every page offers the same hosts, and a page without per-host figures says so in words", async ({ page }) => {
   const mock = await mockAdmin(page, "pagespeed_global_admin", { ...globalReplies(), "v1/daemon/stats": F.OPT_STATS_PAGE });
   await openConsole(page, "pagespeed_global_admin", "#/about");
   await expect(page.getByRole("heading", { level: 1, name: "About" })).toBeVisible();
-  await expect(page.getByTestId("host-lens-text")).toHaveText("Host filter: All hosts (not used on this page)");
+  await expect(page.getByTestId("host-lens")).toHaveCount(0);
   // Statistics reads no per-host figures of its own: the list is the shell's.
   await page.getByRole("link", { name: "Statistics", exact: true }).click();
   await page.getByRole("link", { name: "Savings", exact: true }).click();
   await expect(lensSelect(page)).toBeEnabled();
   await expect.poll(async () => (await lensSelect(page).locator("option").allTextContents()).length).toBeGreaterThan(1);
   const onSavings = await lensSelect(page).locator("option").allTextContents();
-  // Pages that read no hosts of their own beyond the server's offer the same list.
-  for (const hash of ["#/logs", "#/graphs"]) {
+  // Every page offers the same list: hosts an index or a log line names are not added to it.
+  for (const hash of ["#/logs", "#/graphs", "#/urls", "#/rule-packs", "#/savings"]) {
     await page.evaluate((h) => (window.location.hash = h), hash);
     await expect(lensSelect(page).locator("option"), hash).toHaveText(onSavings);
   }
@@ -515,4 +526,16 @@ test("a host link on Savings says what it does and keeps the page's own address"
   await expect(link).toBeVisible();
   await expect(link).toHaveAttribute("href", "#/savings?section=holding-back&reason=cold&lens=www.example.com");
   await expect(page.getByTestId("savings-host-filter-note")).toHaveText("Choose a host to show only its figures: it sets the host filter.");
+});
+
+test("under a host filter the log's level counts and its total count only the entries that name the host", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", globalReplies());
+  await openConsole(page, "pagespeed_global_admin", "#/logs?source=module&lens=example.test");
+  await expect(page.getByTestId("logs-lens")).toContainText("example.test");
+  // Three module warnings; one names example.test (exactly: www.example.test is another host).
+  await expect(page.getByTestId("logs-level-filter").locator(".level-badge-warning")).toHaveText("warning (1)");
+  await expect(page.locator(".count.field-text")).toHaveText("Showing 1 of 1");
+  await lensSelect(page).selectOption("");
+  await expect(page.getByTestId("logs-level-filter").locator(".level-badge-warning")).toHaveText("warning (3)");
+  await expect(page.locator(".count.field-text")).toHaveText("Showing 3 of 3");
 });

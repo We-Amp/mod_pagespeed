@@ -692,6 +692,14 @@ bool InstawebContext::InPlaceRecordQueryAgrees(const request_rec* request,
                             record_url);
 }
 
+bool InstawebContext::ClaimHtmlFilterDecision(request_rec* request) {
+  if (apr_table_get(request->notes, kPagespeedHtmlFilterDecided) != nullptr) {
+    return false;
+  }
+  apr_table_setn(request->notes, kPagespeedHtmlFilterDecided, "1");
+  return true;
+}
+
 bool InstawebContext::IsErrorPass(const request_rec* request) {
   // ap_die sets the error status on the request that failed before it
   // redirects to a local ErrorDocument, and the redirected request starts

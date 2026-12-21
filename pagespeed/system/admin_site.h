@@ -149,6 +149,16 @@ struct GraphQuery {
 // variable names are kept.
 GraphQuery ParseGraphQuery(const QueryParams& params, int64 now_ms);
 
+// Whether an If-None-Match field value (all lines joined with ", ") names
+// the console document's entity tag `etag` (a strong, quoted tag), under the
+// weak comparison a GET calls for (RFC 9110 13.1.2): "*" matches; otherwise
+// each list member is compared with a leading "W/" ignored.  A member that
+// is the tag with "-gzip" or "-br" added inside the quotes matches too: that
+// is how Apache's mod_deflate and mod_brotli mark the tag of a response they
+// compressed, and the client sends that tag back.  An empty field matches
+// nothing.
+bool ConsoleEntityTagMatches(StringPiece if_none_match, StringPiece etag);
+
 // The admin reads that cost the server real work, each admitted one at a time
 // with a short wait for the slot, except where the read may complete
 // asynchronously (see AdminSite::AcquireExpensiveSlot).
@@ -166,7 +176,9 @@ constexpr int kExpensiveSlotWaitMs = 100;
 
 // Appends the cache listing's "cache_files" field to the JSON object being
 // built in *json: one object per Cyclone cache file, with its path,
-// configured_size_bytes, reported_size_bytes and write_buffer_wraps.
+// configured_size_bytes, reported_size_bytes, write_buffer_wraps and
+// current_entries.  The entries ride on the row so a reader need not pair
+// it with the text block by path, which a public console shortens.
 void AppendCacheFilesJson(const std::vector<CycloneCacheFileStats>& files,
                           GoogleString* json);
 
@@ -205,10 +217,12 @@ class AdminSite {
   // process and carrying a `next` write-count cursor. `query_params` may
   // carry `since=<n>`: only messages written after write-count `n` are
   // returned (all retained messages if `since` predates what's retained,
-  // none if `since` already equals `next`).
+  // none if `since` already equals `next`).  With `public_admin_access`
+  // (PublicAdminAccess on) every server path in the messages keeps only its
+  // last component (ShortenServerPaths).
   void MessageHistoryHandler(const RewriteOptions& options, AdminSource source,
-                             const QueryParams& query_params,
-                             AsyncFetch* fetch);
+                             const QueryParams& query_params, AsyncFetch* fetch,
+                             bool public_admin_access);
 
   // Handle a request for /pagespeed_admin/*, which is a launching
   // point for all the administrator pages including stats,
@@ -258,7 +272,8 @@ class AdminSite {
   void RulePacksPage(bool is_global, StringPiece request_host,
                      const RewriteOptions& options,
                      const QueryParams& query_params, AsyncFetch* fetch,
-                     ServerContext* server_context, Statistics* stats);
+                     ServerContext* server_context, Statistics* stats,
+                     bool public_admin_access);
 
   // Returns JSON used by the PageSpeed Console JavaScript.
   void ConsoleJsonHandler(const QueryParams& params, AsyncFetch* fetch,
@@ -287,12 +302,17 @@ class AdminSite {
   // (`server_config`), the options actually in effect for this request/vhost
   // (`effective_options`), which scope this view is showing ("global" for
   // /pagespeed_global_admin/*, "vhost" otherwise), the host this
-  // instance identifies as, and whether the server keeps statistics per host
-  // (`per_host_statistics`).
+  // instance identifies as, whether the server keeps statistics per host
+  // (`per_host_statistics`), and the web server the module runs in
+  // (`server_type`: "apache", "nginx", "envoy", "iis", or "" when the port
+  // does not say).  With `public_admin_access` (PublicAdminAccess on) both
+  // configurations have their server paths and internal addresses shortened
+  // (ShortenServerPathsInConfig).
   void PrintConfig(AdminSource source, AsyncFetch* fetch,
                    const RewriteOptions& server_config,
                    const RewriteOptions& effective_options, bool is_global,
-                   StringPiece host, bool per_host_statistics);
+                   StringPiece host, bool per_host_statistics,
+                   StringPiece server_type, bool public_admin_access);
 
   // Print statistics about the caches as JSON. Cache-entry deletion (via
   // url=...&Delete) and cache purge (via purge=...) are state-changing
@@ -314,6 +334,22 @@ class AdminSite {
                    PropertyCache* page_property_cache,
                    ServerContext* server_context, bool public_admin_access,
                    bool request_is_local);
+
+  // The module's served-bytes counters (image_, css_ and
+  // javascript_served_{original,optimized}_bytes) of each virtual host, as
+  // JSON, read from the host's own statistics.  The whole-server console
+  // (`is_global`) gets every host; a per-host console gets its own row only.
+  // Rows are ordered by original bytes, largest first; past
+  // kSavingsByHostLimit rows the rest are added up under "other", with the
+  // number of hosts folded.  Hosts are named as the other admin answers name
+  // them (internal ones masked while `public_admin_access` is on); rows that
+  // end up with the same name are added together, and a row whose six
+  // counters are all 0 is left out.  Without per-host
+  // statistics, or on a port whose contexts are not named by host
+  // (SystemServerContext::NamesHosts), the answer is {"per_host":false}.
+  static constexpr int kSavingsByHostLimit = 20;
+  void SavingsByHostHandler(bool is_global, ServerContext* server_context,
+                            bool public_admin_access, AsyncFetch* fetch);
 
   // The HTML cache circuit breaker of this site (daemon_html_breaker.h) as
   // JSON: its state, the mode it runs at, the record (generation, counter,

@@ -4,10 +4,10 @@
 /**
  * The Savings page's cards in bytes, each from one read:
  *
- * - savedByCacheTable: "Saved by the optimizer's cache", the module's own
+ * - savedByCacheTable: "From the optimizer's cache", the module's own
  *   byte pairs for responses it sent as an optimized copy from the
  *   optimizer's cache (two parts: sent, saved);
- * - optimizerTable: "Counted by the optimizer", the optimizer's own count,
+ * - optimizerTable: "The optimizer's own count", the optimizer's own count,
  *   split into optimization and compression from each type's split block
  *   alone (three parts), or two parts where it does not split;
  * - requestClasses: how the module classified the requests it looked up
@@ -186,7 +186,9 @@ export const REQUEST_CLASSES: ReadonlyArray<{ key: string; label: string }> = [
     label: "Entry not used on purpose (stored HTML pages, responses whose headers cannot be reproduced, cross-origin requests)",
   },
   { key: "original_cold", label: "Nothing stored for this URL" },
-  { key: "original_skew", label: "Version mismatch" },
+  // The module could not read the optimizer's cache: no usable handle on its
+  // file in this process, or no reader for it (daemon_serve_arm.cc).
+  { key: "original_skew", label: "The answering web server process had no open handle on the optimizer's cache" },
 ];
 
 export const REQUEST_CLASSES_HEAD =

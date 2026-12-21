@@ -5,12 +5,13 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   DIALECT_STORAGE_KEY,
   chooseDialect,
-  detectedDialect,
-  dialectOfServer,
-  noteServer,
+  neutralSnippet,
+  noteServerType,
   onDialectChoice,
   pickDialect,
+  reportedServerType,
   resetDialectForTesting,
+  serverTypeOf,
 } from "./dialect";
 
 function memoryStorage(initial: Record<string, string> = {}): Storage {
@@ -38,21 +39,47 @@ const refusing = {
 
 beforeEach(() => resetDialectForTesting());
 
-describe("the web server a Server header names", () => {
-  it("reads the three servers, whatever the version or case", () => {
-    expect(dialectOfServer("Apache/2.4.62 (Debian)")).toBe("apache");
-    expect(dialectOfServer("nginx/1.26.2")).toBe("nginx");
-    expect(dialectOfServer("Microsoft-IIS/10.0")).toBe("iis");
-    expect(dialectOfServer("NGINX")).toBe("nginx");
+describe("the web server the module reports", () => {
+  it("reads the four servers /config names, and nothing else", () => {
+    expect(serverTypeOf("apache")).toBe("apache");
+    expect(serverTypeOf("nginx")).toBe("nginx");
+    expect(serverTypeOf("iis")).toBe("iis");
+    expect(serverTypeOf("envoy")).toBe("envoy");
+    expect(serverTypeOf("")).toBeNull();
+    expect(serverTypeOf(undefined)).toBeNull();
+    expect(serverTypeOf("Apache")).toBeNull();
+    expect(serverTypeOf("toString")).toBeNull();
+    expect(serverTypeOf(3)).toBeNull();
   });
 
-  it("an absent header or another server names none", () => {
-    expect(dialectOfServer(null)).toBeNull();
-    expect(dialectOfServer(undefined)).toBeNull();
-    expect(dialectOfServer("")).toBeNull();
-    expect(dialectOfServer("cloudflare")).toBeNull();
-    // A proxy in front, not a server the module runs in.
-    expect(dialectOfServer("envoy")).toBeNull();
+  it("an answer that does not say keeps what an earlier one said, and a change is told to every listener", () => {
+    let told = 0;
+    const off = onDialectChoice(() => told++);
+    noteServerType(undefined);
+    expect(reportedServerType()).toBeNull();
+    expect(told).toBe(0);
+    noteServerType("apache");
+    noteServerType("apache");
+    noteServerType("");
+    expect(reportedServerType()).toBe("apache");
+    expect(told).toBe(1);
+    off();
+  });
+});
+
+describe("the syntax-neutral form of a snippet", () => {
+  it("is the option and its value, one per line, when every line is a plain option", () => {
+    expect(neutralSnippet({ apache: "ModPagespeedImageMaxRewritesAtOnce 16", nginx: "pagespeed ImageMaxRewritesAtOnce 16;" })).toBe(
+      "ImageMaxRewritesAtOnce 16",
+    );
+    expect(neutralSnippet({ nginx: 'pagespeed DisableFilters {filter};\npagespeed Disallow "/a";' })).toBe(
+      'DisableFilters {filter}\nDisallow "/a"',
+    );
+  });
+
+  it("none for a server's own directives, or without an nginx form", () => {
+    expect(neutralSnippet({ nginx: "location /pagespeed_admin {\n  allow 127.0.0.1;\n}" })).toBeNull();
+    expect(neutralSnippet({ apache: "ModPagespeedEnableCachePurge on" })).toBeNull();
   });
 });
 
@@ -60,45 +87,47 @@ describe("the preselected snippet tab", () => {
   const ALL = ["apache", "nginx", "iis"] as const;
   const remembered = (d: string) => memoryStorage({ [DIALECT_STORAGE_KEY]: d });
 
-  it("nothing chosen, detected or remembered: the first tab offered; none offered, none", () => {
-    expect(pickDialect(ALL, memoryStorage())).toBe("apache");
-    expect(pickDialect(["nginx", "iis"], memoryStorage())).toBe("nginx");
+  it("nothing chosen, reported or remembered: no tab", () => {
+    expect(pickDialect(ALL, memoryStorage())).toBeUndefined();
+    expect(pickDialect(["nginx", "iis"], memoryStorage())).toBeUndefined();
     expect(pickDialect([], memoryStorage())).toBeUndefined();
   });
 
-  it("the remembered tab, when the header names no server", () => {
-    noteServer(null);
-    expect(detectedDialect()).toBeNull();
+  it("the remembered tab, when the server does not say", () => {
     expect(pickDialect(ALL, remembered("iis"))).toBe("iis");
   });
 
   it("a stored value outside the vocabulary is ignored", () => {
-    expect(pickDialect(ALL, remembered("<script>"))).toBe("apache");
-    expect(pickDialect(ALL, remembered("envoy"))).toBe("apache");
+    expect(pickDialect(ALL, remembered("<script>"))).toBeUndefined();
+    expect(pickDialect(ALL, remembered("envoy"))).toBeUndefined();
   });
 
-  it("the detected server comes before the remembered tab, and a later header without a name keeps it", () => {
-    noteServer("nginx/1.26.2");
-    noteServer(null);
-    expect(detectedDialect()).toBe("nginx");
+  it("the reported server comes before the remembered tab", () => {
+    noteServerType("nginx");
     expect(pickDialect(ALL, remembered("iis"))).toBe("nginx");
   });
 
-  it("each only when the snippet offers it: a detected server it lacks yields to the remembered one", () => {
-    noteServer("Microsoft-IIS/10.0");
+  it("Envoy has no tab: the remembered one, else none", () => {
+    noteServerType("envoy");
+    expect(pickDialect(ALL, remembered("iis"))).toBe("iis");
+    expect(pickDialect(ALL, memoryStorage())).toBeUndefined();
+  });
+
+  it("each only when the snippet offers it: a reported server it lacks yields to the remembered one", () => {
+    noteServerType("iis");
     expect(pickDialect(["apache", "nginx"], remembered("nginx"))).toBe("nginx");
-    expect(pickDialect(["apache", "nginx"], memoryStorage())).toBe("apache");
-    // A chosen server it lacks yields to the detected one, then to the remembered one.
+    expect(pickDialect(["apache", "nginx"], memoryStorage())).toBeUndefined();
+    // A chosen server it lacks yields to the reported one, then to the remembered one.
     const storage = memoryStorage();
     chooseDialect("iis", storage);
-    noteServer("nginx");
+    noteServerType("nginx");
     expect(pickDialect(["apache", "nginx"], storage)).toBe("nginx");
     expect(pickDialect(ALL, storage)).toBe("iis");
   });
 
   it("a tab chosen in this page view comes first, is remembered, and is told to every listener", () => {
     const storage = memoryStorage();
-    noteServer("nginx");
+    noteServerType("nginx");
     let told = 0;
     const off = onDialectChoice(() => told++);
     chooseDialect("apache", storage);
@@ -111,7 +140,7 @@ describe("the preselected snippet tab", () => {
   });
 
   it("storage that refuses costs only the memory across visits", () => {
-    expect(pickDialect(ALL, refusing)).toBe("apache");
+    expect(pickDialect(ALL, refusing)).toBeUndefined();
     chooseDialect("iis", refusing);
     expect(pickDialect(ALL, refusing)).toBe("iis");
   });

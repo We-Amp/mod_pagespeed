@@ -61,13 +61,14 @@ test.describe("Console shell", () => {
     await openConsole(page, "pagespeed_admin");
     const nav = page.getByRole("navigation", { name: "Console pages" });
     // Logs holds the module's messages too: it is not filed under the optimizer.
-    await expect(nav.getByRole("list").first().getByRole("link")).toHaveText(["Overview", "Savings", "Graphs", "Cache", "Logs"]);
+    await expect(nav.getByRole("list").first().getByRole("link")).toHaveText(["Overview", "Savings", "Graphs", "Cache", "HTML cache", "Logs"]);
+    // The optimizer's one page stands without a heading of its own, named for what it is.
+    await expect(nav.getByRole("list").nth(1).getByRole("link")).toHaveText(["Optimizer"]);
     await expect(nav.getByRole("list", { name: "Module" }).getByRole("link")).toHaveText([
       "Statistics", "Histograms", "Configuration", "Rule packs",
     ]);
-    await expect(nav.getByRole("list", { name: "Optimizer" }).getByRole("link")).toHaveText(["Status"]);
     await expect(nav.getByRole("list", { name: "Help" }).getByRole("link")).toHaveText(["Help and diagnostics", "About"]);
-    await expect(page.locator(".nav-item")).toHaveCount(12);
+    await expect(page.locator(".nav-item")).toHaveCount(13);
   });
 
   test("the whole-server console's navigation gains the URLs page", async ({ page }) => {
@@ -77,9 +78,9 @@ test.describe("Console shell", () => {
     });
     await openConsole(page, "pagespeed_global_admin");
     const nav = page.getByRole("navigation", { name: "Console pages" });
-    await expect(nav.getByRole("list").first().getByRole("link")).toHaveText(["Overview", "Savings", "Graphs", "URLs", "Cache", "Logs"]);
-    await expect(nav.getByRole("list", { name: "Optimizer" }).getByRole("link")).toHaveText(["Status"]);
-    await expect(page.locator(".nav-item")).toHaveCount(13);
+    await expect(nav.getByRole("list").first().getByRole("link")).toHaveText(["Overview", "Savings", "Graphs", "URLs", "Cache", "HTML cache", "Logs"]);
+    await expect(nav.getByRole("list").nth(1).getByRole("link")).toHaveText(["Optimizer"]);
+    await expect(page.locator(".nav-item")).toHaveCount(14);
   });
 
   test("Rule packs is a native console page, not a link to the server-rendered page", async ({ page }) => {
@@ -97,7 +98,7 @@ test.describe("Console shell", () => {
     await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/daemon/cache");
     await ready(page);
-    await expect(page.getByRole("link", { name: "Status", exact: true })).toHaveAttribute("aria-current", "page");
+    await expect(page.getByRole("link", { name: "Optimizer", exact: true })).toHaveAttribute("aria-current", "page");
     await expect(page.locator('.nav-item[aria-current="page"]')).toHaveCount(1);
   });
 
@@ -121,12 +122,13 @@ test.describe("Console shell", () => {
         return `${s.fontWeight} ${s.textTransform} ${s.color} ${s.fontSize}`;
       }),
     );
-    expect(styles).toHaveLength(3);
+    // The optimizer's pages are one entry, under no heading of their own.
+    expect(styles).toHaveLength(2);
     expect(new Set(styles).size).toBe(1);
     await expect(page.getByTestId("nav-optimizer-off")).toHaveCount(0);
   });
 
-  test("a server without an optimizer: the Optimizer heading is muted and says so; its page stays", async ({ page }) => {
+  test("a server without an optimizer: the Optimizer entry says so; its page stays", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", {
       ...F.allReplies(),
       "v1/daemon/health": F.NOT_CONFIGURED,
@@ -136,9 +138,7 @@ test.describe("Console shell", () => {
     await ready(page);
     const nav = page.getByRole("navigation", { name: "Console pages" });
     await expect(page.getByTestId("nav-optimizer-off")).toHaveText("not configured");
-    await expect(page.locator("#nav-group-optimizer")).toHaveClass(/nav-group-label-muted/);
-    await expect(nav.getByRole("list", { name: "Optimizer not configured" }).getByRole("link")).toHaveText(["Status"]);
-    await nav.getByRole("link", { name: "Status", exact: true }).click();
+    await nav.getByRole("link", { name: "Optimizer", exact: true }).click();
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
   });
 
@@ -172,7 +172,7 @@ test.describe("Console shell", () => {
     const statistics = page.getByRole("link", { name: "Statistics", exact: true });
     await expect(statistics).toBeVisible();
     await expect(hintOf("Statistics")).toHaveText("g s");
-    await expect(hintOf("Status")).toHaveText("g d");
+    await expect(hintOf("Optimizer")).toHaveText("g d");
     await expect(hintOf("Rule packs")).toHaveText("g p");
     await expect(hintOf("Help and diagnostics")).toHaveCount(0);
     // aria-keyshortcuts cannot express a two-key sequence ("g s" would
@@ -180,24 +180,18 @@ test.describe("Console shell", () => {
     await expect(page.locator(".nav-item[aria-keyshortcuts]")).toHaveCount(0);
   });
 
-  test("Graphs has its own sidebar entry; the HTML cache has none and marks Cache", async ({ page }) => {
+  test("Graphs and the HTML cache have sidebar entries of their own, each marked alone", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/graphs");
     await expect(page.getByRole("heading", { level: 1, name: "Graphs" })).toBeVisible();
     await expect(page.getByTestId("nav-graphs")).toHaveAttribute("aria-current", "page");
     await expect(page.locator('.nav-item[aria-current="page"]')).toHaveCount(1);
-    await expect(page.getByTestId("nav-html-cache")).toHaveCount(0);
-    // The views still switch, as a cross-link between the two pages.
-    const views = page.getByRole("navigation", { name: "Statistics views" });
-    await views.getByRole("link", { name: "Counters" }).click();
-    await expect(page).toHaveURL(/#\/statistics$/);
-    await expect(page.getByRole("heading", { level: 1, name: "Statistics" })).toBeVisible();
-    await views.getByRole("link", { name: "Graphs" }).click();
-    await expect(page).toHaveURL(/#\/graphs$/);
-    await page.evaluate(() => {
-      location.hash = "#/html-cache";
-    });
-    await expect(page.getByTestId("nav-cache")).toHaveAttribute("aria-current", "page");
+    // No second set of tabs between Graphs and Statistics: both are in the sidebar.
+    await expect(page.getByRole("navigation", { name: "Statistics views" })).toHaveCount(0);
+    await page.getByTestId("nav-html-cache").click();
+    await expect(page).toHaveURL(/#\/html-cache$/);
+    await expect(page.getByRole("heading", { level: 1, name: "HTML cache (experimental)" })).toBeVisible();
+    await expect(page.getByTestId("nav-html-cache")).toHaveAttribute("aria-current", "page");
     await expect(page.locator('.nav-item[aria-current="page"]')).toHaveCount(1);
   });
 
@@ -206,7 +200,7 @@ test.describe("Console shell", () => {
     await mockAdmin(page, "pagespeed_global_admin", { ...F.allReplies(), config: F.CONFIG_GLOBAL });
     await openConsole(page, "pagespeed_global_admin", "#/overview");
     await page.getByRole("button", { name: "Toggle menu" }).click();
-    await expect(page.locator(".nav-item")).toHaveCount(13);
+    await expect(page.locator(".nav-item")).toHaveCount(14);
     await expect(page.locator(".nav-key").first()).toBeHidden();
   });
 
@@ -414,4 +408,24 @@ test("the page heading takes focus without a ring for mouse users", async ({ pag
   const home = page.getByRole("heading", { level: 1, name: "Overview" });
   await expect(home).toBeFocused();
   await expect(home).toHaveCSS("outline-style", "none");
+});
+
+test("on a phone the header logo, disclosure toggles and links in tables are 24 px targets", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockAdmin(page, "pagespeed_global_admin", { ...F.allReplies(), config: F.CONFIG_GLOBAL });
+  await openConsole(page, "pagespeed_global_admin", "#/statistics");
+  await expect(page.locator("details.stat-group summary").first()).toBeVisible();
+  const heights = await page.evaluate(() => {
+    const h = (el: Element | null) => (el === null ? null : el.getBoundingClientRect().height);
+    const links = [...document.querySelectorAll("td a, th a")].map((a) => Math.min(...[...a.getClientRects()].map((r) => r.height)));
+    return {
+      logo: h(document.querySelector(".topbar-logo-link")),
+      summaries: [...document.querySelectorAll("summary")].map((s) => s.getBoundingClientRect().height).filter((x) => x > 0),
+      links,
+    };
+  });
+  expect(heights.logo).toBeGreaterThanOrEqual(24);
+  expect(heights.summaries.length).toBeGreaterThan(0);
+  expect(Math.min(...heights.summaries)).toBeGreaterThanOrEqual(24);
+  for (const l of heights.links) expect(l).toBeGreaterThanOrEqual(24);
 });

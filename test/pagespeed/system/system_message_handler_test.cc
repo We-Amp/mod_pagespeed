@@ -251,7 +251,7 @@ TEST_F(SystemMessageHandlerTest, WrappedBufferSinceOlderThanRetained) {
     StringAsyncFetch fetch(
         RequestContext::NewTestRequestContext(thread_system_.get()), &body);
     site.MessageHistoryHandler(*options, AdminSite::kPageSpeedAdmin, params,
-                               &fetch);
+                               &fetch, false /* public_admin_access */);
     return body;
   };
   QueryParams since;

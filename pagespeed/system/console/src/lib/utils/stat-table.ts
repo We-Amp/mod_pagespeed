@@ -9,6 +9,7 @@
  */
 
 import { describeStat, NOT_RECORDED_COUNTERS } from "$lib/data/stat-descriptions";
+import { formatCount, formatLocalDateTime, localZoneText } from "./format";
 
 export type SortKey = "name" | "value" | "delta";
 
@@ -294,4 +295,20 @@ export function saveDeltaColumn(
 /** A counter name split after each "_", "." or "-", so a narrow table can wrap it between words. */
 export function nameSegments(name: string): string[] {
   return name.split(/(?<=[_.-])/);
+}
+
+/** A counter that holds a moment (epoch milliseconds), not an amount. */
+const TIMESTAMP_COUNTER = /(timestamp_ms|_since_ms|process_start_ms|checkpoint_ms)$/;
+
+/**
+ * A counter's value as the table shows it: an amount grouped ("1,204"); a
+ * moment as a local date and time ("2026-12-20 07:10:47"), with its zone,
+ * the UTC time and the raw value as its title. A moment of 0 (never) stays a
+ * count.
+ */
+export function statValueText(name: string, value: number): { text: string; title: string | null } {
+  if (TIMESTAMP_COUNTER.test(name) && Number.isFinite(value) && value >= 1e12) {
+    return { text: formatLocalDateTime(value), title: `${localZoneText(value)}; ${new Date(value).toISOString()} (${value})` };
+  }
+  return { text: formatCount(value), title: null };
 }

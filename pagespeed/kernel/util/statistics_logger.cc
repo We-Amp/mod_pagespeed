@@ -235,6 +235,23 @@ const char* const kGraphsVars[] = {
     "ipro_daemon_served_css_optimized_bytes",
     "ipro_daemon_served_js_original_bytes",
     "ipro_daemon_served_js_optimized_bytes",
+    // History after a restart for the admin console's Graphs page: its key
+    // graphs read resources that could not be fetched and the stored
+    // originals served per type (part of the "served optimized" share).
+    // The requests from AI agents and the HTML cache lookups by agents and
+    // browsers are read from the log only when a graph of them is pinned or
+    // all counters are shown; Overview reads them live.
+    "num_resource_fetch_failures",
+    "ipro_daemon_served_original_css",
+    "ipro_daemon_served_original_js",
+    "ipro_daemon_served_original_image",
+    "daemon_html_agent_class_c1",
+    "daemon_html_agent_class_c3",
+    "daemon_html_agent_class_c4",
+    "daemon_html_lookup_served_agent",
+    "daemon_html_lookup_miss_agent",
+    "daemon_html_lookup_served_browser",
+    "daemon_html_lookup_miss_browser",
 };
 
 }  // namespace

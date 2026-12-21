@@ -33,14 +33,23 @@ describe("resolveSite", () => {
     expect(await resolveSite(KEY, read)).toEqual({ kind: "site", site: SITE });
   });
 
-  it("no row of the host is none; rows without a site are an unpartitioned cache; the host is asked again later", async () => {
+  it("no row of the host is none, and the host is asked again later; rows without a site are an unpartitioned cache", async () => {
     const read = vi.fn().mockResolvedValue({ urls: [row({ hostname: "cdn.example.test" })] });
+    expect(await resolveSite(KEY, read)).toEqual({ kind: "none" });
+    read.mockResolvedValue({});
     expect(await resolveSite(KEY, read)).toEqual({ kind: "none" });
     read.mockResolvedValue({ urls: [row({ site: undefined })] });
     expect(await resolveSite(KEY, read)).toEqual({ kind: "unpartitioned" });
-    read.mockResolvedValue({});
-    expect(await resolveSite(KEY, read)).toEqual({ kind: "none" });
     expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it("a host whose rows carry no site is not asked again: its next address costs no index read", async () => {
+    const read = vi.fn().mockResolvedValue({ urls: [row({ site: undefined })] });
+    expect(await resolveSite(KEY, read)).toEqual({ kind: "unpartitioned" });
+    expect(await resolveSite({ ...KEY, url: "/other.png" }, read)).toEqual({ kind: "unpartitioned" });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(await resolveSite({ ...KEY, host: "cdn.example.test" }, read)).toEqual({ kind: "none" });
+    expect(read).toHaveBeenCalledTimes(2);
   });
 
   it("a busy index is 'try again', never 'no record'; any other failure is a failure", async () => {

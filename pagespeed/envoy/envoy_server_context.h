@@ -44,6 +44,8 @@ class EnvoyServerContext : public SystemServerContext {
   // set_trusted_input() on any ProxyFetches we use to transform internal HTML.
   bool ProxiesHtml() const override { return false; }
 
+  StringPiece server_type() const override { return "envoy"; }
+
   // Creates the UDS-backed DaemonReader for the /v1/daemon/* admin
   // endpoints, from the configured DaemonApiSocketPath, or
   // nullptr when that path is empty (daemon API disabled).  See

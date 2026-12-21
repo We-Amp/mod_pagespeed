@@ -22,10 +22,10 @@
   import type { CacheStructureResponse, DaemonStatsResponse, HistogramJson, PurgeSetResponse } from "$lib/api/types";
   import SegmentedBar from "$lib/SegmentedBar.svelte";
   import { codeSegments, formatCount } from "$lib/utils/format";
-  import { NO_OPTIMIZER_TEXT, inPlaceOn, LOOKUP_HISTOGRAMS, STORAGE_TEXT, lookupView, storageRows } from "$lib/utils/cache-storage";
+  import { NO_OPTIMIZER_TEXT, inPlaceOn, LOOKUP_HISTOGRAMS, STORAGE_TEXT, lookupView, memoryNotUsable, optionalCache, storageRows } from "$lib/utils/cache-storage";
   import { useConsole } from "$lib/api/context";
   import { router } from "$lib/router.svelte";
-  import { replaceViewParams } from "$lib/utils/view-address";
+  import { normaliseViewParam, replaceViewParams } from "$lib/utils/view-address";
   import {
     flattenTree,
     cacheNameText,
@@ -38,6 +38,7 @@
   import { htmlCacheBreakerView, htmlCacheMode, servesFromStore } from "$lib/utils/html-cache";
   import {
     SUMMARY_TEXT as sum,
+    deadlineText,
     filesRow,
     htmlRow,
     htmlRowSentence,
@@ -45,10 +46,11 @@
     inPlaceRowSentence,
   } from "$lib/utils/cache-answered";
   import { lookupMissList, notEligibleList, notStoredList, topFix } from "$lib/utils/html-cache-outcomes";
-  import { holdingBack, reasonHref } from "$lib/utils/not-optimized";
+  import { holdingBack, reasonHref, TUNING } from "$lib/utils/not-optimized";
   import { optimizerAbsence } from "$lib/utils/daemon";
   import {
     PURGE_TEXT,
+    lastPurge as lastPurgeOf,
     perHostPurgeLine,
     purgeAllConfirm,
     purgeAllHint,
@@ -69,7 +71,9 @@
     { id: "storage", label: "Storage" },
   ];
   const viewOf = (v: string | null): CacheView => (v === "purge" || v === "storage" ? v : "summary");
-  let view = $state<CacheView>(viewOf(router.params.get("view")));
+  const linkedView = viewOf(router.params.get("view"));
+  let view = $state<CacheView>(linkedView);
+  normaliseViewParam("view", router.params.get("view"), linkedView === "summary" ? null : linkedView);
 
   /** Whether an optimizer is configured here, and whether it answers. */
   type OptimizerState = "in-use" | "not-usable" | "none";
@@ -163,7 +167,9 @@
           purgeStateError = err;
         }
       }
-      result = { view: v, optimizer, structure: null, daemon: null, vars: null, histograms: null };
+      // The module's counters, for the time of its last cache.flush purge only.
+      const vars = await api.getStats().then((st) => st.variables as Record<string, unknown>, () => null);
+      result = { view: v, optimizer, structure: null, daemon: null, vars, histograms: null };
     }
     updatedAt = Date.now();
     return result;
@@ -259,12 +265,15 @@
   const PURGE_SNIPPETS = {
     apache: "ModPagespeedEnableCachePurge on",
     nginx: "pagespeed EnableCachePurge on;",
+    iis: "pagespeed EnableCachePurge on",
   };
 
   // -- Summary --
   // The configured HTML cache mode, from the configuration the shell holds; null when unread.
   let configuredMode = $derived(scope.configText === null ? null : htmlCacheMode({ config: scope.configText }));
   let vars = $derived(data?.vars ?? null);
+  let deadline = $derived(vars !== null ? deadlineText(vars) : null);
+  let lastPurged = $derived(lastPurgeOf(purgeSetData?.global_invalidation_timestamp_ms, vars?.cache_flush_timestamp_ms, vars !== null));
   let html = $derived(
     vars === null || optimizer === null
       ? null
@@ -304,6 +313,7 @@
   );
   let anyWrapped = $derived((structure?.cache_files ?? []).some((f) => (f.write_buffer_wraps ?? 0) > 0));
   let lookups = $derived(data?.vars ? lookupView(data.vars, data.histograms) : null);
+  let notUsable = $derived(data?.vars && structure?.backend_stats ? memoryNotUsable(data.vars, String(structure.backend_stats)) : null);
   const LOOKUP_PART: Record<string, string> = { memory: "part-1", disk: "part-2", neither: "part-4" };
   let caches = $derived(structure?.caches && structure.caches.length > 0 ? structure.caches : null);
   let backendStats = $derived(structure?.backend_stats ? String(structure.backend_stats) : "");
@@ -313,15 +323,28 @@
   });
 </script>
 
+<!-- A row's sentence on a phone card: the link above already names the
+     feature, so the name is said only to a screen reader. -->
+{#snippet rowSentence(sentence: string, name: string)}
+  {#if sentence.startsWith(`${name}: `)}
+    <span class="row-sentence"><span class="visually-hidden">{name}: </span>{sentence.slice(name.length + 2).replace(/^./, (c) => c.toUpperCase())}</span>
+  {:else}
+    <span class="row-sentence">{sentence}</span>
+  {/if}
+{/snippet}
+
 {#snippet lastPurge(testid: string)}
+  <!-- Until the statistics answer, "never" is not known: no line. -->
+  {#if lastPurged.known}
   <p class="note" data-testid={testid}>
-    Entire cache last purged:
-    {#if purgeSetData?.global_invalidation_timestamp_ms}
-      <time title={formatIsoTitle(purgeSetData.global_invalidation_timestamp_ms)}>{formatRelative(purgeSetData.global_invalidation_timestamp_ms, Date.now())}</time>.
+    {lastPurged.label}
+    {#if lastPurged.atMs !== null}
+      <time title={formatIsoTitle(lastPurged.atMs)}>{formatRelative(lastPurged.atMs, Date.now())}</time>{lastPurged.how}.
     {:else}
       never.
     {/if}
   </p>
+  {/if}
 {/snippet}
 
 <div class="page">
@@ -377,7 +400,7 @@
             <LoadError error={poll.error} noun="the cache figures" onretry={() => poll.refresh()} />
           {:else if vars !== null && html !== null && ipro !== null && files !== null}
             <RefreshNotice error={poll.error} {updatedAt} nextAt={poll.nextAt} />
-            <div class="table-frame">
+            <div class="table-frame answered-frame">
               <table class="data-inline card-table answered-table" data-testid="cache-answered-table">
                 <caption class="visually-hidden">{sum.title}</caption>
                 <thead>
@@ -398,7 +421,7 @@
                         <th scope="row">
                           <a href="#/html-cache" data-testid="cache-html-link">{sum.htmlName}</a>
                           <span class="row-note">{sum.htmlLine}</span>
-                          {#if sentence}<span class="row-sentence">{sentence}</span>{/if}
+                          {#if sentence}{@render rowSentence(sentence, sum.htmlName)}{/if}
                         </th>
                         {#if html.kind === "rate"}
                           <td class="figure-cell"><strong class="figure" data-testid="cache-pages-served">{html.percent}</strong><span class="row-note figure-name">{TERMS.pagesServedFromCache}</span></td>
@@ -414,7 +437,7 @@
                         <th scope="row">
                           <a href="#/savings">{sum.inPlaceName}</a>
                           <span class="row-note">{sum.inPlaceLine}</span>
-                          {#if sentence}<span class="row-sentence">{sentence}</span>{/if}
+                          {#if sentence}{@render rowSentence(sentence, sum.inPlaceName)}{/if}
                         </th>
                         {#if ipro.kind === "rate"}
                           <td class="figure-cell"><strong class="figure" data-testid="cache-files-served">{ipro.percent}</strong><span class="row-note figure-name">{TERMS.filesServedFromCache}</span></td>
@@ -443,6 +466,7 @@
             <div class="answered-notes" data-testid="cache-answered-notes">
               <p class="note">{sum.notes.units}</p>
               <p class="note">{sum.notes.rewritten}</p>
+              {#if deadline !== null}<p class="note" data-testid="cache-missed-deadline">{deadline}</p>{/if}
               {#if ipro.kind !== "absent"}<p class="note">{sum.notes.inPlace}</p>{/if}
               <p class="note">{sum.notes.restart}{scope.isGlobal && html.kind !== "absent" ? ` ${sum.notes.allHosts}` : ""}</p>
               {#if perHostOff}<p class="note" data-testid="cache-per-host-off">{sum.notes.perHostOff}</p>{/if}
@@ -470,7 +494,7 @@
                 </li>
               {/if}
               {#if holding !== null}
-                <li data-testid="cache-change-holding">{holding.text} <a href={reasonHref(holding.reason)}>How to fix</a></li>
+                <li data-testid="cache-change-holding">{TUNING.label} {holding.text} <a href={reasonHref(holding.reason)}>{TUNING.link}</a></li>
               {/if}
             </ul>
           </section>
@@ -631,7 +655,7 @@
                 <tbody>
                   {#each storeRows as row, i (i)}
                     <tr data-store={row.id}>
-                      <th scope="row">{row.store}{#if row.storeNote}<span class="row-note">{row.storeNote}</span>{/if}</th>
+                      <th scope="row" data-holds={row.holds}>{row.store}{#if row.storeNote}<span class="row-note">{row.storeNote}</span>{/if}</th>
                       <td data-label={STORAGE_TEXT.columns[1]}><span class="cell-value">{row.holds}</span></td>
                       <td class="num" data-label={STORAGE_TEXT.columns[2]}><span class="cell-value">{row.size}</span></td>
                       <td class="num" data-label={STORAGE_TEXT.columns[3]}><span class="cell-value">{row.entries}</span></td>
@@ -645,7 +669,7 @@
             {#if anyWrapped}<p class="note" data-testid="storage-wrapped-note">{STORAGE_TEXT.wrappedNote}</p>{/if}
             {#if !noOptimizer}
               <p class="note">{STORAGE_TEXT.footOptimizer}</p>
-              {#if (structure.cache_files ?? []).length > 0}<p class="note">{STORAGE_TEXT.footSized}</p>{/if}
+              {#if (structure.cache_files ?? []).length > 0}<p class="note" data-testid="storage-sized-note">{STORAGE_TEXT.footSized}</p>{/if}
             {/if}
           </section>
         {/if}
@@ -681,6 +705,7 @@
             </div>
             <p class="note">{STORAGE_TEXT.lookupsNote}</p>
             <p class="note" data-testid="storage-per-thousand">{lookups.perThousand}</p>
+            {#if notUsable !== null}<p class="note" data-testid="storage-not-usable">{STORAGE_TEXT.notUsable(notUsable.count, notUsable.exact)}</p>{/if}
           </section>
         {/if}
 
@@ -692,6 +717,9 @@
           <LoadError error={poll.error} noun="the cache structure" onretry={() => poll.refresh()} />
         {:else if caches}
           <RefreshNotice error={poll.error} {updatedAt} nextAt={poll.nextAt} />
+          <!-- The caches' internal layering is for a support case, not the first read: closed by default. -->
+          <details class="structure" data-testid="cache-structure">
+          <summary>{STORAGE_TEXT.structureSummary(caches.length)}</summary>
           <div class="cache-list">
             {#each caches as cache}
               {@const cohorts = parseCacheCohorts(cache.summary)}
@@ -701,13 +729,13 @@
                 <div class="cache-header">
                   <h2 class="card-title cache-name">{cacheNameText(cache.name)}</h2>
                   {#if cache.summary === "none"}
-                    <span class="badge">Not configured</span>
+                    <span class="badge">{optionalCache(cache.name) ? "Not in use" : "Not configured"}</span>
                   {/if}
                 </div>
 
                 {#if cache.summary === "none"}
                   <div class="cache-body cache-empty">
-                    <p>No backing store configured for this cache.</p>
+                    <p>{optionalCache(cache.name) ? STORAGE_TEXT.fileChecksUnused : "No backing store configured for this cache."}</p>
                   </div>
                 {:else if cohorts}
                   <!-- Property Cache: multiple cohorts -->
@@ -767,6 +795,7 @@
               </div>
             {/each}
           </div>
+          </details>
 
           {#if backendStats}
             {@const stats = parseBackendStats(backendStats)}
@@ -775,7 +804,7 @@
                 <h2 class="card-title cache-name">Raw counters</h2>
               </summary>
               <div class="cache-body">
-                <p class="note stats-scope" data-testid="backend-stats-scope">Some of these counters are kept by each web-server process (here, the one that answered), so they can differ from Statistics.</p>
+                <p class="note stats-scope" data-testid="backend-stats-scope">The cache files' counters are kept by each web-server process (here, the one that answered), so they can differ from Statistics. The shared-memory cache's are shared by every process.</p>
                 {#if stats.length > 0}
                   <table class="data-inline stats-grid">
                     <tbody>
@@ -899,6 +928,34 @@
     white-space: nowrap;
   }
 
+  /* A lookup step is one line: "1. Memory". */
+  .lookups-table tbody th {
+    white-space: nowrap;
+  }
+
+  /* Between a phone and a wide screen the six columns do not fit: what a
+     store holds moves under its name (the same text, from the row's own
+     attribute) and its column goes, so "Sized by" keeps its room. */
+  @media (min-width: 641px) and (max-width: 1199px) {
+    .storage-table thead th:nth-child(2),
+    .storage-table td:nth-child(2) {
+      display: none;
+    }
+
+    /* A size and its configured size may take two lines here. */
+    .storage-table td.num {
+      white-space: normal;
+    }
+
+    .storage-table tbody th::after {
+      content: attr(data-holds);
+      display: block;
+      font-weight: 400;
+      font-size: var(--ps-font-size-xs);
+      color: var(--ps-text-secondary);
+    }
+  }
+
   .answered-table tbody th[scope="row"] {
     max-width: 28rem;
   }
@@ -947,6 +1004,14 @@
       border: none;
       background: none;
       margin-bottom: 0;
+    }
+
+    /* The card already frames the table: no second box between the card
+       and its row cards. */
+    .answered-frame {
+      border: none;
+      border-radius: 0;
+      overflow: visible;
     }
 
     .answered-table td {
@@ -1006,8 +1071,10 @@
   }
 
   .answered-notes > p,
+  /* The bullets sit inside the card, not on its border. */
   .change-list {
     margin: var(--ps-space-xs) 0 0;
+    padding-inline-start: 1.25rem;
   }
 
   .kept > summary {

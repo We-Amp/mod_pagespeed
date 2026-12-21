@@ -18,6 +18,18 @@ export function scopeChipShown(coversWholeServer: boolean, isGlobal: boolean, le
   return coversWholeServer && (!isGlobal || lensActive);
 }
 
+/**
+ * What the console's scope means, in one sentence after the chip's name.
+ * It is part of the chip's text (visually hidden in the top bar, shown in
+ * the phone drawer), so keyboard, touch and screen-reader users get it
+ * too, not only a pointer that rests on the chip.
+ */
+export function scopeExplanation(isGlobal: boolean): string {
+  return isGlobal
+    ? "The figures cover every site this web server serves."
+    : "The figures are this host's; a card marked whole server covers every site.";
+}
+
 /** The top bar's scope chip as a link: what it says when pointed at. */
 export const SCOPE_CHIP_LINK_TITLE = "Open the whole-server console";
 

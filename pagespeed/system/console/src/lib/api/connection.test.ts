@@ -7,6 +7,9 @@ import {
   NetworkError,
   OptimizerPresenceMonitor,
   isConnectionFailure,
+  moduleLeafName,
+  partlyConnectedText,
+  PARTLY_HOLD_MS,
   optimizerPresence,
   type ConnectionView,
 } from "./connection";
@@ -38,18 +41,65 @@ describe("NetworkError", () => {
 
 describe("ConnectionMonitor", () => {
   it("starts connected", () => {
-    expect(new ConnectionMonitor().view).toEqual({ status: "connected", failures: 0, lastAnsweredAt: null });
+    expect(new ConnectionMonitor().view).toEqual({ status: "connected", failures: 0, lastAnsweredAt: null, notAnswering: [] });
   });
 
   it("the first request without an answer flips to reconnecting; an answer flips back", () => {
     const m = new ConnectionMonitor();
     m.record("/stats_json", 200, 1000);
     m.record("/stats_json", null, 2000);
-    expect(m.view).toEqual({ status: "reconnecting", failures: 1, lastAnsweredAt: 1000 });
+    expect(m.view).toEqual({ status: "reconnecting", failures: 1, lastAnsweredAt: 1000, notAnswering: ["statistics"] });
     m.record("/v1/daemon/health", null, 3000);
     expect(m.view.failures).toBe(2);
     m.record("/stats_json", 500, 4000);
-    expect(m.view).toEqual({ status: "connected", failures: 0, lastAnsweredAt: 4000 });
+    // The server answered, without the statistics.
+    expect(m.view).toEqual({ status: "connected", failures: 0, lastAnsweredAt: 4000, notAnswering: ["statistics"] });
+  });
+
+  it("statistics not answering while other reads answer: partly connected, until the statistics answer", () => {
+    const m = new ConnectionMonitor();
+    const seen: ConnectionView[] = [];
+    m.subscribe((v) => seen.push(v));
+    m.record("/pagespeed_admin/stats_json", 500, 1000);
+    m.record("/pagespeed_admin/config", 200, 1500);
+    expect(m.view).toMatchObject({ status: "connected", notAnswering: ["statistics"] });
+    expect(seen.at(-1)?.notAnswering).toEqual(["statistics"]);
+    expect(partlyConnectedText(m.view.notAnswering)).toBe("Partly connected: statistics not answering");
+    // An optimizer leaf and a read made once are not followed.
+    m.record("/pagespeed_admin/v1/daemon/stats", 502, 1600, JSON.stringify({ error: "daemon_unreachable" }));
+    m.record("/pagespeed_admin/config", null, 1700);
+    expect(m.view.notAnswering).toEqual(["statistics"]);
+    m.record("/pagespeed_admin/stats_json?x=1", 200, 2000);
+    expect(m.view).toMatchObject({ status: "connected", notAnswering: [] });
+    expect(moduleLeafName("/pagespeed_admin/message_history")).toBeNull();
+  });
+
+  it("statistics without an answer (or a gateway's 502-504) while other reads answer: holds partly connected, no flip-flop", () => {
+    for (const status of [null, 502, 503, 504]) {
+      const m = new ConnectionMonitor();
+      const seen: ConnectionView[] = [];
+      m.subscribe((v) => seen.push(v));
+      m.record("/pagespeed_admin/stats_json", status, 1000);
+      // The first miss cannot tell a server that is down: it flips.
+      expect(m.view.status).toBe("reconnecting");
+      m.record("/pagespeed_admin/config", 200, 1500);
+      expect(m.view).toMatchObject({ status: "connected", notAnswering: ["statistics"] });
+      const changes = seen.length;
+      // Later polls: the statistics miss again, another read answers between them.
+      for (let t = 2000; t < 8000; t += 1000) {
+        m.record("/pagespeed_admin/stats_json", status, t);
+        expect(m.view, String(status)).toMatchObject({ status: "connected", failures: 0, notAnswering: ["statistics"] });
+        m.record("/pagespeed_admin/message_history", 200, t + 500);
+      }
+      // Nothing changed that a listener (the announced status) would hear.
+      expect(seen.length).toBe(changes);
+      // A retry right after a miss, nothing between them: still partly.
+      m.record("/pagespeed_admin/stats_json", status, 7_600);
+      expect(m.view.status, String(status)).toBe("connected");
+      // The server goes down: once nothing else has answered for the hold, a miss is not connected.
+      m.record("/pagespeed_admin/stats_json", status, 7_500 + PARTLY_HOLD_MS + 1);
+      expect(m.view.status).toBe("reconnecting");
+    }
   });
 
   it("a daemon proxy 502 leaves a connected console connected", () => {
@@ -62,14 +112,14 @@ describe("ConnectionMonitor", () => {
     const m = new ConnectionMonitor();
     m.record("/v1/daemon/health", null, 500); // start reconnecting
     m.record("/v1/daemon/stats", 502, 2000, JSON.stringify({ error: "daemon_unreachable" }));
-    expect(m.view).toEqual({ status: "connected", failures: 0, lastAnsweredAt: 2000 });
+    expect(m.view).toEqual({ status: "connected", failures: 0, lastAnsweredAt: 2000, notAnswering: [] });
   });
 
   it("the logs leaf's over-cap answer is the proxy's own reason code too", () => {
     const m = new ConnectionMonitor();
     m.record("/v1/daemon/health", null, 500); // start reconnecting
     m.record("/v1/daemon/logs", 502, 2000, JSON.stringify({ error: "response_too_large" }));
-    expect(m.view).toEqual({ status: "connected", failures: 0, lastAnsweredAt: 2000 });
+    expect(m.view).toEqual({ status: "connected", failures: 0, lastAnsweredAt: 2000, notAnswering: [] });
   });
 
   it("a daemon-leaf 5xx with no reason code (a gateway fronting the whole server) is neutral", () => {
@@ -110,7 +160,7 @@ describe("ConnectionMonitor", () => {
     const m = new ConnectionMonitor();
     m.record("/stats_json", null, 1000);
     m.reset();
-    expect(m.view).toEqual({ status: "connected", failures: 0, lastAnsweredAt: null });
+    expect(m.view).toEqual({ status: "connected", failures: 0, lastAnsweredAt: null, notAnswering: [] });
   });
 
   it("next() settles at the next request that counts, answered or not", async () => {

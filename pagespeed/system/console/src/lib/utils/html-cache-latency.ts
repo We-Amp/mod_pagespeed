@@ -16,7 +16,8 @@
  */
 
 import type { HistogramsResponse } from "$lib/api/types";
-import { formatRelative, formatShare, formatSig } from "./format";
+import { formatShare, formatSig, localZoneText } from "./format";
+import { agoPhrase } from "./since";
 import { percentileCell, type PercentileCell } from "./histograms";
 import { percentileVisible } from "./log-bins";
 
@@ -97,6 +98,9 @@ export const HTML_CACHE_LATENCY_TEXT = {
   windowReset: "The statistics started over; the window starts again.",
   windowSpan: "Over the last",
   stale: "The latency histograms could not be read at the last refresh; the figures below are from the read before.",
+  /** The timed figures' own read: once a minute, not on the page's 15 s refresh. */
+  readAt: "The HTML cache hit rate, flow and timings were read at",
+  readEvery: ", once a minute; the other figures refresh every 15 s.",
 } as const;
 
 /** One bucket as the card uses it: an open end is an infinite bound, never null. */
@@ -405,10 +409,9 @@ export function formatLocalMinute(ms: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-/** The card's time base: "2026-12-17 09:12 (3 h ago)"; null when unknown or in the future. */
+/** The card's time base: "2026-12-17 09:12 UTC+01:00 (about 1 h 30 min ago)", in the reader's time zone; null when unknown or in the future. */
 export function latencySinceText(sinceMs: number | null | undefined, nowMs: number): string | null {
   if (sinceMs === null || sinceMs === undefined || !Number.isFinite(sinceMs) || sinceMs <= 0) return null;
   if (sinceMs > nowMs + 5 * 60_000) return null;
-  const ago = nowMs - sinceMs < 60_000 ? "less than a minute ago" : formatRelative(sinceMs, nowMs);
-  return `${formatLocalMinute(sinceMs)} (${ago})`;
+  return `${formatLocalMinute(sinceMs)} ${localZoneText(sinceMs)} (${agoPhrase(sinceMs, nowMs)})`;
 }

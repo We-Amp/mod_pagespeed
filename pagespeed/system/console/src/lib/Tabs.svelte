@@ -20,8 +20,11 @@
 
   let { tabs, active, label, idPrefix, panelId, onselect }: Props = $props();
 
-  function onkeydown(event: KeyboardEvent) {
-    const next = nextTabId(tabs.map((t) => t.id), active, event.key);
+  // With no tab selected (a snippet waiting for a pick), the first tab is the tab stop.
+  let stop = $derived(tabs.some((t) => t.id === active) ? active : tabs[0]?.id);
+
+  function onkeydown(event: KeyboardEvent, from: string) {
+    const next = nextTabId(tabs.map((t) => t.id), from, event.key);
     if (next === null) return;
     event.preventDefault();
     onselect(next);
@@ -40,9 +43,9 @@
       class:active={active === tab.id}
       aria-selected={active === tab.id}
       aria-controls={panelId}
-      tabindex={active === tab.id ? 0 : -1}
+      tabindex={stop === tab.id ? 0 : -1}
       onclick={() => onselect(tab.id)}
-      {onkeydown}
+      onkeydown={(event) => onkeydown(event, tab.id)}
     >{tab.label}</button>
   {/each}
 </div>
@@ -81,5 +84,16 @@
     color: var(--ps-primary);
     border-bottom-color: var(--ps-primary);
     font-weight: 600;
+  }
+  /* The narrowest phones: closer tabs, and a strip that wraps to a second
+     line rather than scrolling, so no tab is ever cut at either edge. */
+  @media (max-width: 375px) {
+    .tabs {
+      flex-wrap: wrap;
+      overflow-x: visible;
+    }
+    .tab {
+      padding: var(--ps-space-sm) var(--ps-space-sm);
+    }
   }
 </style>

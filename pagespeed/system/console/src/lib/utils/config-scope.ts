@@ -40,16 +40,22 @@ export function statisticsScopeLine(isGlobal: boolean, host = "", perHostStatist
   return perHostLine(`Statistics of this host${named}`, perHostStatistics);
 }
 
+/** What the module sends for a host name it masks on a public console. */
+const MASKED_HOST = "[internal address]";
+
 /**
  * The host to name for a per-vhost console. `/config` reports the server
  * context's "hostname:port"; the main-server context of a stock install has
- * no name (":0"), so the host the browser used stands in. A zero port is
- * not shown.
+ * no name (":0"), so the host the browser used stands in, as it does for a
+ * name a public console masks. A zero port is not shown.
  */
 export function displayHost(host: string | undefined, requestHost: string): string {
   // The daemon proxy's /config is untrusted: a non-string host (despite the
   // declared type) is treated the same as an absent one.
   const h = typeof host === "string" ? host.trim() : "";
+  // A public console masks an internal host name ("[internal address]"); the
+  // host the browser used names the same console and is the reader's own.
+  if (h.startsWith(MASKED_HOST)) return requestHost;
   const colon = h.lastIndexOf(":");
   const bracket = h.lastIndexOf("]");
   const hasPort = colon > bracket;
@@ -80,6 +86,39 @@ export function resolveScope(
  */
 export function knownPerVhostScope(cfg: ConfigScope | null, isGlobal: boolean): boolean {
   return cfg !== null && !isGlobal;
+}
+
+/** How long a whole-server-only read waits for the configuration's answer at most. */
+export const SCOPE_WAIT_MS = 3000;
+
+/**
+ * Resolves when a whole-server-only read may go out: at once when the scope
+ * is known or the admin path says whole server; else once the
+ * configuration has answered, so a per-host console does not ask (and get a
+ * 403) before it knows. Never later than `maxMs`: a configuration that does
+ * not answer does not hold the read up for good.
+ */
+export function scopeSettled(
+  scope: { config: ConfigScope | null; isGlobal: boolean; configRead: Promise<void> },
+  maxMs = SCOPE_WAIT_MS,
+): Promise<void> {
+  if (scope.config !== null || scope.isGlobal) return Promise.resolve();
+  return configAnswered(scope, maxMs);
+}
+
+/**
+ * Resolves once the configuration has answered, or after `maxMs` when it
+ * does not: for what only the configuration says, such as whether the
+ * console is public.
+ */
+export function configAnswered(scope: { configRead: Promise<void> }, maxMs = SCOPE_WAIT_MS): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, maxMs);
+    void scope.configRead.then(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
 }
 
 /**

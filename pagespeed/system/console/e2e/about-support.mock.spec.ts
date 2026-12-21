@@ -206,7 +206,7 @@ test.describe("About and Support", () => {
     expect(text).toMatch(/^Build: (v\S+|source)$/m);
     expect(text).toContain("Console: this host (www.example.test:80)\n");
     expect(text).toMatch(/^Browser: Mozilla\/5\.0 .+$/m);
-    expect(text).toMatch(/^Web server: (not detected|(Apache|nginx|IIS) \(from the Server response header; a proxy in front of the web server sets its own\))$/m);
+    expect(text).toContain("Web server: not reported\n");
     expect(text).toMatch(/^Module started: (unknown|\d{4}-\d\d-\d\dT.+)$/m);
     expect(text).toContain("Optimizer: 2.0.41 (52344ff)\n");
     expect(text).toMatch(/^Optimizer started: /m);
@@ -229,6 +229,32 @@ test.describe("About and Support", () => {
     await expect.poll(delta).toEqual({ config: 1, stats_json: 1, "v1/daemon/health": 1, "v1/daemon/stats": 1, message_history: 1, cache: 2 });
     await expect(page.getByRole("button", { name: "Read again" })).toBeEnabled();
     await expect(page.getByTestId("diagnostics-status")).toHaveText("");
+  });
+
+  test("Support: on a public console the bundle carries the module's shortened paths and adds none of its own", async ({ page }) => {
+    // The module shortens server paths in every public admin answer; the console passes its text on as sent.
+    const PUBLIC = "Options\n  PublicAdminAccess (paa)   True\n  FileCachePath (afcp)   …/mod_pagespeed\n";
+    await mockAdmin(page, "pagespeed_admin", {
+      ...F.allReplies(),
+      config: F.ok({ config: PUBLIC, effective_config: PUBLIC, scope: "vhost", host: "www.example.test:80", per_host_statistics: true }),
+      cache: F.ok({
+        ...(F.CACHE_STRUCTURE.body as Record<string, unknown>),
+        backend_stats: "Cyclone cache '…/cyclone.dat' statistics:\nCurrent entries: 60000\n",
+      }),
+      message_history: F.ok({
+        scope: "process",
+        next: 1,
+        messages: [{ severity: "warning", message: "[Sat, 26 Sep 2026 10:03:00 GMT] [Warning] [531] Slow read operation on file …/stats_log_www.example.test:0: 50.000ms" }],
+      }),
+    });
+    await openConsole(page, "pagespeed_admin", "#/support");
+    const area = page.getByLabel("Diagnostics text");
+    await expect(area).toHaveValue(/^mod_pagespeed diagnostics\n/);
+    const text = await area.inputValue();
+    expect(text).toContain("Cyclone cache '…/cyclone.dat' statistics:");
+    expect(text).toContain("Slow read operation on file …/stats_log_www.example.test:0");
+    // No absolute server path that the module did not send.
+    expect(text).not.toMatch(/(^|[\s'"(=])\/(var|mnt|etc|run|tmp|home|opt|usr|srv)\//m);
   });
 
   test("Support: Copy diagnostics copies the text that is shown", async ({ page }) => {

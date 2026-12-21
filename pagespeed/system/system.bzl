@@ -88,6 +88,7 @@ SYSTEM_CORE_HDRS = [
 ]
 
 SYSTEM_CORE_DEPS = [
+    ":admin_path_shortener",
     ":daemon_health",
     ":daemon_html_agent_class",
     ":daemon_html_breaker",

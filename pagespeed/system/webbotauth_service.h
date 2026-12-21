@@ -253,6 +253,34 @@ class WebBotAuthService {
                               int64_t now_ms, ResponseHeaders* headers,
                               GoogleString* body);
 
+  // The admin console's breakdown of the counter by signer, as one JSON
+  // object. It reads the counter whatever its publication mode says. The
+  // counter counts for the whole server, which the answer states as
+  // "scope":"server"; the caller gives `exact` on the whole-server console
+  // only.  The exact answer gives "since", the day the counter file started
+  // counting ("YYYY-MM-DD", UTC, as the counter's exact document writes it);
+  // like the counter's coarse document, the coarse answer leaves it out.
+  //
+  // `exact` (admin access restricted) gives exact counts, each verified
+  // signer's keyid, and the hosts unknown signers claim. Otherwise, as in
+  // the counter's coarse document, every count is a coarse tier, a verified
+  // signer is listed only under a name the operator configured (a
+  // registered name or the key directory its key came from), and claimed
+  // hosts, which the requester chooses, are left out. The requests of a
+  // signer not named that way are counted in "other_verified", so read next
+  // to the counter's public document the two can show that some unnamed
+  // signer was verified (never how many, nor which).
+  //
+  // `service` names the signers: its registry and the fetched key
+  // directories, which resolve a signer counted by keyid hash to its keyid
+  // and directory, otherwise it is shown by that hash. The directory is the
+  // one that lists the keyid now: a keyid that moved to another directory
+  // shows its earlier counts under the new one. Null when Web Bot Auth is
+  // off for the server; signers are then listed by keyid hash (exact) or
+  // not at all.
+  static GoogleString SignerBreakdownJson(bool exact,
+                                          const WebBotAuthService* service);
+
  private:
   const WebBotAuthServiceConfig config_;
   FileSystem* const file_system_;

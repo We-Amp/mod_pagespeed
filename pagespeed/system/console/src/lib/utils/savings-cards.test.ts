@@ -157,7 +157,7 @@ describe("requestClasses", () => {
     expect(rows.map((r) => r.count)).toEqual([140, 12, 3, 85, 2]);
     expect(rows.map((r) => r.label)).toEqual(REQUEST_CLASSES.map((c) => c.label));
     expect(rows[0].label).toBe("Optimized copy sent");
-    expect(rows[4].label).toBe("Version mismatch");
+    expect(rows[4].label).toBe("The answering web server process had no open handle on the optimizer's cache");
   });
 
   it("is null from an optimizer without the classes, and a missing class reads 0", () => {

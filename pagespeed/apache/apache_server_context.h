@@ -210,6 +210,11 @@ class ApacheServerContext : public SystemServerContext {
     return global_config()->proxy_all_requests_mode();
   }
 
+  StringPiece server_type() const override { return "apache"; }
+
+  // Each virtual host's context is created with its ServerName.
+  bool NamesHosts() const override { return true; }
+
   ApacheRequestContext* NewApacheRequestContext(request_rec* request);
 
   // Reports a not-found status to the HTTP resource request, counts it in

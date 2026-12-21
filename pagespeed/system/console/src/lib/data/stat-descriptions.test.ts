@@ -139,6 +139,10 @@ describe("coverage of the counters a running server emits", () => {
     ).toEqual([]);
   });
 
+  it("describes the optimizer library's API version gauge", () => {
+    expect(statDescriptionSource("daemon_optimizer_api_minor")).toBe("exact");
+  });
+
   it("captured a realistic dump, not a stub", () => {
     expect((statNames as string[]).length).toBeGreaterThan(200);
     expect((apacheStatNames as string[]).length).toBeGreaterThan(300);
@@ -150,3 +154,31 @@ function familyText(prefix: string): string {
   if (!entry) throw new Error(`no family entry for ${prefix}`);
   return entry[1];
 }
+
+describe("the word optimizer", () => {
+  // The optimizer is the separate service (About). Work the module does in
+  // the web server is the module's or the rewriter's, never the optimizer's,
+  // so a description names the optimizer only for its own counters (their
+  // names say daemon), or where it says the optimizer takes over.
+  const SAYS_WHERE_THE_OPTIMIZER_TAKES_OVER = new Set(["ipro_recorder_"]);
+  const namesService = (name: string) => name.includes("daemon") || SAYS_WHERE_THE_OPTIMIZER_TAKES_OVER.has(name);
+
+  it("is the service in every counter's description", () => {
+    const wrong = Object.entries(STAT_DESCRIPTIONS).filter(([name, text]) => /optimizer/i.test(text) && !namesService(name));
+    expect(wrong.map(([name]) => name)).toEqual([]);
+  });
+
+  it("is the service in every family's description", () => {
+    const wrong = STAT_FAMILY_DESCRIPTIONS.filter(([prefix, text]) => /optimizer/i.test(text) && !namesService(prefix));
+    expect(wrong.map(([prefix]) => prefix)).toEqual([]);
+  });
+});
+
+describe("counters the module added later", () => {
+  it("describes the unknown-signer counter and the HTML cache's serve-gap gauges", () => {
+    expect(statDescriptionSource("web_bot_auth_unknown_signer")).toBe("exact");
+    expect(describeStat("web_bot_auth_unknown_signer")).toContain("names no key in any configured key source");
+    expect(statDescriptionSource("daemon_html_serve_gap_library_missing")).toBe("family");
+    expect(describeStat("daemon_html_serve_gap_worker_html_mode")).toContain("Unix seconds");
+  });
+});

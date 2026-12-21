@@ -21,6 +21,7 @@ import {
   ALERT_RULES,
   AlertTracker,
   needsAction,
+  OVERVIEW_SAMPLE_MS,
   RATE_ALERT_HOLD_MS,
   RATE_ALERT_HOLD_SLOW_MS,
   SEED_WINDOW_MS,
@@ -75,7 +76,7 @@ export class Findings {
   /** The last snapshot, whoever took it (a transient read carries its blocks forward). */
   last: AlertSnapshot | null = null;
   /** What the console knows of its configuration (the shell's scope); unset in a bare service. */
-  private console: { configText: string | null; publicByConfig: boolean; configRead?: Promise<void> } | null = null;
+  private console: { configText: string | null; publicByConfig: boolean; configRead?: Promise<void>; isGlobal?: boolean; host?: string } | null = null;
   /** daemon_html_serve_unavailable at the first sample that had it. */
   private serveUnavailableAtOpen: number | null = null;
 
@@ -86,7 +87,7 @@ export class Findings {
   }
 
   /** Read the configuration from here on (the shell's scope: its text, whether it is public, and its first answer). */
-  bind(console: { configText: string | null; publicByConfig: boolean; configRead?: Promise<void> }): void {
+  bind(console: { configText: string | null; publicByConfig: boolean; configRead?: Promise<void>; isGlobal?: boolean; host?: string }): void {
     this.console = console;
   }
 
@@ -120,6 +121,7 @@ export class Findings {
     holdMs: number,
     carry: AlertSnapshot | null = this.last,
     breaker: BreakerReading = undefined,
+    sampleMs: number = OVERVIEW_SAMPLE_MS,
   ): AlertSnapshot {
     const snap = toSnapshot(sample, carry, buildStamp);
     if (this.serveUnavailableAtOpen === null && snap.module !== null) {
@@ -128,9 +130,11 @@ export class Findings {
     }
     snap.breaker = breaker;
     snap.publicByConfig = this.console?.publicByConfig === true;
+    // A per-host console names its host: the whole server's log is read for it.
+    snap.scopeHost = this.console?.isGlobal === false && this.console.host ? this.console.host : null;
     snap.serveUnavailableAtOpen = this.serveUnavailableAtOpen;
     if (snap.daemon !== "transient" || this.last === null) this.last = snap;
-    this.alerts = this.tracker.evaluate(snap, sample.at, holdMs);
+    this.alerts = this.tracker.evaluate(snap, sample.at, holdMs, sampleMs);
     this.refresh();
     this.logUnavailable = snap.messages === null;
     this.logOff = sample.messages !== undefined && !sample.messages.ok && isUnavailable(sample.messages.error);
@@ -189,7 +193,7 @@ export class Findings {
       if (onOverview()) return null;
       const sampling = sampleOverview(sharedReads(api, FINDINGS_INTERVAL_MS));
       const [sample, breaker] = await Promise.all([sampling, this.readBreaker(api, sampling)]);
-      this.record(sample, buildStamp, RATE_ALERT_HOLD_SLOW_MS, this.last, breaker);
+      this.record(sample, buildStamp, RATE_ALERT_HOLD_SLOW_MS, this.last, breaker, FINDINGS_INTERVAL_MS);
       // A failing server is asked less often: the poller backs off. A leaf
       // the server has turned off is not a failure: the sampler keeps going.
       if (!sample.module.ok && !isUnavailable(sample.module.error)) throw sample.module.error;

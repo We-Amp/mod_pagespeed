@@ -133,6 +133,21 @@ cc_library(
 )
 
 # =============================================================================
+# What a public admin console may see of the server's file-system paths and
+# internal addresses: the configuration and log answers, shortened.
+# =============================================================================
+cc_library(
+    name = "admin_path_shortener",
+    srcs = ["admin_path_shortener.cc"],
+    hdrs = ["admin_path_shortener.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+        "@jsoncpp",
+    ],
+)
+
+# =============================================================================
 # What a per-host admin console may see of the optimizer's answers: the
 # module's strict reading of an answer, narrowed to the console's own site.
 # =============================================================================

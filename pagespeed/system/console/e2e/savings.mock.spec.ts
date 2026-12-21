@@ -59,12 +59,18 @@ test("shows module and optimizer savings on the global console", async ({ page }
   await expect(files.getByTestId("files-answered-optimized")).toContainText("3,122");
   await expect(files.getByTestId("files-answered-total")).toHaveText("12,006");
 
-  await expect(page.getByTestId("savings-optimizer-total")).toContainText("3% smaller");
-  await expect(page.getByTestId("savings-optimizer-total")).toContainText("673 KB of 21.4 MB");
-  await expect(page.getByTestId("savings-optimizer-not-served")).toContainText("HTML, JavaScript");
+  // The ledger's row for the optimizer's own count: original, saved, sent and the share, in cells.
+  const optimizerRow = page.getByTestId("ledger-row-optimizer");
+  await expect(page.getByTestId("ledger-share-optimizer")).toHaveText("3% smaller");
+  await expect(optimizerRow).toContainText("673 KB");
+  await expect(optimizerRow).toContainText("21.4 MB");
+  // This server reports no HTML cache: no word about stored HTML pages.
+  await expect(page.getByTestId("savings-optimizer-not-served")).toHaveText(
+    "No optimized copies served from the optimizer's cache so far for: HTML, JavaScript.",
+  );
   // The two sources are labelled for what they are, never summed.
   await expect(page.getByTestId("savings-module-card")).toContainText("Rewrite-time savings");
-  await expect(page.getByTestId("savings-optimizer-card")).toContainText("Counted by the optimizer");
+  await expect(page.getByTestId("savings-optimizer-card")).toContainText("The optimizer's own count, by type");
 });
 
 test("shows the vhost's own figures on a per-vhost console", async ({ page }) => {
@@ -111,7 +117,7 @@ test("flags an optimizer below the version floor and still shows its numbers", a
   });
   await openConsole(page, "pagespeed_global_admin", "#/savings");
   await expect(page.getByTestId("savings-below-floor")).toBeVisible();
-  await expect(page.getByTestId("savings-optimizer-total")).toContainText("673 KB");
+  await expect(page.getByTestId("ledger-row-optimizer")).toContainText("673 KB");
 });
 
 test("empty statistics read as 'no traffic yet', not zeros", async ({ page }) => {
@@ -138,8 +144,9 @@ test("a net regression shows as a signed negative saving, and as larger", async 
   await expect(page.getByTestId("savings-optimizer-regression")).toBeVisible();
   // The fixture serves 12,000 bytes for 10,000: the total counts the growth as -2,000 B
   // (shown with a true minus sign), and says the responses went out larger.
-  await expect(page.getByTestId("savings-optimizer-total")).toContainText("20% larger");
-  await expect(page.getByTestId("savings-optimizer-total")).toContainText("−1.95 KB of 9.77 KB");
+  await expect(page.getByTestId("ledger-share-optimizer")).toHaveText("20% larger");
+  await expect(page.getByTestId("ledger-row-optimizer")).toContainText("−1.95 KB");
+  await expect(page.getByTestId("ledger-row-optimizer")).toContainText("9.77 KB");
   expect(errors).toEqual([]);
 });
 
@@ -244,7 +251,7 @@ test("explains an already-optimal type with the split and the verdict", async ({
   // Only one share counted anything: no bar, and the shares that counted nothing are not listed.
   await expect(css.locator(".split-bar")).toHaveCount(0);
   await expect(css.locator(".split-figures dt")).toHaveText(["Already optimal"]);
-  await expect(css).not.toContainText("Served compressed");
+  await expect(css).not.toContainText("Sent compressed");
   await expect(page.getByTestId("savings-encodings-note")).toContainText("not served by this server");
   // No compressed copy was served, so the bytes are the optimized copies' own.
   await expect(page.getByTestId("savings-split-image")).toContainText("optimized bytes");
@@ -257,7 +264,8 @@ test("keys every split figure to its bar colour with a swatch", async ({ page })
   const split = page.getByTestId("savings-split-css");
   // Each share's part class (theme.css): the bar segment and its swatch take the same one.
   const keys = ["part-neutral", "part-1", "part-compression"];
-  const labels = ["Already optimal", "Optimized", "Served compressed"];
+  // The split is by how the copy was sent: uncompressed or compressed.
+  const labels = ["Already optimal", "Sent uncompressed", "Sent compressed"];
   const terms = split.locator(".split-figures dt");
   await expect(terms).toHaveCount(3);
   for (const [i, key] of keys.entries()) {
@@ -375,8 +383,8 @@ test("a type's saving is stated once, under its name, and matches the table", as
   const cells = page.getByTestId("savings-optimizer-table").getByRole("row", { name: /^CSS/ }).getByRole("cell");
   const [original, , saved, smaller] = await Promise.all([0, 1, 2, 3].map((i) => cells.nth(i).innerText()));
   await expect(summary).toContainText(`Saved ${saved} of ${original} (${smaller})`);
-  // The rows: no "Optimized" row with 0 requests; bytes sent on "Served compressed".
-  await expect(css.locator(".split-figures dt", { hasText: /^Optimized$/ })).toHaveCount(0);
+  // The rows: no "Sent uncompressed" row with 0 requests; bytes sent on "Sent compressed".
+  await expect(css.locator(".split-figures dt", { hasText: /^Sent uncompressed$/ })).toHaveCount(0);
   await expect(css.locator(".split-figures dd").last()).toHaveText("4 requests · 64.2 KB sent");
   // No nested parentheses anywhere in the block.
   expect(await css.innerText()).not.toMatch(/\([^)]*\(/);
@@ -609,9 +617,9 @@ test("a two-minute-old optimizer shows too early for figures, not a percentage",
   await openConsole(page, "pagespeed_global_admin", "#/savings");
   await expect(page.getByTestId("warming-pill").first()).toContainText("too early for figures");
   // The missing share is said in words, next to the figure it belongs to.
-  const total = page.getByTestId("savings-optimizer-total");
-  await expect(total).toContainText("Too early for figures");
-  await expect(total.locator(".detail")).toHaveText(/^−?[\d.,]+ [KMG]?B of [\d.,]+ [KMG]?B$/);
+  const total = page.getByTestId("ledger-row-optimizer");
+  await expect(page.getByTestId("ledger-share-optimizer")).toHaveText("too early for figures");
+  await expect(total).toContainText(/−?[\d.,]+ [KMG]?B/);
   await expect(total).not.toContainText("%");
   await expect(total).not.toContainText("—");
   // The module base is days old in the golden; its percentage stays.
@@ -640,7 +648,7 @@ test("a web server restarted minutes ago: the module's shares are a sentence, no
   await expect(rate).toHaveText("Served optimized: too early for figures");
   await expect(page.getByTestId("files-answered-total")).toHaveText(/^[\d,]+$/);
   // The optimizer's own base is a day old: its percentage stays.
-  await expect(page.getByTestId("savings-optimizer-total")).toContainText("%");
+  await expect(page.getByTestId("ledger-share-optimizer")).toContainText("%");
 });
 
 test("the per-host console mutes the server-wide optimizer card and links on", async ({ page }) => {
@@ -654,7 +662,10 @@ test("the per-host console mutes the server-wide optimizer card and links on", a
   await expect(note.locator("a")).toHaveAttribute("href", /pagespeed_global_admin\/#\/savings$/);
   await expect(page.getByTestId("savings-optimizer-card")).toHaveClass(/card-muted/);
   await expect(page.getByTestId("savings-module-card").locator(".scope-chip")).toHaveCount(0);
-  await expect(page.getByTestId("savings-optimizer-card").locator(".scope-chip")).toHaveText("whole server");
+  await expect(page.locator("#savings-optimizer-heading .scope-chip")).toHaveText("whole server");
+  // The whole server's sections further down say so too: the request classes and what the optimizer served by type.
+  await expect(page.locator("#savings-classes-head .scope-chip")).toHaveText("whole server");
+  await expect(page.locator("#savings-served-heading .scope-chip")).toHaveText("whole server");
 });
 
 // The muting must show in both schemes: in dark, the card's background
@@ -692,8 +703,10 @@ test("the chart draws the logged history on the first visit", async ({ page }) =
 });
 
 test("the chart names its real window and shows latest values in the card", async ({ page }) => {
+  await page.clock.install();
   await mockAdmin(page, "pagespeed_global_admin", goldenReplies());
   await openConsole(page, "pagespeed_global_admin", "#/savings");
+  await page.clock.runFor(6_000);
   const heading = page.getByTestId("savings-chart-window");
   // The chart first renders from the SECOND sample (chartView stays null
   // under two) and the poll interval is 5 s, while Playwright's default
@@ -702,11 +715,45 @@ test("the chart names its real window and shows latest values in the card", asyn
   await expect(heading).toContainText(/Savings rate, last \d+ (s|min)/, { timeout: 15_000 });
   await expect(page.getByTestId("savings-chart-legend")).toContainText("Rewrite-time savings", { timeout: 15_000 });
   await expect(page.getByTestId("savings-chart-legend")).not.toContainText("--", { timeout: 15_000 });
-  // The latest rate reads as bytes per second through the shared byte formatter, never a bare "N/s".
+  // Each series' figure is its average over the drawn range, not one live sample. The optimizer's
+  // count is not in the log, so over the few logged minutes its live polls are too little of the
+  // range for an average, however many there are; once they cover a quarter of it, it is a rate.
+  await expect(page.getByTestId("savings-chart-legend").locator(".legend-key-label").first()).toHaveText("average", { timeout: 15_000 });
+  const optimizer = page.getByTestId("savings-chart-legend").locator(".chart-legend-item").filter({ hasText: "The optimizer's own count" });
+  await expect(optimizer.locator(".legend-value")).toHaveText("too few samples");
+  await page.clock.runFor(14_000);
+  await expect(page.getByTestId("savings-chart-window")).toContainText(/samples/);
+  await expect(optimizer.locator(".legend-value")).toHaveText("too few samples");
+  await page.clock.runFor(90_000);
+  await expect(optimizer.locator(".legend-value")).toHaveText(/^\d+(\.\d+)? (B|KB|MB|GB|TB)\/s$/, { timeout: 15_000 });
+  // The rate reads as bytes per second through the shared byte formatter, never a bare "N/s".
   await expect(page.getByTestId("savings-chart-legend").locator(".legend-value").first()).toHaveText(
     /^\d+(\.\d+)? (B|KB|MB|GB|TB)\/s$/,
     { timeout: 15_000 },
   );
+});
+
+test("over a logged history, a series with only live samples gives no average however many polls", async ({ page }) => {
+  await page.clock.install();
+  await mockAdmin(page, "pagespeed_global_admin", {
+    stats_json: (n: number) => statsWithSavings(1000 + n * 100),
+    "v1/daemon/health": HEALTH_OK,
+    "v1/daemon/stats": DAEMON_STATS,
+    graphs: F.graphsDeliveredHistory(),
+  });
+  await openConsole(page, "pagespeed_global_admin", "#/savings");
+  await expect(page.getByTestId("savings-chart-window")).toContainText(/^\s*Savings rate, last 9 h/);
+  // The optimizer's count is not in the statistics log: its values are the live polls, seconds of a
+  // nine-hour chart, so the legend says so instead of printing their rate as the range's average.
+  const optimizer = page.getByTestId("savings-chart-legend").locator(".chart-legend-item").filter({ hasText: "The optimizer's own count" });
+  await page.clock.runFor(6_000);
+  await expect(optimizer.locator(".legend-value")).toHaveText("too few samples", { timeout: 15_000 });
+  await page.clock.runFor(30_000);
+  await expect(page.getByTestId("savings-chart-legend")).toBeVisible();
+  await expect(optimizer.locator(".legend-value")).toHaveText("too few samples");
+  // The module's served bytes are logged, so that series has an average over the range.
+  const module = page.getByTestId("savings-chart-legend").locator(".chart-legend-item").filter({ hasText: "Saved by the module" });
+  await expect(module.locator(".legend-value")).toHaveText(/^\d+(\.\d+)? (B|KB|MB|GB|TB)\/s$/);
 });
 
 test("the chart carries a text alternative and keeps its legend inside the card", async ({ page }) => {
@@ -743,7 +790,7 @@ test.describe("serve savings per host", () => {
     const section = page.getByTestId("savings-by-host-section");
     await expect(section.getByRole("heading", { level: 2 })).toHaveText("By host");
     const card = section.getByTestId("savings-by-host-card");
-    await expect(card.getByRole("heading", { level: 3 })).toHaveText("Counted by the optimizer, by host");
+    await expect(card.getByRole("heading", { level: 3 })).toHaveText("The optimizer's own count, by host");
     await expect(card.getByTestId("savings-by-host")).toBeVisible();
     await expect(card).toContainText("Measured in transfer bytes");
     await expect(card).toHaveAttribute("data-source", "optimizer");
@@ -806,10 +853,10 @@ test.describe("serve savings per host", () => {
     await mockAdmin(page, "pagespeed_global_admin", { ...F.allReplies(), config: F.CONFIG_GLOBAL, "v1/daemon/stats": F.OPT_STATS_PAGE_PRE_HOSTS });
     await openConsole(page, "pagespeed_global_admin", "#/savings?lens=www.example.com");
     await expect(page.getByTestId("savings-host-unsupported")).toContainText("does not report savings per host");
-    await expect(page.getByTestId("savings-optimizer-total")).toBeVisible();
+    await expect(page.getByTestId("ledger-share-optimizer")).toBeVisible();
     await page.getByTestId("host-lens").getByRole("combobox", { name: "Host" }).selectOption("");
     await expect(page.getByTestId("savings-host-unsupported")).toHaveCount(0);
-    await expect(page.getByTestId("savings-optimizer-total")).toBeVisible();
+    await expect(page.getByTestId("ledger-share-optimizer")).toBeVisible();
     await expect(page.getByTestId("savings-by-host")).toHaveCount(0);
     expect(errors).toEqual([]);
   });
@@ -820,7 +867,19 @@ test.describe("serve savings per host", () => {
     const own = page.getByTestId("savings-this-host");
     await expect(own).toContainText("static.example.com");
     await expect(own).toContainText("80%");
-    await expect(page.getByTestId("savings-optimizer-card")).not.toHaveClass(/card-muted/);
+    // The optimizer's by-type figures are the whole server's: muted, said so, never this host's own.
+    await expect(page.getByTestId("savings-optimizer-card")).toHaveClass(/card-muted/);
+    await expect(page.getByTestId("optimizer-scope-note")).toContainText("whole-server figures; this host's own figure is its row in the ledger above.");
+    await expect(page.getByTestId("ledger-row-optimizer")).toContainText("391 KB");
+    // This host's row of the optimizer's figures does not split compression out: no share, and the note says why.
+    await expect(page.getByTestId("ledger-share-optimizer")).toHaveText("—");
+    await expect(page.getByTestId("savings-ledger-host-share")).toHaveText(
+      "The optimizer's own count for static.example.com gives no share: the optimizer's per-host figures do not split compression from optimization.",
+    );
+    // The optimizer's series has no value in this log: it is left out of the legend, not listed as "no data".
+    await expect(page.getByTestId("savings-chart-legend")).toBeVisible();
+    await expect(page.getByTestId("savings-chart-legend")).not.toContainText("The optimizer's own count");
+    await expect(page.getByTestId("savings-chart-legend")).not.toContainText("no data");
     await expect(page.getByTestId("host-lens")).toHaveCount(0);
   });
 
@@ -884,7 +943,8 @@ test("a per-vhost console shows the row the module marks, under that row's own n
   await expect(own).toContainText("Saved for example.test");
   await expect(own).toContainText("75%");
   await expect(own).toContainText("4 responses");
-  await expect(page.getByTestId("savings-optimizer-card")).not.toHaveClass(/card-muted/);
+  // The by-type card stays the whole server's, so it stays muted.
+  await expect(page.getByTestId("savings-optimizer-card")).toHaveClass(/card-muted/);
   await expect(page.getByTestId("savings-host-none")).toHaveCount(0);
 });
 
@@ -952,6 +1012,7 @@ test("lists why content was not optimized, with the fix and the setting's curren
   await expect(reasons.nth(1)).toContainText("Images skipped under load 12");
   // The value in effect, not the whole-server text's.
   await expect(reasons.nth(1)).toContainText("Now: ImageMaxRewritesAtOnce 4.");
+  await expect(reasons.nth(1)).toContainText("12 images skipped under load. Raise ImageMaxRewritesAtOnce if the server has spare CPU, or add capacity.");
   // A fix that is a setting comes as a configuration line for each web server.
   const fix = page.getByTestId("reason-load");
   await expect(fix.getByRole("tab")).toHaveText(["Apache", "nginx", "IIS"]);
@@ -961,6 +1022,41 @@ test("lists why content was not optimized, with the fix and the setting's curren
   );
   // The card is its own, with its title.
   await expect(page.getByTestId("holding-back-card").getByRole("heading", { level: 2 })).toHaveText("What is holding savings back");
+});
+
+test("the web server and the optimizer count from their own starts, said once", async ({ page }) => {
+  const vars = (STATS_GLOBAL.body as { variables: Record<string, number> }).variables;
+  await mockAdmin(page, "pagespeed_global_admin", {
+    ...F.allReplies(),
+    config: F.CONFIG_GLOBAL,
+    stats_json: () => F.ok({ variables: { ...vars, process_start_ms: Date.now() - 88 * 60_000 }, maxlength: 60, timestamp_ms: Date.now() }),
+    "v1/daemon/stats": () => F.ok({ ...(F.OPT_STATS_PAGE.body as object), started_at_ms: Date.now() - 101 * 60_000 }),
+  });
+  await openConsole(page, "pagespeed_global_admin", "#/savings");
+  await expect(page.getByTestId("savings-clocks")).toHaveCount(1);
+  await expect(page.getByTestId("savings-clocks")).toHaveText(
+    "The web server and the optimizer count from their own starts: the web server started about 1 h 30 min ago, " +
+      "the optimizer about 1 h 40 min ago. Each card says which one it counts from.",
+  );
+});
+
+test("a few images skipped under load: the base, no change advised, and no tuning line on Overview or Cache", async ({ page }) => {
+  const golden = JSON.parse(F.STATS_JSON_GLOBAL_BYTES);
+  const variables = { ...golden.variables, image_rewrites_dropped_due_to_load: 1, image_rewrites: 17 };
+  await mockAdmin(page, "pagespeed_global_admin", {
+    ...goldenReplies(),
+    stats_json: () => F.ok({ ...golden, variables: { ...variables, process_start_ms: Date.now() - 88 * 60_000 } }),
+  });
+  await openConsole(page, "pagespeed_global_admin", "#/savings");
+  const row = page.getByTestId("reason-load");
+  await expect(row).toContainText("Images skipped under load 1");
+  await expect(row).toContainText("1 skipped under load, 17 rewritten; no change needed.");
+  await expect(row).not.toContainText("Raise");
+  await expect(row).not.toContainText("Now:");
+  await expect(row.getByRole("tab")).toHaveCount(0);
+  await page.evaluate(() => (window.location.hash = "#/overview"));
+  await expect(page.getByTestId("module-card")).toBeVisible();
+  await expect(page.getByTestId("overview-next-step")).toHaveCount(0);
 });
 
 test("a link to a reason opens Savings at its row", async ({ page }) => {
@@ -1018,17 +1114,55 @@ test("minutes after a start, every table on Savings says too early instead of a 
     "v1/daemon/stats": F.optStatsStarted(3 * 60_000),
   });
   await openConsole(page, "pagespeed_global_admin", "#/savings");
-  await expect(page.getByTestId("since-delivered").getByTestId("warming-pill")).toBeVisible();
+  await expect(page.getByTestId("ledger-share-module")).toHaveText("too early for figures");
+  await expect(page.getByTestId("ledger-share-optimizer")).toHaveText("too early for figures");
   for (const id of ["savings-cache-table", "files-answered-table", "savings-optimizer-table"]) {
     const table = page.getByTestId(id);
     await expect(table, id).toBeVisible();
     await expect(table, id).toContainText("too early for figures");
     await expect(table, id).not.toContainText("%");
   }
-  for (const id of ["savings-optimizer-optimization", "savings-optimizer-compression"]) {
+  for (const id of ["ledger-part-optimization", "ledger-part-compression"]) {
     await expect(page.getByTestId(id).filter({ hasText: "%" }), id).toHaveCount(0);
   }
 });
+
+// Every size table fits its card: no column, the "Smaller" one least of all, is cut or behind the shade.
+async function sizeTablesFit(page: Page): Promise<void> {
+  const tables = page.locator(".bytes-table");
+  await expect(tables.first()).toBeVisible();
+  for (const table of await tables.all()) {
+    const fit = await table.evaluate((el) => {
+      const frame = el.closest(".table-scroll") as HTMLElement;
+      const last = el.querySelector("thead th:last-child") as HTMLElement;
+      return { scroll: frame.scrollWidth, client: frame.clientWidth, lastRight: last.getBoundingClientRect().right, frameRight: frame.getBoundingClientRect().right };
+    });
+    expect(fit.scroll, JSON.stringify(fit)).toBeLessThanOrEqual(fit.client);
+    expect(fit.lastRight, JSON.stringify(fit)).toBeLessThanOrEqual(fit.frameRight + 0.5);
+  }
+}
+
+for (const [name, width, replies, forced] of [
+  ["steady, 320 px", 320, DELIVERED, false],
+  ["warming up, 320 px", 320, { ...DELIVERED, stats_json: F.statsDelivered(3 * 60_000), "v1/daemon/stats": F.optStatsStarted(3 * 60_000) }, false],
+  ["warming up, 390 px, forced colours", 390, { ...DELIVERED, stats_json: F.statsDelivered(3 * 60_000), "v1/daemon/stats": F.optStatsStarted(3 * 60_000) }, true],
+] as const) {
+  test(`the size tables fit a phone with "Smaller" in view: ${name}`, async ({ page }) => {
+    if (forced) await page.emulateMedia({ forcedColors: "active" });
+    await page.setViewportSize({ width, height: 800 });
+    await mockAdmin(page, "pagespeed_global_admin", replies);
+    await openConsole(page, "pagespeed_global_admin", "#/savings");
+    await sizeTablesFit(page);
+    const table = page.getByTestId("savings-cache-table");
+    // The headers assistive technology reads stay whole.
+    await expect(table.getByRole("columnheader", { name: "Smaller by", exact: true })).toHaveCount(1);
+    if (width < 375) {
+      // Original gives way to a line under the type, which keeps its figure.
+      await expect(table.locator("thead th.col-original")).toBeHidden();
+      await expect(table.locator("tbody th .row-original").first()).toBeVisible();
+    }
+  });
+}
 
 test("the bars are decorative: their column is hidden from assistive technology, and on a phone the legend goes with them", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", DELIVERED);
@@ -1044,62 +1178,79 @@ test("the bars are decorative: their column is hidden from assistive technology,
   await expect(card.locator(".bytes-legend")).toBeHidden();
 });
 
-test("delivered savings: per type, original, sent and how much smaller, for this server's own rewriting", async ({ page }) => {
+test("the ledger: one row per source, each on its own base and clock, never added up", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", DELIVERED);
   await openConsole(page, "pagespeed_global_admin", "#/savings");
 
   const section = page.getByTestId("savings-how-much");
   await expect(section.getByRole("heading", { level: 2 })).toHaveText("How much");
+  const ledger = page.getByTestId("savings-ledger");
+  await expect(ledger.getByRole("heading", { level: 3 })).toHaveText(/^Savings ledger/);
+  // First on the page, above every by-type card.
+  const top = async (id: string) => (await page.getByTestId(id).boundingBox())?.y ?? Number.NaN;
+  expect(await top("savings-ledger")).toBeLessThan(await top("savings-delivered-card"));
+  expect(await top("savings-delivered-card")).toBeLessThan(await top("savings-optimizer-card"));
+
+  const table = page.getByTestId("savings-ledger-table");
+  await expect(table.getByRole("columnheader")).toHaveText(["Source", "Original", "Saved", "Sent", "Smaller by"]);
+  // Each source: its name, its base and its clock in words, then its four figures.
+  const module = page.getByTestId("ledger-row-module");
+  await expect(module.getByRole("rowheader")).toContainText("Saved by the module");
+  await expect(module.getByRole("rowheader")).toContainText("Sizes before compression. Since the web server started 1 d 2 h ago.");
+  await expect(module.getByRole("cell")).toHaveText(["57.0 MB", "38.5 MB", "18.5 MB", "68% smaller"]);
+  const cache = page.getByTestId("ledger-row-optimizer-cache");
+  await expect(cache.getByRole("rowheader")).toContainText("From the optimizer's cache");
+  await expect(cache.getByRole("rowheader")).toContainText("Size sent, compression not counted.");
+  await expect(cache.getByRole("cell")).toHaveText(["6.39 MB", "4.08 MB", "2.31 MB", "64% smaller"]);
+  const optimizer = page.getByTestId("ledger-row-optimizer");
+  await expect(optimizer.getByRole("rowheader")).toContainText("The optimizer's own count");
+  await expect(optimizer.getByRole("rowheader")).toContainText("Compression counted as saving. Since the optimizer");
+  await expect(page.getByTestId("savings-ledger-not-added")).toContainText("The rows are not added up");
+  // No total row, and no figure that is two rows added (38.5 MB + 4.08 MB would read 42.6 MB).
+  await expect(table.getByRole("row", { name: /Total/ })).toHaveCount(0);
+  await expect(section).not.toContainText("42.6 MB");
+  // The lead is the Overview's sentence, in the same words.
+  await expect(page.getByTestId("savings-ledger-lead")).toHaveText(
+    "The module sent optimized responses 68% smaller (38.5 MB saved) and the optimizer's cache saved 4.08 MB, since the web server started 1 d 2 h ago.",
+  );
+  // Work done is named apart, not as a row.
+  await expect(page.getByTestId("savings-ledger-work")).toContainText("Rewrite-time savings is work done, not what visitors received");
+  await expect(table).not.toContainText("Rewrite-time savings");
+});
+
+test("delivered savings: per type, original, sent and how much smaller, for this server's own rewriting", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", DELIVERED);
+  await openConsole(page, "pagespeed_global_admin", "#/savings");
+
   const card = page.getByTestId("savings-delivered-card");
-  await expect(card.getByRole("heading", { name: /What visitors received/ })).toBeVisible();
+  await expect(card.getByRole("heading", { name: /Saved by the module, by type/ })).toBeVisible();
   await expect(page.getByTestId("savings-delivered-intro")).toHaveText(
     "Counted on responses this web server sent as an optimized copy. Responses answered by a browser cache or a CDN are not counted.",
   );
-  // First on the page: what visitors received comes before the optimizer's own count.
-  const cardTop = (await card.boundingBox())?.y ?? Number.NaN;
-  const optimizerTop = (await page.getByTestId("savings-optimizer-card").boundingBox())?.y ?? Number.NaN;
-  expect(cardTop).toBeLessThan(optimizerTop);
-
-  const own = page.getByTestId("savings-delivered-module");
-  await expect(own.locator("dt")).toHaveText("Saved by the module");
-  // The definition is on the page as text, for keyboard and touch readers too.
-  await expect(page.getByTestId("savings-delivered-module-definition")).toHaveText(
-    "Bytes not sent because the module rewrote the resource. Counted on GET requests answered with status 200, Range requests excluded.",
-  );
-  // The headline row: the share smaller leads, the bytes saved of the original under it.
-  await expect(page.getByTestId("savings-delivered-module-total")).toContainText("68% smaller");
-  await expect(page.getByTestId("savings-delivered-module-total").locator(".detail")).toHaveText("38.5 MB of 57.0 MB");
   const table = page.getByRole("table", { name: "Saved by the module, by type" });
   await expect(table.getByRole("columnheader")).toHaveText(["Type", "Original", "Sent", "Saved", "Smaller by"]);
   await expect(table.getByRole("row", { name: /Images/ }).getByRole("cell")).toHaveText(["46.0 MB", "11.3 MB", "34.7 MB", "75%"]);
   await expect(table.getByRole("row", { name: /CSS/ }).getByRole("cell")).toHaveText(["2.29 MB", "1.79 MB", "516 KB", "22%"]);
   await expect(table.getByRole("row", { name: /JavaScript/ }).getByRole("cell")).toHaveText(["8.70 MB", "5.39 MB", "3.31 MB", "38%"]);
   await expect(page.getByTestId("savings-delivered-module-basis")).toHaveText("Sizes before compression.");
-  await expect(page.getByTestId("since-delivered")).toContainText("Since the web server started 1 d 2 h ago");
+  await expect(page.getByTestId("since-delivered")).toHaveText("Since the web server started 1 d 2 h ago");
   await expect(card.getByTestId("warming-pill")).toHaveCount(0);
+
   await expect(page.getByTestId("savings-requests-avoided")).toHaveText(
     /^Requests avoided: 1,204 images inlined · 310 stylesheets inlined · 37 stylesheet requests combined away · 1 script request combined away/,
   );
 });
 
-test("delivered savings: the optimizer's cache has its own headline row and its own card, in bytes", async ({ page }) => {
+test("delivered savings: the optimizer's cache has its own ledger row and its own card, in bytes", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", DELIVERED);
   await openConsole(page, "pagespeed_global_admin", "#/savings");
 
-  const row = page.getByTestId("savings-delivered-optimizer-cache");
-  await expect(row.locator("dt")).toHaveText("Saved by the optimizer's cache");
-  await expect(page.getByTestId("savings-delivered-optimizer-cache-definition")).toHaveText(
-    "Bytes saved on CSS, JavaScript and image responses that were sent as an optimized copy from the optimizer's cache.",
-  );
-  await expect(page.getByTestId("savings-delivered-optimizer-cache-total")).toContainText("64% smaller");
-  await expect(page.getByTestId("savings-delivered-optimizer-cache-total").locator(".detail")).toHaveText("4.08 MB of 6.39 MB");
-
   // Card 1: the module's own byte pairs, two parts a bar, no responses column.
   const card = page.getByTestId("savings-cache-card");
-  await expect(card.getByRole("heading", { level: 3 })).toHaveText(/^Saved by the optimizer's cache/);
+  await expect(card.getByRole("heading", { level: 3 })).toHaveText(/^From the optimizer's cache, by type/);
   await expect(card).toHaveAttribute("data-source", "module");
   await expect(card).toHaveAttribute("data-window", "since the web server started 1 d 2 h ago");
-  const table = page.getByRole("table", { name: "Saved by the optimizer's cache, by type" });
+  const table = page.getByRole("table", { name: "From the optimizer's cache, by type" });
   await expect(table.getByRole("columnheader", { name: "Responses" })).toHaveCount(0);
   await expect(table.getByRole("row", { name: /Images/ }).getByRole("cell")).toHaveText(["6.00 MB", "1.98 MB", "4.02 MB", "67%"]);
   // A type with nothing sent has no row; the total row sums the others.
@@ -1111,12 +1262,10 @@ test("delivered savings: the optimizer's cache has its own headline row and its 
       "Only complete responses with an optimized copy are counted.",
   );
   await expect(card).toContainText("Bars are not on one scale: each is 100% of its own original.");
-  // Neither family's total holds the other's bytes (38.5 MB + 4.08 MB would read 42.6 MB).
-  await expect(page.getByTestId("savings-how-much")).not.toContainText("42.6 MB");
-  // The optimizer's own count is another read on another clock, and never borrows the headline's names.
+  // The optimizer's own count is another read on another clock, and never borrows the module's names.
   const optimizer = page.getByTestId("savings-optimizer-card");
   await expect(optimizer).toHaveAttribute("data-source", "optimizer");
-  await expect(optimizer).not.toContainText("Saved by the optimizer's cache");
+  await expect(optimizer).not.toContainText("From the optimizer's cache");
   await expect(optimizer).not.toContainText("Saved by the module");
 });
 
@@ -1156,18 +1305,19 @@ test("right after a restart: empty counters read as nothing sent yet, never as 0
   });
   await openConsole(page, "pagespeed_global_admin", "#/savings");
 
-  const card = page.getByTestId("savings-delivered-card");
-  await expect(page.getByTestId("savings-delivered-module-empty")).toContainText("No optimized image, stylesheet or script sent yet.");
-  await expect(page.getByTestId("savings-delivered-module-empty")).toContainText("start again from zero when the web server restarts or reloads");
-  await expect(page.getByTestId("savings-delivered-optimizer-cache-empty")).toHaveText("Nothing sent from the optimizer's cache yet.");
-  await expect(card.getByRole("table")).toHaveCount(0);
-  await expect(page.getByTestId("savings-delivered-module-total")).toHaveCount(0);
-  await expect(card).not.toContainText("%");
-  await expect(card).not.toContainText("NaN");
-  await expect(card).not.toContainText("Infinity");
-  await expect(card).not.toContainText("0 B");
-  await expect(page.getByTestId("since-delivered")).toContainText("Since the web server started 2 min ago");
-  await expect(page.getByTestId("since-delivered").getByTestId("warming-pill")).toContainText("too early for figures");
+  await expect(page.getByTestId("ledger-empty-module")).toContainText("No optimized image, stylesheet or script sent yet.");
+  await expect(page.getByTestId("ledger-empty-module")).toContainText("start again from zero when the web server restarts or reloads");
+  await expect(page.getByTestId("ledger-empty-optimizer-cache")).toHaveText("Nothing sent from the optimizer's cache yet.");
+  // No by-type card for a family that sent nothing.
+  await expect(page.getByTestId("savings-delivered-card")).toHaveCount(0);
+  for (const key of ["module", "optimizer-cache"]) {
+    const row = page.getByTestId(`ledger-row-${key}`);
+    await expect(row).not.toContainText("%");
+    await expect(row).not.toContainText("NaN");
+    await expect(row).not.toContainText("Infinity");
+    await expect(row).not.toContainText("0 B");
+  }
+  await expect(page.getByTestId("ledger-row-module").getByRole("rowheader")).toContainText("Since the web server started 2 min ago");
 });
 
 test("minutes after a restart, with the first responses sent: the sizes show, the share waits", async ({ page }) => {
@@ -1181,14 +1331,10 @@ test("minutes after a restart, with the first responses sent: the sizes show, th
     "v1/daemon/stats": DAEMON_STATS,
   });
   await openConsole(page, "pagespeed_global_admin", "#/savings");
-  const total = page.getByTestId("savings-delivered-module-total");
-  await expect(total).toContainText("Too early for figures");
-  await expect(total.locator(".detail")).toHaveText("230 KB of 236 KB");
-  await expect(total).not.toContainText("%");
+  await expect(page.getByTestId("ledger-row-module").getByRole("cell")).toHaveText(["236 KB", "230 KB", "5.29 KB", "too early for figures"]);
   const table = page.getByRole("table", { name: "Saved by the module, by type" });
   await expect(table.getByRole("row", { name: /Images/ }).getByRole("cell")).toHaveText(["236 KB", "5.29 KB", "230 KB", "too early"]);
   await expect(table.getByRole("row", { name: /CSS/ }).getByRole("cell")).toHaveText(["—", "—", "—", "none sent yet"]);
-  await expect(page.getByTestId("since-delivered").getByTestId("warming-pill")).toBeVisible();
 });
 
 test("a negative saving is shown signed: optimized responses larger than their originals", async ({ page }) => {
@@ -1204,13 +1350,13 @@ test("a negative saving is shown signed: optimized responses larger than their o
   const table = page.getByRole("table", { name: "Saved by the module, by type" });
   await expect(table.getByRole("row", { name: /JavaScript/ }).getByRole("cell")).toHaveText(["97.7 KB", "102 KB", "−4.00 KB", "4% larger"]);
   await expect(page.getByTestId("savings-delivered-module-larger")).toContainText("negative saving");
-  // The other types keep their savings; the total is the signed sum.
-  await expect(page.getByTestId("savings-delivered-module-total")).toContainText("35.2 MB");
+  // The other types keep their savings; the ledger's row is the signed sum.
+  await expect(page.getByTestId("ledger-row-module")).toContainText("35.2 MB");
   // The other family is not touched by it.
   await expect(page.getByTestId("savings-delivered-optimizer-cache-larger")).toHaveCount(0);
 });
 
-test("a family larger overall: the headline is negative, never clamped to no savings", async ({ page }) => {
+test("a family larger overall: the ledger's row is negative, never clamped to no savings", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", {
     stats_json: F.statsDelivered(26 * 3_600_000, {
       ...F.DELIVERED_ZERO,
@@ -1221,23 +1367,56 @@ test("a family larger overall: the headline is negative, never clamped to no sav
     "v1/daemon/stats": DAEMON_STATS,
   });
   await openConsole(page, "pagespeed_global_admin", "#/savings");
-  const total = page.getByTestId("savings-delivered-module-total");
-  await expect(total).toContainText("20% larger");
-  await expect(total.locator(".detail")).toHaveText("−2.00 KB of 9.77 KB");
+  await expect(page.getByTestId("ledger-row-module").getByRole("cell")).toHaveText(["9.77 KB", "−2.00 KB", "11.8 KB", "20% larger"]);
 });
 
-test("with a statistics log: the figures over the history it holds, across a restart", async ({ page }) => {
-  await mockAdmin(page, "pagespeed_global_admin", { ...DELIVERED, graphs: F.graphsDeliveredHistory() });
+test("with a statistics log: one window for the page, the history it holds across a restart", async ({ page }) => {
+  // The live counters end the history (up to now); here they read zero, as after a restart, so they add nothing.
+  const reply = F.graphsDeliveredHistory();
+  const body = reply.body as { timestamps: number[] };
+  body.timestamps = body.timestamps.map((t) => t - 60_000);
+  await mockAdmin(page, "pagespeed_global_admin", { ...DELIVERED, stats_json: F.statsDelivered(26 * 3_600_000, F.DELIVERED_ZERO), graphs: reply });
   await openConsole(page, "pagespeed_global_admin", "#/savings");
-  const history = page.getByTestId("savings-delivered-window");
-  await expect(history.getByRole("heading")).toHaveText("9 h of recorded history");
-  await expect(page.getByTestId("savings-delivered-window-module")).toHaveText(
-    "Saved by the module: CSS 25% smaller (488 KB → 366 KB) · Images 75% smaller (3.05 MB → 781 KB)",
+  const history = page.getByTestId("savings-window-history");
+  await expect(history).toHaveText("Recorded history, about 9 h");
+  await expect(page.getByTestId("savings-window-since-start")).toHaveAttribute("aria-pressed", "true");
+  await history.click();
+  await expect(history).toHaveAttribute("aria-pressed", "true");
+  await expect(page).toHaveURL(/#\/savings\?window=history$/);
+  // The module's rows and its by-type cards switch to the log's span; the optimizer's count is not logged and says so.
+  await expect(page.getByTestId("ledger-row-module").getByRole("rowheader")).toContainText("9 h of recorded history, up to now.");
+  await expect(page.getByTestId("ledger-row-module").getByRole("cell")).toHaveText(["3.53 MB", "2.41 MB", "1.12 MB", "68% smaller"]);
+  await expect(page.getByTestId("ledger-row-optimizer-cache").getByRole("cell")).toHaveText(["586 KB", "391 KB", "195 KB", "67% smaller"]);
+  await expect(page.getByTestId("ledger-empty-optimizer")).toHaveText(
+    "Not in the recorded history: the optimizer keeps its own count, since it started.",
   );
-  await expect(page.getByTestId("savings-delivered-window-optimizer-cache")).toHaveText(
-    "Saved by the optimizer's cache: Images 67% smaller (586 KB → 195 KB)",
+  await expect(page.getByTestId("savings-ledger-lead")).toHaveText(
+    "Over about 9 h of recorded history, up to now: Saved by the module 2.41 MB (68% smaller); From the optimizer's cache 391 KB.",
   );
+  const table = page.getByRole("table", { name: "Saved by the module, by type" });
+  await expect(table.getByRole("row", { name: /CSS/ }).getByRole("cell")).toHaveText(["488 KB", "366 KB", "122 KB", "25%"]);
+  await expect(page.getByTestId("since-delivered")).toHaveText("Over about 9 h of recorded history, up to now");
+  await expect(page.getByTestId("savings-ledger-history-note")).toContainText("also covers the time before a restart");
   await expect(page.getByTestId("savings-delivered-no-log")).toHaveCount(0);
+  // The window is kept in the address: a reload opens on it.
+  await page.reload();
+  await expect(page.getByTestId("savings-window-history")).toHaveAttribute("aria-pressed", "true");
+});
+
+test("the recorded history runs up to the live counters, past the last logged sample", async ({ page }) => {
+  // The log's last sample a minute ago; the live counters 1 MB of images (800 KB saved) further on.
+  const reply = F.graphsDeliveredHistory();
+  const body = reply.body as { timestamps: number[]; variables: Record<string, number[]> };
+  body.timestamps = body.timestamps.map((t) => t - 60_000);
+  const live: Record<string, number> = {};
+  for (const [name, data] of Object.entries(body.variables)) live[name] = data[data.length - 1];
+  live.image_served_original_bytes += 1_048_576;
+  live.image_served_optimized_bytes += 1_048_576 - 819_200;
+  await mockAdmin(page, "pagespeed_global_admin", { ...DELIVERED, stats_json: F.statsDelivered(26 * 3_600_000, live), graphs: reply });
+  await openConsole(page, "pagespeed_global_admin", "#/savings?window=history");
+  await expect(page.getByTestId("ledger-row-module").getByRole("rowheader")).toContainText("9 h of recorded history, up to now.");
+  // 2.41 MB from the log, plus 800 KB since its last sample.
+  await expect(page.getByTestId("ledger-row-module").getByRole("cell").nth(1)).toHaveText("3.19 MB");
 });
 
 test("the history span is rounded to the nearest unit and says so: 1 h 39 min is about 1 h 40 min", async ({ page }) => {
@@ -1246,9 +1425,7 @@ test("the history span is rounded to the nearest unit and says so: 1 h 39 min is
   (reply.body as { timestamps: number[] }).timestamps = [now - 99 * 60_000, now - 66 * 60_000, now - 33 * 60_000, now];
   await mockAdmin(page, "pagespeed_global_admin", { ...DELIVERED, graphs: reply });
   await openConsole(page, "pagespeed_global_admin", "#/savings");
-  await expect(page.getByTestId("savings-delivered-window").getByRole("heading")).toHaveText(
-    "About 1 h 40 min of recorded history",
-  );
+  await expect(page.getByTestId("savings-window-history")).toHaveText("Recorded history, about 1 h 40 min");
 });
 
 test("a failed history read says the chart starts now, and the figures stay", async ({ page }) => {
@@ -1258,6 +1435,7 @@ test("a failed history read says the chart starts now, and the figures stay", as
     "The logged history could not be read, so the chart starts now.",
   );
   await expect(page.getByTestId("savings-delivered-card")).toBeVisible();
+  await expect(page.getByTestId("savings-window-history")).toBeDisabled();
   await expect(page.getByTestId("refresh-notice")).toHaveCount(0);
 });
 
@@ -1269,125 +1447,90 @@ test("a busy history read is no answer yet: no failure line, and the next poll r
   });
   await openConsole(page, "pagespeed_global_admin", "#/savings");
   await expect.poll(() => mock.calls("graphs"), { timeout: 15_000 }).toBe(2);
-  await expect(page.getByTestId("savings-delivered-window")).toBeVisible();
+  await expect(page.getByTestId("savings-window-history")).toBeEnabled();
   await expect(page.getByTestId("savings-chart-history-failed")).toHaveCount(0);
 });
 
-// The history read runs beside the poll, so it answers after the card has
-// painted. While that first read is in flight the card holds the history's
-// space; once it has answered, the stand-in is gone.
-/**
- * A log whose history covers the types counted since the restart (as a log
- * that runs through the restart does): JavaScript for this server, CSS for
- * the optimizer's cache, on top of graphsDeliveredHistory's.
- */
-const historyOfTheSameTypes = (): Reply => {
-  const reply = F.graphsDeliveredHistory();
-  const variables = (reply.body as { variables: Record<string, number[]> }).variables;
-  variables.javascript_served_original_bytes = [0, 500_000, 0, 200_000];
-  variables.javascript_served_optimized_bytes = [0, 300_000, 0, 120_000];
-  variables.ipro_daemon_served_css_original_bytes = [0, 0, 0, 90_000];
-  variables.ipro_daemon_served_css_optimized_bytes = [0, 0, 0, 60_000];
-  return reply;
-};
+test("an address that asks for the history before the log answers opens on it once it does", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", { ...DELIVERED, graphs: F.graphsDeliveredHistory() }, { delayMs: { graphs: 1_000 } });
+  await openConsole(page, "pagespeed_global_admin", "#/savings?window=history");
+  await expect(page.getByTestId("savings-window-history")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("ledger-row-module").getByRole("rowheader")).toContainText("9 h of recorded history, up to now.");
+});
 
 for (const width of [1280, 390]) {
-  test(`at ${width} px the card grows by at most a line when a recorded history arrives`, async ({ page }) => {
+  test(`at ${width} px the ledger does not move when a recorded history arrives`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
-    await mockAdmin(page, "pagespeed_global_admin", { ...DELIVERED, graphs: historyOfTheSameTypes() }, { delayMs: { graphs: 1_500 } });
+    await mockAdmin(page, "pagespeed_global_admin", { ...DELIVERED, graphs: F.graphsDeliveredHistory() }, { delayMs: { graphs: 1_500 } });
     await openConsole(page, "pagespeed_global_admin", "#/savings");
-    const card = page.getByTestId("savings-delivered-card");
-    await expect(page.getByTestId("savings-delivered-module-total")).toContainText("38.5 MB");
-    const before = await card.boundingBox();
-    // Measured while the read is still held, with the space reserved.
-    await expect(page.getByTestId("savings-delivered-window")).toHaveCount(0);
-    await expect(page.getByTestId("savings-delivered-history-reserve")).toHaveCount(1);
-    await expect(page.getByTestId("savings-delivered-window")).toBeVisible();
-    await expect(page.getByTestId("savings-delivered-history-reserve")).toHaveCount(0);
-    const after = await card.boundingBox();
-    expect(before).not.toBeNull();
-    expect(after).not.toBeNull();
+    const ledger = page.getByTestId("savings-ledger");
+    await expect(page.getByTestId("ledger-row-module")).toContainText("38.5 MB");
+    await expect(page.getByTestId("savings-window-history")).toBeDisabled();
+    const before = await ledger.boundingBox();
+    await expect(page.getByTestId("savings-window-history")).toBeEnabled();
+    const after = await ledger.boundingBox();
+    expect(Math.abs(after!.y - before!.y)).toBeLessThanOrEqual(1);
     expect(Math.abs(after!.height - before!.height)).toBeLessThanOrEqual(28);
-    // Nothing of the reserved space is part of the card's text.
-    await expect(card.getByText(/of recorded history/)).toHaveCount(1);
+    // The page stays on its window until the reader chooses another.
+    await expect(page.getByTestId("savings-window-since-start")).toHaveAttribute("aria-pressed", "true");
   });
 }
-
-/** The slot's height less the margin boxes of what it shows: 0 when nothing is held. */
-async function heldSpace(page: import("@playwright/test").Page): Promise<number> {
-  return page.getByTestId("savings-delivered-history-slot").evaluate((slot) => {
-    let shown = 0;
-    for (const child of Array.from(slot.children)) {
-      const style = getComputedStyle(child);
-      shown = Math.max(
-        shown,
-        child.getBoundingClientRect().height + parseFloat(style.marginTop) + parseFloat(style.marginBottom),
-      );
-    }
-    return slot.getBoundingClientRect().height - shown;
-  });
-}
-
-const oneSample = (): Reply =>
-  F.ok({
-    timestamps: [Date.now()],
-    variables: { image_served_original_bytes: [1_000_000], image_served_optimized_bytes: [250_000] },
-  });
 
 for (const [name, graphs, shows] of [
   ["a failed read (500)", F.MODULE_FAILURE, null],
   ["a network error", NETWORK_ERROR, null],
-  ["a log of one sample", oneSample(), null],
+  ["a log of one sample", F.ok({ timestamps: [Date.now()], variables: { image_served_original_bytes: [1_000_000], image_served_optimized_bytes: [250_000] } }), null],
   ["statistics logging off (404)", F.GRAPHS_LOGGING_OFF, "savings-delivered-no-log"],
 ] as const) {
-  test(`after ${name} the card holds no space for the history`, async ({ page }) => {
+  test(`after ${name} the history cannot be chosen`, async ({ page }) => {
     const admin = await mockAdmin(page, "pagespeed_global_admin", { ...DELIVERED, graphs }, { delayMs: { graphs: 500 } });
     await openConsole(page, "pagespeed_global_admin", "#/savings");
-    await expect(page.getByTestId("savings-delivered-module-total")).toContainText("38.5 MB");
+    await expect(page.getByTestId("ledger-row-module")).toContainText("38.5 MB");
     await expect.poll(() => admin.calls("graphs")).toBeGreaterThan(0);
-    await expect(page.getByTestId("savings-delivered-history-reserve")).toHaveCount(0);
-    await expect(page.getByTestId("savings-delivered-window")).toHaveCount(0);
+    await expect(page.getByTestId("savings-window-history")).toBeDisabled();
     if (shows) await expect(page.getByTestId(shows)).toBeVisible();
-    else await expect(page.getByTestId("savings-delivered-history-slot")).toHaveJSProperty("childElementCount", 0);
-    expect(await heldSpace(page)).toBeLessThanOrEqual(0.5);
+    else await expect(page.getByTestId("savings-delivered-no-log")).toHaveCount(0);
   });
 }
 
-test("statistics logging off (the default): the card says how to get a history, naming both settings", async ({ page }) => {
+test("statistics logging off (the default): the ledger says how to get a history, naming both settings", async ({ page }) => {
   // What the module answers while it writes no statistics log.
   await mockAdmin(page, "pagespeed_global_admin", { ...DELIVERED, graphs: F.GRAPHS_LOGGING_OFF });
   await openConsole(page, "pagespeed_global_admin", "#/savings");
   const hint = page.getByTestId("savings-delivered-no-log");
   await expect(hint).toContainText("statistics logging is off or has not written yet");
   await expect(hint.locator("code")).toHaveText(["StatisticsLogging on", "LogDir"]);
-  await expect(page.getByTestId("savings-delivered-window")).toHaveCount(0);
+  await expect(page.getByTestId("savings-window-history")).toBeDisabled();
   // The delivered figures themselves do not depend on the log.
-  await expect(page.getByTestId("savings-delivered-module-total")).toContainText("38.5 MB");
+  await expect(page.getByTestId("ledger-row-module")).toContainText("38.5 MB");
 });
 
 test("a log that has not written yet gets the same hint; a server without the graphs endpoint gets none", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", { ...DELIVERED, graphs: F.ok({}) });
   await openConsole(page, "pagespeed_global_admin", "#/savings");
   await expect(page.getByTestId("savings-delivered-no-log")).toContainText("StatisticsLogging on");
-  await expect(page.getByTestId("savings-delivered-window")).toHaveCount(0);
 
   // No graphs leaf at all (another 404 than the logger's): nothing to turn on, so nothing is said.
   const other = await page.context().newPage();
   await mockAdmin(other, "pagespeed_global_admin", DELIVERED);
   await openConsole(other, "pagespeed_global_admin", "#/savings");
-  await expect(other.getByTestId("savings-delivered-module-total")).toBeVisible();
+  await expect(other.getByTestId("ledger-row-module")).toBeVisible();
   await expect(other.getByTestId("savings-delivered-no-log")).toHaveCount(0);
-  await expect(other.getByTestId("savings-delivered-window")).toHaveCount(0);
+  await expect(other.getByTestId("savings-window-history")).toBeDisabled();
 });
 
 test("a module that does not count delivered sizes says so, and keeps its rewrite-time figures", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", HEALTHY);
   await openConsole(page, "pagespeed_global_admin", "#/savings");
   await expect(page.getByTestId("savings-delivered-module-unreported")).toHaveText("Saved by the module: this module version does not count it.");
-  // One line at the foot instead of a card.
+  // One line under the ledger it would be a row of, instead of a card.
   await expect(page.getByTestId("savings-delivered-card")).toHaveCount(0);
   await expect(page.getByTestId("savings-cache-card")).toHaveCount(0);
   await expect(page.getByTestId("savings-delivered-optimizer-cache-unreported")).toBeVisible();
+  await expect(page.getByTestId("savings-ledger").getByTestId("savings-delivered-module-unreported")).toBeVisible();
+  // A one-row ledger: no note about adding rows up, and none about rows it does not show.
+  await expect(page.getByTestId("savings-ledger-table").locator("tbody > tr:not(.part-row)")).toHaveCount(1);
+  await expect(page.getByTestId("savings-ledger-not-added")).toHaveCount(0);
   await expect(page.getByTestId("savings-module-total")).toContainText("12.3 MB");
 });
 
@@ -1409,7 +1552,10 @@ test("the chart's delivered line goes below zero while responses go out larger, 
       css_served_optimized_bytes: 10_000 + 3_000 * call,
     })),
   });
+  await page.clock.install();
   await openConsole(page, "pagespeed_global_admin", "#/savings");
+  // An average needs three intervals: four polls.
+  await page.clock.runFor(20_000);
   const item = page.getByTestId("savings-chart-legend").locator(".chart-legend-item").filter({ hasText: "Saved by the module" });
   await expect(item.locator(".legend-value")).toHaveText(/^−[0-9.]+ (B|KB)\/s$/, { timeout: 20_000 });
 });
@@ -1418,12 +1564,13 @@ test("phone: the delivered tables scroll inside their own region, the page does 
   await page.setViewportSize({ width: 390, height: 844 });
   await mockAdmin(page, "pagespeed_global_admin", DELIVERED);
   await openConsole(page, "pagespeed_global_admin", "#/savings");
-  await expect(page.getByTestId("savings-delivered-module-total")).toBeVisible();
+  await expect(page.getByTestId("ledger-row-module")).toBeVisible();
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(overflow).toBeLessThanOrEqual(0);
   // Named and reachable by keyboard, like the console's other wide tables.
   const region = page.getByRole("region", { name: "Sizes, Saved by the module" });
   await expect(region).toHaveAttribute("tabindex", "0");
+  await expect(page.getByRole("region", { name: "Sizes, Savings ledger" })).toHaveAttribute("tabindex", "0");
 });
 
 test("no optimizer connected: the optimizer-cache family says it stays empty, not that nothing came yet", async ({ page }) => {
@@ -1438,16 +1585,16 @@ test("no optimizer connected: the optimizer-cache family says it stays empty, no
     "v1/daemon/stats": NOT_CONFIGURED,
   });
   await openConsole(page, "pagespeed_global_admin", "#/savings");
-  const empty = page.getByTestId("savings-delivered-optimizer-cache-empty");
+  const empty = page.getByTestId("ledger-empty-optimizer-cache");
   await expect(empty).toHaveText(
     "No optimizer is configured on this server, so nothing is answered from the optimizer's cache and this stays empty.",
   );
   await expect(empty).not.toContainText("yet");
   // The server's own family is unaffected.
-  await expect(page.getByTestId("savings-delivered-module-total")).toContainText("38.5 MB");
+  await expect(page.getByTestId("ledger-row-module")).toContainText("38.5 MB");
 });
 
-test("with the optimizer's split, optimization and compression are tiles of their own, and each bar sums to its original", async ({ page }) => {
+test("with the optimizer's split, optimization and compression are ledger rows of their own, and each bar sums to its original", async ({ page }) => {
   // CSS served compressed, almost nothing saved by optimizing it.
   const daemon = F.DAEMON_STATS.body as Record<string, unknown>;
   const stats = {
@@ -1468,18 +1615,15 @@ test("with the optimizer's split, optimization and compression are tiles of thei
   });
   await openConsole(page, "pagespeed_global_admin", "#/savings");
   const card = page.getByTestId("savings-optimizer-card");
-  await expect(page.getByTestId("savings-optimizer-total")).toContainText("80% smaller");
-  await expect(page.getByTestId("savings-optimizer-total").locator(".detail")).toHaveText("7.63 MB of 9.54 MB");
-  await expect(page.getByTestId("savings-optimizer-optimization")).toContainText("9.77 KB");
-  await expect(page.getByTestId("savings-optimizer-optimization")).toContainText(/under 1% of [\d.,]+ [KMG]?B saved/);
-  await expect(page.getByTestId("savings-optimizer-compression")).toContainText("7.62 MB");
-  await expect(page.getByTestId("savings-optimizer-compression")).toContainText("Stored gzip or brotli copies sent instead of uncompressed ones.");
-  // No bar in a tile.
-  await expect(card.locator(".tiles .bar-fill")).toHaveCount(0);
+  // Original, less what optimization saved, less what compression saved, is what was sent.
+  await expect(page.getByTestId("ledger-row-optimizer").getByRole("cell")).toHaveText(["9.54 MB", "7.63 MB", "1.91 MB", "80% smaller"]);
+  await expect(page.getByTestId("ledger-part-optimization").getByRole("cell").nth(1)).toHaveText("9.77 KB");
+  await expect(page.getByTestId("ledger-part-compression").getByRole("cell").nth(1)).toHaveText("7.62 MB");
+  await expect(page.getByTestId("ledger-part-compression")).toContainText("Stored gzip or brotli copies sent instead of uncompressed ones.");
   // Three parts a bar: sent, saved by optimization, saved by compression; the table holds the figures.
   await expect(card.locator(".bytes-legend")).toHaveText(/Sent\s*Saved by optimization\s*Saved by compression/);
   await expect(page.getByTestId("savings-optimizer-table-css").locator(".bar-fill")).toHaveCount(3);
-  const total = page.getByRole("table", { name: "Counted by the optimizer, by type" }).getByRole("row", { name: /Total/ });
+  const total = page.getByRole("table", { name: "The optimizer's own count, by type" }).getByRole("row", { name: /Total/ });
   await expect(total.getByRole("cell")).toHaveText(["9.54 MB", "1.91 MB", "7.63 MB", "80%"]);
   await expect(page.getByTestId("savings-optimizer-coverage")).toHaveCount(0);
   await expect(page.getByTestId("savings-optimizer-basis")).toHaveText(
@@ -1514,10 +1658,11 @@ test("a split that covers part of the bytes says how much, and its rows are the 
     "v1/daemon/stats": { status: 200, body: stats },
   });
   await openConsole(page, "pagespeed_global_admin", "#/savings");
-  await expect(page.getByTestId("savings-optimizer-optimization")).toContainText("9.77 KB");
-  await expect(page.getByTestId("savings-optimizer-compression")).toContainText("7.24 MB");
+  // A split that does not cover every byte is not a ledger row: its parts would not add up to the row's figure.
+  await expect(page.getByTestId("ledger-part-optimization")).toHaveCount(0);
+  await expect(page.getByTestId("ledger-row-optimizer").getByRole("cell")).toHaveText(["9.54 MB", "7.63 MB", "1.91 MB", "80% smaller"]);
   await expect(page.getByTestId("savings-optimizer-coverage")).toHaveText("Split known for 95% of these bytes.");
-  const css = page.getByRole("table", { name: "Counted by the optimizer, by type" }).getByRole("row", { name: /^CSS/ });
+  const css = page.getByRole("table", { name: "The optimizer's own count, by type" }).getByRole("row", { name: /^CSS/ });
   await expect(css.getByRole("cell")).toHaveText(["9.06 MB", "1.81 MB", "7.25 MB", "80%"]);
 });
 
@@ -1527,7 +1672,7 @@ test("an optimizer that does not split draws two parts and says it does not spli
   await expect(page.getByTestId("savings-optimizer-unsplit")).toHaveText(
     "This optimizer version does not split its savings into compression and optimization.",
   );
-  await expect(page.getByTestId("savings-optimizer-optimization")).toHaveCount(0);
+  await expect(page.getByTestId("ledger-part-optimization")).toHaveCount(0);
   await expect(page.getByTestId("savings-optimizer-card").locator(".bytes-legend")).toHaveText(/^\s*Sent\s*Saved\s*$/);
 });
 
@@ -1544,14 +1689,14 @@ test("the request classes are a table of the optimizer's count, on its clock", a
   const card = page.getByTestId("savings-optimizer-card");
   const table = card.getByTestId("savings-request-classes");
   await expect(table).toHaveAccessibleName(
-    "How the module classified requests at the optimizer's cache (counted in the optimizer's statistics, since the optimizer started)",
+    "How the module classified requests at the optimizer's cache (counted in the optimizer's statistics, since the optimizer started) (whole server)",
   );
   await expect(table.getByRole("rowheader")).toHaveText([
     "Optimized copy sent",
     "No optimized copy to send yet, or none will be made",
     "Entry not used on purpose (stored HTML pages, responses whose headers cannot be reproduced, cross-origin requests)",
     "Nothing stored for this URL",
-    "Version mismatch",
+    "The answering web server process had no open handle on the optimizer's cache",
   ]);
   await expect(table.getByRole("cell")).toHaveText(["140", "12", "3", "85", "2"]);
 });
@@ -1572,3 +1717,218 @@ test("every card with a window names one read, and the reads differ where the cl
   expect(source("savings-cache-card")).not.toBe(source("savings-optimizer-card"));
 });
 
+
+// On a phone the ledger and the by-host table are cards: no figure sits past the card's edge.
+for (const width of [390, 320]) {
+  test(`on a ${width} px phone the ledger and the by-host table show every figure inside the card`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await mockAdmin(page, "pagespeed_global_admin", { ...DELIVERED, "v1/daemon/stats": F.OPT_STATS_PAGE });
+    await openConsole(page, "pagespeed_global_admin", "#/savings");
+    for (const id of ["savings-ledger-table", "savings-by-host"]) {
+      const table = page.getByTestId(id);
+      await expect(table).toBeVisible();
+      const fit = await table.evaluate((el) => {
+        const frame = (el.closest(".table-scroll") as HTMLElement).getBoundingClientRect();
+        const cells = [...el.querySelectorAll("tbody td, tbody th")].filter((c) => (c as HTMLElement).offsetParent !== null);
+        return { frameRight: frame.right, right: Math.max(...cells.map((c) => c.getBoundingClientRect().right)), scroll: el.closest(".table-scroll")!.scrollWidth, client: el.closest(".table-scroll")!.clientWidth };
+      });
+      expect(fit.right, `${id} ${JSON.stringify(fit)}`).toBeLessThanOrEqual(fit.frameRight + 0.5);
+      expect(fit.scroll, `${id} ${JSON.stringify(fit)}`).toBeLessThanOrEqual(fit.client);
+      // Every figure in a card names its column.
+      const unlabelled = await table.evaluate((el) =>
+        [...el.querySelectorAll("tbody td")].filter((c) => (c as HTMLElement).offsetParent !== null && !c.getAttribute("data-label")).length,
+      );
+      expect(unlabelled, id).toBe(0);
+    }
+  });
+}
+
+// The module's saving by host (savings_by_host), on the whole-server console.
+const SPLIT = {
+  per_host: true,
+  scope: "global",
+  limit: 20,
+  hosts: [
+    { host: "demo.example.test", image_served_original_bytes: 10_485_760, image_served_optimized_bytes: 1_048_576, css_served_original_bytes: 0, css_served_optimized_bytes: 0, javascript_served_original_bytes: 0, javascript_served_optimized_bytes: 0 },
+    { host: "www.example.test", image_served_original_bytes: 0, image_served_optimized_bytes: 0, css_served_original_bytes: 102_400, css_served_optimized_bytes: 51_200, javascript_served_original_bytes: 0, javascript_served_optimized_bytes: 0 },
+  ],
+  other: { hosts: 2, image_served_original_bytes: 204_800, image_served_optimized_bytes: 102_400, css_served_original_bytes: 0, css_served_optimized_bytes: 0, javascript_served_original_bytes: 0, javascript_served_optimized_bytes: 0 },
+};
+
+// The same hosts holding all of the ledger's "Saved by the module" (F.statsDelivered): demo.example.test 90% of it.
+const SPLIT_WHOLE = {
+  per_host: true,
+  scope: "global",
+  limit: 20,
+  hosts: [
+    { host: "demo.example.test", image_served_original_bytes: 48_211_904, image_served_optimized_bytes: 11_873_402 },
+    { host: "www.example.test", css_served_original_bytes: 2_403_311, css_served_optimized_bytes: 1_874_582, javascript_served_original_bytes: 9_120_448, javascript_served_optimized_bytes: 5_654_677 },
+  ],
+  other: { hosts: 0 },
+};
+
+test("the host behind most of the module's saving is named by its share of the ledger's figure", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", { ...DELIVERED, savings_by_host: F.ok(SPLIT_WHOLE) });
+  await openConsole(page, "pagespeed_global_admin", "#/savings");
+  const table = page.getByTestId("savings-module-by-host");
+  await expect(table.getByRole("rowheader")).toHaveText(["demo.example.test", "www.example.test"]);
+  // The heading names the split's window and scope; the share in it is not in nested parentheses.
+  await expect(page.locator("#savings-module-by-host-head")).toHaveText(
+    "Saved by the module, by host across the whole server, since the web server started: mostly demo.example.test, 90%",
+  );
+  await expect(page.getByTestId("savings-module-mostly")).toHaveText("mostly demo.example.test, 90%");
+  // Under the host filter the line stays: the ledger's row is the whole server's there too.
+  await openConsole(page, "pagespeed_global_admin", "#/savings?lens=www.example.test");
+  await expect(page.locator("#savings-module-by-host-head")).toHaveText(
+    "Saved by the module for www.example.test, since the web server started (whole server: mostly demo.example.test, 90%)",
+  );
+});
+
+test("in the recorded-history window the split by host is not shown, and the ledger says why", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", { ...DELIVERED, savings_by_host: F.ok(SPLIT_WHOLE), graphs: F.graphsDeliveredHistory() });
+  await openConsole(page, "pagespeed_global_admin", "#/savings");
+  await expect(page.getByTestId("savings-module-by-host")).toBeVisible();
+  await expect(page.getByTestId("savings-module-by-host-history")).toHaveCount(0);
+  await page.getByTestId("savings-window-history").click();
+  await expect(page.getByTestId("savings-module-by-host")).toHaveCount(0);
+  await expect(page.getByTestId("savings-module-by-host-history")).toHaveText(
+    "The split by host covers only the time since the web server started; the statistics log has no per-host counters.",
+  );
+});
+
+test("the split by host is set against the ledger's figure read with it: a burst after the split's read is no gap in the split", async ({ page }) => {
+  await page.clock.install();
+  // The first read: the split holds all of the ledger's figure. Then a burst of 40 MB of images, which the split
+  // (read at most once a minute) does not hold yet.
+  const burst = (call: number) => (call === 0 ? {} : { image_served_original_bytes: 88_211_904, image_served_optimized_bytes: 13_873_402 });
+  await mockAdmin(page, "pagespeed_global_admin", { ...DELIVERED, stats_json: F.statsDelivered(26 * 3_600_000, burst), savings_by_host: F.ok(SPLIT_WHOLE) });
+  await openConsole(page, "pagespeed_global_admin", "#/savings");
+  const table = page.getByTestId("savings-module-by-host");
+  await expect(table.getByRole("rowheader")).toHaveText(["demo.example.test", "www.example.test"]);
+  await expect(page.getByTestId("savings-module-mostly")).toHaveText("mostly demo.example.test, 90%");
+  await page.clock.runFor(12_000);
+  await expect(page.getByTestId("savings-ledger-table")).toContainText("95.1 MB");
+  await expect(table.getByRole("rowheader")).toHaveText(["demo.example.test", "www.example.test"]);
+  // The share is of the ledger's row as it is shown now: demo.example.test no longer holds most of it.
+  await expect(page.getByTestId("savings-module-mostly")).toHaveCount(0);
+});
+
+test("a figure 100x the one read with the split names no host, and the split is read again within 15 s", async ({ page }) => {
+  await page.clock.install();
+  // The split holds all of the first figure; then a burst from a host the split does not hold.
+  const burst = (call: number) => (call === 0 ? {} : { image_served_original_bytes: 6_000_000_000, image_served_optimized_bytes: 600_000_000 });
+  const mock = await mockAdmin(page, "pagespeed_global_admin", { ...DELIVERED, stats_json: F.statsDelivered(26 * 3_600_000, burst), savings_by_host: F.ok(SPLIT_WHOLE) });
+  await openConsole(page, "pagespeed_global_admin", "#/savings");
+  await expect(page.getByTestId("savings-module-mostly")).toHaveText("mostly demo.example.test, 90%");
+  await page.clock.runFor(6_000);
+  await expect(page.getByTestId("savings-ledger-table")).toContainText("GB");
+  await expect(page.getByTestId("savings-module-mostly")).toHaveCount(0);
+  expect(mock.calls("savings_by_host")).toBe(1);
+  await page.clock.runFor(15_000);
+  await expect.poll(() => mock.calls("savings_by_host")).toBe(2);
+  await expect(page.getByTestId("savings-module-mostly")).toHaveCount(0);
+});
+
+test("after a web server restart the host from before it is not named until the split is read again", async ({ page }) => {
+  await page.clock.install();
+  // The first read: the split holds all of the ledger's figure. Then the web server starts over (the counters are
+  // smaller than the split's), and the split cannot be read for now.
+  const restarted = (call: number) =>
+    call === 0
+      ? {}
+      : {
+          ...F.DELIVERED_ZERO,
+          image_served_original_bytes: 2_000_000,
+          image_served_optimized_bytes: 1_000_000,
+          process_start_ms: Date.now() - 60 * 60_000,
+        };
+  const split = (call: number) => (call === 0 ? F.ok(SPLIT_WHOLE) : { status: 500, body: { error: "internal" } });
+  const mock = await mockAdmin(page, "pagespeed_global_admin", { ...DELIVERED, stats_json: F.statsDelivered(26 * 3_600_000, restarted), savings_by_host: split });
+  await openConsole(page, "pagespeed_global_admin", "#/savings");
+  await expect(page.getByTestId("savings-module-mostly")).toHaveText("mostly demo.example.test, 90%");
+  await page.clock.runFor(6_000);
+  await expect(page.getByTestId("savings-ledger-table")).toContainText("1.91 MB");
+  await expect(page.getByTestId("savings-module-mostly")).toHaveCount(0);
+  // Read again at once, within the minute; it failed, so still no host is named.
+  await expect.poll(() => mock.calls("savings_by_host")).toBe(2);
+  await page.clock.runFor(6_000);
+  await expect(page.getByTestId("savings-module-mostly")).toHaveCount(0);
+});
+
+test("a host named by an internal address is explained under the split", async ({ page }) => {
+  const masked = { ...SPLIT_WHOLE, hosts: [SPLIT_WHOLE.hosts[0], { ...SPLIT_WHOLE.hosts[1], host: "[internal address]" }] };
+  await mockAdmin(page, "pagespeed_global_admin", { ...DELIVERED, savings_by_host: F.ok(masked) });
+  await openConsole(page, "pagespeed_global_admin", "#/savings");
+  await expect(page.getByTestId("savings-module-masked-host")).toHaveText(
+    "[internal address]: a host named by an internal address, which a public console does not show.",
+  );
+});
+
+test("the module's saving is split by host under the ledger: the top hosts, the rest, and what no host's statistics hold", async ({ page }) => {
+  await page.clock.install();
+  const mock = await mockAdmin(page, "pagespeed_global_admin", { ...DELIVERED, savings_by_host: F.ok(SPLIT) });
+  await openConsole(page, "pagespeed_global_admin", "#/savings");
+  const table = page.getByTestId("savings-module-by-host");
+  // The listed hosts hold 10.3 MB of the ledger's 57.0 MB of originals: the rest is a row of its own.
+  await expect(table.getByRole("rowheader")).toHaveText(["demo.example.test", "www.example.test", "2 other hosts", "Not split by host"]);
+  await expect(table.getByRole("row", { name: /demo/ }).getByRole("cell")).toHaveText(["10.0 MB", "9.00 MB", "90% smaller"]);
+  await expect(table.getByRole("row", { name: /Not split/ }).getByRole("cell").first()).toHaveText("46.7 MB");
+  // demo.example.test saved most of the listed hosts' bytes, but not most of the figure the table stands under.
+  await expect(page.getByTestId("savings-module-mostly")).toHaveCount(0);
+  // Read with the other figures, but no more often than once a minute.
+  await page.clock.runFor(55_000);
+  expect(mock.calls("savings_by_host")).toBe(1);
+  await page.clock.runFor(10_000);
+  await expect.poll(() => mock.calls("savings_by_host")).toBe(2);
+});
+
+test("under the host filter the module's split shows that host alone", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", { ...DELIVERED, savings_by_host: F.ok(SPLIT) });
+  await openConsole(page, "pagespeed_global_admin", "#/savings?lens=www.example.test");
+  const table = page.getByTestId("savings-module-by-host");
+  await expect(table.getByRole("rowheader")).toHaveText(["www.example.test"]);
+  await expect(table.getByRole("cell").nth(1)).toHaveText("50.0 KB");
+  // SPLIT's listed hosts hold too little of the whole figure for a "mostly".
+  await expect(page.getByTestId("savings-module-mostly")).toHaveCount(0);
+});
+
+test("no split by host under a module row that has counted nothing", async ({ page }) => {
+  // Just after a start the module's counters are at 0: a split read beside them (from a module behind the
+  // same address that has counted) is not shown under a row that says nothing was sent.
+  const zero = {
+    image_served_original_bytes: 0,
+    image_served_optimized_bytes: 0,
+    css_served_original_bytes: 0,
+    css_served_optimized_bytes: 0,
+    javascript_served_original_bytes: 0,
+    javascript_served_optimized_bytes: 0,
+  };
+  const mock = await mockAdmin(page, "pagespeed_global_admin", { ...DELIVERED, stats_json: F.statsDelivered(2 * 60_000, zero), savings_by_host: F.ok(SPLIT) });
+  await openConsole(page, "pagespeed_global_admin", "#/savings");
+  await expect(page.getByTestId("savings-ledger-table")).toBeVisible();
+  await expect.poll(() => mock.calls("savings_by_host")).toBe(1);
+  await expect(page.getByTestId("savings-module-by-host")).toHaveCount(0);
+});
+
+for (const [name, reply] of [
+  ["an older module without the page (404)", { status: 404, body: { error: "Unknown admin page: savings_by_host" } }],
+  ["per-host statistics off", F.ok({ per_host: false })],
+] as const) {
+  test(`${name}: no split, and the page is not asked on every poll`, async ({ page }) => {
+    await page.clock.install();
+    const mock = await mockAdmin(page, "pagespeed_global_admin", { ...DELIVERED, savings_by_host: reply });
+    await openConsole(page, "pagespeed_global_admin", "#/savings");
+    await expect(page.getByTestId("savings-ledger-table")).toBeVisible();
+    await page.clock.runFor(30_000);
+    await expect(page.getByTestId("savings-module-by-host")).toHaveCount(0);
+    expect(mock.calls("savings_by_host")).toBe(1);
+  });
+}
+
+test("a per-host console does not read the split", async ({ page }) => {
+  const mock = await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), savings_by_host: F.ok(SPLIT) });
+  await openConsole(page, "pagespeed_admin", "#/savings");
+  await expect(page.getByTestId("savings-ledger-table")).toBeVisible();
+  await expect(page.getByTestId("savings-module-by-host")).toHaveCount(0);
+  expect(mock.calls("savings_by_host")).toBe(0);
+});

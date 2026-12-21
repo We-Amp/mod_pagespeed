@@ -13,22 +13,64 @@ test.use({ locale: "en-US", timezoneId: "UTC" });
 
 test.describe("Daemon panels", () => {
   test("serve savings: recorded by the module, per class, with unserved classes named instead of zero rows", async ({ page }) => {
-    await mockAdmin(page, "pagespeed_admin", { config: F.CONFIG_VHOST, "v1/daemon/stats": F.DAEMON_STATS });
+    // A module that reports an HTML cache: the note points to its page.
+    await mockAdmin(page, "pagespeed_admin", {
+      config: F.CONFIG_VHOST,
+      stats_json: F.ok({ variables: { daemon_html_evaluated: 1 }, timestamp_ms: 1_790_000_000_000 }),
+      "v1/daemon/stats": F.DAEMON_STATS,
+    });
     await openConsole(page, "pagespeed_admin", "#/daemon/cache");
     await expect(page.getByTestId("serve-savings-source")).toContainText("The optimizer's own tally. The module adds to it");
     const table = page.getByTestId("serve-savings-table");
-    await expect(table.getByRole("rowheader")).toHaveText(["Images", "CSS", "Total"]);
+    // By accessible name: below 375 px a row header also carries its original size, hidden here.
+    await expect(table.getByRole("rowheader")).toHaveCount(3);
+    for (const [i, name] of ["Images", "CSS", "Total"].entries()) await expect(table.getByRole("rowheader").nth(i)).toHaveAccessibleName(name);
     await expect(page.getByTestId("serve-savings-table-image")).toContainText("648 KB");
     await expect(page.getByTestId("serve-savings-table-image")).toContainText("72%");
-    await expect(page.getByTestId("serve-savings-not-served")).toHaveText(
-      "Not served from the optimizer's cache on this server so far: HTML, JavaScript.",
+    const notServed = page.getByTestId("serve-savings-not-served");
+    await expect(notServed).toHaveText(
+      "No optimized copies served from the optimizer's cache so far for: HTML, JavaScript. Stored HTML pages are counted on the HTML cache page.",
     );
+    await expect(notServed.getByRole("link", { name: "HTML cache page" })).toHaveAttribute("href", "#/html-cache");
     // The raw counters sit behind a collapsed disclosure, out of the default view.
     const raw = page.getByTestId("serve-savings-raw");
     await expect(raw).toBeVisible();
     await expect(raw).not.toHaveAttribute("open", "");
     await raw.getByText("Raw counters").click();
     await expect(raw.getByText(/css\.hits/)).toBeVisible();
+  });
+
+  test("serve savings: on a phone the open raw counters stay inside the page", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await mockAdmin(page, "pagespeed_admin", {
+      config: F.CONFIG_VHOST,
+      stats_json: F.ok({ variables: { daemon_html_evaluated: 1 }, timestamp_ms: 1_790_000_000_000 }),
+      "v1/daemon/stats": F.DAEMON_STATS,
+    });
+    await openConsole(page, "pagespeed_admin", "#/daemon/cache");
+    const raw = page.getByTestId("serve-savings-raw");
+    await raw.getByText("Raw counters").click();
+    await expect(raw.getByText(/css\.hits/)).toBeVisible();
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow).toBeLessThanOrEqual(0);
+    // The value column sits inside the card.
+    const card = await raw.boundingBox();
+    const value = await raw.locator("td.num").first().boundingBox();
+    expect(value!.x + value!.width).toBeLessThanOrEqual(card!.x + card!.width + 1);
+  });
+
+  test("serve savings: a server that reports no HTML cache gets no pointer to its page", async ({ page }) => {
+    // Module statistics without a single daemon_html_* counter.
+    await mockAdmin(page, "pagespeed_admin", {
+      config: F.CONFIG_VHOST,
+      stats_json: F.ok({ variables: { resource_fetches: 1 }, timestamp_ms: 1_790_000_000_000 }),
+      "v1/daemon/stats": F.DAEMON_STATS,
+    });
+    await openConsole(page, "pagespeed_admin", "#/daemon/cache");
+    await expect(page.getByTestId("serve-savings-not-served")).toHaveText(
+      "No optimized copies served from the optimizer's cache so far for: HTML, JavaScript.",
+    );
+    await expect(page.getByTestId("serve-savings-not-served").getByRole("link")).toHaveCount(0);
   });
 
   test("serve savings: nothing served yet", async ({ page }) => {

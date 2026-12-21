@@ -190,7 +190,9 @@ TEST(WebBotAuthOptionsInertPinTest, IisDoesNotReadTheOptions) {
 // The shared code mentions the options only where they are defined, where
 // the notice for a server type without support is logged, and where the
 // service is built or lives. key_directory_fetch.cc only names the statistic
-// of key-directory fetches turned off; it reads no option.
+// of key-directory fetches turned off; it reads no option. admin_site.cc only
+// reports the service's signer counts, through the service the server context
+// holds (null where the server type has no support); it reads no option.
 TEST(WebBotAuthOptionsInertPinTest, SharedCodeReadsThemInKnownPlacesOnly) {
   const char* const kAllowed[] = {
       "system_rewrite_options.h",
@@ -202,6 +204,7 @@ TEST(WebBotAuthOptionsInertPinTest, SharedCodeReadsThemInKnownPlacesOnly) {
       "webbotauth_service.h",
       "webbotauth_service.cc",
       "key_directory_fetch.cc",
+      "admin_site.cc",
   };
   const int scanned = ForEachSource(
       "pagespeed/system",

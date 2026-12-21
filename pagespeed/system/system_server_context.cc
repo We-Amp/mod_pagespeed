@@ -49,6 +49,7 @@
 #include "pagespeed/kernel/sharedmem/shared_mem_statistics.h"
 #include "pagespeed/kernel/util/statistics_logger.h"
 #include "pagespeed/system/add_headers_fetcher.h"
+#include "pagespeed/system/admin_path_shortener.h"
 #include "pagespeed/system/loopback_route_fetcher.h"
 #include "pagespeed/system/system_cache_path.h"
 #include "pagespeed/system/system_caches.h"
@@ -492,8 +493,12 @@ void SystemServerContext::StatisticsHandler(const RewriteOptions& options,
   }
   Statistics* stats =
       is_global_request ? factory()->statistics() : statistics();
-  admin_site_->StatisticsHandler(options, source, fetch, stats,
-                                 is_global_request, display_host());
+  // A public console sees no internal host name.
+  const bool public_admin =
+      global_system_rewrite_options()->public_admin_access();
+  admin_site_->StatisticsHandler(
+      options, source, fetch, stats, is_global_request,
+      public_admin ? MaskInternalHostPort(display_host()) : display_host());
 }
 
 void SystemServerContext::ConsoleJsonHandler(const QueryParams& params,
@@ -526,16 +531,20 @@ void SystemServerContext::PrintCaches(bool is_global,
 
 void SystemServerContext::PrintConfig(AdminSite::AdminSource source,
                                       AsyncFetch* fetch) {
-  admin_site_->PrintConfig(source, fetch, *global_system_rewrite_options(),
-                           *global_system_rewrite_options(), false,
-                           display_host(), use_per_vhost_statistics_);
+  admin_site_->PrintConfig(
+      source, fetch, *global_system_rewrite_options(),
+      *global_system_rewrite_options(), false, display_host(),
+      use_per_vhost_statistics_, server_type(),
+      global_system_rewrite_options()->public_admin_access());
 }
 
 void SystemServerContext::MessageHistoryHandler(const RewriteOptions& options,
                                                 AdminSite::AdminSource source,
                                                 const QueryParams& query_params,
                                                 AsyncFetch* fetch) {
-  admin_site_->MessageHistoryHandler(options, source, query_params, fetch);
+  admin_site_->MessageHistoryHandler(
+      options, source, query_params, fetch,
+      global_system_rewrite_options()->public_admin_access());
 }
 
 void SystemServerContext::AdminPage(bool is_global,

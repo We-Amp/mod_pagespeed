@@ -3,10 +3,18 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  averageBytesRateText,
+  averageRateText,
   alignedData,
   axisFont,
   bytesRateTicks,
+  bytesRateSplits,
   chartWindowLabel,
+  MIN_AVERAGE_COVERAGE,
+  rangeAverageRate,
+  TOO_FEW_SAMPLES,
+  valuedCoverage,
+  valuedPoints,
   seriesSummary,
   splitUnit,
   timeTickLabel,
@@ -108,6 +116,34 @@ describe("timeTickLabels", () => {
   it("tolerates gaps and a single tick", () => {
     expect(timeTickLabels([null, t], "UTC")).toEqual(["", "17:18"]);
     expect(timeTickLabels([], "UTC")).toEqual([]);
+  });
+});
+
+describe("rangeAverageRate", () => {
+  it("weighs each interval by its length, so a 5 s live sample does not lead", () => {
+    // Two logged 10 min intervals at 1,000 and 200 B/s, then a 5 s poll at 0.
+    expect(rangeAverageRate([0, 600, 1200, 1205], [null, 1000, 200, 0])).toBeCloseTo((1000 * 600 + 200 * 600) / 1205, 6);
+    expect(rangeAverageRate([0, 600], [null, null])).toBeNull();
+    expect(rangeAverageRate([0], [5])).toBeNull();
+    expect(rangeAverageRate([0, 10, 20, 30], [null, -50, 50, 0])).toBe(0);
+  });
+  it("states no average where the values cover under a quarter of the range, however many points", () => {
+    expect(MIN_AVERAGE_COVERAGE).toBe(0.25);
+    // Two days of log with no value, then four 5 s live polls: four points, 15 s of the range.
+    const day = 86_400;
+    const ts = [0, day, 2 * day, 2 * day + 5, 2 * day + 10, 2 * day + 15, 2 * day + 20];
+    const rates = [null, null, null, 100, 100, 100, 100];
+    expect(valuedPoints(rates)).toBe(4);
+    expect(valuedCoverage(ts, rates)).toBeCloseTo(20 / (2 * day + 20), 9);
+    expect(rangeAverageRate(ts, rates)).toBeNull();
+    // A live-only chart: its one interval is the whole range, so its reading is the range's average.
+    expect(rangeAverageRate([0, 5], [null, 40])).toBe(40);
+    // A quarter of the range is enough; less is not.
+    expect(rangeAverageRate([0, 300, 400], [null, null, 8])).toBe(8);
+    expect(rangeAverageRate([0, 310, 400], [null, null, 8])).toBeNull();
+    expect(valuedCoverage([0], [5])).toBe(0);
+    expect(valuedCoverage([0, 0], [null, 5])).toBe(0);
+    expect(TOO_FEW_SAMPLES).toBe("too few samples");
   });
 });
 
@@ -257,5 +293,34 @@ describe("the text alternative names what is drawn over the line", () => {
   });
   it("words the latest figure as the card's head does when told", () => {
     expect(seriesSummary("Served optimized", series, pct, { latest: "no requests" })).toBe("Served optimized: latest no requests, 2 points");
+  });
+});
+
+describe("bytesRateSplits", () => {
+  it("steps round in the unit the labels use, so a KB/s axis never reads 29 or 39", () => {
+    const splits = bytesRateSplits(0, 44 * 1024);
+    expect(bytesRateTicks(splits)).toEqual(["0 KB/s", "10 KB/s", "20 KB/s", "30 KB/s", "40 KB/s"]);
+    expect(bytesRateSplits(0, 900)).toEqual([0, 200, 400, 600, 800]);
+    expect(bytesRateSplits(0, 1.1)).toEqual([0, 1]);
+    // The formatter carries its splits, for the chart to use.
+    expect(bytesRateTicks.splits).toBe(bytesRateSplits);
+  });
+});
+
+describe("averageBytesRateText", () => {
+  it("prints a tiny rate as under a hundredth of a byte a second, never six decimals", () => {
+    expect(averageBytesRateText(0.0004)).toBe("under 0.01 B/s");
+    expect(averageBytesRateText(-0.0004)).toBe("a loss under 0.01 B/s");
+    expect(averageBytesRateText(0)).toBe("0 B/s");
+    expect(averageBytesRateText(1536)).toBe("1.50 KB/s");
+  });
+});
+
+describe("averageRateText", () => {
+  it("three significant figures, and under 0.01 a second says so", () => {
+    expect(averageRateText(1.2925)).toBe("1.29/s");
+    expect(averageRateText(0.0123)).toBe("0.0123/s");
+    expect(averageRateText(0.002)).toBe("under 0.01/s");
+    expect(averageRateText(0)).toBe("0/s");
   });
 });

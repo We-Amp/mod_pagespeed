@@ -22,11 +22,14 @@
 #include "pagespeed/system/admin_site.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -79,9 +82,10 @@ namespace {
 
 class SystemServerContextNoProxyHtml : public SystemServerContext {
  public:
-  explicit SystemServerContextNoProxyHtml(RewriteDriverFactory* factory,
-                                          int port = 80 /* fake port */)
-      : SystemServerContext(factory, "fake_hostname", port) {}
+  explicit SystemServerContextNoProxyHtml(
+      RewriteDriverFactory* factory, int port = 80 /* fake port */,
+      StringPiece hostname = "fake_hostname")
+      : SystemServerContext(factory, hostname, port) {}
 
   bool ProxiesHtml() const override { return false; }
 
@@ -92,8 +96,21 @@ class SystemServerContextNoProxyHtml : public SystemServerContext {
     breaker_control_ = c;
   }
 
+  // "" (the base's answer) unless a test names a port.
+  StringPiece server_type() const override {
+    return server_type_.empty() ? SystemServerContext::server_type()
+                                : StringPiece(server_type_);
+  }
+  void set_server_type(StringPiece type) { type.CopyToString(&server_type_); }
+
+  // Named by host, as on Apache, unless a test models a port that is not.
+  bool NamesHosts() const override { return names_hosts_; }
+  void set_names_hosts(bool x) { names_hosts_ = x; }
+
  private:
   DaemonHtmlBreakerControl* breaker_control_ = nullptr;
+  bool names_hosts_ = true;
+  GoogleString server_type_;
   SystemServerContextNoProxyHtml(const SystemServerContextNoProxyHtml&) =
       delete;
   SystemServerContextNoProxyHtml& operator=(
@@ -208,7 +225,8 @@ TEST_F(AdminSiteTest, MessageHistoryReturnsJson) {
   StringAsyncFetch fetch(rewrite_driver()->request_context(), &buffer);
   QueryParams none;
   admin_site_->MessageHistoryHandler(*(rewrite_driver()->options()),
-                                     AdminSite::kPageSpeedAdmin, none, &fetch);
+                                     AdminSite::kPageSpeedAdmin, none, &fetch,
+                                     false /* public_admin_access */);
   EXPECT_THAT(buffer, ::testing::HasSubstr("\"severity\":\"error\""));
   EXPECT_THAT(buffer, ::testing::HasSubstr("\"severity\":\"warning\""));
   EXPECT_THAT(buffer, ::testing::HasSubstr("\"severity\":\"info\""));
@@ -236,7 +254,8 @@ TEST_F(AdminSiteTest, MessageHistoryCarriesScopeAndCursor) {
   StringAsyncFetch fetch(rewrite_driver()->request_context(), &body);
   QueryParams none;
   admin_site_->MessageHistoryHandler(*(rewrite_driver()->options()),
-                                     AdminSite::kPageSpeedAdmin, none, &fetch);
+                                     AdminSite::kPageSpeedAdmin, none, &fetch,
+                                     false /* public_admin_access */);
   EXPECT_THAT(body, ::testing::HasSubstr("\"scope\":\"process\""));
   // Three single-line messages: exactly 3 lines written, not a mere digit.
   EXPECT_THAT(body, ::testing::HasSubstr("\"next\":3"));
@@ -249,7 +268,8 @@ TEST_F(AdminSiteTest, MessageHistorySinceReturnsOnlyNewerMessages) {
   StringAsyncFetch f1(rewrite_driver()->request_context(), &first);
   QueryParams none;
   admin_site_->MessageHistoryHandler(*(rewrite_driver()->options()),
-                                     AdminSite::kPageSpeedAdmin, none, &f1);
+                                     AdminSite::kPageSpeedAdmin, none, &f1,
+                                     false /* public_admin_access */);
   int64 next = 0;
   ASSERT_TRUE(ExtractNext(first, &next));  // helper: parses "next":N
   message_handler()->Message(kInfo, "new-1");
@@ -258,7 +278,8 @@ TEST_F(AdminSiteTest, MessageHistorySinceReturnsOnlyNewerMessages) {
   QueryParams since;
   since.AddEscaped("since", Integer64ToString(next));
   admin_site_->MessageHistoryHandler(*(rewrite_driver()->options()),
-                                     AdminSite::kPageSpeedAdmin, since, &f2);
+                                     AdminSite::kPageSpeedAdmin, since, &f2,
+                                     false /* public_admin_access */);
   EXPECT_THAT(second, ::testing::HasSubstr("new-1"));
   EXPECT_THAT(second, ::testing::Not(::testing::HasSubstr("old-2")));
   // since == next: nothing new.
@@ -269,7 +290,8 @@ TEST_F(AdminSiteTest, MessageHistorySinceReturnsOnlyNewerMessages) {
   QueryParams since2;
   since2.AddEscaped("since", Integer64ToString(next2));
   admin_site_->MessageHistoryHandler(*(rewrite_driver()->options()),
-                                     AdminSite::kPageSpeedAdmin, since2, &f3);
+                                     AdminSite::kPageSpeedAdmin, since2, &f3,
+                                     false /* public_admin_access */);
   EXPECT_THAT(third, ::testing::HasSubstr("\"messages\":[]"));
 }
 
@@ -285,7 +307,8 @@ TEST_F(AdminSiteTest, SinceOlderThanRetainedReturnsAll) {
   QueryParams since;
   since.AddEscaped("since", "0");
   admin_site_->MessageHistoryHandler(*(rewrite_driver()->options()),
-                                     AdminSite::kPageSpeedAdmin, since, &fetch);
+                                     AdminSite::kPageSpeedAdmin, since, &fetch,
+                                     false /* public_admin_access */);
   EXPECT_THAT(body, ::testing::HasSubstr("kept"));
 }
 
@@ -298,7 +321,8 @@ TEST_F(AdminSiteTest, SinceAcrossMultiLineMessageReturnsAllItsLines) {
   StringAsyncFetch f0(rewrite_driver()->request_context(), &before);
   QueryParams none;
   admin_site_->MessageHistoryHandler(*(rewrite_driver()->options()),
-                                     AdminSite::kPageSpeedAdmin, none, &f0);
+                                     AdminSite::kPageSpeedAdmin, none, &f0,
+                                     false /* public_admin_access */);
   int64 since = 0;
   ASSERT_TRUE(
       ExtractNext(before, &since));  // the count before the 3-line message
@@ -312,7 +336,7 @@ TEST_F(AdminSiteTest, SinceAcrossMultiLineMessageReturnsAllItsLines) {
   since_params.AddEscaped("since", Integer64ToString(since));
   admin_site_->MessageHistoryHandler(*(rewrite_driver()->options()),
                                      AdminSite::kPageSpeedAdmin, since_params,
-                                     &fetch);
+                                     &fetch, false /* public_admin_access */);
   EXPECT_THAT(body, ::testing::HasSubstr("multi-line-1"));
   EXPECT_THAT(body, ::testing::HasSubstr("multi-line-2"));
   EXPECT_THAT(body, ::testing::HasSubstr("multi-line-3"));
@@ -753,6 +777,203 @@ TEST_F(RulePacksSeveralTest, TheWholeServerPageListsThePacksOfEveryVhost) {
 }
 
 // =============================================================================
+// savings_by_host: the module's served-bytes counters per virtual host.
+// =============================================================================
+
+class SavingsByHostTest : public AdminSiteTest {
+ protected:
+  void SetUp() override {
+    AdminSiteTest::SetUp();
+    ssc_ = static_cast<SystemServerContext*>(server_context_.get());
+    ssc_->set_use_per_vhost_statistics_for_testing(true);
+    ssc_->SetAdminSiteForTesting(std::make_unique<AdminSite>(
+        timer(), message_handler(), nullptr /* daemon_reader */));
+  }
+
+  // Registers a virtual host with statistics of its own; the factory owns
+  // the context, the fixture its statistics. `counts` follow the answer's
+  // order: image, css, javascript, original before optimized.
+  SystemServerContext* AddHost(StringPiece hostname, int port,
+                               const std::vector<int64>& counts) {
+    auto stats = std::make_unique<SimpleStats>(thread_system_.get());
+    for (const char* name : kNames) stats->AddVariable(name);
+    for (size_t i = 0; i < counts.size(); ++i) {
+      stats->GetVariable(kNames[i])->Add(counts[i]);
+    }
+    SystemServerContext* vhost =
+        new SystemServerContextNoProxyHtml(factory(), port, hostname);
+    vhost->reset_global_options(
+        new SystemRewriteOptions(StrCat(hostname), thread_system_.get()));
+    vhost->set_statistics(stats.get());
+    factory()->InitServerContext(vhost);
+    host_stats_.push_back(std::move(stats));
+    return vhost;
+  }
+
+  Json::Value Fetch(bool is_global, bool public_admin_access) {
+    GoogleString msg;
+    EXPECT_EQ(RewriteOptions::kOptionOk,
+              ssc_->global_system_rewrite_options()->ParseAndSetOptionFromName1(
+                  "PublicAdminAccess", public_admin_access ? "on" : "off", &msg,
+                  message_handler()));
+    SystemRewriteOptions global_options("global", thread_system_.get());
+    GoogleUrl gurl(is_global
+                       ? "http://example.com/pagespeed_global_admin/"
+                         "savings_by_host"
+                       : "http://example.com/pagespeed_admin/savings_by_host");
+    QueryParams query_params;
+    query_params.ParseFromUrl(gurl);
+    GoogleString body;
+    StringAsyncFetch fetch(rewrite_driver()->request_context(), &body);
+    fetch.request_headers()->set_method(RequestHeaders::kGet);
+    ssc_->AdminPage(is_global, gurl, query_params, &global_options, &fetch, "");
+    EXPECT_TRUE(fetch.done());
+    EXPECT_EQ(HttpStatus::kOK, fetch.response_headers()->status_code());
+    Json::Value root;
+    Json::CharReaderBuilder builder;
+    std::string errors;
+    std::istringstream in(body);
+    EXPECT_TRUE(Json::parseFromStream(builder, in, &root, &errors))
+        << errors << ": " << body;
+    return root;
+  }
+
+  static constexpr const char* kNames[] = {
+      "image_served_original_bytes",      "image_served_optimized_bytes",
+      "css_served_original_bytes",        "css_served_optimized_bytes",
+      "javascript_served_original_bytes", "javascript_served_optimized_bytes",
+  };
+
+  SystemServerContext* ssc_ = nullptr;
+  std::vector<std::unique_ptr<SimpleStats>> host_stats_;
+};
+
+TEST_F(SavingsByHostTest, WithoutPerHostStatisticsTheAnswerSaysSo) {
+  ssc_->set_use_per_vhost_statistics_for_testing(false);
+  AddHost("a.example.com", 80, {100, 10});
+  Json::Value root = Fetch(true /* global */, false);
+  EXPECT_FALSE(root["per_host"].asBool());
+  EXPECT_EQ(1u, root.size()) << "no empty data beside per_host:false";
+}
+
+TEST_F(SavingsByHostTest, APortWithoutHostNamesAnswersNotPerHost) {
+  // nginx: one context per server block, each named "dummy_hostname" with a
+  // negative counter for a port; Envoy: one context named ("", -1).
+  static_cast<SystemServerContextNoProxyHtml*>(ssc_)->set_names_hosts(false);
+  AddHost("dummy_hostname", -1, {100, 10});
+  AddHost("dummy_hostname", -2, {50, 5});
+  AddHost("", -1, {20, 2});
+  for (bool public_admin_access : {false, true}) {
+    Json::Value root = Fetch(true /* global */, public_admin_access);
+    EXPECT_FALSE(root["per_host"].asBool());
+    EXPECT_EQ(1u, root.size()) << "no placeholder rows beside per_host:false";
+  }
+}
+
+TEST_F(SavingsByHostTest, TheWholeServerListsEveryHostLargestFirst) {
+  AddHost("small.example.com", 80, {0, 0, 300, 200, 50, 40});
+  AddHost("big.example.com", 0, {1000, 100, 10, 5, 20, 15});
+  Json::Value root = Fetch(true /* global */, false);
+  EXPECT_TRUE(root["per_host"].asBool());
+  EXPECT_EQ("global", root["scope"].asString());
+  EXPECT_EQ(AdminSite::kSavingsByHostLimit, root["limit"].asInt());
+  ASSERT_EQ(2u, root["hosts"].size());
+  const Json::Value& big = root["hosts"][0];
+  EXPECT_EQ("big.example.com", big["host"].asString()) << "port 0 not shown";
+  EXPECT_EQ(1000, big["image_served_original_bytes"].asInt64());
+  EXPECT_EQ(100, big["image_served_optimized_bytes"].asInt64());
+  EXPECT_EQ(10, big["css_served_original_bytes"].asInt64());
+  EXPECT_EQ(5, big["css_served_optimized_bytes"].asInt64());
+  EXPECT_EQ(20, big["javascript_served_original_bytes"].asInt64());
+  EXPECT_EQ(15, big["javascript_served_optimized_bytes"].asInt64());
+  const Json::Value& small = root["hosts"][1];
+  EXPECT_EQ("small.example.com:80", small["host"].asString());
+  EXPECT_EQ(300, small["css_served_original_bytes"].asInt64());
+  EXPECT_EQ(40, small["javascript_served_optimized_bytes"].asInt64());
+  EXPECT_EQ(0, root["other"]["hosts"].asInt());
+  EXPECT_EQ(0, root["other"]["image_served_original_bytes"].asInt64());
+}
+
+TEST_F(SavingsByHostTest, PastTheLimitTheSmallestHostsAreFoldedIntoOther) {
+  const int hosts = AdminSite::kSavingsByHostLimit + 3;
+  for (int i = 0; i < hosts; ++i) {
+    // Host i has i+1 original image bytes, so host 0, 1 and 2 are smallest.
+    AddHost(StrCat("h", IntegerToString(i), ".example.com"), 80,
+            {i + 1, 1, 0, 0, 2, 1});
+  }
+  Json::Value root = Fetch(true /* global */, false);
+  ASSERT_EQ(static_cast<Json::ArrayIndex>(AdminSite::kSavingsByHostLimit),
+            root["hosts"].size());
+  EXPECT_EQ(StrCat("h", IntegerToString(hosts - 1), ".example.com:80"),
+            root["hosts"][0]["host"].asString());
+  const Json::Value& other = root["other"];
+  EXPECT_EQ(3, other["hosts"].asInt());
+  EXPECT_EQ(1 + 2 + 3, other["image_served_original_bytes"].asInt64());
+  EXPECT_EQ(3, other["image_served_optimized_bytes"].asInt64());
+  EXPECT_EQ(6, other["javascript_served_original_bytes"].asInt64());
+  EXPECT_EQ(3, other["javascript_served_optimized_bytes"].asInt64());
+}
+
+TEST_F(SavingsByHostTest, APublicConsoleMasksAnInternalHost) {
+  AddHost("fake_hostname", 8080, {10, 5});
+  AddHost("www.example.com", 80, {5, 1});
+  Json::Value open = Fetch(true /* global */, true /* public */);
+  ASSERT_EQ(2u, open["hosts"].size());
+  EXPECT_EQ("[internal address]", open["hosts"][0]["host"].asString());
+  EXPECT_EQ("www.example.com:80", open["hosts"][1]["host"].asString());
+  Json::Value restricted = Fetch(true /* global */, false);
+  EXPECT_EQ("fake_hostname:8080", restricted["hosts"][0]["host"].asString());
+}
+
+TEST_F(SavingsByHostTest, HostsMaskedToOneNameAreAddedTogether) {
+  AddHost("cache-a", 80, {10, 5});
+  AddHost("cache-b", 80, {7, 2});
+  Json::Value root = Fetch(true /* global */, true /* public */);
+  ASSERT_EQ(1u, root["hosts"].size());
+  EXPECT_EQ(17, root["hosts"][0]["image_served_original_bytes"].asInt64());
+  EXPECT_EQ(7, root["hosts"][0]["image_served_optimized_bytes"].asInt64());
+}
+
+TEST_F(SavingsByHostTest, AHostOnTheWholeServerStatisticsAndARepeatAreLeftOut) {
+  AddHost("a.example.com", 80, {10, 5});
+  // The same host:port again: one statistics segment, read once.
+  AddHost("a.example.com", 80, {10, 5});
+  // A host without statistics of its own reads the whole server's.
+  SystemServerContext* shared = AddHost("b.example.com", 80, {});
+  shared->set_statistics(factory()->statistics());
+  Json::Value root = Fetch(true /* global */, false);
+  ASSERT_EQ(1u, root["hosts"].size());
+  EXPECT_EQ("a.example.com:80", root["hosts"][0]["host"].asString());
+  EXPECT_EQ(10, root["hosts"][0]["image_served_original_bytes"].asInt64());
+}
+
+TEST_F(SavingsByHostTest, AHostThatSentNothingIsNotListed) {
+  AddHost("served.example.com", 80, {10, 5});
+  AddHost("idle.example.com", 80, {0, 0, 0, 0, 0, 0});
+  AddHost("staging.example.com", 80, {});
+  for (bool public_admin_access : {false, true}) {
+    Json::Value root = Fetch(true /* global */, public_admin_access);
+    ASSERT_EQ(1u, root["hosts"].size());
+    EXPECT_EQ("served.example.com:80", root["hosts"][0]["host"].asString());
+    EXPECT_EQ(0, root["other"]["hosts"].asInt());
+  }
+}
+
+TEST_F(SavingsByHostTest, APerHostConsoleGetsOnlyItsOwnRow) {
+  AddHost("other.example.com", 80, {999, 1});
+  auto own = std::make_unique<SimpleStats>(thread_system_.get());
+  for (const char* name : kNames) own->AddVariable(name);
+  own->GetVariable("css_served_original_bytes")->Add(42);
+  ssc_->set_statistics(own.get());
+  Json::Value root = Fetch(false /* global */, false);
+  EXPECT_EQ("vhost", root["scope"].asString());
+  ASSERT_EQ(1u, root["hosts"].size());
+  EXPECT_EQ("fake_hostname:80", root["hosts"][0]["host"].asString());
+  EXPECT_EQ(42, root["hosts"][0]["css_served_original_bytes"].asInt64());
+  ssc_->set_statistics(factory()->statistics());
+}
+
+// =============================================================================
 // Message templates.  The admin console implements the same rules in
 // TypeScript; both test suites read testdata/message_templates.tsv.
 // =============================================================================
@@ -888,7 +1109,7 @@ class AdminSiteGroupedMessagesTest : public AdminSiteTest {
     params.ParseFromUrl(gurl);
     admin_site_->MessageHistoryHandler(*(rewrite_driver()->options()),
                                        AdminSite::kPageSpeedAdmin, params,
-                                       &fetch);
+                                       &fetch, false /* public_admin_access */);
     const ResponseHeaders* headers = fetch.response_headers();
     answer.status = headers->status_code();
     const char* v = headers->Lookup1(HttpAttributes::kAllow);
@@ -1099,10 +1320,11 @@ class AdminSiteExpensiveReadsTest : public AdminSiteTest {
   Answer Config() {
     Answer answer;
     StringAsyncFetch fetch(rewrite_driver()->request_context(), &answer.body);
-    admin_site_->PrintConfig(AdminSite::kPageSpeedAdmin, &fetch,
-                             *(rewrite_driver()->options()),
-                             *(rewrite_driver()->options()), true, "host",
-                             false /* per_host_statistics */);
+    admin_site_->PrintConfig(
+        AdminSite::kPageSpeedAdmin, &fetch, *(rewrite_driver()->options()),
+        *(rewrite_driver()->options()), true, "host",
+        false /* per_host_statistics */, "" /* server_type */,
+        false /* public_admin_access */);
     answer.status = fetch.response_headers()->status_code();
     return answer;
   }
@@ -1112,8 +1334,8 @@ class AdminSiteExpensiveReadsTest : public AdminSiteTest {
     StringAsyncFetch fetch(rewrite_driver()->request_context(), &answer.body);
     QueryParams none;
     admin_site_->MessageHistoryHandler(*(rewrite_driver()->options()),
-                                       AdminSite::kPageSpeedAdmin, none,
-                                       &fetch);
+                                       AdminSite::kPageSpeedAdmin, none, &fetch,
+                                       false /* public_admin_access */);
     answer.status = fetch.response_headers()->status_code();
     return answer;
   }
@@ -1349,7 +1571,7 @@ TEST_F(AdminSiteExpensiveReadsTest, TheGroupedHistorySlotIsItsOwn) {
   StringAsyncFetch fetch(rewrite_driver()->request_context(), &body);
   admin_site_->MessageHistoryHandler(*(rewrite_driver()->options()),
                                      AdminSite::kPageSpeedAdmin, grouped,
-                                     &fetch);
+                                     &fetch, false /* public_admin_access */);
   EXPECT_EQ(HttpStatus::kOK, fetch.response_headers()->status_code());
   admin_site_->SetExpensiveSlotBusyForTesting(ExpensiveLeaf::kMessages, false);
 }
@@ -1814,6 +2036,7 @@ class FakeDaemonReader : public DaemonReader {
            AsyncFetch* fetch, DaemonReadFailure* failure) override {
     ++call_count_;
     daemon_path.CopyToString(&last_daemon_path_);
+    last_method_ = fetch->request_headers()->method();
     last_max_bytes_ = max_response_bytes;
     if (daemon_path == hold_path_) {
       held_fetch_ = fetch;
@@ -1891,6 +2114,7 @@ class FakeDaemonReader : public DaemonReader {
   // When true, Complete() sends no Content-Type header at all.
   bool omit_content_type_ = false;
   GoogleString body_ = "{\"status\":\"ok\"}";
+  RequestHeaders::Method last_method_ = RequestHeaders::kError;
   bool fail_ = false;
   DaemonReadFailure fail_reason_ = DaemonReadFailure::kDisconnected;
   // Requests for this daemon path are held in flight until completed
@@ -2622,8 +2846,8 @@ TEST_F(AdminSiteDaemonTest, LogsHappyPathPassthrough) {
                      RequestHeaders::kGet, &buffer);
   ASSERT_TRUE(fetch->done());
   EXPECT_EQ(HttpStatus::kOK, fetch->response_headers()->status_code());
-  // The body passes through byte-for-byte: log lines are data for the
-  // console to render (as plain text there), never transformed here.
+  // On a restricted console the body passes through byte-for-byte: log
+  // lines are data for the console to render (as plain text there).
   EXPECT_EQ(kLogsGoldenPage, buffer);
   EXPECT_EQ("/v1/logs", fake_reader_->last_daemon_path_);
   EXPECT_EQ(kMaxJsonResponseBytes, fake_reader_->last_max_bytes_);
@@ -4059,26 +4283,6 @@ TEST_F(AdminSiteDaemonTest, UpstreamStatusAndBodyPassThroughContentTypePinned) {
   EXPECT_STREQ("application/json", content_type);
 }
 
-TEST_F(AdminSiteDaemonTest, ConcurrentRequestOnSameEndpointGets429) {
-  fake_reader_->hold_path_ = "/v1/health";
-  GoogleString buffer1, buffer2;
-  auto first = FetchAdminPage(
-      daemon_site_.get(), "http://localhost/pagespeed_admin/v1/daemon/health",
-      RequestHeaders::kGet, &buffer1);
-  ASSERT_FALSE(first->done());  // held upstream
-  auto second = FetchAdminPage(
-      daemon_site_.get(), "http://localhost/pagespeed_admin/v1/daemon/health",
-      RequestHeaders::kGet, &buffer2);
-  ASSERT_TRUE(second->done());
-  EXPECT_EQ(429, second->response_headers()->status_code());
-  // Release the held upstream read; the first request completes.
-  ASSERT_TRUE(fake_reader_->held_fetch_ != nullptr);
-  fake_reader_->CompleteHeld();
-  ASSERT_TRUE(first->done());
-  EXPECT_EQ(HttpStatus::kOK, first->response_headers()->status_code());
-  EXPECT_EQ("{\"status\":\"ok\"}", buffer1);
-}
-
 TEST_F(AdminSiteDaemonTest, PerEndpointSlotsDoNotBlockEachOther) {
   fake_reader_->hold_path_ = "/v1/health";
   GoogleString buffer1, buffer2;
@@ -4436,13 +4640,14 @@ TEST_F(AdminSiteDaemonTest, VhostPurgeSetListsOwnHostOnly) {
   purges.MakeWriteable()->Put("http://other.example.org/theirs.css?k=v", 2000);
   ASSERT_TRUE(options->UpdateCachePurgeSet(purges));
 
-  auto fetch_purge_set = [&](bool is_global, GoogleString* body) {
+  auto fetch_purge_set = [&](bool is_global, GoogleString* body,
+                             const char* query = "purge_set") {
     StringAsyncFetch fetch(rewrite_driver()->request_context(), body);
     fetch.request_headers()->set_method(RequestHeaders::kGet);
     GoogleUrl gurl(
         StrCat("http://example.com/",
                is_global ? "pagespeed_global_admin" : "pagespeed_admin",
-               "/cache?new_set="));
+               "/cache?", query));
     QueryParams query_params;
     query_params.ParseFromUrl(gurl);
     SystemServerContext* system_server_context =
@@ -4473,6 +4678,13 @@ TEST_F(AdminSiteDaemonTest, VhostPurgeSetListsOwnHostOnly) {
   EXPECT_THAT(global_body, ::testing::HasSubstr("own.css@"));
   EXPECT_THAT(global_body, ::testing::HasSubstr("other-port.css@"));
   EXPECT_THAT(global_body, ::testing::HasSubstr("theirs.css"));
+
+  // The older name of the read answers the same.
+  for (bool is_global : {false, true}) {
+    GoogleString old_name_body;
+    fetch_purge_set(is_global, &old_name_body, "new_set=");
+    EXPECT_EQ(is_global ? global_body : vhost_body, old_name_body);
+  }
 }
 
 // Records how the console asked for a purge instead of making it.
@@ -4627,7 +4839,7 @@ TEST_F(AdminSiteDaemonTest, ConfigLeafSaysWhetherStatisticsArePerHost) {
   for (bool per_host : {true, false}) {
     system_server_context->set_use_per_vhost_statistics_for_testing(per_host);
     const GoogleString expected =
-        StrCat("\"per_host_statistics\":", per_host ? "true" : "false", "}");
+        StrCat("\"per_host_statistics\":", per_host ? "true" : "false", ",");
     for (bool is_global : {true, false}) {
       GoogleString body;
       auto fetch = FetchAdminPage(
@@ -4636,10 +4848,49 @@ TEST_F(AdminSiteDaemonTest, ConfigLeafSaysWhetherStatisticsArePerHost) {
                     : "http://example.com/pagespeed_admin/config",
           RequestHeaders::kGet, &body, is_global);
       EXPECT_EQ(200, fetch->response_headers()->status_code());
-      EXPECT_THAT(body, ::testing::EndsWith(expected))
+      EXPECT_THAT(body, ::testing::HasSubstr(expected))
           << "per_host=" << per_host << " global=" << is_global;
     }
   }
+}
+
+TEST_F(AdminSiteDaemonTest, ConfigLeafNamesTheServerType) {
+  auto* context =
+      static_cast<SystemServerContextNoProxyHtml*>(server_context_.get());
+  // A port that does not say answers an empty string, never a guess.
+  for (const char* type : {"", "apache", "nginx", "envoy", "iis"}) {
+    context->set_server_type(type);
+    for (bool is_global : {true, false}) {
+      GoogleString body;
+      auto fetch = FetchAdminPage(
+          daemon_site_.get(),
+          is_global ? "http://example.com/pagespeed_global_admin/config"
+                    : "http://example.com/pagespeed_admin/config",
+          RequestHeaders::kGet, &body, is_global);
+      EXPECT_EQ(200, fetch->response_headers()->status_code());
+      EXPECT_THAT(body, ::testing::EndsWith(
+                            StrCat(",\"server_type\":\"", type, "\"}")))
+          << "type=" << type << " global=" << is_global;
+    }
+  }
+}
+
+TEST_F(AdminSiteDaemonTest, StatisticsConfigQueryNamesTheServerType) {
+  auto* context =
+      static_cast<SystemServerContextNoProxyHtml*>(server_context_.get());
+  context->set_server_type("nginx");
+  context->SetAdminSiteForTesting(std::make_unique<AdminSite>(
+      timer(), message_handler(), nullptr /* daemon_reader */));
+  GoogleString body;
+  StringAsyncFetch fetch(rewrite_driver()->request_context(), &body);
+  fetch.request_headers()->set_method(RequestHeaders::kGet);
+  GoogleUrl gurl("http://example.com/mod_pagespeed_statistics?config");
+  QueryParams query_params;
+  query_params.ParseFromUrl(gurl);
+  context->StatisticsPage(false /* global */, query_params,
+                          rewrite_driver()->options(), &fetch);
+  EXPECT_EQ(200, fetch.response_headers()->status_code());
+  EXPECT_THAT(body, ::testing::HasSubstr("\"server_type\":\"nginx\""));
 }
 
 TEST_F(AdminSiteDaemonTest, StatsJsonCarriesScopeHostTimestampAndGauges) {
@@ -4794,6 +5045,7 @@ TEST(AppendCacheFilesJsonTest, OneObjectPerCacheFile) {
   files[0].stats.configured_size_bytes = 104857600;
   files[0].stats.reported_size_bytes = 5242880;
   files[0].stats.write_buffer_wraps = 3;
+  files[0].stats.current_entries = 42;
   files[1].path = "/var/cache/c/cyclone.dat";
   json.clear();
   AppendCacheFilesJson(files, &json);
@@ -4801,9 +5053,11 @@ TEST(AppendCacheFilesJsonTest, OneObjectPerCacheFile) {
       ",\"cache_files\":["
       "{\"path\":\"/var/cache/a\\\"b/cyclone.dat\","
       "\"configured_size_bytes\":104857600,"
-      "\"reported_size_bytes\":5242880,\"write_buffer_wraps\":3},"
+      "\"reported_size_bytes\":5242880,\"write_buffer_wraps\":3,"
+      "\"current_entries\":42},"
       "{\"path\":\"/var/cache/c/cyclone.dat\",\"configured_size_bytes\":0,"
-      "\"reported_size_bytes\":0,\"write_buffer_wraps\":0}]",
+      "\"reported_size_bytes\":0,\"write_buffer_wraps\":0,"
+      "\"current_entries\":0}]",
       json);
 }
 
@@ -4920,6 +5174,55 @@ TEST_F(AdminSiteDaemonTest, StaleEtagGetsFullBody) {
   EXPECT_THAT(body, ::testing::HasSubstr("<title>"));
 }
 
+// The tag a client sends back is often not the one the module wrote: a
+// compressor on the way out marks it ("-gzip" from mod_deflate, W/ from
+// nginx gzip), and a client may send a list.  Each of those still gets a 304.
+TEST_F(AdminSiteDaemonTest, CompressedOrListedEtagGets304) {
+  GoogleString body;
+  auto first =
+      FetchAdminPage(daemon_site_.get(), "http://example.com/pagespeed_admin/",
+                     RequestHeaders::kGet, &body);
+  const GoogleString etag =
+      first->response_headers()->Lookup1(HttpAttributes::kEtag);
+  const GoogleString opaque = etag.substr(1, etag.size() - 2);
+  const std::vector<std::vector<GoogleString>> sent = {
+      {StrCat("\"", opaque, "-gzip\"")},
+      {StrCat("\"", opaque, "-br\"")},
+      {StrCat("W/", etag)},
+      {StrCat("W/\"", opaque, "-gzip\"")},
+      {StrCat("\"other\", ", etag)},
+      {"\"other\"", etag},  // two field lines
+      {"*"},
+  };
+  for (const auto& lines : sent) {
+    GoogleString body2;
+    StringAsyncFetch fetch(rewrite_driver()->request_context(), &body2);
+    fetch.request_headers()->set_method(RequestHeaders::kGet);
+    for (const GoogleString& line : lines) {
+      fetch.request_headers()->Add(HttpAttributes::kIfNoneMatch, line);
+    }
+    daemon_site_->ServeSpaConsole(&fetch);
+    EXPECT_EQ(304, fetch.response_headers()->status_code()) << lines[0];
+    EXPECT_TRUE(body2.empty()) << lines[0];
+  }
+}
+
+TEST(ConsoleEntityTagMatchesTest, WeakComparisonWithCompressorSuffixes) {
+  const char kTag[] = "\"abc\"";
+  EXPECT_TRUE(ConsoleEntityTagMatches("\"abc\"", kTag));
+  EXPECT_TRUE(ConsoleEntityTagMatches("W/\"abc\"", kTag));
+  EXPECT_TRUE(ConsoleEntityTagMatches(" \"x\" , W/\"abc-gzip\" ", kTag));
+  EXPECT_TRUE(ConsoleEntityTagMatches("\"abc-br\"", kTag));
+  EXPECT_TRUE(ConsoleEntityTagMatches("*", kTag));
+  EXPECT_FALSE(ConsoleEntityTagMatches("", kTag));
+  EXPECT_FALSE(ConsoleEntityTagMatches("abc", kTag));
+  EXPECT_FALSE(ConsoleEntityTagMatches("\"abcd\"", kTag));
+  EXPECT_FALSE(ConsoleEntityTagMatches("\"abc-deflate\"", kTag));
+  EXPECT_FALSE(ConsoleEntityTagMatches("\"ab\"", kTag));
+  EXPECT_FALSE(ConsoleEntityTagMatches("\"", kTag));
+  EXPECT_FALSE(ConsoleEntityTagMatches("\"abc\"", "abc"));
+}
+
 // "Every admin JSON response" means every one, not just the ones the
 // original brief happened to touch: ConsoleJsonHandler's answers, the
 // trailing-slash redirect, and the daemon-proxy paths (in
@@ -5008,6 +5311,330 @@ TEST_F(AdminSiteDaemonTest, PerSiteStatsCarriesOnlyItsOwnHostRow) {
                                        HttpAttributes::kContentType));
   EXPECT_EQ("no-store, private", fetch->response_headers()->LookupJoined(
                                      HttpAttributes::kCacheControl));
+}
+
+// The status leaves every console page polls share the read in flight: a
+// second viewer gets the same answer instead of a 429, and the optimizer
+// still sees one read.
+TEST_F(AdminSiteDaemonTest, ConcurrentRequestsOnAStatusLeafShareOneRead) {
+  for (const char* leaf : {"health", "stats", "cooldowns"}) {
+    fake_reader_->call_count_ = 0;
+    fake_reader_->hold_path_ = (StrCat("/v1/", leaf) == "/v1/cooldowns")
+                                   ? "/v1/cache/cooldowns"
+                                   : StrCat("/v1/", leaf);
+    const GoogleString url =
+        StrCat("http://localhost/pagespeed_global_admin/v1/daemon/", leaf);
+    GoogleString buffer1, buffer2, buffer3;
+    auto first = FetchAdminPage(daemon_site_.get(), url, RequestHeaders::kGet,
+                                &buffer1);
+    ASSERT_FALSE(first->done()) << leaf;  // held upstream
+    auto second = FetchAdminPage(daemon_site_.get(), url, RequestHeaders::kGet,
+                                 &buffer2);
+    auto third = FetchAdminPage(daemon_site_.get(), url, RequestHeaders::kHead,
+                                &buffer3);
+    EXPECT_FALSE(second->done()) << leaf;  // waits on the same read
+    EXPECT_FALSE(third->done()) << leaf;
+    EXPECT_EQ(1, fake_reader_->call_count_) << leaf;
+    fake_reader_->CompleteAllHeld();
+    for (StringAsyncFetch* fetch : {first.get(), second.get(), third.get()}) {
+      ASSERT_TRUE(fetch->done()) << leaf;
+      EXPECT_EQ(HttpStatus::kOK, fetch->response_headers()->status_code())
+          << leaf;
+      EXPECT_EQ("no-store, private", fetch->response_headers()->LookupJoined(
+                                         HttpAttributes::kCacheControl))
+          << leaf;
+    }
+    EXPECT_EQ("{\"status\":\"ok\"}", buffer1) << leaf;
+    EXPECT_EQ("{\"status\":\"ok\"}", buffer2) << leaf;
+    EXPECT_EQ("", buffer3) << leaf;  // HEAD: no body
+    // The read is over: the next caller starts its own.
+    GoogleString buffer4;
+    fake_reader_->hold_path_.clear();
+    auto fourth = FetchAdminPage(daemon_site_.get(), url, RequestHeaders::kGet,
+                                 &buffer4);
+    ASSERT_TRUE(fourth->done()) << leaf;
+    EXPECT_EQ(2, fake_reader_->call_count_) << leaf;
+  }
+}
+
+// Each caller sharing a read still gets its own console's view: the
+// whole-server console the optimizer's bytes, a per-host console its own
+// row only.
+TEST_F(AdminSiteDaemonTest, ASharedReadIsNarrowedPerCaller) {
+  fake_reader_->body_ = kTwoSiteStats;
+  fake_reader_->hold_path_ = "/v1/stats";
+  GoogleString whole, own;
+  auto global = FetchAdminPage(
+      daemon_site_.get(),
+      "http://www.example.test/pagespeed_global_admin/v1/daemon/stats",
+      RequestHeaders::kGet, &whole, true /* is_global */);
+  auto vhost =
+      FetchAdminPage(daemon_site_.get(),
+                     "http://www.example.test/pagespeed_admin/v1/daemon/stats",
+                     RequestHeaders::kGet, &own, false /* is_global */,
+                     nullptr, nullptr, "www.example.test");
+  ASSERT_FALSE(vhost->done());
+  EXPECT_EQ(1, fake_reader_->call_count_);
+  fake_reader_->CompleteAllHeld();
+  ASSERT_TRUE(global->done());
+  ASSERT_TRUE(vhost->done());
+  EXPECT_EQ(kTwoSiteStats, whole);
+  EXPECT_EQ(kOwnRowOnly, own);
+}
+
+// A failed read fails every caller that shared it, the same way.
+TEST_F(AdminSiteDaemonTest, ASharedReadFailureReachesEveryCaller) {
+  fake_reader_->hold_path_ = "/v1/health";
+  const char kUrl[] = "http://localhost/pagespeed_admin/v1/daemon/health";
+  GoogleString buffer1, buffer2;
+  auto first =
+      FetchAdminPage(daemon_site_.get(), kUrl, RequestHeaders::kGet, &buffer1);
+  auto second =
+      FetchAdminPage(daemon_site_.get(), kUrl, RequestHeaders::kGet, &buffer2);
+  fake_reader_->Fail(DaemonReadFailure::kTimeout);
+  for (StringAsyncFetch* fetch : {first.get(), second.get()}) {
+    ASSERT_TRUE(fetch->done());
+    EXPECT_EQ(HttpStatus::kBadGateway, fetch->response_headers()->status_code());
+  }
+  EXPECT_EQ("{\"error\":\"daemon_unreachable\"}", buffer1);
+  EXPECT_EQ(buffer1, buffer2);
+}
+
+// A shared read is a GET even when a HEAD caller starts it, so a GET that
+// arrives meanwhile shares it and gets the body; the HEAD caller gets none.
+TEST_F(AdminSiteDaemonTest, AGetSharesAReadAHeadStarted) {
+  fake_reader_->hold_path_ = "/v1/health";
+  const char kUrl[] = "http://localhost/pagespeed_admin/v1/daemon/health";
+  GoogleString head_buffer;
+  auto head = FetchAdminPage(daemon_site_.get(), kUrl, RequestHeaders::kHead,
+                             &head_buffer);
+  ASSERT_FALSE(head->done());
+  EXPECT_EQ(RequestHeaders::kGet, fake_reader_->last_method_);
+  GoogleString get_buffer;
+  auto get = FetchAdminPage(daemon_site_.get(), kUrl, RequestHeaders::kGet,
+                            &get_buffer);
+  EXPECT_FALSE(get->done());
+  EXPECT_EQ(1, fake_reader_->call_count_);
+  fake_reader_->CompleteAllHeld();
+  ASSERT_TRUE(head->done());
+  ASSERT_TRUE(get->done());
+  EXPECT_EQ(HttpStatus::kOK, head->response_headers()->status_code());
+  EXPECT_EQ(HttpStatus::kOK, get->response_headers()->status_code());
+  EXPECT_EQ("", head_buffer);
+  EXPECT_EQ("{\"status\":\"ok\"}", get_buffer);
+  // A leaf that does not share its reads keeps the caller's method.
+  GoogleString logs_buffer;
+  auto logs = FetchAdminPage(
+      daemon_site_.get(), "http://localhost/pagespeed_global_admin/v1/daemon/logs",
+      RequestHeaders::kHead, &logs_buffer);
+  ASSERT_TRUE(logs->done());
+  EXPECT_EQ(RequestHeaders::kHead, fake_reader_->last_method_);
+}
+
+// The cap still holds: at most kMaxSharedReadClients callers wait; past
+// that, 429 as before.  Leaves that cost the optimizer more keep one read
+// and a 429.
+TEST_F(AdminSiteDaemonTest, SharedReadsKeepTheirCap) {
+  const char kUrl[] = "http://localhost/pagespeed_admin/v1/daemon/health";
+  fake_reader_->hold_path_ = "/v1/health";
+
+  std::vector<GoogleString> buffers(AdminDaemonHandler::kMaxSharedReadClients +
+                                    2);
+  std::vector<std::unique_ptr<StringAsyncFetch>> fetches;
+  for (GoogleString& buffer : buffers) {
+    fetches.push_back(FetchAdminPage(daemon_site_.get(), kUrl,
+                                     RequestHeaders::kGet, &buffer));
+  }
+  // The read, kMaxSharedReadClients callers waiting on it, one refused.
+  for (size_t i = 0; i + 1 < fetches.size(); ++i) {
+    EXPECT_FALSE(fetches[i]->done()) << i;
+  }
+  ASSERT_TRUE(fetches.back()->done());
+  EXPECT_EQ(429, fetches.back()->response_headers()->status_code());
+  EXPECT_EQ(1, fake_reader_->call_count_);
+  fake_reader_->CompleteAllHeld();
+  for (size_t i = 0; i + 1 < fetches.size(); ++i) {
+    ASSERT_TRUE(fetches[i]->done()) << i;
+    EXPECT_EQ(HttpStatus::kOK, fetches[i]->response_headers()->status_code());
+  }
+
+  fake_reader_->hold_path_ = "/v1/logs";
+  GoogleString logs1, logs2;
+  auto first = FetchAdminPage(
+      daemon_site_.get(), "http://localhost/pagespeed_global_admin/v1/daemon/logs",
+      RequestHeaders::kGet, &logs1);
+  auto second = FetchAdminPage(
+      daemon_site_.get(), "http://localhost/pagespeed_global_admin/v1/daemon/logs",
+      RequestHeaders::kGet, &logs2);
+  ASSERT_TRUE(second->done());
+  EXPECT_EQ(429, second->response_headers()->status_code());
+  fake_reader_->CompleteAllHeld();
+  ASSERT_TRUE(first->done());
+  EXPECT_EQ(0, AdminDaemonHandler::SharedReadWaitersForTesting());
+}
+
+// The waiter cap is counted across every virtual host's handler in the
+// process: with a hung optimizer the waiting requests do not grow with the
+// number of hosts.
+TEST_F(AdminSiteDaemonTest, SharedReadWaitersAreCappedAcrossHandlers) {
+  ASSERT_EQ(8, AdminDaemonHandler::kMaxSharedReadClients);
+  FakeDaemonReader* other_reader = new FakeDaemonReader(message_handler());
+  auto other_site =
+      std::make_unique<AdminSite>(timer(), message_handler(), other_reader);
+  fake_reader_->hold_path_ = "/v1/health";
+  other_reader->hold_path_ = "/v1/health";
+  const char kUrl[] = "http://localhost/pagespeed_admin/v1/daemon/health";
+  // One read on each host, then waiters split across the two hosts up to
+  // the cap.
+  std::vector<GoogleString> buffers(AdminDaemonHandler::kMaxSharedReadClients +
+                                    3);
+  std::vector<std::unique_ptr<StringAsyncFetch>> fetches;
+  for (size_t i = 0; i < buffers.size(); ++i) {
+    AdminSite* site = (i % 2 == 0) ? daemon_site_.get() : other_site.get();
+    fetches.push_back(
+        FetchAdminPage(site, kUrl, RequestHeaders::kGet, &buffers[i]));
+  }
+  EXPECT_EQ(1, fake_reader_->call_count_);
+  EXPECT_EQ(1, other_reader->call_count_);
+  EXPECT_EQ(AdminDaemonHandler::kMaxSharedReadClients,
+            AdminDaemonHandler::SharedReadWaitersForTesting());
+  // Two reads and kMaxSharedReadClients waiters held; the last one refused.
+  for (size_t i = 0; i + 1 < fetches.size(); ++i) {
+    EXPECT_FALSE(fetches[i]->done()) << i;
+  }
+  ASSERT_TRUE(fetches.back()->done());
+  EXPECT_EQ(429, fetches.back()->response_headers()->status_code());
+  fake_reader_->CompleteAllHeld();
+  other_reader->CompleteAllHeld();
+  for (size_t i = 0; i + 1 < fetches.size(); ++i) {
+    ASSERT_TRUE(fetches[i]->done()) << i;
+    EXPECT_EQ(HttpStatus::kOK, fetches[i]->response_headers()->status_code())
+        << i;
+  }
+  EXPECT_EQ(0, AdminDaemonHandler::SharedReadWaitersForTesting());
+  other_site.reset();
+}
+
+// A reader that answers on its own threads after a short delay, like the
+// real transport, and records how many reads it had in flight at once.
+class ThreadedDaemonReader : public DaemonReader {
+ public:
+  ~ThreadedDaemonReader() override { JoinAll(); }
+
+  void Get(StringPiece daemon_path, size_t max_response_bytes,
+           AsyncFetch* fetch, DaemonReadFailure* failure) override {
+    const int now = in_flight_.fetch_add(1) + 1;
+    int seen = max_in_flight_.load();
+    while (now > seen && !max_in_flight_.compare_exchange_weak(seen, now)) {
+    }
+    reads_.fetch_add(1);
+    std::lock_guard<std::mutex> lock(mutex_);
+    threads_.emplace_back([this, fetch, failure] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(3));
+      *failure = DaemonReadFailure::kNone;
+      fetch->response_headers()->set_status_code(HttpStatus::kOK);
+      fetch->Write("{\"status\":\"ok\"}", nullptr);
+      in_flight_.fetch_sub(1);
+      fetch->Done(true);
+    });
+  }
+
+  void JoinAll() {
+    std::vector<std::thread> threads;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      threads.swap(threads_);
+    }
+    for (std::thread& t : threads) t.join();
+  }
+
+  std::atomic<int> in_flight_{0};
+  std::atomic<int> max_in_flight_{0};
+  std::atomic<int> reads_{0};
+
+ private:
+  std::mutex mutex_;
+  std::vector<std::thread> threads_;
+};
+
+// A fetch another thread can wait on.
+class WaitableFetch : public StringAsyncFetch {
+ public:
+  explicit WaitableFetch(const RequestContextPtr& context)
+      : StringAsyncFetch(context) {}
+
+  void HandleDone(bool success) override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    StringAsyncFetch::HandleDone(success);
+    finished_ = true;
+    cv_.notify_all();
+  }
+
+  void Wait() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    cv_.wait(lock, [this] { return finished_; });
+  }
+
+ private:
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  bool finished_ = false;
+};
+
+// Several viewers polling the status leaves at the same time, on real
+// threads: nobody is refused, every caller gets the answer, and the
+// optimizer never sees more than one read per leaf at a time.
+TEST_F(AdminSiteDaemonTest, ConcurrentViewersGetNo429s) {
+  ThreadedDaemonReader* reader = new ThreadedDaemonReader;
+  auto site = std::make_unique<AdminSite>(timer(), message_handler(), reader);
+  constexpr int kViewers = 8;
+  constexpr int kPolls = 25;
+  const char* const kLeaves[] = {"health", "stats", "cooldowns"};
+  std::vector<std::unique_ptr<WaitableFetch>> fetches;
+  for (int i = 0; i < kViewers * kPolls; ++i) {
+    fetches.push_back(
+        std::make_unique<WaitableFetch>(rewrite_driver()->request_context()));
+    fetches.back()->request_headers()->set_method(RequestHeaders::kGet);
+  }
+  SystemServerContext* ssc =
+      static_cast<SystemServerContext*>(server_context_.get());
+  SystemRewriteOptions* global_options = ssc->global_system_rewrite_options();
+  const RewriteOptions* options = rewrite_driver()->options();
+  Statistics* stats = factory()->statistics();
+  std::vector<std::thread> viewers;
+  for (int v = 0; v < kViewers; ++v) {
+    viewers.emplace_back([&, v] {
+      for (int p = 0; p < kPolls; ++p) {
+        WaitableFetch* fetch = fetches[v * kPolls + p].get();
+        GoogleUrl gurl(StrCat("http://localhost/pagespeed_global_admin/",
+                              "v1/daemon/", kLeaves[(v + p) % 3]));
+        QueryParams query_params;
+        site->AdminPage(true, gurl, query_params, options, nullptr, fetch,
+                        nullptr, nullptr, nullptr, nullptr, nullptr, ssc,
+                        stats, stats, global_options, "", "");
+        fetch->Wait();
+      }
+    });
+  }
+  for (std::thread& t : viewers) t.join();
+  reader->JoinAll();
+  int ok = 0;
+  for (const auto& fetch : fetches) {
+    EXPECT_EQ(HttpStatus::kOK, fetch->response_headers()->status_code());
+    EXPECT_EQ("{\"status\":\"ok\"}", fetch->buffer());
+    if (fetch->response_headers()->status_code() == HttpStatus::kOK) ++ok;
+  }
+  EXPECT_EQ(kViewers * kPolls, ok);
+  // One read per leaf at a time: never more than the three leaves.
+  EXPECT_LE(reader->max_in_flight_.load(), 3);
+  // Callers shared reads: fewer reads than requests.  Eight viewers poll
+  // three leaves whose reads take 3 ms, so viewers on one leaf overlap
+  // (with no 429 above, an overlapping caller can only have shared a read).
+  EXPECT_LT(reader->reads_.load(), kViewers * kPolls);
+  // A viewer's polls come one after another, each answered by a read of
+  // its own: never fewer reads than one viewer's polls.
+  EXPECT_GE(reader->reads_.load(), kPolls);
+  site.reset();
 }
 
 TEST_F(AdminSiteDaemonTest, PerSiteStatsWithoutAnOwnHostCarriesNoRow) {
@@ -5647,6 +6274,370 @@ TEST_F(AdminSiteBreakerTest, PurgeWithReArmFromARemoteClientOnAPublicAdmin) {
   ASSERT_TRUE(local->done());
   EXPECT_EQ(2, site.num_purges_);
   EXPECT_EQ(DaemonHtmlBreakerState::kArmed, control_->breaker_.state());
+}
+
+// The Web Bot Auth signer breakdown counts for the whole server: exact only
+// on the whole-server console where admin access is restricted, coarse on a
+// per-host console and on a public admin.
+TEST_F(AdminSiteBreakerTest, WebBotAuthSignersAreExactOnlyWhenNotPublic) {
+  for (bool make_public : {false, true}) {
+    if (make_public) MakePublic();
+    for (bool is_global : {true, false}) {
+      GoogleString body;
+      auto fetch = FetchAdminPage(
+          daemon_site_.get(),
+          is_global
+              ? "http://example.com/pagespeed_global_admin/web_bot_auth_signers"
+              : "http://example.com/pagespeed_admin/web_bot_auth_signers",
+          RequestHeaders::kGet, &body, is_global);
+      ASSERT_TRUE(fetch->done());
+      EXPECT_EQ(HttpStatus::kOK, fetch->response_headers()->status_code());
+      EXPECT_EQ(StrCat("{\"counting\":false,\"exact\":",
+                       !make_public && is_global ? "true" : "false",
+                       ",\"scope\":\"server\"}"),
+                body)
+          << "public=" << make_public << " global=" << is_global;
+    }
+  }
+}
+
+// A public console (PublicAdminAccess on) sees the configuration and the
+// logs with every server path shortened to its last component and internal
+// addresses masked; a restricted console sees the full text.  Every path
+// here is under a "hidden-layout" directory, so one search finds any full
+// path that survives.
+class AdminSitePublicPathsTest : public AdminSiteDaemonTest {
+ protected:
+  static constexpr const char kHidden[] = "hidden-layout";
+
+  void SetUp() override {
+    AdminSiteDaemonTest::SetUp();
+    global_ = static_cast<SystemServerContext*>(server_context_.get())
+                  ->global_system_rewrite_options();
+    for (RewriteOptions* options : {static_cast<RewriteOptions*>(global_),
+                                    static_cast<RewriteOptions*>(options())}) {
+      Set(options, "FileCachePath", "/var/hidden-layout/cache/pagespeed");
+      Set(options, "LogDir", "/var/hidden-layout/my logs/pagespeed");
+      Set(options, "SslCertFile", "/etc/hidden-layout/tls/cert.pem");
+      Set(options, "RulePackFile", "/etc/hidden-layout/my packs/site.json");
+      Set(options, "RedisServer", "10.20.30.40:6379");
+      Set(options, "DownstreamCachePurgeLocationPrefix",
+          "http://127.0.0.1:8020/purge");
+    }
+  }
+
+  void Set(RewriteOptions* options, StringPiece name, StringPiece value) {
+    GoogleString msg;
+    ASSERT_EQ(RewriteOptions::kOptionOk,
+              options->ParseAndSetOptionFromName1(name, value, &msg,
+                                                  message_handler()))
+        << name << ": " << msg;
+  }
+
+  void MakePublic() { Set(global_, "PublicAdminAccess", "on"); }
+
+  // The module's own log, holding paths in each shape a message has them.
+  void LogPaths() {
+    message_handler()->Message(kInfo, "Ignore the first line.");
+    message_handler()->Message(
+        kError, "Failed to open /var/hidden-layout/cache/pagespeed/x.lock: %s",
+        "Permission denied");
+    message_handler()->Message(
+        kWarning, "Cannot read '/srv/hidden-layout/my site/a $b.css'");
+    message_handler()->Message(kInfo,
+                               "Redis at unix:/run/hidden-layout/r.sock");
+    message_handler()->Message(
+        kError, "Redis AUTH rejected by redis-hidden.example.com:6379: denied");
+    message_handler()->Message(kWarning, "memcached 192.168.7.7:11211 down");
+    message_handler()->Message(
+        kInfo,
+        "Fetch of https://example.com/hidden-layout-ok/a.css with "
+        "Chrome/127.0.0.0 matched Disallow */wp-content/plugins/*");
+  }
+
+  GoogleString Get(StringPiece url, bool is_global = true,
+                   int status = HttpStatus::kOK) {
+    GoogleString body;
+    auto fetch = FetchAdminPage(daemon_site_.get(), url.as_string(),
+                                RequestHeaders::kGet, &body, is_global);
+    EXPECT_TRUE(fetch->done()) << url;
+    EXPECT_EQ(status, fetch->response_headers()->status_code())
+        << url << ": " << body;
+    return body;
+  }
+
+  GoogleString StatisticsConfig() {
+    GoogleString body;
+    StringAsyncFetch fetch(rewrite_driver()->request_context(), &body);
+    GoogleUrl url("http://example.com/pagespeed_statistics?config");
+    QueryParams params;
+    params.ParseFromUrl(url);
+    SystemServerContext* system_context =
+        static_cast<SystemServerContext*>(server_context_.get());
+    daemon_site_->StatisticsPage(
+        false /* vhost */, params, rewrite_driver()->options(), &fetch,
+        nullptr /* system_caches */, nullptr /* filesystem_metadata_cache */,
+        nullptr /* http_cache */, nullptr /* metadata_cache */,
+        nullptr /* page_property_cache */, system_context,
+        factory()->statistics(), factory()->statistics(), global_);
+    return body;
+  }
+
+  // A page of the optimizer's log, as it writes one (compact, keys sorted).
+  static constexpr const char kLogsPage[] =
+      R"JSON({"entries":[{"details":{"path":"/opt/hidden-layout/w/x.bin"},)JSON"
+      R"JSON("level":"warning","message":"spill to /tmp/hidden-layout/spill/7 )JSON"
+      R"JSON(for https://example.com/hidden-layout-ok/b.png",)JSON"
+      R"JSON("module":"cache","seq":4,"source":"cache",)JSON"
+      R"JSON("timestamp":1759230000500,"type":"log"}],"gap":false,)JSON"
+      R"JSON("more":false,"newest_seq":4,"next_since":4,"oldest_seq":4,)JSON"
+      R"JSON("shed_total":0,"stream_id":"9f2c4e1a7b3d5c80"})JSON";
+
+  // An optimizer cooldowns answer: its URLs are request paths.
+  static constexpr const char kCooldownsPage[] =
+      R"JSON({"cooldowns":[{"hostname":"example.com",)JSON"
+      R"JSON("url":"/wp-content/uploads/2024/a.jpg"}]})JSON";
+
+  // The cache page, as the admin dispatch calls it, with the test's caches.
+  GoogleString Cache(StringPiece query) {
+    GoogleString body;
+    StringAsyncFetch fetch(rewrite_driver()->request_context(), &body);
+    GoogleUrl gurl("http://example.com/pagespeed_global_admin/cache");
+    GoogleUrl with_query(StrCat(gurl.Spec(), "?", query));
+    QueryParams params;
+    params.ParseFromUrl(with_query);
+    daemon_site_->PrintCaches(
+        true /* global */, AdminSite::kPageSpeedAdmin, gurl, params,
+        rewrite_driver()->options(), nullptr /* cache_path */, &fetch,
+        nullptr /* system_caches */, nullptr /* filesystem_metadata_cache */,
+        http_cache(), lru_cache(), page_property_cache(), server_context(),
+        global_->public_admin_access(), false /* request_is_local */);
+    mock_scheduler()->AwaitQuiescence();
+    EXPECT_TRUE(fetch.done()) << query;
+    EXPECT_EQ(HttpStatus::kOK, fetch.response_headers()->status_code())
+        << query << ": " << body;
+    return body;
+  }
+
+  // The optimizer leaf `leaf` of the whole-server console, answering `page`.
+  GoogleString Daemon(StringPiece leaf, StringPiece page) {
+    fake_reader_->body_ = page.as_string();
+    return Get(
+        StrCat("http://example.com/pagespeed_global_admin/v1/daemon/", leaf));
+  }
+
+  struct Answer {
+    GoogleString name;
+    GoogleString body;
+    bool names_paths;  // a restricted console sees full paths in it
+  };
+
+  // savings_by_host with per-host statistics on and the serving host, an
+  // internal name, counting with statistics of its own.
+  GoogleString SavingsByHost() {
+    SystemServerContext* ssc =
+        static_cast<SystemServerContext*>(server_context_.get());
+    SimpleStats own(thread_system_.get());
+    own.AddVariable("image_served_original_bytes")->Add(10);
+    Statistics* before = ssc->statistics();
+    ssc->set_use_per_vhost_statistics_for_testing(true);
+    ssc->set_statistics(&own);
+    GoogleString body =
+        Get("http://example.com/pagespeed_global_admin/savings_by_host");
+    ssc->set_statistics(before);
+    ssc->set_use_per_vhost_statistics_for_testing(false);
+    EXPECT_THAT(body,
+                ::testing::HasSubstr("\"image_served_original_bytes\":10"));
+    return body;
+  }
+
+  // Every answer the console reads, on every page.
+  std::vector<Answer> Answers() {
+    const char kGlobal[] = "http://example.com/pagespeed_global_admin/";
+    return {
+        {"global config", Get(StrCat(kGlobal, "config")), true},
+        {"vhost config",
+         Get("http://example.com/pagespeed_admin/config", false /* vhost */),
+         true},
+        {"statistics?config", StatisticsConfig(), true},
+        {"messages", Get(StrCat(kGlobal, "message_history")), true},
+        {"grouped messages", Get(StrCat(kGlobal, "message_history?grouped=1")),
+         true},
+        {"stats_json", Get(StrCat(kGlobal, "stats_json")), false},
+        {"statistics", Get(StrCat(kGlobal, "statistics")), false},
+        {"histograms", Get(StrCat(kGlobal, "histograms")), false},
+        // The test's statistics keep no history, so these two answer that
+        // they cannot; with history they hold names and numbers only.
+        {"console",
+         Get(StrCat(kGlobal, "console?json"), true, HttpStatus::kNotFound),
+         false},
+        {"graphs",
+         Get(StrCat(kGlobal, "graphs?json"), true, HttpStatus::kNotFound),
+         false},
+        {"rule packs", Get(StrCat(kGlobal, "rule_packs?json=1")), true},
+        {"html cache breaker", Get(StrCat(kGlobal, "html_cache_breaker")),
+         false},
+        {"web bot auth signers", Get(StrCat(kGlobal, "web_bot_auth_signers")),
+         false},
+        {"savings by host", SavingsByHost(), false},
+        {"cache", Cache(""), false},
+        {"physical caches", Cache("physical_caches"), false},
+        {"purge set", Cache("purge_set"), false},
+        {"cache entry", Cache("url=http%3A%2F%2Fexample.com%2Fa.css"), false},
+        {"optimizer health", Daemon("health", R"JSON({"status":"ok"})JSON"),
+         false},
+        {"optimizer stats", Daemon("stats", R"JSON({"requests":1})JSON"),
+         false},
+        {"optimizer cooldowns", Daemon("cooldowns", kCooldownsPage), false},
+        {"optimizer cache urls",
+         Daemon("cache/urls", R"JSON({"urls":[{"url":"https://example.com/)JSON"
+                              R"JSON(hidden-layout-ok/a.css"}]})JSON"),
+         false},
+        {"optimizer log", Daemon("logs", kLogsPage), true},
+    };
+  }
+
+  SystemRewriteOptions* global_ = nullptr;
+};
+
+TEST_F(AdminSitePublicPathsTest, RestrictedConsoleGetsTheFullText) {
+  LogPaths();
+  int hosts = 0;
+  for (const Answer& answer : Answers()) {
+    if (answer.names_paths) {
+      EXPECT_THAT(answer.body, ::testing::HasSubstr(kHidden)) << answer.name;
+    }
+    EXPECT_THAT(answer.body,
+                ::testing::Not(::testing::HasSubstr("\xE2\x80\xA6")))
+        << answer.name;
+    EXPECT_THAT(answer.body, ::testing::Not(::testing::HasSubstr("\\u2026")))
+        << answer.name;
+    hosts += answer.body.find("fake_hostname") != GoogleString::npos;
+  }
+  // The server's own (internal) host name is in the configuration, the
+  // statistics and the rule pack answers.
+  EXPECT_LE(4, hosts);
+}
+
+// Every admin answer the console reads, on every page: no full server path,
+// internal address or internal host name of the server survives.
+TEST_F(AdminSitePublicPathsTest, NoFullPathSurvivesOnAPublicConsole) {
+  MakePublic();
+  LogPaths();
+  const std::vector<Answer> answers = Answers();
+  EXPECT_EQ(23u, answers.size());
+  for (const Answer& answer : answers) {
+    // A URL keeps its request path; nothing else under the hidden
+    // directories is left.
+    GoogleString rest = answer.body;
+    GlobalReplaceSubstring("/hidden-layout-ok/", "", &rest);
+    for (const char* leak : {kHidden, "10.20.30.40", "127.0.0.1",
+                             "fake_hostname", "192.168.7.7", "redis-hidden"}) {
+      EXPECT_THAT(rest, ::testing::Not(::testing::HasSubstr(leak)))
+          << answer.name << ": " << answer.body;
+    }
+  }
+}
+
+// The optimizer's cache index keeps its URLs, request paths and all.
+TEST_F(AdminSitePublicPathsTest, PublicCacheIndexKeepsItsUrls) {
+  MakePublic();
+  const GoogleString body =
+      Daemon("cache/urls",
+             R"JSON({"urls":[{"url":"https://example.com/a/b/c.css"}]})JSON");
+  EXPECT_EQ(R"JSON({"urls":[{"url":"https://example.com/a/b/c.css"}]})JSON",
+            body);
+}
+
+// The optimizer's cooldowns hold request paths, which the console joins to
+// the cache index: a public console gets them byte for byte.
+TEST_F(AdminSitePublicPathsTest, PublicCooldownUrlsComeThroughUnchanged) {
+  MakePublic();
+  EXPECT_EQ(kCooldownsPage, Daemon("cooldowns", kCooldownsPage));
+}
+
+TEST_F(AdminSitePublicPathsTest, PublicConfigText) {
+  MakePublic();
+  const GoogleString body =
+      Get("http://example.com/pagespeed_global_admin/config");
+  // JSON-escaped: the ellipsis passes through as UTF-8.
+  for (const char* line : {
+           "FileCachePath (afcp)",
+           "\xE2\x80\xA6/pagespeed\\n",
+           "\xE2\x80\xA6/cert.pem\\n",
+           "[internal address]\\n",
+           // The purge location's origin, which the Domain Lawyer lists.
+           "Domain Lawyer\\n  http://[internal address]/\\n",
+       }) {
+    EXPECT_THAT(body, ::testing::HasSubstr(line)) << body;
+  }
+}
+
+TEST_F(AdminSitePublicPathsTest, PublicMessages) {
+  MakePublic();
+  LogPaths();
+  const GoogleString plain =
+      Get("http://example.com/pagespeed_global_admin/message_history");
+  for (const char* text : {
+           "Failed to open \xE2\x80\xA6/x.lock: Permission denied",
+           "Cannot read '\xE2\x80\xA6/a $b.css'",
+           "Redis at unix:\xE2\x80\xA6/r.sock",
+           // A URL, a user agent and a wildcard stay as they are.
+           "Fetch of https://example.com/hidden-layout-ok/a.css with "
+           "Chrome/127.0.0.0 matched Disallow */wp-content/plugins/*",
+           "Redis AUTH rejected by [internal address]: denied",
+           "memcached [internal address] down",
+       }) {
+    EXPECT_THAT(plain, ::testing::HasSubstr(text)) << plain;
+  }
+  const GoogleString grouped = Get(
+      "http://example.com/pagespeed_global_admin/message_history?grouped=1");
+  EXPECT_THAT(grouped, ::testing::HasSubstr(
+                           "Failed to open \xE2\x80\xA6/x.lock: Permission"))
+      << grouped;
+}
+
+TEST_F(AdminSitePublicPathsTest, PublicOptimizerLog) {
+  MakePublic();
+  fake_reader_->body_ = kLogsPage;
+  const GoogleString body =
+      Get("http://example.com/pagespeed_global_admin/v1/daemon/logs");
+  EXPECT_EQ(
+      R"JSON({"entries":[{"details":{"path":"\u2026/x.bin"},)JSON"
+      R"JSON("level":"warning","message":"spill to \u2026/7 )JSON"
+      R"JSON(for https://example.com/hidden-layout-ok/b.png",)JSON"
+      R"JSON("module":"cache","seq":4,"source":"cache",)JSON"
+      R"JSON("timestamp":1759230000500,"type":"log"}],"gap":false,)JSON"
+      R"JSON("more":false,"newest_seq":4,"next_since":4,"oldest_seq":4,)JSON"
+      R"JSON("shed_total":0,"stream_id":"9f2c4e1a7b3d5c80"})JSON",
+      body);
+}
+
+TEST_F(AdminSitePublicPathsTest, PublicOptimizerLogFailsClosed) {
+  MakePublic();
+  struct {
+    const char* body;
+    int upstream_status;
+    int status;
+    const char* answer;
+  } const kCases[] = {
+      {"not json /var/hidden-layout/x/y", 200, 502,
+       "{\"error\":\"daemon_unreachable\"}"},
+      {"{\"error\":\"/var/hidden-layout/x/y\"}", 500, 500,
+       "{\"error\":\"daemon_error\"}"},
+  };
+  for (const auto& c : kCases) {
+    fake_reader_->body_ = c.body;
+    fake_reader_->status_ = c.upstream_status;
+    GoogleString body;
+    auto fetch = FetchAdminPage(
+        daemon_site_.get(),
+        "http://example.com/pagespeed_global_admin/v1/daemon/logs",
+        RequestHeaders::kGet, &body);
+    ASSERT_TRUE(fetch->done());
+    EXPECT_EQ(c.status, fetch->response_headers()->status_code()) << c.body;
+    EXPECT_EQ(c.answer, body);
+  }
 }
 
 TEST_F(AdminSiteBreakerTest, PurgeWithReArmFromARemoteClientWhenNotPublic) {

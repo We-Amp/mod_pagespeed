@@ -35,11 +35,14 @@
     htmlCacheSettings,
     htmlCacheVariantsOnly,
     htmlCacheView,
+    graceText,
     isRearmRefusal,
+    markdownRateText,
     rearmMessage,
     type HtmlCacheBreakerView,
     type HtmlCacheGaps,
     servesFromStore,
+    requirementShown,
     type HtmlCacheMode,
     type HtmlCacheSettings,
   } from "$lib/utils/html-cache";
@@ -77,8 +80,8 @@
     storeParts,
     topFix,
   } from "$lib/utils/html-cache-outcomes";
-  import { signatureNote, signaturesChecked } from "$lib/utils/agent-traffic";
-  import { formatIsoTitle, formatShares, formatSpan } from "$lib/utils/format";
+  import { SIGNED_CARD_COUNTS_APART, signatureNote, signaturesChecked } from "$lib/utils/agent-traffic";
+  import { formatClock, formatIsoTitle, formatShares, formatSpan } from "$lib/utils/format";
   import HtmlCacheLatencyCard from "$lib/HtmlCacheLatencyCard.svelte";
   import SegmentedBar from "$lib/SegmentedBar.svelte";
   import RankedBars from "$lib/RankedBars.svelte";
@@ -87,6 +90,9 @@
   import { DEFINITIONS, TERMS } from "$lib/data/terms";
   import StatTile from "$lib/StatTile.svelte";
   import { scrollRegion } from "$lib/utils/scroll-region";
+  import SignedAgentsCard from "$lib/SignedAgentsCard.svelte";
+  import { signerBreakdownView, signersSeen, type SignerBreakdownView } from "$lib/utils/web-bot-auth-signers";
+  import { ApiError } from "$lib/api/client";
 
   const { api, scope } = useConsole();
   // The histograms are read once a minute, inside the statistics poll, in
@@ -136,6 +142,22 @@
   let previousServeUnavailable: number | null = null;
   // The same for daemon_html_serve_cached_html_unavailable (library below 1.15).
   let previousVariantsOnly: number | null = null;
+  // The signer breakdown, read with the statistics. A module without the
+  // page (404) is not asked again; a failed read keeps the last answer.
+  let signers: SignerBreakdownView | null = null;
+  let signersAbsent = false;
+  async function readSigners(): Promise<SignerBreakdownView | null> {
+    if (signersAbsent) return null;
+    try {
+      signers = signerBreakdownView(await api.getWebBotAuthSigners());
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) {
+        signersAbsent = true;
+        signers = null;
+      }
+    }
+    return signers;
+  }
   // The way back: the page the sidebar marks while this one is open.
   const parent = routes.find((r) => r.path === "#/caches");
   let updatedAt = $state<number | null>(null);
@@ -185,9 +207,13 @@
       variables,
       histograms: latencySince === undefined ? null : histograms,
       signed: signaturesChecked(configText, variables as Record<string, number>),
+      signers: await readSigners(),
     };
   }
   const view = $derived(poll.data?.result);
+  // The Markdown hit rate and the grace window's serves: the module counts them, the page says them in a line each.
+  const markdownRate = $derived(view && "markdownUnconditional" in view ? markdownRateText(view.markdownUnconditional) : null);
+  const grace = $derived(view && "graceRefresh" in view ? graceText(view) : null);
   // The time range of every figure built from the histograms.
   let range: "all" | "window" = $state("all");
   const hist = $derived(poll.data?.histograms ?? null);
@@ -217,7 +243,11 @@
   // The same figure the latency card leads with. A sample of exactly 100 ms
   // lies in the bucket above the edge, so the share is of pages under 100 ms.
   const fastShare = $derived(samples ? shareUnder([samples.get(LATENCY_HISTOGRAMS.servedAgent), samples.get(LATENCY_HISTOGRAMS.servedOther)], 100_000) : null);
-  const rangeWindow = $derived(range === "all" ? (sinceText === null ? "since the web server started" : `since ${sinceText}`) : "over the last few minutes");
+  // The same span the window line names ("over the last 1 min"), so the card and its text version say one thing.
+  const recentWindow = $derived(
+    hist && !hist.reset && hist.window !== null && (hist.windowSpanS ?? 0) > 0 ? `over the last ${formatSpan(hist.windowSpanS)}` : "over the last few minutes",
+  );
+  const rangeWindow = $derived(range === "all" ? (sinceText === null ? "since the web server started" : `since ${sinceText}`) : recentWindow);
   const signedSeen = $derived(((vars.daemon_html_agent_class_c1 as number) ?? 0) > 0 || (view?.servedHtmlC1 ?? 0) > 0);
   const agentsLabel = $derived(signedSeen ? o.agentsWithSigned : o.agents);
   const sigNote = $derived(signatureNote(poll.data?.signed ?? null, scope.isGlobal));
@@ -335,6 +365,12 @@
       {#if range === "all" && sinceText !== null && poll.data?.latencySince}{latencyText.since} <time datetime={formatIsoTitle(poll.data.latencySince)} title={formatIsoTitle(poll.data.latencySince)}>{sinceText}</time>.{:else}{windowText}{/if}
     </p>
   </div>
+  {#if hist}
+    <!-- The histograms are read once a minute: their cards carry their own read time. -->
+    <p class="note" data-testid="html-cache-hist-read">
+      {latencyText.readAt} <time datetime={formatIsoTitle(hist.at)} title={formatIsoTitle(hist.at)}>{formatClock(hist.at)}</time>{latencyText.readEvery}
+    </p>
+  {/if}
 {/snippet}
 
 {#snippet glance()}
@@ -348,9 +384,9 @@
           testid="html-cache-hit-rate"
           label={o.hitRate}
           value={shareText(hit)}
-          ratio={{ ...hit, base: "pages looked up", window: rangeWindow, source: "module" }}
+          ratio={{ ...hit, base: "timed pages looked up", window: rangeWindow, source: "module" }}
         >
-          <p class="note">{baseText(hit, "pages looked up")}</p>
+          <p class="note">{baseText(hit, "timed pages looked up")}</p>
         </StatTile>
         {#if fastShare}
           <StatTile
@@ -359,7 +395,7 @@
             value={fastShare.whole >= UNDER_MIN_PAGES ? shareText(fastShare) : o.tooFew}
             ratio={fastShare.whole >= UNDER_MIN_PAGES ? { ...fastShare, base: "timed pages served from the cache", window: rangeWindow, source: "module" } : null}
           >
-            <p class="note">of {formatCount(fastShare.whole)} timed pages served from the cache</p>
+            <p class="note" data-testid="html-cache-under-100-base">{fastShare.whole >= UNDER_MIN_PAGES ? `of ${formatCount(fastShare.whole)} timed pages served from the cache` : o.tooFewBase(formatCount(UNDER_MIN_PAGES), formatCount(fastShare.whole))}</p>
           </StatTile>
         {/if}
       {/if}
@@ -492,8 +528,8 @@
       {#if totals[0] !== null && totals[1] !== null && totals[0] + totals[1] > 0}
         <SegmentedBar
           parts={[
-            { key: "agents", label: agentsLabel, count: totals[0], cls: "part-1" },
-            { key: "others", label: o.others, count: totals[1], cls: "part-2" },
+            { key: "agents", label: agentsLabel, count: totals[0], cls: "who-agents" },
+            { key: "others", label: o.others, count: totals[1], cls: "who-others" },
           ]}
           label={o.traffic}
           describedby="html-cache-class-table"
@@ -517,8 +553,8 @@
         <tbody>
           {#each rows as r, i (r.key)}
             <tr data-testid={r.testid}>
-              <th scope="row">{#if totals[i] !== null}<span class="split-swatch {i === 0 ? 'part-1' : 'part-2'}" aria-hidden="true"></span>{/if}{r.key === "agents" ? agentsLabel : o.others}</th>
-              <td class="num" data-label={o.hitRate} data-ratio={r.hit.percent ?? ""} data-base="{formatCount(r.hit.whole)} pages looked up">{shareText(r.hit)}</td>
+              <th scope="row">{#if totals[i] !== null}<span class="split-swatch {i === 0 ? 'who-agents' : 'who-others'}" aria-hidden="true"></span>{/if}{r.key === "agents" ? agentsLabel : o.others}</th>
+              <td class="num" data-label={o.hitRate} data-ratio={r.hit.percent ?? ""} data-base="{formatCount(r.hit.whole)} timed pages looked up">{shareText(r.hit)}</td>
               <td class="num" data-label={o.lookedUp}>{formatCount(r.hit.whole)}</td>
               {#if outcomes.split}
                 <td class="num" data-label={parts[2].label}>{formatCount(r.ineligible)}</td>
@@ -530,6 +566,13 @@
       </table>
       </div>
       {#if outcomes.split}
+        <!-- What happened to each class's pages, under a heading of its own: the outcome colours,
+             apart from the who-asked colours above. The key repeats what each bar's name says, so
+             assistive technology reads the bars, not the key. -->
+        <h3 class="minor-title" id="html-cache-class-outcomes-heading">{o.happenedByClass}</h3>
+        <p class="class-legend" data-testid="html-cache-class-legend" aria-hidden="true">
+          {#each parts as p (p.key)}<span class="legend-item"><span class="split-swatch {p.cls}" aria-hidden="true"></span>{p.label}</span>{/each}
+        </p>
         {#each rows as r (r.key)}
           {@const classParts = [
             { key: "served", label: parts[0].label, count: r.served, cls: "part-1" },
@@ -542,7 +585,7 @@
         {/each}
       {/if}
       {#if !signedSeen}
-        <p class="note" data-testid="html-cache-signed-none">{o.signedNone}{#if sigNote}{" "}{sigNote}{/if}</p>
+        <p class="note" data-testid="html-cache-signed-none">{o.signedNone}{#if sigNote}{" "}{sigNote}{/if}{#if signersSeen(poll.data?.signers ?? null)}{" "}{SIGNED_CARD_COUNTS_APART}{/if}</p>
       {/if}
     </section>
   {/if}
@@ -599,7 +642,7 @@
             <p class="note" data-testid="html-cache-refused-by-response">{store.parts[2].label}: {formatCount(store.parts[2].count)}</p>
             <RankedBars {list} barClass="part-2" fixableClass="part-2" testid="html-cache-list-not-stored" />
           {/if}
-          {#if (view?.freshBodyChanged ?? 0) > 0}<p class="note" data-testid="html-cache-fresh-changed">{o.freshChanged(formatCount(view?.freshBodyChanged ?? 0))}</p>{/if}
+          {#if (view?.freshBodyChanged ?? 0) > 0}<p class="note" data-testid="html-cache-fresh-changed">{o.freshChanged(formatCount(view?.freshBodyChanged ?? 0), view?.htmlFallthroughs.find((r) => r.name === "capped")?.count === view?.freshBodyChanged)}</p>{/if}
         {:else}
           <RankedBars {list} testid="html-cache-list-lookup" />
           <!-- Both figures since the web server started, and only when the list's is the larger. -->
@@ -651,7 +694,8 @@
       </p>
     {/if}
     {#if view.state !== "off"}
-      {#if servesFromStore(view.mode)}<p class="note" data-testid="html-cache-requirements">{page.requirements}</p>{/if}
+      <!-- What serving needs, only while it is not shown to be met. -->
+      {#if requirementShown(view, stop)}<p class="note" data-testid="html-cache-requirements">{page.requirements}</p>{/if}
       <!-- A tripped breaker stays at the top: nothing below is served while it holds. -->
       {@render breakerSection()}
       {@render gapsSection()}
@@ -677,12 +721,19 @@
         <div data-testid={view.servingBlocked ? "html-cache-degraded" : "html-cache-degraded-history"}>
           {#if view.servingBlocked}
             <p class="note"><strong>{text.degraded}.</strong> {text.mode}: {view.mode === null ? text.modeUnknown : text.modeNames[view.mode]}. {text.degradedIntro}</p>
+            <ul class="report-list">
+              {#each text.degradedCauses as cause (cause)}<li>{cause}</li>{/each}
+            </ul>
           {:else}
-            <p class="note">{formatCount(view.servingUnavailableTotal)} {text.unavailableSince}. {text.degradedHistory}</p>
+            <!-- Past, not now: the count, with the causes one click away. -->
+            <p class="note">{text.unavailableSince(view.servingUnavailableTotal)}. {text.degradedHistory}</p>
+            <details class="raw" data-testid="html-cache-degraded-causes">
+              <summary>{text.degradedCausesSummary}</summary>
+              <ul class="report-list">
+                {#each text.degradedCauses as cause (cause)}<li>{cause}</li>{/each}
+              </ul>
+            </details>
           {/if}
-          <ul class="report-list">
-            {#each text.degradedCauses as cause (cause)}<li>{cause}</li>{/each}
-          </ul>
         </div>
       {/if}
       {#if view.warnings.length > 0}
@@ -703,6 +754,12 @@
           {text.markdownCodings}: {text.markdownBr} {formatCount(view.markdownServedBr)}; {text.markdownGzip} {formatCount(view.markdownServedGzip)}; {text.markdownIdentity} {formatCount(view.markdownServedIdentity)}.
         </p>
       {/if}
+      {#if markdownRate !== null}
+        <p class="note" data-testid="html-cache-markdown-rate">{text.markdownRateLine}: {markdownRate}</p>
+      {/if}
+      {#if grace !== null}
+        <p class="note" data-testid="html-cache-grace">{text.graceLine}: {grace}</p>
+      {/if}
     {/if}
     {#if hist && servesFromStore(view.mode)}
       <HtmlCacheLatencyCard {samples} {agentsLabel} {range} timeRange={rangeWindow} stale={hist.stale} />
@@ -720,11 +777,15 @@
             {/each}
           </tbody>
         </table>
-        <p class="note">{text.settingsLibrary}</p>
+        <!-- Only where an older library was seen: a met requirement is not repeated as if it were not. -->
+        {#if view.variantsOnlyNow || view.variantsOnlyTotal > 0}<p class="note" data-testid="html-cache-settings-library">{text.settingsLibrary}</p>{/if}
         {#if servesFromStore(view.mode)}
           <p class="note" data-testid="html-cache-removed-after-write">{page.removedAfterWrite(formatCount(view.invalidatedUnsafe))}</p>
         {/if}
       </section>
+    {/if}
+    {#if poll.data?.signers}
+      <SignedAgentsCard view={poll.data.signers} wholeServerConsole={scope.isGlobal} />
     {/if}
     {#if counters.length > 0}
       <details class="raw" data-testid="html-cache-all-counters">
@@ -899,5 +960,15 @@
     padding: var(--ps-space-sm);
     border: 1px dashed var(--ps-border);
     border-radius: var(--ps-border-radius);
+  }
+
+  /* The key to the per-class bars: swatch and name, side by side, wrapping. */
+  .class-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--ps-space-md);
+    margin: var(--ps-space-sm) 0 var(--ps-space-xs);
+    font-size: var(--ps-font-size-xs);
+    color: var(--ps-text-secondary);
   }
 </style>

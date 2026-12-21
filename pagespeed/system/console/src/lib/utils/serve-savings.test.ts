@@ -2,7 +2,7 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 import { describe, expect, it } from "vitest";
-import { leadSavings, serveSavingsView } from "./serve-savings";
+import { leadSavings, notServedNote, serveSavingsView } from "./serve-savings";
 
 const zero = { hits: 0, optimized_bytes: 0, original_bytes: 0 };
 // The block as a live module-serves host reports it.
@@ -92,5 +92,21 @@ describe("leadSavings", () => {
     expect(leadSavings(total)).toEqual({ kind: "combined", total });
     expect(leadSavings({ ...total, split: null })?.kind).toBe("combined");
     expect(leadSavings(null)).toBeNull();
+  });
+});
+
+describe("notServedNote", () => {
+  it("names the classes with no optimized copy served, and sends HTML to the HTML cache page", () => {
+    expect(notServedNote([])).toBeNull();
+    expect(notServedNote(["CSS", "Images"])).toEqual({
+      text: "No optimized copies served from the optimizer's cache so far for: CSS, Images.",
+      htmlCacheLink: false,
+    });
+    expect(notServedNote(["HTML", "JavaScript"])).toEqual({
+      text: "No optimized copies served from the optimizer's cache so far for: HTML, JavaScript. Stored HTML pages are counted on the",
+      htmlCacheLink: true,
+    });
+    // A server without an HTML cache: no pointer to a page about one.
+    expect(notServedNote(["HTML"], false)).toEqual({ text: "No optimized copies served from the optimizer's cache so far for: HTML.", htmlCacheLink: false });
   });
 });

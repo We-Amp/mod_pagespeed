@@ -333,6 +333,11 @@ TEST_F(CycloneCacheTest, FileStatsKeepTheWrapCountAcrossAReopen) {
             text.find(StrCat("Current size bytes: ",
                              Integer64ToString(stats.reported_size_bytes),
                              "\n")));
+  // The entry count is the one PrintStats prints.
+  EXPECT_GT(stats.current_entries, 0);
+  EXPECT_NE(GoogleString::npos,
+            text.find(StrCat("Current entries: ",
+                             Integer64ToString(stats.current_entries), "\n")));
 
   cache_->ShutDown();
   EXPECT_FALSE(cache_->GetFileStats(&stats));

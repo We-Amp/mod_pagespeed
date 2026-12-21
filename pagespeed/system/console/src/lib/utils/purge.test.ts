@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import {
   PURGE_TEXT,
+  lastPurge,
   parsePurgeSet,
   perHostPurgeLine,
   purgeAllConfirm,
@@ -46,6 +47,41 @@ describe("parsePurgeSet", () => {
     expect(parsePurgeSet({})).toEqual({});
     expect(parsePurgeSet({ purge_set: "" })).toEqual({});
     expect(parsePurgeSet({ purge_set: "Global@junk" })).toEqual({});
+  });
+
+  it("the module's 1 January 1970 for the whole-cache time means never", () => {
+    expect(parsePurgeSet({ purge_set: "Global@Thu, 01 Jan 1970 00:00:00 GMT" })).toEqual({});
+  });
+});
+
+describe("lastPurge", () => {
+  const DEC_9 = Date.UTC(2026, 11, 9, 18, 41, 53);
+  const DEC_15 = Date.UTC(2026, 11, 15, 10);
+
+  it("never, when neither the purge set nor the cache.flush file has a time", () => {
+    expect(lastPurge(undefined, 0)).toEqual({ label: "Entire cache last purged:", atMs: null, how: "", known: true });
+    expect(lastPurge(null, undefined)).toEqual({ label: "Entire cache last purged:", atMs: null, how: "", known: true });
+    expect(lastPurge(0, "x")).toEqual({ label: "Entire cache last purged:", atMs: null, how: "", known: true });
+  });
+
+  it("not known while the statistics are unread or failed: no \"never\"", () => {
+    expect(lastPurge(undefined, undefined, false).known).toBe(false);
+    // A whole-cache time in the purge set is known whatever the statistics did.
+    expect(lastPurge(DEC_15, undefined, false)).toMatchObject({ atMs: DEC_15, known: true });
+  });
+
+  it("a flush purge, when it is the later one, is a purge of the entire cache, made by the flush file", () => {
+    expect(lastPurge(undefined, DEC_9)).toEqual({
+      label: "Entire cache last purged:",
+      atMs: DEC_9,
+      how: " (by the flush file)",
+      known: true,
+    });
+    expect(lastPurge(DEC_9 - 1, DEC_9).atMs).toBe(DEC_9);
+  });
+
+  it("a purge of the entire cache from the console, when it is the later one", () => {
+    expect(lastPurge(DEC_15, DEC_9)).toEqual({ label: "Entire cache last purged:", atMs: DEC_15, how: "", known: true });
   });
 });
 

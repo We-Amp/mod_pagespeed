@@ -1797,9 +1797,40 @@ TEST_F(SystemCachesTest, CacheListingCarriesTheCacheFileFields) {
                           Integer64ToString(configured))))
         << "global=" << is_global;
     EXPECT_THAT(body, ::testing::HasSubstr(",\"reported_size_bytes\":"));
-    EXPECT_THAT(body, ::testing::HasSubstr(",\"write_buffer_wraps\":0}]"));
+    EXPECT_THAT(body, ::testing::HasSubstr(
+                          ",\"write_buffer_wraps\":0,\"current_entries\":"));
     // The text block the listing printed before is still there.
     EXPECT_THAT(body, ::testing::HasSubstr("Write buffer wraps: 0"));
+  }
+}
+
+// A public console's cache listing names each cache file by its last path
+// component only, in the file fields and in the status text alike.
+TEST_F(SystemCachesTest, PublicCacheListingShortensTheCacheFilePaths) {
+  SystemServerContext* server_context = PopulateCacheForPurgeTest();
+  server_context->PostInitHook();
+  SystemCachePath* cache_path = server_context->cache_path();
+  ASSERT_TRUE(cache_path != nullptr);
+  RequestContextPtr request_context(
+      RequestContext::NewTestRequestContext(thread_system_.get()));
+  for (bool is_global : {true, false}) {
+    StringAsyncFetch fetch(request_context);
+    QueryParams no_params;
+    server_context->admin_site()->PrintCaches(
+        is_global, AdminSite::kPageSpeedAdmin, GoogleUrl(), no_params,
+        server_context->global_system_rewrite_options(), cache_path, &fetch,
+        system_caches_.get(), server_context->filesystem_metadata_cache(),
+        server_context->http_cache(), server_context->metadata_cache(),
+        server_context->page_property_cache(), server_context,
+        true /* public_admin_access */, false /* request_is_local */);
+    ASSERT_TRUE(fetch.done());
+    const GoogleString& body = fetch.buffer();
+    EXPECT_THAT(
+        body, ::testing::HasSubstr("\"cache_files\":[{\"path\":\"\xE2\x80\xA6/"
+                                   "cyclone.dat\",\"configured_size_bytes\":"))
+        << "global=" << is_global;
+    EXPECT_THAT(body, ::testing::Not(::testing::HasSubstr(kCachePath)))
+        << "global=" << is_global << ": " << body;
   }
 }
 

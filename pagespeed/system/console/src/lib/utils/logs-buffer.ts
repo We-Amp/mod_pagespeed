@@ -349,13 +349,7 @@ export function formatLogTimestamp(ms: number, precise = true): string {
   return precise ? `${date} ${time}.${d.getMilliseconds().toString().padStart(3, "0")}` : `${date} ${time}`;
 }
 
-/** "UTC+01:00": the viewer's offset at `ms`, which the log times are shown in. */
-export function localZoneText(ms: number): string {
-  const offset = -new Date(ms).getTimezoneOffset();
-  const sign = offset < 0 ? "−" : "+";
-  const abs = Math.abs(offset);
-  return `UTC${sign}${String(Math.floor(abs / 60)).padStart(2, "0")}:${String(abs % 60).padStart(2, "0")}`;
-}
+export { localZoneText } from "./format";
 
 /** The whole-server console's Logs page (keeping a known level preset), from a per-vhost mount. */
 export function globalConsoleLogsHref(basePath: string, level: string | null): string | null {

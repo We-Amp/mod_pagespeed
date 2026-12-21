@@ -50,10 +50,10 @@
     optimizerUnavailableNote,
     wholeServerConsoleOnlyError,
   } from "$lib/utils/daemon";
-  import { formatBytes, formatCount, formatIsoTitle, formatSpan } from "$lib/utils/format";
-  import { knownPerVhostScope } from "$lib/utils/config-scope";
+  import { formatBytes, formatCount, formatIsoTitle, formatLocalDateTime, formatName, formatSpan } from "$lib/utils/format";
+  import { knownPerVhostScope, scopeSettled } from "$lib/utils/config-scope";
   import { MIN_OPTIMIZER_VERSION, optimizerFloor } from "$lib/utils/overview";
-  import { computeUrlStatus } from "$lib/utils/url-status";
+  import { computeUrlStatus, partialMissing } from "$lib/utils/url-status";
   import { findMatchingOriginal } from "$lib/utils/quality";
   import { createLimiter, PREVIEW_CONCURRENCY } from "$lib/utils/image-queue";
   import type { DiffMode } from "$lib/utils/image-diff";
@@ -70,6 +70,7 @@
     lookupUserAgent,
     REWRITTEN_ONLY,
     isPageUrl,
+    holdsStoredPage,
     pageCheckLinks,
     pageFixSnippets,
     cooldownFor,
@@ -84,13 +85,14 @@
     wayBack,
     wholeServerLine,
   } from "$lib/utils/url-inspect";
-  import type { CacheEntryResponse } from "$lib/api/types";
+  import type { CacheEntryResponse, DaemonAlternatesResponse } from "$lib/api/types";
   import type { LookupAs, RecordAccess } from "$lib/utils/url-inspect";
   import { reasonHref } from "$lib/utils/not-optimized";
   import CopyButton from "$lib/CopyButton.svelte";
   import { urlAnswerText } from "$lib/utils/share-text";
   import SnippetBlock from "$lib/SnippetBlock.svelte";
   import { resolveSite, stashUrlBack, takeUrlBack, withSite } from "$lib/utils/site-resolve";
+  import { reportsHtmlCache } from "$lib/utils/cache-answered";
   import {
     DEFAULT_VARIANT_SORT,
     nextVariantSortState,
@@ -109,6 +111,15 @@
   const shown = key === null ? "" : displayUrl(key);
   /** The Cache page's Purge view with this URL in its field. */
   const purgeHref = (url: string) => `#/caches?view=purge&url=${encodeURIComponent(url)}`;
+  // The link to purge only where purging is on: with it off the Purge view has no field for the URL.
+  // Read once; until it answers, or if it fails, no link.
+  let purgeOn = $state(false);
+  if (shown !== "") {
+    api.getCacheStructure().then(
+      (s) => (purgeOn = s.purge_enabled === true),
+      () => (purgeOn = false),
+    );
+  }
   // Where the reader came from, as it was when this page opened; kept in
   // this history entry, so returning here with Back keeps the same way back.
   // A page that just added the site to its own address (below) handed the
@@ -141,12 +152,18 @@
   // of the URL index for the host names that site: with it, the page
   // rewrites its own address and mounts again with the sited key. Only an
   // unsited key on the whole-server console asks, so this cannot loop. A
-  // busy index (one read at a time on the server) is asked again at the
-  // next poll, three times at most, and is never read as "no record"; a
-  // failed read is "could not check" at once. Refresh asks again after
-  // either.
-  const SITE_TRIES = 3;
+  // busy index (one read at a time on the server) does not hold the page:
+  // the sources are read under the key as given and shown, and the index
+  // is asked again every few seconds in the background, five times at
+  // most, never read as "no record"; a failed read is "could not check" at
+  // once. Refresh asks again after either.
+  const SITE_TRIES = 5;
+  const SITE_RETRY_MS = 3_000;
   let siteTries = 0;
+  // The site was found: the page is moving to the sited address.
+  let moving = false;
+  // The sources were read under the key as given while the site was unsettled.
+  let readUnsited = false;
   let siteCheck = $state<"checking" | "unresolved" | "could-not-check" | "complete" | null>(null);
   // The key came from the URL index's own row for this URL: the list link
   // marks its address, so the fact holds across a reload and in a shared
@@ -160,6 +177,7 @@
       const sited = detailHref(withSite(sitelessKey, resolution));
       stashUrlBack(cameFrom);
       siteCheck = "checking";
+      moving = true;
       location.replace(`${location.pathname}${location.search}${sited}`);
       return;
     }
@@ -174,8 +192,31 @@
     siteCheck = resolution.kind === "unpartitioned" ? "complete" : resolution.kind === "none" ? "unresolved" : "could-not-check";
   }
 
-  /** Refresh: after "could not check", the index is asked again. */
+  // The optimizer answered "no record" for this key: the next poll keeps
+  // that answer rather than asking again (a miss is a 404 on every poll),
+  // the one after asks again, so a kept miss is at most a minute old.
+  // Refresh and a new "Look up as" ask at once. A miss is never kept for a
+  // key the URL index listed (a record is expected there), and it is
+  // dropped, and the record asked for in the same poll, as soon as another
+  // read shows the URL moved: a cooldown entry for it, or a current result
+  // in the module's lookup.
+  let noRecord: Error | null = null;
+  // When the kept miss was asked (epoch ms), shown beside the verdict.
+  let noRecordAt = $state<number | null>(null);
+  let missKept = $state(false);
+  let keptPolls = 0;
+  const KEEP_MISS_POLLS = 1;
+
+  function forgetMiss() {
+    noRecord = null;
+    noRecordAt = null;
+    keptPolls = 0;
+  }
+
+  /** Refresh: after "could not check", the index is asked again; after "no record", the record. */
   function refresh() {
+    forgetMiss();
+    readUnsited = false;
     if (siteCheck === "could-not-check") {
       siteTries = 0;
       siteCheck = "checking";
@@ -188,6 +229,7 @@
   let askedAgent: string | undefined = lookupUserAgent("desktop", "");
   function lookUpAs() {
     askedAgent = lookupUserAgent(lookAs, customAgent);
+    forgetMiss();
     lastLookup = undefined;
     finalLookup = undefined;
     return poll.refresh();
@@ -195,54 +237,105 @@
   let lastLookup: PromiseSettledResult<CacheEntryResponse> | undefined;
   let finalLookup: PromiseSettledResult<CacheEntryResponse> | undefined;
 
+  // Every 30 s: the module's lookup is a costly read, and a URL's record changes slowly.
+  const POLL_MS = 30_000;
+
+  /** The site of an unsited key on the whole-server console is settled before anything else is read. */
+  function siteUnsettled(k: NonNullable<typeof key>): boolean {
+    return k.site === undefined && scope.isGlobal && siteCheck !== "unresolved" && siteCheck !== "could-not-check" && siteCheck !== "complete";
+  }
+
+  type DetailData = Awaited<ReturnType<typeof readAll>>;
   const poll = usePolling(
-    () => {
+    (): Promise<DetailData | null> => {
       if (key === null) return Promise.resolve(null);
-      // The optimizer's record and its cooldown list are whole-server only
-      // (403 whole_server_console_only on a per-vhost console). Once
-      // /config has settled the scope, asking again would only reproduce
-      // the same 403 -- skip the requests and settle the slots locally.
-      const perVhost = knownPerVhostScope(scope.config, scope.isGlobal);
-      const refusal = optimizerRefusal ?? (perVhost ? wholeServerConsoleOnlyError() : null);
-      return Promise.allSettled([
-        api.daemonHealth(),
-        refusal !== null ? Promise.reject(refusal) : api.daemonCacheAlternates(key),
-        refusal !== null ? Promise.reject(refusal) : api.daemonCooldowns(),
-        finalLookup === undefined ? api.getCacheEntry(shown, askedAgent) : null,
-        // The module's counters, for what this server's counters say (shared with the findings' reads).
-        api.getStats(),
-      ] as const).then((results) => {
-        const alternates = results[1];
-        if (alternates.status === "rejected" && isBusyAnswer(alternates.reason))
-          throw alternates.reason;
-        if (
-          alternates.status === "rejected" &&
-          alternates.reason instanceof Error &&
-          (errorCode(alternates.reason) === "whole_server_console_only" || isUnavailable(alternates.reason))
-        ) {
-          optimizerRefusal = alternates.reason;
-        }
-        const lookup = finalLookup ?? (results[3] as PromiseSettledResult<CacheEntryResponse>);
-        const busy = lookup.status === "rejected" && lookup.reason instanceof Error && isBusyAnswer(lookup.reason);
-        if (!busy) lastLookup = lookup;
-        if (lookupIsFinal(moduleLookup(lookup).kind)) finalLookup = lookup;
-        updatedAt = Date.now();
-        const data = { health: results[0], alternates, cooldowns: results[2], lookup: lastLookup ?? lookup, stats: results[4] };
-        if (
-          key.site === undefined &&
-          scope.isGlobal &&
-          alternates.status === "rejected" &&
-          errorCode(alternates.reason) === "no_record_returned"
-        ) {
-          return checkSite(key).then(() => data);
-        }
-        // A check that was asked again is settled by this answer.
-        if (siteCheck === "checking") siteCheck = null;
-        return data;
-      });
+      // A pasted address may be stored under its host's site: the URL index
+      // names it first, so the page reads each source once, under the key it
+      // ends on. A key that moves to its sited address mounts again; a busy
+      // index is asked again at the next poll.
+      if (siteUnsettled(key)) {
+        const k = key;
+        return checkSite(k).then(() => {
+          if (moving) return null;
+          // Busy: show what the key as given reads, and ask the index again soon.
+          poll.setIntervalMs(siteCheck === "checking" ? SITE_RETRY_MS : POLL_MS);
+          if (readUnsited && poll.data) return poll.data;
+          if (siteCheck === "checking") readUnsited = true;
+          return readAll(k);
+        });
+      }
+      return readAll(key);
     },
-    10000,
+    POLL_MS,
   );
+
+  /** One read of every source for this key. */
+  async function readAll(key: NonNullable<ReturnType<typeof parseDetailKey>>) {
+    // The optimizer's record and its cooldown list are whole-server only
+    // (403 whole_server_console_only on a per-vhost console). Wait for
+    // /config to settle the scope (scopeSettled, capped) so a per-host
+    // console never asks; once it has, skip the requests and settle the
+    // slots locally.
+    await scopeSettled(scope);
+    const perVhost = knownPerVhostScope(scope.config, scope.isGlobal);
+    const refusal = optimizerRefusal ?? (perVhost ? wholeServerConsoleOnlyError() : null);
+    // A kept miss stands in for one poll; the next asks again.
+    if (noRecord !== null && keptPolls >= KEEP_MISS_POLLS) forgetMiss();
+    const kept = refusal === null ? noRecord : null;
+    if (kept !== null) keptPolls += 1;
+    return Promise.allSettled([
+      api.daemonHealth(),
+      refusal !== null ? Promise.reject(refusal) : kept !== null ? Promise.reject(kept) : api.daemonCacheAlternates(key),
+      refusal !== null ? Promise.reject(refusal) : api.daemonCooldowns(),
+      finalLookup === undefined ? api.getCacheEntry(shown, askedAgent) : null,
+      // The module's counters, for what this server's counters say (shared with the findings' reads).
+      api.getStats(),
+    ] as const).then(async (results) => {
+      let alternates: PromiseSettledResult<DaemonAlternatesResponse> = results[1];
+      const lookupNow = finalLookup ?? (results[3] as PromiseSettledResult<CacheEntryResponse>);
+      // The kept miss meets evidence that the URL moved: ask for the record now.
+      if (
+        kept !== null &&
+        ((results[2].status === "fulfilled" && cooldownFor(normalizeCooldowns(results[2].value), key) !== null) ||
+          moduleLookup(lookupNow).kind === "current")
+      ) {
+        forgetMiss();
+        [alternates] = await Promise.allSettled([api.daemonCacheAlternates(key)]);
+      }
+      if (alternates.status === "rejected" && isBusyAnswer(alternates.reason))
+        throw alternates.reason;
+      if (
+        alternates.status === "rejected" &&
+        alternates.reason instanceof Error &&
+        (errorCode(alternates.reason) === "whole_server_console_only" || isUnavailable(alternates.reason))
+      ) {
+        optimizerRefusal = alternates.reason;
+      }
+      const miss = alternates.status === "rejected" && alternates.reason instanceof Error && errorCode(alternates.reason) === "no_record_returned";
+      if (miss && alternates.status === "rejected" && noRecord === null && !listed) {
+        noRecord = alternates.reason as Error;
+        noRecordAt = Date.now();
+      }
+      if (!miss) forgetMiss();
+      missKept = miss && noRecord !== null && alternates.status === "rejected" && alternates.reason === noRecord && keptPolls > 0;
+      const lookup = lookupNow;
+      const busy = lookup.status === "rejected" && lookup.reason instanceof Error && isBusyAnswer(lookup.reason);
+      if (!busy) lastLookup = lookup;
+      if (lookupIsFinal(moduleLookup(lookup).kind)) finalLookup = lookup;
+      updatedAt = Date.now();
+      const data = { health: results[0], alternates, cooldowns: results[2], lookup: lastLookup ?? lookup, stats: results[4] };
+      if (
+        key.site === undefined &&
+        scope.isGlobal &&
+        siteCheck !== "checking" &&
+        alternates.status === "rejected" &&
+        errorCode(alternates.reason) === "no_record_returned"
+      ) {
+        return checkSite(key).then(() => data);
+      }
+      return data;
+    });
+  }
   if (key === null) poll.stop(); // the misuse state never polls
 
   let healthData = $derived(
@@ -286,6 +379,8 @@
   let compareOriginalId = $derived(compareRow === null ? null : originalIdFor(compareRow));
   // Status over the normalized rows' raw entries (non-objects dropped).
   let status = $derived(computeUrlStatus(rows.map((r) => r.raw)));
+  // "Partial" says what is still to come: the optimizer makes the copies over time.
+  let partialNote = $derived(partialMissing(rows.map((r) => r.raw)));
   let cooldown = $derived(
     altData !== null && typeof altData.cooldown === "object" && altData.cooldown !== null
       ? altData.cooldown
@@ -328,6 +423,17 @@
               ? "not-answering"
               : "unreadable",
   );
+  // A page gets help for a page that looks wrong in place of the resource reasons,
+  // and its record is read as the HTML cache's.
+  let isPage = $derived(isPageUrl(shown, rows));
+  // The server reports an HTML cache (its counters): only then is an original alone explained as a page's.
+  let htmlCache = $derived(
+    poll.data?.stats.status === "fulfilled" && poll.data.stats.value.variables !== null && typeof poll.data.stats.value.variables === "object"
+      ? reportsHtmlCache(poll.data.stats.value.variables as Record<string, unknown>, false)
+      : false,
+  );
+  // The HTML cache's own store of the page, for the internal records' names.
+  let storedPage = $derived(holdsStoredPage(rows));
   let verdict = $derived(
     urlVerdict({
       record: altData === null ? null : { rows, status },
@@ -336,7 +442,10 @@
       cooldown: cooldown ?? listedCooldown,
       lookup,
       listed,
-      siteCheck: siteCheck === "unresolved" || siteCheck === "could-not-check" ? siteCheck : null,
+      siteCheck: siteCheck === "unresolved" || siteCheck === "could-not-check" || siteCheck === "checking" ? siteCheck : null,
+      page: isPage,
+      htmlCache,
+      nowMs: updatedAt ?? undefined,
     }),
   );
   // What this server's counters say, while the question is open; the usual
@@ -345,10 +454,8 @@
   let counters = $derived(
     stats === null ? [] : counterReasons(stats.variables, typeof stats.timestamp_ms === "number" ? stats.timestamp_ms : Date.now()),
   );
-  // A page gets help for a page that looks wrong in place of the resource reasons.
-  let isPage = $derived(isPageUrl(shown, rows));
   let pageLinks = $derived(pageCheckLinks(shown));
-  let countersShown = $derived(!isPage && !["Optimized.", "Stored page.", "Being optimized now.", "Being rechecked."].includes(verdict.word));
+  let countersShown = $derived(!isPage && !["Optimized.", "Stored page.", "Being optimized now.", "Being rechecked.", "Still looking."].includes(verdict.word));
   let reasonsShown = $derived(!isPage && verdict.reasons && counters.length === 0);
   // What the cache holds, from the record and the module's lookup only.
   let holds = $derived(
@@ -360,6 +467,8 @@
       recordError: altError,
       lookup,
       lookupError: poll.data?.lookup.status === "rejected" ? poll.data.lookup.reason : null,
+      htmlCache,
+      nowMs: updatedAt ?? undefined,
     }),
   );
   // This URL's page on the whole-server console (null when the admin path is renamed).
@@ -408,7 +517,7 @@
   function altText(row: VariantRow): string {
     return row.format === "original"
       ? `Original variant ${row.id} of ${shown}`
-      : `Optimized ${(row.format || "unknown").toUpperCase()} variant ${row.id} of ${shown}`;
+      : `Optimized ${formatName(row.format || "unknown")} variant ${row.id} of ${shown}`;
   }
 </script>
 
@@ -423,7 +532,7 @@
         ? undefined
         : {
             autoRefresh: poll.autoRefresh,
-            intervalMs: 10000,
+            intervalMs: POLL_MS,
             onToggle: () => (poll.autoRefresh ? poll.stop() : poll.start()),
             onRefresh: refresh,
             failedParts: () => [
@@ -445,7 +554,7 @@
       <p class="empty-detail">Enter a full URL below, or pick one from <a href="#/urls" title={URL_LIST_SUMMARY}>URLs</a>.</p>
     </div>
     <InspectUrlForm />
-  {:else if poll.loading || siteCheck === "checking"}
+  {:else if poll.loading || (siteCheck === "checking" && !poll.data)}
     <p class="loading">Looking up this URL…</p>
   {:else if poll.data}
     <!-- The answer first, in words; the evidence follows. -->
@@ -455,6 +564,12 @@
       class:health-strip-info={verdict.level === "info"}
       data-testid="url-verdict"
     ><strong>{verdict.word}</strong>{verdict.text}{#if verdict.logLink}{" "}<a href={logsHrefFor(key, "optimizer")} data-testid="url-verdict-log">Optimizer log</a>{/if}</p>
+    {#if missKept && noRecordAt !== null && notInIndex}
+      <p class="note" data-testid="url-miss-kept">
+        The optimizer was last asked for this record at {formatLocalDateTime(noRecordAt).slice(11)}; the page asks again
+        within a minute, and Refresh asks now.
+      </p>
+    {/if}
     <p class="copy-answer"><CopyButton text={answerText} label="Copy this answer" testid="url-copy-answer" /></p>
     {#if altData}
       {@render optimizerRecord()}
@@ -463,7 +578,7 @@
     {/if}
     {#if optimizerLogShown}
       <p class="note optimizer-log" data-testid="url-optimizer-log">
-        <a href={logsHrefFor(key, "optimizer")}>Optimizer log entries that name this URL</a>
+        <a href={logsHrefFor(key, "optimizer")}>Search the optimizer log for this URL</a>
       </p>
     {/if}
 
@@ -498,9 +613,9 @@
           {/each}
         </dl>
         <p class="note" data-testid="url-module-log">
-          <a href={logsHrefFor(key, "module")}>Module log entries that name this URL</a>
+          <a href={logsHrefFor(key, "module")}>Search the module log for this URL</a>
         </p>
-        {#if shown !== ""}
+        {#if shown !== "" && purgeOn}
           <p class="note" data-testid="url-purge-link">
             <a href={purgeHref(shown)}>Purge this URL</a>
           </p>
@@ -540,10 +655,10 @@
           {:else}
             <p class="note">{COUNTERS_NOTE}</p>
             <ul class="reasons" data-testid="url-counter-reasons">
-              {#each counters as { reason, count } (reason.id)}
+              {#each counters as { reason, count, fix } (reason.id)}
                 <li data-testid="url-counter-{reason.id}">
                   <strong><a href={reasonHref(reason)}>{reason.label}</a>: {formatCount(count)}.</strong>
-                  {reason.fix ?? ""}
+                  {fix}
                 </li>
               {/each}
             </ul>
@@ -638,10 +753,13 @@
 
 <!-- What the optimizer holds for the URL: its variants and their previews. -->
 {#snippet optimizerRecord()}
+    <!-- A record of bookkeeping entries only (a stored page, a file kept as it is) has no
+         variants: no status or empty table beside the verdict, only the internal records. -->
+    {#if variantRows.length > 0}
     <div class="info-grid card">
       <div class="info-item">
         <span class="metric-label">Status</span>
-        <span class="info-value" data-testid="url-detail-status">{statusLabel(status)}</span>
+        <span class="info-value" data-testid="url-detail-status">{statusLabel(status)}{#if partialNote !== null}<span class="info-note" data-testid="url-detail-partial">: {partialNote}</span>{/if}</span>
       </div>
       <div class="info-item">
         <span class="metric-label">Variants</span>
@@ -707,6 +825,7 @@
         </tbody>
       </table>
     </div>
+    {/if}
     <!-- The Quality header's explanation, readable without a pointer. -->
     {#if variantRows.some((row) => row.quality !== null)}
       <p class="note" data-testid="url-quality-note">Quality: {QUALITY_TITLE}</p>
@@ -730,7 +849,7 @@
               {#each internalRows as row (row.rowKey)}
                 <tr>
                   <td class="num" data-label="ID">{row.id ?? "—"}</td>
-                  <td data-label="Record"><span class="sentinel">{sentinelLabel(row.sentinelName)}</span></td>
+                  <td data-label="Record"><span class="sentinel">{sentinelLabel(row.sentinelName, storedPage)}</span></td>
                   <td class="num" data-label="Size">{row.size === null ? "—" : formatBytes(row.size)}</td>
                   <td class="num" data-label="Stored">{@render when(row.cachedAtMs)}</td>
                 </tr>

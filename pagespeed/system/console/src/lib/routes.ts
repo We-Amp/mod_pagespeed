@@ -22,6 +22,12 @@ export interface Route {
   hidden?: boolean;
   /** The sidebar entry this page lives under (a hidden page's parent is marked current). */
   parent?: string;
+  /**
+   * A hidden page that lives under no sidebar entry (the visitor view a
+   * public console opens on): isNavActive marks no entry current on it,
+   * even if it names a `parent`.
+   */
+  standalone?: boolean;
   /** The entry it lives under on a per-vhost console, where `parent` has no sidebar entry. */
   parentPerVhost?: string;
   /** Sidebar entry only on the whole-server console (the page itself still
@@ -39,11 +45,14 @@ export interface Route {
   component: () => Promise<{ default: Component }>;
 }
 
-/** Navigation groups, in order; the overview stands alone above them. */
+/**
+ * Navigation groups, in order. The overview's pages and the optimizer's one
+ * page stand without a heading above the module's and the help pages.
+ */
 export const NAV_GROUPS: ReadonlyArray<{ id: NavGroup; label: string }> = [
   { id: "overview", label: "" },
+  { id: "optimizer", label: "" },
   { id: "module", label: "Module" },
-  { id: "optimizer", label: "Optimizer" },
   { id: "help", label: "Help" },
 ];
 
@@ -69,6 +78,17 @@ export const routes: Route[] = [
     icon: "home",
     group: "overview",
     component: () => import("../pages/Overview.svelte"),
+  },
+  // Where a public console opens (the shell sends a bare address there); not in the menu,
+  // and no menu entry is marked current on it: it is not the Overview.
+  {
+    path: "#/showcase",
+    label: "Visitor view",
+    icon: "home",
+    group: "overview",
+    hidden: true,
+    standalone: true,
+    component: () => import("../pages/Showcase.svelte"),
   },
   {
     path: "#/savings",
@@ -117,13 +137,14 @@ export const routes: Route[] = [
     group: "overview",
     component: () => import("../pages/Cache.svelte"),
   },
-  // Reached from the Cache page (its Summary's first row), which the sidebar marks while it is open.
+  // Its own entry under Cache; also reached from the Cache page's Summary, and its back link returns there.
   {
     path: "#/html-cache",
-    label: "HTML cache (experimental)",
+    label: "HTML cache",
+    navId: "html-cache",
+    title: "HTML cache (experimental)",
     icon: "database",
     group: "overview",
-    hidden: true,
     parent: "#/caches",
     component: () => import("../pages/HtmlCache.svelte"),
   },
@@ -171,7 +192,7 @@ export const routes: Route[] = [
   },
   {
     path: "#/optimizer",
-    label: "Status",
+    label: "Optimizer",
     title: "Optimizer status",
     icon: "server",
     group: "optimizer",

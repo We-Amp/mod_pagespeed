@@ -74,7 +74,7 @@ const CASES: Case[] = [
     title: "Could not load the cache structure.",
     cause: SERVER,
     raw: "HTTP 500: boom",
-    loaded: (page) => page.locator(".cache-list"),
+    loaded: (page) => page.getByTestId("cache-structure"),
   },
   {
     name: "Logs",

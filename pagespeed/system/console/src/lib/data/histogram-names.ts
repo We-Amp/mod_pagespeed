@@ -33,6 +33,17 @@ const CACHE_LAYERS: Record<string, string> = {
   file_cache: `${capitalize(TERMS.rewrittenFiles)} and their inputs`,
 };
 
+/**
+ * The page properties the module keeps per page, by cohort (property_cache.cc
+ * names their statistics "pcache-cohorts-<cohort>"; the cohorts are set up in
+ * system_caches.cc, SetupPcacheCohorts).
+ */
+const PROPERTY_COHORTS: Record<string, string> = {
+  "pcache-cohorts-beacon_cohort": "Page properties: beacon results",
+  "pcache-cohorts-dom": "Page properties: page structure",
+  "pcache-cohorts-dependencies_cohort": "Page properties: dependencies",
+};
+
 export const HISTOGRAM_NAMES: Readonly<Record<string, HistogramName>> = {
   // From the start of the parse to the end of the last flush (RewriteDriver).
   "Rewrite Latency Histogram": {
@@ -43,8 +54,19 @@ export const HISTOGRAM_NAMES: Readonly<Record<string, HistogramName>> = {
   http_fetch_latency_us: {
     name: "The module fetching a CSS, JavaScript or image file to rewrite (not a visitor's request)",
   },
+  // Apache's HTML output filter, timed per call (mod_instaweb.cc, ScopedTimer
+  // around the bucket loop); one page can take several calls.
+  "Html Time us Histogram": {
+    name: "The module's HTML filter, one call (Apache)",
+    note: "a page is often handled in several calls",
+  },
+  // A request for a rewritten file by its .pagespeed. address, from the
+  // start of the fetch to its end (resource_fetch.cc, HandleDone).
+  "Pagespeed Resource Latency Histogram": {
+    name: "A request for a rewritten file (its .pagespeed. address), start to end",
+  },
   ...Object.fromEntries(
-    Object.entries(CACHE_LAYERS).flatMap(([prefix, name]) => [
+    Object.entries({ ...CACHE_LAYERS, ...PROPERTY_COHORTS }).flatMap(([prefix, name]) => [
       [`${prefix}_hit_latency_us`, { name }],
       [`${prefix}_insert_latency_us`, { name }],
     ]),

@@ -12,6 +12,7 @@ import type {
   HtmlCacheBreakerResponse,
   HtmlCacheRearmResponse,
   RawPurgeSetResponse,
+  SavingsByHostResponse,
   PurgeSetResponse,
   ConsoleResponse,
   MessagesResponse,
@@ -27,8 +28,8 @@ import type {
   RulePacksResponse,
 } from "./types";
 
-import { noteServer } from "$lib/utils/dialect";
 import { parsePurgeSet } from "$lib/utils/purge";
+import type { SignerBreakdownResponse } from "$lib/utils/web-bot-auth-signers";
 import { MESSAGE_WINDOW_SECONDS } from "$lib/utils/message-groups";
 import { NetworkError, connection } from "./connection";
 import { UNAVAILABLE_STATUSES, leafKey, rememberable, unavailable } from "./unavailable";
@@ -202,9 +203,6 @@ export class AdminApiClient {
       connection.record(path, null, Date.now());
       throw new NetworkError();
     }
-    // Which web server answered, as a hint for the configuration snippets.
-    // A gateway error is usually written by a proxy in front, not by it.
-    if (response.status < 502 || response.status > 504) noteServer(response.headers.get("Server"));
     let text: string;
     try {
       // Always try JSON first — the backend may serve JSON with a wrong
@@ -330,9 +328,21 @@ export class AdminApiClient {
     );
   }
 
+  /** The Web Bot Auth counter by signer (web-bot-auth-signers.ts); 404 on a module without the page. */
+  async getWebBotAuthSigners(): Promise<SignerBreakdownResponse> {
+    return this.get<SignerBreakdownResponse>("/web_bot_auth_signers");
+  }
+
+  /** The module's saving by virtual host (module-host-savings.ts); 404 on a module without the page. */
+  async getSavingsByHost(): Promise<SavingsByHostResponse> {
+    return this.get<SavingsByHostResponse>("/savings_by_host");
+  }
+
   async getPurgeSet(): Promise<PurgeSetResponse> {
-    const raw = await this.get<RawPurgeSetResponse>("/cache?new_set=");
-    return parsePurgeSet(raw);
+    const raw = await this.get<RawPurgeSetResponse>("/cache?purge_set");
+    if (typeof raw.purge_set === "string") return parsePurgeSet(raw);
+    // A module that predates the name answers with its cache listing: ask by the old name, which every module answers.
+    return parsePurgeSet(await this.get<RawPurgeSetResponse>("/cache?new_set="));
   }
 
   // ── Console ────────────────────────────────────────────────

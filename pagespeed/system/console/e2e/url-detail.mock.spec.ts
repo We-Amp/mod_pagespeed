@@ -72,7 +72,7 @@ test("renders the variants, badges and image previews", async ({ page }) => {
   await ready(page);
   await expect(page.getByTestId("url-detail-url")).toHaveText("https://www.example.test/hero.png");
   await expect(page.getByTestId("url-detail-status")).toHaveText("Complete");
-  await expect(page.getByTestId("variants-table")).toContainText("WEBP");
+  await expect(page.getByTestId("variants-table")).toContainText("WebP");
   await expect(page.getByTestId("variants-table")).toContainText("92.5");
   await expect(page.getByTestId("variants-table")).toContainText("2x+");
   await expect(page.getByTestId("variants-table")).toContainText("Photo");
@@ -214,8 +214,9 @@ test("a garbage alternates reply shows no NaN or undefined", async ({ page }) =>
   await mockAdmin(page, "pagespeed_global_admin", globalDetail(F.ALTERNATES_MALFORMED));
   await openConsole(page, "pagespeed_global_admin", DETAIL_HASH);
   await ready(page);
-  await expect(page.getByTestId("url-detail-status")).toHaveText("Nothing cached");
-  await expect(page.getByTestId("url-detail-count")).toHaveText("0");
+  // No variant to show: no status, no count and no empty table.
+  await expect(page.getByTestId("url-detail-status")).toHaveCount(0);
+  await expect(page.getByTestId("variants-table")).toHaveCount(0);
   await expect(page.locator("main")).not.toContainText("NaN");
   await expect(page.locator("main")).not.toContainText("undefined");
 });
@@ -226,10 +227,18 @@ test("a garbage alternates reply shows no NaN or undefined", async ({ page }) =>
 const CSS_HASH = "#/urls/detail?url=%2Fa.css&host=www.example.test&scheme=https";
 const CSS_LOGS = "q=https%3A%2F%2Fwww.example.test%2Fa.css";
 
+test("purging off: no link to purge, which would drop the URL on arrival", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", { ...globalDetail(F.ALTERNATES_HERO), cache: F.cacheWithLookup(F.LOOKUP_CURRENT) });
+  await openConsole(page, "pagespeed_global_admin", DETAIL_HASH);
+  await ready(page);
+  await expect(page.getByTestId("url-holds-stored-page")).toBeVisible();
+  await expect(page.getByTestId("url-purge-link")).toHaveCount(0);
+});
+
 test("whole-server console, a URL the optimizer does not hold: what the cache holds, and no reasons", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", {
     ...globalDetail(F.ALTERNATES_NOT_IN_INDEX),
-    cache: F.cacheWithLookup(),
+    cache: F.cacheWithLookup(undefined, F.CACHE_STRUCTURE_PURGE_ON),
   });
   await openConsole(page, "pagespeed_global_admin", CSS_HASH);
   await ready(page);
@@ -334,17 +343,24 @@ test("a pasted URL on a cache partitioned by site gets the answer its list row g
 });
 
 test("an unsited deep link ends on the sited address, and the way back survives the rewrite", async ({ page }) => {
-  await mockAdmin(page, "pagespeed_global_admin", {
-    ...globalDetail(onlyWithSite(F.ALTERNATES_HERO), onlyWithSite(F.CONTENT_HERO)),
+  const sites: Array<string | null> = [];
+  const admin = await mockAdmin(page, "pagespeed_global_admin", {
+    ...globalDetail(onlyWithSite(F.ALTERNATES_HERO, sites), onlyWithSite(F.CONTENT_HERO)),
     "v1/daemon/cache/urls": F.URLS_HERO_SITED,
   });
   const logs = "#/logs?source=module&level=debug&q=hero";
   await openConsole(page, "pagespeed_global_admin", logs);
   await expect(page.getByRole("heading", { level: 1, name: "Logs" })).toBeVisible();
+  const health = admin.calls("v1/daemon/health");
+  const stats = admin.calls("stats_json");
   await page.evaluate((hash) => (window.location.hash = hash), DETAIL_HASH);
   await ready(page);
   await expect(page.getByTestId("url-verdict")).toHaveText(/^Optimized\./);
   expect(new URL(page.url()).hash).toBe(SITED_HASH);
+  // The site is settled before the first read: the record is asked for once, under the sited key, and so is every other source.
+  expect(sites).toEqual([F.HERO_SITE]);
+  expect(admin.calls("v1/daemon/health") - health).toBe(1);
+  expect(admin.calls("stats_json") - stats).toBe(1);
   await expect(page.getByTestId("url-back")).toHaveText(/Back to Logs/);
   await expect(page.getByTestId("url-back")).toHaveAttribute("href", logs);
   // The rewrite replaced the unsited entry: Back leaves the URL's page.
@@ -352,30 +368,50 @@ test("an unsited deep link ends on the sited address, and the way back survives 
   await expect(page.getByRole("heading", { level: 1, name: "Logs" })).toBeVisible();
 });
 
-test("a busy index is never 'no record': the page keeps looking, says it could not check, and Refresh asks again", async ({ page }) => {
+test("a busy index is never 'no record' and never holds the page: the index is asked again in the background", async ({ page }) => {
+  await page.clock.install();
+  const sites: Array<string | null> = [];
   const mock = await mockAdmin(page, "pagespeed_global_admin", {
-    ...globalDetail(onlyWithSite(F.ALTERNATES_HERO)),
+    ...globalDetail(onlyWithSite(F.ALTERNATES_HERO, sites)),
     "v1/daemon/cache/urls": { status: 429, body: { error: "busy" } },
   });
   await openConsole(page, "pagespeed_global_admin", DETAIL_HASH);
   await expect(page.getByRole("heading", { level: 1, name: "https://www.example.test/hero.png" })).toBeVisible();
-  await expect(page.locator("main .loading")).toHaveText("Looking up this URL…");
-  await expect(page.getByTestId("url-verdict")).toHaveCount(0);
-  // Each refresh asks once more; after three busy answers the page says so.
-  await expect(async () => {
-    await page.getByRole("button", { name: "Refresh", exact: true }).click();
-    await expect(page.getByTestId("url-verdict")).toHaveText("Unknown. Could not check the URL index. Try again.", { timeout: 1_000 });
-  }).toPass({ timeout: 15_000 });
-  // Three reads of the index, then no more on its own.
-  expect(mock.calls("v1/daemon/cache/urls")).toBe(3);
-  await page.waitForTimeout(500);
-  expect(mock.calls("v1/daemon/cache/urls")).toBe(3);
+  // What the address as given reads is shown at once, and nothing is concluded from the miss.
+  await expect(page.getByTestId("url-verdict")).toHaveText(/^Still looking\. No record under the address as given\. The URL index is busy/);
+  await expect(page.locator("main .loading")).toHaveCount(0);
+  expect(sites).toEqual([null]);
+  // The index is asked again every few seconds, five times in all, and then the page says it could not check.
+  await expect.poll(() => mock.calls("v1/daemon/cache/urls")).toBe(1);
+  for (let i = 2; i <= 5; i++) {
+    await page.clock.runFor(3_000);
+    await expect.poll(() => mock.calls("v1/daemon/cache/urls")).toBe(i);
+  }
+  await expect(page.getByTestId("url-verdict")).toHaveText("Unknown. Could not check the URL index. Try again.");
+  expect(mock.calls("v1/daemon/cache/urls")).toBe(5);
+  // The sources were read once under the key as given, not on every retry.
+  expect(sites).toEqual([null]);
+  await page.clock.runFor(60_000);
+  expect(mock.calls("v1/daemon/cache/urls")).toBe(5);
   // "Try again" means Refresh: it asks the index again, without a reload.
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
-  await expect.poll(() => mock.calls("v1/daemon/cache/urls")).toBe(4);
-  // Still busy: the page is looking again, and never says "no record".
-  await expect(page.locator("main .loading")).toHaveText("Looking up this URL…");
-  await expect(page.getByTestId("url-verdict")).toHaveCount(0);
+  await expect.poll(() => mock.calls("v1/daemon/cache/urls")).toBe(6);
+  await expect(page.getByTestId("url-verdict")).toHaveText(/^Still looking\./);
+});
+
+test("a busy index that answers on a retry moves the page to the sited address", async ({ page }) => {
+  await page.clock.install();
+  let busy = true;
+  await mockAdmin(page, "pagespeed_global_admin", {
+    ...globalDetail(onlyWithSite(F.ALTERNATES_HERO), onlyWithSite(F.CONTENT_HERO)),
+    "v1/daemon/cache/urls": (call, request) => (busy ? { status: 429, body: { error: "busy" } } : F.URLS_HERO_SITED(call, request)),
+  });
+  await openConsole(page, "pagespeed_global_admin", DETAIL_HASH);
+  await expect(page.getByTestId("url-verdict")).toHaveText(/^Still looking\./);
+  busy = false;
+  await page.clock.runFor(3_000);
+  await expect(page.getByTestId("url-verdict")).toHaveText(/^Optimized\./);
+  expect(new URL(page.url()).hash).toBe(SITED_HASH);
 });
 
 test("a failed read of the index is 'could not check', never 'no record found'", async ({ page }) => {
@@ -414,7 +450,7 @@ test("a listed URL whose record did not come back says so in neutral words, with
   await ready(page);
   const verdict = page.getByTestId("url-verdict");
   await expect(verdict).toHaveText(
-    "No record returned. The URL index lists this URL, but no record came back for it this time. Look again in a moment.",
+    "No record returned. The URL index lists this URL, but no record came back for it this time. The page asks again every 30 seconds, and Refresh asks now.",
   );
   await expect(verdict).not.toHaveClass(/health-strip-(ok|info)/);
   await expect(page.getByTestId("url-reasons")).toHaveCount(0);
@@ -457,7 +493,7 @@ test("a pasted URL the console completed and the optimizer never stored stays 'n
 });
 
 test("an optimized URL: what the cache holds, from the record and the module, without the reasons", async ({ page }) => {
-  await mockAdmin(page, "pagespeed_global_admin", { ...globalDetail(F.ALTERNATES_HERO), cache: F.cacheWithLookup(F.LOOKUP_CURRENT) });
+  await mockAdmin(page, "pagespeed_global_admin", { ...globalDetail(F.ALTERNATES_HERO), cache: F.cacheWithLookup(F.LOOKUP_CURRENT, F.CACHE_STRUCTURE_PURGE_ON) });
   await openConsole(page, "pagespeed_global_admin", DETAIL_HASH);
   await ready(page);
   await expect(page.getByTestId("url-detail-status")).toHaveText("Complete");
@@ -466,7 +502,9 @@ test("an optimized URL: what the cache holds, from the record and the module, wi
   await expect(page.getByTestId("url-holds-rewrite-result")).toContainText("Not applicable");
   // One way to purge it: the Cache page's Purge view.
   await expect(page.getByTestId("url-cache-holds").getByRole("link", { name: /Purge/ })).toHaveText(["Purge this URL"]);
-  await expect(page.getByTestId("url-module-log").getByRole("link")).toHaveText("Module log entries that name this URL");
+  // A link that searches the log, worded as one: not a heading over an empty list.
+  await expect(page.getByTestId("url-module-log").getByRole("link")).toHaveText("Search the module log for this URL");
+  await expect(page.getByTestId("url-optimizer-log").getByRole("link")).toHaveText("Search the optimizer log for this URL");
   await expect(page.getByTestId("url-reasons")).toHaveCount(0);
 });
 
@@ -513,7 +551,8 @@ test("per-vhost console: the module's half is the answer, with one line on what 
   await expect.poll(() => admin.calls("v1/daemon/health")).toBeGreaterThan(read);
   expect(admin.calls("v1/daemon/cache/alternates")).toBe(asked);
   expect(asked).toBeLessThanOrEqual(1);
-  expect(admin.calls("cache")).toBe(1);
+  // One lookup, and one read of whether purging is on (for the purge link).
+  expect(admin.calls("cache")).toBe(2);
   // The console's findings read the grouped log; this page reads none of it.
   expect(logReads).toEqual([]);
 });
@@ -539,7 +578,9 @@ test("a current module result proves nothing by itself: kept says stored, not sm
   await ready(page);
   // On a per-host console the optimizer's record is out of reach: say so, with the way there.
   const verdict = page.getByTestId("url-verdict");
-  await expect(verdict).toHaveText("Unknown. The optimizer's record is on the whole-server console.");
+  await expect(verdict).toHaveText(
+    "On the whole-server console. The module has an up-to-date rewrite result for this URL. The optimizer's record of it, and any copy it stored, is listed there, not on this host's console.",
+  );
   // The line below the answer links there.
   await expect(page.getByRole("link", { name: "whole-server console", exact: true })).toHaveAttribute(
     "href",
@@ -697,11 +738,12 @@ test("the variants table sorts from the keyboard", async ({ page }) => {
   await ready(page);
   // Default: hits descending — webp (1042) first.
   const firstRow = page.getByTestId("variants-table").locator("tbody tr").first();
-  await expect(firstRow).toContainText("WEBP");
+  await expect(firstRow).toContainText("WebP");
   await page.getByRole("button", { name: "Size" }).focus();
   await page.keyboard.press("Enter");
   // A numeric column opens descending: the 45,210-byte original first.
-  await expect(page.getByTestId("variants-table").locator("tbody tr").first()).toContainText("ORIGINAL");
+  // The original's format badge names its format, not its bytes.
+  await expect(page.getByTestId("variants-table").locator("tbody tr").first()).toContainText("SAME FORMAT");
   // A second activation reverses the order: ascending, the smallest variant first.
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("variants-table").locator("tbody tr").first()).toContainText("AVIF");
@@ -725,6 +767,23 @@ test("with no counter above zero the counters card says so; a missing record lea
   await ready(page);
   await expect(page.getByTestId("url-verdict")).toHaveText(/^No record\. /);
   await expect(page.getByTestId("url-counters-none")).toHaveText("No counter on this server shows a file left as it is.");
+});
+
+test("one image skipped under load is listed with no advice to add capacity", async ({ page }) => {
+  const at = Date.now();
+  const stats = F.ok({
+    variables: { process_start_ms: at - 3_600_000, image_rewrites_dropped_due_to_load: 1, image_rewrites: 17 },
+    maxlength: 2,
+    timestamp_ms: at,
+  });
+  const record = F.ok({ alternates: [{ alternate_id: 1, is_sentinel: false, format: "original", content_type: "image", size: 500, original_size: 500 }] });
+  await mockAdmin(page, "pagespeed_global_admin", { ...globalDetail(record), stats_json: stats });
+  await openConsole(page, "pagespeed_global_admin", DETAIL_HASH);
+  await ready(page);
+  const line = page.getByTestId("url-counter-load");
+  await expect(line).toContainText("Images skipped under load: 1.");
+  await expect(line).toContainText("No change needed (17 rewritten): more capacity is worth it from 10 skipped and 5% of image work.");
+  await expect(line).not.toContainText("add capacity");
 });
 
 test("an open question: what this server's counters say, with a check to run, in place of the usual reasons", async ({ page }) => {
@@ -768,7 +827,7 @@ test("a page: the verdict first, then help for a page that looks wrong in place 
   await expect(page.getByTestId("url-page-off")).toHaveAttribute("href", "https://www.example.test/blog/post?id=7&PageSpeed=off");
   await expect(page.getByTestId("url-page-filter")).toHaveText("https://www.example.test/blog/post?id=7&PageSpeedFilters=-{filter}");
   await expect(help).toContainText("(if request options are allowed on this server)");
-  await expect(help.getByTestId("snippet-code")).toContainText("Disallow");
+  await expect(help.getByTestId("snippet-neutral")).toContainText("Disallow");
   await expect(page.getByTestId("url-counters")).toHaveCount(0);
   await expect(page.getByTestId("url-reasons")).toHaveCount(0);
   const top = async (testid: string) => (await page.getByTestId(testid).boundingBox())?.y ?? 0;
@@ -879,19 +938,31 @@ test("no record; a URL being optimized says so and when to look again; the banne
   await expect(page.getByTestId("url-reasons")).toHaveCount(0);
 });
 
+test("a per-host console never asks for the optimizer's record, not even on the first read, and leads with the module's answer", async ({ page }) => {
+  const admin = await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), cache: F.cacheWithLookup() }, { delayMs: { config: 400 } });
+  await openConsole(page, "pagespeed_admin", DETAIL_HASH);
+  await ready(page);
+  await expect(page.getByTestId("url-verdict")).not.toHaveText(/^Unknown\./);
+  await page.waitForTimeout(1000);
+  expect(admin.calls("v1/daemon/cache/alternates")).toBe(0);
+  expect(admin.calls("v1/daemon/cooldowns")).toBe(0);
+});
+
 test("another host's URL: the verdict is unknown, and the module is asked once while the page is open", async ({ page }) => {
   // Per host, the record is out of reach first; the reason is that, not the lookup.
   const admin = await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), cache: F.cacheWithLookup(F.LOOKUP_OTHER_HOST) });
   await openConsole(page, "pagespeed_admin", "#/urls/detail?url=%2Fa.css&host=other.example.test&scheme=https");
   await ready(page);
   await expect(page.getByTestId("url-verdict")).toHaveText("Unknown. The optimizer's record is on the whole-server console.");
-  expect(admin.calls("cache")).toBe(1);
+  // One lookup, and one read of whether purging is on (for the purge link).
+  expect(admin.calls("cache")).toBe(2);
   for (let i = 0; i < 2; i++) {
     const health = admin.calls("v1/daemon/health");
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
     await expect.poll(() => admin.calls("v1/daemon/health")).toBeGreaterThan(health);
   }
-  expect(admin.calls("cache")).toBe(1);
+  // One lookup, and one read of whether purging is on (for the purge link).
+  expect(admin.calls("cache")).toBe(2);
   // An original URL: the module's rows say so; the lookup was asked once and refused.
   await expect(page.getByTestId("url-holds-rewrite-result")).toContainText("Not applicable");
 });
@@ -937,6 +1008,77 @@ test("a page the HTML cache holds reads \"Stored page.\", with the help for a pa
   await expect(page.getByTestId("url-verdict")).toHaveText(/^Stored page\. /);
   await expect(page.getByTestId("url-holds-stored-page")).toContainText("Found.");
   await expect(page.getByTestId("url-page-help")).toBeVisible();
+});
+
+test("a page the HTML cache stored as its own two records leads with the stored page, without an empty variants table", async ({ page }) => {
+  // The HTML cache's store as the optimizer's index lists it: the page, its headers and its hash.
+  const stored = F.ok({
+    url: "/calculator/", hostname: "www.example.test", scheme: "https", count: 3,
+    alternates: [
+      { alternate_id: 60, hit_count: 0, is_sentinel: true, sentinel_name: "content_hash", size: 32 },
+      { alternate_id: 12, hit_count: 2, is_sentinel: true, sentinel_name: "original_content", size: 102_400 },
+      { alternate_id: 108, hit_count: 1, is_sentinel: true, sentinel_name: "headers_sidecar", size: 110 },
+    ],
+  });
+  await mockAdmin(page, "pagespeed_global_admin", globalDetail(stored));
+  await openConsole(page, "pagespeed_global_admin", "#/urls/detail?url=%2Fcalculator%2F&host=www.example.test&scheme=https");
+  await ready(page);
+  await expect(page.getByTestId("url-verdict")).toHaveText("Stored page. The HTML cache holds this page, 100 KB.");
+  await expect(page.getByTestId("url-holds-stored-page")).toHaveText("Stored page Found. The HTML cache holds this page, 100 KB.");
+  await expect(page.getByTestId("url-holds-optimized-files")).toHaveText(
+    "Optimized files Not applicable: the HTML cache stores a page as this server sent it.",
+  );
+  // No word that contradicts it: no "Nothing cached", no empty ten-column table.
+  await expect(page.getByTestId("url-detail-status")).toHaveCount(0);
+  await expect(page.getByTestId("variants-table")).toHaveCount(0);
+  await expect(page.locator("main")).not.toContainText(/Nothing cached|Stored, not smaller|Only the original/);
+  const records = page.getByTestId("url-internal-records");
+  await records.locator("summary").click();
+  await expect(records).toContainText("Stored page, as this server sent it");
+  await expect(records).toContainText("Stored page's response headers");
+  await expect(page.getByTestId("url-page-help")).toBeVisible();
+});
+
+test("an address without an extension holding the original alone: where there is an HTML cache, explained without asserting a page", async ({ page }) => {
+  const bytesOnly = F.ok({ alternates: [{ alternate_id: 12, hit_count: 0, is_sentinel: true, sentinel_name: "original_content", size: 9000 }] });
+  await mockAdmin(page, "pagespeed_global_admin", { ...globalDetail(bytesOnly), stats_json: F.STATS_AGENT_TRAFFIC });
+  await openConsole(page, "pagespeed_global_admin", "#/urls/detail?url=%2Fcalculator%2F&host=www.example.test&scheme=https");
+  await ready(page);
+  await expect(page.getByTestId("url-verdict")).toHaveText(
+    "Stored, not smaller. Only the original is stored. If this is an HTML page, the HTML cache does not answer from it: its headers record is missing.",
+  );
+  await expect(page.getByTestId("url-reasons")).toHaveCount(0);
+  await expect(page.getByTestId("url-holds-stored-page")).toContainText("Not found. Only the original is stored. If this is an HTML page");
+  await expect(page.getByTestId("url-holds-optimized-files")).toHaveText("Optimized files Not found. Only the original is stored.");
+});
+
+test("an address without an extension holding the original alone, on a server without an HTML cache, is a file", async ({ page }) => {
+  const bytesOnly = F.ok({ alternates: [{ alternate_id: 12, hit_count: 0, is_sentinel: true, sentinel_name: "original_content", size: 9000 }] });
+  await mockAdmin(page, "pagespeed_global_admin", { ...globalDetail(bytesOnly), stats_json: F.STATS_VHOST });
+  await openConsole(page, "pagespeed_global_admin", "#/urls/detail?url=%2Fmedia%2F4711&host=www.example.test&scheme=https");
+  await ready(page);
+  await expect(page.getByTestId("url-verdict")).toHaveText("Stored, not smaller. The optimizer holds no smaller copy of it.");
+  await expect(page.locator("main")).not.toContainText(/headers record|HTML cache does not answer/);
+  await expect(page.getByTestId("url-holds-stored-page")).toHaveText("Stored page Not found.");
+});
+
+test("an optimized file at an address without an extension is a file: its optimized copies, never 'Not applicable'", async ({ page }) => {
+  const hero = F.ALTERNATES_HERO.body as Record<string, unknown>;
+  await mockAdmin(page, "pagespeed_global_admin", { ...globalDetail(F.ok({ ...hero, url: "/avatar/123" })), stats_json: F.STATS_AGENT_TRAFFIC });
+  await openConsole(page, "pagespeed_global_admin", "#/urls/detail?url=%2Favatar%2F123&host=www.example.test&scheme=https");
+  await ready(page);
+  await expect(page.getByTestId("url-verdict")).toHaveText(/^Optimized\./);
+  await expect(page.getByTestId("url-holds-optimized-files")).toContainText("Found. 2 optimized copies (WebP, AVIF).");
+  await expect(page.locator("main")).not.toContainText("Not applicable: the HTML cache");
+});
+
+test("a partial image says which copy is not stored, without promising it", async ({ page }) => {
+  const hero = F.ALTERNATES_HERO.body as { alternates: Array<{ format?: string }> };
+  const noAvif = F.ok({ ...hero, alternates: hero.alternates.filter((a) => a.format !== "avif") });
+  await mockAdmin(page, "pagespeed_global_admin", globalDetail(noAvif));
+  await openConsole(page, "pagespeed_global_admin", DETAIL_HASH);
+  await ready(page);
+  await expect(page.getByTestId("url-detail-status")).toHaveText("Partial: no AVIF copy");
 });
 
 test("the Quality header explains itself to a pointer, a screen reader and a keyboard user", async ({ page }) => {

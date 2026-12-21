@@ -18,6 +18,31 @@ export interface ConnectionView {
   failures: number;
   /** Epoch ms of the last request the server answered; null before the first. */
   lastAnsweredAt: number | null;
+  /**
+   * The followed module reads whose last request got no answer
+   * ("statistics"); empty when they answered. While the server answers
+   * other reads, the top bar says it is partly connected.
+   */
+  notAnswering: readonly string[];
+}
+
+/**
+ * The module reads the top bar follows one by one: the statistics, which
+ * every data page polls, so a later answer clears them. A read made once
+ * (the configuration) is left out: one failure would stick.
+ */
+const FOLLOWED_LEAVES: Readonly<Record<string, string>> = { stats_json: "statistics" };
+
+/** The followed read a request path is, in the top bar's words; null for any other. */
+export function moduleLeafName(path: string): string | null {
+  if (path.includes("/v1/daemon/")) return null;
+  const leaf = path.split("?")[0].split("/").filter((p) => p !== "").pop() ?? "";
+  return FOLLOWED_LEAVES[leaf] ?? null;
+}
+
+/** The top bar's word for a partly answering server: "Partly connected: statistics not answering". */
+export function partlyConnectedText(notAnswering: readonly string[]): string {
+  return `Partly connected: ${notAnswering.join(", ")} not answering`;
 }
 
 /** A request that got no HTTP answer (the server or the network is down). */
@@ -106,12 +131,17 @@ export class OptimizerPresenceMonitor {
 
 export const optimizerPresence = new OptimizerPresenceMonitor();
 
-const INITIAL: ConnectionView = { status: "connected", failures: 0, lastAnsweredAt: null };
+/** How recent another read's answer must be for a followed read's miss to read as "partly connected". */
+export const PARTLY_HOLD_MS = 30_000;
+
+const INITIAL: ConnectionView = { status: "connected", failures: 0, lastAnsweredAt: null, notAnswering: [] };
 
 export class ConnectionMonitor {
   private current: ConnectionView = INITIAL;
   private readonly listeners = new Set<(v: ConnectionView) => void>();
   private waiters: Array<() => void> = [];
+  /** When each followed read began getting no answer (a server error is an answer); cleared by its next answer. */
+  private readonly followedFailedAt = new Map<string, number>();
 
   get view(): ConnectionView {
     return this.current;
@@ -131,17 +161,45 @@ export class ConnectionMonitor {
     if (status !== null && status >= 500 && status <= 599 && path.startsWith("/v1/daemon/") && daemonReasonCode(body) === null) {
       return;
     }
-    if (isConnectionFailure(path, status)) {
-      this.current = { ...prev, status: "reconnecting", failures: prev.failures + 1 };
+    // Which module reads go unanswered: each leaf's own last outcome.
+    const leaf = moduleLeafName(path);
+    const failed = isConnectionFailure(path, status);
+    // A followed read that keeps getting no answer while another read has
+    // answered since it began, and lately: the server is up and only this
+    // read is not answering. The bar holds "partly connected" instead of
+    // flipping to "not connected" and back on every poll (a retry included).
+    // Once nothing else has answered for PARTLY_HOLD_MS, it is not connected.
+    let partly = false;
+    if (leaf !== null && failed) {
+      const since = this.followedFailedAt.get(leaf);
+      partly =
+        since !== undefined && prev.lastAnsweredAt !== null && prev.lastAnsweredAt > since && now - prev.lastAnsweredAt <= PARTLY_HOLD_MS;
+      if (since === undefined) this.followedFailedAt.set(leaf, now);
+    } else if (leaf !== null) {
+      this.followedFailedAt.delete(leaf);
+    }
+    let notAnswering = prev.notAnswering;
+    // A followed read fails on no answer or a server error (a 500 is the server answering, without the figures).
+    const leafFailed = status === null || status >= 500;
+    if (leaf !== null && leafFailed && !notAnswering.includes(leaf)) notAnswering = [...notAnswering, leaf];
+    if (leaf !== null && !leafFailed && notAnswering.includes(leaf)) notAnswering = notAnswering.filter((n) => n !== leaf);
+    if (partly) {
+      this.current = { ...prev, notAnswering };
+    } else if (failed) {
+      this.current = { ...prev, status: "reconnecting", failures: prev.failures + 1, notAnswering };
     } else {
-      this.current = { status: "connected", failures: 0, lastAnsweredAt: now };
+      this.current = { status: "connected", failures: 0, lastAnsweredAt: now, notAnswering };
     }
     const waiters = this.waiters;
     this.waiters = [];
     for (const fn of waiters) fn();
     // The server is back: what it refused before may have been fixed.
     if (prev.status === "reconnecting" && this.current.status === "connected") unavailable.reset();
-    if (this.current.status !== prev.status || this.current.failures !== prev.failures) {
+    if (
+      this.current.status !== prev.status ||
+      this.current.failures !== prev.failures ||
+      this.current.notAnswering !== prev.notAnswering
+    ) {
       for (const fn of this.listeners) fn(this.current);
     }
   }
@@ -162,6 +220,7 @@ export class ConnectionMonitor {
 
   reset(): void {
     this.current = INITIAL;
+    this.followedFailedAt.clear();
   }
 }
 
