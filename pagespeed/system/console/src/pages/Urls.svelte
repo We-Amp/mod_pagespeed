@@ -7,7 +7,7 @@
   import { hostSavingsView } from "$lib/utils/host-savings";
   import { wholeServerReach } from "$lib/whole-server-reach.svelte";
   import { openHref } from "$lib/utils/whole-server-reach";
-  // URLs: the optimizer's URL index, one page at a time — the
+  // URLs: the optimizer's URL index, read whole up to a cap — the
   // index-level answer to "what happened to URL X?". Whole-server console
   // only: the module gates the leaves (403 on a per-vhost console) and a
   // module without them answers 404; both render as explanations.
@@ -40,7 +40,7 @@
     normalizeCooldowns,
     wholeServerConsoleOnlyError,
   } from "$lib/utils/daemon";
-  import { knownPerVhostScope } from "$lib/utils/config-scope";
+  import { knownPerVhostScope, scopeSettled } from "$lib/utils/config-scope";
   import { MIN_OPTIMIZER_VERSION, optimizerFloor } from "$lib/utils/overview";
   import {
     URLS_PAGE_SIZE,
@@ -50,10 +50,16 @@
     detailHref,
     globalConsoleUrlsHref,
     nextUrlSortState,
+    urlSortChoices,
+    urlSortChoiceValue,
+    indexTotal,
+    pageStart,
     pageWindow,
+    readWholeIndex,
     urlsViewFromParams,
     urlsViewParams,
     type UrlSortState,
+    type WholeIndex,
   } from "$lib/utils/urls-api";
   import { router } from "$lib/router.svelte";
   import { replaceViewParams } from "$lib/utils/view-address";
@@ -73,6 +79,30 @@
   // A real refusal of the URL index, remembered for this page's lifetime:
   // a later read (an auto-refresh turned back on) settles that slot locally.
   let urlsRefusal: Error | null = null;
+  // The whole index is read at most every INDEX_EVERY_MS (it can run to a few
+  // hundred KB); health, cooldowns and serves keep the page's 10 s. Refresh,
+  // Try again and a new host filter read it at once.
+  const INDEX_EVERY_MS = 60_000;
+  let lastIndex: { at: number; value: WholeIndex } | null = null;
+  let indexNow = true;
+  function readIndex(): Promise<WholeIndex> {
+    if (!indexNow && lastIndex !== null && Date.now() - lastIndex.at < INDEX_EVERY_MS) return Promise.resolve(lastIndex.value);
+    indexNow = false;
+    return readWholeIndex((at, limit) => api.daemonCacheUrls(at, limit, activeLensHost(scope, lens) ?? undefined)).then(
+      (value) => {
+        lastIndex = { at: Date.now(), value };
+        return value;
+      },
+      (e: unknown) => {
+        lastIndex = null;
+        throw e;
+      },
+    );
+  }
+  function refreshNow() {
+    indexNow = true;
+    return poll.refresh();
+  }
 
   const poll = usePolling(
     () =>
@@ -83,20 +113,19 @@
         // a per-vhost console). Once /config has settled the scope, asking
         // again would only reproduce the same 403 -- skip the request and
         // settle this slot locally instead.
-        urlsRefusal !== null
-          ? Promise.reject(urlsRefusal)
-          : knownPerVhostScope(scope.config, scope.isGlobal)
-          ? Promise.reject(wholeServerConsoleOnlyError())
-          : api.daemonCacheUrls(offset, URLS_PAGE_SIZE, activeLensHost(scope, lens) ?? undefined),
+        // The first read of a visit waits for the scope (scopeSettled).
+        scopeSettled(scope).then(() =>
+          urlsRefusal !== null
+            ? Promise.reject(urlsRefusal)
+            : knownPerVhostScope(scope.config, scope.isGlobal)
+            ? Promise.reject(wholeServerConsoleOnlyError())
+            : readIndex(),
+        ),
         // The optimizer's serves per host order the list (most served first);
         // without them the list keeps its URL order.
-        knownPerVhostScope(scope.config, scope.isGlobal) ? Promise.resolve(null) : api.daemonStats(),
+        scopeSettled(scope).then(() => (knownPerVhostScope(scope.config, scope.isGlobal) ? null : api.daemonStats())),
       ]).then((results) => {
         const urls = results[2];
-        // The index's hosts feed the lens (served or indexed by the optimizer).
-        if (urls.status === "fulfilled" && Array.isArray(urls.value?.urls)) {
-          lens.observe(urls.value.urls.map((entry) => entry?.hostname), 1);
-        }
         if (urls.status === "rejected" && isBusyAnswer(urls.reason)) throw urls.reason;
         // A real 403 reached before /config settled the scope (the race on
         // first load): terminal for this page's lifetime. The poller stops,
@@ -116,11 +145,12 @@
     10000,
   );
 
-  // A new lens host starts the index again from its first page.
+  // A new lens host reads the index again, and the list starts at its first page.
   onDestroy(
     lens.onChange(() => {
       offset = 0;
       remember();
+      indexNow = true;
       poll.invalidate();
     }),
   );
@@ -147,13 +177,16 @@
     return new Map((view?.hosts ?? []).map((r) => [r.host, r.hits] as const));
   });
 
-  // Rows of the current page, filtered and sorted CLIENT-SIDE (server-side
-  // filter/sort does not exist); the note under the table says so. Under a
-  // lens only that host's rows: the previous host's page, still shown until
-  // the new answer arrives, never appears under the new lens.
+  // Every row read, filtered and sorted here (the index has neither); the
+  // note under the table says what that covers. Under a lens only that
+  // host's rows: the previous host's rows, still shown until the new answer
+  // arrives, never appear under the new lens.
   let rows = $derived(
     buildUrlRows(urlsData ?? undefined, cooldowns, search, sort, lensHost, hostServes),
   );
+  // One page of the list at a time; an offset past the end shows the last page.
+  let start = $derived(pageStart(offset, rows.length));
+  let pageRows = $derived(rows.slice(start, start + URLS_PAGE_SIZE));
   let pageCount = $derived(
     urlsData && Array.isArray(urlsData.urls) ? urlsData.urls.length : 0,
   );
@@ -161,15 +194,13 @@
   // that host's, and never an entry the row builder drops as garbage.
   let shownRows = $derived(buildUrlRows(urlsData ?? undefined, cooldowns, "", DEFAULT_URL_SORT, lensHost));
   let shownCount = $derived(shownRows.length);
-  // The window spans the rows shown on this page of the index.
-  let win = $derived(pageWindow(urlsData ?? undefined, offset, shownCount));
-  // An optimizer that did not narrow its answer to the host filter sends
-  // other hosts' rows too: the range and the total would then count those,
-  // so the pager says how many of the host's URLs this page holds instead.
-  // The answer never says which host it was narrowed to, so under a host
-  // filter the total is left out even where every row on the page is the
-  // host's: it may still count every host.
-  let answerNarrowed = $derived(lensHost === null || shownCount === pageCount);
+  // The window over the filtered list.
+  let win = $derived(pageWindow(start, rows.length));
+  // The index's own total, and whether every row of it was read. Under a
+  // host filter the index's total is the host's only when the answer was
+  // narrowed to it (every row read is the host's).
+  let complete = $derived(urlsData?.complete !== false);
+  let total = $derived(lensHost === null || shownCount === pageCount ? indexTotal(urlsData ?? undefined) : null);
   // Columns that would say nothing are left out: Host under a host filter
   // (every row is that host), On hold when no row on the page is on hold.
   let showHost = $derived(lensHost === null);
@@ -179,14 +210,6 @@
   let countStatus = $state("");
   const announceCount = settledCount((text) => (countStatus = text));
 
-  // The next page starts where the daemon says it does: its pages need not
-  // hold URLS_PAGE_SIZE rows. offset + URLS_PAGE_SIZE when it says nothing.
-  let nextOffset = $derived.by(() => {
-    const raw = urlsData?.next_offset;
-    return typeof raw === "number" && Number.isInteger(raw) && raw > offset
-      ? raw
-      : offset + URLS_PAGE_SIZE;
-  });
 
   let belowFloor = $derived(
     healthData !== null && optimizerFloor(healthData.version) === "below",
@@ -200,8 +223,16 @@
   function goToPage(requested: number) {
     offset = Math.max(0, requested);
     remember();
-    poll.invalidate();
   }
+
+  /** What the filter and the order cover, in words. */
+  let coverText = $derived.by(() => {
+    const of = lensHost !== null ? ` of ${lensHost}` : "";
+    if (complete) return `Filter and sort apply to ${shownCount === 1 ? "the one URL" : `all ${formatCount(shownCount)} URLs`}${of} in the index.`;
+    const held = total !== null ? `The index holds ${formatCountOf(total, "URL", "URLs")}${of}; filter` : "Filter";
+    const busy = urlsData?.busy === true ? "The optimizer was busy before the whole index was read, so this list is not complete. " : "";
+    return `${busy}${held} and sort apply to the first ${formatCountOf(pageCount, "URL", "URLs")} read.`;
+  });
 
   /** The order in force, in words. */
   function orderText(state: UrlSortState): string {
@@ -222,6 +253,16 @@
 
   function onsort(key: UrlSortState["key"]) {
     sort = nextUrlSortState(sort, key);
+    goToPage(0);
+  }
+
+  /** The phone's "Sort by" choices: each order the header buttons give, named in words. */
+  let sortChoices = $derived(urlSortChoices(showHost, sort));
+
+  function onsortChoice(value: string) {
+    const [key, dir] = value.split(":") as [UrlSortState["key"], string];
+    sort = { key, asc: dir === "asc" };
+    goToPage(0);
   }
 </script>
 
@@ -234,7 +275,7 @@
       autoRefresh: poll.autoRefresh,
       intervalMs: 10000,
       onToggle: () => (poll.autoRefresh ? poll.stop() : poll.start()),
-      onRefresh: () => poll.refresh(),
+      onRefresh: () => refreshNow(),
       failedParts: () => [urlsError],
     }}
   />
@@ -245,11 +286,9 @@
 
   {#snippet pager(place: "top" | "bottom")}
     <div class="pager control-group" data-testid={place === "bottom" ? "urls-pager" : "urls-pager-top"}>
-      <button class="btn btn-secondary" data-testid={place === "bottom" ? "urls-prev" : "urls-prev-top"} disabled={offset === 0} onclick={() => goToPage(offset - URLS_PAGE_SIZE)}>Previous</button>
-      <span class="pager-window field-text">
-        {#if answerNarrowed}{win.from}–{win.to}{win.total !== null && lensHost === null ? ` of ${win.total}` : ""}{:else}{formatCountOf(shownCount, "URL", "URLs")} of {lensHost} on this page{/if}
-      </span>
-      <button class="btn btn-secondary" data-testid={place === "bottom" ? "urls-next" : "urls-next-top"} disabled={!win.hasMore} onclick={() => goToPage(nextOffset)}>Next</button>
+      <button class="btn btn-secondary" data-testid={place === "bottom" ? "urls-prev" : "urls-prev-top"} disabled={start === 0} onclick={() => goToPage(start - URLS_PAGE_SIZE)}>Previous</button>
+      <span class="pager-window field-text">{win.from}–{win.to} of {formatCount(win.total)}</span>
+      <button class="btn btn-secondary" data-testid={place === "bottom" ? "urls-next" : "urls-next-top"} disabled={!win.hasMore} onclick={() => goToPage(start + URLS_PAGE_SIZE)}>Next</button>
     </div>
   {/snippet}
 
@@ -290,7 +329,7 @@
         <p class="empty-detail">{optimizerUnavailableNote(urlsError).detail}</p>
       </div>
     {:else}
-      <LoadError error={urlsError} noun="the URL list" onretry={() => poll.refresh()} />
+      <LoadError error={urlsError} noun="the URL list" onretry={() => refreshNow()} />
     {/if}
   {:else if urlsData}
     {#if pageCount === 0}
@@ -301,21 +340,13 @@
         </p>
       </div>
     {:else if shownCount === 0}
-      <!-- Under a host filter, a page of the index can hold none of that host's URLs. -->
+      <!-- Under a host filter, the rows read can hold none of that host's URLs. -->
       <div class="empty-state" data-testid="urls-none-shown">
         <p class="empty-title">
-          {lensHost !== null ? `No URLs of ${lensHost} on this page of the index` : "No URLs to show on this page of the index"}
+          {lensHost !== null ? `No URLs of ${lensHost} in the index` : "No URLs to show from the index"}{complete ? "" : ` (first ${formatCountOf(pageCount, "URL", "URLs")} read)`}
         </p>
         <p class="empty-detail">Paste the full URL in Look up any URL below.</p>
       </div>
-      {#if offset > 0 || win.hasMore}
-        <div class="urls-toolbar">
-          <div class="pager control-group" data-testid="urls-pager">
-            <button class="btn btn-secondary" data-testid="urls-prev" disabled={offset === 0} onclick={() => goToPage(offset - URLS_PAGE_SIZE)}>Previous</button>
-            <button class="btn btn-secondary" data-testid="urls-next" disabled={!win.hasMore} onclick={() => goToPage(nextOffset)}>Next</button>
-          </div>
-        </div>
-      {/if}
     {:else}
       <!-- The table's toolbar: the filter with its count, and the pager. -->
       <div class="urls-toolbar" data-testid="urls-toolbar">
@@ -323,14 +354,15 @@
           <input
             class="field field-search"
             type="search"
-            placeholder="Filter URLs on this page"
-            aria-label="Filter URLs on this page"
+            placeholder="Filter URLs"
+            aria-label="Filter URLs"
             aria-describedby="urls-filter-note"
             data-testid="urls-search"
             bind:value={search}
             oninput={() => {
+              offset = 0;
               remember();
-              announceCount(() => `${formatCount(rows.length)} of ${formatCount(shownCount)} URLs on this page`);
+              announceCount(() => `${formatCount(rows.length)} of ${formatCount(shownCount)} URLs`);
             }}
           />
           {#if search.trim() !== ""}
@@ -341,15 +373,24 @@
         {@render pager("top")}
       </div>
       <p class="note urls-filter-note" id="urls-filter-note" data-testid="urls-filter-note">
-        Filter and sort apply to the {formatCount(shownCount)} {shownCount === 1 ? "URL" : "URLs"} on this page.
+        {coverText}
       </p>
       <!-- The order in force, and the way back to the default one. -->
       <p class="note urls-order" data-testid="urls-order">
         {orderText(sort)}
         {#if sort.key !== "traffic"}
-          <button type="button" class="btn btn-secondary btn-compact" data-testid="urls-order-default" onclick={() => (sort = DEFAULT_URL_SORT)}>Reset sort</button>
+          <button type="button" class="btn btn-secondary btn-compact" data-testid="urls-order-default" onclick={() => { sort = DEFAULT_URL_SORT; goToPage(0); }}>Reset sort</button>
         {/if}
       </p>
+      <!-- On a phone the header is clipped: the order is chosen here instead. -->
+      <label class="urls-sort-phone" data-testid="urls-sort-phone">
+        Sort by
+        <select value={urlSortChoiceValue(sort)} onchange={(e) => onsortChoice(e.currentTarget.value)}>
+          {#each sortChoices as c (c.value)}
+            <option value={c.value}>{c.label}</option>
+          {/each}
+        </select>
+      </label>
       <!-- A table that may scroll sideways is a named region that takes keyboard focus (WCAG 2.1.1). -->
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div class="table-frame reads-across-container" role="region" aria-label={TERMS.urlIndex} tabindex="0">
@@ -374,7 +415,7 @@
             </tr>
           </thead>
           <tbody>
-            {#each rows as row (row.rowKey)}
+            {#each pageRows as row (row.rowKey)}
               <tr>
                 <th scope="row" class="url-cell" data-label="URL">
                   {#if row.key !== null}
@@ -404,7 +445,7 @@
       </div>
       {#if rows.length === 0}
         <p class="muted no-match" data-testid="urls-no-match">
-          No match on this page{win.total !== null ? ` of ${formatCount(win.total)}` : ""}. Paste the full URL in Look up any URL below.
+          No match among {formatCountOf(shownCount, "URL", "URLs")}. Paste the full URL in Look up any URL below.
         </p>
       {/if}
       {@render pager("bottom")}
@@ -413,7 +454,7 @@
     {/if}
   {/if}
 
-  <!-- A URL goes straight to its page: the list shows one page of the index at a time. -->
+  <!-- A URL goes straight to its page, whether or not the list holds it. -->
   <section class="card urls-lookup" data-testid="urls-lookup" aria-labelledby="urls-lookup-heading">
     <h2 class="card-title" id="urls-lookup-heading">Look up any URL</h2>
     <InspectUrlForm />
@@ -436,17 +477,32 @@
   .url-text {
     display: block;
     width: max-content;
-    max-width: var(--ps-url-column-max);
+    /* At most half the table's frame, so the host and count columns keep their room (1024 px and up). */
+    max-width: min(var(--ps-url-column-max), 50cqi);
+    /* The column's cells do not wrap in a wide frame (reads-across); the URL does, within its width. */
+    white-space: normal;
     /* The URL wraps inside its own column, never over the next one. */
     overflow-wrap: anywhere;
   }
 
   /* The phone's card rows: the URL simply wraps in the card. (640px: the
      card layout's breakpoint.) */
+  .urls-sort-phone {
+    display: none;
+  }
+
   @media (max-width: 640px) {
     .url-text {
       width: auto;
       max-width: none;
+    }
+
+    .urls-sort-phone {
+      display: flex;
+      align-items: center;
+      gap: var(--ps-space-sm);
+      margin: 0 0 var(--ps-space-sm);
+      font-size: var(--ps-font-size-sm);
     }
 
     /* The card row's "URL" label stays one word beside a long URL. */

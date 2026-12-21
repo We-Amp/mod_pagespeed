@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { DaemonAlternate } from "$lib/api/types";
-import { computeUrlStatus } from "./url-status";
+import { computeUrlStatus, onlyCompressedCopies, partialMissing, textRewrite } from "./url-status";
 
 const alt = (over: Partial<DaemonAlternate>): DaemonAlternate => ({
   alternate_id: 0,
@@ -80,5 +80,43 @@ describe("computeUrlStatus", () => {
         alt({ alternate_id: 1, content_type: "js", encoding: "br" }),
       ]),
     ).toBe("partial");
+  });
+});
+
+describe("textRewrite", () => {
+  const css = (over: Record<string, unknown>): DaemonAlternate => ({ is_sentinel: false, format: "original", content_type: "css", encoding: "identity", flags: 2, ...over }) as DaemonAlternate;
+  it("decides from sizes: an uncompressed copy under the origin's size, or a copy made from one, was rewritten", () => {
+    expect(textRewrite([css({ size: 119_000, original_size: 120_000 }), css({ encoding: "brotli", size: 18_000, original_size: 120_000 })])).toEqual({
+      original: 120_000,
+      beforeCompression: 119_000,
+      rewritten: true,
+    });
+    // No uncompressed copy: a compressed copy names the size it was made from.
+    expect(textRewrite([css({ encoding: "brotli", size: 18_000, original_size: 120_000 }), css({ encoding: "gzip", size: 20_000, original_size: 119_000 })])?.rewritten).toBe(true);
+    // Every copy made from the origin's own bytes, the worker's flag notwithstanding.
+    expect(textRewrite([css({ size: 900, original_size: 900 }), css({ encoding: "gzip", size: 300, original_size: 900 })])?.rewritten).toBe(false);
+  });
+  it("is null for images, other formats, or a record without sizes", () => {
+    expect(textRewrite([css({ content_type: "image", size: 1, original_size: 2 })])).toBeNull();
+    expect(textRewrite([css({ format: "webp", size: 1, original_size: 2 })])).toBeNull();
+    expect(textRewrite([css({ encoding: "gzip" })])).toBeNull();
+    expect(onlyCompressedCopies([css({ encoding: "gzip" })])).toBe(true);
+    expect(onlyCompressedCopies([css({})])).toBe(false);
+  });
+});
+
+describe("partialMissing", () => {
+  it("says what a partial record does not hold, never that a copy is still to come", () => {
+    expect(partialMissing([alt({ format: "webp", encoding: "identity" })])).toBe("no AVIF copy");
+    // A same-format re-encode only: neither modern format is stored.
+    expect(partialMissing([alt({ format: "jpeg", flags: 2 })])).toBe("no WebP or AVIF copy");
+    // No WebP or AVIF copy is made of an SVG: no note.
+    expect(computeUrlStatus([alt({ format: "svg" })])).toBe("partial");
+    expect(partialMissing([alt({ format: "svg" })])).toBeNull();
+    const css = (encoding: string) => alt({ content_type: "css", format: "original", encoding, flags: 2, size: 10, original_size: 20 });
+    expect(partialMissing([css("gzip")])).toBe("no brotli copy");
+    for (const note of [partialMissing([alt({ format: "webp" })]), partialMissing([css("gzip")])]) expect(note).not.toMatch(/yet/);
+    expect(partialMissing([css("gzip"), css("brotli")])).toBeNull();
+    expect(partialMissing([])).toBeNull();
   });
 });

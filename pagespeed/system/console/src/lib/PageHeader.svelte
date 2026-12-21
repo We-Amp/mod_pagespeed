@@ -159,6 +159,16 @@
   .page-refresh {
     margin-left: auto;
   }
+  /* On a phone the refresh controls wrap under the title: they start at the
+     content edge, as the title does, not pushed to the right. */
+  @media (max-width: 600px) {
+    .page-title {
+      justify-content: flex-start;
+    }
+    .page-refresh {
+      margin-left: 0;
+    }
+  }
   .page-title h1 {
     margin: 0;
     font-size: var(--ps-type-title-size);

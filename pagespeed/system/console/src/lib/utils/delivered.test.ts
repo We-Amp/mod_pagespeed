@@ -13,6 +13,7 @@ import {
   sizesText,
   smallerText,
   windowLine,
+  liveTailVars,
 } from "./delivered";
 import { graphsView } from "./graphs-view";
 
@@ -57,7 +58,7 @@ describe("deliveredFamilies", () => {
 
   it("keeps responses from the optimizer's cache in a family of their own, never added to the first", () => {
     const [module, cache] = deliveredFamilies({ ...MODULE, ...OPTIMIZER_CACHE });
-    expect(cache).toMatchObject({ key: "optimizer-cache", label: "Saved by the optimizer's cache", reported: true });
+    expect(cache).toMatchObject({ key: "optimizer-cache", label: "From the optimizer's cache", reported: true });
     expect(cache.total).toMatchObject({ original: 950_000, sent: 340_000, saved: 610_000 });
     // Neither total holds the other's bytes.
     expect(module.total.original + cache.total.original).toBe(6_150_000);
@@ -285,5 +286,29 @@ describe("requestsAvoided", () => {
       { counter: "css_file_count_reduction", count: 37, text: "stylesheet requests combined away" },
     ]);
     expect(requestsAvoided({})).toEqual([]);
+  });
+});
+
+describe("liveTailVars", () => {
+  const view = {
+    kind: "data" as const,
+    timestamps: [1_000, 2_000],
+    graphs: [
+      { name: "image_served_original_bytes", data: [100, 500] },
+      { name: "num_flushes", data: [9, 9_000] },
+    ],
+  };
+  it("the whole-server console always ends its log with its counters", () => {
+    const vars = { image_served_original_bytes: 1 };
+    expect(liveTailVars(view as never, vars, true)).toBe(vars);
+  });
+  it("a per-host console does where its counters are not below the log's newest values, or started after it", () => {
+    const on = { image_served_original_bytes: 600, num_flushes: 1, process_start_ms: 10 };
+    expect(liveTailVars(view as never, on, false)).toBe(on);
+    expect(liveTailVars(view as never, { image_served_original_bytes: 400, process_start_ms: 10 }, false)).toBeNull();
+    const restarted = { image_served_original_bytes: 4, process_start_ms: 2_500 };
+    expect(liveTailVars(view as never, restarted, false)).toBe(restarted);
+    expect(liveTailVars(null, on, false)).toBeNull();
+    expect(liveTailVars(view as never, null, false)).toBeNull();
   });
 });

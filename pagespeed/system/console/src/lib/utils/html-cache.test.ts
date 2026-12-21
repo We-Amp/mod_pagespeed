@@ -6,6 +6,9 @@ import { describe, expect, it } from "vitest";
 import { ApiError } from "$lib/api/client";
 import { STAT_DESCRIPTIONS, statDescriptionSource } from "../data/stat-descriptions";
 import {
+  graceText,
+  markdownRateText,
+  requirementShown,
   isRearmRefusal,
   HTML_CACHE_WARNINGS,
   HTML_CACHE_TEXT,
@@ -137,6 +140,8 @@ describe("htmlCacheView", () => {
 
   it("marks the HTML cache experimental and says report-only is quiet without a capable library", () => {
     expect(HTML_CACHE_TEXT.heading).toContain("experimental");
+    expect(HTML_CACHE_TEXT.unavailableSince(1)).toBe("1 request could not use serving since the web server started");
+    expect(HTML_CACHE_TEXT.unavailableSince(1204)).toBe("1,204 requests could not use serving since the web server started");
     expect(HTML_CACHE_TEXT.waitingReportOnly).toContain("C API 1.14");
     // The panel cannot tell which server it runs in: Envoy, which never reports, is named.
     expect(HTML_CACHE_TEXT.waitingReportOnly).toContain("on Envoy, which has no HTML cache, it does nothing");
@@ -764,23 +769,23 @@ describe("isRearmRefusal", () => {
 describe("the HTML cache page's own lines", () => {
   it("leads by mode: serving with the served count, report only, off; the waiting states say it themselves", () => {
     const v = { modeInferred: false };
-    expect(htmlCacheLead({ ...v, state: "reporting", mode: "serve-cached-html", servedHtml: 23_903 })).toBe(
+    expect(htmlCacheLead({ ...v, state: "reporting", mode: "serve-cached-html", pagesServed: 23_903 })).toBe(
       "Serving stored pages. 23,903 pages served from the cache since the web server started.",
     );
-    expect(htmlCacheLead({ ...v, state: "reporting", mode: "report-only", servedHtml: 0 })).toBe(
+    expect(htmlCacheLead({ ...v, state: "reporting", mode: "report-only", pagesServed: 0 })).toBe(
       "Report only. Nothing is stored or served; this page shows what would be.",
     );
-    expect(htmlCacheLead({ ...v, state: "off", mode: "off", servedHtml: 0 })).toBe("Off.");
-    expect(htmlCacheLead({ ...v, state: "waiting", mode: "serve-cached-html", servedHtml: 0 })).toBeNull();
-    expect(htmlCacheLead({ ...v, state: "unavailable", mode: "serve-cached-html", servedHtml: 0 })).toBeNull();
+    expect(htmlCacheLead({ ...v, state: "off", mode: "off", pagesServed: 0 })).toBe("Off.");
+    expect(htmlCacheLead({ ...v, state: "waiting", mode: "serve-cached-html", pagesServed: 0 })).toBeNull();
+    expect(htmlCacheLead({ ...v, state: "unavailable", mode: "serve-cached-html", pagesServed: 0 })).toBeNull();
     // A mode read from the counters says so.
-    expect(htmlCacheLead({ state: "reporting", mode: "serve-cached-html", servedHtml: 3, modeInferred: true })).toBe(
+    expect(htmlCacheLead({ state: "reporting", mode: "serve-cached-html", pagesServed: 3, modeInferred: true })).toBe(
       "Serving stored pages. 3 pages served from the cache since the web server started. Mode: serve-cached-html (inferred from the counters).",
     );
   });
 
   it("never leads with serving while serving is stopped: breaker, below 1.15, blocked, a blocking gap", () => {
-    const v = { state: "reporting" as const, mode: "serve-cached-html" as const, servedHtml: 30, modeInferred: false, servingBlocked: false, variantsOnlyNow: false };
+    const v = { state: "reporting" as const, mode: "serve-cached-html" as const, pagesServed: 30, modeInferred: false, servingBlocked: false, variantsOnlyNow: false };
     const lead = (stop: ReturnType<typeof htmlCacheStop>) => htmlCacheLead(v, stop);
     const content = { state: "content" as const, unreadable: false };
     expect(htmlCacheStop(v, null, 0)).toBeNull();
@@ -793,14 +798,14 @@ describe("the HTML cache page's own lines", () => {
     expect(htmlCacheStop({ ...v, servingBlocked: true }, null, 0)).toBe("blocked");
     expect(lead("blocked")).toMatch(/^Not serving: serving is not active now\./);
     expect(htmlCacheStop(v, null, 2)).toBe("gap");
-    expect(htmlCacheLead({ ...v, servedHtml: 0 }, "gap")).toBe("Not serving: a requirement below is not met.");
+    expect(htmlCacheLead({ ...v, pagesServed: 0 }, "gap")).toBe("Not serving: a requirement below is not met.");
     // Report only does not serve: nothing to stop.
     expect(htmlCacheStop({ ...v, mode: "report-only" }, content, 1)).toBeNull();
     for (const stop of ["breaker", "gap", "blocked", "below-1.15"] as const) expect(lead(stop)).not.toContain("Serving stored pages");
   });
 
   it("decides by the breaker's state: a hit-path trip stops stored pages only, and nothing in serve-variants", () => {
-    const v = { state: "reporting" as const, mode: "serve-cached-html" as const, servedHtml: 30, modeInferred: false, servingBlocked: false, variantsOnlyNow: false };
+    const v = { state: "reporting" as const, mode: "serve-cached-html" as const, pagesServed: 30, modeInferred: false, servingBlocked: false, variantsOnlyNow: false };
     const hitPath = { state: "hit-path" as const, unreadable: false };
     expect(htmlCacheStop(v, hitPath, 0)).toBe("breaker-hit-path");
     expect(htmlCacheLead(v, htmlCacheStop(v, hitPath, 0))).toBe(
@@ -878,3 +883,45 @@ describe("the HTML cache page's own lines", () => {
     for (const r of rows) expect(r.meaning.length).toBeGreaterThan(0);
   });
 });
+
+describe("requirementShown", () => {
+  const v = (mode: "serve-cached-html" | "report-only", pagesServed: number, state: "reporting" | "waiting" = "reporting") => ({ mode, pagesServed, state });
+  it("names what serving needs only while it is not shown to be met", () => {
+    expect(requirementShown(v("serve-cached-html", 30), null)).toBe(false);
+    expect(requirementShown(v("serve-cached-html", 0), null)).toBe(true);
+    expect(requirementShown(v("serve-cached-html", 30), "below-1.15")).toBe(true);
+    expect(requirementShown(v("serve-cached-html", 30, "waiting"), null)).toBe(true);
+    expect(requirementShown(v("report-only", 0), null)).toBe(false);
+  });
+});
+
+describe("markdownRateText", () => {
+  const zero = { hit: 0, missNoCopy: 0, missNoPage: 0, missStalePage: 0, excluded: 0, unmapped: 0 };
+  it("says nothing before any unconditional Markdown request", () => {
+    expect(markdownRateText(zero)).toBeNull();
+  });
+  it("rates hits over the requests the cache could answer; ruled-out requests stand apart", () => {
+    expect(markdownRateText({ ...zero, hit: 3, missNoPage: 1, excluded: 2 })).toBe(
+      "3 of 4 (75%); missed: no stored page 1; 2 more ruled out by the request or the configuration, not counted in the rate. Requests without If-None-Match or If-Modified-Since only, since the web server started.",
+    );
+  });
+  it("never rounds a hit to 0% or a miss to 100%", () => {
+    expect(markdownRateText({ ...zero, hit: 1, missNoCopy: 400 })).toContain("1 of 401 (under 1%)");
+    expect(markdownRateText({ ...zero, hit: 400, missStalePage: 1 })).toContain("400 of 401 (over 99%)");
+  });
+  it("only ruled-out or unmapped requests: no rate", () => {
+    expect(markdownRateText({ ...zero, excluded: 5, unmapped: 1 })).toBe(
+      "5 ruled out by the request or the configuration, not counted in the rate; 1 with a reason this module has no bucket for. Requests without If-None-Match or If-Modified-Since only, since the web server started.",
+    );
+  });
+});
+
+describe("graceText", () => {
+  it("says the grace window's serves and refreshes, singular and plural", () => {
+    expect(graceText({ servedStaleGraceHtml: 0, servedStaleGraceMarkdown: 0, graceRefresh: 0 })).toBeNull();
+    expect(graceText({ servedStaleGraceHtml: 1, servedStaleGraceMarkdown: 2, graceRefresh: 1 })).toBe(
+      "1 page and 2 Markdown copies; 1 refresh sent to the origin to store them again.",
+    );
+  });
+});
+

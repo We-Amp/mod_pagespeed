@@ -30,16 +30,16 @@
 
 import type { DaemonHealthResponse, DaemonStatsResponse } from "$lib/api/types";
 import { DOCS } from "$lib/data/product-facts-console";
-import { UNUSABLE_RESOURCES } from "$lib/data/terms";
+import { capitalize, FAILED_FETCHES, UNUSABLE_RESOURCES } from "$lib/data/terms";
 import { checkLabel, OPTIMIZER_NOT_ANSWERING, OPTIMIZER_NOT_ANSWERING_FIX } from "$lib/utils/daemon";
 import { memoryAckStore, type AckStore } from "$lib/utils/finding-acks";
 import type { Dialect } from "$lib/utils/dialect";
-import { formatClock } from "$lib/utils/format";
+import { formatClock, formatShare } from "$lib/utils/format";
 import { coveredWindowText, EMPTY_MESSAGE_TEXT, type MessageDigest, type MessageGroup } from "$lib/utils/message-groups";
 import { WARMUP_MS } from "$lib/utils/since";
 import { isDirtyBuild } from "$lib/utils/versions";
 import type { HtmlCacheBreakerView } from "$lib/utils/html-cache";
-import { DUE_TO_LOAD, pastWarmup } from "$lib/utils/not-optimized";
+import { DUE_TO_LOAD, LOAD_MIN_COUNT, loadSkips, pastWarmup } from "$lib/utils/not-optimized";
 
 /** What the daemon proxy said about the optimizer in one sample. */
 export type DaemonAvailability =
@@ -80,6 +80,12 @@ export interface AlertSnapshot {
   publicByConfig?: boolean;
   /** daemon_html_serve_unavailable when this console was opened; null when not known. */
   serveUnavailableAtOpen?: number | null;
+  /**
+   * The host a per-host console shows; null or absent on the whole-server
+   * console. The module log covers every host, so a per-host console says
+   * its warning count is the whole server's.
+   */
+  scopeHost?: string | null;
 }
 
 /**
@@ -133,6 +139,13 @@ export interface AlertRule {
    * the overview's first word is "Needs attention" instead of "Working".
    */
   degraded?: boolean;
+  /**
+   * A state that is shown only once it has held at every sample for this
+   * long (a passing burst is no finding); undefined shows it at once. Only
+   * samples that confirm it count, and none may be further apart than
+   * SUSTAIN_GAP_SAMPLES of the slower cadence's intervals (plus SUSTAIN_GAP_SLACK_MS).
+   */
+  sustainMs?: number;
   /** At most three lines of log text behind the written message (render as text; the page keeps them folded). */
   details?: (cur: AlertSnapshot, prev: AlertSnapshot | null) => string[];
   /** A count the overview's summary line states (recent-warnings only). */
@@ -174,8 +187,30 @@ export interface ActiveAlert {
 /** How long a rate finding stays up after the last time it fired. */
 export const RATE_ALERT_HOLD_MS = 60_000;
 
+/** How long all optimizer threads must stay busy before that is a finding. */
+export const THREADS_BUSY_SUSTAIN_MS = 3 * 60_000;
+
 /** The hold off the Overview, where samples are 30 s apart instead of 5 s. */
 export const RATE_ALERT_HOLD_SLOW_MS = 90_000;
+
+/** The Overview's sample interval (the shell's off the Overview is FINDINGS_INTERVAL_MS). */
+export const OVERVIEW_SAMPLE_MS = 5_000;
+
+/** The shell's sample interval off the Overview (utils/findings.ts samples at it). */
+export const SHELL_SAMPLE_MS = 30_000;
+
+/**
+ * A state with `sustainMs` holds only over confirmed samples no further
+ * apart than this many sample intervals, plus SUSTAIN_GAP_SLACK_MS for the
+ * reads' own time: a gap (a hidden tab, samples without the figures) starts
+ * the hold over. The interval is the slower cadence's (SHELL_SAMPLE_MS)
+ * whatever the page: the shell's and the Overview's samples feed one
+ * tracker, so opening the Overview (its first sample up to 30 s after the
+ * shell's last) or an Overview read that takes long never drops a state
+ * that is shown.
+ */
+export const SUSTAIN_GAP_SAMPLES = 2;
+export const SUSTAIN_GAP_SLACK_MS = 5_000;
 
 /** How far back the statistics log seeds a rise of `image-work-dropped`. */
 export const SEED_WINDOW_MS = 60 * 60_000;
@@ -290,6 +325,47 @@ function rose(cur: AlertSnapshot, prev: AlertSnapshot | null, pick: Source, path
   return d === undefined ? undefined : d > 0;
 }
 
+/** A share of failed resource fetches is a finding from this many failures ... */
+export const FETCH_FAIL_MIN_COUNT = 10;
+/** ... and this share of all fetches (a few failures in a long run are normal). */
+export const FETCH_FAIL_MIN_SHARE = 0.2;
+
+/**
+ * The module's resource fetches with no usable outcome, of all it finished
+ * (curl_fetch_ultimate_failure of it plus curl_fetch_ultimate_success);
+ * undefined without both counters, while the web server warms up, or before
+ * there are enough fetches to judge. `noAnswer` is the part that got no
+ * answer at all (curl_fetch_failure_count: a fetch that could not start, a
+ * failed connection, a timeout), which the module logs with its URL; the rest
+ * was answered with an error status, which it does not log. `noAnswer` is
+ * undefined without that counter.
+ */
+function fetchFailureShare(s: AlertSnapshot): { failed: number; total: number; noAnswer?: number } | undefined {
+  if (!pastWarmup(s.module, s.at)) return undefined;
+  const failed = num(s.module, "curl_fetch_ultimate_failure");
+  const ok = num(s.module, "curl_fetch_ultimate_success");
+  if (failed === undefined || ok === undefined) return undefined;
+  const transport = num(s.module, "curl_fetch_failure_count");
+  return { failed, total: failed + ok, noAnswer: transport === undefined ? undefined : Math.min(transport, failed) };
+}
+
+const FETCH_FAIL_REPEAT = "A file that keeps failing is counted each time it is tried.";
+const FETCH_FAIL_CAUSES = "Pages that link to files that are gone, or an origin this web server cannot reach, are the usual causes.";
+
+/**
+ * The fetch-failure finding's fix with the split known: which of the
+ * failures Logs names, and what to check for the rest. Undefined without the
+ * split (the rule's own fix then says it in general).
+ */
+function fetchFailureFix(s: AlertSnapshot): string | undefined {
+  const share = fetchFailureShare(s);
+  if (share?.noAnswer === undefined) return undefined;
+  const logsPart = "Logs names the URLs that could not connect or timed out: let the web server reach the origin.";
+  const statusPart = "An error status is not logged: check the pages' links to files that are gone.";
+  if (share.noAnswer === 0) return statusPart;
+  return share.noAnswer >= share.failed ? logsPart : `${logsPart} ${statusPart}`;
+}
+
 /** Active/max connections from the stats block, else from health. */
 function connections(s: AlertSnapshot): { active: number; max: number } | undefined {
   for (const source of [s.daemonStats, s.health]) {
@@ -376,7 +452,10 @@ function allRecentWarnings(s: AlertSnapshot): MessageGroup[] | undefined {
 
 /**
  * Warning-or-worse groups seen within the window that no other finding
- * reports, most frequent first: one cause is one finding.
+ * reports, most frequent first: one cause is one finding. Every kind is
+ * counted on every console: the module log covers the whole server, and the
+ * module groups a message with its URLs replaced by "URL", so a kind cannot
+ * be put down to one host from its text.
  */
 function recentWarnings(s: AlertSnapshot): MessageGroup[] | undefined {
   return allRecentWarnings(s)
@@ -391,9 +470,16 @@ function recentNoun(groups: readonly MessageGroup[]): CountNoun {
     : { one: "warning", many: "warnings" };
 }
 
-/** The window the recent-warning count covers: 15 minutes, or less when the retained log is younger. */
+/**
+ * The window the recent-warning count covers (15 minutes, or less when the
+ * retained log is younger) and, on a per-host console, whose log it is, in
+ * one phrase: "in the server's log in the last 15 min", "in the whole
+ * server's log kept since 09:30".
+ */
 function recentWindow(s: AlertSnapshot, longUnit = false): string {
-  return coveredWindowText(s.messages?.firstMs ?? null, s.at ?? Date.now(), VOLUME_WINDOW_MS, undefined, longUnit);
+  const log = !s.scopeHost ? "the log" : longUnit ? "the whole server's log" : "the server's log";
+  const w = coveredWindowText(s.messages?.firstMs ?? null, s.at ?? Date.now(), VOLUME_WINDOW_MS, undefined, longUnit, log);
+  return !s.scopeHost || w.includes(log) ? w : `in ${log} ${w}`;
 }
 
 const OPTIMIZABLE_FALLTHROUGH = [
@@ -544,11 +630,11 @@ export const ALERT_RULES: readonly AlertRule[] = [
     details: (cur) => (loggedGroups(cur, isGenerationRefusal) ?? []).slice(0, 1).map((g) => capText(g.template, 400)),
     // The path fix fits the counters; a logged refusal names the packages, and so does its fix.
     fix: "Point the web server's DaemonVolumePath at the optimizer's cache directory (--cache-dir) followed by /cache.",
-    // The packaged default. Apache and nginx only: this cause is found while the
-    // optimizer answers through the module, which the IIS module does not offer.
+    // The packaged default of each install: the IIS line is the one its install guide gives.
     snippets: {
       apache: "ModPagespeedDaemonVolumePath /var/cache/pagespeed-optimizer/v3/cache",
       nginx: "pagespeed DaemonVolumePath /var/cache/pagespeed-optimizer/v3/cache;",
+      iis: 'pagespeed DaemonVolumePath "C:\\ProgramData\\We-Amp\\PageSpeed\\optimizer\\cache"',
     },
     fixFor: (cur) =>
       (loggedGroups(cur, isGenerationRefusal) ?? []).length > 0
@@ -682,6 +768,33 @@ export const ALERT_RULES: readonly AlertRule[] = [
     fix: "Check that the web server itself can reach the origin for these URLs, and that they are sent with caching headers that allow storing them; Logs lists them.",
   },
   {
+    id: "fetch-failure-share",
+    label: "Many resource fetches fail",
+    severity: "warning",
+    kind: "state",
+    link: "#/logs?source=module&level=warning",
+    check: (cur) => {
+      const share = fetchFailureShare(cur);
+      if (share === undefined) return undefined;
+      return share.failed >= FETCH_FAIL_MIN_COUNT && share.failed / share.total >= FETCH_FAIL_MIN_SHARE;
+    },
+    message: (cur) => {
+      const { failed, total, noAnswer } = fetchFailureShare(cur) ?? { failed: 0, total: 0 };
+      const head =
+        `${capitalize(FAILED_FETCHES)} since the web server started: ${fmt(failed)} of ${fmt(total)} ` +
+        `(${formatShare((failed / Math.max(1, total)) * 100)})`;
+      const split =
+        noAnswer === undefined
+          ? ". Each is a failed connection, a timeout, or an error status such as 404"
+          : `. ${fmt(noAnswer)} could not connect or timed out, ${fmt(failed - noAnswer)} ${
+              failed - noAnswer === 1 ? "was" : "were"
+            } answered with an error status such as 404`;
+      return `${head}${split}. Those resources are served as they are. ${FETCH_FAIL_REPEAT}`;
+    },
+    fix: `Logs names the URLs that could not be fetched at all; an answer with an error status is not logged. ${FETCH_FAIL_CAUSES}`,
+    fixFor: fetchFailureFix,
+  },
+  {
     id: "browser-stopped",
     label: "Browser analysis stopped",
     severity: "warning",
@@ -701,6 +814,10 @@ export const ALERT_RULES: readonly AlertRule[] = [
     label: "Optimizer threads busy",
     severity: "warning",
     kind: "state",
+    // A burst of image work fills the threads for a moment: that is the
+    // optimizer at work, said as a note on the optimizer's card. Only
+    // threads that stay busy at every sample for a while are a finding.
+    sustainMs: THREADS_BUSY_SUSTAIN_MS,
     check: (cur) => {
       const size = num(cur.daemonStats, "thread_pool.size");
       const inflight = num(cur.daemonStats, "thread_pool.inflight");
@@ -708,8 +825,9 @@ export const ALERT_RULES: readonly AlertRule[] = [
       return size > 0 && inflight >= size;
     },
     message: (cur) =>
-      `All ${fmt(num(cur.daemonStats, "thread_pool.size") ?? 0)} optimizer threads are busy ` +
-      `(${fmt(num(cur.daemonStats, "thread_pool.inflight") ?? 0)} in progress); new work waits until current jobs finish.`,
+      `All ${fmt(num(cur.daemonStats, "thread_pool.size") ?? 0)} optimizer threads were busy at every check for ` +
+      `${THREADS_BUSY_SUSTAIN_MS / 60_000} min or more (${fmt(num(cur.daemonStats, "thread_pool.inflight") ?? 0)} in progress now); ` +
+      "new work waits until current jobs finish.",
     fix: "If this persists, give the optimizer more threads or a machine with more cores.",
   },
   {
@@ -850,7 +968,14 @@ export const ALERT_RULES: readonly AlertRule[] = [
     kind: "rate",
     link: "#/savings",
     // Silent while the web server warms up: a cold start sheds work on purpose.
-    check: (cur, prev) => (pastWarmup(cur.module, cur.at) ? rose(cur, prev, moduleOf, DUE_TO_LOAD) : undefined),
+    // Silent too while the skips are too few, or too small a share, to be
+    // worth a change (loadSkips, the same test Savings applies).
+    check: (cur, prev) => {
+      if (!pastWarmup(cur.module, cur.at)) return undefined;
+      const skips = loadSkips(cur.module);
+      if (skips !== null && !skips.worthChanging) return false;
+      return rose(cur, prev, moduleOf, DUE_TO_LOAD);
+    },
     message: (cur, prev) =>
       `The server was too busy to optimize ${plural(rise(cur, prev, moduleOf, DUE_TO_LOAD) ?? 0, "image", "images")} ` +
       `since the last refresh (${fmt(num(cur.module, DUE_TO_LOAD) ?? 0)} since the web server started); those are served as they are.`,
@@ -927,7 +1052,6 @@ export class AlertTracker {
   private history: CounterSample[] = [];
   private readonly state = new Map<string, RuleState>();
   private readonly earlierById = new Map<string, EarlierFinding>();
-
   constructor(
     private readonly rules: readonly AlertRule[] = ALERT_RULES,
     private readonly holdMs: number = RATE_ALERT_HOLD_MS,
@@ -936,18 +1060,22 @@ export class AlertTracker {
 
   /**
    * Evaluate one sample; returns the findings that are not acknowledged,
-   * ranked. `holdMs` is the hold for this sample's cadence (the Overview's
-   * 5 s samples, or the shell's 30 s ones).
+   * ranked. `holdMs` is the hold for this sample's cadence and `sampleMs`
+   * the cadence itself (the Overview's 5 s samples, or the shell's 30 s
+   * ones).
    */
-  evaluate(cur: AlertSnapshot, nowMs: number, holdMs: number = this.holdMs): ActiveAlert[] {
+  evaluate(cur: AlertSnapshot, nowMs: number, holdMs: number = this.holdMs, sampleMs: number = OVERVIEW_SAMPLE_MS): ActiveAlert[] {
+    const maxGapMs = SUSTAIN_GAP_SAMPLES * Math.max(sampleMs, SHELL_SAMPLE_MS) + SUSTAIN_GAP_SLACK_MS;
     for (const rule of this.rules) {
       const result = rule.check(cur, this.prev, this.history);
       const st = this.state.get(rule.id);
       if (result === true) {
         this.earlierById.delete(rule.id);
         const fixFor = rule.fixFor?.(cur, this.prev, this.history);
+        // A sustained state counts from its first confirmed sample, and starts over after a gap.
+        const continues = st !== undefined && (rule.sustainMs === undefined || nowMs - st.lastFired <= maxGapMs);
         this.state.set(rule.id, {
-          since: st ? st.since : nowMs,
+          since: continues ? st.since : nowMs,
           lastFired: nowMs,
           message: rule.message(cur, this.prev, this.history),
           fix: fixFor ?? rule.fix,
@@ -1021,7 +1149,8 @@ export class AlertTracker {
     for (let i = 1; i < usable.length; i++) {
       const c = usable[i].counters[DUE_TO_LOAD];
       const p = usable[i - 1].counters[DUE_TO_LOAD];
-      if (c !== undefined && p !== undefined && c > p && usable[i].at_ms >= nowMs - SEED_WINDOW_MS) lastRise = usable[i].at_ms;
+      // The log has no rewritten count: the skips' count alone must be worth a change.
+      if (c !== undefined && p !== undefined && c > p && c >= LOAD_MIN_COUNT && usable[i].at_ms >= nowMs - SEED_WINDOW_MS) lastRise = usable[i].at_ms;
     }
     const rule = this.rules.find((r) => r.id === "image-work-dropped");
     if (lastRise !== undefined && rule !== undefined && !this.state.has(rule.id)) {
@@ -1061,6 +1190,8 @@ export class AlertTracker {
     for (const rule of this.rules) {
       const st = this.state.get(rule.id);
       if (st === undefined) continue;
+      // Judged on confirmed samples only: a sample without the figures adds no time.
+      if (rule.sustainMs !== undefined && st.lastFired - st.since < rule.sustainMs) continue;
       out.push({
         id: rule.id,
         label: rule.label,

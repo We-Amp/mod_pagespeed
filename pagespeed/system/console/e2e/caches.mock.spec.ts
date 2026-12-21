@@ -47,9 +47,22 @@ test.describe("Cache", () => {
     await openConsole(page, "pagespeed_admin", "#/caches?view=purge");
     const off = page.getByTestId("purge-disabled-note");
     await expect(off.locator("p").first()).toHaveText("Purging is off. Turn it on with EnableCachePurge on.");
-    await expect(off.getByTestId("snippet-code")).toContainText("EnableCachePurge on");
+    await expect(off.getByTestId("snippet-neutral")).toHaveText("EnableCachePurge on");
     await expect(page.getByText("Purging off", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Purge URL" })).toHaveCount(0);
+  });
+
+  test("with purging off on IIS, the line to paste is the IIS one", async ({ page }) => {
+    await mockAdmin(page, "pagespeed_admin", {
+      ...F.allReplies(),
+      config: F.ok({ ...(F.CONFIG_VHOST.body as object), server_type: "iis" }),
+      cache: F.CACHE_STRUCTURE,
+    });
+    await openConsole(page, "pagespeed_admin", "#/caches?view=purge");
+    const off = page.getByTestId("purge-disabled-note");
+    await expect(off.getByRole("tab", { name: "IIS" })).toHaveAttribute("aria-selected", "true");
+    await expect(off.getByTestId("snippet-code")).toHaveText("pagespeed EnableCachePurge on");
+    await expect(off.getByTestId("snippet-detected")).toHaveText("Reported by the server: IIS");
   });
 
   test("until purging is known to be on or off, Purge draws no form, and the tabs do not move when it is", async ({ page }) => {
@@ -98,17 +111,27 @@ test.describe("Cache", () => {
   test("Storage: layers are described in words; their icons are hidden from screen readers", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), cache: F.CACHE_STRUCTURE });
     await openConsole(page, "pagespeed_admin", "#/caches?view=storage");
+    // The layering is behind its own disclosure, closed at first.
+    await expect(page.getByTestId("cache-structure")).not.toHaveAttribute("open", "");
+    await expect(page.locator(".cache-list")).toBeHidden();
+    await page.getByTestId("cache-structure").locator("summary").click();
     const metadata = page.locator(".cache-card", { has: page.getByRole("heading", { name: "Metadata cache", exact: true }) });
-    await expect(metadata).toContainText("Write-through (L1, then L2)");
+    await expect(metadata).toContainText("Two levels, written to both");
     await expect(metadata).toContainText("Shared memory (64-byte blocks)");
     await expect(metadata).toContainText("Cyclone disk cache (Small tier)");
     await expect(page.locator(".layer-kind").first()).toHaveText(/Memory|Disk|HTTP|Compressed/);
     await expect(page.locator(".layer-icon")).toHaveCount(0);
+    // A cache the module sets up only with memcached or Redis is "not in use", not a gap.
+    const fsmd = page.locator(".cache-card", { has: page.getByRole("heading", { name: "FileSystem metadata cache" }) });
+    await expect(fsmd.locator(".badge")).toHaveText("Not in use");
+    await expect(fsmd).toContainText("Set up only with memcached or Redis, to remember LoadFromFile's file checks. Nothing is missing without it.");
+    await expect(page.getByTestId("cache-structure").locator("summary")).toHaveText("How each cache is layered (4 caches)");
   });
 
   test("Storage: a cohort column is wide enough that its layer labels do not stack four lines deep", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), cache: F.CACHE_STRUCTURE });
     await openConsole(page, "pagespeed_admin", "#/caches?view=storage");
+    await page.getByTestId("cache-structure").locator("summary").click();
     const property = page.locator(".cache-card", { hasText: "Property cache" });
     // Two cohorts each carry this layer; any one of them proves the width.
     const label = property.locator(".layer", { hasText: "Shared memory (64-byte blocks)" }).locator(".layer-label").first();
@@ -124,12 +147,13 @@ test.describe("Cache", () => {
       cache: { status: 200, body: { caches: [{ name: "Odd Cache", summary: "A((" }], purge_enabled: false } },
     });
     await openConsole(page, "pagespeed_admin", "#/caches?view=storage");
+    await page.getByTestId("cache-structure").locator("summary").click();
     await expect(page.getByRole("heading", { name: "Odd Cache" })).toBeVisible();
   });
 
   test("a failed read of the purged URLs is announced with its cause", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), cache: F.CACHE_STRUCTURE_PURGE_ON });
-    await page.route(/\/cache\?new_set=/, (route) =>
+    await page.route(/\/cache\?purge_set/, (route) =>
       route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "boom" }) }),
     );
     await openConsole(page, "pagespeed_admin", "#/caches?view=purge");
@@ -161,7 +185,7 @@ test.describe("Cache: purge", () => {
     });
     const purged: string[] = [];
     let setReads = 0;
-    await page.route(/\/cache\?new_set=/, (route) => {
+    await page.route(/\/cache\?purge_set/, (route) => {
       setReads++;
       return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ purge_set: PURGE_SET }) });
     });
@@ -314,7 +338,7 @@ test.describe("Cache: purge", () => {
 
   test("an empty purge history says so, and a whole-cache purge that never happened says never", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), cache: F.CACHE_STRUCTURE_PURGE_ON });
-    await page.route(/\/cache\?new_set=/, (route) =>
+    await page.route(/\/cache\?purge_set/, (route) =>
       route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ purge_set: "" }) }),
     );
     await openConsole(page, "pagespeed_admin", "#/caches");
@@ -325,10 +349,45 @@ test.describe("Cache: purge", () => {
   });
 });
 
+test.describe("Cache: last purge", () => {
+  const noConsolePurge = (page: Page) =>
+    page.route(/\/cache\?purge_set/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ purge_set: "Global@Thu, 01 Jan 1970 00:00:00 GMT\n" }),
+      }),
+    );
+
+  test("a flush-file purge later than any console purge is shown on Summary as a purge of the entire cache", async ({ page }) => {
+    const flushedAt = Date.UTC(2026, 11, 9, 18, 0, 0);
+    await page.clock.setFixedTime(flushedAt + 11 * 86_400_000);
+    const stats = F.ok({ variables: { cache_flush_timestamp_ms: flushedAt, cache_flush_count: 3 }, timestamp_ms: flushedAt });
+    // The module reads the flush file only while purging is off.
+    await mockAdmin(page, "pagespeed_global_admin", { ...F.allReplies(), config: F.CONFIG_GLOBAL, stats_json: stats, cache: F.CACHE_STRUCTURE });
+    await noConsolePurge(page);
+    await openConsole(page, "pagespeed_global_admin", "#/caches");
+    await expect(page.getByTestId("cache-last-purge")).toHaveText(/^Entire cache last purged:\s+11 d ago \(by the flush file\)\.$/);
+    await expect(page.getByTestId("cache-last-purge").locator("time")).toHaveAttribute("title", "2026-12-09T18:00:00.000Z");
+  });
+
+  test("with the statistics failing, no purge time is not \"never\": the line is left out", async ({ page }) => {
+    await mockAdmin(page, "pagespeed_global_admin", { ...F.allReplies(), config: F.CONFIG_GLOBAL, stats_json: { status: 500, body: { error: "boom" } }, cache: F.CACHE_STRUCTURE_PURGE_ON });
+    await noConsolePurge(page);
+    await openConsole(page, "pagespeed_global_admin", "#/caches");
+    await expect(page.getByTestId("cache-summary")).toBeVisible();
+    await page.getByRole("tab", { name: "Purge" }).click();
+    await expect(page.getByTestId("purged-urls")).toBeVisible();
+    await expect(page.getByText(/last purged/)).toHaveCount(0);
+  });
+});
+
 test.describe("Cache: storage", () => {
   const BACKEND = [
     "",
     "Shared memory metadata cache '/cache/site-a' statistics:",
+    "Total get operations: 913246",
+    "  hits: 837011 (91.65%)",
     "Entries used: 5453 (1.91%)",
     "Blocks used: 39436 (15.06%)",
     "",
@@ -344,8 +403,8 @@ test.describe("Cache: storage", () => {
     ...(F.CACHE_STRUCTURE.body as Record<string, unknown>),
     backend_stats: BACKEND,
     cache_files: [
-      { path: "/var/cache/one", configured_size_bytes: 1e9, reported_size_bytes: 554_000_000, write_buffer_wraps: 26 },
-      { path: "/var/cache/two", configured_size_bytes: 1e9, reported_size_bytes: 449_000_000, write_buffer_wraps: 0 },
+      { path: "/var/cache/one", configured_size_bytes: 1_073_741_824, reported_size_bytes: 524_288_000, write_buffer_wraps: 26 },
+      { path: "/var/cache/two", configured_size_bytes: 1_073_741_824, reported_size_bytes: 471_859_200, write_buffer_wraps: 0 },
     ],
   });
   const STATS = F.ok({
@@ -390,8 +449,17 @@ test.describe("Cache: storage", () => {
       "Shared-memory metadata cachein front of the module's cache file",
     ]);
     await expect(page.getByTestId("cache-wraps")).toHaveText(["Has wrapped", "Not wrapped yet"]);
+    // Three cache files are listed: the note under them counts none of them.
+    await expect(page.getByTestId("storage-sized-note")).toHaveText("Each cache file is sized by its own setting, named under Sized by.");
     await expect(table.locator('tr[data-store="shm"] td').nth(1)).toHaveText("15% of blocks in use");
     await expect(table.locator('tr[data-store="optimizer"] td').nth(3)).toHaveText("");
+    // The optimizer counts its store's objects; a cache file's size stands beside its configured size.
+    await expect(table.locator('tr[data-store="optimizer"] td').nth(2)).toHaveText("1,379 stored objects");
+    await expect(table.locator('tr[data-store="module"]').first().locator("td").nth(1)).toHaveText("500 MB of 1.00 GB configured");
+    // Memory's hits as the module counts them, and those the cache found but could not use.
+    await expect(page.getByTestId("storage-not-usable")).toHaveText(
+      "Found in memory but not usable: 2,000. The raw counters below count these as hits, so their memory share is higher.",
+    );
     await expect(page.getByTestId("storage-wrapped-note")).toHaveText(
       "The write position has wrapped: new entries are written over the oldest ones. That is normal for a busy server.",
     );
@@ -406,6 +474,29 @@ test.describe("Cache: storage", () => {
     await expect(page.getByTestId("storage-lookups-bar")).toBeVisible();
     // One histogram read, of the two lookup-time histograms only.
     expect(histogramReads).toEqual(["?names=shm_cache_hit_latency_us,file_cache_small_hit_latency_us"]);
+  });
+
+  test("at 1024 px the store table fits its card: what a store holds moves under its name", async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 900 });
+    await openStorage(page);
+    const table = page.getByTestId("storage-table");
+    await expect(table.locator("thead th").nth(1)).toBeHidden();
+    expect(await table.evaluate((t) => t.closest(".table-frame")!.scrollWidth <= t.closest(".table-frame")!.clientWidth + 1)).toBe(true);
+    const head = table.locator('tr[data-store="shm"] th');
+    const holds = (await table.locator('tr[data-store="shm"] td').first().textContent())!.trim();
+    expect(holds.length).toBeGreaterThan(10);
+    expect(await head.evaluate((th) => getComputedStyle(th, "::after").content)).toBe(JSON.stringify(holds));
+    // A lookup step stays on one line; the share column is "Share".
+    const lookups = page.getByTestId("storage-lookups-table");
+    await expect(lookups.locator("thead th").nth(3)).toHaveText("Share");
+    const memory = lookups.locator('tr[data-step="memory"] th');
+    const lines = await memory.evaluate((th) => {
+      // The step's words (the swatch before them is drawn on its own box).
+      const r = document.createRange();
+      r.selectNodeContents(th.lastChild!);
+      return new Set([...r.getClientRects()].map((b) => Math.round(b.top))).size;
+    });
+    expect(lines).toBe(1);
   });
 
   for (const width of [390, 320]) {
@@ -449,6 +540,7 @@ test.describe("Cache: storage", () => {
 
   test("the structure list and the raw counters are plain cards: a title, no band; counters as label and value rows", async ({ page }) => {
     await openStorage(page);
+    await page.getByTestId("cache-structure").locator("summary").click();
     const card = page.locator(".cache-card").first();
     await expect(card).toBeVisible();
     // The title sits on the card's own surface, not on a grey band.
@@ -539,13 +631,14 @@ test.describe("Cache: summary", () => {
     await expect(table.locator("thead th")).toHaveText(["Feature", "From the cache", "Out of"]);
     await expect(page.getByTestId("cache-group-head")).toHaveText(["Kept in the optimizer's cache", "Kept in the module's cache (FileCachePath)"]);
     await expect(table.locator("tbody th[scope=row] > a")).toHaveText(["HTML cache (experimental)", "In-place optimization", "Rewritten files and their inputs"]);
-    await expect(page.getByTestId("cache-pages-served")).toHaveText("39%");
-    await expect(table.locator('tr[data-feature="html-cache"]')).toContainText("26,705 of 69,206 HTML pages answered");
+    await expect(page.getByTestId("cache-pages-served")).toHaveText("38%");
+    // Served from the cache is the hit rate's numerator: 8,100 + 18,452 lookups served.
+    await expect(table.locator('tr[data-feature="html-cache"]')).toContainText("26,552 of 69,206 HTML pages answered");
     await expect(page.getByTestId("cache-html-hit-rate")).toHaveText("HTML cache hit rate: 59% of 45,110 pages looked up");
     await expect(page.getByTestId("cache-files-served")).toHaveText("87%");
     await expect(page.getByTestId("cache-files-split")).toHaveText("206 optimized (75%, 'Served optimized' on Overview and Savings), 32 as the stored original");
     await expect(page.getByTestId("cache-files-fresh")).toHaveText("48%");
-    await expect(table.locator('tr[data-feature="rewritten-files"]')).toContainText("67 of 139 lookups; found but expired: 41");
+    await expect(table.locator('tr[data-feature="rewritten-files"]')).toContainText("67 of 139 file lookups in the HTTP cache; found but expired: 41");
     // No sum row, no meter, no time cell, nothing called an eviction.
     await expect(table.locator("tfoot")).toHaveCount(0);
     await expect(page.getByTestId("cache-summary").locator("meter, progress, .bar-fill")).toHaveCount(0);
@@ -589,7 +682,8 @@ test.describe("Cache: summary", () => {
     await page.getByTestId("cache-html-link").click();
     await expect(page).toHaveURL(/#\/html-cache$/);
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("HTML cache (experimental)");
-    await expect(page.getByTestId("nav-cache")).toHaveAttribute("aria-current", "page");
+    // The HTML cache is a sidebar entry of its own: that entry is the current page.
+    await expect(page.getByTestId("nav-html-cache")).toHaveAttribute("aria-current", "page");
   });
 
   test("no optimizer configured: one line stands in for the first group, and the map mutes its lanes", async ({ page }) => {
@@ -623,4 +717,19 @@ test.describe("Cache: summary", () => {
     await kept.locator("summary").click();
     await expect(kept.locator("dt")).toHaveText(["HTML cache pages", "Optimized files", "Rewrite results"]);
   });
+});
+
+test("Summary says what share of optimizations missed their page's deadline, only when some did", async ({ page }) => {
+  const base = F.allReplies().stats_json as { body: { variables: Record<string, number> } };
+  const stats = (missed: number) =>
+    F.ok({ ...base.body, variables: { ...base.body.variables, rewrite_cached_output_hits: 199_000, rewrite_cached_output_missed_deadline: missed } });
+  await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), stats_json: stats(1_000) });
+  await openConsole(page, "pagespeed_admin", "#/caches");
+  await expect(page.getByTestId("cache-missed-deadline")).toHaveText(
+    "Optimizations that missed their page's deadline: 1,000 of 200,000 (0.5%). Those resources were sent as they were on that page, and the result was kept for the next request.",
+  );
+  await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), stats_json: stats(0) });
+  await page.reload();
+  await expect(page.getByTestId("cache-answered-table")).toBeVisible();
+  await expect(page.getByTestId("cache-missed-deadline")).toHaveCount(0);
 });

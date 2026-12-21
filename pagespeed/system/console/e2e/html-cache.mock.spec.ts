@@ -16,12 +16,11 @@ async function ready(page: Page) {
   await expect(page.locator("main .loading")).toHaveCount(0);
 }
 
-test("the page lives under Cache: no sidebar entry of its own, Cache marked current, and a way back", async ({ page }) => {
+test("the page has its own sidebar entry, marked alone, and a way back to Cache", async ({ page }) => {
   await mockAdmin(page, "pagespeed_admin", F.allReplies());
   await openConsole(page, "pagespeed_admin", "#/html-cache");
   await ready(page);
-  await expect(page.getByTestId("nav-html-cache")).toHaveCount(0);
-  await expect(page.getByTestId("nav-cache")).toHaveAttribute("aria-current", "page");
+  await expect(page.getByTestId("nav-html-cache")).toHaveAttribute("aria-current", "page");
   await expect(page.locator('.nav-item[aria-current="page"]')).toHaveCount(1);
   await expect(page).toHaveTitle("HTML cache (experimental) — mod_pagespeed admin console");
   await page.getByTestId("html-cache-back").click();
@@ -95,6 +94,8 @@ test("report only: what would happen, outlined, and the reasons in three lists w
   const notEligible = page.getByTestId("html-cache-list-not-eligible");
   await expect(notEligible.getByRole("row", { name: /Request carries a cookie/ }).locator("td").first()).toHaveText("2,400");
   await expect(notEligible.getByRole("columnheader", { name: "Pages" })).toBeVisible();
+  // The group of reasons that need nothing says so, not a lone "Expected".
+  await expect(page.getByTestId("html-cache-list-not-eligible-expected").locator("caption")).toHaveText("Expected, no change needed");
   await expect(notEligible.getByRole("columnheader", { name: "Lookups" })).toHaveCount(0);
   await expect(notEligible.getByRole("columnheader", { name: "Share" })).toHaveCount(0);
   await expect(page.getByTestId("html-cache-reasons")).not.toContainText("Counted per lookup");
@@ -132,6 +133,9 @@ test("serve-variants: mode, engine counters, the degraded causes as history and 
   await ready(page);
   const panel = page.locator("#html-cache-report");
   await expect(page.getByTestId("html-cache-mode")).toContainText("serve-variants");
+  // Past only: the causes are folded away until asked for.
+  await expect(page.getByTestId("html-cache-degraded-causes")).not.toHaveAttribute("open", /.*/);
+  await page.getByTestId("html-cache-degraded-causes").getByText("Possible causes").click();
   await expect(page.getByTestId("html-cache-degraded-history")).toContainText("optimizer library below 1.15");
   await expect(page.getByTestId("html-cache-degraded-history")).toContainText("the optimizer does not derive Markdown copies of stored pages");
   await expect(page.getByTestId("html-cache-degraded-history")).toContainText("the optimizer runs with agent optimization off");
@@ -143,6 +147,55 @@ test("serve-variants: mode, engine counters, the degraded causes as history and 
   await expect(page.getByTestId("html-cache-all-counters").getByRole("row", { name: /daemon_markdown_served\b/ })).toContainText("6");
   // The stored entry's own fall-throughs are lookups that found nothing to serve.
   await expect(panel.getByTestId("html-cache-list-lookup")).toContainText("policy_mismatch");
+});
+
+test("serve-variants: the Markdown hit rate with its misses by cause, and the grace window's serves", async ({ page }) => {
+  const config = "Version: 14: on\n\nOptions\n  DaemonHtmlCache (dhc)   serve-variants\n";
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    config: F.ok({ config, effective_config: config }),
+    stats_json: F.ok({
+      variables: {
+        daemon_html_evaluated: 400,
+        daemon_html_stored: 120,
+        daemon_markdown_served: 40,
+        daemon_markdown_unconditional_hit: 32,
+        daemon_markdown_unconditional_miss_no_copy: 38,
+        daemon_markdown_unconditional_miss_no_page: 128,
+        daemon_markdown_unconditional_miss_stale_page: 5,
+        daemon_markdown_unconditional_excluded: 9,
+        daemon_html_served_stale_grace_html: 14,
+        daemon_html_served_stale_grace_markdown: 1,
+        daemon_html_grace_refresh: 6,
+      },
+      maxlength: 60,
+      timestamp_ms: 1_790_000_000_000,
+    }),
+  });
+  await openConsole(page, "pagespeed_admin", "#/html-cache");
+  await ready(page);
+  // 32 of 32 + 38 + 128 + 5 = 203; the 9 ruled out are said apart, outside the rate.
+  await expect(page.getByTestId("html-cache-markdown-rate")).toHaveText(
+    "Markdown requests answered from the cache: 32 of 203 (16%); missed: no Markdown copy yet 38, no stored page 128, stored page past its lifetime 5; " +
+      "9 more ruled out by the request or the configuration, not counted in the rate. Requests without If-None-Match or If-Modified-Since only, since the web server started.",
+  );
+  await expect(page.getByTestId("html-cache-grace")).toHaveText(
+    "Answered past their lifetime, in the grace window: 14 pages and 1 Markdown copy; 6 refreshes sent to the origin to store them again.",
+  );
+});
+
+test("without Markdown requests or grace serves, neither line is shown", async ({ page }) => {
+  const config = "Version: 14: on\n\nOptions\n  DaemonHtmlCache (dhc)   serve-variants\n";
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    config: F.ok({ config, effective_config: config }),
+    stats_json: F.ok({ variables: { daemon_html_evaluated: 10, daemon_html_stored: 4 }, maxlength: 60, timestamp_ms: 1_790_000_000_000 }),
+  });
+  await openConsole(page, "pagespeed_admin", "#/html-cache");
+  await ready(page);
+  await expect(page.getByTestId("html-cache-mode")).toContainText("serve-variants");
+  await expect(page.getByTestId("html-cache-markdown-rate")).toHaveCount(0);
+  await expect(page.getByTestId("html-cache-grace")).toHaveCount(0);
 });
 
 test("serve-cached-html: settings, served by class, shadow sample, reasons and the below-1.15 state", async ({ page }) => {
@@ -185,13 +238,16 @@ test("serve-cached-html: settings, served by class, shadow sample, reasons and t
   await openConsole(page, "pagespeed_admin", "#/html-cache");
   await ready(page);
   await expect(page.getByTestId("html-cache-lead")).toHaveText("Serving stored pages. 30 pages served from the cache since the web server started.");
-  await expect(page.getByTestId("html-cache-requirements")).toHaveText("Needs an optimizer with C API 1.15 or later.");
+  // Serving pages shows the requirement is met: not repeated as if it were not.
+  await expect(page.getByTestId("html-cache-requirements")).toHaveCount(0);
   const settings = page.getByTestId("html-cache-settings");
   await expect(settings.getByRole("row", { name: /Served to/ })).toContainText("every request");
   await expect(settings.getByRole("row", { name: /Maximum age/ })).toContainText("10 min");
   await expect(settings.getByRole("row", { name: /Requests with cookies/ })).toContainText("also stored and served for a page the origin marks public or s-maxage");
   await expect(settings.getByRole("row", { name: /Ignore analytics cookies/ })).toContainText("off");
   await expect(settings).toContainText("trk_*");
+  // An older library was counted here, so the settings say what they need.
+  await expect(page.getByTestId("html-cache-settings-library")).toContainText("need optimizer C API 1.15");
   await expect(page.getByTestId("html-cache-removed-after-write")).toHaveText(
     "Write requests that clear a stored copy (if any): 2. A request other than GET, HEAD, OPTIONS or TRACE (for example a POST, PUT or DELETE) that is answered with a status from 200 to 399 removes the stored copy of the page it names, if there is one.",
   );
@@ -205,7 +261,31 @@ test("serve-cached-html: settings, served by class, shadow sample, reasons and t
   // The serve scope is the operator's choice: never the top reason to fix.
   await expect(page.getByTestId("html-cache-top-fix-value")).toHaveText("None");
   await expect(page.getByTestId("html-cache-fresh-changed")).toHaveText(
-    "Changed while still fresh: 5. The origin sent a different body for a page whose stored copy had not expired.",
+    "Stored again with another body inside the origin's own lifetime: 5. The origin sent a different page before the lifetime it declared had run out.",
+  );
+});
+
+test("stored again with another body, as many as the capped lookups: said to be the pages the maximum age expired", async ({ page }) => {
+  const config = ["Version: 15: on", "", "Options", "  DaemonHtmlCache (dhc)   serve-cached-html", "  DaemonHtmlCacheMaxAge (dhcma)   600", ""].join("\n");
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    config: F.ok({ config, effective_config: config }),
+    stats_json: F.ok({
+      variables: {
+        daemon_html_evaluated: 1_300,
+        daemon_html_stored: 1_250,
+        daemon_html_served_html: 30,
+        daemon_html_fallthrough_capped: 1_205,
+        daemon_html_fresh_body_changed: 1_205,
+      },
+      maxlength: 60,
+      timestamp_ms: 1_790_000_000_000,
+    }),
+  });
+  await openConsole(page, "pagespeed_admin", "#/html-cache");
+  await ready(page);
+  await expect(page.getByTestId("html-cache-fresh-changed")).toHaveText(
+    "Stored again with another body inside the origin's own lifetime: 1,205, as many as the pages older than the maximum age, so most likely those: fetched again once the maximum age expired them, the origin sent another body. Without the maximum age the older copy would have been served until the origin's lifetime ran out.",
   );
 });
 
@@ -413,7 +493,7 @@ test("the served classes show beside the lead's total within read drift, with no
   await openConsole(page, "pagespeed_admin", "#/html-cache");
   await ready(page);
   await expect(page.getByTestId("html-cache-served")).toHaveText(
-    "Stored pages served, by class of request: signed AI agents 0; known AI agents (by User-Agent) 24; Markdown preference, no copy sent 0; other requests 6.",
+    "Every stored-page answer, HEAD requests included, by class of request: signed AI agents 0; known AI agents (by User-Agent) 24; Markdown preference, no copy sent 0; other requests 6.",
   );
   total = 60;
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
@@ -478,6 +558,51 @@ function servingStats(extra: Record<string, number> = {}) {
   });
 }
 
+test("in forced colours the who-asked swatches have patterns no outcome part has", async ({ page }) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    config: F.ok({ config: SERVE_CACHED, effective_config: SERVE_CACHED }),
+    stats_json: servingStats({ daemon_html_fallthrough_scope: 3, daemon_html_refused_method: 40 }),
+    histograms: outcomeHistograms(0, 1),
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openConsole(page, "pagespeed_admin", "#/html-cache");
+  await expect(page.getByTestId("html-cache-class-legend")).toBeVisible();
+  const look = (loc: ReturnType<typeof page.locator>) =>
+    loc.evaluateAll((els) => els.map((el) => { const cs = getComputedStyle(el); return `${cs.backgroundColor} ${cs.backgroundImage} ${cs.boxShadow}`; }));
+  const who = await look(page.getByTestId("html-cache-class-table").locator(".split-swatch"));
+  const outcomes = await look(page.getByTestId("html-cache-class-legend").locator(".split-swatch"));
+  expect(who).toHaveLength(2);
+  expect(outcomes).toHaveLength(4);
+  expect(new Set([...who, ...outcomes]).size).toBe(6);
+});
+
+test("a per-host console with verified signers below: 'none seen' is this host's, and counts apart from the card", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    config: F.ok({ config: SERVE_CACHED, effective_config: SERVE_CACHED, scope: "vhost", host: "www.example.test:80" }),
+    stats_json: servingStats({}),
+    histograms: outcomeHistograms(0, 1),
+    web_bot_auth_signers: F.ok({
+      counting: true,
+      exact: false,
+      scope: "server",
+      verified_total: "1-99",
+      signers: [{ signer: "agent-a.example", directory: "agent-a.example", count: "1-99" }],
+      unknown_signer_total: "0",
+    }),
+  });
+  await openConsole(page, "pagespeed_admin", "#/html-cache");
+  await ready(page);
+  await expect(page.getByTestId("signed-agents")).toBeVisible();
+  const none = page.getByTestId("html-cache-signed-none");
+  await expect(none).toContainText("Signatures are not checked on this host, so no agent counts as signed here.");
+  await expect(none).toContainText(
+    "This row counts HTML pages looked up since the web server started; the Signed agents card below counts every verified request on the whole server.",
+  );
+});
+
 test("at a glance: hit rate with its base, answers under 100 ms, stores, and the top reason to fix", async ({ page }) => {
   const mock = await mockAdmin(page, "pagespeed_admin", {
     ...F.allReplies(),
@@ -493,8 +618,8 @@ test("at a glance: hit rate with its base, answers under 100 ms, stores, and the
   const hit = page.getByTestId("html-cache-hit-rate");
   // 280 served of 465 looked up.
   await expect(hit.getByTestId("html-cache-hit-rate-value")).toHaveText("60%");
-  await expect(hit).toContainText("280 of 465 pages looked up");
-  await expect(hit.getByTestId("html-cache-hit-rate-value")).toHaveAttribute("data-base", "pages looked up");
+  await expect(hit).toContainText("280 of 465 timed pages looked up");
+  await expect(hit.getByTestId("html-cache-hit-rate-value")).toHaveAttribute("data-base", "timed pages looked up");
   await expect(page.getByTestId("html-cache-under-100-value")).toHaveText("93%");
   await expect(page.getByTestId("html-cache-stored-value")).toHaveText("250 times");
   await expect(page.getByTestId("html-cache-stored")).toContainText("25% of 1,000 pages checked for storing");
@@ -514,6 +639,24 @@ test("at a glance: hit rate with its base, answers under 100 ms, stores, and the
   );
   // By who asked.
   await expect(page.getByTestId("hit-rate-agents").locator("td").first()).toHaveText("57%");
+  // The per-class bars carry one key: each of their four colours named.
+  await expect(page.getByTestId("html-cache-class-outcome-agents")).toBeVisible();
+  await expect(page.getByTestId("html-cache-class-legend").locator(".legend-item")).toHaveText([
+    "Served from the cache",
+    "Looked up, not served",
+    "Not eligible",
+    "Not looked up",
+  ]);
+  // Its own heading; a key that repeats the bars' names is not read out twice.
+  await expect(page.getByRole("heading", { name: "What happened, by who asked" })).toBeVisible();
+  await expect(page.getByTestId("html-cache-class-legend")).toHaveAttribute("aria-hidden", "true");
+  // The who-asked colours are never an outcome's: no class is shared between the two keys.
+  const classesOf = (loc: ReturnType<typeof page.locator>) =>
+    loc.evaluateAll((els) => els.flatMap((el) => [...el.classList].filter((c) => /^(part|who)-/.test(c))));
+  const who = new Set(await classesOf(page.getByTestId("html-cache-class-table").locator(".split-swatch")));
+  const outcomes = new Set(await classesOf(page.getByTestId("html-cache-class-legend").locator(".split-swatch")));
+  expect([...who].sort()).toEqual(["who-agents", "who-others"]);
+  expect([...who].filter((c) => outcomes.has(c))).toEqual([]);
   await expect(page.getByTestId("hit-rate-others").locator("td").first()).toHaveText("62%");
   await expect(page.getByTestId("hit-rate-agents").locator("th")).toHaveText("Known AI agents (by User-Agent)");
   await expect(page.getByTestId("html-cache-signed-none")).toContainText("Signed AI agents: none seen.");
@@ -565,8 +708,10 @@ test("the histograms are read once a minute, by name, and the time range scopes 
   await expect(page.getByTestId("html-cache-stored-since")).toHaveCount(0);
   await page.getByRole("button", { name: "Last 5 minutes" }).click();
   await expect(page.getByTestId("html-cache-hit-rate-value")).toHaveText("100%");
-  await expect(page.getByTestId("html-cache-hit-rate")).toContainText("20 of 20 pages looked up");
+  await expect(page.getByTestId("html-cache-hit-rate")).toContainText("20 of 20 timed pages looked up");
   await expect(page.getByTestId("html-cache-under-100-value")).toHaveText("Too few pages yet");
+  // How many it needs, and how many it has.
+  await expect(page.getByTestId("html-cache-under-100-base")).toHaveText("Shown from 100 timed pages served from the cache; 20 so far.");
   // Tiles 3 and 4 and the lists come from the statistics, whatever the range, and say so.
   await expect(page.getByTestId("html-cache-stored-value")).toHaveText("250 times");
   await expect(page.getByTestId("html-cache-top-fix-value")).toHaveText("No caching header");
@@ -688,6 +833,8 @@ for (const width of [390, 320]) {
     await openConsole(page, "pagespeed_admin", "#/html-cache");
     await ready(page);
     await expect(page.getByTestId("html-cache-settings")).toBeVisible();
+    // No older library was counted: the settings do not repeat a requirement this server meets.
+    await expect(page.getByTestId("html-cache-settings-library")).toHaveCount(0);
     await page.getByTestId("html-cache-all-counters").getByText("All counters").click();
     await expect(page.getByTestId("html-cache-all-counters").getByRole("row", { name: /daemon_html_latency_since_ms/ })).toBeVisible();
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);

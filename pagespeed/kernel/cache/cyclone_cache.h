@@ -196,6 +196,8 @@ class CycloneCache : public CacheInterface {
     // file by every process that writes it.  The count is kept in the file,
     // so it carries across a server restart that reopens the file.
     int64 write_buffer_wraps = 0;
+    // PrintStats' "Current entries": the entries the cache file holds.
+    int64 current_entries = 0;
   };
 
   // Fills *out and returns true; returns false, leaving *out alone, when the

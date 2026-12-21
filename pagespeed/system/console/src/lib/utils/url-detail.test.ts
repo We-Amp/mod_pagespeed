@@ -164,6 +164,11 @@ describe("sortVariantRows / nextVariantSortState", () => {
 describe("sentinelLabel", () => {
   it("labels the daemon's sentinel names in plain language, never the raw code", () => {
     expect(sentinelLabel("content_hash")).toBe("Content hash record");
+    // The optimizer's compressed agent copies and its markers are named, never "Internal record".
+    expect(sentinelLabel("agent_markdown_br")).toBe("Agent markdown record, Brotli-compressed");
+    expect(sentinelLabel("agent_markdown_gzip")).toBe("Agent markdown record, gzip-compressed");
+    expect(sentinelLabel("agent_markdown_withheld")).toBe("Marked: no agent markdown for this page");
+    expect(sentinelLabel("route_index")).toBe("Index of this URL's rewritten requests");
     expect(sentinelLabel("original_content")).toBe("Original content record");
     expect(sentinelLabel("early_hints")).toBe("Early hints record");
     expect(sentinelLabel("warmup")).toBe("Warmup request record");
@@ -171,6 +176,10 @@ describe("sentinelLabel", () => {
     expect(sentinelLabel("browser_profile")).toBe("Browser profile record");
     expect(sentinelLabel("headers_sidecar")).toBe("Response headers record");
     expect(sentinelLabel("agent_markdown")).toBe("Agent markdown record");
+    // The HTML cache keeps a page as its bytes and its headers record.
+    expect(sentinelLabel("original_content", true)).toBe("Stored page, as this server sent it");
+    expect(sentinelLabel("headers_sidecar", true)).toBe("Stored page's response headers");
+    expect(sentinelLabel("content_hash", true)).toBe("Content hash record");
     expect(sentinelLabel("llms_txt")).toBe("llms.txt record");
     expect(sentinelLabel("llms_txt_meta")).toBe("llms.txt metadata record");
     expect(sentinelLabel("negative_verdict")).toBe("Marked: do not optimize");

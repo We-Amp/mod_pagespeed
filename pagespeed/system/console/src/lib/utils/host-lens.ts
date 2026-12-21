@@ -207,49 +207,28 @@ export function textNamesHost(text: string, host: string): boolean {
   return hostsInText(text).includes(host);
 }
 
-/** Where a host was seen: 0 the optimizer served it, 1 the optimizer indexed it, 2 a log line named it. */
-export type HostRank = 0 | 1 | 2;
-
 /**
- * The hosts the lens offers: at most `cap`. A host from a better source
- * displaces one from a worse source at the cap, so hosts typed into log
- * lines cannot crowd out the hosts the server actually served.
+ * The hosts the lens offers: the hosts the optimizer served, at most `cap`;
+ * past the cap a new host is not added.
  */
 export class HostSet {
-  readonly #ranks = new Map<string, HostRank>();
+  readonly #hosts = new Set<string>();
 
   constructor(readonly cap: number = MAX_LENS_HOSTS) {}
 
   /** Adds hosts (anything outside the grammar is ignored); true when the list changed. */
-  add(hosts: Iterable<unknown>, rank: HostRank): boolean {
+  add(hosts: Iterable<unknown>): boolean {
     let changed = false;
     for (const raw of hosts) {
       const host = normalizeLensHost(raw);
-      if (host === null) continue;
-      const known = this.#ranks.get(host);
-      if (known !== undefined) {
-        if (rank < known) this.#ranks.set(host, rank);
-        continue;
-      }
-      if (this.#ranks.size >= this.cap) {
-        let worst: string | null = null;
-        let worstRank = -1;
-        for (const [h, r] of this.#ranks) {
-          if (r > worstRank) {
-            worst = h;
-            worstRank = r;
-          }
-        }
-        if (worst === null || worstRank <= rank) continue;
-        this.#ranks.delete(worst);
-      }
-      this.#ranks.set(host, rank);
+      if (host === null || this.#hosts.has(host) || this.#hosts.size >= this.cap) continue;
+      this.#hosts.add(host);
       changed = true;
     }
     return changed;
   }
 
   list(): string[] {
-    return [...this.#ranks.keys()].sort();
+    return [...this.#hosts].sort();
   }
 }

@@ -16,7 +16,8 @@
 import { num } from "$lib/alerts";
 import { TERMS, UNUSABLE_RESOURCES } from "$lib/data/terms";
 import type { DaemonStatsResponse } from "$lib/api/types";
-import { toRatesPerSecond, type Sample } from "./graph-series";
+import { latestIndex, toRatesPerSecond, type Sample } from "./graph-series";
+import { MIN_AVERAGE_COVERAGE, valuedCoverage } from "./chart-summary";
 import type { GraphsView } from "./graphs-view";
 import { parseHash } from "./hash-route";
 import { hostRow, hostSavingsView } from "./host-savings";
@@ -24,6 +25,7 @@ import { LIVE_SERIES_CAPACITY, type LiveSeriesView } from "./live-series";
 import { mergeSeries, outsideLiveRuns, sliceSince } from "./merge-series";
 import { DELIVERED_FAMILIES } from "./delivered";
 import { restartTimes } from "./graph-range";
+import { MIN_PAGES_FOR_RATE } from "./cache-answered";
 import { daemonSavedRaw, MODULE_SAVINGS_FAMILIES, optimizedCopyHitRate } from "./savings";
 
 export const CURATED_GROUP = "curated";
@@ -78,6 +80,10 @@ export interface CuratedChart extends CuratedChartSpec {
   noRequests: boolean;
   /** The figure over the whole drawn range (summed deltas, never a mean of the intervals); null when none. */
   average: number | null;
+  /** Seconds the newest plotted interval spans (a live poll is seconds, a logged sample minutes); null when none. */
+  latestSpanS: number | null;
+  /** A share's newest interval: the requests or lookups it counted (the total's rise); null for other graphs or no value. */
+  latestBase: number | null;
   /**
    * Web server restarts in the range, from this graph's own counters and the
    * current process's start (epoch seconds). The interval holding each one is
@@ -85,7 +91,16 @@ export interface CuratedChart extends CuratedChartSpec {
    * graphs: the web server's restarts are not theirs.
    */
   markers: number[];
+  /**
+   * A share's intervals drawn as gaps because, even joined with the hour
+   * before them, they counted fewer than MIN_SHARE_BASE requests or lookups
+   * (pooledPercent); 0 for other graphs.
+   */
+  thinIntervals: number;
 }
+
+/** A share over fewer requests or lookups than this in an interval is not shown or drawn: it swings between 0 and 100%. */
+export const MIN_SHARE_BASE = MIN_PAGES_FOR_RATE;
 
 /** True when the newest interval had no requests: both samples read, the total unchanged. A reset or a missing sample is not that. */
 export function lastIntervalIdle(served: readonly Sample[], total: readonly Sample[]): boolean {
@@ -103,6 +118,23 @@ export interface CuratedHistory {
 }
 
 const CLASS_FALLTHROUGHS = ["ipro_daemon_fallthrough_css", "ipro_daemon_fallthrough_js", "ipro_daemon_fallthrough_image"] as const;
+
+/**
+ * The per-type serves the live "served optimized" share reads (inPlaceCounts):
+ * optimized copies and stored originals of CSS, JavaScript and images. A log
+ * sample that carries them all is counted exactly as the live figure is.
+ */
+const CLASS_SERVES = [
+  "ipro_daemon_served_css",
+  "ipro_daemon_served_js",
+  "ipro_daemon_served_image",
+  "ipro_daemon_served_original_css",
+  "ipro_daemon_served_original_js",
+  "ipro_daemon_served_original_image",
+] as const;
+
+/** Every counter inPlaceCounts reads, for one logged sample. */
+const IN_PLACE_COUNTERS = ["ipro_daemon_served", "ipro_daemon_served_original", "ipro_daemon_fallthrough", ...CLASS_FALLTHROUGHS, ...CLASS_SERVES];
 
 /** The module's delivered sizes: CSS, JavaScript and images this server optimized itself. */
 const MODULE_DELIVERED = DELIVERED_FAMILIES.find((f) => f.key === "module")?.types ?? [];
@@ -127,6 +159,7 @@ export const CURATED_LOG_VARIABLES: readonly string[] = [
   "ipro_daemon_served_original",
   "ipro_daemon_fallthrough",
   ...CLASS_FALLTHROUGHS,
+  ...CLASS_SERVES,
   "num_resource_fetch_failures",
   ...MODULE_DELIVERED.flatMap((t) => [t.original, t.optimized]),
   ...CACHE_PAIRS.flatMap((p) => [p.hits, p.misses]),
@@ -281,6 +314,49 @@ export function ratioOfSummedDeltas(
   return bottom > 0 ? top / bottom : null;
 }
 
+/** How far back a share's point may join earlier intervals to reach MIN_SHARE_BASE (seconds). */
+export const SHARE_POOL_MAX_S = 3600;
+
+/**
+ * A share per interval, in percent, over at least `minBase` requests or
+ * lookups: an interval that counted fewer is joined with the intervals
+ * before it (never across a reset, a missing sample or a `skip` interval,
+ * and reaching back at most `maxSpanS`) until together they do. A point that
+ * cannot reach `minBase` is a gap: a share of a handful swings between 0
+ * and 100%. An interval with no requests at all is a gap too.
+ */
+export function pooledPercent(
+  timestamps: readonly number[],
+  served: readonly Sample[],
+  total: readonly Sample[],
+  minBase: number,
+  skip: ReadonlySet<number> = new Set(),
+  maxSpanS = SHARE_POOL_MAX_S,
+): Sample[] {
+  const n = Math.min(timestamps.length, served.length, total.length);
+  const out: Sample[] = new Array(n).fill(null);
+  const delta = (i: number): [number, number] | null => {
+    const [s0, s1, t0, t1] = [served[i - 1], served[i], total[i - 1], total[i]];
+    if (s0 === null || s1 === null || t0 === null || t1 === null || skip.has(i)) return null;
+    const ds = s1 - s0;
+    const dt = t1 - t0;
+    return ds < 0 || dt < 0 ? null : [ds, dt];
+  };
+  for (let i = 1; i < n; i++) {
+    const own = delta(i);
+    if (own === null || own[1] === 0) continue;
+    let [hit, base] = own;
+    for (let j = i - 1; base < minBase && j >= 1 && timestamps[i] - timestamps[j - 1] <= maxSpanS; j--) {
+      const d = delta(j);
+      if (d === null) break;
+      hit += d[0];
+      base += d[1];
+    }
+    if (base >= minBase) out[i] = Math.min(100, Math.max(0, (hit / base) * 100));
+  }
+  return out;
+}
+
 /** The byte rate saved per interval: originals' rise minus sent bytes' rise, per second; a reset in either is a gap. */
 export function savedRatePerSecond(timestamps: readonly number[], original: readonly Sample[], sent: readonly Sample[]): Sample[] {
   const n = Math.min(timestamps.length, original.length, sent.length);
@@ -334,9 +410,11 @@ export function curatedCharts(
     // started. The interval holding it is no value, here and in the average.
     const markers = spec.source === "module" ? restartTimes(ts, sources, processStartSec) : [];
     const skip = restartIntervals(ts, markers);
+    // A point is drawn only over at least MIN_SHARE_BASE requests or lookups
+    // (pooledPercent); the average sums every interval.
     const share = (hit: readonly Sample[], total: readonly Sample[]) => {
       const r = ratioOfSummedDeltas(hit, total, null, skip);
-      return { series: intervalPercent(hit, total), average: r === null ? null : Math.min(100, Math.max(0, r * 100)) };
+      return { series: pooledPercent(ts, hit, total, MIN_SHARE_BASE, skip), average: r === null ? null : Math.min(100, Math.max(0, r * 100)) };
     };
     const rate = (series: readonly Sample[]) => ({ series: toRatesPerSecond(ts, series), average: ratioOfSummedDeltas(series, ts, null, skip) });
     let plotted: { series: Sample[]; average: number | null };
@@ -354,6 +432,24 @@ export function curatedCharts(
         plotted = spec.unit === "percent" ? share(sources[0], sources[1]) : rate(sources[0]);
     }
     const series = plotted.series.map((v, i) => (skip.has(i) ? null : v));
+    // A rate's "latest" is its newest value; a share's is its final interval,
+    // value or not (the page shows "no requests" for an idle one), so its span
+    // and its base are the final interval's too, when both its counters were
+    // read at both ends.
+    const final = ts.length - 1;
+    const finalRead = final > 0 && sources.every((src) => src[final] != null && src[final - 1] != null);
+    const newest = spec.unit === "percent" ? (finalRead ? final : -1) : latestIndex(series);
+    const latestSpanS = newest > 0 ? ts[newest] - ts[newest - 1] : null;
+    const total = sources[1];
+    const latestBase =
+      spec.unit === "percent" && newest > 0 && total[newest] !== null && total[newest - 1] !== null
+        ? (total[newest] as number) - (total[newest - 1] as number)
+        : null;
+    let thinIntervals = 0;
+    if (spec.unit === "percent") {
+      const whole = intervalPercent(sources[0], sources[1]);
+      for (let i = 0; i < series.length; i++) if (!skip.has(i) && series[i] === null && whole[i] !== null) thinIntervals++;
+    }
     let samples = 0;
     for (let i = 0; i < ts.length; i++) if (sources.every((s) => s[i] !== null && s[i] !== undefined && Number.isFinite(s[i]))) samples++;
     return {
@@ -363,8 +459,12 @@ export function curatedCharts(
       hasData: series.some((x) => x !== null && Number.isFinite(x)),
       samples,
       noRequests: spec.unit === "percent" && lastIntervalIdle(sources[0], sources[1]),
-      average: plotted.average,
+      // A rate over a small part of the range is not the range's average (a few live seconds on a long chart).
+      average: spec.unit !== "percent" && valuedCoverage(ts, series) < MIN_AVERAGE_COVERAGE ? null : plotted.average,
+      latestSpanS,
+      latestBase,
       markers,
+      thinIntervals,
     };
   });
 }
@@ -407,8 +507,22 @@ export function curatedFromLog(view: GraphsView | null): CuratedHistory {
       series[p.total][i] = sum([p.hits, p.misses], i);
     }
     const classes = sum(CLASS_FALLTHROUGHS, i);
-    series.hit_served[i] = served;
-    series.hit_total[i] = served === null ? null : withOriginals(classes !== null ? served + classes : all);
+    if (served === null || (classes === null && all === null)) {
+      series.hit_served[i] = served;
+      series.hit_total[i] = null;
+    } else {
+      // The live figure's own arithmetic (optimizedCopyHitRate), on the
+      // counters this sample carries: the per-type serves where the log has
+      // them all, else every serve, as the live figure does on such a module.
+      const sample: Record<string, number> = {};
+      for (const name of IN_PLACE_COUNTERS) {
+        const x = at(name, i);
+        if (x !== null) sample[name] = x;
+      }
+      const hit = optimizedCopyHitRate(sample);
+      series.hit_served[i] = hit.served;
+      series.hit_total[i] = hit.total;
+    }
     series.fetch_failures[i] = at("num_resource_fetch_failures", i);
   }
   return { timestamps, series };

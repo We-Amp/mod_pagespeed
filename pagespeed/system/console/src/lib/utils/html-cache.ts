@@ -3,8 +3,9 @@
 
 import { ApiError } from "$lib/api/client";
 import { describeStat } from "$lib/data/stat-descriptions";
-import { formatCount, formatDuration } from "./format";
+import { formatCount, formatDuration, formatShare } from "./format";
 import { formatLocalMinute } from "./html-cache-latency";
+import { htmlPagesServed } from "./cache-answered";
 
 /**
  * The HTML cache panel (DaemonHtmlCache report-only, serve-variants and
@@ -35,7 +36,8 @@ export const HTML_CACHE_TEXT = {
     "Serve variants: where this server, the optimizer library (C API 1.15 or newer) and the optimizer support it and AgentOptimize is on, pages the policy allows are stored and requests that prefer Markdown are answered from the stored copy. Whether that is happening shows in the counters below and in the list of reasons serving may be off; otherwise the numbers are the report.",
   inferred: "(inferred from the counters)",
   decisionLog: "Per-request decisions are in the decision log under LogDir/daemon-html on the server.",
-  unavailableSince: "requests could not use serving since the web server started",
+  unavailableSince: (n: number) =>
+    `${n.toLocaleString("en-US")} ${n === 1 ? "request" : "requests"} could not use serving since the web server started`,
   mode: "Mode",
   introCached:
     "Serve cached HTML: where this server, the optimizer library (C API 1.15 or newer) and the optimizer support it and AgentOptimize is on, a stored page the origin marked fresh is answered to the requests the scope admits, after the page's own rewriting, and Markdown preferences are answered as in serve-variants. Whether that is happening shows in the counters below.",
@@ -60,10 +62,13 @@ export const HTML_CACHE_TEXT = {
   markdownBr: "brotli",
   markdownGzip: "gzip",
   markdownIdentity: "uncompressed",
+  markdownRateLine: "Markdown requests answered from the cache",
+  graceLine: "Answered past their lifetime, in the grace window",
   degraded: "Serving is not active",
   degradedIntro:
     "The module is not serving, so it runs as report-only. Usually one of these holds; the server log names which one:",
-  degradedHistory: "Serving was not active at some point since the web server started. If you have since fixed the cause, this count stops growing. Possible causes:",
+  degradedHistory: "Serving was not active at some point since the web server started. If you have since fixed the cause, this count stops growing.",
+  degradedCausesSummary: "Possible causes",
   degradedCauses: [
     "optimizer library below 1.15",
     "the optimizer does not derive Markdown copies of stored pages",
@@ -81,7 +86,7 @@ export const HTML_CACHE_TEXT = {
   settingNone: "none",
   settingUnknown: "unknown",
   settingsLibrary: "The credentialed option and the ignore list need optimizer C API 1.15, as serving does; with an older library nothing is stored or served.",
-  servedByClassLine: "Stored pages served, by class of request",
+  servedByClassLine: "Every stored-page answer, HEAD requests included, by class of request",
   classC1: "signed AI agents",
   classC3: "known AI agents (by User-Agent)",
   classPreference: "Markdown preference, no copy sent",
@@ -145,7 +150,7 @@ export const REASON_WORDS: Readonly<Record<string, string>> = {
   client_no_cache: "client asked for a fresh copy",
   conditional: "conditional request",
   range: "range request",
-  purged: "purged",
+  purged: "stored copy purged",
   vary: "response varies on more than its encoding",
   set_cookie: "response sets a cookie",
   private: "marked private",
@@ -153,6 +158,29 @@ export const REASON_WORDS: Readonly<Record<string, string>> = {
   auth: "request is authenticated",
   nonce_csp: "page uses a CSP nonce",
   size: "too large",
+  // The rest, from the module's counter for each (stat-descriptions.ts), so no row shows a bare code.
+  budget: "body buffer budget used up",
+  content_type: "not sent as text/html",
+  cors: "cross-origin request",
+  credentialed: "stored copy may not answer a credentialed request",
+  encoding: "origin sent the body compressed",
+  headers: "a response header cannot be reproduced",
+  headers_not_reproducible: "saved response headers could not be reproduced",
+  legacy_entry: "stored by an older version, stored again on the next miss",
+  mode: "lookup not read as one by the optimizer library",
+  needs_validation: "stored copy must be checked with the origin first",
+  no_lifetime: "no lifetime and nothing to revalidate with",
+  no_rewriter_filter: "module's HTML rewriter not in the filter chain",
+  no_transform: "request forbids transformation",
+  nonce_link: "Link header uses a nonce",
+  other: "a reason this module has no counter for",
+  personalisation_signal: "page was made for one visitor (a form or token)",
+  policy_mismatch: "stored under other cookie settings",
+  serve_queue_full: "no room to queue the read",
+  sidecar_missing: "saved response headers missing",
+  skew: "stored copy is newer than the request (a clock step)",
+  status: "status not 200",
+  url: "path is not a safe cache key",
 };
 
 export function reasonWord(code: string): string {
@@ -235,18 +263,19 @@ export function htmlCacheStop(
 
 /** The page's lead line by mode and state; null where the state's own sentence says it (waiting, unavailable). */
 export function htmlCacheLead(
-  view: Pick<HtmlCacheView, "state" | "mode" | "servedHtml" | "modeInferred">,
+  view: Pick<HtmlCacheView, "state" | "mode" | "pagesServed" | "modeInferred">,
   stop: HtmlCacheStop | null = null,
 ): string | null {
   if (view.state === "off") return HTML_CACHE_PAGE_TEXT.leadOff;
   if (view.state !== "reporting") return null;
-  if (stop === "breaker-hit-path") return HTML_CACHE_PAGE_TEXT.leadHitPath(view.servedHtml > 0 ? formatCount(view.servedHtml) : null);
+  const served = view.pagesServed > 0 ? formatCount(view.pagesServed) : null;
+  if (stop === "breaker-hit-path") return HTML_CACHE_PAGE_TEXT.leadHitPath(served);
   if (stop !== null) {
-    return HTML_CACHE_PAGE_TEXT.leadStopped(HTML_CACHE_PAGE_TEXT.stopped[stop], view.servedHtml > 0 ? formatCount(view.servedHtml) : null);
+    return HTML_CACHE_PAGE_TEXT.leadStopped(HTML_CACHE_PAGE_TEXT.stopped[stop], served);
   }
   if (view.mode === "report-only") return HTML_CACHE_PAGE_TEXT.leadReportOnly;
   if (view.mode === "serve-cached-html") {
-    const lead = HTML_CACHE_PAGE_TEXT.leadServing(formatCount(view.servedHtml));
+    const lead = HTML_CACHE_PAGE_TEXT.leadServing(formatCount(view.pagesServed));
     // A mode read from the counters, not the configuration, is said to be inferred.
     return view.modeInferred ? `${lead} ${HTML_CACHE_TEXT.mode}: serve-cached-html ${HTML_CACHE_TEXT.inferred}.` : lead;
   }
@@ -467,6 +496,15 @@ export function servesFromStore(mode: HtmlCacheMode): boolean {
   return mode === "serve-variants" || mode === "serve-cached-html";
 }
 
+/**
+ * Whether the page names what serving needs: in a serving mode, unless pages
+ * are being served with nothing stopping it, which shows the need is met.
+ */
+export function requirementShown(view: Pick<HtmlCacheView, "state" | "mode" | "pagesServed">, stop: HtmlCacheStop | null): boolean {
+  if (!servesFromStore(view.mode)) return false;
+  return !(view.state === "reporting" && stop === null && view.pagesServed > 0);
+}
+
 /** The serve-cached-html settings in force, read from the configuration; defaults fill what is not listed. */
 export interface HtmlCacheSettings {
   scope: string;
@@ -522,6 +560,12 @@ export interface HtmlCacheView {
   compressDemandSent: number;
   /** Compressed answers the server sent as the plain copy (a body filter). */
   codedFallback: number;
+  /** Unconditional Markdown requests (GET, no validators), each in exactly one bucket. */
+  markdownUnconditional: MarkdownBuckets;
+  /** Answered past their lifetime inside the grace window, and the refreshes that sent to the origin. */
+  servedStaleGraceHtml: number;
+  servedStaleGraceMarkdown: number;
+  graceRefresh: number;
   /** Store refusals the engine counts itself (budget, URL disagreement, sidecar write). */
   storeRefusals: HtmlCacheReason[];
   /** Requests that fell through to the origin page, by reason; largest first. */
@@ -537,7 +581,10 @@ export interface HtmlCacheView {
   /** The settings in force (serve-variants and serve-cached-html); null when unread. */
   settings: HtmlCacheSettings | null;
   /** serve-cached-html: stored pages answered, and by the class of request. */
+  /** Every stored page answered, HEAD answers and Markdown-preferring requests included (the by-class split's whole). */
   servedHtml: number;
+  /** HTML pages served from the cache, the figure every page gives (htmlPagesServed). */
+  pagesServed: number;
   servedHtmlC1: number;
   servedHtmlC3: number;
   servedHtmlMarkdownPreference: number;
@@ -778,6 +825,17 @@ export function htmlCacheView(
     encodedCopyUnbound: count(stats, "daemon_markdown_encoded_copy_unbound"),
     compressDemandSent: count(stats, "daemon_markdown_compress_demand_sent"),
     codedFallback: count(stats, "daemon_markdown_coded_fallback"),
+    markdownUnconditional: {
+      hit: count(stats, "daemon_markdown_unconditional_hit"),
+      missNoCopy: count(stats, "daemon_markdown_unconditional_miss_no_copy"),
+      missNoPage: count(stats, "daemon_markdown_unconditional_miss_no_page"),
+      missStalePage: count(stats, "daemon_markdown_unconditional_miss_stale_page"),
+      excluded: count(stats, "daemon_markdown_unconditional_excluded"),
+      unmapped: count(stats, "daemon_markdown_unconditional_unmapped"),
+    },
+    servedStaleGraceHtml: count(stats, "daemon_html_served_stale_grace_html"),
+    servedStaleGraceMarkdown: count(stats, "daemon_html_served_stale_grace_markdown"),
+    graceRefresh: count(stats, "daemon_html_grace_refresh"),
     storeRefusals,
     fallthroughs,
     modeInferred: mode === null && effective !== null,
@@ -787,6 +845,7 @@ export function htmlCacheView(
     warnings,
     settings: servesFromStore(effective) ? settings : null,
     servedHtml,
+    pagesServed: htmlPagesServed(stats),
     servedHtmlC1: count(stats, "daemon_html_served_html_c1"),
     servedHtmlC3: count(stats, "daemon_html_served_html_c3"),
     servedHtmlMarkdownPreference: count(stats, "daemon_html_served_html_markdown_preference"),
@@ -971,4 +1030,46 @@ export function rearmMessage(answer: unknown): string {
   const message = typeof a.message === "string" && a.message !== "" ? a.message : "";
   if (a.success === true) return message || "Re-armed.";
   return message ? `${HTML_CACHE_BREAKER_TEXT.rearmFailed}: ${message}` : HTML_CACHE_BREAKER_TEXT.rearmFailed;
+}
+
+/** The module's buckets for an unconditional Markdown request (daemon_markdown_unconditional_*). */
+export interface MarkdownBuckets {
+  hit: number;
+  missNoCopy: number;
+  missNoPage: number;
+  missStalePage: number;
+  excluded: number;
+  unmapped: number;
+}
+
+/**
+ * The Markdown hit rate, in one sentence: the copies sent of the
+ * unconditional Markdown requests the cache could have answered (hits and
+ * the three misses), then the misses by cause, then the requests ruled out
+ * (not counted in the rate). Null before any such request.
+ */
+export function markdownRateText(b: MarkdownBuckets): string | null {
+  const could = b.hit + b.missNoCopy + b.missNoPage + b.missStalePage;
+  if (could + b.excluded + b.unmapped === 0) return null;
+  const parts: string[] = [];
+  if (could > 0) {
+    parts.push(`${formatCount(b.hit)} of ${formatCount(could)} (${formatShare((100 * b.hit) / could)})`);
+    const misses = [
+      [b.missNoCopy, "no Markdown copy yet"],
+      [b.missNoPage, "no stored page"],
+      [b.missStalePage, "stored page past its lifetime"],
+    ] as const;
+    const missed = misses.filter(([n]) => n > 0).map(([n, what]) => `${what} ${formatCount(n)}`);
+    if (missed.length > 0) parts.push(`missed: ${missed.join(", ")}`);
+  }
+  // "more" only after a rate: without one there is nothing it adds to.
+  if (b.excluded > 0) parts.push(`${formatCount(b.excluded)}${could > 0 ? " more" : ""} ruled out by the request or the configuration, not counted in the rate`);
+  if (b.unmapped > 0) parts.push(`${formatCount(b.unmapped)} with a reason this module has no bucket for`);
+  return `${parts.join("; ")}. Requests without If-None-Match or If-Modified-Since only, since the web server started.`;
+}
+
+/** The grace window's serves and the refreshes it sent, in one sentence; null when nothing was answered stale. */
+export function graceText(view: Pick<HtmlCacheView, "servedStaleGraceHtml" | "servedStaleGraceMarkdown" | "graceRefresh">): string | null {
+  if (view.servedStaleGraceHtml + view.servedStaleGraceMarkdown + view.graceRefresh === 0) return null;
+  return `${formatCount(view.servedStaleGraceHtml)} ${view.servedStaleGraceHtml === 1 ? "page" : "pages"} and ${formatCount(view.servedStaleGraceMarkdown)} Markdown ${view.servedStaleGraceMarkdown === 1 ? "copy" : "copies"}; ${formatCount(view.graceRefresh)} ${view.graceRefresh === 1 ? "refresh" : "refreshes"} sent to the origin to store them again.`;
 }

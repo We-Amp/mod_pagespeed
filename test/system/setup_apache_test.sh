@@ -2957,6 +2957,32 @@ EOF
     provide_fixture webbotauth
 }
 
+# Lane fixture "console_etag": console-etag.example.com, a virtual host that
+# adds MOD_PAGESPEED_OUTPUT_FILTER for text/html again although the
+# server-wide configuration already does (as a packaged pagespeed.conf plus a
+# site's own line would), with collapse_whitespace on and a page under
+# /console_etag/ for it to rewrite (system/test_apache_console_etag.py).
+configure_console_etag_vhost() {
+    log_info "Configuring the console-etag vhost on port $APACHE_SECONDARY_PORT..."
+    sudo mkdir -p /var/www/html/console_etag
+    printf '<html>\n  <head>\n    <title>c</title>\n  </head>\n  <body>\n    <p>   spaced    out   </p>\n  </body>\n</html>\n' \
+        | sudo tee /var/www/html/console_etag/page.html > /dev/null
+    local conf="$APACHE_CONF_DIR/sites-available/pagespeed-test-console-etag.conf"
+    sudo tee "$conf" > /dev/null << EOF
+<VirtualHost *:$APACHE_SECONDARY_PORT>
+  ServerName console-etag.example.com
+  DocumentRoot "/var/www/html"
+  ModPagespeed on
+  ModPagespeedFileCachePath "/var/cache/mod_pagespeed"
+  ModPagespeedRewriteLevel PassThrough
+  ModPagespeedEnableFilters collapse_whitespace
+  AddOutputFilterByType MOD_PAGESPEED_OUTPUT_FILTER text/html
+</VirtualHost>
+EOF
+    sudo a2ensite pagespeed-test-console-etag 2>/dev/null || true
+    provide_fixture console_etag
+}
+
 # Lane fixture "daemon_html_conformance": the state the provider writes each
 # row's virtual host into (document root, file cache, password file, the
 # access log it settles on, the Lua filters the third-party-filter knobs use),
@@ -3473,6 +3499,7 @@ EOF
     configure_site_identity_vhosts
     configure_strip_tags_vhosts
     configure_webbotauth_vhosts
+    configure_console_etag_vhost
 
     # Enable required modules (including ssl for HTTPS)
     # reqtimeout is explicit so test_zerocopy_serve.py always exercises

@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { LatencySample } from "./html-cache-latency";
 import {
+  OUTCOME_TEXT,
   REASON_GROUPS,
   classRows,
   hitRate,
@@ -219,5 +220,28 @@ describe("reason lists", () => {
     ]);
     expect(requestGroup.filter((c) => !grouped.has(c))).toEqual([]);
     expect(storeReasons.filter((c) => !grouped.has(c))).toEqual([]);
+  });
+});
+
+describe("freshChanged", () => {
+  it("names what the counter counts, and says so plainly when it equals the capped count", () => {
+    expect(OUTCOME_TEXT.freshChanged("12", false)).toBe(
+      "Stored again with another body inside the origin's own lifetime: 12. The origin sent a different page before the lifetime it declared had run out.",
+    );
+    expect(OUTCOME_TEXT.freshChanged("1,205", true)).toBe(
+      "Stored again with another body inside the origin's own lifetime: 1,205, as many as the pages older than the maximum age, so most likely those: fetched again once the maximum age expired them, the origin sent another body. Without the maximum age the older copy would have been served until the origin's lifetime ran out.",
+    );
+  });
+});
+
+describe("reason rows in words", () => {
+  it("names every reason the module counts, never by its bare code", async () => {
+    const { STAT_DESCRIPTIONS } = await import("$lib/data/stat-descriptions");
+    const { rowLabel } = await import("./html-cache-outcomes");
+    const codes = Object.keys(STAT_DESCRIPTIONS)
+      .map((name) => name.match(/^daemon_html_(?:refused|fallthrough)_(\w+)$/)?.[1])
+      .filter((code): code is string => code !== undefined);
+    expect(codes.length).toBeGreaterThan(30);
+    expect(codes.filter((code) => rowLabel(code) === code)).toEqual([]);
   });
 });

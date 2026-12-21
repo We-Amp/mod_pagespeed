@@ -1441,6 +1441,19 @@ pagespeed_cc_test(
     ],
 )
 
+# What a public admin console may see of the server's paths and internal
+# addresses: the shapes that are shortened and the ones that must stay.
+pagespeed_cc_test(
+    name = "admin_path_shortener_test",
+    srcs = ["admin_path_shortener_test.cc"],
+    shard_count = 1,
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/system:admin_path_shortener",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
 # What a per-host admin console may see of the optimizer's statistics: the
 # fold, the 64-bit sums and every malformed or hostile answer.
 pagespeed_cc_test(
@@ -1529,6 +1542,7 @@ pagespeed_cc_test(
         "//pagespeed/system:daemon_html_agent_class",
         "//pagespeed/system:webbotauth_service",
         "//test/pagespeed/kernel/base:kernel_test_util",
+        "@jsoncpp",
     ],
 )
 

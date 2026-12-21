@@ -191,6 +191,8 @@
   --ps-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.1);
   --ps-shadow-md: 0 2px 6px rgba(0, 0, 0, 0.15);
   --ps-shadow-lg: 0 4px 12px rgba(0, 0, 0, 0.15);
+  /* The shade at the edge of a scroller that has more: dark enough on either palette. */
+  --ps-shadow-edge: rgba(0, 0, 0, 0.18);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -253,6 +255,9 @@
     --ps-topbar-accent: #60a5fa;
     --ps-topbar-ok: #86efac;
     --ps-topbar-warning: #fcd34d;
+
+    /* The scroll shade: a dark shade does not show on a dark card. */
+    --ps-shadow-edge: rgba(250, 250, 249, 0.24);
   }
 }
 
@@ -615,6 +620,21 @@ table.reads-across {
 /* Shared text and message classes: a page or a component uses these
  * instead of declaring its own copy. */
 
+/* Touch targets on a phone, at least 24 px tall (WCAG 2.5.8): a disclosure
+ * toggle grows (a check box's label already does); a link in a table keeps its line
+ * but its hit area reaches 24 px (vertical padding on an inline box takes
+ * no room in the line). */
+@media (max-width: 640px) {
+  summary {
+    min-height: 24px;
+  }
+
+  td a,
+  th a {
+    padding-block: 4px;
+  }
+}
+
 /* A small text control (a link or a link-styled button in a row): at least
  * 24 px tall, so a pointer or a finger has room to hit it. */
 .link-target {
@@ -755,6 +775,19 @@ p.note {
   background: var(--ps-chart-neutral);
 }
 
+/* Who asked (the HTML cache's pages by class of client): a hue no outcome
+ * part uses, so a colour never means both "agents" and "served". Known AI
+ * agents solid, other visitors the same hue hatched. Forced colours give
+ * both a pattern no part uses (below). */
+.who-agents {
+  background: var(--ps-chart-4);
+}
+
+.who-others {
+  background: repeating-linear-gradient(45deg, var(--ps-chart-4) 0 2px, transparent 2px 5px);
+  box-shadow: inset 0 0 0 1px var(--ps-chart-4);
+}
+
 /* The pages that come from the origin, the three outcomes that go there
  * merged: the neutral colour, and in forced colours a pattern of its own. */
 .part-origin {
@@ -853,6 +886,12 @@ p.note {
   font-variant-numeric: tabular-nums;
   color: var(--ps-text);
   overflow-wrap: anywhere;
+}
+
+/* A tile whose value is a state in words, not a figure ("Too early for figures"): the
+ * section size, so the words fit in two lines in a narrow tile. */
+.stat-tile-value-state {
+  font-size: var(--ps-type-section-size);
 }
 
 .stat-tile-context {
@@ -1133,18 +1172,6 @@ p.note {
   border-radius: var(--ps-border-radius);
 }
 
-/* A long table scrolls within half the window, under a header that stays. */
-.table-frame-tall {
-  max-height: 50vh;
-  overflow: auto;
-}
-
-.table-frame-tall thead {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-}
-
 table.data {
   width: 100%;
   border-collapse: collapse;
@@ -1250,6 +1277,12 @@ table.data-raw th {
   color: var(--ps-text-secondary);
 }
 
+/* A long counter name breaks anywhere rather than pushing the value column
+ * out of its card on a phone. */
+table.data-raw td:not(.num) {
+  overflow-wrap: anywhere;
+}
+
 /* A table of short figures stays a grid on a phone (it does not take
  * .card-table): its cells sit closer, its type is a step smaller and a
  * long header gives way to a short one (.col-long, .col-short; the long
@@ -1315,6 +1348,16 @@ table.data-raw th {
     clip: rect(0 0 0 0);
   }
 
+  /* A clipped header's sort buttons cannot be seen, so they take no focus
+   * (a page offers its own sort control here); the column keeps its name. */
+  table.card-table thead .sort-button {
+    visibility: hidden;
+  }
+
+  table.card-table thead th[data-sort-label]::before {
+    content: attr(data-sort-label);
+  }
+
   /* Qualified like the thead rule above, and lifted with :nth-child(n),
    * so a page's own scoped zebra and hover rows (tbody tr:nth-child(even),
    * tbody tr:hover) cannot repaint the cards: one surface colour each. */
@@ -1335,11 +1378,15 @@ table.data-raw th {
     border-bottom: 1px solid var(--ps-border-light);
   }
 
+  /* The label stays whole ("Value", never "Valu/e"); only the value wraps. */
   .card-table td::before,
   .card-table tbody th::before {
     content: attr(data-label);
     font-weight: 500;
     color: var(--ps-text-secondary);
+    flex-shrink: 0;
+    white-space: nowrap;
+    overflow-wrap: normal;
   }
 
   .card-table tr td:last-child {
@@ -1463,6 +1510,19 @@ table.data-raw th {
   span.band-vslow {
     forced-color-adjust: none;
     background: Canvas !important;
+    box-shadow: inset 0 0 0 1px CanvasText;
+  }
+
+  /* Who asked: upright lines and dots, patterns no outcome part uses. */
+  span.who-agents {
+    forced-color-adjust: none;
+    background: repeating-linear-gradient(90deg, CanvasText 0 2px, Canvas 2px 5px) !important;
+    box-shadow: inset 0 0 0 1px CanvasText;
+  }
+
+  span.who-others {
+    forced-color-adjust: none;
+    background: radial-gradient(CanvasText 1px, Canvas 1.5px) 0 0 / 4px 4px !important;
     box-shadow: inset 0 0 0 1px CanvasText;
   }
 

@@ -170,7 +170,8 @@
         <p class="strip-empty">No samples yet.</p>
       {:else}
         <div class="strip-plot" role="img" aria-label={v.label} aria-describedby={describedby} data-chart="strip" bind:clientWidth={width}>
-          <svg viewBox="0 0 {W} {H}" preserveAspectRatio="none" class="strip-svg" style:height="{height}px">
+          <!-- The wrapper is the image and carries its name; the drawing inside is not a second, unnamed one. -->
+          <svg viewBox="0 0 {W} {H}" preserveAspectRatio="none" class="strip-svg" style:height="{height}px" aria-hidden="true">
             {#each gridX as g (g.us)}
               <line class="grid" x1={g.x * W} x2={g.x * W} y1="0" y2={H} data-grid={g.us} vector-effect="non-scaling-stroke" />
             {/each}

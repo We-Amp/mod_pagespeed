@@ -6,8 +6,9 @@
  * its URL, host, scheme and a per-site key. A pasted URL carries no site, so
  * its lookup misses on such a server. The URL index lists each host's rows
  * with their site, so one row of the host's list (limit 1) names it. Each
- * host is asked at most once per browser tab while the answer names a site;
- * the map lives for the session (module scope).
+ * host is asked at most once per browser tab while the answer names a site
+ * or says the host's rows carry none; the memory lives for the session
+ * (module scope).
  */
 
 import { isBusyAnswer } from "$lib/api/poller";
@@ -30,10 +31,14 @@ export type SiteResolution =
 export type ListReader = (host: string) => Promise<DaemonCacheUrlsResponse>;
 
 const known = new Map<string, string>();
+// Hosts whose rows carry no site: their keys are complete, so a second
+// address of the host needs no index read.
+const unpartitioned = new Set<string>();
 
 /** For tests: forget every host. */
 export function forgetSites(): void {
   known.clear();
+  unpartitioned.clear();
 }
 
 /**
@@ -44,6 +49,7 @@ export function forgetSites(): void {
 export async function resolveSite(key: CacheEntryKey, read: ListReader): Promise<SiteResolution> {
   const cached = known.get(key.host);
   if (cached !== undefined) return { kind: "site", site: cached };
+  if (unpartitioned.has(key.host)) return { kind: "unpartitioned" };
   let reply: DaemonCacheUrlsResponse;
   try {
     reply = await read(key.host);
@@ -54,7 +60,10 @@ export async function resolveSite(key: CacheEntryKey, read: ListReader): Promise
   const ofHost = rows.filter((r) => r !== null && typeof r === "object" && r.hostname === key.host);
   const row = ofHost.find((r) => r.url === key.url) ?? ofHost[0];
   if (row === undefined) return { kind: "none" };
-  if (!isValidSite(row.site)) return { kind: "unpartitioned" };
+  if (!isValidSite(row.site)) {
+    unpartitioned.add(key.host);
+    return { kind: "unpartitioned" };
+  }
   known.set(key.host, row.site);
   return { kind: "site", site: row.site };
 }

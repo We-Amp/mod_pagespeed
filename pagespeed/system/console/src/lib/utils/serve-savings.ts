@@ -195,6 +195,19 @@ export function serveSavingsView(block: unknown): ServeSavingsView | null {
   return { served, notServed, total };
 }
 
+/**
+ * The line under the optimizer's served-savings table for the classes with
+ * nothing recorded. It counts optimized copies only: stored HTML pages are
+ * the HTML cache's, counted on its own page, so a list that names HTML says
+ * so (with `htmlCacheLink`, the page shows the link). `htmlCache` false: the
+ * server reports no HTML cache, so there is no such page to send the reader to.
+ */
+export function notServedNote(notServed: readonly string[], htmlCache = true): { text: string; htmlCacheLink: boolean } | null {
+  if (notServed.length === 0) return null;
+  const text = `No optimized copies served from the optimizer's cache so far for: ${notServed.join(", ")}.`;
+  return htmlCache && notServed.includes(LABELS.html) ? { text: `${text} Stored HTML pages are counted on the`, htmlCacheLink: true } : { text, htmlCacheLink: false };
+}
+
 /** The note every headline of served-response savings carries: the figure is not optimization alone. */
 export const SAVINGS_QUALIFIER = "Measured in transfer bytes, includes compression.";
 

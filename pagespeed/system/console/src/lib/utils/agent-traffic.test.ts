@@ -112,6 +112,9 @@ describe("signatureNote", () => {
     expect(signatureNote(false, false)).toBe(SIGNATURES_NOT_CHECKED);
     expect(signatureNote(false, true)).toBe(SIGNATURES_NOT_SEEN);
     expect(SIGNATURES_NOT_SEEN).not.toMatch(/not checked on this server/);
+    // WebBotAuth is per server block: a per-host console speaks of its host, never the server.
+    expect(SIGNATURES_NOT_CHECKED).toMatch(/on this host/);
+    expect(SIGNATURES_NOT_CHECKED).not.toMatch(/server/);
     for (const isGlobal of [true, false]) {
       expect(signatureNote(true, isGlobal)).toBeNull();
       expect(signatureNote(null, isGlobal)).toBeNull();

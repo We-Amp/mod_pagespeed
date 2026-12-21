@@ -53,6 +53,10 @@ export interface WorkByType {
   timeUs: number | null;
 }
 
+/** Under the table: what the HTML row counts, so it is not read as the HTML cache's stored pages. */
+export const WORK_HTML_NOTE =
+  "HTML pages rewritten counts pages the optimizer rewrote. Pages the HTML cache stored as the origin sent them are not optimized copies; the HTML cache page counts them.";
+
 export interface CountRow {
   key: string;
   label: string;
@@ -68,7 +72,8 @@ export interface WorkView {
 }
 
 const TYPES: ReadonlyArray<{ key: WorkByType["key"]; label: string }> = [
-  { key: "html", label: "HTML" },
+  // Pages the optimizer rewrote, not pages the HTML cache stored as the origin sent them (WORK_HTML_NOTE).
+  { key: "html", label: "HTML pages rewritten" },
   { key: "css", label: "CSS" },
   { key: "js", label: "JavaScript" },
   { key: "image", label: "Images" },

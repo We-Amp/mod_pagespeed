@@ -23,7 +23,10 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <mutex>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include "net/instaweb/http/public/async_fetch.h"
 #include "pagespeed/kernel/base/message_handler.h"
@@ -33,6 +36,7 @@
 #include "pagespeed/kernel/http/query_params.h"
 #include "pagespeed/kernel/http/request_headers.h"
 #include "pagespeed/kernel/http/response_headers.h"
+#include "pagespeed/system/admin_path_shortener.h"
 #include "pagespeed/system/daemon_reader.h"
 #include "pagespeed/system/daemon_site_filter.h"
 
@@ -70,6 +74,10 @@ struct DaemonEndpoint {
   bool distinct_too_large;    // over-cap read -> 502 "response_too_large"
                               // (other JSON leaves: "daemon_unreachable")
   uint8_t site_filter;        // per-virtual-host console: a SiteFilter
+  bool shares_reads;          // callers that arrive while a read is in
+                              // flight get its answer (see HandleRequest)
+  bool names_server_paths;    // public console: its answer is shortened
+                              // (ShortenServerPathsInJson)
 };
 
 // Every query parameter the daemon proxy knows about, as a bit.  An
@@ -99,41 +107,51 @@ constexpr ParamName kParamNames[] = {
 };
 
 constexpr DaemonEndpoint kDaemonEndpoints[] = {
-    {"health", "/v1/health", 0, 0, 1, false, false, false, false,
-     kNoSiteFilter},
+    // The three status leaves every console page polls take no parameters
+    // and cost the optimizer little: callers share the one read in flight.
+    // They hold no server path, and the cooldowns' request paths join the
+    // cache index, so a public console gets them as they are.
+    {"health", "/v1/health", 0, 0, 1, false, false, false, false, kNoSiteFilter,
+     true /* shares_reads */, false /* names_server_paths */},
     // Served on every console; a per-virtual-host console receives only its
     // own site's row of the serve savings per host.
     {"stats", "/v1/stats", 0, 0, 1, false, false, false, false,
-     kServeSavingsSiteFilter},
+     kServeSavingsSiteFilter, true /* shares_reads */,
+     false /* names_server_paths */},
     // Served on every console (the status page shows it); a
     // per-virtual-host console receives only its own site's entries.
     {"cooldowns", "/v1/cache/cooldowns", 0, 0, 1, false, false, false, false,
-     kCooldownsSiteFilter},
+     kCooldownsSiteFilter, true /* shares_reads */,
+     false /* names_server_paths */},
     {"cache/urls", "/v1/cache/urls",
      kParamOffset | kParamLimit | kParamHostname | kParamSite, 0 /* required */,
      1 /* max_in_flight */, true /* whole_server_only */,
      false /* not_found_is_answer */, false /* serves_content */,
-     false /* distinct_too_large */, kNoSiteFilter},
+     false /* distinct_too_large */, kNoSiteFilter, false /* shares_reads */,
+     false /* names_server_paths */},
     {"cache/alternates", "/v1/cache/alternates",
      kParamUrl | kParamHostname | kParamScheme | kParamSite,
      kParamUrl | kParamHostname | kParamScheme, 1 /* max_in_flight */,
      true /* whole_server_only */, true /* not_found_is_answer */,
-     false /* serves_content */, false /* distinct_too_large */, kNoSiteFilter},
+     false /* serves_content */, false /* distinct_too_large */, kNoSiteFilter,
+     false /* shares_reads */, false /* names_server_paths */},
     {"cache/content", "/v1/cache/content",
      kParamUrl | kParamHostname | kParamScheme | kParamAlternateId | kParamSite,
      kParamUrl | kParamHostname | kParamScheme | kParamAlternateId,
      2 /* max_in_flight: parallel image loads */, true /* whole_server_only */,
      true /* not_found_is_answer */, true /* serves_content */,
      false /* distinct_too_large: content_too_large has its own branch */,
-     kNoSiteFilter},
+     kNoSiteFilter, false /* shares_reads */, false /* names_server_paths */},
     // The optimizer's recent log ring: whole-server data (one ring for
     // every host the daemon serves), so the same gates as the cache index.
+    // Its lines name server paths, which a public console sees shortened.
     // Its pages are bounded by the optimizer, so an over-cap answer is a
     // malformed peer, not an unreachable one -- it gets its own code.
     {"logs", "/v1/logs", kParamSince | kParamLimit, 0 /* required */,
      1 /* max_in_flight */, true /* whole_server_only */,
      false /* not_found_is_answer */, false /* serves_content */,
-     true /* distinct_too_large */, kNoSiteFilter},
+     true /* distinct_too_large */, kNoSiteFilter, false /* shares_reads */,
+     true /* names_server_paths */},
 };
 
 static_assert(sizeof(kDaemonEndpoints) / sizeof(kDaemonEndpoints[0]) ==
@@ -313,6 +331,11 @@ void AddContentHardeningHeaders(ResponseHeaders* headers) {
 // content cap of upstream body (32 MiB) per server worker process.
 std::atomic<int> g_content_reads_in_flight{0};
 
+// Callers waiting on a shared status read, across EVERY handler in this
+// server worker process, so the requests a hung optimizer can hold do not
+// grow with the number of virtual hosts.
+std::atomic<int> g_shared_read_waiters{0};
+
 // Admits one more concurrent read on `counter` if fewer than
 // `max_in_flight` are admitted; false (nothing changed) otherwise.
 bool TryAcquireSlot(std::atomic<int>* counter, int max_in_flight) {
@@ -327,29 +350,186 @@ bool TryAcquireSlot(std::atomic<int>* counter, int max_in_flight) {
   return true;
 }
 
+// What one upstream read answered, kept so that every caller sharing the
+// read gets the same answer.
+struct DaemonUpstreamAnswer {
+  bool success = false;
+  int status = 0;
+  const char* content_type = nullptr;  // borrowed from the proxy fetch
+  StringPiece body;                    // borrowed from the proxy fetch
+  DaemonReadFailure failure = DaemonReadFailure::kNone;
+};
+
+// Forwards status, content-type and body (only those) of `answer` to the
+// client and completes its fetch.  For the one byte-serving endpoint it
+// instead applies the media-type gate and the hardening headers, on every
+// response.
+void AnswerDaemonClient(const DaemonEndpoint& endpoint,
+                        const DaemonUpstreamAnswer& answer,
+                        const DaemonClient& client,
+                        MessageHandler* message_handler) {
+  AsyncFetch* client_fetch = client.fetch;
+  ResponseHeaders* client_headers = client_fetch->response_headers();
+  const int status = answer.status;
+
+  // Every JSON branch pins the client Content-Type to JSON and marks the
+  // response not storable/unsniffable/same-origin; the byte-serving leaf
+  // adds its sandboxing CSP to every response.
+  auto set_client_status = [&](int client_status) {
+    client_headers->set_status_code(client_status);
+    client_headers->Add(HttpAttributes::kContentType,
+                        kContentTypeJson.mime_type());
+    AddNoStoreHeaders(client_headers);
+    if (endpoint.serves_content) {
+      AddContentHardeningHeaders(client_headers);
+    }
+  };
+
+  if (!answer.success || status < 100) {
+    // The reader says why the read failed.  Only an observed over-cap
+    // body is "too large" (never a truncated image or page); a timeout,
+    // a drop, a disabled or unreachable transport is "unreachable".  On
+    // the JSON leaves every failure is "unreachable", except where the
+    // table gives an over-cap answer its own code.
+    set_client_status(HttpStatus::kBadGateway);
+    if (endpoint.serves_content &&
+        answer.failure == DaemonReadFailure::kTooLarge) {
+      client_fetch->Write("{\"error\":\"content_too_large\"}", message_handler);
+    } else if (endpoint.distinct_too_large &&
+               answer.failure == DaemonReadFailure::kTooLarge) {
+      client_fetch->Write("{\"error\":\"response_too_large\"}",
+                          message_handler);
+    } else {
+      client_fetch->Write("{\"error\":\"daemon_unreachable\"}",
+                          message_handler);
+    }
+  } else if (status == HttpStatus::kNotFound) {
+    if (endpoint.not_found_is_answer) {
+      // Every supported optimizer serves this route, so its 404 is
+      // the per-URL answer: the optimizer returned no record for the
+      // URL.  That is all it shows.  The optimizer answers 404 for any
+      // failed lookup, and its cache can answer "not found" for a key
+      // another process is writing at that moment, so the answer does
+      // not say the URL was never stored.  The module writes its own
+      // reason code and drops the daemon's body -- the console never
+      // decides a state from text an untrusted socket peer controls.
+      set_client_status(HttpStatus::kNotFound);
+      client_fetch->Write("{\"error\":\"no_record_returned\"}",
+                          message_handler);
+    } else {
+      // The endpoint table only names paths this module knows about;
+      // on the other endpoints a 404 upstream means the running
+      // optimizer predates this endpoint.
+      set_client_status(HttpStatus::kNotImplemented);
+      client_fetch->Write("{\"error\":\"endpoint_unsupported_by_daemon\"}",
+                          message_handler);
+    }
+  } else if (endpoint.serves_content) {
+    if (status != HttpStatus::kOK) {
+      // Only a gated 200 serves upstream bytes; any other upstream
+      // status is answered here, with none of the daemon's bytes.
+      set_client_status(HttpStatus::kBadGateway);
+      client_fetch->Write("{\"error\":\"daemon_error\"}", message_handler);
+    } else {
+      // The upstream Content-Type decides: exactly five inert image
+      // types pass (parameters dropped); anything else is a 415 JSON
+      // error with NO upstream bytes.
+      const GoogleString media_type = NormalizeMediaType(answer.content_type);
+      const char* ext = ContentExtension(media_type);
+      if (ext == nullptr) {
+        set_client_status(HttpStatus::kUnsupportedMediaType);
+        client_fetch->Write("{\"error\":\"unsupported_content_type\"}",
+                            message_handler);
+      } else {
+        client_headers->set_status_code(HttpStatus::kOK);
+        client_headers->Add(HttpAttributes::kContentType, media_type);
+        AddNoStoreHeaders(client_headers);
+        AddContentHardeningHeaders(client_headers);
+        client_headers->Add(
+            "Content-Disposition",
+            StrCat("inline; filename=\"", client.content_filename_stem, ".",
+                   ext, "\""));
+        if (!client.head_request) {
+          client_fetch->Write(answer.body, message_handler);
+        }
+      }
+    }
+  } else if (client.site_filter != kNoSiteFilter) {
+    // A per-virtual-host console on a leaf whose answer names other
+    // sites: the module rebuilds what this site may see and sends none of
+    // the optimizer's bytes it did not read.  An answer it cannot read is
+    // "unreachable"; an upstream error status keeps its status without the
+    // optimizer's body.
+    if (client.head_request) {
+      set_client_status(status);
+    } else if (status != HttpStatus::kOK) {
+      set_client_status(status);
+      client_fetch->Write("{\"error\":\"daemon_error\"}", message_handler);
+    } else {
+      GoogleString site_body;
+      const bool readable =
+          client.site_filter == kServeSavingsSiteFilter
+              ? FilterStatsForSite(answer.body, client.own_serve_host,
+                                   &site_body)
+              : FilterCooldownsForSite(answer.body, client.own_serve_host,
+                                       &site_body);
+      if (readable) {
+        set_client_status(HttpStatus::kOK);
+        client_fetch->Write(site_body, message_handler);
+      } else {
+        set_client_status(HttpStatus::kBadGateway);
+        client_fetch->Write("{\"error\":\"daemon_unreachable\"}",
+                            message_handler);
+      }
+    }
+  } else if (client.shorten_paths) {
+    // A public console on a leaf whose answer names server paths: the
+    // module writes the answer again with every path shortened, and sends
+    // none of the optimizer's bytes it could not read.
+    if (client.head_request) {
+      set_client_status(status);
+    } else if (status != HttpStatus::kOK) {
+      set_client_status(status);
+      client_fetch->Write("{\"error\":\"daemon_error\"}", message_handler);
+    } else {
+      GoogleString shortened;
+      if (ShortenServerPathsInJson(answer.body, &shortened)) {
+        set_client_status(HttpStatus::kOK);
+        client_fetch->Write(shortened, message_handler);
+      } else {
+        set_client_status(HttpStatus::kBadGateway);
+        client_fetch->Write("{\"error\":\"daemon_unreachable\"}",
+                            message_handler);
+      }
+    }
+  } else {
+    // JSON leaves: forward ONLY status + body; no upstream response
+    // headers are copied.  The Content-Type is pinned to JSON rather
+    // than taken from upstream (the socket peer is untrusted).
+    set_client_status(status);
+    if (!client.head_request) {
+      client_fetch->Write(answer.body, message_handler);
+    }
+  }
+  client_fetch->Done(true);
+}
+
 }  // namespace
 
-// DaemonProxyFetch captures the upstream daemon response and forwards status,
-// content-type, and body (only those) to the original client fetch.
-// Self-deletes on completion.  Named at namespace scope (not the anonymous
-// namespace above) so AdminDaemonHandler can befriend it.  For the one
-// byte-serving endpoint it instead applies the media-type gate and the
-// hardening headers described in HandleDone, on every response.
+// DaemonProxyFetch captures the upstream daemon response and answers the
+// client fetch it was started for, and on an endpoint that shares its reads
+// every caller that joined the read while it was in flight
+// (AnswerDaemonClient).  Self-deletes on completion.  Named at namespace
+// scope (not the anonymous namespace above) so AdminDaemonHandler can
+// befriend it.
 class DaemonProxyFetch : public StringAsyncFetch {
  public:
-  DaemonProxyFetch(AsyncFetch* client_fetch, AdminDaemonHandler* handler,
-                   int endpoint_index, bool head_request,
-                   const GoogleString& content_filename_stem,
-                   uint8_t site_filter, StringPiece own_serve_host,
-                   MessageHandler* message_handler)
-      : StringAsyncFetch(client_fetch->request_context()),
-        client_fetch_(client_fetch),
+  DaemonProxyFetch(DaemonClient client, AdminDaemonHandler* handler,
+                   int endpoint_index, MessageHandler* message_handler)
+      : StringAsyncFetch(client.fetch->request_context()),
+        client_(std::move(client)),
         handler_(handler),
         endpoint_index_(endpoint_index),
-        head_request_(head_request),
-        content_filename_stem_(content_filename_stem),
-        site_filter_(site_filter),
-        own_serve_host_(own_serve_host.as_string()),
         message_handler_(message_handler) {}
 
   void HandleDone(bool success) override {
@@ -357,128 +537,24 @@ class DaemonProxyFetch : public StringAsyncFetch {
     set_done(true);
 
     const DaemonEndpoint& endpoint = kDaemonEndpoints[endpoint_index_];
-    ResponseHeaders* client_headers = client_fetch_->response_headers();
-    const int status = response_headers()->status_code();
+    DaemonUpstreamAnswer answer;
+    answer.success = success;
+    answer.status = response_headers()->status_code();
+    answer.content_type =
+        response_headers()->Lookup1(HttpAttributes::kContentType);
+    answer.body = buffer();
+    answer.failure = read_failure_;
 
-    // Every JSON branch pins the client Content-Type to JSON and marks the
-    // response not storable/unsniffable/same-origin; the byte-serving leaf
-    // adds its sandboxing CSP to every response.
-    auto set_client_status = [&](int client_status) {
-      client_headers->set_status_code(client_status);
-      client_headers->Add(HttpAttributes::kContentType,
-                          kContentTypeJson.mime_type());
-      AddNoStoreHeaders(client_headers);
-      if (endpoint.serves_content) {
-        AddContentHardeningHeaders(client_headers);
-      }
-    };
-
-    if (!success || status < 100) {
-      // The reader says why the read failed.  Only an observed over-cap
-      // body is "too large" (never a truncated image or page); a timeout,
-      // a drop, a disabled or unreachable transport is "unreachable".  On
-      // the JSON leaves every failure is "unreachable", except where the
-      // table gives an over-cap answer its own code.
-      set_client_status(HttpStatus::kBadGateway);
-      if (endpoint.serves_content &&
-          read_failure_ == DaemonReadFailure::kTooLarge) {
-        client_fetch_->Write("{\"error\":\"content_too_large\"}",
-                             message_handler_);
-      } else if (endpoint.distinct_too_large &&
-                 read_failure_ == DaemonReadFailure::kTooLarge) {
-        client_fetch_->Write("{\"error\":\"response_too_large\"}",
-                             message_handler_);
-      } else {
-        client_fetch_->Write("{\"error\":\"daemon_unreachable\"}",
-                             message_handler_);
-      }
-    } else if (status == HttpStatus::kNotFound) {
-      if (endpoint.not_found_is_answer) {
-        // Every supported optimizer serves this route, so its 404 is
-        // the per-URL answer: the optimizer returned no record for the
-        // URL.  That is all it shows.  The optimizer answers 404 for any
-        // failed lookup, and its cache can answer "not found" for a key
-        // another process is writing at that moment, so the answer does
-        // not say the URL was never stored.  The module writes its own
-        // reason code and drops the daemon's body -- the console never
-        // decides a state from text an untrusted socket peer controls.
-        set_client_status(HttpStatus::kNotFound);
-        client_fetch_->Write("{\"error\":\"no_record_returned\"}",
-                             message_handler_);
-      } else {
-        // The endpoint table only names paths this module knows about;
-        // on the other endpoints a 404 upstream means the running
-        // optimizer predates this endpoint.
-        set_client_status(HttpStatus::kNotImplemented);
-        client_fetch_->Write("{\"error\":\"endpoint_unsupported_by_daemon\"}",
-                             message_handler_);
-      }
-    } else if (endpoint.serves_content) {
-      if (status != HttpStatus::kOK) {
-        // Only a gated 200 serves upstream bytes; any other upstream
-        // status is answered here, with none of the daemon's bytes.
-        set_client_status(HttpStatus::kBadGateway);
-        client_fetch_->Write("{\"error\":\"daemon_error\"}", message_handler_);
-      } else {
-        // The upstream Content-Type decides: exactly five inert image
-        // types pass (parameters dropped); anything else is a 415 JSON
-        // error with NO upstream bytes.
-        const GoogleString media_type = NormalizeMediaType(
-            response_headers()->Lookup1(HttpAttributes::kContentType));
-        const char* ext = ContentExtension(media_type);
-        if (ext == nullptr) {
-          set_client_status(HttpStatus::kUnsupportedMediaType);
-          client_fetch_->Write("{\"error\":\"unsupported_content_type\"}",
-                               message_handler_);
-        } else {
-          client_headers->set_status_code(HttpStatus::kOK);
-          client_headers->Add(HttpAttributes::kContentType, media_type);
-          AddNoStoreHeaders(client_headers);
-          AddContentHardeningHeaders(client_headers);
-          client_headers->Add("Content-Disposition",
-                              StrCat("inline; filename=\"",
-                                     content_filename_stem_, ".", ext, "\""));
-          if (!head_request_) {
-            client_fetch_->Write(buffer(), message_handler_);
-          }
-        }
-      }
-    } else if (site_filter_ != kNoSiteFilter) {
-      // A per-virtual-host console on a leaf whose answer names other
-      // sites: the module rebuilds what this site may see and sends none of
-      // the optimizer's bytes it did not read.  An answer it cannot read is
-      // "unreachable"; an upstream error status keeps its status without the
-      // optimizer's body.
-      if (head_request_) {
-        set_client_status(status);
-      } else if (status != HttpStatus::kOK) {
-        set_client_status(status);
-        client_fetch_->Write("{\"error\":\"daemon_error\"}", message_handler_);
-      } else {
-        GoogleString site_body;
-        const bool readable =
-            site_filter_ == kServeSavingsSiteFilter
-                ? FilterStatsForSite(buffer(), own_serve_host_, &site_body)
-                : FilterCooldownsForSite(buffer(), own_serve_host_, &site_body);
-        if (readable) {
-          set_client_status(HttpStatus::kOK);
-          client_fetch_->Write(site_body, message_handler_);
-        } else {
-          set_client_status(HttpStatus::kBadGateway);
-          client_fetch_->Write("{\"error\":\"daemon_unreachable\"}",
-                               message_handler_);
-        }
-      }
-    } else {
-      // JSON leaves: forward ONLY status + body; no upstream response
-      // headers are copied.  The Content-Type is pinned to JSON rather
-      // than taken from upstream (the socket peer is untrusted).
-      set_client_status(status);
-      if (!head_request_) {
-        client_fetch_->Write(buffer(), message_handler_);
-      }
+    // The callers that joined this read: from here on a new caller starts
+    // a read of its own.
+    std::vector<DaemonClient> joined;
+    if (endpoint.shares_reads) {
+      handler_->TakeSharedReadClients(endpoint_index_, &joined);
     }
-    client_fetch_->Done(true);
+    AnswerDaemonClient(endpoint, answer, client_, message_handler_);
+    for (const DaemonClient& client : joined) {
+      AnswerDaemonClient(endpoint, answer, client, message_handler_);
+    }
 
     // Release the in-flight slot as the LAST handler access before
     // self-delete, so the handler's shutdown drain cannot observe the slot
@@ -492,13 +568,9 @@ class DaemonProxyFetch : public StringAsyncFetch {
   DaemonReadFailure* read_failure() { return &read_failure_; }
 
  private:
-  AsyncFetch* client_fetch_;
+  DaemonClient client_;
   AdminDaemonHandler* handler_;
   int endpoint_index_;
-  bool head_request_;
-  GoogleString content_filename_stem_;
-  uint8_t site_filter_;          // kNoSiteFilter on the whole-server console
-  GoogleString own_serve_host_;  // the per-virtual-host console's own host
   MessageHandler* message_handler_;
   DaemonReadFailure read_failure_ = DaemonReadFailure::kNone;
 
@@ -542,11 +614,9 @@ AdminDaemonHandler::~AdminDaemonHandler() {
   }
 }
 
-bool AdminDaemonHandler::HandleRequest(StringPiece leaf,
-                                       const QueryParams& query_params,
-                                       bool is_global,
-                                       StringPiece own_serve_host,
-                                       AsyncFetch* fetch) {
+bool AdminDaemonHandler::HandleRequest(
+    StringPiece leaf, const QueryParams& query_params, bool is_global,
+    StringPiece own_serve_host, bool public_admin_access, AsyncFetch* fetch) {
   int index = -1;
   for (int i = 0; i < kNumEndpoints; ++i) {
     if (leaf == kDaemonEndpoints[i].leaf) {
@@ -780,12 +850,62 @@ bool AdminDaemonHandler::HandleRequest(StringPiece leaf,
     sep = "&";
   }
 
-  // Per-endpoint in-flight slots: polling panels on different endpoints
-  // must not 429 each other, and one endpoint admits at most
-  // `max_in_flight` concurrent upstream reads.  The byte-serving leaf's
-  // reads are ALSO admitted process-wide (see g_content_reads_in_flight);
-  // the per-handler counter stays, for the destructor's drain.
-  if (!TryAcquireSlot(&in_flight_[index], endpoint.max_in_flight)) {
+  GoogleString content_filename_stem;
+  if (endpoint.serves_content) {
+    // The download filename is built from the validated id -- never from
+    // raw client input or upstream headers.
+    content_filename_stem =
+        StrCat("variant-", Integer64ToString(alternate_id_value));
+  }
+  DaemonClient client;
+  client.fetch = fetch;
+  client.head_request = method == RequestHeaders::kHead;
+  client.content_filename_stem = content_filename_stem;
+  // The whole-server console is never narrowed; a per-virtual-host console
+  // gets the leaf's site filter (most leaves have none).
+  client.site_filter = is_global ? kNoSiteFilter : endpoint.site_filter;
+  own_serve_host.CopyToString(&client.own_serve_host);
+  client.shorten_paths = public_admin_access && endpoint.names_server_paths;
+
+  // A leaf that shares its reads: a caller that arrives while a read is in
+  // flight waits for that read and gets its answer (each caller still gets
+  // its own site narrowing and method), instead of a 429.  The optimizer
+  // still sees one read at a time per leaf, and at most
+  // kMaxSharedReadClients callers wait in this process; beyond that, 429.
+  // The read is a GET whatever the caller's method, so a GET and a HEAD
+  // caller can share it (a HEAD caller's answer carries no body).
+  if (endpoint.shares_reads && reader_ != nullptr) {
+    // Decided under the lock; a refusal is written after it is released,
+    // so completing a fetch never runs under the handler's mutex.
+    bool refused = false;
+    {
+      std::lock_guard<std::mutex> lock(shared_mutex_);
+      SharedRead& shared = shared_reads_[index];
+      if (shared.in_flight) {
+        if (TryAcquireSlot(&g_shared_read_waiters, kMaxSharedReadClients)) {
+          shared.clients.push_back(std::move(client));
+          return true;
+        }
+        refused = true;
+      } else {
+        shared.in_flight = true;
+        // The slot counts the read for the shutdown drain; the flag above
+        // is what admits one read at a time.
+        in_flight_[index].fetch_add(1, std::memory_order_acq_rel);
+      }
+    }
+    if (refused) {
+      WriteError(fetch, 429,
+                 "a request for this optimizer endpoint is already in flight",
+                 endpoint.serves_content);
+      return true;
+    }
+  } else if (!TryAcquireSlot(&in_flight_[index], endpoint.max_in_flight)) {
+    // Per-endpoint in-flight slots: polling panels on different endpoints
+    // must not 429 each other, and one endpoint admits at most
+    // `max_in_flight` concurrent upstream reads.  The byte-serving leaf's
+    // reads are ALSO admitted process-wide (see g_content_reads_in_flight);
+    // the per-handler counter stays, for the destructor's drain.
     WriteError(fetch, 429,
                "a request for this optimizer endpoint is already in flight",
                endpoint.serves_content);
@@ -811,22 +931,13 @@ bool AdminDaemonHandler::HandleRequest(StringPiece leaf,
     return true;
   }
 
-  GoogleString content_filename_stem;
-  if (endpoint.serves_content) {
-    // The download filename is built from the validated id -- never from
-    // raw client input or upstream headers.
-    content_filename_stem =
-        StrCat("variant-", Integer64ToString(alternate_id_value));
-  }
-  // The whole-server console is never narrowed; a per-virtual-host console
-  // gets the leaf's site filter (most leaves have none).
-  const uint8_t site_filter = is_global ? kNoSiteFilter : endpoint.site_filter;
-  DaemonProxyFetch* proxy_fetch = new DaemonProxyFetch(
-      fetch, this, index, method == RequestHeaders::kHead,
-      content_filename_stem, site_filter, own_serve_host, message_handler_);
+  DaemonProxyFetch* proxy_fetch =
+      new DaemonProxyFetch(std::move(client), this, index, message_handler_);
   // The upstream request is built from scratch: fixed method, fixed path
   // from the table, and only the validated, re-encoded query above.
-  proxy_fetch->request_headers()->set_method(method);
+  // A shared read is always a GET, so any caller can use its answer.
+  proxy_fetch->request_headers()->set_method(
+      endpoint.shares_reads ? RequestHeaders::kGet : method);
   reader_->Get(upstream_path,
                endpoint.serves_content ? kMaxContentResponseBytes
                                        : kMaxJsonResponseBytes,
@@ -868,6 +979,18 @@ void AdminDaemonHandler::WriteParamError(AsyncFetch* fetch, StringPiece code,
   fetch->Done(true);
 }
 
+void AdminDaemonHandler::TakeSharedReadClients(
+    int index, std::vector<DaemonClient>* clients) {
+  std::lock_guard<std::mutex> lock(shared_mutex_);
+  SharedRead& shared = shared_reads_[index];
+  clients->swap(shared.clients);
+  shared.clients.clear();
+  shared.in_flight = false;
+  // They are answered now: no longer waiting.
+  g_shared_read_waiters.fetch_sub(static_cast<int>(clients->size()),
+                                  std::memory_order_release);
+}
+
 void AdminDaemonHandler::ReleaseSlot(int index) {
   if (kDaemonEndpoints[index].serves_content) {
     g_content_reads_in_flight.fetch_sub(1, std::memory_order_release);
@@ -878,6 +1001,10 @@ void AdminDaemonHandler::ReleaseSlot(int index) {
 
 int AdminDaemonHandler::ContentReadsInFlightForTesting() {
   return g_content_reads_in_flight.load(std::memory_order_acquire);
+}
+
+int AdminDaemonHandler::SharedReadWaitersForTesting() {
+  return g_shared_read_waiters.load(std::memory_order_acquire);
 }
 
 }  // namespace net_instaweb

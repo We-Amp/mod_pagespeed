@@ -5,32 +5,42 @@
 
 <script lang="ts">
   // A setting to paste, one tab per web server syntax, with Copy. The tab is
-  // preselected (utils/dialect.ts) and a choice moves every snippet on the
-  // page. Copy falls back to selecting the text when the browser refuses the
-  // clipboard, which it does for a console opened over plain HTTP.
+  // preselected from the operator's choice or the server the module reports
+  // (utils/dialect.ts); with neither, no tab is selected and the snippet asks
+  // for a pick, showing the option's syntax-neutral form where it has one. A
+  // choice moves every snippet on the page. Copy falls back to selecting the
+  // text when the browser refuses the clipboard, which it does for a console
+  // opened over plain HTTP.
   import { onDestroy, tick } from "svelte";
   import Tabs from "./Tabs.svelte";
   import {
     DIALECTS,
+    SERVER_LABELS,
     chooseDialect,
-    detectedDialect,
+    neutralSnippet,
     onDialectChoice,
     pickDialect,
+    reportedServerType,
     type Dialect,
   } from "./utils/dialect";
 
   let { id, snippets }: { id: string; snippets: Partial<Record<Dialect, string>> } = $props();
 
   let tabs = $derived(DIALECTS.filter((d) => snippets[d.id] !== undefined));
-  // Bumped on every choice: the choice lives in a plain module, not in runes.
+  // Bumped on every choice, and when the server's report arrives: they live in a plain module, not in runes.
   let choices = $state(0);
   let active = $derived.by(() => {
     void choices;
     const id = pickDialect(tabs.map((d) => d.id));
     return tabs.find((d) => d.id === id);
   });
-  // Read once, at mount: findings render after the first answers, which carry the header.
-  let detected = $derived(tabs.find((d) => d.id === detectedDialect()));
+  let reported = $derived.by(() => {
+    void choices;
+    return reportedServerType();
+  });
+  let neutral = $derived(neutralSnippet(snippets));
+  // A server the module reports that has no tab here (Envoy): said, so the pick is not a mystery.
+  let reportedElsewhere = $derived(reported !== null && !tabs.some((d) => d.id === reported) ? SERVER_LABELS[reported] : null);
   let status = $state("");
   let code: HTMLElement | undefined = $state();
 
@@ -64,32 +74,43 @@
   }
 </script>
 
-{#if active}
+{#if tabs.length > 0}
   <!-- Off inside the findings' polite region: a tab change is not read out; "Copied" has its own status. -->
   <div class="snippet" aria-live="off" data-testid="snippet">
     <Tabs
       {tabs}
-      active={active.id}
+      active={active?.id ?? ""}
       label="Web server"
       idPrefix="snippet-{id}"
       panelId="snippet-{id}-panel"
       onselect={(d) => chooseDialect(d as Dialect)}
     />
-    <div id="snippet-{id}-panel" role="tabpanel" aria-labelledby="snippet-{id}-tab-{active.id}">
-      <pre bind:this={code} data-testid="snippet-code">{snippets[active.id]}</pre>
-      <p class="snippet-actions">
-        <button
-          type="button"
-          class="btn btn-secondary btn-compact"
-          data-testid="snippet-copy"
-          onclick={copy}
-        >Copy</button>
-        <span role="status" data-testid="snippet-status">{status}</span>
-        {#if detected}
-          <span class="muted" data-testid="snippet-detected">From the Server header: {detected.label}</span>
+    {#if active}
+      <div id="snippet-{id}-panel" role="tabpanel" aria-labelledby="snippet-{id}-tab-{active.id}">
+        <pre bind:this={code} data-testid="snippet-code">{snippets[active.id]}</pre>
+        <p class="snippet-actions">
+          <button
+            type="button"
+            class="btn btn-secondary btn-compact"
+            data-testid="snippet-copy"
+            onclick={copy}
+          >Copy</button>
+          <span role="status" data-testid="snippet-status">{status}</span>
+          {#if reported === active.id}
+            <span class="muted" data-testid="snippet-detected">Reported by the server: {SERVER_LABELS[reported]}</span>
+          {/if}
+        </p>
+      </div>
+    {:else}
+      <div id="snippet-{id}-panel" data-testid="snippet-pick">
+        {#if neutral !== null}
+          <pre data-testid="snippet-neutral">{neutral}</pre>
         {/if}
-      </p>
-    </div>
+        <p class="snippet-actions muted">
+          {#if reportedElsewhere !== null}This server runs in {reportedElsewhere}; the tabs above are for the other web servers.{" "}{/if}{neutral !== null ? "Pick your web server for the line to paste." : "Pick your web server to see the setting."}
+        </p>
+      </div>
+    {/if}
   </div>
 {/if}
 

@@ -37,6 +37,45 @@ function setting(name: string, value: string): Partial<Record<Dialect, string>> 
 /** The one reason that is also a finding (alerts.ts): it is worth acting on while it rises. */
 export const DUE_TO_LOAD = "image_rewrites_dropped_due_to_load";
 
+/** Images skipped under load are worth a change from this many on ... */
+export const LOAD_MIN_COUNT = 10;
+/** ... and this share of the skipped plus rewritten images (an image skipped and later rewritten is in both). */
+export const LOAD_MIN_SHARE = 0.05;
+
+export interface LoadSkips {
+  count: number;
+  /** Images rewritten (image_rewrites); null when not reported. */
+  rewritten: number | null;
+  /** True when the skips are many enough, and a large enough share, to recommend a change. */
+  worthChanging: boolean;
+  /** "1 skipped under load, 17 rewritten"; "1 image skipped under load" without a rewritten count. */
+  baseText: string;
+}
+
+/** The images skipped under load, with their base and whether that is worth a change. */
+export function loadSkips(vars: Record<string, unknown> | null): LoadSkips | null {
+  const count = reasonCount(vars, DUE_TO_LOAD);
+  if (count === undefined || count <= 0) return null;
+  const rewritten = reasonCount(vars, "image_rewrites") ?? null;
+  const attempted = rewritten === null ? null : rewritten + count;
+  const share = attempted === null ? null : count / attempted;
+  const worthChanging = count >= LOAD_MIN_COUNT && (share === null || share >= LOAD_MIN_SHARE);
+  // No "of N images": the module counts rewrites written and skips attempted,
+  // so their sum is not a count of images.
+  const baseText =
+    rewritten === null
+      ? `${fmt(count)} ${count === 1 ? "image" : "images"} skipped under load`
+      : `${fmt(count)} skipped under load, ${fmt(rewritten)} rewritten`;
+  return { count, rewritten, worthChanging, baseText };
+}
+
+/** The Savings row's text for images skipped under load: the fix only when it is worth making. */
+export function loadFixText(skips: LoadSkips): string {
+  return skips.worthChanging
+    ? `${skips.baseText}. Raise ImageMaxRewritesAtOnce if the server has spare CPU, or add capacity.`
+    : `${skips.baseText}; no change needed.`;
+}
+
 export const NOT_OPTIMIZED: readonly Reason[] = [
   {
     id: "domain",
@@ -110,8 +149,8 @@ export const HOLDING_BACK_CANDIDATES: readonly { counter: string; line: (n: numb
     counter: "num_cache_control_not_rewritable_resources",
     line: (n) =>
       n === 1
-        ? "1 resource skipped: not safe to optimize (for example caching headers that do not allow storing, or a failed fetch)."
-        : `${fmt(n)} resources skipped: not safe to optimize (for example caching headers that do not allow storing, or a failed fetch).`,
+        ? "1 skip of a resource not safe to optimize (for example caching headers that do not allow storing, or a failed fetch)."
+        : `${fmt(n)} skips of resources not safe to optimize (for example caching headers that do not allow storing, or a failed fetch). Counted per attempt, so one resource can count more than once.`,
   },
   {
     counter: "css_filter_parse_failures",
@@ -119,6 +158,9 @@ export const HOLDING_BACK_CANDIDATES: readonly { counter: string; line: (n: numb
   },
   { counter: DUE_TO_LOAD, line: (n) => (n === 1 ? "1 image skipped under load." : `${fmt(n)} images skipped under load.`) },
 ];
+
+/** The words for the Overview's and Cache's holding-back line: a suggestion, not a fault. */
+export const TUNING = { label: "Optional tuning, since the web server started:", link: "Tune" } as const;
 
 function fmt(n: number): string {
   return n.toLocaleString("en-US");
@@ -135,7 +177,14 @@ export function holdingBack(
     const count = reasonCount(vars, candidate.counter) ?? 0;
     const reason = NOT_OPTIMIZED.find((r) => r.counter === candidate.counter);
     if (reason === undefined || count <= 0 || (best !== null && count <= best.count)) continue;
-    best = { reason, count, text: candidate.line(count) };
+    // A few images skipped under load are no reason to change a setting.
+    const load = candidate.counter === DUE_TO_LOAD ? loadSkips(vars) : null;
+    if (candidate.counter === DUE_TO_LOAD && !load?.worthChanging) continue;
+    best = {
+      reason,
+      count,
+      text: load ? `${load.baseText}.` : candidate.line(count),
+    };
   }
   return best;
 }

@@ -171,7 +171,8 @@ test("counters read Name | Value | Description, and zero values can be hidden", 
   await page.getByTestId("statistics-hide-zero").check();
   await expect.poll(() => rows.count()).toBeLessThan(before);
   for (const cell of await page.locator("table.stat-table .value-cell").allTextContents()) expect(cell.trim()).not.toBe("0");
-  await expect(page.getByRole("navigation", { name: "Statistics views" }).getByRole("link", { name: "Counters" })).toBeVisible();
+  // Graphs is a sidebar entry of its own: no second set of tabs between the two pages.
+  await expect(page.getByRole("navigation", { name: "Statistics views" })).toHaveCount(0);
 });
 
 test("counters this release never records sit in one closed group at the end", async ({ page }) => {
@@ -190,6 +191,8 @@ test("counters this release never records sit in one closed group at the end", a
   await expect(groups.last().locator("summary")).toHaveText(/^Not recorded in this release\s*3$/);
   await expect(groups.last()).not.toHaveAttribute("open", "");
   await expect(groups.first()).toHaveAttribute("open", "");
+  // They do not count toward the page's counters.
+  await expect(page.getByTestId("statistics-count")).toHaveText("2 of 2 counters");
   // A search that finds them opens the group.
   const search = page.getByRole("searchbox", { name: "Search counters" });
   await search.fill("worker-queue");
@@ -226,4 +229,18 @@ test("a cache family links to the Cache page's Storage view", async ({ page }) =
   await page.getByLabel("Search counters").fill("num_flushes");
   await expect(page.locator("details.stat-group").first()).toBeVisible();
   await expect(page.locator("[data-testid^=stat-group-storage-]")).toHaveCount(0);
+});
+
+test("a counter that holds a moment shows a date and time, the raw value on hover", async ({ page }) => {
+  const at = Date.UTC(2026, 11, 20, 7, 10, 47);
+  const vars = (F.STATS_VHOST.body as { variables: Record<string, number> }).variables;
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    stats_json: F.ok({ ...(F.STATS_VHOST.body as object), variables: { ...vars, process_start_ms: at } }),
+  });
+  await openConsole(page, "pagespeed_admin", "#/statistics");
+  await page.getByRole("searchbox", { name: "Search counters" }).fill("process_start_ms");
+  const row = page.locator("table.stat-table tbody tr").filter({ hasText: "process_start_ms" });
+  await expect(row.locator(".value-cell").first()).toHaveText("2026-12-20 07:10:47");
+  await expect(row.locator(".value-cell").first()).toHaveAttribute("title", `UTC+00:00; 2026-12-20T07:10:47.000Z (${at})`);
 });

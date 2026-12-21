@@ -35,7 +35,7 @@
     downloadText,
     type DiagnosticsData,
   } from "$lib/utils/diagnostics";
-  import { detectedDialect } from "$lib/utils/dialect";
+  import { reportedServerType } from "$lib/utils/dialect";
 
   const { api, scope } = useConsole();
   const build = import.meta.env.VITE_APP_VERSION ?? "dev";
@@ -67,7 +67,7 @@
       data = await collectDiagnostics(api, {
         build,
         userAgent: globalThis.navigator?.userAgent ?? "",
-        server: detectedDialect(),
+        server: reportedServerType(),
       });
     } finally {
       reading = false;

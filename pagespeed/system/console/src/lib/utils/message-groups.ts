@@ -39,7 +39,8 @@ export interface MessageDigest {
  * The window a count over `windowMs` honestly covers: "in the last 15 min"
  * when the retained log reaches back that far (or its start is unknown), and
  * "in the log kept since HH:MM" when the log is younger than the
- * window, so a 4-minute buffer never reads as 15 minutes.
+ * window, so a 4-minute buffer never reads as 15 minutes. `log` names whose
+ * log it is in that phrase.
  */
 export function coveredWindowText(
   firstMs: number | null,
@@ -47,9 +48,11 @@ export function coveredWindowText(
   windowMs: number = MESSAGE_WINDOW_MS,
   clock: (ms: number) => string = clockHm,
   longUnit = false,
+  /** Whose log: "the log", or "the whole server's log" where that is to be said. */
+  log = "the log",
 ): string {
   if (firstMs !== null && firstMs > 0 && nowMs - firstMs < windowMs) {
-    return `in the log kept since ${clock(firstMs)}`;
+    return `in ${log} kept since ${clock(firstMs)}`;
   }
   return `in the last ${windowMs / 60_000} ${longUnit ? "minutes" : "min"}`;
 }

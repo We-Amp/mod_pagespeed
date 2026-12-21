@@ -148,3 +148,58 @@ export function ySplits(min: number, max: number): number[] {
   for (let v = Math.ceil(min / step) * step; v <= max + step * 1e-9; v += step) out.push(Number(v.toPrecision(12)));
   return out;
 }
+
+/**
+ * Which side of its line a marker's label goes: "right" when the label
+ * (`labelWidth` wide, `pad` from the line) fits before the plot's right edge
+ * (`plotRight`), else "left", so a label near the edge stays inside the plot.
+ */
+export function markerLabelSide(x: number, labelWidth: number, plotRight: number, pad: number): "left" | "right" {
+  return labelWidth <= plotRight - (x + pad) ? "right" : "left";
+}
+
+/**
+ * Marker positions (sorted, in px) drawn as groups: a marker within `gapPx`
+ * of the group's first joins it. Each group is drawn once, at its first
+ * marker, with how many it holds.
+ */
+export function markerGroups(xs: readonly number[], gapPx: number): { x: number; count: number }[] {
+  const out: { x: number; count: number }[] = [];
+  for (const x of xs) {
+    const last = out[out.length - 1];
+    if (last !== undefined && x - last.x < gapPx) last.count++;
+    else out.push({ x, count: 1 });
+  }
+  return out;
+}
+
+/** A restart marker's label as drawn: at `x`, holding `count` restarts, on one `side` of its line, from `from` to `to` (px). */
+export interface MarkerLabel {
+  x: number;
+  count: number;
+  side: "left" | "right";
+  from: number;
+  to: number;
+}
+
+/**
+ * The restart labels to draw, none over another: markerGroups first, then
+ * any two neighbouring groups whose labels (`widthOf(count)` wide, `pad`
+ * from their line, on the side markerLabelSide gives) would touch become one
+ * group, at the first one's place, with both counts. Repeated until no two
+ * labels touch.
+ */
+export function markerLabels(xs: readonly number[], gapPx: number, widthOf: (count: number) => number, plotRight: number, pad: number): MarkerLabel[] {
+  let groups = markerGroups(xs, gapPx);
+  for (;;) {
+    const placed = groups.map((g): MarkerLabel => {
+      const w = widthOf(g.count);
+      const side = markerLabelSide(g.x, w, plotRight, pad);
+      const from = side === "right" ? g.x + pad : g.x - pad - w;
+      return { x: g.x, count: g.count, side, from, to: from + w };
+    });
+    const i = placed.findIndex((p, k) => k > 0 && p.from < placed[k - 1].to + pad);
+    if (i < 0) return placed;
+    groups = [...groups.slice(0, i - 1), { x: groups[i - 1].x, count: groups[i - 1].count + groups[i].count }, ...groups.slice(i + 1)];
+  }
+}

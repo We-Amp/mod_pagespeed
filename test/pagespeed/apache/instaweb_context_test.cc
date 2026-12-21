@@ -33,8 +33,11 @@
 #include "pagespeed/apache/instaweb_context.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cstring>
 #include <vector>
 
+#include "apr_tables.h"  // NOLINT
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
 #include "net/instaweb/rewriter/public/server_context.h"
 #include "pagespeed/apache/html_flush_window.h"
@@ -49,6 +52,7 @@
 #include "pagespeed/kernel/http/response_headers.h"
 #include "pagespeed/kernel/http/user_agent_matcher.h"
 #include "test/net/instaweb/rewriter/rewrite_test_base.h"
+#include "test/pagespeed/apache/mock_apache.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 
 namespace net_instaweb {
@@ -527,6 +531,65 @@ TEST(InstawebContextSourcePinTest, TheLookupClassifiesFromTheRequestHeaders) {
       << "the device class is derived from the driver's user agent again";
   EXPECT_EQ(0, CountSubstring(
                    source, "GetDeviceTypeForUA(rewrite_driver_->user_agent"));
+}
+
+// The HTML output filter decides once per response: the first claim wins,
+// every later one (a second instance of the filter) is refused, and another
+// request starts afresh.
+TEST(InstawebContextHtmlFilterDecisionTest, OnlyTheFirstClaimDecides) {
+  MockApache::Initialize();
+  request_rec request;
+  memset(&request, 0, sizeof(request));
+  MockApache::PrepareRequest(&request);
+  request.notes = apr_table_make(request.pool, 4);
+  EXPECT_TRUE(InstawebContext::ClaimHtmlFilterDecision(&request));
+  EXPECT_FALSE(InstawebContext::ClaimHtmlFilterDecision(&request));
+  EXPECT_FALSE(InstawebContext::ClaimHtmlFilterDecision(&request));
+  request_rec other;
+  memset(&other, 0, sizeof(other));
+  MockApache::PrepareRequest(&other);
+  other.notes = apr_table_make(other.pool, 4);
+  EXPECT_TRUE(InstawebContext::ClaimHtmlFilterDecision(&other));
+  MockApache::CleanupRequest(&other);
+  MockApache::CleanupRequest(&request);
+  MockApache::Terminate();
+}
+
+// The filter needs a live httpd, so where it claims is pinned by reading
+// mod_instaweb.cc: on its first call for a response, before it reads the
+// options (build_context_for_request), and a refused claim passes the
+// response on untouched.
+TEST(InstawebContextHtmlFilterDecisionTest, TheOutputFilterClaimsFirst) {
+  StdioFileSystem file_system;
+  NullMessageHandler handler;
+  GoogleString source;
+  const GoogleString path =
+      StrCat(GTestSrcDir(), "/pagespeed/apache/mod_instaweb.cc");
+  ASSERT_TRUE(file_system.ReadFile(path.c_str(), &source, &handler)) << path;
+  GoogleString src;
+  for (const char c : source) {
+    if (!isspace(static_cast<unsigned char>(c))) src.push_back(c);
+  }
+  const size_t filter = src.find(
+      "apr_status_tinstaweb_out_filter(ap_filter_t*filter,"
+      "apr_bucket_brigade*bb){");
+  ASSERT_NE(GoogleString::npos, filter);
+  const size_t first = src.find("if(context==nullptr){", filter);
+  const size_t claim = src.find(
+      "if(!InstawebContext::ClaimHtmlFilterDecision(request)){"
+      "ap_remove_output_filter(filter);"
+      "returnap_pass_brigade(filter->next,bb);}",
+      filter);
+  const size_t built = src.find("build_context_for_request(request,", filter);
+  ASSERT_NE(GoogleString::npos, first);
+  ASSERT_NE(GoogleString::npos, claim);
+  ASSERT_NE(GoogleString::npos, built);
+  EXPECT_LT(first, claim);
+  EXPECT_LT(claim, built);
+  // Comments between the two are stripped of whitespace but kept; the
+  // claim is still the first statement of the block.
+  EXPECT_EQ(GoogleString::npos,
+            src.substr(first, claim - first).find(';'));
 }
 
 }  // namespace

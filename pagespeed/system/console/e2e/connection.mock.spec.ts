@@ -21,6 +21,46 @@ async function runFor(page: Page, ms: number) {
 }
 
 test.describe("Connection", () => {
+  test("statistics not answering while other reads answer: the bar says partly connected, not Connected", async ({ page }) => {
+    let statsDown = true;
+    await mockAdmin(page, "pagespeed_admin", {
+      ...F.allReplies(),
+      config: F.CONFIG_VHOST,
+      stats_json: () => (statsDown ? { status: 500, body: { error: "boom" } } : F.STATS_VHOST),
+    });
+    await openConsole(page, "pagespeed_admin", "#/overview");
+    // The configuration answered, the statistics did not.
+    await expect(page.getByTestId("connection-state")).toHaveText("Partly connected: statistics not answering");
+    await expect(page.getByTestId("connection-pill").locator(".status-dot")).toHaveClass(/status-dot-bar-warning/);
+    statsDown = false;
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await expect(page.getByTestId("connection-state")).toHaveText("Connected");
+  });
+
+  for (const [name, reply] of [
+    ["no answer", NETWORK_ERROR],
+    ["a gateway's 503", { status: 503, body: { error: "unavailable" } }],
+  ] as const) {
+    test(`statistics with ${name} while other reads answer: the bar holds partly connected across polls`, async ({ page }) => {
+      await page.clock.install();
+      await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), config: F.CONFIG_VHOST, stats_json: () => reply });
+      await openConsole(page, "pagespeed_admin", "#/overview");
+      const state = page.getByTestId("connection-state");
+      await expect(state).toHaveText("Partly connected: statistics not answering");
+      // Every text the bar shows from here on, transient ones included.
+      await state.evaluate((el) => {
+        const seen: string[] = [];
+        (window as unknown as { seenStates: string[] }).seenStates = seen;
+        new MutationObserver(() => seen.push(el.textContent ?? "")).observe(el, { childList: true, characterData: true, subtree: true });
+      });
+      await runFor(page, 15_000);
+      await expect(state).toHaveText("Partly connected: statistics not answering");
+      const seen = await page.evaluate(() => (window as unknown as { seenStates: string[] }).seenStates);
+      expect(seen.filter((t) => t.trim() !== "Partly connected: statistics not answering")).toEqual([]);
+      await expect(page.getByTestId("connection-banner")).toBeHidden();
+    });
+  }
+
   test("the server stops answering: a banner, the last data stays; it comes back: the banner clears", async ({ page }) => {
     let down = false;
     await mockAdmin(page, "pagespeed_admin", {
@@ -38,6 +78,9 @@ test.describe("Connection", () => {
     await expect(banner).toHaveAttribute("role", "alert");
     await expect(banner).toContainText("Cannot reach the web server.");
     await expect(banner).toContainText("Figures below are from");
+    // In the 24-hour time the rest of the console uses, also in an en-US browser: never "3:04:05 PM".
+    await expect(banner).toContainText(/Figures below are from \d{2}:\d{2}:\d{2}\./);
+    await expect(banner).not.toContainText(/[AP]M\b/);
     await expect(page.getByTestId("connection-state")).toHaveText("Not connected");
     await expect(page.getByText("css_filter_total_bytes_saved")).toBeVisible();
     await expect(page.getByTestId("refresh-notice")).toContainText("Could not refresh. Showing figures from");
@@ -313,10 +356,11 @@ test.describe("the connection pill", () => {
       await expect(pill).toHaveAttribute("role", "status");
       await expect(dot).toBeVisible();
       await expect(dot).toHaveClass(/status-dot-bar-ok/);
-      // The word names the state at every width; a phone shows only the dot.
+      // The word names the state at every width; only a screen narrower than 360 px shows the dot alone.
       await expect(pill).toHaveText("Connected");
       const wordWidth = await page.getByTestId("connection-state").evaluate((el) => el.getBoundingClientRect().width);
-      expect(wordWidth > 2).toBe(width > 768);
+      expect(wordWidth > 2).toBe(width >= 360);
+      expect(await page.evaluate(() => document.scrollingElement!.scrollWidth <= document.scrollingElement!.clientWidth)).toBe(true);
 
       down = true;
       await page.getByRole("button", { name: "Refresh", exact: true }).click();

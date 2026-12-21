@@ -579,6 +579,7 @@ bool CycloneCache::GetFileStats(FileStats* out) const {
   out->configured_size_bytes = static_cast<int64>(config_.cache_size_bytes);
   out->reported_size_bytes = static_cast<int64>(stats.current_size_bytes);
   out->write_buffer_wraps = static_cast<int64>(stats.write_buffer_wraps);
+  out->current_entries = static_cast<int64>(stats.current_entries);
   return true;
 }
 

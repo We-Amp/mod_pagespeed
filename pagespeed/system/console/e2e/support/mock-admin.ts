@@ -35,6 +35,8 @@ export type Leaf =
   | "graphs"
   | "rule_packs"
   | "html_cache_breaker"
+  | "web_bot_auth_signers"
+  | "savings_by_host"
   | "v1/daemon/health"
   | "v1/daemon/stats"
   | "v1/daemon/cooldowns"

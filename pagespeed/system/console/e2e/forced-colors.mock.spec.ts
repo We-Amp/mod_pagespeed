@@ -157,14 +157,6 @@ for (const scheme of ["light", "dark"] as const) {
       expect(await fillOf(page, selected)).not.toBe(await fillOf(page, views.getByRole("tab", { selected: false }).first()));
     });
 
-    test("view switch: the current view is filled, the other view is not", async ({ page }) => {
-      await open(page, scheme, "#/statistics");
-      const views = page.locator("main nav");
-      const current = views.locator('a[aria-current="page"]');
-      await expect(current).toHaveCount(1);
-      expect(await fillOf(page, current)).not.toBe(await fillOf(page, views.locator("a:not([aria-current])").first()));
-    });
-
     test("toggle: a button that is on is filled, and not once it is off", async ({ page }) => {
       await open(page, scheme, "#/statistics");
       const toggle = page.getByRole("button", { name: /^Auto-refresh/ });

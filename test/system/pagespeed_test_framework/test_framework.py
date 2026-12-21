@@ -1642,7 +1642,7 @@ class TestLaneFixtureGate:
             "rule_pack_no_link_header", "rule_pack_multi", "daemon_arm",
             "aspnet_stream", "daemon_html_report", "self_fetch_access",
             "strip_echo", "daemon_html_conformance", "mode_vhosts",
-            "webbotauth", "xfp_vhosts",
+            "webbotauth", "xfp_vhosts", "console_etag",
         })
 
     def test_daemon_worker_is_only_believed_while_its_socket_answers(self):

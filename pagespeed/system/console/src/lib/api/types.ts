@@ -34,6 +34,8 @@ export interface ConfigResponse {
   host?: string;
   /** Whether the server keeps statistics for each host (UsePerVHostStatistics). */
   per_host_statistics: boolean;
+  /** The web server the module runs in: "apache", "nginx", "envoy" or "iis"; absent or "" when the module does not say. */
+  server_type?: string;
   [key: string]: unknown;
 }
 
@@ -84,6 +86,7 @@ export interface CacheStructureResponse {
     configured_size_bytes?: number;
     reported_size_bytes?: number;
     write_buffer_wraps?: number;
+    current_entries?: number;
   }>;
   purge_enabled?: boolean;
   /** Legacy fallback: a single pre-formatted string */
@@ -154,7 +157,7 @@ export interface PurgeResponse {
   [key: string]: unknown;
 }
 
-/** Raw response from GET /cache?new_set — the backend returns a single
+/** Raw response from GET /cache?purge_set — the backend returns a single
  *  newline-delimited string: "Global@datestring\nurl1@datestring\n..." */
 export interface RawPurgeSetResponse {
   purge_set?: string;
@@ -570,4 +573,23 @@ export interface RulePacksResponse {
     error?: string | null;
     rows?: RulePackDecisionRow[];
   };
+}
+
+/** The module's six delivered-size counters for one host (or the hosts past the limit). */
+export interface SavingsByHostCounters {
+  image_served_original_bytes?: number;
+  image_served_optimized_bytes?: number;
+  css_served_original_bytes?: number;
+  css_served_optimized_bytes?: number;
+  javascript_served_original_bytes?: number;
+  javascript_served_optimized_bytes?: number;
+}
+
+/** GET <admin>/savings_by_host: the module's saving by virtual host; {"per_host":false} without per-host statistics. */
+export interface SavingsByHostResponse {
+  per_host: boolean;
+  scope?: "global" | "vhost";
+  limit?: number;
+  hosts?: Array<SavingsByHostCounters & { host: string }>;
+  other?: SavingsByHostCounters & { hosts: number };
 }

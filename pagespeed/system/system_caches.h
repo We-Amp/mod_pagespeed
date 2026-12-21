@@ -49,7 +49,7 @@
 
 namespace net_instaweb {
 
-// One Cyclone cache file's sizes and wrap count, for the cache listing.
+// One Cyclone cache file's sizes, wraps and entries, for the cache listing.
 struct CycloneCacheFileStats {
   GoogleString path;  // CycloneCache::Config::cache_path
   CycloneCache::FileStats stats;

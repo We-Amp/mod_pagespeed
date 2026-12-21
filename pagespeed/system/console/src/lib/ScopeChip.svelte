@@ -10,10 +10,11 @@
   let { label, shown = true }: { label: "this host" | "whole server"; shown?: boolean } = $props();
 </script>
 
+<!-- In brackets for assistive technology, so a heading reads "By type (whole server)", not "By type whole server". -->
 {#if shown}
-  <span class="badge badge-outline scope-chip" data-testid="scope-chip-{label === 'whole server' ? 'server' : 'host'}">{label}</span>
+  <span class="visually-hidden">(</span><span class="badge badge-outline scope-chip" data-testid="scope-chip-{label === 'whole server' ? 'server' : 'host'}">{label}</span><span class="visually-hidden">)</span>
 {:else}
-  <span class="visually-hidden">{label}</span>
+  <span class="visually-hidden">({label})</span>
 {/if}
 
 <style>

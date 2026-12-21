@@ -109,6 +109,11 @@ class SystemServerContext : public ServerContext {
   // ApacheServerContext override this to return true when appropriate.
   bool ProxiesHtml() const override { return false; }
 
+  // The web server this module runs in, reported to the admin console in
+  // the `/config` answer as `server_type`: "apache", "nginx", "envoy" or
+  // "iis", set by each port.  The base answers "" (not known).
+  virtual StringPiece server_type() const { return StringPiece(); }
+
   // Creates the DaemonReader backing the admin console's /v1/daemon/*
   // endpoints (a read-only proxy to the optimizer daemon's management API).
   // Called once from PostInitHook(); the AdminSite takes
@@ -231,6 +236,12 @@ class SystemServerContext : public ServerContext {
   void set_use_per_vhost_statistics_for_testing(bool x) {
     use_per_vhost_statistics_ = x;
   }
+
+  // Whether this port gives each server context the host name it serves, so
+  // display_host() names a site.  Ports that create their contexts under a
+  // placeholder name (one per server block, or one for the whole process)
+  // keep the default; per-host figures are then not reported by host.
+  virtual bool NamesHosts() const { return false; }
 
  protected:
   // Flush the cache by updating the cache flush timestamp in the global

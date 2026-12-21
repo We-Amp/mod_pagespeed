@@ -102,7 +102,7 @@ const LABELS: Record<string, string> = {
   HTTPCache: "HTTP cache",
   CycloneCache: "Cyclone disk cache",
   Compressed: "Compression",
-  WriteThroughCache: "Write-through (L1, then L2)",
+  WriteThroughCache: "Two levels, written to both",
   Fallback: "Fallback (small and large values)",
   Stats: "Statistics wrapper",
 };

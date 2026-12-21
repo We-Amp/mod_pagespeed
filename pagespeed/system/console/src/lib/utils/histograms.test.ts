@@ -55,6 +55,8 @@ const LIST: HistogramJson[] = [
   h("file_cache_insert_size_bytes", [{ start: 1_200, limit: 1_300, count: 40 }]),
   h("Beacon Reported CLS (milli-units)", [unit(50, 30)]),
   h("Html Time us Histogram", [{ start: 240, limit: 250, count: 300 }]),
+  h("pcache-cohorts-dom_hit_latency_us", [unit(20, 10)]),
+  h("Backend Fetch First Byte Latency Histogram", [{ start: 300, limit: 310, count: 20 }]),
 ];
 
 const rowOf = (key: string): HistogramRow => {
@@ -86,12 +88,15 @@ describe("the page's groups", () => {
       ["shm_cache_hit_latency_us", "Rewrite cache, shared memory"],
       ["file_cache_hit_latency_us", "Rewritten files and their inputs"],
       ["file_cache_small_hit_latency_us", "Rewrite cache, cache file"],
+      ["pcache-cohorts-dom_hit_latency_us", "Page properties: page structure"],
     ]);
     expect(groups[2].note).toBe("Time of the write call.");
     expect(groups[2].rows.map((r) => r.name)).toEqual(["Rewrite cache, shared memory"]);
     // A histogram whose meaning is not established keeps its raw name alone.
-    const other = groups[3].rows.find((r) => r.raw === "Html Time us Histogram");
+    const other = groups[3].rows.find((r) => r.raw === "Backend Fetch First Byte Latency Histogram");
     expect(other?.name).toBeNull();
+    // The module's own internal names are put in words.
+    expect(groups[3].rows.find((r) => r.raw === "Html Time us Histogram")?.name).toBe("The module's HTML filter, one call (Apache)");
   });
 
   it("sets sizes apart, and lookup counts behind 'Not informative'", () => {
@@ -134,7 +139,8 @@ describe("the page's groups", () => {
     expect(detailTitle(rowOf("shm_cache_hit_latency_us"))).toBe("Rewrite cache, shared memory: reads");
     expect(detailTitle(rowOf("shm_cache_insert_latency_us"))).toBe("Rewrite cache, shared memory: writes");
     expect(detailTitle(rowOf("Rewrite Latency Histogram"))).toBe("One page in the rewriter, first byte in to last byte out");
-    expect(detailTitle(rowOf("Html Time us Histogram"))).toBe("Html Time us Histogram");
+    expect(detailTitle(rowOf("Backend Fetch First Byte Latency Histogram"))).toBe("Backend Fetch First Byte Latency Histogram");
+    expect(detailTitle(rowOf("pcache-cohorts-dom_hit_latency_us"))).toBe("Page properties: page structure: reads");
   });
 
   it("notes that the cache file's rows hold rewrite results too when its small-object part has no samples", () => {

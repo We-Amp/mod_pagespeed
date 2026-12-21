@@ -58,6 +58,39 @@ test.describe("the timeline", () => {
     await expect(rows).toHaveCount(3);
   });
 
+  const PUBLIC_TEXT = "Options\n  PublicAdminAccess (paa)   True\n";
+  // The module shortens its own log text on a public console; the console shows and saves it as sent.
+  const SHORTENED = F.ok({
+    scope: "process",
+    next: 2,
+    messages: [
+      { severity: "info", message: "[Sat, 26 Sep 2026 10:02:31 GMT] [Info] [531] CycloneCache enabled at …/mod_pagespeed" },
+      { severity: "error", message: "[Sat, 26 Sep 2026 10:04:00 GMT] [Error] [531] Fetch of https://www.example.test/a.css failed for Chrome/127.0.0.0 at /img/a/b.png" },
+    ],
+  });
+  test("a public console shows the module's shortened log text as sent, says so, and downloads the same text", async ({ page }) => {
+    const config = F.ok({ config: PUBLIC_TEXT, effective_config: PUBLIC_TEXT, scope: "global", host: "", per_host_statistics: true });
+    await mockAdmin(page, "pagespeed_global_admin", { ...globalReplies(F.LOGS_LEVELS, SHORTENED), config });
+    await openConsole(page, "pagespeed_global_admin", "#/logs?level=debug&source=module");
+    await ready(page);
+    await expect(page.getByTestId("logs-public-paths")).toHaveText("Server paths and internal addresses are shortened on a public console.");
+    await expect(page.getByTestId("log-group").last()).toContainText("CycloneCache enabled at …/mod_pagespeed");
+    // Text that is no file path is never rewritten by the console.
+    await expect(page.getByTestId("log-group").first()).toContainText("failed for Chrome/127.0.0.0 at /img/a/b.png");
+    const [download] = await Promise.all([page.waitForEvent("download"), page.getByTestId("logs-download").click()]);
+    const text = readFileSync(await download.path(), "utf8");
+    expect(text).toContain("CycloneCache enabled at …/mod_pagespeed");
+    expect(text).toContain("Chrome/127.0.0.0 at /img/a/b.png");
+  });
+
+  test("a private console has no note on shortened paths and shows the log text as sent", async ({ page }) => {
+    await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.LOGS_LEVELS, F.MESSAGES));
+    await openConsole(page, "pagespeed_global_admin", "#/logs?level=debug&source=module");
+    await ready(page);
+    await expect(page.getByTestId("log-group").last()).toContainText("CycloneCache enabled at /var/cache/mod_pagespeed/");
+    await expect(page.getByTestId("logs-public-paths")).toHaveCount(0);
+  });
+
   test("Download shown entries saves the entries the filters show, redacted, as a text file", async ({ page }) => {
     await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.LOGS_LEVELS, F.MESSAGES));
     await openConsole(page, "pagespeed_global_admin", "#/logs?level=debug");
@@ -142,6 +175,37 @@ test.describe("the timeline", () => {
     await expect(entries.first()).toContainText("2026-10-02 10:25:51");
     await expect(entries.nth(1)).toContainText("script.js?v=2");
     await expect(rows.first().getByRole("button", { name: "Hide entries" })).toHaveAttribute("aria-expanded", "true");
+  });
+
+  test("each entry is one list item with its source and level named, and each Show button names its entry", async ({ page }) => {
+    await mockAdmin(page, "pagespeed_admin", {
+      config: F.CONFIG_VHOST,
+      message_history: F.ok({
+        scope: "process",
+        next: 4,
+        messages: [
+          { severity: "warning", message: "[Fri, 02 Oct 2026 10:25:47 GMT] [Warning] [531] No permission to rewrite 'https://umami.example.test/script.js'" },
+          { severity: "warning", message: "[Fri, 02 Oct 2026 10:25:48 GMT] [Warning] [531] Slow origin response for https://www.example.test/" },
+          { severity: "warning", message: "[Fri, 02 Oct 2026 10:25:49 GMT] [Warning] [531] No permission to rewrite 'https://umami.example.test/script.js'" },
+          { severity: "warning", message: "[Fri, 02 Oct 2026 10:25:50 GMT] [Warning] [531] Slow origin response for https://www.example.test/" },
+        ],
+      }),
+    });
+    await openConsole(page, "pagespeed_admin", "#/logs");
+    await ready(page);
+    const list = page.getByRole("list", { name: "Log entries, newest first" });
+    // Drawn without markers, so the role is explicit: Safari would drop it.
+    await expect(list).toHaveAttribute("role", "list");
+    const items = list.locator(":scope > li");
+    await expect(items).toHaveCount(2);
+    await expect(items.first()).toContainText("Source: Module");
+    await expect(items.first()).toContainText(", level: warning");
+    await expect(items.first()).toContainText("2 entries");
+    const buttons = page.getByRole("button", { name: /^Show 2 entries/ });
+    await expect(buttons).toHaveCount(2);
+    const names = await buttons.evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")));
+    expect(new Set(names).size).toBe(2);
+    expect(names).toContain("Show 2 entries: Slow origin response for https://www.example.test/");
   });
 
   test("grouping is one tick away, and group=0 presets it off", async ({ page }) => {
@@ -291,17 +355,17 @@ test.describe("the optimizer log as a source", () => {
     await openConsole(page, "pagespeed_admin", "#/logs?level=error");
     await ready(page);
     await expect(page.getByTestId("logs-per-vhost")).toBeVisible();
-    // The subtitle follows the scope: it does not promise the optimizer log the note below says is elsewhere.
-    await expect(page.getByTestId("logs-scope-note")).toHaveText(
-      "The module log, which covers the whole server, newest first.",
-    );
+    // The subtitle follows the scope: it does not promise the optimizer log the note below says is elsewhere,
+    // and no second line repeats it.
+    await expect(page.locator("main .page-subtitle")).toHaveText("The module log, which covers the whole server, newest first.");
+    await expect(page.getByTestId("logs-scope-note")).toHaveCount(0);
     await expect(page.getByRole("link", { name: "whole-server console", exact: true })).toHaveAttribute(
       "href",
       "/pagespeed_global_admin/#/logs?level=error",
     );
     await expect(page.getByTestId("logs-source-filter")).toHaveCount(0);
     await expect(page.getByText("Fetch of https://www.example.test/a.css failed")).toBeVisible();
-    await expect(page.locator(".nav-item")).toHaveCount(12);
+    await expect(page.locator(".nav-item")).toHaveCount(13);
     await expect(page.getByRole("link", { name: "Logs", exact: true })).toBeVisible();
   });
 
@@ -311,7 +375,8 @@ test.describe("the optimizer log as a source", () => {
     await ready(page);
     await expect(page.getByTestId("logs-per-vhost")).toBeVisible();
     await page.waitForTimeout(11000);
-    expect(mock.calls("v1/daemon/logs")).toBeLessThanOrEqual(1);
+    // The first read waits for the configuration's answer: never asked.
+    expect(mock.calls("v1/daemon/logs")).toBe(0);
     expect(mock.calls("message_history")).toBeGreaterThanOrEqual(2);
   });
 
@@ -345,13 +410,13 @@ test.describe("the optimizer log as a source", () => {
     await expect(state).not.toContainText(/\d+\.\d+\.\d+/);
   });
 
-  test("whole-server console: the subtitle names both sources", async ({ page }) => {
+  test("whole-server console: the intro names both sources, once", async ({ page }) => {
     await mockAdmin(page, "pagespeed_global_admin", globalReplies(F.logsStream(), F.MESSAGES));
     await openConsole(page, "pagespeed_global_admin", "#/logs");
     await ready(page);
-    await expect(page.getByTestId("logs-scope-note")).toHaveText(
-      "The module log and the optimizer log, newest first.",
-    );
+    await expect(page.locator("main .page-subtitle")).toHaveText("Module log and optimizer log, newest first.");
+    await expect(page.getByTestId("logs-scope-note")).toHaveCount(0);
+    await expect(page.locator("main")).not.toContainText("The module log and the optimizer log, newest first.");
   });
 
   test("an optimizer that answers 503 itself is not called unreachable", async ({ page }) => {
@@ -586,6 +651,8 @@ test.describe("the view controls change the view in place", () => {
     const row = page.getByTestId("log-group").first();
     await row.getByRole("button", { name: "Show 3 entries" }).click();
     await expect(row.getByTestId("log-entries").locator("li")).toHaveCount(3);
+    // Its items are flex rows without markers: the list role is explicit for Safari.
+    await expect(row.getByTestId("log-entries")).toHaveAttribute("role", "list");
 
     const moduleRadio = page.getByRole("radio", { name: "Module" });
     await moduleRadio.check();

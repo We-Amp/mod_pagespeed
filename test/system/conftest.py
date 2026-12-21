@@ -163,6 +163,11 @@ KNOWN_LANE_FIXTURES = frozenset({
     # instrumentation beacon and an internal redirect under /webbotauth/
     # (system/test_webbotauth_apache.py)
     "webbotauth",
+    # console-etag.example.com on the secondary port: MOD_PAGESPEED_OUTPUT_FILTER
+    # added for text/html in the virtual host as well as server-wide, with
+    # collapse_whitespace and /console_etag/page.html
+    # (system/test_apache_console_etag.py)
+    "console_etag",
     # the self-fetch-access.example.com virtual host on
     # PAGESPEED_SELF_FETCH_ACCESS_PORT: a location under
     # install/mod_pagespeed_test/self_fetch_access/ open to local clients only

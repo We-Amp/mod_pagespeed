@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import {
   SUMMARY_TEXT,
+  deadlineText,
   filesRow,
   htmlCacheAnswered,
   htmlRow,
@@ -54,11 +55,11 @@ describe("What the cache answered: the HTML cache row", () => {
     const row = htmlRow(serving());
     expect(row).toEqual({
       kind: "rate",
-      percent: "39%",
-      base: "26,705 of 69,206 HTML pages answered",
+      percent: "38%",
+      base: "26,552 of 69,206 HTML pages answered",
       lookups: "HTML cache hit rate: 59% of 45,110 pages looked up",
     });
-    expect(htmlRowSentence(row)).toBe("HTML cache (experimental): 39% of HTML pages answered were served from the cache.");
+    expect(htmlRowSentence(row)).toBe("HTML cache (experimental): 38% of HTML pages answered were served from the cache.");
   });
 
   it("the hit rate is computed from its own two counters, never from the cell above it", () => {
@@ -69,8 +70,18 @@ describe("What the cache answered: the HTML cache row", () => {
     expect(none.kind === "rate" && none.lookups).toBeNull();
   });
 
-  it("a Markdown answer is in the base, not in the served count; the rate is clamped at 100%", () => {
-    expect(htmlCacheAnswered({ ...VARS, daemon_html_served_html_markdown_preference: 705 }).served).toBe(26_000);
+  it("served is the hit rate's numerator: the lookup counters, not the stored-page answers", () => {
+    const a = htmlCacheAnswered(VARS);
+    expect(a.served).toBe(26_552);
+    expect(a.served).toBe(a.lookups?.served);
+    // Without lookup counters: the stored-page answers, less those answered as Markdown.
+    const noLookups = { daemon_html_served_html: 26_705, daemon_html_served_html_markdown_preference: 705, daemon_html_agent_class_c4: 69_206 };
+    expect(htmlCacheAnswered(noLookups).served).toBe(26_000);
+  });
+
+  it("a Markdown answer is left out of the base; the rate is clamped at 100%", () => {
+    expect(htmlCacheAnswered({ ...VARS, daemon_markdown_served: 206 }).base).toBe(69_000);
+    expect(htmlCacheAnswered({ daemon_markdown_served: 5, daemon_html_agent_class_c4: 3 }).base).toBe(0);
     // HEAD answers are served but not in the base.
     expect(htmlCacheAnswered({ daemon_html_served_html: 50, daemon_html_agent_class_c4: 40 }).percent).toBe(100);
   });
@@ -147,7 +158,18 @@ describe("What the cache answered: in-place optimization and the module's files"
   });
 
   it("rewritten files and their inputs: found fresh, with the expired copies found", () => {
-    expect(filesRow(VARS)).toEqual({ kind: "rate", percent: "48%", base: "67 of 139 lookups; found but expired: 41" });
+    expect(filesRow(VARS)).toEqual({ kind: "rate", percent: "48%", base: "67 of 139 file lookups in the HTTP cache; found but expired: 41" });
     expect(filesRow({})).toEqual({ kind: "text", text: SUMMARY_TEXT.nothingLookedUp });
   });
 });
+
+describe("deadlineText", () => {
+  it("says what share of optimizations missed their page's deadline, only when some did", () => {
+    expect(deadlineText({})).toBeNull();
+    expect(deadlineText({ rewrite_cached_output_hits: 500, rewrite_cached_output_missed_deadline: 0 })).toBeNull();
+    expect(deadlineText({ rewrite_cached_output_hits: 199_000, rewrite_cached_output_missed_deadline: 1_000 })).toBe(
+      "Optimizations that missed their page's deadline: 1,000 of 200,000 (0.5%). Those resources were sent as they were on that page, and the result was kept for the next request.",
+    );
+  });
+});
+

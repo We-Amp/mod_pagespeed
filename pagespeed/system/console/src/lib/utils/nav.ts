@@ -16,14 +16,15 @@ export function navKeyHint(path: string, isGlobal = true): string | null {
 
 /**
  * Whether a sidebar entry is the current page: its own route, or a page
- * without an entry of its own that lives under it (the HTML cache under Cache,
- * a URL's detail under URLs; under Overview on a per-vhost console, whose
- * sidebar has no URLs entry).
+ * without an entry of its own that lives under it (a URL's detail under URLs;
+ * under Overview on a per-vhost console, whose sidebar has no URLs entry). A
+ * page with its own entry (the HTML cache) marks only that entry.
  */
 export function isNavActive(entry: Route, currentPath: string, all: readonly Route[], isGlobal = true): boolean {
   if (currentPath === entry.path) return true;
   const current = all.find((r) => r.path === currentPath);
-  if (current === undefined) return false;
+  // A standalone page (the visitor view) lives under no entry, whatever it names.
+  if (current === undefined || current.hidden !== true || current.standalone === true) return false;
   const parent = isGlobal ? current.parent : (current.parentPerVhost ?? current.parent);
   return parent === entry.path;
 }

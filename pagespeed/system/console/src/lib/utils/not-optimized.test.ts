@@ -9,6 +9,9 @@ import {
   DUE_TO_LOAD,
   HOLDING_BACK_CANDIDATES,
   holdingBack,
+  loadFixText,
+  loadSkips,
+  TUNING,
   NOT_OPTIMIZED,
   reasonHref,
   reasonRows,
@@ -73,6 +76,9 @@ describe("not-optimized findings", () => {
     const warm = AT - 60_000;
     expect(rule.check(at(14, warm, AT + 5_000), at(12, warm), [])).toBeUndefined();
     expect(rule.check(snap({ process_start_ms: STEADY }, AT + 5_000), snap({ process_start_ms: STEADY }), [])).toBeUndefined();
+    // One image skipped past warm-up, beside 17 rewritten: no finding, as Savings says "no change needed".
+    const one = (n: number, at2 = AT) => snap({ process_start_ms: STEADY, image_rewrites_dropped_due_to_load: n, image_rewrites: 17 }, at2);
+    expect(rule.check(one(1, AT + 5_000), one(0), [])).toBe(false);
   });
 
   it("states the rise, the count since the start, and clears after the hold so an acknowledgement re-arms", () => {
@@ -108,7 +114,38 @@ describe("what is holding savings back, on the Overview", () => {
       "css_filter_parse_failures",
       DUE_TO_LOAD,
     ]);
-    expect(holdingBack(steady({ [DUE_TO_LOAD]: 1 }), AT)!.text).toBe("1 image skipped under load.");
+    expect(holdingBack(steady({ [DUE_TO_LOAD]: 12 }), AT)!.text).toBe("12 images skipped under load.");
+    expect(holdingBack(steady({ [DUE_TO_LOAD]: 12, image_rewrites: 100 }), AT)!.text).toBe(
+      "12 skipped under load, 100 rewritten.",
+    );
+  });
+
+  it("names images skipped under load only when they are many, and a fair share", () => {
+    // The live case: 1 skipped beside 17 rewritten is no reason to change a setting.
+    expect(holdingBack(steady({ [DUE_TO_LOAD]: 1, image_rewrites: 17 }), AT)).toBeNull();
+    expect(holdingBack(steady({ [DUE_TO_LOAD]: 1 }), AT)).toBeNull();
+    // Many, but a small share of a busy server's image work.
+    expect(holdingBack(steady({ [DUE_TO_LOAD]: 40, image_rewrites: 10_000 }), AT)).toBeNull();
+    // A smaller candidate is named when the load row is under the threshold.
+    expect(holdingBack(steady({ [DUE_TO_LOAD]: 40, image_rewrites: 10_000, css_filter_parse_failures: 2 }), AT)!.reason.id).toBe("css-parse");
+  });
+
+  it("the load row's own text: the base, then the fix or that none is needed", () => {
+    expect(loadSkips(steady({}))).toBeNull();
+    const few = loadSkips(steady({ [DUE_TO_LOAD]: 1, image_rewrites: 17 }))!;
+    expect(few).toMatchObject({ count: 1, rewritten: 17, worthChanging: false });
+    expect(loadFixText(few)).toBe("1 skipped under load, 17 rewritten; no change needed.");
+    const many = loadSkips(steady({ [DUE_TO_LOAD]: 12, image_rewrites: 100 }))!;
+    expect(many.worthChanging).toBe(true);
+    expect(loadFixText(many)).toBe(
+      "12 skipped under load, 100 rewritten. Raise ImageMaxRewritesAtOnce if the server has spare CPU, or add capacity.",
+    );
+    expect(loadFixText(loadSkips(steady({ [DUE_TO_LOAD]: 9 }))!)).toBe("9 images skipped under load; no change needed.");
+    // The edges: 10 skipped is enough at 5% of skipped plus rewritten, not under it.
+    expect(loadSkips(steady({ [DUE_TO_LOAD]: 10, image_rewrites: 190 }))!.worthChanging).toBe(true);
+    expect(loadSkips(steady({ [DUE_TO_LOAD]: 9, image_rewrites: 10 }))!.worthChanging).toBe(false);
+    expect(loadSkips(steady({ [DUE_TO_LOAD]: 10, image_rewrites: 191 }))!.worthChanging).toBe(false);
+    expect(TUNING).toEqual({ label: "Optional tuning, since the web server started:", link: "Tune" });
   });
 
   it("words the not-safe count for every cause it counts, not for caching headers alone", () => {
@@ -117,10 +154,10 @@ describe("what is holding savings back, on the Overview", () => {
     const pick = holdingBack(steady({ num_cache_control_not_rewritable_resources: 500, num_resource_fetch_failures: 400 }), AT)!;
     expect(pick.reason.id).toBe("not-safe");
     expect(pick.text).toBe(
-      "500 resources skipped: not safe to optimize (for example caching headers that do not allow storing, or a failed fetch).",
+      "500 skips of resources not safe to optimize (for example caching headers that do not allow storing, or a failed fetch). Counted per attempt, so one resource can count more than once.",
     );
     expect(holdingBack(steady({ num_cache_control_not_rewritable_resources: 1 }), AT)!.text).toBe(
-      "1 resource skipped: not safe to optimize (for example caching headers that do not allow storing, or a failed fetch).",
+      "1 skip of a resource not safe to optimize (for example caching headers that do not allow storing, or a failed fetch).",
     );
   });
 

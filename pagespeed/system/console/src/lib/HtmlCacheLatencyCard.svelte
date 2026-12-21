@@ -151,8 +151,9 @@
     },
   ]);
 
-  /** A band cell: the share from BAND_SHARE_MIN pages, the count below. */
-  const bandCell = (s: LatencyShare) => (s.whole >= BAND_SHARE_MIN ? formatShare(s.percent) : formatCount(s.part));
+  /** A band cell: the share from BAND_SHARE_MIN pages; below, the count of the whole ("32 of 32"). */
+  const bandCell = (s: LatencyShare) =>
+    s.whole >= BAND_SHARE_MIN ? formatShare(s.percent) : `${formatCount(s.part)} of ${formatCount(s.whole)}`;
   const valueOf = (ps: LatencyPercentile[], p: number) => ps.find((x) => x.p === p)?.value ?? null;
 </script>
 

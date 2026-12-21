@@ -41,6 +41,7 @@ namespace net_instaweb {
 		IisServerContext(IisRewriteDriverFactory* factory, const GoogleString& site_app_id, unsigned int port);
 		~IisServerContext() override;
 		bool ProxiesHtml() const override { return true; }
+		StringPiece server_type() const override { return "iis"; }
 
 		const GoogleString& site_app_id() { return site_app_id_; }
 		ProxyFetchFactory* fetch_factory() { return fetch_factory_; }

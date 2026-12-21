@@ -818,6 +818,13 @@ apr_status_t instaweb_out_filter(ap_filter_t* filter, apr_bucket_brigade* bb) {
   // may get called multiple times per HTTP request, and this occurs only
   // on the first call.
   if (context == nullptr) {
+    // Another instance of this filter already decided for this response
+    // (the filter is configured twice).  Deciding again would ignore the
+    // PageSpeed option lines that instance stripped.
+    if (!InstawebContext::ClaimHtmlFilterDecision(request)) {
+      ap_remove_output_filter(filter);
+      return ap_pass_brigade(filter->next, bb);
+    }
     ApacheServerContext* report_context =
         InstawebContext::ServerContextFromServerRec(request->server);
     // As on nginx, the report covers a 200 of an HTML type that carries a

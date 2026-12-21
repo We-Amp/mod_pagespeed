@@ -2,7 +2,7 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 import { describe, expect, it } from "vitest";
-import { sinceLabel, sinceSentence, WARMUP_MS } from "./since";
+import { agoPhrase, sinceLabel, sinceSentence, twoClocksNote, WARMUP_MS } from "./since";
 
 const NOW = Date.parse("2026-10-02T12:00:00Z");
 
@@ -65,5 +65,27 @@ describe("sinceSentence", () => {
     expect(sinceSentence(sinceLabel(now - 20_000, now), "optimizer", now)).toBe("Since the optimizer started under 1 min ago");
     expect(sinceSentence(sinceLabel(null, now), "optimizer", now)).toBe("Since the optimizer last started");
     expect(sinceSentence(null, "web server", now)).toBe("Since the web server last started");
+  });
+});
+
+describe("agoPhrase", () => {
+  it("is the history span's rounding, never floored to the hour", () => {
+    const now = Date.UTC(2026, 11, 20, 8, 38, 50);
+    expect(agoPhrase(now - (88 * 60 + 3) * 1000, now)).toBe("about 1 h 30 min ago");
+    expect(agoPhrase(now - 3 * 3_600_000, now)).toBe("3 h ago");
+    expect(agoPhrase(now - 20_000, now)).toBe("under 1 min ago");
+    expect(agoPhrase(now + 60_000, now)).toBe("under 1 min ago");
+  });
+});
+
+describe("twoClocksNote", () => {
+  it("names both starts, once, and only when both are known", () => {
+    const now = Date.UTC(2026, 11, 20, 8, 38, 50);
+    expect(twoClocksNote(now - 88 * 60_000, now - 101 * 60_000, now)).toBe(
+      "The web server and the optimizer count from their own starts: the web server started about 1 h 30 min ago, " +
+        "the optimizer about 1 h 40 min ago. Each card says which one it counts from.",
+    );
+    expect(twoClocksNote(null, now, now)).toBeNull();
+    expect(twoClocksNote(now, null, now)).toBeNull();
   });
 });

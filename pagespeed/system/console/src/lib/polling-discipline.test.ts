@@ -50,6 +50,12 @@ describe("the console's polling discipline", () => {
     expect(readers.sort()).toEqual(["lib/PageHeader.svelte", "lib/RefreshNotice.svelte"]);
   });
 
+  // The split by host and the statistics log's day ride along with a poll
+  // through one holder each (lib/recent-reads.svelte.ts), not wired again in every page.
+  it("reads the split by host and the recent log through their holders, not by hand in a page", () => {
+    expect(offenders(sourceFiles(join(SRC, "pages")), /\b(ModuleHostSplitReader|RecentLogReader)\b/)).toEqual([]);
+  });
+
   it("refreshes every data page through usePolling", () => {
     for (const page of POLLING_PAGES) {
       const text = readFileSync(join(SRC, "pages", `${page}.svelte`), "utf8");

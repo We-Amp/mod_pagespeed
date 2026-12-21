@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AdminApiClient, ApiError, REQUEST_TIMEOUT_MS, recordedAnswers } from "./client";
 import { NetworkError, connection } from "./connection";
-import { detectedDialect, resetDialectForTesting } from "$lib/utils/dialect";
+import { reportedServerType, resetDialectForTesting } from "$lib/utils/dialect";
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -22,24 +22,33 @@ afterEach(() => {
 });
 
 describe("AdminApiClient", () => {
-  it("remembers which web server answered, from the Server header; an answer without one changes nothing", async () => {
+  it("never takes the web server from a Server header: a proxy in front writes its own", async () => {
     resetDialectForTesting();
-    fetchMock.mockResolvedValueOnce(json(200, { variables: {} }));
-    await new AdminApiClient("/a").getStats();
-    expect(detectedDialect()).toBeNull();
     const answer = (status: number, server: string) =>
       new Response("{}", { status, headers: { "Content-Type": "application/json", Server: server } });
-    // A gateway error is usually a proxy's answer: its header is not the web server's.
-    fetchMock.mockResolvedValueOnce(answer(502, "Apache"));
-    await expect(new AdminApiClient("/b0").getStats()).rejects.toBeInstanceOf(ApiError);
-    expect(detectedDialect()).toBeNull();
-    fetchMock.mockResolvedValueOnce(answer(500, "nginx/1.26.2"));
+    fetchMock.mockResolvedValueOnce(answer(200, "nginx/1.26.2"));
+    await new AdminApiClient("/a").getStats();
+    fetchMock.mockResolvedValueOnce(answer(500, "Apache"));
     await expect(new AdminApiClient("/b").getStats()).rejects.toBeInstanceOf(ApiError);
-    expect(detectedDialect()).toBe("nginx");
-    fetchMock.mockResolvedValueOnce(json(200, { variables: {} }));
-    await new AdminApiClient("/c").getStats();
-    expect(detectedDialect()).toBe("nginx");
-    resetDialectForTesting();
+    expect(reportedServerType()).toBeNull();
+  });
+
+  it("the purge set: asked by its name, and by the old name of a module that does not know it", async () => {
+    const set = "Global@Thu, 03 Dec 2026 10:00:00 GMT\nhttps://a.test/x.css@Thu, 03 Dec 2026 11:00:00 GMT\n";
+    fetchMock.mockResolvedValueOnce(json(200, { purge_set: set }));
+    const current = await new AdminApiClient("/pagespeed_admin").getPurgeSet();
+    expect(current.global_invalidation_timestamp_ms).toBe(Date.parse("Thu, 03 Dec 2026 10:00:00 GMT"));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/cache\?purge_set$/);
+
+    // An older module answers purge_set with its cache listing, which has no purge set.
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValueOnce(json(200, { caches: [], purge_enabled: true }));
+    fetchMock.mockResolvedValueOnce(json(200, { purge_set: set }));
+    const older = await new AdminApiClient("/pagespeed_admin").getPurgeSet();
+    expect(String(fetchMock.mock.calls[1][0])).toMatch(/\/cache\?new_set=$/);
+    expect(older.global_invalidation_timestamp_ms).toBe(Date.parse("Thu, 03 Dec 2026 10:00:00 GMT"));
+    expect(older.purged?.map((u) => u.url)).toEqual(["https://a.test/x.css"]);
   });
 
   it("exposes its base path without a trailing slash", () => {

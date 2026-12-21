@@ -2,7 +2,7 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 import { describe, expect, it } from "vitest";
-import { withParams } from "./view-address";
+import { normalParam, withParams } from "./view-address";
 
 describe("withParams", () => {
   it("adds a parameter to an address without a query", () => {
@@ -55,5 +55,14 @@ describe("withParams", () => {
 
   it("treats an empty address as the default page", () => {
     expect(withParams("", { lens: null })).toBe("#/overview");
+  });
+});
+
+describe("normalParam", () => {
+  it("writes the view shown when the address names another, and nothing when it already says it", () => {
+    expect(normalParam("bogus", null)).toBeNull();
+    expect(normalParam("summary", null)).toBeNull();
+    expect(normalParam(null, null)).toBeUndefined();
+    expect(normalParam("purge", "purge")).toBeUndefined();
   });
 });

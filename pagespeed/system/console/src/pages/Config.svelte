@@ -14,12 +14,13 @@
   import type { RefreshOutcome } from "$lib/api/poller";
   import PageHeader from "$lib/PageHeader.svelte";
   import Tabs from "$lib/Tabs.svelte";
-  import { displayHost, scopeLine } from "$lib/utils/config-scope";
+  import { displayHost, publicByConfiguration, scopeLine } from "$lib/utils/config-scope";
   import { configView, differingLines, parseConfigText } from "$lib/utils/config-text";
   import { settledCount } from "$lib/utils/filter-status";
   import { useConsole } from "$lib/api/context";
+  import { PUBLIC_PATHS_NOTE } from "$lib/utils/server-paths";
 
-  const { api } = useConsole();
+  const { api, scope } = useConsole();
 
   let data = $state<ConfigResponse | null>(null);
   let error = $state<Error | string | null>(null);
@@ -69,6 +70,9 @@
 
   let serverText = $derived(String(data?.config ?? (data as Record<string, unknown> | null)?.raw ?? ""));
   let effectiveText = $derived(data?.effective_config ?? "");
+  // A public console: the module sends its paths and internal addresses shortened. Decided from
+  // this page's own answer too, so the note does not wait for, or depend on, the shell's read.
+  let publicConsole = $derived(scope.publicByConfig || publicByConfiguration(data?.effective_config ?? data?.config));
   let configText = $derived(view === "effective" && hasEffectiveConfig ? effectiveText : serverText);
 
   let parsedServer = $derived(parseConfigText(serverText));
@@ -178,6 +182,9 @@
     {/snippet}
   </PageHeader>
 
+  {#if publicConsole && !off}
+    <p class="note" data-testid="config-public-paths">{PUBLIC_PATHS_NOTE}</p>
+  {/if}
   {#if off}
     <UnavailableCard testid="config-unavailable" />
   {:else if error}
@@ -318,6 +325,13 @@
     max-height: 80vh;
   }
 
+  /* On a touch-sized screen the page scrolls the configuration, not a box inside it. */
+  @media (max-width: 767px) {
+    .config-wrapper {
+      max-height: none;
+    }
+  }
+
   .config-block {
     padding: var(--ps-space-md);
     background: var(--ps-bg-secondary);
@@ -367,9 +381,26 @@
     color: var(--ps-text-secondary);
   }
 
-  /* A long option name or value wraps; on a phone the cells are cards. */
+  /* A long value wraps; on a phone the cells are cards. */
   .config-options {
     background: var(--ps-surface);
+  }
+
+  .config-options td:last-child {
     overflow-wrap: anywhere;
+  }
+
+  /* An option name and its id stay whole: the value column takes the wrapping. */
+  @media (min-width: 641px) {
+    .config-options th[scope="row"],
+    .config-options td:nth-child(2) {
+      white-space: nowrap;
+    }
+  }
+
+  @media (max-width: 640px) {
+    .config-options {
+      overflow-wrap: anywhere;
+    }
   }
 </style>

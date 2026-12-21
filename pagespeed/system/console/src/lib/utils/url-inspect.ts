@@ -18,11 +18,11 @@ import { parseHash } from "./hash-route";
 import { cooldownReasonLabel, errorCode, NO_OPTIMIZER_CONFIGURED } from "./daemon";
 import { formatBytes, formatSpan } from "./format";
 import { describeLoadError } from "./load-error";
-import { NOT_OPTIMIZED, reasonRows, type Reason } from "./not-optimized";
+import { DUE_TO_LOAD, LOAD_MIN_COUNT, LOAD_MIN_SHARE, loadSkips, NOT_OPTIMIZED, reasonRows, type Reason } from "./not-optimized";
 import type { Dialect } from "./dialect";
 import { qualityTier, savingsPercent } from "./quality";
 import type { VariantRow } from "./url-detail";
-import { isOptimizedVariant, type UrlStatus } from "./url-status";
+import { isOptimizedVariant, onlyCompressedCopies, textRewrite, type UrlStatus } from "./url-status";
 import { detailHref, displayUrl, entryKeyFromAbsoluteUrl } from "./urls-api";
 
 // ── The pasted URL ───────────────────────────────────────────────────
@@ -98,6 +98,9 @@ const LOOKUP_TEXT: Record<ModuleLookupKind, string> = {
 };
 
 const lookup = (kind: ModuleLookupKind): ModuleLookup => ({ kind, text: LOOKUP_TEXT[kind] });
+
+/** Where a per-host console's verdict sends the reader for the optimizer's half. */
+const WHOLE_SERVER_RECORD = "The optimizer's record of it, and any copy it stored, is listed there, not on this host's console.";
 
 /**
  * The module's cache lookup (`/cache?url=`) in words. The module answers
@@ -183,20 +186,24 @@ function holdDetail(entry: DaemonCooldownEntry): string {
 // ── The verdict ──────────────────────────────────────────────────────
 
 /**
- * The verdict in a word or two; the page styles and tests by it. Nine
+ * The verdict in a word or two; the page styles and tests by it. Eleven
  * states, and "Unknown." for a record that cannot be read or an optimizer
  * that does not answer.
  */
 export type UrlVerdictWord =
   | "Optimized."
+  | "Stored compressed."
   | "Being optimized now."
   | "On hold."
   | "Being rechecked."
   | "Stored, not smaller."
   | "Stored page."
+  | "No stored page."
   | "No record returned."
   | "No record found."
   | "No record."
+  | "Still looking."
+  | "On the whole-server console."
   | "Unknown.";
 
 /** How the verdict strip is marked: green, informational, or neutral. */
@@ -238,7 +245,13 @@ export interface UrlVerdictInput {
    * index named no site for the host, "could-not-check" when the index
    * stayed busy. Null or absent when no such check was made.
    */
-  siteCheck?: "unresolved" | "could-not-check" | null;
+  siteCheck?: "checking" | "unresolved" | "could-not-check" | null;
+  /** The URL is a page (no file extension): its record is read as the HTML cache's. */
+  page?: boolean;
+  /** The server reports an HTML cache; without one, an original alone is a file's. */
+  htmlCache?: boolean;
+  /** Now, for the stored page's last read; the clock when absent. */
+  nowMs?: number;
 }
 
 /** "31.5% smaller"; null when the copy is not smaller. */
@@ -272,7 +285,46 @@ function servedText(rows: readonly VariantRow[]): string {
   return ` ${variantClients(best)}${name === "" ? "" : ` that accept ${name}`} get ${sizes}.${q}`;
 }
 
+/**
+ * A text file stored only compressed: no stored copy is smaller than the
+ * origin before compression (textRewrite), or, without sizes, every copy is
+ * a compressed encoding of it.
+ */
+function storedCompressedOnly(rows: readonly VariantRow[]): boolean {
+  const raw = rows.map((r) => r.raw);
+  const text = textRewrite(raw);
+  return text !== null ? !text.rewritten : onlyCompressedCopies(raw);
+}
+
+/** "Rewritten 0.8% smaller before compression."; empty for any other file. */
+function rewrittenText(rows: readonly VariantRow[]): string {
+  const text = textRewrite(rows.map((r) => r.raw));
+  const smaller = text !== null && text.rewritten ? smallerText(text.original, text.beforeCompression) : null;
+  return smaller === null ? "" : `Rewritten ${smaller} before compression.`;
+}
+
+/** "Not rewritten. Sent as brotli: 17.6 KB instead of 117 KB uncompressed." */
+function compressedText(rows: readonly VariantRow[]): string {
+  let best: VariantRow | null = null;
+  for (const row of rows) {
+    if (row.isSentinel || !isOptimizedVariant(row.raw) || row.size === null || !row.originalSize) continue;
+    if (best === null || row.hits > best.hits) best = row;
+  }
+  // Without sizes nothing is known about rewriting: no claim either way.
+  if (textRewrite(rows.map((r) => r.raw)) === null) return "";
+  if (best === null || best.size === null || best.originalSize === null || best.size >= best.originalSize) return "Not rewritten.";
+  return `Not rewritten. Sent as ${best.encoding}: ${formatBytes(best.size)} instead of ${formatBytes(best.originalSize)} uncompressed.`;
+}
+
 const UNREADABLE = "The optimizer's record could not be read.";
+
+/**
+ * A pasted address the optimizer has no record of under the key as given,
+ * while the URL index, busy, has not yet said which site the server keeps
+ * the URL under: nothing is concluded yet.
+ */
+export const SITE_CHECKING =
+  "No record under the address as given. The URL index is busy; the page asks it again in a few seconds for the site this server may keep the URL under.";
 
 /**
  * A URL the index lists whose record did not come back. A lookup can miss
@@ -280,7 +332,7 @@ const UNREADABLE = "The optimizer's record could not be read.";
  * happened this time.
  */
 export const NO_RECORD_RETURNED =
-  "The URL index lists this URL, but no record came back for it this time. Look again in a moment.";
+  "The URL index lists this URL, but no record came back for it this time. The page asks again every 30 seconds, and Refresh asks now.";
 
 /**
  * The optimizer returned no record and the module has no current result.
@@ -333,13 +385,57 @@ function holdVerdict(
 /** The record's stored HTML pages (the HTML cache's entries), not its bookkeeping records. */
 const htmlRows = (rows: readonly VariantRow[]): VariantRow[] => rows.filter((r) => !r.isSentinel && r.typeClass === "html");
 
-/** Whether the record holds the Markdown copy the HTML cache answers agents with. */
-const hasMarkdown = (rows: readonly VariantRow[]): boolean => rows.some((r) => r.isSentinel && r.sentinelName === "agent_markdown");
+/** One of the optimizer's bookkeeping records by its name, or undefined. */
+const sentinel = (rows: readonly VariantRow[], name: string): VariantRow | undefined =>
+  rows.find((r) => r.isSentinel && r.sentinelName === name);
 
-/** "The HTML cache holds this page, 2 copies, and a Markdown copy for AI agents." */
-export function storedPageText(rows: readonly VariantRow[]): string {
+/** Whether the record holds the Markdown copy the HTML cache answers agents with. */
+const hasMarkdown = (rows: readonly VariantRow[]): boolean => sentinel(rows, "agent_markdown") !== undefined;
+
+/**
+ * Whether the HTML cache holds the page: the HTML cache stores a page as
+ * the optimizer's "original_content" record (the page as this server sent
+ * it) with a "headers_sidecar" record (the headers it is served with), and
+ * answers only when it reads both. An optimizer that stores the page as an
+ * HTML entry of its own counts too.
+ */
+export function holdsStoredPage(rows: readonly VariantRow[]): boolean {
+  return htmlRows(rows).length > 0 || (sentinel(rows, "original_content") !== undefined && sentinel(rows, "headers_sidecar") !== undefined);
+}
+
+/**
+ * "The HTML cache holds this page, 100 KB, last read about 2 min ago, and a
+ * Markdown copy for AI agents." The size and the time are the stored
+ * page's own record. The cache sets the record's last access when it
+ * writes it, with no hits, and moves it on reads in batches: with no hit
+ * the time is when the page was stored, with hits it is about the last
+ * read (a read is any lookup of it, a served answer or not).
+ */
+export function storedPageText(rows: readonly VariantRow[], nowMs: number = Date.now()): string {
   const n = htmlRows(rows).length;
-  return `The HTML cache holds this page${n > 1 ? `, ${n} copies` : ""}${hasMarkdown(rows) ? ", and a Markdown copy for AI agents" : ""}.`;
+  const stored = n === 0 ? sentinel(rows, "original_content") : undefined;
+  const size = stored?.size != null && stored.size > 0 ? `, ${formatBytes(stored.size)}` : "";
+  const ago = stored?.lastAccessMs != null && stored.lastAccessMs <= nowMs ? formatSpan(Math.round((nowMs - stored.lastAccessMs) / 1000)) : null;
+  const read = ago === null ? "" : stored!.hits === 0 ? `, stored ${ago} ago and not read since` : `, last read about ${ago} ago`;
+  return `The HTML cache holds this page${n > 1 ? `, ${n} copies` : ""}${size}${read}${hasMarkdown(rows) ? ", and a Markdown copy for AI agents" : ""}.`;
+}
+
+/**
+ * Why the HTML cache does not answer for a URL without a file extension
+ * that the optimizer has records of: the original alone, or no page at
+ * all. The original alone is also what the optimizer keeps of a file it
+ * has not optimized yet, and the HTML cache writes a page's headers record
+ * before the page, so this never asserts that the URL is a page.
+ */
+export function notStoredPageText(rows: readonly VariantRow[]): string {
+  return sentinel(rows, "original_content") !== undefined
+    ? "Only the original is stored. If this is an HTML page, the HTML cache does not answer from it: its headers record is missing."
+    : "The optimizer holds records for this URL but not the page itself, so the HTML cache does not answer for it.";
+}
+
+/** The record is the HTML cache's for certain: an HTML copy, or a headers record. */
+function knownPageRecord(rows: readonly VariantRow[]): boolean {
+  return htmlRows(rows).length > 0 || sentinel(rows, "headers_sidecar") !== undefined;
 }
 
 /**
@@ -356,16 +452,24 @@ export function urlVerdict(input: UrlVerdictInput): UrlVerdict {
   const say = (word: UrlVerdictWord, text: string, over: Partial<UrlVerdict> = {}): UrlVerdict => ({
     word,
     text: text === "" ? "" : ` ${text}`,
-    level: word === "Optimized." ? "ok" : word === "Unknown." || word.startsWith("No record") ? "neutral" : "info",
+    level:
+      word === "Optimized."
+        ? "ok"
+        : word === "Unknown." || word === "On the whole-server console." || word.startsWith("No record")
+          ? "neutral"
+          : "info",
     // The usual reasons only where there is evidence the URL was seen and kept as it is.
     reasons: word === "Stored, not smaller." || word === "On hold.",
     logLink: false,
     ...over,
   });
   // A page the HTML cache holds: what is stored, before any file verdict.
-  if (record !== null && htmlRows(record.rows).length > 0) return say("Stored page.", storedPageText(record.rows));
-  if (status === "complete" || status === "partial" || status === "revalidating")
-    return say("Optimized.", servedText(record!.rows).trimStart());
+  if (record !== null && holdsStoredPage(record.rows)) return say("Stored page.", storedPageText(record.rows, input.nowMs));
+  if (status === "complete" || status === "partial" || status === "revalidating") {
+    // Compressed copies of an unchanged file are stored, not optimized.
+    if (storedCompressedOnly(record!.rows)) return say("Stored compressed.", compressedText(record!.rows));
+    return say("Optimized.", `${rewrittenText(record!.rows)}${servedText(record!.rows)}`.trim());
+  }
   if (lookup.outcome === "optimized") return say("Optimized.", "The module rewrote it.");
   if (cooldown !== null) {
     const hold = holdVerdict(cooldown, say);
@@ -376,6 +480,14 @@ export function urlVerdict(input: UrlVerdictInput): UrlVerdict {
   // A variant without its content class is one whose metadata could not be read: no evidence either way.
   // A record without a single entry says nothing either way.
   if (record !== null && record.rows.length === 0) return say("Unknown.", "The optimizer's record for it is empty.");
+  // A page is the HTML cache's to store: no smaller copy is ever made of it.
+  if (record !== null && input.page === true && !record.rows.some((r) => !r.isSentinel)) {
+    const originalOnly = sentinel(record.rows, "original_content") !== undefined;
+    // Without an HTML cache, the original alone is a file the optimizer has not made smaller: the file verdict below.
+    if (!originalOnly) return say("No stored page.", notStoredPageText(record.rows));
+    if (input.htmlCache === true && !knownPageRecord(record.rows))
+      return say("Stored, not smaller.", notStoredPageText(record.rows), { reasons: false });
+  }
   if (record !== null)
     return record.rows.some((r) => !r.isSentinel && r.typeClass === "")
       ? say("Unknown.", UNREADABLE)
@@ -383,6 +495,7 @@ export function urlVerdict(input: UrlVerdictInput): UrlVerdict {
   if (input.notInIndex) {
     // The index lists the URL under this very key, yet no record came back.
     if (input.listed === true) return say("No record returned.", NO_RECORD_RETURNED);
+    if (input.siteCheck === "checking") return say("Still looking.", SITE_CHECKING);
     if (input.siteCheck === "could-not-check") return say("Unknown.", "Could not check the URL index. Try again.");
     if (input.siteCheck === "unresolved") return say("No record found.", NO_RECORD_FOUND);
     // "Nor the module" only when the module answered for this URL.
@@ -390,6 +503,12 @@ export function urlVerdict(input: UrlVerdictInput): UrlVerdict {
     if (lookup.kind !== "current") return say("No record.", NO_RECORD_OPTIMIZER);
   }
   if (access === "none" && lookup.kind === "not-current") return say("No record.", LOOKUP_TEXT["not-current"]);
+  // A per-host console: lead with what the module said, then where the optimizer's half is.
+  if (access === "not-here" && lookup.kind !== "other-host")
+    return say(
+      "On the whole-server console.",
+      `${lookup.kind === "no-answer" ? "" : `${LOOKUP_TEXT[lookup.kind]} `}${WHOLE_SERVER_RECORD}`,
+    );
   return say(
     "Unknown.",
     access === "not-here"
@@ -438,6 +557,10 @@ export interface CacheHoldsInput {
   lookup: ModuleLookup;
   /** The failed lookup, for its cause; null when the module answered. */
   lookupError: unknown;
+  /** The server reports an HTML cache: only then is an original alone explained as a page's. */
+  htmlCache?: boolean;
+  /** Now, for the stored page's last read; the clock when absent. */
+  nowMs?: number;
 }
 
 /** "WebP" for a variant's format, or its encoding for a compressed original; "" when neither names one. */
@@ -460,15 +583,27 @@ export function cacheHolds(input: CacheHoldsInput): CacheHoldsRow[] {
     if (input.rows === null)
       return input.notInIndex ? row("Not found.") : row(NOT_READABLE, describeLoadError(input.recordError, "the record").cause);
     const rows = input.rows;
-    if (id === "stored-page") return htmlRows(rows).length > 0 ? row("Found.", storedPageText(rows)) : row("Not found.");
+    const page = isPageUrl(input.url, rows);
+    if (id === "stored-page") {
+      if (holdsStoredPage(rows)) return row("Found.", storedPageText(rows, input.nowMs));
+      const explain = page && rows.length > 0 && (input.htmlCache === true || sentinel(rows, "original_content") === undefined);
+      return row("Not found.", explain ? notStoredPageText(rows) : "");
+    }
+    // A page is stored as this server sent it, rewritten or not: there is no optimized file of it.
+    // Only a record that is the HTML cache's for certain says so; else the file rows below.
+    if (page && knownPageRecord(rows)) return row("Not applicable:", "the HTML cache stores a page as this server sent it.");
     const optimized = rows.filter((r) => !r.isSentinel && r.typeClass !== "html" && isOptimizedVariant(r.raw));
     if (optimized.length === 0) {
       const original = rows.some((r) => (!r.isSentinel && r.typeClass !== "html") || r.sentinelName === "original_content");
       return row("Not found.", original ? "Only the original is stored." : "");
     }
-    const names = [...new Set(optimized.map(formatName).filter((n) => n !== ""))];
+    // Every kind of copy is named, an uncompressed one too, so the list matches the copies counted.
+    const names = [...new Set(optimized.map((r) => formatName(r) || (r.format === "original" ? "uncompressed" : "")).filter((n) => n !== ""))];
     const n = optimized.length;
-    return row("Found.", `${n} optimized ${n === 1 ? "copy" : "copies"}${names.length > 0 ? ` (${names.join(", ")})` : ""}.`);
+    const list = names.length > 0 ? ` (${names.join(", ")})` : "";
+    // Compressed copies of the unchanged file are encodings, not optimized copies.
+    if (storedCompressedOnly(rows)) return row("Found.", `${n} stored ${n === 1 ? "encoding" : "encodings"}${list}.`);
+    return row("Found.", `${n} optimized ${n === 1 ? "copy" : "copies"}${list}.`);
   };
   const module = (id: "rewrite-result" | "rewritten-file", label: string): CacheHoldsRow => {
     const row = (state: string, text = ""): CacheHoldsRow => ({ id, label, state, text });
@@ -518,8 +653,24 @@ export function wholeServerLine(noOptimizer: boolean): { text: string; link: boo
  * authorized depends on the referring page's configuration. Empty while the
  * web server warms up or before any counter moved.
  */
-export function counterReasons(vars: Record<string, unknown> | null, atMs: number | undefined): { reason: Reason; count: number }[] {
-  return reasonRows(vars, atMs, NOT_OPTIMIZED) ?? [];
+export function counterReasons(
+  vars: Record<string, unknown> | null,
+  atMs: number | undefined,
+): { reason: Reason; count: number; fix: string }[] {
+  return (reasonRows(vars, atMs, NOT_OPTIMIZED) ?? []).map((row) => ({ ...row, fix: counterFix(vars, row.reason) }));
+}
+
+/**
+ * A counter's advice: the reason's fix, except for images skipped under
+ * load, whose fix is given only past the same threshold the Savings and
+ * Overview pages use (LOAD_MIN_COUNT skipped and LOAD_MIN_SHARE of image work).
+ */
+function counterFix(vars: Record<string, unknown> | null, reason: Reason): string {
+  if (reason.counter !== DUE_TO_LOAD) return reason.fix ?? "";
+  const skips = loadSkips(vars);
+  if (skips === null || skips.worthChanging) return reason.fix ?? "";
+  const rewritten = skips.rewritten === null ? "" : ` (${skips.rewritten.toLocaleString("en-US")} rewritten)`;
+  return `No change needed${rewritten}: more capacity is worth it from ${LOAD_MIN_COUNT} skipped and ${Math.round(LOAD_MIN_SHARE * 100)}% of image work.`;
 }
 
 export const COUNTERS_NOTE = "These are whole-server counts, not a verdict on this URL.";
@@ -628,6 +779,8 @@ export function lookupUserAgent(as: LookupAs, custom: string): string | undefine
  */
 export function isPageUrl(url: string, rows: readonly VariantRow[] = []): boolean {
   if (htmlRows(rows).length > 0) return true;
+  // A stored copy that is not HTML (an image at /avatar/123) makes it a file.
+  if (rows.some((r) => !r.isSentinel && r.typeClass !== "html")) return false;
   let path: string;
   try {
     path = new URL(url).pathname;

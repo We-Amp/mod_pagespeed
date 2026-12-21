@@ -429,6 +429,24 @@ export const URLS_TWO_PAGES: Responder = (_call, request) => {
 };
 
 /**
+ * An index of 120 URLs that the optimizer answers 50 rows a read, whatever
+ * the limit: 119 pages of www.example.test, then one script of
+ * cdn.example.test as the last row (on the index's third read).
+ */
+export const URLS_MANY: Responder = (_call, request) => {
+  const offset = Number(request.url.searchParams.get("offset") ?? "0");
+  const all = [
+    ...Array.from({ length: 119 }, (_, i) => {
+      const url = `/page-${String(i).padStart(3, "0")}.html`;
+      return { url, hostname: "www.example.test", scheme: "https", alternate_count: 1, cache_key: `https://www.example.test${url}` };
+    }),
+    { url: "/app.js?v=2", hostname: "cdn.example.test", scheme: "http", alternate_count: 4, cache_key: "http://cdn.example.test/app.js?v=2" },
+  ];
+  const urls = all.slice(offset, offset + 50);
+  return ok({ urls, offset, limit: 50, next_offset: offset + urls.length, has_more: offset + urls.length < all.length, total: all.length });
+};
+
+/**
  * One host's rows of the URL index, as the leaf answers for `hostname=`:
  * only the rows of the asked host. A row without `site` is an index whose
  * cache is not partitioned by site.
@@ -604,8 +622,8 @@ export const CONTENT_ALWAYS_BUSY: Reply = BUSY_REPLY;
  * and for a lookup (`?url=`) a 200 whose `value` is the module's text --
  * here its answer for an original (not rewritten) URL.
  */
-export const cacheWithLookup = (lookup: Reply = ok({ value: "Unable to decode resource." })): Responder =>
-  (_call, request) => (request.url.searchParams.has("url") ? lookup : CACHE_STRUCTURE);
+export const cacheWithLookup = (lookup: Reply = ok({ value: "Unable to decode resource." }), structure: Reply = CACHE_STRUCTURE): Responder =>
+  (_call, request) => (request.url.searchParams.has("url") ? lookup : structure);
 
 /** The module's lookup answer for a rewritten URL it holds a current result for. */
 export const LOOKUP_CURRENT: Reply = ok({

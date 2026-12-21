@@ -58,7 +58,8 @@
   import PageHeader from "$lib/PageHeader.svelte";
   import RefreshNotice from "$lib/RefreshNotice.svelte";
   import ReadFailure from "$lib/ReadFailure.svelte";
-  import { knownPerVhostScope } from "$lib/utils/config-scope";
+  import { knownPerVhostScope, scopeSettled } from "$lib/utils/config-scope";
+  import { PUBLIC_PATHS_NOTE } from "$lib/utils/server-paths";
   import { errorCode, isDaemonUnavailable, optimizerUnavailableNote, wholeServerConsoleOnlyError } from "$lib/utils/daemon";
   import { TERMS } from "$lib/data/terms";
   import { formatCount, formatIsoTitle } from "$lib/utils/format";
@@ -108,6 +109,9 @@
   // operator's to change with the controls below. A per-vhost console shows
   // the module's messages only.
   const linkedSource: SourceFilter = scope.isGlobal ? parseSourceFilter(router.params.get("source")) : "module";
+  // A source this page does not have leaves the address: it shows both logs.
+  const sourceParam = router.params.get("source");
+  if (sourceParam !== null && sourceParam !== "module" && sourceParam !== "optimizer") replaceViewParams({ source: null });
   const linkedGrouped = router.params.get("group") !== "0";
   const linkedRaw = linkedSource === "optimizer" && !linkedGrouped;
   let source = $state<SourceFilter>(linkedSource);
@@ -141,13 +145,14 @@
     // The view this read is for: a control may change it before the answer.
     const rawRead = raw;
     const previousNextId = optimizer.nextId;
-    const askOptimizer = !optimizerOff && !knownPerVhostScope(scope.config, scope.isGlobal);
+    // The optimizer's log is whole-server only: the first read of a visit waits for the scope (scopeSettled).
+    const askOptimizer = () => !optimizerOff && !knownPerVhostScope(scope.config, scope.isGlobal);
     const [mod, opt] = await Promise.allSettled([
       // The raw view reads the optimizer's ring alone, as the old page did.
       rawRead ? Promise.resolve(null) : api.getMessages(messages.next || undefined),
-      askOptimizer
-        ? readLogPages((since) => api.daemonLogs(since), optimizer)
-        : Promise.reject(wholeServerConsoleOnlyError()),
+      scopeSettled(scope).then(() =>
+        askOptimizer() ? readLogPages((since) => api.daemonLogs(since), optimizer) : Promise.reject(wholeServerConsoleOnlyError()),
+      ),
     ]);
     if (mod.status === "fulfilled") {
       if (mod.value !== null) {
@@ -207,7 +212,10 @@
   // to change from there; a link to the raw view shows every level unless
   // it names one, as the old page did. Changing the view with the controls
   // leaves the levels as the operator set them.
-  const levelParam = router.params.get("level");
+  // A level this page does not have shows every level, and the address says so (level=debug).
+  const rawLevel = router.params.get("level");
+  const levelParam = rawLevel === null || isKnownTimelineLevel(rawLevel) ? rawLevel : "debug";
+  if (levelParam !== rawLevel) replaceViewParams({ level: levelParam });
   const levelKnown = isKnownTimelineLevel(levelParam);
   let enabledLevels = $state(timelineLevelFilter(linkedRaw && levelParam === null ? "debug" : levelParam));
   let text = $state(router.params.get("q") ?? "");
@@ -217,7 +225,9 @@
   let lensHost = $derived(activeLensHost(scope, lens));
   let allEntries = $derived([...moduleEntries(messages.items), ...optimizerEntries(optimizer.rows)]);
   let sourceEntries = $derived(source === "both" ? allEntries : allEntries.filter((e) => e.source === source));
-  let counts = $derived(levelCounts(sourceEntries));
+  // The host filter narrows the whole: the level counts and "of N" count only the entries that name the host.
+  let hostEntries = $derived(lensHost === null ? sourceEntries : sourceEntries.filter((e) => textNamesHost(e.text, lensHost!)));
+  let counts = $derived(levelCounts(hostEntries));
   let filtered = $derived(filterEntries(allEntries, { source, levels: enabledLevels, text, host: lensHost }));
   let rows = $derived(groupTimeline(filtered, grouped));
 
@@ -287,7 +297,7 @@
   let countStatus = $state("");
   const announceCount = settledCount((status) => (countStatus = status));
   const announceFiltered = () =>
-    announceCount(() => `Showing ${formatCount(filtered.length)} of ${formatCount(sourceEntries.length)} entries`);
+    announceCount(() => `Showing ${formatCount(filtered.length)} of ${formatCount(hostEntries.length)} entries`);
 
   /** The text filter, kept in the address in place (no history entry per keystroke). */
   function setText(value: string): void {
@@ -330,6 +340,12 @@
     return count > MAX_GROUP_ENTRIES ? `Show the newest ${MAX_GROUP_ENTRIES} entries` : `Show ${count} entries`;
   }
 
+  /** The entry's message as a button's context, so each "Show 4 entries" has a name of its own. */
+  function buttonContext(text: string): string {
+    const one = text.replace(/\s+/g, " ").trim();
+    return one.length > 80 ? `${one.slice(0, 79)}…` : one;
+  }
+
   function toggle(key: string) {
     expanded = { ...expanded, [key]: !expanded[key] };
   }
@@ -343,7 +359,7 @@
 <div class="page">
   <PageHeader
     title="Logs"
-    subtitle="Module log and optimizer log, newest first."
+    subtitle={perVhost ? "The module log, which covers the whole server, newest first." : "Module log and optimizer log, newest first."}
     {updatedAt}
     refresh={{
       autoRefresh: poll.autoRefresh,
@@ -357,17 +373,15 @@
     }}
   />
 
-  <p class="note" data-testid="logs-scope-note">
-    {#if raw}
-      The optimizer log, oldest to newest; the list follows
-      the newest entry until you scroll up.
-    {:else if perVhost}
-      The module log, which covers the whole server, newest first.
-    {:else}
-      The module log and the
-      optimizer log, newest first.
-    {/if}
-  </p>
+  <!-- Both logs, newest first, is the intro under the title: the note says only how a view differs. -->
+  {#if raw}
+    <p class="note" data-testid="logs-scope-note">
+      The optimizer log, oldest to newest; the list follows the newest entry until you scroll up.
+    </p>
+  {/if}
+  {#if scope.publicByConfig}
+    <p class="note" data-testid="logs-public-paths">{PUBLIC_PATHS_NOTE}</p>
+  {/if}
   <p class="note" data-testid="logs-zone">Times are in your time zone ({localZoneText(Date.now())}); the module log is to the second.</p>
 
   {#if lensHost !== null}
@@ -498,7 +512,7 @@
         value={text}
         oninput={(event) => setText(event.currentTarget.value)}
       />
-      <span class="count field-text">Showing {formatCount(filtered.length)} of {formatCount(sourceEntries.length)}</span>
+      <span class="count field-text">Showing {formatCount(filtered.length)} of {formatCount(hostEntries.length)}</span>
       <span class="visually-hidden" role="status" data-testid="logs-count-status">{countStatus}</span>
       </div>
       <!-- The entries the filters show, as a text file, redacted as the diagnostics bundle is. -->
@@ -554,7 +568,7 @@
               {entriesText(row.count)} not recorded: the optimizer was logging faster than it could keep.
             </div>
           {:else}
-            <div class="log-line" data-testid="log-group" data-source="optimizer">
+            <div class="log-line" role="article" aria-label={`${row.level} at ${formatLogTimestamp(row.ts)}`} data-testid="log-group" data-source="optimizer">
               <span class="log-time">{formatLogTimestamp(row.ts)}</span>
               <span class="log-level level-badge {levelBadgeClass(row.level)}">{row.level}</span>
               {#if row.source || row.module}
@@ -581,16 +595,25 @@
            without a mouse (WCAG 2.1.1). -->
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div class="timeline" data-testid="logs-timeline" role="region" aria-label="Log entries" tabindex="0">
+        <!-- One list item per entry, its source, level and time each named,
+             so a screen reader hears where one entry ends. -->
+        <!-- Safari drops the list role of a list drawn without markers: it is set explicitly. -->
+        <!-- svelte-ignore a11y_no_redundant_roles -->
+        <ol class="log-list" role="list" aria-label="Log entries, newest first">
         {#each visibleRows as row (row.key)}
-          <div class="log-row log-row-{isKnownTimelineLevel(row.level) ? row.level : 'debug'}" data-testid="log-group" data-source={row.source}>
+          <li class="log-row log-row-{isKnownTimelineLevel(row.level) ? row.level : 'debug'}" data-testid="log-group" data-source={row.source}>
             <div class="log-meta">
+              <span class="visually-hidden">Source:</span>
               <span class="badge badge-outline source-badge">{row.source === "module" ? "Module" : "Optimizer"}</span>
+              <span class="visually-hidden">, level:</span>
               <span class="level-badge {levelBadgeClass(row.level)}">{row.level}</span>
               {#if row.lastTs !== null}
+                <span class="visually-hidden">, {row.count > 1 ? "latest at" : "at"}</span>
                 <time class="log-time" datetime={formatIsoTitle(row.lastTs)} title={formatIsoTitle(row.lastTs)}>{formatLogTimestamp(row.lastTs, row.source !== "module")}</time>
               {/if}
               {#if row.count > 1}
-                <span class="log-repeats" data-testid="log-repeats">×{formatCount(row.count)}</span>
+                <span class="log-repeats" data-testid="log-repeats" aria-hidden="true">×{formatCount(row.count)}</span>
+                <span class="visually-hidden">, {entriesText(row.count)}</span>
               {/if}
               {#if row.where}
                 <span class="log-where">{row.where}</span>
@@ -602,10 +625,12 @@
                 type="button"
                 class="log-expand link-target"
                 aria-expanded={expanded[row.key] === true}
+                aria-label={`${expanded[row.key] ? "Hide entries" : expandLabel(row.count)}: ${buttonContext(row.text)}`}
                 onclick={() => toggle(row.key)}
               >{expanded[row.key] ? "Hide entries" : expandLabel(row.count)}</button>
               {#if expanded[row.key]}
-                <ol class="log-entries" data-testid="log-entries">
+                <!-- svelte-ignore a11y_no_redundant_roles -->
+                <ol class="log-entries" role="list" data-testid="log-entries">
                   {#each row.entries as entry, i (i)}
                     <li>
                       <span class="entry-time">{entry.ts === null ? "—" : formatLogTimestamp(entry.ts, row.source !== "module")}</span>
@@ -615,8 +640,9 @@
                 </ol>
               {/if}
             {/if}
-          </div>
+          </li>
         {/each}
+        </ol>
       </div>
       {#if rows.length > visibleRows.length}
         <p class="note" data-testid="logs-render-cap">
@@ -662,7 +688,10 @@
     font-size: var(--ps-font-size-xs);
   }
 
+  /* Positioned: the entries' screen-reader labels sit out of flow, and
+     without a positioned ancestor here they would hang below the page. */
   .timeline {
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: 1px;
@@ -725,6 +754,15 @@
 
   .btn-jump {
     margin-top: var(--ps-space-sm);
+  }
+
+  .log-list {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    list-style: none;
+    margin: 0;
+    padding: 0;
   }
 
   .log-row {

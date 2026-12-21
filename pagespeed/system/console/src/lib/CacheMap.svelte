@@ -268,11 +268,21 @@
     font-size: var(--ps-font-size-sm);
   }
 
+  /* A store's name with a small square key: plain text, not a pill, so it
+     never reads as a button. */
   .chip {
-    padding: 2px var(--ps-space-sm);
-    border: 1px solid var(--ps-border);
-    border-radius: 999px;
-    font-weight: 600;
+    display: inline-flex;
+    align-items: baseline;
+    gap: var(--ps-space-xs);
+  }
+
+  .chip::before {
+    content: "";
+    flex: none;
+    width: 0.6em;
+    height: 0.6em;
+    border: 1px solid currentColor;
+    border-radius: 2px;
   }
 
   .map-text ol {

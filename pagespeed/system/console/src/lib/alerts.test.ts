@@ -13,6 +13,7 @@ import {
   AlertTracker,
   MAX_HISTORY,
   RATE_ALERT_HOLD_MS,
+  THREADS_BUSY_SUSTAIN_MS,
   RATE_ALERT_HOLD_SLOW_MS,
   SEED_WINDOW_MS,
   SEEDED_COUNTERS,
@@ -78,7 +79,7 @@ describe("ALERT_RULES", () => {
       expect(rule.fix.length, rule.id).toBeGreaterThan(0);
       if (rule.doc !== undefined) expect(rule.doc).toMatch(/^https:\/\/modpagespeed\.com\/docs\//);
     }
-    expect(seen.size).toBe(20);
+    expect(seen.size).toBe(21);
   });
 
   it("fix texts name the pages the sidebar has", () => {
@@ -167,7 +168,6 @@ describe("AlertTracker", () => {
   it("state rules: origin, threads, connections, browser", () => {
     const cases: Array<[AlertSnapshot, string]> = [
       [errors(0, 3), "origin-misconfiguration"],
-      [withStats({ thread_pool: { inflight: 2, size: 2 } }), "thread-saturation"],
       [withStats({ connections: { active: 30, max: 32 } }), "connection-saturation"],
       [snap({ health: { status: "ok", ready: true, browser: { enabled: true, chrome_running: false } } }), "browser-stopped"],
     ];
@@ -181,6 +181,74 @@ describe("AlertTracker", () => {
     expect(
       ids(new AlertTracker().evaluate(snap({ health: { status: "ok", browser: { enabled: false, chrome_running: false } } }), T0)),
     ).toEqual([]);
+  });
+
+  it("busy optimizer threads are a finding only once they stayed busy at every sample for 3 minutes", () => {
+    const busy = withStats({ thread_pool: { inflight: 30, size: 2 } });
+    const idle = withStats({ thread_pool: { inflight: 1, size: 2 } });
+    const t = new AlertTracker();
+    // Busy at every 5 s sample from `start` up to and including `end`.
+    const busyEvery5s = (start: number, end: number) => {
+      let out: ReturnType<AlertTracker["evaluate"]> = [];
+      for (let at = start; at <= end; at += 5000) out = t.evaluate(busy, at);
+      return out;
+    };
+    // A burst: busy for two minutes, then not.
+    expect(ids(busyEvery5s(T0, T0 + 2 * 60_000))).toEqual([]);
+    expect(ids(t.evaluate(idle, T0 + 2 * 60_000 + 5000))).toEqual([]);
+    // Busy again: the 3 minutes count from here.
+    const from = T0 + 3 * 60_000;
+    expect(ids(busyEvery5s(from, from + THREADS_BUSY_SUSTAIN_MS - 5000))).toEqual([]);
+    expect(ids(t.evaluate(busy, from + THREADS_BUSY_SUSTAIN_MS - 1))).toEqual([]);
+    const out = t.evaluate(busy, from + THREADS_BUSY_SUSTAIN_MS);
+    expect(ids(out)).toEqual(["thread-saturation"]);
+    expect(out[0].message).toBe(
+      "All 2 optimizer threads were busy at every check for 3 min or more (30 in progress now); new work waits until current jobs finish.",
+    );
+    expect(out[0].since).toBe(from);
+    // A sample without the figures does not end it; an idle one does.
+    expect(ids(t.evaluate(snap({ daemonStats: {} }), from + THREADS_BUSY_SUSTAIN_MS + 5000))).toEqual(["thread-saturation"]);
+    expect(ids(t.evaluate(idle, from + THREADS_BUSY_SUSTAIN_MS + 10_000))).toEqual([]);
+  });
+
+  it("two busy samples with a gap between them are no 3 minutes of busy threads", () => {
+    const busy = withStats({ thread_pool: { inflight: 30, size: 2 } });
+    // Busy, then the tab is hidden for 10 minutes, then busy again on return.
+    const t = new AlertTracker();
+    expect(ids(t.evaluate(busy, T0))).toEqual([]);
+    expect(ids(t.evaluate(busy, T0 + 10 * 60_000))).toEqual([]);
+    // The hold counts from the sample after the gap.
+    for (let at = T0 + 10 * 60_000 + 5000; at < T0 + 13 * 60_000; at += 5000) expect(ids(t.evaluate(busy, at))).toEqual([]);
+    expect(ids(t.evaluate(busy, T0 + 13 * 60_000))).toEqual(["thread-saturation"]);
+    // The shell's 30 s samples: a gap of two of them still counts as busy throughout.
+    const slow = new AlertTracker();
+    for (let at = T0; at <= T0 + 3 * 60_000; at += 60_000) slow.evaluate(busy, at, RATE_ALERT_HOLD_SLOW_MS, 30_000);
+    expect(ids(slow.visible())).toEqual(["thread-saturation"]);
+  });
+
+  it("opening Overview keeps a shown busy-threads finding: the gap allowed is the slower cadence's, whatever the page", () => {
+    const busy = withStats({ thread_pool: { inflight: 30, size: 2 } });
+    const t = new AlertTracker();
+    // The shell's 30 s samples for 3 minutes: the finding is shown.
+    for (let at = T0; at <= T0 + 3 * 60_000; at += 30_000) t.evaluate(busy, at, RATE_ALERT_HOLD_SLOW_MS, 30_000);
+    expect(ids(t.visible())).toEqual(["thread-saturation"]);
+    // Overview opens 20 s after the shell's last sample and reads at once, on its 5 s cadence: still shown.
+    const opened = T0 + 3 * 60_000 + 20_000;
+    expect(ids(t.evaluate(busy, opened, RATE_ALERT_HOLD_MS, 5_000))).toEqual(["thread-saturation"]);
+    expect(ids(t.evaluate(busy, opened + 5_000, RATE_ALERT_HOLD_MS, 5_000))).toEqual(["thread-saturation"]);
+    // Overview's reads that take long (16 s apart) still add up to 3 minutes.
+    const slowReads = new AlertTracker();
+    for (let at = T0; at <= T0 + 6 * 60_000; at += 16_000) slowReads.evaluate(busy, at, RATE_ALERT_HOLD_MS, 5_000);
+    expect(ids(slowReads.visible())).toEqual(["thread-saturation"]);
+  });
+
+  it("samples without the figures are not busy: one busy sample and 3 minutes of unreadable statistics are no finding", () => {
+    const busy = withStats({ thread_pool: { inflight: 30, size: 2 } });
+    const t = new AlertTracker();
+    expect(ids(t.evaluate(busy, T0))).toEqual([]);
+    for (let at = T0 + 5000; at <= T0 + 4 * 60_000; at += 5000) expect(ids(t.evaluate(snap({ daemonStats: {} }), at))).toEqual([]);
+    // Busy again after the unreadable stretch: the hold starts over.
+    expect(ids(t.evaluate(busy, T0 + 4 * 60_000 + 5000))).toEqual([]);
   });
 
   it("names a failing health check and links to Optimizer status", () => {
@@ -579,6 +647,79 @@ describe("findings from the module's message log", () => {
     expect(t.acknowledged()).toEqual([]);
   });
 
+  it("fetch-failure-share: a finding with its base past 10 failures and a fifth of all fetches, none below", () => {
+    const at = T1;
+    const module = (failed: number, ok: number) => ({ process_start_ms: at - 3_600_000, curl_fetch_ultimate_failure: failed, curl_fetch_ultimate_success: ok });
+    const many = new AlertTracker().evaluate(snap({ at, module: module(28, 17) }), at);
+    const finding = many.find((a) => a.id === "fetch-failure-share");
+    expect(finding?.severity).toBe("warning");
+    expect(finding?.message).toBe(
+      "Fetches that failed or returned an error since the web server started: 28 of 45 (62%). Each is a failed connection, a timeout, or an error status such as 404. Those resources are served as they are. A file that keeps failing is counted each time it is tried.",
+    );
+    // Without the transport count the fix does not claim Logs names every one.
+    expect(finding?.fix).toBe(
+      "Logs names the URLs that could not be fetched at all; an answer with an error status is not logged. Pages that link to files that are gone, or an origin this web server cannot reach, are the usual causes.",
+    );
+    // With curl_fetch_failure_count the share is split, and the fix says which part Logs names.
+    const split = new AlertTracker()
+      .evaluate(snap({ at, module: { ...module(28, 17), curl_fetch_failure_count: 11 } }), at)
+      .find((a) => a.id === "fetch-failure-share");
+    expect(split?.message).toBe(
+      "Fetches that failed or returned an error since the web server started: 28 of 45 (62%). 11 could not connect or timed out, 17 were answered with an error status such as 404. Those resources are served as they are. A file that keeps failing is counted each time it is tried.",
+    );
+    expect(split?.fix).toBe(
+      "Logs names the URLs that could not connect or timed out: let the web server reach the origin. An error status is not logged: check the pages' links to files that are gone.",
+    );
+    const statusOnly = new AlertTracker()
+      .evaluate(snap({ at, module: { ...module(28, 17), curl_fetch_failure_count: 0 } }), at)
+      .find((a) => a.id === "fetch-failure-share");
+    expect(statusOnly?.fix).toBe("An error status is not logged: check the pages' links to files that are gone.");
+    const noAnswerOnly = new AlertTracker()
+      .evaluate(snap({ at, module: { ...module(28, 17), curl_fetch_failure_count: 28 } }), at)
+      .find((a) => a.id === "fetch-failure-share");
+    expect(noAnswerOnly?.fix).toBe("Logs names the URLs that could not connect or timed out: let the web server reach the origin.");
+    // Below either threshold: nothing.
+    expect(ids(new AlertTracker().evaluate(snap({ at, module: module(9, 1) }), at))).not.toContain("fetch-failure-share");
+    expect(ids(new AlertTracker().evaluate(snap({ at, module: module(30, 1000) }), at))).not.toContain("fetch-failure-share");
+    // While the web server warms up, or without the counters, no verdict.
+    expect(ids(new AlertTracker().evaluate(snap({ at, module: { ...module(28, 17), process_start_ms: at - 1000 } }), at))).not.toContain("fetch-failure-share");
+  });
+
+  it("recent-warnings on a per-host console: every kind counted, said to be the whole server's log", () => {
+    // The kinds as the module groups them: URLs become "URL" and digit runs "N".
+    const timeout = messageTemplate("Fetch timed out: https://www.example.test/a.css");
+    const failed = messageTemplate("Fetch failed (Couldn't connect to server): https://site2.example.test/b.css");
+    const unsigned = messageTemplate(
+      "rule pack loaded unsigned: demo-pack@1.0.0 sha256=0f3c path=/etc/pagespeed/packs/other.test.json",
+    );
+    // Pinned: a fixture never holds a host inside a URL the module would have replaced.
+    expect(timeout).toBe("Fetch timed out: URL");
+    expect(failed).toBe("Fetch failed (Couldn't connect to server): URL");
+    const groups = [
+      group(timeout, { recent: 12 }),
+      group(failed, { level: "error", recent: 40 }),
+      group(unsigned, { recent: 1 }),
+      group("Failed to open cache volume", { level: "error", recent: 3 }),
+    ];
+    const whole = new AlertTracker().evaluate(withLog(groups), T1);
+    expect(whole[0].count).toBe(56);
+    expect(whole[0].message).toBe("56 warnings and errors in the last 15 minutes, of 4 kinds.");
+    expect(whole[0].countWindow).toBe("in the last 15 min");
+    // A per-host console counts the same kinds and says whose log it is.
+    const host = new AlertTracker().evaluate(withLog(groups, { scopeHost: "www.example.test:80" }), T1);
+    expect(ids(host)).toEqual(["recent-warnings"]);
+    expect(host[0].count).toBe(56);
+    expect(host[0].message).toBe("56 warnings and errors in the whole server's log in the last 15 minutes, of 4 kinds.");
+    expect(host[0].countWindow).toBe("in the server's log in the last 15 min");
+    expect(healthSummary(host, true).text).toBe(
+      "Nothing needs action · 1 note · 56 warnings and errors in the server's log in the last 15 min",
+    );
+    // A log younger than the window: its start is said once, with whose log it is.
+    const young = new AlertTracker().evaluate(snap({ at: T1, scopeHost: "www.example.test:80", messages: { groups, source: "module", truncated: false, firstMs: T1 - 5 * 60_000 } }), T1);
+    expect(young[0].message).toMatch(/^56 warnings and errors in the whole server's log kept since \d\d:\d\d, of 4 kinds\.$/);
+    expect(young[0].countWindow).toMatch(/^in the server's log kept since \d\d:\d\d$/);
+  });
+
   it("recent-warnings: one info finding with the count, the kinds and the three most frequent", () => {
     const out = new AlertTracker().evaluate(
       withLog([
@@ -829,6 +970,8 @@ describe("volume-not-opened from the counters", () => {
     );
     // The path fix comes with the path directive to paste.
     expect(out[0].snippets?.nginx).toBe("pagespeed DaemonVolumePath /var/cache/pagespeed-optimizer/v3/cache;");
+    // IIS too, in the form and at the path its install guide gives.
+    expect(out[0].snippets?.iis).toBe('pagespeed DaemonVolumePath "C:\\ProgramData\\We-Amp\\PageSpeed\\optimizer\\cache"');
   });
 
   it("a statistics-log seed lets the first live sample judge the last 15 minutes", () => {
@@ -990,6 +1133,7 @@ describe("a fix that names a setting comes with the setting to paste", () => {
     expect(byId("volume-not-opened").snippets).toEqual({
       apache: "ModPagespeedDaemonVolumePath /var/cache/pagespeed-optimizer/v3/cache",
       nginx: "pagespeed DaemonVolumePath /var/cache/pagespeed-optimizer/v3/cache;",
+      iis: 'pagespeed DaemonVolumePath "C:\\ProgramData\\We-Amp\\PageSpeed\\optimizer\\cache"',
     });
     expect(byId("daemon-unreachable").snippets).toBeUndefined();
     expect(byId("admin-exposed").snippets).toEqual({
@@ -1046,7 +1190,8 @@ describe("a fix that names a setting comes with the setting to paste", () => {
 
 describe("active and earlier findings", () => {
   const dropped = (n: number, at: number): AlertSnapshot =>
-    snap({ at, module: { image_rewrites_dropped_due_to_load: n, process_start_ms: T1 - 3 * WARMUP_MS } });
+    // Past the count that is worth a change (loadSkips): the finding's own threshold.
+    snap({ at, module: { image_rewrites_dropped_due_to_load: 100 + n, process_start_ms: T1 - 3 * WARMUP_MS } });
 
   it("a rate finding is active for the hold after its last rise, then listed as earlier and not counted", () => {
     const t = new AlertTracker();
@@ -1082,7 +1227,7 @@ describe("active and earlier findings", () => {
   it("a seeded rise within the last hour is earlier on open, from the log; an older one seeds nothing", () => {
     expect(SEED_WINDOW_MS).toBe(60 * 60_000);
     const t = new AlertTracker();
-    const reading = (n: number, at: number) => ({ at_ms: at, counters: { image_rewrites_dropped_due_to_load: n } });
+    const reading = (n: number, at: number) => ({ at_ms: at, counters: { image_rewrites_dropped_due_to_load: 100 + n } });
     expect(t.seed([reading(1, T1 - 40 * 60_000), reading(4, T1 - 30 * 60_000), reading(4, T1 - 60_000)], T1)).toBe(true);
     expect(t.earlier()).toEqual([
       { id: "image-work-dropped", label: "Image work dropped under load", severity: "warning", lastSeen: T1 - 30 * 60_000, fromLog: true },

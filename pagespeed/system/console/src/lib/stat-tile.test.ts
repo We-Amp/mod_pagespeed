@@ -30,7 +30,8 @@ describe("StatTile", () => {
       props: { testid: "tile-a", label: "Health", value: "Healthy, ready", href: "#/optimizer", link: "Optimizer status" },
     });
     expect(body).toContain('<a class="stat-tile-link" href="#/optimizer"');
-    expect(body).toContain("Optimizer status</a>");
+    // Its name carries the tile's, so links to the same page are told apart.
+    expect(body.replace(/<!--[^>]*-->/g, "")).toContain('Optimizer status<span class="visually-hidden"> (Health)</span></a>');
   });
 
   it("is a plain tile, with no link, when given none", () => {

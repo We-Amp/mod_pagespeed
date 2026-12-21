@@ -9,6 +9,7 @@ import {
   externalCache,
   lookupTime,
   lookupView,
+  memoryNotUsable,
   overwritesText,
   shmUse,
   storageRows,
@@ -25,7 +26,7 @@ const BACKEND = [
   "Cyclone cache '/cache/one' statistics:",
   "Scope: hit, read and eviction counts are for this server process since it started",
   "Current entries: 65175",
-  "Current size bytes: 554000000",
+  "Current size bytes: 524288000",
   "Write buffer wraps: 26",
   "",
   "Cyclone cache '/cache/two' statistics:",
@@ -34,8 +35,8 @@ const BACKEND = [
 ].join("\n");
 
 const FILES = [
-  { path: "/cache/one", configured_size_bytes: 1e9, reported_size_bytes: 554_000_000, write_buffer_wraps: 26 },
-  { path: "/cache/two", configured_size_bytes: 1e9, reported_size_bytes: 449_000_000, write_buffer_wraps: 0 },
+  { path: "/cache/one", configured_size_bytes: 1_073_741_824, reported_size_bytes: 524_288_000, write_buffer_wraps: 26 },
+  { path: "/cache/two", configured_size_bytes: 1_073_741_824, reported_size_bytes: 471_859_200, write_buffer_wraps: 0 },
 ];
 
 function hist(name: string, count: number, median: number | null, p90: number | null): HistogramJson {
@@ -60,12 +61,36 @@ describe("Storage: where the cache is kept", () => {
     ]);
     // The optimizer's file has no write position to report: empty, never "0".
     expect(rows[0].overwrites).toBe("");
-    expect(rows[0].entries).toBe("1,379");
+    // The optimizer's count is its store's objects (copies and records), not the URLs in its index.
+    expect(rows[0].entries).toBe("1,379 stored objects");
+    expect(rows[0].entries).not.toMatch(/URL/);
     expect(rows[1]).toMatchObject({ storeNote: "/cache/one", entries: "65,175", overwrites: "Has wrapped" });
+    // The configured size beside the reported one: a file that has wrapped can report less.
+    expect(rows[1].size).toBe("500 MB of 1.00 GB configured");
     expect(rows[2]).toMatchObject({ storeNote: "/cache/two", entries: "9,604", overwrites: "Not wrapped yet" });
     // Shared memory: a current value, its share of blocks in use.
     expect(rows[3]).toMatchObject({ size: "15% of blocks in use", entries: "5,453", sizedBy: "`DefaultSharedMemoryCacheKB`" });
     expect(rows[1].sizedBy).toBe("`FileCacheSizeKb`, under `FileCachePath`");
+  });
+
+  it("each cache file's entries come from its own row, even where a public console shortens every path alike", () => {
+    const shortened = [
+      "Cyclone cache '…/cyclone.dat' statistics:",
+      "Current entries: 65175",
+      "",
+      "Cyclone cache '…/cyclone.dat' statistics:",
+      "Current entries: 9604",
+    ].join("\n");
+    const files = [
+      { ...FILES[0], path: "…/cyclone.dat", current_entries: 65175 },
+      { ...FILES[1], path: "…/cyclone.dat", current_entries: 9604 },
+    ];
+    const rows = storageRows({ optimizer: null, noOptimizer: true, files, backend: shortened, configText: "", publicByConfig: true });
+    expect(rows.map((r) => r.entries)).toEqual(["65,175", "9,604"]);
+    // A module that gives no count on the row: paths that do not tell the files apart give no figure, never another file's.
+    const older = files.map(({ current_entries: _, ...f }) => f);
+    const rowsOlder = storageRows({ optimizer: null, noOptimizer: true, files: older, backend: shortened, configText: "", publicByConfig: true });
+    expect(rowsOlder.map((r) => r.entries)).toEqual(["", ""]);
   });
 
   it("a console public by configuration shows a cache path by its number, never the path", () => {
@@ -110,7 +135,7 @@ describe("Storage: where the cache is kept", () => {
   });
 
   it("reads the backend text: shared memory's lines and each file's entries", () => {
-    expect(shmUse(BACKEND)).toEqual({ entries: 5453, blocksPercent: 15.06 });
+    expect(shmUse(BACKEND)).toEqual({ entries: 5453, blocksPercent: 15.06, gets: 914317, hits: 844435 });
     expect(shmUse("Cyclone cache '/x' statistics:\nCurrent entries: 3\n")).toBeNull();
     expect([...cycloneEntries(BACKEND)]).toEqual([
       ["/cache/one", 65175],
@@ -141,7 +166,8 @@ describe("Storage: where rewrite cache lookups were answered", () => {
       "Of every 1,000 lookups, 914 were answered by memory, 5 by disk and 81 by neither. Disk is asked only for what memory could not answer, so it answers few. That is normal.",
     );
     expect(STORAGE_TEXT.lookupsHead(v.total)).toBe(
-      "913,246 lookups for rewrite results and page properties, whole server, since the web server started",
+      "913,246 lookups for rewrite results and page properties in the metadata cache, whole server, since the web server started. " +
+        "File lookups in the HTTP cache are counted apart, in the Summary's 'Rewritten files and their inputs'.",
     );
   });
 
@@ -173,5 +199,30 @@ describe("Storage: where rewrite cache lookups were answered", () => {
     expect(lookupTime(hist("x", 10, 763, 30_400)).text).toBe("");
     // p90 not yet shown (under 100 samples): the median alone.
     expect(lookupTime(hist("x", 50, 763, 30_400))).toEqual({ text: "typically 763 µs", links: false });
+  });
+});
+
+describe("memoryNotUsable", () => {
+  it("the shared-memory cache's own hits less the module's, when both count the same lookups", () => {
+    // 200,000 lookups; the cache's block says 182,000 hits, the module 180,000.
+    const backend = "Shared memory metadata cache '/c' statistics:\nTotal get operations: 200000\n  hits: 182000 (91.00%)\nEntries used: 1 (0.01%)\n";
+    const vars = { shm_cache_hits: 180_000, shm_cache_misses: 20_000 };
+    expect(memoryNotUsable(vars, backend)).toEqual({ count: 2_000, exact: true });
+    expect(STORAGE_TEXT.notUsable(2_000)).toBe(
+      "Found in memory but not usable: 2,000. The raw counters below count these as hits, so their memory share is higher.",
+    );
+    // Read a moment apart on a busy server: a few lookups between them, said as "about".
+    expect(memoryNotUsable({ ...vars, shm_cache_misses: 19_900 }, backend)).toEqual({ count: 2_000, exact: false });
+    // The gap is measured against the count shown: within a tenth of it, "about"; more, nothing.
+    expect(memoryNotUsable({ ...vars, shm_cache_misses: 20_000 - 200 }, backend)).toEqual({ count: 2_000, exact: false });
+    expect(memoryNotUsable({ ...vars, shm_cache_misses: 20_000 - 201 }, backend)).toBeNull();
+    // A true count of 0 with a small gap between the reads is never "about 300".
+    const zero = "Shared memory metadata cache '/c' statistics:\nTotal get operations: 200300\n  hits: 180300 (90.01%)\n";
+    expect(memoryNotUsable({ shm_cache_hits: 180_000, shm_cache_misses: 20_000 }, zero)).toBeNull();
+    expect(STORAGE_TEXT.notUsable(2_000, false)).toContain("not usable: about 2,000.");
+    // Different lookups (another process's block, a reset): nothing said.
+    expect(memoryNotUsable({ ...vars, shm_cache_misses: 10_000 }, backend)).toBeNull();
+    expect(memoryNotUsable({ ...vars, shm_cache_hits: 182_000, shm_cache_misses: 18_000 }, backend)).toBeNull();
+    expect(memoryNotUsable(vars, "")).toBeNull();
   });
 });

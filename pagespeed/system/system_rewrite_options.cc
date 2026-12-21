@@ -197,7 +197,7 @@ void SystemRewriteOptions::AddProperties() {
                     &SystemRewriteOptions::statistics_logging_interval_ms_,
                     "asli", RewriteOptions::kStatisticsLoggingIntervalMs,
                     "How often to log statistics, in milliseconds.", true);
-  // A sample is roughly 5 KB and a full log keeps between half this size and
+  // A sample is about 6 KB and a full log keeps between half this size and
   // all of it (see StatisticsLogger::TrimLogfileIfNeeded), so with a sample
   // every 10 minutes 2 megabytes always cover more than a day.
   AddSystemProperty(2L * 1024 /* 2 megabytes */,

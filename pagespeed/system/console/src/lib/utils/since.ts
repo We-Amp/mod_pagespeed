@@ -53,6 +53,30 @@ export type SinceEvent = "web server" | "optimizer";
 export function sinceSentence(label: SinceLabel | null, event: SinceEvent, nowMs: number): string {
   const start = label === null || label.iso === null ? NaN : Date.parse(label.iso);
   if (!Number.isFinite(start)) return `Since the ${event} last started`;
-  const span = formatHistorySpan(Math.max(0, nowMs - start) / 1000);
-  return `Since the ${event} started ${span.charAt(0).toLowerCase()}${span.slice(1)} ago`;
+  return `Since the ${event} started ${agoPhrase(start, nowMs)}`;
+}
+
+/**
+ * How long ago a counter's window began, in the one form every page uses
+ * for it: "about 1 h 30 min ago", "3 h ago", "under 1 min ago" (the
+ * history span's rounding, never floored to the hour).
+ */
+export function agoPhrase(startMs: number, nowMs: number): string {
+  const ageS = Math.max(0, nowMs - startMs) / 1000;
+  if (ageS < 60) return "under 1 min ago";
+  const span = formatHistorySpan(ageS);
+  return `${span.charAt(0).toLowerCase()}${span.slice(1)} ago`;
+}
+
+/**
+ * The one line that says the web server and the optimizer keep separate
+ * clocks: each card counts from its own source's start. Null unless both
+ * starts are known.
+ */
+export function twoClocksNote(moduleStartMs: number | null, optimizerStartMs: number | null, nowMs: number): string | null {
+  if (moduleStartMs === null || optimizerStartMs === null) return null;
+  return (
+    `The web server and the optimizer count from their own starts: the web server started ${agoPhrase(moduleStartMs, nowMs)}, ` +
+    `the optimizer ${agoPhrase(optimizerStartMs, nowMs)}. Each card says which one it counts from.`
+  );
 }

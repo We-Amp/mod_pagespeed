@@ -121,6 +121,17 @@ test("each row's strip is described by its own row, not the whole table", async 
   expect(refs.every((r) => r.row)).toBe(true);
 });
 
+test("at desk width the timings are not kept in a frame either, and a row's detail comes into view", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 500 });
+  await open(page);
+  const frame = page.getByRole("region", { name: "Histogram summary" });
+  const [frameHeight, tableHeight] = await frame.evaluate((el) => [el.clientHeight, el.querySelector("table")!.getBoundingClientRect().height]);
+  expect(Math.abs(frameHeight - tableHeight)).toBeLessThanOrEqual(2);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await row(page, "Rewrite Latency Histogram").getByRole("button").click();
+  await expect(page.getByTestId("histogram-detail")).toBeInViewport();
+});
+
 test("on a phone the timings are not kept in a frame: the page scrolls them", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await open(page);

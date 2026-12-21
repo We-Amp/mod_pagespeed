@@ -10,6 +10,7 @@
   // again" asks every open panel again at once.
   import { onMount } from "svelte";
   import { TERMS } from "$lib/data/terms";
+  import { formatClock } from "$lib/utils/format";
   import { connection, type ConnectionView } from "$lib/api/connection";
   import { pollers } from "$lib/api/poller";
   import { useConsole } from "$lib/api/context";
@@ -55,7 +56,7 @@
   <div class="connection-banner" role="alert" data-testid="connection-banner">
     <p class="connection-text" id="connection-banner-text">
       <strong>Cannot reach the web server.</strong>
-      {autoOn ? "Retrying automatically." : "Auto-refresh is paused, so nothing retries."}{#if view.lastAnsweredAt !== null}{" "}Figures below are from {new Date(view.lastAnsweredAt).toLocaleTimeString()}.{/if}
+      {autoOn ? "Retrying automatically." : "Auto-refresh is paused, so nothing retries."}{#if view.lastAnsweredAt !== null}{" "}Figures below are from {formatClock(view.lastAnsweredAt)}.{/if}
     </p>
     <!-- A page's own "Try again" may show at the same time: each is described by the sentence above it. -->
     <button type="button" class="btn btn-primary" aria-describedby="connection-banner-text" onclick={retryNow} disabled={retrying}>

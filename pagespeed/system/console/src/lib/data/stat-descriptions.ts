@@ -149,6 +149,8 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_log_dropped:
     "Decision lines not written: the per-second limit, the daily cap, or a file that could not be written. The counters still count these responses.",
 
+  daemon_optimizer_api_minor:
+    "The minor version of the optimizer library's API the module loaded for the HTML cache; 0 when no library is loaded. A gauge, not a count.",
   daemon_html_stored:
     "HTML responses stored for Markdown serving: entries written and kept. A store removed again because of a purge is counted as a store refused after a purge instead.",
   daemon_html_refused_budget:
@@ -620,7 +622,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   rewrite_budget_partition_entries_hits:
     "Rewrites left undone: the page's rewrites had used up the result entries one page may hold.",
   total_rewrite_count:
-    "HTML documents fully processed by the optimizer, counted once per document when parsing finishes. Effectively the volume of pages passing through optimization.",
+    "HTML documents fully processed by the module, counted once per document when parsing finishes. Effectively the volume of pages the module rewrites.",
   num_flushes:
     "Points reached while parsing HTML where buffered output had to be sent onward. Frequent ones shrink the window available for optimizing, so they can reduce coverage.",
   num_conditional_refreshes:
@@ -937,6 +939,8 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "1 while Web Bot Auth key-directory fetches are off for at least one server because its FetchHttps setting relaxes certificate or host-name checks; 0 otherwise. A local key file still works.",
   web_bot_auth_verified_signed_requests:
     "On nginx and Apache, requests whose signature verified against a published key: either a confirmed bot or a signed agent. Needs both the classification option and its separate counting option turned on, and both default to off.",
+  web_bot_auth_unknown_signer:
+    "On nginx and Apache, requests with well-formed, fresh signature material whose key names no key in any configured key source. They are treated as unsigned whatever WebBotAuthAcceptUnknownSigners says; counted only with the separate counting option on.",
   web_bot_auth_other_signature_requests:
     "On nginx and Apache, requests that carried signature material from a different signing scheme rather than the bot one. They are treated as unsigned; the counter keeps them visible instead of silently ignored.",
 
@@ -1237,6 +1241,10 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
 export const STAT_FAMILY_DESCRIPTIONS: ReadonlyArray<readonly [string, string]> =
   [
   ["daemon_html_refused_", "HTML responses the policy would not store, for the reason this counter names."],
+  [
+    "daemon_html_serve_gap_",
+    "When a host was last seen with the gap this counter names in serving agents from the HTML cache (Unix seconds); 0 means never. The gap is current while that time is at most 10 minutes old; the HTML cache page names the fix.",
+  ],
     ["daemon_markdown_fallthrough_", "Markdown requests that fell through to the origin page, for the reason this counter names."],
     [
       "ipro_",
@@ -1363,7 +1371,7 @@ export const STAT_FAMILY_DESCRIPTIONS: ReadonlyArray<readonly [string, string]> 
     ],
     [
       "css_filter_",
-      "The core stylesheet optimizer: parsing, minifying and rewriting the URLs inside stylesheets. It covers successes, bytes saved, parse failures, and the reduced fallback used when a stylesheet cannot be parsed.",
+      "The module's core stylesheet rewriter: parsing, minifying and rewriting the URLs inside stylesheets. It covers successes, bytes saved, parse failures, and the reduced fallback used when a stylesheet cannot be parsed.",
     ],
     [
       "flatten_imports_",
