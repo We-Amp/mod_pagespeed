@@ -401,42 +401,6 @@ TEST_F(DaemonFilePurgeFenceTest, AReadAskedForAtStartWithNoHandleReadsNothing) {
   EXPECT_TRUE(fence->Covers(kSiteA, "http", "a.test", "/x.css", now_s));
 }
 
-// A process whose volume handle is opened on first use opens it just before
-// the start read: the handle appears after the read was asked for without
-// one, and every site is read in that same refresh, not a read interval
-// later.
-TEST_F(DaemonFilePurgeFenceTest, AHandleOpenedBeforeTheStartReadIsReadAtOnce) {
-  std::unique_ptr<DaemonFilePurgeFence> fence =
-      NewFence({kSiteA, kSiteB}, false);
-  const uint32 later_s = static_cast<uint32>(kNowMs / Timer::kSecondMs) + 100;
-  int opens = 0;
-  fence->RequestRead([this, &opens] {
-    ++opens;
-    has_cache_ = true;
-  });
-  EXPECT_EQ(0, opens);
-  EXPECT_EQ(1, RunPosted());
-  EXPECT_EQ(1, opens);
-  EXPECT_EQ(std::vector<GoogleString>({kSiteA, kSiteB}), abi_.reads);
-  EXPECT_FALSE(fence->Covers(kSiteA, "http", "a.test", "/x.css", later_s));
-  EXPECT_FALSE(fence->Covers(kSiteB, "http", "b.test", "/x.css", later_s));
-  EXPECT_EQ(0, RunPosted());
-}
-
-// A refresh a request already queued runs as queued: the start read adds
-// nothing to it, and runs nothing before it.
-TEST_F(DaemonFilePurgeFenceTest, AStartReadBehindAQueuedRefreshRunsNothing) {
-  std::unique_ptr<DaemonFilePurgeFence> fence = NewFence({kSiteA, kSiteB});
-  const uint32 now_s = static_cast<uint32>(kNowMs / Timer::kSecondMs);
-  fence->Covers(kSiteA, "http", "a.test", "/x.css", now_s);
-  int opens = 0;
-  fence->RequestRead([&opens] { ++opens; });
-  EXPECT_EQ(1, RunPosted());
-  EXPECT_EQ(0, opens);
-  // Both sites were asked for by then, and both are read.
-  EXPECT_EQ(std::vector<GoogleString>({kSiteA, kSiteB}), abi_.reads);
-}
-
 // A site that is not one of the fence's is asked of the purges only.
 TEST_F(DaemonFilePurgeFenceTest, AnotherSiteIsAskedOfThePurgesOnly) {
   std::unique_ptr<DaemonFilePurgeFence> fence = NewFence({kSiteA});
