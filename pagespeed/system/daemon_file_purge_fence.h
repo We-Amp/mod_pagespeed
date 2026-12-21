@@ -121,6 +121,14 @@ class DaemonFilePurgeFence : public DaemonPurgeCheck,
   // there is no library or no volume handle.
   void Refresh();
 
+  // Asks for the purge time of every site of this fence, as a request for
+  // each would, and posts the refresh that reads it.  A serving process
+  // calls it once at start: until a site's first good read every entry of
+  // it is covered, so without it each process refuses to store or serve the
+  // site's files until a request has come in and that read has run, which
+  // a server with many processes spreads over many requests.
+  void RequestRead();
+
   // A URL purge (the full URL), and a purge of everything, at `now_ms`.
   void NoteUrlPurge(StringPiece url, int64 now_ms);
   void NoteGlobalPurge(int64 now_ms);
