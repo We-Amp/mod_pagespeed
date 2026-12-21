@@ -73,7 +73,8 @@ test.describe("Cache page", () => {
     // A file cache path is configured on the test server: one row for the module's cache file, with its wrap state.
     await expect(table.locator('tr[data-store="module"]').first()).toBeVisible();
     await expect(page.getByTestId("cache-wraps").first()).toHaveText(/^(Has wrapped|Not wrapped yet)$/);
-    // The cache structure follows.
+    // The cache structure follows, behind its own disclosure.
+    await page.getByTestId("cache-structure").locator("summary").click();
     await expect(page.getByRole("heading", { name: "HTTP cache" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Metadata cache", exact: true })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Property cache", exact: true })).toBeVisible();
