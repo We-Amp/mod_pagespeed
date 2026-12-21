@@ -376,6 +376,31 @@ TEST_F(DaemonFilePurgeFenceTest, AnUnreadSiteIsCoveredEntirely) {
   EXPECT_FALSE(fence->Covers(kSiteA, "http", "a.test", "/x.css", later_s));
 }
 
+// The read a serving process asks for at start: every site is read before
+// any request, so the first request is neither fenced nor posts a read.
+TEST_F(DaemonFilePurgeFenceTest,
+       AReadAskedForAtStartLiftsTheFenceForEverySite) {
+  std::unique_ptr<DaemonFilePurgeFence> fence = NewFence({kSiteA, kSiteB});
+  const uint32 later_s = static_cast<uint32>(kNowMs / Timer::kSecondMs) + 100;
+  fence->RequestRead();
+  EXPECT_EQ(1, RunPosted());
+  EXPECT_EQ(std::vector<GoogleString>({kSiteA, kSiteB}), abi_.reads);
+  EXPECT_FALSE(fence->Covers(kSiteA, "http", "a.test", "/x.css", later_s));
+  EXPECT_FALSE(fence->Covers(kSiteB, "http", "b.test", "/x.css", later_s));
+  EXPECT_EQ(0, RunPosted());
+}
+
+// Asked for at start with no handle yet: nothing is read, and the sites stay
+// covered until a request asks again after the interval.
+TEST_F(DaemonFilePurgeFenceTest, AReadAskedForAtStartWithNoHandleReadsNothing) {
+  std::unique_ptr<DaemonFilePurgeFence> fence = NewFence({kSiteA}, false);
+  const uint32 now_s = static_cast<uint32>(kNowMs / Timer::kSecondMs);
+  fence->RequestRead();
+  EXPECT_EQ(1, RunPosted());
+  EXPECT_TRUE(abi_.reads.empty());
+  EXPECT_TRUE(fence->Covers(kSiteA, "http", "a.test", "/x.css", now_s));
+}
+
 // A site that is not one of the fence's is asked of the purges only.
 TEST_F(DaemonFilePurgeFenceTest, AnotherSiteIsAskedOfThePurgesOnly) {
   std::unique_ptr<DaemonFilePurgeFence> fence = NewFence({kSiteA});

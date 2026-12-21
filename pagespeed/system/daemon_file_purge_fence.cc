@@ -117,6 +117,14 @@ bool DaemonFilePurgeFence::Covers(StringPiece site, StringPiece scheme,
                         stamp_s);
 }
 
+void DaemonFilePurgeFence::RequestRead() {
+  {
+    std::lock_guard<std::mutex> lock(epoch_mutex_);
+    for (SiteEpoch& epoch : epochs_) epoch.requested = true;
+  }
+  PostRefresh();
+}
+
 void DaemonFilePurgeFence::PostRefresh() {
   if (!deps_.post_refresh || refresh_queued_.exchange(true)) return;
   DaemonFilePurgeRefresher::ScopedSignalBlock no_signals;

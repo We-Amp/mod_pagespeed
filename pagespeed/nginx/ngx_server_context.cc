@@ -170,7 +170,13 @@ void NgxServerContext::InitDaemonFilePurgeFence(
       file_system(),
       {SiteIdFromServerFragment(global_options()->cache_fragment())}, timer(),
       message_handler(), runner, statistics());
-  if (file_purge_fence_ == nullptr || cache_path() == nullptr) return;
+  if (file_purge_fence_ == nullptr) return;
+  // The purge time is read now, on the runner, with the handle this worker
+  // opened at start: nginx hands each new connection to whichever worker is
+  // free, so waiting for a request per worker would keep the first requests
+  // of every worker from being stored or served.
+  file_purge_fence_->RequestRead();
+  if (cache_path() == nullptr) return;
   if (daemon_html_observing_) {
     file_purge_fence_->set_engine(daemon_html_engine_.get());
   }
