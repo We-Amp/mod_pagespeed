@@ -31,7 +31,7 @@ describe("StatTile", () => {
     });
     expect(body).toContain('<a class="stat-tile-link" href="#/optimizer"');
     // Its name carries the tile's, so links to the same page are told apart.
-    expect(body.replace(/<!--[^>]*-->/g, "")).toContain('Optimizer status<span class="visually-hidden"> (Health)</span></a>');
+    expect(body).toMatch(/Optimizer status(?:<!--[^>]*-->)*<span class="visually-hidden"> \(Health\)<\/span>(?:<!--[^>]*-->)*<\/a>/);
   });
 
   it("is a plain tile, with no link, when given none", () => {
