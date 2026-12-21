@@ -450,9 +450,16 @@ void ApacheServerContext::ChildInit(SystemRewriteDriverFactory* f) {
       daemon_adapter_.get(), /*open_on_purge=*/true, global_options(),
       file_system(), std::move(sites), timer(), message_handler(),
       /*runner=*/nullptr, statistics());
-  if (file_purge_fence_ != nullptr && cache_path() != nullptr) {
+  if (file_purge_fence_ == nullptr) return;
+  if (cache_path() != nullptr) {
     cache_path()->AddPurgeObserver(file_purge_fence_.get());
   }
+  // The purge time is read now, on this process's refresher thread, rather
+  // than on this child's first request: until it is read, every file of the
+  // fence's sites is neither stored nor served, and with prefork each child
+  // would otherwise fence its own first request.  The HTML cache engine is
+  // built on first use, so it is not set on the fence yet.
+  file_purge_fence_->RequestRead();
 }
 
 namespace {
