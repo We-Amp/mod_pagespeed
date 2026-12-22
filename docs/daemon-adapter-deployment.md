@@ -58,7 +58,7 @@ volume, the notify socket and the shared configuration are mode `0660`/`0640`
 owned by `pagespeed:pagespeed`, under the versioned cold-start cache directory
 (`/var/cache/pagespeed-optimizer/v4/`) and `/run/pagespeed-optimizer/`. The
 module reaches all three as a **group member**, never as their owner — it
-never creates the volume, and never changes or removes a file beside it.
+never creates or removes a volume file.
 
 The module packages perform the group join in their postinst (`www-data` on
 deb; `apache` and/or `nginx` on rpm), guarded and idempotent, and a no-op when

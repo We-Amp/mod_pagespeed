@@ -8086,26 +8086,14 @@ ngx_int_t ps_init_module(ngx_cycle_t* cycle) {
   // Resolve every server's relationship with the optimizer daemon before any
   // worker is forked, so the serving path only ever reads a verdict.
   //
-  // A refusal here fails the whole start, which is the point: the single
-  // condition that refuses is a cache-volume sizing divergence between this
-  // module and the daemon, and that divergence is SILENT at run time -- the
-  // two sides would open different volume files, share nothing, and look
-  // healthy while optimizing nothing.  Every other daemon problem degrades to
-  // in-place optimization off with one loud line, and the server starts.
+  // Every daemon problem degrades to in-place optimization off with one loud
+  // line, and the server starts.  The check returns no refusal at present; one
+  // would fail the whole start.
   //
-  // On a reload the probe runs while the previous generation still holds the
-  // volume: a peer that decides the volume needs a reset refuses the probe
-  // open against a live holder, which this module reads as kUnavailable for
-  // the whole new cycle even though the daemon is healthy.  The same overlap
-  // exists during a binary upgrade, but there the exec'd binary's first cycle
-  // IS the initial cycle, so the refusal below still fires and aborts the
-  // upgrade -- which leaves the running master untouched.
-  //
-  // A config test must not touch the daemon at all: the probe open can
-  // create a volume file, and Apache's post_config does not run under -t
-  // either.
+  // A config test must not touch the daemon at all, and Apache's post_config
+  // does not run under -t either.
   if (!ngx_test_config) {
-    // A refusal is only a refusal on the initial cycle.  A reload must never
+    // A refusal would count only on the initial cycle.  A reload must never
     // exit out of a live master and orphan its workers, so on a later cycle
     // the verdict stays not-ready -- the module records and serves nothing
     // through a volume it did not attach to -- but the configuration keeps

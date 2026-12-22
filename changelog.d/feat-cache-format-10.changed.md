@@ -13,4 +13,4 @@
   or that file is damaged, in-place optimization stays off, the log says why,
   and it comes on by itself once the file is usable. On IIS the site serves
   normally with in-place optimization off. The module never creates or removes
-  a file in the optimizer's cache directory any more.
+  a cache file in the optimizer's cache directory any more.
