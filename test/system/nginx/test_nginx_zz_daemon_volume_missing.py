@@ -59,26 +59,34 @@ def test_a_missing_worker_volume_is_not_created_by_nginx():
     other = before[0][:-4] + ("0000" if before[0][-4:] != "0000" else "1111")
     os.rename(before[0], other)
 
-    restart_nginx(client, "/plain.css")
-    # Longer than the module's 30 seconds between two looks at the worker, so
-    # that it also tries to open the volume while it serves.
-    deadline = time.monotonic() + 40
-    while time.monotonic() < deadline:
-        response = _get(client, "/plain.css")
-        assert response.status == 200
-        assert response.header("Age") == "", dict(response.headers)
-        assert volumes() == [other]
-        time.sleep(1)
+    try:
+        restart_nginx(client, "/plain.css")
+        # Longer than the module's 30 seconds between two looks at the worker, so
+        # that it also tries to open the volume while it serves.
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline:
+            response = _get(client, "/plain.css")
+            assert response.status == 200
+            assert response.header("Age") == "", dict(response.headers)
+            assert volumes() == [other]
+            time.sleep(1)
 
-    result = subprocess.run([restart_worker], capture_output=True, text=True, timeout=60)
-    assert result.returncode == 0, (result.stdout, result.stderr)
-    assert before[0] in volumes()
-    client.fetch_until(
-        "/plain.css",
-        condition=lambda r: r.status == 200 and r.header("Age") != "",
-        timeout=DEADLINE_S,
-        headers={"Host": HOST},
-    )
+        result = subprocess.run([restart_worker], capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        assert before[0] in volumes()
+        client.fetch_until(
+            "/plain.css",
+            condition=lambda r: r.status == 200 and r.header("Age") != "",
+            timeout=DEADLINE_S,
+            headers={"Host": HOST},
+        )
+    finally:
+        # The volume is the lane's: without a new one from the worker it gets
+        # its name back, otherwise the old file goes.
+        if not os.path.exists(before[0]):
+            os.rename(other, before[0])
+        elif os.path.exists(other):
+            os.remove(other)
 
 
 if __name__ == "__main__":
