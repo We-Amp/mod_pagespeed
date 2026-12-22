@@ -4696,7 +4696,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
-            echo "::notice::hosted runner: the daemon lane (optimizer built from the test pin) is left out"
+            echo "::warning title=NOT TESTED::Apache system tests that need the optimizer: this hosted runner has no optimizer lane"
             echo "PAGESPEED_DAEMON_LANE=0" >> "$GITHUB_ENV"
             exit 0
           fi
@@ -4839,7 +4839,14 @@ jobs:
     runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-light-native' }}
     # 90 minutes leaves room for the optimizer lane build.
     timeout-minutes: 90
+    outputs:
+      # true only when the table ran and passed; a run without the optimizer
+      # lane is false (conformance-ran-check reads it).
+      tested: ${{ steps.merge.outputs.tested }}
     env:
+      # The run carries the full tier (the triggers of `full` in ci.yml).
+      # There the table must really run, on a hosted runner too.
+      FULL_TIER: ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.full == 'true') || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:full')) || (github.event_name == 'push' && github.ref == 'refs/heads/master' && vars.FULL_TIER_TRIGGER != 'nightly') }}
       # Each shard's diagnostics tarball is <tag>-s<k>.
       SYSTEST_DIAG_TAG: pr-apache-conf-${{ github.run_id }}-${{ github.run_attempt }}
       # The shard directory of this port and run attempt: exactly the
@@ -4980,7 +4987,7 @@ jobs:
       - name: Optimizer lane
         run: |
           set -euo pipefail
-          if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
+          if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [ "${FULL_TIER}" != true ]; then
             echo "::notice::hosted runner: the daemon lane (optimizer built from the test pin) is left out"
             echo "PAGESPEED_DAEMON_LANE=0" >> "$GITHUB_ENV"
             exit 0
@@ -5135,19 +5142,22 @@ jobs:
 
       # Runs after a red or timed-out shard step too (see above), to name the
       # missing or failed rows. The tree's own merge module, in the dev image,
-      # with the workspace read-only and no network. --lane-off only on a
-      # hosted runner (no daemon lane there: every item must be skipped for
-      # exactly that reason); on a build runner that skip fails the merge.
+      # with the workspace read-only and no network. --lane-off only
+      # when the daemon lane was left out (a hosted runner outside the full
+      # tier): every item must then be skipped for exactly that reason, and
+      # the job says NOT TESTED. Anywhere else such a skip fails the merge.
       - name: Merge the shards
+        id: merge
         if: ${{ always() && steps.systest.conclusion != 'skipped' }}
         env:
           SHARDS_N: ${{ steps.shards.outputs.n }}
         run: |
           set -uo pipefail
           LANE_OFF=()
-          [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && LANE_OFF=(--lane-off)
+          [ "${PAGESPEED_DAEMON_LANE:-}" = 0 ] && [ "${FULL_TIER}" != true ] && LANE_OFF=(--lane-off)
           NAME="ci-conf-pr-apache-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-merge"
           docker rm -f "${NAME}" 2>/dev/null || true
+          rc=0
           docker run --rm --init \
             --name "${NAME}" \
             --network none \
@@ -5159,7 +5169,17 @@ jobs:
             -w /workspace/test/system \
             "${DOCKER_IMAGE}" \
             python3 -m pagespeed_test_framework.conformance_shard_merge \
-              --port apache --shards "${SHARDS_N}" --dir "/workspace/${CONF_DIR}" ${LANE_OFF[@]+"${LANE_OFF[@]}"}
+              --port apache --shards "${SHARDS_N}" --dir "/workspace/${CONF_DIR}" ${LANE_OFF[@]+"${LANE_OFF[@]}"} || rc=$?
+          tested=false
+          if [ "${#LANE_OFF[@]}" -gt 0 ]; then
+            msg="NOT TESTED: HTML cache conformance on Apache. No row ran, because this hosted runner has no optimizer lane."
+            echo "::warning title=NOT TESTED::${msg}"
+            echo "${msg}" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${rc}" = 0 ]; then
+            tested=true
+          fi
+          echo "tested=${tested}" >> "$GITHUB_OUTPUT"
+          exit "${rc}"
 
       # On any failure: every shard's diagnostics tarball (<tag>-s<k>, written
       # outside the shard directory) and the shard directory itself.
@@ -5293,7 +5313,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
-            echo "::notice::hosted runner: the daemon lane (optimizer built from the test pin) is left out"
+            echo "::warning title=NOT TESTED::nginx system tests that need the optimizer: this hosted runner has no optimizer lane"
             echo "PAGESPEED_DAEMON_LANE=0" >> "$GITHUB_ENV"
             exit 0
           fi
@@ -5425,7 +5445,14 @@ jobs:
     runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-light' }}
     # 90 minutes leaves room for the optimizer lane build.
     timeout-minutes: 90
+    outputs:
+      # true only when the table ran and passed; a run without the optimizer
+      # lane is false (conformance-ran-check reads it).
+      tested: ${{ steps.merge.outputs.tested }}
     env:
+      # The run carries the full tier (the triggers of `full` in ci.yml).
+      # There the table must really run, on a hosted runner too.
+      FULL_TIER: ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.full == 'true') || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:full')) || (github.event_name == 'push' && github.ref == 'refs/heads/master' && vars.FULL_TIER_TRIGGER != 'nightly') }}
       # Each shard's diagnostics tarball is <tag>-s<k>.
       SYSTEST_DIAG_TAG: pr-nginx-conf-${{ github.run_id }}-${{ github.run_attempt }}
       # The shard directory of this port and run attempt: exactly the
@@ -5565,7 +5592,7 @@ jobs:
       - name: Optimizer lane
         run: |
           set -euo pipefail
-          if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
+          if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [ "${FULL_TIER}" != true ]; then
             echo "::notice::hosted runner: the daemon lane (optimizer built from the test pin) is left out"
             echo "PAGESPEED_DAEMON_LANE=0" >> "$GITHUB_ENV"
             exit 0
@@ -5720,19 +5747,22 @@ jobs:
 
       # Runs after a red or timed-out shard step too (see above), to name the
       # missing or failed rows. The tree's own merge module, in the dev image,
-      # with the workspace read-only and no network. --lane-off only on a
-      # hosted runner (no daemon lane there: every item must be skipped for
-      # exactly that reason); on a build runner that skip fails the merge.
+      # with the workspace read-only and no network. --lane-off only
+      # when the daemon lane was left out (a hosted runner outside the full
+      # tier): every item must then be skipped for exactly that reason, and
+      # the job says NOT TESTED. Anywhere else such a skip fails the merge.
       - name: Merge the shards
+        id: merge
         if: ${{ always() && steps.systest.conclusion != 'skipped' }}
         env:
           SHARDS_N: ${{ steps.shards.outputs.n }}
         run: |
           set -uo pipefail
           LANE_OFF=()
-          [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && LANE_OFF=(--lane-off)
+          [ "${PAGESPEED_DAEMON_LANE:-}" = 0 ] && [ "${FULL_TIER}" != true ] && LANE_OFF=(--lane-off)
           NAME="ci-conf-pr-nginx-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-merge"
           docker rm -f "${NAME}" 2>/dev/null || true
+          rc=0
           docker run --rm --init \
             --name "${NAME}" \
             --network none \
@@ -5744,7 +5774,17 @@ jobs:
             -w /workspace/test/system \
             "${DOCKER_IMAGE}" \
             python3 -m pagespeed_test_framework.conformance_shard_merge \
-              --port nginx --shards "${SHARDS_N}" --dir "/workspace/${CONF_DIR}" ${LANE_OFF[@]+"${LANE_OFF[@]}"}
+              --port nginx --shards "${SHARDS_N}" --dir "/workspace/${CONF_DIR}" ${LANE_OFF[@]+"${LANE_OFF[@]}"} || rc=$?
+          tested=false
+          if [ "${#LANE_OFF[@]}" -gt 0 ]; then
+            msg="NOT TESTED: HTML cache conformance on nginx. No row ran, because this hosted runner has no optimizer lane."
+            echo "::warning title=NOT TESTED::${msg}"
+            echo "${msg}" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${rc}" = 0 ]; then
+            tested=true
+          fi
+          echo "tested=${tested}" >> "$GITHUB_OUTPUT"
+          exit "${rc}"
 
       # On any failure: every shard's diagnostics tarball (<tag>-s<k>, written
       # outside the shard directory) and the shard directory itself.
@@ -5789,7 +5829,8 @@ jobs:
   # filter, needs and runner route, so the two run or skip together. This
   # fails when the system tests passed and the table did not, or when only
   # one of the two ran (tools/ci/conformance_ran_check.sh; self-test
-  # tools/ci/test_conformance_ran_check.sh). Both ports' tables run in their
+  # tools/ci/test_conformance_ran_check.sh). A table that ran no row is
+  # reported as NOT TESTED, and fails here when the run carries the full tier. Both ports' tables run in their
   # own jobs (APACHE_SPLIT=true), so both pairs are checked.
   conformance-ran-check:
     permissions:
@@ -5805,6 +5846,9 @@ jobs:
       NGINX_CONF_RESULT: ${{ needs.nginx-conformance.result }}
       APACHE_SYS_RESULT: ${{ needs.apache-sys-tests.result }}
       APACHE_CONF_RESULT: ${{ needs.apache-conformance.result }}
+      NGINX_CONF_TESTED: ${{ needs.nginx-conformance.outputs.tested }}
+      APACHE_CONF_TESTED: ${{ needs.apache-conformance.outputs.tested }}
+      FULL_TIER: ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.full == 'true') || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:full')) || (github.event_name == 'push' && github.ref == 'refs/heads/master' && vars.FULL_TIER_TRIGGER != 'nightly') }}
       APACHE_SPLIT: 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

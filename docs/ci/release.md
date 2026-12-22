@@ -825,9 +825,11 @@ two tier workflows, so a job added to a tier without the gate list fails CI.
   each accepted job in the release evidence.
 - The arm64 legs have no allow-list entry: if the hosted arm64 class is
   unavailable, the release waits or is waived explicitly.
-- `full / Windows ASan` concludes `success` even when the ASan runtime is
-  missing, so the gate also requires its step `Run the unit tests under ASan`
-  to be `success`.
+- `full / Windows ASan` fails when the ASan runtime is missing. The gate also
+  requires its step `Run the unit tests under ASan` to be `success`.
+- The two `HTML cache conformance` jobs must have run their rows: with the full
+  tier a hosted runner builds the optimizer lane too, and a table without
+  passed rows fails.
 - No job of the two tiers is `continue-on-error` today; such a job would be
   advisory (reported, not required).
 

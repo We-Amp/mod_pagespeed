@@ -1421,7 +1421,7 @@ jobs:
 
   # Unit tests of the IIS module under the Windows AddressSanitizer. The
   # runtime library comes with LLVM 19, found at the standard install location
-  # or CI_WIN_LLVM_DIR; a runner that has neither skips the job with a notice.
+  # or CI_WIN_LLVM_DIR. A hosted runner installs it; without it the job fails.
   win-asan:
     permissions:
       contents: read
@@ -1444,6 +1444,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: false
+
+      # As in windows-build above. The LLVM installer brings the sanitizer
+      # runtime; "Check the assembler" below installs NASM.
+      - name: Provision the toolchain (hosted runner)
+        if: runner.environment == 'github-hosted'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          choco install llvm --version=19.1.7 --allow-downgrade -y --no-progress
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::llvm install failed"; exit 1 }
+          # gperf for the Bazel genrules, from the MSYS2 that ships with the image.
+          & (Join-Path $env:SystemDrive 'msys64\usr\bin\pacman.exe') -Sy --noconfirm --needed gperf
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::gperf install failed"; exit 1 }
 
       - name: Resolve the runner environment
         run: |
@@ -1470,11 +1482,10 @@ jobs:
           if ($llvm) {
             if (Test-Path -LiteralPath (Join-Path $llvm 'bin')) { $toolDirs += (Join-Path $llvm 'bin') }
             Set-JobEnv 'ASAN_LLVM_DIR' $llvm
-            Set-JobEnv 'ASAN_RUNTIME' 'present'
             Write-Host "the AddressSanitizer runtime was found"
           } else {
-            Set-JobEnv 'ASAN_RUNTIME' 'missing'
-            Write-Host "::notice::LLVM 19 with the AddressSanitizer runtime was not found (standard install location or CI_WIN_LLVM_DIR): skipping this job"
+            Write-Host "::error::LLVM 19 with the AddressSanitizer runtime was not found (standard install location or CI_WIN_LLVM_DIR; docs/ci/runner-environment.md)"
+            exit 1
           }
           if ($toolDirs.Count -gt 0) {
             $toolDirs | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
@@ -1504,7 +1515,6 @@ jobs:
           Write-Host "build tool: $bazel"
 
       - name: Check the assembler
-        if: env.ASAN_RUNTIME == 'present'
         run: |
           $ErrorActionPreference = 'Continue'
           function Test-Nasm {
@@ -1526,7 +1536,6 @@ jobs:
       # The one hardened Windows path, as in windows-build above
       # (tools/ci/fetch-vendor-tarball.ps1, issue #231).
       - name: Use a local vendor tarball when the runner has one
-        if: env.ASAN_RUNTIME == 'present'
         env:
           VENDOR_SHORT_SHA: ${{ needs.vendor.outputs.short_sha }}
         run: |
@@ -1576,7 +1585,6 @@ jobs:
           Write-Host "admin console bundle from this run's console-bundle job in place"
 
       - name: Set up MSVC environment
-        if: env.ASAN_RUNTIME == 'present'
         run: |
           $ErrorActionPreference = 'Continue'
           $vsDir = $null
@@ -1606,7 +1614,6 @@ jobs:
       # so each retry re-runs only the actions that did not finish, and the
       # race converges to green without throttling the build.
       - name: Build the IIS module with ASan
-        if: env.ASAN_RUNTIME == 'present'
         timeout-minutes: 45
         run: |
           $ErrorActionPreference = 'Continue'
@@ -1657,7 +1664,6 @@ jobs:
           ($common -join "`n") | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'asan-flags.txt') -Encoding ASCII
 
       - name: Run the unit tests under ASan
-        if: env.ASAN_RUNTIME == 'present'
         timeout-minutes: 30
         run: |
           $ErrorActionPreference = 'Continue'
