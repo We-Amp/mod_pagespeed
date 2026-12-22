@@ -19,9 +19,12 @@
 
 #include "pagespeed/system/system_caches.h"
 
+#include <sys/stat.h>
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdlib>
+#include <map>
 #include <memory>
 #include <tuple>
 #include <utility>
@@ -62,6 +65,31 @@
 
 namespace net_instaweb {
 
+namespace {
+
+// Identifies the directory `path` names, so that two spellings of one
+// directory compare equal.
+GoogleString DirectoryKey(const GoogleString& path) {
+  GoogleString key = path;
+#ifdef _WIN32
+  LowerString(&key);
+  std::replace(key.begin(), key.end(), '/', '\\');
+  const char kSeparator = '\\';
+#else
+  struct stat info;
+  if (stat(path.c_str(), &info) == 0) {
+    return StrCat("inode ", info.st_dev, ":", info.st_ino);
+  }
+  const char kSeparator = '/';
+#endif
+  while (key.size() > 1 && key.back() == kSeparator) {
+    key.pop_back();
+  }
+  return key;
+}
+
+}  // namespace
+
 const char SystemCaches::kMemcachedAsync[] = "memcached_async";
 const char SystemCaches::kMemcachedBlocking[] = "memcached_blocking";
 const char SystemCaches::kRedisAsync[] = "redis_async";
@@ -76,6 +104,7 @@ SystemCaches::SystemCaches(RewriteDriverFactory* factory,
       thread_limit_(thread_limit),
       is_root_process_(true),
       was_shut_down_(false),
+      caches_created_(false),
       cache_hasher_(20),
       default_shm_metadata_cache_creation_failed_(false) {}
 
@@ -164,8 +193,20 @@ SystemCachePath* SystemCaches::GetCache(SystemRewriteOptions* config) {
       path_cache_map_.insert(PathCacheMap::value_type(path, system_cache_path));
   PathCacheMap::iterator iter = result.first;
   if (result.second) {
+    auto size = file_cache_sizes_.find(DirectoryKey(config->file_cache_path()));
+    if (caches_created_) {
+      factory_->message_handler()->Message(
+          kWarning,
+          "The file cache at FileCachePath %s was not set up at server start "
+          "and is created now. This is a bug; please report it.",
+          config->file_cache_path().c_str());
+    }
     iter->second = system_cache_path = new SystemCachePath(
-        path, config, factory_, shared_mem_runtime_, cache_file_owner_);
+        path, config,
+        size != file_cache_sizes_.end()
+            ? size->second
+            : SystemCachePath::FileCacheSize::FromConfig(*config),
+        factory_, shared_mem_runtime_, cache_file_owner_);
     factory_->TakeOwnership(system_cache_path);
   } else {
     system_cache_path = iter->second;
@@ -705,19 +746,90 @@ void SystemCaches::SetupCaches(ServerContext* server_context,
   system_server_context->SetCachePath(caches_for_path);
 }
 
-void SystemCaches::RegisterConfig(SystemRewriteOptions* config) {
-  // Should fill in path_cache_map_.
-  GetCache(config);
-  // Should fill in external_caches_map_, memcache_servers_, and
-  // redis_servers_.
-  NewExternalCache(config);
+void SystemCaches::RegisterConfig(SystemRewriteOptions* config,
+                                  StringPiece server_name) {
+  registered_configs_.push_back({config, GoogleString(server_name)});
+}
 
-  // GetShmMetadataCacheOrDefault will create a default cache if one is needed
-  // and doesn't exist yet.
-  GetShmMetadataCacheOrDefault(config);
+void SystemCaches::CreateRegisteredCaches() {
+  // The volume files are opened when a SystemCachePath is created, and their
+  // size is fixed from then on, so all sizes have to be known first.
+  //
+  // An unplugged server never uses its cache.  It does not count towards the
+  // size of a directory that another server uses.
+  std::map<GoogleString, SystemCachePath::FileCacheSize> unplugged_sizes;
+  for (const RegisteredConfig& registered : registered_configs_) {
+    const SystemRewriteOptions& config = *registered.config;
+    const SystemCachePath::FileCacheSize own =
+        SystemCachePath::FileCacheSize::FromConfig(config);
+    auto& sizes = config.unplugged() ? unplugged_sizes : file_cache_sizes_;
+    auto result = sizes.emplace(DirectoryKey(config.file_cache_path()), own);
+    if (!result.second) {
+      result.first->second.MergeLargest(own);
+    }
+  }
+  // Keeps the entries that are already there.
+  file_cache_sizes_.insert(unplugged_sizes.begin(), unplugged_sizes.end());
+
+  for (const RegisteredConfig& registered : registered_configs_) {
+    WarnIfFileCacheSizeRaised(registered);
+    // Should fill in path_cache_map_.
+    GetCache(registered.config);
+  }
+
+  for (const RegisteredConfig& registered : registered_configs_) {
+    // Should fill in external_caches_map_, memcache_servers_, and
+    // redis_servers_.
+    NewExternalCache(registered.config);
+
+    // GetShmMetadataCacheOrDefault will create a default cache if one is needed
+    // and doesn't exist yet.
+    GetShmMetadataCacheOrDefault(registered.config);
+  }
+
+  registered_configs_.clear();
+  caches_created_ = true;
+}
+
+void SystemCaches::WarnIfFileCacheSizeRaised(
+    const RegisteredConfig& registered) {
+  const SystemRewriteOptions& config = *registered.config;
+  if (config.unplugged()) {
+    return;
+  }
+  const SystemCachePath::FileCacheSize own =
+      SystemCachePath::FileCacheSize::FromConfig(config);
+  const SystemCachePath::FileCacheSize& used =
+      file_cache_sizes_[DirectoryKey(config.file_cache_path())];
+  GoogleString own_settings, used_settings;
+  if (own.size_kb < used.size_kb) {
+    StrAppend(&own_settings, "FileCacheSizeKb ", own.size_kb);
+    StrAppend(&used_settings, "FileCacheSizeKb ", used.size_kb);
+  }
+  if (own.small_tier_percent < used.small_tier_percent) {
+    const char* separator = own_settings.empty() ? "" : " and ";
+    StrAppend(&own_settings, separator, "FileCacheSmallTierPercent ",
+              own.small_tier_percent);
+    StrAppend(&used_settings, separator, "FileCacheSmallTierPercent ",
+              used.small_tier_percent);
+  }
+  if (own_settings.empty()) {
+    return;
+  }
+  factory_->message_handler()->Message(
+      kWarning,
+      "FileCachePath %s: %s has %s, but the cache it shares with other servers "
+      "uses the largest value, %s. Give it its own FileCachePath to size it "
+      "separately.",
+      config.file_cache_path().c_str(),
+      registered.server_name.empty() ? "a server"
+                                     : registered.server_name.c_str(),
+      own_settings.c_str(), used_settings.c_str());
 }
 
 void SystemCaches::RootInit() {
+  CreateRegisteredCaches();
+
   for (auto& metadata_shm_cache : metadata_shm_caches_) {
     MetadataShmCacheInfo* cache_info = metadata_shm_cache.second;
 

@@ -58,9 +58,29 @@ class SystemCachePath {
   static const char kFileCache[];
   static const char kFileCacheSmall[];
 
+  // The settings that decide how large the file cache's volumes are.  Every
+  // configuration that uses one directory has to open it with the same values
+  // (see SystemCaches::RootInit), so they are passed next to the options
+  // instead of being read from them.
+  struct FileCacheSize {
+    // What `config` itself asks for, with the percentage clamped to the
+    // supported range.
+    static FileCacheSize FromConfig(const SystemRewriteOptions& config);
+
+    // Raises each value to `other`'s when that one is larger.
+    void MergeLargest(const FileCacheSize& other);
+
+    int64 size_kb = 0;
+    int small_tier_percent = 0;
+    // Whether a configuration set small_tier_percent explicitly.
+    bool small_tier_percent_was_set = false;
+  };
+
+  // `file_cache_size` is used instead of the sizes in `config`.
   // `volume_owner`, when set, is the user the Cyclone volume files must
   // belong to (see CycloneCache::Config::owner).
   SystemCachePath(const StringPiece& path, const SystemRewriteOptions* config,
+                  const FileCacheSize& file_cache_size,
                   RewriteDriverFactory* factory, AbstractSharedMem* shm_runtime,
                   const std::optional<CycloneCache::Config::Owner>&
                       volume_owner = std::nullopt);

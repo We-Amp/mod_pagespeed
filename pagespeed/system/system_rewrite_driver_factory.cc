@@ -19,13 +19,14 @@
 
 #include "pagespeed/system/system_rewrite_driver_factory.h"
 
-#include <algorithm>  // for min, max
+#include <algorithm>  // for min, max, sort
 #include <cstdio>
 #include <cstdlib>
 #include <map>
 #include <memory>
 #include <set>
 #include <utility>  // for pair
+#include <vector>
 
 #include "base/logging.h"
 #include "net/instaweb/http/public/http_dump_url_async_writer.h"
@@ -312,9 +313,20 @@ void SystemRewriteDriverFactory::RootInit() {
   ParentOrChildInit();
 
   // Let SystemCaches know about the various paths we have in configuration
-  // first, as well as external cache instances.
-  for (auto server_context : uninitialized_server_contexts_) {
-    caches_->RegisterConfig(server_context->global_system_rewrite_options());
+  // first, as well as external cache instances.  The set is ordered by address,
+  // which changes between restarts; register in the order of the configuration.
+  std::vector<SystemServerContext*> server_contexts(
+      uninitialized_server_contexts_.begin(),
+      uninitialized_server_contexts_.end());
+  std::sort(server_contexts.begin(), server_contexts.end(),
+            [](const SystemServerContext* a, const SystemServerContext* b) {
+              return a->creation_index() < b->creation_index();
+            });
+  for (SystemServerContext* server_context : server_contexts) {
+    caches_->RegisterConfig(server_context->global_system_rewrite_options(),
+                            server_context->NamesHosts()
+                                ? StringPiece(server_context->display_host())
+                                : StringPiece());
   }
 
   caches_->RootInit();

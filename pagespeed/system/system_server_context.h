@@ -98,6 +98,10 @@ class SystemServerContext : public ServerContext {
   // the statistics/shared-memory segment name.
   const GoogleString& display_host() const { return display_host_; }
 
+  // Increases with every context created in this process.  Ports create their
+  // contexts while they read the configuration, so this follows its order.
+  int64 creation_index() const { return creation_index_; }
+
   // Updates the PurgeSet with a new version.  This is called when the system
   // picks up (by polling or API) a new version of the cache.purge file.
   void UpdateCachePurgeSet(const CopyOnWrite<PurgeSet>& purge_set);
@@ -332,6 +336,7 @@ class SystemServerContext : public ServerContext {
   // own SharedCircularBuffer.
   GoogleString hostname_identifier_;
   GoogleString display_host_;
+  const int64 creation_index_;
 
   SystemCaches* system_caches_;
 

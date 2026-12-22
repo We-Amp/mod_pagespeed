@@ -73,6 +73,11 @@ const char kCacheFlushCount[] = "cache_flush_count";
 const char kCacheFlushTimestampMs[] = "cache_flush_timestamp_ms";
 const char kStatistics404Count[] = "statistics_404_count";
 
+int64 NextCreationIndex() {
+  static std::atomic<int64> next_index{0};
+  return next_index.fetch_add(1, std::memory_order_relaxed);
+}
+
 }  // namespace
 
 SystemServerContext::SystemServerContext(RewriteDriverFactory* factory,
@@ -90,6 +95,7 @@ SystemServerContext::SystemServerContext(RewriteDriverFactory* factory,
       hostname_identifier_(StrCat(hostname, ":", IntegerToString(port))),
       display_host_(port == 0 ? GoogleString(hostname)
                               : StrCat(hostname, ":", IntegerToString(port))),
+      creation_index_(NextCreationIndex()),
       system_caches_(nullptr),
       cache_path_(nullptr) {
   global_system_rewrite_options()->set_description(hostname_identifier_);
