@@ -148,9 +148,9 @@ const char kUrl2[] = "http://example.com/b.css";
 
 class SystemServerContextNoProxyHtml : public SystemServerContext {
  public:
-  explicit SystemServerContextNoProxyHtml(
-      RewriteDriverFactory* factory, StringPiece hostname = "fake_hostname",
-      int port = 80 /* fake port */)
+  explicit SystemServerContextNoProxyHtml(RewriteDriverFactory* factory,
+                                          StringPiece hostname = "fake_hostname",
+                                          int port = 80 /* fake port */)
       : SystemServerContext(factory, hostname, port) {}
 
   bool ProxiesHtml() const override { return false; }
@@ -1348,12 +1348,12 @@ void SystemCachesExternalCacheTestBase::TestCacheShare() {
 
   GoogleString http_key = StrCat("http://b.org/", SharedServerKeyPrefix());
   TestHttpPut(servers[0]->http_cache(), http_key, "fragment", "value");
-  TestHttpGet(servers[0]->http_cache(), http_key, "fragment", kFoundResult,
-              "value");
-  TestHttpGet(servers[1]->http_cache(), http_key, "fragment", kFoundResult,
-              "value");
-  TestHttpGet(servers[2]->http_cache(), http_key, "fragment", kFoundResult,
-              "value");
+  TestHttpGet(servers[0]->http_cache(), http_key, "fragment",
+              kFoundResult, "value");
+  TestHttpGet(servers[1]->http_cache(), http_key, "fragment",
+              kFoundResult, "value");
+  TestHttpGet(servers[2]->http_cache(), http_key, "fragment",
+              kFoundResult, "value");
 
   STLDeleteElements(&servers);
 }
@@ -1955,9 +1955,10 @@ TEST_F(SystemCachesTest, CacheListingCarriesTheCacheFileFields) {
   server_context->PostInitHook();
   SystemCachePath* cache_path = server_context->cache_path();
   ASSERT_TRUE(cache_path != nullptr);
-  const int64 configured = server_context->global_system_rewrite_options()
-                               ->file_cache_clean_size_kb() *
-                           1024;
+  const int64 configured =
+      server_context->global_system_rewrite_options()
+          ->file_cache_clean_size_kb() *
+      1024;
 
   std::vector<CycloneCacheFileStats> own;
   system_caches_->CollectCachePathCycloneFileStats(cache_path, &own);
@@ -1987,10 +1988,10 @@ TEST_F(SystemCachesTest, CacheListingCarriesTheCacheFileFields) {
         false /* public_admin_access */, false /* request_is_local */);
     ASSERT_TRUE(fetch.done());
     const GoogleString& body = fetch.buffer();
-    EXPECT_THAT(body, ::testing::HasSubstr(
-                          StrCat("\"cache_files\":[{\"path\":\"", kCachePath,
-                                 "/cyclone.dat\",\"configured_size_bytes\":",
-                                 Integer64ToString(configured))))
+    EXPECT_THAT(body, ::testing::HasSubstr(StrCat(
+                          "\"cache_files\":[{\"path\":\"", kCachePath,
+                          "/cyclone.dat\",\"configured_size_bytes\":",
+                          Integer64ToString(configured))))
         << "global=" << is_global;
     EXPECT_THAT(body, ::testing::HasSubstr(",\"reported_size_bytes\":"));
     EXPECT_THAT(body, ::testing::HasSubstr(
@@ -2226,8 +2227,8 @@ TEST_F(SystemCachesTest, PurgeAnswerSaysWhatWasDone) {
     }
     for (const char* target : {kUrl1, "http://example.com/*"}) {
       const GoogleString body = purge(target);
-      EXPECT_THAT(body, ::testing::HasSubstr(
-                            StrCat("\"optimizer_cache\":\"", c.expected, "\"")))
+      EXPECT_THAT(body, ::testing::HasSubstr(StrCat(
+                            "\"optimizer_cache\":\"", c.expected, "\"")))
           << target;
       EXPECT_THAT(body, ::testing::HasSubstr("\"rewrite\":\"cleared\""));
       const bool failed = StringPiece(c.expected) == "failed";
