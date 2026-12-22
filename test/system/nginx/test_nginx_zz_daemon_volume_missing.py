@@ -51,7 +51,7 @@ def _volume_state(client: PageSpeedClient) -> dict:
     return {name: int(value) for name, value in found.items()}
 
 
-# Two waits of up to DEADLINE_S, a restart of nginx and one of the worker.
+# Two waits, of DEADLINE_S and twice that, a restart of nginx and one of the worker.
 @pytest.mark.timeout(600)
 @pytest.mark.nginx_only
 @pytest.mark.requires_module
@@ -95,12 +95,16 @@ def test_a_missing_worker_volume_is_not_created_by_nginx():
             timeout=DEADLINE_S,
             headers={"Host": HOST},
         )
-        # Each worker process says so once a request reaches it.
-        deadline = time.monotonic() + DEADLINE_S
+        # Each worker process says so once a request reaches it. A failure
+        # nobody repeats is over after three minutes (kStaleMs).
+        deadline = time.monotonic() + DEADLINE_S + 120
         while True:
             assert _get(client, "/plain.css").status == 200
             state = _volume_state(client)
-            if state["failing_since_ms"] == 0 and state["attached_ms"] > state["failed_ms"]:
+            if state["attached_ms"] > state["failed_ms"] and (
+                state["failing_since_ms"] == 0
+                or state["attached_ms"] >= state["failed_ms"] + 180_000
+            ):
                 break
             assert time.monotonic() < deadline, state
             time.sleep(0.5)

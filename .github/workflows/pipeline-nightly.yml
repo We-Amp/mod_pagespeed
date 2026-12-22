@@ -874,7 +874,8 @@ jobs:
       # The console's finding about the optimizer's cache, against the same
       # server: with the cache volume taken away and the server restarted it
       # appears, and with the volume back it goes, without another restart.
-      - name: Run the console's optimizer cache spec with the volume missing, then back
+      # A graceful reload then starts the state over in new statistics.
+      - name: Run the console's optimizer cache spec with the volume missing, back, and after a reload
         run: |
           docker exec -i -e CONSOLE_LIVE_URL=http://localhost:80 \
             -e CONSOLE_LIVE_OPTIMIZER_URL=http://localhost:8097/plain.css "${CTR}" bash -s <<'EOS'
@@ -882,7 +883,9 @@ jobs:
           export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
           cd /workspace/pagespeed/system/console
           dir=/tmp/apache_pagespeed_test/daemon/cache
-          volume=$(sudo find "$dir" -maxdepth 1 -type f -regex '.*/cache-[0-9]+')
+          # cache-<format>-<16 hex digits>, not its lock files.
+          hex8='[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'
+          volume=$(sudo find "$dir" -maxdepth 1 -type f -name "cache-[0-9]*-${hex8}${hex8}")
           [ "$(printf '%s\n' "$volume" | grep -c .)" = 1 ] || { echo "expected one cache volume, found: ${volume:-none}"; sudo ls -la "$dir"; exit 1; }
           run() { CONSOLE_LIVE_VOLUME=$1 corepack pnpm exec playwright test --project=live --workers=1 --reporter=list,html optimizer-volume; }
           sudo mv "$volume" "$volume.away"
@@ -892,6 +895,9 @@ jobs:
           sudo mv "$volume.away" "$volume"
           [ "$rc" = 0 ] || exit "$rc"
           run back
+          started=$(curl -fsS "${CONSOLE_LIVE_URL}/pagespeed_admin/stats_json" | grep -oE '"process_start_ms": *[0-9]+' | grep -oE '[0-9]+$')
+          sudo apache2ctl graceful
+          CONSOLE_LIVE_STARTED=$started run reloaded
           EOS
 
       - name: Collect the logs on failure
