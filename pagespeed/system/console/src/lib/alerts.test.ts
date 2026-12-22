@@ -819,6 +819,11 @@ describe("findings from the optimizer's time base and the build", () => {
     expect(new AlertTracker().evaluate(kept, T1)[0].message).toBe(
       "The optimizer started 5 min ago; the counts of its own work cover only the time since then.",
     );
+    // An unusable time is no start: the note agrees with the labels (serveClock).
+    (kept.daemonStats as DaemonStatsResponse).counters_since_ms = 0;
+    expect(new AlertTracker().evaluate(kept, T1)[0].message).toBe(
+      "The optimizer started 5 min ago; its statistics cover only the time since then.",
+    );
     expect(new AlertTracker().evaluate(started(30_000), T1)[0].message).toBe(
       "The optimizer started less than a minute ago; its statistics cover only the time since then.",
     );
