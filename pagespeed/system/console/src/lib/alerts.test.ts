@@ -949,6 +949,12 @@ describe("volume-not-opened from what the web server's processes report", () => 
       return finding.message;
     });
     expect(new Set(texts).size).toBe(texts.length);
+    // Permissions are the advice only where they are the cause.
+    const fixOf = (reason: number) => report(gauges({ optimizer_volume_reason: reason }))[0].fix;
+    expect(fixOf(VOLUME_PROBLEM.noPermission)).toContain("pagespeed group");
+    expect(fixOf(VOLUME_PROBLEM.cannotOpen)).toMatch(/module log.*same release/);
+    expect(fixOf(VOLUME_PROBLEM.cannotOpen)).not.toContain("group");
+    expect(fixOf(VOLUME_PROBLEM.openToOthers)).toMatch(/^Restart the optimizer/);
     // Only a moved cache is a matter of the path the snippet sets.
     expect(report(gauges({ optimizer_volume_reason: VOLUME_PROBLEM.moved }))[0].fix).toBe(rule.fix);
   });

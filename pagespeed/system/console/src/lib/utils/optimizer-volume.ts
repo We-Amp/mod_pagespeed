@@ -31,6 +31,7 @@ export const VOLUME_PROBLEM = {
   libraryUnusable: 11,
   halfConfigured: 12,
   changedWhileOpening: 13,
+  openToOthers: 14,
 } as const;
 
 export interface VolumeTrouble {
@@ -87,9 +88,18 @@ const TEXT: Record<number, { why: string; fix?: string }> = {
     fix: "Restart the optimizer: it repairs its cache when it starts.",
   },
   [VOLUME_PROBLEM.noPermission]: { why: "the web server has no permission to read it", fix: PERMISSION },
-  [VOLUME_PROBLEM.cannotOpen]: { why: "the cache cannot be opened", fix: PERMISSION },
+  [VOLUME_PROBLEM.cannotOpen]: {
+    why: "the cache cannot be opened; the module log gives the reason",
+    fix:
+      "Correct the cause the module log names. If it names none, install module and optimizer packages from the same " +
+      "release, then restart the web server and the optimizer.",
+  },
+  [VOLUME_PROBLEM.openToOthers]: {
+    why: "other users of the server have access to the cache file, so it is not used",
+    fix: "Restart the optimizer: it sets the file's permissions when it starts.",
+  },
   [VOLUME_PROBLEM.notPublished]: {
-    why: "the optimizer does not say which cache it uses",
+    why: "the optimizer does not say which cache it uses, or the web server cannot read it",
     fix: RESTART_OPTIMIZER,
   },
   [VOLUME_PROBLEM.mismatch]: { why: "the module and the optimizer do not belong together", fix: SAME_RELEASE },
