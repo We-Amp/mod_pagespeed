@@ -62,8 +62,8 @@ stopped.
    optimizer is starting.
 
 2. **Point the module at it.** Add both directives to the machine-wide
-   `C:\ProgramData\We-Amp\PageSpeed\pagespeed.config` (every site), or to a
-   site's own `pagespeed.config` (that site only):
+   `C:\ProgramData\We-Amp\PageSpeed\pagespeed.config` (every site that has
+   its own `pagespeed.config`), or to a site's own file (that site only):
 
    ```
    pagespeed DaemonSocketPath pagespeed-optimizer
