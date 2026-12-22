@@ -819,14 +819,27 @@ TEST_F(NgxDaemonSeamTest, AnUnusableVerdictPostsOneRecheckOffTheEventThread) {
       << "the function after ps_resource_handler moved; this pin needs "
          "updating";
   const GoogleString body = cc.substr(fn, fn_end - fn);
-  EXPECT_NE(GoogleString::npos,
-            body.find("if(adapter->health()==DaemonHealth::kUnavailable&&"
-                      "adapter->unavailable_is_retryable()&&adapter->"
-                      "ServingRecheckDue()&&g_daemon_record_sequence!=nullptr&&"
-                      "ShouldPostDaemonRecheck()){PostDaemonRecheck(g_daemon_"
-                      "record_sequence,adapter);}"))
-      << "an unusable verdict no longer posts one recheck, gated on the "
-         "verdict being retryable and on the adapter's retry window";
+  const size_t gate = body.find(
+      "if(adapter->health()==DaemonHealth::kUnavailable&&"
+      "adapter->unavailable_is_retryable()&&adapter->"
+      "ServingRecheckDue()&&g_daemon_record_sequence!=nullptr){");
+  ASSERT_NE(GoogleString::npos, gate)
+      << "an unusable verdict no longer posts a recheck gated on the verdict "
+         "being retryable and on the adapter's retry window";
+  // With no recheck due, the request only notes the state.
+  const size_t otherwise =
+      body.find("}else{adapter->NoteUnavailable();}", gate);
+  ASSERT_NE(GoogleString::npos, otherwise);
+  const size_t post = body.find(
+      "if(ShouldPostDaemonRecheck()){PostDaemonRecheck(g_daemon_record_"
+      "sequence,adapter);}",
+      gate);
+  ASSERT_NE(GoogleString::npos, post)
+      << "the recheck is posted without the time latch";
+  EXPECT_LT(post, otherwise) << "the recheck is posted outside its gate";
+  // The only post in this function.
+  EXPECT_EQ(body.find("PostDaemonRecheck(g_"),
+            body.rfind("PostDaemonRecheck(g_"));
 }
 
 TEST_F(NgxDaemonSeamTest, TheDaemonCompletionRunsOffTheEventThread) {
