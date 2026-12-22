@@ -3610,37 +3610,7 @@ jobs:
 
       - name: Set up the MSVC environment
         run: |
-          $ErrorActionPreference = 'Continue'
-          # Source vcvars64 and export INCLUDE/LIB/PATH for the later steps.
-          # Build Tools installs are products too: without -products * vswhere
-          # reports nothing on a host that has only them.
-          $vsDir = $null
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-          if (Test-Path -LiteralPath $vswhere) {
-            $vsDir = & $vswhere -products * -latest -property installationPath 2>$null
-          }
-          if (-not $vsDir -or -not (Test-Path -LiteralPath "$vsDir\VC\Auxiliary\Build\vcvars64.bat")) {
-            $vsDir = @(
-              (Join-Path $env:ProgramFiles 'Microsoft Visual Studio\2022\Community'),
-              (Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\2022\BuildTools'),
-              (Join-Path $env:ProgramFiles 'Microsoft Visual Studio\2022\BuildTools'),
-              (Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\2022\Community')
-            ) | Where-Object { Test-Path -LiteralPath "$_\VC\Auxiliary\Build\vcvars64.bat" } | Select-Object -First 1
-          }
-          if (-not $vsDir) { Write-Host "::error::no Visual Studio installation found"; exit 1 }
-          $vcvars = "$vsDir\VC\Auxiliary\Build\vcvars64.bat"
-          # Full path through ComSpec: an MSYS2 cmd on PATH would shadow
-          # System32\cmd.exe.
-          & "$env:ComSpec" /c "`"$vcvars`" >nul 2>&1 && set" | ForEach-Object {
-            if ($_ -match '^(INCLUDE|LIB|PATH)=(.*)$') {
-              "$($Matches[1])=$($Matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            }
-          }
-          # MSYS2 coreutils and Ninja go on PATH for the genrule cmake builds.
-          $extra = Join-Path $env:SystemDrive 'msys64\usr\bin'
-          $ninja = Get-Command ninja -ErrorAction SilentlyContinue
-          if ($ninja) { $extra = "$extra;" + (Split-Path $ninja.Source) }
-          "PATH=$extra;$($env:PATH)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools\ci\Set-MsvcEnvironment.ps1')
 
       - name: Build the IIS module (optimized, with debug symbols)
         run: |

@@ -1326,32 +1326,7 @@ jobs:
 
       - name: Set up MSVC environment
         run: |
-          $ErrorActionPreference = 'Continue'
-          # Build Tools installs are products too: without -products * vswhere
-          # reports nothing on a host that has only them, hence the fallback.
-          $vsDir = $null
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-          if (Test-Path -LiteralPath $vswhere) {
-            $vsDir = & $vswhere -latest -products * -property installationPath 2>$null
-          }
-          if (-not $vsDir -or -not (Test-Path -LiteralPath "$vsDir\VC\Auxiliary\Build\vcvars64.bat")) {
-            $vsDir = @(
-              (Join-Path $env:ProgramFiles 'Microsoft Visual Studio\2022\Community'),
-              (Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\2022\BuildTools'),
-              (Join-Path $env:ProgramFiles 'Microsoft Visual Studio\2022\BuildTools'),
-              (Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\2022\Community')
-            ) | Where-Object { Test-Path -LiteralPath "$_\VC\Auxiliary\Build\vcvars64.bat" } | Select-Object -First 1
-          }
-          if (-not $vsDir) { Write-Host "::error::no Visual Studio installation found"; exit 1 }
-          $vcvars = "$vsDir\VC\Auxiliary\Build\vcvars64.bat"
-          # Call the command interpreter by its full path: a bare `cmd` can
-          # resolve to another program when a POSIX tools directory precedes
-          # the system directory on PATH.
-          & "$env:ComSpec" /c "`"$vcvars`" >nul 2>&1 && set" | ForEach-Object {
-            if ($_ -match '^(INCLUDE|LIB|PATH)=(.*)$') {
-              "$($Matches[1])=$($Matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            }
-          }
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools\ci\Set-MsvcEnvironment.ps1')
 
       - name: Build the IIS module
         run: |
@@ -1362,7 +1337,7 @@ jobs:
           # Forward slashes for every Bazel path (a Windows Bazel requirement).
           $diskCache = $env:WIN_CACHE_DIR -replace '\\', '/'
           $common = @('--config=windows', '--config=clang-cl', '--jobs=HOST_CPUS*.75', '--nostamp',
-                      '--workspace_status_command=cmd /c echo.', "--disk_cache=$diskCache")
+                      '--workspace_status_command=echo.', "--disk_cache=$diskCache")
           if ($env:CI_WIN_CACHE_MAX_SIZE) { $common += "--experimental_disk_cache_gc_max_size=$($env:CI_WIN_CACHE_MAX_SIZE)" }
           if (Test-Path -LiteralPath 'vendor') { $common += '--config=vendored' }
           if ($env:BAZEL_REMOTE_CACHE_URL) {
@@ -1586,27 +1561,7 @@ jobs:
 
       - name: Set up MSVC environment
         run: |
-          $ErrorActionPreference = 'Continue'
-          $vsDir = $null
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-          if (Test-Path -LiteralPath $vswhere) {
-            $vsDir = & $vswhere -latest -products * -property installationPath 2>$null
-          }
-          if (-not $vsDir -or -not (Test-Path -LiteralPath "$vsDir\VC\Auxiliary\Build\vcvars64.bat")) {
-            $vsDir = @(
-              (Join-Path $env:ProgramFiles 'Microsoft Visual Studio\2022\Community'),
-              (Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\2022\BuildTools'),
-              (Join-Path $env:ProgramFiles 'Microsoft Visual Studio\2022\BuildTools'),
-              (Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\2022\Community')
-            ) | Where-Object { Test-Path -LiteralPath "$_\VC\Auxiliary\Build\vcvars64.bat" } | Select-Object -First 1
-          }
-          if (-not $vsDir) { Write-Host "::error::no Visual Studio installation found"; exit 1 }
-          $vcvars = "$vsDir\VC\Auxiliary\Build\vcvars64.bat"
-          & "$env:ComSpec" /c "`"$vcvars`" >nul 2>&1 && set" | ForEach-Object {
-            if ($_ -match '^(INCLUDE|LIB|PATH)=(.*)$') {
-              "$($Matches[1])=$($Matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            }
-          }
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools\ci\Set-MsvcEnvironment.ps1')
 
       # The exec-config protobuf compile intermittently fails with "permission
       # denied" opening a freshly materialized _virtual_includes header under
@@ -1622,7 +1577,7 @@ jobs:
           $root = "--output_user_root=$($env:WIN_BAZEL_OUTPUT_ROOT)"
           $diskCache = $env:WIN_CACHE_DIR -replace '\\', '/'
           $common = @('--config=windows', '--config=clang-cl', '--config=win-asan', '--jobs=HOST_CPUS*.75', '--nostamp',
-                      '--workspace_status_command=cmd /c echo.', "--disk_cache=$diskCache")
+                      '--workspace_status_command=echo.', "--disk_cache=$diskCache")
           if ($env:CI_WIN_CACHE_MAX_SIZE) { $common += "--experimental_disk_cache_gc_max_size=$($env:CI_WIN_CACHE_MAX_SIZE)" }
           if (Test-Path -LiteralPath 'vendor') { $common += '--config=vendored' }
           # The ASan runtime path in the build configuration is the standard
