@@ -1603,7 +1603,10 @@ jobs:
           # Build-tool runfiles trees with junctions that an earlier job left in this
           # output base break rules_foreign_cc's tool copy; drop them first.
           $outputBase = "$(& $bazel $root info output_base 2>$null)".Trim()
-          if ($outputBase) { & (Join-Path $env:GITHUB_WORKSPACE 'tools\ci\Remove-StaleToolRunfiles.ps1') -OutputBase $outputBase }
+          # Once more, with Bazel's own message in the log.
+          if (-not $outputBase) { $outputBase = "$(& $bazel $root info output_base)".Trim() }
+          if (-not $outputBase) { Write-Host "::error::bazel info output_base returned nothing; stale runfiles trees cannot be removed"; exit 1 }
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools\ci\Remove-StaleToolRunfiles.ps1') -OutputBase $outputBase
           $built = $false
           for ($attempt = 1; $attempt -le 5; $attempt++) {
             if ($attempt -gt 1) {
@@ -1649,17 +1652,28 @@ jobs:
             Write-Host "::warning::the tests will load $found ($foundHash), which is not LLVM's $llvmDll ($llvmHash)"
           }
           $started = Get-Date
+          $global:LASTEXITCODE = $null
           & $env:BAZEL_CMD "--output_user_root=$($env:WIN_BAZEL_OUTPUT_ROOT)" test @common --nocache_test_results `
             --test_output=errors --keep_going `
             -- //test/pagespeed/iis/...
           $rc = $LASTEXITCODE
+          if ($null -eq $rc) {
+            Write-Host "::error::the tests did not start: $env:BAZEL_CMD could not be run"
+            exit 1
+          }
           # What a test process really loaded: iis_asan_runtime_test prints it.
+          # Tests that pass without that line did not run under ASan.
           $logs = "$(& $env:BAZEL_CMD "--output_user_root=$($env:WIN_BAZEL_OUTPUT_ROOT)" info @common bazel-testlogs 2>$null)".Trim()
           $line = Get-ChildItem -Path "$logs/test/pagespeed/iis/iis_asan_runtime_test" -Recurse -Filter 'test.log' -ErrorAction SilentlyContinue |
             Where-Object { $_.LastWriteTime -ge $started } | Select-String -Pattern '^asan runtime: (.+)$' | Select-Object -First 1
           if ($line) {
             $loaded = $line.Matches[0].Groups[1].Value.Trim()
-            Write-Host "AddressSanitizer runtime a test process loaded: $loaded ($((Get-FileHash -LiteralPath $loaded).Hash))"
+            $loadedHash = (Get-FileHash -LiteralPath $loaded).Hash
+            Write-Host "AddressSanitizer runtime a test process loaded: $loaded ($loadedHash)"
+            if ($loadedHash -ne $llvmHash) { Write-Host "::warning::the runtime a test process loaded is not LLVM's ($llvmHash)" }
+          } elseif ($rc -eq 0) {
+            Write-Host "::error::the tests passed, but none said which AddressSanitizer runtime it loaded"
+            exit 1
           } else {
             Write-Host "::warning::no test process said which AddressSanitizer runtime it loaded"
           }
