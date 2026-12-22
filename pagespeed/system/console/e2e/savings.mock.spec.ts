@@ -1040,6 +1040,30 @@ test("the web server and the optimizer count from their own starts, said once", 
   );
 });
 
+test("optimizer counters that survived a restart: every page states their own start, the finding the restart", async ({ page }) => {
+  const DAY = 86_400_000;
+  await mockAdmin(page, "pagespeed_global_admin", {
+    ...F.allReplies(),
+    config: F.CONFIG_GLOBAL,
+    "v1/daemon/stats": () =>
+      F.ok({
+        ...(F.OPT_STATS_PAGE.body as object),
+        started_at_ms: Date.now() - 5 * 60_000,
+        counters_since_ms: Date.now() - 8 * DAY,
+      }),
+  });
+  const kept = "ince the optimizer's counters started 8 d ago";
+  await openConsole(page, "pagespeed_global_admin", "#/savings");
+  await expect(page.getByTestId("since-optimizer")).toContainText(`S${kept}`);
+  // The process is young, its counters are not: no "too early".
+  await expect(page.getByTestId("since-optimizer").getByTestId("warming-pill")).toHaveCount(0);
+  await expect(page.locator("main")).not.toContainText("since the optimizer started");
+  await page.evaluate(() => (window.location.hash = "#/optimizer?section=cache"));
+  await expect(page.getByTestId("serve-savings-window")).toHaveText(`S${kept}`);
+  await page.evaluate(() => (window.location.hash = "#/overview"));
+  await expect(page.getByTestId("since-optimizer").first()).toContainText(`s${kept}`);
+});
+
 test("a few images skipped under load: the base, no change advised, and no tuning line on Overview or Cache", async ({ page }) => {
   const golden = JSON.parse(F.STATS_JSON_GLOBAL_BYTES);
   const variables = { ...golden.variables, image_rewrites_dropped_due_to_load: 1, image_rewrites: 17 };

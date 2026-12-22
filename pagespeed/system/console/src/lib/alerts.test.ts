@@ -813,6 +813,12 @@ describe("findings from the optimizer's time base and the build", () => {
     expect(ids(out)).toEqual(["optimizer-restarted"]);
     expect(out[0].severity).toBe("info");
     expect(out[0].message).toBe("The optimizer started 5 min ago; its statistics cover only the time since then.");
+    // Its serve counters survived the restart: only its own work's counts are young.
+    const kept = started(5 * 60_000);
+    (kept.daemonStats as DaemonStatsResponse).counters_since_ms = T1 - 8 * 86_400_000;
+    expect(new AlertTracker().evaluate(kept, T1)[0].message).toBe(
+      "The optimizer started 5 min ago; the counts of its own work cover only the time since then.",
+    );
     expect(new AlertTracker().evaluate(started(30_000), T1)[0].message).toBe(
       "The optimizer started less than a minute ago; its statistics cover only the time since then.",
     );

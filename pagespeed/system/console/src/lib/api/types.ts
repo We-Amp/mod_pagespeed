@@ -324,6 +324,11 @@ export interface DaemonStatsResponse {
   /** Epoch milliseconds when the optimizer process started. Absent on older
    *  optimizers; 0 is "unknown", never "the epoch". */
   started_at_ms?: number;
+  /** Epoch milliseconds since which the serve counters (`serve_savings`,
+   *  `serve_savings_by_host`, `serve_classes`) count; they survive a restart
+   *  of the optimizer. Absent on older optimizers, whose serve counters count
+   *  since `started_at_ms`. Read it through serveClock (since.ts). */
+  counters_since_ms?: number;
   /** Seconds the optimizer process has been up. Absent on older optimizers. */
   uptime_seconds?: number;
   /** Error counters; `origin_misconfiguration` counts compressed origin responses. */

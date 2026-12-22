@@ -2,7 +2,7 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 import { describe, expect, it } from "vitest";
-import { agoPhrase, sinceLabel, sinceSentence, twoClocksNote, WARMUP_MS } from "./since";
+import { agoPhrase, serveClock, sinceLabel, sinceSentence, twoClocksNote, WARMUP_MS } from "./since";
 
 const NOW = Date.parse("2026-10-02T12:00:00Z");
 
@@ -81,11 +81,37 @@ describe("agoPhrase", () => {
 describe("twoClocksNote", () => {
   it("names both starts, once, and only when both are known", () => {
     const now = Date.UTC(2026, 11, 20, 8, 38, 50);
-    expect(twoClocksNote(now - 88 * 60_000, now - 101 * 60_000, now)).toBe(
+    expect(twoClocksNote(now - 88 * 60_000, { event: "optimizer", startMs: now - 101 * 60_000 }, now)).toBe(
       "The web server and the optimizer count from their own starts: the web server started about 1 h 30 min ago, " +
         "the optimizer about 1 h 40 min ago. Each card says which one it counts from.",
     );
-    expect(twoClocksNote(null, now, now)).toBeNull();
-    expect(twoClocksNote(now, null, now)).toBeNull();
+    expect(twoClocksNote(now - 88 * 60_000, { event: "optimizer's counters", startMs: now - 8 * 86_400_000 }, now)).toBe(
+      "The web server and the optimizer count from their own starts: the web server started about 1 h 30 min ago, " +
+        "the optimizer's counters 8 d ago. Each card says which one it counts from.",
+    );
+    expect(twoClocksNote(null, { event: "optimizer", startMs: now }, now)).toBeNull();
+    expect(twoClocksNote(now, { event: "optimizer", startMs: null }, now)).toBeNull();
+  });
+});
+
+describe("serveClock", () => {
+  const since = Date.UTC(2026, 11, 12, 6, 41);
+  const started = Date.UTC(2026, 11, 20, 8, 0);
+
+  it("goes by the counters' own start, which outlives the process", () => {
+    const clock = serveClock({ counters_since_ms: since, started_at_ms: started });
+    expect(clock).toEqual({ event: "optimizer's counters", startMs: since });
+    const now = since + 8 * 86_400_000;
+    expect(sinceSentence(sinceLabel(clock.startMs, now), clock.event, now)).toBe("Since the optimizer's counters started 8 d ago");
+  });
+
+  it("goes by the optimizer's start where an older one reports no such time, or an unusable one", () => {
+    expect(serveClock({ started_at_ms: started })).toEqual({ event: "optimizer", startMs: started });
+    for (const bad of [0, -1, NaN, Infinity]) {
+      expect(serveClock({ counters_since_ms: bad, started_at_ms: started })).toEqual({ event: "optimizer", startMs: started });
+    }
+    for (const none of [null, undefined, {}, { started_at_ms: 0 }]) {
+      expect(serveClock(none)).toEqual({ event: "optimizer", startMs: null });
+    }
   });
 });

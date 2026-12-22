@@ -45,7 +45,7 @@
   import { foldStatus, optimizerSection, sampleStatus, statusView, type StatusSample } from "$lib/utils/optimizer-status";
   import { SAVINGS_QUALIFIER, notServedNote, serveSavingsView } from "$lib/utils/serve-savings";
   import { optimizerTable, optimizerTotalLine } from "$lib/utils/savings-cards";
-  import { sinceLabel, sinceSentence } from "$lib/utils/since";
+  import { serveClock, sinceLabel, sinceSentence } from "$lib/utils/since";
   import { TERMS } from "$lib/data/terms";
   import { reportsHtmlCache } from "$lib/utils/cache-answered";
   import type { StatsResponse } from "$lib/api/types";
@@ -167,13 +167,18 @@
     return found === undefined ? null : checkResult(found[1]);
   });
   // Every figure counted over time on this page counts since the optimizer
-  // started; its cards say so and mark it (data-window).
+  // started, the serve savings excepted; its cards say so and mark it
+  // (data-window).
   let optimizerSince = $derived(updatedAt === null ? null : sinceLabel(view.stats?.started_at_ms, updatedAt));
   let optimizerWindow = $derived.by(() => {
     if (updatedAt === null || optimizerSince === null) return null;
     const sentence = sinceSentence(optimizerSince, "optimizer", updatedAt);
     return { sentence, mark: sentence.charAt(0).toLowerCase() + sentence.slice(1) };
   });
+  // The serve savings have a window of their own: their counters can outlive the process.
+  let serveCounters = $derived(serveClock(view.stats));
+  let serveSince = $derived(updatedAt === null ? null : sinceLabel(serveCounters.startMs, updatedAt));
+  let serveWindow = $derived(updatedAt === null ? null : sinceSentence(serveSince, serveCounters.event, updatedAt));
 
   function toggleAutoRefresh() {
     if (poll.autoRefresh) {
@@ -528,12 +533,12 @@
       <section
         class="card reads-across-container savings-card"
         data-testid="serve-savings-card"
-        data-window={optimizerWindow?.mark}
+        data-window={serveWindow === null ? undefined : serveWindow.charAt(0).toLowerCase() + serveWindow.slice(1)}
         data-source="optimizer"
         aria-labelledby="serve-savings-heading"
       >
         <h3 class="card-title" id="serve-savings-heading">{TERMS.countedByOptimizer}</h3>
-        {#if optimizerWindow}<p class="note" data-testid="serve-savings-window">{optimizerWindow.sentence}</p>{/if}
+        {#if serveWindow}<p class="note" data-testid="serve-savings-window">{serveWindow}</p>{/if}
         <p class="note" data-testid="serve-savings-source">
           The optimizer's own tally. The module adds to it each time it serves an
           optimized response from the optimizer's cache. {SAVINGS_QUALIFIER}
@@ -543,7 +548,7 @@
         {:else}
           {#if optTable !== null}
             {#if totalLine}<p class="note" data-testid="serve-savings-total">{totalLine}</p>{/if}
-            <BytesTable table={optTable} testid="serve-savings-table" name={TERMS.countedByOptimizer} warming={optimizerSince?.warming ?? false} />
+            <BytesTable table={optTable} testid="serve-savings-table" name={TERMS.countedByOptimizer} warming={serveSince?.warming ?? false} />
             <p class="note">Bars are not on one scale: each is 100% of its own original.</p>
             {#if optTable.coverage}
               <p class="note" data-testid="serve-savings-coverage">{optTable.coverage}</p>

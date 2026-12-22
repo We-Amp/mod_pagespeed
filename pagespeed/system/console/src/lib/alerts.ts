@@ -866,7 +866,9 @@ export const ALERT_RULES: readonly AlertRule[] = [
       const age = (cur.at ?? 0) - (optimizerStartMs(cur) ?? 0);
       const minutes = Math.floor(Math.max(0, age) / 60_000);
       const when = minutes < 1 ? "less than a minute ago" : `${minutes} min ago`;
-      return `The optimizer started ${when}; its statistics cover only the time since then.`;
+      // The serve counters of an optimizer that reports this field survive its restart.
+      const what = num(cur.daemonStats, "counters_since_ms") === undefined ? "its statistics cover" : "the counts of its own work cover";
+      return `The optimizer started ${when}; ${what} only the time since then.`;
     },
     fix: "Expected after an update or a planned restart. If it restarts on its own, the optimizer log says why.",
   },

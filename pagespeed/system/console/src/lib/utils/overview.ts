@@ -21,7 +21,7 @@ import { ratioOf, type Ratio } from "$lib/utils/figure";
 import { servedOptimizedText, type OptimizedCopyHitRate } from "$lib/utils/savings";
 import { leadSavings, serveSavingsView, type ServeSavingsTotal } from "$lib/utils/serve-savings";
 import { deliveredFamily, figure, smallerText, type DeliveredFigure } from "$lib/utils/delivered";
-import { agoPhrase, sinceLabel } from "$lib/utils/since";
+import { agoPhrase, sinceLabel, type ServeClockEvent } from "$lib/utils/since";
 import { htmlCacheAnswered, htmlRow, MIN_PAGES_FOR_RATE, SUMMARY_TEXT, type OptimizerState } from "$lib/utils/cache-answered";
 import type { HtmlCacheBreakerView, HtmlCacheMode } from "$lib/utils/html-cache";
 import { LAST_DAY_WINDOW, READING_LOG_TEXT, type HeadlineWindow } from "$lib/utils/headline-window";
@@ -582,7 +582,9 @@ export interface VerdictInput {
     availability: DaemonAvailability;
     /** The optimizer's own figure; stated only on the whole-server console. */
     serves: OptimizerServes | null;
+    /** Since when its serve counters count, and from what (serveClock); `event` absent is the optimizer's start. */
     startMs: number | null;
+    event?: ServeClockEvent;
     /**
      * A per-host console: the optimizer's serves for this site, from its
      * per-host figures (which do not split compression from optimization).
@@ -611,9 +613,13 @@ export interface OverviewVerdict {
 }
 
 /** The two sources of the overview's figures, as the page names them. */
-export type FigureSource = "module" | "optimizer";
+export type FigureSource = "module" | ServeClockEvent;
 
-const SOURCE_NAME: Record<FigureSource, string> = { module: "the web server", optimizer: "the optimizer" };
+const SOURCE_NAME: Record<FigureSource, string> = {
+  module: "the web server",
+  optimizer: "the optimizer",
+  "optimizer's counters": "the optimizer's counters",
+};
 
 export interface TimeBase {
   /**
@@ -632,8 +638,8 @@ export interface TimeBase {
 
 /**
  * A source's time base. The module's counters start over when the web
- * server starts (a restart or a reload); the optimizer's when the optimizer
- * starts. An absent or unbelievable start (see sinceLabel) has no age and is
+ * server starts (a restart or a reload); the optimizer's serve counters as
+ * serveClock (since.ts) says. An absent or unbelievable start (see sinceLabel) has no age and is
  * never warming.
  */
 export function timeBase(source: FigureSource, startMs: number | null, at: number): TimeBase {
@@ -705,7 +711,7 @@ function sampleVerdict(
   const { summary } = input.module;
   const { availability, serves } = input.optimizer;
   const module = timeBase("module", input.module.startMs, input.at);
-  const optimizer = timeBase("optimizer", input.optimizer.startMs, input.at);
+  const optimizer = timeBase(input.optimizer.event ?? "optimizer", input.optimizer.startMs, input.at);
   const answers = availability === "ok";
   // An optimizer that does not answer is said in every state but unknown.
   const optimizerNote = availability === "unreachable" ? " The optimizer is not answering." : "";
