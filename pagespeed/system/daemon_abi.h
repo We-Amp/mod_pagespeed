@@ -95,6 +95,10 @@ inline constexpr int kPsOk = 0;
 inline constexpr int kPsErrNoSpace = 4;
 inline constexpr int kPsErrInvalidArg = 5;
 
+// Another process was opening the volume for longer than the caller was
+// willing to wait (CacheOpen).  Nothing was changed; a later open can succeed.
+inline constexpr int kPsErrBusy = 6;
+
 // The serve arm's third: an entry that is not there.  Distinguished by value
 // because it is the ONLY read failure that is an ordinary outcome -- a cold
 // URL, or one whose optimization has not happened yet -- while every other
@@ -1616,9 +1620,17 @@ class DaemonAbi {
   // reads no grace_s and serves fresh entries only.
   virtual bool HasHtmlServe18Set() const { return false; }
 
-  // Returns kPsOk and stores an opaque cache handle in *out_cache, or an
-  // error code.  A successful open must be matched with CacheClose.
-  virtual int CacheOpen(const PsCacheConfig* config,
+  // Whether the library exports ps_cache_open_with_limit (C API 1.20).
+  // Without it CacheOpen fails: the older ps_cache_open can wait for minutes
+  // while another process creates the volume, which no server thread may do.
+  virtual bool HasCacheOpenWithLimit() const = 0;
+
+  // ps_cache_open_with_limit.  Returns kPsOk and stores an opaque cache handle
+  // in *out_cache, or an error code.  A successful open must be matched with
+  // CacheClose.  Waits at most wait_limit_ms for other processes that are
+  // opening the volume and answers kPsErrBusy after that; 0 is the library's
+  // own limit, 30 seconds or more.
+  virtual int CacheOpen(const PsCacheConfig* config, uint32_t wait_limit_ms,
                         void** out_cache) const = 0;
   virtual void CacheClose(void* cache) const = 0;
 
@@ -1637,7 +1649,7 @@ class DaemonAbi {
   //
   // MUST BE READ IMMEDIATELY AFTER THE FAILING CALL, and the storage is
   // borrowed.  The peer keeps the text in a thread_local buffer that it
-  // CLEARS on entry to ps_cache_open, so the value is private to the calling
+  // CLEARS on entry to every open, so the value is private to the calling
   // thread (no cross-thread interleaving to reason about) but lives only
   // until this module calls the library again.  Call sites therefore read it
   // before anything else and copy it out, rather than holding the pointer.

@@ -88,7 +88,9 @@ class MirrorDaemonAbi : public DaemonAbi {
   }
   bool PublishesGeneration() const override { return true; }
 
-  int CacheOpen(const PsCacheConfig* config, void** out) const override {
+  bool HasCacheOpenWithLimit() const override { return true; }
+  int CacheOpen(const PsCacheConfig* config, uint32_t /*wait_limit_ms*/,
+                void** out) const override {
     if (open_error_ != kPsOk) {
       return open_error_;
     }

@@ -307,7 +307,11 @@ class FakeDaemonAbi : public DaemonAbi {
 
   bool PublishesGeneration() const override { return publishes_generation; }
 
-  int CacheOpen(const PsCacheConfig* config, void** out_cache) const override {
+  bool HasCacheOpenWithLimit() const override { return has_open_with_limit; }
+
+  int CacheOpen(const PsCacheConfig* config, uint32_t wait_limit_ms,
+                void** out_cache) const override {
+    observed_wait_limit_ms = wait_limit_ms;
     // A test can hold the open here until it says go: the witness flips as
     // the open is reached, so another thread can measure against a known
     // state, and the gate releases when it stores non-zero.
@@ -541,10 +545,13 @@ class FakeDaemonAbi : public DaemonAbi {
   // skewed one.
   bool publishes_generation = true;
   uint32_t published_generation = DaemonAdapter::kCacheDirGeneration;
+  // False for an optimizer package from before the open with a bounded wait.
+  bool has_open_with_limit = true;
 
   // Written by every open, and opens can overlap on several threads.
   mutable std::atomic<size_t> observed_ram_cache_size{0};
   mutable std::atomic<uint64_t> observed_volume_size{0};
+  mutable std::atomic<uint32_t> observed_wait_limit_ms{0};
   mutable size_t observed_write_bytes = 0;
   // Times the shared config's generation was read: once per start-up check
   // and once per serving-recheck probe, so a test can count probes across
@@ -1147,6 +1154,7 @@ class DaemonAdapterTest : public testing::Test {
           abi->grown_struct_bytes = grown_struct_bytes_;
           abi->publishes_generation = publishes_generation_;
           abi->published_generation = published_generation_;
+          abi->has_open_with_limit = has_open_with_limit_;
           abi->publishes_last_error = publishes_last_error_;
           abi->last_error_message = last_error_message_;
           abi->after_open = fake_after_open_;
@@ -1272,6 +1280,7 @@ class DaemonAdapterTest : public testing::Test {
   size_t grown_struct_bytes_ = sizeof(PsCacheConfig);
   int fake_open_error_ = kPsOk;
   bool publishes_generation_ = true;
+  bool has_open_with_limit_ = true;
   bool publishes_last_error_ = true;
   const char* last_error_message_ =
       "could not set its mode to 0660 (Operation not permitted)";
@@ -2563,6 +2572,168 @@ TEST_F(DaemonAdapterTest, AGenerationOfZeroIsUnknownNotAMismatch) {
   EXPECT_EQ(DaemonHealth::kReady, adapter->health());
   EXPECT_EQ(1, handler_.MessagesOfType(kError));
   EXPECT_NE(GoogleString::npos, Messages().find("legacy")) << Messages();
+}
+
+TEST_F(DaemonAdapterTest, ALowerGenerationIsLookedAtAgain) {
+  // The optimizer package is upgraded, its worker has not restarted yet.
+  published_generation_ = DaemonAdapter::kCacheDirGeneration - 1;
+  const GoogleString socket_path = SocketPath("upgrade.sock");
+  std::unique_ptr<DaemonAdapter> adapter(MakeAdapter(socket_path));
+  EXPECT_EQ(DaemonStartupStatus::kOk, adapter->StartupCheck());
+  EXPECT_EQ(DaemonHealth::kUnavailable, adapter->health());
+  ASSERT_TRUE(last_abi_ != nullptr);
+
+  DaemonCreatedItsVolume(kDaemonSize);
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  now_ms_ += DaemonAdapter::kUnavailableRetryIntervalMs;
+  EXPECT_EQ(DaemonHealth::kUnavailable, adapter->ServingHealth());
+  last_abi_->published_generation = DaemonAdapter::kCacheDirGeneration;
+  now_ms_ += DaemonAdapter::kUnavailableRetryIntervalMs;
+  EXPECT_EQ(DaemonHealth::kReady, adapter->ServingHealth());
+  EXPECT_EQ(0, last_abi_->opens);
+  EXPECT_TRUE(adapter->RecordCache() != nullptr);
+}
+
+TEST_F(DaemonAdapterTest, ALowerGenerationIsFinalForAnOlderLibrary) {
+  // The library stays loaded, and would open a volume of the old format.
+  published_generation_ = DaemonAdapter::kCacheDirGeneration - 1;
+  has_open_with_limit_ = false;
+  DaemonCreatedItsVolume(kDaemonSize);
+  const GoogleString socket_path = SocketPath("oldlib.sock");
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  std::unique_ptr<DaemonAdapter> adapter(MakeAdapter(socket_path));
+  EXPECT_EQ(DaemonStartupStatus::kOk, adapter->StartupCheck());
+  ASSERT_TRUE(last_abi_ != nullptr);
+  last_abi_->published_generation = DaemonAdapter::kCacheDirGeneration;
+  now_ms_ += 10 * DaemonAdapter::kUnavailableRetryIntervalMs;
+  EXPECT_EQ(DaemonHealth::kUnavailable, adapter->ServingHealth());
+  EXPECT_EQ(0, last_abi_->opens);
+}
+
+TEST_F(DaemonAdapterTest, ALibraryWithoutABoundedOpenOpensNothing) {
+  // No generation is published, so the generation check does not stop it.
+  publishes_generation_ = false;
+  has_open_with_limit_ = false;
+  DaemonCreatedItsVolume(kDaemonSize);
+  const GoogleString socket_path = SocketPath("nolimit.sock");
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  std::unique_ptr<DaemonAdapter> adapter(MakeAdapter(socket_path));
+  EXPECT_EQ(DaemonStartupStatus::kOk, adapter->StartupCheck());
+  EXPECT_EQ(DaemonHealth::kUnavailable, adapter->health());
+  EXPECT_NE(GoogleString::npos, Messages().find("older than this module"))
+      << Messages();
+  now_ms_ += 10 * DaemonAdapter::kUnavailableRetryIntervalMs;
+  EXPECT_EQ(DaemonHealth::kUnavailable, adapter->ServingHealth());
+  EXPECT_TRUE(adapter->RecordCache() == nullptr);
+  ASSERT_TRUE(last_abi_ != nullptr);
+  EXPECT_EQ(0, last_abi_->opens);
+}
+
+TEST_F(DaemonAdapterTest, ADirectoryTheDaemonLeftNamesTheNewPath) {
+  // The daemon marks an older directory with its own generation and no size.
+  published_size_ = 0;
+  const GoogleString dir = dir_;
+  const GoogleString configured = volume_;
+  const struct {
+    const char* path;
+    const char* replacement;  // nullptr: not an older directory
+  } cases[] = {
+      {"/v3/cache", "/v4/cache"},
+      {"/v1//cache.vol", "/v4//cache.vol"},
+      {"/v4/cache", nullptr},
+      {"/v5/cache", nullptr},
+      {"/v0/cache", nullptr},
+      {"/v03/cache", nullptr},
+      {"/v/cache", nullptr},
+      {"/v3x/cache", nullptr},
+      {"/v3/sub/cache", nullptr},
+      {"/cache", nullptr},
+  };
+  int moved = 0;
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.path);
+    volume_ = StrCat(dir, c.path);
+    std::unique_ptr<DaemonAdapter> adapter(MakeAdapter(SocketPath("m.sock")));
+    EXPECT_EQ(DaemonStartupStatus::kOk, adapter->StartupCheck());
+    EXPECT_EQ(DaemonHealth::kUnavailable, adapter->health());
+    ASSERT_TRUE(last_abi_ != nullptr);
+    EXPECT_EQ(0, last_abi_->opens);
+    EXPECT_EQ(c.replacement == nullptr, adapter->unavailable_is_retryable());
+    if (c.replacement != nullptr) {
+      ++moved;
+      EXPECT_NE(GoogleString::npos,
+                Messages().find(StrCat("Set DaemonVolumePath to ", dir,
+                                       c.replacement, " and restart")))
+          << Messages();
+    }
+  }
+  EXPECT_EQ(moved, CountSubstring(Messages(), "has moved"));
+  volume_ = configured;
+}
+
+TEST_F(DaemonAdapterTest, AnUpgradeWhileServingNamesTheNewPathOnce) {
+  published_generation_ = DaemonAdapter::kCacheDirGeneration - 1;
+  published_size_ = 0;
+  const GoogleString configured = volume_;
+  volume_ = StrCat(dir_, "/v3/cache");
+  std::unique_ptr<DaemonAdapter> adapter(MakeAdapter(SocketPath("u.sock")));
+  EXPECT_EQ(DaemonStartupStatus::kOk, adapter->StartupCheck());
+  ASSERT_TRUE(last_abi_ != nullptr);
+  EXPECT_EQ(0, CountSubstring(Messages(), "has moved"));
+  last_abi_->published_generation = DaemonAdapter::kCacheDirGeneration;
+  for (int i = 0; i < 3; ++i) {
+    now_ms_ += DaemonAdapter::kUnavailableRetryIntervalMs;
+    EXPECT_EQ(DaemonHealth::kUnavailable, adapter->ServingHealth());
+  }
+  EXPECT_EQ(1, CountSubstring(Messages(), "has moved")) << Messages();
+  volume_ = configured;
+}
+
+TEST_F(DaemonAdapterTest, EveryOpenHasAWaitLimit) {
+  const GoogleString socket_path = SocketPath("limit.sock");
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  std::unique_ptr<DaemonAdapter> serving(ReadyAdapter(socket_path));
+  EXPECT_EQ(DaemonAdapter::kVolumeOpenStartupWaitMs,
+            last_abi_->observed_wait_limit_ms);
+  EXPECT_TRUE(serving->RecordCacheForRequest() != nullptr);
+  EXPECT_EQ(DaemonAdapter::kVolumeOpenServingWaitMs,
+            last_abi_->observed_wait_limit_ms);
+
+  std::unique_ptr<DaemonAdapter> worker(ReadyAdapter(socket_path));
+  last_abi_->observed_wait_limit_ms = 0;
+  EXPECT_TRUE(worker->RecordCacheAtWorkerStart() != nullptr);
+  EXPECT_EQ(DaemonAdapter::kVolumeOpenStartupWaitMs,
+            last_abi_->observed_wait_limit_ms);
+}
+
+TEST_F(DaemonAdapterTest, ABusyVolumeIsTriedAgain) {
+  // The worker is still creating a large volume, at the start of the server
+  // and at the first request.
+  fake_open_error_ = kPsErrBusy;
+  DaemonCreatedItsVolume(kDaemonSize);
+  const GoogleString socket_path = SocketPath("busy.sock");
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  std::unique_ptr<DaemonAdapter> adapter(MakeAdapter(socket_path));
+  EXPECT_EQ(DaemonStartupStatus::kOk, adapter->StartupCheck());
+  EXPECT_EQ(DaemonHealth::kUnavailable, adapter->health());
+  now_ms_ += DaemonAdapter::kUnavailableRetryIntervalMs;
+  EXPECT_EQ(DaemonHealth::kReady, adapter->ServingHealth());
+
+  ASSERT_TRUE(last_abi_ != nullptr);
+  EXPECT_EQ(1, last_abi_->opens);
+  EXPECT_TRUE(adapter->RecordCacheForRequest() == nullptr);
+  EXPECT_EQ(2, last_abi_->opens);
+  // Not again before the pause is over.
+  EXPECT_TRUE(adapter->RecordCacheForRequest() == nullptr);
+  EXPECT_EQ(2, last_abi_->opens);
+  last_abi_->open_error = kPsOk;
+  now_ms_ += DaemonAdapter::kRecordCacheFirstBackoffMs;
+  EXPECT_TRUE(adapter->RecordCacheForRequest() != nullptr);
 }
 
 // --- the start-up refusal, repeated once the message history exists -------
@@ -5674,6 +5845,7 @@ TEST_F(LoadDaemonAbiTest, BindsTheGenerationReaderWhenPresent) {
   EXPECT_TRUE(abi->PublishesGeneration());
   EXPECT_EQ(DaemonAdapter::kCacheDirGeneration,
             abi->SharedConfigGeneration("/unused"));
+  EXPECT_TRUE(abi->HasCacheOpenWithLimit());
   setenv("PS_STUB_GENERATION", "1", 1);
   EXPECT_EQ(1u, abi->SharedConfigGeneration("/unused"));
 }
@@ -5686,6 +5858,9 @@ TEST_F(LoadDaemonAbiTest, LoadsALibraryWithoutTheGenerationReader) {
       LoadDaemonAbi(StubPath("libdaemon_stub_no_generation.so"), &error_));
   ASSERT_TRUE(abi != nullptr) << error_;
   EXPECT_FALSE(abi->PublishesGeneration());
+  EXPECT_FALSE(abi->HasCacheOpenWithLimit());
+  void* cache = nullptr;
+  EXPECT_EQ(kPsErrInvalidArg, abi->CacheOpen(nullptr, 1, &cache));
   EXPECT_EQ(0u, abi->SharedConfigGeneration("/unused"));
 }
 

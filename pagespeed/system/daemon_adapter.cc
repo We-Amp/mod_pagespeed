@@ -844,6 +844,57 @@ std::vector<GoogleString> CurrentFormatVolumeFiles(
   return current;
 }
 
+// Whether `volume_path` lies in a cache directory v<M> of a generation before
+// this build's, and if so the same path in this build's directory.
+bool InOlderCacheDirectory(const GoogleString& volume_path,
+                           GoogleString* replacement) {
+#ifdef _WIN32
+  static const char kSeparators[] = "/\\";
+#else
+  static const char kSeparators[] = "/";
+#endif
+  size_t end = volume_path.find_last_of(kSeparators);
+  if (end == GoogleString::npos) {
+    return false;
+  }
+  end = volume_path.find_last_not_of(kSeparators, end);
+  if (end == GoogleString::npos) {
+    return false;
+  }
+  ++end;
+  const size_t separator = volume_path.find_last_of(kSeparators, end - 1);
+  const size_t begin = separator == GoogleString::npos ? 0 : separator + 1;
+  const StringPiece name = StringPiece(volume_path).substr(begin, end - begin);
+  if (name.size() < 2 || name.size() > 9 || name[0] != 'v' || name[1] == '0') {
+    return false;
+  }
+  uint32_t generation = 0;
+  for (const char c : name.substr(1)) {
+    if (c < '0' || c > '9') {
+      return false;
+    }
+    generation = generation * 10 + static_cast<uint32_t>(c - '0');
+  }
+  if (generation >= DaemonAdapter::kCacheDirGeneration) {
+    return false;
+  }
+  *replacement = StrCat(volume_path.substr(0, begin), "v",
+                        Integer64ToString(DaemonAdapter::kCacheDirGeneration),
+                        volume_path.substr(end));
+  return true;
+}
+
+// The daemon moved its cache to a newer directory and marked this one: its own
+// generation, no volume size.
+GoogleString CacheMovedMessage(const GoogleString& volume_path,
+                               const GoogleString& replacement) {
+  return StrCat(
+      "in-place optimization is OFF: the optimizer worker's cache has moved "
+      "and ",
+      volume_path, " is no longer used. Set DaemonVolumePath to ", replacement,
+      " and restart the web server.");
+}
+
 // What makes a volume file THIS file rather than another one under the same
 // name: the device and file numbers.  A file that was deleted and created
 // again keeps its name and changes these.
@@ -1269,7 +1320,7 @@ GoogleString DescribeDaemonError(const DaemonAbi* abi, int error) {
   // question.
   const char* peer_reason = abi->LastErrorMessage();
   // Copied, not aliased: the peer hands back a pointer into a thread_local
-  // buffer it clears on the next ps_cache_open, so the borrowed pointer is
+  // buffer it clears on the next open, so the borrowed pointer is
   // only good until this module calls the library again.
   const GoogleString reason(peer_reason == nullptr ? "" : peer_reason);
 
@@ -1724,10 +1775,13 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
         "the generation the worker publishes beside it cannot be read");
   }
   void* cache = nullptr;
-  const int open_error = abi_->CacheOpen(config, &cache);
+  const int open_error = abi_->CacheOpen(
+      config,
+      lock_wait_ms > 0 ? kVolumeOpenStartupWaitMs : kVolumeOpenServingWaitMs,
+      &cache);
   if (open_error != kPsOk) {
     // Described FIRST, before the filesystem probe below: the peer's reason
-    // lives in a buffer it clears on the next ps_cache_open, so it has to be
+    // lives in a buffer it clears on the next open, so it has to be
     // copied out before this module does anything else.
     const GoogleString reason = DescribeDaemonError(abi_.get(), open_error);
     const bool giving_up = record_cache_attempts_ >= kRecordCacheMaxAttempts;
@@ -2403,6 +2457,21 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
               ". The two cache layouts share nothing; nothing was opened and "
               "nothing was created. Install a module and optimizer package "
               "pair that agree.");
+    // A lower one is what an upgraded optimizer package shows until its
+    // worker has restarted.  Not with a library from before this generation:
+    // it stays loaded, and it opens volumes of the old format.
+    unavailable_is_retryable_ =
+        generation < kCacheDirGeneration && abi_->HasCacheOpenWithLimit();
+    return DaemonStartupStatus::kOk;
+  }
+  if (!abi_->HasCacheOpenWithLimit()) {
+    // Reached without a published generation: every library that publishes
+    // this build's generation has the function.
+    StrAppend(error,
+              "in-place optimization is OFF: the installed optimizer library "
+              "is older than this module and cannot open the cache volume "
+              "without a possibly long wait. Install an optimizer package "
+              "matching this module.");
     return DaemonStartupStatus::kOk;
   }
   // 0 is "unknown", not a generation: a pre-H1 daemon publishes no such field
@@ -2414,6 +2483,13 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
 
   const uint64_t inherited = abi_->SharedConfigVolumeSize(volume_path_.c_str());
   inherited_volume_size_ = inherited;
+  GoogleString replacement;
+  if (inherited == 0 && generation == kCacheDirGeneration &&
+      InOlderCacheDirectory(volume_path_, &replacement)) {
+    // Final: no volume appears here again, whatever the daemon does.
+    StrAppend(error, CacheMovedMessage(volume_path_, replacement));
+    return DaemonStartupStatus::kOk;
+  }
   if (inherited == 0) {
     // Either the daemon has never run (no shared config to read), or its
     // config is unreadable, or it declares a schema this build refuses.  All
@@ -2535,8 +2611,11 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
     config->volume_path = volume_path_.c_str();
 
     void* cache = nullptr;
-    const int open_error = abi_->CacheOpen(config, &cache);
+    const int open_error =
+        abi_->CacheOpen(config, kVolumeOpenStartupWaitMs, &cache);
     if (open_error != kPsOk) {
+      // The daemon may still be creating a large volume.
+      unavailable_is_retryable_ = open_error == kPsErrBusy;
       StrAppend(error,
                 "in-place optimization is OFF: cannot open the optimizer "
                 "worker's cache volume at ",
@@ -2686,6 +2765,16 @@ DaemonHealth DaemonAdapter::ServingHealth() const {
   }
   const uint64_t published = abi_->SharedConfigVolumeSize(volume_path_.c_str());
   if (published == 0) {
+    // The one thing worth a line: the daemon was upgraded while this process
+    // ran, and waiting any longer does not help.
+    GoogleString replacement;
+    if (generation == kCacheDirGeneration && handler_ != nullptr &&
+        InOlderCacheDirectory(volume_path_, &replacement)) {
+      const GoogleString message = CacheMovedMessage(volume_path_, replacement);
+      if (ShouldAnnounce(message)) {
+        handler_->Message(kError, "%s", message.c_str());
+      }
+    }
     return verdict;
   }
   if (CurrentFormatVolumeFiles(volume_path_, VolumeFiles(volume_path_))

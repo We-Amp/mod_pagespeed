@@ -610,6 +610,29 @@ describe("findings from the module's message log", () => {
     }
   });
 
+  it("volume-not-opened: a cache the optimizer has left is named as such, and its fix is the path", () => {
+    const moved =
+      "in-place optimization is OFF: the optimizer worker's cache has moved and " +
+      "/var/cache/pagespeed-optimizer/vN/cache is no longer used. Set DaemonVolumePath to " +
+      "/var/cache/pagespeed-optimizer/vN/cache and restart the web server.";
+    // An upgrade while the web server runs logs the different layouts first.
+    const earlier = group(VOLUME, { level: "error", recent: 1, lastMs: T1 - 120_000 });
+    for (const groups of [
+      [group(moved, { level: "error", recent: 1 })],
+      [earlier, group(moved, { level: "error", recent: 1 })],
+    ]) {
+      const out = new AlertTracker().evaluate(withLog(groups), T1);
+      expect(ids(out)).toEqual(["volume-not-opened"]);
+      expect(out[0].message).toBe(
+        "The web server is not using the optimizer's cache: the optimizer moved to a new cache directory, and " +
+          "DaemonVolumePath still names the old one.",
+      );
+      expect(out[0].details).toEqual([moved]);
+      expect(out[0].fix).toContain("DaemonVolumePath");
+      expect(out[0].snippets?.apache).toContain("/v4/cache");
+    }
+  });
+
   it("volume-not-opened: the start-up race, other refusals, an info line and an old refusal are not a trigger", () => {
     const notPublished =
       "in-place optimization is OFF: the optimizer worker has not published the size of its cache volume at " +

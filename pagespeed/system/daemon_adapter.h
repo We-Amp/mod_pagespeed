@@ -97,7 +97,17 @@ enum class DaemonStartupStatus {
 //                                     cold-start cache directories (vN) share
 //                                     nothing across N, so a skew is a loud
 //                                     handshake failure, never a silent
-//                                     split-brain; nothing is opened.
+//                                     split-brain; nothing is opened.  Looked
+//                                     at again later when the published one is
+//                                     lower: the daemon may be about to
+//                                     restart after an upgrade.
+//   no open with a bounded wait    -> kUnavailable,   start.  An older daemon
+//                                     package.
+//   generation matches, no size,
+//     directory v<M> with M < N    -> kUnavailable,   start.  The daemon moved
+//                                     to directory vN and marked this one; it
+//                                     never gets a volume again.  The message
+//                                     names the path to configure.
 //   generation unknown (0)         -> proceed, and NOTE once on the healthy
 //                                     path.  A pre-H1 daemon publishes no
 //                                     cache_dir_generation; that is the legacy
@@ -209,6 +219,13 @@ class DaemonAdapter {
   // quiet delay, so a fleet of workers converges on the optimizer's volume
   // without spending their retry schedules on each other.
   static constexpr int64_t kVolumeOpenLockBusyRetryMs = 250;
+
+  // How long one open may wait for other processes that are opening the
+  // volume at that moment, the daemon included.  Past it the open answers
+  // "busy": a serving process tries again on the schedule above, and the
+  // start-up check leaves it to ServingHealth().
+  static constexpr uint32_t kVolumeOpenServingWaitMs = 250;
+  static constexpr uint32_t kVolumeOpenStartupWaitMs = 5000;
 
   // A source of monotonic milliseconds.  Injectable ONLY so the schedule
   // above can be tested by advancing a number instead of by sleeping out its
@@ -712,7 +729,8 @@ class DaemonAdapter {
   mutable std::atomic<DaemonHealth> health_{DaemonHealth::kNotConfigured};
   // Whether the kUnavailable verdict means only "the daemon was not running
   // yet", and is therefore retried by ServingHealth().  Set at exactly the
-  // three Resolve() exits that say so -- no published size, no volume on
+  // Resolve() exits that say so -- a lower published generation, no published
+  // size, a volume that is being opened by another process, no volume on
   // disk, no answer on the socket -- and written only inside Resolve(),
   // before the adapter is published to serving threads, so a plain bool is
   // read safely on the request path.

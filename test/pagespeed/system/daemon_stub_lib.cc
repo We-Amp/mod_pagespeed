@@ -105,7 +105,8 @@
 //                                library must still load -- the adapter
 //                                tolerates the absence as the legacy layout.
 //                                It also lacks the later, equally optional
-//                                ps_serve_stats_record_hit_host.
+//                                ps_serve_stats_record_hit_host and
+//                                ps_cache_open_with_limit.
 //   PS_STUB_OMIT_LAST_ERROR      no ps_last_error_message: a daemon package
 //                                from before the per-failure explanation was
 //                                published. Bound OPTIONALLY, so it must
@@ -1951,6 +1952,13 @@ int ps_cache_open(const StubCacheConfig* config, void** out_cache) {
   *out_cache = &placeholder;
   return 0;
 }
+
+#ifndef PS_STUB_OMIT_GENERATION
+int ps_cache_open_with_limit(const StubCacheConfig* config,
+                             uint32_t /*wait_limit_ms*/, void** out_cache) {
+  return ps_cache_open(config, out_cache);
+}
+#endif  // PS_STUB_OMIT_GENERATION
 
 void ps_cache_close(void* cache) {}
 

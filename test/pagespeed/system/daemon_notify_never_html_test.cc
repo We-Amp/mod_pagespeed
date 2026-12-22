@@ -88,7 +88,7 @@ class DaemonNotifyNeverHtmlTest : public testing::Test {
     GoogleString error;
     abi_.reset(LoadDaemonAbi(library_path_, &error));
     ASSERT_TRUE(abi_ != nullptr) << error;
-    ASSERT_EQ(kPsOk, abi_->CacheOpen(nullptr, &cache_));
+    ASSERT_EQ(kPsOk, abi_->CacheOpen(nullptr, 0, &cache_));
     recording_.reset(new RecordingDaemonAbi(abi_.get()));
     RewriteOptions options(thread_system_.get());
     ASSERT_EQ(OptionContextStatus::kOk,
