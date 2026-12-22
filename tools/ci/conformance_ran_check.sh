@@ -17,7 +17,9 @@
 #                 job, and the Apache results are not read.
 #   NGINX_CONF_TESTED, APACHE_CONF_TESTED  the conformance job's `tested`
 #                 output: true when its rows ran and passed
-#   FULL_TIER     true or false: the run carries the full tier
+#   FULL_TIER     true or false: the run carries the full tier. Absent counts
+#                 as false: a pull request runs the pipeline of master, which
+#                 may not set it yet, with its own copy of this script.
 #
 # Per checked port:
 #   S = success and C != success      fails: the table had to run (on a hosted
@@ -73,9 +75,10 @@ case "${APACHE_SPLIT:-}" in
   true|false) ;;
   *) echo "::error::APACHE_SPLIT='${APACHE_SPLIT:-}': want true or false"; exit 2 ;;
 esac
-case "${FULL_TIER:-}" in
+FULL_TIER="${FULL_TIER-false}"
+case "${FULL_TIER}" in
   true|false) ;;
-  *) echo "::error::FULL_TIER='${FULL_TIER:-}': want true or false"; exit 2 ;;
+  *) echo "::error::FULL_TIER='${FULL_TIER}': want true or false"; exit 2 ;;
 esac
 
 check nginx "${NGINX_SYS_RESULT:-}" "${NGINX_CONF_RESULT:-}" "${NGINX_CONF_TESTED:-}"

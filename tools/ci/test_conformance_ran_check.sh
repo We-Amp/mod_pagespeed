@@ -96,6 +96,10 @@ done
 run 0 "full tier, both skipped by the path filter" APACHE_SPLIT=true FULL_TIER=true \
   NGINX_SYS_RESULT=skipped NGINX_CONF_RESULT=skipped NGINX_CONF_TESTED= \
   APACHE_SYS_RESULT=skipped APACHE_CONF_RESULT=skipped APACHE_CONF_TESTED=
+# The variables of a pipeline that knows neither FULL_TIER nor the tested outputs.
+# shellcheck disable=SC2086
+run 0 "FULL_TIER and tested absent" ${OK} env -u FULL_TIER -u NGINX_CONF_TESTED -u APACHE_CONF_TESTED
+grep -q '^::warning title=NOT TESTED::' "${WORK}/out" || fail "FULL_TIER and tested absent: no warning"
 run 2 "FULL_TIER empty" APACHE_SPLIT=false FULL_TIER= NGINX_SYS_RESULT=success NGINX_CONF_RESULT=success
 # APACHE_SPLIT itself.
 run 2 "APACHE_SPLIT absent" NGINX_SYS_RESULT=success NGINX_CONF_RESULT=success

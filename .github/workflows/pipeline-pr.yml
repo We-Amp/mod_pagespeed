@@ -1299,7 +1299,14 @@ jobs:
           # tested. Anything else is an error, a failed read included.
           releases=$(gh release list -R "${GITHUB_REPOSITORY}" --limit 200 --json tagName,isDraft,isPrerelease)
           pin="$rc"
-          rc=$(RELEASES="$releases" python3 -I tools/ci/upgrade_rehearsal_version.py "$pin")
+          h=tools/ci/with-default-branch-tool.sh
+          if [ ! -f "$h" ]; then
+            git fetch --quiet --depth=1 origin master
+            h="${RUNNER_TEMP}/with-default-branch-tool.sh"
+            git show "FETCH_HEAD:tools/ci/with-default-branch-tool.sh" > "$h"
+          fi
+          tool=$(bash "$h" tools/ci/upgrade_rehearsal_version.py)
+          rc=$(RELEASES="$releases" python3 -I "$tool" "$pin")
           if [ "$rc" != "$pin" ]; then
             msg="NOT TESTED: the upgrade to ${pin}, which has no release yet. The rehearsal upgrades to ${rc} instead; rehearse ${pin} with install/upgrade_test/run_upgrade_test.sh --packages-dir or --repo-url before publishing it."
             echo "::warning title=NOT TESTED::${msg}"
