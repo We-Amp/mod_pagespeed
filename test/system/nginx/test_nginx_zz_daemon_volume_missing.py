@@ -7,7 +7,8 @@
 The worker publishes a size for which there is no volume file, only a file of
 another name beside it, as after a change of the cache size that is not
 finished. nginx starts and serves, makes no volume file of its own, and uses
-the worker again once the worker has created its volume.
+the worker again once the worker has created its volume. The statistics the
+admin console reads say both.
 
 The case restarts the suite's own nginx and the worker, so its name sorts
 after the other modules, except test_nginx_zz_served_savings_restart.py.
@@ -18,6 +19,7 @@ PAGESPEED_DAEMON_VOLUME, the module's DaemonVolumePath.
 
 import glob
 import os
+import re
 import subprocess
 import time
 
@@ -39,6 +41,14 @@ def _env(name: str) -> str:
 
 def _get(client: PageSpeedClient, path: str):
     return client.get(path, headers={"Host": HOST})
+
+
+def _volume_state(client: PageSpeedClient) -> dict:
+    """The optimizer_volume_* gauges, which every server of nginx shares."""
+    text = _get(client, "/pagespeed_statistics").text
+    found = dict(re.findall(r"optimizer_volume_(\w+):?\s+(\d+)", text))
+    assert len(found) == 5, found
+    return {name: int(value) for name, value in found.items()}
 
 
 # Two waits of up to DEADLINE_S, a restart of nginx and one of the worker.
@@ -70,6 +80,11 @@ def test_a_missing_worker_volume_is_not_created_by_nginx():
             assert response.header("Age") == "", dict(response.headers)
             assert volumes() == [other]
             time.sleep(1)
+        state = _volume_state(client)
+        assert state["failed_ms"] > 0, state
+        assert state["failing_since_ms"] > 0, state
+        assert state["attached_ms"] == 0, state
+        assert state["gave_up_ms"] == 0, state
 
         result = subprocess.run([restart_worker], capture_output=True, text=True, timeout=60)
         assert result.returncode == 0, (result.stdout, result.stderr)
@@ -80,6 +95,15 @@ def test_a_missing_worker_volume_is_not_created_by_nginx():
             timeout=DEADLINE_S,
             headers={"Host": HOST},
         )
+        # Each worker process says so once a request reaches it.
+        deadline = time.monotonic() + DEADLINE_S
+        while True:
+            assert _get(client, "/plain.css").status == 200
+            state = _volume_state(client)
+            if state["failing_since_ms"] == 0 and state["attached_ms"] > state["failed_ms"]:
+                break
+            assert time.monotonic() < deadline, state
+            time.sleep(0.5)
     finally:
         # The volume is the lane's: without a new one from the worker it gets
         # its name back, otherwise the old file goes.
