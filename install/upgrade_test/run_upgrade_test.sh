@@ -33,8 +33,8 @@
 #   3. customizes the 1.15 config file (so the package manager must keep it),
 #   4. upgrades IN PLACE to the 1.16 pair -- by default from the GitHub
 #      release assets (downloaded by version, sha256-checked against the
-#      release's SHA256SUMS and gpg-verified against the public signing key
-#      published on the download site), with `apt-get install ./a.deb ./b.deb`
+#      release's SHA256SUMS, whose signature is checked against
+#      RELEASE-SIGNING-KEY.asc in this repository), with `apt-get install ./a.deb ./b.deb`
 #      / `dnf install ./a.rpm ./b.rpm`; with --packages-dir, from locally
 #      built packages (a pre-release check of the packaging itself; anything
 #      the directory lacks is still downloaded and verified); or, with
@@ -75,7 +75,7 @@
 #
 #   --rc VERSION        the 1.16 upstream version under test (SemVer spelling,
 #                       e.g. 1.16.0-rc.13 or 1.16.0). Selects the release tag
-#                       v<VERSION> and the expected package/header versions.
+#                       module-v<VERSION> and the expected package/header versions.
 #   --distro NAME       debian12 (default) | debian13 | ubuntu2204 | ubuntu2404
 #                       | alma9 | rocky9
 #   --repo-url URL      upgrade from this package repository instead of the
@@ -108,7 +108,6 @@
 #                       than --rc; this narrows the choice, it never admits a
 #                       version that is not older.
 #   --release-repo R    owner/name of the GitHub repo carrying the release
-#   --pubkey-url URL    where the public signing key is fetched from
 #   --keep              leave the container (and the work dir) in place
 #   --work DIR          scratch directory (default: mktemp)
 #
@@ -132,15 +131,6 @@ REVISION=""
 PKGS_DIR=""
 ARCH=""
 RELEASE_REPO="We-Amp/mod_pagespeed"
-# The public key that signs the release ARTIFACTS (the detached .asc next to
-# every download), from the stable location the 1.15 release manifest names.
-# Note this is a different key from the one that signs the apt/yum
-# REPOSITORY metadata (packages.modpagespeed.com/pubkey.gpg, rsa4096
-# ...F50D6054F10712A0, which install.sh imports): the artifact key is the
-# Ed25519 key ...DA8FEBD5000BC194. Both carry the same uid. Pinning the
-# artifact key here means a release signed by anything else fails loudly.
-PUBKEY_URL="https://modpagespeed.com/releases/v1.1.0/weamp-pkg-public.asc"
-PUBKEY_ID="DA8FEBD5000BC194"
 # The public bootstrap a 1.15 customer runs today.
 INSTALL_SH_URL="https://packages.modpagespeed.com/install.sh"
 # BASELINE: resolved inside the container after install.sh (step 3) as the
@@ -163,8 +153,6 @@ while [[ $# -gt 0 ]]; do
     --packages-dir) PKGS_DIR="$2"; shift 2 ;;
     --arch) ARCH="$2"; shift 2 ;;
     --release-repo) RELEASE_REPO="$2"; shift 2 ;;
-    --pubkey-url) PUBKEY_URL="$2"; shift 2 ;;
-    --pubkey-id) PUBKEY_ID="$2"; shift 2 ;;
     --install-sh-url) INSTALL_SH_URL="$2"; shift 2 ;;
     --baseline-prefix) BASELINE_PREFIX="$2"; shift 2 ;;
     --keep) KEEP=1; shift ;;
@@ -214,7 +202,7 @@ fi
 TILDE='~'
 PKGV="${RC/-/$TILDE}"            # 1.16.0~rc.13   (package Version of the pair)
 PKGV_SAN="${PKGV//$TILDE/.}"     # 1.16.0.rc.13   (GitHub's sanitized asset spelling)
-RELEASE_TAG="v${RC}"
+RELEASE_TAG="module-v${RC}"
 
 case "$DISTRO" in
   debian12)   FAMILY=deb; IMAGE_BASE="debian:12" ;;
@@ -497,29 +485,25 @@ if [[ -z "$REPO_URL" ]]; then
       command -v gh >/dev/null 2>&1 || die "missing gh (needed to download the packages ${PKGS_DIR} lacks)"
     fi
     gh_release_download_wait "release asset '$p' for ${RELEASE_TAG}" \
-      "$RELEASE_TAG" -R "$RELEASE_REPO" -D "$WORK/pkgs" --clobber -p "$p" -p "${p}.asc"
+      "$RELEASE_TAG" -R "$RELEASE_REPO" -D "$WORK/pkgs" --clobber -p "$p"
     DOWNLOADED=1
   done
   ls -la "$WORK/pkgs"
 fi
 if [[ -z "$REPO_URL" && "$DOWNLOADED" -eq 1 ]]; then
   gh_release_download_wait "SHA256SUMS for ${RELEASE_TAG}" \
-    "$RELEASE_TAG" -R "$RELEASE_REPO" -D "$WORK" --clobber -p SHA256SUMS -p weamp-pkg-public.asc
+    "$RELEASE_TAG" -R "$RELEASE_REPO" -D "$WORK" --clobber -p SHA256SUMS -p SHA256SUMS.asc
 
-  step "verifying the downloaded pair (sha256 against SHA256SUMS, gpg against the published key)"
-  curl -fsSL "$PUBKEY_URL" -o "$WORK/pubkey-site.asc" || die "cannot fetch the public signing key from $PUBKEY_URL"
-  export GNUPGHOME="$WORK/gnupg"; mkdir -p "$GNUPGHOME"; chmod 700 "$GNUPGHOME"
-  gpg --batch -q --import "$WORK/pubkey-site.asc" 2>/dev/null || die "gpg import of the published key failed"
-  IMPORTED_FPR="$(gpg --batch --with-colons --list-keys 2>/dev/null | awk -F: '$1=="fpr"{print $10; exit}')"
-  check "published signing key id" "$PUBKEY_ID" "${IMPORTED_FPR: -16}"
-  if [[ -f "$WORK/weamp-pkg-public.asc" ]]; then
-    if cmp -s "$WORK/weamp-pkg-public.asc" "$WORK/pubkey-site.asc"; then
-      pass "release-attached public key is byte-identical to the one on the download site"
-    else
-      # Different armoring is possible in principle; compare the fingerprints.
-      REL_FPR="$(gpg --batch --with-colons --show-keys "$WORK/weamp-pkg-public.asc" 2>/dev/null | awk -F: '$1=="fpr"{print $10; exit}')"
-      check "release-attached public key fingerprint matches the download site's" "$IMPORTED_FPR" "$REL_FPR"
-    fi
+  step "verifying the downloaded pair (signature on SHA256SUMS, then sha256 of each package)"
+  # A release signs its checksum list, not each file. The key and the check
+  # are the ones the package lanes use (tools/ci/nginx_org_lane.sh).
+  KEY_FPR="$(bash "$REPO_ROOT/tools/ci/nginx_org_lane.sh" pins | sed -n 's/^RELEASE_KEY_FPR=//p')"
+  [[ -n "$KEY_FPR" ]] || die "no release key fingerprint from tools/ci/nginx_org_lane.sh"
+  if SIGNER="$(bash "$REPO_ROOT/tools/ci/nginx_org_lane.sh" verify-sig "$REPO_ROOT/RELEASE-SIGNING-KEY.asc" \
+                 "$KEY_FPR" "$WORK/SHA256SUMS.asc" "$WORK/SHA256SUMS")"; then
+    pass "SHA256SUMS is signed by the release key (${SIGNER})"
+  else
+    fail "the signature on SHA256SUMS does not verify against the release key"
   fi
 
   # Map each asset back to its SHA256SUMS line. GitHub rewrites '~' to '.' in
@@ -536,19 +520,7 @@ if [[ -z "$REPO_URL" && "$DOWNLOADED" -eq 1 ]]; then
     else
       check "sha256 of $name matches SHA256SUMS" "$want" "$have"
     fi
-    if [[ -f "${f}.asc" ]]; then
-      status="$(gpg --batch --status-fd 1 --trust-model always --verify "${f}.asc" "$f" 2>/dev/null || true)"
-      sig_fpr="$(printf '%s\n' "$status" | awk '$2=="VALIDSIG"{print $3; exit}')"
-      if [[ -n "$sig_fpr" && "${sig_fpr: -16}" == "$PUBKEY_ID" ]]; then
-        pass "gpg signature on $name is valid and made by ${PUBKEY_ID}"
-      else
-        fail "gpg signature on $name: $(printf '%s\n' "$status" | grep -E 'BADSIG|ERRSIG|NO_PUBKEY|VALIDSIG' | head -1 || echo 'no VALIDSIG')"
-      fi
-    else
-      fail "no detached signature (${name}.asc) in the release for $name"
-    fi
   done
-  unset GNUPGHOME
   if [[ "$FAILS" -gt 0 ]]; then die "refusing to install an unverified pair (see FAIL lines above)"; fi
 fi
 

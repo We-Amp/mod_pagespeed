@@ -1280,6 +1280,8 @@ jobs:
           submodules: false
       - name: Resolve
         id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           # The optimizer pin names the release the tree currently ships with
@@ -1290,6 +1292,19 @@ jobs:
             optimizer-v[0-9]*) rc="${tag#optimizer-v}" ;;
             *) echo "::error::optimizer-pin.json tag '$tag' is not optimizer-v<version>"; exit 1 ;;
           esac
+          # That release must exist (tag module-v<version>). The one version that
+          # cannot have a release yet is the one being cut: its pin is newer
+          # than every published module release. The rehearsal then runs with
+          # the newest published release, and says that the new one was not
+          # tested. Anything else is an error, a failed read included.
+          releases=$(gh release list -R "${GITHUB_REPOSITORY}" --limit 200 --json tagName,isDraft,isPrerelease)
+          pin="$rc"
+          rc=$(RELEASES="$releases" python3 -I tools/ci/upgrade_rehearsal_version.py "$pin")
+          if [ "$rc" != "$pin" ]; then
+            msg="NOT TESTED: the upgrade to ${pin}, which has no release yet. The rehearsal upgrades to ${rc} instead; rehearse ${pin} with install/upgrade_test/run_upgrade_test.sh --packages-dir or --repo-url before publishing it."
+            echo "::warning title=NOT TESTED::${msg}"
+            echo "${msg}" >> "$GITHUB_STEP_SUMMARY"
+          fi
           json=$(printf '%s\n' debian12 ubuntu2404 alma9 | python3 -c 'import json,sys; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
           echo "distros=$json" >> "$GITHUB_OUTPUT"
@@ -4559,13 +4574,6 @@ jobs:
           DISTRO: ${{ matrix.distro }}
         run: |
           set -euo pipefail
-          # The module releases that carry the previous pair are not published
-          # in this repository until the public release lane does so; until
-          # then the rehearsal has nothing to install and steps aside.
-          if ! gh release view "v${RC}" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            echo "::notice::no release v${RC} in this repository yet; the upgrade rehearsal runs once the module releases are published here"
-            exit 0
-          fi
           bash install/upgrade_test/run_upgrade_test.sh \
             --rc "${RC}" --distro "${DISTRO}" \
             --work "${RUNNER_TEMP}/upgrade-rehearsal-${DISTRO}"
