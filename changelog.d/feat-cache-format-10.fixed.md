@@ -11,3 +11,6 @@
   web server is opening that file.
 - After a purge of the whole cache, a cache file of an earlier size beside the
   current one no longer keeps in-place optimization off.
+- On IIS, a configuration change could in rare cases crash the worker process
+  while the HTML cache was in use. The module now stops its background work for
+  a site before it releases that site's previous configuration.
