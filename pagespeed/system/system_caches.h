@@ -24,6 +24,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <vector>
 
 #include "pagespeed/kernel/base/basictypes.h"
@@ -135,6 +136,20 @@ class SystemCaches {
     cache_file_owner_ = CycloneCache::Config::Owner{uid, gid};
   }
 
+  // Lets RootInit() remove cache files that are no longer used from the
+  // directories of the file caches: files of another cache file format, and
+  // files of another size that were not written for 24 hours (two servers can
+  // use one FileCachePath with different sizes).  Never a file that a process
+  // still has open, such as a worker that finishes requests after a reload.
+  // Call before RootInit.  Off by default.
+  void set_remove_old_cache_files(bool on) { remove_old_cache_files_ = on; }
+
+  // The same for one directory that no other server uses, where files of
+  // another size are removed whatever their age.
+  void AddPrivateCacheDirectory(const GoogleString& path) {
+    private_cache_directories_.insert(DirectoryKey(path));
+  }
+
   // Note: RegisterConfig must be called for all relevant configurations
   // before calling RootInit().  It only records the configuration, which has
   // to stay alive until RootInit() returns; RootInit() creates the caches.
@@ -231,6 +246,10 @@ class SystemCaches {
   // size than they get: one line for each with a server name, and one line per
   // directory for all the others.
   void WarnAboutRaisedFileCacheSizes();
+
+  // The last part of RootInit(), see set_remove_old_cache_files().  Handles
+  // every directory once in the life of this object.
+  void RemoveOldCacheFiles();
 
   // Identifies the directory `path` names, so that two spellings of one
   // directory compare equal.  The answer for a path never changes, even if the
@@ -390,6 +409,11 @@ class SystemCaches {
   bool default_shm_metadata_cache_creation_failed_;
 
   std::optional<CycloneCache::Config::Owner> cache_file_owner_;
+
+  bool remove_old_cache_files_ = false;
+  // DirectoryKey()s.
+  std::set<GoogleString> private_cache_directories_;
+  std::set<GoogleString> cleaned_cache_directories_;
 
   SystemCaches(const SystemCaches&) = delete;
   SystemCaches& operator=(const SystemCaches&) = delete;

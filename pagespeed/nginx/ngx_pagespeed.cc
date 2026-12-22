@@ -8168,6 +8168,8 @@ ngx_int_t ps_init_module(ngx_cycle_t* cycle) {
             static_cast<uint32_t>(ccf->user),
             static_cast<uint32_t>(ccf->group));
       }
+      // This is the master, before it starts the workers.
+      cfg_m->driver_factory->caches()->set_remove_old_cache_files(true);
       cfg_m->driver_factory->RootInit();
     }
 

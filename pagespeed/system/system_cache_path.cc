@@ -94,6 +94,7 @@ SystemCachePath::SystemCachePath(
     AbstractSharedMem* shm_runtime,
     const std::optional<CycloneCache::Config::Owner>& volume_owner)
     : path_(path.data(), path.size()),
+      file_cache_path_(config->file_cache_path()),
       factory_(factory),
       shm_runtime_(shm_runtime),
       lock_manager_(nullptr),
@@ -163,7 +164,19 @@ SystemCachePath::SystemCachePath(
   // cleaning workers.
   CycloneCache::Config cyclone_config;
   cyclone_config.cache_path = StrCat(config->file_cache_path(), "/cyclone.dat");
-  cyclone_config.cache_size_bytes = file_cache_size.size_kb * 1024;
+  const int64 size_kb =
+      std::clamp<int64>(file_cache_size.size_kb, 0, FileCacheSize::kMaxSizeKb);
+  if (size_kb != file_cache_size.size_kb) {
+    factory->message_handler()->Message(
+        kWarning,
+        "FileCacheSizeKb %s for FileCachePath %s is out of range (0 to %s); "
+        "using %s.",
+        Integer64ToString(file_cache_size.size_kb).c_str(),
+        config->file_cache_path().c_str(),
+        Integer64ToString(FileCacheSize::kMaxSizeKb).c_str(),
+        Integer64ToString(size_kb).c_str());
+  }
+  cyclone_config.cache_size_bytes = size_kb * 1024;
   // Cyclone's internal RAM cache tier size.  Decoupled from the PSOL LRU
   // cache via CycloneRamCacheKb; the default (0) disables the tier -- reads
   // come straight from the memory-mapped volume, so a per-process RAM copy
@@ -234,12 +247,14 @@ SystemCachePath::SystemCachePath(
     }
   } else {
     // CycloneCache failed to start - fall back to LRU-only cache.
-    // This can happen on platforms where CycloneCache isn't fully supported
-    // (e.g., Windows) or when the cache directory isn't writable.
-    factory->message_handler()->Message(kWarning,
-                                        "CycloneCache failed to start at %s. "
-                                        "Falling back to LRU-only cache.",
-                                        cyclone_config.cache_path.c_str());
+    // This can happen when the cache directory isn't writable, or when other
+    // servers kept the volume locked for longer than Cyclone waits for them.
+    factory->message_handler()->Message(
+        kWarning,
+        "CycloneCache failed to start at %s. "
+        "Falling back to LRU-only cache: the file cache is off until the "
+        "server is restarted or reloaded.",
+        cyclone_config.cache_path.c_str());
 
     // Create an LRU cache to use as the file_cache fallback.
     // This means we won't have persistent disk caching, but rewriting

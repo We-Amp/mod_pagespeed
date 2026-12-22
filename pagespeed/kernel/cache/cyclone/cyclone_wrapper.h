@@ -209,6 +209,40 @@ void cyclone_cache_stop(CycloneCacheHandle* cache);
 // Returns 1 if running, 0 if stopped or invalid handle.
 int cyclone_cache_is_running(const CycloneCacheHandle* cache);
 
+// Why cyclone_remove_old_cache_files() removed a file.
+typedef enum CycloneOldFileReason {
+  // Another cache file format, older or newer.
+  CYCLONE_OLD_FILE_OTHER_FORMAT = 0,
+  // A file from before the format and layout were part of the file name.
+  CYCLONE_OLD_FILE_LEGACY = 1,
+  // The current format, but no cache uses it: it has another size.
+  CYCLONE_OLD_FILE_UNUSED = 2
+} CycloneOldFileReason;
+
+// Called for each removed file, with the size it had.
+typedef void (*CycloneRemovedFileCallback)(void* context, const char* path,
+                                           uint64_t bytes,
+                                           CycloneOldFileReason reason);
+
+// Removes cache files that are no longer used from directory, which must be
+// spelled as in the cache_path of the caches.  `caches` are all caches this
+// process has in that directory; if one is not running, nothing is removed.
+//
+// Files of another format and legacy files are removed whatever their age.
+// Files of the current format that none of `caches` uses are only removed when
+// remove_unused is non-zero, and then only when they were not written for 24
+// hours, unless exclusive is non-zero: no other server uses the directory.
+//
+// A file any process has open is never removed, nor one of another user, nor
+// any file that is not a cache file with the base name of one of the caches;
+// see cyclone/reclaim.hpp.  Returns the number of files removed.
+size_t cyclone_remove_old_cache_files(const char* directory,
+                                      CycloneCacheHandle* const* caches,
+                                      size_t num_caches, int remove_unused,
+                                      int exclusive,
+                                      CycloneRemovedFileCallback callback,
+                                      void* context);
+
 // ============================================================================
 // Cache Read Operations
 // ============================================================================

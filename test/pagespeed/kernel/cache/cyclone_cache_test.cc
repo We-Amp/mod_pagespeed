@@ -256,6 +256,38 @@ TEST_F(CycloneCacheTest, VolumeOwnedByAnotherUserIsNotUsed) {
   cache.ShutDown();
 }
 
+// The files of caches that no longer run are removed as asked, and never the
+// running cache's own.
+TEST_F(CycloneCacheTest, RemoveOldFiles) {
+  if (!IsHealthyTest()) {
+    GTEST_SKIP() << "CycloneCache not available";
+  }
+  CheckPut("k", "v");
+  // The same name with another size is another file.
+  CycloneCache::Config config = cache_->config();
+  config.cache_size_bytes += 4 * 1024 * 1024;
+  CycloneCache(config, stats_.get(), handler_.get()).ShutDown();
+
+  MockMessageHandler handler(new NullMutex);
+  const auto remove = [&](CycloneCache::UnusedFiles unused) {
+    return CycloneCache::RemoveOldFiles({cache_.get()}, unused, &handler);
+  };
+  EXPECT_EQ(0, remove(CycloneCache::UnusedFiles::kKeep));
+  // It was written a moment ago.
+  EXPECT_EQ(0, remove(CycloneCache::UnusedFiles::kRemoveAged));
+  EXPECT_EQ(1, remove(CycloneCache::UnusedFiles::kRemoveAll));
+  EXPECT_EQ(1, handler.MessagesOfType(kInfo));
+  EXPECT_EQ(0, remove(CycloneCache::UnusedFiles::kRemoveAll));
+  CheckGet("k", "v");
+
+  // A cache that is not running could lose its file, so nothing is removed.
+  CycloneCache(config, stats_.get(), handler_.get()).ShutDown();
+  cache_->ShutDown();
+  EXPECT_EQ(0, remove(CycloneCache::UnusedFiles::kRemoveAll));
+  EXPECT_EQ(0, CycloneCache::RemoveOldFiles(
+                   {}, CycloneCache::UnusedFiles::kRemoveAll, &handler));
+}
+
 // Basic test: verify the cache is healthy after initialization
 TEST_F(CycloneCacheTest, IsHealthy) {
   // Note: This test may fail if the Cyclone library is not available

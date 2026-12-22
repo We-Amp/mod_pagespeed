@@ -24,9 +24,11 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "base/logging.h"
@@ -2005,6 +2007,137 @@ TEST_F(SystemCachesSharedPathTest, MemcachedServerGetsTheSharedFileCache) {
   EXPECT_EQ(system_caches_->GetCache(large.get()),
             system_caches_->GetCache(memcached.get()));
   ExpectFileCache(memcached.get(), kLargeKb, 10);
+}
+
+// Which old cache files a server start removes.
+class SystemCachesOldFilesTest : public SystemCachesSharedPathTest {
+ protected:
+  static constexpr char kRemoved[] = "Removed old cache file ";
+
+  // Starts with a cache of `size_kb`, stops, and returns its volume file.
+  std::filesystem::path MakeVolume(int64 size_kb) {
+    auto config = MakeConfig(kCachePath, size_kb, 0);
+    system_caches_->RegisterConfig(config.get());
+    system_caches_->RootInit();
+    CycloneCache* cache =
+        system_caches_->GetCache(config.get())->cyclone_cache();
+    std::filesystem::path file;
+    if (cache != nullptr) {
+      const std::vector<std::filesystem::path> known = volumes_;
+      for (const auto& entry :
+           std::filesystem::directory_iterator(kCachePath)) {
+        const bool is_volume =
+            StringPiece(entry.path().filename().string())
+                .starts_with("cyclone-");
+        if (is_volume && std::find(known.begin(), known.end(), entry.path()) ==
+                             known.end()) {
+          file = entry.path();
+          volumes_.push_back(file);
+        }
+      }
+      cache->ShutDown();
+    }
+    RestartPreservingDisk();
+    return file;
+  }
+
+  // The name the file would have in cache file format 9.
+  static std::filesystem::path InFormat9(const std::filesystem::path& file) {
+    const std::string name = file.filename().string();
+    const size_t hash = name.rfind('-');
+    return file.parent_path() / ("cyclone-9" + name.substr(hash));
+  }
+
+  static void MakeOld(const std::filesystem::path& file) {
+    std::filesystem::last_write_time(
+        file, std::filesystem::file_time_type::clock::now() -
+                  std::chrono::hours(25));
+  }
+
+  // Starts with a cache of kLargeKb and leaves it running.
+  void Start() {
+    config_ = MakeConfig(kCachePath, kLargeKb, 0);
+    system_caches_->RegisterConfig(config_.get());
+    system_caches_->RootInit();
+    ExpectFileCache(config_.get(), kLargeKb, 0);
+  }
+
+  std::unique_ptr<SystemRewriteOptions> config_;
+  std::vector<std::filesystem::path> volumes_;
+};
+
+TEST_F(SystemCachesOldFilesTest, OtherFormatsAndOldUnusedFilesAreRemoved) {
+  const std::filesystem::path written_today = MakeVolume(kSmallKb);
+  const std::filesystem::path old = MakeVolume(kMediumKb);
+  ASSERT_FALSE(written_today.empty());
+  ASSERT_FALSE(old.empty());
+  const std::filesystem::path other_format = InFormat9(written_today);
+  std::filesystem::copy_file(written_today, other_format);
+  const std::filesystem::path unrelated = StrCat(kCachePath, "/other-9.dat");
+  std::filesystem::copy_file(written_today, unrelated);
+  MakeOld(old);
+
+  system_caches_->set_remove_old_cache_files(true);
+  Start();
+  EXPECT_FALSE(std::filesystem::exists(other_format));
+  EXPECT_FALSE(std::filesystem::exists(old));
+  // Perhaps another server's, which is not running at the moment.
+  EXPECT_TRUE(std::filesystem::exists(written_today));
+  EXPECT_TRUE(std::filesystem::exists(unrelated));
+  EXPECT_EQ(2, CountInLog(kRemoved));
+  EXPECT_EQ(1, CountInLog("another cache file format"));
+  EXPECT_EQ(1, CountInLog("no server uses a cache of its size"));
+}
+
+TEST_F(SystemCachesOldFilesTest, NothingIsRemovedUnlessAskedFor) {
+  const std::filesystem::path old = MakeVolume(kSmallKb);
+  ASSERT_FALSE(old.empty());
+  std::filesystem::copy_file(old, InFormat9(old));
+  MakeOld(old);
+  Start();
+  EXPECT_TRUE(std::filesystem::exists(old));
+  EXPECT_TRUE(std::filesystem::exists(InFormat9(old)));
+  EXPECT_EQ(0, CountInLog(kRemoved));
+}
+
+TEST_F(SystemCachesOldFilesTest, APrivateDirectoryKeepsNoUnusedFile) {
+  const std::filesystem::path written_today = MakeVolume(kSmallKb);
+  ASSERT_FALSE(written_today.empty());
+  system_caches_->AddPrivateCacheDirectory(kCachePath);
+  Start();
+  EXPECT_FALSE(std::filesystem::exists(written_today));
+}
+
+// Another server, or a worker that still runs after a reload.
+TEST_F(SystemCachesOldFilesTest, AFileThatIsOpenIsKept) {
+  const std::filesystem::path file = MakeVolume(kSmallKb);
+  ASSERT_FALSE(file.empty());
+  CycloneCache::Config config;
+  config.cache_path = StrCat(kCachePath, "/cyclone.dat");
+  config.cache_size_bytes = kSmallKb * 1024;
+  CycloneCache other(config, factory()->statistics(), message_handler());
+  ASSERT_TRUE(other.IsHealthy());
+  MakeOld(file);
+  system_caches_->AddPrivateCacheDirectory(kCachePath);
+  Start();
+  EXPECT_TRUE(std::filesystem::exists(file));
+  EXPECT_EQ(0, CountInLog(kRemoved));
+  other.ShutDown();
+}
+
+// The number of bytes has to fit in 63 bits.
+TEST_F(SystemCachesSharedPathTest, OutOfRangeSizeIsReported) {
+  constexpr int64 kMaxKb = SystemCachePath::FileCacheSize::kMaxSizeKb;
+  auto negative = MakeConfig(kCachePath, -5, 0);
+  // Not a directory: some filesystems would accept a file of this size.
+  auto too_large = MakeConfig("/dev/null/cache", kMaxKb + 1, 0);
+  system_caches_->RegisterConfig(negative.get());
+  system_caches_->RegisterConfig(too_large.get());
+  // Neither cache can start; the servers do, without a file cache.
+  system_caches_->RootInit();
+  EXPECT_EQ(1, CountInLog("FileCacheSizeKb -5 for FileCachePath"));
+  EXPECT_EQ(1, CountInLog(StrCat("FileCacheSizeKb ", kMaxKb + 1, " for")));
+  EXPECT_EQ(2, CountInLog("the file cache is off until the server is"));
 }
 
 TEST_F(SystemCachesSharedPathTest, CacheCreatedAfterRootInitIsReported) {

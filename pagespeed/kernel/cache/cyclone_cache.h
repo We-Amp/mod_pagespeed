@@ -25,6 +25,7 @@
 #include <memory>
 #include <optional>
 #include <shared_mutex>
+#include <vector>
 
 #include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/cache_interface.h"
@@ -203,6 +204,28 @@ class CycloneCache : public CacheInterface {
   // Fills *out and returns true; returns false, leaving *out alone, when the
   // cache is unavailable.
   bool GetFileStats(FileStats* out) const;
+
+  // What RemoveOldFiles() does with files of the current format that none of
+  // the caches uses, left behind by a change of the cache's size.
+  enum class UnusedFiles {
+    kKeep,
+    // Another server may use the directory with another size: remove files
+    // that were not written for 24 hours.
+    kRemoveAged,
+    // No other server uses the directory: remove them all.
+    kRemoveAll,
+  };
+
+  // Removes cache files that are no longer used from the directory of
+  // `caches`, and logs a line for each.  `caches` are all healthy caches this
+  // process has in that directory.  Always removes files of other cache file
+  // formats (an upgrade or a rollback leaves them behind); a server that uses
+  // one of them and is not running starts with an empty cache next time.
+  // Never removes a file that a process has open, one that belongs to another
+  // user, or one that is not a cache file with the name of these caches.
+  // Returns the number of files removed.
+  static int RemoveOldFiles(const std::vector<CycloneCache*>& caches,
+                            UnusedFiles unused, MessageHandler* handler);
 
   // Returns the configuration used to create this cache.
   const Config& config() const { return config_; }

@@ -252,6 +252,11 @@ IisServerContext* IisProcessContext::GetServerContext(const GoogleString& site_a
 		if (options->file_cache_path().empty() && !root_options_->file_cache_path().empty()) {
 			GoogleString server_cache_path = StrCat(root_options_->file_cache_path(), "/", site_app_id);
 			options->set_file_cache_path(server_cache_path);
+			// Only this site uses that directory, so its cache files of
+			// another format or size are of no use to anyone.  A path set in
+			// the site's own configuration can be shared; nothing is removed
+			// there.
+			driver_factory_->caches()->AddPrivateCacheDirectory(server_cache_path);
 		}
 
 		// A site file that sets any DaemonHtmlCachePolicy rule replaces the

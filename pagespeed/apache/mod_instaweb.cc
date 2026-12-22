@@ -1561,6 +1561,9 @@ int pagespeed_post_config(apr_pool_t* pool, apr_pool_t* plog, apr_pool_t* ptemp,
     factory->caches()->set_cache_file_owner(unixd_config.user_id,
                                             unixd_config.group_id);
   }
+  // This is the parent of all children, so it cleans up once per start or
+  // graceful restart.
+  factory->caches()->set_remove_old_cache_files(true);
 
   factory->RootInit();
 

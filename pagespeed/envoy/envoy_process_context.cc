@@ -261,6 +261,7 @@ EnvoyProcessContext::EnvoyProcessContext(const EnvoyCacheConfig& cache_config)
 
   EnvoyRewriteDriverFactory::InitStats(global_statistics);
 
+  driver_factory()->caches()->set_remove_old_cache_files(true);
   driver_factory()->RootInit();
   driver_factory()->ChildInit();
 
