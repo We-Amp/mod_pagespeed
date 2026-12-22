@@ -35,6 +35,7 @@
 #include "pagespeed/kernel/cache/cyclone_cache.h"
 #include "pagespeed/kernel/sharedmem/shared_mem_cache.h"
 #include "pagespeed/system/redis_cache.h"
+#include "pagespeed/system/system_cache_path.h"
 #include "pagespeed/system/system_rewrite_options.h"
 
 // Memcached requires libmemcached which is not available on Windows.
@@ -65,7 +66,6 @@ class RewriteDriverFactory;
 class ServerContext;
 class SplitStatistics;
 class Statistics;
-class SystemCachePath;
 
 // Helps manage setup of cache backends provided by the PSOL library
 // (LRU, File, Memcached, and shared memory metadata), as well as named lock
@@ -136,8 +136,22 @@ class SystemCaches {
   }
 
   // Note: RegisterConfig must be called for all relevant configurations
-  // before calling RootInit()
-  void RegisterConfig(SystemRewriteOptions* config);
+  // before calling RootInit().  It only records the configuration, which has
+  // to stay alive until RootInit() returns; RootInit() creates the caches.
+  // Call it in an order that does not change between restarts: settings of a
+  // shared cache path other than its size come from the first configuration.
+  // `server_name` names the configuration's server in log messages; leave it
+  // empty when there is no name an administrator would recognize.
+  void RegisterConfig(SystemRewriteOptions* config,
+                      StringPiece server_name = StringPiece());
+
+  // Creates and initializes the caches of all registered configurations.
+  // Configurations that use the same directory get one FileCacheSizeKb and one
+  // FileCacheSmallTierPercent, whatever the order of registration: for each of
+  // the two, the largest value among the configurations that set it, or the
+  // default if none does.  A value inherited from the top level of the
+  // configuration counts as set.  Configurations that set a smaller value than
+  // the one used are reported in a warning.
   void RootInit();
   void ChildInit();
 
@@ -194,20 +208,35 @@ class SystemCaches {
   // set_thread_limit() before calling any other methods.
   void set_thread_limit(int thread_limit) { thread_limit_ = thread_limit; }
 
-  // Finds a Cache for the file_cache_path in the config.  If none exists,
-  // creates one, using all the other parameters in the SystemRewriteOptions.
-  // If multiple calls are made to get a file-cache with the same path, but
-  // with different cleaning parameters, the parameters are merged based
-  // on these rules:
-  //   1. An explicitly configured option is selected over a default without
-  //      warning.
-  //   2. When there are two explicit settings, the higher size is picked,
-  //      but the lower time-interval is picked.  A warning is issued to
-  //      the server log, as this situation should be resolved by the server
-  //      administrator.
+  // Finds the cache for the file_cache_path in the config.  RootInit() has
+  // created it for every registered configuration.  If none exists, creates
+  // one from the SystemRewriteOptions; its size is the one RootInit() chose
+  // for the directory, or the config's own if the directory is new.  Creating
+  // a cache after RootInit() logs a warning, because its size could not be
+  // taken into account there.
   SystemCachePath* GetCache(SystemRewriteOptions* config);
 
  private:
+  // A configuration passed to RegisterConfig(), waiting for RootInit().
+  struct RegisteredConfig {
+    SystemRewriteOptions* config;
+    GoogleString server_name;
+  };
+
+  // The first part of RootInit(): settles the size of every file cache, then
+  // creates the caches of the registered configurations.
+  void CreateRegisteredCaches();
+
+  // Warns about the registered configurations that set a smaller file cache
+  // size than they get: one line for each with a server name, and one line per
+  // directory for all the others.
+  void WarnAboutRaisedFileCacheSizes();
+
+  // Identifies the directory `path` names, so that two spellings of one
+  // directory compare equal.  The answer for a path never changes, even if the
+  // directory is created later.
+  const GoogleString& DirectoryKey(const GoogleString& path);
+
   using MetadataShmCache = SharedMemCache<64>;
   struct MetadataShmCacheInfo {
     MetadataShmCacheInfo()
@@ -291,17 +320,27 @@ class SystemCaches {
   bool is_root_process_;
   bool was_shut_down_;
 
-  // File-Caches are expensive.  Just allocate one per distinct file-cache path.
-  // At the moment there is no consistency checking for other parameters.  Note
-  // that the LRUCache is instantiated inside the SystemCachePath, so we get a
-  // new LRUCache for each distinct file-cache path.  Also note that only the
-  // file-cache path is used as the key in this map.  Other parameters changed,
-  // such as lru cache size or file cache clean interval, are taken from the
-  // first file-cache found configured to one address.
+  // File-Caches are expensive.  Just allocate one per distinct file-cache path
+  // (SystemCachePath::CachePath(), which includes the purge settings).  The
+  // LRUCache is instantiated inside the SystemCachePath, so we get a new
+  // LRUCache for each entry.  The size of the file cache is settled per
+  // directory (file_cache_sizes_).  There is no consistency checking for other
+  // parameters, such as the lru cache size: they are taken from the first
+  // configuration with the same key.
   //
   // TODO(jmarantz): Consider instantiating one LRUCache per process.
   using PathCacheMap = std::map<GoogleString, SystemCachePath*>;
   PathCacheMap path_cache_map_;
+
+  // Emptied by RootInit().
+  std::vector<RegisteredConfig> registered_configs_;
+
+  // The size RootInit() chose for each file cache directory.  Keyed by the
+  // directory and not by the key of path_cache_map_, because several of those
+  // keys can share one directory.
+  std::map<GoogleString, SystemCachePath::FileCacheSize> file_cache_sizes_;
+  std::map<GoogleString, GoogleString> directory_keys_;  // By path.
+  bool caches_created_;
 
   // The QueuedWorkerPool for async cache-gets is shared among all memcached
   // connections. We have similar pool for Redis.

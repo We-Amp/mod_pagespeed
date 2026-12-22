@@ -40,6 +40,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <new>
 #include <vector>
 
 #include "net/instaweb/rewriter/public/process_context.h"
@@ -523,6 +524,12 @@ class WebBotAuthNoticeFactory : public ThreadCountTestFactory {
     InitializeDefaultOptions();
   }
 
+  using SystemRewriteDriverFactory::ServerContextsInCreationOrder;
+  void AddServerContext(SystemServerContext* server_context) {
+    uninitialized_server_contexts_.insert(server_context);
+  }
+  void ClearServerContexts() { uninitialized_server_contexts_.clear(); }
+
   void set_supports_web_bot_auth(bool x) { supports_web_bot_auth_ = x; }
   bool SupportsWebBotAuth() const override { return supports_web_bot_auth_; }
 
@@ -632,6 +639,28 @@ TEST_F(SystemWebBotAuthNoticeTest, NoNoticeWhereTheOptionsAreSupported) {
   Set(0, "WebBotAuth", "on");
   PostConfig();
   EXPECT_EQ(0, factory_->Warnings());
+}
+
+// The factory registers its servers with the caches in the order they were
+// created, not in the order of their addresses.
+TEST_F(SystemWebBotAuthNoticeTest, ServerContextsAreInCreationOrder) {
+  struct Storage {
+    alignas(SystemServerContext) unsigned char slots[2][sizeof(
+        SystemServerContext)];
+  };
+  auto storage = std::make_unique<Storage>();
+  // The one created first has the higher address.
+  SystemServerContext* first = new (storage->slots[1])
+      SystemServerContext(factory_.get(), "first.example.com", 80);
+  SystemServerContext* second = new (storage->slots[0])
+      SystemServerContext(factory_.get(), "second.example.com", 80);
+  factory_->AddServerContext(first);
+  factory_->AddServerContext(second);
+  EXPECT_EQ((std::vector<SystemServerContext*>{first, second}),
+            factory_->ServerContextsInCreationOrder());
+  factory_->ClearServerContexts();
+  second->~SystemServerContext();
+  first->~SystemServerContext();
 }
 
 }  // namespace

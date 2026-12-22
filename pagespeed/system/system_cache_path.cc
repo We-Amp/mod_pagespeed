@@ -48,12 +48,50 @@ namespace net_instaweb {
 const char SystemCachePath::kFileCache[] = "file_cache";
 const char SystemCachePath::kFileCacheSmall[] = "file_cache_small";
 
+// static
+SystemCachePath::FileCacheSize SystemCachePath::FileCacheSize::FromConfig(
+    const SystemRewriteOptions& config) {
+  FileCacheSize result;
+  result.size_kb = config.file_cache_clean_size_kb();
+  result.size_kb_was_set = config.has_file_cache_clean_size_kb();
+  // There is no framework-level bounds validation on the directive, so clamp
+  // here.
+  result.small_tier_percent =
+      std::min(50, std::max(0, config.file_cache_small_tier_percent()));
+  result.small_tier_percent_was_set =
+      config.has_file_cache_small_tier_percent();
+  return result;
+}
+
+namespace {
+
+// See SystemCachePath::FileCacheSize::Merge.
+template <class T>
+void MergeSetting(T other, bool other_was_set, T* value, bool* was_set) {
+  if (other_was_set && !*was_set) {
+    *value = other;
+    *was_set = true;
+  } else if (other_was_set == *was_set) {
+    *value = std::max(*value, other);
+  }
+}
+
+}  // namespace
+
+void SystemCachePath::FileCacheSize::Merge(const FileCacheSize& other) {
+  MergeSetting(other.size_kb, other.size_kb_was_set, &size_kb,
+               &size_kb_was_set);
+  MergeSetting(other.small_tier_percent, other.small_tier_percent_was_set,
+               &small_tier_percent, &small_tier_percent_was_set);
+}
+
 // The SystemCachePath encapsulates a cache-sharing model where a user specifies
 // a file-cache path per virtual-host.  With each file-cache object we keep
 // a locking mechanism and an optional per-process LRUCache.
 SystemCachePath::SystemCachePath(
     const StringPiece& path, const SystemRewriteOptions* config,
-    RewriteDriverFactory* factory, AbstractSharedMem* shm_runtime,
+    const FileCacheSize& file_cache_size, RewriteDriverFactory* factory,
+    AbstractSharedMem* shm_runtime,
     const std::optional<CycloneCache::Config::Owner>& volume_owner)
     : path_(path.data(), path.size()),
       factory_(factory),
@@ -125,7 +163,7 @@ SystemCachePath::SystemCachePath(
   // cleaning workers.
   CycloneCache::Config cyclone_config;
   cyclone_config.cache_path = StrCat(config->file_cache_path(), "/cyclone.dat");
-  cyclone_config.cache_size_bytes = config->file_cache_clean_size_kb() * 1024;
+  cyclone_config.cache_size_bytes = file_cache_size.size_kb * 1024;
   // Cyclone's internal RAM cache tier size.  Decoupled from the PSOL LRU
   // cache via CycloneRamCacheKb; the default (0) disables the tier -- reads
   // come straight from the memory-mapped volume, so a per-process RAM copy
@@ -139,10 +177,8 @@ SystemCachePath::SystemCachePath(
   cyclone_config.enable_checksum = true;
   cyclone_config.num_segments = 0;  // Use default
   // Carve out a separate small-object volume for metadata/property entries
-  // so payload churn in the main volume cannot evict them.  There is no
-  // framework-level bounds validation on the directive, so clamp here.
-  int small_tier_percent =
-      std::min(50, std::max(0, config->file_cache_small_tier_percent()));
+  // so payload churn in the main volume cannot evict them.
+  const int small_tier_percent = file_cache_size.small_tier_percent;
   cyclone_config.small_tier_percent = small_tier_percent;
   // A server started as root creates the volume files here for workers that
   // run as another user.  (They are not on the factory's created-paths list:
@@ -163,13 +199,13 @@ SystemCachePath::SystemCachePath(
 
     if (small_tier_percent > 0) {
       if (!cyclone_cache->small_tier_active() &&
-          config->has_file_cache_small_tier_percent()) {
+          file_cache_size.small_tier_percent_was_set) {
         // The carve-out could not give both volumes their sizing floor, so
         // Cyclone silently disabled the tier; small-tier operations fall back
         // to default routing.  Warn only when the directive was set
         // explicitly: stated intent that cannot be honored deserves a
-        // warning, while the unset default staying below the floor (e.g. the
-        // 100 MB default cache size) is normal and logs nothing.
+        // warning, while an unset percentage with a FileCacheSizeKb below the
+        // floor is normal and logs nothing.
         factory->message_handler()->Message(
             kWarning,
             "FileCacheSmallTierPercent=%d is set, but the file cache "

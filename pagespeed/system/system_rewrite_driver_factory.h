@@ -339,6 +339,10 @@ class SystemRewriteDriverFactory : public RewriteDriverFactory {
   using SystemServerContextSet = std::set<SystemServerContext*>;
   SystemServerContextSet uninitialized_server_contexts_;
 
+  // uninitialized_server_contexts_ in the order of the configuration.  The set
+  // itself is ordered by address, which changes between restarts.
+  std::vector<SystemServerContext*> ServerContextsInCreationOrder() const;
+
   // Allocates a fetcher for the given config.  Implementations must override
   // this method to supply an appropriate fetcher.  For example, the Apache
   // module returns a Curl fetcher, while the Envoy filter returns an

@@ -19,13 +19,14 @@
 
 #include "pagespeed/system/system_rewrite_driver_factory.h"
 
-#include <algorithm>  // for min, max
+#include <algorithm>  // for min, max, sort
 #include <cstdio>
 #include <cstdlib>
 #include <map>
 #include <memory>
 #include <set>
 #include <utility>  // for pair
+#include <vector>
 
 #include "base/logging.h"
 #include "net/instaweb/http/public/http_dump_url_async_writer.h"
@@ -308,13 +309,32 @@ void SystemRewriteDriverFactory::ParentOrChildInit() {
   SharedCircularBufferInit(is_root_process_);
 }
 
+std::vector<SystemServerContext*>
+SystemRewriteDriverFactory::ServerContextsInCreationOrder() const {
+  std::vector<SystemServerContext*> server_contexts(
+      uninitialized_server_contexts_.begin(),
+      uninitialized_server_contexts_.end());
+  std::sort(server_contexts.begin(), server_contexts.end(),
+            [](const SystemServerContext* a, const SystemServerContext* b) {
+              return a->creation_index() < b->creation_index();
+            });
+  return server_contexts;
+}
+
 void SystemRewriteDriverFactory::RootInit() {
   ParentOrChildInit();
 
   // Let SystemCaches know about the various paths we have in configuration
   // first, as well as external cache instances.
-  for (auto server_context : uninitialized_server_contexts_) {
-    caches_->RegisterConfig(server_context->global_system_rewrite_options());
+  for (SystemServerContext* server_context : ServerContextsInCreationOrder()) {
+    // A server without a host name has an empty name or only a port here.
+    StringPiece name;
+    if (server_context->NamesHosts() &&
+        !strings::StartsWith(server_context->display_host(), ":")) {
+      name = server_context->display_host();
+    }
+    caches_->RegisterConfig(server_context->global_system_rewrite_options(),
+                            name);
   }
 
   caches_->RootInit();
