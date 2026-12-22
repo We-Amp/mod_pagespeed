@@ -1,15 +1,14 @@
 # pagespeed/system/
 
-System-level abstractions shared by Apache and Nginx (and by Envoy).
-NOT used by the IIS module, which has its own platform layer in `pagespeed/iis/`.
-Provides cache management, admin UI, URL fetching, and the base factory that
-Apache and Nginx factories inherit from.
+System-level abstractions shared by the Apache, Nginx, Envoy and IIS ports.
+Provides cache management, admin UI, URL fetching, and the base factory and
+server context that each port's own classes inherit from.
 
 ## Key Components
 
 ### SystemRewriteDriverFactory (`system_rewrite_driver_factory.cc`)
 
-Base class for `ApacheRewriteDriverFactory` and `NginxRewriteDriverFactory`.
+Base class for the Apache, Nginx (`NgxRewriteDriverFactory`), Envoy and IIS factories.
 Manages shared-memory statistics, worker thread pools, fetcher allocation,
 and `RootInit`/`ChildInit` lifecycle (Apache pre-fork model).
 
@@ -76,19 +75,23 @@ at the end of the response, not on an early flush, so an origin that flushes
 its headers early to start browser preloads loses that head start. Once the
 body is known (HTML or not) flushes pass as usual.
 
-### The daemon serves no HTML on the 1.1 ports (`daemon_serve_arm.h`, `daemon_record_arm.h`)
+### The in-place daemon arms decline HTML (`daemon_serve_arm.h`, `daemon_record_arm.h`)
 
-On Apache, nginx and IIS the daemon serve arm declines every HTML entry:
+On Apache, nginx and IIS the in-place serve arm declines every HTML entry:
 `Serve` returns `kFallThrough` with reason `html-classic-chain` (serve class
 original-declined; the port counts it in `ipro_daemon_fallthrough` like any
 fall-through), and the module's own filter chain, which carries the rule
-pack, rewrites the origin response. The recorder refuses HTML with the same
-reason, so nothing is stored or sent to the worker for it. There is no option
-or predicate: declining HTML is the rule. CSS, JS and images are recorded and
-served by the daemon as before. In steady state nothing records HTML, so the
+pack, rewrites the origin response. The in-place recorder refuses HTML with the same
+reason, so nothing is stored or sent to the worker for it. No option
+changes this for the in-place arms. CSS, JS and images are recorded and
+served by the daemon as before. In steady state this recorder stores no HTML, so the
 serve-class breakdown shows HTML requests as cold (no entry), not declined;
 declined (`html-classic-chain`) appears only for a stale HTML entry, which
 is ignored, never served.
+
+HTML has its own, separate path: the HTML cache (`DaemonHtmlCache`, off by
+default; `daemon_html_engine.h`), which can store and serve HTML pages and
+Markdown copies. See `docs/html-cache-serve-variants.md`.
 
 ### Cache Path Management (`system_cache_path.cc`)
 

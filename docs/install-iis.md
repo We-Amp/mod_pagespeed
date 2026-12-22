@@ -29,7 +29,34 @@ on, see [Running PageSpeed for IIS with the optimizer](daemon-adapter-iis.md).
 
 ## Configuration
 
-PageSpeed directives live in `pagespeed.config`, not in `web.config`. The machine-wide `C:\ProgramData\We-Amp\PageSpeed\pagespeed.config` applies to every site; a `pagespeed.config` in a site's root, when present, is used for that site instead. Directives use the `pagespeed <Option> <args>` form, and the file is re-read when it changes. `web.config` is only used for IIS plumbing: module registration and request filtering.
+PageSpeed directives live in `pagespeed.config`, not in `web.config`. There are two levels:
+
+- **Machine-wide:** `C:\ProgramData\We-Amp\PageSpeed\pagespeed.config` holds
+  the defaults for every site that has its own file.
+- **Per site:** a `pagespeed.config` in the site's root directory makes
+  PageSpeed run on that site. Its directives are applied on top of the
+  machine-wide ones and normally win where both set the same option.
+
+**A site without its own `pagespeed.config` is not optimized**, even when the
+machine-wide file exists. A new installation creates the machine-wide file and
+one in the default web root (normally `C:\inetpub\wwwroot`, the folder of the
+Default Web Site). For any other site, add a `pagespeed.config` to its root
+directory. One line is enough to use the machine-wide settings:
+
+```
+pagespeed on
+```
+
+An IIS application with its own physical directory below a site needs its own
+file too.
+
+**Coming from IISpeed:** a site that has an `iiswebspeed.config` in its root is
+optimized with that file. Do not add a `pagespeed.config` beside it unless you
+move the settings over: the new file replaces the old one. On a server that was
+configured for IISpeed, the installer leaves out the files that would hide the
+IISpeed settings.
+
+Directives use the `pagespeed <Option> <args>` form, and the file is re-read when it changes. `web.config` is only used for IIS plumbing: module registration and request filtering.
 
 **Important:** If the module is registered globally (via `New-WebGlobalModule`),
 do NOT add it again in the site's `web.config` -- this causes 500.19 errors.
@@ -47,9 +74,9 @@ Minimal site `web.config`:
 </configuration>
 ```
 
-PageSpeed for IIS is configured automatically on module load. The module
-applies default optimizations (image compression, CSS/JS minification,
-cache extension) to all responses. The admin UI is available at
+PageSpeed for IIS is configured automatically on module load. On sites
+that have their own `pagespeed.config`, the module applies default
+optimizations (image compression, CSS/JS minification, cache extension). The admin UI is available at
 `/pagespeed_admin` for monitoring and diagnostics.
 
 Filters are enabled and disabled in `pagespeed.config` (for example `pagespeed EnableFilters collapse_whitespace`). See [iis-limitations.md](iis-limitations.md#architecture) for how the configuration file is resolved, and [Running PageSpeed for IIS with the optimizer](daemon-adapter-iis.md) for the optimizer directives.
@@ -149,8 +176,8 @@ optimized in place, give the profile `location="Any"` or
 
 `NumRewriteThreads` and `NumExpensiveRewriteThreads` set the sizes of the two
 pools that do optimization work (short bookkeeping tasks, and the more
-expensive rewrites). Set them in the machine-wide `pagespeed.config`, which
-applies to every site, or in a site's own `pagespeed.config`, which wins for
+expensive rewrites). Set them in the machine-wide `pagespeed.config`, for
+every site that has its own file, or in a site's own `pagespeed.config`, which wins for
 that site. The counts apply per site, in each worker process: an application
 pool that hosts several sites runs about that many threads for each of them.
 

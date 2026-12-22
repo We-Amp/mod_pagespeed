@@ -21,6 +21,7 @@ document ends.
 |------|---------|
 | `pack.{h,cc}` | Pack model, every limit (`k*` constants), value checks, the `pack` object incl. the reserved `license` |
 | `pack_loader.{h,cc}` | `LoadPack()` / `LoadPackFile()`: strict jsoncpp parse, validation, error text `<source>: <json path>: <reason>` |
+| `pack_overlap.{h,cc}` | `KindMode()`, `FindOverlaps()`, `OverlapMessage()`: kinds that two packs of a host carry in different modes (the first pack wins) |
 | `json_util.{h,cc}` | Helpers over `Json::Value` for the loader and the kinds; `CheckUtf8()` |
 | `rule_kind.h` | `RuleKind`, the per-kind handler interface: `ParseValue` (load), `Observe`, `Plan`, `OnLateElement`, `BuildInsert` (page time) |
 | `kind_table.inc` | The ONE list of kinds, in application order (`RULE_KIND(name, class, header)`) |
