@@ -1607,14 +1607,15 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
   if (now_ms < open_lock_retry_ms_) {
     // Inside the open lock's quiet window: another process of this server
     // is between its scan and its own stray-file cleanup, and this
-    // process's open waits it out rather than racing it.  Silent and
+    // process's open waits it out rather than racing it.  Or the last open
+    // found the volume busy, which has a longer window.  Silent and
     // uncounted on purpose -- contention between a server's own children
     // is not a condition, so it must spend no attempt of the schedule and
     // print no line (contrast the backoff above, which is a condition).
     return nullptr;
   }
-  // THE OPEN LOCK: one try, no waiting, on request threads (and on nginx's
-  // event loop), so a held lock answers nullptr at once and is tried again
+  // THE OPEN LOCK: one try, no waiting, on request threads and on nginx's
+  // record pool thread, so a held lock answers nullptr at once and is tried again
   // after kVolumeOpenLockBusyRetryMs.  Only the worker-start open
   // (RecordCacheAtWorkerStart) passes a wait budget; it runs off the event
   // loop, before the worker serves.  Held, it spans the scan below, the open
@@ -1784,6 +1785,24 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
     // lives in a buffer it clears on the next open, so it has to be
     // copied out before this module does anything else.
     const GoogleString reason = DescribeDaemonError(abi_.get(), open_error);
+    if (open_error == kPsErrBusy) {
+      // Another process is working on the volume, so waiting helps, however
+      // long it takes: no attempt of the schedule is spent, and one line per
+      // process says it.  Counted from now, after the wait inside the open.
+      --record_cache_attempts_;
+      open_lock_retry_ms_ = monotonic_clock_() + kRecordCacheMaxBackoffMs;
+      if (handler_ != nullptr) {
+        const GoogleString message = StrCat(
+            "in-place optimization waits for the optimizer worker's cache "
+            "volume at ",
+            volume_path_, ": ", reason, ". This process tries again every ",
+            Integer64ToString(kRecordCacheMaxBackoffMs / 1000), " seconds.");
+        if (ShouldAnnounce(message)) {
+          handler_->Message(kWarning, "%s", message.c_str());
+        }
+      }
+      return nullptr;
+    }
     const bool giving_up = record_cache_attempts_ >= kRecordCacheMaxAttempts;
     if (giving_up) {
       record_cache_gave_up_ = true;

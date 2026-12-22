@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <climits>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
@@ -2124,6 +2125,32 @@ TEST_F(SystemCachesOldFilesTest, AFileThatIsOpenIsKept) {
   EXPECT_EQ(0, CountInLog(kRemoved));
   other.ShutDown();
 }
+
+#ifndef _WIN32
+// The cache that did not start could be the one a file belongs to.
+TEST_F(SystemCachesOldFilesTest, UnusedFilesAreKeptWhenACacheDidNotStart) {
+  const std::filesystem::path old = MakeVolume(kSmallKb);
+  ASSERT_FALSE(old.empty());
+  std::filesystem::copy_file(old, InFormat9(old));
+  MakeOld(old);
+  // The same directory by a name that leaves no room for a file name in it.
+  GoogleString long_path = kCachePath;
+  while (long_path.size() + 2 < PATH_MAX) {
+    StrAppend(&long_path, "/.");
+  }
+  ASSERT_TRUE(std::filesystem::is_directory(long_path));
+  auto fails = MakeConfig(long_path, kLargeKb, 0);
+  fails->set_use_shared_mem_locking(false);
+  system_caches_->RegisterConfig(fails.get());
+  system_caches_->set_remove_old_cache_files(true);
+  Start();
+  ASSERT_TRUE(system_caches_->GetCache(fails.get())->cyclone_cache() ==
+              nullptr);
+  EXPECT_TRUE(std::filesystem::exists(old));
+  // Files of another format are nobody's current file.
+  EXPECT_FALSE(std::filesystem::exists(InFormat9(old)));
+}
+#endif
 
 // The number of bytes has to fit in 63 bits.
 TEST_F(SystemCachesSharedPathTest, OutOfRangeSizeIsReported) {

@@ -25,8 +25,11 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <new>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -291,6 +294,61 @@ TEST_F(CycloneCacheTest, RemoveOldFiles) {
   EXPECT_EQ(0, remove(CycloneCache::UnusedFiles::kRemoveAll));
   EXPECT_EQ(0, CycloneCache::RemoveOldFiles(
                    {}, CycloneCache::UnusedFiles::kRemoveAll, &handler));
+}
+
+// Which files in the directory are never touched, and the file name from
+// before the format was part of it.
+TEST_F(CycloneCacheTest, RemoveOldFilesChecksNameAndOwner) {
+  if (!IsHealthyTest()) {
+    GTEST_SKIP() << "CycloneCache not available";
+  }
+  // A volume that no cache uses, to copy from.
+  CycloneCache::Config config = cache_->config();
+  config.cache_path = StrCat(cache_path_, "_other");
+  CycloneCache(config, stats_.get(), handler_.get()).ShutDown();
+  const std::filesystem::path directory =
+      std::filesystem::path(cache_path_).parent_path();
+  const std::string prefix =
+      std::filesystem::path(config.cache_path).filename().string() + "-";
+  std::filesystem::path volume;
+  for (const auto& entry : std::filesystem::directory_iterator(directory)) {
+    if (entry.path().filename().string().starts_with(prefix)) {
+      volume = entry.path();
+    }
+  }
+  ASSERT_FALSE(volume.empty());
+
+  const std::filesystem::path legacy = cache_path_;
+  const std::filesystem::path flush = directory / "cache.flush";
+  const std::filesystem::path not_a_volume =
+      StrCat(cache_path_, "-9-0123456789abcdef");
+  const std::filesystem::path foreign =
+      StrCat(cache_path_, "-9-00000000000000aa");
+  std::filesystem::copy_file(volume, legacy);
+  std::ofstream(flush).close();
+  std::ofstream(not_a_volume) << "something else";
+  bool have_foreign = false;
+#ifndef _WIN32
+  // Only root can give a file away.
+  if (geteuid() == 0) {
+    std::filesystem::copy_file(volume, foreign);
+    have_foreign = chown(foreign.c_str(), 1, 1) == 0;
+    EXPECT_TRUE(have_foreign);
+  }
+#endif
+
+  MockMessageHandler handler(new NullMutex);
+  EXPECT_EQ(1, CycloneCache::RemoveOldFiles(
+                   {cache_.get()}, CycloneCache::UnusedFiles::kRemoveAll,
+                   &handler));
+  EXPECT_FALSE(std::filesystem::exists(legacy));
+  EXPECT_TRUE(std::filesystem::exists(flush));
+  EXPECT_TRUE(std::filesystem::exists(not_a_volume));
+  EXPECT_TRUE(std::filesystem::exists(volume));
+  EXPECT_EQ(have_foreign, std::filesystem::exists(foreign));
+  for (const auto& file : {flush, not_a_volume, volume, foreign}) {
+    std::filesystem::remove(file);
+  }
 }
 
 // Basic test: verify the cache is healthy after initialization

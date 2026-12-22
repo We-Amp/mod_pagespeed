@@ -212,8 +212,8 @@ class DaemonAdapter {
   // retryable "not running yet" verdict, which ServingHealth() looks for
   // again after kUnavailableRetryIntervalMs.
   static constexpr int64_t kVolumeOpenLockStartupWaitMs = 5000;
-  // SERVING DOES NOT WAIT: RecordCache() runs on request threads (and on
-  // nginx's event loop), and the contended case is common and benign -- a
+  // SERVING DOES NOT WAIT: the open runs on request threads (Apache and IIS)
+  // or on nginx's record pool thread, never on nginx's event loop, and the contended case is common and benign -- a
   // server's children all starting at once.  A busy try counts no attempt
   // of the schedule above, logs nothing, and is tried again after this
   // quiet delay, so a fleet of workers converges on the optimizer's volume
@@ -222,8 +222,9 @@ class DaemonAdapter {
 
   // How long one open may wait for other processes that are opening the
   // volume at that moment, the daemon included.  Past it the open answers
-  // "busy": a serving process tries again on the schedule above, and the
-  // start-up check leaves it to ServingHealth().
+  // "busy": the start-up check leaves it to ServingHealth(), and a serving
+  // process tries again every kRecordCacheMaxBackoffMs, without counting an
+  // attempt, because a busy volume is one that somebody is working on.
   static constexpr uint32_t kVolumeOpenServingWaitMs = 250;
   static constexpr uint32_t kVolumeOpenStartupWaitMs = 5000;
 

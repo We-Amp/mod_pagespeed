@@ -265,8 +265,8 @@ until it restarts.
 
 The module waits only briefly for a volume that another process is opening or
 creating: at most 5 seconds when a server process starts and 250 milliseconds
-on a request. After that it leaves the response alone and tries again after a
-pause.
+on a request. After that it leaves the response alone and tries again, about
+once a minute, for as long as the volume is busy.
 
 The module never enables a per-process memory tier over the worker's volume,
 regardless of the worker's own defaults. Such a tier is keyed without any

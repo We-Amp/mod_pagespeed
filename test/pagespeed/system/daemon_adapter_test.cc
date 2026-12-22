@@ -2726,11 +2726,25 @@ TEST_F(DaemonAdapterTest, ABusyVolumeIsTriedAgain) {
 
   ASSERT_TRUE(last_abi_ != nullptr);
   EXPECT_EQ(1, last_abi_->opens);
+  // More often than another error would be tried.
+  const int rounds = DaemonAdapter::kRecordCacheMaxAttempts + 3;
+  for (int i = 1; i <= rounds; ++i) {
+    SCOPED_TRACE(i);
+    EXPECT_TRUE(adapter->RecordCacheForRequest() == nullptr);
+    EXPECT_EQ(1 + i, last_abi_->opens);
+    // Not again before the pause is over.
+    now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs - 1;
+    EXPECT_TRUE(adapter->RecordCacheForRequest() == nullptr);
+    EXPECT_EQ(1 + i, last_abi_->opens);
+    ++now_ms_;
+  }
+  EXPECT_EQ(1, CountSubstring(Messages(), "tries again every 60 seconds"));
+  EXPECT_EQ(0, CountSubstring(Messages(), "(attempt "));
+
+  // Another error starts the ordinary schedule at its first attempt.
+  last_abi_->open_error = kPsErrNoSpace;
   EXPECT_TRUE(adapter->RecordCacheForRequest() == nullptr);
-  EXPECT_EQ(2, last_abi_->opens);
-  // Not again before the pause is over.
-  EXPECT_TRUE(adapter->RecordCacheForRequest() == nullptr);
-  EXPECT_EQ(2, last_abi_->opens);
+  EXPECT_EQ(1, CountSubstring(Messages(), "(attempt 1 of 12)")) << Messages();
   last_abi_->open_error = kPsOk;
   now_ms_ += DaemonAdapter::kRecordCacheFirstBackoffMs;
   EXPECT_TRUE(adapter->RecordCacheForRequest() != nullptr);
