@@ -35,12 +35,13 @@ PageSpeed directives live in `pagespeed.config`, not in `web.config`. There are 
   the defaults for every site that has its own file.
 - **Per site:** a `pagespeed.config` in the site's root directory makes
   PageSpeed run on that site. Its directives are applied on top of the
-  machine-wide ones and win where both set the same option.
+  machine-wide ones and normally win where both set the same option.
 
 **A site without its own `pagespeed.config` is not optimized**, even when the
 machine-wide file exists. A new installation creates the machine-wide file and
-one for the Default Web Site. For any other site, add a `pagespeed.config` to
-its root directory. One line is enough to use the machine-wide settings:
+one in the default web root (normally `C:\inetpub\wwwroot`, the folder of the
+Default Web Site). For any other site, add a `pagespeed.config` to its root
+directory. One line is enough to use the machine-wide settings:
 
 ```
 pagespeed on
@@ -48,6 +49,12 @@ pagespeed on
 
 An IIS application with its own physical directory below a site needs its own
 file too.
+
+**Coming from IISpeed:** a site that has an `iiswebspeed.config` in its root is
+optimized with that file. Do not add a `pagespeed.config` beside it unless you
+move the settings over: the new file replaces the old one. On a server that was
+configured for IISpeed, the installer leaves out the files that would hide the
+IISpeed settings.
 
 Directives use the `pagespeed <Option> <args>` form, and the file is re-read when it changes. `web.config` is only used for IIS plumbing: module registration and request filtering.
 
