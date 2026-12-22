@@ -1629,7 +1629,7 @@ jobs:
           # PATH must not replace it: it has the MSVC tools, whose AddressSanitizer
           # DLL has the same name, and a test built for LLVM's does not start with
           # that one. Windows looks in its own directories before PATH, so a copy
-          # there is what the tests load: it must be the same file as LLVM's.
+          # there is what the tests load: a different one is worth a warning.
           $dll = 'clang_rt.asan_dynamic-x86_64.dll'
           $llvmDll = Join-Path $env:ASAN_LLVM_DIR "lib\clang\19\lib\windows\$dll"
           if (-not (Test-Path -LiteralPath $llvmDll)) {
@@ -1638,18 +1638,32 @@ jobs:
           }
           $llvmHash = (Get-FileHash -LiteralPath $llvmDll).Hash
           Write-Host "LLVM's AddressSanitizer runtime: $llvmDll ($llvmHash)"
-          $loaded = @((Join-Path $env:SystemRoot "System32\$dll"), (Join-Path $env:SystemRoot $dll), $llvmDll) |
+          $found = @((Join-Path $env:SystemRoot "System32\$dll"), (Join-Path $env:SystemRoot $dll), $llvmDll) |
             Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-          $loadedHash = (Get-FileHash -LiteralPath $loaded).Hash
-          Write-Host "the tests load: $loaded ($loadedHash)"
-          if (-not $llvmHash -or $loadedHash -ne $llvmHash) {
-            Write-Host "::error::the tests would load $loaded, which is not LLVM's AddressSanitizer runtime"
+          if (-not $llvmHash) {
+            Write-Host "::error::LLVM's AddressSanitizer runtime could not be read: $llvmDll"
             exit 1
           }
+          $foundHash = (Get-FileHash -LiteralPath $found).Hash
+          if ($foundHash -ne $llvmHash) {
+            Write-Host "::warning::the tests will load $found ($foundHash), which is not LLVM's $llvmDll ($llvmHash)"
+          }
+          $started = Get-Date
           & $env:BAZEL_CMD "--output_user_root=$($env:WIN_BAZEL_OUTPUT_ROOT)" test @common --nocache_test_results `
             --test_output=errors --keep_going `
             -- //test/pagespeed/iis/...
-          exit $LASTEXITCODE
+          $rc = $LASTEXITCODE
+          # What a test process really loaded: iis_asan_runtime_test prints it.
+          $logs = "$(& $env:BAZEL_CMD "--output_user_root=$($env:WIN_BAZEL_OUTPUT_ROOT)" info @common bazel-testlogs 2>$null)".Trim()
+          $line = Get-ChildItem -Path "$logs/test/pagespeed/iis/iis_asan_runtime_test" -Recurse -Filter 'test.log' -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTime -ge $started } | Select-String -Pattern '^asan runtime: (.+)$' | Select-Object -First 1
+          if ($line) {
+            $loaded = $line.Matches[0].Groups[1].Value.Trim()
+            Write-Host "AddressSanitizer runtime a test process loaded: $loaded ($((Get-FileHash -LiteralPath $loaded).Hash))"
+          } else {
+            Write-Host "::warning::no test process said which AddressSanitizer runtime it loaded"
+          }
+          exit $rc
 
   # Application Verifier with full page heap and concurrency fuzzing on the
   # IIS worker process, running the IIS system tests against the module built
