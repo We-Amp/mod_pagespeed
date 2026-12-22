@@ -80,7 +80,11 @@ class DaemonHtmlTickRunner {
   // stopping from a signal handler that interrupted a request inside
   // Post), or when called from the tick thread itself: then neither this
   // object nor anything a tick reaches may be destroyed; the caller leaves
-  // them to the process exit.  Never waits longer than `timeout_ms`.
+  // them to the process exit.  Never waits longer than `timeout_ms`.  A runner
+  // whose stop timed out still has a joinable thread, and its destructor would
+  // wait for it without limit: that is safe only because the owner is then
+  // never destroyed (Apache leaves it to the process exit, IIS leaves the
+  // factory undeleted).
   bool ShutDownFor(int64 timeout_ms);
   // As ShutDownFor, waiting as long as the running tick takes.
   void ShutDown();

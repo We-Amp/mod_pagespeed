@@ -100,6 +100,12 @@ class DaemonFilePurgeRefresher {
   // As CancelFor, waiting as long as the running work takes.
   void Cancel(const void* key);
 
+  // Drops every queued work, and waits up to `timeout_ms` in all, for the
+  // lock and for the running work of any key.  True when nothing is queued or
+  // running any more; false in the cases CancelFor names.  For a process
+  // about to end: takes no fence's lock, and later posts still run.
+  bool DrainFor(int64 timeout_ms);
+
   // Drops every queued work, refuses later posts, and waits for the running
   // work to finish and the thread to end (unless called from the thread).
   void ShutDown();

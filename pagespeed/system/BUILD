@@ -255,8 +255,20 @@ cc_library(
     visibility = ["//visibility:public"],
     deps = [
         ":daemon_health",
+        ":optimizer_volume_state",
         "//pagespeed/kernel/base:pagespeed_base",
     ],
+)
+
+# The statistics that say whether the server's processes can use the
+# optimizer's cache volume. Not part of :daemon_adapter, because the system
+# library registers them and must not depend on the binding.
+cc_library(
+    name = "optimizer_volume_state",
+    srcs = ["optimizer_volume_state.cc"],
+    hdrs = ["optimizer_volume_state.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//pagespeed/kernel/base:pagespeed_base"],
 )
 
 # =============================================================================

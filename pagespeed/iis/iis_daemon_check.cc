@@ -148,10 +148,9 @@ IisDaemonCheckRegistry::Result IisDaemonCheckRegistry::GetOrCreate(
 		    new DaemonAdapter(socket_path, volume_path, &pool_->handler));
 		adapter->set_library_path(library_path);
 		adapter->set_abi_loader(loader_);
-		// The check's error text is kept: on a split it names the volume
-		// file the check's own open created, and on IIS the event-log
-		// entry below is the one place an operator can read that name --
-		// the site's own log is not reachable once it has refused.
+		// The check's error text is kept: on IIS the event-log entry below
+		// is where an operator reads why the check failed, because the
+		// adapter's own line reaches the event log only with UseEventLog.
 		GoogleString check_error;
 		pool_->SetCapture(&check_error);
 		const DaemonStartupStatus status = adapter->StartupCheck();
@@ -168,27 +167,18 @@ IisDaemonCheckRegistry::Result IisDaemonCheckRegistry::GetOrCreate(
 		}
 
 		if (entry.split) {
-			// ONE event-log entry per distinct split message per process,
-			// however many sites and rebuilds see it.  The adapter's own
-			// latch already keeps the error-log line to one per distinct
-			// condition; this extends that to the event log.  The event
-			// log is initialised HERE, under this lock: the facility is
-			// idempotent, and this is the module's one writer.
+			// The check refused the site.  ONE event-log entry per distinct
+			// message per process, however many sites and rebuilds see it.
+			// What was wrong is the check's to say; this text does not
+			// guess at it.  The event log is initialised HERE, under this
+			// lock: the facility is idempotent, and this is the module's
+			// one writer.
 			GoogleString message = StrCat(
-			    "The pagespeed module refused to engage for a site: opening "
-			    "the optimizer worker's cache volume at ",
-			    volume_path,
-			    " created a second volume file instead of attaching to the "
-			    "worker's, so the site engages no PageSpeed at all rather "
-			    "than risk two separate caches. Start or restart the "
-			    "optimizer worker and let it create its volume, then recycle "
-			    "the application pool; the check's report, when it "
-			    "follows, says what became of the volume file its open "
-			    "created -- removed, still there, not confirmed gone, or "
-			    "left in place because another user or process holds it. "
-			    "If it still refuses after that, "
-			    "the module and the worker disagree about the volume: "
-			    "install a module and optimizer package pair that agree.");
+			    "The pagespeed module refused to engage for a site because "
+			    "of the optimizer worker's cache volume at ",
+			    PathOrNotSet(volume_path),
+			    ". The site is served without PageSpeed until the "
+			    "application pool is recycled.");
 			// De-duplicated on the fixed text above.  The check's own words
 			// follow it only in the entry: they come through the adapter's
 			// once-per-process announcement, so a second adapter over the
@@ -204,7 +194,8 @@ IisDaemonCheckRegistry::Result IisDaemonCheckRegistry::GetOrCreate(
 		} else if (entry.adapter->health() == DaemonHealth::kUnavailable &&
 				entry.adapter->unavailable_is_retryable()) {
 			// The one degraded verdict a working site can carry: the service
-			// was configured and was not running when this worker started.
+			// was configured and was not running, or had no usable cache
+			// volume, when this worker started.
 			// ONE warning per distinct text per process, and -- like the
 			// split entry above, and for the same reason: a setup fault an
 			// operator has to see, not per-request volume -- written
@@ -213,19 +204,37 @@ IisDaemonCheckRegistry::Result IisDaemonCheckRegistry::GetOrCreate(
 			// its text can promise that the module looks again; the final
 			// verdicts get their own entry below.  The socket joins
 			// warned_sockets_ so the recovery note can answer this entry.
-			GoogleString message = StrCat(
-			    "The pagespeed module started without the optimizer service "
-			    "it is configured to use (DaemonSocketPath ",
-			    PathOrNotSet(socket_path),
-			    "): in-place optimization through the service is off for "
-			    "every site configured with this socket. Start the optimizer "
-			    "service, or correct DaemonSocketPath / DaemonVolumePath if "
-			    "they do not name the service's. The module checks for the "
-			    "service again every ",
-			    Integer64ToString(
-			        DaemonAdapter::kUnavailableRetryIntervalMs / 1000),
-			    " seconds and turns it on when the service answers; no IIS "
-			    "restart is needed.");
+			// It says which of the two is missing: the service, or only a
+			// cache volume this server can use.
+			const GoogleString retry_seconds = Integer64ToString(
+			    DaemonAdapter::kUnavailableRetryIntervalMs / 1000);
+			GoogleString message =
+			    entry.adapter->volume_not_ready()
+			        ? StrCat(
+			              "The pagespeed module cannot use the cache volume of "
+			              "the optimizer service yet (DaemonVolumePath ",
+			              PathOrNotSet(volume_path), ", DaemonSocketPath ",
+			              PathOrNotSet(socket_path),
+			              "): in-place optimization through the service is off "
+			              "for every site configured with these paths. The "
+			              "service creates the volume when it starts; the "
+			              "module never does. Check that the service is running "
+			              "and that the module and the optimizer are from the "
+			              "same release. The module looks at the volume again "
+			              "every ", retry_seconds,
+			              " seconds; no IIS restart is needed.")
+			        : StrCat(
+			              "The pagespeed module started without the optimizer "
+			              "service it is configured to use (DaemonSocketPath ",
+			              PathOrNotSet(socket_path),
+			              "): in-place optimization through the service is off "
+			              "for every site configured with this socket. Start "
+			              "the optimizer service, or correct DaemonSocketPath "
+			              "/ DaemonVolumePath if they do not name the "
+			              "service's. The module checks for the service again "
+			              "every ", retry_seconds,
+			              " seconds and turns it on when the service answers; "
+			              "no IIS restart is needed.");
 			// De-duplicated on the fixed text above, and the check's own
 			// words appended only to the entry, exactly as for the split.
 			std::lock_guard<std::mutex> event_lock(event_mu_);
@@ -284,12 +293,20 @@ void IisDaemonCheckRegistry::NoteDaemonRecovered(
 	// where the operator read the promise.  Event-log INFO is otherwise
 	// never written on this port; this entry is process-lifetime rare, not
 	// per-request volume, and like the warning it ignores UseEventLog.
+	// After a start without a usable volume the check has seen a volume file
+	// and an answering service, and the open is still to come: a process
+	// that cannot open it says so in the site's log.
 	GoogleString message = StrCat(
-	    "The pagespeed module attached to the optimizer service it is "
+	    "The pagespeed module reached the optimizer service it is "
 	    "configured to use (DaemonSocketPath ",
 	    PathOrNotSet(adapter->socket_path()),
-	    "): the service answered a later check, in-place optimization "
-	    "through it is on again, and no restart was needed.");
+	    "): the service answered a later check, ",
+	    adapter->volume_not_ready()
+	        ? "and the module now opens its cache volume. No restart is "
+	          "needed. If the volume cannot be used yet, the module's log "
+	          "gives the reason."
+	        : "in-place optimization through it is on again, and no restart "
+	          "was needed.");
 	std::lock_guard<std::mutex> lock(event_mu_);
 	// The note answers the warning: an adapter this process never warned
 	// about, because it was ready from the start, gets no entry.

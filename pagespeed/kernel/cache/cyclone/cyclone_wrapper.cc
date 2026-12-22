@@ -40,6 +40,7 @@
 #include "cyclone/config.hpp"
 #include "cyclone/error.hpp"
 #include "cyclone/key.hpp"
+#include "cyclone/reclaim.hpp"
 
 // Thread cancellation on glibc unwinds the stack with abi::__forced_unwind,
 // which must not be swallowed: the runtime aborts the process if it is.  The
@@ -361,6 +362,52 @@ void cyclone_cache_stop(CycloneCacheHandle* cache) {
 
 int cyclone_cache_is_running(const CycloneCacheHandle* cache) {
   return (cache && cache->impl && cache->running) ? 1 : 0;
+}
+
+size_t cyclone_remove_old_cache_files(const char* directory,
+                                      CycloneCacheHandle* const* caches,
+                                      size_t num_caches, int remove_unused,
+                                      int exclusive,
+                                      CycloneRemovedFileCallback callback,
+                                      void* context) {
+  return Guarded(size_t{0}, [&]() -> size_t {
+    ClearLastError();
+    if (!directory || !caches || num_caches == 0) {
+      SetLastError("Invalid arguments");
+      return 0;
+    }
+    cyclone::LiveSet live;
+    live.complete = exclusive != 0;
+    for (size_t i = 0; i < num_caches; ++i) {
+      if (!cyclone_cache_is_running(caches[i])) {
+        SetLastError("Cache not initialized or not running");
+        return 0;
+      }
+      live.caches.push_back(caches[i]->impl.get());
+    }
+    cyclone::ReclaimOptions options;
+    options.include_orphans = remove_unused != 0;
+    const std::vector<cyclone::ReclaimedFile> removed =
+        cyclone::reclaim_cache_files(directory, live, options);
+    for (const cyclone::ReclaimedFile& file : removed) {
+      if (callback == nullptr) {
+        break;
+      }
+      CycloneOldFileReason reason = CYCLONE_OLD_FILE_OTHER_FORMAT;
+      switch (file.cls) {
+        case cyclone::ReclaimClass::kSupersededFormat:
+          break;
+        case cyclone::ReclaimClass::kLegacy:
+          reason = CYCLONE_OLD_FILE_LEGACY;
+          break;
+        case cyclone::ReclaimClass::kOrphan:
+          reason = CYCLONE_OLD_FILE_UNUSED;
+          break;
+      }
+      callback(context, file.path.c_str(), file.bytes, reason);
+    }
+    return removed.size();
+  });
 }
 
 static CycloneError CycloneCacheReadInternal(CycloneCacheHandle* cache,
@@ -899,6 +946,18 @@ void cyclone_cache_get_stats(const CycloneCacheHandle* cache,
     stats->bucket_full_evictions = s.bucket_full_evictions;
     stats->resets_under_degraded_gate = s.resets_under_degraded_gate;
     stats->resets_gate_verified = s.resets_gate_verified;
+    stats->default_tier_entries = s.default_tier.entries;
+    stats->default_tier_bucket_full_evictions =
+        s.default_tier.bucket_full_evictions;
+    stats->default_tier_tag_collision_evictions =
+        s.default_tier.tag_collision_evictions;
+    stats->small_tier_entries = s.small_tier.entries;
+    stats->small_tier_bucket_full_evictions =
+        s.small_tier.bucket_full_evictions;
+    stats->small_tier_tag_collision_evictions =
+        s.small_tier.tag_collision_evictions;
+    stats->reclaimed_bytes = s.reclaimed_bytes;
+    stats->lock_degraded_opens = s.lock_degraded_opens;
   });
 }
 

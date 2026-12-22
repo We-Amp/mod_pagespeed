@@ -48,10 +48,10 @@ function sourceFiles(dir: string): string[] {
 }
 
 /**
- * The module's own log line, quoted so a finding can recognise it: the
+ * The module's own log lines, quoted so a finding can recognise them: the
  * module's words, not the console's.
  */
-const QUOTED_LOG_LINE = /export const VOLUME_GENERATION_TEMPLATE =[\s\S]*?;\n/;
+const QUOTED_LOG_LINE = /export const VOLUME_(?:GENERATION_TEMPLATE|MOVED_PREFIX) =[\s\S]*?;\n/g;
 
 /** About's map of the earlier console's page names ("Message History"): quoted to say where each went. */
 const OLD_PAGE_NAMES = /const OLD_CONSOLE_PAGES\b[\s\S]*?\];\n/;

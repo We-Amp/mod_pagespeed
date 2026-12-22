@@ -664,8 +664,7 @@
          each time, before CreateFolders makes a fresh one; the package then owns it (SYSTEM) and sets its
          DACL on the directory alone. Inheritance removed; SYSTEM and
          Administrators full control; the worker service's own SID modify;
-         IIS_IUSRS modify on the files inside (the pools read, record and,
-         on a refused start, remove a file they created) but on the
+         IIS_IUSRS modify on the files inside (the pools read and record) but on the
          directory itself only list, read and create files, so no pool can
          delete or replace the directory. The service SID exists only once
          the service does, so these run after InstallServices. "NT SERVICE"

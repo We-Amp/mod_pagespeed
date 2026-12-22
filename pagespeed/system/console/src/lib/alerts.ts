@@ -35,6 +35,7 @@ import { checkLabel, OPTIMIZER_NOT_ANSWERING, OPTIMIZER_NOT_ANSWERING_FIX } from
 import { memoryAckStore, type AckStore } from "$lib/utils/finding-acks";
 import type { Dialect } from "$lib/utils/dialect";
 import { formatClock, formatShare } from "$lib/utils/format";
+import { VOLUME_PROBLEM, volumeTrouble, volumeTroubleFix, volumeTroubleText, type VolumeTrouble } from "$lib/utils/optimizer-volume";
 import { coveredWindowText, EMPTY_MESSAGE_TEXT, type MessageDigest, type MessageGroup } from "$lib/utils/message-groups";
 import { serveClock, WARMUP_MS } from "$lib/utils/since";
 import { isDirtyBuild } from "$lib/utils/versions";
@@ -250,6 +251,13 @@ export const VOLUME_GENERATION_TEMPLATE =
   "and this module is built for generation N. The two cache layouts share nothing; nothing was opened and nothing " +
   "was created. Install a module and optimizer package pair that agree.";
 
+/**
+ * How the module's line starts when the configured path is in a cache
+ * directory the optimizer has left (pagespeed/system/daemon_adapter.cc). The
+ * old and the new path follow.
+ */
+export const VOLUME_MOVED_PREFIX = "in-place optimization is OFF: the optimizer worker's cache has moved and ";
+
 const DOC_ACCESS = DOCS.access;
 const DOC_MESSAGES = DOCS.messages;
 const DOC_DIAGNOSE = DOCS.diagnose;
@@ -429,15 +437,52 @@ const isAdminPublic = (g: MessageGroup): boolean => g.level === "info" && g.temp
 const isGenerationRefusal = (g: MessageGroup): boolean =>
   (g.level === "warning" || g.level === "error") && g.template === VOLUME_GENERATION_TEMPLATE;
 
+/** The configured cache path is one the optimizer has left. */
+const isVolumeMoved = (g: MessageGroup): boolean =>
+  (g.level === "warning" || g.level === "error") && g.template.startsWith(VOLUME_MOVED_PREFIX);
+
+const isVolumeRefusal = (g: MessageGroup): boolean => isGenerationRefusal(g) || isVolumeMoved(g);
+
+/**
+ * The refusal that holds now: the last one logged. An upgrade can log both,
+ * first the different layouts and then the move.
+ */
+function currentVolumeRefusal(s: AlertSnapshot): MessageGroup | undefined {
+  return (loggedGroups(s, isVolumeRefusal) ?? []).reduce<MessageGroup | undefined>(
+    (last, g) => (last === undefined || g.lastMs > last.lastMs ? g : last),
+    undefined,
+  );
+}
+
+/** Every line the module logs while a process cannot use the optimizer's cache; it names the path. */
+const isVolumeLine = (g: MessageGroup): boolean =>
+  (g.level === "warning" || g.level === "error") &&
+  ["in-place optimization waits for ", "nothing will be recorded for in-place optimization: ", "in-place optimization is OFF: "].some(
+    (start) => g.template.startsWith(start),
+  );
+
+/**
+ * What the module's statistics say about the optimizer's cache; null when
+ * nothing is wrong with it. Also null when neither the console nor the module
+ * gets an answer from the optimizer: that is the finding `daemon-unreachable`.
+ * The console uses another socket than the module, so its own failure alone
+ * says nothing about the cache.
+ */
+function currentVolumeTrouble(s: AlertSnapshot): VolumeTrouble | null {
+  const trouble = volumeTrouble(s.module);
+  return s.daemon === "unreachable" && trouble?.reason === VOLUME_PROBLEM.notAnswering ? null : trouble;
+}
+
 /**
  * Whether a log group is the evidence of a finding of its own (the
- * cache-generation refusal, the admin-exposure warning): that finding states
+ * refusals to use the optimizer's cache, the admin-exposure warning): that finding states
  * the cause, so the group is not listed again under "Warnings in the log".
  * The admin warning stays an ordinary warning on a console that is public by
  * configuration, where its finding is off.
  */
 function hasOwnFinding(s: AlertSnapshot, g: MessageGroup): boolean {
-  if (isGenerationRefusal(g)) return true;
+  if (isVolumeRefusal(g)) return true;
+  if (isVolumeLine(g) && currentVolumeTrouble(s) !== null) return true;
   return isAdminExposure(g) && !s.messages?.groups.some(isAdminPublic);
 }
 
@@ -606,16 +651,26 @@ export const ALERT_RULES: readonly AlertRule[] = [
     link: "#/logs?source=module&level=warning",
     doc: DOC_DIAGNOSE,
     check: (cur, _prev, history) => {
+      if (currentVolumeTrouble(cur) !== null) return true;
       const fallthrough = fallthroughWithoutServes(cur, history);
       const counter = fallthrough === undefined ? undefined : fallthrough >= VOLUME_MIN_REQUESTS;
       if (counter === true) return true;
-      const logged = loggedGroups(cur, isGenerationRefusal);
+      const logged = loggedGroups(cur, isVolumeRefusal);
       if (logged !== undefined && logged.some((g) => g.recent > 0)) return true;
       if (logged === undefined && counter === undefined) return undefined;
       return false;
     },
     message: (cur, _prev, history) => {
-      if ((loggedGroups(cur, isGenerationRefusal) ?? []).length > 0) {
+      const trouble = currentVolumeTrouble(cur);
+      if (trouble !== null) return volumeTroubleText(trouble);
+      const refusal = currentVolumeRefusal(cur);
+      if (refusal !== undefined && isVolumeMoved(refusal)) {
+        return (
+          "The web server is not using the optimizer's cache: the optimizer moved to a new cache directory, and " +
+          "DaemonVolumePath still names the old one."
+        );
+      }
+      if (refusal !== undefined) {
         return (
           "The web server is not using the optimizer's cache: the module logged that the module and optimizer " +
           "packages use different cache layouts, so it opened nothing."
@@ -627,19 +682,32 @@ export const ALERT_RULES: readonly AlertRule[] = [
       );
     },
     // The module's own line, as logged, behind the written sentence.
-    details: (cur) => (loggedGroups(cur, isGenerationRefusal) ?? []).slice(0, 1).map((g) => capText(g.template, 400)),
-    // The path fix fits the counters; a logged refusal names the packages, and so does its fix.
+    details: (cur) => {
+      if (currentVolumeTrouble(cur) !== null) {
+        return (loggedGroups(cur, isVolumeLine) ?? [])
+          .sort((a, b) => b.lastMs - a.lastMs)
+          .slice(0, 3)
+          .map((g) => capText(g.template, 400));
+      }
+      const refusal = currentVolumeRefusal(cur);
+      return refusal === undefined ? [] : [capText(refusal.template, 400)];
+    },
+    // The path fix fits the counters and a moved cache; different layouts need other packages.
     fix: "Point the web server's DaemonVolumePath at the optimizer's cache directory (--cache-dir) followed by /cache.",
     // The packaged default of each install: the IIS line is the one its install guide gives.
     snippets: {
-      apache: "ModPagespeedDaemonVolumePath /var/cache/pagespeed-optimizer/v3/cache",
-      nginx: "pagespeed DaemonVolumePath /var/cache/pagespeed-optimizer/v3/cache;",
+      apache: "ModPagespeedDaemonVolumePath /var/cache/pagespeed-optimizer/v4/cache",
+      nginx: "pagespeed DaemonVolumePath /var/cache/pagespeed-optimizer/v4/cache;",
       iis: 'pagespeed DaemonVolumePath "C:\\ProgramData\\We-Amp\\PageSpeed\\optimizer\\cache"',
     },
-    fixFor: (cur) =>
-      (loggedGroups(cur, isGenerationRefusal) ?? []).length > 0
+    fixFor: (cur) => {
+      const trouble = currentVolumeTrouble(cur);
+      if (trouble !== null) return volumeTroubleFix(trouble);
+      const refusal = currentVolumeRefusal(cur);
+      return refusal !== undefined && isGenerationRefusal(refusal)
         ? "Install module and optimizer packages from the same release, then restart the web server and the optimizer."
-        : undefined,
+        : undefined;
+    },
   },
   {
     id: "daemon-unreachable",

@@ -102,7 +102,8 @@ class FakeDaemonVolume : public DaemonAbi {
   bool PublishesVolumeSize() const override { return false; }
   uint32_t SharedConfigGeneration(const char*) const override { return 0; }
   bool PublishesGeneration() const override { return false; }
-  int CacheOpen(const PsCacheConfig*, void** out) const override {
+  bool HasCacheAttach() const override { return true; }
+  int CacheAttach(const PsCacheConfig*, uint32_t, void** out) const override {
     *out = const_cast<FakeDaemonVolume*>(this);
     return kPsOk;
   }

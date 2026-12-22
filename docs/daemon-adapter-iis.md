@@ -79,8 +79,9 @@ stopped.
    not running or not answering checks for it again every 30 seconds and
    picks it up without a restart once it answers, with one info line in the
    message history (the classic in-place path is not used while the
-   directives are set, whatever the check finds). Other startup verdicts,
-   a volume split above all, are final until the pool recycles.
+   directives are set, whatever the check finds). A cache volume that is
+   missing, busy, damaged or not yet accessible is looked at again in the same
+   way. Other startup verdicts are final until the pool recycles.
 
 ### Checking it works
 

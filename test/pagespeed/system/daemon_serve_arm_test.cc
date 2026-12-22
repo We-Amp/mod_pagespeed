@@ -134,7 +134,7 @@ class DaemonServeArmTest : public testing::Test {
         StrCat(GTestSrcDir(), "/test/pagespeed/system/libdaemon_stub.so"),
         &error));
     ASSERT_TRUE(abi_ != nullptr) << error;
-    ASSERT_EQ(kPsOk, abi_->CacheOpen(nullptr, &cache_));
+    ASSERT_EQ(kPsOk, abi_->CacheAttach(nullptr, 0, &cache_));
 
     // The context an unmodified configuration renders, computed once by this
     // module's own producer so the re-notify cases carry a context that is

@@ -37,6 +37,7 @@
 #include "pagespeed/envoy/envoy_thread_system.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/thread/pthread_shared_mem.h"
+#include "pagespeed/system/system_caches.h"
 
 namespace net_instaweb {
 
@@ -261,6 +262,7 @@ EnvoyProcessContext::EnvoyProcessContext(const EnvoyCacheConfig& cache_config)
 
   EnvoyRewriteDriverFactory::InitStats(global_statistics);
 
+  driver_factory()->caches()->set_remove_old_cache_files(true);
   driver_factory()->RootInit();
   driver_factory()->ChildInit();
 

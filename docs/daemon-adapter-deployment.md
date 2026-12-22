@@ -56,10 +56,9 @@ Since the worker's privilege drop (2.1), the optimizer worker runs as the
 unprivileged `pagespeed` user and its artifacts are group-scoped: the cache
 volume, the notify socket and the shared configuration are mode `0660`/`0640`
 owned by `pagespeed:pagespeed`, under the versioned cold-start cache directory
-(`/var/cache/pagespeed-optimizer/v3/`) and `/run/pagespeed-optimizer/`. The
+(`/var/cache/pagespeed-optimizer/v4/`) and `/run/pagespeed-optimizer/`. The
 module reaches all three as a **group member**, never as their owner — it
-still never creates the volume, and it still refuses to start if an open
-authors a stray second volume file.
+never creates or removes a volume file.
 
 The module packages perform the group join in their postinst (`www-data` on
 deb; `apache` and/or `nginx` on rpm), guarded and idempotent, and a no-op when
@@ -77,12 +76,20 @@ Two consequences are visible at startup:
   process, where the volume is really opened.
 * **The cache-directory generation is checked.** The worker publishes
   `cache_dir_generation` in its shared configuration; this module is built
-  for generation 3. A worker publishing a different generation is a loud
+  for generation 4. A worker publishing a different generation is a loud
   handshake failure — in-place optimization off, nothing opened, never a
-  silent split-brain across two layouts that share nothing. A worker
-  publishing no generation at all (a package from before the privilege drop)
-  is the legacy layout: tolerated, announced once at startup, and used with
-  the configured paths as-is.
+  silent split-brain across two layouts that share nothing. When the
+  published generation is lower, the module looks again every 30 seconds, so
+  in-place optimization turns on once the upgraded worker has restarted.
+  A worker publishing no generation at all comes from a package older than
+  this module: its library cannot be used, nothing is opened, and the log
+  says so.
+* **A cache directory the worker has left is named.** A worker that moves to a
+  new versioned directory marks the older ones beside it as no longer used. If
+  `ModPagespeedDaemonVolumePath` still names one (for example
+  `/var/cache/pagespeed-optimizer/v3/cache`), the web server starts, in-place
+  optimization stays off, and the log and the admin console say which path to
+  set. Set it, and restart the web server.
 
 ## Reference deployment: separate paths
 
@@ -104,6 +111,35 @@ support answers assume:
 </IfModule>
 ```
 
+### Old files of the module's own cache
+
+A new cache file format, or another cache size, gives the module's own cache a
+new file under `ModPagespeedFileCachePath`, and the cache starts empty. When
+the web server starts or reloads, it removes files that are no longer used:
+
+* files of another cache format: at once;
+* files of the current format with another size: when they were not written for
+  24 hours, because a second server can use the same directory with another
+  size. After a size change the old file therefore stays until the first start
+  or reload that is more than 24 hours later.
+
+A file that a process has open is never removed. During a graceful reload the
+old processes still hold theirs, so it goes at a later start or reload. Files
+are removed only on a local filesystem; on NFS and other network filesystems,
+delete them by hand. Until the old file is gone, the directory needs room for
+both.
+
+**Give each web server its own `ModPagespeedFileCachePath`.** If two servers
+share one and one of them still runs a version with another cache format, that
+server starts with an empty cache whenever it was stopped while the other
+started. The same happens on a rollback.
+
+On IIS, only the per-site directory the module makes itself is cleaned; there,
+files of another size are removed at once. With an explicit `FileCachePath` on
+IIS, delete old files by hand.
+
+### Two caches, two owners
+
 The two caches are different things with different owners. The module owns the
 first; the worker owns the second and this module is one of its readers.
 Pointing both at one directory makes a single volume file's health a
@@ -111,87 +147,74 @@ shared-fate dependency of both: a volume that will not open, or that a
 crashed process left locked, takes out the classic cache at the same time,
 and one cache's size accounting starts evicting the other's entries.
 
-Co-locating them is not blocked, but it is a deviation, and the split-cache
-warning below applies to it with extra force.
+Co-locating them is not blocked, but it is a deviation.
 
-## Cache sizing is inherited, not configured, and a split cache stops the server
+## Cache sizing is inherited, not configured
 
 The worker derives the FILENAME of its cache volume from the volume's
 geometry. That is deliberate: two peers with different layouts open different
 files during an overlapping upgrade instead of corrupting one another's data.
 
-The consequence is that a sizing disagreement is invisible. A process that
-opens the worker's directory with a different size does not collide and does
-not fail — it creates and uses a different file, shares nothing, and runs a
-permanently cold cache. Every request works. Nothing is ever optimized. There
-is no error anywhere.
+The consequence is that two processes that use different sizes use different
+files and share nothing.
 
 So the module does not have a size setting, and does not carry one internally.
 It **inherits** the size from the worker, which publishes the size it actually
 opened its volume with. There is nothing for an operator to keep in sync.
 
-What the module then checks is whether inheriting that size actually landed on
-the worker's volume:
+The module then opens the volume of exactly that size, or none:
 
-* **It never opens the volume while the size is unknown**, and it never
-  creates one. If the worker is not running, or is an older release that does
-  not publish its size, in-place optimization is simply off (see below).
-* **If the directory already holds more than one volume file**, the server
-  starts and logs a warning naming them. This is the normal state after you
-  change the worker's cache size: the filename encodes the size, and the worker
-  leaves the file it stopped using in place. The size the worker publishes
-  names exactly one of them, and the module verifies it attached to that one,
-  so the extras are wasted disk rather than a split cache. They can be deleted
-  while the worker is stopped.
-* **If opening at the worker's published size creates a second volume file**,
-  the server **refuses to start**, names the file its open created, and says
-  what became of it: removed, still there, not confirmed gone, or left in
-  place because another user or process holds it. There are two ways to reach
-  the refusal, and the message distinguishes them.
+* **It never opens the volume while the size is unknown.** If the worker is not
+  running, or is an older release that does not publish its size, in-place
+  optimization is simply off (see below).
+* **If the directory holds more than one volume file**, the server starts and
+  logs a warning naming them. This is the normal state after you change the
+  worker's cache size: the filename encodes the size, and the file the worker
+  stopped using can still be there. The extras are wasted disk; they can be
+  deleted while the worker is stopped.
+* **If there is no volume of the published size**, the web server starts,
+  in-place optimization stays off, and the log says so. The module does not
+  create a volume. This happens when the web server starts before an upgraded
+  or reconfigured worker has created its new volume.
+* **If the volume is damaged**, the log says to restart the optimizer worker,
+  which repairs its own volume when it starts.
+* **If the volume cannot be opened**, for example because of its permissions,
+  the log gives the reason. The module refuses a volume that users outside the
+  owner and the group can access.
 
-  The common one is **start order during an upgrade to a release that changes
-  the on-disk cache format**. The worker's volume filename carries the format,
-  so a worker on a new format opens a new file; until it has restarted and
-  created it, the only volume in the directory is the previous format's, and a
-  web server that starts in that window creates the new file itself instead of
-  attaching to the worker's. **Upgrade and start or restart the optimizer
-  worker, let it create its volume, then start the web server.** The refused
-  start has usually removed the file it created; when the message says it
-  could not, or could not confirm it is gone, remove that file by hand before
-  the next start —
-  unless the message says the file is owned by another user or held open by
-  another process: that file is most likely the optimizer's own volume. Leave
-  it in place; once the optimizer runs on it, the next start attaches to it.
+In the last three cases the module looks again after 30 seconds, and in-place
+optimization comes on by itself once the volume is usable. A server that is
+already running tries again about once a minute for as long as the volume is
+missing, busy or damaged, or the worker does not publish its size. For other
+errors, such as missing permissions, it stops after 12 attempts, about six
+minutes, until the web server is restarted.
 
-  **At boot, whether you need to do anything depends on your web server.**
-  The optimizer's service counts as started only once its notify socket
-  exists, so a web server ordered after it is not released until the volume is
-  there. It is ordered ahead of Apache (`apache2.service`, `httpd.service`),
-  and, from a packaged 2.1 optimizer install onward, ahead of `nginx.service`
-  as well. Two consequences worth being precise about: a host still running a
-  2.0-era optimizer package has the Apache-only unit, so an **nginx**
-  deployment that upgrades this module before the optimizer is still raced at
-  every boot, not just once at upgrade; and a web server under any other unit
-  name is not ordered at all, so add an ordering drop-in for it
-  (`Before=<your unit>` on the optimizer service, or `After=` on yours). The
-  ordering is ordering only — the worker is not required by the web server, so
-  a web server still starts when the worker is absent, and the worker still
-  starts when no web server is installed.
+Nothing about the worker keeps the web server from starting. If the log keeps
+saying that there is no volume of the published size while the worker runs,
+install a module and worker package pair that agree.
 
-  The other is a genuine disagreement: the published size does not match the
-  volume on disk. Start or restart the optimizer worker, let it create its
-  volume, then start the web server; if it still refuses after that, install a
-  module and worker package pair that agree.
-
-That last one is the only condition that stops the server. It earns it because
-it is the only one an operator cannot otherwise see: everything else announces
-itself in the log and the server starts. In particular, a routine cache resize
-must never prevent a start.
+**At boot, whether you need to do anything depends on your web server.**
+The optimizer's service counts as started only once its notify socket
+exists, so a web server ordered after it is not released until the volume is
+there. It is ordered ahead of Apache (`apache2.service`, `httpd.service`),
+and, from a packaged 2.1 optimizer install onward, ahead of `nginx.service`
+as well. Two consequences worth being precise about: a host still running a
+2.0-era optimizer package has the Apache-only unit, so an **nginx**
+deployment that upgrades this module before the optimizer is still raced at
+every boot, not just once at upgrade; and a web server under any other unit
+name is not ordered at all, so add an ordering drop-in for it
+(`Before=<your unit>` on the optimizer service, or `After=` on yours). The
+ordering is ordering only — the worker is not required by the web server, so
+a web server still starts when the worker is absent, and the worker still
+starts when no web server is installed.
 
 ### The cache directory needs room for two volumes across a format change
 
-A release that changes the on-disk cache format leaves the old volume file in
-place and creates a new one beside it. Both count against the same filesystem,
+A release that changes the on-disk cache format creates a new volume file
+beside the old one, or in a new versioned directory (`v3` to `v4`). An
+optimizer from 2.14 on removes the old one, but only after it has opened the
+new one, and only when no process has the old one open; an earlier optimizer
+leaves it in place. Until then both count against the same filesystem,
 and the new one grows to the worker's **full configured cache size** as it
 fills — the worker extends it at startup, before any reclamation runs. So the
 directory needs free space of at least the worker's cache size on top of what
@@ -208,7 +231,8 @@ check.
 
 The procedure, with the worker stopped:
 
-1. List the directory. Volume files are named `<stem>-<format number>-<hash>`,
+1. List the directory, or the old versioned directory if the release moved to
+   a new one. Volume files are named `<stem>-<format number>-<hash>`,
    where `<stem>` is the last path element of `ModPagespeedDaemonVolumePath`
    (`cache` for the packaged default, which has no file extension).
 2. The file to remove is the one whose **format number is lower**. A file with
@@ -221,6 +245,11 @@ reopened it untouched. Where there is room for both, keep it until you are
 confident you will not roll back, and reclaim it then. A running worker holds
 its volume open, so deleting a file while it runs does not return the space
 until it restarts.
+
+The module waits only briefly for a volume that another process is opening or
+creating: at most 5 seconds when a server process starts and 250 milliseconds
+on a request. After that it leaves the response alone and tries again, about
+once a minute, for as long as the volume is busy.
 
 The module never enables a per-process memory tier over the worker's volume,
 regardless of the worker's own defaults. Such a tier is keyed without any
@@ -670,6 +699,34 @@ request after the recheck that finds the worker answering uses it again;
 one info line per worker process in the error log says so (see
 "Start order and upgrades" in [install-nginx.md](install-nginx.md)).
 
+The admin console's Overview shows when a server process has not been able to
+use the worker's cache volume for two minutes or longer, with the reason and
+what to do. It reads five statistics that all processes of the server share,
+whichever virtual host or optimizer directory they serve:
+
+| Statistic | Meaning |
+|---|---|
+| `optimizer_volume_attached_ms` | when a process last reported the volume open |
+| `optimizer_volume_failed_ms` | when a process last reported that it could not use it |
+| `optimizer_volume_failing_since_ms` | since when; 0 when no process is known to fail |
+| `optimizer_volume_reason` | why, as a number |
+| `optimizer_volume_gave_up_ms` | when a process last reported that it tries no more until a restart |
+
+The times are milliseconds since the epoch. A process writes when its state
+changes and then at most once a minute, with the requests it handles. A
+failure counts as over once it is three minutes older than the last report of
+an open volume, so a process that ended leaves nothing behind. All five start
+at 0 after a restart and after a reload, and stay 0 without `DaemonSocketPath`
+and `DaemonVolumePath` or with in-place optimization off for the virtual host.
+In-place optimization turned on for one directory or location only is not
+covered.
+
+A process reports only with the requests it handles. When virtual hosts use
+different optimizer directories and the one that fails gets few requests, its
+failure counts as over three minutes after its last request, because the
+others keep reporting an open volume; it shows again with its next request.
+The module's log has the line for that directory all the time.
+
 A version too old to use is a **refusal**, not a partial start, and that is
 deliberate. The published interface grows, and this module binds what it needs;
 a release missing part of it is missing rules, not merely features. The
@@ -692,9 +749,6 @@ costs optimization, never availability.
 
 * Start the server and read the error log once. A healthy pair logs nothing
   about the worker; each unhealthy condition logs exactly one line.
-* If the server refuses to start, read the message: it says whether the
-  start removed the volume file its open created, and names the file to
-  remove by hand before the next start when it could not.
 * A warning about extra volume files after changing the cache size is
   expected; it names the leftovers so you can delete them.
 * An older worker release is a normal, loud, non-fatal state: in-place
@@ -707,8 +761,10 @@ costs optimization, never availability.
   says which one you have.
 * A worker that was not running when the server started is picked up again
   within about 30 seconds of it answering: one info line says in-place
-  optimization is on again. Only the three not-running conditions recover
-  this way; every other line above stays until the server restarts.
+  optimization is on again. A volume that is missing, busy, damaged or not
+  yet accessible recovers by itself too, and so does a worker that still has to
+  restart after its upgrade. Every other line above stays until the server
+  restarts.
 * A worker publishing no cache-directory generation logs one line about the
   legacy layout and keeps working; one publishing a *different* generation
   logs a handshake failure and in-place optimization stays off until the

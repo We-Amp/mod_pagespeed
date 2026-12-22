@@ -1983,7 +1983,7 @@ class EngineRowRunner : public DaemonHtmlEngine::TestHooks {
         config_storage[kCacheConfigProbeBytes];
     PsCacheConfig* config = reinterpret_cast<PsCacheConfig*>(config_storage);
     stub_abi_->CacheConfigInit(config);
-    if (stub_abi_->CacheOpen(config, &stub_cache_) != kPsOk) {
+    if (stub_abi_->CacheAttach(config, 0, &stub_cache_) != kPsOk) {
       ADD_FAILURE() << kRunnerError << "the stub library opened no cache";
       return nullptr;
     }

@@ -56,7 +56,7 @@ export interface StatRow {
 export const STAT_FAMILIES: ReadonlyArray<readonly [key: string, label: string, patterns: string]> = [
   ["rewriting", "Page rewriting", "rewrite_ num_rewrites_ total_rewrite_ num_flushes num_deadline_ named-lock-rewrite- *-queue-depth current-expensive- csp_blocked_ domain_rewrites url_trim cache_extensions not_cacheable num_cache_control_ converted_meta_"],
   ["ipro", "In-place optimization", "ipro_ in_place_"],
-  ["optimizer", "Optimizer serving", "ipro_daemon_ daemon_ zerocopy_"],
+  ["optimizer", "Optimizer serving", "ipro_daemon_ daemon_ zerocopy_ optimizer_volume_"],
   ["html", "Optimizer HTML cache", "daemon_html_ daemon_markdown_"],
   ["packs", "Rule packs", "rule_pack_"],
   ["http", "HTTP cache", "cache_ compressed_cache_ num_fallback_ num_conditional_ num_proactively_"],
@@ -298,7 +298,7 @@ export function nameSegments(name: string): string[] {
 }
 
 /** A counter that holds a moment (epoch milliseconds), not an amount. */
-const TIMESTAMP_COUNTER = /(timestamp_ms|_since_ms|process_start_ms|checkpoint_ms)$/;
+const TIMESTAMP_COUNTER = /(timestamp_ms|_since_ms|process_start_ms|checkpoint_ms|^optimizer_volume_(attached|failed|gave_up)_ms)$/;
 
 /**
  * A counter's value as the table shows it: an amount grouped ("1,204"); a

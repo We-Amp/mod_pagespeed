@@ -20,6 +20,7 @@
 #ifndef PAGESPEED_SYSTEM_SYSTEM_CACHE_PATH_H_
 #define PAGESPEED_SYSTEM_SYSTEM_CACHE_PATH_H_
 
+#include <limits>
 #include <memory>
 #include <optional>
 #include <set>
@@ -71,6 +72,10 @@ class SystemCachePath {
     // same directory.  For each value on its own: one that was set beats a
     // default, and of two that were set the larger one is taken.
     void Merge(const FileCacheSize& other);
+
+    // The largest size_kb whose number of bytes fits in an int64.
+    static constexpr int64 kMaxSizeKb =
+        std::numeric_limits<int64>::max() / 1024;
 
     int64 size_kb = 0;
     // Whether a configuration set size_kb explicitly.
@@ -124,7 +129,11 @@ class SystemCachePath {
   // The CycloneCache backend, or NULL when Cyclone failed to start and the
   // LRU fallback is in use.  For telemetry (e.g. the global caches page);
   // production cache traffic should go through file_cache().
-  CycloneCache* cyclone_cache() { return cyclone_cache_; }
+  CycloneCache* cyclone_cache() const { return cyclone_cache_; }
+
+  // The FileCachePath of the configuration this was created for.
+  const GoogleString& file_cache_path() const { return file_cache_path_; }
+
   NamedLockManager* lock_manager() { return lock_manager_; }
 
   // See comments in SystemCaches for calling conventions on these.
@@ -172,6 +181,7 @@ class SystemCachePath {
   void UpdateCachePurgeSet(const CopyOnWrite<PurgeSet>& purge_set);
 
   GoogleString path_;
+  GoogleString file_cache_path_;
 
   RewriteDriverFactory* factory_;
   AbstractSharedMem* shm_runtime_;

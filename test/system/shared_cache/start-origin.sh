@@ -9,11 +9,11 @@ SERVER=$1
 getent group pagespeed >/dev/null || groupadd -r pagespeed
 id pagespeed >/dev/null 2>&1 || useradd -r -g pagespeed -d /nonexistent -s /usr/sbin/nologin pagespeed
 usermod -a -G pagespeed www-data
-mkdir -p /run/pagespeed-optimizer /var/cache/pagespeed-optimizer/v3 /var/cache/ngx_pagespeed
-chown pagespeed:pagespeed /run/pagespeed-optimizer /var/cache/pagespeed-optimizer /var/cache/pagespeed-optimizer/v3
+mkdir -p /run/pagespeed-optimizer /var/cache/pagespeed-optimizer/v4 /var/cache/ngx_pagespeed
+chown pagespeed:pagespeed /run/pagespeed-optimizer /var/cache/pagespeed-optimizer /var/cache/pagespeed-optimizer/v4
 chown www-data /var/cache/ngx_pagespeed
 chmod 0750 /run/pagespeed-optimizer
-chmod 2770 /var/cache/pagespeed-optimizer/v3
+chmod 2770 /var/cache/pagespeed-optimizer/v4
 if [ -n "${MODULE_SO:-}" ]; then
   if [ "$SERVER" = apache ]; then
     cp "$MODULE_SO" /usr/lib/apache2/modules/mod_pagespeed.so
@@ -21,7 +21,7 @@ if [ -n "${MODULE_SO:-}" ]; then
     cp "$MODULE_SO" /usr/lib/nginx/modules/ngx_pagespeed_module.so
   fi
 fi
-su -s /bin/sh pagespeed -c 'umask 0007; /usr/bin/pagespeed-optimizer --cache-dir /var/cache/pagespeed-optimizer/v3 --socket /run/pagespeed-optimizer/notify.sock --cache-size 536870912 --log-level info > /tmp/worker.log 2>&1 &'
+su -s /bin/sh pagespeed -c 'umask 0007; /usr/bin/pagespeed-optimizer --cache-dir /var/cache/pagespeed-optimizer/v4 --socket /run/pagespeed-optimizer/notify.sock --cache-size 536870912 --log-level info > /tmp/worker.log 2>&1 &'
 for _ in $(seq 1 100); do
   [ -S /run/pagespeed-optimizer/notify.sock ] && break
   sleep 0.1

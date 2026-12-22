@@ -444,6 +444,27 @@ namespace net_instaweb {
 			why);
 	}
 
+	bool IisServerContext::StopBackgroundWork(
+		std::chrono::steady_clock::time_point deadline) {
+		const auto left_ms = [deadline]() -> int64 {
+			const auto left =
+				std::chrono::duration_cast<std::chrono::milliseconds>(
+					deadline - std::chrono::steady_clock::now()).count();
+			return left > 0 ? static_cast<int64>(left) : 0;
+		};
+		// The ticks first: a tick can post a refresh.
+		const bool ticks_stopped =
+			daemon_html_tick_runner_.ShutDownFor(left_ms());
+		if (file_purge_fence_ == nullptr) {
+			return ticks_stopped;
+		}
+		// Only this site's refresh: the refresher serves every site of the
+		// process.  Once closed, the fence posts no other.
+		file_purge_fence_->Close();
+		return DaemonFilePurgeRefresher::ForProcess()->CancelFor(
+			file_purge_fence_.get(), left_ms()) && ticks_stopped;
+	}
+
 	IisServerContext::~IisServerContext() {
 		// Every request that recorded or served through the engine held this
 		// context, and its commit ran inline before the request let go, so

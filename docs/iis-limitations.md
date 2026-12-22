@@ -39,28 +39,12 @@ enforced on IIS as on the other ports.
   post-config-failed | startup-failed` (`iis_http_module.cpp`). A further
   value, `daemon-unavailable`, is never on that page: it marks a site that
   keeps serving, so it appears on normal responses instead (next item).
-- `daemon-volume-split`: the site set both `DaemonSocketPath` and
-  `DaemonVolumePath`, and the module's startup check found that opening the
-  worker's cache volume at the size the worker published created a second
-  volume file instead of attaching to the worker's. The site then engages no
-  PageSpeed at all — nothing silently optimizes from the wrong cache — and one
-  Windows event-log entry is written under the `PageSpeed` event source; when
-  that source is not registered on the machine, Event Viewer still shows the
-  entry, prefixed with a note that the description cannot be found. The
-  verdict lives until the application pool recycles: a configuration edit that
-  leaves both paths unchanged does not re-probe. (An optimizer worker that was
-  merely not running when the first site with this configuration started in
-  a worker process is the one verdict that recovers on its own: the module
-  checks for the optimizer worker again every 30 seconds and turns in-place
-  optimization on once it answers, without a pool recycle.) The
-  check removes the volume file its own open created; the event-log entry's
-  appended report says so, or names the file to remove by hand when it could
-  not. Recovery: start or restart the optimizer worker and let it create its
-  volume, then recycle the application pool. If the site still refuses after
-  that, the module and the worker disagree about the volume: install a module
-  and optimizer package pair that agree. If the event-log entry says the file
-  could not be removed, remove it before the pool recycles: a worker process
-  that finds it attaches to it without refusing. The check runs when EITHER option is set —
+- `daemon-volume-split`: not produced by this version. A cache volume that does
+  not match the size the optimizer worker publishes no longer stops a site: the
+  site serves without in-place optimization, and the module turns it on once
+  the worker has created that volume, without a pool recycle. The module never
+  creates or removes a volume file. The startup check runs when EITHER option is
+  set —
   one set alone leaves in-place optimization off, with one log line — and
   with either option set the classic in-place recorder is not used for the
   site, whatever the check finds; with both unset the module behaves exactly
@@ -74,12 +58,16 @@ enforced on IIS as on the other ports.
   that recovers; the final verdicts carry the header until the application
   pool recycles). The response that carries it never enters a cache (its
   kernel and user cache are disabled), so it cannot reach a visitor through
-  a cached copy. Windows event-log WARNINGS, written whatever `UseEventLog`
-  says (like the split's entry), cover these states, one per configuration
+  a cached copy. `daemon-volume-unavailable`, set the same way, means that the
+  service answers but this worker process has not been able to use its cache
+  for two minutes or longer; the admin console's Overview gives the reason.
+  Windows event-log WARNINGS, written whatever `UseEventLog`
+  says, cover these states, one per configuration
   when a worker process starts in one: the not-reachable state writes one
   saying that the module checks for the service again every 30 seconds and
   turns it on once it answers (one informational entry follows when a later
-  check reattaches the service), and each final verdict (half a
+  check reattaches the service), the state in which only the optimizer's cache
+  volume is missing or not usable yet writes one that says so, and each final verdict (half a
   configuration, a missing or old client library, a generation mismatch,
   permission denied, an open failure) writes its own, naming both configured
   paths and saying the module does not check again: correct the cause in

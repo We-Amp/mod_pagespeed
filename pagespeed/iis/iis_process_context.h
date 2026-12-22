@@ -24,6 +24,7 @@
 
 namespace net_instaweb 
 {
+	class DaemonAdapter;
 	class IisRewriteDriverFactory;
 	class IisRewriteOptions;
 	class IisServerContext;
@@ -88,13 +89,10 @@ namespace net_instaweb
 			// the LogDir path in this case (not a cache path).
 			kLogDirCreateFailed,
 			kPostConfigFailed,
-			// The daemon startup check refused: opening the optimizer
-			// daemon's cache volume at the size the daemon published
-			// created a SECOND volume file instead of attaching to the
-			// daemon's.  Nothing silently optimizes wrongly: the site
-			// engages no PageSpeed at all until the application pool
-			// is recycled (the check itself removes the file its open
-			// created, or says which file to remove by hand).
+			// The daemon startup check refused to let the site engage
+			// PageSpeed, until the application pool is recycled.  Not
+			// returned by the check at present: a cache volume that does
+			// not match leaves in-place optimization off instead.
 			kDaemonVolumeSplit,
 			kUnknown,
 		};
@@ -175,6 +173,9 @@ namespace net_instaweb
 		// handler) is deleted, so the registry's adapters never deliver
 		// a message to a deleted handler.
 		bool daemon_handler_registered_ = false;
+		// The adapter that publishes its volume state in this factory's
+		// statistics; Shutdown ends that before the factory is deleted.
+		DaemonAdapter* volume_state_adapter_ = nullptr;
 
 		// Init-failure diagnostics. Populated by GetServerContext() on the
 		// non-ok() exit paths; consumed by

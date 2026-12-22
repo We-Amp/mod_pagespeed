@@ -481,7 +481,7 @@ TEST_F(HtmlServeSetTest, TheSidecarEpochAndRemovalReachTheLibrary) {
       std::max_align_t) unsigned char config_storage[kCacheConfigProbeBytes];
   PsCacheConfig* config = reinterpret_cast<PsCacheConfig*>(config_storage);
   abi->CacheConfigInit(config);
-  ASSERT_EQ(kPsOk, abi->CacheOpen(config, &cache));
+  ASSERT_EQ(kPsOk, abi->CacheAttach(config, 0, &cache));
 
   uint8_t hash[kPsHtmlHashBytes];
   memset(hash, 0xAB, sizeof(hash));
@@ -853,7 +853,7 @@ TEST_F(HtmlServe15SetTest, AFourteenLibraryIsSentOnlyTheFourteenShape) {
       std::max_align_t) unsigned char config_storage[kCacheConfigProbeBytes];
   PsCacheConfig* config = reinterpret_cast<PsCacheConfig*>(config_storage);
   abi->CacheConfigInit(config);
-  ASSERT_EQ(kPsOk, abi->CacheOpen(config, &cache));
+  ASSERT_EQ(kPsOk, abi->CacheAttach(config, 0, &cache));
   uint8_t hash[kPsHtmlHashBytes];
   memset(hash, 0xCD, sizeof(hash));
   PsSidecarWriteParams sidecar = {};

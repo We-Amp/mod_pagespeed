@@ -420,7 +420,7 @@ log_info "Configuration OK"
 OPTIMIZER_BIN=/usr/bin/pagespeed-optimizer
 OPTIMIZER_RUN_DIR=/run/pagespeed-optimizer
 OPTIMIZER_SOCKET="$OPTIMIZER_RUN_DIR/notify.sock"
-OPTIMIZER_CACHE_DIR=/var/cache/pagespeed-optimizer/v3
+OPTIMIZER_CACHE_DIR=/var/cache/pagespeed-optimizer/v4
 
 if [ ! -x "$OPTIMIZER_BIN" ]; then
     log_error "pagespeed-optimizer not found at $OPTIMIZER_BIN"

@@ -5,8 +5,9 @@ import { describe, expect, it } from "vitest";
 import type { DaemonHealthResponse, DaemonStatsResponse } from "$lib/api/types";
 import { EMPTY_MESSAGE_TEXT, type MessageGroup } from "$lib/utils/message-groups";
 import { createAckStore, memoryAckStore } from "$lib/utils/finding-acks";
-import { formatClock } from "$lib/utils/format";
+import { formatClock, formatLocalDateTime } from "$lib/utils/format";
 import { messageTemplate } from "$lib/utils/message-template";
+import { VOLUME_GRACE_MS, VOLUME_PROBLEM, VOLUME_STALE_MS } from "$lib/utils/optimizer-volume";
 import { WARMUP_MS } from "$lib/utils/since";
 import {
   ALERT_RULES,
@@ -610,6 +611,29 @@ describe("findings from the module's message log", () => {
     }
   });
 
+  it("volume-not-opened: a cache the optimizer has left is named as such, and its fix is the path", () => {
+    const moved =
+      "in-place optimization is OFF: the optimizer worker's cache has moved and " +
+      "/var/cache/pagespeed-optimizer/vN/cache is no longer used. Set DaemonVolumePath to " +
+      "/var/cache/pagespeed-optimizer/vN/cache and restart the web server.";
+    // An upgrade while the web server runs logs the different layouts first.
+    const earlier = group(VOLUME, { level: "error", recent: 1, lastMs: T1 - 120_000 });
+    for (const groups of [
+      [group(moved, { level: "error", recent: 1 })],
+      [earlier, group(moved, { level: "error", recent: 1 })],
+    ]) {
+      const out = new AlertTracker().evaluate(withLog(groups), T1);
+      expect(ids(out)).toEqual(["volume-not-opened"]);
+      expect(out[0].message).toBe(
+        "The web server is not using the optimizer's cache: the optimizer moved to a new cache directory, and " +
+          "DaemonVolumePath still names the old one.",
+      );
+      expect(out[0].details).toEqual([moved]);
+      expect(out[0].fix).toContain("DaemonVolumePath");
+      expect(out[0].snippets?.apache).toContain("/v4/cache");
+    }
+  });
+
   it("volume-not-opened: the start-up race, other refusals, an info line and an old refusal are not a trigger", () => {
     const notPublished =
       "in-place optimization is OFF: the optimizer worker has not published the size of its cache volume at " +
@@ -873,6 +897,105 @@ describe("findings from the optimizer's time base and the build", () => {
   });
 });
 
+describe("volume-not-opened from what the web server's processes report", () => {
+  const SINCE = T1 - 10 * 60_000;
+  /** The five gauges; by default one process fails since SINCE and another has the cache open. */
+  const gauges = (over: Record<string, number> = {}): Record<string, number> => ({
+    num_resource_fetch_failures: 0,
+    optimizer_volume_attached_ms: T1,
+    optimizer_volume_failed_ms: T1 - 30_000,
+    optimizer_volume_failing_since_ms: SINCE,
+    optimizer_volume_reason: VOLUME_PROBLEM.missing,
+    optimizer_volume_gave_up_ms: 0,
+    ...over,
+  });
+  const report = (module: Record<string, number>, over: Partial<AlertSnapshot> = {}) =>
+    new AlertTracker().evaluate(snap({ at: T1, module, ...over }), T1).filter((a) => a.id === "volume-not-opened");
+
+  it("one failing process is a finding, also while others have the cache open", () => {
+    const [finding] = report(gauges());
+    expect(finding.message).toBe(
+      `At least one web server process has not been able to use the optimizer's cache since ${formatLocalDateTime(SINCE)}: ` +
+        "there is no cache of the size the optimizer uses now. Pages are served normally, but the CSS, JavaScript and " +
+        "images that such a process serves are not optimized.",
+    );
+    expect(finding.fix).toContain("Restart the optimizer");
+    expect(finding.fix).not.toContain("stopped trying");
+  });
+
+  it("stays silent without the optimizer, with an older module, and within the grace", () => {
+    const none = { attached: 0, failed: 0, failing_since: 0, gave_up: 0 };
+    expect(
+      report(gauges(Object.fromEntries(Object.keys(none).map((k) => [`optimizer_volume_${k}_ms`, 0])))),
+    ).toEqual([]);
+    expect(report({ num_resource_fetch_failures: 0 })).toEqual([]);
+    const failed = T1 - 30_000;
+    expect(report(gauges({ optimizer_volume_failing_since_ms: failed - VOLUME_GRACE_MS + 1 }))).toEqual([]);
+    expect(report(gauges({ optimizer_volume_failing_since_ms: failed - VOLUME_GRACE_MS }))).toHaveLength(1);
+    // Every process recovered.
+    expect(report(gauges({ optimizer_volume_failing_since_ms: 0 }))).toEqual([]);
+  });
+
+  it("a process that ended leaves no finding, given up or not", () => {
+    const over = { optimizer_volume_failed_ms: T1 - VOLUME_STALE_MS };
+    expect(report(gauges(over))).toEqual([]);
+    expect(report(gauges({ ...over, optimizer_volume_gave_up_ms: T1 - VOLUME_STALE_MS }))).toEqual([]);
+  });
+
+  it("giving up shows at once and asks for a restart; an old one does not", () => {
+    const early = { optimizer_volume_failing_since_ms: T1 - 31_000 };
+    const [finding] = report(gauges({ ...early, optimizer_volume_gave_up_ms: T1 - 30_000 }));
+    expect(finding.fix).toContain("Then restart the web server: a process has stopped trying.");
+    expect(report(gauges({ ...early, optimizer_volume_gave_up_ms: T1 - 30_000 - VOLUME_STALE_MS }))).toEqual([]);
+  });
+
+  it("has a sentence and a fix for every reason, and for one it does not know", () => {
+    const rule = ALERT_RULES.find((r) => r.id === "volume-not-opened")!;
+    const texts = [...Object.values(VOLUME_PROBLEM), 99].map((reason) => {
+      const [finding] = report(gauges({ optimizer_volume_reason: reason, optimizer_volume_gave_up_ms: T1 }));
+      expect(finding.message).toContain("Pages are served normally");
+      expect(finding.message).not.toMatch(/undefined|NaN/);
+      expect(finding.fix.length).toBeGreaterThan(20);
+      expect(finding.fix.match(/restart the web server/gi) ?? [], finding.fix).toHaveLength(finding.fix === rule.fix ? 0 : 1);
+      return finding.message;
+    });
+    expect(new Set(texts).size).toBe(texts.length);
+    // Permissions are the advice only where they are the cause.
+    const fixOf = (reason: number) => report(gauges({ optimizer_volume_reason: reason }))[0].fix;
+    expect(fixOf(VOLUME_PROBLEM.noPermission)).toContain("pagespeed group");
+    expect(fixOf(VOLUME_PROBLEM.cannotOpen)).toMatch(/module log.*same release/);
+    expect(fixOf(VOLUME_PROBLEM.cannotOpen)).not.toContain("group");
+    expect(fixOf(VOLUME_PROBLEM.openToOthers)).toMatch(/^Restart the optimizer/);
+    // Only a moved cache is a matter of the path the snippet sets.
+    expect(report(gauges({ optimizer_volume_reason: VOLUME_PROBLEM.moved }))[0].fix).toBe(rule.fix);
+  });
+
+  it("the log's own lines, which name the directory, are its details and not warnings of their own", () => {
+    const group = (template: string, lastMs: number): MessageGroup => ({ level: "warning", template, count: 1, recent: 1, lastMs });
+    const line = "in-place optimization waits for the optimizer worker's cache volume at /srv/b/cache: no volume file";
+    const messages = { groups: [group(line, T1 - 60_000)], source: "module" as const, truncated: false };
+    const all = new AlertTracker().evaluate(snap({ at: T1, module: gauges(), messages }), T1);
+    expect(ids(all)).toEqual(["volume-not-opened"]);
+    expect(all[0].details).toEqual([line]);
+    // Without the finding, the line is a warning like any other.
+    const none = new AlertTracker().evaluate(snap({ at: T1, messages }), T1);
+    expect(ids(none)).toEqual(["recent-warnings"]);
+  });
+
+  it("both findings show, unless the module says too that the optimizer does not answer", () => {
+    const { missing, notAnswering } = VOLUME_PROBLEM;
+    const found = (over: Partial<AlertSnapshot>, reason: number): string[] =>
+      ids(new AlertTracker().evaluate(snap({ at: T1, module: gauges({ optimizer_volume_reason: reason }), ...over }), T1))
+        .filter((id) => id === "volume-not-opened" || id === "daemon-unreachable")
+        .sort();
+    const down = { daemon: "unreachable", health: null, daemonStats: null } as const;
+    expect(found({}, missing)).toEqual(["volume-not-opened"]);
+    expect(found({}, notAnswering)).toEqual(["volume-not-opened"]);
+    expect(found(down, missing)).toEqual(["daemon-unreachable", "volume-not-opened"]);
+    expect(found(down, notAnswering)).toEqual(["daemon-unreachable"]);
+  });
+});
+
 describe("volume-not-opened from the counters", () => {
   const vars = (served: number, css: number, js: number, image: number): Record<string, number> => ({
     num_resource_fetch_failures: 0,
@@ -980,7 +1103,7 @@ describe("volume-not-opened from the counters", () => {
       "Point the web server's DaemonVolumePath at the optimizer's cache directory (--cache-dir) followed by /cache.",
     );
     // The path fix comes with the path directive to paste.
-    expect(out[0].snippets?.nginx).toBe("pagespeed DaemonVolumePath /var/cache/pagespeed-optimizer/v3/cache;");
+    expect(out[0].snippets?.nginx).toBe("pagespeed DaemonVolumePath /var/cache/pagespeed-optimizer/v4/cache;");
     // IIS too, in the form and at the path its install guide gives.
     expect(out[0].snippets?.iis).toBe('pagespeed DaemonVolumePath "C:\\ProgramData\\We-Amp\\PageSpeed\\optimizer\\cache"');
   });
@@ -1142,8 +1265,8 @@ describe("a fix that names a setting comes with the setting to paste", () => {
 
   it("each snippet names the setting in its server's own syntax, with packaged defaults only", () => {
     expect(byId("volume-not-opened").snippets).toEqual({
-      apache: "ModPagespeedDaemonVolumePath /var/cache/pagespeed-optimizer/v3/cache",
-      nginx: "pagespeed DaemonVolumePath /var/cache/pagespeed-optimizer/v3/cache;",
+      apache: "ModPagespeedDaemonVolumePath /var/cache/pagespeed-optimizer/v4/cache",
+      nginx: "pagespeed DaemonVolumePath /var/cache/pagespeed-optimizer/v4/cache;",
       iis: 'pagespeed DaemonVolumePath "C:\\ProgramData\\We-Amp\\PageSpeed\\optimizer\\cache"',
     });
     expect(byId("daemon-unreachable").snippets).toBeUndefined();

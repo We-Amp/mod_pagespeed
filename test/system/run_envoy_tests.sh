@@ -216,6 +216,8 @@ run_tests() {
     # The filter's FileCachePath and the document root, for
     # envoy/test_envoy_cache_flush.py (set by the sourced setup_envoy_test.sh).
     export PAGESPEED_ENVOY_CACHE_DIR="$PAGESPEED_CACHE_DIR"
+    # envoy/test_envoy_old_cache_files.py starts an Envoy of its own.
+    export PAGESPEED_ENVOY_BINARY="$ENVOY_BINARY"
     export PAGESPEED_ENVOY_DOC_ROOT="$ENVOY_CONFIG_DIR/www"
 
     # HTTPS configuration for TLS tests

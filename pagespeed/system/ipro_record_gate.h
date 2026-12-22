@@ -58,7 +58,11 @@ IproDisposition IproDispositionFor(DaemonHealth health);
 // comes from is unreachable for a degraded-but-serving site, so a port that
 // has the header repeats this value on NORMAL responses, local requests
 // only; keeping the mapping here makes it unit-testable off any port.
-const char* DaemonInitStatusToken(DaemonHealth health);
+// `volume_unavailable`: the worker answers, but this process has not been able
+// to use its cache volume for longer than the grace
+// (DaemonAdapter::VolumeUnavailable); that has a value of its own.
+const char* DaemonInitStatusToken(DaemonHealth health,
+                                  bool volume_unavailable = false);
 
 // The ONE place in this tree from which a serving seam may construct the
 // classic in-place recorder.

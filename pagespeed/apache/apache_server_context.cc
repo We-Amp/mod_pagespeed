@@ -428,7 +428,12 @@ void ApacheServerContext::ChildInit(SystemRewriteDriverFactory* f) {
   // The optimizer-daemon start-up check ran in the parent, before the shared
   // message buffer existed; repeat a refusal so the admin console's message
   // history shows it.
-  if (daemon_adapter_ != nullptr) daemon_adapter_->ReannounceStartupRefusal();
+  if (daemon_adapter_ != nullptr) {
+    daemon_adapter_->ReannounceStartupRefusal();
+    daemon_adapter_->PublishVolumeState(
+        apache_factory_->statistics(),
+        global_options()->in_place_rewriting_enabled());
+  }
   // The fence that keeps a purged URL from being stored or served from the
   // optimizer's cache, at child start whatever the HTML cache does: this
   // record's site first, then those of the records that share this

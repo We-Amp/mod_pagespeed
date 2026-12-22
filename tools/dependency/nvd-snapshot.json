@@ -18015,7 +18015,7 @@
   "e84766b621302deca6061aa5687a24e73bfaabbe": [],
   "eb1f0c8ebd4f9633c327f595746933da6349dded": [],
   "edff4aed17f857442ab0cac31566572ba08f93d3": [],
-  "ff8102c16de696d140118d460a05139d11e4bc9a": []
+  "f6d704f3a34acc1ad5cededd153e60976b92b2d7": []
  },
  "osv_feeds": {
   "https://curl.se/docs/vuln.json": [
@@ -24233,9 +24233,9 @@
    "repo": "https://github.com/curl/curl"
   },
   "cyclone": {
-   "commit": "ff8102c16de696d140118d460a05139d11e4bc9a",
-   "pin": "ff8102c16de696d140118d460a05139d11e4bc9a",
-   "ref": "ff8102c16de696d140118d460a05139d11e4bc9a",
+   "commit": "f6d704f3a34acc1ad5cededd153e60976b92b2d7",
+   "pin": "f6d704f3a34acc1ad5cededd153e60976b92b2d7",
+   "ref": "f6d704f3a34acc1ad5cededd153e60976b92b2d7",
    "repo": "https://github.com/We-Amp/cyclone-cache"
   },
   "dav1d": {

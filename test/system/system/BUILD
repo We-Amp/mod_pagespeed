@@ -36,6 +36,7 @@ pagespeed_py_test_suite(
         "test_admin_pages.py",
         "test_apache_admin_leaf_not_found.py",
         "test_apache_missing_original_404.py",
+        "test_apache_old_cache_files.py",
         "test_apache_script_alias.py",
         "test_apache_static_asset_route.py",
         "test_aris.py",

@@ -81,8 +81,12 @@ class RecordingDaemonAbi : public DaemonAbi {
   bool PublishesGeneration() const override {
     return Count(), inner_->PublishesGeneration();
   }
-  int CacheOpen(const PsCacheConfig* c, void** out) const override {
-    return Count(), inner_->CacheOpen(c, out);
+  bool HasCacheAttach() const override {
+    return Count(), inner_->HasCacheAttach();
+  }
+  int CacheAttach(const PsCacheConfig* c, uint32_t wait_limit_ms,
+                  void** out) const override {
+    return Count(), inner_->CacheAttach(c, wait_limit_ms, out);
   }
   void CacheClose(void* cache) const override {
     Count();

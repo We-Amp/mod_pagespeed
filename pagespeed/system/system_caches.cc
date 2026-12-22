@@ -894,6 +894,41 @@ void SystemCaches::RootInit() {
     SystemCachePath* cache = p.second;
     cache->RootInit();
   }
+
+  RemoveOldCacheFiles();
+}
+
+void SystemCaches::RemoveOldCacheFiles() {
+  struct Directory {
+    std::vector<CycloneCache*> caches;
+    bool cache_missing = false;
+  };
+  std::map<GoogleString, Directory> directories;
+  for (const auto& p : path_cache_map_) {
+    const SystemCachePath& path = *p.second;
+    Directory& directory = directories[DirectoryKey(path.file_cache_path())];
+    if (path.cyclone_cache() != nullptr) {
+      directory.caches.push_back(path.cyclone_cache());
+    } else {
+      directory.cache_missing = true;
+    }
+  }
+  for (const auto& d : directories) {
+    const bool is_private = private_cache_directories_.contains(d.first);
+    if ((!remove_old_cache_files_ && !is_private) || d.second.caches.empty() ||
+        !cleaned_cache_directories_.insert(d.first).second) {
+      continue;
+    }
+    CycloneCache::UnusedFiles unused =
+        is_private ? CycloneCache::UnusedFiles::kRemoveAll
+                   : CycloneCache::UnusedFiles::kRemoveAged;
+    if (d.second.cache_missing) {
+      // The file of the cache that did not start would look unused.
+      unused = CycloneCache::UnusedFiles::kKeep;
+    }
+    CycloneCache::RemoveOldFiles(d.second.caches, unused,
+                                 factory_->message_handler());
+  }
 }
 
 void SystemCaches::ChildInit() {

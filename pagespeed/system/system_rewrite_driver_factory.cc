@@ -70,6 +70,7 @@
 #include "pagespeed/kernel/util/nonce_generator.h"
 #include "pagespeed/system/in_place_resource_recorder.h"
 #include "pagespeed/system/optimization_thread_policy.h"
+#include "pagespeed/system/optimizer_volume_state.h"
 #include "pagespeed/system/rule_pack_store.h"
 #include "pagespeed/system/system_caches.h"
 #include "pagespeed/system/system_process_options.h"
@@ -236,6 +237,7 @@ void SystemRewriteDriverFactory::InitStats(Statistics* statistics) {
                                  statistics);
   InPlaceResourceRecorder::InitStats(statistics);
   RateController::InitStats(statistics);
+  OptimizerVolumeState::InitStats(statistics);
 
   statistics->AddVariable(kShutdownCount);
 }

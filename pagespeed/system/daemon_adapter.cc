@@ -106,18 +106,6 @@ bool ShouldReannounce(const GoogleString& message) {
   return a->seen.insert(message).second;
 }
 
-// The user id the owner guard compares against.  A seam so a test running
-// as an ordinary user can stage a file it owns as "another user's" (only
-// root can chown); production always asks the kernel.  The setter must
-// not be called once a startup check has begun: the guard reads the
-// pointer without synchronization.
-#ifndef _WIN32
-using EffectiveUidFn = uid_t (*)();
-EffectiveUidFn g_effective_uid_for_testing = &geteuid;
-
-uid_t EffectiveUid() { return g_effective_uid_for_testing(); }
-#endif
-
 // True iff `name` looks like a daemon volume file for `stem`: the stem, then
 // "-<digits>", then the rest.  The digit is what keeps an unrelated sibling
 // that merely starts with the stem out of the count.
@@ -424,377 +412,52 @@ const char kGroupMembershipHint[] =
     "or `apache`/`nginx` on an RPM host) and restart the web server.";
 #endif
 
-// Removes one volume-file name a VolumeFiles scan reported for
-// `volume_path`, from the directory that name lives in.  The scan reads two
-// shapes -- the configured path as a directory, and a stem with the file
-// beside it -- but only the STEM shape removes: there the scan itself
-// filtered the names (`IsVolumeNameFor`), so the removal touches exactly
-// the family the scan counted.  In the directory shape the scan counts
-// every regular file inside, no family can be named for a name that
-// appeared, and this returns false so the caller reports the manual step.
-// Returns true when the name is gone from the one place the removal may
-// look; false with `why` carrying the OS error, or the owner refusal below,
-// from the path where the file still is.
-//
-// The name was watched APPEAR between the check's two scans -- whoever made
-// it.  Most of the time that is this open; it can also be the optimizer
-// daemon's own new volume, which comes to exist in exactly that window
-// whenever the daemon begins running onto a volume that does not exist yet.
-// POSIX refuses to unlink a file another user owns (the daemon runs under
-// its own account): the start still refuses, and `why` says the file is
-// probably the daemon's.  Windows has no owner check in this package --
-// there an exclusive share-mode probe stands in: a file another process
-// has open (the daemon's live volume) fails the probe, and is left in
-// place, because the cache library's volume handles allow delete sharing
-// and a plain delete would take the name from a live holder.  The caller's
-// message covers both cases.
-// How one removal attempt ended.  The caller composes its message from
-// this, because the two failure kinds need OPPOSITE advice: a name this
-// module could not delete for its own reasons is safe for an operator to
-// remove by hand, while a name held by another user most likely IS the
-// optimizer's live volume and must be left alone.
-enum class RemoveOutcome : std::uint8_t {
-  kRemoved,         // gone, by this call or already
-  kFailed,          // this module's own failure; manual removal is safe
-  kHeldByOtherUser  // POSIX: another user owns it (or Windows: held open);
-                    // leave it in place
-};
-
-RemoveOutcome RemoveVolumeFile(const GoogleString& volume_path,
-                               const GoogleString& name, GoogleString* why) {
-#ifdef _WIN32
-  const size_t slash = volume_path.find_last_of("/\\");
-#else
-  const size_t slash = volume_path.find_last_of('/');
-#endif
-  const GoogleString stem =
-      slash == GoogleString::npos ? volume_path : volume_path.substr(slash + 1);
-  if (stem.empty() || !IsVolumeNameFor(name, stem)) {
-    // Not a name the stem-shape scan would have counted (a
-    // directory-shaped configured path counts EVERY regular file inside,
-    // so a name that appeared there can be anything at all): nothing this
-    // removal can safely point at.  The re-scan in the caller is the
-    // authority on whether the name is gone.
-    StrAppend(why, volume_path,
-              " is a directory, and this start does not remove files "
-              "inside a directory-shaped volume path: ",
-              volume_path,
-#ifdef _WIN32
-              "\\",
-#else
-              "/",
-#endif
-              name,
-              " was left in place; remove it by hand only if it is not "
-              "the optimizer worker's own volume");
-    return RemoveOutcome::kFailed;
-  }
-  GoogleString parent;
-  if (slash == 0) {
-#ifdef _WIN32
-    parent = "\\";
-#else
-    parent = "/";
-#endif
-  } else if (slash != GoogleString::npos) {
-    parent = volume_path.substr(0, slash);
-  } else {
-    parent = ".";
-  }
-  const GoogleString full =
-      (!parent.empty() && (parent.back() == '/' || parent.back() == '\\'))
-          ? StrCat(parent, name)
-          : StrCat(parent,
-#ifdef _WIN32
-                   "\\",
-#else
-                   "/",
-#endif
-                   name);
+// Whether a file is there but this process may not read it.  Waiting for the
+// daemon does not change that; an operator does.
+bool FileAccessIsDenied(const GoogleString& path) {
 #ifdef _WIN32
   std::wstring wide;
-  if (!Utf8ToWide(full, &wide)) {
-    StrAppend(why, full, " is not a path this module can spell");
-    return RemoveOutcome::kFailed;
+  if (!Utf8ToWide(path, &wide)) {
+    return false;
   }
-  const DWORD attributes = GetFileAttributesW(wide.c_str());
-  if (attributes == INVALID_FILE_ATTRIBUTES ||
-      (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-    return RemoveOutcome::kRemoved;  // no file of this name here
+  HANDLE handle =
+      CreateFileW(wide.c_str(), GENERIC_READ,
+                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                  nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (handle == INVALID_HANDLE_VALUE) {
+    return GetLastError() == ERROR_ACCESS_DENIED;
   }
-  // Probe: open the file for reading with share mode 0.  Any other process
-  // that has it open, whatever share mode it used, makes this fail with a
-  // sharing or lock violation.  Volume handles allow delete sharing, so the
-  // delete below would not notice a live holder; the probe does.
-  HANDLE probe = CreateFileW(wide.c_str(), GENERIC_READ, 0, nullptr,
-                             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-  DWORD error = ERROR_SUCCESS;
-  if (probe == INVALID_HANDLE_VALUE) {
-    error = GetLastError();
-    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
-      return RemoveOutcome::kRemoved;  // gone in the meantime
-    }
-  } else {
-    CloseHandle(probe);
-    if (DeleteFileW(wide.c_str())) {
-      return RemoveOutcome::kRemoved;
-    }
-    error = GetLastError();
-  }
-  if (error == ERROR_LOCK_VIOLATION) {
-    error = ERROR_SHARING_VIOLATION;
-  }
-  GoogleString os_text = WindowsErrorText(error);
-  while (!os_text.empty() && os_text.back() == '.') {
-    os_text.pop_back();
-  }
-  if (error == ERROR_SHARING_VIOLATION) {
-    // A sharing violation on a file this module has itself closed means
-    // another process holds it open: the probe above fails for any holder,
-    // whatever share mode it used, and the delete itself fails for a holder
-    // that does not allow delete sharing.  The opens of this build
-    // serialize under the open lock, so a sibling w3wp of this build cannot
-    // be the holder any more: what remains is the optimizer's live volume,
-    // or a web server process still running the previous build, which takes
-    // no lock.  Both want the same advice the POSIX owner refusal gives:
-    // leave it in place.
-    StrAppend(why, full,
-              " was left in place: another process holds it open, most "
-              "likely the optimizer worker's new volume, or a web server "
-              "process that has not been restarted onto this version yet");
-    return RemoveOutcome::kHeldByOtherUser;
-  }
-  StrAppend(why, full, ": ", os_text);
-  return RemoveOutcome::kFailed;
+  CloseHandle(handle);
+  return false;
 #else
-  struct stat st;
-  if (stat(full.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
-    return RemoveOutcome::kRemoved;  // no file of this name here
-  }
-  if (st.st_uid != EffectiveUid()) {
-    // The daemon's files belong to its own account and the module's to
-    // whoever started the web server, so the owner is the one fact that
-    // separates them.  (Filesystems where ownership is not the creator's
-    // -- NFS with root_squash, vfat/CIFS mounted with uid= -- can make
-    // this refuse the module's own file; unusual for a mapped cache
-    // volume, and the cost is one left-in-place file, not a deleted
-    // volume.)
-    StrAppend(why, full,
-              " was left in place: it is owned by another user, most "
-              "likely the optimizer worker's new volume");
-    return RemoveOutcome::kHeldByOtherUser;
-  }
-  if (unlink(full.c_str()) == 0) {
-    return RemoveOutcome::kRemoved;
-  }
-  StrAppend(why, full, ": ", strerror(errno));
-  return RemoveOutcome::kFailed;
+  return faccessat(AT_FDCWD, path.c_str(), R_OK, AT_EACCESS) != 0 &&
+         (errno == EACCES || errno == EPERM);
 #endif
 }
 
-// The names in `after` that a scan did not see in `before`, in `after`'s
-// order: what appeared between two scans, whoever made it.
-std::vector<GoogleString> NamesThatAppeared(
-    const std::vector<GoogleString>& before,
-    const std::vector<GoogleString>& after) {
-  std::vector<GoogleString> created;
-  for (const GoogleString& name : after) {
-    if (std::find(before.begin(), before.end(), name) == before.end()) {
-      created.push_back(name);
-    }
-  }
-  return created;
+// Whether a failed CacheAttach can succeed later without anything being done
+// to this server: the volume does not exist yet, another process is working on
+// it, or it is damaged, which the daemon repairs when it restarts.
+bool AttachErrorCanPass(int error) {
+  return error == kPsErrNotFound || error == kPsErrBusy ||
+         error == kPsErrCorrupted;
 }
 
-// What a cleanup did with the volume files an open's two scans caught
-// appearing beside the configured path.  Every created name lands in
-// exactly one of the four buckets, and the sentences that report a split
-// are composed from them by AppendCreatedVolumeCleanupSentences.
-struct CreatedVolumeCleanup {
-  // Gone, and the verify scan in RemoveCreatedVolumeFiles confirms it.
-  std::vector<GoogleString> removed;
-  // This module's own removal failed; manual removal is safe.
-  std::vector<GoogleString> stuck;
-  std::vector<GoogleString> why_stuck;
-  // POSIX: another user owns it (Windows: the share-mode probe found
-  // another process holding it open); most likely the optimizer's own new
-  // volume, left in place.
-  std::vector<GoogleString> held;
-  std::vector<GoogleString> why_held;
-  // The removal call said gone; the verify scan could not confirm it.
-  std::vector<GoogleString> unverified;
-};
-
-// Removes the volume files an open's two scans caught APPEARING beside
-// `volume_path`, whoever made them.  Most of the time what appeared is the
-// open's own file: the cache library's creating open writes the volume file
-// and nothing beside it while the small tier is off, which is how this
-// module opens it.  It can also be the optimizer daemon's own new volume,
-// which comes to exist in exactly that window whenever the daemon begins
-// running onto a volume that does not exist yet.
-//
-// THE RACE THIS INVITES, both directions.  This open made the file and
-// the daemon attached a moment later: on Linux the unlink lands on an
-// open file -- the daemon keeps its handle, the name is gone, the next
-// start of this server refuses again for the same reason, and a daemon
-// restart recovers onto a fresh volume of its own.  On Windows the
-// share-mode probe fails while any other process holds the file open, so
-// the file stays: the verdict stays refused and the message names the
-// manual step.  The daemon
-// made the file and this open attached to it: the check refuses either
-// way -- it saw a file appear -- and the removal is what must not then
-// take the daemon's volume (the owner refusal in RemoveVolumeFile keeps
-// that one on disk).  THE MODULE'S OWN PROCESSES no longer race each other
-// here: every checked open this module makes runs under VolumeOpenLock
-// below, so a sibling process cannot scan and attach while this removal's
-// stray is on disk.  The daemon is not a party to that lock (it owns the
-// volume and its own locks), so its direction of the race keeps the owner
-// refusal; and a sibling still running the previous build during an
-// overlapping upgrade takes no lock either, which ends when it exits.
-//
-// The claim the caller makes is only as strong as the scan that detected
-// the split, so the scan has the last word -- in BOTH directions.  A name
-// counts as removed only when the removal call said so AND the scan no
-// longer lists it (a transient stat failure must not claim a removal that
-// did not happen), and a name the call FAILED to remove is never reported
-// as removed even if the scan no longer lists it (the optimizer may have
-// taken the name over in between).  A name that fails either test is
-// UNVERIFIED, never silently dropped: the file may still be on disk, and
-// a directory-shaped configured path is the plain case -- the removal
-// looks beside the directory, does not find the name there, and the
-// re-scan still lists it from inside.  A scan that no longer lists the
-// DAEMON's own files either was never readable or lost them, so in that
-// case nothing is verified at all.
-CreatedVolumeCleanup RemoveCreatedVolumeFiles(
-    const GoogleString& volume_path, const std::vector<GoogleString>& created,
-    const std::vector<GoogleString>& before) {
-  CreatedVolumeCleanup out;
-  for (const GoogleString& name : created) {
-    GoogleString why;
-    const RemoveOutcome outcome = RemoveVolumeFile(volume_path, name, &why);
-    if (outcome == RemoveOutcome::kHeldByOtherUser) {
-      out.held.push_back(name);
-      out.why_held.push_back(why);
-    } else if (outcome == RemoveOutcome::kRemoved) {
-      out.removed.push_back(name);
-    } else {
-      out.stuck.push_back(name);
-      out.why_stuck.push_back(why);
-    }
+// `reason` with what an operator needs to know about a failed CacheAttach at
+// `volume_size`.
+GoogleString ExplainAttachError(int error, uint64_t volume_size,
+                                const GoogleString& reason) {
+  if (error == kPsErrNotFound) {
+    return StrCat("there is no volume of the size the worker publishes (",
+                  Integer64ToString(static_cast<int64>(volume_size)),
+                  " bytes) yet, and this module does not create it: ", reason);
   }
-  const std::vector<GoogleString> verified =
-      DaemonAdapter::VolumeFiles(volume_path);
-  bool scan_usable = true;
-  for (const GoogleString& name : before) {
-    if (std::find(verified.begin(), verified.end(), name) == verified.end()) {
-      scan_usable = false;
-      break;
-    }
+  if (error == kPsErrCorrupted) {
+    return StrCat(reason,
+                  ". The worker repairs its volume when it starts: restart "
+                  "the optimizer worker");
   }
-  if (scan_usable) {
-    std::vector<GoogleString> confirmed;
-    for (const GoogleString& name : out.removed) {
-      if (std::find(verified.begin(), verified.end(), name) == verified.end()) {
-        confirmed.push_back(name);
-      } else {
-        out.unverified.push_back(name);
-      }
-    }
-    out.removed.swap(confirmed);
-  } else {
-    // Nothing can be verified; every name the calls reported gone is
-    // unverified rather than removed, and the message says so below.
-    out.unverified.insert(out.unverified.end(), out.removed.begin(),
-                          out.removed.end());
-    out.removed.clear();
-  }
-  return out;
-}
-
-// The sentences that report what a cleanup did with the files an open
-// created, shared so a refused start and a serving process's stopped open
-// say it in the same words.  `actor` names who removed ("This start",
-// "This process"); `held_before` completes "the directory holds only what
-// it held before ..."; `restart_deadline` completes the advice about a
-// file that may still be on disk.
-void AppendCreatedVolumeCleanupSentences(const CreatedVolumeCleanup& cleanup,
-                                         StringPiece actor,
-                                         StringPiece held_before,
-                                         StringPiece restart_deadline,
-                                         GoogleString* out) {
-  // The removed sentence never prints with an empty list: a name whose
-  // removal could not be confirmed is unverified, not removed, and every
-  // created name lands in exactly one of the four buckets.
-  if (!cleanup.held.empty()) {
-    // The one case where "do not touch it" is the advice: the file is
-    // most likely the optimizer's own new volume, and attaching to it
-    // on the next start is the CORRECT outcome -- deleting it by hand
-    // would undo exactly the protection this refusal exists for.  Each
-    // held name's reason already spells what happened to which file.
-    for (const GoogleString& why : cleanup.why_held) {
-      StrAppend(out, why, ". ");
-    }
-    StrAppend(out,
-              "Do not remove it while the optimizer worker is running; "
-              "once it is running on it, the next start of this server "
-              "attaches to it. If no optimizer worker is running on it, "
-              "remove it while the worker is stopped. ");
-    if (!cleanup.removed.empty()) {
-      StrAppend(out, actor, " removed ", JoinCollection(cleanup.removed, ", "),
-                ". ");
-    }
-    if (!cleanup.stuck.empty()) {
-      StrAppend(out, actor, " could not remove ",
-                JoinCollection(cleanup.stuck, ", "), ": ",
-                JoinCollection(cleanup.why_stuck, "; "),
-                ". Remove those by hand ", restart_deadline,
-                ": a start that finds them attaches to them without "
-                "refusing. ");
-    }
-    if (!cleanup.unverified.empty()) {
-      StrAppend(out, actor, " could not confirm that the file it created (",
-                JoinCollection(cleanup.unverified, ", "),
-                ") is gone; check the cache directory ", restart_deadline,
-                ". ");
-    }
-  } else if (cleanup.stuck.empty() && cleanup.unverified.empty()) {
-    StrAppend(out, actor, " removed the file it created (",
-              JoinCollection(cleanup.removed, ", "),
-              "), so the directory holds only what it held before ",
-              held_before, ". ");
-  } else {
-    if (!cleanup.stuck.empty()) {
-      StrAppend(out, actor, " could not remove the file it created (",
-                JoinCollection(cleanup.stuck, ", "),
-                "): ", JoinCollection(cleanup.why_stuck, "; "), ". ");
-    }
-    if (!cleanup.unverified.empty()) {
-      StrAppend(out, actor, " could not confirm that the file it created (",
-                JoinCollection(cleanup.unverified, ", "),
-                ") is gone; check the cache directory ", restart_deadline,
-                ": a start that finds it attaches to it without refusing. ");
-    }
-    if (!cleanup.removed.empty()) {
-      StrAppend(out, "It removed ", JoinCollection(cleanup.removed, ", "),
-                ". ");
-    }
-    if (!cleanup.stuck.empty()) {
-      StrAppend(out, "Remove what is still there by hand ", restart_deadline,
-                ": a start that finds it attaches to it without refusing. ");
-    }
-  }
-#ifndef _WIN32
-  // The optimizer refuses to start beside a volume-shaped file another user
-  // owns, so a stray this module leaves behind does not merely wait to be
-  // attached to: it also keeps the optimizer's next start from happening
-  // at all.  POSIX only, because that refusal is an ownership check.
-  if (!cleanup.stuck.empty() || !cleanup.unverified.empty()) {
-    StrAppend(out,
-              "Until it is removed, the optimizer worker will also refuse "
-              "to start, because it does not start beside a volume file "
-              "another user owns. ");
-  }
-#endif
+  return reason;
 }
 
 // The cache format number in a volume file's name: the digits that follow
@@ -842,6 +505,57 @@ std::vector<GoogleString> CurrentFormatVolumeFiles(
     }
   }
   return current;
+}
+
+// Whether `volume_path` lies in a cache directory v<M> of a generation before
+// this build's, and if so the same path in this build's directory.
+bool InOlderCacheDirectory(const GoogleString& volume_path,
+                           GoogleString* replacement) {
+#ifdef _WIN32
+  static const char kSeparators[] = "/\\";
+#else
+  static const char kSeparators[] = "/";
+#endif
+  size_t end = volume_path.find_last_of(kSeparators);
+  if (end == GoogleString::npos) {
+    return false;
+  }
+  end = volume_path.find_last_not_of(kSeparators, end);
+  if (end == GoogleString::npos) {
+    return false;
+  }
+  ++end;
+  const size_t separator = volume_path.find_last_of(kSeparators, end - 1);
+  const size_t begin = separator == GoogleString::npos ? 0 : separator + 1;
+  const StringPiece name = StringPiece(volume_path).substr(begin, end - begin);
+  if (name.size() < 2 || name.size() > 9 || name[0] != 'v' || name[1] == '0') {
+    return false;
+  }
+  uint32_t generation = 0;
+  for (const char c : name.substr(1)) {
+    if (c < '0' || c > '9') {
+      return false;
+    }
+    generation = generation * 10 + static_cast<uint32_t>(c - '0');
+  }
+  if (generation >= DaemonAdapter::kCacheDirGeneration) {
+    return false;
+  }
+  *replacement = StrCat(volume_path.substr(0, begin), "v",
+                        Integer64ToString(DaemonAdapter::kCacheDirGeneration),
+                        volume_path.substr(end));
+  return true;
+}
+
+// The daemon moved its cache to a newer directory and marked this one: its own
+// generation, no volume size.
+GoogleString CacheMovedMessage(const GoogleString& volume_path,
+                               const GoogleString& replacement) {
+  return StrCat(
+      "in-place optimization is OFF: the optimizer worker's cache has moved "
+      "and ",
+      volume_path, " is no longer used. Set DaemonVolumePath to ", replacement,
+      " and restart the web server.");
 }
 
 // What makes a volume file THIS file rather than another one under the same
@@ -947,38 +661,98 @@ GoogleString VolumeOpenLockDir(const GoogleString& volume_path) {
   return volume_path.substr(0, slash);
 }
 
+// Whether this process may not list the volume's directory or, on POSIX, not
+// look at the files in it.  Without that second permission a scan finds no
+// volume file although the names can be read.
+bool VolumeDirIsDenied(const GoogleString& volume_path) {
+  if (DaemonAdapter::VolumeDirAccess(volume_path) ==
+      DaemonAdapter::DirAccess::kDenied) {
+    return true;
+  }
+#ifdef _WIN32
+  return false;
+#else
+  return faccessat(AT_FDCWD, VolumeOpenLockDir(volume_path).c_str(), X_OK,
+                   AT_EACCESS) != 0 &&
+         (errno == EACCES || errno == EPERM);
+#endif
+}
+
+// What the published state calls a CacheAttach that failed with `error`.  The
+// daemon's library reports several causes as one I/O error; the two an
+// operator corrects in different ways are told apart from the files.
+OptimizerVolumeProblem AttachProblem(int error,
+                                     const GoogleString& volume_path) {
+  switch (error) {
+    case kPsErrNotFound:
+      return OptimizerVolumeProblem::kMissing;
+    case kPsErrBusy:
+      return OptimizerVolumeProblem::kBusy;
+    case kPsErrCorrupted:
+      return OptimizerVolumeProblem::kDamaged;
+    case kPsErrVersionMismatch:
+      return OptimizerVolumeProblem::kMismatch;
+    default:
+      break;
+  }
+  if (VolumeDirIsDenied(volume_path)) {
+    return OptimizerVolumeProblem::kNoPermission;
+  }
+  if (error != kPsErrIo) {
+    return OptimizerVolumeProblem::kCannotOpen;
+  }
+#ifdef _WIN32
+  const size_t slash = volume_path.find_last_of("/\\");
+#else
+  const size_t slash = volume_path.find_last_of('/');
+#endif
+  const GoogleString dir = slash == GoogleString::npos
+                               ? GoogleString()
+                               : volume_path.substr(0, slash + 1);
+  for (const GoogleString& name : CurrentFormatVolumeFiles(
+           volume_path, DaemonAdapter::VolumeFiles(volume_path))) {
+    const GoogleString path = StrCat(dir, name);
+    if (FileAccessIsDenied(path)) {
+      return OptimizerVolumeProblem::kNoPermission;
+    }
+#ifndef _WIN32
+    // Refused by the library until the daemon has set the mode.
+    struct stat file;
+    if (lstat(path.c_str(), &file) == 0 && S_ISREG(file.st_mode) &&
+        (file.st_mode & S_IRWXO) != 0) {
+      return OptimizerVolumeProblem::kOpenToOthers;
+    }
+#endif
+  }
+  return OptimizerVolumeProblem::kCannotOpen;
+}
+
 // Whether Acquire answers kUnsupported unconditionally: the one way to
 // replay the pre-lock behaviour against the same adapter logic.  Relaxed,
 // because the tests set it before the threads that read it exist.
 std::atomic<bool> g_volume_open_lock_disabled_for_testing{false};
 
-// ONE LOCK AROUND EVERY CHECKED VOLUME OPEN THIS MODULE MAKES.  The race it
-// closes: between one process's open and its removal of the stray (split)
-// file that open created, a sibling process of the same web server --
-// another child, another virtual host's adapter, on IIS another w3wp --
-// runs its own scan, lists the stray as an ordinary candidate, opens it
-// and attaches, and then serves from a file nothing else will ever read
-// until it restarts.  Holding one lock per cache directory from the scan
-// before the open through the removal after it makes that whole window
-// indivisible: while one process's stray is on disk, no other process of
-// this build can see it.
+// ONE LOCK AROUND EVERY VOLUME OPEN THIS MODULE MAKES.  It lets the processes
+// of one web server -- its children, the adapters of its virtual hosts, on IIS
+// the w3wp processes -- look at the directory, attach and look again one after
+// another.  It dates from the time when an open could create a volume file and
+// a process then removed its own.  Attaching creates nothing and nothing here
+// removes a file, so the lock no longer protects any file.
 //
 // WHAT THE LOCK IS, and why not a file named after the volume: any name
-// built from the volume stem is one the scans count and the removal
-// removes, so a lock file of the module's own creating would be a stray by
-// its own definition.  POSIX flocks the cache DIRECTORY (O_RDONLY open,
+// built from the volume stem is one the scans count, so a lock file of the module's own creating would be taken for a
+// volume.  POSIX flocks the cache DIRECTORY (O_RDONLY open,
 // no file created, no write permission needed); Windows has no directory
 // locks, so it locks byte 0 of a hidden side file named
 // kVolumeOpenLockFileName above.  Both conflict between two opens in one
 // process as well as across processes, so sibling ADAPTERS serialize too.
 //
 // WHO TAKES IT AND WHO DOES NOT.  Every module open of the volume --
-// Resolve()'s start-up mirror and RecordCache()'s serving open, checked
+// Resolve()'s start-up check and RecordCache()'s serving open, checked
 // and unchecked alike -- runs under it, and always BEFORE the cache
 // library's own init lock, never after.  The optimizer daemon never takes
-// it: it owns the volume and its own locks, the daemon-versus-module
-// races keep the owner check in RemoveVolumeFile, and no lock order
-// between the two products exists to invert.
+// it: it owns the volume and its own locks, and no lock order between the
+// two products exists to invert.
 //
 // THE DEGRADES.  A filesystem with no usable flock (some NFS mounts) or a
 // cache directory the lock file cannot be created in answers
@@ -1269,7 +1043,7 @@ GoogleString DescribeDaemonError(const DaemonAbi* abi, int error) {
   // question.
   const char* peer_reason = abi->LastErrorMessage();
   // Copied, not aliased: the peer hands back a pointer into a thread_local
-  // buffer it clears on the next ps_cache_open, so the borrowed pointer is
+  // buffer it clears on the next open, so the borrowed pointer is
   // only good until this module calls the library again.
   const GoogleString reason(peer_reason == nullptr ? "" : peer_reason);
 
@@ -1429,6 +1203,7 @@ bool DaemonAdapter::VolumeWasReplaced() const {
     return false;
   }
   if (generation == record_cache_generation_.load(std::memory_order_acquire)) {
+    volume_state_.NoteAttached(now_ms);
     return false;
   }
   record_cache_replaced_.store(true, std::memory_order_release);
@@ -1491,6 +1266,8 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
       // it: the flag stays, the handle stays out of use, and the question is
       // asked again one interval from now.
       replaced_recheck_ms_ = recheck_now_ms + kVolumeGenerationCheckIntervalMs;
+      volume_state_.NoteFailing(OptimizerVolumeProblem::kNotPublished, false,
+                                recheck_now_ms);
       return nullptr;
     }
     if (generation ==
@@ -1515,6 +1292,8 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
         // replaced volumes open and will not take on another: it stops
         // using the cache until it ends.
         record_cache_gave_up_ = true;
+        volume_state_.NoteFailing(OptimizerVolumeProblem::kReplacedTooOften,
+                                  true, recheck_now_ms);
         if (handler_ != nullptr) {
           const GoogleString message = StrCat(
               "nothing will be recorded for in-place optimization: the "
@@ -1544,6 +1323,9 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
   if (record_cache_ != nullptr || record_cache_gave_up_ ||
       record_cache_closed_) {
     // Opened, or done trying.  Either way there is nothing left to decide.
+    if (!record_cache_closed_) {
+      volume_state_.Renew(monotonic_clock_());
+    }
     return record_cache_;
   }
   int64_t now_ms = monotonic_clock_();
@@ -1551,25 +1333,24 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
     // Inside a backoff window.  This is the common path once something is
     // wrong -- it is what keeps a durable failure from costing an open
     // syscall, and a log line, on every request.
+    volume_state_.Renew(now_ms);
     return nullptr;
   }
   if (now_ms < open_lock_retry_ms_) {
     // Inside the open lock's quiet window: another process of this server
-    // is between its scan and its own stray-file cleanup, and this
-    // process's open waits it out rather than racing it.  Silent and
-    // uncounted on purpose -- contention between a server's own children
-    // is not a condition, so it must spend no attempt of the schedule and
-    // print no line (contrast the backoff above, which is a condition).
+    // is opening the volume.  Or the last try has to wait for the optimizer
+    // worker (wait_for_worker below), which has a longer window.  Silent and
+    // uncounted on purpose, in contrast with the backoff above.
+    volume_state_.Renew(now_ms);
     return nullptr;
   }
-  // THE OPEN LOCK: one try, no waiting, on request threads (and on nginx's
-  // event loop), so a held lock answers nullptr at once and is tried again
+  // THE OPEN LOCK: one try, no waiting, on request threads and on nginx's
+  // record pool thread, so a held lock answers nullptr at once and is tried again
   // after kVolumeOpenLockBusyRetryMs.  Only the worker-start open
   // (RecordCacheAtWorkerStart) passes a wait budget; it runs off the event
   // loop, before the worker serves.  Held, it spans the scan below, the open
-  // and the scan after it, so a sibling process of this server cannot attach
-  // to a stray file this open is about to remove (see VolumeOpenLock); RAII
-  // releases it on every way out of this function.
+  // and the scan after it (see VolumeOpenLock); RAII releases it on every way
+  // out of this function.
   VolumeOpenLock open_lock;
   const VolumeOpenLock::Result open_lock_result = VolumeOpenLock::Acquire(
       volume_path_, lock_wait_ms, monotonic_clock_, &open_lock);
@@ -1580,6 +1361,7 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
   }
   if (open_lock_result == VolumeOpenLock::Result::kBusy) {
     open_lock_retry_ms_ = now_ms + kVolumeOpenLockBusyRetryMs;
+    volume_state_.NoteFailing(OptimizerVolumeProblem::kBusy, false, now_ms);
     return nullptr;
   }
   if (open_lock_result == VolumeOpenLock::Result::kUnsupported) {
@@ -1587,10 +1369,10 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
   }
   ++record_cache_attempts_;
 
-  // An attempt that must not go ahead, or whose handle must not be used,
-  // for a reason that may pass: it takes the ordinary retry schedule and
-  // says why, once per attempt.  The arm stays closed in between.
-  const auto not_yet = [&](const GoogleString& reason) -> void* {
+  // This process is not allowed to look at what the open needs.  Waiting
+  // does not change that, an operator does, so it takes the bounded retry
+  // schedule and says why, once per attempt.
+  const auto access_denied = [&](const GoogleString& reason) -> void* {
     const bool giving_up = record_cache_attempts_ >= kRecordCacheMaxAttempts;
     if (giving_up) {
       record_cache_gave_up_ = true;
@@ -1598,11 +1380,14 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
       record_cache_next_attempt_ms_ =
           now_ms + BackoffMsAfter(record_cache_attempts_);
     }
+    volume_state_.NoteFailing(OptimizerVolumeProblem::kNoPermission, giving_up,
+                              now_ms);
     if (handler_ != nullptr) {
       GoogleString message = StrCat(
           "nothing will be recorded for in-place optimization: the optimizer "
           "worker's cache volume at ",
-          volume_path_, " cannot be used yet: ", reason, " (attempt ",
+          volume_path_, " cannot be used: ", reason, ": permission denied.",
+          kGroupMembershipHint, " (attempt ",
           IntegerToString(record_cache_attempts_), " of ",
           IntegerToString(kRecordCacheMaxAttempts), ")");
       if (giving_up) {
@@ -1616,11 +1401,36 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
     }
     return nullptr;
   };
-  // An open that cannot be shown to have landed on the daemon's own volume,
-  // or that cannot be checked at all.  Not retried: the process stops using
-  // the cache until it ends, and says so once.  Nothing on disk is touched.
+  // There is nothing to use yet, and only the optimizer worker can change
+  // that: it publishes no size or no readable generation, or its volume is
+  // not there, is busy, is damaged, or was replaced while it was being
+  // opened.  However long it takes, waiting helps, so no attempt
+  // of the schedule is spent and one line per process and reason says it.
+  // The pause counts from now, after any wait inside the open.
+  const auto wait_for_worker = [&](OptimizerVolumeProblem problem,
+                                   const GoogleString& reason) -> void* {
+    --record_cache_attempts_;
+    const int64_t failed_ms = monotonic_clock_();
+    open_lock_retry_ms_ = failed_ms + kRecordCacheMaxBackoffMs;
+    volume_state_.NoteFailing(problem, false, failed_ms);
+    if (handler_ != nullptr) {
+      const GoogleString message = StrCat(
+          "in-place optimization waits for the optimizer worker's cache "
+          "volume at ",
+          volume_path_, ": ", reason, ". This process tries again every ",
+          Integer64ToString(kRecordCacheMaxBackoffMs / 1000), " seconds.");
+      if (ShouldAnnounce(message)) {
+        handler_->Message(kWarning, "%s", message.c_str());
+      }
+    }
+    return nullptr;
+  };
+  // An open that cannot be checked at all.  Not retried: the process stops
+  // using the cache until it ends, and says so once.
   const auto stop_for_good = [&](const GoogleString& reason) -> void* {
     record_cache_gave_up_ = true;
+    volume_state_.NoteFailing(OptimizerVolumeProblem::kReplacedTooOften, true,
+                              now_ms);
     if (handler_ != nullptr) {
       const GoogleString message = StrCat(
           "nothing will be recorded for in-place optimization: the optimizer "
@@ -1636,21 +1446,13 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
   };
 
   // EVERY OPEN IN A SERVING PROCESS LOOKS BEFORE IT OPENS AND AGAIN AFTER --
-  // a process's first open as much as a reopen -- because the daemon's open
-  // call creates the volume file it does not find, and a volume this module
-  // made is one nothing else reads.
+  // a process's first open as much as a reopen -- because the daemon can
+  // restart with another cache size, or purge its cache, at any moment.
   //
-  // Before: the size the daemon publishes NOW.  The size read when the
-  // server started may be out of date -- the daemon may have been restarted
-  // with another cache size since, and a worker process can start at any
-  // time -- and an open at the old size would create a file of the old
-  // geometry.  Then the files: at least one of the current cache format
-  // must be there, and for a REOPEN exactly one (a purge leaves one; a
-  // second one is a file some process created by mistake, and nothing here
-  // can tell which of the two the daemon uses).  A first open tolerates
-  // several, as the start-up check does: after a resize without a purge the
-  // file of the earlier size is still there.  Every file's identity is
-  // noted.
+  // Before: the size the daemon publishes NOW, not the one read when the
+  // server started.  It names exactly one volume, and CacheAttach opens that
+  // one or none, so other files beside it, such as the one left behind by a
+  // change of the size, do not matter.  Every file's identity is noted.
   //
   // The one exception is a configured path that is itself a directory,
   // where every file inside counts as a volume file and none can be named
@@ -1670,32 +1472,35 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
   if (checked_open) {
     volume_size = abi_->SharedConfigVolumeSize(volume_path_.c_str());
     if (volume_size == 0) {
-      return not_yet(
+      if (VolumeDirIsDenied(volume_path_)) {
+        return access_denied("the size the worker publishes cannot be read");
+      }
+      return wait_for_worker(
+          OptimizerVolumeProblem::kNotPublished,
           "the worker does not publish the size of its cache volume at the "
-          "moment");
+          "moment, or this process cannot read it");
     }
     volume_files_before = VolumeFiles(volume_path_);
     const std::vector<GoogleString> candidates =
         CurrentFormatVolumeFiles(volume_path_, volume_files_before);
     if (candidates.empty()) {
-      return not_yet(
+      if (VolumeDirIsDenied(volume_path_)) {
+        return access_denied("the worker's cache directory cannot be read");
+      }
+      return wait_for_worker(
+          OptimizerVolumeProblem::kMissing,
           "the worker has not created its volume file yet, and this module "
           "does not create it");
-    }
-    if (record_cache_reopening_ && candidates.size() > 1) {
-      return not_yet(StrCat(
-          "after the worker replaced its volume there is more than one "
-          "volume file of the current cache format (",
-          JoinCollection(candidates, ", "),
-          "), and this module cannot tell which one the worker uses. The "
-          "worker has exactly one of them open; any other was not created "
-          "by the worker"));
     }
     for (const GoogleString& name : volume_files_before) {
       VolumeFileIdentity identity;
       if (!ReadVolumeFileIdentity(volume_path_, name, &identity)) {
-        return not_yet(
-            StrCat("the volume file ", name, " cannot be looked at"));
+        const GoogleString reason =
+            StrCat("the volume file ", name, " cannot be looked at");
+        if (VolumeDirIsDenied(volume_path_)) {
+          return access_denied(reason);
+        }
+        return wait_for_worker(OptimizerVolumeProblem::kMissing, reason);
       }
       volume_identities_before.push_back(identity);
     }
@@ -1711,6 +1516,8 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
     // same number cannot reach a different answer.  Retrying it would be a
     // schedule with no state to wait for.
     record_cache_gave_up_ = true;
+    volume_state_.NoteFailing(OptimizerVolumeProblem::kCannotOpen, true,
+                              now_ms);
     return nullptr;
   }
   config->volume_path = volume_path_.c_str();
@@ -1720,17 +1527,34 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
   // difference at the read after it.  No answer, no open.
   uint64_t generation_before_open = 0;
   if (!ReadVolumeGeneration(volume_path_, &generation_before_open)) {
-    return not_yet(
-        "the generation the worker publishes beside it cannot be read");
+    const char kReason[] =
+        "the generation the worker publishes beside it cannot be read";
+    if (FileAccessIsDenied(StrCat(volume_path_, ".gen"))) {
+      return access_denied(kReason);
+    }
+    return wait_for_worker(OptimizerVolumeProblem::kNotPublished, kReason);
   }
+  const uint32_t directory_generation =
+      abi_->SharedConfigGeneration(volume_path_.c_str());
   void* cache = nullptr;
-  const int open_error = abi_->CacheOpen(config, &cache);
+  const int open_error = abi_->CacheAttach(
+      config,
+      lock_wait_ms > 0 ? kVolumeOpenStartupWaitMs : kVolumeOpenServingWaitMs,
+      &cache);
   if (open_error != kPsOk) {
     // Described FIRST, before the filesystem probe below: the peer's reason
-    // lives in a buffer it clears on the next ps_cache_open, so it has to be
+    // lives in a buffer it clears on the next open, so it has to be
     // copied out before this module does anything else.
     const GoogleString reason = DescribeDaemonError(abi_.get(), open_error);
+    if (AttachErrorCanPass(open_error)) {
+      return wait_for_worker(
+          AttachProblem(open_error, volume_path_),
+          ExplainAttachError(open_error, volume_size, reason));
+    }
     const bool giving_up = record_cache_attempts_ >= kRecordCacheMaxAttempts;
+    const OptimizerVolumeProblem problem =
+        AttachProblem(open_error, volume_path_);
+    volume_state_.NoteFailing(problem, giving_up, now_ms);
     if (giving_up) {
       record_cache_gave_up_ = true;
     } else {
@@ -1746,7 +1570,7 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
       // carries the web-server user's group memberships -- so a permission
       // failure HERE is the group join the startup probe (which may run with
       // different privileges) could not see.
-      if (VolumeDirAccess(volume_path_) == DirAccess::kDenied) {
+      if (problem == OptimizerVolumeProblem::kNoPermission) {
         StrAppend(&message, kGroupMembershipHint);
       }
       // The attempt counter is part of the TEXT, not just of the sentence:
@@ -1770,68 +1594,39 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
     return nullptr;
   }
   if (checked_open) {
-    // Did the open land on a file that was there, or make one?  The same
-    // names, and the same file under each, or the handle is not used.  It
-    // was never handed out, so closing it here cannot pull a mapping out
-    // from under a request.
-    const std::vector<GoogleString> volume_files_after =
-        VolumeFiles(volume_path_);
-    bool unchanged = volume_files_after == volume_files_before;
-    for (size_t i = 0; unchanged && i < volume_files_after.size(); ++i) {
+    // Is this handle still on the volume the daemon uses?  A file that was
+    // there before and is now gone or another file may have been the one
+    // that was opened, and new published values mean another volume.  A file
+    // that only APPEARED is none of this process's business: attaching makes
+    // none, so somebody else did, normally the daemon after a change of its
+    // cache size.  The handle was never handed out, so closing it here cannot
+    // pull a mapping out from under a request.
+    bool replaced = false;
+    for (size_t i = 0; !replaced && i < volume_files_before.size(); ++i) {
       VolumeFileIdentity identity;
-      unchanged = ReadVolumeFileIdentity(volume_path_, volume_files_after[i],
-                                         &identity) &&
-                  identity == volume_identities_before[i];
+      replaced = !ReadVolumeFileIdentity(volume_path_, volume_files_before[i],
+                                         &identity) ||
+                 !(identity == volume_identities_before[i]);
     }
-    if (!unchanged) {
+    if (replaced ||
+        abi_->SharedConfigVolumeSize(volume_path_.c_str()) != volume_size ||
+        abi_->SharedConfigGeneration(volume_path_.c_str()) !=
+            directory_generation) {
       abi_->CacheClose(cache);
-      // What appeared is removed only when no start-up mirror ever ran:
-      // the server started while the daemon was not running, the serving
-      // recheck recovered the arm, and THIS open is the one that must
-      // clean up after itself, exactly the way a refusing start does --
-      // nothing else is watching, and a stray file left beside the
-      // daemon's is one a later pool recycle or restart would attach to
-      // quietly, the silent split the checks exist to prevent.  After a
-      // start whose mirror ran, every file stays where it is, as it
-      // always has: that mirror is this adapter's cleanup.
-      const std::vector<GoogleString> created =
-          NamesThatAppeared(volume_files_before, volume_files_after);
-      CreatedVolumeCleanup cleanup;
-      if (!created.empty() && !startup_mirror_ran_) {
-        cleanup = RemoveCreatedVolumeFiles(volume_path_, created,
-                                           volume_files_before);
-      }
-      GoogleString reason = StrCat(
-          "while this process was opening it, a volume file appeared, "
-          "disappeared or was replaced (before: ",
-          JoinCollection(volume_files_before, ", "),
-          "; after: ", JoinCollection(volume_files_after, ", "),
-          "), so the open may have created a volume file of its own "
-          "instead of using the worker's");
-      if (cleanup.removed.empty() && cleanup.held.empty() &&
-          cleanup.stuck.empty() && cleanup.unverified.empty()) {
-        StrAppend(&reason,
-                  ". No file was removed. Compare the volume files beside "
-                  "that path with the one the worker has open");
-      } else {
-        AppendCreatedVolumeCleanupSentences(
-            cleanup, "This process", "this open",
-            "before this server or its worker processes restart", &reason);
-        StrAppend(&reason,
-                  "Compare the volume files beside that path with the one "
-                  "the worker has open");
-      }
-      return stop_for_good(reason);
+      return wait_for_worker(
+          OptimizerVolumeProblem::kChangedWhileOpening,
+          "the worker replaced it while this process was opening it");
     }
   }
   // Read again AFTER the open.  Only a handle whose number was known before
-  // and is the same now is handed out; one that is not was never handed
-  // out either, so it is closed here and the open is tried again.
+  // and is the same now is handed out; one that is not is closed here, and
+  // the open is tried again.
   uint64_t generation_after_open = 0;
   if (!ReadVolumeGeneration(volume_path_, &generation_after_open) ||
       generation_after_open != generation_before_open) {
     abi_->CacheClose(cache);
-    return not_yet(
+    return wait_for_worker(
+        OptimizerVolumeProblem::kChangedWhileOpening,
         "the generation the worker publishes beside it changed, or could "
         "not be read, while the volume was being opened");
   }
@@ -1843,6 +1638,7 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
   replaced_recheck_ms_ = 0;
   record_cache_ = cache;
   record_cache_published_.store(record_cache_, std::memory_order_release);
+  volume_state_.NoteAttached(now_ms);
   return record_cache_;
 }
 
@@ -1883,12 +1679,6 @@ void DaemonAdapter::CloseRecordCache() {
   // a failure.
   record_cache_closed_ = true;
 }
-
-#ifndef _WIN32
-void DaemonAdapter::SetEffectiveUidForTesting(EffectiveUidFn uid_fn) {
-  g_effective_uid_for_testing = uid_fn == nullptr ? &geteuid : uid_fn;
-}
-#endif
 
 void DaemonAdapter::ResetAnnouncementsForTesting() {
   for (Announcements* a : {announcements(), reannouncements()}) {
@@ -2347,6 +2137,7 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
   unavailable_is_retryable_ = false;
   extra_volume_warning_.clear();
   legacy_generation_layout_ = false;
+  unavailable_problem_.store(OptimizerVolumeProblem::kNotAnswering);
 
   if (socket_path_.empty() && volume_path_.empty()) {
     health_.store(DaemonHealth::kNotConfigured, std::memory_order_release);
@@ -2356,6 +2147,7 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
     // Half a configuration is a configuration mistake, and a loud one already
     // — the operator sees this the first time they start.  Deliberately not a
     // refusal: refusing belongs to the failures that are silent.
+    unavailable_problem_.store(OptimizerVolumeProblem::kHalfConfigured);
     StrAppend(
         error,
         "in-place optimization is OFF: both the optimizer's socket path and "
@@ -2366,15 +2158,17 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
   GoogleString why;
   abi_.reset(abi_loader_(library_path_, &why));
   if (abi_ == nullptr) {
+    unavailable_problem_.store(OptimizerVolumeProblem::kLibraryUnusable);
     StrAppend(error, "in-place optimization is OFF: ", why);
     return DaemonStartupStatus::kOk;
   }
 
   if (!abi_->PublishesVolumeSize()) {
     // An older daemon package: it cannot tell us the size it opened its volume
-    // with, so the mandatory mirror cannot be evaluated at all.  Degrade — an
+    // with, so there is no size to attach with.  Degrade — an
     // out-of-step package pair is not a reason to refuse a start — and, above
     // all, do not open anything.  Guessing the size here is the split-brain.
+    unavailable_problem_.store(OptimizerVolumeProblem::kLibraryUnusable);
     StrAppend(error,
               "in-place optimization is OFF: the installed optimizer worker "
               "does not publish the size of its cache volume, so this module "
@@ -2393,6 +2187,7 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
   const uint32_t generation =
       abi_->SharedConfigGeneration(volume_path_.c_str());
   if (generation != 0 && generation != kCacheDirGeneration) {
+    unavailable_problem_.store(OptimizerVolumeProblem::kMismatch);
     StrAppend(error,
               "in-place optimization is OFF: the optimizer worker publishes "
               "cache directory generation ",
@@ -2403,6 +2198,22 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
               ". The two cache layouts share nothing; nothing was opened and "
               "nothing was created. Install a module and optimizer package "
               "pair that agree.");
+    // A lower one is what an upgraded optimizer package shows until its
+    // worker has restarted.  Not with a library from before this generation:
+    // it stays loaded, and it opens volumes of the old format.
+    unavailable_is_retryable_ =
+        generation < kCacheDirGeneration && abi_->HasCacheAttach();
+    return DaemonStartupStatus::kOk;
+  }
+  if (!abi_->HasCacheAttach()) {
+    // Reached without a published generation: every library that publishes
+    // this build's generation has the function.
+    unavailable_problem_.store(OptimizerVolumeProblem::kLibraryUnusable);
+    StrAppend(error,
+              "in-place optimization is OFF: the installed optimizer library "
+              "is older than this module and cannot open the cache volume "
+              "without possibly creating a second one. Install an optimizer "
+              "package matching this module.");
     return DaemonStartupStatus::kOk;
   }
   // 0 is "unknown", not a generation: a pre-H1 daemon publishes no such field
@@ -2414,6 +2225,14 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
 
   const uint64_t inherited = abi_->SharedConfigVolumeSize(volume_path_.c_str());
   inherited_volume_size_ = inherited;
+  GoogleString replacement;
+  if (inherited == 0 && generation == kCacheDirGeneration &&
+      InOlderCacheDirectory(volume_path_, &replacement)) {
+    // Final: no volume appears here again, whatever the daemon does.
+    unavailable_problem_.store(OptimizerVolumeProblem::kMoved);
+    StrAppend(error, CacheMovedMessage(volume_path_, replacement));
+    return DaemonStartupStatus::kOk;
+  }
   if (inherited == 0) {
     // Either the daemon has never run (no shared config to read), or its
     // config is unreadable, or it declares a schema this build refuses.  All
@@ -2423,6 +2242,7 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
       // "Unreadable" because of PERMISSIONS, not absence: since the
       // privilege drop the shared config is group-readable only (0640
       // pagespeed:pagespeed), so this is the group join that did not happen.
+      unavailable_problem_.store(OptimizerVolumeProblem::kNoPermission);
       StrAppend(error,
                 "in-place optimization is OFF: cannot read the optimizer "
                 "worker's shared configuration beside ",
@@ -2433,6 +2253,7 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
     // may simply not be running yet.  This is one of the exits the serving
     // recheck retries.
     unavailable_is_retryable_ = true;
+    unavailable_problem_.store(OptimizerVolumeProblem::kNotPublished);
     StrAppend(error,
               "in-place optimization is OFF: the optimizer worker has not "
               "published the size of its cache volume at ",
@@ -2442,11 +2263,7 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
     return DaemonStartupStatus::kOk;
   }
 
-  // THE OPEN LOCK: held from the scan below through the removal after a
-  // refused open, so no sibling process of this server -- another child,
-  // another virtual host's adapter, on IIS another w3wp -- can scan, open
-  // and attach while a stray this open is about to remove is on disk (see
-  // VolumeOpenLock above).  The wait is bounded: five seconds covers a web
+  // THE OPEN LOCK (see VolumeOpenLock above).  The wait is bounded: five seconds covers a web
   // garden or a fleet of children recycling onto one volume, and a timeout
   // is the one verdict the serving recheck tries again after its interval.
   {
@@ -2456,6 +2273,8 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
                                 monotonic_clock_, &open_lock);
     if (open_lock_result == VolumeOpenLock::Result::kBusy) {
       unavailable_is_retryable_ = true;
+      volume_not_ready_ = true;
+      unavailable_problem_.store(OptimizerVolumeProblem::kBusy);
       StrAppend(error,
                 "in-place optimization is OFF: another process of this "
                 "server is opening the optimizer worker's cache volume; "
@@ -2473,6 +2292,7 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
         // directory is group-only (2770 pagespeed:pagespeed) since the
         // privilege drop.  Reported apart from the absent case below, because
         // "start the daemon" is the wrong fix for this one.
+        unavailable_problem_.store(OptimizerVolumeProblem::kNoPermission);
         StrAppend(error,
                   "in-place optimization is OFF: cannot look inside the "
                   "optimizer worker's cache directory at ",
@@ -2485,6 +2305,8 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
       // Also a race time can fix -- the daemon may not have finished
       // starting -- so the serving recheck retries this exit too.
       unavailable_is_retryable_ = true;
+      volume_not_ready_ = true;
+      unavailable_problem_.store(OptimizerVolumeProblem::kMissing);
       StrAppend(error,
                 "in-place optimization is OFF: the optimizer worker's cache "
                 "volume does not exist yet at ",
@@ -2499,17 +2321,9 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
       // simply left behind.  Refusing to start here would turn a routine resize
       // into a server that will not come up.
       //
-      // It is also not the failure this check exists for.  That failure is
-      // SILENT -- a module quietly using a different file from the daemon --
-      // and this state is neither silent nor ambiguous: the daemon published
-      // which size it is using, so the inherited size names exactly one of
-      // these files, and the attach check below proves we landed on the file
-      // named for the published size.  That is the daemon's file unless
-      // something other than the daemon left a file of that name.  So: say
-      // something an operator can act on, and carry on.  (A start the mirror
-      // below refuses removes the file its own open created, so a refused
-      // start does not add to this state unless its removal fails, and then
-      // its message says so.)
+      // Nor is it ambiguous: the daemon publishes which size it is using, and
+      // CacheAttach opens the file of that size or none.  So: say something
+      // an operator can act on, and carry on.
       extra_volume_warning_ = StrCat(
           "the optimizer worker's cache directory holds more than one cache "
           "volume (",
@@ -2519,13 +2333,12 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
           "occupying disk. They can be removed while the worker is stopped.");
     }
 
-    // Only now, with a known size and exactly one volume on disk, is it safe to
-    // open — and even then the result is CHECKED rather than assumed.
     alignas(std::max_align_t) unsigned char
         config_storage[kCacheConfigProbeBytes] = {};
     PsCacheConfig* config = reinterpret_cast<PsCacheConfig*>(config_storage);
     abi_->CacheConfigInit(config);
     if (!ApplyInheritedSizing(config, inherited)) {
+      unavailable_problem_.store(OptimizerVolumeProblem::kCannotOpen);
       StrAppend(
           error,
           "in-place optimization is OFF: the optimizer worker reported an "
@@ -2535,67 +2348,52 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
     config->volume_path = volume_path_.c_str();
 
     void* cache = nullptr;
-    const int open_error = abi_->CacheOpen(config, &cache);
+    const int open_error =
+        abi_->CacheAttach(config, kVolumeOpenStartupWaitMs, &cache);
     if (open_error != kPsOk) {
+      const GoogleString reason = DescribeDaemonError(abi_.get(), open_error);
+      // kPsErrIo is what a volume gives whose mode the daemon has not set
+      // yet.  A serving process tries that one a limited number of times.
+      unavailable_is_retryable_ =
+          AttachErrorCanPass(open_error) || open_error == kPsErrIo;
+      volume_not_ready_ = unavailable_is_retryable_;
+      unavailable_problem_.store(AttachProblem(open_error, volume_path_));
       StrAppend(error,
                 "in-place optimization is OFF: cannot open the optimizer "
                 "worker's cache volume at ",
                 volume_path_, ": ",
-                DescribeDaemonError(abi_.get(), open_error));
+                ExplainAttachError(open_error, inherited, reason));
+      if (unavailable_is_retryable_) {
+        StrAppend(error, ". This server looks at it again every ",
+                  Integer64ToString(kUnavailableRetryIntervalMs / 1000),
+                  " seconds.");
+      }
       return DaemonStartupStatus::kOk;
     }
-    // The mirror's open has run, so this adapter's own start-up check is the
-    // cleanup that owns the files its opens create: a serving process's
-    // checked open leaves what appears where it is (see RecordCache).
-    startup_mirror_ran_ = true;
     // The probe is all this check needs the volume for.  Holding it open
     // across the server's fork into worker processes would hand every child
     // a handle it never asked for.
     abi_->CacheClose(cache);
 
-    // Did opening at the inherited size land on the daemon's file, or make
-    // a new one?  This is the mirror.  It catches a size that disagrees
-    // with the volume actually on disk, and it also catches any OTHER
-    // geometry input diverging — which matters, because the size is the
-    // only one of them the daemon publishes.
-    const std::vector<GoogleString> after = VolumeFiles(volume_path_);
-    if (after.size() > before.size()) {
-      // A refused start removes what APPEARED between its two scans: left in
-      // place, that file would let the next start of this server attach to
-      // it and come up healthy on a cache the daemon never reads -- the
-      // silent split this refusal exists to prevent.  RemoveCreatedVolumeFiles
-      // owns the how (and the POSIX owner refusal that keeps the daemon's own
-      // new volume on disk).
-      const std::vector<GoogleString> created =
-          NamesThatAppeared(before, after);
-      const CreatedVolumeCleanup cleanup =
-          RemoveCreatedVolumeFiles(volume_path_, created, before);
-      StrAppend(
-          error,
-          "refusing to start: opening the optimizer worker's cache volume "
-          "at the size the worker published (",
-          Integer64ToString(static_cast<int64>(inherited)),
-          " bytes) created a SECOND volume file (",
-          JoinCollection(created, ", "), ") beside the worker's (",
-          JoinCollection(before, ", "),
-          ") instead of attaching to it. The two would share nothing and "
-          "each run a permanently cold cache, with no error to show for "
-          "it. ");
-      AppendCreatedVolumeCleanupSentences(cleanup, "This start", "this start",
-                                          "before this server starts again",
-                                          error);
+    // The daemon may have restarted with other values in the meantime.  What
+    // else lies in the directory does not matter: attaching made no file, so
+    // one that appeared is the daemon's.  The open of a serving process does
+    // its own checks on the file it opens.
+    if (abi_->SharedConfigVolumeSize(volume_path_.c_str()) != inherited ||
+        abi_->SharedConfigGeneration(volume_path_.c_str()) != generation) {
+      unavailable_is_retryable_ = true;
+      volume_not_ready_ = true;
+      unavailable_problem_.store(OptimizerVolumeProblem::kChangedWhileOpening);
       StrAppend(error,
-                "The usual cause is start order during an upgrade: the "
-                "optimizer worker has a new on-disk cache format and has not "
-                "restarted onto it yet, so its new volume does not exist for "
-                "this server to attach to. Start or restart the optimizer "
-                "worker, let it create its volume, then start this server. If "
-                "this server still refuses after that, the sizes genuinely "
-                "disagree: install a module and optimizer package pair that "
-                "agree.");
-      return DaemonStartupStatus::kRefuseToStart;
+                "in-place optimization is OFF: the optimizer worker changed "
+                "its cache volume at ",
+                volume_path_,
+                " while this server was opening it. This server looks at it "
+                "again every ",
+                Integer64ToString(kUnavailableRetryIntervalMs / 1000),
+                " seconds.");
+      return DaemonStartupStatus::kOk;
     }
-
   }  // open lock; SocketAnswers needs no lock
 
   if (!SocketAnswers(socket_path_, &why)) {
@@ -2652,6 +2450,16 @@ DaemonStartupStatus DaemonAdapter::StartupCheck() {
 }
 
 DaemonHealth DaemonAdapter::ServingHealth() const {
+  const DaemonHealth verdict = RecheckedHealth();
+  // After the recheck: the first request after an idle time may be the one
+  // that finds the daemon answering.
+  if (verdict == DaemonHealth::kUnavailable) {
+    NoteUnavailable();
+  }
+  return verdict;
+}
+
+DaemonHealth DaemonAdapter::RecheckedHealth() const {
   const DaemonHealth verdict = health_.load(std::memory_order_acquire);
   if (verdict != DaemonHealth::kUnavailable || !unavailable_is_retryable_) {
     // Ready, unconfigured, or one of the verdicts that are final for the
@@ -2682,17 +2490,37 @@ DaemonHealth DaemonAdapter::ServingHealth() const {
   const uint32_t generation =
       abi_->SharedConfigGeneration(volume_path_.c_str());
   if (generation != 0 && generation != kCacheDirGeneration) {
+    unavailable_problem_.store(OptimizerVolumeProblem::kMismatch,
+                               std::memory_order_relaxed);
     return verdict;
   }
   const uint64_t published = abi_->SharedConfigVolumeSize(volume_path_.c_str());
   if (published == 0) {
+    // The one thing worth a line: the daemon was upgraded while this process
+    // ran, and waiting any longer does not help.
+    GoogleString replacement;
+    const bool moved = generation == kCacheDirGeneration &&
+                       InOlderCacheDirectory(volume_path_, &replacement);
+    unavailable_problem_.store(moved ? OptimizerVolumeProblem::kMoved
+                                     : OptimizerVolumeProblem::kNotPublished,
+                               std::memory_order_relaxed);
+    if (moved && handler_ != nullptr) {
+      const GoogleString message = CacheMovedMessage(volume_path_, replacement);
+      if (ShouldAnnounce(message)) {
+        handler_->Message(kError, "%s", message.c_str());
+      }
+    }
     return verdict;
   }
   if (CurrentFormatVolumeFiles(volume_path_, VolumeFiles(volume_path_))
           .empty()) {
+    unavailable_problem_.store(OptimizerVolumeProblem::kMissing,
+                               std::memory_order_relaxed);
     return verdict;
   }
   if (!SocketAnswers(socket_path_, &why, kServingRecheckDeadlineMs)) {
+    unavailable_problem_.store(OptimizerVolumeProblem::kNotAnswering,
+                               std::memory_order_relaxed);
     return verdict;
   }
   // Stored only on the success path, immediately before the verdict flips:
@@ -2708,12 +2536,31 @@ DaemonHealth DaemonAdapter::ServingHealth() const {
   if (handler_ != nullptr) {
     const GoogleString message =
         StrCat("the optimizer worker at ", socket_path_,
-               " answers again: in-place optimization is on");
+               volume_not_ready_
+                   ? " answers: this process now tries to open its cache "
+                     "volume again"
+                   : " answers again: in-place optimization is on");
     if (ShouldAnnounce(message)) {
       handler_->Message(kInfo, "%s", message.c_str());
     }
   }
   return DaemonHealth::kReady;
+}
+
+void DaemonAdapter::NoteUnavailable() const {
+  if (health_.load(std::memory_order_acquire) == DaemonHealth::kUnavailable) {
+    volume_state_.NoteFailing(
+        unavailable_problem_.load(std::memory_order_relaxed),
+        /*gave_up=*/!unavailable_is_retryable_, monotonic_clock_());
+  }
+}
+
+void DaemonAdapter::PublishVolumeState(Statistics* statistics,
+                                       bool in_place_optimization) {
+  if (in_place_optimization) {
+    volume_state_.AddStatistics(statistics, monotonic_clock_());
+    NoteUnavailable();
+  }
 }
 
 bool DaemonAdapter::ServingRecheckDue() const {
