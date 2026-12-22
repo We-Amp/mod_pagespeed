@@ -117,7 +117,7 @@ real run only does (signing, publishing).
 Dry-run tags are `module-vX.Y.Z-pre.N`, where `X.Y.Z` is the version being
 cut (for example `module-v2.5.2-pre.1`). Do not cut new
 `module-v1.19.1-pre.N` tags: the upgrade rehearsals map 1.19.1 to cache
-generation v2 (`CACHE_GEN3_SINCE=2.5.0`) while `master` ships the v3 drop-in,
+generation v2 (`CACHE_GEN3_SINCE=2.5.0`) while `master` ships a later drop-in,
 so such a rehearsal checks the wrong directory. The existing
 `module-v1.19.1-pre.1` and `-pre.2` stay on the remote as records. A pushed
 `-pre` tag is a real run like any other tag (it is released as a GitHub
@@ -1227,7 +1227,7 @@ reviewers of the `release` environment are the check on that path.
 | `tools/ci/sidecar_pair_manifest.py` | `sidecar-pair.json`, and its verification against the tarballs (`--self-test`) |
 | `tools/ci/release_ea4_build.sh` | the cPanel package from the stock rpm; refuses a spec whose `mps_version` is not the release version (`--self-test`) |
 | `tools/ci/check_module_optimizer_version.py` | from 2.5.0 on, the module version must equal the pinned optimizer's `VERSION.txt` at `optimizer_commit`; below 2.5.0 it passes with a notice; `--dry-run` (passed while the pin is not the paired tag) turns a mismatch into a warning and skips `-pre` tags (`--self-test`) |
-| `tools/ci/test_cache_gen_for_version.sh` | the version -> optimizer cache generation table of the two upgrade rehearsals (v3 from 2.5.0 on) |
+| `tools/ci/test_cache_gen_for_version.sh` | the version -> optimizer cache generation table of the two upgrade rehearsals (v3 from 2.5.0 on, v4 from 2.14.0 on) |
 | `tools/ci/check_slsa_provenance.py` | the SLSA provenance against the set before `create-release` attaches it: a Sigstore bundle or DSSE envelope of an SLSA provenance statement, every subject a file of the set with its digest, `--exact` for a statement that covers the whole set (`--self-test`, against the real v2.1.0 bundle in `tools/ci/testdata/slsa-provenance/`) |
 | `tools/ci/release_signature_check.py` | structural check that Windows files and the installer carry a signature (`--self-test`) |
 | `tools/ci/Sign-Windows.ps1` | Authenticode signing with Trusted Signing and verification (status Valid and signer subject exactly `CN=We-Amp B.V., O=We-Amp B.V., L=Castricum, C=NL`), used by the two signing jobs |

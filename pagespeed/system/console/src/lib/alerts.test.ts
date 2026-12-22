@@ -969,7 +969,7 @@ describe("volume-not-opened from the counters", () => {
       "Point the web server's DaemonVolumePath at the optimizer's cache directory (--cache-dir) followed by /cache.",
     );
     // The path fix comes with the path directive to paste.
-    expect(out[0].snippets?.nginx).toBe("pagespeed DaemonVolumePath /var/cache/pagespeed-optimizer/v3/cache;");
+    expect(out[0].snippets?.nginx).toBe("pagespeed DaemonVolumePath /var/cache/pagespeed-optimizer/v4/cache;");
     // IIS too, in the form and at the path its install guide gives.
     expect(out[0].snippets?.iis).toBe('pagespeed DaemonVolumePath "C:\\ProgramData\\We-Amp\\PageSpeed\\optimizer\\cache"');
   });
@@ -1131,8 +1131,8 @@ describe("a fix that names a setting comes with the setting to paste", () => {
 
   it("each snippet names the setting in its server's own syntax, with packaged defaults only", () => {
     expect(byId("volume-not-opened").snippets).toEqual({
-      apache: "ModPagespeedDaemonVolumePath /var/cache/pagespeed-optimizer/v3/cache",
-      nginx: "pagespeed DaemonVolumePath /var/cache/pagespeed-optimizer/v3/cache;",
+      apache: "ModPagespeedDaemonVolumePath /var/cache/pagespeed-optimizer/v4/cache",
+      nginx: "pagespeed DaemonVolumePath /var/cache/pagespeed-optimizer/v4/cache;",
       iis: 'pagespeed DaemonVolumePath "C:\\ProgramData\\We-Amp\\PageSpeed\\optimizer\\cache"',
     });
     expect(byId("daemon-unreachable").snippets).toBeUndefined();

@@ -1077,7 +1077,7 @@ uint64_t ps_read_shared_config_volume_size(const char* cache_path) {
 // the current generation (DaemonAdapter::kCacheDirGeneration), so a module
 // test attaching through this stub sees a daemon it agrees with.
 uint32_t ps_read_shared_config_generation(const char* cache_path) {
-  return static_cast<uint32_t>(EnvOr("PS_STUB_GENERATION", 3));
+  return static_cast<uint32_t>(EnvOr("PS_STUB_GENERATION", 4));
 }
 #endif  // PS_STUB_OMIT_GENERATION
 

@@ -57,9 +57,9 @@
 #      signature after the restart, the daemon active as user pagespeed, the
 #      web-server user in group pagespeed, socket + cache-dir modes as
 #      designed, exactly one cache volume file in the optimizer cache
-#      directory of the version under test (v1 before 1.17.0, v2 from it on;
-#      across that step the baseline's v1 files must be left in place for a
-#      rollback), the new version in the
+#      directory of the version under test (see CACHE_GEN2_SINCE and the
+#      following; before v4 an upgrade across directories must leave the
+#      baseline's files in place for a rollback), the new version in the
 #      response header, the 1.15 config file byte-identical and accepted by
 #      configtest, and in-place optimization PROVEN after traffic: the
 #      daemon's notification counter moved (management API over its unix
@@ -301,17 +301,17 @@ DAEMON_RUN=/run/pagespeed-optimizer
 # ModPagespeedDaemonVolumePath at v3/cache). 2.5.0 is the first release that
 # carries generation 3: the module line moved from 1.19.0 straight to 2.5.0
 # (2.N == 1.(N+15)), nothing from 1.19.1 ships, and the 1.19.1-pre.N tags are
-# old dry runs that now map to v2 while master ships the v3 drop-in: cut
-# future dry-run tags as module-v2.5.0-pre.N (docs/ci/release.md). Versions
+# old dry runs that map to v2. v4 from 2.14.0 on (format 10). Versions
 # compare numerically (semver_ge), so 1.100.0 < 2.5.0.
 # tools/ci/test_cache_gen_for_version.sh holds the version -> generation table
 # for this copy and the one in test/system/el9-selinux/. The
 # directory under test follows the --rc version; the baseline's follows the
-# baseline version once it is resolved (step 3). An upgrade across a
-# generation leaves the old directory on disk for a rollback.
+# baseline version once it is resolved (step 3). From generation 4 on, the
+# optimizer and its package remove the old directories.
 DAEMON_CACHE_ROOT=/var/cache/pagespeed-optimizer
 CACHE_GEN2_SINCE="1.17.0"
 CACHE_GEN3_SINCE="2.5.0"
+CACHE_GEN4_SINCE="2.14.0"
 FIXTURE_URL_DIR=/upgrade-fixture
 IMAGE_NAME=Puzzle.jpg
 # Same bytes under a URL the 1.15 module never saw: the post-upgrade in-place
@@ -417,10 +417,11 @@ semver_ge() {
 }
 
 # cache_gen_for_version <X.Y.Z[-pre]>: the optimizer cache directory name for
-# that upstream version (v1, v2 or v3). Compared on the X.Y.Z core so every
+# that upstream version (v1 to v4). Compared on the X.Y.Z core so every
 # prerelease of a release takes that release's layout.
 cache_gen_for_version() {
-  if semver_ge "${1%%-*}" "$CACHE_GEN3_SINCE"; then printf 'v3'
+  if semver_ge "${1%%-*}" "$CACHE_GEN4_SINCE"; then printf 'v4'
+  elif semver_ge "${1%%-*}" "$CACHE_GEN3_SINCE"; then printf 'v3'
   elif semver_ge "${1%%-*}" "$CACHE_GEN2_SINCE"; then printf 'v2'
   else printf 'v1'; fi
 }
@@ -567,7 +568,7 @@ echo "  license files:  ${PKG_DOCDIR}/{LICENSE,NOTICE} expected from ${LICENSE_S
 TPN_STRICT=0
 if [[ "$MODULE_IS_LOCAL" -eq 1 ]] || semver_ge "$RC" "$TPN_SINCE"; then TPN_STRICT=1; fi
 echo "  notices:        ${PKG_DOCDIR}/THIRD-PARTY-NOTICES -- strict whenever the package under test ships it; an absence fails from ${TPN_SINCE} on (currently $( [[ "$TPN_STRICT" -eq 1 ]] && echo strict || echo 'advisory (older pair)'))"
-echo "  optimizer cache: ${DAEMON_CACHE} expected after the upgrade (v2 from ${CACHE_GEN2_SINCE}, v3 from ${CACHE_GEN3_SINCE} on)"
+echo "  optimizer cache: ${DAEMON_CACHE} expected after the upgrade (v2 from ${CACHE_GEN2_SINCE}, v3 from ${CACHE_GEN3_SINCE}, v4 from ${CACHE_GEN4_SINCE} on)"
 
 # ---------------------------------------------------------------------------
 # 1. Fixture: a page with an image and a stylesheet
@@ -862,8 +863,8 @@ else
   fail "baseline in-place optimization: ${IMAGE_NAME} still ${size:-?} bytes after 120s (origin ${ORIGIN_IMAGE_BYTES})"
 fi
 # The baseline optimizer's cache volumes (a 1.16 baseline pulls the optimizer
-# in through its Depends; a 1.15 one has none). An upgrade across a cache
-# directory generation must leave them in place for a rollback (step 5).
+# in through its Depends; a 1.15 one has none). Whether an upgrade across a
+# cache directory generation keeps them depends on the version (step 5).
 BASELINE_VOLUMES="$(in_ctr "ls -1 ${BASELINE_CACHE}/cache-* 2>/dev/null" || true)"
 if [[ -n "$BASELINE_VOLUMES" ]]; then
   note "baseline optimizer cache: $(printf '%s\n' "$BASELINE_VOLUMES" | grep -c .) volume file(s) under ${BASELINE_CACHE}"
@@ -1150,12 +1151,20 @@ check "exactly one cache volume file (no split cache)" "1" "$(printf '%s\n' "$vo
 for v in $volumes; do
   check "volume $(basename "$v") mode" "660" "$(in_ctr "stat -c %a $v" || true)"
 done
-# Across a cache directory generation (1.16 v1 -> 1.17 v2) the old directory
-# is left on disk for a rollback: the baseline's volume files must survive the
-# upgrade untouched by name, and v2 alone serves (one volume, checked above).
-# Removing v1 is the operator's call, so its absence is never required.
+# Across a cache directory generation up to v3 the old directory is left on disk
+# for a rollback: the baseline's volume files must survive the upgrade untouched
+# by name, and the new directory alone serves (one volume, checked above). From
+# v4 on the optimizer and its package remove the old volumes, except one that
+# the web server still had open at that moment: the next start removes that.
 if [[ "$BASELINE_CACHE" != "$DAEMON_CACHE" ]]; then
-  if [[ -n "$BASELINE_VOLUMES" ]]; then
+  if [[ -n "$BASELINE_VOLUMES" ]] && semver_ge "${RC%%-*}" "$CACHE_GEN4_SINCE"; then
+    baseline_after="$(in_ctr "ls -1 ${BASELINE_CACHE}/cache-* 2>/dev/null" || true)"
+    if [[ -z "$baseline_after" ]]; then
+      pass "baseline cache volumes under ${BASELINE_CACHE} removed by the upgrade"
+    else
+      note "baseline cache volumes still under ${BASELINE_CACHE} (the web server had them open during the upgrade; the next optimizer start removes them): $(printf '%s' "$baseline_after" | tr '\n' ' ')"
+    fi
+  elif [[ -n "$BASELINE_VOLUMES" ]]; then
     baseline_after="$(in_ctr "ls -1 ${BASELINE_CACHE}/cache-* 2>/dev/null" || true)"
     if [[ "$baseline_after" == "$BASELINE_VOLUMES" ]]; then
       pass "baseline cache ${BASELINE_CACHE} left in place for a rollback ($(printf '%s\n' "$baseline_after" | grep -c .) volume file(s), same names)"

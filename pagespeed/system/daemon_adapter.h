@@ -254,7 +254,14 @@ class DaemonAdapter {
   // fixed document header) after generation 2 shipped, so the daemon moves
   // to /var/cache/pagespeed-optimizer/v3 and publishes
   // cache_dir_generation=3.  This moves with it, in lockstep.
-  static constexpr uint32_t kCacheDirGeneration = 3;
+  //
+  // N = 4: the cache format major went 9 -> 10 (the entry directory is sized
+  // from the volume) after generation 3 shipped, so the daemon moves to
+  // /var/cache/pagespeed-optimizer/v4 and publishes cache_dir_generation=4.
+  // From this generation on it also retires the older directories: it rewrites
+  // their shared config with its own generation and no volume size, and removes
+  // their volumes.
+  static constexpr uint32_t kCacheDirGeneration = 4;
 
   // What stands between this process and the directory the daemon's volume
   // lives in.  After the privilege drop the volume, socket and shared config

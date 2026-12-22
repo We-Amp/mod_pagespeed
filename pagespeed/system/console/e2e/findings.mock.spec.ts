@@ -459,10 +459,10 @@ test.describe("Overview findings: a setting to paste", () => {
     "location = /pagespeed_global_admin { allow 127.0.0.1; allow ::1; deny all; }\n" +
     "location ^~ /pagespeed_global_admin/ { allow 127.0.0.1; allow ::1; deny all; }";
   const IIS = "pagespeed InfoUrlsLocalOnly on";
-  const APACHE_VOLUME = "ModPagespeedDaemonVolumePath /var/cache/pagespeed-optimizer/v3/cache";
+  const APACHE_VOLUME = "ModPagespeedDaemonVolumePath /var/cache/pagespeed-optimizer/v4/cache";
   /** The /config answer of a module that reports the web server it runs in. */
   const reports = (serverType: string) => ({ config: F.ok({ ...(F.CONFIG_GLOBAL.body as object), server_type: serverType }) });
-  const NGINX_VOLUME = "pagespeed DaemonVolumePath /var/cache/pagespeed-optimizer/v3/cache;";
+  const NGINX_VOLUME = "pagespeed DaemonVolumePath /var/cache/pagespeed-optimizer/v4/cache;";
   const IIS_VOLUME = 'pagespeed DaemonVolumePath "C:\\ProgramData\\We-Amp\\PageSpeed\\optimizer\\cache"';
 
   /**
@@ -546,7 +546,7 @@ test.describe("Overview findings: a setting to paste", () => {
     await openBoth(page);
     const volume = page.getByTestId("alert-volume-not-opened");
     await expect(volume.locator('[role="tab"][aria-selected="true"]')).toHaveCount(0);
-    await expect(volume.getByTestId("snippet-neutral")).toHaveText("DaemonVolumePath /var/cache/pagespeed-optimizer/v3/cache");
+    await expect(volume.getByTestId("snippet-neutral")).toHaveText("DaemonVolumePath /var/cache/pagespeed-optimizer/v4/cache");
     await expect(volume.getByTestId("snippet-pick")).toContainText("Pick your web server for the line to paste.");
     await volume.getByRole("tab", { name: "nginx" }).click();
     await expect(volume.getByTestId("snippet-code")).toHaveText(NGINX_VOLUME);
