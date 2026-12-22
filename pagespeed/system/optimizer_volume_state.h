@@ -78,7 +78,8 @@ enum class OptimizerVolumeProblem {
 // when one is still at work then, the factory is shut down but not deleted.
 // nginx deletes the factory with the cycle pool, after its exit hook has
 // joined the pools whose threads write.  IIS removes the statistics from this
-// object before it deletes the factory.
+// object, and stops its tick threads and purge refreshes for a limited time as
+// Apache does, before it deletes the factory (IisProcessContext::Shutdown).
 //
 // THE WALL CLOCK CAN JUMP.  Each writer clears a time that lies in the future,
 // so after a jump backwards a stale value neither keeps a failure up nor hides

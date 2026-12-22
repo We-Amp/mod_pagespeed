@@ -6,6 +6,7 @@
 #include "pagespeed/iis/iis_deferred_release.h"
 
 #include <sddl.h>      // ConvertSidToStringSidW
+#include <chrono>
 #include <mutex>       // std::once_flag, std::call_once
 #include <vector>
 
@@ -591,6 +592,29 @@ DeferredReleaseQueue* ReleaseQueue() {
 
 }  // namespace
 
+// Stops the background threads of every site of `factory`, which use its timer,
+// message handlers and statistics.  False when one is still at work after about
+// two seconds, shared by all sites: a thread that hangs in a file operation
+// must not hold up the release queue for ever.
+static bool StopBackgroundWork(IisRewriteDriverFactory* factory)
+{
+	// Collected first: the visit holds a factory lock.
+	std::vector<IisServerContext*> sites;
+	factory->ForEachServerContext([&sites](ServerContext* server_context) {
+		// Every server context of this factory is one
+		// (MakeIisServerContext).
+		sites.push_back(static_cast<IisServerContext*>(server_context));
+	});
+	const auto deadline =
+		std::chrono::steady_clock::now() + std::chrono::seconds(2);
+	bool stopped = true;
+	for (IisServerContext* site : sites) {
+		// Every site is asked, also after one that did not stop.
+		if (!site->StopBackgroundWork(deadline)) stopped = false;
+	}
+	return stopped;
+}
+
 // Threading rule (issue 313): the final shutdown of a site state runs on a
 // thread that is not one of its own pool threads and holds no request or
 // factory lock, as the other ports do at process exit.
@@ -637,7 +661,26 @@ void IisProcessContext::Shutdown()
 					driver_factory_->statistics());
 				volume_state_adapter_ = nullptr;
 			}
-			delete driver_factory_;
+			// The factory frees its statistics before its server contexts, so
+			// their background threads stop first.
+			if (StopBackgroundWork(driver_factory_))
+			{
+				delete driver_factory_;
+			}
+			else
+			{
+				// A thread is still at work and may use anything the factory
+				// or its server contexts own.  All of it is shut down and
+				// then left in memory until the worker process ends: one
+				// site's configuration, statistics and in-memory caches, and
+				// only for a configuration change that meets a thread that
+				// hangs.
+				message_handler_->Message(net_instaweb::kWarning,
+					"A background thread of a replaced site configuration did "
+					"not stop in time; its memory is kept until the worker "
+					"process ends.");
+				driver_factory_->ShutDown();
+			}
 			driver_factory_ = nullptr;
 		}
 		if ( fetch_factory_ != nullptr ) {

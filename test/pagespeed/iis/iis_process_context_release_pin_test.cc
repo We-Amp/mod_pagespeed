@@ -88,5 +88,38 @@ TEST_F(IisProcessContextReleasePinTest, TerminateSkipsNullSlotsAndDrains) {
   EXPECT_LT(drain, del_cs);
 }
 
+TEST_F(IisProcessContextReleasePinTest, BackgroundThreadsStopBeforeTheFactoryGoes) {
+  GoogleString source = Read("iis_process_context.cpp");
+  GoogleString body = Between(source, "void IisProcessContext::Shutdown()",
+                              "IisProcessContext::~IisProcessContext()");
+  size_t stop = body.find("if (StopBackgroundWork(driver_factory_))");
+  size_t del = body.find("delete driver_factory_;");
+  size_t otherwise = body.find("else", del);
+  size_t shut_down = body.find("driver_factory_->ShutDown();");
+  ASSERT_NE(GoogleString::npos, stop) << body;
+  ASSERT_NE(GoogleString::npos, del) << body;
+  ASSERT_NE(GoogleString::npos, otherwise) << body;
+  ASSERT_NE(GoogleString::npos, shut_down) << body;
+  EXPECT_LT(stop, del);
+  EXPECT_LT(otherwise, shut_down);
+  EXPECT_EQ(del, body.rfind("delete driver_factory_;"))
+      << "the factory is deleted while a thread may still use it";
+}
+
+TEST_F(IisProcessContextReleasePinTest, ASiteStopsItsTicksBeforeItsRefresh) {
+  GoogleString source = Read("iis_server_context.cpp");
+  GoogleString body =
+      Between(source, "bool IisServerContext::StopBackgroundWork(",
+              "IisServerContext::~IisServerContext()");
+  size_t ticks = body.find("daemon_html_tick_runner_.ShutDownFor(");
+  size_t close = body.find("file_purge_fence_->Close();");
+  size_t cancel = body.find("->CancelFor(");
+  ASSERT_NE(GoogleString::npos, ticks) << body;
+  ASSERT_NE(GoogleString::npos, close) << body;
+  ASSERT_NE(GoogleString::npos, cancel) << body;
+  EXPECT_LT(ticks, close);
+  EXPECT_LT(close, cancel);
+}
+
 }  // namespace
 }  // namespace net_instaweb
