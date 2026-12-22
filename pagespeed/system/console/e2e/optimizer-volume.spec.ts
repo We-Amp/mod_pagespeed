@@ -42,6 +42,9 @@ test.describe("The optimizer's cache", () => {
       await expect(finding).toContainText("At least one web server process has not been able to use the optimizer's cache since 2");
       await expect(finding).toContainText("Pages are served normally");
       await expect(finding.getByTestId("finding-fix")).toContainText("Restart the optimizer");
+      // This server's optimizer has its management API on a port, not on the
+      // socket the console uses: that finding does not hide this one.
+      await expect(page.getByTestId("alert-daemon-unreachable")).toBeVisible();
       return;
     }
 

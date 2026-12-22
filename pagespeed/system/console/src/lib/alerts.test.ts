@@ -971,10 +971,17 @@ describe("volume-not-opened from what the web server's processes report", () => 
     expect(ids(none)).toEqual(["recent-warnings"]);
   });
 
-  it("an optimizer that does not answer is that finding only", () => {
-    const out = new AlertTracker().evaluate(snap({ at: T1, module: gauges(), daemon: "unreachable", health: null, daemonStats: null }), T1);
-    expect(ids(out)).toContain("daemon-unreachable");
-    expect(ids(out)).not.toContain("volume-not-opened");
+  it("both findings show, unless the module says too that the optimizer does not answer", () => {
+    const { missing, notAnswering } = VOLUME_PROBLEM;
+    const found = (over: Partial<AlertSnapshot>, reason: number): string[] =>
+      ids(new AlertTracker().evaluate(snap({ at: T1, module: gauges({ optimizer_volume_reason: reason }), ...over }), T1))
+        .filter((id) => id === "volume-not-opened" || id === "daemon-unreachable")
+        .sort();
+    const down = { daemon: "unreachable", health: null, daemonStats: null } as const;
+    expect(found({}, missing)).toEqual(["volume-not-opened"]);
+    expect(found({}, notAnswering)).toEqual(["volume-not-opened"]);
+    expect(found(down, missing)).toEqual(["daemon-unreachable", "volume-not-opened"]);
+    expect(found(down, notAnswering)).toEqual(["daemon-unreachable"]);
   });
 });
 

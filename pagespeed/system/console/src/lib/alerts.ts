@@ -35,7 +35,7 @@ import { checkLabel, OPTIMIZER_NOT_ANSWERING, OPTIMIZER_NOT_ANSWERING_FIX } from
 import { memoryAckStore, type AckStore } from "$lib/utils/finding-acks";
 import type { Dialect } from "$lib/utils/dialect";
 import { formatClock, formatShare } from "$lib/utils/format";
-import { volumeTrouble, volumeTroubleFix, volumeTroubleText, type VolumeTrouble } from "$lib/utils/optimizer-volume";
+import { VOLUME_PROBLEM, volumeTrouble, volumeTroubleFix, volumeTroubleText, type VolumeTrouble } from "$lib/utils/optimizer-volume";
 import { coveredWindowText, EMPTY_MESSAGE_TEXT, type MessageDigest, type MessageGroup } from "$lib/utils/message-groups";
 import { WARMUP_MS } from "$lib/utils/since";
 import { isDirtyBuild } from "$lib/utils/versions";
@@ -463,11 +463,14 @@ const isVolumeLine = (g: MessageGroup): boolean =>
 
 /**
  * What the module's statistics say about the optimizer's cache; null when
- * nothing is wrong with it, and while the optimizer does not answer, which is
- * a finding of its own.
+ * nothing is wrong with it. Also null when neither the console nor the module
+ * gets an answer from the optimizer: that is the finding `daemon-unreachable`.
+ * The console uses another socket than the module, so its own failure alone
+ * says nothing about the cache.
  */
 function currentVolumeTrouble(s: AlertSnapshot): VolumeTrouble | null {
-  return s.daemon === "unreachable" ? null : volumeTrouble(s.module);
+  const trouble = volumeTrouble(s.module);
+  return s.daemon === "unreachable" && trouble?.reason === VOLUME_PROBLEM.notAnswering ? null : trouble;
 }
 
 /**
