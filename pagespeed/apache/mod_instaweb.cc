@@ -1517,12 +1517,9 @@ int pagespeed_post_config(apr_pool_t* pool, apr_pool_t* plog, apr_pool_t* ptemp,
   // Resolve every server's relationship with the optimizer daemon before any
   // request can be served, so the serving path only ever reads a verdict.
   //
-  // A refusal here fails the whole start, which is the point: the single
-  // condition that refuses is a cache-volume sizing divergence between this
-  // module and the daemon, and that divergence is SILENT at run time -- the
-  // two sides would open different volume files, share nothing, and look
-  // healthy while optimizing nothing.  Every other daemon problem degrades to
-  // in-place optimization off with one loud line, and the server starts.
+  // Every daemon problem degrades to in-place optimization off with one loud
+  // line, and the server starts.  A refusal would fail the whole start; the
+  // check returns none at present.
   //
   // Virtual hosts that name the same socket and volume share one adapter
   // (#627): one handle on the volume per child, not one per virtual host.

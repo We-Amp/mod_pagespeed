@@ -6,3 +6,8 @@
   by itself once the upgraded optimizer runs.
 - A `FileCacheSizeKb` that is negative or too large to express in bytes is now
   replaced by the nearest valid value, with a warning in the log.
+- In-place optimization no longer turns itself off until the next restart when
+  the optimizer replaces its cache file, or changes the cache size, while the
+  web server is opening that file.
+- After a purge of the whole cache, a cache file of an earlier size beside the
+  current one no longer keeps in-place optimization off.

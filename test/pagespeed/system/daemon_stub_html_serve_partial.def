@@ -26,11 +26,11 @@
 EXPORTS
   ps_age_adjusted_insert_time
   ps_build_cache_control
+  ps_cache_attach
   ps_cache_close
   ps_cache_config_init
   ps_cache_config_init_sized
   ps_cache_open
-  ps_cache_open_with_limit
   ps_cache_read_alternate_site
   ps_cache_read_best_site
   ps_cache_write_original_site

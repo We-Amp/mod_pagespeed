@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 We-Amp B.V.
+
+"""nginx: the module never creates the optimizer worker's cache volume.
+
+The worker publishes a size for which there is no volume file, only a file of
+another name beside it, as after a change of the cache size that is not
+finished. nginx starts and serves, makes no volume file of its own, and uses
+the worker again once the worker has created its volume.
+
+The case restarts the suite's own nginx and the worker, so its name sorts
+after the other modules, except test_nginx_zz_served_savings_restart.py.
+
+Needs the lane fixture daemon_arm (PAGESPEED_DAEMON_LANE=1 or require) and
+PAGESPEED_DAEMON_VOLUME, the module's DaemonVolumePath.
+"""
+
+import glob
+import os
+import subprocess
+import time
+
+import pytest
+
+from nginx.test_nginx_served_savings import restart_nginx
+from pagespeed_test_framework import PageSpeedClient
+
+HOST = "daemon-a.example.test"
+DEADLINE_S = 120.0
+
+
+def _env(name: str) -> str:
+    value = os.environ.get(name, "")
+    if not value:
+        pytest.fail(f"lane fixture daemon_arm is provided but {name} is not set")
+    return value
+
+
+def _get(client: PageSpeedClient, path: str):
+    return client.get(path, headers={"Host": HOST})
+
+
+# Two waits of up to DEADLINE_S, a restart of nginx and one of the worker.
+@pytest.mark.timeout(600)
+@pytest.mark.nginx_only
+@pytest.mark.requires_module
+@pytest.mark.requires_fixture("daemon_arm")
+def test_a_missing_worker_volume_is_not_created_by_nginx():
+    client = PageSpeedClient("127.0.0.1", int(_env("PAGESPEED_DAEMON_SITE_PORT_A")))
+    stem = _env("PAGESPEED_DAEMON_VOLUME")
+    restart_worker = _env("PAGESPEED_DAEMON_RESTART")
+
+    def volumes():
+        return sorted(p for p in glob.glob(f"{stem}-[0-9]*") if os.path.isfile(p))
+
+    before = volumes()
+    assert len(before) == 1, before
+    other = before[0][:-4] + ("0000" if before[0][-4:] != "0000" else "1111")
+    os.rename(before[0], other)
+
+    restart_nginx(client, "/plain.css")
+    # Longer than the module's 30 seconds between two looks at the worker, so
+    # that it also tries to open the volume while it serves.
+    deadline = time.monotonic() + 40
+    while time.monotonic() < deadline:
+        response = _get(client, "/plain.css")
+        assert response.status == 200
+        assert response.header("Age") == "", dict(response.headers)
+        assert volumes() == [other]
+        time.sleep(1)
+
+    result = subprocess.run([restart_worker], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert before[0] in volumes()
+    client.fetch_until(
+        "/plain.css",
+        condition=lambda r: r.status == 200 and r.header("Age") != "",
+        timeout=DEADLINE_S,
+        headers={"Host": HOST},
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

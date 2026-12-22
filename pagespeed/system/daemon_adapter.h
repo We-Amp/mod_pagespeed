@@ -50,38 +50,27 @@ class MessageHandler;
 inline constexpr unsigned long kPipeClientDesiredAccess = 0x00100003;
 #endif
 
-// Whether the server may start at all.  Reserved, deliberately, for exactly
-// one class of condition: see StartupCheck.
+// Whether the server may start at all.  StartupCheck() answers kOk in every
+// state it knows.
 enum class DaemonStartupStatus {
   kOk,
   kRefuseToStart,
 };
 
 // ---------------------------------------------------------------------------
-// The adapter's startup half: configuration, the volume-sizing mirror, and
+// The adapter's startup half: configuration, the inherited volume size, and
 // the health verdict the serving seam reads.
 //
-// THE PROBLEM THE MIRROR SOLVES.  The daemon derives its cache volume's
-// on-disk FILENAME from the volume's geometry, and the size is the geometry
-// input an operator sets.  A process that opens the same directory with a
-// different size does not collide with the daemon and does not fail: it
-// silently CREATES AND USES A DIFFERENT FILE, shares nothing, and runs a
-// permanently cold cache, with no error on either side.  Every request works.
-// Nothing is ever optimized.  That silence is why this one disagreement is
-// worth refusing to start over while every other daemon problem degrades.
+// THE PROBLEM.  The daemon derives its cache volume's on-disk FILENAME from the
+// volume's geometry, and the size is the geometry input an operator sets.  A
+// process that uses another size uses another file, shares nothing, and runs a
+// permanently cold cache, with no error on either side.
 //
-// WHAT THE MIRROR IS.  The module does not carry a size of its own and does
-// not compare against one — a compiled-in constant could only ever agree with
-// the daemon's compiled-in default, which is not what the daemon runs on.  The
-// module INHERITS the size the daemon publishes, and the mirror is the check
-// that inheriting it actually landed on the daemon's file.
-//
-// WHAT IT NEVER DOES.  While the size is unknown it neither opens the volume
-// nor creates one — creating a volume is the failure being guarded against,
-// and a guard that authors it while checking is worse than no guard.  Once
-// the size IS known the volume is opened, and opening can still create a file
-// if the published size disagrees with what is on disk; that case is detected
-// after the fact and refuses the start (last row below).
+// WHAT PREVENTS IT.  The module does not carry a size of its own.  It INHERITS
+// the size the daemon publishes and ATTACHES to the volume of exactly that
+// size (DaemonAbi::CacheAttach), which opens that volume or fails.  It never
+// creates, resizes, repairs or removes a volume file.  While the size is
+// unknown nothing is opened at all.
 //
 // THE STATE MACHINE, in the order Resolve() walks it:
 //
@@ -90,7 +79,7 @@ enum class DaemonStartupStatus {
 //                                     and a loud one already.
 //   library absent / wrong ABI     -> kUnavailable,   start.
 //   daemon does not publish a size -> kUnavailable,   start.  An older daemon
-//                                     package; the mirror cannot be evaluated,
+//                                     package; there is no size to attach with,
 //                                     so the volume is not touched.
 //   generation published and NOT
 //     this build's                 -> kUnavailable,   start.  The versioned
@@ -101,7 +90,7 @@ enum class DaemonStartupStatus {
 //                                     at again later when the published one is
 //                                     lower: the daemon may be about to
 //                                     restart after an upgrade.
-//   no open with a bounded wait    -> kUnavailable,   start.  An older daemon
+//   library cannot attach          -> kUnavailable,   start.  An older daemon
 //                                     package.
 //   generation matches, no size,
 //     directory v<M> with M < N    -> kUnavailable,   start.  The daemon moved
@@ -120,27 +109,26 @@ enum class DaemonStartupStatus {
 //                                     not created its volume; we must not.
 //   size known, >1 volume on disk  -> proceed, and WARN.  Left-over files from
 //                                     an earlier cache size are the expected
-//                                     steady state after a resize; the daemon
-//                                     does not remove the one it stopped
-//                                     using.  The published size names exactly
-//                                     one of them and the attach check below
-//                                     proves we landed on it, so this is
-//                                     wasted disk, not a split.
-//   size known, opening created
-//     a NEW volume file            -> REFUSE TO START.  The published size
-//                                     disagrees with what is on disk; we just
-//                                     authored the split and say so, naming
-//                                     the file to remove.
-//   size known, opening attached
-//     to an existing file          -> kReady, start.
+//                                     steady state after a resize.  The
+//                                     published size names exactly one of
+//                                     them, so this is wasted disk, not a
+//                                     split.
+//   no volume of that size, busy,
+//     damaged, or not to be opened -> kUnavailable,   start.  Looked at again
+//                                     later: the daemon creates or repairs its
+//                                     volume when it (re)starts, and sets the
+//                                     file's mode just after creating it.
+//   attached, but the published
+//     values changed meanwhile     -> kUnavailable,   start.  Looked at again
+//                                     later.
+//   attached                       -> kReady, start.
 //
-// The single refusal is the volume-sizing mirror and nothing else, which is
-// what keeps refuse-to-start narrow: it is the one state that is silent AND
-// wrong.  Everything else is loud by construction, and a second way to brick a
-// start buys nothing for a failure an operator can already see — least of all
-// for one a routine resize produces.
+// Every outcome starts the server.  Each failure is loud and none can make the
+// module use the wrong volume, so there is nothing worth refusing a start for.
+// DaemonStartupStatus::kRefuseToStart is not returned at present; the ports
+// still handle it.
 //
-// THE RAM TIER is not part of the mirror.  It does not participate in the
+// THE RAM TIER.  It does not participate in the
 // filename derivation, so it cannot split the cache in two.  The adapter
 // forces it to zero unconditionally: this module must never opt in to a
 // per-process RAM tier over a volume another process writes, because such a
@@ -199,15 +187,11 @@ class DaemonAdapter {
   static constexpr int64_t kRecordCacheMaxBackoffMs = 60000;
 
   // The volume-open lock's two timings, one per caller (VolumeOpenLock in
-  // the .cc takes the lock around every checked open of the shared cache
-  // volume, so two processes of this server cannot race a scan-open-scan
-  // against each other's stray-file cleanup).
+  // the .cc takes the lock around every open of the shared cache volume).
   //
-  // START-UP WAITS for its lock: the mirror runs once per start, not per
-  // request, and a start that waits out another process's open (an open is
-  // milliseconds; a cold multi-gigabyte mmap is tens of them) instead of
-  // racing it is a start that cannot attach to the file that process is
-  // about to remove.  Five seconds covers a web garden or a fleet of
+  // START-UP WAITS for its lock: the check runs once per start, not per
+  // request, and an open takes milliseconds.  Five seconds covers a web
+  // garden or a fleet of
   // children recycling onto one volume; past it, the check answers with the
   // retryable "not running yet" verdict, which ServingHealth() looks for
   // again after kUnavailableRetryIntervalMs.
@@ -224,7 +208,8 @@ class DaemonAdapter {
   // volume at that moment, the daemon included.  Past it the open answers
   // "busy": the start-up check leaves it to ServingHealth(), and a serving
   // process tries again every kRecordCacheMaxBackoffMs, without counting an
-  // attempt, because a busy volume is one that somebody is working on.
+  // attempt, because a busy volume is one that somebody is working on.  A
+  // volume that is missing or damaged is treated the same way.
   static constexpr uint32_t kVolumeOpenServingWaitMs = 250;
   static constexpr uint32_t kVolumeOpenStartupWaitMs = 5000;
 
@@ -256,10 +241,9 @@ class DaemonAdapter {
   // What that leaves uncovered here, and what covers it instead.  Across a
   // format-major skew at the same N the handshake above passes (1 == 1) and
   // cannot be the thing that catches it.  On THIS side it does not have to
-  // be: Resolve counts the volume files around its probe open, and a module
-  // that lands on a different format major creates a file rather than
-  // attaching to one -- which is a refusal to start, not a quiet split.  So
-  // the skew is loud here by a different mechanism.  Do not read that as
+  // be: the volume's name carries the format, so a library of another format
+  // finds no volume to attach to, and says so in the log.  So the skew is
+  // loud here by a different mechanism.  Do not read that as
   // permission to let N drift from the daemon's: a generation mismatch and a
   // format mismatch are different failures and only one of them is caught
   // twice.
@@ -335,7 +319,7 @@ class DaemonAdapter {
   // final for the process -- the daemon was not running when the start-up
   // check ran -- back into kReady, at most one probe per adapter per
   // kUnavailableRetryIntervalMs and one direction only (kUnavailable ->
-  // kReady, never back).  Never for the split or any configuration or
+  // kReady, never back).  Never for any configuration or
   // package fault, all of which stay exactly as final as Resolve() left
   // them.  The probe opens nothing and reloads nothing (abi() is borrowed by
   // the serve arms): it re-reads what the daemon publishes, requires a
@@ -518,51 +502,24 @@ class DaemonAdapter {
   // asks again.  Only a number that was read and differs from the handle's
   // own is a replacement.
   //
-  // EVERY OPEN LOOKS BEFORE AND AFTER.  The
-  // daemon's library has one open call, and it creates the volume file it
-  // does not find.  A volume file this module's open created is one the
-  // daemon never reads, so every open in a serving process -- a process's
-  // first as much as a reopen -- asks the daemon for the size it publishes
-  // NOW (not the one this server read when it started) and looks at the
-  // disk first.  Those looks, the open between them and the cleanup after
-  // a detected split all run under ONE LOCK PER CACHE DIRECTORY
-  // (VolumeOpenLock in the .cc), held from the scan before the open to the
-  // removal after it: a second process of this server -- another child,
-  // another virtual host's adapter, on IIS another w3wp -- cannot scan and
-  // attach while the first one's stray file is on disk.  The optimizer is
-  // not a party to that lock (it owns the volume, and the owner checks
-  // below keep its direction of every race), and the residual is a process
-  // still running the previous build during an overlapping upgrade, which
-  // takes no lock until it exits.  Only volume files of the CURRENT cache
-  // format count: the
-  // daemon's purge removes its own format's files and deliberately keeps one
-  // written in an earlier format, which is therefore never a candidate and
-  // never in the way.  No published size, or no current-format file:
-  // nothing is opened, and the retry schedule asks again.  A reopen also
-  // needs that file to be the only one of its format -- a purge leaves
-  // exactly one, so a second one was created by some process by mistake and
-  // nothing here can tell the two apart; a first open tolerates several, as
-  // the start-up check does after a resize.
+  // EVERY OPEN LOOKS BEFORE AND AFTER.  Every open in a serving process -- a
+  // process's first as much as a reopen -- asks the daemon for the size it
+  // publishes NOW (not the one this server read when it started) and attaches
+  // to the volume of that size.  The attach creates nothing, so other files
+  // beside that volume do not matter, whether they were there before or
+  // appear during the open: after a resize without a purge the old file lies
+  // beside the new one.  Those looks and the open between them run under one
+  // lock per cache directory (VolumeOpenLock in the .cc).
   //
-  // After the open it looks once more, still under the lock.  If a volume
-  // file has appeared or gone, or a file is no longer the same file, the
-  // open may itself have created a volume file: the handle is closed
-  // without ever having been handed out, in-place optimization is off in
-  // this process until it ends, and one error line names the files.  What
-  // happens to a file that
-  // APPEARED depends on the start this process had.  A start whose mirror
-  // ran (Resolve() reached its open) LEAVES EVERY FILE WHERE IT IS: a file
-  // left that way then keeps the other processes of the server from
-  // reopening too (they find two), which is the intent: an operator has to
-  // look.  A start whose mirror NEVER ran -- the daemon was down when the
-  // server started, and the serving recheck recovered the arm -- REMOVES
-  // what appeared, exactly the way a refusing start-up check removes the
-  // file its own probe open made (RemoveCreatedVolumeFiles in the .cc):
-  // nothing else is watching, and a stray file left behind is one the next
-  // start or pool recycle would attach to quietly.  So this module CAN
-  // create a volume file in that one way; what it guarantees is that it
-  // notices, does not use it, says so, and removes it when no start-up
-  // mirror ran.
+  // After the open it looks once more.  If a volume file that was there is
+  // gone or is another file, or the daemon publishes other values, the handle
+  // may be on a volume the daemon has left: it is closed without ever having
+  // been handed out.
+  //
+  // WHEN THERE IS NOTHING TO USE YET -- no volume file, none of the published
+  // size, a busy or damaged one, or one replaced during the open -- the
+  // process tries again every kRecordCacheMaxBackoffMs for as long as it
+  // takes, with one log line.  Nothing on disk is created or removed.
   //
   // When the configured path is a directory the volume file cannot be told
   // from the other files in it.  No supported configuration has that shape.
@@ -570,27 +527,21 @@ class DaemonAdapter {
   // reopen: the process stops using the cache at the first replacement,
   // with one error line.
   //
-  // A SECOND PURGE WHILE A PROCESS IS REOPENING AFTER THE FIRST.  Four
-  // outcomes, by where this process's open falls; each window is a few
+  // A SECOND PURGE WHILE A PROCESS IS REOPENING AFTER THE FIRST.  Where this
+  // process's open falls decides what happens; each window is a few
   // milliseconds wide, and each ends safe and logged:
   //   1. the open and the look after it come before the daemon deletes the
   //      file: the handle is handed out, and the next check sees the newer
   //      number and sets it aside like any replaced volume (one info line);
-  //   2. the look after the open finds no file, or another file under the
-  //      name: the handle is not used and the process stops using the cache
-  //      (one error line);
+  //   2. the open or the look after it finds no file, or another file under
+  //      the name: nothing is used, and the process tries again after its
+  //      pause (one warning);
   //   3. the look before the open already saw the second purge's file but
   //      the first purge's number: the handle is handed out on the CURRENT
   //      file, and the next check sets it aside and opens the same file
   //      again.  Harmless, but it spends one of the kMaxVolumeReplacements
   //      and leaves a second mapping of the live file until the process
-  //      ends (one info line);
-  //   4. the open falls between the daemon's delete and its create: the
-  //      look before it saw the old file, the open creates the file, the
-  //      look after it sees another file under the name -- outcome 2 for
-  //      this process.  The daemon then attaches to the file this process
-  //      made, so the cache works for everyone else; the file is owned by
-  //      the web server's user.
+  //      ends (one info line).
   // A daemon that replaced its volume without publishing a new number is
   // not noticed at all.
   //
@@ -660,15 +611,6 @@ class DaemonAdapter {
   // process-wide by design, and a test binary is one process.
   static void ResetAnnouncementsForTesting();
 
-#ifndef _WIN32
-  // Replaces the user id the refused-start owner guard compares against
-  // (nullptr restores the kernel's answer).  Tests only: an ordinary-user
-  // run cannot chown a file to another user, so this is the one way a
-  // non-root test can stage a file it owns as another user's.
-  using EffectiveUidFn = uid_t (*)();
-  static void SetEffectiveUidForTesting(EffectiveUidFn uid_fn);
-#endif
-
   // Forget every latched probe verdict, and restore the latch interval to
   // its default.  Tests only: the latch is process-wide by design, and a
   // test binary is one process.
@@ -683,7 +625,7 @@ class DaemonAdapter {
   static void SetVolumeOpenLockDisabledForTesting(bool disabled);
 
   // Holds the volume-open lock for `volume_path` in *out, playing a
-  // sibling process or thread that is between its scan and its cleanup.
+  // sibling process or thread that is opening the volume.
   // Release by resetting the slot; the slot type is opaque because the
   // lock's class lives in an anonymous namespace in the .cc.  Tests only.
   using VolumeOpenLockSlot = std::shared_ptr<void>;
@@ -731,21 +673,17 @@ class DaemonAdapter {
   // Whether the kUnavailable verdict means only "the daemon was not running
   // yet", and is therefore retried by ServingHealth().  Set at exactly the
   // Resolve() exits that say so -- a lower published generation, no published
-  // size, a volume that is being opened by another process, no volume on
-  // disk, no answer on the socket -- and written only inside Resolve(),
-  // before the adapter is published to serving threads, so a plain bool is
-  // read safely on the request path.
+  // size, no volume of that size, a volume that is busy, damaged or cannot be
+  // opened, published values that changed during the open, no answer on the
+  // socket -- and written only inside Resolve(), before the adapter is
+  // published to serving threads, so a plain bool is read safely on the request
+  // path.
   bool unavailable_is_retryable_ = false;
-  // Whether Resolve() ever reached its open-and-compare mirror: published
-  // size known, volume file present, probe open made.  The exits before it
-  // -- no published size, no volume on disk -- are exactly the ones the
-  // serving recheck can recover from, and a process whose start never ran
-  // the mirror has no other cleanup watching the files its opens create:
-  // there RecordCache()'s checked open removes what appeared, the way the
-  // mirror would have.  After a mirror that ran, the serving open leaves
-  // every file in place.  Written only inside Resolve(), before the adapter
-  // is published to serving threads, like unavailable_is_retryable_ above.
-  bool startup_mirror_ran_ = false;
+  // Whether that verdict came from the volume and not from a daemon that did
+  // not answer: then a daemon that answers does not yet mean that the volume
+  // can be opened, and the recovery line does not claim it.  Written only
+  // inside Resolve(), like unavailable_is_retryable_ above.
+  bool volume_not_ready_ = false;
   // When ServingHealth() may next probe.  Claimed by compare-and-swap, so
   // one thread probes per interval; the others answer from the verdict.
   mutable std::atomic<int64_t> unavailable_retry_due_ms_{0};

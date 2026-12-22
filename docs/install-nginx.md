@@ -301,10 +301,10 @@ the same reason appears once in the admin console's message history. The
 classic in-place path does not take over. A worker that was only not
 running needs no restart: with requests arriving, each worker process
 checks for it again at most once every 30 seconds and turns in-place
-optimization back on once the worker answers. Every other cause -- a
-release this module cannot work with, nginx not being allowed to reach
-its files, or a split cache volume -- still needs the cause fixed and a
-restart.
+optimization back on once the worker answers. The same goes for a cache
+volume that is missing, busy or damaged. Every other cause -- a release this
+module cannot work with, or nginx not being allowed to reach its files --
+still needs the cause fixed and a restart.
 
 ### Checking it works
 

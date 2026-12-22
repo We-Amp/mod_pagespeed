@@ -95,8 +95,18 @@ inline constexpr int kPsOk = 0;
 inline constexpr int kPsErrNoSpace = 4;
 inline constexpr int kPsErrInvalidArg = 5;
 
+// The volume file cannot be opened, or other users have access to it
+// (CacheAttach).  The daemon sets the mode right after it creates the file, so
+// this can pass.
+inline constexpr int kPsErrIo = 2;
+
+// The volume is damaged (CacheAttach).  The daemon repairs its own volume when
+// it opens it, so this passes when the daemon restarts.
+inline constexpr int kPsErrCorrupted = 3;
+
 // Another process was opening the volume for longer than the caller was
-// willing to wait (CacheOpen).  Nothing was changed; a later open can succeed.
+// willing to wait (CacheAttach).  Nothing was changed; a later attach can
+// succeed.
 inline constexpr int kPsErrBusy = 6;
 
 // The serve arm's third: an entry that is not there.  Distinguished by value
@@ -105,6 +115,8 @@ inline constexpr int kPsErrBusy = 6;
 // one is a fault worth reporting.  Serving falls through either way; the two
 // are different SERVE CLASSES, and collapsing them would report every I/O
 // error on the volume as a cold cache.
+//
+// From CacheAttach: there is no volume of the given size (yet).
 inline constexpr int kPsErrNotFound = 1;
 
 // The ABI major/minor this module is written against.  The major must match
@@ -1620,18 +1632,21 @@ class DaemonAbi {
   // reads no grace_s and serves fresh entries only.
   virtual bool HasHtmlServe18Set() const { return false; }
 
-  // Whether the library exports ps_cache_open_with_limit (C API 1.20).
-  // Without it CacheOpen fails: the older ps_cache_open can wait for minutes
-  // while another process creates the volume, which no server thread may do.
-  virtual bool HasCacheOpenWithLimit() const = 0;
+  // Whether the library exports ps_cache_attach (C API 1.20).  Without it
+  // CacheAttach fails: the older ps_cache_open creates the volume it does not
+  // find, and can wait for minutes while another process creates one.
+  virtual bool HasCacheAttach() const = 0;
 
-  // ps_cache_open_with_limit.  Returns kPsOk and stores an opaque cache handle
-  // in *out_cache, or an error code.  A successful open must be matched with
-  // CacheClose.  Waits at most wait_limit_ms for other processes that are
-  // opening the volume and answers kPsErrBusy after that; 0 is the library's
-  // own limit, 30 seconds or more.
-  virtual int CacheOpen(const PsCacheConfig* config, uint32_t wait_limit_ms,
-                        void** out_cache) const = 0;
+  // ps_cache_attach: opens the volume of exactly config->volume_size, which
+  // must be the size the daemon publishes, and never creates, resizes, resets
+  // or removes a file.  Returns kPsOk and stores an opaque cache handle in
+  // *out_cache, or an error code (kPsErrNotFound, kPsErrBusy and
+  // kPsErrCorrupted can pass) with *out_cache untouched.  A successful attach
+  // must be matched with CacheClose.  Waits at most wait_limit_ms for other
+  // processes that are opening the volume; 0 is the library's own limit, 30
+  // seconds or more.
+  virtual int CacheAttach(const PsCacheConfig* config, uint32_t wait_limit_ms,
+                          void** out_cache) const = 0;
   virtual void CacheClose(void* cache) const = 0;
 
   virtual const char* StrError(int error) const = 0;

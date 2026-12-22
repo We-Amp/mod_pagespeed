@@ -2198,6 +2198,8 @@ run_tests() {
     export PAGESPEED_DAEMON_SITE_PORT_B="$NGINX_DAEMON_SITE_PORT_B"
     export PAGESPEED_DAEMON_API="127.0.0.1:$NGINX_DAEMON_API_PORT"
     export PAGESPEED_DAEMON_RESTART="$DAEMON_RESTART"
+    # nginx/test_nginx_zz_daemon_volume_missing.py: the DaemonVolumePath.
+    export PAGESPEED_DAEMON_VOLUME="$DAEMON_VOLUME"
     # Lane fixture daemon_arm, nginx/test_nginx_daemon_purge_reach.py: the
     # listener with the default and wildcard servers, the port of the origin
     # the test starts, the number of server processes, and the log that names
