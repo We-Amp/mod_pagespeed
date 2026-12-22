@@ -45,9 +45,9 @@ def _get(client: PageSpeedClient, path: str):
 
 def _volume_state(client: PageSpeedClient) -> dict:
     """The optimizer_volume_* gauges, which every server of nginx shares."""
-    text = _get(client, "/pagespeed_statistics").text
-    found = dict(re.findall(r"optimizer_volume_(\w+):?\s+(\d+)", text))
-    assert len(found) == 5, found
+    response = _get(client, "/pagespeed_statistics")
+    found = dict(re.findall(r'"optimizer_volume_(\w+)":\s*(\d+)', response.text))
+    assert len(found) == 5, (response.status, found, response.text[:500])
     return {name: int(value) for name, value in found.items()}
 
 
