@@ -948,7 +948,8 @@ TEST_F(IisDaemonCheckTest, ARebuiltContextsHandlerReceivesTheAdaptersMessages) {
   binder.last()->set_open_error(kPsErrNotFound);
   EXPECT_EQ(nullptr, again.adapter->RecordCache());
   EXPECT_TRUE(rebuilt.SawContaining(
-      "nothing will be recorded for in-place optimization"))
+      "in-place optimization waits for the optimizer worker's cache "
+      "volume"))
       << rebuilt.Dump();
 }
 
