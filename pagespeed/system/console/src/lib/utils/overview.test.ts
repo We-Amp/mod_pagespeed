@@ -669,6 +669,11 @@ describe("overviewVerdict", () => {
         "Working. The optimizer counted 242 optimized responses served from its cache, 673 KB saved since the optimizer started 3 h ago.",
       );
       expect(v.lead).toBe("optimizer");
+      // Counters that outlive the process: from their own start.
+      const kept = overviewVerdict(input({ ...withModule(active), optimizer: optimizer({ event: "optimizer's counters", startMs: NOW - 8 * 24 * HOUR }) }));
+      expect(kept.text).toBe(
+        "Working. The optimizer counted 242 optimized responses served from its cache, 673 KB saved since the optimizer's counters started 8 d ago.",
+      );
       expect(v.text).not.toContain("281 KB");
     });
 

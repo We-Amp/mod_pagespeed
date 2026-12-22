@@ -52,7 +52,7 @@
     FILES_UNTYPED_SERVES_NOTE,
     filesAnswered,
     optimizerTable,
-    REQUEST_CLASSES_HEAD,
+    requestClassesHead,
     requestClasses,
     savedByCacheTable,
     shareOf,
@@ -103,7 +103,7 @@
   import { activeLensHost } from "$lib/host-lens.svelte";
   import { withLens } from "$lib/utils/host-lens";
   import { consoleHostName, hostRow, hostSavingsView, siteRow } from "$lib/utils/host-savings";
-  import { sinceLabel, sinceSentence, twoClocksNote } from "$lib/utils/since";
+  import { serveClock, sinceLabel, sinceSentence, twoClocksNote } from "$lib/utils/since";
   import { globalConsoleHref } from "$lib/utils/urls-api";
   import { scopeChipShown } from "$lib/utils/scope-chip";
   import { replaceViewParams } from "$lib/utils/view-address";
@@ -336,16 +336,14 @@
     const v = vars === null ? undefined : num(vars, "process_start_ms");
     return v !== undefined && v > 0 ? v : null;
   });
-  let optimizerStart = $derived.by(() => {
-    const v = num(daemonView?.daemonStats ?? null, "started_at_ms");
-    return v !== undefined && v > 0 ? v : null;
-  });
+  // The optimizer's figures on this page are its serve counters.
+  let optimizerClock = $derived(serveClock(daemonView?.daemonStats));
   let moduleSince = $derived(sampleAt !== null ? sinceLabel(moduleStart, sampleAt) : null);
-  let optimizerSince = $derived(sampleAt !== null ? sinceLabel(optimizerStart, sampleAt) : null);
+  let optimizerSince = $derived(sampleAt !== null ? sinceLabel(optimizerClock.startMs, sampleAt) : null);
   // The window each card states and marks (data-window), in its own clock.
   let moduleWindow = $derived(lowerFirst(sinceSentence(moduleSince, "web server", sampleAt ?? Date.now())));
-  let optimizerWindow = $derived(lowerFirst(sinceSentence(optimizerSince, "optimizer", sampleAt ?? Date.now())));
-  let clocksNote = $derived(sampleAt === null ? null : twoClocksNote(moduleStart, optimizerStart, sampleAt));
+  let optimizerWindow = $derived(lowerFirst(sinceSentence(optimizerSince, optimizerClock.event, sampleAt ?? Date.now())));
+  let clocksNote = $derived(sampleAt === null ? null : twoClocksNote(moduleStart, optimizerClock, sampleAt));
 
   // The page's one window (window= in the address): since each source
   // started, or the history the statistics log holds. Only the module's
@@ -393,7 +391,7 @@
       optimizer: {
         availability: daemonView?.daemon ?? "transient",
         serves: daemonView?.daemon === "ok" ? optimizerServes(daemonView.daemonStats) : null,
-        startMs: optimizerStart,
+        ...optimizerClock,
         site: siteServes === null ? null : { host: siteServes.host, saved: siteServes.saved, hits: siteServes.hits, original: siteServes.original },
       },
     });
@@ -411,10 +409,10 @@
   /** Why a row has no figure, in words. */
   function rowEmpty(row: LedgerRow): string {
     if (row.key !== "optimizer") return nothingSent[row.key];
-    if (historyShown) return "Not in the recorded history: the optimizer keeps its own count, since it started.";
+    if (historyShown) return `Not in the recorded history: the optimizer keeps its own count${optimizerClock.event === "optimizer" ? ", since it started" : ""}.`;
     if (availability) return `${availability.word}. ${availability.detail}`;
     if (daemonView?.daemon === "ok" && daemonView.daemonStatsUnsupported) return "This optimizer version does not report its savings.";
-    if (!scope.isGlobal) return `No responses counted for ${ownHost ?? "this host"} since the optimizer started.`;
+    if (!scope.isGlobal) return `No responses counted for ${ownHost ?? "this host"} since the ${optimizerClock.event} started.`;
     return "The optimizer has not served anything yet.";
   }
   let moduleScopeLabel = $derived<"this host" | "whole server">(scope.isGlobal ? "whole server" : "this host");
@@ -837,7 +835,7 @@
           {:else}
             {#if optTable && serveView?.total}
               <p class="since" data-testid="since-optimizer" title={optimizerSince?.iso ?? undefined}>
-                {sinceSentence(optimizerSince, "optimizer", sampleAt ?? Date.now())}
+                {sinceSentence(optimizerSince, optimizerClock.event, sampleAt ?? Date.now())}
                 {#if optimizerSince?.warming}<span class="badge badge-outline-warning" data-testid="warming-pill">{TERMS.tooEarly}</span>{/if}
               </p>
               {#if !optTable.split}
@@ -865,7 +863,7 @@
             {#if classes}
               <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
               <div class="table-scroll classes" role="region" aria-labelledby="savings-classes-head" tabindex="0">
-                <p class="minor-title" id="savings-classes-head">{REQUEST_CLASSES_HEAD} <ScopeChip label="whole server" shown={optimizerChip} /></p>
+                <p class="minor-title" id="savings-classes-head">{requestClassesHead(optimizerClock.event)} <ScopeChip label="whole server" shown={optimizerChip} /></p>
                 <table class="data-inline breakdown" data-testid="savings-request-classes" aria-labelledby="savings-classes-head">
                   <thead>
                     <tr><th scope="col">Class</th><th scope="col" class="num">Requests</th></tr>
@@ -1093,7 +1091,7 @@
       {#if daemonView?.daemon === "ok" && !daemonView.daemonStatsUnsupported && serveView?.total}
         <section class="counted-part" data-testid="savings-optimizer-served" aria-labelledby="savings-served-heading">
           <h3 class="minor-title" id="savings-served-heading">
-            What the optimizer served, by type (since the optimizer started) <ScopeChip label="whole server" shown={optimizerChip} />
+            What the optimizer served, by type (since the {optimizerClock.event} started) <ScopeChip label="whole server" shown={optimizerChip} />
           </h3>
           <p class="note" data-testid="savings-qualifier">{SAVINGS_QUALIFIER}</p>
           <div class="split-types">
@@ -1196,7 +1194,7 @@
         {#if byHost === null}
           <p class="note" data-testid="savings-host-unsupported">This optimizer version does not report savings per host.</p>
         {:else if focusRow === null}
-          <p class="note" data-testid="savings-host-none">No responses counted for {focusHost} since the optimizer started.</p>
+          <p class="note" data-testid="savings-host-none">No responses counted for {focusHost} since the {optimizerClock.event} started.</p>
         {:else}
           <dl class="figures">
             <div class="figure">
@@ -1211,7 +1209,7 @@
             </div>
           </dl>
           <p class="note">{SAVINGS_QUALIFIER}</p>
-          <p class="since">{sinceSentence(optimizerSince, "optimizer", sampleAt ?? Date.now())}</p>
+          <p class="since">{sinceSentence(optimizerSince, optimizerClock.event, sampleAt ?? Date.now())}</p>
         {/if}
       </div>
     {/if}
@@ -1261,7 +1259,7 @@
         {/if}
         <p class="note">{SAVINGS_QUALIFIER}</p>
         <p class="since" data-testid="since-by-host" title={optimizerSince?.iso ?? undefined}>
-          {sinceSentence(optimizerSince, "optimizer", sampleAt ?? Date.now())}
+          {sinceSentence(optimizerSince, optimizerClock.event, sampleAt ?? Date.now())}
           {#if optimizerSince?.warming}<span class="badge badge-outline-warning" data-testid="warming-pill">{TERMS.tooEarly}</span>{/if}
         </p>
       </section>

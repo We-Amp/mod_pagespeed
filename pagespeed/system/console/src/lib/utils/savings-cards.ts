@@ -17,6 +17,7 @@
  *
  * A bar is 100% of its own row's original: rows are not drawn on one scale.
  */
+import type { ServeClockEvent } from "./since";
 import { num } from "$lib/alerts";
 import { figure, smallerByText, type DeliveredFamily } from "./delivered";
 import { formatBytes, formatShare, formatSignedBytes } from "./format";
@@ -191,8 +192,10 @@ export const REQUEST_CLASSES: ReadonlyArray<{ key: string; label: string }> = [
   { key: "original_skew", label: "The answering web server process had no open handle on the optimizer's cache" },
 ];
 
-export const REQUEST_CLASSES_HEAD =
-  "How the module classified requests at the optimizer's cache (counted in the optimizer's statistics, since the optimizer started)";
+/** The request classes' title; `event`: what their counters count from (serveClock). */
+export function requestClassesHead(event: ServeClockEvent): string {
+  return `How the module classified requests at the optimizer's cache (counted in the optimizer's statistics, since the ${event} started)`;
+}
 
 /** The request classes, or null from an optimizer that does not report them. */
 export function requestClasses(daemonStats: unknown): CountRow[] | null {

@@ -4,6 +4,7 @@
 -->
 
 <script module lang="ts">
+  import { serveClock } from "$lib/utils/since";
   import { leadSavings } from "$lib/utils/serve-savings";
   import { SPLIT_TEXT } from "$lib/data/split-text";
   import { OVERVIEW_SAMPLE_MS, RATE_ALERT_HOLD_MS } from "$lib/alerts";
@@ -246,13 +247,11 @@
     const v = vars === null ? undefined : num(vars, "process_start_ms");
     return v !== undefined && v > 0 ? v : null;
   });
-  let optimizerStart = $derived.by(() => {
-    const v = num(daemonView?.daemonStats ?? null, "started_at_ms");
-    return v !== undefined && v > 0 ? v : null;
-  });
+  // The optimizer's figures on this page are its serve counters.
+  let optimizerClock = $derived(serveClock(daemonView?.daemonStats));
   // One wording for a time base, in the sentence and in the tiles (overview.ts).
   let moduleBase = $derived(timeBase("module", moduleStart, sampleAt ?? 0));
-  let optimizerBase = $derived(timeBase("optimizer", optimizerStart, sampleAt ?? 0));
+  let optimizerBase = $derived(timeBase(optimizerClock.event, optimizerClock.startMs, sampleAt ?? 0));
   let moduleScopeLabel = $derived<"this host" | "whole server">(scope.isGlobal ? "whole server" : "this host");
   // Neither card follows the host lens: the module's figures cover the
   // console's scope, the optimizer's the whole server.
@@ -398,7 +397,7 @@
       optimizer: {
         availability: daemonView?.daemon ?? "transient",
         serves: daemonView?.daemon === "ok" ? optimizerServes(daemonView.daemonStats) : null,
-        startMs: optimizerStart,
+        ...optimizerClock,
         site: siteServes === null ? null : { host: siteServes.host, saved: siteServes.saved, hits: siteServes.hits, original: siteServes.original },
       },
       // Only active findings that need action weigh in; notes never do.

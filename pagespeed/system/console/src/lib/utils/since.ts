@@ -3,6 +3,7 @@
 
 /** "Since when" labels for headline numbers; see sinceLabel. */
 
+import type { DaemonStatsResponse } from "../api/types";
 import { formatHistorySpan, formatIsoTitle } from "./format";
 
 /** Windows younger than this are "warming up": percentages are withheld. */
@@ -42,7 +43,32 @@ export function sinceLabel(
 }
 
 /** Whose start a counter's time base begins at. */
-export type SinceEvent = "web server" | "optimizer";
+export type SinceEvent = "web server" | ServeClockEvent;
+
+/** What the optimizer's serve counters count from; see serveClock. */
+export type ServeClockEvent = "optimizer" | "optimizer's counters";
+
+export interface ServeClock {
+  event: ServeClockEvent;
+  /** Epoch milliseconds; null when unknown. */
+  startMs: number | null;
+}
+
+/**
+ * Since when the optimizer's serve counters (savings, savings per host,
+ * request classes) count. They survive a restart of an optimizer that
+ * reports `counters_since_ms`; those of an older one start over with it, at
+ * `started_at_ms`. The counts of the optimizer's own work, and whether it
+ * restarted, always go by `started_at_ms`.
+ */
+export function serveClock(
+  stats: Pick<DaemonStatsResponse, "counters_since_ms" | "started_at_ms"> | null | undefined,
+): ServeClock {
+  const time = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);
+  const since = time(stats?.counters_since_ms);
+  if (since !== null) return { event: "optimizer's counters", startMs: since };
+  return { event: "optimizer", startMs: time(stats?.started_at_ms) };
+}
 
 /**
  * A figure's time base, the console's one "since" sentence, to the minute,
@@ -73,10 +99,10 @@ export function agoPhrase(startMs: number, nowMs: number): string {
  * clocks: each card counts from its own source's start. Null unless both
  * starts are known.
  */
-export function twoClocksNote(moduleStartMs: number | null, optimizerStartMs: number | null, nowMs: number): string | null {
-  if (moduleStartMs === null || optimizerStartMs === null) return null;
+export function twoClocksNote(moduleStartMs: number | null, optimizer: ServeClock, nowMs: number): string | null {
+  if (moduleStartMs === null || optimizer.startMs === null) return null;
   return (
     `The web server and the optimizer count from their own starts: the web server started ${agoPhrase(moduleStartMs, nowMs)}, ` +
-    `the optimizer ${agoPhrase(optimizerStartMs, nowMs)}. Each card says which one it counts from.`
+    `the ${optimizer.event} ${agoPhrase(optimizer.startMs, nowMs)}. Each card says which one it counts from.`
   );
 }

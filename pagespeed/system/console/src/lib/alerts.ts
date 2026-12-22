@@ -36,7 +36,7 @@ import { memoryAckStore, type AckStore } from "$lib/utils/finding-acks";
 import type { Dialect } from "$lib/utils/dialect";
 import { formatClock, formatShare } from "$lib/utils/format";
 import { coveredWindowText, EMPTY_MESSAGE_TEXT, type MessageDigest, type MessageGroup } from "$lib/utils/message-groups";
-import { WARMUP_MS } from "$lib/utils/since";
+import { serveClock, WARMUP_MS } from "$lib/utils/since";
 import { isDirtyBuild } from "$lib/utils/versions";
 import type { HtmlCacheBreakerView } from "$lib/utils/html-cache";
 import { DUE_TO_LOAD, LOAD_MIN_COUNT, loadSkips, pastWarmup } from "$lib/utils/not-optimized";
@@ -866,7 +866,9 @@ export const ALERT_RULES: readonly AlertRule[] = [
       const age = (cur.at ?? 0) - (optimizerStartMs(cur) ?? 0);
       const minutes = Math.floor(Math.max(0, age) / 60_000);
       const when = minutes < 1 ? "less than a minute ago" : `${minutes} min ago`;
-      return `The optimizer started ${when}; its statistics cover only the time since then.`;
+      // Serve counters with a start of their own survive the restart.
+      const what = serveClock(cur.daemonStats).event === "optimizer" ? "its statistics cover" : "the counts of its own work cover";
+      return `The optimizer started ${when}; ${what} only the time since then.`;
     },
     fix: "Expected after an update or a planned restart. If it restarts on its own, the optimizer log says why.",
   },
