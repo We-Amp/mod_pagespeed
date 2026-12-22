@@ -55,9 +55,8 @@ void OptimizerVolumeState::set_wall_clock_for_testing(Clock clock) {
 void OptimizerVolumeState::AddStatistics(Statistics* statistics,
                                          int64_t monotonic_ms) {
   std::lock_guard<std::mutex> lock(mu_);
-  if (statistics == nullptr ||
-      std::find(statistics_.begin(), statistics_.end(), statistics) !=
-          statistics_.end()) {
+  if (statistics == nullptr || std::find(statistics_.begin(), statistics_.end(),
+                                         statistics) != statistics_.end()) {
     return;
   }
   statistics_.push_back(statistics);
@@ -132,9 +131,10 @@ void OptimizerVolumeState::WriteLocked(Statistics* statistics, bool was_failing,
     ClearIfInFuture(gauge, now_ms);
   }
   if (state_ == State::kAttached) {
-    // Only the end of this process's own failure ends the period.  Another
-    // process that still fails puts its own start back at its next renewal.
-    if (was_failing) {
+    // The end of this process's own failure ends the period, unless another
+    // process has reported a failure since: that one may still last.
+    if ((was_failing && failed->Get() == last_failed_wall_ms_) ||
+        failed->Get() + kStaleMs <= now_ms) {
       since->Set(0);
     }
     attached->Set(now_ms);
@@ -143,8 +143,10 @@ void OptimizerVolumeState::WriteLocked(Statistics* statistics, bool was_failing,
   const int64_t own_since_ms =
       now_ms - (monotonic_ms - failing_since_monotonic_ms_);
   const int64_t since_ms = since->Get();
+  // Also when no process has the volume open: whoever failed has not said so
+  // for so long that it may have ended, and this failure can be a new one.
   const bool earlier_failure_is_over =
-      failed->Get() + kStaleMs <= attached->Get();
+      failed->Get() + kStaleMs <= std::max(attached->Get(), now_ms);
   if (since_ms <= 0 || since_ms > own_since_ms || earlier_failure_is_over) {
     since->Set(own_since_ms);
   }
@@ -153,6 +155,7 @@ void OptimizerVolumeState::WriteLocked(Statistics* statistics, bool was_failing,
     gave_up->Set(now_ms);
   }
   failed->Set(now_ms);
+  last_failed_wall_ms_ = now_ms;
 }
 
 }  // namespace net_instaweb

@@ -435,22 +435,6 @@ bool FileAccessIsDenied(const GoogleString& path) {
 #endif
 }
 
-// What the published state calls a failed CacheAttach.
-OptimizerVolumeProblem AttachProblem(int error) {
-  switch (error) {
-    case kPsErrNotFound:
-      return OptimizerVolumeProblem::kMissing;
-    case kPsErrBusy:
-      return OptimizerVolumeProblem::kBusy;
-    case kPsErrCorrupted:
-      return OptimizerVolumeProblem::kDamaged;
-    case kPsErrVersionMismatch:
-      return OptimizerVolumeProblem::kMismatch;
-    default:
-      return OptimizerVolumeProblem::kCannotOpen;
-  }
-}
-
 // Whether a failed CacheAttach can succeed later without anything being done
 // to this server: the volume does not exist yet, another process is working on
 // it, or it is damaged, which the daemon repairs when it restarts.
@@ -692,6 +676,55 @@ bool VolumeDirIsDenied(const GoogleString& volume_path) {
                    AT_EACCESS) != 0 &&
          (errno == EACCES || errno == EPERM);
 #endif
+}
+
+// What the published state calls a CacheAttach that failed with `error`.  The
+// daemon's library reports several causes as one I/O error; the two an
+// operator corrects in different ways are told apart from the files.
+OptimizerVolumeProblem AttachProblem(int error,
+                                     const GoogleString& volume_path) {
+  switch (error) {
+    case kPsErrNotFound:
+      return OptimizerVolumeProblem::kMissing;
+    case kPsErrBusy:
+      return OptimizerVolumeProblem::kBusy;
+    case kPsErrCorrupted:
+      return OptimizerVolumeProblem::kDamaged;
+    case kPsErrVersionMismatch:
+      return OptimizerVolumeProblem::kMismatch;
+    default:
+      break;
+  }
+  if (VolumeDirIsDenied(volume_path)) {
+    return OptimizerVolumeProblem::kNoPermission;
+  }
+  if (error != kPsErrIo) {
+    return OptimizerVolumeProblem::kCannotOpen;
+  }
+#ifdef _WIN32
+  const size_t slash = volume_path.find_last_of("/\\");
+#else
+  const size_t slash = volume_path.find_last_of('/');
+#endif
+  const GoogleString dir = slash == GoogleString::npos
+                               ? GoogleString()
+                               : volume_path.substr(0, slash + 1);
+  for (const GoogleString& name : CurrentFormatVolumeFiles(
+           volume_path, DaemonAdapter::VolumeFiles(volume_path))) {
+    const GoogleString path = StrCat(dir, name);
+    if (FileAccessIsDenied(path)) {
+      return OptimizerVolumeProblem::kNoPermission;
+    }
+#ifndef _WIN32
+    // Refused by the library until the daemon has set the mode.
+    struct stat file;
+    if (lstat(path.c_str(), &file) == 0 && S_ISREG(file.st_mode) &&
+        (file.st_mode & S_IRWXO) != 0) {
+      return OptimizerVolumeProblem::kOpenToOthers;
+    }
+#endif
+  }
+  return OptimizerVolumeProblem::kCannotOpen;
 }
 
 // Whether Acquire answers kUnsupported unconditionally: the one way to
@@ -1445,7 +1478,7 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
       return wait_for_worker(
           OptimizerVolumeProblem::kNotPublished,
           "the worker does not publish the size of its cache volume at the "
-          "moment");
+          "moment, or this process cannot read it");
     }
     volume_files_before = VolumeFiles(volume_path_);
     const std::vector<GoogleString> candidates =
@@ -1515,14 +1548,13 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
     const GoogleString reason = DescribeDaemonError(abi_.get(), open_error);
     if (AttachErrorCanPass(open_error)) {
       return wait_for_worker(
-          AttachProblem(open_error),
+          AttachProblem(open_error, volume_path_),
           ExplainAttachError(open_error, volume_size, reason));
     }
     const bool giving_up = record_cache_attempts_ >= kRecordCacheMaxAttempts;
-    volume_state_.NoteFailing(VolumeDirIsDenied(volume_path_)
-                                  ? OptimizerVolumeProblem::kNoPermission
-                                  : AttachProblem(open_error),
-                              giving_up, now_ms);
+    const OptimizerVolumeProblem problem =
+        AttachProblem(open_error, volume_path_);
+    volume_state_.NoteFailing(problem, giving_up, now_ms);
     if (giving_up) {
       record_cache_gave_up_ = true;
     } else {
@@ -1538,7 +1570,7 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
       // carries the web-server user's group memberships -- so a permission
       // failure HERE is the group join the startup probe (which may run with
       // different privileges) could not see.
-      if (VolumeDirAccess(volume_path_) == DirAccess::kDenied) {
+      if (problem == OptimizerVolumeProblem::kNoPermission) {
         StrAppend(&message, kGroupMembershipHint);
       }
       // The attempt counter is part of the TEXT, not just of the sentence:
@@ -2325,7 +2357,7 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
       unavailable_is_retryable_ =
           AttachErrorCanPass(open_error) || open_error == kPsErrIo;
       volume_not_ready_ = unavailable_is_retryable_;
-      unavailable_problem_.store(AttachProblem(open_error));
+      unavailable_problem_.store(AttachProblem(open_error, volume_path_));
       StrAppend(error,
                 "in-place optimization is OFF: cannot open the optimizer "
                 "worker's cache volume at ",
@@ -2418,8 +2450,17 @@ DaemonStartupStatus DaemonAdapter::StartupCheck() {
 }
 
 DaemonHealth DaemonAdapter::ServingHealth() const {
+  const DaemonHealth verdict = RecheckedHealth();
+  // After the recheck: the first request after an idle time may be the one
+  // that finds the daemon answering.
+  if (verdict == DaemonHealth::kUnavailable) {
+    NoteUnavailable();
+  }
+  return verdict;
+}
+
+DaemonHealth DaemonAdapter::RecheckedHealth() const {
   const DaemonHealth verdict = health_.load(std::memory_order_acquire);
-  NoteUnavailable();
   if (verdict != DaemonHealth::kUnavailable || !unavailable_is_retryable_) {
     // Ready, unconfigured, or one of the verdicts that are final for the
     // process: the serving seam takes the answer as it stands.
@@ -2511,6 +2552,14 @@ void DaemonAdapter::NoteUnavailable() const {
     volume_state_.NoteFailing(
         unavailable_problem_.load(std::memory_order_relaxed),
         /*gave_up=*/!unavailable_is_retryable_, monotonic_clock_());
+  }
+}
+
+void DaemonAdapter::PublishVolumeState(Statistics* statistics,
+                                       bool in_place_optimization) {
+  if (in_place_optimization) {
+    volume_state_.AddStatistics(statistics, monotonic_clock_());
+    NoteUnavailable();
   }
 }
 

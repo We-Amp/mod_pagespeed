@@ -20,19 +20,20 @@ class Statistics;
 // (console/src/lib/utils/optimizer-volume.ts): never renumber.
 enum class OptimizerVolumeProblem {
   kNone = 0,
-  kNotAnswering = 1,         // nothing answers on the optimizer's socket
-  kMissing = 2,              // no volume of the published size
-  kBusy = 3,                 // another process is opening or creating it
-  kDamaged = 4,              //
-  kNoPermission = 5,         // this process may not look at the volume
-  kCannotOpen = 6,           // any other failed open
-  kNotPublished = 7,         // size or generation cannot be read
-  kMismatch = 8,             // the two packages do not belong together
-  kReplacedTooOften = 9,     // see DaemonAdapter::kMaxVolumeReplacements
-  kMoved = 10,               // the configured directory is one it has left
-  kLibraryUnusable = 11,     // the client library is missing or too old
-  kHalfConfigured = 12,      // only one of the two paths is set
-  kChangedWhileOpening = 13  // the volume was replaced during the open
+  kNotAnswering = 1,          // nothing answers on the optimizer's socket
+  kMissing = 2,               // no volume of the published size
+  kBusy = 3,                  // another process is opening or creating it
+  kDamaged = 4,               //
+  kNoPermission = 5,          // this process may not look at the volume
+  kCannotOpen = 6,            // any other failed open; the log has the reason
+  kNotPublished = 7,          // size or generation cannot be read
+  kMismatch = 8,              // the two packages do not belong together
+  kReplacedTooOften = 9,      // see DaemonAdapter::kMaxVolumeReplacements
+  kMoved = 10,                // the configured directory is one it has left
+  kLibraryUnusable = 11,      // the client library is missing or too old
+  kHalfConfigured = 12,       // only one of the two paths is set
+  kChangedWhileOpening = 13,  // the volume was replaced during the open
+  kOpenToOthers = 14          // refused: other users have access to the file
 };
 
 // Whether this server's processes can use the optimizer's cache volume, in
@@ -56,10 +57,23 @@ enum class OptimizerVolumeProblem {
 //   failed_ms > 0 and failed_ms + kStaleMs > attached_ms,
 // and as given up when that holds and gave_up_ms + kStaleMs > failed_ms.
 //
-// RELOAD AND RESTART.  The root process makes a new statistics segment for
-// each configuration, so the gauges start at 0 after a graceful reload as
-// after a full restart.  Processes of the old configuration that still finish
-// their requests write to the old segment, which nobody reads any more.
+// SEVERAL FAILING PROCESSES.  failing_since_ms ends with the recovery of the
+// process that wrote the last failure, or with the first attached process that
+// finds the failure over.  Another one that recovers leaves it: the last
+// writer may still be failing.  A process that still fails puts its own start
+// back at its next renewal.
+//
+// RELOAD AND RESTART.  The root process makes a new factory with a new
+// statistics segment for each configuration (Apache's post_config, nginx's
+// init_module), so the gauges start at 0 after a graceful reload as after a
+// full restart.  Processes of the old configuration that still finish their
+// requests write to the old segment, which nobody reads any more and which
+// stays mapped in them until they end: only the root process unmaps it.  The
+// root process itself never writes, because the statistics are added at child
+// start.  At the end of a child the factory that owns the statistics object
+// goes after the threads that write: Apache deletes it when the process ends,
+// nginx with the cycle pool, after its exit hook has joined the record pool.
+// IIS removes the statistics before it deletes the factory.
 //
 // THE WALL CLOCK CAN JUMP.  Each writer clears a time that lies in the future,
 // so after a jump backwards a stale value neither keeps a failure up nor hides
@@ -125,6 +139,7 @@ class OptimizerVolumeState {
   OptimizerVolumeProblem problem_ = OptimizerVolumeProblem::kNone;
   bool gave_up_ = false;
   int64_t failing_since_monotonic_ms_ = 0;
+  int64_t last_failed_wall_ms_ = 0;  // what this process last wrote
   int64_t next_renewal_ms_ = 0;
 };
 

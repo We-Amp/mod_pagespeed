@@ -358,19 +358,18 @@ class DaemonAdapter {
   bool volume_not_ready() const { return volume_not_ready_; }
 
   // Publishes in the shared statistics whether this process can use the
-  // daemon's volume (see OptimizerVolumeState).  Called in each serving
-  // process, once per server that uses in-place optimization; an adapter
-  // nobody calls it for publishes nothing.  A caller whose statistics go away
-  // before this adapter does removes them first.
-  void AddVolumeStateStatistics(Statistics* statistics) {
-    volume_state_.AddStatistics(statistics, monotonic_clock_());
-  }
+  // daemon's volume (see OptimizerVolumeState), and says so at once when the
+  // daemon is unavailable.  Called in each serving process, once per server;
+  // does nothing for a server with in-place optimization off.  A caller whose
+  // statistics go away before this adapter does removes them first.
+  void PublishVolumeState(Statistics* statistics, bool in_place_optimization);
   void RemoveVolumeStateStatistics(Statistics* statistics) {
     volume_state_.RemoveStatistics(statistics);
   }
 
   // Records that a request found the daemon unavailable, which
-  // ServingHealth() does itself.  For the port that reads health() instead.
+  // ServingHealth() does itself, after its recheck.  For the port that reads
+  // health() instead; it leaves the note to the recheck when one is due.
   // Writes at most once per OptimizerVolumeState::kRenewMs; no file I/O.
   void NoteUnavailable() const;
 
@@ -670,6 +669,9 @@ class DaemonAdapter {
                                            VolumeOpenLockSlot* out);
 
  private:
+  // ServingHealth() without its note.
+  DaemonHealth RecheckedHealth() const;
+
   // `deadline_budget_ms` bounds the wait on a backlogged listener or a busy
   // pipe.  Only a probe given the full kSocketConnectDeadlineMs records the
   // deadline latch.

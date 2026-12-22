@@ -1112,9 +1112,13 @@ class DaemonAdapterTest : public testing::Test {
 
   // Stand in for the daemon having already created its volume at `size`.
   void DaemonCreatedItsVolume(uint64_t size) {
-    FILE* f = fopen(FakeDaemonAbi::VolumeFileFor(volume_, size).c_str(), "a");
+    const GoogleString path = FakeDaemonAbi::VolumeFileFor(volume_, size);
+    FILE* f = fopen(path.c_str(), "a");
     ASSERT_TRUE(f != nullptr);
     fclose(f);
+#ifndef _WIN32
+    ASSERT_EQ(0, chmod(path.c_str(), 0660));  // as the daemon does
+#endif
   }
 
   // Stand in for the daemon having replaced its volume: a full cache purge
@@ -4368,7 +4372,7 @@ TEST_F(DaemonAdapterTest, TheVolumeStateFollowsThisProcess) {
   ASSERT_TRUE(last_abi_ != nullptr);
   adapter->volume_state_for_testing()->set_wall_clock_for_testing(
       [this] { return now_ms_ + 1790000000000; });
-  adapter->AddVolumeStateStatistics(&stats);
+  adapter->PublishVolumeState(&stats, true);
   EXPECT_EQ(0, get(OptimizerVolumeState::kFailedMs));
 
   // Waiting: said for as long as it lasts, also between the attempts.
@@ -4419,7 +4423,7 @@ TEST_F(DaemonAdapterTest, AProcessThatGaveUpKeepsSayingSo) {
   ASSERT_TRUE(listener.bound());
   std::unique_ptr<DaemonAdapter> adapter(ReadyAdapter(socket_path));
   ASSERT_TRUE(last_abi_ != nullptr);
-  adapter->AddVolumeStateStatistics(&stats);
+  adapter->PublishVolumeState(&stats, true);
   UpDownCounter* gave_up =
       stats.GetUpDownCounter(OptimizerVolumeState::kGaveUpMs);
 
@@ -4454,7 +4458,7 @@ TEST_F(DaemonAdapterTest, TwoOptimizerDirectoriesOneFailing) {
   last_abi_->open_error = kPsErrNotFound;
   for (DaemonAdapter* adapter : {works.get(), fails.get()}) {
     adapter->volume_state_for_testing()->set_wall_clock_for_testing(clock);
-    adapter->AddVolumeStateStatistics(&stats);
+    adapter->PublishVolumeState(&stats, true);
   }
   for (int i = 0; i < 5; ++i) {
     EXPECT_TRUE(fails->RecordCache() == nullptr);
@@ -4482,16 +4486,19 @@ TEST_F(DaemonAdapterTest, OnlyAConfiguredUnavailableOptimizerIsAFailure) {
 
   DaemonAdapter none("", "", &handler_);
   EXPECT_EQ(DaemonStartupStatus::kOk, none.StartupCheck());
-  none.AddVolumeStateStatistics(&stats);
-  none.NoteUnavailable();
+  none.PublishVolumeState(&stats, true);
   EXPECT_EQ(DaemonHealth::kNotConfigured, none.ServingHealth());
   EXPECT_TRUE(none.RecordCache() == nullptr);
   EXPECT_EQ(0, failed->Get());
 
-  // Not running yet: a failure that is retried.
+  // Not running yet: a failure that is retried.  With in-place optimization
+  // off nothing is published, whatever the requests find.
   std::unique_ptr<DaemonAdapter> absent(MakeAdapter(SocketPath("none.sock")));
   EXPECT_EQ(DaemonStartupStatus::kOk, absent->StartupCheck());
-  absent->AddVolumeStateStatistics(&stats);
+  absent->PublishVolumeState(&stats, false);
+  EXPECT_EQ(DaemonHealth::kUnavailable, absent->ServingHealth());
+  EXPECT_EQ(0, failed->Get());
+  absent->PublishVolumeState(&stats, true);
   EXPECT_EQ(DaemonHealth::kUnavailable, absent->ServingHealth());
   EXPECT_LT(0, failed->Get());
   EXPECT_EQ(0, gave_up->Get());
@@ -4499,12 +4506,79 @@ TEST_F(DaemonAdapterTest, OnlyAConfiguredUnavailableOptimizerIsAFailure) {
   // Half a configuration is final for the process.
   DaemonAdapter half(SocketPath("half.sock"), "", &handler_);
   EXPECT_EQ(DaemonStartupStatus::kOk, half.StartupCheck());
-  half.AddVolumeStateStatistics(&stats);
-  half.NoteUnavailable();
+  half.PublishVolumeState(&stats, false);
+  EXPECT_EQ(DaemonHealth::kUnavailable, half.ServingHealth());
+  EXPECT_EQ(0, gave_up->Get()) << "in-place optimization is off";
+  half.PublishVolumeState(&stats, true);
   EXPECT_LT(0, gave_up->Get());
   EXPECT_EQ(static_cast<int64_t>(OptimizerVolumeProblem::kHalfConfigured),
             stats.GetUpDownCounter(OptimizerVolumeState::kReason)->Get());
 }
+
+TEST_F(DaemonAdapterTest, ARecheckThatFindsTheDaemonIsNotAFailure) {
+  // Started before the daemon, then idle: the first request finds it
+  // answering, and reports no failure that has lasted since the start.
+  std::unique_ptr<ThreadSystem> threads(Platform::CreateThreadSystem());
+  SimpleStats stats(threads.get());
+  OptimizerVolumeState::InitStats(&stats);
+  UpDownCounter* failed =
+      stats.GetUpDownCounter(OptimizerVolumeState::kFailedMs);
+  const GoogleString socket_path = SocketPath("state5.sock");
+  std::unique_ptr<DaemonAdapter> adapter(MakeAdapter(socket_path));
+  EXPECT_EQ(DaemonStartupStatus::kOk, adapter->StartupCheck());
+  ASSERT_EQ(DaemonHealth::kUnavailable, adapter->health());
+  adapter->volume_state_for_testing()->set_wall_clock_for_testing(
+      [this] { return now_ms_ + 1790000000000; });
+  adapter->PublishVolumeState(&stats, true);
+  const int64_t at_start = failed->Get();
+  EXPECT_LT(0, at_start);
+
+  now_ms_ += 60 * 60 * 1000;
+  DaemonCreatedItsVolume(kDaemonSize);
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  EXPECT_EQ(DaemonHealth::kReady, adapter->ServingHealth());
+  EXPECT_EQ(at_start, failed->Get());
+  EXPECT_TRUE(adapter->RecordCache() != nullptr);
+  EXPECT_EQ(
+      0, stats.GetUpDownCounter(OptimizerVolumeState::kFailingSinceMs)->Get());
+}
+
+#ifndef _WIN32
+TEST_F(DaemonAdapterTest, AnOpenThatFailsSaysWhichPermissionIsWrong) {
+  // The library reports one I/O error for all three.
+  if (geteuid() == 0) {
+    GTEST_SKIP() << "permission bits do not bind root";
+  }
+  const GoogleString file = FakeDaemonAbi::VolumeFileFor(volume_, kDaemonSize);
+  const struct {
+    const char* socket;
+    mode_t mode;
+    OptimizerVolumeProblem problem;
+  } kCases[] = {
+      {"state6.sock", 0000, OptimizerVolumeProblem::kNoPermission},
+      {"state7.sock", 0664, OptimizerVolumeProblem::kOpenToOthers},
+      {"state8.sock", 0660, OptimizerVolumeProblem::kCannotOpen}};
+  for (const auto& test : kCases) {
+    SCOPED_TRACE(test.socket);
+    std::unique_ptr<ThreadSystem> threads(Platform::CreateThreadSystem());
+    SimpleStats stats(threads.get());
+    OptimizerVolumeState::InitStats(&stats);
+    const GoogleString socket_path = SocketPath(test.socket);
+    ListeningSocket listener(socket_path);
+    ASSERT_TRUE(listener.bound());
+    std::unique_ptr<DaemonAdapter> adapter(ReadyAdapter(socket_path));
+    ASSERT_TRUE(last_abi_ != nullptr);
+    adapter->PublishVolumeState(&stats, true);
+    last_abi_->open_error = kPsErrIo;
+    ASSERT_EQ(0, chmod(file.c_str(), test.mode));
+    EXPECT_TRUE(adapter->RecordCache() == nullptr);
+    EXPECT_EQ(static_cast<int64_t>(test.problem),
+              stats.GetUpDownCounter(OptimizerVolumeState::kReason)->Get());
+    EXPECT_EQ(0, chmod(file.c_str(), 0660));
+  }
+}
+#endif  // !_WIN32
 
 TEST_F(DaemonAdapterTest, AFirstOpenWithNoVolumeFileOpensNothing) {
   const GoogleString socket_path = SocketPath("gen25.sock");

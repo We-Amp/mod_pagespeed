@@ -721,6 +721,12 @@ and `DaemonVolumePath` or with in-place optimization off for the virtual host.
 In-place optimization turned on for one directory or location only is not
 covered.
 
+A process reports only with the requests it handles. When virtual hosts use
+different optimizer directories and the one that fails gets few requests, its
+failure counts as over three minutes after its last request, because the
+others keep reporting an open volume; it shows again with its next request.
+The module's log has the line for that directory all the time.
+
 A version too old to use is a **refusal**, not a partial start, and that is
 deliberate. The published interface grows, and this module binds what it needs;
 a release missing part of it is missing rules, not merely features. The

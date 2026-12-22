@@ -168,6 +168,58 @@ TEST_F(OptimizerVolumeStateTest, FreshProcessesThatAttachDoNotHideAFailure) {
   EXPECT_TRUE(Shown());
 }
 
+TEST_F(OptimizerVolumeStateTest, OneOfSeveralThatRecoversDoesNotHideTheRest) {
+  auto first = Process();
+  auto second = Process();
+  first->NoteFailing(Problem::kMissing, false, mono_ms_);
+  Pass(10);
+  second->NoteFailing(Problem::kMissing, false, mono_ms_);
+  for (int i = 0; i < 3; ++i) {
+    Pass(kMinute);
+    first->Renew(mono_ms_);
+    Pass(10);
+    second->Renew(mono_ms_);
+  }
+  EXPECT_TRUE(Shown());
+  Pass(10);
+  first->NoteAttached(mono_ms_);
+  EXPECT_TRUE(Shown());
+  Pass(10);
+  second->NoteAttached(mono_ms_);
+  EXPECT_FALSE(Shown());
+  EXPECT_EQ(0, Get(OptimizerVolumeState::kFailingSinceMs));
+}
+
+TEST_F(OptimizerVolumeStateTest, AnAttachedProcessClearsAFailureThatIsOver) {
+  Process()->NoteFailing(Problem::kMissing, false, mono_ms_);  // and it ends
+  auto attached = Process();
+  attached->NoteAttached(mono_ms_);
+  EXPECT_LT(0, Get(OptimizerVolumeState::kFailingSinceMs));
+  Pass(3 * kMinute);
+  attached->Renew(mono_ms_);
+  EXPECT_EQ(0, Get(OptimizerVolumeState::kFailingSinceMs));
+}
+
+TEST_F(OptimizerVolumeStateTest, AFailureAfterAnIdleTimeHasItsOwnStart) {
+  // A process fails and ends; then nothing happens, so no process with the
+  // volume open says that it is over.
+  auto ended = Process();
+  ended->NoteFailing(Problem::kMissing, false, mono_ms_);
+  ended.reset();
+  Pass(60 * kMinute);
+  auto process = Process();
+  process->NoteFailing(Problem::kBusy, false, mono_ms_);
+  EXPECT_EQ(wall_ms_, Get(OptimizerVolumeState::kFailingSinceMs));
+  EXPECT_FALSE(Shown());
+
+  // The same process, idle while it fails: its start is still the real one.
+  const int64_t since = wall_ms_;
+  Pass(60 * kMinute);
+  process->Renew(mono_ms_);
+  EXPECT_EQ(since, Get(OptimizerVolumeState::kFailingSinceMs));
+  EXPECT_TRUE(Shown());
+}
+
 TEST_F(OptimizerVolumeStateTest, AProcessThatEndedLeavesNothingBehind) {
   auto attached = Process();
   attached->NoteAttached(mono_ms_);

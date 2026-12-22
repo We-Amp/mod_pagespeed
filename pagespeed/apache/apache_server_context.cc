@@ -430,10 +430,9 @@ void ApacheServerContext::ChildInit(SystemRewriteDriverFactory* f) {
   // history shows it.
   if (daemon_adapter_ != nullptr) {
     daemon_adapter_->ReannounceStartupRefusal();
-    if (global_options()->in_place_rewriting_enabled()) {
-      daemon_adapter_->AddVolumeStateStatistics(apache_factory_->statistics());
-      daemon_adapter_->NoteUnavailable();
-    }
+    daemon_adapter_->PublishVolumeState(
+        apache_factory_->statistics(),
+        global_options()->in_place_rewriting_enabled());
   }
   // The fence that keeps a purged URL from being stored or served from the
   // optimizer's cache, at child start whatever the HTML cache does: this

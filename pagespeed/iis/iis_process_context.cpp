@@ -346,14 +346,13 @@ IisServerContext* IisProcessContext::GetServerContext(const GoogleString& site_a
 					driver_factory_->message_handler());
 				daemon_handler_registered_ = (daemon.adapter != nullptr);
 				server_context->set_daemon_adapter(daemon.adapter);
-				if (daemon.adapter != nullptr &&
-					daemon_options->in_place_rewriting_enabled()) {
+				if (daemon.adapter != nullptr) {
 					// Removed again in Shutdown: the adapter outlives the
 					// factory that owns the statistics.
 					volume_state_adapter_ = daemon.adapter;
-					daemon.adapter->AddVolumeStateStatistics(
-						driver_factory_->statistics());
-					daemon.adapter->NoteUnavailable();
+					daemon.adapter->PublishVolumeState(
+						driver_factory_->statistics(),
+						daemon_options->in_place_rewriting_enabled());
 				}
 				if (daemon.split) {
 					init_failure_kind_ = InitFailureKind::kDaemonVolumeSplit;
