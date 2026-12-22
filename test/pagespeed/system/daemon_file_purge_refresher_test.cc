@@ -192,6 +192,45 @@ TEST(DaemonFilePurgeRefresherTest, ACancelDropsQueuedWorkAndWaitsForRunning) {
   EXPECT_FALSE(refresher.Post(&queued_key, [] {}));
 }
 
+TEST(DaemonFilePurgeRefresherTest, ADrainWaitsForAnyWorkWithinItsBound) {
+  DaemonFilePurgeRefresher refresher;
+  EXPECT_TRUE(refresher.DrainFor(0)) << "no thread yet";
+  int running_key = 0;
+  int queued_key = 0;
+  Gate gate;
+  Counter started;
+  std::atomic<bool> finished{false};
+  std::atomic<bool> queued_ran{false};
+  ASSERT_TRUE(refresher.Post(&running_key, [&] {
+    started.Add();
+    gate.Wait();
+    finished = true;
+  }));
+  ASSERT_TRUE(started.WaitFor(1));
+  ASSERT_TRUE(refresher.Post(&queued_key, [&] { queued_ran = true; }));
+  EXPECT_FALSE(refresher.DrainFor(20));
+  EXPECT_FALSE(finished.load());
+  gate.Open();
+  EXPECT_TRUE(refresher.DrainFor(30 * 1000));
+  EXPECT_TRUE(finished.load());
+  EXPECT_FALSE(queued_ran.load());
+
+  // Not shut down: a process that goes on can post, the dropped key too.
+  Counter after;
+  EXPECT_TRUE(refresher.Post(&queued_key, [&] { after.Add(); }));
+  EXPECT_TRUE(after.WaitFor(1));
+
+  // From its own thread it cannot wait for itself.
+  std::atomic<bool> drained{true};
+  Counter asked;
+  ASSERT_TRUE(refresher.Post(&running_key, [&] {
+    drained = refresher.DrainFor(30 * 1000);
+    asked.Add();
+  }));
+  ASSERT_TRUE(asked.WaitFor(1));
+  EXPECT_FALSE(drained.load());
+}
+
 // The purge-time reads of many fences, on one refresher: all on its one
 // thread, never on the request's, and a slow read of one fence is not asked
 // for again while it runs.

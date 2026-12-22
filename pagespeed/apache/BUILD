@@ -265,6 +265,7 @@ cc_library(
     visibility = ["//visibility:public"],
     deps = [
         ":apache_core",
+        "//pagespeed/system:daemon_file_purge_refresher",
         "//pagespeed/system:daemon_html_path_rules",
         "//pagespeed/system:file_owner",
     ],

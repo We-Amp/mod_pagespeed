@@ -190,6 +190,10 @@ class ApacheServerContext : public SystemServerContext {
   // It will also compute signatures when done.
   void CollapseConfigOverlaysAndComputeSignatures() override;
 
+  // Stops the thread of the HTML cache's ticks, waiting up to `timeout_ms`.
+  // False when a tick may still run.  Called before PoolDestroyed().
+  bool StopDaemonHtmlTicks(int64 timeout_ms);
+
   // Called on notification from Apache on child exit. Returns true
   // if this is the last ServerContext that exists.
   bool PoolDestroyed();

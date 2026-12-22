@@ -70,10 +70,15 @@ enum class OptimizerVolumeProblem {
 // requests write to the old segment, which nobody reads any more and which
 // stays mapped in them until they end: only the root process unmaps it.  The
 // root process itself never writes, because the statistics are added at child
-// start.  At the end of a child the factory that owns the statistics object
-// goes after the threads that write: Apache deletes it when the process ends,
-// nginx with the cycle pool, after its exit hook has joined the record pool.
-// IIS removes the statistics before it deletes the factory.
+// start.
+//
+// THE END OF A PROCESS.  The factory owns the statistics object, and no thread
+// may write after it is deleted.  An Apache child stops its tick threads and
+// drains the purge refresher first, for a limited time (pagespeed_child_exit);
+// when one is still at work then, the factory is shut down but not deleted.
+// nginx deletes the factory with the cycle pool, after its exit hook has
+// joined the pools whose threads write.  IIS removes the statistics from this
+// object before it deletes the factory.
 //
 // THE WALL CLOCK CAN JUMP.  Each writer clears a time that lies in the future,
 // so after a jump backwards a stale value neither keeps a failure up nor hides

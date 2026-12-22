@@ -379,6 +379,10 @@ void ApacheServerContext::CollapseConfigOverlaysAndComputeSignatures() {
   non_spdy_config_overlay_.reset();
 }
 
+bool ApacheServerContext::StopDaemonHtmlTicks(int64 timeout_ms) {
+  return daemon_html_tick_runner_->ShutDownFor(timeout_ms);
+}
+
 bool ApacheServerContext::PoolDestroyed() {
   DCHECK_EQ(num_active_rewrite_drivers(), 0u);
   return apache_factory_->PoolDestroyed(this);
