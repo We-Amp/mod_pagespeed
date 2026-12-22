@@ -209,7 +209,9 @@ class DaemonAdapter {
   // "busy": the start-up check leaves it to ServingHealth(), and a serving
   // process tries again every kRecordCacheMaxBackoffMs, without counting an
   // attempt, because a busy volume is one that somebody is working on.  A
-  // volume that is missing or damaged is treated the same way.
+  // volume that is missing or damaged is treated the same way, and so is a
+  // published size or generation that cannot be read at the moment, unless
+  // the reason is that this process has no permission.
   static constexpr uint32_t kVolumeOpenServingWaitMs = 250;
   static constexpr uint32_t kVolumeOpenStartupWaitMs = 5000;
 
@@ -516,10 +518,12 @@ class DaemonAdapter {
   // may be on a volume the daemon has left: it is closed without ever having
   // been handed out.
   //
-  // WHEN THERE IS NOTHING TO USE YET -- no volume file, none of the published
-  // size, a busy or damaged one, or one replaced during the open -- the
-  // process tries again every kRecordCacheMaxBackoffMs for as long as it
-  // takes, with one log line.  Nothing on disk is created or removed.
+  // WHEN THERE IS NOTHING TO USE YET -- no published size, no readable
+  // generation, no volume file, none of the published size, a busy or damaged
+  // one, or one replaced during the open -- the process tries again every
+  // kRecordCacheMaxBackoffMs for as long as it takes, with one log line.
+  // Nothing on disk is created or removed.  A process that is not PERMITTED
+  // to look takes the bounded schedule of kRecordCacheMaxAttempts instead.
   //
   // When the configured path is a directory the volume file cannot be told
   // from the other files in it.  No supported configuration has that shape.

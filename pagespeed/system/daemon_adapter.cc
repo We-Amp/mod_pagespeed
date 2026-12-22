@@ -412,6 +412,29 @@ const char kGroupMembershipHint[] =
     "or `apache`/`nginx` on an RPM host) and restart the web server.";
 #endif
 
+// Whether a file is there but this process may not read it.  Waiting for the
+// daemon does not change that; an operator does.
+bool FileAccessIsDenied(const GoogleString& path) {
+#ifdef _WIN32
+  std::wstring wide;
+  if (!Utf8ToWide(path, &wide)) {
+    return false;
+  }
+  HANDLE handle =
+      CreateFileW(wide.c_str(), GENERIC_READ,
+                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                  nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (handle == INVALID_HANDLE_VALUE) {
+    return GetLastError() == ERROR_ACCESS_DENIED;
+  }
+  CloseHandle(handle);
+  return false;
+#else
+  return faccessat(AT_FDCWD, path.c_str(), R_OK, AT_EACCESS) != 0 &&
+         (errno == EACCES || errno == EPERM);
+#endif
+}
+
 // Whether a failed CacheAttach can succeed later without anything being done
 // to this server: the volume does not exist yet, another process is working on
 // it, or it is damaged, which the daemon repairs when it restarts.
@@ -636,6 +659,23 @@ GoogleString VolumeOpenLockDir(const GoogleString& volume_path) {
 #endif
   }
   return volume_path.substr(0, slash);
+}
+
+// Whether this process may not list the volume's directory or, on POSIX, not
+// look at the files in it.  Without that second permission a scan finds no
+// volume file although the names can be read.
+bool VolumeDirIsDenied(const GoogleString& volume_path) {
+  if (DaemonAdapter::VolumeDirAccess(volume_path) ==
+      DaemonAdapter::DirAccess::kDenied) {
+    return true;
+  }
+#ifdef _WIN32
+  return false;
+#else
+  return faccessat(AT_FDCWD, VolumeOpenLockDir(volume_path).c_str(), X_OK,
+                   AT_EACCESS) != 0 &&
+         (errno == EACCES || errno == EPERM);
+#endif
 }
 
 // Whether Acquire answers kUnsupported unconditionally: the one way to
@@ -1269,10 +1309,10 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
   }
   ++record_cache_attempts_;
 
-  // An attempt that must not go ahead, or whose handle must not be used,
-  // for a reason that may pass: it takes the ordinary retry schedule and
-  // says why, once per attempt.  The arm stays closed in between.
-  const auto not_yet = [&](const GoogleString& reason) -> void* {
+  // This process is not allowed to look at what the open needs.  Waiting
+  // does not change that, an operator does, so it takes the bounded retry
+  // schedule and says why, once per attempt.
+  const auto access_denied = [&](const GoogleString& reason) -> void* {
     const bool giving_up = record_cache_attempts_ >= kRecordCacheMaxAttempts;
     if (giving_up) {
       record_cache_gave_up_ = true;
@@ -1284,7 +1324,8 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
       GoogleString message = StrCat(
           "nothing will be recorded for in-place optimization: the optimizer "
           "worker's cache volume at ",
-          volume_path_, " cannot be used yet: ", reason, " (attempt ",
+          volume_path_, " cannot be used: ", reason, ": permission denied.",
+          kGroupMembershipHint, " (attempt ",
           IntegerToString(record_cache_attempts_), " of ",
           IntegerToString(kRecordCacheMaxAttempts), ")");
       if (giving_up) {
@@ -1299,8 +1340,9 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
     return nullptr;
   };
   // There is nothing to use yet, and only the optimizer worker can change
-  // that: its volume is not there, is busy, is damaged, or was replaced while
-  // it was being opened.  However long it takes, waiting helps, so no attempt
+  // that: it publishes no size or no readable generation, or its volume is
+  // not there, is busy, is damaged, or was replaced while it was being
+  // opened.  However long it takes, waiting helps, so no attempt
   // of the schedule is spent and one line per process and reason says it.
   // The pause counts from now, after any wait inside the open.
   const auto wait_for_worker = [&](const GoogleString& reason) -> void* {
@@ -1363,7 +1405,10 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
   if (checked_open) {
     volume_size = abi_->SharedConfigVolumeSize(volume_path_.c_str());
     if (volume_size == 0) {
-      return not_yet(
+      if (VolumeDirIsDenied(volume_path_)) {
+        return access_denied("the size the worker publishes cannot be read");
+      }
+      return wait_for_worker(
           "the worker does not publish the size of its cache volume at the "
           "moment");
     }
@@ -1371,6 +1416,9 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
     const std::vector<GoogleString> candidates =
         CurrentFormatVolumeFiles(volume_path_, volume_files_before);
     if (candidates.empty()) {
+      if (VolumeDirIsDenied(volume_path_)) {
+        return access_denied("the worker's cache directory cannot be read");
+      }
       return wait_for_worker(
           "the worker has not created its volume file yet, and this module "
           "does not create it");
@@ -1378,8 +1426,12 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
     for (const GoogleString& name : volume_files_before) {
       VolumeFileIdentity identity;
       if (!ReadVolumeFileIdentity(volume_path_, name, &identity)) {
-        return not_yet(
-            StrCat("the volume file ", name, " cannot be looked at"));
+        const GoogleString reason =
+            StrCat("the volume file ", name, " cannot be looked at");
+        if (VolumeDirIsDenied(volume_path_)) {
+          return access_denied(reason);
+        }
+        return wait_for_worker(reason);
       }
       volume_identities_before.push_back(identity);
     }
@@ -1404,8 +1456,12 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
   // difference at the read after it.  No answer, no open.
   uint64_t generation_before_open = 0;
   if (!ReadVolumeGeneration(volume_path_, &generation_before_open)) {
-    return not_yet(
-        "the generation the worker publishes beside it cannot be read");
+    const char kReason[] =
+        "the generation the worker publishes beside it cannot be read";
+    if (FileAccessIsDenied(StrCat(volume_path_, ".gen"))) {
+      return access_denied(kReason);
+    }
+    return wait_for_worker(kReason);
   }
   const uint32_t directory_generation =
       abi_->SharedConfigGeneration(volume_path_.c_str());

@@ -3934,10 +3934,119 @@ TEST_F(DaemonAdapterTest, AReopenWaitsUntilTheDaemonPublishesASize) {
   EXPECT_EQ(opens, last_abi_->opens) << "it opened without knowing the size";
 
   last_abi_->republishes_nothing = false;
-  now_ms_ += DaemonAdapter::kRecordCacheFirstBackoffMs;
+  now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs;
   EXPECT_TRUE(adapter->RecordCache() != nullptr);
   EXPECT_EQ(opens + 1, last_abi_->opens);
 }
+
+TEST_F(DaemonAdapterTest, WhatTheWorkerDoesNotPublishYetIsWaitedForWithoutLimit) {
+  // No published size, then no readable generation: both pass when the
+  // worker is back, however long that takes, so neither uses up the attempts.
+  const GoogleString socket_path = SocketPath("gen28.sock");
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  std::unique_ptr<DaemonAdapter> adapter(ReadyAdapter(socket_path));
+  ASSERT_TRUE(last_abi_ != nullptr);
+  const int opens = last_abi_->opens;
+  const int errors = handler_.MessagesOfType(kError);
+  const int warnings = handler_.MessagesOfType(kWarning);
+  const int rounds = DaemonAdapter::kRecordCacheMaxAttempts + 3;
+
+  last_abi_->republishes_nothing = true;
+  for (int i = 0; i < rounds; ++i) {
+    EXPECT_TRUE(adapter->RecordCache() == nullptr);
+    now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs;
+  }
+  EXPECT_EQ(warnings + 1, handler_.MessagesOfType(kWarning)) << Messages();
+
+  last_abi_->republishes_nothing = false;
+  WriteGenerationFile("not a number\n");
+  for (int i = 0; i < rounds; ++i) {
+    EXPECT_TRUE(adapter->RecordCache() == nullptr);
+    now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs;
+  }
+  EXPECT_EQ(warnings + 2, handler_.MessagesOfType(kWarning)) << Messages();
+  EXPECT_EQ(errors, handler_.MessagesOfType(kError)) << Messages();
+  EXPECT_EQ(opens, last_abi_->opens);
+
+  DaemonPublishedGeneration(1);
+  EXPECT_TRUE(adapter->RecordCache() != nullptr);
+  EXPECT_EQ(opens + 1, last_abi_->opens);
+}
+
+#ifndef _WIN32
+TEST_F(DaemonAdapterTest, AVolumeFileThatCannotBeLookedAtIsWaitedFor) {
+  // A dangling link has the volume's name and no file behind it.
+  const GoogleString socket_path = SocketPath("gen29.sock");
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  std::unique_ptr<DaemonAdapter> adapter(ReadyAdapter(socket_path));
+  ASSERT_TRUE(last_abi_ != nullptr);
+  const int opens = last_abi_->opens;
+  const GoogleString file = FakeDaemonAbi::VolumeFileFor(volume_, kDaemonSize);
+  ASSERT_EQ(0, remove(file.c_str()));
+  ASSERT_EQ(0, symlink(StrCat(dir_, "/gone").c_str(), file.c_str()));
+
+  for (int i = 0; i < DaemonAdapter::kRecordCacheMaxAttempts + 3; ++i) {
+    EXPECT_TRUE(adapter->RecordCache() == nullptr);
+    now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs;
+  }
+  EXPECT_EQ(opens, last_abi_->opens);
+  EXPECT_EQ(1, CountSubstring(Messages(), "tries again every 60 seconds"))
+      << Messages();
+
+  ASSERT_EQ(0, remove(file.c_str()));
+  DaemonCreatedItsVolume(kDaemonSize);
+  EXPECT_TRUE(adapter->RecordCache() != nullptr);
+}
+
+TEST_F(DaemonAdapterTest, MissingPermissionStillUsesUpTheAttempts) {
+  // Waiting does not give this process a permission: the retries are bounded,
+  // the last line is an error, and every line names the likely fix.
+  if (geteuid() == 0) {
+    GTEST_SKIP() << "permission bits do not bind root";
+  }
+  const GoogleString gen = StrCat(volume_, ".gen");
+  // The generation file, then the whole directory.  Without the search bit
+  // the names can be listed and no file can be looked at.
+  const struct {
+    const char* socket;
+    const GoogleString path;
+    mode_t denied;
+    mode_t restored;
+  } kCases[] = {{"gen30.sock", gen, 0000, 0600},
+                {"gen31.sock", dir_, 0000, 0700},
+                {"gen32.sock", dir_, 0400, 0700}};
+  for (const auto& test : kCases) {
+    SCOPED_TRACE(test.socket);
+    const GoogleString socket_path = SocketPath(test.socket);
+    ListeningSocket listener(socket_path);
+    ASSERT_TRUE(listener.bound());
+    DaemonPublishedGeneration(1);
+    std::unique_ptr<DaemonAdapter> adapter(ReadyAdapter(socket_path));
+    ASSERT_TRUE(last_abi_ != nullptr);
+    DaemonAdapter::ResetAnnouncementsForTesting();
+    const int opens = last_abi_->opens;
+    const int errors = handler_.MessagesOfType(kError);
+    const int warnings = handler_.MessagesOfType(kWarning);
+
+    ASSERT_EQ(0, chmod(test.path.c_str(), test.denied));
+    for (int i = 0; i < DaemonAdapter::kRecordCacheMaxAttempts + 3; ++i) {
+      EXPECT_TRUE(adapter->RecordCache() == nullptr);
+      now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs;
+    }
+    EXPECT_EQ(0, chmod(test.path.c_str(), test.restored));
+
+    EXPECT_EQ(opens, last_abi_->opens);
+    EXPECT_EQ(errors + 1, handler_.MessagesOfType(kError)) << Messages();
+    EXPECT_LE(warnings + DaemonAdapter::kRecordCacheMaxAttempts - 1,
+              handler_.MessagesOfType(kWarning))
+        << Messages();
+    EXPECT_NE(GoogleString::npos, Messages().find(kHintFragment)) << Messages();
+    EXPECT_TRUE(adapter->RecordCache() == nullptr) << "tried after giving up";
+  }
+}
+#endif  // !_WIN32
 
 TEST_F(DaemonAdapterTest,
        AnUnreadableGenerationNeverClearsADetectedReplacement) {
@@ -4022,7 +4131,7 @@ TEST_F(DaemonAdapterTest, AVolumeIsNotOpenedWhileItsGenerationIsUnknown) {
   EXPECT_EQ(warnings + 1, handler_.MessagesOfType(kWarning));
 
   DaemonPublishedGeneration(5);
-  now_ms_ += DaemonAdapter::kRecordCacheFirstBackoffMs;
+  now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs;
   EXPECT_TRUE(adapter->RecordCache() != nullptr);
   EXPECT_EQ(opens + 1, last_abi_->opens);
   EXPECT_TRUE(adapter->RecordCacheIfOpen() != nullptr);

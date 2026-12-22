@@ -185,8 +185,9 @@ The module then opens the volume of exactly that size, or none:
 In the last three cases the module looks again after 30 seconds, and in-place
 optimization comes on by itself once the volume is usable. A server that is
 already running tries again about once a minute for as long as the volume is
-missing, busy or damaged. For other errors it stops after 12 attempts, about
-six minutes, until the web server is restarted.
+missing, busy or damaged, or the worker does not publish its size. For other
+errors, such as missing permissions, it stops after 12 attempts, about six
+minutes, until the web server is restarted.
 
 Nothing about the worker keeps the web server from starting. If the log keeps
 saying that there is no volume of the published size while the worker runs,
