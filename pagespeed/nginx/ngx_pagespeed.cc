@@ -5528,6 +5528,7 @@ ngx_int_t ps_resource_handler(ngx_http_request_t* r, bool html_rewrite,
       // off disposition already proved the adapter exists: an off verdict
       // is never the unconfigured one.
       DaemonAdapter* adapter = cfg_s->server_context->daemon_adapter();
+      adapter->NoteUnavailable();
       if (adapter->health() == DaemonHealth::kUnavailable &&
           adapter->unavailable_is_retryable() && adapter->ServingRecheckDue() &&
           g_daemon_record_sequence != nullptr && ShouldPostDaemonRecheck()) {
@@ -8550,7 +8551,14 @@ ngx_int_t ps_init_child_process(ngx_cycle_t* cycle) {
       if ((ngx_process == NGX_PROCESS_WORKER ||
            ngx_process == NGX_PROCESS_SINGLE) &&
           cfg_s->server_context->daemon_adapter() != nullptr) {
-        cfg_s->server_context->daemon_adapter()->ReannounceStartupRefusal();
+        DaemonAdapter* adapter = cfg_s->server_context->daemon_adapter();
+        adapter->ReannounceStartupRefusal();
+        if (cfg_s->server_context->global_options()
+                ->in_place_rewriting_enabled()) {
+          adapter->AddVolumeStateStatistics(
+              cfg_m->driver_factory->statistics());
+          adapter->NoteUnavailable();
+        }
       }
 
       // Open this worker's own handle on the daemon's shared cache volume

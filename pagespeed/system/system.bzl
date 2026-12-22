@@ -98,6 +98,7 @@ SYSTEM_CORE_DEPS = [
     ":ipro_recorder",
     ":external_server_spec",
     ":optimization_thread_policy",
+    ":optimizer_volume_state",
     ":redis_cache",
     ":rule_pack_decision_log",
     ":rule_pack_signature",

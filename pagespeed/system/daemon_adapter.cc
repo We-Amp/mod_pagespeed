@@ -435,6 +435,22 @@ bool FileAccessIsDenied(const GoogleString& path) {
 #endif
 }
 
+// What the published state calls a failed CacheAttach.
+OptimizerVolumeProblem AttachProblem(int error) {
+  switch (error) {
+    case kPsErrNotFound:
+      return OptimizerVolumeProblem::kMissing;
+    case kPsErrBusy:
+      return OptimizerVolumeProblem::kBusy;
+    case kPsErrCorrupted:
+      return OptimizerVolumeProblem::kDamaged;
+    case kPsErrVersionMismatch:
+      return OptimizerVolumeProblem::kMismatch;
+    default:
+      return OptimizerVolumeProblem::kCannotOpen;
+  }
+}
+
 // Whether a failed CacheAttach can succeed later without anything being done
 // to this server: the volume does not exist yet, another process is working on
 // it, or it is damaged, which the daemon repairs when it restarts.
@@ -1154,6 +1170,7 @@ bool DaemonAdapter::VolumeWasReplaced() const {
     return false;
   }
   if (generation == record_cache_generation_.load(std::memory_order_acquire)) {
+    volume_state_.NoteAttached(now_ms);
     return false;
   }
   record_cache_replaced_.store(true, std::memory_order_release);
@@ -1216,6 +1233,8 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
       // it: the flag stays, the handle stays out of use, and the question is
       // asked again one interval from now.
       replaced_recheck_ms_ = recheck_now_ms + kVolumeGenerationCheckIntervalMs;
+      volume_state_.NoteFailing(OptimizerVolumeProblem::kNotPublished, false,
+                                recheck_now_ms);
       return nullptr;
     }
     if (generation ==
@@ -1240,6 +1259,8 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
         // replaced volumes open and will not take on another: it stops
         // using the cache until it ends.
         record_cache_gave_up_ = true;
+        volume_state_.NoteFailing(OptimizerVolumeProblem::kReplacedTooOften,
+                                  true, recheck_now_ms);
         if (handler_ != nullptr) {
           const GoogleString message = StrCat(
               "nothing will be recorded for in-place optimization: the "
@@ -1269,6 +1290,9 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
   if (record_cache_ != nullptr || record_cache_gave_up_ ||
       record_cache_closed_) {
     // Opened, or done trying.  Either way there is nothing left to decide.
+    if (!record_cache_closed_) {
+      volume_state_.Renew(monotonic_clock_());
+    }
     return record_cache_;
   }
   int64_t now_ms = monotonic_clock_();
@@ -1276,6 +1300,7 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
     // Inside a backoff window.  This is the common path once something is
     // wrong -- it is what keeps a durable failure from costing an open
     // syscall, and a log line, on every request.
+    volume_state_.Renew(now_ms);
     return nullptr;
   }
   if (now_ms < open_lock_retry_ms_) {
@@ -1283,6 +1308,7 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
     // is opening the volume.  Or the last try has to wait for the optimizer
     // worker (wait_for_worker below), which has a longer window.  Silent and
     // uncounted on purpose, in contrast with the backoff above.
+    volume_state_.Renew(now_ms);
     return nullptr;
   }
   // THE OPEN LOCK: one try, no waiting, on request threads and on nginx's
@@ -1302,6 +1328,7 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
   }
   if (open_lock_result == VolumeOpenLock::Result::kBusy) {
     open_lock_retry_ms_ = now_ms + kVolumeOpenLockBusyRetryMs;
+    volume_state_.NoteFailing(OptimizerVolumeProblem::kBusy, false, now_ms);
     return nullptr;
   }
   if (open_lock_result == VolumeOpenLock::Result::kUnsupported) {
@@ -1320,6 +1347,8 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
       record_cache_next_attempt_ms_ =
           now_ms + BackoffMsAfter(record_cache_attempts_);
     }
+    volume_state_.NoteFailing(OptimizerVolumeProblem::kNoPermission, giving_up,
+                              now_ms);
     if (handler_ != nullptr) {
       GoogleString message = StrCat(
           "nothing will be recorded for in-place optimization: the optimizer "
@@ -1345,9 +1374,12 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
   // opened.  However long it takes, waiting helps, so no attempt
   // of the schedule is spent and one line per process and reason says it.
   // The pause counts from now, after any wait inside the open.
-  const auto wait_for_worker = [&](const GoogleString& reason) -> void* {
+  const auto wait_for_worker = [&](OptimizerVolumeProblem problem,
+                                   const GoogleString& reason) -> void* {
     --record_cache_attempts_;
-    open_lock_retry_ms_ = monotonic_clock_() + kRecordCacheMaxBackoffMs;
+    const int64_t failed_ms = monotonic_clock_();
+    open_lock_retry_ms_ = failed_ms + kRecordCacheMaxBackoffMs;
+    volume_state_.NoteFailing(problem, false, failed_ms);
     if (handler_ != nullptr) {
       const GoogleString message = StrCat(
           "in-place optimization waits for the optimizer worker's cache "
@@ -1364,6 +1396,8 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
   // using the cache until it ends, and says so once.
   const auto stop_for_good = [&](const GoogleString& reason) -> void* {
     record_cache_gave_up_ = true;
+    volume_state_.NoteFailing(OptimizerVolumeProblem::kReplacedTooOften, true,
+                              now_ms);
     if (handler_ != nullptr) {
       const GoogleString message = StrCat(
           "nothing will be recorded for in-place optimization: the optimizer "
@@ -1409,6 +1443,7 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
         return access_denied("the size the worker publishes cannot be read");
       }
       return wait_for_worker(
+          OptimizerVolumeProblem::kNotPublished,
           "the worker does not publish the size of its cache volume at the "
           "moment");
     }
@@ -1420,6 +1455,7 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
         return access_denied("the worker's cache directory cannot be read");
       }
       return wait_for_worker(
+          OptimizerVolumeProblem::kMissing,
           "the worker has not created its volume file yet, and this module "
           "does not create it");
     }
@@ -1431,7 +1467,7 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
         if (VolumeDirIsDenied(volume_path_)) {
           return access_denied(reason);
         }
-        return wait_for_worker(reason);
+        return wait_for_worker(OptimizerVolumeProblem::kMissing, reason);
       }
       volume_identities_before.push_back(identity);
     }
@@ -1447,6 +1483,8 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
     // same number cannot reach a different answer.  Retrying it would be a
     // schedule with no state to wait for.
     record_cache_gave_up_ = true;
+    volume_state_.NoteFailing(OptimizerVolumeProblem::kCannotOpen, true,
+                              now_ms);
     return nullptr;
   }
   config->volume_path = volume_path_.c_str();
@@ -1461,7 +1499,7 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
     if (FileAccessIsDenied(StrCat(volume_path_, ".gen"))) {
       return access_denied(kReason);
     }
-    return wait_for_worker(kReason);
+    return wait_for_worker(OptimizerVolumeProblem::kNotPublished, kReason);
   }
   const uint32_t directory_generation =
       abi_->SharedConfigGeneration(volume_path_.c_str());
@@ -1477,9 +1515,14 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
     const GoogleString reason = DescribeDaemonError(abi_.get(), open_error);
     if (AttachErrorCanPass(open_error)) {
       return wait_for_worker(
+          AttachProblem(open_error),
           ExplainAttachError(open_error, volume_size, reason));
     }
     const bool giving_up = record_cache_attempts_ >= kRecordCacheMaxAttempts;
+    volume_state_.NoteFailing(VolumeDirIsDenied(volume_path_)
+                                  ? OptimizerVolumeProblem::kNoPermission
+                                  : AttachProblem(open_error),
+                              giving_up, now_ms);
     if (giving_up) {
       record_cache_gave_up_ = true;
     } else {
@@ -1539,6 +1582,7 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
             directory_generation) {
       abi_->CacheClose(cache);
       return wait_for_worker(
+          OptimizerVolumeProblem::kChangedWhileOpening,
           "the worker replaced it while this process was opening it");
     }
   }
@@ -1550,6 +1594,7 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
       generation_after_open != generation_before_open) {
     abi_->CacheClose(cache);
     return wait_for_worker(
+        OptimizerVolumeProblem::kChangedWhileOpening,
         "the generation the worker publishes beside it changed, or could "
         "not be read, while the volume was being opened");
   }
@@ -1561,6 +1606,7 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
   replaced_recheck_ms_ = 0;
   record_cache_ = cache;
   record_cache_published_.store(record_cache_, std::memory_order_release);
+  volume_state_.NoteAttached(now_ms);
   return record_cache_;
 }
 
@@ -2059,6 +2105,7 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
   unavailable_is_retryable_ = false;
   extra_volume_warning_.clear();
   legacy_generation_layout_ = false;
+  unavailable_problem_.store(OptimizerVolumeProblem::kNotAnswering);
 
   if (socket_path_.empty() && volume_path_.empty()) {
     health_.store(DaemonHealth::kNotConfigured, std::memory_order_release);
@@ -2068,6 +2115,7 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
     // Half a configuration is a configuration mistake, and a loud one already
     // — the operator sees this the first time they start.  Deliberately not a
     // refusal: refusing belongs to the failures that are silent.
+    unavailable_problem_.store(OptimizerVolumeProblem::kHalfConfigured);
     StrAppend(
         error,
         "in-place optimization is OFF: both the optimizer's socket path and "
@@ -2078,6 +2126,7 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
   GoogleString why;
   abi_.reset(abi_loader_(library_path_, &why));
   if (abi_ == nullptr) {
+    unavailable_problem_.store(OptimizerVolumeProblem::kLibraryUnusable);
     StrAppend(error, "in-place optimization is OFF: ", why);
     return DaemonStartupStatus::kOk;
   }
@@ -2087,6 +2136,7 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
     // with, so there is no size to attach with.  Degrade — an
     // out-of-step package pair is not a reason to refuse a start — and, above
     // all, do not open anything.  Guessing the size here is the split-brain.
+    unavailable_problem_.store(OptimizerVolumeProblem::kLibraryUnusable);
     StrAppend(error,
               "in-place optimization is OFF: the installed optimizer worker "
               "does not publish the size of its cache volume, so this module "
@@ -2105,6 +2155,7 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
   const uint32_t generation =
       abi_->SharedConfigGeneration(volume_path_.c_str());
   if (generation != 0 && generation != kCacheDirGeneration) {
+    unavailable_problem_.store(OptimizerVolumeProblem::kMismatch);
     StrAppend(error,
               "in-place optimization is OFF: the optimizer worker publishes "
               "cache directory generation ",
@@ -2125,6 +2176,7 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
   if (!abi_->HasCacheAttach()) {
     // Reached without a published generation: every library that publishes
     // this build's generation has the function.
+    unavailable_problem_.store(OptimizerVolumeProblem::kLibraryUnusable);
     StrAppend(error,
               "in-place optimization is OFF: the installed optimizer library "
               "is older than this module and cannot open the cache volume "
@@ -2145,6 +2197,7 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
   if (inherited == 0 && generation == kCacheDirGeneration &&
       InOlderCacheDirectory(volume_path_, &replacement)) {
     // Final: no volume appears here again, whatever the daemon does.
+    unavailable_problem_.store(OptimizerVolumeProblem::kMoved);
     StrAppend(error, CacheMovedMessage(volume_path_, replacement));
     return DaemonStartupStatus::kOk;
   }
@@ -2157,6 +2210,7 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
       // "Unreadable" because of PERMISSIONS, not absence: since the
       // privilege drop the shared config is group-readable only (0640
       // pagespeed:pagespeed), so this is the group join that did not happen.
+      unavailable_problem_.store(OptimizerVolumeProblem::kNoPermission);
       StrAppend(error,
                 "in-place optimization is OFF: cannot read the optimizer "
                 "worker's shared configuration beside ",
@@ -2167,6 +2221,7 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
     // may simply not be running yet.  This is one of the exits the serving
     // recheck retries.
     unavailable_is_retryable_ = true;
+    unavailable_problem_.store(OptimizerVolumeProblem::kNotPublished);
     StrAppend(error,
               "in-place optimization is OFF: the optimizer worker has not "
               "published the size of its cache volume at ",
@@ -2187,6 +2242,7 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
     if (open_lock_result == VolumeOpenLock::Result::kBusy) {
       unavailable_is_retryable_ = true;
       volume_not_ready_ = true;
+      unavailable_problem_.store(OptimizerVolumeProblem::kBusy);
       StrAppend(error,
                 "in-place optimization is OFF: another process of this "
                 "server is opening the optimizer worker's cache volume; "
@@ -2204,6 +2260,7 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
         // directory is group-only (2770 pagespeed:pagespeed) since the
         // privilege drop.  Reported apart from the absent case below, because
         // "start the daemon" is the wrong fix for this one.
+        unavailable_problem_.store(OptimizerVolumeProblem::kNoPermission);
         StrAppend(error,
                   "in-place optimization is OFF: cannot look inside the "
                   "optimizer worker's cache directory at ",
@@ -2217,6 +2274,7 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
       // starting -- so the serving recheck retries this exit too.
       unavailable_is_retryable_ = true;
       volume_not_ready_ = true;
+      unavailable_problem_.store(OptimizerVolumeProblem::kMissing);
       StrAppend(error,
                 "in-place optimization is OFF: the optimizer worker's cache "
                 "volume does not exist yet at ",
@@ -2248,6 +2306,7 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
     PsCacheConfig* config = reinterpret_cast<PsCacheConfig*>(config_storage);
     abi_->CacheConfigInit(config);
     if (!ApplyInheritedSizing(config, inherited)) {
+      unavailable_problem_.store(OptimizerVolumeProblem::kCannotOpen);
       StrAppend(
           error,
           "in-place optimization is OFF: the optimizer worker reported an "
@@ -2266,6 +2325,7 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
       unavailable_is_retryable_ =
           AttachErrorCanPass(open_error) || open_error == kPsErrIo;
       volume_not_ready_ = unavailable_is_retryable_;
+      unavailable_problem_.store(AttachProblem(open_error));
       StrAppend(error,
                 "in-place optimization is OFF: cannot open the optimizer "
                 "worker's cache volume at ",
@@ -2291,6 +2351,7 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
         abi_->SharedConfigGeneration(volume_path_.c_str()) != generation) {
       unavailable_is_retryable_ = true;
       volume_not_ready_ = true;
+      unavailable_problem_.store(OptimizerVolumeProblem::kChangedWhileOpening);
       StrAppend(error,
                 "in-place optimization is OFF: the optimizer worker changed "
                 "its cache volume at ",
@@ -2358,6 +2419,7 @@ DaemonStartupStatus DaemonAdapter::StartupCheck() {
 
 DaemonHealth DaemonAdapter::ServingHealth() const {
   const DaemonHealth verdict = health_.load(std::memory_order_acquire);
+  NoteUnavailable();
   if (verdict != DaemonHealth::kUnavailable || !unavailable_is_retryable_) {
     // Ready, unconfigured, or one of the verdicts that are final for the
     // process: the serving seam takes the answer as it stands.
@@ -2387,6 +2449,8 @@ DaemonHealth DaemonAdapter::ServingHealth() const {
   const uint32_t generation =
       abi_->SharedConfigGeneration(volume_path_.c_str());
   if (generation != 0 && generation != kCacheDirGeneration) {
+    unavailable_problem_.store(OptimizerVolumeProblem::kMismatch,
+                               std::memory_order_relaxed);
     return verdict;
   }
   const uint64_t published = abi_->SharedConfigVolumeSize(volume_path_.c_str());
@@ -2394,8 +2458,12 @@ DaemonHealth DaemonAdapter::ServingHealth() const {
     // The one thing worth a line: the daemon was upgraded while this process
     // ran, and waiting any longer does not help.
     GoogleString replacement;
-    if (generation == kCacheDirGeneration && handler_ != nullptr &&
-        InOlderCacheDirectory(volume_path_, &replacement)) {
+    const bool moved = generation == kCacheDirGeneration &&
+                       InOlderCacheDirectory(volume_path_, &replacement);
+    unavailable_problem_.store(moved ? OptimizerVolumeProblem::kMoved
+                                     : OptimizerVolumeProblem::kNotPublished,
+                               std::memory_order_relaxed);
+    if (moved && handler_ != nullptr) {
       const GoogleString message = CacheMovedMessage(volume_path_, replacement);
       if (ShouldAnnounce(message)) {
         handler_->Message(kError, "%s", message.c_str());
@@ -2405,9 +2473,13 @@ DaemonHealth DaemonAdapter::ServingHealth() const {
   }
   if (CurrentFormatVolumeFiles(volume_path_, VolumeFiles(volume_path_))
           .empty()) {
+    unavailable_problem_.store(OptimizerVolumeProblem::kMissing,
+                               std::memory_order_relaxed);
     return verdict;
   }
   if (!SocketAnswers(socket_path_, &why, kServingRecheckDeadlineMs)) {
+    unavailable_problem_.store(OptimizerVolumeProblem::kNotAnswering,
+                               std::memory_order_relaxed);
     return verdict;
   }
   // Stored only on the success path, immediately before the verdict flips:
@@ -2432,6 +2504,14 @@ DaemonHealth DaemonAdapter::ServingHealth() const {
     }
   }
   return DaemonHealth::kReady;
+}
+
+void DaemonAdapter::NoteUnavailable() const {
+  if (health_.load(std::memory_order_acquire) == DaemonHealth::kUnavailable) {
+    volume_state_.NoteFailing(
+        unavailable_problem_.load(std::memory_order_relaxed),
+        /*gave_up=*/!unavailable_is_retryable_, monotonic_clock_());
+  }
 }
 
 bool DaemonAdapter::ServingRecheckDue() const {

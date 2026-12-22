@@ -194,8 +194,12 @@ namespace net_instaweb
 		if (!IsLocalRequest(pHttpContext, innerContext->server_context()->config())) {
 			return;
 		}
-		const char* daemon_init_status = DaemonInitStatusToken(
-			innerContext->server_context()->daemon_health());
+		const DaemonHealth health =
+			innerContext->server_context()->daemon_health();
+		const char* daemon_init_status = DaemonInitStatusToken(health,
+			health == DaemonHealth::kReady &&
+			innerContext->server_context()->daemon_adapter()->
+				VolumeUnavailable());
 		if (daemon_init_status == nullptr) {
 			return;
 		}
@@ -1628,7 +1632,8 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 			//   cache-path-not-writable | cache-path-create-failed |
 			//   log-dir-create-failed | daemon-volume-split |
 			//   post-config-failed | startup-failed
-			// One further value, daemon-unavailable, never appears on this
+			// Two further values, daemon-unavailable and
+			// daemon-volume-unavailable, never appear on this
 			// page: a site whose configured optimizer service is not
 			// usable keeps serving and never fails init. It is set on
 			// NORMAL responses instead, local requests only (see

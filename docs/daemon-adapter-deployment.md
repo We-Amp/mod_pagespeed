@@ -699,6 +699,28 @@ request after the recheck that finds the worker answering uses it again;
 one info line per worker process in the error log says so (see
 "Start order and upgrades" in [install-nginx.md](install-nginx.md)).
 
+The admin console's Overview shows when a server process has not been able to
+use the worker's cache volume for two minutes or longer, with the reason and
+what to do. It reads five statistics that all processes of the server share,
+whichever virtual host or optimizer directory they serve:
+
+| Statistic | Meaning |
+|---|---|
+| `optimizer_volume_attached_ms` | when a process last reported the volume open |
+| `optimizer_volume_failed_ms` | when a process last reported that it could not use it |
+| `optimizer_volume_failing_since_ms` | since when; 0 when no process is known to fail |
+| `optimizer_volume_reason` | why, as a number |
+| `optimizer_volume_gave_up_ms` | when a process last reported that it tries no more until a restart |
+
+The times are milliseconds since the epoch. A process writes when its state
+changes and then at most once a minute, with the requests it handles. A
+failure counts as over once it is three minutes older than the last report of
+an open volume, so a process that ended leaves nothing behind. All five start
+at 0 after a restart and after a reload, and stay 0 without `DaemonSocketPath`
+and `DaemonVolumePath` or with in-place optimization off for the virtual host.
+In-place optimization turned on for one directory or location only is not
+covered.
+
 A version too old to use is a **refusal**, not a partial start, and that is
 deliberate. The published interface grows, and this module binds what it needs;
 a release missing part of it is missing rules, not merely features. The

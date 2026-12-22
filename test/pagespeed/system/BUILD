@@ -1219,11 +1219,30 @@ pagespeed_cc_test(
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/util",
         "//pagespeed/system:daemon_adapter",
         "//pagespeed/system:daemon_record_arm",
         "//pagespeed/system:daemon_serve_arm",
+        "//pagespeed/system:optimizer_volume_state",
         "//test/pagespeed/kernel/base:kernel_test_util",
         "//test/pagespeed/system:daemon_stub_test_util",
+    ],
+)
+
+# The published state of the optimizer's cache volume (what the admin console
+# reads): several processes, their ends, a reload, a jump of the clock.
+pagespeed_cc_test(
+    name = "optimizer_volume_state_test",
+    size = "small",
+    srcs = ["optimizer_volume_state_test.cc"],
+    shard_count = 1,
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/sharedmem",
+        "//pagespeed/kernel/util",
+        "//pagespeed/system:optimizer_volume_state",
+        "//test/pagespeed/kernel/base:kernel_test_util",
     ],
 )
 

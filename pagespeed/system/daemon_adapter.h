@@ -36,6 +36,7 @@
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/system/daemon_abi.h"
 #include "pagespeed/system/daemon_health.h"
+#include "pagespeed/system/optimizer_volume_state.h"
 
 namespace net_instaweb {
 
@@ -355,6 +356,31 @@ class DaemonAdapter {
   // missing.  Keeps its value after a recovery.  Safe on any thread, for the
   // same reason as unavailable_is_retryable().
   bool volume_not_ready() const { return volume_not_ready_; }
+
+  // Publishes in the shared statistics whether this process can use the
+  // daemon's volume (see OptimizerVolumeState).  Called in each serving
+  // process, once per server that uses in-place optimization; an adapter
+  // nobody calls it for publishes nothing.  A caller whose statistics go away
+  // before this adapter does removes them first.
+  void AddVolumeStateStatistics(Statistics* statistics) {
+    volume_state_.AddStatistics(statistics, monotonic_clock_());
+  }
+  void RemoveVolumeStateStatistics(Statistics* statistics) {
+    volume_state_.RemoveStatistics(statistics);
+  }
+
+  // Records that a request found the daemon unavailable, which
+  // ServingHealth() does itself.  For the port that reads health() instead.
+  // Writes at most once per OptimizerVolumeState::kRenewMs; no file I/O.
+  void NoteUnavailable() const;
+
+  // Whether the daemon answers and this process nevertheless has been without
+  // its cache volume for longer than a start or a purge takes.
+  bool VolumeUnavailable() const {
+    return health() == DaemonHealth::kReady &&
+           volume_state_.failing_past_grace(monotonic_clock_());
+  }
+  OptimizerVolumeState* volume_state_for_testing() { return &volume_state_; }
 
   // The text StartupCheck() produced when its verdict left in-place
   // optimization off, whether or not the once-per-process latch let it be
@@ -695,6 +721,11 @@ class DaemonAdapter {
   // can be opened, and the recovery line does not claim it.  Written only
   // inside Resolve(), like unavailable_is_retryable_ above.
   bool volume_not_ready_ = false;
+  // Why the daemon cannot be used, for the published state.  Set by Resolve()
+  // and kept current by the recheck in ServingHealth().
+  mutable std::atomic<OptimizerVolumeProblem> unavailable_problem_{
+      OptimizerVolumeProblem::kNotAnswering};
+  mutable OptimizerVolumeState volume_state_;
   // When ServingHealth() may next probe.  Claimed by compare-and-swap, so
   // one thread probes per interval; the others answer from the verdict.
   mutable std::atomic<int64_t> unavailable_retry_due_ms_{0};

@@ -57,7 +57,10 @@ enforced on IIS as on the other ports.
   that recovers; the final verdicts carry the header until the application
   pool recycles). The response that carries it never enters a cache (its
   kernel and user cache are disabled), so it cannot reach a visitor through
-  a cached copy. Windows event-log WARNINGS, written whatever `UseEventLog`
+  a cached copy. `daemon-volume-unavailable`, set the same way, means that the
+  service answers but this worker process has not been able to use its cache
+  for two minutes or longer; the admin console's Overview gives the reason.
+  Windows event-log WARNINGS, written whatever `UseEventLog`
   says, cover these states, one per configuration
   when a worker process starts in one: the not-reachable state writes one
   saying that the module checks for the service again every 30 seconds and

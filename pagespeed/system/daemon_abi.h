@@ -118,6 +118,8 @@ inline constexpr int kPsErrBusy = 6;
 //
 // From CacheAttach: there is no volume of the given size (yet).
 inline constexpr int kPsErrNotFound = 1;
+// The peer and this module do not belong together.
+inline constexpr int kPsErrVersionMismatch = 11;
 
 // The ABI major/minor this module is written against.  The major must match
 // exactly; the minor is a floor.

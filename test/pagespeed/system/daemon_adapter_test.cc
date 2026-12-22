@@ -76,11 +76,16 @@
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/string_writer.h"
+#include "pagespeed/kernel/base/statistics.h"
+#include "pagespeed/kernel/base/thread_system.h"
 #include "pagespeed/kernel/http/http_options.h"
+#include "pagespeed/kernel/util/platform.h"
+#include "pagespeed/kernel/util/simple_stats.h"
 #include "pagespeed/system/daemon_abi.h"
 #include "pagespeed/system/daemon_ipro_recorder.h"
 #include "pagespeed/system/daemon_record_arm.h"
 #include "pagespeed/system/daemon_serve_arm.h"
+#include "pagespeed/system/optimizer_volume_state.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/kernel/base/mock_message_handler.h"
 #include "test/pagespeed/kernel/base/mock_timer.h"
@@ -4345,6 +4350,160 @@ TEST_F(DaemonAdapterTest, AResizeDuringAFirstOpenIsHarmless) {
   EXPECT_EQ(kResized, last_abi_->observed_volume_size);
   EXPECT_EQ(2u, DaemonAdapter::VolumeFiles(volume_).size());
   EXPECT_EQ(errors, handler_.MessagesOfType(kError)) << Messages();
+}
+
+// --- the state the admin console reads ---------------------------------------
+
+TEST_F(DaemonAdapterTest, TheVolumeStateFollowsThisProcess) {
+  std::unique_ptr<ThreadSystem> threads(Platform::CreateThreadSystem());
+  SimpleStats stats(threads.get());
+  OptimizerVolumeState::InitStats(&stats);
+  const auto get = [&stats](const char* name) {
+    return stats.GetUpDownCounter(name)->Get();
+  };
+  const GoogleString socket_path = SocketPath("state1.sock");
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  std::unique_ptr<DaemonAdapter> adapter(ReadyAdapter(socket_path));
+  ASSERT_TRUE(last_abi_ != nullptr);
+  adapter->volume_state_for_testing()->set_wall_clock_for_testing(
+      [this] { return now_ms_ + 1790000000000; });
+  adapter->AddVolumeStateStatistics(&stats);
+  EXPECT_EQ(0, get(OptimizerVolumeState::kFailedMs));
+
+  // Waiting: said for as long as it lasts, also between the attempts.
+  last_abi_->republishes_nothing = true;
+  EXPECT_TRUE(adapter->RecordCache() == nullptr);
+  const int64_t since = get(OptimizerVolumeState::kFailingSinceMs);
+  EXPECT_LT(0, since);
+  EXPECT_EQ(static_cast<int64_t>(OptimizerVolumeProblem::kNotPublished),
+            get(OptimizerVolumeState::kReason));
+  EXPECT_FALSE(adapter->VolumeUnavailable());
+  for (int i = 0; i < 3; ++i) {
+    now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs;
+    EXPECT_TRUE(adapter->RecordCache() == nullptr);
+  }
+  EXPECT_EQ(since, get(OptimizerVolumeState::kFailingSinceMs));
+  EXPECT_LE(since + OptimizerVolumeState::kGraceMs,
+            get(OptimizerVolumeState::kFailedMs));
+  EXPECT_EQ(0, get(OptimizerVolumeState::kGaveUpMs));
+  EXPECT_TRUE(adapter->VolumeUnavailable());
+
+  // In use, and renewed by requests that only read the handle.
+  last_abi_->republishes_nothing = false;
+  now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs;
+  ASSERT_TRUE(adapter->RecordCache() != nullptr);
+  EXPECT_EQ(0, get(OptimizerVolumeState::kFailingSinceMs));
+  EXPECT_FALSE(adapter->VolumeUnavailable());
+  const int64_t attached = get(OptimizerVolumeState::kAttachedMs);
+  EXPECT_LT(0, attached);
+  now_ms_ += OptimizerVolumeState::kRenewMs;
+  EXPECT_TRUE(adapter->RecordCacheIfOpen() != nullptr);
+  EXPECT_EQ(attached + OptimizerVolumeState::kRenewMs,
+            get(OptimizerVolumeState::kAttachedMs));
+
+  adapter->CloseRecordCache();
+  now_ms_ += OptimizerVolumeState::kRenewMs;
+  EXPECT_TRUE(adapter->RecordCache() == nullptr);
+  EXPECT_LE(get(OptimizerVolumeState::kFailedMs),
+            get(OptimizerVolumeState::kAttachedMs))
+      << "a clean end is no failure";
+}
+
+TEST_F(DaemonAdapterTest, AProcessThatGaveUpKeepsSayingSo) {
+  std::unique_ptr<ThreadSystem> threads(Platform::CreateThreadSystem());
+  SimpleStats stats(threads.get());
+  OptimizerVolumeState::InitStats(&stats);
+  const GoogleString socket_path = SocketPath("state2.sock");
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  std::unique_ptr<DaemonAdapter> adapter(ReadyAdapter(socket_path));
+  ASSERT_TRUE(last_abi_ != nullptr);
+  adapter->AddVolumeStateStatistics(&stats);
+  UpDownCounter* gave_up =
+      stats.GetUpDownCounter(OptimizerVolumeState::kGaveUpMs);
+
+  last_abi_->open_error = kPsErrIo;
+  for (int i = 0; i < DaemonAdapter::kRecordCacheMaxAttempts; ++i) {
+    EXPECT_EQ(0, gave_up->Get()) << i;
+    EXPECT_TRUE(adapter->RecordCache() == nullptr);
+    now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs;
+  }
+  EXPECT_LT(0, gave_up->Get());
+  EXPECT_EQ(static_cast<int64_t>(OptimizerVolumeProblem::kCannotOpen),
+            stats.GetUpDownCounter(OptimizerVolumeState::kReason)->Get());
+  gave_up->Set(0);
+  now_ms_ += OptimizerVolumeState::kRenewMs;
+  EXPECT_TRUE(adapter->RecordCache() == nullptr);
+  EXPECT_LT(0, gave_up->Get()) << "not renewed";
+}
+
+TEST_F(DaemonAdapterTest, TwoOptimizerDirectoriesOneFailing) {
+  // Two virtual hosts of one server: the one that works does not hide the
+  // one that does not.
+  std::unique_ptr<ThreadSystem> threads(Platform::CreateThreadSystem());
+  SimpleStats stats(threads.get());
+  OptimizerVolumeState::InitStats(&stats);
+  const auto clock = [this] { return now_ms_ + 1790000000000; };
+  const GoogleString socket_path = SocketPath("state3.sock");
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  std::unique_ptr<DaemonAdapter> works(ReadyAdapter(socket_path));
+  std::unique_ptr<DaemonAdapter> fails(ReadyAdapter(socket_path));
+  ASSERT_TRUE(last_abi_ != nullptr);
+  last_abi_->open_error = kPsErrNotFound;
+  for (DaemonAdapter* adapter : {works.get(), fails.get()}) {
+    adapter->volume_state_for_testing()->set_wall_clock_for_testing(clock);
+    adapter->AddVolumeStateStatistics(&stats);
+  }
+  for (int i = 0; i < 5; ++i) {
+    EXPECT_TRUE(fails->RecordCache() == nullptr);
+    EXPECT_TRUE(works->RecordCache() != nullptr);
+    now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs;
+  }
+  const int64_t failed =
+      stats.GetUpDownCounter(OptimizerVolumeState::kFailedMs)->Get();
+  EXPECT_LT(stats.GetUpDownCounter(OptimizerVolumeState::kAttachedMs)->Get(),
+            failed + OptimizerVolumeState::kStaleMs);
+  EXPECT_LE(
+      stats.GetUpDownCounter(OptimizerVolumeState::kFailingSinceMs)->Get() +
+          OptimizerVolumeState::kGraceMs,
+      failed);
+}
+
+TEST_F(DaemonAdapterTest, OnlyAConfiguredUnavailableOptimizerIsAFailure) {
+  std::unique_ptr<ThreadSystem> threads(Platform::CreateThreadSystem());
+  SimpleStats stats(threads.get());
+  OptimizerVolumeState::InitStats(&stats);
+  UpDownCounter* failed =
+      stats.GetUpDownCounter(OptimizerVolumeState::kFailedMs);
+  UpDownCounter* gave_up =
+      stats.GetUpDownCounter(OptimizerVolumeState::kGaveUpMs);
+
+  DaemonAdapter none("", "", &handler_);
+  EXPECT_EQ(DaemonStartupStatus::kOk, none.StartupCheck());
+  none.AddVolumeStateStatistics(&stats);
+  none.NoteUnavailable();
+  EXPECT_EQ(DaemonHealth::kNotConfigured, none.ServingHealth());
+  EXPECT_TRUE(none.RecordCache() == nullptr);
+  EXPECT_EQ(0, failed->Get());
+
+  // Not running yet: a failure that is retried.
+  std::unique_ptr<DaemonAdapter> absent(MakeAdapter(SocketPath("none.sock")));
+  EXPECT_EQ(DaemonStartupStatus::kOk, absent->StartupCheck());
+  absent->AddVolumeStateStatistics(&stats);
+  EXPECT_EQ(DaemonHealth::kUnavailable, absent->ServingHealth());
+  EXPECT_LT(0, failed->Get());
+  EXPECT_EQ(0, gave_up->Get());
+
+  // Half a configuration is final for the process.
+  DaemonAdapter half(SocketPath("half.sock"), "", &handler_);
+  EXPECT_EQ(DaemonStartupStatus::kOk, half.StartupCheck());
+  half.AddVolumeStateStatistics(&stats);
+  half.NoteUnavailable();
+  EXPECT_LT(0, gave_up->Get());
+  EXPECT_EQ(static_cast<int64_t>(OptimizerVolumeProblem::kHalfConfigured),
+            stats.GetUpDownCounter(OptimizerVolumeState::kReason)->Get());
 }
 
 TEST_F(DaemonAdapterTest, AFirstOpenWithNoVolumeFileOpensNothing) {

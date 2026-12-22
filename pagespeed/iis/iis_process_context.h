@@ -24,6 +24,7 @@
 
 namespace net_instaweb 
 {
+	class DaemonAdapter;
 	class IisRewriteDriverFactory;
 	class IisRewriteOptions;
 	class IisServerContext;
@@ -172,6 +173,9 @@ namespace net_instaweb
 		// handler) is deleted, so the registry's adapters never deliver
 		// a message to a deleted handler.
 		bool daemon_handler_registered_ = false;
+		// The adapter that publishes its volume state in this factory's
+		// statistics; Shutdown ends that before the factory is deleted.
+		DaemonAdapter* volume_state_adapter_ = nullptr;
 
 		// Init-failure diagnostics. Populated by GetServerContext() on the
 		// non-ok() exit paths; consumed by
