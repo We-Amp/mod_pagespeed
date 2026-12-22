@@ -1624,8 +1624,22 @@ jobs:
           $ErrorActionPreference = 'Continue'
           Set-Location $env:GITHUB_WORKSPACE
           $common = @(Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'asan-flags.txt'))
+          # The PATH of the tests comes from .bazelrc (win-asan) or from the build
+          # step's flag, and starts with the LLVM runtime directory. The job's own
+          # PATH must not replace it: it has the MSVC tools, whose AddressSanitizer
+          # DLL has the same name, and a test built for LLVM's does not start with
+          # that one. Windows looks in its own directories before PATH.
+          $dll = 'clang_rt.asan_dynamic-x86_64.dll'
+          $rt = Join-Path $env:ASAN_LLVM_DIR 'lib\clang\19\lib\windows'
+          $first = @((Join-Path $env:SystemRoot 'System32'), $env:SystemRoot, $rt) |
+            Where-Object { Test-Path -LiteralPath (Join-Path $_ $dll) } | Select-Object -First 1
+          if ($first -ne $rt) {
+            Write-Host "::error::the tests would not load LLVM's $dll from $rt (first found: $(if ($first) { $first } else { 'none' }))"
+            exit 1
+          }
+          Write-Host "AddressSanitizer runtime of the tests: $(Join-Path $rt $dll)"
           & $env:BAZEL_CMD "--output_user_root=$($env:WIN_BAZEL_OUTPUT_ROOT)" test @common --nocache_test_results `
-            --test_output=errors --keep_going --test_env=PATH `
+            --test_output=errors --keep_going `
             -- //test/pagespeed/iis/...
           exit $LASTEXITCODE
 
