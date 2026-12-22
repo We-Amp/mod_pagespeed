@@ -695,10 +695,12 @@ TEST_F(IisDaemonCheckTest, AVolumeOfAnotherSizeKeepsTheSiteServing) {
   RecordingHandler site;
   const GoogleString pipe_name = UniquePipeName();
 
+  DaemonAdapter* result_adapter = nullptr;
   for (int i = 0; i < 2; ++i) {
     const IisDaemonCheckRegistry::Result result =
         CheckSite(pipe_name, volume, &site);
     ASSERT_NE(nullptr, result.adapter);
+    result_adapter = result.adapter;
     EXPECT_FALSE(result.split);
     EXPECT_EQ(DaemonHealth::kUnavailable, result.adapter->health());
     EXPECT_TRUE(result.adapter->unavailable_is_retryable());
@@ -709,6 +711,29 @@ TEST_F(IisDaemonCheckTest, AVolumeOfAnotherSizeKeepsTheSiteServing) {
             last_message.find("no volume of the size the worker publishes"))
       << last_message;
   EXPECT_EQ(1u, DaemonAdapter::VolumeFiles(volume).size());
+
+  // It names the volume as what is missing, not the service, and says that
+  // the module looks again.
+  EXPECT_NE(GoogleString::npos,
+            last_message.find("cannot use the cache volume of the optimizer"))
+      << last_message;
+  EXPECT_NE(GoogleString::npos, last_message.find(volume)) << last_message;
+  EXPECT_NE(GoogleString::npos,
+            last_message.find("looks at the volume again every 30 seconds"))
+      << last_message;
+  EXPECT_EQ(GoogleString::npos,
+            last_message.find("started without the optimizer service"))
+      << last_message;
+
+  // The note after the recovery does not claim more than is known: the
+  // volume is still to be opened.
+  registry_->NoteDaemonRecovered(result_adapter);
+  EXPECT_EQ(2, log_count.load());
+  EXPECT_EQ(EventLogLevel::kInfo, last_level);
+  EXPECT_NE(GoogleString::npos, last_message.find("now opens its cache volume"))
+      << last_message;
+  EXPECT_EQ(GoogleString::npos, last_message.find("is on again"))
+      << last_message;
 }
 
 TEST_F(IisDaemonCheckTest, TwentyRebuildsLeaveTheHandleCountFlat) {

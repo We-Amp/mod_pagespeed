@@ -62,7 +62,8 @@ enforced on IIS as on the other ports.
   when a worker process starts in one: the not-reachable state writes one
   saying that the module checks for the service again every 30 seconds and
   turns it on once it answers (one informational entry follows when a later
-  check reattaches the service), and each final verdict (half a
+  check reattaches the service), the state in which only the optimizer's cache
+  volume is missing or not usable yet writes one that says so, and each final verdict (half a
   configuration, a missing or old client library, a generation mismatch,
   permission denied, an open failure) writes its own, naming both configured
   paths and saying the module does not check again: correct the cause in

@@ -88,13 +88,10 @@ namespace net_instaweb
 			// the LogDir path in this case (not a cache path).
 			kLogDirCreateFailed,
 			kPostConfigFailed,
-			// The daemon startup check refused: opening the optimizer
-			// daemon's cache volume at the size the daemon published
-			// created a SECOND volume file instead of attaching to the
-			// daemon's.  Nothing silently optimizes wrongly: the site
-			// engages no PageSpeed at all until the application pool
-			// is recycled (the check itself removes the file its open
-			// created, or says which file to remove by hand).
+			// The daemon startup check refused to let the site engage
+			// PageSpeed, until the application pool is recycled.  Not
+			// returned by the check at present: a cache volume that does
+			// not match leaves in-place optimization off instead.
 			kDaemonVolumeSplit,
 			kUnknown,
 		};

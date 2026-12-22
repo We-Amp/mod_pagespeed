@@ -2186,6 +2186,7 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
                                 monotonic_clock_, &open_lock);
     if (open_lock_result == VolumeOpenLock::Result::kBusy) {
       unavailable_is_retryable_ = true;
+      volume_not_ready_ = true;
       StrAppend(error,
                 "in-place optimization is OFF: another process of this "
                 "server is opening the optimizer worker's cache volume; "
@@ -2215,6 +2216,7 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
       // Also a race time can fix -- the daemon may not have finished
       // starting -- so the serving recheck retries this exit too.
       unavailable_is_retryable_ = true;
+      volume_not_ready_ = true;
       StrAppend(error,
                 "in-place optimization is OFF: the optimizer worker's cache "
                 "volume does not exist yet at ",

@@ -349,6 +349,13 @@ class DaemonAdapter {
   // serving threads, so a plain read is safe on any thread.
   bool unavailable_is_retryable() const { return unavailable_is_retryable_; }
 
+  // Whether the start-up check stopped at the daemon's cache volume, not at a
+  // daemon that did not answer: it published a size, and the volume of that
+  // size was missing, busy or not usable.  Lets a report name what is
+  // missing.  Keeps its value after a recovery.  Safe on any thread, for the
+  // same reason as unavailable_is_retryable().
+  bool volume_not_ready() const { return volume_not_ready_; }
+
   // The text StartupCheck() produced when its verdict left in-place
   // optimization off, whether or not the once-per-process latch let it be
   // announced; empty when the arm is ready.  Lets a caller name this

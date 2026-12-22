@@ -1716,25 +1716,12 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 				case IisProcessContext::InitFailureKind::kDaemonVolumeSplit:
 					init_status = "daemon-volume-split";
 					writer.Write(StrCat(
-						"IISpeed is not running: opening the optimizer worker's cache"
-						" volume created a second volume file instead of attaching to"
-						" the worker's, so the site engages no PageSpeed at all rather"
-						" than risk two separate caches.\n\n",
+						"IISpeed is not running: the module refused to engage because"
+						" of the optimizer worker's cache volume.\n\n",
 						"Volume path: ", cache_path, "\n\n",
-						"The usual cause is start order during an upgrade: the"
-						" optimizer worker has a new on-disk cache format and has not"
-						" restarted onto it yet, so its new volume did not exist for"
-						" this site to attach to. Start the optimizer worker if it is"
-						" not running and let it create its volume; the check's"
-						" report says what became of the volume file its own open"
-						" created -- removed, still there, not confirmed gone, or"
-						" left in place because another user or process holds it --"
-						" and the Application event log entry from the source"
-						" PageSpeed carries it. Then recycle the application"
-						" pool.\n\n",
-						"If the optimizer worker is already running on its current"
-						" volume, the module and the worker disagree about the volume:"
-						" install a module and optimizer package pair that agree.\n"),
+						"The Application event log entry from the source PageSpeed"
+						" gives the reason. Correct it, then recycle the application"
+						" pool.\n"),
 						&handler);
 					break;
 				case IisProcessContext::InitFailureKind::kLogDirCreateFailed: {
