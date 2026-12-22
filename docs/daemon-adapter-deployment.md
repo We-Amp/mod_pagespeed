@@ -79,10 +79,18 @@ Two consequences are visible at startup:
   `cache_dir_generation` in its shared configuration; this module is built
   for generation 4. A worker publishing a different generation is a loud
   handshake failure — in-place optimization off, nothing opened, never a
-  silent split-brain across two layouts that share nothing. A worker
-  publishing no generation at all (a package from before the privilege drop)
-  is the legacy layout: tolerated, announced once at startup, and used with
-  the configured paths as-is.
+  silent split-brain across two layouts that share nothing. When the
+  published generation is lower, the module looks again every 30 seconds, so
+  in-place optimization turns on once the upgraded worker has restarted.
+  A worker publishing no generation at all comes from a package older than
+  this module: its library cannot be used, nothing is opened, and the log
+  says so.
+* **A cache directory the worker has left is named.** A worker that moves to a
+  new versioned directory marks the older ones beside it as no longer used. If
+  `ModPagespeedDaemonVolumePath` still names one (for example
+  `/var/cache/pagespeed-optimizer/v3/cache`), the web server starts, in-place
+  optimization stays off, and the log and the admin console say which path to
+  set. Set it, and restart the web server.
 
 ## Reference deployment: separate paths
 
@@ -103,6 +111,35 @@ support answers assume:
   ModPagespeedDaemonVolumePath   /var/cache/pagespeed-daemon/volume
 </IfModule>
 ```
+
+### Old files of the module's own cache
+
+A new cache file format, or another cache size, gives the module's own cache a
+new file under `ModPagespeedFileCachePath`, and the cache starts empty. When
+the web server starts or reloads, it removes files that are no longer used:
+
+* files of another cache format: at once;
+* files of the current format with another size: when they were not written for
+  24 hours, because a second server can use the same directory with another
+  size. After a size change the old file therefore stays until the first start
+  or reload that is more than 24 hours later.
+
+A file that a process has open is never removed. During a graceful reload the
+old processes still hold theirs, so it goes at a later start or reload. Files
+are removed only on a local filesystem; on NFS and other network filesystems,
+delete them by hand. Until the old file is gone, the directory needs room for
+both.
+
+**Give each web server its own `ModPagespeedFileCachePath`.** If two servers
+share one and one of them still runs a version with another cache format, that
+server starts with an empty cache whenever it was stopped while the other
+started. The same happens on a rollback.
+
+On IIS, only the per-site directory the module makes itself is cleaned; there,
+files of another size are removed at once. With an explicit `FileCachePath` on
+IIS, delete old files by hand.
+
+### Two caches, two owners
 
 The two caches are different things with different owners. The module owns the
 first; the worker owns the second and this module is one of its readers.
@@ -190,8 +227,11 @@ must never prevent a start.
 
 ### The cache directory needs room for two volumes across a format change
 
-A release that changes the on-disk cache format leaves the old volume file in
-place and creates a new one beside it. Both count against the same filesystem,
+A release that changes the on-disk cache format creates a new volume file
+beside the old one, or in a new versioned directory (`v3` to `v4`). An
+optimizer from 2.14 on removes the old one, but only after it has opened the
+new one, and only when no process has the old one open; an earlier optimizer
+leaves it in place. Until then both count against the same filesystem,
 and the new one grows to the worker's **full configured cache size** as it
 fills — the worker extends it at startup, before any reclamation runs. So the
 directory needs free space of at least the worker's cache size on top of what
@@ -208,7 +248,8 @@ check.
 
 The procedure, with the worker stopped:
 
-1. List the directory. Volume files are named `<stem>-<format number>-<hash>`,
+1. List the directory, or the old versioned directory if the release moved to
+   a new one. Volume files are named `<stem>-<format number>-<hash>`,
    where `<stem>` is the last path element of `ModPagespeedDaemonVolumePath`
    (`cache` for the packaged default, which has no file extension).
 2. The file to remove is the one whose **format number is lower**. A file with
@@ -221,6 +262,11 @@ reopened it untouched. Where there is room for both, keep it until you are
 confident you will not roll back, and reclaim it then. A running worker holds
 its volume open, so deleting a file while it runs does not return the space
 until it restarts.
+
+The module waits only briefly for a volume that another process is opening or
+creating: at most 5 seconds when a server process starts and 250 milliseconds
+on a request. After that it leaves the response alone and tries again after a
+pause.
 
 The module never enables a per-process memory tier over the worker's volume,
 regardless of the worker's own defaults. Such a tier is keyed without any
