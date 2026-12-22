@@ -109,11 +109,6 @@ class ApacheRewriteDriverFactory : public SystemRewriteDriverFactory {
   // the last context.
   bool PoolDestroyed(ApacheServerContext* rm);
 
-  // Shuts down as the destructor does, for a process that is about to end
-  // while a background thread may still use this factory's timer and
-  // statistics: the caller then leaves the object itself to the process exit.
-  void ShutDownWithoutDestroying();
-
   ApacheConfig* NewRewriteOptions() override;
 
   // As above, but set a name on the ApacheConfig noting that it came from
@@ -188,8 +183,6 @@ class ApacheRewriteDriverFactory : public SystemRewriteDriverFactory {
   ServerContext* NewDecodingServerContext() override;
 
  private:
-  void StopEventDispatcher();
-
   apr_pool_t* pool_;
   server_rec* server_rec_;
   std::set<const server_rec*> stated_server_names_;

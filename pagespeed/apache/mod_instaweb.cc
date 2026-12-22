@@ -58,7 +58,6 @@
 #include "pagespeed/system/daemon_abi.h"
 #include "pagespeed/system/daemon_adapter.h"
 #include "pagespeed/system/daemon_adapter_pool.h"
-#include "pagespeed/system/daemon_file_purge_refresher.h"
 #include "pagespeed/system/daemon_html_path_rules.h"
 #include "pagespeed/system/daemon_html_engine.h"
 #include "pagespeed/system/daemon_html_latency.h"
@@ -302,14 +301,6 @@ class ApacheProcessContext {
   const char* CheckProcessScope(const cmd_parms* cmd, bool* is_process_scope);
 
   std::unique_ptr<ApacheRewriteDriverFactory> factory_;
-
-  // The background threads that use the factory's timer and statistics, at
-  // the end of a configuration (pagespeed_child_exit).  The server contexts
-  // share one bound, so many of them do not add up.
-  int64 BackgroundStopTimeLeftMs();
-  bool background_stopped_ = true;
-  int64 background_stop_deadline_us_ = 0;
-
   // Process-scoped static variable cleanups, mainly for valgrind.
   ProcessContext process_context_;
   command_rec* apache_cmds_;
@@ -319,20 +310,6 @@ class ApacheProcessContext {
   StringVector cmd_names_;
 };
 ApacheProcessContext apache_process_context;
-
-int64 ApacheProcessContext::BackgroundStopTimeLeftMs() {
-  // Short: httpd kills a child that takes long to end, and in a prefork child
-  // that ends from its signal handler a thread that needs a lock of the
-  // interrupted request never finishes.
-  static constexpr int64 kBoundMs = 2000;
-  AprTimer timer;
-  const int64 now_us = timer.NowMonotonicUs();
-  if (background_stop_deadline_us_ == 0) {
-    background_stop_deadline_us_ = now_us + kBoundMs * Timer::kMsUs;
-  }
-  return std::max<int64>(
-      0, (background_stop_deadline_us_ - now_us) / Timer::kMsUs);
-}
 
 using AddTimeFn = void (ApacheServerContext::*)(int64);
 
@@ -1826,19 +1803,7 @@ void mod_pagespeed_register_hooks(apr_pool_t* pool) {
 
 apr_status_t pagespeed_child_exit(void* data) {
   ApacheServerContext* server_context = static_cast<ApacheServerContext*>(data);
-  ApacheProcessContext& process = apache_process_context;
-  // The server contexts of a child are left to the process exit, not
-  // destroyed, so their background threads are stopped here.
-  if (!server_context->StopDaemonHtmlTicks(
-          process.BackgroundStopTimeLeftMs())) {
-    process.background_stopped_ = false;
-  }
   if (server_context->PoolDestroyed()) {
-    // After the last tick, which may post to the refresher.
-    if (!DaemonFilePurgeRefresher::ForProcess()->DrainFor(
-            process.BackgroundStopTimeLeftMs())) {
-      process.background_stopped_ = false;
-    }
     // Route logging to stderr before tearing down the factory/worker pools and
     // the Apache log pool. The spdlog path is already crash-safe via the
     // process-immortal held logger; this additionally protects the
@@ -1850,16 +1815,7 @@ apr_status_t pagespeed_child_exit(void* data) {
     // When the last server context is destroyed, it's important that we also
     // clean up the factory, so we don't end up with dangling pointers in case
     // we are not unloaded fully on a config check (e.g. on Ubuntu 11).
-    if (process.background_stopped_) {
-      process.factory_.reset(nullptr);
-    } else if (process.factory_ != nullptr) {
-      // A thread is still at work and may use the timer or the statistics:
-      // everything is shut down, but the objects stay until the process ends.
-      ApacheRewriteDriverFactory* const factory = process.factory_.release();
-      factory->ShutDownWithoutDestroying();
-    }
-    process.background_stopped_ = true;
-    process.background_stop_deadline_us_ = 0;
+    apache_process_context.factory_.reset(nullptr);
   }
   return APR_SUCCESS;
 }

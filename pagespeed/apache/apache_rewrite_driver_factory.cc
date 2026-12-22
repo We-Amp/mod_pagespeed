@@ -106,20 +106,7 @@ ApacheRewriteDriverFactory::~ApacheRewriteDriverFactory() {
   // resource uses the sub-pool and will need that pool to be around to
   // clean up properly.
   ShutDown();
-  StopEventDispatcher();
 
-  apr_pool_destroy(pool_);
-
-  // We still have registered a pool deleter here, right?  This seems risky...
-  STLDeleteElements(&uninitialized_server_contexts_);
-}
-
-void ApacheRewriteDriverFactory::ShutDownWithoutDestroying() {
-  ShutDown();
-  StopEventDispatcher();
-}
-
-void ApacheRewriteDriverFactory::StopEventDispatcher() {
   // Quiesce the dispatcher's event loop, then detach the scheduler from it
   // BEFORE the dispatcher member is destroyed: the scheduler (owned by the
   // base factory) outlives the dispatcher, and detaching releases its pump
@@ -131,6 +118,11 @@ void ApacheRewriteDriverFactory::StopEventDispatcher() {
       event_scheduler_->DetachDispatcher();
     }
   }
+
+  apr_pool_destroy(pool_);
+
+  // We still have registered a pool deleter here, right?  This seems risky...
+  STLDeleteElements(&uninitialized_server_contexts_);
 }
 
 Timer* ApacheRewriteDriverFactory::DefaultTimer() { return new AprTimer(); }
