@@ -619,7 +619,12 @@ APRUTIL_SHA = "804b8b276b346a69ca91bc704198de9ff4956a9a60a2f1212f350c230ee3dd03"
 # (include/cyclone/reclaim.hpp) is picked up by the existing globs, no new
 # source file or define.  Windows links advapi32 (file owner checks), see
 # //bazel:cyclone.bzl.
-CYCLONE_COMMIT = "be693a47a31953982f0cfaf3eb89bb19b97d26eb"
+# Bumped to cyclone f6d704f (3 commits past be693a4).  Format and file names
+# are unchanged.  VolumeConfig::attach_only opens another process's volume by
+# its size and never creates or resets one; only the optimizer library uses it.
+# A cache with the optimization engine (off here) no longer hangs when it is
+# stopped.  No new header, source file or define.
+CYCLONE_COMMIT = "f6d704f3a34acc1ad5cededd153e60976b92b2d7"
 
 # Libevent - cross-platform event notification library
 # Used by LibeventDispatcher for standalone event loop (Apache deployments)
