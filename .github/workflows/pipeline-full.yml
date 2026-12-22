@@ -1642,7 +1642,7 @@ jobs:
             Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
           $loadedHash = (Get-FileHash -LiteralPath $loaded).Hash
           Write-Host "the tests load: $loaded ($loadedHash)"
-          if ($loadedHash -ne $llvmHash) {
+          if (-not $llvmHash -or $loadedHash -ne $llvmHash) {
             Write-Host "::error::the tests would load $loaded, which is not LLVM's AddressSanitizer runtime"
             exit 1
           }
