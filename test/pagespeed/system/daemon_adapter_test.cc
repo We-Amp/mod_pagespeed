@@ -4533,7 +4533,7 @@ TEST_F(DaemonAdapterTest, ARecheckThatFindsTheDaemonIsNotAFailure) {
   const int64_t at_start = failed->Get();
   EXPECT_LT(0, at_start);
 
-  now_ms_ += 60 * 60 * 1000;
+  now_ms_ += int64_t{60} * 60 * 1000;
   DaemonCreatedItsVolume(kDaemonSize);
   ListeningSocket listener(socket_path);
   ASSERT_TRUE(listener.bound());

@@ -100,10 +100,10 @@ class OptimizerVolumeState {
   static const char kReason[];
   static const char kGaveUpMs[];
 
-  static constexpr int64_t kRenewMs = 60 * 1000;
-  static constexpr int64_t kStaleMs = 3 * 60 * 1000;
+  static constexpr int64_t kRenewMs = int64_t{60} * 1000;
+  static constexpr int64_t kStaleMs = int64_t{3} * 60 * 1000;
   // A failure that ends sooner is an ordinary start or purge.
-  static constexpr int64_t kGraceMs = 2 * 60 * 1000;
+  static constexpr int64_t kGraceMs = int64_t{2} * 60 * 1000;
 
   static void InitStats(Statistics* statistics);
 

@@ -268,7 +268,7 @@ TEST_F(CycloneCacheTest, RemoveOldFiles) {
   CheckPut("k", "v");
   // The same name with another size is another file.
   CycloneCache::Config config = cache_->config();
-  config.cache_size_bytes += 4 * 1024 * 1024;
+  config.cache_size_bytes += int64{4} * 1024 * 1024;
   CycloneCache(config, stats_.get(), handler_.get()).ShutDown();
 
   MockMessageHandler handler(new NullMutex);

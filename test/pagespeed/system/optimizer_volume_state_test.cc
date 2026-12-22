@@ -24,7 +24,7 @@ namespace net_instaweb {
 namespace {
 
 using Problem = OptimizerVolumeProblem;
-constexpr int64_t kMinute = 60 * 1000;
+constexpr int64_t kMinute = int64_t{60} * 1000;
 
 class OptimizerVolumeStateTest : public testing::Test {
  protected:
@@ -268,7 +268,7 @@ TEST_F(OptimizerVolumeStateTest, AGiveUpEndsWithItsProcessWhileAnotherWaits) {
 TEST_F(OptimizerVolumeStateTest, AnIdleServerKeepsItsLastKnownState) {
   auto process = Process();
   process->NoteFailing(Problem::kMissing, true, mono_ms_);
-  Pass(24 * 60 * kMinute);
+  Pass(int64_t{24} * 60 * kMinute);
   EXPECT_TRUE(Shown());
 }
 
@@ -276,13 +276,13 @@ TEST_F(OptimizerVolumeStateTest, TheClockCanJumpBack) {
   // A failure that ended just before the jump does not stay.
   auto process = Process();
   process->NoteFailing(Problem::kMissing, true, mono_ms_);
-  wall_ms_ -= 24 * 60 * kMinute;
+  wall_ms_ -= int64_t{24} * 60 * kMinute;
   process->NoteAttached(mono_ms_);
   EXPECT_FALSE(Shown());
   EXPECT_FALSE(Failing());
 
   // One that starts after the jump is not hidden by an attach before it.
-  wall_ms_ -= 24 * 60 * kMinute;
+  wall_ms_ -= int64_t{24} * 60 * kMinute;
   auto failing = Process();
   failing->NoteFailing(Problem::kMissing, false, mono_ms_);
   Pass(2 * kMinute);
@@ -290,7 +290,7 @@ TEST_F(OptimizerVolumeStateTest, TheClockCanJumpBack) {
   EXPECT_TRUE(Shown());
 
   // One that lasts across the jump stays shown, from its real start.
-  wall_ms_ -= 24 * 60 * kMinute;
+  wall_ms_ -= int64_t{24} * 60 * kMinute;
   Pass(kMinute);
   failing->Renew(mono_ms_);
   EXPECT_TRUE(Shown());

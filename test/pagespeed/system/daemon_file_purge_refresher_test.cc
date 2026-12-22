@@ -211,7 +211,7 @@ TEST(DaemonFilePurgeRefresherTest, ADrainWaitsForAnyWorkWithinItsBound) {
   EXPECT_FALSE(refresher.DrainFor(20));
   EXPECT_FALSE(finished.load());
   gate.Open();
-  EXPECT_TRUE(refresher.DrainFor(30 * 1000));
+  EXPECT_TRUE(refresher.DrainFor(int64{30} * 1000));
   EXPECT_TRUE(finished.load());
   EXPECT_FALSE(queued_ran.load());
 
@@ -224,7 +224,7 @@ TEST(DaemonFilePurgeRefresherTest, ADrainWaitsForAnyWorkWithinItsBound) {
   std::atomic<bool> drained{true};
   Counter asked;
   ASSERT_TRUE(refresher.Post(&running_key, [&] {
-    drained = refresher.DrainFor(30 * 1000);
+    drained = refresher.DrainFor(int64{30} * 1000);
     asked.Add();
   }));
   ASSERT_TRUE(asked.WaitFor(1));

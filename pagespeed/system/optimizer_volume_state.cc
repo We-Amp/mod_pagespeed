@@ -21,7 +21,7 @@ const char OptimizerVolumeState::kGaveUpMs[] = "optimizer_volume_gave_up_ms";
 namespace {
 
 // Another process can have read the clock just after this one.
-constexpr int64_t kFutureToleranceMs = 60 * 1000;
+constexpr int64_t kFutureToleranceMs = int64_t{60} * 1000;
 
 void ClearIfInFuture(UpDownCounter* gauge, int64_t now_ms) {
   if (gauge->Get() > now_ms + kFutureToleranceMs) {
