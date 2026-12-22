@@ -1755,7 +1755,8 @@ TEST_F(SystemCachesTest, FileCacheNoConflictTwoPaths) {
 }
 
 // Several servers can use one FileCachePath with different sizes.  All of them
-// then share a cache of the largest size, whatever the order they register in.
+// then share a cache of the largest size that one of them sets, whatever the
+// order they register in.
 class SystemCachesSharedPathTest : public SystemCachesTest {
  protected:
   // All below the size at which a volume gets a second stripe, see
@@ -1764,13 +1765,20 @@ class SystemCachesSharedPathTest : public SystemCachesTest {
   static constexpr int64 kMediumKb = kFastFileCacheKb + 4 * 1024;
   static constexpr int64 kLargeKb = kFastFileCacheKb + 8 * 1024;
 
+  // For MakeConfig: leaves the option at its default.
+  static constexpr int kNotSet = -1;
+
   std::unique_ptr<SystemRewriteOptions> MakeConfig(StringPiece path,
                                                    int64 size_kb,
                                                    int small_tier_percent) {
     std::unique_ptr<SystemRewriteOptions> config(options_->NewOptions());
     config->set_file_cache_path(GoogleString(path));
-    config->set_file_cache_clean_size_kb(size_kb);
-    config->set_file_cache_small_tier_percent(small_tier_percent);
+    if (size_kb != kNotSet) {
+      config->set_file_cache_clean_size_kb(size_kb);
+    }
+    if (small_tier_percent != kNotSet) {
+      config->set_file_cache_small_tier_percent(small_tier_percent);
+    }
     config->set_default_shared_memory_cache_kb(0);
     return config;
   }
@@ -1791,9 +1799,10 @@ class SystemCachesSharedPathTest : public SystemCachesTest {
     return CountSubstring(log, text);
   }
 
-  // Part of every warning about a server that gets a larger cache than it
-  // asked for.
+  // Part of every warning about one server that sets less than it gets, and of
+  // the one about servers without a name.
   static constexpr char kRaised[] = "but the cache it shares";
+  static constexpr char kRaisedUnnamed[] = "number of servers that set";
   static constexpr char kLate[] = "was not set up at server start";
 };
 
@@ -1819,7 +1828,7 @@ TEST_F(SystemCachesSharedPathTest, LargestValuesWinInEveryOrder) {
     ++rounds;
     EXPECT_EQ(3 * rounds, CountInLog(kRaised));
     for (int i : order) {
-      EXPECT_EQ(rounds, CountInLog(StrCat(": host", i, " has ")));
+      EXPECT_EQ(rounds, CountInLog(StrCat(": host", i, " sets ")));
     }
   } while (std::next_permutation(order.begin(), order.end()));
   EXPECT_EQ(6, rounds);
@@ -1837,13 +1846,88 @@ TEST_F(SystemCachesSharedPathTest, WarnsOncePerServerThatGetsMore) {
   system_caches_->RegisterConfig(also_large.get(), "also-large.example");
   system_caches_->RootInit();
   EXPECT_EQ(1, CountInLog(kRaised));
-  EXPECT_EQ(1,
-            CountInLog(StrCat(
-                "FileCachePath ", kCachePath,
-                ": small.example has FileCacheSizeKb ", kSmallKb,
-                " and FileCacheSmallTierPercent 5, but the cache it shares "
-                "with other servers uses the largest value, FileCacheSizeKb ",
-                kLargeKb, " and FileCacheSmallTierPercent 10.")));
+  EXPECT_EQ(1, CountInLog(StrCat(
+                   "FileCachePath ", kCachePath,
+                   ": small.example sets FileCacheSizeKb ", kSmallKb,
+                   " and FileCacheSmallTierPercent 5, but the cache it shares "
+                   "with other servers uses the largest value set, "
+                   "FileCacheSizeKb ",
+                   kLargeKb, " and FileCacheSmallTierPercent 10.")));
+}
+
+// A value that a server sets beats the default of a server that does not, also
+// when it is smaller, and for each of the two options on its own.
+TEST_F(SystemCachesSharedPathTest, SetValueBeatsDefaultInBothOrders) {
+  auto sets_size = MakeConfig(kCachePath, kSmallKb, kNotSet);
+  auto sets_percent = MakeConfig(kCachePath, kNotSet, 5);
+  ASSERT_GT(sets_percent->file_cache_clean_size_kb(), kSmallKb);
+  ASSERT_GT(sets_size->file_cache_small_tier_percent(), 5);
+  for (bool size_first : {true, false}) {
+    SCOPED_TRACE(size_first);
+    RestartPreservingDisk();
+    system_caches_->RegisterConfig(
+        size_first ? sets_size.get() : sets_percent.get(), "one");
+    system_caches_->RegisterConfig(
+        size_first ? sets_percent.get() : sets_size.get(), "two");
+    system_caches_->RootInit();
+    system_caches_->ChildInit();
+    ExpectFileCache(sets_size.get(), kSmallKb, 5);
+    ExpectFileCache(sets_percent.get(), kSmallKb, 5);
+  }
+  // A server that gets less than a default it did not set is not reported.
+  EXPECT_EQ(0, CountInLog(kRaised));
+}
+
+// The usual setup: options at the top level, merged into every server.
+TEST_F(SystemCachesSharedPathTest, InheritedValueCountsAsSet) {
+  auto top_level = MakeConfig(kCachePath, kLargeKb, kNotSet);
+  auto inherits = MakeConfig(kCachePath, kNotSet, kNotSet);
+  auto overrides = MakeConfig(kCachePath, kSmallKb, kNotSet);
+  std::unique_ptr<SystemRewriteOptions> servers[] = {
+      std::unique_ptr<SystemRewriteOptions>(top_level->NewOptions()),
+      std::unique_ptr<SystemRewriteOptions>(top_level->NewOptions())};
+  servers[0]->Merge(*top_level);
+  servers[0]->Merge(*inherits);
+  servers[1]->Merge(*top_level);
+  servers[1]->Merge(*overrides);
+  EXPECT_TRUE(servers[0]->has_file_cache_clean_size_kb());
+  EXPECT_FALSE(servers[0]->has_file_cache_small_tier_percent());
+  system_caches_->RegisterConfig(servers[1].get(), "overrides.example");
+  system_caches_->RegisterConfig(servers[0].get(), "inherits.example");
+  system_caches_->RootInit();
+  ExpectFileCache(servers[1].get(), kLargeKb, 10);
+  EXPECT_EQ(1, CountInLog(kRaised));
+  EXPECT_EQ(1, CountInLog(": overrides.example sets "));
+}
+
+TEST_F(SystemCachesSharedPathTest, SymlinkToTheDirectoryCountsAsTheDirectory) {
+  const GoogleString link = StrCat(kAltCachePath, "link");
+  std::filesystem::create_directory_symlink(kCachePath, link);
+  auto direct = MakeConfig(kCachePath, kSmallKb, 10);
+  auto linked = MakeConfig(link, kLargeKb, 10);
+  system_caches_->RegisterConfig(direct.get());
+  system_caches_->RegisterConfig(linked.get());
+  system_caches_->RootInit();
+  ExpectFileCache(direct.get(), kLargeKb, 10);
+  ExpectFileCache(linked.get(), kLargeKb, 10);
+}
+
+// The size chosen for a directory still applies when the directory is created
+// after RootInit().
+TEST_F(SystemCachesSharedPathTest, DirectoryCreatedLaterKeepsItsSize) {
+  const GoogleString path = StrCat(kCachePath, "later");
+  auto small = MakeConfig(path, kSmallKb, 10);
+  auto large = MakeConfig(path, kLargeKb, 10);
+  system_caches_->RegisterConfig(small.get(), "small.example");
+  system_caches_->RegisterConfig(large.get(), "large.example");
+  system_caches_->RootInit();
+  system_caches_->ChildInit();
+  EXPECT_EQ(1, CountInLog(kRaised));
+
+  std::filesystem::create_directories(path);
+  auto purge = MakeConfig(path, kSmallKb, 10);
+  purge->set_enable_cache_purge(true);
+  ExpectFileCache(purge.get(), kLargeKb, 10);
 }
 
 TEST_F(SystemCachesSharedPathTest, OutOfRangePercentIsClampedBeforeComparing) {
@@ -1853,7 +1937,7 @@ TEST_F(SystemCachesSharedPathTest, OutOfRangePercentIsClampedBeforeComparing) {
   system_caches_->RegisterConfig(over_limit.get());
   system_caches_->RootInit();
   ExpectFileCache(at_limit.get(), kSmallKb, 50);
-  EXPECT_EQ(0, CountInLog(kRaised));
+  EXPECT_EQ(0, CountInLog(kRaisedUnnamed));
 }
 
 // Purge settings give a server its own SystemCachePath, but the volume files
@@ -1875,7 +1959,10 @@ TEST_F(SystemCachesSharedPathTest, CachesInOneDirectoryGetOneSize) {
   ExpectFileCache(flush.get(), kLargeKb, 10);
   ExpectFileCache(purge.get(), kLargeKb, 10);
   ExpectFileCache(spelled.get(), kLargeKb, 10);
-  EXPECT_EQ(2, CountInLog(kRaised));
+  // Servers without a name share one line.
+  EXPECT_EQ(0, CountInLog(kRaised));
+  EXPECT_EQ(1, CountInLog(kRaisedUnnamed));
+  EXPECT_EQ(1, CountInLog("cache they share uses: 2."));
 }
 
 TEST_F(SystemCachesSharedPathTest, DifferentDirectoriesKeepTheirOwnSizes) {
@@ -1886,7 +1973,7 @@ TEST_F(SystemCachesSharedPathTest, DifferentDirectoriesKeepTheirOwnSizes) {
   system_caches_->RootInit();
   ExpectFileCache(small.get(), kSmallKb, 5);
   ExpectFileCache(large.get(), kLargeKb, 10);
-  EXPECT_EQ(0, CountInLog(kRaised));
+  EXPECT_EQ(0, CountInLog(kRaisedUnnamed));
   EXPECT_EQ(0, CountInLog(kLate));
 }
 
@@ -1900,7 +1987,7 @@ TEST_F(SystemCachesSharedPathTest, UnpluggedServerDoesNotCount) {
   system_caches_->RootInit();
   ExpectFileCache(small.get(), kSmallKb, 5);
   ExpectFileCache(unplugged.get(), kSmallKb, 5);
-  EXPECT_EQ(0, CountInLog(kRaised));
+  EXPECT_EQ(0, CountInLog(kRaisedUnnamed));
 }
 
 // Setting up memcached looks up the file cache, for values that are too large

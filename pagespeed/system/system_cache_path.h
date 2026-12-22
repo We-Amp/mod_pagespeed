@@ -67,10 +67,14 @@ class SystemCachePath {
     // supported range.
     static FileCacheSize FromConfig(const SystemRewriteOptions& config);
 
-    // Raises each value to `other`'s when that one is larger.
-    void MergeLargest(const FileCacheSize& other);
+    // Combines this with the settings of another configuration that uses the
+    // same directory.  For each value on its own: one that was set beats a
+    // default, and of two that were set the larger one is taken.
+    void Merge(const FileCacheSize& other);
 
     int64 size_kb = 0;
+    // Whether a configuration set size_kb explicitly.
+    bool size_kb_was_set = false;
     int small_tier_percent = 0;
     // Whether a configuration set small_tier_percent explicitly.
     bool small_tier_percent_was_set = false;

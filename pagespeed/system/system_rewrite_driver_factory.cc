@@ -309,12 +309,8 @@ void SystemRewriteDriverFactory::ParentOrChildInit() {
   SharedCircularBufferInit(is_root_process_);
 }
 
-void SystemRewriteDriverFactory::RootInit() {
-  ParentOrChildInit();
-
-  // Let SystemCaches know about the various paths we have in configuration
-  // first, as well as external cache instances.  The set is ordered by address,
-  // which changes between restarts; register in the order of the configuration.
+std::vector<SystemServerContext*>
+SystemRewriteDriverFactory::ServerContextsInCreationOrder() const {
   std::vector<SystemServerContext*> server_contexts(
       uninitialized_server_contexts_.begin(),
       uninitialized_server_contexts_.end());
@@ -322,11 +318,23 @@ void SystemRewriteDriverFactory::RootInit() {
             [](const SystemServerContext* a, const SystemServerContext* b) {
               return a->creation_index() < b->creation_index();
             });
-  for (SystemServerContext* server_context : server_contexts) {
+  return server_contexts;
+}
+
+void SystemRewriteDriverFactory::RootInit() {
+  ParentOrChildInit();
+
+  // Let SystemCaches know about the various paths we have in configuration
+  // first, as well as external cache instances.
+  for (SystemServerContext* server_context : ServerContextsInCreationOrder()) {
+    // A server without a host name has an empty name or only a port here.
+    StringPiece name;
+    if (server_context->NamesHosts() &&
+        !strings::StartsWith(server_context->display_host(), ":")) {
+      name = server_context->display_host();
+    }
     caches_->RegisterConfig(server_context->global_system_rewrite_options(),
-                            server_context->NamesHosts()
-                                ? StringPiece(server_context->display_host())
-                                : StringPiece());
+                            name);
   }
 
   caches_->RootInit();

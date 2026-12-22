@@ -53,6 +53,7 @@ SystemCachePath::FileCacheSize SystemCachePath::FileCacheSize::FromConfig(
     const SystemRewriteOptions& config) {
   FileCacheSize result;
   result.size_kb = config.file_cache_clean_size_kb();
+  result.size_kb_was_set = config.has_file_cache_clean_size_kb();
   // There is no framework-level bounds validation on the directive, so clamp
   // here.
   result.small_tier_percent =
@@ -62,15 +63,26 @@ SystemCachePath::FileCacheSize SystemCachePath::FileCacheSize::FromConfig(
   return result;
 }
 
-void SystemCachePath::FileCacheSize::MergeLargest(const FileCacheSize& other) {
-  size_kb = std::max(size_kb, other.size_kb);
-  if (other.small_tier_percent > small_tier_percent) {
-    small_tier_percent = other.small_tier_percent;
-    small_tier_percent_was_set = other.small_tier_percent_was_set;
-  } else if (other.small_tier_percent == small_tier_percent) {
-    small_tier_percent_was_set =
-        small_tier_percent_was_set || other.small_tier_percent_was_set;
+namespace {
+
+// See SystemCachePath::FileCacheSize::Merge.
+template <class T>
+void MergeSetting(T other, bool other_was_set, T* value, bool* was_set) {
+  if (other_was_set && !*was_set) {
+    *value = other;
+    *was_set = true;
+  } else if (other_was_set == *was_set) {
+    *value = std::max(*value, other);
   }
+}
+
+}  // namespace
+
+void SystemCachePath::FileCacheSize::Merge(const FileCacheSize& other) {
+  MergeSetting(other.size_kb, other.size_kb_was_set, &size_kb,
+               &size_kb_was_set);
+  MergeSetting(other.small_tier_percent, other.small_tier_percent_was_set,
+               &small_tier_percent, &small_tier_percent_was_set);
 }
 
 // The SystemCachePath encapsulates a cache-sharing model where a user specifies
@@ -192,8 +204,8 @@ SystemCachePath::SystemCachePath(
         // Cyclone silently disabled the tier; small-tier operations fall back
         // to default routing.  Warn only when the directive was set
         // explicitly: stated intent that cannot be honored deserves a
-        // warning, while the unset default staying below the floor (e.g. the
-        // 100 MB default cache size) is normal and logs nothing.
+        // warning, while an unset percentage with a FileCacheSizeKb below the
+        // floor is normal and logs nothing.
         factory->message_handler()->Message(
             kWarning,
             "FileCacheSmallTierPercent=%d is set, but the file cache "

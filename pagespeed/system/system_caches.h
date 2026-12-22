@@ -146,10 +146,12 @@ class SystemCaches {
                       StringPiece server_name = StringPiece());
 
   // Creates and initializes the caches of all registered configurations.
-  // Configurations that use the same directory get the largest
-  // FileCacheSizeKb and the largest FileCacheSmallTierPercent among them,
-  // whatever the order of registration, and a warning is logged for every one
-  // that asked for less.
+  // Configurations that use the same directory get one FileCacheSizeKb and one
+  // FileCacheSmallTierPercent, whatever the order of registration: for each of
+  // the two, the largest value among the configurations that set it, or the
+  // default if none does.  A value inherited from the top level of the
+  // configuration counts as set.  Configurations that set a smaller value than
+  // the one used are reported in a warning.
   void RootInit();
   void ChildInit();
 
@@ -225,8 +227,15 @@ class SystemCaches {
   // creates the caches of the registered configurations.
   void CreateRegisteredCaches();
 
-  // Warns if `registered` asks for a smaller file cache than it gets.
-  void WarnIfFileCacheSizeRaised(const RegisteredConfig& registered);
+  // Warns about the registered configurations that set a smaller file cache
+  // size than they get: one line for each with a server name, and one line per
+  // directory for all the others.
+  void WarnAboutRaisedFileCacheSizes();
+
+  // Identifies the directory `path` names, so that two spellings of one
+  // directory compare equal.  The answer for a path never changes, even if the
+  // directory is created later.
+  const GoogleString& DirectoryKey(const GoogleString& path);
 
   using MetadataShmCache = SharedMemCache<64>;
   struct MetadataShmCacheInfo {
@@ -330,6 +339,7 @@ class SystemCaches {
   // directory and not by the key of path_cache_map_, because several of those
   // keys can share one directory.
   std::map<GoogleString, SystemCachePath::FileCacheSize> file_cache_sizes_;
+  std::map<GoogleString, GoogleString> directory_keys_;  // By path.
   bool caches_created_;
 
   // The QueuedWorkerPool for async cache-gets is shared among all memcached

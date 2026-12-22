@@ -67,9 +67,8 @@ namespace net_instaweb {
 
 namespace {
 
-// Identifies the directory `path` names, so that two spellings of one
-// directory compare equal.
-GoogleString DirectoryKey(const GoogleString& path) {
+// See SystemCaches::DirectoryKey.
+GoogleString ComputeDirectoryKey(const GoogleString& path) {
   GoogleString key = path;
 #ifdef _WIN32
   LowerString(&key);
@@ -89,6 +88,14 @@ GoogleString DirectoryKey(const GoogleString& path) {
 }
 
 }  // namespace
+
+const GoogleString& SystemCaches::DirectoryKey(const GoogleString& path) {
+  auto found = directory_keys_.find(path);
+  if (found == directory_keys_.end()) {
+    found = directory_keys_.emplace(path, ComputeDirectoryKey(path)).first;
+  }
+  return found->second;
+}
 
 const char SystemCaches::kMemcachedAsync[] = "memcached_async";
 const char SystemCaches::kMemcachedBlocking[] = "memcached_blocking";
@@ -765,14 +772,15 @@ void SystemCaches::CreateRegisteredCaches() {
     auto& sizes = config.unplugged() ? unplugged_sizes : file_cache_sizes_;
     auto result = sizes.emplace(DirectoryKey(config.file_cache_path()), own);
     if (!result.second) {
-      result.first->second.MergeLargest(own);
+      result.first->second.Merge(own);
     }
   }
   // Keeps the entries that are already there.
   file_cache_sizes_.insert(unplugged_sizes.begin(), unplugged_sizes.end());
 
+  WarnAboutRaisedFileCacheSizes();
+
   for (const RegisteredConfig& registered : registered_configs_) {
-    WarnIfFileCacheSizeRaised(registered);
     // Should fill in path_cache_map_.
     GetCache(registered.config);
   }
@@ -791,40 +799,74 @@ void SystemCaches::CreateRegisteredCaches() {
   caches_created_ = true;
 }
 
-void SystemCaches::WarnIfFileCacheSizeRaised(
-    const RegisteredConfig& registered) {
-  const SystemRewriteOptions& config = *registered.config;
-  if (config.unplugged()) {
-    return;
+void SystemCaches::WarnAboutRaisedFileCacheSizes() {
+  static const char kRemedy[] =
+      "Set the size once at the top level of the configuration, or give a "
+      "server its own FileCachePath to size its cache separately.";
+
+  // The servers without a name, by directory.
+  struct Unnamed {
+    GoogleString path;
+    int servers = 0;
+  };
+  std::map<GoogleString, Unnamed> unnamed_by_directory;
+
+  for (const RegisteredConfig& registered : registered_configs_) {
+    const SystemRewriteOptions& config = *registered.config;
+    if (config.unplugged()) {
+      continue;
+    }
+    const GoogleString& directory = DirectoryKey(config.file_cache_path());
+    const auto found = file_cache_sizes_.find(directory);
+    if (found == file_cache_sizes_.end()) {
+      continue;
+    }
+    const SystemCachePath::FileCacheSize& used = found->second;
+    const SystemCachePath::FileCacheSize own =
+        SystemCachePath::FileCacheSize::FromConfig(config);
+    GoogleString own_settings, used_settings;
+    if (own.size_kb_was_set && own.size_kb < used.size_kb) {
+      StrAppend(&own_settings, "FileCacheSizeKb ", own.size_kb);
+      StrAppend(&used_settings, "FileCacheSizeKb ", used.size_kb);
+    }
+    if (own.small_tier_percent_was_set &&
+        own.small_tier_percent < used.small_tier_percent) {
+      const char* separator = own_settings.empty() ? "" : " and ";
+      StrAppend(&own_settings, separator, "FileCacheSmallTierPercent ",
+                own.small_tier_percent);
+      StrAppend(&used_settings, separator, "FileCacheSmallTierPercent ",
+                used.small_tier_percent);
+    }
+    if (own_settings.empty()) {
+      continue;
+    }
+    if (registered.server_name.empty()) {
+      Unnamed& unnamed = unnamed_by_directory[directory];
+      if (unnamed.servers++ == 0) {
+        unnamed.path = config.file_cache_path();
+      }
+      continue;
+    }
+    factory_->message_handler()->Message(
+        kWarning,
+        "FileCachePath %s: %s sets %s, but the cache it shares with other "
+        "servers uses the largest value set, %s. %s",
+        config.file_cache_path().c_str(), registered.server_name.c_str(),
+        own_settings.c_str(), used_settings.c_str(), kRemedy);
   }
-  const SystemCachePath::FileCacheSize own =
-      SystemCachePath::FileCacheSize::FromConfig(config);
-  const SystemCachePath::FileCacheSize& used =
-      file_cache_sizes_[DirectoryKey(config.file_cache_path())];
-  GoogleString own_settings, used_settings;
-  if (own.size_kb < used.size_kb) {
-    StrAppend(&own_settings, "FileCacheSizeKb ", own.size_kb);
-    StrAppend(&used_settings, "FileCacheSizeKb ", used.size_kb);
+
+  for (const auto& entry : unnamed_by_directory) {
+    const SystemCachePath::FileCacheSize& used =
+        file_cache_sizes_.find(entry.first)->second;
+    factory_->message_handler()->Message(
+        kWarning,
+        "FileCachePath %s: number of servers that set a smaller size than the "
+        "cache they share uses: %d. It uses the largest values set, "
+        "FileCacheSizeKb %s and FileCacheSmallTierPercent %d. %s",
+        entry.second.path.c_str(), entry.second.servers,
+        Integer64ToString(used.size_kb).c_str(), used.small_tier_percent,
+        kRemedy);
   }
-  if (own.small_tier_percent < used.small_tier_percent) {
-    const char* separator = own_settings.empty() ? "" : " and ";
-    StrAppend(&own_settings, separator, "FileCacheSmallTierPercent ",
-              own.small_tier_percent);
-    StrAppend(&used_settings, separator, "FileCacheSmallTierPercent ",
-              used.small_tier_percent);
-  }
-  if (own_settings.empty()) {
-    return;
-  }
-  factory_->message_handler()->Message(
-      kWarning,
-      "FileCachePath %s: %s has %s, but the cache it shares with other servers "
-      "uses the largest value, %s. Give it its own FileCachePath to size it "
-      "separately.",
-      config.file_cache_path().c_str(),
-      registered.server_name.empty() ? "a server"
-                                     : registered.server_name.c_str(),
-      own_settings.c_str(), used_settings.c_str());
 }
 
 void SystemCaches::RootInit() {
