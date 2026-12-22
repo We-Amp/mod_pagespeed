@@ -279,6 +279,11 @@ TEST_F(CycloneCacheTest, RemoveOldFiles) {
   EXPECT_EQ(1, handler.MessagesOfType(kInfo));
   EXPECT_EQ(0, remove(CycloneCache::UnusedFiles::kRemoveAll));
   CheckGet("k", "v");
+  GoogleString out;
+  cache_->PrintStats(&out);
+  EXPECT_NE(GoogleString::npos, out.find("\nRemoved old cache files, bytes: "));
+  EXPECT_EQ(GoogleString::npos,
+            out.find("\nRemoved old cache files, bytes: 0\n"));
 
   // A cache that is not running could lose its file, so nothing is removed.
   CycloneCache(config, stats_.get(), handler_.get()).ShutDown();
@@ -326,6 +331,32 @@ TEST_F(CycloneCacheTest, PrintStatsLabelsWhatIsMeasured) {
   EXPECT_NE(GoogleString::npos, out.find("RAM cache misses: "));
   EXPECT_EQ(GoogleString::npos, out.find("Disk cache hits"));
   EXPECT_EQ(GoogleString::npos, out.find("Disk cache misses"));
+  EXPECT_NE(GoogleString::npos, out.find("\nMain volume entries: 1\n"));
+  EXPECT_NE(GoogleString::npos, out.find("\nMain volume full buckets: 0\n"));
+  EXPECT_NE(GoogleString::npos,
+            out.find("\nRemoved old cache files, bytes: 0\n"));
+  EXPECT_NE(GoogleString::npos, out.find("\nOpens without a file lock: 0\n"));
+  // There is no such volume in this cache.
+  EXPECT_EQ(GoogleString::npos, out.find("Small-object volume"));
+}
+
+TEST_F(CycloneCacheTest, PrintStatsCountsEachVolume) {
+  std::unique_ptr<CycloneCache> cache =
+      MakeTieredCache(int64{320} * 1024 * 1024, 20, "stats");
+  if (!cache->IsHealthy() || !cache->small_tier_active()) {
+    GTEST_SKIP() << "CycloneCache not available";
+  }
+  cache->Put("main", SharedString("v"));
+  cache->small_tier_view()->Put("small1", SharedString("v"));
+  cache->small_tier_view()->Put("small2", SharedString("v"));
+  GoogleString out;
+  cache->PrintStats(&out);
+  EXPECT_NE(GoogleString::npos, out.find("\nMain volume entries: 1\n"));
+  EXPECT_NE(GoogleString::npos,
+            out.find("\nSmall-object volume entries: 2\n"));
+  EXPECT_NE(GoogleString::npos,
+            out.find("\nSmall-object volume full buckets: 0\n"));
+  cache->ShutDown();
 }
 
 // The file's sizes and wrap count as values: the count PrintStats prints,

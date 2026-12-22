@@ -508,12 +508,14 @@ void CycloneCache::PrintStats(GoogleString* out) const {
   // read 0, not garbage.
   CycloneCacheStats stats = {};
   cyclone_cache_get_stats(cache_, &stats);
-  // Hit, read and eviction counters live in this process; entries, size
-  // and buffer wraps come from the cache file shared by all processes.
+  // Hit, read and eviction counters live in this process; entries, size,
+  // buffer wraps and the per-volume rows come from the cache file shared by
+  // all processes.
   StrAppend(out, "Scope: ",
             "hit, read and eviction counts are for this server process "
-            "since it started; entries, size and write buffer wraps are "
-            "for the whole cache file; the Statistics page shows totals "
+            "since it started; entries, size, write buffer wraps and full "
+            "buckets are for the whole cache file since it was created; the "
+            "Statistics page shows totals "
             "for all processes",
             "\n");
   StrAppend(out, "Current entries: ",
@@ -565,6 +567,22 @@ void CycloneCache::PrintStats(GoogleString* out) const {
   StrAppend(out, "Resets gate verified: ",
             Integer64ToString(static_cast<int64>(stats.resets_gate_verified)),
             "\n");
+  // Not called evictions: those rows are for this process (see Scope).
+  const auto print = [out](const char* label, uint64_t value) {
+    StrAppend(out, label, Integer64ToString(static_cast<int64>(value)), "\n");
+  };
+  print("Main volume entries: ", stats.default_tier_entries);
+  print("Main volume full buckets: ",
+        stats.default_tier_bucket_full_evictions +
+            stats.default_tier_tag_collision_evictions);
+  if (cyclone_cache_small_tier_active(cache_) != 0) {
+    print("Small-object volume entries: ", stats.small_tier_entries);
+    print("Small-object volume full buckets: ",
+          stats.small_tier_bucket_full_evictions +
+              stats.small_tier_tag_collision_evictions);
+  }
+  print("Removed old cache files, bytes: ", stats.reclaimed_bytes);
+  print("Opens without a file lock: ", stats.lock_degraded_opens);
 }
 
 namespace {

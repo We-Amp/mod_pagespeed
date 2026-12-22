@@ -168,6 +168,22 @@ typedef struct CycloneCacheStats {
                                         // unavailable (the alarm)
   uint64_t resets_gate_verified;        // Resets performed with the gate
                                         // confirming no live peer
+  // Per tier: the entries, and the entries evicted because their directory
+  // bucket was full (without and with a colliding tag).  With
+  // persist_directory all of these are kept in the cache file: they cover all
+  // processes since the file was created.  The small_tier_* fields are 0 when
+  // the small tier is not active.
+  uint64_t default_tier_entries;
+  uint64_t default_tier_bucket_full_evictions;
+  uint64_t default_tier_tag_collision_evictions;
+  uint64_t small_tier_entries;
+  uint64_t small_tier_bucket_full_evictions;
+  uint64_t small_tier_tag_collision_evictions;
+  uint64_t reclaimed_bytes;      // Size of the old files removed by
+                                 // cyclone_remove_old_cache_files() calls
+                                 // that named this cache first
+  uint64_t lock_degraded_opens;  // Volumes opened without the lock that shows
+                                 // other processes that the file is in use
 } CycloneCacheStats;
 
 // ============================================================================

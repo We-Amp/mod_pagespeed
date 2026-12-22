@@ -946,6 +946,18 @@ void cyclone_cache_get_stats(const CycloneCacheHandle* cache,
     stats->bucket_full_evictions = s.bucket_full_evictions;
     stats->resets_under_degraded_gate = s.resets_under_degraded_gate;
     stats->resets_gate_verified = s.resets_gate_verified;
+    stats->default_tier_entries = s.default_tier.entries;
+    stats->default_tier_bucket_full_evictions =
+        s.default_tier.bucket_full_evictions;
+    stats->default_tier_tag_collision_evictions =
+        s.default_tier.tag_collision_evictions;
+    stats->small_tier_entries = s.small_tier.entries;
+    stats->small_tier_bucket_full_evictions =
+        s.small_tier.bucket_full_evictions;
+    stats->small_tier_tag_collision_evictions =
+        s.small_tier.tag_collision_evictions;
+    stats->reclaimed_bytes = s.reclaimed_bytes;
+    stats->lock_degraded_opens = s.lock_degraded_opens;
   });
 }
 
