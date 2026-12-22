@@ -159,9 +159,9 @@ describe("the word optimizer", () => {
   // The optimizer is the separate service (About). Work the module does in
   // the web server is the module's or the rewriter's, never the optimizer's,
   // so a description names the optimizer only for its own counters (their
-  // names say daemon), or where it says the optimizer takes over.
+  // names say daemon or optimizer), or where it says the optimizer takes over.
   const SAYS_WHERE_THE_OPTIMIZER_TAKES_OVER = new Set(["ipro_recorder_"]);
-  const namesService = (name: string) => name.includes("daemon") || SAYS_WHERE_THE_OPTIMIZER_TAKES_OVER.has(name);
+  const namesService = (name: string) => /daemon|^optimizer_/.test(name) || SAYS_WHERE_THE_OPTIMIZER_TAKES_OVER.has(name);
 
   it("is the service in every counter's description", () => {
     const wrong = Object.entries(STAT_DESCRIPTIONS).filter(([name, text]) => /optimizer/i.test(text) && !namesService(name));

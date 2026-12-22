@@ -112,6 +112,37 @@ test.describe("Overview findings", () => {
     await expect(page.getByTestId("findings-summary")).toHaveText("2 findings need action");
   });
 
+  test("a process that cannot use the optimizer's cache is a finding until it recovers", async ({ page }) => {
+    const since = Date.UTC(2026, 11, 20, 8, 19, 9);
+    const now = since + 10 * 60_000;
+    await page.clock.install({ time: now });
+    let failing = true;
+    const body = F.STATS_GLOBAL.body as { variables: Record<string, number> };
+    await open(page, {
+      stats_json: () =>
+        withBody(F.STATS_GLOBAL, {
+          variables: {
+            ...body.variables,
+            optimizer_volume_attached_ms: now,
+            optimizer_volume_failed_ms: now - 10_000,
+            optimizer_volume_failing_since_ms: failing ? since : 0,
+            optimizer_volume_reason: 5,
+            optimizer_volume_gave_up_ms: 0,
+          },
+        }),
+    });
+    const finding = page.getByTestId("alert-volume-not-opened");
+    await expect(finding).toContainText(
+      "At least one web server process has not been able to use the optimizer's cache since 2026-12-20 08:19:09: " +
+        "the web server has no permission to read it. Pages are served normally,",
+    );
+    await expect(finding.getByTestId("finding-fix")).toContainText("Give the web server's user access");
+    failing = false;
+    // A finding of this rule stays up for a minute after its last sample.
+    for (let i = 0; i < 14; i++) await page.clock.runFor(5_000);
+    await expect(finding).toHaveCount(0);
+  });
+
   test("one cause is one finding, and the log's own line is folded behind the written sentence", async ({ page }) => {
     const now = Date.now();
     await open(page, {

@@ -35,6 +35,7 @@ import { checkLabel, OPTIMIZER_NOT_ANSWERING, OPTIMIZER_NOT_ANSWERING_FIX } from
 import { memoryAckStore, type AckStore } from "$lib/utils/finding-acks";
 import type { Dialect } from "$lib/utils/dialect";
 import { formatClock, formatShare } from "$lib/utils/format";
+import { volumeTrouble, volumeTroubleFix, volumeTroubleText, type VolumeTrouble } from "$lib/utils/optimizer-volume";
 import { coveredWindowText, EMPTY_MESSAGE_TEXT, type MessageDigest, type MessageGroup } from "$lib/utils/message-groups";
 import { WARMUP_MS } from "$lib/utils/since";
 import { isDirtyBuild } from "$lib/utils/versions";
@@ -453,6 +454,22 @@ function currentVolumeRefusal(s: AlertSnapshot): MessageGroup | undefined {
   );
 }
 
+/** Every line the module logs while a process cannot use the optimizer's cache; it names the path. */
+const isVolumeLine = (g: MessageGroup): boolean =>
+  (g.level === "warning" || g.level === "error") &&
+  ["in-place optimization waits for ", "nothing will be recorded for in-place optimization: ", "in-place optimization is OFF: "].some(
+    (start) => g.template.startsWith(start),
+  );
+
+/**
+ * What the module's statistics say about the optimizer's cache; null when
+ * nothing is wrong with it, and while the optimizer does not answer, which is
+ * a finding of its own.
+ */
+function currentVolumeTrouble(s: AlertSnapshot): VolumeTrouble | null {
+  return s.daemon === "unreachable" ? null : volumeTrouble(s.module);
+}
+
 /**
  * Whether a log group is the evidence of a finding of its own (the
  * refusals to use the optimizer's cache, the admin-exposure warning): that finding states
@@ -462,6 +479,7 @@ function currentVolumeRefusal(s: AlertSnapshot): MessageGroup | undefined {
  */
 function hasOwnFinding(s: AlertSnapshot, g: MessageGroup): boolean {
   if (isVolumeRefusal(g)) return true;
+  if (isVolumeLine(g) && currentVolumeTrouble(s) !== null) return true;
   return isAdminExposure(g) && !s.messages?.groups.some(isAdminPublic);
 }
 
@@ -630,6 +648,7 @@ export const ALERT_RULES: readonly AlertRule[] = [
     link: "#/logs?source=module&level=warning",
     doc: DOC_DIAGNOSE,
     check: (cur, _prev, history) => {
+      if (currentVolumeTrouble(cur) !== null) return true;
       const fallthrough = fallthroughWithoutServes(cur, history);
       const counter = fallthrough === undefined ? undefined : fallthrough >= VOLUME_MIN_REQUESTS;
       if (counter === true) return true;
@@ -639,6 +658,8 @@ export const ALERT_RULES: readonly AlertRule[] = [
       return false;
     },
     message: (cur, _prev, history) => {
+      const trouble = currentVolumeTrouble(cur);
+      if (trouble !== null) return volumeTroubleText(trouble);
       const refusal = currentVolumeRefusal(cur);
       if (refusal !== undefined && isVolumeMoved(refusal)) {
         return (
@@ -659,6 +680,12 @@ export const ALERT_RULES: readonly AlertRule[] = [
     },
     // The module's own line, as logged, behind the written sentence.
     details: (cur) => {
+      if (currentVolumeTrouble(cur) !== null) {
+        return (loggedGroups(cur, isVolumeLine) ?? [])
+          .sort((a, b) => b.lastMs - a.lastMs)
+          .slice(0, 3)
+          .map((g) => capText(g.template, 400));
+      }
       const refusal = currentVolumeRefusal(cur);
       return refusal === undefined ? [] : [capText(refusal.template, 400)];
     },
@@ -671,6 +698,8 @@ export const ALERT_RULES: readonly AlertRule[] = [
       iis: 'pagespeed DaemonVolumePath "C:\\ProgramData\\We-Amp\\PageSpeed\\optimizer\\cache"',
     },
     fixFor: (cur) => {
+      const trouble = currentVolumeTrouble(cur);
+      if (trouble !== null) return volumeTroubleFix(trouble);
       const refusal = currentVolumeRefusal(cur);
       return refusal !== undefined && isGenerationRefusal(refusal)
         ? "Install module and optimizer packages from the same release, then restart the web server and the optimizer."

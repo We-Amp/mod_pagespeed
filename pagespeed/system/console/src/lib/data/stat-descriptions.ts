@@ -521,6 +521,16 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Image requests the optimizer's cache declined; counted per class once the origin response names the type, so a decline whose type is never learned stays only in the total.",
   process_start_ms:
     "When the module's shared statistics started counting, in milliseconds since the epoch: the window every module-side number on the console covers.",
+  optimizer_volume_attached_ms:
+    "The last time a web server process reported the optimizer's cache open; renewed about once a minute while requests come in.",
+  optimizer_volume_failed_ms:
+    "The last time a web server process reported that it could not use the optimizer's cache; 0 when none has. Over once it is 3 minutes older than the last report of an open cache.",
+  optimizer_volume_failing_since_ms:
+    "Since when a web server process has not been able to use the optimizer's cache; 0 when none is known to.",
+  optimizer_volume_reason:
+    "Why the optimizer's cache could not be used, as a code with the last failed report; the Overview's finding says it in words.",
+  optimizer_volume_gave_up_ms:
+    "The last time a web server process reported that it no longer tries to open the optimizer's cache until it is restarted; 0 when none has.",
   daemon_html_latency_since_ms:
     "When the HTML cache serving latency histograms started counting, in milliseconds since the epoch; they start over with the module's statistics.",
   ipro_daemon_refresh_notified:

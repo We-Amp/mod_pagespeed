@@ -5,8 +5,9 @@ import { describe, expect, it } from "vitest";
 import type { DaemonHealthResponse, DaemonStatsResponse } from "$lib/api/types";
 import { EMPTY_MESSAGE_TEXT, type MessageGroup } from "$lib/utils/message-groups";
 import { createAckStore, memoryAckStore } from "$lib/utils/finding-acks";
-import { formatClock } from "$lib/utils/format";
+import { formatClock, formatLocalDateTime } from "$lib/utils/format";
 import { messageTemplate } from "$lib/utils/message-template";
+import { VOLUME_GRACE_MS, VOLUME_PROBLEM, VOLUME_STALE_MS } from "$lib/utils/optimizer-volume";
 import { WARMUP_MS } from "$lib/utils/since";
 import {
   ALERT_RULES,
@@ -882,6 +883,92 @@ describe("findings from the optimizer's time base and the build", () => {
     expect(out[0].link).toBe("#/about");
     expect(new AlertTracker().evaluate(snap({ buildStamp: "v1.16.0" }), T0)).toEqual([]);
     expect(new AlertTracker().evaluate(snap({ buildStamp: "dev" }), T0)).toEqual([]);
+  });
+});
+
+describe("volume-not-opened from what the web server's processes report", () => {
+  const SINCE = T1 - 10 * 60_000;
+  /** The five gauges; by default one process fails since SINCE and another has the cache open. */
+  const gauges = (over: Record<string, number> = {}): Record<string, number> => ({
+    num_resource_fetch_failures: 0,
+    optimizer_volume_attached_ms: T1,
+    optimizer_volume_failed_ms: T1 - 30_000,
+    optimizer_volume_failing_since_ms: SINCE,
+    optimizer_volume_reason: VOLUME_PROBLEM.missing,
+    optimizer_volume_gave_up_ms: 0,
+    ...over,
+  });
+  const report = (module: Record<string, number>, over: Partial<AlertSnapshot> = {}) =>
+    new AlertTracker().evaluate(snap({ at: T1, module, ...over }), T1).filter((a) => a.id === "volume-not-opened");
+
+  it("one failing process is a finding, also while others have the cache open", () => {
+    const [finding] = report(gauges());
+    expect(finding.message).toBe(
+      `At least one web server process has not been able to use the optimizer's cache since ${formatLocalDateTime(SINCE)}: ` +
+        "there is no cache of the size the optimizer uses now. Pages are served normally, but the CSS, JavaScript and " +
+        "images that such a process serves are not optimized.",
+    );
+    expect(finding.fix).toContain("Restart the optimizer");
+    expect(finding.fix).not.toContain("stopped trying");
+  });
+
+  it("stays silent without the optimizer, with an older module, and within the grace", () => {
+    const none = { attached: 0, failed: 0, failing_since: 0, gave_up: 0 };
+    expect(
+      report(gauges(Object.fromEntries(Object.keys(none).map((k) => [`optimizer_volume_${k}_ms`, 0])))),
+    ).toEqual([]);
+    expect(report({ num_resource_fetch_failures: 0 })).toEqual([]);
+    const failed = T1 - 30_000;
+    expect(report(gauges({ optimizer_volume_failing_since_ms: failed - VOLUME_GRACE_MS + 1 }))).toEqual([]);
+    expect(report(gauges({ optimizer_volume_failing_since_ms: failed - VOLUME_GRACE_MS }))).toHaveLength(1);
+    // Every process recovered.
+    expect(report(gauges({ optimizer_volume_failing_since_ms: 0 }))).toEqual([]);
+  });
+
+  it("a process that ended leaves no finding, given up or not", () => {
+    const over = { optimizer_volume_failed_ms: T1 - VOLUME_STALE_MS };
+    expect(report(gauges(over))).toEqual([]);
+    expect(report(gauges({ ...over, optimizer_volume_gave_up_ms: T1 - VOLUME_STALE_MS }))).toEqual([]);
+  });
+
+  it("giving up shows at once and asks for a restart; an old one does not", () => {
+    const early = { optimizer_volume_failing_since_ms: T1 - 31_000 };
+    const [finding] = report(gauges({ ...early, optimizer_volume_gave_up_ms: T1 - 30_000 }));
+    expect(finding.fix).toContain("Then restart the web server: a process has stopped trying.");
+    expect(report(gauges({ ...early, optimizer_volume_gave_up_ms: T1 - 30_000 - VOLUME_STALE_MS }))).toEqual([]);
+  });
+
+  it("has a sentence and a fix for every reason, and for one it does not know", () => {
+    const rule = ALERT_RULES.find((r) => r.id === "volume-not-opened")!;
+    const texts = [...Object.values(VOLUME_PROBLEM), 99].map((reason) => {
+      const [finding] = report(gauges({ optimizer_volume_reason: reason, optimizer_volume_gave_up_ms: T1 }));
+      expect(finding.message).toContain("Pages are served normally");
+      expect(finding.message).not.toMatch(/undefined|NaN/);
+      expect(finding.fix.length).toBeGreaterThan(20);
+      expect(finding.fix.match(/restart the web server/gi) ?? [], finding.fix).toHaveLength(finding.fix === rule.fix ? 0 : 1);
+      return finding.message;
+    });
+    expect(new Set(texts).size).toBe(texts.length);
+    // Only a moved cache is a matter of the path the snippet sets.
+    expect(report(gauges({ optimizer_volume_reason: VOLUME_PROBLEM.moved }))[0].fix).toBe(rule.fix);
+  });
+
+  it("the log's own lines, which name the directory, are its details and not warnings of their own", () => {
+    const group = (template: string, lastMs: number): MessageGroup => ({ level: "warning", template, count: 1, recent: 1, lastMs });
+    const line = "in-place optimization waits for the optimizer worker's cache volume at /srv/b/cache: no volume file";
+    const messages = { groups: [group(line, T1 - 60_000)], source: "module" as const, truncated: false };
+    const all = new AlertTracker().evaluate(snap({ at: T1, module: gauges(), messages }), T1);
+    expect(ids(all)).toEqual(["volume-not-opened"]);
+    expect(all[0].details).toEqual([line]);
+    // Without the finding, the line is a warning like any other.
+    const none = new AlertTracker().evaluate(snap({ at: T1, messages }), T1);
+    expect(ids(none)).toEqual(["recent-warnings"]);
+  });
+
+  it("an optimizer that does not answer is that finding only", () => {
+    const out = new AlertTracker().evaluate(snap({ at: T1, module: gauges(), daemon: "unreachable", health: null, daemonStats: null }), T1);
+    expect(ids(out)).toContain("daemon-unreachable");
+    expect(ids(out)).not.toContain("volume-not-opened");
   });
 });
 
