@@ -17,6 +17,7 @@ import urllib.parse
 import pytest
 
 from pagespeed_test_framework import assert_http_status
+from pagespeed_test_framework.server_gone import RunningServer
 
 SECONDARY = "secondary.example.com"
 MISSING = "/mod_pagespeed_example/no_such_original_for_console_test.png.pagespeed.ce.0.png"
@@ -141,8 +142,10 @@ class TestConsoleCounters:
         _require_apache_control()
         generation = "server_reload_generation"
         before = _stats(client, server_config)
+        apache = RunningServer.of_pid_file("/var/run/apache2/apache2.pid")
+        assert apache.ports, "TEST SETUP: no Apache that listens in the pid file"
         _apache_control("stop")
-        time.sleep(1)
+        apache.wait_until_gone()
         _apache_control("start")
         _wait_until(
             lambda: _changed(client, server_config, "server_start_ms", before),

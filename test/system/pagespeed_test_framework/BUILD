@@ -36,6 +36,7 @@ py_library(
         "flush_origin.py",
         "pytest_main.py",
         "require.py",
+        "server_gone.py",
         "skip_counts.py",
         "stats.py",
         "streaming.py",
@@ -100,6 +101,14 @@ py_test(
 py_test(
     name = "test_daemon_html_provider_nginx",
     srcs = ["test_daemon_html_provider_nginx.py"],
+    deps = [":pagespeed_test_framework"],
+    python_version = "PY3",
+)
+
+# The wait for the end of a server, against small servers of its own.
+py_test(
+    name = "test_server_gone",
+    srcs = ["test_server_gone.py"],
     deps = [":pagespeed_test_framework"],
     python_version = "PY3",
 )

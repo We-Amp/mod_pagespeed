@@ -60,6 +60,7 @@ from pagespeed_test_framework.daemon_html_provider_apache import (
     _proc_stat,
     _server_parent,
 )
+from pagespeed_test_framework.server_gone import RunningServer
 
 VARIANTS_HOST = "daemon-html-variants.example.com"
 PAGE = "/daemon_html/expires.html"
@@ -324,12 +325,12 @@ def _restart_from_scratch(host: str = VARIANTS_HOST, page: str = PAGE) -> None:
     """Stop and start: the environment of a running master does not change."""
     global _started
     _started = None
+    # By name and not from the pid file: after a signal from a test the server
+    # can be on its way out, without one.
+    found = subprocess.run(["pgrep", "-x", "apache2"], stdout=subprocess.PIPE).stdout
+    server = RunningServer(map(int, found.split()))
     _sudo(_ctl(), "stop", check=False)
-    deadline = time.monotonic() + 30
-    while subprocess.run(["pgrep", "-x", "apache2"], stdout=subprocess.DEVNULL).returncode == 0:
-        if time.monotonic() > deadline:
-            pytest.fail("TEST SETUP: an Apache still runs 30 s after the stop")
-        time.sleep(0.1)
+    server.wait_until_gone()
     _sudo(_ctl(), "start")
     _wait_until_serving(host, page)
     # None ran before, so this is the one just started.

@@ -3752,12 +3752,17 @@ EOF
     log_info "Apache configuration OK"
 }
 
+# `apache2ctl stop` returns before the server has ended.
+stop_apache_and_wait() {
+    python3 "$SCRIPT_DIR/pagespeed_test_framework/server_gone.py" \
+        /var/run/apache2/apache2.pid -- sudo apache2ctl stop
+}
+
 start_apache() {
     log_info "Starting Apache..."
 
     # Stop if running
-    sudo apache2ctl stop 2>/dev/null || true
-    sleep 1
+    stop_apache_and_wait || return 1
 
     # Start Apache
     sudo apache2ctl start
@@ -3818,7 +3823,7 @@ remove_planted_line_env() {
 
 stop_apache() {
     log_info "Stopping Apache..."
-    sudo apache2ctl stop 2>/dev/null || true
+    stop_apache_and_wait || true
     remove_planted_line_env
     sudo rm -f "$DHC_PLANTED_LINE_FILE"
     log_info "Apache stopped"
@@ -3865,7 +3870,6 @@ case "${1:-start}" in
         ;;
     restart)
         stop_apache
-        sleep 1
         check_module || exit 1
         start_apache
         ;;
