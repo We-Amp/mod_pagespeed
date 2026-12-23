@@ -364,8 +364,9 @@ std::unique_ptr<DaemonFilePurgeFence> NewDaemonFilePurgeFenceForServer(
       std::remove_if(sites.begin(), sites.end(),
                      [](const GoogleString& site) { return !IsSiteId(site); }),
       sites.end());
+  // Nothing is built for an unplugged server.
   if (adapter == nullptr || adapter->abi() == nullptr || options == nullptr ||
-      sites.empty()) {
+      options->unplugged() || sites.empty()) {
     return nullptr;
   }
   const SystemRewriteOptions* system_options =

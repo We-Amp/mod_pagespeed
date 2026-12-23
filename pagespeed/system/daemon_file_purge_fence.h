@@ -220,7 +220,7 @@ class DaemonFilePurgeFence : public DaemonPurgeCheck,
 };
 
 // The fence of one server context, or null when the server does not use the
-// optimizer: no adapter, no bound library, or no site id in `sites`.
+// optimizer: unplugged, no adapter, no bound library, or no site id in `sites`.
 // `options` are the server's (its purge set, global purge and cache.flush
 // file); `open_on_purge` says how a purge finds the volume handle: through
 // DaemonAdapter::RecordCacheForRequest, which may open it, on a port whose

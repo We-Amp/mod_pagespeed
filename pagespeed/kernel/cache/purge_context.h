@@ -20,6 +20,7 @@
 #ifndef PAGESPEED_KERNEL_CACHE_PURGE_CONTEXT_H_
 #define PAGESPEED_KERNEL_CACHE_PURGE_CONTEXT_H_
 
+#include <atomic>
 #include <memory>
 #include <vector>
 
@@ -72,6 +73,7 @@ class PurgeContext {
   static const char kFileWrites[];
   static const char kPurgeIndex[];
   static const char kPurgePollTimestampMs[];
+  static const char kPurgeFlushTimestampMs[];
   static const char kStatCalls[];
 
   // Reason passed to the callback of a refused AddPurgeUrlWithoutEviction.
@@ -143,6 +145,16 @@ class PurgeContext {
   // the individual entries.
   void set_enable_purge(bool x) { enable_purge_ = x; }
 
+  // A second file, used while individual URL purging is on: its modification
+  // time is a lower bound for the global invalidation timestamp the callback
+  // sees, so touching it flushes the cache and no later purge undoes that.
+  // It is written to the purge file only to make room there (see
+  // DropFlushedPurges).  A time in the future is not applied until the clock
+  // reaches it.  Empty: none.
+  void set_flush_file(StringPiece filename) {
+    flush_file_.assign(filename.data(), filename.size());
+  }
+
  private:
   friend class PurgeContextTest;
 
@@ -171,6 +183,11 @@ class PurgeContext {
   // via write-to-temp + rename.
   void ReadPurgeFile(PurgeSet* purges_from_file);
   void ReadFileAndCallCallbackIfChanged(bool needs_update);
+
+  // Raises the global timestamp of *purges to the flush file's time.  Called
+  // with reading_ set, so by one thread at a time.  Returns whether this is a
+  // flush that the other processes may not have seen.
+  bool ApplyFlushFile(PurgeSet* purges);
 
   // Combines the purges_from_file with pending_purges_ and purge_set_,
   // serializes the result into *buffer for writing back to the file.
@@ -205,6 +222,11 @@ class PurgeContext {
                       PurgeSet* return_purges,
                       NonEvictingPurgeVector* return_non_evicting,
                       PurgeCallbackVector* refused_callbacks, int* failures);
+
+  // Makes room in a full purge file after a flush: raises the global timestamp
+  // of *purges to the flush file's time, which this process has applied, and
+  // drops the records it covers.  Returns false when that changes nothing.
+  bool DropFlushedPurges(PurgeSet* purges);
 
   // When a write fails, we must do one of these:
   //  a) restore the pending purges & callbacks and try to re-take the lock.
@@ -250,6 +272,11 @@ class PurgeContext {
                                  int64* timestamp_ms);
 
   GoogleString filename_;
+  GoogleString flush_file_;
+  // The latest flush applied: removing the file afterwards does not undo it.
+  std::atomic<int64> applied_flush_time_ms_{0};
+  // The time in the future ApplyFlushFile last warned about.
+  int64 warned_flush_time_ms_ = 0;
   std::unique_ptr<NamedLock> interprocess_lock_;
   FileSystem* file_system_;
   Timer* timer_;
@@ -264,6 +291,7 @@ class PurgeContext {
   int num_consecutive_failures_;                        // protected_by mutex_
   bool waiting_for_interprocess_lock_;                  // protected_by mutex_
   bool reading_;                                        // protected_by mutex_
+  bool has_read_;                                       // protected_by mutex_
 
   bool enable_purge_;  // When false, can only flush entire cache.
   int max_bytes_in_cache_;
@@ -278,6 +306,7 @@ class PurgeContext {
   Variable* file_writes_;
   Variable* purge_index_;
   std::unique_ptr<UpDownCounter> purge_poll_timestamp_ms_;
+  UpDownCounter* purge_flush_timestamp_ms_;
 
   Scheduler* scheduler_;
   MessageHandler* message_handler_;
