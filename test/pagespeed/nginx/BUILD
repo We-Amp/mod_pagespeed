@@ -39,6 +39,14 @@ pagespeed_cc_test(
     ],
 )
 
+# How long a stopping worker process waits for the module's open requests.
+pagespeed_cc_test(
+    name = "ngx_worker_hold_test",
+    srcs = ["ngx_worker_hold_test.cc"],
+    shard_count = 1,
+    deps = ["//pagespeed/nginx:ngx_worker_hold"],
+)
+
 # The native fetcher's body accounting: a body shorter or longer than its
 # announced content-length is not a complete response; close-delimited
 # bodies keep completing at close.

@@ -272,7 +272,8 @@ DAEMON_READY=""
 #
 # PAGESPEED_SECONDARY_LANE: 0 (default) leaves them out, so the cases that need
 # them skip; 1 provides them when it can and skips otherwise; require provides
-# them or fails the run.
+# them or fails the run, and a run of the default test sets then also checks
+# its skipped cases against nginx/skip_counts.txt.
 #
 # With the lane on, system/test_cache_purge.py's
 # TestCachePurgeWithPageSpeedOffInVhost (4 cases) checks that a purge applies
@@ -739,6 +740,51 @@ EOF
             pagespeed EnableFilters \$arg_filters;
         }
 
+        # Files stored compressed (test_compressed_files.py): the coding is
+        # stated by a header rule.
+        location ~ "^/mod_pagespeed_test/compressed_files/.*[.]css[.]gz\$" {
+            types { }
+            default_type text/css;
+            gzip off;
+            add_header Content-Encoding gzip;
+        }
+        location ~ "^/mod_pagespeed_test/compressed_files/.*[.]js[.]gz\$" {
+            types { }
+            default_type application/javascript;
+            gzip off;
+            add_header Content-Encoding gzip;
+        }
+        location ~ "^/mod_pagespeed_test/compressed_files/(named[.]css[.]br|unnamed-br[.]css)\$" {
+            types { }
+            default_type text/css;
+            gzip off;
+            add_header Content-Encoding br;
+        }
+        location ~ "^/mod_pagespeed_test/compressed_files/(named[.]js[.]br|unnamed-br[.]js)\$" {
+            types { }
+            default_type application/javascript;
+            gzip off;
+            add_header Content-Encoding br;
+        }
+        location ~ "^/mod_pagespeed_test/compressed_files/.*[.]svg[.]br\$" {
+            types { }
+            default_type image/svg+xml;
+            gzip off;
+            add_header Content-Encoding br;
+        }
+        location ~ "^/mod_pagespeed_test/compressed_files/.*[.]css[.]zst\$" {
+            types { }
+            default_type text/css;
+            gzip off;
+            add_header Content-Encoding zstd;
+        }
+        location ~ "^/mod_pagespeed_test/compressed_files/.*[.]js[.]zst\$" {
+            types { }
+            default_type application/javascript;
+            gzip off;
+            add_header Content-Encoding zstd;
+        }
+
         # In-place method probe: the echo origin answers POST with a
         # different cacheable body than GET. A POST must not be looked up in
         # or recorded into the in-place cache -- only proxied through.
@@ -755,12 +801,23 @@ EOF
             proxy_pass http://127.0.0.1:$NGINX_ECHO_PORT;
         }
 
+        # Which worker process answers (automatic/test_integrity_pins.py).
+        location ^~ /mod_pagespeed_test/integrity_pins/ {
+            expires 1h;
+            add_header X-Server-Process \$pid;
+        }
+
         # Filter-order probes. With the module in its proper chain position:
         # rewritten HTML keeps the module's own caching headers under an
         # expires directive, a .pagespeed. resource under the same location
         # keeps its one-year cache extension, and add_header applies exactly
         # once. ^~ so the generic .pagespeed. regex location above does not
         # preempt these.
+        # Files that are fresh for a year (automatic/test_extend_cache.py).
+        location ^~ /mod_pagespeed_test/integrity/ {
+            expires 365d;
+        }
+
         location ^~ /mod_pagespeed_test/filter_order/ {
             expires 1h;
             add_header X-Test-Order yes;
@@ -793,6 +850,18 @@ EOF
             pagespeed ModifyCachingHeaders off;
             add_header Cache-Control "public, max-age=600";
             add_header Cache-Control "no-store";
+        }
+
+        # system/test_csp_nonce.py: a policy with a new nonce per response.
+        location = /mod_pagespeed_test/csp_nonce.html {
+            add_header Content-Security-Policy "script-src 'nonce-\$request_id'";
+        }
+
+        # The same for an application behind nginx, which sends the policy
+        # itself: its header, or a <meta> tag, with a new nonce per response.
+        location ^~ /mod_pagespeed_test/csp_nonce_origin/ {
+            pagespeed CriticalImagesBeaconEnabled true;
+            proxy_pass http://127.0.0.1:$NGINX_PLAIN_PORT/csp_nonce_origin/;
         }
 
         # The charset directive's decision must survive on rewritten HTML.
@@ -970,6 +1039,18 @@ EOF
     server {
         listen 127.0.0.1:$NGINX_PLAIN_PORT;
         root $DOC_ROOT;
+
+        # system/test_csp_nonce.py: stands in for an application that makes a
+        # nonce for each response. Any path below these gets the page.
+        location ^~ /csp_nonce_origin/header/ {
+            default_type text/html;
+            add_header Content-Security-Policy "script-src 'nonce-\$request_id'";
+            return 200 "<!DOCTYPE html><html><head><title>t</title></head><body><script nonce=\"\$request_id\">window.own_script=1;</script><img src=\"/mod_pagespeed_example/images/Puzzle.jpg\"></body></html>";
+        }
+        location ^~ /csp_nonce_origin/meta/ {
+            default_type text/html;
+            return 200 "<!DOCTYPE html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'nonce-\$request_id'\"><title>t</title></head><body><script nonce=\"\$request_id\">window.own_script=1;</script><img src=\"/mod_pagespeed_example/images/Puzzle.jpg\"></body></html>";
+        }
     }
 
 EOF
@@ -1390,7 +1471,8 @@ EOF
             # server block on each of two listeners, each the only block
             # there, in front of the one worker.  Each document root holds
             # stylesheets with a rule only that root has; /loc/ in the first
-            # block sets a location-level CacheFragment.
+            # block sets a location-level CacheFragment, /nt/ and
+            # /nt_optimized/ answer with Cache-Control: no-transform.
             local daemon_site_dir
             for daemon_site_dir in a b; do
                 local daemon_site_port=$NGINX_DAEMON_SITE_PORT_A
@@ -1413,6 +1495,15 @@ EOF
             pagespeed CacheFragment daemon-site-location;
             expires 1h;
         }
+        location ^~ /nt/ {
+            expires off;
+            add_header Cache-Control "max-age=3600, no-transform";
+        }
+        location ^~ /nt_optimized/ {
+            pagespeed DisableRewriteOnNoTransform off;
+            expires off;
+            add_header Cache-Control "max-age=3600, no-transform";
+        }
         location /pagespeed_statistics { }
     }
 
@@ -1430,7 +1521,10 @@ EOF
             # daemon-purge-variants.example.com serves variants, both on the
             # main port; the purge listener has a default server and a
             # wildcard server.
-            local purge_server purge_port purge_name purge_mode purge_default
+            # nginx/test_nginx_daemon_same_origin.py uses the purge listener's
+            # default server, over HTTP/2 too where nginx has the "http2"
+            # directive (1.25.1).
+            local purge_server purge_port purge_name purge_mode purge_default purge_http2
             cat >> "$NGINX_CONFIG_FILE" << EOF
     log_format daemon_purge '\$pid \$http_x_lane_probe';
 
@@ -1440,9 +1534,12 @@ EOF
                 "$NGINX_DAEMON_PURGE_PORT _ off default_server" \
                 "$NGINX_DAEMON_PURGE_PORT *.daemon-purge-wild.example.test off"; do
                 read -r purge_port purge_name purge_mode purge_default <<< "$purge_server"
+                purge_http2=""
+                [ -n "$purge_default" ] && nginx_has_http2_directive && purge_http2="http2 on;"
                 cat >> "$NGINX_CONFIG_FILE" << EOF
     server {
         listen $purge_port $purge_default;
+        $purge_http2
         server_name $purge_name;
 
         pagespeed on;
@@ -1623,6 +1720,18 @@ EOF
             pagespeed ModifyCachingHeaders off;
             add_header Cache-Control "public, max-age=600";
             add_header Cache-Control "no-store";
+        }
+
+        # system/test_csp_nonce.py: a policy with a new nonce per response.
+        location = /mod_pagespeed_test/csp_nonce.html {
+            add_header Content-Security-Policy "script-src 'nonce-\$request_id'";
+        }
+
+        # The same for an application behind nginx, which sends the policy
+        # itself: its header, or a <meta> tag, with a new nonce per response.
+        location ^~ /mod_pagespeed_test/csp_nonce_origin/ {
+            pagespeed CriticalImagesBeaconEnabled true;
+            proxy_pass http://127.0.0.1:$NGINX_PLAIN_PORT/csp_nonce_origin/;
         }
 
         # The charset directive's decision must survive on rewritten HTML.
@@ -1940,6 +2049,15 @@ write_daemon_html_content() {
     } | $sudo_cmd tee "$dir/large.html" > /dev/null
 }
 
+# Whether this nginx is built with HTTP/2 and has the "http2" directive.
+nginx_has_http2_directive() {
+    local build version
+    build="$("$NGINX_BINARY" -V 2>&1)"
+    [[ "$build" == *--with-http_v2_module* ]] || return 1
+    version="$(sed -n 's/^nginx version: [^/]*\/\([0-9.]*\).*/\1/p' <<< "$build")"
+    [ "$(printf '%s\n' 1.25.1 "$version" | sort -V | head -1)" = 1.25.1 ]
+}
+
 write_daemon_content() {
     write_daemon_html_content "$NGINX_CONFIG_DIR/www/daemon_html" ""
     local dir="$NGINX_CONFIG_DIR/www/daemon_lane"
@@ -1963,6 +2081,11 @@ write_daemon_content() {
         > "$dir/deflate.css"
     # Shipped compressed by the origin itself; gzip -n keeps it byte-identical.
     printf '.precompressed { color: #2468ac; padding: 1px 2px 3px; }\n' | gzip -n > "$dir/precompressed.css.gz"
+    # Stored as brotli and zstd; the bytes are literal, as the lane has
+    # neither compressor.
+    echo 'H0sE6C0OzPOTB2mE7lyedbAGUXDZWTF9KTOz1zRjcHjSBicMNuA00kF0XwfhReW2GVJikqXtdjqRAe0L0tCf3wA=' | base64 -d > "$dir/header-rule-br.css"
+    cp "$dir/header-rule-br.css" "$dir/header-rule.css.br"
+    echo 'KLUv/QRo9QEAcgMNEpA9BgP1lMgSM6PEHn4Z6yuYAWB/ZWuebXm25ApS6RyzX40ldEq4unXWdv038RX3OfbiCAEAJ4H+FRRJFy3/' | base64 -d > "$dir/header-rule-zstd.css"
     printf '<!doctype html>\n<html><head><title>lane</title></head>\n<body>\n<!-- lane-comment -->\n<p>daemon lane page</p>\n</body></html>\n' > "$dir/lane.html"
     # The photo the image cases fetch: wider than a phone, so the worker has a
     # device class to size it for, and small enough to optimize quickly.
@@ -1978,11 +2101,15 @@ write_daemon_content() {
     local site name
     for site in a b; do
         rm -rf "$NGINX_CONFIG_DIR/www/daemon_site/$site"
-        mkdir -p "$NGINX_CONFIG_DIR/www/daemon_site/$site/loc"
-        for name in named.css port.css restart.css after.css plain.css loc/plain.css; do
+        mkdir -p "$NGINX_CONFIG_DIR/www/daemon_site/$site/loc" "$NGINX_CONFIG_DIR/www/daemon_site/$site/nt" \
+            "$NGINX_CONFIG_DIR/www/daemon_site/$site/nt_optimized"
+        for name in named.css port.css restart.css after.css plain.css loc/plain.css \
+            control.css origin.css nt/plain.css nt_optimized/plain.css pinned.css; do
             printf '.daemon-site-%s-only {\n  color: #ff0000;\n}\n' "$site" \
                 > "$NGINX_CONFIG_DIR/www/daemon_site/$site/$name"
         done
+        echo '<html><head><link rel="stylesheet" href="pinned.css" integrity="sha384-x"></head></html>' \
+            > "$NGINX_CONFIG_DIR/www/daemon_site/$site/pinned.html"
     done
 }
 
@@ -1999,6 +2126,13 @@ daemon_directives() {
         pagespeed DaemonHtmlCache off;
         pagespeed DaemonSocketPath $DAEMON_SOCKET;
         pagespeed DaemonVolumePath $DAEMON_VOLUME;
+        location ~ "^/daemon_lane/header-rule(-br\\.css|\\.css\\.br)\$" {
+            types { }
+            default_type text/css;
+            gzip off;
+            add_header Content-Encoding br;
+            expires 1h;
+        }
         location ~ "\\.css(\\.gz)?\$" {
             expires 1h;
         }
@@ -2006,6 +2140,11 @@ daemon_directives() {
             default_type text/css;
             gzip off;
             add_header Content-Encoding gzip;
+            expires 1h;
+        }
+        location = /daemon_lane/header-rule-zstd.css {
+            gzip off;
+            add_header Content-Encoding zstd;
             expires 1h;
         }
 EOF
@@ -2042,6 +2181,18 @@ prepare_secondary_lane() {
         mkdir -p "${cache/@@CACHE@@/$NGINX_CACHE_DIR}"
     done < <(grep -v '^[[:space:]]*#' "$SECONDARY_TEMPLATE" \
              | grep -o '"@@CACHE@@[^"]*"' | tr -d '"' | sort -u)
+    # Lane fixture webbotauth: the page, and the public halves of the two test
+    # keys system/test_webbotauth.py signs with (as in setup_apache_test.sh).
+    mkdir -p "$NGINX_CONFIG_DIR/www/webbotauth"
+    printf '<html><head><title>w</title></head><body>probe</body></html>\n' \
+        > "$NGINX_CONFIG_DIR/www/webbotauth/page.html"
+    cp "$NGINX_CONFIG_DIR/www/webbotauth/page.html" "$NGINX_CONFIG_DIR/www/webbotauth/index.php"
+    cp "$NGINX_CONFIG_DIR/www/webbotauth/page.html" "$NGINX_CONFIG_DIR/www/webbotauth/mirrored.html"
+    cp "$NGINX_CONFIG_DIR/www/webbotauth/page.html" "$NGINX_CONFIG_DIR/www/webbotauth/quiet.html"
+    printf '<html><head><title>s</title></head><body>outer <!--#include virtual="/webbotauth/page.html" --></body></html>\n' \
+        > "$NGINX_CONFIG_DIR/www/webbotauth/ssi.html"
+    printf '%s\n' '{"keys":[{"kty":"OKP","crv":"Ed25519","kid":"test-key-1","x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"},{"kty":"OKP","crv":"Ed25519","kid":"unreg-kid","x":"A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg"}]}' \
+        > "$NGINX_CONFIG_DIR/webbotauth-keys.json"
     SECONDARY_READY=1
 }
 
@@ -2085,6 +2236,7 @@ EOF
         -e "s#@@DOC_ROOT@@#$NGINX_CONFIG_DIR/www#g" \
         -e "s#@@CACHE@@#$NGINX_CACHE_DIR#g" \
         -e "s#@@COMMON@@#$SECONDARY_COMMON#g" \
+        -e "s#@@WEBBOTAUTH_KEYS@@#$NGINX_CONFIG_DIR/webbotauth-keys.json#g" \
         "$SECONDARY_TEMPLATE" >> "$NGINX_CONFIG_FILE"
 }
 
@@ -2205,6 +2357,8 @@ run_tests() {
     # the test starts, the number of server processes, and the log that names
     # the process that answered a request.
     export PAGESPEED_DAEMON_PURGE_PORT="$NGINX_DAEMON_PURGE_PORT"
+    export PAGESPEED_DAEMON_PURGE_HTTP2=0
+    nginx_has_http2_directive && PAGESPEED_DAEMON_PURGE_HTTP2=1
     export PAGESPEED_DAEMON_PURGE_ORIGIN_PORT="$NGINX_DAEMON_PURGE_ORIGIN_PORT"
     export PAGESPEED_NGINX_WORKER_PROCESSES="$NGINX_WORKER_PROCESSES"
     export PAGESPEED_DAEMON_PURGE_LOG="$NGINX_LOG_DIR/daemon_purge.log"
@@ -2255,7 +2409,7 @@ run_tests() {
         export PAGESPEED_SECONDARY_PORT="$NGINX_SECONDARY_PORT"
         export PAGESPEED_SECONDARY_CACHE_DIR="${NGINX_CACHE_DIR}_secondary"
         export PAGESPEED_MODE_VHOSTS_PORT="$NGINX_SECONDARY_PORT"
-        PAGESPEED_LANE_FIXTURES="$PAGESPEED_LANE_FIXTURES,secondary_vhosts,experiment_framework,mode_vhosts"
+        PAGESPEED_LANE_FIXTURES="$PAGESPEED_LANE_FIXTURES,secondary_vhosts,experiment_framework,mode_vhosts,operator_vhosts,webbotauth"
     fi
 
     # HTTPS configuration for TLS tests
@@ -2305,6 +2459,14 @@ run_tests() {
         fi
         if [ -d "$SCRIPT_DIR/nginx" ]; then
             PYTEST_ARGS+=("nginx/")
+        fi
+        # A full run with the secondary-port servers fails when it skips cases
+        # for a reason nginx/skip_counts.txt does not list, or many more cases.
+        # The list is for a run without the daemon lane.
+        if [ "$SECONDARY_LANE" = "require" ] && [ "$DAEMON_LANE" = "0" ] \
+            && [ "$NO_MODULE" = false ]; then
+            export PAGESPEED_SKIP_COUNTS="$SCRIPT_DIR/nginx/skip_counts.txt"
+            PYTEST_ARGS+=("-p" "pagespeed_test_framework.skip_counts")
         fi
     fi
 

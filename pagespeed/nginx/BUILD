@@ -261,6 +261,18 @@ cc_library(
     ],
 )
 
+# How long a stopping worker process waits for the module's open requests:
+# the count and the time limit, nginx-free so they are unit tested standalone
+# (//test/pagespeed/nginx:ngx_worker_hold_test).  The module targets below
+# compile ngx_worker_hold.cc directly in their srcs for the same
+# archive-linking reason as ngx_segment_buffer above.
+cc_library(
+    name = "ngx_worker_hold",
+    srcs = ["ngx_worker_hold.cc"],
+    hdrs = ["ngx_worker_hold.h"],
+    visibility = ["//visibility:public"],
+)
+
 # The gzip_types matching rules for the serve arm's compressibility
 # predicate: nginx's own semantics (parameters ignored, trailing blanks
 # trimmed, case-insensitive, text/html implied), nginx-free so the rules are
@@ -361,6 +373,7 @@ cc_library(
         "ngx_daemon_serve_notify.cc",
         "ngx_admin_path_match.cc",
         "ngx_etag_match.cc",
+        "ngx_worker_hold.cc",
         "ngx_event_connection.cc",
         "ngx_fetch.cc",
         "ngx_fetch_body.cc",
@@ -393,6 +406,7 @@ cc_library(
         "ngx_daemon_serve_notify.h",
         "ngx_admin_path_match.h",
         "ngx_etag_match.h",
+        "ngx_worker_hold.h",
         "ngx_event_connection.h",
         "ngx_fetch.h",
         "ngx_fetch_body.h",
@@ -547,6 +561,7 @@ cc_library(
         "ngx_daemon_serve_notify.cc",
         "ngx_admin_path_match.cc",
         "ngx_etag_match.cc",
+        "ngx_worker_hold.cc",
         "ngx_event_connection.cc",
         "ngx_fetch.cc",
         "ngx_fetch_body.cc",
@@ -578,6 +593,7 @@ cc_library(
         "ngx_daemon_serve_notify.h",
         "ngx_admin_path_match.h",
         "ngx_etag_match.h",
+        "ngx_worker_hold.h",
         "ngx_event_connection.h",
         "ngx_fetch.h",
         "ngx_fetch_body.h",

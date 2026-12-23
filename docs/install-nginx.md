@@ -180,6 +180,61 @@ their own; a nested block that sets its own directives keeps them and
 inherits the rest of the enclosing location's settings. To run a nested block
 with different settings, put the directives in the nested block itself.
 
+### Response headers from `add_header`
+
+Without the optimizer worker, a file that is optimized in place is stored
+together with its response headers, including those that `add_header` added to
+that response. Later visitors get the stored values. Therefore:
+
+- Do not put a value that belongs to one visitor or one request in an
+  `add_header` that applies to stylesheets, scripts and images: `$remote_addr`,
+  `$remote_user`, `$cookie_...`, `$http_...`, `$request_id`. It would be sent
+  to other visitors.
+- A changed `add_header` value reaches visitors only when the file is stored
+  again. Flush the cache after such a change.
+
+With the optimizer worker, nginx adds these headers anew to every answer; see
+[Limits](#limits) for what that means for variables.
+
+### Compression
+
+nginx compresses only HTML unless `gzip_types` names more types. In blocks with
+`pagespeed on;` the module adds more. How much it sets up depends on the `gzip`
+directives in the whole nginx configuration:
+
+| Your configuration has | Blocks with `pagespeed on;` |
+|---|---|
+| no `gzip` directive | The module turns gzip on, for HTML, stylesheets, scripts, SVG images, JSON, XML, plain text, CSV and PDF, with `Vary: Accept-Encoding`. |
+| `gzip on;` or `gzip off;` and none of the directives in the next row (the stock `nginx.conf` on Debian and Ubuntu) | Where gzip is on, stylesheets, scripts and SVG images are compressed too, with `Vary: Accept-Encoding`. HTML follows nginx's defaults. Where it is off, nothing is compressed. |
+| `gzip_types`, `gzip_proxied`, `gzip_vary` or `gzip_http_version` anywhere | The module sets up nothing. Your directives and nginx's defaults decide. |
+
+Blocks without `pagespeed on;` never get the module's types. In the second case
+a response marked `Cache-Control: no-transform` is not compressed either, unless
+it is HTML.
+
+- **To keep the module's types out of a block**, write `pagespeed gzip off;`
+  there. Next to your own `gzip on;`, nginx then compresses only HTML. Without a
+  `gzip` directive in the configuration, put it below `pagespeed on;`; nothing is
+  then compressed in that block.
+- **If you set `gzip_types` yourself**, name every type you want: with the
+  optimizer worker, nginx compresses the optimized files. A list in a `server`
+  block replaces the one from the `http` block, and `gzip on;` must be present
+  as well. For example, in the `server` block:
+
+  ```nginx
+  gzip on;
+  gzip_types text/css application/javascript text/javascript image/svg+xml;
+  gzip_proxied any;
+  gzip_vary on;
+  ```
+
+- nginx refuses a second `gzip` or `gzip_vary` in the same block
+  ("directive is duplicate"), so do not put these lines in `conf.d` next
+  to an `nginx.conf` that has `gzip on;`.
+- Nothing is compressed twice: nginx skips a response that already has a
+  `Content-Encoding`. It marks the `ETag` of a response it compresses as weak;
+  browsers still get a 304 for an unchanged file.
+
 ### HTML caching
 
 Rewritten HTML is served as not cacheable by shared caches by default, and it
@@ -328,14 +383,26 @@ the separate `DaemonApiSocketPath` directive.
 
 ### Limits
 
-- A response carrying headers this path cannot reproduce from the cache (a
-  `Set-Cookie`, a CORS or security header, a `Vary` on another axis) is served
-  by the ordinary path: complete, but not optimized in place. This includes
-  headers the nginx configuration adds to every response with `add_header`
-  (an HSTS header, for example): the module cannot tell them apart from
-  headers the origin sent. On a server that sets such a header site-wide,
-  little or nothing is optimized in place: `ipro_daemon_served` does not
-  rise, and those requests land in `ipro_daemon_fallthrough`.
+- A response with a header that the origin itself sent and that the cache
+  cannot reproduce (a CORS or security header, any custom header) is served by
+  the ordinary path: complete, but not optimized in place. The same goes for
+  any `Set-Cookie`, and for a `Vary` on another axis, also when `add_header`
+  adds them. Those requests land in `ipro_daemon_fallthrough`. The first time
+  a header is the reason, the module logs a warning that names the header and
+  a URL, for at most 8 header names per worker process; the admin console's
+  message history shows it too.
+- Headers that nginx adds (`add_header`, `expires`, header filters of other
+  modules) do not have this effect. nginx adds them again to every answer from
+  the cache, with the value of the location and the request at that moment.
+  Several `Cache-Control` lines on such an answer are sent as one, with the
+  shortest lifetime.
+- An answer from the cache does not ask an upstream. A header that nginx builds
+  from an upstream variable under a name of its own, such as
+  `add_header X-Cache $upstream_cache_status`, is therefore missing on it, or
+  has the default of your `map`. A header that has the name or exactly the
+  value of a header the origin sent keeps the file on the ordinary path.
+- A header built from the type of the response (`map $sent_http_content_type`)
+  gets the type of the optimized file, for example `image/webp`.
 - An optimized image is chosen by `Accept`, the device class in `User-Agent`,
   `Sec-CH-DPR` when sent, and `Save-Data`, and says so in `Vary: Accept, Save-Data, User-Agent, Sec-CH-DPR`. For
   a cache or CDN in front of nginx, see "Behind a shared cache or CDN" in
@@ -358,7 +425,7 @@ copies instead:
 server {
     # ...
     pagespeed DaemonServeStoredEncodings on;   # default: off
-    pagespeed DaemonServeHonorRequestFreshness on;   # default: off; a reload bypasses the cache
+    pagespeed IgnoreClientDirectives none;   # default: reload-files; a reload bypasses the cache
 }
 ```
 

@@ -38,19 +38,32 @@ extern "C" {
 //
 // If these functions are called it means there is an explicit gzip
 // configuration. The gzip configuration set by pagespeed is then rolled
-// back and pagespeed will stop enabling gzip automatically.
+// back and pagespeed will stop enabling gzip automatically.  The gzip
+// directive itself has its own function below: it leaves the type list.
 char* ngx_gzip_redirect_conf_set_flag_slot(ngx_conf_t* cf, ngx_command_t* cmd,
                                            void* conf) {
-  if (g_gzip_setter.enabled()) {
+  if (g_gzip_setter.IsReading(cf) &&
+      g_gzip_setter.mode() != NgxGZipSetupMode::kOff) {
     g_gzip_setter.RollBackAndDisable(cf);
   }
   char* ret = ngx_conf_set_flag_slot(cf, cmd, conf);
   return ret;
 }
 
+// The gzip directive says where compression is on or off, not which types it
+// covers: the module's type list stays, the rest is rolled back.
+char* ngx_gzip_redirect_gzip_slot(ngx_conf_t* cf, ngx_command_t* cmd,
+                                  void* conf) {
+  if (g_gzip_setter.IsReading(cf) && g_gzip_setter.enabled()) {
+    g_gzip_setter.KeepTypesOnly(cf);
+  }
+  return ngx_conf_set_flag_slot(cf, cmd, conf);
+}
+
 char* ngx_gzip_redirect_http_types_slot(ngx_conf_t* cf, ngx_command_t* cmd,
                                         void* conf) {
-  if (g_gzip_setter.enabled()) {
+  if (g_gzip_setter.IsReading(cf) &&
+      g_gzip_setter.mode() != NgxGZipSetupMode::kOff) {
     g_gzip_setter.RollBackAndDisable(cf);
   }
   char* ret = ngx_http_types_slot(cf, cmd, conf);
@@ -59,7 +72,8 @@ char* ngx_gzip_redirect_http_types_slot(ngx_conf_t* cf, ngx_command_t* cmd,
 
 char* ngx_gzip_redirect_conf_set_enum_slot(ngx_conf_t* cf, ngx_command_t* cmd,
                                            void* conf) {
-  if (g_gzip_setter.enabled()) {
+  if (g_gzip_setter.IsReading(cf) &&
+      g_gzip_setter.mode() != NgxGZipSetupMode::kOff) {
     g_gzip_setter.RollBackAndDisable(cf);
   }
   char* ret = ngx_conf_set_enum_slot(cf, cmd, conf);
@@ -67,13 +81,20 @@ char* ngx_gzip_redirect_conf_set_enum_slot(ngx_conf_t* cf, ngx_command_t* cmd,
 }
 char* ngx_gzip_redirect_conf_set_bitmask_slot(ngx_conf_t* cf,
                                               ngx_command_t* cmd, void* conf) {
-  if (g_gzip_setter.enabled()) {
+  if (g_gzip_setter.IsReading(cf) &&
+      g_gzip_setter.mode() != NgxGZipSetupMode::kOff) {
     g_gzip_setter.RollBackAndDisable(cf);
   }
   char* ret = ngx_conf_set_bitmask_slot(cf, cmd, conf);
   return ret;
 }
 }
+
+#if (NGX_HTTP_GZIP)
+static void ngx_gzip_end_cycle(void* data) {
+  g_gzip_setter.EndCycle(static_cast<const ngx_cycle_t*>(data));
+}
+#endif
 
 NgxGZipSetter::NgxGZipSetter() {}
 NgxGZipSetter::~NgxGZipSetter() {}
@@ -104,6 +125,18 @@ bool IsNgxBitmaskCommand(ngx_command_t* command) {
 // If commands are not found the method will inform the user by logging.
 void NgxGZipSetter::Init(ngx_conf_t* cf) {
 #if (NGX_HTTP_GZIP)
+  ngx_pool_cleanup_t* cleanup = ngx_pool_cleanup_add(cf->cycle->pool, 0);
+  if (cleanup == nullptr) {
+    // Without it the setters could outlive the module: no gzip setup.
+    cycle_ = nullptr;
+    rollback_log_.BeginCycle(false);
+    return;
+  }
+  cleanup->handler = ngx_gzip_end_cycle;
+  cleanup->data = cf->cycle;
+  cycle_ = cf->cycle;
+  ++live_cycles_;
+
   bool gzip_signature_mismatch = false;
   bool other_signature_mismatch = false;
   for (int m = 0; cf->cycle->modules[m] != nullptr; m++) {
@@ -120,9 +153,8 @@ void NgxGZipSetter::Init(ngx_conf_t* cf) {
         if (gzip_command_.command_ == nullptr &&
             STR_EQ_LITERAL(current_command->name, "gzip")) {
           if (IsNgxFlagCommand(current_command)) {
-            current_command->set = ngx_gzip_redirect_conf_set_flag_slot;
-            gzip_command_.command_ = current_command;
-            gzip_command_.module_ = cf->cycle->modules[m];
+            gzip_command_.Redirect(current_command, cf->cycle->modules[m],
+                                   ngx_gzip_redirect_gzip_slot);
           } else {
             ngx_conf_log_error(
                 NGX_LOG_WARN, cf, 0,
@@ -134,9 +166,9 @@ void NgxGZipSetter::Init(ngx_conf_t* cf) {
         if (!gzip_http_version_command_.command_ &&
             STR_EQ_LITERAL(current_command->name, "gzip_http_version")) {
           if (IsNgxEnumCommand(current_command)) {
-            current_command->set = ngx_gzip_redirect_conf_set_enum_slot;
-            gzip_http_version_command_.command_ = current_command;
-            gzip_http_version_command_.module_ = cf->cycle->modules[m];
+            gzip_http_version_command_.Redirect(
+                current_command, cf->cycle->modules[m],
+                ngx_gzip_redirect_conf_set_enum_slot);
           } else {
             ngx_conf_log_error(
                 NGX_LOG_WARN, cf, 0,
@@ -148,9 +180,9 @@ void NgxGZipSetter::Init(ngx_conf_t* cf) {
         if (!gzip_proxied_command_.command_ &&
             STR_EQ_LITERAL(current_command->name, "gzip_proxied")) {
           if (IsNgxBitmaskCommand(current_command)) {
-            current_command->set = ngx_gzip_redirect_conf_set_bitmask_slot;
-            gzip_proxied_command_.command_ = current_command;
-            gzip_proxied_command_.module_ = cf->cycle->modules[m];
+            gzip_proxied_command_.Redirect(
+                current_command, cf->cycle->modules[m],
+                ngx_gzip_redirect_conf_set_bitmask_slot);
           } else {
             ngx_conf_log_error(
                 NGX_LOG_WARN, cf, 0,
@@ -162,9 +194,9 @@ void NgxGZipSetter::Init(ngx_conf_t* cf) {
         if (!gzip_http_types_command_.command_ &&
             STR_EQ_LITERAL(current_command->name, "gzip_types")) {
           if (IsNgxHttpTypesCommand(current_command)) {
-            current_command->set = ngx_gzip_redirect_http_types_slot;
-            gzip_http_types_command_.command_ = current_command;
-            gzip_http_types_command_.module_ = cf->cycle->modules[m];
+            gzip_http_types_command_.Redirect(
+                current_command, cf->cycle->modules[m],
+                ngx_gzip_redirect_http_types_slot);
           } else {
             ngx_conf_log_error(
                 NGX_LOG_WARN, cf, 0,
@@ -176,9 +208,8 @@ void NgxGZipSetter::Init(ngx_conf_t* cf) {
         if (!gzip_vary_command_.command_ &&
             STR_EQ_LITERAL(current_command->name, "gzip_vary")) {
           if (IsNgxFlagCommand(current_command)) {
-            current_command->set = ngx_gzip_redirect_conf_set_flag_slot;
-            gzip_vary_command_.command_ = current_command;
-            gzip_vary_command_.module_ = cf->cycle->modules[m];
+            gzip_vary_command_.Redirect(current_command, cf->cycle->modules[m],
+                                        ngx_gzip_redirect_conf_set_flag_slot);
           } else {
             ngx_conf_log_error(
                 NGX_LOG_WARN, cf, 0,
@@ -189,8 +220,8 @@ void NgxGZipSetter::Init(ngx_conf_t* cf) {
       }
     }
   }
-  // The commands are found once per process (their setters are redirected
-  // in place), but the slots written for locations belong to one
+  // The commands keep their redirected setters as long as a configuration
+  // with this module exists, but the slots written for locations belong to one
   // configuration cycle: start this cycle's record afresh, and re-arm the
   // automatic setup even if an explicit directive rolled it back in an
   // earlier cycle.
@@ -227,6 +258,35 @@ void NgxGZipSetter::Init(ngx_conf_t* cf) {
 #endif
 }
 
+void NgxGZipSetter::EndCycle(const ngx_cycle_t* cycle) {
+  if (cycle_ == cycle) {
+    cycle_ = nullptr;
+  }
+  if (--live_cycles_ == 0) {
+    gzip_command_.Restore();
+    gzip_http_types_command_.Restore();
+    gzip_proxied_command_.Restore();
+    gzip_vary_command_.Restore();
+    gzip_http_version_command_.Restore();
+  }
+}
+
+void ngx_command_ctx::Redirect(ngx_command_t* command, ngx_module_t* module,
+                               char* (*set)(ngx_conf_t*, ngx_command_t*,
+                                            void*)) {
+  original_set_ = command->set;
+  command->set = set;
+  command_ = command;
+  module_ = module;
+}
+
+void ngx_command_ctx::Restore() {
+  if (command_ == nullptr) return;
+  command_->set = original_set_;
+  command_ = nullptr;
+  module_ = nullptr;
+}
+
 void* ngx_command_ctx::GetConfPtr(ngx_conf_t* cf) {
   return GetModuleConfPtr(cf) + command_->offset;
 }
@@ -249,7 +309,7 @@ void NgxGZipSetter::SetNgxConfEnum(ngx_conf_t* cf, ngx_command_ctx* command_ctx,
   ngx_uint_t* enum_to_set =
       reinterpret_cast<ngx_uint_t*>(command_ctx->GetConfPtr(cf));
   *enum_to_set = value;
-  rollback_log_.RecordUint(enum_to_set);
+  rollback_log_.RecordUint(enum_to_set, NGX_CONF_UNSET_UINT);
 }
 
 void NgxGZipSetter::SetNgxConfBitmask(ngx_conf_t* cf,
@@ -258,7 +318,9 @@ void NgxGZipSetter::SetNgxConfBitmask(ngx_conf_t* cf,
   ngx_uint_t* enum_to_set =
       reinterpret_cast<ngx_uint_t*>(command_ctx->GetConfPtr(cf));
   *enum_to_set = value;
-  rollback_log_.RecordUint(enum_to_set);
+  // ngx_conf_set_bitmask_slot adds bits to what is there, and the merge takes
+  // the outer block's value only for 0.
+  rollback_log_.RecordUint(enum_to_set, 0);
 }
 
 // These are the content types we want to compress.
@@ -295,6 +357,14 @@ bool NgxGZipSetterCompressesType(const char* media_type) {
   return NgxGZipTypeListMatches(c_types, media_type);
 }
 
+bool NgxGZipSetter::GZipIsOn(ngx_http_request_t* r) const {
+  if (gzip_command_.command_ == nullptr) return false;
+  const char* conf = reinterpret_cast<const char*>(
+      ngx_http_get_module_loc_conf(r, (*(gzip_command_.module_))));
+  return conf != nullptr && *reinterpret_cast<const ngx_flag_t*>(
+                                conf + gzip_command_.command_->offset) == 1;
+}
+
 gzs_enable_result NgxGZipSetter::SetGZipForLocation(ngx_conf_t* cf,
                                                     bool value) {
   if (!enabled()) {
@@ -307,6 +377,13 @@ gzs_enable_result NgxGZipSetter::SetGZipForLocation(ngx_conf_t* cf,
 }
 
 void NgxGZipSetter::EnableGZipForLocation(ngx_conf_t* cf) {
+  if (mode() == NgxGZipSetupMode::kTypesOnly) {
+    if (gzip_http_types_command_.command_ &&
+        !rollback_log_.HasTypes(gzip_http_types_command_.GetConfPtr(cf))) {
+      AddGZipHTTPTypes(cf);
+    }
+    return;
+  }
   if (!enabled()) {
     return;
   }
@@ -396,17 +473,26 @@ void NgxGZipSetter::AddGZipHTTPTypes(ngx_conf_t* cf) {
   }
 }
 
+void NgxGZipSetter::KeepTypesOnly(ngx_conf_t* cf) {
+  ngx_conf_log_error(NGX_LOG_INFO, cf, 0,
+                     "pagespeed: explicit gzip directive, keeping only the "
+                     "compressed types");
+  rollback_log_.KeepTypesOnly(
+      [](ngx_flag_t* slot) { *slot = NGX_CONF_UNSET; },
+      [](ngx_uint_t* slot, ngx_uint_t unset) { *slot = unset; });
+}
+
 void NgxGZipSetter::RollBackAndDisable(ngx_conf_t* cf) {
   ngx_conf_log_error(NGX_LOG_INFO, cf, 0,
                      "pagespeed: rollback gzip, explicit configuration");
-  rollback_log_.RollBack([](ngx_flag_t* slot) { *slot = NGX_CONF_UNSET; },
-                         [](ngx_uint_t* slot) { *slot = NGX_CONF_UNSET_UINT; },
-                         [](void* slot) {
-                           ngx_array_t** type_array =
-                               reinterpret_cast<ngx_array_t**>(slot);
-                           ngx_array_destroy(*type_array);
-                           *type_array = nullptr;
-                         });
+  rollback_log_.RollBack(
+      [](ngx_flag_t* slot) { *slot = NGX_CONF_UNSET; },
+      [](ngx_uint_t* slot, ngx_uint_t unset) { *slot = unset; },
+      [](void* slot) {
+        ngx_array_t** type_array = reinterpret_cast<ngx_array_t**>(slot);
+        ngx_array_destroy(*type_array);
+        *type_array = nullptr;
+      });
 }
 
 }  // namespace net_instaweb

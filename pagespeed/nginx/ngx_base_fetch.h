@@ -69,6 +69,7 @@ extern "C" {
 #include "pagespeed/kernel/base/mapped_shared_string.h"
 #include "pagespeed/kernel/base/shared_string.h"
 #include "pagespeed/kernel/base/string.h"
+#include "pagespeed/kernel/base/timer.h"
 #include "pagespeed/kernel/http/headers.h"
 
 namespace net_instaweb {
@@ -95,10 +96,10 @@ class NgxBaseFetch : public AsyncFetch {
   static bool Initialize(ngx_cycle_t* cycle);
 
   // Attempts to finish up request processing queued up in the named pipe and
-  // PSOL for a fixed amount of time. If time is up, a fast and rough shutdown
+  // PSOL for at most timeout_ms. If time is up, a fast and rough shutdown
   // is attempted.
   // Statically terminates and NULLS event_connection.
-  static void Terminate();
+  static void Terminate(int64 timeout_ms = 30 * Timer::kSecondMs);
 
   static void ReadCallback(const ps_event_data& data);
 

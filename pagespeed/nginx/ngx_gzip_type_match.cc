@@ -51,4 +51,17 @@ bool NgxGZipTypeListMatches(const char* const* types, const char* media_type) {
   return false;
 }
 
+bool NgxGZipTypeAddedToGZipOn(const char* media_type) {
+  static const char* const kTypes[] = {
+      "application/ecmascript",
+      "application/javascript",
+      "application/x-javascript",
+      "image/svg+xml",
+      "text/css",
+      "text/javascript",
+      nullptr,
+  };
+  return NgxGZipTypeListMatches(kTypes, media_type);
+}
+
 }  // namespace net_instaweb

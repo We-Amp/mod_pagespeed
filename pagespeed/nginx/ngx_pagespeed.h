@@ -196,6 +196,9 @@ struct ps_request_ctx_t {
   // filter, and handed to the recorder by the in-place header filter.
   // Owned; nullptr when not taken.
   ResponseHeaders* origin_caching_headers = nullptr;
+  // Every header of the origin, taken at the same point for a response that
+  // may be recorded for the optimizer worker.
+  ResponseHeaders* origin_headers = nullptr;
 
   // We need to remember the URL here as well since we may modify what NGX
   // gets by stripping our special query params and honoring X-Forwarded-Proto.

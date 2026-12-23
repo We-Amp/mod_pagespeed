@@ -65,6 +65,7 @@
 #include "ngx_daemon_serve_notify.h"
 #include "ngx_etag_match.h"
 #include "ngx_gzip_setter.h"
+#include "ngx_gzip_type_match.h"
 #include "ngx_list_filter.h"
 #include "ngx_list_iterator.h"
 #include "ngx_message_handler.h"
@@ -75,6 +76,7 @@
 #include "ngx_server_context.h"
 #include "ngx_static_asset_path.h"
 #include "ngx_webbotauth_handler.h"
+#include "ngx_worker_hold.h"
 #include "pagespeed/automatic/proxy_fetch.h"
 #include "pagespeed/kernel/base/google_message_handler.h"
 #include "pagespeed/kernel/base/null_message_handler.h"
@@ -97,6 +99,7 @@
 #include "pagespeed/kernel/webbotauth/webbotauth_counter_store.h"
 #include "pagespeed/system/admin_local_request.h"
 #include "pagespeed/system/admin_site.h"
+#include "pagespeed/system/daemon_file_purge_refresher.h"
 #include "pagespeed/system/daemon_html_engine.h"
 #include "pagespeed/system/daemon_html_latency.h"
 #include "pagespeed/system/daemon_html_path_rules.h"
@@ -111,6 +114,7 @@
 #include "pagespeed/system/key_directory_warmers.h"
 #include "pagespeed/system/loopback_route_fetcher.h"
 #include "pagespeed/system/module_entity_tags.h"
+#include "pagespeed/system/operator_policy.h"
 #include "pagespeed/system/optimization_thread_policy.h"
 #include "pagespeed/system/serve_host_names.h"
 #include "pagespeed/system/site_cache_fragment.h"
@@ -195,10 +199,72 @@ DaemonHtmlByteBudget* g_daemon_html_budget = nullptr;
 // record pool in a serving process that can use a volume.
 // ps_exit_child_process shuts it down first, before the event channel closes
 // and before the engines are destroyed; from then on a read that finished
-// resumes nothing (g_daemon_html_serve_reads_closed).
+// resumes nothing (g_event_loop_ended).
 QueuedWorkerPool* g_daemon_html_serve_pool = nullptr;
 NgxDaemonHtmlServeReader* g_daemon_html_serve_reader = nullptr;
-bool g_daemon_html_serve_reads_closed = false;
+
+// Set as the first thing in ps_exit_child_process, which nginx calls once the
+// worker process's event loop is over: from then on nothing can be sent to a
+// client.  Not ngx_exiting, which nginx sets when a graceful stop (a reload)
+// begins: the loop then goes on until the open requests are answered, and so
+// does the module.
+bool g_event_loop_ended = false;
+
+// The requests that wait for the module, and the timer that keeps a stopping
+// worker process for them (see NgxWorkerHold).
+// Every nginx version lets a stopping worker process go only when no ordinary
+// (not cancelable) timer is left, so this one needs no version guard.
+NgxWorkerHold g_worker_hold;
+ngx_event_t g_worker_hold_timer;
+const ngx_msec_t kWorkerHoldTickMs = 1000;
+
+// worker_shutdown_timeout in milliseconds, 0 when it is not set.
+int64_t ps_worker_shutdown_timeout() {
+#if defined(nginx_version) && nginx_version >= 1011011
+  const ngx_core_conf_t* ccf = reinterpret_cast<const ngx_core_conf_t*>(
+      ngx_get_conf(ngx_cycle->conf_ctx, ngx_core_module));
+  if (ccf != nullptr) {
+    return static_cast<int64_t>(ccf->shutdown_timeout);
+  }
+#endif
+  return 0;
+}
+
+void ps_worker_hold_tick(ngx_event_t* ev) {
+  switch (g_worker_hold.OnTimer(ngx_exiting != 0,
+                                static_cast<int64_t>(ngx_current_msec),
+                                ps_worker_shutdown_timeout())) {
+    case NgxWorkerHold::Tick::kIdle:
+      break;
+    case NgxWorkerHold::Tick::kContinue:
+      ngx_add_timer(ev, kWorkerHoldTickMs);
+      break;
+    case NgxWorkerHold::Tick::kGiveUp:
+      ngx_log_error(NGX_LOG_NOTICE, ngx_cycle->log, 0,
+                    "pagespeed: this worker process is stopping and no longer "
+                    "waits for %d requests in the module",
+                    g_worker_hold.waiting());
+      break;
+  }
+}
+
+void ps_worker_hold_acquire() {
+  if (g_worker_hold.Acquire() && !g_event_loop_ended) {
+    // nginx's debug log reads a connection's descriptor from a timer's data.
+    static ngx_connection_t no_connection;
+    no_connection.fd = static_cast<ngx_socket_t>(-1);
+    g_worker_hold_timer.handler = ps_worker_hold_tick;
+    g_worker_hold_timer.data = &no_connection;
+    g_worker_hold_timer.log = ngx_cycle->log;
+    ngx_add_timer(&g_worker_hold_timer, kWorkerHoldTickMs);
+  }
+}
+
+void ps_worker_hold_release() {
+  if (g_worker_hold.Release() && g_worker_hold_timer.timer_set) {
+    ngx_del_timer(&g_worker_hold_timer);
+  }
+}
 
 StringPiece str_to_string_piece(ngx_str_t s) {
   return StringPiece(reinterpret_cast<char*>(s.data), s.len);
@@ -723,7 +789,7 @@ ngx_int_t ps_base_fetch_handler(ngx_http_request_t* r) {
   ngx_log_debug1(NGX_LOG_DEBUG_HTTP, r->connection->log, 0,
                  "ps fetch handler: %V", &r->uri);
 
-  if (ngx_terminate || ngx_exiting) {
+  if (ngx_terminate || g_event_loop_ended) {
     ps_set_buffered(r, false);
     ps_release_base_fetch(ctx);
     return NGX_ERROR;
@@ -812,10 +878,12 @@ ngx_int_t ps_base_fetch_handler(ngx_http_request_t* r) {
     // module's own position, so nginx's not-modified filter (which runs
     // ahead of it) never sees them.  Answer If-None-Match for the module's
     // own resources here, with the weak comparison a GET calls for; the 304
-    // conversion mirrors nginx's own not-modified filter.  (The in-place
-    // path needs nothing: the optimization library answers its
-    // conditionals.)
-    if (ctx->base_fetch->base_fetch_type() == kPageSpeedResource &&
+    // conversion mirrors nginx's own not-modified filter.  The in-place path
+    // needs it too: the optimization library answers only the tags it
+    // minted for optimized copies, and a file stored as the origin sent it
+    // (one that was already minified) keeps the origin's own tag.
+    if ((ctx->base_fetch->base_fetch_type() == kPageSpeedResource ||
+         ctx->base_fetch->base_fetch_type() == kIproLookup) &&
         r->headers_out.status == NGX_HTTP_OK &&
         r->headers_in.if_none_match != nullptr &&
         r->headers_out.etag != nullptr &&
@@ -928,6 +996,8 @@ ngx_int_t ps_set_cache_control(ngx_http_request_t* r, char* cache_control) {
 
     cc = r->headers_out.cache_control;
     cc->next = nullptr;
+    // Another module may have cleared this entry and left it linked.
+    cc->hash = 1;
   }
   cc->value.len = strlen(cache_control);
   cc->value.data = reinterpret_cast<u_char*>(cache_control);
@@ -1053,6 +1123,78 @@ ngx_int_t ps_restore_daemon_fallback_cache_control(ngx_http_request_t* r) {
       r->headers_out.expires = nullptr;
     }
     return NGX_OK;
+  }
+  return NGX_OK;
+}
+
+// The name of the never-sent entry that marks an answer from the optimizer
+// worker's cache for the module's header filter.
+constexpr char kPsWorkerCopyKey[] = "X-PageSpeed-Worker-Copy";
+
+ngx_int_t ps_mark_worker_copy(ngx_http_request_t* r) {
+  ngx_table_elt_t* h =
+      static_cast<ngx_table_elt_t*>(ngx_list_push(&r->headers_out.headers));
+  if (h == nullptr) {
+    return NGX_ERROR;
+  }
+  h->hash = 0;
+  h->key.data = reinterpret_cast<u_char*>(const_cast<char*>(kPsWorkerCopyKey));
+  h->key.len = sizeof(kPsWorkerCopyKey) - 1;
+  h->lowcase_key = nullptr;
+  ngx_str_null(&h->value);
+#if defined(nginx_version) && nginx_version >= 1023000
+  h->next = nullptr;
+#endif
+  return NGX_OK;
+}
+
+// `add_header` puts its `Cache-Control` and `Vary` lines next to the ones an
+// answer from the optimizer worker's cache already has.  States each once:
+// several `Cache-Control` lines become one, and a `Vary` line that only repeats
+// names is dropped.  Runs after nginx's headers filter, and after
+// ps_restore_daemon_fallback_cache_control.
+ngx_int_t ps_state_added_headers_once(ngx_http_request_t* r) {
+  ngx_table_elt_t* header;
+  ngx_table_elt_t* mark = nullptr;
+  StringPieceVector cache_control;
+  int vary_lines = 0;
+  NgxListIterator it(&(r->headers_out.headers.part));
+  while ((header = it.Next()) != nullptr) {
+    if (header->hash == 0) {
+      if (header->key.len == sizeof(kPsWorkerCopyKey) - 1 &&
+          header->key.data ==
+              reinterpret_cast<const u_char*>(kPsWorkerCopyKey)) {
+        mark = header;
+      }
+    } else if (STR_CASE_EQ_LITERAL(header->key, "Cache-Control")) {
+      cache_control.push_back(str_to_string_piece(header->value));
+    } else if (STR_CASE_EQ_LITERAL(header->key, "Vary")) {
+      ++vary_lines;
+    }
+  }
+  if (mark == nullptr) {
+    return NGX_OK;
+  }
+  mark->key.len = 0;  // One shot.
+  if (vary_lines > 1) {
+    StringSet listed;
+    NgxListIterator vary(&(r->headers_out.headers.part));
+    while ((header = vary.Next()) != nullptr) {
+      if (header->hash != 0 && STR_CASE_EQ_LITERAL(header->key, "Vary") &&
+          PsVaryLineRepeats(str_to_string_piece(header->value), &listed)) {
+        header->hash = 0;
+      }
+    }
+  }
+  if (cache_control.size() > 1) {
+    const GoogleString line = PsOneCacheControlLine(cache_control);
+    if (!line.empty()) {
+      char* value = string_piece_to_pool_string(r->pool, line);
+      if (value == nullptr) {
+        return NGX_OK;  // Left as configured.
+      }
+      return ps_set_cache_control(r, value);
+    }
   }
   return NGX_OK;
 }
@@ -1342,11 +1484,13 @@ ngx_int_t copy_response_headers_to_ngx(
     // Populate the shortcuts to commonly used headers.
     if (STR_EQ_LITERAL(name, "Date")) {
       headers_out->date = header;
-    } else if (STR_EQ_LITERAL(name, "Etag")) {
+    } else if (StringCaseEqual(name_gs, "ETag")) {
+      // In any spelling: a recorded file carries the origin's "ETag", the
+      // optimization library's own is "Etag".
       // Set the shortcut so nginx can handle conditional requests (304).
       // For .pagespeed. resources, gzip is disabled in the location block
-      // so it won't strip the ETag.  For IPRO responses, gzip may strip
-      // weak ETags, but IPRO ETag tests aren't run on nginx currently.
+      // so it won't change the ETag.  For a file served in place, nginx's
+      // gzip filter makes a strong tag weak; the 304 compares weakly.
       headers_out->etag = header;
     } else if (STR_EQ_LITERAL(name, "Expires")) {
       headers_out->expires = header;
@@ -1392,6 +1536,9 @@ struct ps_main_conf_t {
   MessageHandler* handler;
   // Set once this cycle's factory has been deleted.
   bool factory_deleted;
+  // How much of the automatic gzip setup this configuration uses, copied
+  // when it was read completely (the setter itself is shared by all cycles).
+  net_instaweb::NgxGZipSetupMode gzip_mode;
 };
 
 struct ps_srv_conf_t {
@@ -1418,9 +1565,14 @@ struct ps_srv_conf_t {
   ConfiguredHostNames* host_names;
 };
 
+// The `pagespeed gzip` directive of a block; kUnset takes the enclosing
+// block's.
+enum class PsGZipDirective : std::uint8_t { kUnset, kOn, kOff };
+
 struct ps_loc_conf_t {
   NgxRewriteOptions* options;
   MessageHandler* handler;
+  PsGZipDirective gzip;
 };
 
 namespace RequestRouting {
@@ -1601,9 +1753,15 @@ char* ps_configure(ngx_conf_t* cf, NgxRewriteOptions** options,
     }
   }
   if (n_args == 2 && StringCaseEqual(args[0], "gzip")) {
+    // Also recorded, for a configuration with a gzip directive of its own,
+    // where the setter leaves the gzip switch alone.
+    ps_loc_conf_t* cfg_l = static_cast<ps_loc_conf_t*>(
+        ngx_http_conf_get_module_loc_conf(cf, ngx_pagespeed));
     if (StringCaseEqual(args[1], "on")) {
+      cfg_l->gzip = PsGZipDirective::kOn;
       g_gzip_setter.SetGZipForLocation(cf, true);
     } else if (StringCaseEqual(args[1], "off")) {
+      cfg_l->gzip = PsGZipDirective::kOff;
       g_gzip_setter.SetGZipForLocation(cf, false);
     } else {
       char* error_message = string_piece_to_pool_string(
@@ -1676,7 +1834,7 @@ char* ps_loc_configure(ngx_conf_t* cf, ngx_command_t* cmd, void* conf) {
   ps_loc_conf_t* cfg_l = static_cast<ps_loc_conf_t*>(
       ngx_http_conf_get_module_loc_conf(cf, ngx_pagespeed));
   return ps_configure(cf, &cfg_l->options, cfg_l->handler,
-                      net_instaweb::RewriteOptions::kDirectoryScope);
+                      net_instaweb::RewriteOptions::kConfigFileScope);
 }
 
 void ps_cleanup_loc_conf(void* data) {
@@ -2031,6 +2189,9 @@ char* ps_merge_srv_conf(ngx_conf_t* cf, void* parent, void* child) {
   // let it do that, then merge in options we got from the config file.
   // Once we do that we're done with cfg_s->options.
   cfg_s->server_context->global_options()->Merge(*cfg_s->options);
+  cfg_s->server_context->set_server_wide_block_purges(
+      parent_cfg_s->options != nullptr ? parent_cfg_s->options->block_purges()
+                                       : PurgeFacts::Setting());
   NgxRewriteOptions* ngx_options =
       dynamic_cast<NgxRewriteOptions*>(cfg_s->server_context->global_options());
   cfg_s->options->CopyScriptLinesTo(ngx_options);
@@ -2058,6 +2219,20 @@ char* ps_merge_srv_conf(ngx_conf_t* cf, void* parent, void* child) {
         &cscf->server_name);
   }
 
+  SystemServerContext::ConfiguredSite site;
+  site.names = *cfg_s->host_names;
+  for (const GoogleString& address :
+       NgxCollectSiteIdentity(cf, cscf).listen_addresses) {
+    // "address:port"; a Unix socket has no port.
+    int port = 0;
+    const size_t colon = address.rfind(':');
+    if (colon != GoogleString::npos &&
+        StringToInt(address.substr(colon + 1), &port) && port > 0) {
+      site.ports.push_back(port);
+    }
+  }
+  cfg_s->server_context->AddConfiguredSite(site);
+
   if (!cfg_s->server_context->global_options()->unplugged()) {
     // Validate FileCachePath
     GoogleMessageHandler handler;
@@ -2083,6 +2258,10 @@ char* ps_merge_srv_conf(ngx_conf_t* cf, void* parent, void* child) {
 char* ps_merge_loc_conf(ngx_conf_t* cf, void* parent, void* child) {
   ps_loc_conf_t* cfg_l = static_cast<ps_loc_conf_t*>(child);
   ps_loc_conf_t* parent_cfg_l = static_cast<ps_loc_conf_t*>(parent);
+
+  if (cfg_l->gzip == PsGZipDirective::kUnset) {
+    cfg_l->gzip = parent_cfg_l->gzip;
+  }
 
   if (cfg_l->options == nullptr) {
     // No pagespeed directives in this block.  nginx calls us with the
@@ -2521,7 +2700,7 @@ void ps_remove_stripped_option_headers(ngx_http_request_t* r,
       continue;
     }
     const StringPiece name = str_to_string_piece(header->key);
-    if (!RewriteQuery::MightBeCustomOption(name)) {
+    if (!RewriteQuery::HeaderMightBeCustomOption(name)) {
       continue;
     }
     const StringPiece value = str_to_string_piece(header->value);
@@ -2838,6 +3017,7 @@ void ps_release_base_fetch(ps_request_ctx_t* ctx) {
   if (ctx->base_fetch != nullptr) {
     ctx->base_fetch->Detach();
     ctx->base_fetch = nullptr;
+    ps_worker_hold_release();
   }
 }
 
@@ -2873,6 +3053,7 @@ void ps_create_base_fetch(StringPiece url, ps_request_ctx_t* ctx,
       new NgxBaseFetch(url, r, cfg_s->server_context, request_context,
                        ctx->preserve_caching_headers, type, options);
   ctx->base_fetch->SetRequestHeadersTakingOwnership(request_headers);
+  ps_worker_hold_acquire();
 }
 
 // The client's conditionals as they arrived (defined with the strip
@@ -3438,15 +3619,18 @@ void ps_daemon_html_request_facts(ngx_http_request_t* r,
   facts->scheme = DaemonHtmlKeyedScheme(
       facts->scheme, facts->request_headers,
       server_context->global_options()->respect_x_forwarded_proto());
-  // AgentOptimize for the location this pass runs in (its options were
+  // AgentOptimize and IgnoreClientDirectives for the location this pass runs in (its options were
   // rebased on the server's when the configuration was read), read here so
   // the serve point and the store always read the same value.  A visitor's
   // request cannot set it: it is not a query-scope option.
   const ps_loc_conf_t* cfg_l = ps_get_loc_config(r);
-  facts->agent_optimize =
+  const RewriteOptions* location_options =
       cfg_l != nullptr && cfg_l->options != nullptr
-          ? cfg_l->options->agent_optimize()
-          : server_context->global_options()->agent_optimize();
+          ? cfg_l->options
+          : server_context->global_options();
+  facts->agent_optimize = location_options->agent_optimize();
+  facts->ignored_client_directives =
+      location_options->ignored_client_directives();
   const SystemRewriteOptions* options =
       SystemRewriteOptions::DynamicCast(server_context->global_options());
   if (options != nullptr &&
@@ -4131,6 +4315,7 @@ void ps_daemon_html_serve_wake(void* sender) {
   ngx_http_request_t* r = wait->r;
   ngx_connection_t* c = r->connection;
   r->main->blocked--;
+  ps_worker_hold_release();
   const bool orphaned = wait->orphaned;
   if (orphaned) {
     delete wait;
@@ -4138,7 +4323,7 @@ void ps_daemon_html_serve_wake(void* sender) {
     // The context that owns the wait frees it, now or at its cleanup.
     wait->state->serve = PsDaemonHtmlRequest::Serve::kReady;
   }
-  if (g_daemon_html_serve_reads_closed) {
+  if (g_event_loop_ended) {
     // The worker exits: its event loop is over, nothing resumes.
     return;
   }
@@ -4293,6 +4478,7 @@ ngx_int_t ps_daemon_html_serve(ngx_http_request_t* r, ps_srv_conf_t* cfg_s,
   state->serve = PsDaemonHtmlRequest::Serve::kWaiting;
   r->main->count++;
   r->main->blocked++;
+  ps_worker_hold_acquire();
   // A client that goes away meanwhile ends the request (nginx's terminate,
   // deferred by the blocked count until the read is done).
   r->read_event_handler = ngx_http_test_reading;
@@ -4351,6 +4537,8 @@ void ps_release_request_context(void* data) {
 
   delete ctx->origin_caching_headers;
   ctx->origin_caching_headers = nullptr;
+  delete ctx->origin_headers;
+  ctx->origin_headers = nullptr;
 
   ps_release_base_fetch(ctx);
   delete ctx;
@@ -4453,8 +4641,8 @@ std::optional<RequestRouting::Response> ps_route_admin_url(
 
 bool ps_is_cache_purge_request(ngx_http_request_t* r,
                                const NgxRewriteOptions* options) {
-  return options->enable_cache_purge() && !options->purge_method().empty() &&
-         options->purge_method() == str_to_string_piece(r->method_name);
+  return IsPurgeRequest(str_to_string_piece(r->method_name),
+                        options->enable_cache_purge(), options->purge_method());
 }
 
 bool ps_is_beacon_request(ngx_http_request_t* r, const GoogleUrl& url,
@@ -4589,7 +4777,7 @@ RequestRouting::Response ps_route_request(ngx_http_request_t* r) {
     return RequestRouting::kPagespeedDisabled;
   }
 
-  if (ngx_terminate || ngx_exiting) {
+  if (ngx_terminate || g_event_loop_ended) {
     return RequestRouting::kError;
   }
   if (r->err_status != 0) {
@@ -4701,6 +4889,7 @@ struct PsDaemonServeRequestStrings {
   GoogleString cache_control;
   GoogleString pragma;
   GoogleString origin;
+  GoogleString sec_fetch_site;
 };
 
 // Fills the daemon serve request the way the record arm fills its own: the
@@ -4759,8 +4948,8 @@ void BuildDaemonServeRequest(const RequestHeaders& request_headers,
 
   // The reload directives, handed over raw: whether they mean a forced
   // reload, and whether that bypasses the cache at all, is the arm's call
-  // (ServeRequestForcesRevalidation and the server's
-  // DaemonServeHonorRequestFreshness), so the three ports cannot drift.
+  // (DecideClientDirectives and the location's IgnoreClientDirectives), so
+  // the three ports cannot drift.
   strings->cache_control =
       request_headers.LookupJoined(HttpAttributes::kCacheControl);
   strings->pragma = request_headers.LookupJoined(HttpAttributes::kPragma);
@@ -4768,9 +4957,16 @@ void BuildDaemonServeRequest(const RequestHeaders& request_headers,
   out->pragma = strings->pragma;
 
   // A request carrying Origin is a CORS request, which the arm leaves to the
-  // plain path (daemon_serve_reason::kCorsRequest).
+  // plain path (daemon_serve_reason::kCorsRequest) unless it is one to the
+  // page's own origin (RequestIsSameOrigin).  With headers dropped, a second
+  // line of either one may be missing, so the browser's word is not used.
   strings->origin = request_headers.LookupJoined(HttpAttributes::kOrigin);
   out->origin = strings->origin;
+  if (!request_headers.HeadersOverflowed()) {
+    strings->sec_fetch_site =
+        request_headers.LookupJoined(HttpAttributes::kSecFetchSite);
+  }
+  out->sec_fetch_site = strings->sec_fetch_site;
 }
 
 // The names this request's server{} block is configured with, as copied
@@ -4798,7 +4994,8 @@ ConfiguredHostNames NgxConfiguredHostNames(ngx_http_request_t* r) {
 ngx_int_t PsServeFromDaemonSubstrate(ngx_http_request_t* r,
                                      ps_srv_conf_t* cfg_s,
                                      const RequestHeaders& request_headers,
-                                     const GoogleUrl& full_url) {
+                                     const GoogleUrl& full_url,
+                                     const RewriteOptions& options) {
   // GET and HEAD only: a POST is never answered from the volume.  The
   // handler's own gates have already excluded subrequests; retested here so
   // the function is honest on its own.
@@ -4829,15 +5026,15 @@ ngx_int_t PsServeFromDaemonSubstrate(ngx_http_request_t* r,
   const NgxRewriteOptions* config = server_context->config();
   reader->set_serve_stored_encodings(config != nullptr &&
                                      config->daemon_serve_stored_encodings());
-  // And its switch for letting a client's reload headers bypass that copy
-  // (pagespeed DaemonServeHonorRequestFreshness), per server block, off by
-  // default.
-  reader->set_honor_request_freshness(
-      config != nullptr && config->daemon_serve_honor_request_freshness());
+  // The client directives that change nothing (pagespeed
+  // IgnoreClientDirectives), as the request's location has them.
+  reader->set_ignored_client_directives(options.ignored_client_directives());
   // InPlaceCorsGuard: a CORS request is not answered from the volume.
   reader->set_cors_guard(config == nullptr || config->in_place_cors_guard());
   // An entry an admin purge covers is not served.
   reader->set_purge_fence(server_context->file_purge_fence());
+  // A file that a page names with an integrity hash is not changed.
+  reader->set_original_only(server_context->MustServeOriginal(full_url));
   // Lets the arm notice, while it serves a stored original, that the URL's
   // optimized copy has gone missing.  This worker process's own limiter:
   // one look per URL per window.  The look is one more read of the mapped
@@ -4857,6 +5054,9 @@ ngx_int_t PsServeFromDaemonSubstrate(ngx_http_request_t* r,
   // One serve class per consultation, including the fall-through below.
   if (serve_stats != nullptr) {
     serve_stats->Record(decision.serve_class);
+  }
+  if (decision.client_reload_ignored) {
+    server_context->rewrite_stats()->client_directives_ignored()->Add(1);
   }
   if (decision.verdict == DaemonServeVerdict::kFallThrough) {
     server_context->rewrite_stats()->ipro_daemon_fallthrough()->Add(1);
@@ -4993,6 +5193,9 @@ ngx_int_t PsServeFromDaemonSubstrate(ngx_http_request_t* r,
 
   if (copy_response_headers_to_ngx(r, response_headers, kDontPreserveHeaders) !=
       NGX_OK) {
+    return NGX_ERROR;
+  }
+  if (ps_mark_worker_copy(r) != NGX_OK) {
     return NGX_ERROR;
   }
   // Only this response.  Every other daemon serve leaves `Cache-Control` to
@@ -5148,7 +5351,7 @@ ngx_int_t ps_resource_handler(ngx_http_request_t* r, bool html_rewrite,
     ctx->daemon_record_pending = false;
   }
 
-  if (ngx_terminate || ngx_exiting) {
+  if (ngx_terminate || g_event_loop_ended) {
     cfg_s->server_context->message_handler()->Message(
         kInfo, "ps_resource_handler declining: nginx worker is shutting down");
 
@@ -5376,9 +5579,9 @@ ngx_int_t ps_resource_handler(ngx_http_request_t* r, bool html_rewrite,
           VouchedServeHost(url.Host(), NgxConfiguredHostNames(r)),
           ps_admin_request_is_local(r));
     } else if (response_category == RequestRouting::kCachePurge) {
-      AdminSite* admin_site = cfg_s->server_context->admin_site();
-      admin_site->PurgeHandler(url_string, cfg_s->server_context->cache_path(),
-                               ctx->base_fetch);
+      // `options` hold this location's BlockPurges.
+      cfg_s->server_context->PurgeMethodRequest(url_string, options,
+                                                ctx->base_fetch);
     } else {
       CHECK(false);
     }
@@ -5419,6 +5622,12 @@ ngx_int_t ps_resource_handler(ngx_http_request_t* r, bool html_rewrite,
 
       return ps_async_wait_response(r);
     }
+  }
+
+  // A worker process that is stopping starts no rewrite of a page and no
+  // in-place lookup: nginx has the original to send.
+  if (html_rewrite && ngx_exiting) {
+    return NGX_DECLINED;
   }
 
   if (html_rewrite && options->IsAllowed(url.Spec())) {
@@ -5484,8 +5693,8 @@ ngx_int_t ps_resource_handler(ngx_http_request_t* r, bool html_rewrite,
   // A response is recorded only when the URL's query is r->args
   // (InPlaceQueryAgrees) and the request either carries a Host header or
   // names no host at all; lookup is not affected.
-  if (options->in_place_rewriting_enabled() && options->enabled() &&
-      options->IsAllowed(url.Spec()) &&
+  if (!ngx_exiting && options->in_place_rewriting_enabled() &&
+      options->enabled() && options->IsAllowed(url.Spec()) &&
       (r->method & (NGX_HTTP_GET | NGX_HTTP_HEAD)) && !r->internal &&
       ps_in_place_url_agrees(r, url) && ps_in_place_host_header_agrees(r)) {
     ctx->in_place_uri = str_to_string_piece(r->uri).as_string();
@@ -5503,7 +5712,7 @@ ngx_int_t ps_resource_handler(ngx_http_request_t* r, bool html_rewrite,
       // the mark set here, and a served request never carries it.
       // Subrequests never reach here (declined above).
       const ngx_int_t serve_rc =
-          PsServeFromDaemonSubstrate(r, cfg_s, *request_headers, url);
+          PsServeFromDaemonSubstrate(r, cfg_s, *request_headers, url, *options);
       if (serve_rc != NGX_DECLINED) {
         return serve_rc;
       }
@@ -5769,6 +5978,176 @@ void ps_merge_compressor_vary(ngx_http_request_t* r, ps_request_ctx_t* ctx) {
 #endif
 }
 
+// COMPRESSION OF THE MODULE'S TYPES UNDER THE OPERATOR'S OWN `gzip on`
+// (NgxGZipSetupMode::kTypesOnly).  The configuration then holds the module's
+// type list next to nginx's defaults for gzip_vary, gzip_proxied and
+// gzip_http_version, which go on deciding for HTML.  For the listed types the
+// two functions below decide per response: the header filter, just before the
+// compressors, whether nginx's gzip filter may compress it, and the etag
+// filter, just after them, the Vary line.  Of the list only stylesheets,
+// scripts and SVG images are let through (NgxGZipTypeAddedToGZipOn): an
+// operator who turned gzip on for HTML did not ask for other types, such as
+// an application's JSON answers.
+
+#if (NGX_HTTP_GZIP)
+// In the etag filter module's context slot (see ps_request_line_pass_mark,
+// which nothing reads any more once the response header is on its way): the
+// response is one the module's type list opened to the gzip filter, or the
+// stored compressed copy of one.
+char ps_module_gzip_types_mark;
+
+static bool ps_has_header_token(ngx_http_request_t* r, StringPiece name,
+                                StringPiece token) {
+  ngx_table_elt_t* header;
+  NgxListIterator it(&(r->headers_out.headers.part));
+  while ((header = it.Next()) != nullptr) {
+    if (header->hash == 0 ||
+        !StringCaseEqual(str_to_string_piece(header->key), name)) {
+      continue;
+    }
+    StringPieceVector values;
+    SplitStringPieceToVector(str_to_string_piece(header->value), ",", &values,
+                             true);
+    for (StringPiece value : values) {
+      TrimWhitespace(&value);
+      if (StringCaseEqual(value, token)) return true;
+    }
+  }
+  return false;
+}
+
+// A Content-Encoding line in the header list alone (add_header on a file that
+// is stored compressed): nginx's gzip filter looks only at the field it sets
+// itself and would compress such a body a second time.  The module's own
+// setup must not cause that, whichever part of it applies.
+static bool ps_has_unseen_content_encoding(ngx_http_request_t* r) {
+  ngx_table_elt_t* header;
+  NgxListIterator it(&(r->headers_out.headers.part));
+  while ((header = it.Next()) != nullptr) {
+    if (header->hash != 0 && header != r->headers_out.content_encoding &&
+        STR_CASE_EQ_LITERAL(header->key, "Content-Encoding")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Whether the block that serves r has the module on, and no `pagespeed gzip
+// off`.  The configuration alone decides: a request's own PageSpeed parameters
+// change nothing here.
+static bool ps_block_adds_gzip_types(ngx_http_request_t* r) {
+  ps_srv_conf_t* cfg_s = ps_get_srv_config(r);
+  if (ps_disabled(cfg_s)) return false;
+  const ps_loc_conf_t* cfg_l = ps_get_loc_config(r);
+  if (cfg_l != nullptr && cfg_l->gzip == PsGZipDirective::kOff) return false;
+  const RewriteOptions* options = cfg_l != nullptr && cfg_l->options != nullptr
+                                      ? cfg_l->options
+                                      : cfg_s->server_context->global_options();
+  return options != nullptr && options->enabled() && !options->unplugged();
+}
+#endif  // NGX_HTTP_GZIP
+
+static ngx_http_output_header_filter_pt ps_next_module_gzip_types_filter;
+
+ngx_int_t ps_module_gzip_types_header_filter(ngx_http_request_t* r) {
+#if (NGX_HTTP_GZIP)
+  const ps_main_conf_t* cfg_m = static_cast<ps_main_conf_t*>(
+      ngx_http_get_module_main_conf(r, ngx_pagespeed));
+  if (r != r->main || !g_gzip_setter.GZipIsOn(r)) {
+    return ps_next_module_gzip_types_filter(r);
+  }
+  if (cfg_m->gzip_mode == net_instaweb::NgxGZipSetupMode::kAutomatic &&
+      ps_has_unseen_content_encoding(r)) {
+    r->gzip_tested = 1;
+    r->gzip_ok = 0;
+  }
+  if (cfg_m->gzip_mode != net_instaweb::NgxGZipSetupMode::kTypesOnly) {
+    return ps_next_module_gzip_types_filter(r);
+  }
+  // A response that is compressed already passes as it is.  gzip_vary is set
+  // here on gzip_static's stored copy: the uncompressed copy of that file
+  // gets a Vary line below, so this one does too.
+  const bool coded = r->headers_out.content_encoding != nullptr &&
+                     r->headers_out.content_encoding->value.len != 0;
+  if (coded && !r->gzip_vary) {
+    return ps_next_module_gzip_types_filter(r);
+  }
+  const GoogleString media_type(
+      str_to_string_piece(r->headers_out.content_type));
+  const ContentType* content_type = MimeTypeToContentType(media_type);
+  if ((content_type != nullptr && content_type->IsHtmlLike()) ||
+      !NgxGZipSetterCompressesType(media_type.c_str())) {
+    return ps_next_module_gzip_types_filter(r);
+  }
+  // No gzip_types is configured in this mode, so only the module's list,
+  // here or inherited from a block above, lets this type through.
+  if (!NgxGZipTypeAddedToGZipOn(media_type.c_str()) ||
+      !ps_block_adds_gzip_types(r) || ps_has_unseen_content_encoding(r) ||
+      ps_has_header_token(r, "Cache-Control", "no-transform")) {
+    if (!coded) {
+      r->gzip_tested = 1;
+      r->gzip_ok = 0;
+    }
+    return ps_next_module_gzip_types_filter(r);
+  }
+  if (!coded) {
+    // nginx's own test, answered as under the module's full setup
+    // (gzip_proxied any, gzip_http_version 1.0).
+    ngx_table_elt_t* const via = r->headers_in.via;
+    const ngx_uint_t http_version = r->http_version;
+    r->headers_in.via = nullptr;
+    if (r->http_version == NGX_HTTP_VERSION_10) {
+      r->http_version = NGX_HTTP_VERSION_11;
+    }
+    r->gzip_ok = 0;
+    ngx_http_gzip_ok(r);
+    r->headers_in.via = via;
+    r->http_version = http_version;
+  }
+  ngx_http_set_ctx(r, &ps_module_gzip_types_mark, ngx_pagespeed_etag_filter);
+#endif
+  return ps_next_module_gzip_types_filter(r);
+}
+
+void ps_module_gzip_types_filter_init() {
+  ps_next_module_gzip_types_filter = ngx_http_top_header_filter;
+  ngx_http_top_header_filter = ps_module_gzip_types_header_filter;
+}
+
+// Accept-Encoding is stated in Vary once.  It is added to a response the
+// module's type list opened to nginx's gzip filter, whichever copy is sent
+// (plain, gzip, gzip_static's or another compressor's).  nginx's own line is
+// withdrawn where the module turned gzip_vary on and the response (an origin's
+// own Vary, say) already lists the token.
+void ps_state_module_gzip_vary(ngx_http_request_t* r) {
+#if (NGX_HTTP_GZIP)
+  if (r != r->main || !r->gzip_vary) return;
+  const ps_main_conf_t* cfg_m = static_cast<ps_main_conf_t*>(
+      ngx_http_get_module_main_conf(r, ngx_pagespeed));
+  const bool automatic =
+      cfg_m->gzip_mode == net_instaweb::NgxGZipSetupMode::kAutomatic;
+  const bool opened = ngx_http_get_module_ctx(r, ngx_pagespeed_etag_filter) ==
+                      &ps_module_gzip_types_mark;
+  if (!automatic && !opened) return;
+  const bool listed = ps_has_header_token(r, "Vary", "Accept-Encoding") ||
+                      ps_has_header_token(r, "Vary", "*");
+  if (automatic) {
+    if (listed) r->gzip_vary = 0;
+    return;
+  }
+  if (listed) return;
+  ngx_table_elt_t* vary =
+      static_cast<ngx_table_elt_t*>(ngx_list_push(&r->headers_out.headers));
+  if (vary == nullptr) return;
+  vary->hash = 1;
+#if defined(nginx_version) && nginx_version >= 1023000
+  vary->next = nullptr;
+#endif
+  ngx_str_set(&vary->key, "Vary");
+  ngx_str_set(&vary->value, "Accept-Encoding");
+#endif
+}
+
 // The etag filter's work for a Markdown answer of the HTML cache (see
 // ps_etag_header_filter): the header set enforced a final time, a transport
 // conflict counted once, and no compressor's Vary stamp, as the answer
@@ -5847,6 +6226,7 @@ ngx_int_t ps_etag_header_filter(ngx_http_request_t* r) {
     return ngx_http_ef_next_header_filter(r);
   }
   ps_merge_compressor_vary(r, ctx);
+  ps_state_module_gzip_vary(r);
 #if (NGX_HTTP_GZIP)
   if (ctx && ctx->psol_vary_accept_only) {
     // One shot, and only while the module's Vary is really on this
@@ -6395,6 +6775,16 @@ ngx_int_t ps_origin_caching_header_filter(ngx_http_request_t* r) {
       copy_origin_caching_headers_from_ngx(r, origin);
       delete ctx->origin_caching_headers;
       ctx->origin_caching_headers = origin;
+      if (ctx->daemon_record_pending) {
+        // The upstream's lines, and with them what the response holds here:
+        // a header set before the upstream answered counts as the origin's.
+        ResponseHeaders* all = new ResponseHeaders(*origin);
+        if (r->upstream != nullptr) {
+          copy_headers_from_table(r->headers_out.headers, all);
+        }
+        delete ctx->origin_headers;
+        ctx->origin_headers = all;
+      }
     }
   }
   return ngx_http_next_origin_caching_header_filter(r);
@@ -6487,6 +6877,13 @@ ngx_int_t ps_in_place_check_header_filter(ngx_http_request_t* r) {
           props.has_authorization || r->headers_in.user.len > 0;
       record_request.request_properties = props;
       record_request.has_origin = request_headers.Has(HttpAttributes::kOrigin);
+      const ps_loc_conf_t* cfg_l = ps_get_loc_config(r);
+      const RewriteOptions* location_options =
+          cfg_l != nullptr && cfg_l->options != nullptr
+              ? cfg_l->options
+              : server_context->global_options();
+      record_request.ignore_origin_no_transform =
+          !location_options->disable_rewrite_on_no_transform();
 
       // LookupJoined, not Lookup1: the capability headers are routinely
       // multi-token ("image/avif,image/webp,*/*", "gzip, deflate, br"), and
@@ -6530,6 +6927,9 @@ ngx_int_t ps_in_place_check_header_filter(ngx_http_request_t* r) {
         ctx->daemon_recorder = true;
         ctx->record_body_bytes = 0;
         ps_give_origin_caching_headers(ctx, recorder);
+        recorder->SetOriginHeaders(
+            std::unique_ptr<ResponseHeaders>(ctx->origin_headers));
+        ctx->origin_headers = nullptr;
         ResponseHeaders response_headers;
         copy_response_headers_from_ngx(r, &response_headers);
         recorder->ConsiderResponseHeaders(IproRecorder::kPreliminaryHeaders,
@@ -7394,7 +7794,8 @@ ngx_int_t ps_html_rewrite_fix_headers_filter(ngx_http_request_t* r) {
   // first and this filter after.  Nothing below this module's filters sets
   // `Cache-Control`: below them are the compressors, the range header filter
   // and the header writer.
-  if (r == r->main && ps_restore_daemon_fallback_cache_control(r) != NGX_OK) {
+  if (r == r->main && (ps_restore_daemon_fallback_cache_control(r) != NGX_OK ||
+                       ps_state_added_headers_once(r) != NGX_OK)) {
     return NGX_ERROR;
   }
   // Every response passes here, after the html header filter's option scan
@@ -7831,8 +8232,10 @@ ngx_int_t ps_init(ngx_conf_t* cf) {
   // that if any server block has pagespeed 'on' then our header filter, body
   // filter, and content handler will run in every server block.  This is ok,
   // because they will notice that the server context is NULL and do nothing.
+  cfg_m->gzip_mode = g_gzip_setter.mode();
   if (cfg_m->driver_factory != nullptr) {
     // The filter init order is important.
+    ps_module_gzip_types_filter_init();
     ps_in_place_filter_init();
 
     ps_html_rewrite_fix_headers_filter_init();
@@ -7998,8 +8401,33 @@ ngx_int_t ps_give_pending_dirs_to_worker_user(ngx_cycle_t* cycle) {
   return NGX_OK;
 }
 
+// The life of this master process: when it started, and how many
+// configurations it loaded after the first. nginx keeps a dynamic module
+// loaded across a reload, so these last as long as the process. The start
+// stays 0, not known, if a reload added the module to a running nginx.
+int64 g_server_start_ms = 0;
+int64 g_server_reload_generation = 0;
+
+void ps_note_configuration_load(ngx_cycle_t* cycle) {
+  if (cycle->old_cycle == nullptr || cycle->old_cycle->conf_ctx == nullptr) {
+    g_server_start_ms = PosixTimer().NowMs();
+    g_server_reload_generation = 0;
+  } else {
+    ++g_server_reload_generation;
+  }
+}
+
 // called after configuration is complete, but before nginx starts forking
 ngx_int_t ps_init_module(ngx_cycle_t* cycle) {
+  // Threads started here, such as those of an opened cache, live on in the
+  // master process and inherit this mask.  At the first start nginx has not
+  // blocked its signals yet.  A thread that takes one of them later runs
+  // nginx's handler, but does not wake the main thread, which would then
+  // ignore a reload until the next signal.
+  DaemonFilePurgeRefresher::ScopedSignalBlock no_signals;
+
+  ps_note_configuration_load(cycle);
+
   ps_main_conf_t* cfg_m = static_cast<ps_main_conf_t*>(
       ngx_http_cycle_get_module_main_conf(cycle, ngx_pagespeed));
 
@@ -8078,6 +8506,8 @@ ngx_int_t ps_init_module(ngx_cycle_t* cycle) {
   GoogleString error_message;
   int error_index = -1;
   Statistics* global_statistics = nullptr;
+  cfg_m->driver_factory->set_server_lifetime(g_server_start_ms,
+                                             g_server_reload_generation);
   cfg_m->driver_factory->PostConfig(server_contexts, &error_message,
                                     &error_index, &global_statistics);
   if (error_index != -1) {
@@ -8318,6 +8748,13 @@ ngx_int_t ps_init_module(ngx_cycle_t* cycle) {
 KeyDirectoryWarmers* g_key_directory_warmers = nullptr;
 
 void ps_exit_child_process(ngx_cycle_t* cycle) {
+  g_event_loop_ended = true;
+  if (g_worker_hold.waiting() != 0) {
+    ngx_log_error(NGX_LOG_INFO, cycle->log, 0,
+                  "pagespeed: worker process leaves with %d requests waiting "
+                  "for the module",
+                  g_worker_hold.waiting());
+  }
   ps_main_conf_t* cfg_m = static_cast<ps_main_conf_t*>(
       ngx_http_cycle_get_module_main_conf(cycle, ngx_pagespeed));
   // Stop+join the warmer threads BEFORE the factory tears down the
@@ -8328,7 +8765,6 @@ void ps_exit_child_process(ngx_cycle_t* cycle) {
   // are cancelled, and a read handed back from here on resumes nothing (the
   // event loop is over).  Before the event channel closes and before the
   // engines the reads use are destroyed.
-  g_daemon_html_serve_reads_closed = true;
   if (g_daemon_html_serve_pool != nullptr) {
     g_daemon_html_serve_pool->ShutDown();
     delete g_daemon_html_serve_pool;
@@ -8336,7 +8772,13 @@ void ps_exit_child_process(ngx_cycle_t* cycle) {
   }
   delete g_daemon_html_serve_reader;
   g_daemon_html_serve_reader = nullptr;
-  NgxBaseFetch::Terminate();
+  // An operator who limits the stop with worker_shutdown_timeout does not
+  // wait half a minute more for a fetch that hangs.
+  if (ps_worker_shutdown_timeout() > 0) {
+    NgxBaseFetch::Terminate(NgxWorkerHold::kShutdownTimeoutSlackMs);
+  } else {
+    NgxBaseFetch::Terminate();
+  }
   // The classic record pool goes down after Terminate() and before the
   // factory's ShutDown(): the one active cache write finishes against live
   // caches, and queued completions are cancelled and store nothing.  Only
@@ -8523,6 +8965,9 @@ ngx_int_t ps_init_child_process(ngx_cycle_t* cycle) {
   // ChildInit() will initialise all ServerContexts, which we need to
   // create ProxyFetchFactories below
   cfg_m->driver_factory->LoggingInit(cycle->log, true);
+  // Not the cache manager or loader, which run this hook too.
+  cfg_m->driver_factory->set_is_serving_process(
+      ngx_process == NGX_PROCESS_WORKER || ngx_process == NGX_PROCESS_SINGLE);
   cfg_m->driver_factory->ChildInit();
 
   ngx_http_core_main_conf_t* cmcf = static_cast<ngx_http_core_main_conf_t*>(

@@ -104,6 +104,17 @@ PsDaemonServeEmit PsComposeDaemonServeHeaders(
 GoogleString PsFallbackCacheControl(StringPiece existing, bool has_expires,
                                     int64 expires_seconds, int64 now_seconds);
 
+// Several `Cache-Control` lines as one: every
+// directive once, in the order it first appears, and the smallest value stated
+// for `max-age` and for `s-maxage`.  Nothing is added, and `private`,
+// `no-store` and `no-cache` stay.  Empty, which means leave the lines as they
+// are, when a lifetime or a directive cannot be read.
+GoogleString PsOneCacheControlLine(const StringPieceVector& lines);
+
+// Whether every name on this `Vary` line is in `listed` already (lower case),
+// so that the line can go.  Adds its names to `listed`.
+bool PsVaryLineRepeats(StringPiece line, StringSet* listed);
+
 }  // namespace net_instaweb
 
 #endif  // PAGESPEED_NGINX_NGX_DAEMON_SERVE_EMIT_H_

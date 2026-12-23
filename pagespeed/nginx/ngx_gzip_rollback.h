@@ -20,7 +20,7 @@
 //
 // The bookkeeping half of NgxGZipSetter: which configuration slots the
 // module's automatic gzip setup wrote, so an explicit gzip directive can
-// roll them back, and whether the automatic setup is armed.
+// roll them back, and how much of the automatic setup still applies.
 //
 // The slots live in the configuration pool of one configuration cycle.
 // The setter itself is process-global and outlives cycles (every reload
@@ -41,25 +41,53 @@
 
 namespace net_instaweb {
 
+// How much of the automatic gzip setup a configuration cycle uses.
+enum class NgxGZipSetupMode {
+  // Nothing: the configuration carries an explicit gzip_types, gzip_vary,
+  // gzip_proxied or gzip_http_version, or nginx has no gzip module.
+  kOff,
+  // The type list alone: the configuration says where gzip is on or off,
+  // with the gzip directive, and nothing else about compression.
+  kTypesOnly,
+  // All of it: the configuration has no gzip directive.
+  kAutomatic,
+};
+
 class NgxGZipRollbackLog {
  public:
-  NgxGZipRollbackLog() : enabled_(false) {}
+  NgxGZipRollbackLog() : mode_(NgxGZipSetupMode::kOff) {}
 
   // Starts a configuration cycle: forgets every slot recorded in earlier
   // cycles and arms the automatic setup when `gzip_available`.
   void BeginCycle(bool gzip_available);
 
-  bool enabled() const { return enabled_; }
+  // Whether the whole automatic setup applies.
+  bool enabled() const { return mode_ == NgxGZipSetupMode::kAutomatic; }
+  NgxGZipSetupMode mode() const { return mode_; }
 
   void RecordFlag(intptr_t* slot) { flags_.push_back(slot); }
-  void RecordUint(uintptr_t* slot) { uints_.push_back(slot); }
+  // `unset` is what nginx has in the slot before a directive sets it:
+  // NGX_CONF_UNSET_UINT for an enum, 0 for a bitmask.  The reset callback gets
+  // it with the slot.
+  void RecordUint(uintptr_t* slot, uintptr_t unset) {
+    uints_.push_back({slot, unset});
+  }
   void RecordTypes(void* slot) { types_.push_back(slot); }
 
+  // Whether the type list was already added to this slot in this cycle.
+  bool HasTypes(const void* slot) const;
+
+  // For an explicit gzip directive: hands every recorded slot except the
+  // type lists to the matching callback and forgets it, and keeps to the
+  // type lists for the rest of the cycle.
+  void KeepTypesOnly(
+      const std::function<void(intptr_t*)>& reset_flag,
+      const std::function<void(uintptr_t*, uintptr_t)>& reset_uint);
+
   // Hands every slot recorded in this cycle to the matching callback,
-  // forgets them, and disarms the automatic setup for the rest of the
-  // cycle.
+  // forgets them, and turns the whole setup off for the rest of the cycle.
   void RollBack(const std::function<void(intptr_t*)>& reset_flag,
-                const std::function<void(uintptr_t*)>& reset_uint,
+                const std::function<void(uintptr_t*, uintptr_t)>& reset_uint,
                 const std::function<void(void*)>& reset_types);
 
   size_t recorded() const {
@@ -68,9 +96,13 @@ class NgxGZipRollbackLog {
 
  private:
   std::vector<intptr_t*> flags_;
-  std::vector<uintptr_t*> uints_;
+  struct Uint {
+    uintptr_t* slot;
+    uintptr_t unset;
+  };
+  std::vector<Uint> uints_;
   std::vector<void*> types_;
-  bool enabled_;
+  NgxGZipSetupMode mode_;
 };
 
 }  // namespace net_instaweb
