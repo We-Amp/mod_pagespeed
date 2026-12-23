@@ -10,12 +10,15 @@
 #include <unistd.h>
 #endif
 
+#include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iterator>
 #include <memory>
+#include <thread>
 #include <vector>
 
 #include "pagespeed/kernel/base/basictypes.h"
@@ -32,6 +35,8 @@ using Answer = IntegrityPinTable::Answer;
 using LogClaim = IntegrityPinTable::LogClaim;
 using PinResult = IntegrityPinTable::PinResult;
 
+constexpr int kLimit = IntegrityPinTable::kMaxPlacesPerDay;
+
 class IntegrityPinTableTest : public testing::Test {
  protected:
   static constexpr int64 kDay = Timer::kDayMs;
@@ -40,9 +45,9 @@ class IntegrityPinTableTest : public testing::Test {
   IntegrityPinTableTest() : handler_(new NullMutex) {}
 
   void SetUp() override {
-    directory_ = StrCat(
-        GTestTempDir(), "/pins-",
-        testing::UnitTest::GetInstance()->current_test_info()->name());
+    directory_ =
+        StrCat(GTestTempDir(), "/pins-",
+               testing::UnitTest::GetInstance()->current_test_info()->name());
     std::filesystem::remove_all(directory_);
     std::filesystem::create_directories(directory_);
     path_ = StrCat(directory_, "/", IntegrityPinTable::kFileName);
@@ -60,6 +65,20 @@ class IntegrityPinTableTest : public testing::Test {
       ++count;
     }
     return count;
+  }
+
+  GoogleString ReadFile() {
+    std::ifstream file(path_, std::ios::binary);
+    return GoogleString(std::istreambuf_iterator<char>(file), {});
+  }
+  void WriteFile(const GoogleString& contents) {
+    std::ofstream(path_, std::ios::binary) << contents;
+  }
+  // Where the file says whether an owner was ever marked: after the magic, the
+  // size, the seed and two times, and after the budgets.
+  static constexpr size_t WildcardsAny() { return 16 + 8 + 32 + 8 + 8; }
+  static constexpr size_t OverBudgetAny() {
+    return 4096 + 2 * sizeof(uint64) * IntegrityPinTable::kMaxServers;
   }
 
   // `count` names that share the bucket of the first one.
@@ -90,8 +109,8 @@ class IntegrityPinTableTest : public testing::Test {
                             StringPiece prefix) {
     PinResult result = PinResult::kNoRoom;
     for (int i = 0; count > 0; ++i) {
-      result = table->Pin(owner, StrCat(prefix, IntegerToString(i)), server,
-                          now_ms);
+      result =
+          table->Pin(owner, StrCat(prefix, IntegerToString(i)), server, now_ms);
       count -= result == PinResult::kNoRoom ? 0 : 1;
     }
     return result;
@@ -157,6 +176,119 @@ TEST_F(IntegrityPinTableTest, PinsAreFoundUnderTheirOwnerOnly) {
   EXPECT_EQ(1, table->GetUsage(kNow).pins);
 }
 
+// Each kind of first use is seen in every other view of the table, for good.
+TEST_F(IntegrityPinTableTest, ATableIsUnusedUntilItsFirstName) {
+  const std::vector<std::function<void(IntegrityPinTable*)>> uses = {
+      [](IntegrityPinTable* table) { table->Pin("a", "/x.js", "a", kNow); },
+      [](IntegrityPinTable* table) { table->Pin("host b", "/", "a", kNow); },
+      [](IntegrityPinTable* table) { table->PinEverything("a", kNow); },
+      [](IntegrityPinTable* table) { table->NoteRefusedImage("a", kNow); }};
+  for (size_t i = 0; i < uses.size(); ++i) {
+    std::filesystem::remove(path_);
+    auto table = Open();
+    auto other = Open();
+    // Questions are not a use.
+    EXPECT_EQ(Answer::kNotPinned, table->Lookup("a", "/x.js", kNow));
+    EXPECT_FALSE(table->IsOverBudget("a", true, kNow));
+    EXPECT_FALSE(table->IsEverythingPinned("a", kNow));
+    EXPECT_FALSE(table->WasForeignNameRefused(kNow));
+    EXPECT_TRUE(table->IsUnused()) << i;
+    EXPECT_TRUE(other->IsUnused()) << i;
+    uses[i](table.get());
+    EXPECT_FALSE(table->IsUnused()) << i;
+    EXPECT_FALSE(other->IsUnused()) << i;
+    table.reset();
+    other.reset();
+    EXPECT_FALSE(Open(kNow + 400 * kDay)->IsUnused()) << i;
+  }
+}
+
+// After a crash of the machine any page of the file can be older than the
+// others. What is still there must be found.
+TEST_F(IntegrityPinTableTest, ACrashThatLosesPagesHidesNothing) {
+  constexpr int kPage = 4096;
+  constexpr int kSlotsPage = 10;
+  // Of the first page only the header is sure to be there: it was written
+  // before the file got its name.
+  constexpr int kHeader = 64;
+  {
+    auto table = Open();
+    table->Pin("a", "/x.js", "a", kNow);
+    table->PinEverything("w", kNow);
+    EXPECT_FALSE(Use(table.get(), "b", kLimit + 1, kNow));
+  }
+  const GoogleString good = ReadFile();
+  const int pages = static_cast<int>(good.size()) / kPage;
+  ASSERT_LT(kSlotsPage, pages);
+  // Each set of the ten pages before the slots is lost once.
+  for (int lost = 0; lost < 1 << kSlotsPage; ++lost) {
+    GoogleString contents = good;
+    for (int page = 0; page < kSlotsPage; ++page) {
+      if ((lost & (1 << page)) != 0) {
+        const int from = page == 0 ? kHeader : page * kPage;
+        std::fill(contents.begin() + from,
+                  contents.begin() + (page + 1) * kPage, '\0');
+      }
+    }
+    WriteFile(contents);
+    auto table = Open();
+    ASSERT_TRUE(table->is_persistent());
+    ASSERT_FALSE(table->IsUnused()) << lost;
+    ASSERT_EQ(Answer::kPinned, table->Lookup("a", "/x.js", kNow)) << lost;
+    if ((lost & 1) == 0) {
+      ASSERT_TRUE(table->IsEverythingPinned("w", kNow)) << lost;
+    }
+  }
+  // The names are lost and a mark is left, without the word that says so.
+  for (const size_t sign : {WildcardsAny(), OverBudgetAny()}) {
+    GoogleString contents = good;
+    std::fill(contents.begin() + sign, contents.begin() + sign + 8, '\0');
+    std::fill(contents.begin() + kPage, contents.begin() + 3 * kPage, '\0');
+    std::fill(contents.begin() + kSlotsPage * kPage, contents.end(), '\0');
+    WriteFile(contents);
+    auto table = Open();
+    EXPECT_FALSE(table->IsUnused()) << sign;
+    EXPECT_TRUE(table->IsEverythingPinned("w", kNow)) << sign;
+    EXPECT_TRUE(table->IsOverBudget("b", false, kNow)) << sign;
+  }
+  EXPECT_EQ(0, handler_.SeriousMessages());
+}
+
+// One thread uses table after table, the others ask at the same time: whoever
+// sees the name or the mark must see that the table is used.
+TEST_F(IntegrityPinTableTest, ThreadsSeeTheFirstNameAndItsSignTogether) {
+  for (int round = 0; round < 300; ++round) {
+    auto table = IntegrityPinTable::CreateAnonymous(kNow);
+    std::atomic<bool> returned{false};
+    std::atomic<int> wrong{0};
+    std::vector<std::thread> readers;
+    for (int i = 0; i < 3; ++i) {
+      readers.emplace_back([&] {
+        for (bool last = false; !last;) {
+          last = returned.load(std::memory_order_acquire);
+          const bool known =
+              round % 2 == 0
+                  ? table->Lookup("a", "/x.js", kNow) == Answer::kPinned
+                  : table->IsEverythingPinned("a", kNow);
+          if ((known || last) && table->IsUnused()) {
+            ++wrong;
+          }
+        }
+      });
+    }
+    if (round % 2 == 0) {
+      table->Pin("a", "/x.js", "a", kNow);
+    } else {
+      table->PinEverything("a", kNow);
+    }
+    returned.store(true, std::memory_order_release);
+    for (std::thread& reader : readers) {
+      reader.join();
+    }
+    ASSERT_EQ(0, wrong.load()) << round;
+  }
+}
+
 TEST_F(IntegrityPinTableTest, AFullBucketAnswersPinnedUntilItHasRoom) {
   auto table = IntegrityPinTable::CreateAnonymous(kNow);
   const std::vector<GoogleString> names = NamesInOneBucket(*table, "a", 10);
@@ -197,10 +329,8 @@ TEST_F(IntegrityPinTableTest, ANameWithoutRoomIsKeptOverMidnight) {
   for (int i = 0; i < 8; ++i) {
     table->Pin("a", names[i], "a", midnight - (i == 7 ? 1 : kDay + 1));
   }
-  EXPECT_EQ(PinResult::kNoRoom,
-            table->Pin("a", names[8], "a", midnight - 1));
-  EXPECT_EQ(Answer::kFullBucket,
-            table->Lookup("a", names[8], midnight - 1));
+  EXPECT_EQ(PinResult::kNoRoom, table->Pin("a", names[8], "a", midnight - 1));
+  EXPECT_EQ(Answer::kFullBucket, table->Lookup("a", names[8], midnight - 1));
   EXPECT_EQ(Answer::kFullBucket, table->Lookup("a", names[8], midnight));
   EXPECT_EQ(1, table->GetUsage(midnight).full_buckets);
   // Neither a restart nor a name that takes an old place ends it.
@@ -209,8 +339,7 @@ TEST_F(IntegrityPinTableTest, ANameWithoutRoomIsKeptOverMidnight) {
   EXPECT_EQ(Answer::kFullBucket,
             table->Lookup("a", names[8], midnight + kDay - 1));
   // Seen no more, it ends with the day.
-  EXPECT_EQ(Answer::kNotPinned,
-            table->Lookup("a", names[8], midnight + kDay));
+  EXPECT_EQ(Answer::kNotPinned, table->Lookup("a", names[8], midnight + kDay));
   EXPECT_EQ(0, table->GetUsage(midnight + kDay).full_buckets);
 }
 
@@ -241,10 +370,11 @@ TEST_F(IntegrityPinTableTest, TheOldestEntryGoesFirst) {
     // The fourth is the oldest.
     table->Pin("a", names[i], "a", kNow + (i == 3 ? 0 : 1 + i) * kDay);
   }
-  EXPECT_EQ(PinResult::kAdded, table->Pin("a", names[8], "a", kNow + 20 * kDay));
+  EXPECT_EQ(PinResult::kAdded,
+            table->Pin("a", names[8], "a", kNow + 20 * kDay));
   for (int i = 0; i < 9; ++i) {
-    EXPECT_EQ(i != 3, table->Lookup("a", names[i], kNow + 20 * kDay) ==
-                          Answer::kPinned)
+    EXPECT_EQ(i != 3,
+              table->Lookup("a", names[i], kNow + 20 * kDay) == Answer::kPinned)
         << i;
   }
 }
@@ -305,8 +435,6 @@ TEST_F(IntegrityPinTableTest, LogsAreClaimedOnceADay) {
   EXPECT_EQ(LogClaim::kServer, table->ClaimWildcardLog("b", kNow));
   EXPECT_EQ(LogClaim::kServer, table->ClaimWildcardLog("a", kNow + kDay));
 }
-
-constexpr int kLimit = IntegrityPinTable::kMaxPlacesPerDay;
 
 TEST_F(IntegrityPinTableTest, AServerPastItsBudgetLeavesTheOthersAlone) {
   auto table = IntegrityPinTable::CreateAnonymous(kNow);
@@ -576,8 +704,8 @@ TEST_F(IntegrityPinTableTest, ProcessesThatStartAtOnceShareOneFile) {
     }
     ASSERT_TRUE(InProcesses(16, [this](int i) {
       auto table = Open();
-      return table->is_persistent() &&
-             table->Pin("a", IntegerToString(i), "a", kNow) == PinResult::kAdded;
+      return table->is_persistent() && table->Pin("a", IntegerToString(i), "a",
+                                                  kNow) == PinResult::kAdded;
     }));
     auto table = Open();
     for (int i = 0; i < 16; ++i) {
@@ -590,8 +718,7 @@ TEST_F(IntegrityPinTableTest, ProcessesThatStartAtOnceShareOneFile) {
 
 TEST_F(IntegrityPinTableTest, ForkedProcessesSeeEachOthersPins) {
   for (bool persistent : {true, false}) {
-    auto table =
-        persistent ? Open() : IntegrityPinTable::CreateAnonymous(kNow);
+    auto table = persistent ? Open() : IntegrityPinTable::CreateAnonymous(kNow);
     ASSERT_EQ(persistent, table->is_persistent());
     ASSERT_TRUE(InProcesses(1, [&](int) {
       return table->Pin("a", "/x.js", "a", kNow) == PinResult::kAdded;
@@ -600,6 +727,57 @@ TEST_F(IntegrityPinTableTest, ForkedProcessesSeeEachOthersPins) {
       return table->Lookup("a", "/x.js", kNow) == Answer::kPinned;
     }));
     EXPECT_EQ(Answer::kPinned, table->Lookup("a", "/x.js", kNow));
+  }
+}
+
+// The same between processes: one stores the first name of a table and tells
+// the other one through a pipe.
+TEST_F(IntegrityPinTableTest, AnotherProcessSeesTheFirstNameAtOnce) {
+  for (int round = 0; round < 60; ++round) {
+    auto table = round % 2 == 0 ? IntegrityPinTable::CreateAnonymous(kNow)
+                                : (std::filesystem::remove(path_), Open());
+    int told[2];
+    ASSERT_EQ(0, pipe(told));
+    ASSERT_TRUE(InProcesses(2, [&](int process) {
+      char byte = 0;
+      if (process == 0) {
+        const bool added =
+            table->Pin("a", "/x.js", "a", kNow) == PinResult::kAdded;
+        return write(told[1], &byte, 1) == 1 && added;
+      }
+      // Before the word comes, a name that is seen is never denied.
+      bool ok = true;
+      for (int i = 0; i < 200; ++i) {
+        ok = ok && !(table->Lookup("a", "/x.js", kNow) == Answer::kPinned &&
+                     table->IsUnused());
+      }
+      return read(told[0], &byte, 1) == 1 && ok && !table->IsUnused() &&
+             table->Lookup("a", "/x.js", kNow) == Answer::kPinned;
+    })) << round;
+    close(told[0]);
+    close(told[1]);
+  }
+}
+
+TEST_F(IntegrityPinTableTest, AnotherProcessSeesAServerPastItsLimitAtOnce) {
+  for (int round = 0; round < 6; ++round) {
+    auto table = IntegrityPinTable::CreateAnonymous(kNow);
+    EXPECT_TRUE(Use(table.get(), "a", kLimit, kNow));
+    EXPECT_FALSE(table->IsOverBudget("a", false, kNow));
+    int told[2];
+    ASSERT_EQ(0, pipe(told));
+    ASSERT_TRUE(InProcesses(2, [&](int process) {
+      char byte = 0;
+      if (process == 0) {
+        const PinResult result = table->Pin("a", "/one more", "a", kNow);
+        return write(told[1], &byte, 1) == 1 &&
+               (result == PinResult::kOverBudget);
+      }
+      return read(told[0], &byte, 1) == 1 &&
+             table->IsOverBudget("a", false, kNow);
+    })) << round;
+    close(told[0]);
+    close(told[1]);
   }
 }
 
@@ -636,8 +814,7 @@ TEST_F(IntegrityPinTableTest, ProcessesShareABudgetToTheLastPlace) {
     ASSERT_TRUE(InProcesses(8, [&](int process) {
       for (int i = 0; i < kLimit / 8; ++i) {
         const PinResult result = table->Pin(
-            "a",
-            StrCat("/", IntegerToString(process), "/", IntegerToString(i)),
+            "a", StrCat("/", IntegerToString(process), "/", IntegerToString(i)),
             "a", now);
         if (result == PinResult::kOverBudget ||
             result == PinResult::kOverSharedBudget) {
@@ -657,10 +834,10 @@ TEST_F(IntegrityPinTableTest, ProcessesShareABudgetToTheLastPlace) {
   ASSERT_TRUE(InProcesses(8, [&](int process) {
     const GoogleString server = StrCat("server", IntegerToString(process % 4));
     int i = 0;
-    while (table->Pin(server,
-                      StrCat("/", IntegerToString(process), "/",
-                             IntegerToString(i)),
-                      server, kNow + 9 * kDay) != PinResult::kOverBudget) {
+    while (table->Pin(
+               server,
+               StrCat("/", IntegerToString(process), "/", IntegerToString(i)),
+               server, kNow + 9 * kDay) != PinResult::kOverBudget) {
       ++i;
     }
     return table->IsOverBudget(server, false, kNow + 9 * kDay);

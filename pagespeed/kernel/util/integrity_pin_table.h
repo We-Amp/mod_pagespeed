@@ -109,6 +109,11 @@ class IntegrityPinTable {
   PinResult Pin(StringPiece owner, StringPiece name, StringPiece server,
                 int64 now_ms);
   Answer Lookup(StringPiece owner, StringPiece name, int64 now_ms) const;
+  // True only while the table holds nothing at all: no process has pinned or
+  // refused a name or marked an owner since it was made. All other questions
+  // have the answer "no" then. Never true again once Pin(), PinEverything() or
+  // NoteRefusedImage() returned in any process.
+  bool IsUnused() const;
   // Pins every name of `owner`, for kWildcardDays.
   void PinEverything(StringPiece owner, int64 now_ms);
   bool IsEverythingPinned(StringPiece owner, int64 now_ms) const;
@@ -141,6 +146,7 @@ class IntegrityPinTable {
       : layout_(layout), persistent_(persistent) {}
 
   static void Initialize(int64 now_ms, Layout* layout);
+  void RestoreSigns();
   uint64 Hash(StringPiece owner, StringPiece name) const;
   uint64 OwnerTag(StringPiece owner) const;
   uint64 ImagesTag(StringPiece server) const;

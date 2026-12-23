@@ -23,11 +23,13 @@
 #endif
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
 #include <cstring>
+#include <iterator>
 #include <memory>
 #include <thread>
 
@@ -133,11 +135,11 @@ int FindMark(const OwnerMarks<size>& marks, uint64 tag, int64 today, int days) {
   return -1;
 }
 
-template <int size>
-bool IsMarked(const OwnerMarks<size>& marks, uint64 tag, int64 today,
-              int days) {
+// `tag` is a function, because a tag costs a hash and is seldom needed.
+template <int size, typename Tag>
+bool IsMarked(const OwnerMarks<size>& marks, Tag tag, int64 today, int days) {
   return Load(marks.any) != 0 && (IsActive(Load(marks.all), today, days) ||
-                                  FindMark(marks, tag, today, days) != -1);
+                                  FindMark(marks, tag(), today, days) != -1);
 }
 
 template <int size>
@@ -538,8 +540,10 @@ std::unique_ptr<IntegrityPinTable> IntegrityPinTable::Open(
     const OpenStatus status =
         OpenAndMap(path, sizeof(Layout), kHeaderSize, header_ok, &memory, &why);
     if (status == OpenStatus::kOk) {
-      return std::unique_ptr<IntegrityPinTable>(
+      std::unique_ptr<IntegrityPinTable> table(
           new IntegrityPinTable(static_cast<Layout*>(memory), true));
+      table->RestoreSigns();
+      return table;
     }
     if (status == OpenStatus::kUnusable) {
       break;
@@ -682,6 +686,46 @@ IntegrityPinTable::PinResult IntegrityPinTable::Pin(StringPiece owner,
   }
 }
 
+// Charge() fills the budget places in order and never empties them, and Pin()
+// stores or refuses a name only after it. Mark() sets `any` before its mark.
+// All of these writes release and the loads here and in Lookup()
+// acquire, so whoever can see a name or a mark sees these words too.
+// RestoreSigns() sees to files that a crash left without them.
+bool IntegrityPinTable::IsUnused() const {
+  return Load(layout_->budget_servers[0]) == 0 &&
+         Load(layout_->wildcards.any) == 0 &&
+         Load(layout_->over_budget.any) == 0;
+}
+
+// The system writes the pages of the file to disk in any order. After a crash
+// of the machine the names or marks can be there without the words that say
+// so. Those are set again here, before this process uses the table. When they
+// are set for nothing the only cost is time.
+void IntegrityPinTable::RestoreSigns() {
+  auto is_empty = [](const auto& words) {
+    return std::all_of(std::begin(words), std::end(words),
+                       [](const uint64& word) { return Load(word) == 0; });
+  };
+  auto restore = [&](auto* marks) {
+    if (Load(marks->any) == 0 &&
+        !(Load(marks->all) == 0 && is_empty(marks->owners))) {
+      std::atomic_ref<uint64>(marks->any).store(1, std::memory_order_release);
+    }
+  };
+  restore(&layout_->wildcards);
+  restore(&layout_->over_budget);
+  if (IsUnused() &&
+      !(Load(layout_->foreign_name_refused) == 0 &&
+        Load(layout_->shared_budget_used) == 0 &&
+        is_empty(layout_->budget_servers) && is_empty(layout_->budgets_used) &&
+        std::all_of(std::begin(layout_->slots), std::end(layout_->slots),
+                    is_empty))) {
+    // A place of 1970, which Charge() may take. Whoever was first is right.
+    uint64 seen = 0;
+    Replace(&layout_->budget_servers[0], &seen, MakeSlot(0, 1));
+  }
+}
+
 IntegrityPinTable::Answer IntegrityPinTable::Lookup(StringPiece owner,
                                                     StringPiece name,
                                                     int64 now_ms) const {
@@ -755,15 +799,17 @@ void IntegrityPinTable::PinEverything(StringPiece owner, int64 now_ms) {
 
 bool IntegrityPinTable::IsEverythingPinned(StringPiece owner,
                                            int64 now_ms) const {
-  return IsMarked(layout_->wildcards, OwnerTag(owner), DayOf(now_ms),
-                  kWildcardDays);
+  return IsMarked(
+      layout_->wildcards, [&] { return OwnerTag(owner); }, DayOf(now_ms),
+      kWildcardDays);
 }
 
 bool IntegrityPinTable::IsOverBudget(StringPiece server, bool images,
                                      int64 now_ms) const {
-  return IsMarked(layout_->over_budget,
-                  images ? ImagesTag(server) : OwnerTag(server), DayOf(now_ms),
-                  kOverBudgetDays);
+  return IsMarked(
+      layout_->over_budget,
+      [&] { return images ? ImagesTag(server) : OwnerTag(server); },
+      DayOf(now_ms), kOverBudgetDays);
 }
 
 void IntegrityPinTable::NoteRefusedImage(StringPiece server, int64 now_ms) {

@@ -455,6 +455,10 @@ bool IntegrityPins::MustServeOriginal(const GoogleUrl& url, StringPiece origin,
   if (tables_ != nullptr) {
     tables_->UpdateGauges(now_ms, global_statistics_);
   }
+  // Most sites name no file with a hash: they do not pay for the lookups.
+  if (table_->IsUnused()) {
+    return false;
+  }
   // Browsers check the hash of a file of another origin only when they ask for
   // it with an Origin header.
   *vary_on_origin = table_->WasForeignNameRefused(now_ms);
