@@ -46,6 +46,7 @@ pagespeed_cc_test(
         "apache_fetcher_idle_connection_test.cc",
         "apache_host_names_test.cc",
         "apache_mmap_bucket_test.cc",
+        "apache_child_exit_test.cc",
         "apache_mpm_detection_test.cc",
         "apache_self_fetch_test.cc",
         "apache_stop_background_threads_test.cc",

@@ -31,6 +31,7 @@
 
 #include "apr_buckets.h"  // NOLINT
 #include "apr_pools.h"    // NOLINT
+#include "pagespeed/apache/apache_child_exit.h"
 #include "pagespeed/kernel/base/mapped_shared_string.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
@@ -158,6 +159,25 @@ TEST_F(ApacheMmapBucketTest, DestroyWithoutReadReleasesPin) {
   pin = MappedSharedString();
   EXPECT_EQ(1, script_.released);
   EXPECT_EQ(0u, script_.strict_calls);
+}
+
+TEST_F(ApacheMmapBucketTest, ChildThatEndsInRequestKeepsPin) {
+  MappedSharedString pin = MakePin();
+  apr_bucket* b = MakeBucket(pin);
+  pin = MappedSharedString();
+  request_rec request = {};
+  apr_pool_t* child = nullptr;
+  ASSERT_EQ(APR_SUCCESS, apr_pool_create(&child, nullptr));
+  ASSERT_EQ(APR_SUCCESS, apr_pool_create(&request.pool, child));
+  ApacheResetChildExitForTesting();
+  ApacheWatchPoolForTesting(child);
+  ApacheCountRequestInProgress(&request);
+  apr_pool_destroy(child);
+  b->type->destroy(b->data);
+  EXPECT_EQ(0, script_.released);
+  ApacheResetChildExitForTesting();
+  apr_bucket_delete(b);
+  EXPECT_EQ(1, script_.released);
 }
 
 TEST_F(ApacheMmapBucketTest, CopyOutOnWrapInFlight) {

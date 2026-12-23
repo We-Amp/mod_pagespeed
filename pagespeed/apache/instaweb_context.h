@@ -23,6 +23,7 @@
 #include <memory>
 
 #include "net/instaweb/http/public/request_context.h"
+#include "pagespeed/apache/apache_child_exit.h"
 #include "pagespeed/apache/html_flush_window.h"
 #include "pagespeed/automatic/html_detector.h"
 #include "pagespeed/kernel/base/basictypes.h"
@@ -79,6 +80,7 @@ const char kPagespeedClientMethod[] = "mod_pagespeed_client_method";
 // Generic deleter meant to be used with apr_pool_cleanup_register().
 template <class T>
 apr_status_t apache_cleanup(void* object) {
+  if (ApacheChildEndsInRequest()) return APR_SUCCESS;
   T* resolved = static_cast<T*>(object);
   delete resolved;
   return APR_SUCCESS;

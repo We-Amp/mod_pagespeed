@@ -41,6 +41,7 @@
 #include "net/instaweb/rewriter/public/rewrite_stats.h"
 #include "net/instaweb/rewriter/public/static_asset_manager.h"
 #include "pagespeed/apache/apache_admin_local_request.h"
+#include "pagespeed/apache/apache_child_exit.h"
 #include "pagespeed/apache/apache_config.h"
 #include "pagespeed/apache/apache_daemon_html.h"
 #include "pagespeed/apache/apache_fetch.h"
@@ -544,6 +545,7 @@ void InstawebHandler::HandleAsPagespeedResource() {
 }
 
 static apr_status_t DeleteInPlaceRecorder(void* object) {
+  if (ApacheChildEndsInRequest()) return APR_SUCCESS;
   IproRecorder* recorded = static_cast<IproRecorder*>(object);
   delete recorded;
   return APR_SUCCESS;

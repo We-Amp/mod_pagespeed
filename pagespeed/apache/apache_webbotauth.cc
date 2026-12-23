@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
+#include "pagespeed/apache/apache_child_exit.h"
 #include "pagespeed/apache/apache_config.h"
 #include "pagespeed/apache/apache_rewrite_driver_factory.h"
 #include "pagespeed/apache/apache_server_context.h"
@@ -52,6 +53,7 @@ const request_rec* ClientRequest(const request_rec* r) {
 }
 
 apr_status_t DestroyOutcome(void* data) {
+  if (ApacheChildEndsInRequest()) return APR_SUCCESS;
   static_cast<webbotauth::WbaOutcome*>(data)->~WbaOutcome();
   return APR_SUCCESS;
 }
@@ -281,6 +283,7 @@ namespace {
 KeyDirectoryWarmers* g_key_directory_warmers = nullptr;
 
 apr_status_t StopKeyDirectoryWarmers(void* /*data*/) {
+  if (ApacheChildEndsInRequest()) return APR_SUCCESS;
   delete g_key_directory_warmers;
   g_key_directory_warmers = nullptr;
   return APR_SUCCESS;

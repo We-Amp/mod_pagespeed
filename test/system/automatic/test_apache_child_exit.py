@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 We-Amp B.V.
 
-"""An Apache child ends cleanly while its background thread is at work.
+"""An Apache child ends cleanly while one of its threads is at work.
 
-A child reads the optimizer's settings file, pagespeed-shared.conf, on a
+First case, a background thread. A child reads the optimizer's settings file, pagespeed-shared.conf, on a
 background thread, every five seconds. The test puts a named pipe in the
 place of that file, so that the thread waits in open() for as long as the test
 wants, tells Apache to replace its children, and lets the thread go on while
@@ -15,11 +15,20 @@ thread stays held, the children must be gone all the same.
 glibc fills freed memory with a pattern (MALLOC_PERTURB_), so that a thread
 that uses freed memory fails at once and not by chance.
 
-The test checks its own conditions: a round in which no thread waits on the
-pipe, or in which a request does, is a failure of the test and says so.
+Second case, a request. A page refers to stylesheets that a slow origin holds
+back, and the request waits for them (X-PSA-Blocking-Rewrite). Apache then gets
+the signal that `httpd -k stop` (SIGTERM) or `httpd -k restart` (SIGHUP) sends:
+under the prefork MPM a child ends at once, in the middle of its request, while
+a thread of the module still writes that page. `httpd -k graceful` (SIGUSR1)
+and `httpd -k graceful-stop` (SIGWINCH) let a child finish its request first;
+only when GracefulShutdownTimeout runs out does a graceful-stop send SIGTERM.
 
-Apache only, with the optimizer worker (lane fixture daemon_arm). Needs sudo
-without a password.
+The tests check their own conditions: a round in which no thread waits on the
+pipe, or in which a request does, or in which no request waits for the slow
+origin, is a failure of the test and says so.
+
+Apache only; the first case with the optimizer worker (lane fixture
+daemon_arm). Needs sudo without a password.
 
 The test changes Apache's configuration and restarts it, so nothing else may
 use the server meanwhile. run_system_tests.sh starts the server and then one
@@ -32,10 +41,12 @@ import contextlib
 import errno
 import glob
 import http.client
+import http.server
 import os
 import re
 import signal
 import subprocess
+import threading
 import time
 from typing import Iterator, List, Optional, Set, Tuple
 
@@ -66,6 +77,12 @@ TICK_S = 5.5
 HOLDS_S = (1.0, None)
 # The two seconds, the time Apache itself needs, and room for a busy machine.
 EXIT_S = 10.0
+# The virtual host, pages and requests of the second case.
+STOP_HOST = "stop-during-request.example.com"
+STOP_SITE = "/etc/apache2/sites-enabled/zz-pagespeed-stop-during-request.conf"
+STOP_DOCS = "/var/www/html/stop_during_request"
+STOP_REQUESTS = 6
+STOP_ROUNDS = int(os.environ.get("PAGESPEED_STOP_ROUNDS", "3"))
 # What http.client raises when no complete answer comes, a timeout included.
 NO_ANSWER = (OSError, http.client.HTTPException)
 CRASH = re.compile(r"exit signal (?:Segmentation|Abort|Bus|Illegal)[^\n]*")
@@ -173,21 +190,21 @@ def _log() -> str:
     return _sudo("cat", path)
 
 
-def _get(timeout: float = 8.0) -> int:
+def _get(timeout: float = 8.0, host: str = VARIANTS_HOST, page: str = PAGE) -> int:
     port = int(os.environ.get("PAGESPEED_SECONDARY_PORT", "8081"))
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     with contextlib.closing(connection):
-        connection.request("GET", PAGE, headers={"Host": VARIANTS_HOST})
+        connection.request("GET", page, headers={"Host": host})
         response = connection.getresponse()
         response.read()
         return response.status
 
 
-def _wait_until_serving() -> None:
+def _wait_until_serving(host: str = VARIANTS_HOST, page: str = PAGE) -> None:
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         with contextlib.suppress(*NO_ANSWER):
-            if _get() == 200:
+            if _get(host=host, page=page) == 200:
                 return
         time.sleep(0.25)
     pytest.fail("Apache does not serve the test page")
@@ -261,7 +278,7 @@ def apache() -> Iterator[None]:
         _restart_from_scratch()
 
 
-def _restart_from_scratch() -> None:
+def _restart_from_scratch(host: str = VARIANTS_HOST, page: str = PAGE) -> None:
     """Stop and start: the environment of a running master does not change."""
     global _started
     _started = None
@@ -272,7 +289,7 @@ def _restart_from_scratch() -> None:
             pytest.fail("TEST SETUP: an Apache still runs 30 s after the stop")
         time.sleep(0.1)
     _sudo(_ctl(), "start")
-    _wait_until_serving()
+    _wait_until_serving(host, page)
     # None ran before, so this is the one just started.
     _started = _parent_from_pid_file()
 
@@ -320,6 +337,209 @@ def test_child_ends_cleanly_while_its_thread_reads(apache: None) -> None:
             assert not left, f"{where}: children still there after {EXIT_S} s: {sorted(left)}"
 
 
+class _SlowOrigin(http.server.ThreadingHTTPServer):
+    """Holds every request for a stylesheet until release(), but /quick at once."""
+
+    daemon_threads = True
+
+    def __init__(self) -> None:
+        super().__init__(("127.0.0.1", 0), _SlowHandler)
+        self._lock = threading.Lock()
+        self._held: Set[str] = set()
+        self._go = threading.Event()
+
+    def hold(self, path: str) -> None:
+        with self._lock:
+            self._held.add(path)
+            go = self._go
+        if not path.startswith("/quick"):
+            go.wait(60)
+
+    def held(self, prefix: str) -> int:
+        with self._lock:
+            return sum(path.startswith(prefix) for path in self._held)
+
+    def forget(self) -> None:
+        with self._lock:
+            self._held.clear()
+
+    def release(self) -> None:
+        with self._lock:
+            self._go.set()
+            self._go = threading.Event()
+
+
+class _SlowHandler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        self.server.hold(self.path)
+        body = b".a { color: red; }\n"
+        with contextlib.suppress(OSError):  # the child that asked is gone
+            self.send_response(200)
+            self.send_header("Content-Type", "text/css")
+            self.send_header("Cache-Control", "max-age=600")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+def _write(path: str, text: str) -> None:
+    subprocess.run(
+        ["sudo", "-n", "tee", path],
+        input=text.encode(),
+        stdout=subprocess.DEVNULL,
+        timeout=60,
+        check=True,
+    )
+
+
+@pytest.fixture
+def slow_origin() -> Iterator[_SlowOrigin]:
+    """Apache with a virtual host whose stylesheets come from a slow origin."""
+    if subprocess.run(["sudo", "-n", "true"], check=False).returncode != 0:
+        pytest.skip("sudo without a password is needed to signal Apache")
+    if "prefork" not in _sudo(_ctl(), "-V"):
+        pytest.skip("only a prefork child ends in the middle of a request")
+    _refuse_company()
+    _parent_from_pid_file()
+    page = "/stop_during_request/plain.html"
+    origin = _SlowOrigin()
+    threading.Thread(target=origin.serve_forever, daemon=True).start()
+    try:
+        _sudo("mkdir", "-p", STOP_DOCS)
+        _write(f"{STOP_DOCS}/plain.html", "<html><body>plain</body></html>\n")
+        _write(
+            STOP_SITE,
+            f"""<VirtualHost *:{os.environ.get("PAGESPEED_SECONDARY_PORT", "8081")}>
+  ServerName {STOP_HOST}
+  DocumentRoot "/var/www/html"
+  ModPagespeed on
+  ModPagespeedFileCachePath "/var/cache/mod_pagespeed"
+  ModPagespeedBlockingRewriteKey psatest
+  ModPagespeedRewriteLevel PassThrough
+  ModPagespeedEnableFilters rewrite_css
+  ModPagespeedFetcherTimeoutMs 30000
+  ModPagespeedDomain http://slow.example.com
+  ModPagespeedMapOriginDomain http://127.0.0.1:{origin.server_port} http://slow.example.com
+</VirtualHost>
+""",
+        )
+        _sudo("bash", "-c", f"echo '{ENV_LINE}' >> {ENVVARS}")
+        _restart_from_scratch(STOP_HOST, page)
+        yield origin
+    finally:
+        origin.release()
+        _sudo("rm", "-rf", STOP_SITE, STOP_DOCS)
+        _sudo("sed", "-i", f"/^{ENV_LINE}$/d", ENVVARS)
+        _restart_from_scratch("localhost", "/")
+        origin.shutdown()
+        origin.server_close()
+
+
+def _start_blocking_request(page: str) -> None:
+    def run() -> None:
+        port = int(os.environ.get("PAGESPEED_SECONDARY_PORT", "8081"))
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=40)
+        headers = {"Host": STOP_HOST, "X-PSA-Blocking-Rewrite": "psatest"}
+        with contextlib.closing(connection), contextlib.suppress(*NO_ANSWER):
+            connection.request("GET", page, headers=headers)
+            connection.getresponse().read()
+
+    threading.Thread(target=run, daemon=True).start()
+
+
+def _alive(pids: Set[int]) -> Set[int]:
+    """Those of `pids` that still run, also when their parent has ended."""
+    out = subprocess.run(["ps", "-eo", "pid=,stat="], stdout=subprocess.PIPE, timeout=15)
+    rows = [line.split() for line in out.stdout.decode().splitlines()]
+    return pids & {int(pid) for pid, stat in rows if not stat.startswith("Z")}
+
+
+@pytest.mark.apache_only
+@pytest.mark.requires_module
+@pytest.mark.slow
+@pytest.mark.timeout(600 + 10 * STOP_ROUNDS)
+@pytest.mark.parametrize("name, number", [("stop", signal.SIGTERM), ("restart", signal.SIGHUP)])
+def test_child_ends_cleanly_during_a_request(
+    slow_origin: _SlowOrigin, name: str, number: int
+) -> None:
+    for turn in range(STOP_ROUNDS):
+        where = f"{name}, round {turn}"
+        # Names of its own for every round: a fetch that fails is remembered.
+        key = f"{name}-{turn}-{time.time_ns()}"
+        for i in range(STOP_REQUESTS):
+            head = f'<link rel="stylesheet" href="http://slow.example.com/{key}-{i}.css">'
+            # Half of the pages are longer than one flush window, so that the
+            # request waits in a flush and not at the end of the page.
+            body = "<p>text</p>" * (200 if i % 2 else 120000)
+            _write(
+                f"{STOP_DOCS}/{key}-{i}.html",
+                f"<html><head>{head}</head><body>{body}</body></html>\n",
+            )
+            _start_blocking_request(f"/stop_during_request/{key}-{i}.html")
+        deadline = time.monotonic() + 20
+        while slow_origin.held(f"/{key}") < STOP_REQUESTS and time.monotonic() < deadline:
+            time.sleep(0.05)
+        held = slow_origin.held(f"/{key}")
+        assert held == STOP_REQUESTS, f"TEST SETUP: {where}: {held} requests wait"
+        before = len(_log())
+        old = _children()
+        started = time.monotonic()
+        _signal_master(int(number))
+        while _alive(old) and time.monotonic() - started < EXIT_S:
+            time.sleep(0.05)
+        left = _alive(old)
+        took = time.monotonic() - started
+        slow_origin.release()
+        # The master reports how a child ended when it next looks.
+        time.sleep(1.5)
+        log = _log()[before:]
+        print(f"{where}: {len(old)} children gone after {took:.2f} s")
+        new = CRASH.findall(log)
+        assert not new, f"{where}: {len(new)} of {len(old)} children crashed: {new[0]}"
+        assert not left, f"{where}: children still there after {EXIT_S} s: {sorted(left)}"
+        assert "sending a SIGKILL" not in log, f"{where}: Apache had to kill a child"
+        page = "/stop_during_request/plain.html"
+        if number == signal.SIGTERM:
+            _restart_from_scratch(STOP_HOST, page)
+        else:
+            _wait_until_serving(STOP_HOST, page)
+
+
+@pytest.mark.apache_only
+@pytest.mark.requires_module
+@pytest.mark.slow
+@pytest.mark.timeout(600)
+def test_cache_outlives_a_stop_with_an_open_connection(slow_origin: _SlowOrigin) -> None:
+    """A child that waits on an open connection ends without closing the cache."""
+    key = f"quick-{time.time_ns()}"
+    page = f"/stop_during_request/{key}.html"
+    head = f'<link rel="stylesheet" href="http://slow.example.com/{key}.css">'
+    _write(f"{STOP_DOCS}/{key}.html", f"<html><head>{head}</head><body></body></html>\n")
+    port = int(os.environ.get("PAGESPEED_SECONDARY_PORT", "8081"))
+    headers = {"Host": STOP_HOST, "X-PSA-Blocking-Rewrite": "psatest"}
+
+    def rewritten(connection: http.client.HTTPConnection) -> bool:
+        connection.request("GET", page, headers=headers)
+        text = connection.getresponse().read().decode()
+        return f"{key}.css.pagespeed.cf." in text
+
+    first = http.client.HTTPConnection("127.0.0.1", port, timeout=40)
+    with contextlib.closing(first):
+        assert rewritten(first), "TEST SETUP: the page is not optimized"
+        assert first.sock is not None, "TEST SETUP: the connection is closed"
+        assert slow_origin.held(f"/{key}") == 1, "TEST SETUP: no fetch of the stylesheet"
+        # Stops at once; `first` stays open meanwhile.
+        _restart_from_scratch(STOP_HOST, "/stop_during_request/plain.html")
+    slow_origin.forget()
+    second = http.client.HTTPConnection("127.0.0.1", port, timeout=40)
+    with contextlib.closing(second):
+        assert rewritten(second)
+    assert slow_origin.held(f"/{key}") == 0, "the stylesheet was fetched again"
+
+
 @pytest.mark.apache_only
 def test_refuses_a_pid_that_is_not_apache(monkeypatch: pytest.MonkeyPatch) -> None:
     sent = []
@@ -339,3 +559,7 @@ def test_refuses_to_run_in_parallel(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw0")
     with pytest.raises(pytest.fail.Exception, match="without pytest-xdist"):
         _refuse_company()
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

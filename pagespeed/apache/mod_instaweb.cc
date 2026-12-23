@@ -39,6 +39,7 @@
 #include "net/instaweb/rewriter/public/process_context.h"
 #include "net/instaweb/rewriter/public/rewrite_options.h"
 #include "net/instaweb/rewriter/public/rewrite_query.h"
+#include "pagespeed/apache/apache_child_exit.h"
 #include "pagespeed/apache/apache_conditional_stash.h"
 #include "pagespeed/apache/apache_config.h"
 #include "pagespeed/apache/apache_daemon_html.h"
@@ -267,6 +268,8 @@ class ApacheProcessContext {
 
     // A child ends here (prefork always; event and worker where httpd ends a
     // child with exit()), while the HTML cache's background threads run.
+    // Not a prefork child that is stopped during a request: that one does not
+    // get here (apache_child_exit.h).
     // They stop before anything they use is freed: the factory frees its
     // statistics before its server contexts, whose destructors stop them.
     // The wait has a limit, for a slow disk, and because a prefork child that
@@ -396,11 +399,13 @@ void count_agent_class_page(request_rec* request,
 // With the option off the only thing that runs is the mode check in
 // instaweb_out_filter.
 apr_status_t delete_daemon_html_recording(void* data) {
+  if (ApacheChildEndsInRequest()) return APR_SUCCESS;
   delete static_cast<DaemonHtmlRecording*>(data);
   return APR_SUCCESS;
 }
 
 apr_status_t delete_daemon_html_port(void* data) {
+  if (ApacheChildEndsInRequest()) return APR_SUCCESS;
   delete static_cast<ApacheDaemonHtmlPort*>(data);
   return APR_SUCCESS;
 }
@@ -1270,6 +1275,7 @@ apr_status_t instaweb_in_place_check_headers_filter(ap_filter_t* filter,
 }
 
 void pagespeed_child_init(apr_pool_t* pool, server_rec* server_list) {
+  ApacheWatchChildExit(pool);
   // The bearer token of the Web Bot Auth counter endpoint, from the
   // environment httpd was started with.
   WebBotAuthService::ReadCounterToken();
@@ -1697,6 +1703,11 @@ int pagespeed_strip_module_entity_tags(request_rec* r) {
   return DECLINED;
 }
 
+int pagespeed_create_request(request_rec* r) {
+  ApacheCountRequestInProgress(r);
+  return DECLINED;
+}
+
 // Make sure that requests from ourselves don't get marked as coming from
 // this server, as we don't want them matching 'Require local' or any other
 // rule that admits the server's own addresses: the module fetches its own
@@ -1758,6 +1769,11 @@ void mod_pagespeed_register_hooks(apr_pool_t* pool) {
   static const char* const kRunAfterRemoteIp[] = {"mod_remoteip.c", nullptr};
   ap_hook_post_read_request(pagespeed_modify_request, kRunAfterRemoteIp,
                             nullptr, APR_HOOK_FIRST);
+
+  // Runs for every request, also one that a later hook of another module ends
+  // early and whose error response still passes our output filters.
+  ap_hook_create_request(pagespeed_create_request, nullptr, nullptr,
+                         APR_HOOK_REALLY_FIRST);
 
   // Before every other post_read_request hook, so no module sees a
   // conditional this module minted.
@@ -2402,6 +2418,7 @@ static const command_rec mod_pagespeed_filter_cmds[] = {
 // configs at end-of-process, and keep that set up-to-date when the
 // pool deletion does work.
 apr_status_t delete_config(void* data) {
+  if (ApacheChildEndsInRequest()) return APR_SUCCESS;
   ApacheConfig* config = static_cast<ApacheConfig*>(data);
   delete config;
   return APR_SUCCESS;
