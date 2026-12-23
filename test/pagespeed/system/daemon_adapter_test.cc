@@ -5100,7 +5100,8 @@ TEST_F(DaemonAdapterTest, ARequestPathHandleFollowsAVolumeReplacement) {
 // flight is not answered from that unfinished look.  The generation file is
 // a FIFO here, so the first thread's read waits until the test lets it go:
 // the second caller must then find out for itself, and it is never handed
-// the handle on the volume the daemon has replaced.
+// the handle on the volume the daemon has replaced.  Each thread reads a FIFO
+// of its own, because of two readers of one FIFO only one gets the number.
 TEST_F(DaemonAdapterTest, ACallerDuringAnotherThreadsLookIsNotHandedAReplacedVolume) {
   const GoogleString socket_path = SocketPath("reqpath9.sock");
   ListeningSocket listener(socket_path);
@@ -5118,23 +5119,23 @@ TEST_F(DaemonAdapterTest, ACallerDuringAnotherThreadsLookIsNotHandedAReplacedVol
   ASSERT_EQ(0, mkfifo(gen.c_str(), 0644));
   now_ms_ += 10 * DaemonAdapter::kVolumeGenerationCheckIntervalMs;
 
-  // Every read of the generation is answered with 1, but only once
-  // `release` is set.
-  std::atomic<bool> release{false};
-  std::atomic<bool> stop{false};
-  std::thread feeder([&] {
-    while (!stop.load()) {
-      if (release.load()) {
-        const int fd = open(gen.c_str(), O_WRONLY | O_NONBLOCK);
-        if (fd >= 0) {
-          const ssize_t ignored = write(fd, "1\n", 2);
-          static_cast<void>(ignored);
-          close(fd);
-        }
-      }
+  // Waits until a thread has opened the FIFO, and returns the other end: that
+  // thread's read ends when a number is written and the end is closed.  -1
+  // when the thread has its answer without a read.
+  auto wait_for_reader = [&gen](const std::atomic<bool>& done) {
+    int fd = -1;
+    while (fd < 0 && !done.load()) {
+      fd = open(gen.c_str(), O_WRONLY | O_NONBLOCK);  // Fails without a reader.
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-  });
+    return fd;
+  };
+  auto answer = [](int fd) {
+    if (fd >= 0) {
+      EXPECT_EQ(2, write(fd, "1\n", 2));
+      close(fd);
+    }
+  };
 
   // The first thread starts the look that is due and waits in its read.
   std::atomic<bool> first_done{false};
@@ -5143,23 +5144,29 @@ TEST_F(DaemonAdapterTest, ACallerDuringAnotherThreadsLookIsNotHandedAReplacedVol
     first_result = adapter->RecordCacheIfOpen();
     first_done.store(true);
   });
-  std::this_thread::sleep_for(std::chrono::milliseconds(300));
-  ASSERT_FALSE(first_done.load()) << "the first look did not wait";
+  const int first_read = wait_for_reader(first_done);
+  EXPECT_GE(first_read, 0) << "the first look did not wait";
+  EXPECT_EQ(0, unlink(gen.c_str()));
+  EXPECT_EQ(0, mkfifo(gen.c_str(), 0644));
 
-  // The second caller, while that read is still in flight.
+  // The second caller, while that read is still in flight.  It reads for
+  // itself, so it waits too: it does not answer from the first thread's
+  // unfinished look.
   std::atomic<bool> second_done{false};
   void* second_result = before;
   std::thread second([&] {
     second_result = adapter->RecordCacheIfOpen();
     second_done.store(true);
   });
-  std::this_thread::sleep_for(std::chrono::milliseconds(300));
-  // It reads for itself, so it waits too: it has not answered from the
-  // first thread's unfinished look.
-  EXPECT_FALSE(second_done.load())
+  const int second_read = wait_for_reader(second_done);
+  EXPECT_GE(second_read, 0)
       << "a caller answered while another thread's look was in flight";
 
-  release.store(true);
+  // Every later read finds an ordinary file.
+  EXPECT_EQ(0, unlink(gen.c_str()));
+  DaemonPublishedGeneration(1);
+  answer(first_read);
+  answer(second_read);
   first.join();
   second.join();
   EXPECT_TRUE(first_result == nullptr);
@@ -5171,10 +5178,6 @@ TEST_F(DaemonAdapterTest, ACallerDuringAnotherThreadsLookIsNotHandedAReplacedVol
   EXPECT_EQ(opens, last_abi_->opens);
   EXPECT_TRUE(adapter->RecordCacheForRequest() != nullptr);
   EXPECT_EQ(opens + 1, last_abi_->opens);
-  stop.store(true);
-  feeder.join();
-  unlink(gen.c_str());
-  DaemonPublishedGeneration(1);
 }
 #endif  // !_WIN32
 
