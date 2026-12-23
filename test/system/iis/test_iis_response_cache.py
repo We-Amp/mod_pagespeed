@@ -31,6 +31,7 @@ APPCMD = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/inetsrv/a
 # IIS offers a file to HTTP.sys once it is requested twice within ten seconds.
 BUSY_SECONDS = 3
 BUSY_THREADS = 16
+QUEUE_SECONDS = 60
 
 pytestmark = pytest.mark.skipif(
     os.name != "nt" or not os.environ.get("PAGESPEED_HTTPS_HOST"),
@@ -38,8 +39,27 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _keep_busy(host: str, port: int, paths: list[str]) -> None:
-    """Request the paths from many clients at once."""
+def _queued_requests() -> int:
+    """The number of requests that wait in HTTP.sys for a worker process."""
+    counter = r"\HTTP Service Request Queues(*)\CurrentQueueSize"
+    command = f"((Get-Counter '{counter}').CounterSamples | Measure-Object CookedValue -Sum).Sum"
+    done = subprocess.run(
+        ["powershell", "-NoProfile", "-Command", command],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=QUEUE_SECONDS,
+    )
+    return int(done.stdout)
+
+
+def _keep_busy(host: str, port: int, paths: list[str]) -> list[str]:
+    """Request the paths from many clients at once.
+
+    Returns the paths HTTP.sys held right after that, as it can drop them at
+    any time. Before that, it waits until the request queue is empty: while it
+    is full, HTTP.sys answers 503 itself, also to a request of the test.
+    """
     end = time.monotonic() + BUSY_SECONDS
 
     def client(offset: int) -> None:
@@ -60,6 +80,13 @@ def _keep_busy(host: str, port: int, paths: list[str]) -> None:
         thread.start()
     for thread in threads:
         thread.join()
+    kept = [path for path in paths if _kept(path)]
+    deadline = time.monotonic() + QUEUE_SECONDS
+    while waiting := _queued_requests():
+        assert time.monotonic() < deadline, (
+            f"{waiting} requests still wait for IIS {QUEUE_SECONDS} s after the last one was sent"
+        )
+    return kept
 
 
 def _kept(path: str) -> bool:
@@ -100,8 +127,7 @@ class TestBusySite:
     def test_optimizable_files_stay_out_of_the_cache(self, server):
         names = ("styles/big.css", "rewrite_javascript.js", "images/Cuppa.png")
         paths = [f"{EXAMPLE}/{name}" for name in names]
-        _keep_busy(*server, paths)
-        assert [path for path in paths if _kept(path)] == []
+        assert _keep_busy(*server, paths) == []
 
     def test_other_files_keep_the_cache(self, client: PageSpeedClient, server):
         path = f"{EXAMPLE}/example.pdf"
