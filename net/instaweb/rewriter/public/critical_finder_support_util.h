@@ -31,14 +31,17 @@
 // support decays exponentially, repeated support for a key in multiple beacon
 // results cause that key to be considered critical longer: two beacon results
 // will expire after somewhat less than twice as long, three after rather less
-// than three times as long, and so forth. This class also handles converting
-// over old protobufs that did not use the support system.
+// than three times as long, and so forth.
+//
+// Per page and kind of beacon there are two records: BeaconRequests, written
+// by page views, and CriticalKeys, written when a report arrives. Neither
+// writer changes the other's record; what follows from the two together is
+// computed when they are read.
 
 #ifndef NET_INSTAWEB_REWRITER_PUBLIC_CRITICAL_FINDER_SUPPORT_UTIL_H_
 #define NET_INSTAWEB_REWRITER_PUBLIC_CRITICAL_FINDER_SUPPORT_UTIL_H_
 
 #include "net/instaweb/rewriter/critical_keys.pb.h"
-#include "net/instaweb/util/public/property_cache.h"
 #include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
@@ -68,10 +71,11 @@ const int64 kLowFreqBeaconMult = 100;
 // sooner: after beacon_reinstrument_time_sec x 12 (a minute by default).
 const int64 kCriticalSelectorLowFreqBeaconMult = 12;
 
-// The limit on the number of nonces that can expire before we stop trying to do
-// high frequency beaconing. This is a signal that beacons are not configured
-// correctly and so we drop into low frequency beaconing mode.
-const int64 kNonceExpirationLimit = 5;
+// While requests are not answered, a page is asked less and less often: the
+// interval doubles with each of them, up to beacon_reinstrument_time_sec times
+// this for clients that look like browsers (a minute by default), and up to
+// kLowFreqBeaconMult times for others.
+const int64 kBrowserLaneMaxBeaconMult = 12;
 
 // The number of candidate keys a page remembers that are no longer on the page
 // and that no beacon result supports (or the page's own number of keys, if
@@ -82,9 +86,8 @@ const int64 kMaxStaleCandidateKeys = 100;
 
 // The number of beacon nonces a page keeps pending at once. When all of them
 // are live, the oldest is replaced by the next one handed out.
-const int kMaxPendingNonces = 128;
+const int kMaxPendingNonces = 16;
 
-class MessageHandler;
 class NonceGenerator;
 class RewriteDriver;
 
@@ -96,17 +99,44 @@ struct BeaconMetadata {
   GoogleString nonce;
 };
 
-// Check whether the given nonce is valid, invalidating any expired nonce
-// entries we might encounter.  To avoid the need to copy and clear the nonce
-// list, we invalidate the entry used and any expired entries by clearing the
-// nonce value and timestamp.  These entries will be reused by
-// AddNonceToCriticalSelectors.
-bool ValidateAndExpireNonce(int64 now_ms, StringPiece nonce,
-                            CriticalKeys* critical_keys);
+// The name of the BeaconRequests property in the cohorts that hold one.
+extern const char kBeaconRequestsPropertyName[];
+
+// Brings requests up to date with the reports that arrived and the time that
+// passed: nonces that were answered are dropped, and those that timed out are
+// dropped and counted as unanswered, unless a report arrived after they were
+// handed out. To be called after reading the two records.
+void SettleNonces(int64 now_ms, const CriticalKeys& reports,
+                  BeaconRequests* requests);
+
+// Starts requests for a page whose data has expired after ttl_ms: the reports
+// that are still stored are not to be used any more.
+void StartAfterExpiry(int64 now_ms, int64 ttl_ms, BeaconRequests* requests);
+
+// Whether reports only holds what was there before the data of the page
+// expired (see StartAfterExpiry).
+bool ReportsPredateExpiry(const BeaconRequests& requests,
+                          const CriticalKeys& reports);
+
+// Checks whether nonce is one that requests has pending and that was not used
+// before, and if so records it as used in reports.
+bool AcceptNonce(int64 now_ms, StringPiece nonce,
+                 const BeaconRequests& requests, CriticalKeys* reports);
+
+// Records in reports that a complete report was accepted for the candidates in
+// requests. To be called before its keys are merged.
+void RecordCompleteReport(int64 now_ms, const BeaconRequests& requests,
+                          CriticalKeys* reports);
+
+// The number of valid reports on the present set of candidates.
+int64 CurrentReportCount(const BeaconRequests& requests,
+                         const CriticalKeys& reports);
+
+// The candidate keys in requests.
+StringSet CandidateKeys(const BeaconRequests& requests);
 
 // Generate a list of the critical keys from a proto, storing it into keys.
-// Takes into account legacy keys that may have been added before.  A key is
-// considered critical if its support is at least support_percentage of the
+// A key is considered critical if its support is at least support_percentage of the
 // maximum possible support value (which ramps up as beacon results arrive).
 // When support_percentage = 0, any support is sufficient; when
 // support_percentage = 100 all beacon results must support criticality.
@@ -117,83 +147,58 @@ void GetCriticalKeysFromProto(int64 support_percentage,
 // Add support for new_set to existing support.  The new_set should be obtained
 // from a fully-validated beacon result -- this means PrepareForBeaconInsertion
 // should have been called if required, and the resulting nonce should have been
-// checked.  If require_prior_support then there must be an existing support
-// entry (possibly 0) for new support to be registered.
-void UpdateCriticalKeys(bool require_prior_support, const StringSet& new_set,
+// checked.  If candidates is not NULL, keys that are not in it are ignored, so
+// that a report cannot add keys of its own choosing.
+void UpdateCriticalKeys(const StringSet* candidates, const StringSet& new_set,
                         int support_value, CriticalKeys* critical_keys);
 
-// The same for keys that are registered candidates (critical selectors):
-// support for the reported keys is added and the rest decays, but
-//  - a candidate whose support reaches 0 keeps its entry, so it is not taken
-//    for a new candidate later, and
-//  - when a reported candidate had no support, the report is news about the
-//    page: the count of agreeing reports restarts at 1 and the next page
-//    view is instrumented again, instead of waiting out the long interval.
-// Keys that are not registered are ignored.
-void UpdateCandidateSupport(const StringSet& matched, int support_value,
+// The same for critical selectors. When a reported candidate had no support,
+// the report is news about the page: the count of agreeing reports restarts at
+// 1 and the next page view is instrumented again, instead of waiting out the
+// long interval.
+void UpdateCandidateSupport(int64 now_ms, const StringSet& candidates,
+                            const StringSet& matched, int support_value,
                             CriticalKeys* critical_keys);
 
-bool ShouldBeacon(int64 next_beacon_timestamp_ms, const RewriteDriver& driver);
-
-enum CriticalKeysWriteFlags {
-  kNoRequirementsOnPriorResult = 0,  // Nice name for lack of next two flags.
-  kReplacePriorResult = 1,
-  kRequirePriorSupport = 2,
-  kSkipNonceCheck = 4,
-  // The keys are registered candidates (see UpdateCandidateKeys): a
-  // candidate that is no longer reported keeps its entry with support 0
-  // instead of being forgotten, and one that is reported again after having
-  // had no support counts as news (see UpdateCandidateSupport).
-  kKeepUnmatchedCandidates = 8
+// Which clients a request for a page belongs to.
+enum BeaconLane {
+  kBrowserLane,  // It looks like a browser opening the page.
+  kOtherLane,    // Anything else, for example a crawler or a monitor.
+  kNoLane,       // Never asked: a known crawler, or a page fetched in advance,
+                 // which may never be shown.
 };
+BeaconLane GetBeaconLane(const RewriteDriver& driver);
 
-// Update the property cache with a new set of keys. This will update the
-// support value for the new keys. If require_prior_support is set, any keys
-// that are not already present in the property cache will be ignored (to
-// prevent spurious keys from being injected). Note that it only increases the
-// support value for the new keys, it does not decay values that are not
-// present. PrepareForBeaconInsertion should have been called previously if
-// !should_replace_prior_result and nonces must be checked.
-void WriteCriticalKeysToPropertyCache(
-    const StringSet& new_keys, StringPiece nonce, int support_interval,
-    CriticalKeysWriteFlags flags, StringPiece property_name,
-    const PropertyCache* cache, const PropertyCache::Cohort* cohort,
-    AbstractPropertyPage* page, MessageHandler* message_handler, Timer* timer);
+// Whether the page should be instrumented now. In each lane a page is asked
+// again after beacon_reinstrument_time_sec, and after low_freq_mult times as
+// long once kHighFreqBeaconCount reports on the present candidates are in.
+// Requests that are not answered make the interval longer (see
+// kBrowserLaneMaxBeaconMult).
+bool ShouldBeacon(const BeaconRequests& requests, const CriticalKeys& reports,
+                  int64 low_freq_mult, const RewriteDriver& driver);
 
-// Given a set of candidate critical keys, decide whether beaconing should take
-// place.  We should *always* beacon if there's new critical key data. Otherwise
-// re-beaconing is based on a time and request interval, and 2 modes of
-// beaconing frequency are supported. At first, beaconing occurs at a
-// high frequency until we have collected kHighFreqBeaconCount beacons; after
-// that, we transition into low frequency beaconing mode, where beaconing occurs
-// less often. We also track the number of expired nonces since the last valid
-// beacon was received to see if beaconing is set up correctly, and if it looks
-// like it isn't, only do low frequency beaconing. Sets status and nonce
-// appropriately in *result (nonce will be empty if no nonce is required).  If
-// candidate keys are not required, keys may be empty (but new candidate
-// detection will not occur).  If result->status != kDontBeacon, caller should
-// write proto back to the property cache using UpdateInPropertyCache.
-void PrepareForBeaconInsertionHelper(CriticalKeys* proto,
+// If ShouldBeacon, adds a new nonce to requests and returns it in *result.
+// If result->status != kDoNotBeacon, the caller should write requests back to
+// the property cache using UpdateInPropertyCache.
+void PrepareForBeaconInsertionHelper(const CriticalKeys& reports,
+                                     int64 low_freq_mult,
                                      NonceGenerator* nonce_generator,
                                      RewriteDriver* driver,
-                                     bool using_candidate_key_detection,
+                                     BeaconRequests* requests,
                                      BeaconMetadata* result);
 
-// Update the candidate key set in proto. If new candidate keys are detected,
-// they are inserted into proto with a support value of 0, and true is returned.
-// Otherwise returns false. If clear_rebeacon_timestamp is set, the rebeacon
-// timestamp field in the proto is cleared to force rebeaconing on the next
-// request. When the keys change, unsupported keys in proto that are not in
-// keys are forgotten once there are too many of them (see
+// Adds keys to the candidates in requests. Returns true if any of them is new,
+// which means that the reports so far do not describe the page any more. When
+// the candidates change, those that are neither in keys nor supported by
+// reports are forgotten once there are too many of them (see
 // kMaxStaleCandidateKeys).
-bool UpdateCandidateKeys(const StringSet& keys, CriticalKeys* proto,
-                         bool clear_rebeacon_timestamp);
+bool UpdateCandidateKeys(const StringSet& keys, const CriticalKeys& reports,
+                         BeaconRequests* requests);
 
-// Based on the CriticalKeys data seen so far, describe whether beacon metadata
-// is available.  This returns false until data is received.
-inline bool IsBeaconDataAvailable(const CriticalKeys& proto) {
-  return (proto.valid_beacons_received() > 0);
-}
+// Has the next client that looks like a browser asked whatever the interval.
+// Other clients wait for their turn, so that one that fetches many variants of
+// a page does not cause a write for each.
+void AskNextBrowser(BeaconRequests* requests);
 
 }  // namespace net_instaweb
 

@@ -99,18 +99,17 @@ class CriticalCssBeaconFilterTestBase : public RewriteTestBase {
   // Set everything up except for filter configuration.
   void SetUp() override {
     RewriteTestBase::SetUp();
+    AddRequestAttribute("Sec-Fetch-Dest", "document");
     SetCurrentUserAgent(UserAgentMatcherTestBase::kChrome18UserAgent);
     SetHtmlMimetype();  // Don't wrap scripts in <![CDATA[ ]]>
     factory()->set_use_beacon_results_in_filters(true);
     rewrite_driver()->set_property_page(NewMockPage(kTestDomain));
     // Set up pcache for page.
-    const PropertyCache::Cohort* cohort =
-        SetupCohort(page_property_cache(), RewriteDriver::kBeaconCohort);
-    server_context()->set_beacon_cohort(cohort);
+    SetupBeaconCohorts(page_property_cache());
     page_property_cache()->Read(rewrite_driver()->property_page());
     // Set up and register a beacon finder.
     CriticalSelectorFinder* finder = new BeaconCriticalSelectorFinder(
-        server_context()->beacon_cohort(), factory()->nonce_generator(),
+        server_context()->css_beacon_cohorts(), factory()->nonce_generator(),
         statistics());
     server_context()->set_critical_selector_finder(finder);
     // Set up contents of CSS files.
@@ -630,6 +629,7 @@ TEST_F(CriticalCssBeaconOnlyTest, ExtantPCache) {
   selectors.insert("span");  // Doesn't occur in our CSS
   CriticalSelectorFinder* finder = server_context()->critical_selector_finder();
   RewriteDriver* driver = rewrite_driver();
+  SetDriverRequestHeaders();
   BeaconMetadata metadata =
       finder->PrepareForBeaconInsertion(selectors, driver);
   ASSERT_TRUE(metadata.status == kBeaconWithNonce);
@@ -638,7 +638,7 @@ TEST_F(CriticalCssBeaconOnlyTest, ExtantPCache) {
                                                 driver);
   // Force cohort to persist.
   rewrite_driver()->property_page()->WriteCohort(
-      server_context()->beacon_cohort());
+      server_context()->css_beacon_cohorts().reports);
   // Now do the test.
 
   GoogleString input_html = InputHtml(
@@ -675,7 +675,7 @@ TEST_F(CriticalCssBeaconOnlyTest, ChangingInlineBlocksDoNotMakeAReportStale) {
   finder->WriteCriticalSelectorsToPropertyCache(reported, nonce,
                                                 rewrite_driver());
   rewrite_driver()->property_page()->WriteCohort(
-      server_context()->beacon_cohort());
+      server_context()->css_beacon_cohorts().reports);
 
   NextView();
   EXPECT_TRUE(finder->HasCurrentBeaconData(rewrite_driver()));

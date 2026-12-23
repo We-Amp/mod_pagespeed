@@ -25,6 +25,7 @@ import pytest
 from pagespeed_test_framework import (
     PageSpeedClient,
     assert_contains,
+    assert_http_status,
     assert_not_contains,
 )
 from pagespeed_test_framework.client import Response
@@ -46,6 +47,11 @@ _REWRITTEN_CSS = re.compile(r"with_unauthorized_imports\.css\.pagespeed\.cf")
 _FULLY_REWRITTEN = re.compile(
     _REWRITTEN_CSS.pattern + r".*gsc-completion-selected.*gsc-completion-selected")
 
+# The list of selectors is in the script that measures critical CSS.
+_needs_script = pytest.mark.not_envoy(
+    reason="Envoy sends no script that measures critical CSS; see docs/envoy-limitations.md"
+)
+
 
 def _lines_containing(text: str, needle: str) -> int:
     """Bash: fgrep -c <needle> (counts lines)."""
@@ -54,6 +60,7 @@ def _lines_containing(text: str, needle: str) -> int:
 
 class TestNoCriticalUnauthorizedResources:
 
+    @_needs_script
     def test_no_critical_selectors_from_unauthorized_resources(
         self, client: PageSpeedClient, test_root: str
     ):
@@ -93,6 +100,38 @@ class TestNoCriticalUnauthorizedResources:
         assert text.count(_NOT_AUTHORIZED) == 1, text[-2000:]
 
 
+@pytest.mark.envoy_only
+class TestUnauthorizedStylesheetsWithoutTheScript:
+
+    def test_unauthorized_stylesheets_are_left_alone(
+        self, client: PageSpeedClient, test_root: str
+    ):
+        """What the page shows without a list of selectors."""
+        response = client.fetch_until(
+            f"{test_root}{_PAGE}",
+            lambda r: _REWRITTEN_CSS.search(r.text) is not None,
+            detail_fn=lambda r: "rewritten .cf. CSS not present",
+        )
+        text = response.text
+        # The stylesheet from the unauthorized domain keeps its URL and is not
+        # inlined: its selector occurs only in the page's own markup.
+        assert text.count(
+            'href="https://www.modpagespeed.com/testfiles/google-cse-default.css"'
+        ) == 1, text[-2000:]
+        assert text.count(_NOT_AUTHORIZED) == 1, text[-2000:]
+        assert _lines_containing(text, "gsc-completion-selected") == 1, text[-2000:]
+        # The unauthorized @import is not merged into the rewritten stylesheet.
+        assert text.count(_IMPORT_FAILURE) == 1, text[-2000:]
+        assert_not_contains(text, "maia-display")
+        rewritten = re.search(r'href="([^"]*with_unauthorized_imports\.css\.pagespeed\.cf[^"]*)"', text)
+        assert rewritten is not None, text[-2000:]
+        css = client.get(f"{test_root}/unauthorized/{rewritten[1].rsplit('/', 1)[-1]}")
+        assert_http_status(css, 200)
+        assert_contains(css.text, r"@import url\(http://www\.google\.com/css/maia\.css\)")
+        assert_not_contains(css.text, "maia-display")
+
+
+@_needs_script
 @pytest.mark.requires_secondary
 @pytest.mark.requires_fixture("secondary_vhosts", "external_origin")
 class TestUnauthorizedResourcesAllowedOnAllowingVhost:

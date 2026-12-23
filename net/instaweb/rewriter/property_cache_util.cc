@@ -21,6 +21,7 @@
 
 #include "net/instaweb/rewriter/public/property_cache_util.h"
 
+#include "net/instaweb/rewriter/public/critical_finder_support_util.h"
 #include "net/instaweb/util/public/property_cache.h"
 #include "pagespeed/kernel/base/proto_util.h"
 
@@ -30,7 +31,7 @@ const PropertyValue* DecodeFromPropertyCacheHelper(
     const PropertyCache* cache, AbstractPropertyPage* page,
     const PropertyCache::Cohort* cohort, StringPiece property_name,
     int64 cache_ttl_ms, PropertyCacheDecodeResult* status) {
-  if (cohort == nullptr || page == nullptr) {
+  if (cohort == nullptr || page == nullptr || !page->HasCohort(cohort)) {
     *status = kPropertyCacheDecodeNotFound;
     return nullptr;
   }
@@ -48,10 +49,23 @@ const PropertyValue* DecodeFromPropertyCacheHelper(
   return property_value;
 }
 
+bool BeaconDataExpired(const PropertyCache* cache, const BeaconCohorts& cohorts,
+                       StringPiece reports_name, int64 ttl_ms,
+                       AbstractPropertyPage* page) {
+  PropertyCacheDecodeResult status;
+  const PropertyValue* requests = DecodeFromPropertyCacheHelper(
+      cache, page, cohorts.requests, kBeaconRequestsPropertyName, -1, &status);
+  const PropertyValue* reports = DecodeFromPropertyCacheHelper(
+      cache, page, cohorts.reports, reports_name, -1, &status);
+  return (requests != nullptr || reports != nullptr) &&
+         (requests == nullptr || cache->IsExpired(requests, ttl_ms)) &&
+         (reports == nullptr || cache->IsExpired(reports, ttl_ms));
+}
+
 PropertyCacheUpdateResult UpdateInPropertyCache(
     const protobuf::MessageLite& value, const PropertyCache::Cohort* cohort,
     StringPiece property_name, bool write_cohort, AbstractPropertyPage* page) {
-  if (cohort == nullptr || page == nullptr) {
+  if (cohort == nullptr || page == nullptr || !page->HasCohort(cohort)) {
     return kPropertyCacheUpdateNotFound;
   }
 

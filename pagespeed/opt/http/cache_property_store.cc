@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <memory>
 #include <utility>
+#include <vector>
 
 #include "base/logging.h"
 #include "pagespeed/kernel/base/abstract_mutex.h"
@@ -82,9 +83,6 @@ class CachePropertyStoreGetCallback : public PropertyStoreGetCallback {
 
 // Tracks multiple cache lookups.  When they are all complete, page->Done() is
 // called.
-//
-// TODO(pulkitg): Use CacheInterface::MultiGet() instead of using
-// CacheInterface::Get() for each cohort.
 class CachePropertyStoreCallbackCollector {
  public:
   CachePropertyStoreCallbackCollector(
@@ -211,15 +209,36 @@ void CachePropertyStore::Get(const GoogleString& url,
       new CachePropertyStoreCallbackCollector(property_store_get_callback,
                                               cohort_list.size(),
                                               thread_system_->NewMutex());
+  // One request per cache, in the order of the cohort list. With an external
+  // cache every request is a round trip that the page waits for.
+  std::vector<std::pair<CacheInterface*, CacheInterface::MultiGetRequest*>>
+      requests;
   for (auto cohort : cohort_list) {
     CohortCacheMap::iterator cohort_itr =
         cohort_cache_map_.find(cohort->name());
     CHECK(cohort_itr != cohort_cache_map_.end());
-    const GoogleString cache_key =
-        CacheKey(url, options_signature_hash, cache_key_suffix, cohort);
-    cohort_itr->second->Get(
-        cache_key, new CachePropertyStoreCacheCallback(
-                       cohort, property_store_get_callback, collector));
+    CacheStats* cache_stats = cohort_itr->second;
+    CacheInterface* cache = cache_stats->Backend();
+    auto request = std::find_if(
+        requests.begin(), requests.end(),
+        [cache](const auto& entry) { return entry.first == cache; });
+    if (request == requests.end()) {
+      request = requests.emplace(requests.end(), cache,
+                                 new CacheInterface::MultiGetRequest);
+    }
+    cache_stats->AppendGet(
+        CacheKey(url, options_signature_hash, cache_key_suffix, cohort),
+        new CachePropertyStoreCacheCallback(cohort, property_store_get_callback,
+                                            collector),
+        request->second);
+  }
+  // The last callback may delete this store: use only locals from here on.
+  for (const auto& [cache, request] : requests) {
+    if (request->empty()) {
+      delete request;
+    } else {
+      cache->MultiGet(request);
+    }
   }
 }
 
@@ -252,11 +271,11 @@ void CachePropertyStore::AddCohortWithCache(const GoogleString& cohort,
                                             CacheInterface* cache) {
   std::pair<CohortCacheMap::iterator, bool> insertions =
       cohort_cache_map_.insert(
-          make_pair(cohort, static_cast<CacheInterface*>(nullptr)));
+          make_pair(cohort, static_cast<CacheStats*>(nullptr)));
   CHECK(insertions.second) << cohort << " is added twice.";
   // Create a new CacheStats for every cohort so that we can track cache
   // statistics independently for every cohort.
-  CacheInterface* cache_stats = new CacheStats(
+  CacheStats* cache_stats = new CacheStats(
       PropertyCache::GetStatsPrefix(cohort), cache, timer_, stats_);
   insertions.first->second = cache_stats;
 }
@@ -267,16 +286,6 @@ GoogleString CachePropertyStore::Name() const {
     StrAppend(&out, out.empty() ? "" : "\n", p.first, ":", p.second->Name());
   }
   return out;
-}
-
-GoogleString CachePropertyStore::FormatName3(StringPiece cohort_name1,
-                                             StringPiece cohort_cache1,
-                                             StringPiece cohort_name2,
-                                             StringPiece cohort_cache2,
-                                             StringPiece cohort_name3,
-                                             StringPiece cohort_cache3) {
-  return StrCat(cohort_name1, ":", cohort_cache1, "\n", cohort_name2, ":",
-                cohort_cache2, "\n", cohort_name3, ":", cohort_cache3);
 }
 
 }  // namespace net_instaweb

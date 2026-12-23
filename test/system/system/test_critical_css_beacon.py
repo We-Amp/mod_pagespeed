@@ -43,6 +43,10 @@ from pagespeed_test_framework import (
 )
 from pagespeed_test_framework.stats import extract_beacon_params, settled_stats
 
+pytestmark = pytest.mark.not_envoy(
+    reason="Envoy has no handler for the reports browsers send back (beacons)"
+)
+
 # Selectors present as candidates on prioritize_critical_css.html; the
 # same set the legacy bash test beacons back.
 CRITICAL_SELECTORS = ".big,.blue,.bold,.foo"
@@ -81,8 +85,15 @@ DESKTOP_USER_AGENT = (
 
 
 def _as(user_agent: str):
-    """Request headers for a browser with this user agent (None: default)."""
-    return {"User-Agent": user_agent} if user_agent else None
+    """Request headers of a browser that opens a page, with this user agent.
+
+    Without Sec-Fetch-Dest the client counts as one that may never report: it
+    is asked too, but has to wait its turn when a page gets new selectors.
+    """
+    headers = {"Sec-Fetch-Dest": "document"}
+    if user_agent:
+        headers["User-Agent"] = user_agent
+    return headers
 
 
 def _instrumented_url(
@@ -154,7 +165,7 @@ def _post_beacon(
     """
     path = f"{params['path']}?url={urllib.parse.quote(params['url'], safe='')}"
     headers = {"Content-Type": "application/x-www-form-urlencoded"}
-    headers.update(_as(user_agent) or {})
+    headers.update({"User-Agent": user_agent} if user_agent else {})
     return client.post(path, data=data, headers=headers)
 
 

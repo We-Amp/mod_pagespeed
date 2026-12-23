@@ -21,6 +21,7 @@
 #define NET_INSTAWEB_REWRITER_PUBLIC_CRITICAL_SELECTOR_FINDER_H_
 
 #include "net/instaweb/rewriter/critical_keys.pb.h"
+#include "net/instaweb/rewriter/public/beacon_cohorts.h"
 #include "net/instaweb/rewriter/public/critical_finder_support_util.h"
 #include "net/instaweb/util/public/property_cache.h"
 #include "pagespeed/kernel/base/basictypes.h"
@@ -29,7 +30,6 @@
 
 namespace net_instaweb {
 
-class MessageHandler;
 class NonceGenerator;
 class RewriteDriver;
 class Statistics;
@@ -46,7 +46,10 @@ struct CriticalSelectorInfo {
   // Every selector browsers have been asked about for this page, critical or
   // not.
   StringSet known_selectors;
+  // What the reports say.
   CriticalKeys proto;
+  // What browsers were asked.
+  BeaconRequests requests;
 };
 
 // Interface to store/retrieve critical selector information in the property
@@ -63,7 +66,7 @@ class CriticalSelectorFinder {
   // critical selector data is being received from a trusted source
   // (ShouldReplacePriorResult() must return true in this case), nonce_generator
   // may be NULL.
-  CriticalSelectorFinder(const PropertyCache::Cohort* cohort,
+  CriticalSelectorFinder(const BeaconCohorts& cohorts,
                          NonceGenerator* nonce_generator, Statistics* stats);
   virtual ~CriticalSelectorFinder();
 
@@ -88,15 +91,6 @@ class CriticalSelectorFinder {
   // selectors that were reported.
   bool TracksCandidateSelectors() const { return !ShouldReplacePriorResult(); }
 
-  // Records that a report arrived cut short at the beacon's size limit: its
-  // nonce is used up, its selectors are not counted (the ones that did not
-  // fit would look unmatched), and the page has no current data until a
-  // complete report arrives.
-  static void RecordTruncatedReport(StringPiece nonce,
-                                    const PropertyCache* cache,
-                                    const PropertyCache::Cohort* cohort,
-                                    AbstractPropertyPage* page, Timer* timer);
-
   // Updates the critical selectors in the property cache. Support for the new
   // selector_set is added to the existing record of beacon support.  This
   // updates the value in the in-memory property page but does not write the
@@ -104,14 +98,6 @@ class CriticalSelectorFinder {
   // (ShouldReplacePriorResult() must return true) then nonce may be NULL.
   virtual void WriteCriticalSelectorsToPropertyCache(
       const StringSet& selector_set, StringPiece nonce, RewriteDriver* driver);
-
-  // As above, but suitable for use in a beacon context where no RewriteDriver
-  // is available.
-  static void WriteCriticalSelectorsToPropertyCacheStatic(
-      const StringSet& selector_set, StringPiece nonce, int support_interval,
-      bool should_replace_prior_result, const PropertyCache* cache,
-      const PropertyCache::Cohort* cohort, AbstractPropertyPage* page,
-      MessageHandler* message_handler, Timer* timer);
 
   // Given a set of candidate critical selectors, decide whether beaconing
   // should take place.  We should *always* beacon if there's new critical
@@ -128,6 +114,18 @@ class CriticalSelectorFinder {
   // Returns true if a beacon result should replace all previous results.
   virtual bool ShouldReplacePriorResult() const { return false; }
 
+  // Adds a beacon result to the reports of page, in memory. Returns false, and
+  // changes nothing, if nonce does not match an open request.
+  // truncated: the report arrived cut short at the beacon's size limit. Its
+  // nonce is used up, its selectors are not counted (the ones that did not
+  // fit would look unmatched), and the page has no current data until a
+  // complete report arrives.
+  static bool AddReport(const StringSet& selector_set, StringPiece nonce,
+                        bool truncated, int support_interval,
+                        const PropertyCache* cache,
+                        const BeaconCohorts& cohorts,
+                        AbstractPropertyPage* page, Timer* timer);
+
   // TODO(morlovich): Add an API for enabling the appropriate instrumentation
   // filter; once it's clear when the configuration resolving takes place.
 
@@ -137,7 +135,7 @@ class CriticalSelectorFinder {
   // before it is used.
   void UpdateCriticalSelectorInfoInDriver(RewriteDriver* driver);
 
-  const PropertyCache::Cohort* cohort_;
+  const BeaconCohorts cohorts_;
   NonceGenerator* nonce_generator_;
 
   TimedVariable* critical_selectors_valid_count_;
@@ -150,18 +148,19 @@ class CriticalSelectorFinder {
 
 class BeaconCriticalSelectorFinder : public CriticalSelectorFinder {
  public:
-  BeaconCriticalSelectorFinder(const PropertyCache::Cohort* cohort,
+  BeaconCriticalSelectorFinder(const BeaconCohorts& cohorts,
                                NonceGenerator* nonce_generator,
                                Statistics* stats)
-      : CriticalSelectorFinder(cohort, nonce_generator, stats) {}
+      : CriticalSelectorFinder(cohorts, nonce_generator, stats) {}
 
-  // truncated: the browser could not fit all matching selectors in the
-  // report (see RecordTruncatedReport).
-  static void WriteCriticalSelectorsToPropertyCacheFromBeacon(
+  // For the beacon handler, where no RewriteDriver is available. Returns false
+  // if the report was refused; otherwise the caller should write
+  // cohorts.reports. truncated: the browser could not fit all matching
+  // selectors in the report.
+  static bool WriteCriticalSelectorsToPropertyCacheFromBeacon(
       const StringSet& selector_set, StringPiece nonce, bool truncated,
-      const PropertyCache* cache, const PropertyCache::Cohort* cohort,
-      AbstractPropertyPage* page, MessageHandler* message_handler,
-      Timer* timer);
+      const PropertyCache* cache, const BeaconCohorts& cohorts,
+      AbstractPropertyPage* page, Timer* timer);
 
  private:
   // Default support interval.

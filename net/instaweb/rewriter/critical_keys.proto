@@ -30,6 +30,9 @@ package net_instaweb;
 // implementation that stored a history of beacon responses.
 //
 // Next free id: 10
+// What the reports of browsers say about the critical keys of a page. In a
+// property cache this is written by the beacon handler only. What page views
+// need to store is in BeaconRequests.
 message CriticalKeys {
   // The KeyEvidence proto aggregates multiple beacons returns in a scalable
   // way; support is exponentially decayed over time.
@@ -38,26 +41,19 @@ message CriticalKeys {
     optional int32 support = 2;
   }
 
-  // The PendingNonce proto describes the nonce of a beacon request that is
-  // still valid (no response received, not timed out).  Note that these entries
-  // might be cleared but left in place within the containing CriticalKeys when
-  // they expire or the corresponding beacon result arrives.
-  message PendingNonce {
-    optional int64 timestamp_ms = 1;
+  // A nonce that a report has used up. It is kept for as long as it would
+  // otherwise be accepted again.
+  message UsedNonce {
+    optional int64 timestamp_ms = 1;  // When it was handed out.
     optional string nonce = 2;
   }
 
-  // Ids 1-3 deleted, should not be reused.
-
-  optional int64 next_beacon_timestamp_ms = 4;
+  // Ids 1-4, 6 and 9 deleted, should not be reused.
 
   // This represents a serialized key/value map mapping keys to support for
   // their criticality. Support is added by beacon results, but decays
   // exponentially over time.
   repeated KeyEvidence key_evidence = 5;
-
-  // This represents the valid beacon nonce values that will be accepted.
-  repeated PendingNonce pending_nonce = 6;
 
   // This represents the maximum support value possible based on the number of
   // beacons that have been encountered so far.  This is used to determine
@@ -68,16 +64,70 @@ message CriticalKeys {
   // ensures that support = 0 will be considered unsupported.
   optional int32 maximum_possible_support = 7 [default = 1];
 
-  // Keep track of the number of valid beacons received. This can be used to
-  // track how frequently beaconing needs to happen. When the number of beacons
-  // received is low, use that as a signal to beacon more frequently. This
-  // should also be reset when a new set of candidate keys is received to
-  // retrigger beaconing.
+  // The number of valid beacons received for the candidate keys that
+  // candidate_fingerprint stands for, since the last one that was cut short.
+  // When it is low, that is a signal to beacon more frequently.
   optional int64 valid_beacons_received = 8;
 
-  // Count how many nonces have expired since the last valid beacon was
-  // received. This can be used to disable or rate limit beaconing if it seems
-  // that beacons are not being received by the server due to a
-  // misconfiguration.
-  optional int64 nonces_recently_expired = 9;
+  // BeaconRequests.candidate_fingerprint at the time of the last valid beacon.
+  optional fixed64 candidate_fingerprint = 10;
+
+  // When the last valid beacon arrived.
+  optional int64 last_accepted_ms = 11;
+
+  // When a beacon last named a candidate that had no support before.
+  optional int64 news_ms = 12;
+
+  // The number of beacons since the last valid one that were cut short.
+  optional int64 cut_short_beacons = 13;
+
+  repeated UsedNonce used_nonce = 14;
+
+  // When the last beacon that was cut short arrived.
+  optional int64 last_cut_short_ms = 15;
+}
+
+// What browsers were asked about the critical keys of a page. In a property
+// cache this is written by page views only, so a page view that takes long
+// cannot undo a report that arrives in the meantime.
+message BeaconRequests {
+  // The nonce of a beacon request that may still be answered.
+  message PendingNonce {
+    optional int64 timestamp_ms = 1;
+    optional string nonce = 2;
+    // Whether it was handed out in the browser lane.
+    optional bool browser = 3;
+  }
+
+  // Requests that look like a browser opening the page and all others are
+  // timed separately, so that clients that never report do not use up the
+  // chances of those that do.
+  message Lane {
+    // When a client in this lane was last asked. Not set if the next one has to
+    // be asked whatever the interval.
+    optional int64 last_ask_ms = 1;
+    // The number of requests in this lane that were not answered in time, or
+    // that made way for newer ones, since the valid beacon that arrived at
+    // unanswered_since_ms.
+    optional int64 unanswered = 2;
+    // CriticalKeys.news_ms at the time of the last request.
+    optional int64 news_seen_ms = 3;
+  }
+
+  // The keys a report may name: those that recent views of the page had.
+  repeated bytes candidate = 1;
+
+  // Stands for the set of candidates.
+  optional fixed64 candidate_fingerprint = 2;
+
+  repeated PendingNonce pending_nonce = 3;
+
+  optional Lane browser_lane = 4;
+  optional Lane other_lane = 5;
+  optional int64 unanswered_since_ms = 6;
+
+  // Reports that arrived before this are not used any more. Set when a page
+  // view finds that all data has expired: the old reports are still stored
+  // then, and this record makes the page look recently used.
+  optional int64 reports_valid_from_ms = 7;
 }

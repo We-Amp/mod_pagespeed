@@ -62,6 +62,30 @@ const char kCacheKeySuffix[] = "CacheKeySuffix";
 
 }  // namespace
 
+// Counts the lookups that reach the cache, one for each Get or MultiGet.
+class RequestCountingCache : public LRUCache {
+ public:
+  explicit RequestCountingCache(size_t max_size) : LRUCache(max_size) {}
+
+  void Get(const GoogleString& key, Callback* callback) override {
+    ++num_requests_;
+    LRUCache::Get(key, callback);
+  }
+
+  void MultiGet(MultiGetRequest* request) override {
+    ++num_requests_;
+    for (KeyCallback& key_callback : *request) {
+      LRUCache::Get(key_callback.key, key_callback.callback);
+    }
+    delete request;
+  }
+
+  int num_requests() const { return num_requests_; }
+
+ private:
+  int num_requests_ = 0;
+};
+
 class CachePropertyStoreTest : public testing::Test {
  public:
   CachePropertyStoreTest()
@@ -237,6 +261,129 @@ TEST_F(CachePropertyStoreTest, TestMultipleCacheBackends) {
 
   EXPECT_EQ(0, num_callback_with_false_called_);
   EXPECT_EQ(1, num_callback_with_true_called_);
+}
+
+// The cohorts of a page that are kept in one cache are read with one request,
+// and the statistics of each cohort still count its own lookup.
+TEST_F(CachePropertyStoreTest, CohortsInOneCacheAreReadTogether) {
+  RequestCountingCache cache(10 * kMaxCacheSize);
+  CachePropertyStore store("test/", &cache, &timer_, &stats_,
+                           thread_system_.get());
+  PropertyCache property_cache(&store, &timer_, &stats_, thread_system_.get());
+  PropertyCache::InitCohortStats(kCohortName2, &stats_);
+  PropertyCache::CohortVector cohorts;
+  for (const char* name : {kCohortName1, kCohortName2}) {
+    cohorts.push_back(property_cache.AddCohort(name));
+    store.AddCohort(name);
+  }
+  PropertyCacheValues values = MakeParsableValues();
+  store.Put(kUrl, kOptionsSignatureHash, kCacheKeySuffix, cohorts[1], &values,
+            nullptr);
+
+  MockPropertyPage page(thread_system_.get(), &property_cache, kUrl,
+                        kOptionsSignatureHash, kCacheKeySuffix);
+  property_cache.Read(&page);
+
+  EXPECT_EQ(1, cache.num_requests());
+  EXPECT_TRUE(page.valid());
+  EXPECT_EQ(CacheInterface::kNotFound, page.GetCacheState(cohorts[0]));
+  EXPECT_EQ(CacheInterface::kAvailable, page.GetCacheState(cohorts[1]));
+  // The fixture's own page has already looked up the first cohort once.
+  const GoogleString stats1 = PropertyCache::GetStatsPrefix(kCohortName1);
+  const GoogleString stats2 = PropertyCache::GetStatsPrefix(kCohortName2);
+  EXPECT_EQ(2, stats_.GetVariable(StrCat(stats1, "_misses"))->Get());
+  EXPECT_EQ(0, stats_.GetVariable(StrCat(stats1, "_hits"))->Get());
+  EXPECT_EQ(0, stats_.GetVariable(StrCat(stats2, "_misses"))->Get());
+  EXPECT_EQ(1, stats_.GetVariable(StrCat(stats2, "_hits"))->Get());
+}
+
+// Holds a request back until Release().
+class HoldingCache : public LRUCache {
+ public:
+  explicit HoldingCache(size_t max_size) : LRUCache(max_size) {}
+
+  void MultiGet(MultiGetRequest* request) override {
+    ASSERT_TRUE(request_ == nullptr);
+    request_.reset(request);
+  }
+
+  void Release() {
+    std::unique_ptr<MultiGetRequest> request = std::move(request_);
+    for (KeyCallback& key_callback : *request) {
+      LRUCache::Get(key_callback.key, key_callback.callback);
+    }
+  }
+
+ private:
+  std::unique_ptr<MultiGetRequest> request_;
+};
+
+// Cohorts in different caches take one request to each of the two.
+TEST_F(CachePropertyStoreTest, CohortsInTwoCachesTakeOneRequestEach) {
+  RequestCountingCache cache1(10 * kMaxCacheSize);
+  RequestCountingCache cache2(10 * kMaxCacheSize);
+  CachePropertyStore store("test/", &cache1, &timer_, &stats_,
+                           thread_system_.get());
+  PropertyCache property_cache(&store, &timer_, &stats_, thread_system_.get());
+  PropertyCache::InitCohortStats(kCohortName2, &stats_);
+  PropertyCache::InitCohortStats("cohort3", &stats_);
+  PropertyCache::CohortVector cohorts;
+  for (const char* name : {kCohortName1, kCohortName2, "cohort3"}) {
+    cohorts.push_back(property_cache.AddCohort(name));
+  }
+  store.AddCohort(kCohortName1);
+  store.AddCohortWithCache(kCohortName2, &cache2);
+  store.AddCohort("cohort3");
+  PropertyCacheValues values = MakeParsableValues();
+  store.Put(kUrl, kOptionsSignatureHash, kCacheKeySuffix, cohorts[1], &values,
+            nullptr);
+
+  MockPropertyPage page(thread_system_.get(), &property_cache, kUrl,
+                        kOptionsSignatureHash, kCacheKeySuffix);
+  property_cache.Read(&page);
+
+  EXPECT_EQ(1, cache1.num_requests());
+  EXPECT_EQ(1, cache2.num_requests());
+  EXPECT_TRUE(page.valid());
+  EXPECT_EQ(CacheInterface::kNotFound, page.GetCacheState(cohorts[0]));
+  EXPECT_EQ(CacheInterface::kAvailable, page.GetCacheState(cohorts[1]));
+  EXPECT_EQ(CacheInterface::kNotFound, page.GetCacheState(cohorts[2]));
+}
+
+// A page that does not wait for the lookup any longer is called back once, and
+// the results that arrive later do not touch it.
+TEST_F(CachePropertyStoreTest, CancelledWhileTheRequestIsOut) {
+  HoldingCache cache(10 * kMaxCacheSize);
+  CachePropertyStore store("test/", &cache, &timer_, &stats_,
+                           thread_system_.get());
+  store.set_enable_get_cancellation(true);
+  PropertyCache property_cache(&store, &timer_, &stats_, thread_system_.get());
+  PropertyCache::InitCohortStats(kCohortName2, &stats_);
+  PropertyCache::CohortVector cohorts;
+  for (const char* name : {kCohortName1, kCohortName2}) {
+    cohorts.push_back(property_cache.AddCohort(name));
+    store.AddCohort(name);
+  }
+  PropertyCacheValues values = MakeParsableValues();
+  store.Put(kUrl, kOptionsSignatureHash, kCacheKeySuffix, cohorts[0], &values,
+            nullptr);
+
+  auto page = std::make_unique<MockPropertyPage>(
+      thread_system_.get(), &property_cache, kUrl, kOptionsSignatureHash,
+      kCacheKeySuffix);
+  AbstractPropertyStoreGetCallback* callback = nullptr;
+  store.Get(kUrl, kOptionsSignatureHash, kCacheKeySuffix, cohorts, page.get(),
+            NewCallback(this, &CachePropertyStoreTest::ResultCallback),
+            &callback);
+  EXPECT_EQ(0, num_callback_with_false_called_);
+  callback->FastFinishLookup();
+  EXPECT_EQ(1, num_callback_with_false_called_);
+  callback->DeleteWhenDone();
+  page.reset();
+
+  cache.Release();
+  EXPECT_EQ(1, num_callback_with_false_called_);
+  EXPECT_EQ(0, num_callback_with_true_called_);
 }
 
 TEST_F(CachePropertyStoreTest, TestPropertyCacheKeyMethod) {

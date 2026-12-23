@@ -51,7 +51,7 @@ class CriticalImagesBeaconFilter : public CommonFilter {
 
   static void InitStats(Statistics* statistics);
 
-  void StartDocumentImpl() override {}
+  void StartDocumentImpl() override;
   void EndDocument() override;
   void StartElementImpl(HtmlElement* element) override {}
   void EndElementImpl(HtmlElement* element) override;
@@ -67,9 +67,18 @@ class CriticalImagesBeaconFilter : public CommonFilter {
   // Clear all state associated with filter.
   void Clear();
 
-  // Adds the beaconing javascript just before the current element if it has
-  // not already been added and insert_beacon_js_ is true.
+  // Clears insert_beacon_js_ if the page's policy, or a client-side framework,
+  // rules the beacon out, and chooses where the script goes. A policy can
+  // still arrive in a <meta> tag, so this runs again until the script is in.
+  void CheckBeaconPermitted();
+
+  // Adds the beaconing javascript if it has not already been added and
+  // insert_beacon_js_ is true: just before the given element, or at the end of
+  // the body if that is null.
   void MaybeAddBeaconJavascript(HtmlElement* element);
+
+  // The beacon URL for the page's scheme, as configured.
+  const GoogleString& BeaconUrl() const;
 
   BeaconMetadata beacon_metadata_;
   StringSet image_url_hashes_;
@@ -78,6 +87,16 @@ class CriticalImagesBeaconFilter : public CommonFilter {
   Variable* critical_images_beacon_added_count_;
 
   bool added_beacon_js_;
+
+  // The nonce the script needs under the page's policy; empty if none. Such a
+  // policy does not cover event handler attributes, so the images get none and
+  // the script, which also checks all images once the page has loaded, goes at
+  // the end of the body.
+  GoogleString csp_nonce_;
+  // An image that the script can check has been seen.
+  bool has_beacon_image_;
+  // Why the policy ruled the beacon out; null if it did not.
+  const char* csp_reason_;
 
   CriticalImagesBeaconFilter(const CriticalImagesBeaconFilter&) = delete;
   CriticalImagesBeaconFilter& operator=(const CriticalImagesBeaconFilter&) =
