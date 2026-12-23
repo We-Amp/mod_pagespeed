@@ -81,12 +81,18 @@ server { listen 8082; root /var/www/html; pagespeed FileCachePath /srv/psc/custo
 server { listen 8083; root /var/www/html; pagespeed FileCachePath "/srv/psc/it's'$(touch /tmp/pwned)"; }
 CONF
   mkdir -p /var/cache/ngx_pagespeed
-  chown -R www-data: /var/cache/ngx_pagespeed
+  give_back
 }
+# The module's own lists (integrity-pins.v2, from 2.14.0 on) stay root's.
 give_back() { # hand every cache tree back to the worker user
-  find /var/cache/ngx_pagespeed /srv/psc -user 0 -exec chown www-data: {} + 2>/dev/null
+  find /var/cache/ngx_pagespeed /srv/psc -user 0 ! -name 'integrity-pins.v*' -exec chown www-data: {} + 2>/dev/null
 }
-root_files() { find /var/cache/ngx_pagespeed /srv/psc -user 0 ! -type d 2>/dev/null | wc -l; }
+root_files() { find /var/cache/ngx_pagespeed /srv/psc -user 0 ! -type d ! -name 'integrity-pins.v*' 2>/dev/null | wc -l; }
+# The server's lists as they are now; a doctor run must not touch or add one.
+lists_state() { find /var/cache/ngx_pagespeed /srv/psc -name 'integrity-pins.v*' -printf '%p %i %U %s %T@\n' 2>/dev/null | sort; }
+lists_to() { # USER
+  find /var/cache/ngx_pagespeed /srv/psc -name 'integrity-pins.v*' -exec chown "$1" {} +
+}
 
 # run NAME EXPECTED_EXIT [doctor args...] -> leaves $OUT (json) and $HUM
 run() {
@@ -121,7 +127,7 @@ code_of() { echo "$OUT" | jq -r --arg id "$1" '.checks[] | select(.id == $id) | 
 # --- working --------------------------------------------------------------
 good_conf
 nginx -t >/dev/null 2>&1 || { echo "FAIL: good config does not pass nginx -t"; nginx -t; exit 1; }
-chown -R www-data: /var/cache/ngx_pagespeed
+give_back
 nginx
 for i in 1 2 3 4 5 6; do curl -s -o /dev/null http://127.0.0.1/; curl -s -o /dev/null http://127.0.0.1/style.css; sleep 1; done
 # nginx -t and the nginx start above ran as root (mod_pagespeed#780); hand the
@@ -133,6 +139,7 @@ echo "statistics: HTTP $(curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.
 DISK_FULL=$(df -P /var/cache/ngx_pagespeed | awk 'NR == 2 { sub(/%/, "", $5); print ($5 > 90) ? 1 : 0 }')
 WANT_OK=0; WANT_D11='pass null'
 [ "$DISK_FULL" = 1 ] && { WANT_OK=1; WANT_D11='warn cache_disk_full'; echo "note: disk over 90% full here; expecting the D11 disk warning"; }
+LISTS=$(lists_state)
 run working "$WANT_OK"
 check "working: D02 pass" "[ \"\$(code_of D02)\" = 'pass null' ]"
 check "working: D03 pass" "[ \"\$(code_of D03)\" = 'pass null' ]"
@@ -142,6 +149,7 @@ check "working: D11 $WANT_D11" "[ \"\$(code_of D11)\" = '$WANT_D11' ]"
 check "working: D05 read the statistics" "echo \"\$OUT\" | jq -r '.checks[] | select(.id==\"D05\") | .message' | grep -q 'statistics at /ngx_pagespeed_statistics'"
 check "working: config test shielded" "[ \"\$(echo \"\$OUT\" | jq -r .config.config_test)\" = namespace ]"
 check "working: no root-owned file left by the doctor (all 4 cache paths)" "[ \"\$(root_files)\" = 0 ]"
+check "working: the server's integrity lists are untouched" "[ \"\$(lists_state)\" = \"\$LISTS\" ]"
 check "working: D11 checked all 4 cache paths" "[ \"\$(echo \"\$OUT\" | jq '.checks[] | select(.id==\"D11\") | .evidence | length')\" = 4 ]"
 check "working: D11 says shielded" "echo \"\$OUT\" | jq -r '.checks[] | select(.id==\"D11\") | .message' | grep -q 'shielded'"
 check "working: the quote/substitution path never ran" "[ ! -e /tmp/pwned ]"
@@ -149,12 +157,14 @@ check "working: no printed command carries an unquoted path" "! echo \"\$HUM\" |
 
 # --- no private namespace: fail closed ---------------------------------------
 give_back
+LISTS=$(lists_state)
 export PAGESPEED_DOCTOR_NO_NAMESPACE=1
 run not_isolated 1
 unset PAGESPEED_DOCTOR_NO_NAMESPACE
 check "not_isolated: D03 skipped configtest_not_isolated" "[ \"\$(code_of D03)\" = 'skip configtest_not_isolated' ]"
 check "not_isolated: names --allow-cache-writes" "echo \"\$OUT\" | jq -r '.checks[] | select(.id==\"D03\") | .reason' | grep -q -- '--allow-cache-writes'"
 check "not_isolated: config test not run, no root-owned file" "[ \"\$(root_files)\" = 0 ]"
+check "not_isolated: the server's integrity lists are untouched" "[ \"\$(lists_state)\" = \"\$LISTS\" ]"
 check "not_isolated: verdict raised to working_with_warnings" "[ \"\$(echo \"\$OUT\" | jq -r .verdict)\" = working_with_warnings ]"
 check "not_isolated: summary note names the skip" "echo \"\$OUT\" | jq -r '.summary.notes[0]' | grep -q '^config test skipped: cannot isolate'"
 check "not_isolated: text summary line" "echo \"\$HUM\" | grep -q '^config test skipped: cannot isolate'"
@@ -252,10 +262,11 @@ printf 'Uid:\t101\t101\t101\t101\n' > /tmp/proc/7/status
 export PAGESPEED_DOCTOR_PROC_ROOT=/tmp/proc
 run integrity_list_other_user 1
 check "integrity_list_other_user: D11 names root's list" "[ \"\$(code_of D11)\" = 'warn integrity_list_wrong_owner' ]"
-chown 101 "$PINS"
+lists_to 101
 run integrity_list_own_user "$WANT_OK"
 check "integrity_list_own_user: no D11 finding" "[ \"\$(code_of D11)\" = '$WANT_D11' ]"
 unset PAGESPEED_DOCTOR_PROC_ROOT
+lists_to root
 chown www-data: "$PINS"
 run integrity_list_wrong_owner 1
 check "integrity_list_wrong_owner: D11 says so" "[ \"\$(code_of D11)\" = 'warn integrity_list_wrong_owner' ]"
@@ -293,7 +304,7 @@ echo "    fix command: $CMD"
 ARGS=$(bash -c "find() { printf '%s\n' \"\$#\" \"\$1\" \"\$8\"; }; $CMD")
 check "not_writable: fix command quotes the path" "[ \"\$ARGS\" = \"\$(printf '10\n%s\nwww-data:' \"\$MAL\")\" ]"
 check "not_writable: nothing ran from the path" "[ ! -e /tmp/pwned ]"
-chown -R www-data: "$MAL"
+chown www-data: "$MAL"
 
 # --- module loaded, no pagespeed configuration --------------------------
 # The packaged default is the shield; while it does not exist the test
@@ -347,7 +358,7 @@ check "alt_config, caches missing: clean skip with a create hint" \
   "[ \"\$(code_of D03)\" = 'skip configtest_not_isolated' ] && echo \"\$OUT\" | jq -r '.checks[] | select(.id==\"D03\") | .fix.hint' | grep -q '^Create /srv/'"
 check "alt_config: the missing caches were not created" "[ ! -e /srv/psc/altcache ] && [ ! -e /srv/newtop ]"
 mkdir -p /srv/psc/altcache /srv/newtop/cache && chown -R www-data: /srv/psc/altcache /srv/newtop
-run alt_config '1|2' --config /etc/nginx-alt/nginx.conf
+run alt_config "$WANT_OK" --config /etc/nginx-alt/nginx.conf
 check "alt_config: D03 passed, shielded" \
   "[ \"\$(code_of D03)\" = 'pass null' ] && [ \"\$(echo \"\$OUT\" | jq -r .config.config_test)\" = namespace ]"
 check "alt_config: D11 saw the cache paths of the -c configuration" \
@@ -460,7 +471,7 @@ code_of() { echo "$OUT" | jq -r --arg id "$1" '.checks[] | select(.id == $id) | 
 d11_has() { echo "$OUT" | jq -r '.checks[] | select(.id=="D11") | .evidence[].path' | grep -qxF -- "$1"; }
 mkdir -p /srv/psc
 apache2ctl start >/dev/null 2>&1; sleep 2
-find /var/cache/mod_pagespeed -user 0 -exec chown www-data: {} + 2>/dev/null
+find /var/cache/mod_pagespeed -user 0 ! -name 'integrity-pins.v*' -exec chown www-data: {} + 2>/dev/null
 
 # The optimizer worker (not started here: no systemd) creates its volume
 # directory on first start. Until then the doctor cannot shield it.
@@ -471,13 +482,16 @@ check "apache, worker volume missing: clean skip with a create hint" \
 mkdir -p /var/cache/pagespeed-optimizer/v4
 chown pagespeed:pagespeed /var/cache/pagespeed-optimizer/v4 2>/dev/null || true
 
+lists_state() { find /var/cache/mod_pagespeed -name 'integrity-pins.v*' -printf '%p %i %U %s %T@\n' 2>/dev/null | sort; }
+LISTS=$(lists_state)
 run apache_default
 check "apache: D02 pass" "[ \"\$(code_of D02)\" = 'pass null' ]"
 check "apache: D03 ran shielded" "[ \"\$(echo \"\$OUT\" | jq -r .config.config_test)\" = namespace ]"
 check "apache: D03 pass" "[ \"\$(code_of D03 | cut -d' ' -f1)\" = pass ] || [ \"\$(code_of D03 | cut -d' ' -f1)\" = warn ]"
 check "apache: shield verified against DUMP_INCLUDES" "[ \"\$(echo \"\$OUT\" | jq -r .config.shield_verified)\" = true ]"
 check "apache: D04 pass (X-Mod-Pagespeed)" "[ \"\$(code_of D04)\" = 'pass null' ]"
-check "apache: no root-owned file in the cache" "[ -z \"\$(find /var/cache/mod_pagespeed -user 0 ! -type d)\" ]"
+check "apache: the server's integrity lists are untouched" "[ \"\$(lists_state)\" = \"\$LISTS\" ]"
+check "apache: no root-owned file in the cache" "[ -z \"\$(find /var/cache/mod_pagespeed -user 0 ! -type d ! -name 'integrity-pins.v*')\" ]"
 
 # A directory include (relative to ServerRoot) whose file sits in a subdirectory.
 mkdir -p /etc/apache2/psc.d/sub
