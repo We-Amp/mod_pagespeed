@@ -145,7 +145,7 @@ check "working: no root-owned file left by the doctor (all 4 cache paths)" "[ \"
 check "working: D11 checked all 4 cache paths" "[ \"\$(echo \"\$OUT\" | jq '.checks[] | select(.id==\"D11\") | .evidence | length')\" = 4 ]"
 check "working: D11 says shielded" "echo \"\$OUT\" | jq -r '.checks[] | select(.id==\"D11\") | .message' | grep -q 'shielded'"
 check "working: the quote/substitution path never ran" "[ ! -e /tmp/pwned ]"
-check "working: no printed command carries an unquoted path" "! echo \"\$HUM\" | grep -q 'chown -R [^ ]* /srv'"
+check "working: no printed command carries an unquoted path" "! echo \"\$HUM\" | grep -q 'find /srv'"
 
 # --- no private namespace: fail closed ---------------------------------------
 give_back
@@ -236,6 +236,19 @@ good_conf; nginx -s reload; wait_header present
 # Re-warm after the reload, so D05 sees optimized URLs again.
 for i in 1 2 3 4; do curl -s -o /dev/null http://127.0.0.1/; curl -s -o /dev/null http://127.0.0.1/style.css; sleep 1; done
 
+# --- the module's own root-owned list: right as root's, wrong as another's --
+PINS=/var/cache/ngx_pagespeed/integrity-pins.v2
+d11() { echo "$OUT" | jq -r ".checks[] | select(.id==\"D11\") | $1"; }
+rm -f "$PINS"; touch "$PINS"; chmod 600 "$PINS"
+run integrity_list "$WANT_OK"
+check "integrity_list: root-owned list is no D11 finding" "[ \"\$(code_of D11)\" = '$WANT_D11' ]"
+chown www-data: "$PINS"
+run integrity_list_wrong_owner 1
+check "integrity_list_wrong_owner: D11 says so" "[ \"\$(code_of D11)\" = 'warn integrity_list_wrong_owner' ]"
+bash -c "$(d11 '.fix.commands[0].command')"
+check "integrity_list_wrong_owner: the fix command removes the list" "[ ! -e $PINS ]"
+touch "$PINS"; chmod 600 "$PINS"
+
 # --- root-owned cache file, config test without the namespace --------------
 touch /var/cache/ngx_pagespeed/root-owned.dat
 export PAGESPEED_DOCTOR_NO_NAMESPACE=1
@@ -245,7 +258,13 @@ check "root_owned: D11 root_owned_cache_files" "[ \"\$(code_of D11)\" = 'warn ro
 check "root_owned: chown fix offered, marked mutating" \
   "echo \"\$OUT\" | jq -e '.checks[] | select(.id==\"D11\") | .fix.commands[0].mutates == true' >/dev/null"
 check "root_owned: config test ran directly" "[ \"\$(echo \"\$OUT\" | jq -r .config.config_test)\" = direct ]"
-rm -f /var/cache/ngx_pagespeed/root-owned.dat
+check "root_owned: one file counted, not the list" "d11 .message | grep -q '1 root-owned file(s) in /var/cache/ngx_pagespeed'"
+touch /srv/link-target; ln -s /srv/link-target /var/cache/ngx_pagespeed/link
+bash -c "$(d11 '.fix.commands[0].command')"
+check "root_owned: the fix command gives the file away, not the list" \
+  "[ \"\$(stat -c %U /var/cache/ngx_pagespeed/root-owned.dat $PINS | tr '\n' ' ')\" = 'www-data root ' ]"
+check "root_owned: the fix command follows no link" "[ \"\$(stat -c %U /srv/link-target)\" = root ]"
+rm -f /var/cache/ngx_pagespeed/root-owned.dat /var/cache/ngx_pagespeed/link "$PINS"
 give_back
 
 # --- not writable: the directory whose name carries a quote ----------------
@@ -253,12 +272,12 @@ MAL="/srv/psc/it's'\$(touch /tmp/pwned)"
 chown root: "$MAL"; chmod 755 "$MAL"
 run not_writable 2
 check "not_writable: D11 cache_dir_not_writable" "[ \"\$(code_of D11)\" = 'fail cache_dir_not_writable' ]"
-# The printed fix must be one quoted command: evaluating it with printf in
-# place of chown gives exactly the user and the path, and runs nothing.
+# The printed fix must be one quoted command: evaluating it with a function in
+# place of find gives exactly the path and the user, and runs nothing.
 CMD=$(echo "$OUT" | jq -r '.checks[] | select(.id=="D11") | .fix.commands[0].command')
 echo "    fix command: $CMD"
-ARGS=$(bash -c "set -- ${CMD#chown -R }; printf '%s\n' \"\$#\" \"\$1\" \"\$2\"")
-check "not_writable: fix command quotes the path" "[ \"\$ARGS\" = \"\$(printf '2\nwww-data:\n%s' \"\$MAL\")\" ]"
+ARGS=$(bash -c "find() { printf '%s\n' \"\$#\" \"\$1\" \"\$8\"; }; $CMD")
+check "not_writable: fix command quotes the path" "[ \"\$ARGS\" = \"\$(printf '10\n%s\nwww-data:' \"\$MAL\")\" ]"
 check "not_writable: nothing ran from the path" "[ ! -e /tmp/pwned ]"
 chown -R www-data: "$MAL"
 

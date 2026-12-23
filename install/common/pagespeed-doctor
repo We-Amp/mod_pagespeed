@@ -919,11 +919,16 @@ shielded() {
   awk -v p="$_r" '$0 == p || index(p, $0 "/") == 1 { f = 1 } END { exit !f }' "$TMP/shield.paths"
 }
 
+# The module's list of files with an integrity hash. The server opens it before
+# it drops its privileges and refuses one of another owner, so on a server
+# that starts as root it must stay root's.
+PIN_FILES='integrity-pins.v*'
+
 root_files_in() { # dir -> root-owned non-directories, bounded
   # Only an absolute path: a relative one such as "-delete" would be read by
   # find as an expression and run against the current directory.
   case "$1" in /*) ;; *) return 0 ;; esac
-  find "$1" -xdev -user 0 ! -type d 2>/dev/null | head -n 1000
+  find "$1" -xdev -user 0 ! -type d ! -name "$PIN_FILES" 2>/dev/null | head -n 1000
 }
 
 # ---------------------------------------------------------------------------
@@ -1694,6 +1699,21 @@ as_user_test() { # USER FLAG PATH
   return 2
 }
 
+# The command that gives a cache directory to USER, without the files that
+# must keep their owner. Like chown -R, it follows no symbolic links.
+give_dir_cmd() { # USER DIR
+  printf "find %s ! -name '%s' -execdir chown -h %s: {} +\n" "$(shquote "$2")" "$PIN_FILES" "$(shquote "$1")"
+}
+
+# True when a server that runs as root cannot use the list in DIR, because it
+# belongs to another user (after a chown -R of the directory).
+pin_file_refused() { # DIR
+  _mpid=$(agent_master_pid)
+  [ -n "$_mpid" ] || return 1
+  [ "$(awk '/^Uid:/ { print $3 }' "$PROC_ROOT/$_mpid/status" 2>/dev/null)" = 0 ] || return 1
+  [ -n "$(find "$1" -maxdepth 1 -name "$PIN_FILES" -type f ! -user 0 2>/dev/null)" ]
+}
+
 check_d11() {
   _t0=$(now_ms)
   _title="Cache directory"
@@ -1741,7 +1761,7 @@ check_d11() {
         _status=fail; _code=cache_dir_not_writable
         _msgs="$_msgs; $_d is not writable by $_u"
         _hint="Give the directory to the web server user."
-        _cmd="chown -R $(shquote "$_u"): $(shquote "$_d")"; _mut=true
+        _cmd=$(give_dir_cmd "$_u" "$_d"); _mut=true
         continue
       elif [ "$_w" = 2 ] && [ "$_status" = pass ]; then
         _msgs="$_msgs; $_d (writability not checked: needs root)"
@@ -1755,7 +1775,15 @@ check_d11() {
       [ "${_created:-0}" -gt 0 ] && _msgs="$_msgs ($_created created by this config test)"
       if [ "$_status" != fail ]; then
         _hint="The web server user cannot replace root-owned cache files; a config test run as root creates them (mod_pagespeed#780)."
-        _cmd="chown -R $(shquote "$_u"): $(shquote "$_d")"; _mut=true
+        _cmd=$(give_dir_cmd "$_u" "$_d"); _mut=true
+      fi
+    fi
+    if pin_file_refused "$_d"; then
+      _msgs="$_msgs; the list of files with an integrity hash in $_d does not belong to root, so the server does not use it"
+      if [ -z "$_hint" ]; then
+        _status=warn; _code=integrity_list_wrong_owner
+        _hint="Remove the list and restart the web server, which makes a new one. Until then it forgets at each restart which files pages name with an integrity hash."
+        _cmd="rm -f $(shquote "$_d")/$PIN_FILES"; _mut=true
       fi
     fi
     if command -v df >/dev/null 2>&1; then
