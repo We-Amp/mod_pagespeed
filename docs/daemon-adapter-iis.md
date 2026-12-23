@@ -125,8 +125,9 @@ stops it writing them.
 A request that carries `Cache-Control: no-cache`, `Cache-Control: max-age=0`
 or `Pragma: no-cache` (without a `Cache-Control`) is answered from the
 optimizer's cache like any other request. To send such requests to the origin
-instead, add `pagespeed DaemonServeHonorRequestFreshness on` for the site; the origin's
-own bytes are then served, and the resource is recorded again.
+instead, add `pagespeed IgnoreClientDirectives none` for the site, or below a
+`path:` line for a part of it; the origin's own bytes are then served, and the
+resource is recorded again.
 
 ## The cache size
 

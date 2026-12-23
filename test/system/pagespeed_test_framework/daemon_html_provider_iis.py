@@ -773,7 +773,14 @@ class IisProvider(conf.Provider):
         with open(os.path.join(self.site_dir, "plain.txt"), "w") as f:
             f.write("plain\n")
         applied = self._write_configs(live)
+        # A page stored in the second in which the cache directory got its
+        # table of integrity hashes, or earlier, is not used: a row whose
+        # recycle makes that table starts in the next second.
+        cache_dir = self.flush_cache_dir if self._uses_flush_file(live) else self.cache_dir
+        makes_table = not os.path.exists(os.path.join(cache_dir, "integrity-pins.v1"))
         self._recycle()
+        if makes_table:
+            time.sleep(int(time.time()) + 1.05 - time.time())
         applied |= {f"origin.{k}" for k in origin}
         return applied
 

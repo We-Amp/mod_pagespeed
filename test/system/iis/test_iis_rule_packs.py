@@ -5,7 +5,7 @@
 """RulePackFile on IIS: accepted at site scope, refused in a match block.
 
 RulePackFile and RulePackMode are server-scoped options. On IIS the site's
-pagespeed.config sets them at its top level (site scope); a "host:" match
+pagespeed.config sets them at its top level (site scope); a "hostname:" match
 block applies per request and cannot, so the parser refuses the directive
 there, as it does for the daemon options.
 
@@ -14,13 +14,15 @@ pagespeed.config
 
     pagespeed EnableFilters rule_packs
     pagespeed RulePackFile  <web root>\\mod_pagespeed_test\\rule_packs\\pack.json
-    host:rulepacks-refused\\.example\\.com
+    hostname:rulepacks-refused\\.example\\.com
+    pagespeed XHeaderValue refused-block
     pagespeed RulePackFile  <web root>\\mod_pagespeed_test\\rule_packs\\refused-pack.json
 
 pack.json lists rulepacks.example.com; refused-pack.json lists only
 rulepacks-refused.example.com. The first host is rewritten, so the
 site-level setting took. The second host is not: had the match-block setting
-been accepted, refused-pack.json would have inserted its canonical there.
+been accepted, refused-pack.json would have inserted its canonical there. The
+X-Page-Speed value shows that the block itself applies to the host.
 
 Where IIS lets a pack be set, and the full set of cases the other ports run
 against the same pack, is in system/test_rule_packs.py.
@@ -60,6 +62,7 @@ class TestRulePackScope:
     def test_a_pack_file_in_a_match_block_is_refused(self, iis_site):
         response = iis_site("rulepacks-refused.example.com").get(PAGE)
         require_status_ok(response, "rulepacks-refused.example.com " + PAGE)
+        assert response.header("X-Page-Speed") == "refused-block"
         assert "refused.example.com" not in response.text, (
             "the match-block RulePackFile was used: " + response.text
         )
@@ -70,6 +73,7 @@ class TestRulePackScope:
         # a description for this host; both lines are refused in the block.
         response = iis_site("rulepacks-multi.example.com").get(PAGE)
         require_status_ok(response, "rulepacks-multi.example.com " + PAGE)
+        assert response.header("X-Page-Speed") == "multi-block"
         assert CANONICAL.findall(response.text) == [], response.text
         assert "<title>" not in response.text, response.text
 

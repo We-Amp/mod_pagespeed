@@ -25,11 +25,17 @@
 
 #include "pagespeed/iis/iis_daemon_serve.h"
 
+#include <cstring>
+#include <utility>
+#include <vector>
+
 #include "gtest/gtest.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/kernel/http/google_url.h"
 #include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/system/daemon_serve_arm.h"
+#include "test/pagespeed/iis/stub_iis_http_context.h"
 
 namespace net_instaweb {
 
@@ -149,6 +155,90 @@ TEST(IisDaemonServeTest, ANegotiatedImageVariesOnTheDeviceAxesOnBothLegs) {
             Field(two_hundred, HttpAttributes::kVary));
   EXPECT_EQ("Accept, Save-Data, User-Agent, Sec-CH-DPR",
             Field(three_oh_four, HttpAttributes::kVary));
+}
+
+TEST(IisDaemonServeTest, ASameOriginAnswerVariesOnOriginOnBothLegs) {
+  DaemonServeDecision decision = OptimizedHit();
+  decision.vary_origin = true;
+  IisServeResponse two_hundred;
+  ComposeIisServeResponse(decision, true, false, &two_hundred);
+  decision.not_modified = true;
+  IisServeResponse three_oh_four;
+  ComposeIisServeResponse(decision, true, false, &three_oh_four);
+
+  EXPECT_EQ("Origin", Field(two_hundred, HttpAttributes::kVary));
+  EXPECT_EQ("Origin, Accept-Encoding",
+            Field(three_oh_four, HttpAttributes::kVary));
+}
+
+// A request whose headers are the given lines, all of them ones the server
+// has no number for; GetHeader answers with the first line of a name.
+class LinesRequest : public StubHttpRequest {
+ public:
+  explicit LinesRequest(const std::vector<std::pair<PCSTR, PCSTR>>& lines) {
+    memset(&raw_, 0, sizeof(raw_));
+    for (const auto& line : lines) {
+      HTTP_UNKNOWN_HEADER header;
+      memset(&header, 0, sizeof(header));
+      header.pName = line.first;
+      header.NameLength = static_cast<USHORT>(strlen(line.first));
+      header.pRawValue = line.second;
+      header.RawValueLength = static_cast<USHORT>(strlen(line.second));
+      headers_.push_back(header);
+    }
+    raw_.Headers.UnknownHeaderCount = static_cast<USHORT>(headers_.size());
+    raw_.Headers.pUnknownHeaders = headers_.data();
+  }
+  HTTP_REQUEST* GetRawHttpRequest() override { return &raw_; }
+  const HTTP_REQUEST* GetRawHttpRequest() const override { return &raw_; }
+  PCSTR GetHeader(PCSTR name, USHORT* length) const override {
+    for (const HTTP_UNKNOWN_HEADER& header : headers_) {
+      if (StringCaseEqual(header.pName, name)) {
+        *length = header.RawValueLength;
+        return header.pRawValue;
+      }
+    }
+    return nullptr;
+  }
+
+ private:
+  HTTP_REQUEST raw_;
+  std::vector<HTTP_UNKNOWN_HEADER> headers_;
+};
+
+class LinesContext : public StubHttpContext {
+ public:
+  explicit LinesContext(const std::vector<std::pair<PCSTR, PCSTR>>& lines)
+      : request_(lines) {}
+  IHttpRequest* GetRequest() override { return &request_; }
+
+ private:
+  LinesRequest request_;
+};
+
+bool SameOrigin(const std::vector<std::pair<PCSTR, PCSTR>>& lines) {
+  LinesContext context(lines);
+  const GoogleUrl url("https://www.example.com/a.js");
+  const GoogleString site;
+  DaemonServeRequest request;
+  BuildDaemonServeRequest(&context, url, site, &request);
+  EXPECT_EQ("https://www.example.com", request.origin);
+  return RequestIsSameOrigin(request.scheme, request.hostname, request.origin,
+                             request.sec_fetch_site);
+}
+
+TEST(IisDaemonServeTest, ASameOriginRequestIsReadFromTheRequest) {
+  const std::pair<PCSTR, PCSTR> origin("Origin", "https://www.example.com");
+  const std::pair<PCSTR, PCSTR> same("Sec-Fetch-Site", "same-origin");
+  EXPECT_TRUE(SameOrigin({origin, same}));
+  EXPECT_TRUE(SameOrigin({{"sec-fetch-site", "same-origin"},
+                          {"origin", "https://www.example.com"}}));
+  EXPECT_FALSE(SameOrigin({origin}));
+  EXPECT_FALSE(SameOrigin({origin, {"Sec-Fetch-Site", "cross-site"}}));
+  // A repeated header is not one answer, whichever line comes first.
+  EXPECT_FALSE(SameOrigin({origin, same, same}));
+  EXPECT_FALSE(SameOrigin({origin, same, {"sec-fetch-site", "cross-site"}}));
+  EXPECT_FALSE(SameOrigin({origin, same, {"Origin", "https://b.example.com"}}));
 }
 
 TEST(IisDaemonServeTest, AnIncompressibleTypeDoesNotVaryOnTheEncoding) {

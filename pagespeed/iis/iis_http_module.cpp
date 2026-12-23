@@ -37,6 +37,7 @@
 #include "pagespeed/system/in_place_resource_recorder.h"
 #include "pagespeed/system/ipro_record_gate.h"
 #include "pagespeed/system/loopback_route_fetcher.h"
+#include "pagespeed/system/operator_policy.h"
 #include "pagespeed/system/serve_host_names.h"
 #include "pagespeed/system/module_entity_tags.h"
 #include "pagespeed/system/site_cache_fragment.h"
@@ -314,10 +315,9 @@ namespace net_instaweb
 		else if (IisAdminPathMatches(path, global_options->global_admin_path())) {
 			return RequestRouting::kGlobalAdmin;
 		}
-		else if (global_options->enable_cache_purge() &&
-			!global_options->purge_method().empty() &&
-			(global_options->purge_method() ==
-			pHttpContext->GetRequest()->GetHttpMethod())) {
+		else if (IsPurgeRequest(pHttpContext->GetRequest()->GetHttpMethod(),
+			global_options->enable_cache_purge(),
+			global_options->purge_method())) {
 			return RequestRouting::kCachePurge;
 		}
 
@@ -482,6 +482,19 @@ namespace net_instaweb
 		return RQ_NOTIFICATION_CONTINUE;
 	}
 
+	// For a request the module steps aside from before it keeps any state for
+	// it.  The send notification never sees such a request, so this is the
+	// only place its answer can be kept out of IIS's response caches: an HTML
+	// page IIS answers plain here (an If-Range request without a Range, a
+	// Range in a unit IIS does not serve, ...) would otherwise be handed by
+	// HTTP.sys or the output cache to every later visitor of the URL, without
+	// the module.  A 206 is never cached, so this costs nothing there.
+	static REQUEST_NOTIFICATION_STATUS LeaveToIisUncached(IHttpContext* pHttpContext)
+	{
+		DisarmResponseCaches(pHttpContext->GetResponse());
+		return RQ_NOTIFICATION_CONTINUE;
+	}
+
 	REQUEST_NOTIFICATION_STATUS
 		IisHttpModule::OnResolveRequestCache(IN IHttpContext * pHttpContext, IN IHttpEventProvider * pProvider)
 	{
@@ -492,7 +505,7 @@ namespace net_instaweb
 		}
 		if (!pHttpContext->GetConnection()->IsConnected()) {
 			log(pHttpContext, "Connection not connected - bail");
-			return RQ_NOTIFICATION_CONTINUE;
+			return LeaveToIisUncached(pHttpContext);
 		}
 
 
@@ -690,17 +703,20 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
     return false;
   }
 
-  // The site's switch for letting a client's reload headers bypass the
-  // optimizer's copy (DaemonServeHonorRequestFreshness), off by default.
+  // The client directives that change nothing (IgnoreClientDirectives), as
+  // the configuration has them for the request's path.
+  if (options != nullptr) {
+    reader->set_ignored_client_directives(options->ignored_client_directives());
+  }
   const IisRewriteOptions* iis_options = server_context->config();
-  reader->set_honor_request_freshness(
-      iis_options != nullptr &&
-      iis_options->daemon_serve_honor_request_freshness());
   // InPlaceCorsGuard: a CORS request is not answered from the volume.
   reader->set_cors_guard(iis_options == nullptr ||
                          iis_options->in_place_cors_guard());
   // An entry an admin purge covers is not served.
   reader->set_purge_fence(server_context->file_purge_fence());
+  // A file that a page names with an integrity hash is not changed.
+  reader->set_original_only(
+      server_context->MustServeOriginal(*request_context->gurl()));
   // Lets the arm notice, while it serves a stored original, that the URL's
   // optimized copy has gone missing (DaemonServeDecision::lost_optimized_copy).
   // The limiter is this process's own: one look per URL per window, however
@@ -722,6 +738,9 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 
   if (serve_stats != nullptr) {
     serve_stats->Record(decision.serve_class);
+  }
+  if (decision.client_reload_ignored) {
+    stats->client_directives_ignored()->Add(1);
   }
 
   if (decision.verdict == DaemonServeVerdict::kFallThrough) {
@@ -1280,6 +1299,8 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 			// The value for this request's path: read from the same options at
 			// the serve point and at the store.
 			facts->agent_optimize = options->agent_optimize();
+			facts->ignored_client_directives =
+				options->ignored_client_directives();
 			if (OptionContext::Compute(*options, &facts->option_context,
 				&facts->option_signature) != OptionContextStatus::kOk) {
 				facts->option_context.clear();
@@ -1494,19 +1515,6 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 		engine->Serve(facts, &iis_daemon_html_inline_runner);
 	}
 
-	// For a request the module steps aside from before it keeps any state for
-	// it.  The send notification never sees such a request, so this is the
-	// only place its answer can be kept out of IIS's response caches: an HTML
-	// page IIS answers plain here (an If-Range request without a Range, a
-	// Range in a unit IIS does not serve, ...) would otherwise be handed by
-	// HTTP.sys or the output cache to every later visitor of the URL, without
-	// the module.  A 206 is never cached, so this costs nothing there.
-	static REQUEST_NOTIFICATION_STATUS LeaveToIisUncached(IHttpContext* pHttpContext)
-	{
-		DisarmResponseCaches(pHttpContext->GetResponse());
-		return RQ_NOTIFICATION_CONTINUE;
-	}
-
 	REQUEST_NOTIFICATION_STATUS
 		IisHttpModule::OnBeginRequestPageSpeed(IN IHttpContext * pHttpContext, IN IHttpEventProvider * pProvider)
 	{
@@ -1609,7 +1617,13 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 		log(pHttpContext, "OnBeginRequest: [%s]", gurl->spec_c_str());
 		GoogleString checkpath = FindConfigFile(ws2s(pHttpContext->GetApplication()->GetApplicationPhysicalPath()));
 		IisProcessContext* failed_pc = nullptr;
-		IisModuleRequestContext* ctx = CreateRequestContext(pHttpContext, checkpath, url, url_len, gurl, &failed_pc);
+		bool unplugged = false;
+		IisModuleRequestContext* ctx = CreateRequestContext(pHttpContext, checkpath, url, url_len, gurl, &failed_pc, &unplugged);
+		if (unplugged) {
+			log(pHttpContext, "PageSpeed is unplugged for this site. Bail");
+			FreeUnstoredRequestState(ctx, gurl);
+			return LeaveToIisUncached(pHttpContext);
+		}
 		if (ctx == nullptr && range_request) {
 			log(pHttpContext, "Range request without a request context. Bail");
 			FreeUnstoredRequestState(ctx, gurl);
@@ -2054,10 +2068,9 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 					admin_request_is_local);
 			}
 			else if (response_category == RequestRouting::kCachePurge) {
-				AdminSite* admin_site = server_context->admin_site();
-				admin_site->PurgeHandler(ctx->GetInnerContext()->url(),
-					server_context->cache_path(),
-					ctx->base_fetch());
+				// `options` hold this URL's match blocks.
+				server_context->PurgeMethodRequest(
+					ctx->GetInnerContext()->url(), options, ctx->base_fetch());
 			}
 			else {
 				CHECK(false);
@@ -3401,7 +3414,7 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 
 
 
-	IisModuleRequestContext* IisHttpModule::CreateRequestContext(IHttpContext *pHttpContext, std::string site_root, char *url, int url_len, GoogleUrl *gurl, IisProcessContext** failed_pc)
+	IisModuleRequestContext* IisHttpModule::CreateRequestContext(IHttpContext *pHttpContext, std::string site_root, char *url, int url_len, GoogleUrl *gurl, IisProcessContext** failed_pc, bool* unplugged)
 	{
 		if (failed_pc != nullptr) {
 			*failed_pc = nullptr;
@@ -3456,7 +3469,10 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 			}
 			return nullptr;
 		}
-
+		if (server_context->global_options()->unplugged()) {
+			*unplugged = true;
+			return nullptr;
+		}
 
 		// With RespectXForwardedProto on, X-Forwarded-Proto sets the scheme of
 		// the request URL, as on Apache and nginx.  Only the scheme changes.

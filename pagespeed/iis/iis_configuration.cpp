@@ -358,7 +358,7 @@ class ConfigurationFile:public ReferenceCounter
 								}
 								if (seen_match_rule && !tokens.empty() &&
 									currewriteoptions->GetOptionScope(scope_directive) >
-										RewriteOptions::kDirectoryScope) {
+										RewriteOptions::kConfigFileScope) {
 									mh->Message(kWarning, "Directive [%s] cannot be set inside a match block; ignoring.", svalue.c_str());
 									// A path rule dropped here would leave the path
 									// cacheable: the refusal closes the site's HTML cache.
@@ -384,7 +384,7 @@ class ConfigurationFile:public ReferenceCounter
 							}
 							if (seen_match_rule &&
 								currewriteoptions->GetOptionScope(scope_directive) >
-									RewriteOptions::kDirectoryScope) {
+									RewriteOptions::kConfigFileScope) {
 								mh->Message(kWarning, "Directive [%s] cannot be set inside a match block; ignoring.", option.c_str());
 								if (StringCaseEqual(scope_directive, RewriteOptions::kDaemonHtmlCachePolicy)) {
 									SiteOptions()->RefuseDaemonHtmlCachePolicy(

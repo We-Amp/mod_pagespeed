@@ -7,6 +7,7 @@
 
 #include <sddl.h>      // ConvertSidToStringSidW
 #include <chrono>
+#include <map>
 #include <mutex>       // std::once_flag, std::call_once
 #include <vector>
 
@@ -142,6 +143,29 @@ GoogleString ResolveWorkerIdentity(std::vector<BYTE>* sid_out) {
 }  // namespace
 
 
+// When this worker process started, in epoch milliseconds; 0 if Windows does
+// not tell.
+static int64 WorkerProcessStartMs() {
+	FILETIME created, exited, kernel, user;
+	if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) {
+		return 0;
+	}
+	ULARGE_INTEGER ticks;
+	ticks.LowPart = created.dwLowDateTime;
+	ticks.HighPart = created.dwHighDateTime;
+	// From 100 ns since 1601 to ms since 1970.
+	return static_cast<int64>((ticks.QuadPart - 116444736000000000ULL) / 10000);
+}
+
+// How often this process built the state of a site before: an edit of the
+// site's configuration builds it again in the same process.
+static int64 NextSiteGeneration(const GoogleString& site_app_id) {
+	static std::mutex mutex;
+	static std::map<GoogleString, int64> generations;
+	std::lock_guard<std::mutex> lock(mutex);
+	return generations[site_app_id]++;
+}
+
 // Gate the "AutoCreateCachePath: on|off" INFO line so it
 // fires once per process, not once per site. IisProcessContext is
 // per-site (constructed in iis_module_factory.cpp per site_app_id), but
@@ -248,6 +272,12 @@ IisServerContext* IisProcessContext::GetServerContext(const GoogleString& site_a
 		server_context = driver_factory_->MakeIisServerContext(site_app_id, port);
 		IisRewriteOptions* server_options = root_options_->Clone();
 		
+		// A cache directory named by the site's own file can be another site's
+		// too, in another worker process.
+		server_context->set_server_wide_block_purges(root_options_->block_purges());
+		server_context->set_cache_path_may_be_shared(
+			!options->file_cache_path().empty());
+
 		// If we have not file cache path, we postfix it with site-id here to make it unique accross sites
 		// to ensure we don't overwrite shmem snapshats as different sites/processes dump them.
 		if (options->file_cache_path().empty() && !root_options_->file_cache_path().empty()) {
@@ -296,6 +326,8 @@ IisServerContext* IisProcessContext::GetServerContext(const GoogleString& site_a
 		GoogleString error_message;
 		int error_index = -1;
 		Statistics* global_statistics = nullptr;
+		driver_factory_->set_server_lifetime(
+			WorkerProcessStartMs(), NextSiteGeneration(site_app_id));
 		driver_factory_->PostConfig(
 			server_contexts, &error_message, &error_index, &global_statistics);
 		if (error_index != -1) {

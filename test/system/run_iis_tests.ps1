@@ -255,6 +255,8 @@ function Run-Tests {
     $env:PAGESPEED_REWRITTEN_ROOT = "/mod_pagespeed_example"
     if ($UseFullIIS) {
         $env:PAGESPEED_CACHE_DIR = "C:\pagespeed_cache"
+        # The server-wide statistics log in the LogDir setup_iis_full.ps1 sets.
+        $env:PAGESPEED_STATS_LOG = "C:\pagespeed_logs\stats_log_global"
     } else {
         $env:PAGESPEED_CACHE_DIR = "$env:TEMP\pagespeed_iis_test\cache"
     }
@@ -286,7 +288,14 @@ function Run-Tests {
         # pagespeed-off and pagespeed-standby.example.com sites on the main
         # site's port and exports PAGESPEED_MODE_VHOSTS_PORT.
         if ($env:PAGESPEED_MODE_VHOSTS_PORT) {
-            $env:PAGESPEED_LANE_FIXTURES = "$($env:PAGESPEED_LANE_FIXTURES),mode_vhosts"
+            $env:PAGESPEED_LANE_FIXTURES = "$($env:PAGESPEED_LANE_FIXTURES),mode_vhosts,operator_vhosts"
+        }
+        # Lane fixture daemon_arm: with an optimizer worker running,
+        # setup_iis_full.ps1 creates the daemon.example.com and
+        # rulepacks.example.com sites on the main site's port and exports the
+        # worker's pipe name as PAGESPEED_DAEMON_SOCKET.
+        if ($env:PAGESPEED_DAEMON_SOCKET) {
+            $env:PAGESPEED_LANE_FIXTURES = "$($env:PAGESPEED_LANE_FIXTURES),daemon_arm"
         }
         # Lane fixture xfp_vhosts: setup_iis_full.ps1 creates the
         # xfp-map and xfp-plain.example.com sites on the main site's port and
@@ -318,7 +327,14 @@ function Run-Tests {
         # wholesale: it also holds secondary-vhost tests this lane cannot run).
         "$ScriptDir\system\test_admin_pages.py",
         "$ScriptDir\system\test_rule_packs.py",
+        "$ScriptDir\system\test_option_header_names.py",
+        "$ScriptDir\system\test_operator_controls.py",
         "$ScriptDir\system\test_pagespeed_modes.py",
+        "$ScriptDir\system\test_csp_nonce.py",
+        "$ScriptDir\system\test_blocking_rewrite.py",
+        "$ScriptDir\system\test_critical_css_beacon.py",
+        "$ScriptDir\system\test_prometheus_metrics.py",
+        "$ScriptDir\system\test_compressed_files.py",
         "-v",
         "--tb=short"
     )

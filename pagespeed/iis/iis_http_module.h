@@ -94,9 +94,11 @@ private:
 	// local-only diagnostic page in OnResolveRequestCache uses this to render a
 	// per-failure-mode error with the resolved cache path + worker identity
 	// instead of the legacy generic "missing configuration" message.
+	// unplugged (out): true when the NULL-return means that PageSpeed is
+	// unplugged for the site, so that IIS handles the request alone.
 	IisModuleRequestContext* CreateRequestContext(IHttpContext *pHttpContext,
 	    std::string site_root, char *url, int url_len, GoogleUrl *gurl,
-	    IisProcessContext** failed_pc);
+	    IisProcessContext** failed_pc, bool* unplugged);
 	void WritePre(StringPiece str, Writer* writer, MessageHandler* handler);
 	void WriteHandlerResponse(IN IHttpContext * pHttpContext, const StringPiece& output, ContentType content_type, const StringPiece& cache_control);
 	void WriteHandlerResponse(IN IHttpContext * pHttpContext, const StringPiece& output, ContentType content_type);
