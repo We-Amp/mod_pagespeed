@@ -20,6 +20,7 @@ reread the configuration); the configuration load has a cap of its own.
 Run with: python -m pytest -v test_daemon_html_provider_apache.py
 """
 
+import http.client
 import json
 import os
 import tempfile
@@ -612,6 +613,34 @@ def test_the_rearm_target_follows_the_console_rule():
     assert conf.rearm_answer_failure("0:7", 200, json.dumps(REARMED).encode()) is None
     assert "answered 200" in conf.rearm_answer_failure("0:7", 200, b"not json")
     assert "answered 403" in conf.rearm_answer_failure("0:7", 403, json.dumps(REARMED).encode())
+
+
+def test_a_closed_provider_leaves_its_origin_port_to_the_next():
+    first = ApacheProvider.__new__(ApacheProvider)
+    first.app = None
+    first.origin = apache._Origin(0)
+    first.origin.configure(200, [], b"first", False)
+    port = first.origin.server.server_port
+    kept = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    second = None
+    try:
+        kept.request("GET", "/")
+        assert kept.getresponse().read() == b"first"
+        first.close()
+        second = apache._Origin(port)
+        second.configure(200, [], b"second", False)
+        # The first origin does not answer on a connection kept alive either.
+        with pytest.raises((http.client.HTTPException, OSError)):
+            kept.request("GET", "/")
+            kept.getresponse()
+        kept.close()
+        kept.request("GET", "/")
+        assert kept.getresponse().read() == b"second"
+    finally:
+        kept.close()
+        first.close()
+        if second is not None:
+            second.close()
 
 
 if __name__ == "__main__":

@@ -590,6 +590,12 @@ class Provider(abc.ABC):
     def teardown(self) -> None:
         """Undo setup: release a held origin, restore the configuration."""
 
+    def close(self) -> None:
+        """Give back what the provider holds in this process between rows.
+        Called once, after the last row of a test file: the next file may
+        make a provider of its own. Nothing to do for a provider that holds
+        nothing, or that is shared by every file of the process."""
+
     @abc.abstractmethod
     def request(
         self,

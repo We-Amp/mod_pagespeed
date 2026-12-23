@@ -48,12 +48,13 @@ import ssl
 import subprocess
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from typing import Dict, Iterable, List, Optional, Tuple
 from urllib.parse import quote, urlsplit
 
 from pagespeed_test_framework import daemon_html_adversarial as adversarial
 from pagespeed_test_framework import daemon_html_conformance as conf
+from pagespeed_test_framework.closing_origin import ClosingOrigin
 from pagespeed_test_framework.daemon_html_conformance import (
     HeaderLines,
     ProviderUnsupported,
@@ -311,8 +312,7 @@ class _Origin:
             def do_HEAD(self):  # noqa: N802
                 self._answer(True)
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-        self.server.daemon_threads = True
+        self.server = ClosingOrigin(("127.0.0.1", port), Handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
 
@@ -361,6 +361,8 @@ class ApacheProvider(conf.Provider):
     # reports.
     config_load_cap_s = 50.0
     probe_budget_s = 120.0
+    # The highest generation any provider of this process has loaded.
+    last_generation = 0
 
     def __init__(self, server_config) -> None:
         self.server_config = server_config
@@ -378,7 +380,9 @@ class ApacheProvider(conf.Provider):
         self.worker_user = os.environ.get("PAGESPEED_DHC_WORKER_USER", "www-data")
         self.access_log = os.path.join(self.state_dir, "log", "access.log")
         self.origin: Optional[_Origin] = None
-        self.generation = 0
+        # Goes on where an earlier provider of this process stopped: its last
+        # generation must not answer for this provider's first.
+        self.generation = ApacheProvider.last_generation
         self.row_index = 0
         self.live: dict = {}
         self.mode = "off"
@@ -896,6 +900,7 @@ class ApacheProvider(conf.Provider):
 
     def _write_and_reload(self, mode: str) -> None:
         self.generation += 1
+        ApacheProvider.last_generation = self.generation
         text = self._vhost(mode)
         # The first virtual host on the port answers unknown names: a site
         # file that sorts first, enabled directly.
@@ -1148,6 +1153,14 @@ class ApacheProvider(conf.Provider):
         if self.worker_levels not in (None, (WORKER_GZIP_LEVEL, WORKER_BROTLI_LEVEL)):
             self.restart_worker(WORKER_GZIP_LEVEL, WORKER_BROTLI_LEVEL)
         self.worker_levels = None
+
+    def close(self) -> None:
+        if self.origin is not None:
+            self.origin.close()
+            self.origin = None
+        if self.app is not None:
+            self.app.stop()
+            self.app = None
 
     def _start_window(self) -> None:
         with self.answered_lock:

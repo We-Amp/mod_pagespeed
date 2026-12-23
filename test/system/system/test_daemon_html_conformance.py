@@ -139,7 +139,8 @@ def provider(server_config):
     p = conf.load_provider(port, server_config) if port is not None else None
     if p is None:
         pytest.skip(f"no HTML cache conformance provider for the {server_config.server_type} lane yet")
-    return p
+    yield p
+    p.close()
 
 
 @pytest.mark.timeout(ROW_TIMEOUT_S)
