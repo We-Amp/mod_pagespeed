@@ -825,9 +825,11 @@ two tier workflows, so a job added to a tier without the gate list fails CI.
   each accepted job in the release evidence.
 - The arm64 legs have no allow-list entry: if the hosted arm64 class is
   unavailable, the release waits or is waived explicitly.
-- `full / Windows ASan` concludes `success` even when the ASan runtime is
-  missing, so the gate also requires its step `Run the unit tests under ASan`
-  to be `success`.
+- `full / Windows ASan` fails when the ASan runtime is missing. The gate also
+  requires its step `Run the unit tests under ASan` to be `success`.
+- The two `HTML cache conformance` jobs must have run their rows: with the full
+  tier a hosted runner builds the optimizer lane too, and a table without
+  passed rows fails.
 - No job of the two tiers is `continue-on-error` today; such a job would be
   advisory (reported, not required).
 
@@ -1228,6 +1230,7 @@ reviewers of the `release` environment are the check on that path.
 | `tools/ci/release_ea4_build.sh` | the cPanel package from the stock rpm; refuses a spec whose `mps_version` is not the release version (`--self-test`) |
 | `tools/ci/check_module_optimizer_version.py` | from 2.5.0 on, the module version must equal the pinned optimizer's `VERSION.txt` at `optimizer_commit`; below 2.5.0 it passes with a notice; `--dry-run` (passed while the pin is not the paired tag) turns a mismatch into a warning and skips `-pre` tags (`--self-test`) |
 | `tools/ci/test_cache_gen_for_version.sh` | the version -> optimizer cache generation table of the two upgrade rehearsals (v3 from 2.5.0 on, v4 from 2.14.0 on) |
+| `tools/ci/upgrade_rehearsal_version.py` | the module version the upgrade rehearsal of the PR tier installs (`tools/ci/test_upgrade_rehearsal_version.sh`) |
 | `tools/ci/check_slsa_provenance.py` | the SLSA provenance against the set before `create-release` attaches it: a Sigstore bundle or DSSE envelope of an SLSA provenance statement, every subject a file of the set with its digest, `--exact` for a statement that covers the whole set (`--self-test`, against the real v2.1.0 bundle in `tools/ci/testdata/slsa-provenance/`) |
 | `tools/ci/release_signature_check.py` | structural check that Windows files and the installer carry a signature (`--self-test`) |
 | `tools/ci/Sign-Windows.ps1` | Authenticode signing with Trusted Signing and verification (status Valid and signer subject exactly `CN=We-Amp B.V., O=We-Amp B.V., L=Castricum, C=NL`), used by the two signing jobs |
