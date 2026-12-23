@@ -63,8 +63,26 @@ export type HeadlineWindow =
   | { kind: "too-early" }
   /** Past YOUNG_MS, under YOUNG_ORIGINAL_BYTES of originals and no log figure: not enough traffic yet, the bytes in the context only. */
   | { kind: "little-traffic" }
+  /** The same few bytes, under YOUNG_PERCENT smaller, over at least SETTLED_PAGES pages: traffic will not change it, there is little left to save. */
+  | { kind: "little-left" }
+  /** As "little-left", but something the operator can act on holds savings back: that is named instead ("Domain not authorized (12)"). */
+  | { kind: "held-back"; by: string }
   /** Near zero while the log has not answered yet: nothing leads until it has. */
   | { kind: "reading" };
+
+/** From this many HTML pages through the module on, too few bytes are not for want of traffic. */
+export const SETTLED_PAGES = 100;
+
+/** The HTML pages the module processed since it started counting; 0 when not reported. */
+export function pagesProcessed(vars: Record<string, unknown> | null): number {
+  const n = vars?.total_rewrite_count;
+  return typeof n === "number" && Number.isFinite(n) ? n : 0;
+}
+
+/** What the module sent was under YOUNG_PERCENT smaller, over enough pages to say so. */
+function littleLeft(f: DeliveredFigure, pages: number): boolean {
+  return pages >= SETTLED_PAGES && f.direction !== "larger" && (f.percent === null || f.percent < YOUNG_PERCENT);
+}
 
 /**
  * The window to lead with. A young figure (YOUNG_MS, YOUNG_ORIGINAL_BYTES,
@@ -73,7 +91,9 @@ export type HeadlineWindow =
  * near-zero figure is never the headline: while the log has not answered
  * (`logPending`) it waits for it; under YOUNG_MS since the start it is "too
  * early"; past that, under YOUNG_ORIGINAL_BYTES of originals it is "not
- * enough traffic yet". A figure that counted nothing (no figure at all) and
+ * enough traffic yet", or, under YOUNG_PERCENT smaller after SETTLED_PAGES
+ * pages, "little left to save", unless `heldBy` names something that holds
+ * savings back. A figure that counted nothing (no figure at all) and
  * one over more originals that is under YOUNG_PERCENT smaller past YOUNG_MS
  * (the server's steady state) keep their own window.
  */
@@ -85,6 +105,10 @@ export function headlineWindow(
   logPending = false,
   /** The day's figure to weigh: the module's, or (cacheHeadlineWindow) the optimizer's cache's. */
   pick: (d: LoggedDay) => DeliveredFigure | null = (d) => d.module,
+  /** The pages behind the module's figure (pagesProcessed); 0 when unknown, or for the optimizer's cache's. */
+  pages = 0,
+  /** What holds savings back, as "Domain not authorized (12)" (heldBackBy); null when nothing the operator can act on does. */
+  heldBy: string | null = null,
 ): HeadlineWindow {
   if (!youngFigure(f, startMs, at)) return { kind: "since-start" };
   const logged = day === null ? null : pick(day);
@@ -93,7 +117,10 @@ export function headlineWindow(
   if (logPending && nearZero) return { kind: "reading" };
   if (f === null || !f.counted || !nearZero) return { kind: "since-start" };
   if (startMs !== null && at - startMs < YOUNG_MS) return { kind: "too-early" };
-  if (f.original < YOUNG_ORIGINAL_BYTES) return { kind: "little-traffic" };
+  if (f.original < YOUNG_ORIGINAL_BYTES) {
+    if (!littleLeft(f, pages)) return { kind: "little-traffic" };
+    return heldBy === null ? { kind: "little-left" } : { kind: "held-back", by: heldBy };
+  }
   return { kind: "since-start" };
 }
 

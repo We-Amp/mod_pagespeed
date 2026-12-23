@@ -15,6 +15,7 @@
   import DistributionStrips from "$lib/DistributionStrips.svelte";
   import LoadError from "$lib/LoadError.svelte";
   import PageHeader from "$lib/PageHeader.svelte";
+  import ScopeChip from "$lib/ScopeChip.svelte";
   import RefreshNotice from "$lib/RefreshNotice.svelte";
   import {
     SIZE_AXIS,
@@ -35,28 +36,30 @@
   import { axisX, tickLabel, type DistributionStrip, type LogAxis } from "$lib/utils/log-bins";
   import { scrollRegion } from "$lib/utils/scroll-region";
   import { nameSegments } from "$lib/utils/stat-table";
-  import { sinceLabel, sinceSentence } from "$lib/utils/since";
+  import { sinceLabel, sinceSentence, startedWord, type StartedWord } from "$lib/utils/since";
   import type { StatsResponse } from "$lib/api/types";
   import { useConsole } from "$lib/api/context";
 
-  const { api } = useConsole();
+  const { api, scope } = useConsole();
 
   /** A statistics answer this old or newer (another page's, or the findings' own read) dates the page; without one the page reads the statistics itself. */
   const START_READ_MAX_AGE_MS = 5 * 60_000;
 
   let updatedAt = $state<number | null>(null);
   let startMs = $state<number | null>(null);
+  /** What the web server did at `startMs`: started or reloaded. */
+  let started = $state<StartedWord>("started");
   /** The samples of the last histogram answer: fewer now means the web server restarted. */
   let lastSamples = 0;
   /** The latest start-time read: an older one that answers late is ignored. */
   let startRead = 0;
 
-  /** The web server's start time, from a recent statistics answer or a read of its own (after a restart, always its own); null when unknown or the read fails. */
-  async function readStart(restarted: boolean): Promise<number | null> {
-    const recent = restarted ? undefined : api.recentReply<StatsResponse>("/stats_json", START_READ_MAX_AGE_MS);
+  /** The web server's start time, from a recent statistics answer or a read of its own (the page's first, one after a restart and one without samples: always its own); null when unknown or the read fails. */
+  async function readStart(fresh: boolean): Promise<{ ms: number; started: StartedWord } | null> {
+    const recent = fresh ? undefined : api.recentReply<StatsResponse>("/stats_json", START_READ_MAX_AGE_MS);
     const stats = recent === undefined ? await api.getStats().catch(() => undefined) : "data" in recent ? recent.data : undefined;
     const start = stats?.variables?.process_start_ms;
-    return typeof start === "number" && Number.isFinite(start) && start > 0 ? start : null;
+    return typeof start === "number" && Number.isFinite(start) && start > 0 ? { ms: start, started: startedWord(stats?.variables) } : null;
   }
 
   const histograms = usePolling(
@@ -68,8 +71,10 @@
         lastSamples = samples;
         if (restarted) startMs = null;
         const read = ++startRead;
-        void readStart(restarted).then((start) => {
-          if (read === startRead) startMs = start;
+        void readStart(restarted || samples === 0 || read === 1).then((start) => {
+          if (read !== startRead) return;
+          startMs = start?.ms ?? null;
+          started = start?.started ?? "started";
         });
         return h;
       }),
@@ -93,7 +98,7 @@
   let timeRows = $derived(page.groups.flatMap((g) => g.rows));
   let listed = $derived([...timeRows, ...page.sizes, ...page.others, ...page.uninformative]);
   let selected = $derived(listed.find((r) => r.key === selectedKey) ?? timeRows[0] ?? listed[0]);
-  let since = $derived(updatedAt === null ? "" : sinceSentence(sinceLabel(startMs, updatedAt), "web server", updatedAt));
+  let since = $derived(updatedAt === null ? "" : sinceSentence(sinceLabel(startMs, updatedAt), "web server", updatedAt, started));
 
   // The count, read out once the filter box is quiet (never on a refresh).
   let countStatus = $state("");
@@ -132,7 +137,7 @@
     <span class="row-name">{row.name}</span>
     {#if row.note !== null}<span class="row-note">{row.note}</span>{/if}
   {/if}
-  <span class="row-raw">{@render raw(row.raw)}</span>
+  <span class="row-raw">{@render raw(row.raw)}</span>{#if row.serverWide && !scope.isGlobal}<ScopeChip label="whole server" />{/if}
 {/snippet}
 
 <!-- A raw name breaks after its separators, never inside a word. -->
@@ -219,7 +224,7 @@
   {:else if histograms.error && !histograms.data}
     <LoadError error={histograms.error} noun="the histograms" onretry={() => histograms.refresh()} />
   {:else if page.all === 0}
-    <p class="muted">No histogram data available.</p>
+    <p class="muted" data-testid="histograms-empty">No histogram samples {since.charAt(0).toLowerCase()}{since.slice(1)}. They come with the pages and files the module handles.</p>
   {:else}
     <RefreshNotice error={histograms.error} {updatedAt} nextAt={histograms.nextAt} />
 

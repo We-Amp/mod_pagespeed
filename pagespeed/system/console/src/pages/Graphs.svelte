@@ -24,11 +24,12 @@
   import type { TimeRangeParams } from "$lib/api/types";
   import PageHeader from "$lib/PageHeader.svelte";
   import RefreshNotice from "$lib/RefreshNotice.svelte";
+  import ScopeChip from "$lib/ScopeChip.svelte";
   import LoadError from "$lib/LoadError.svelte";
   import { describeLoadError } from "$lib/utils/load-error";
   import TimeSeriesChart from "$lib/TimeSeriesChart.svelte";
-  import { averageRateText, bytesRateTicks } from "$lib/utils/chart-summary";
-  import { formatClock, formatCount, formatIsoTitle, formatPercent, formatSignedBytesRate, formatSpan, localZoneText } from "$lib/utils/format";
+  import { averageBytesRateText, averageRateText, bytesRateTicks } from "$lib/utils/chart-summary";
+  import { formatClock, formatCount, formatIsoTitle, formatPercent, formatSpan, localZoneText } from "$lib/utils/format";
   import {
     formatRate,
     graphTitle,
@@ -85,6 +86,7 @@
   } from "$lib/utils/graphs-curated";
   import { consoleHostName, hostSavingsView, siteRow } from "$lib/utils/host-savings";
   import { variablesOf } from "$lib/utils/overview";
+  import { serverWideNames } from "$lib/utils/stat-table";
   import { useConsole } from "$lib/api/context";
 
   const { api, scope, lens } = useConsole();
@@ -141,6 +143,8 @@
   let shownCount = $state(PAGE_SIZE);
   /** The module's gauge names; null while (and when) the reply omits the list. */
   let gaugeNames = $state<string[] | null>(null);
+  /** The counters whose values are the whole server's although this is a host's console. */
+  let serverWide = $state<ReadonlySet<string>>(new Set());
   let logView = $state<GraphsView | null>(null);
   /** The last history read failed (not "absent"): the charts draw only the live samples. */
   let logFailure = $state.raw<unknown>(null);
@@ -199,6 +203,7 @@
       liveSeries.register(name, ["value"]);
       liveSeries.push(name, at, [value]);
     }
+    serverWide = serverWideNames(stats, scope.isGlobal);
     gaugeNames = Array.isArray(stats.gauges)
       ? stats.gauges.filter((x): x is string => typeof x === "string")
       : null;
@@ -434,11 +439,11 @@
     switch (unit) {
       case "bytes-per-second":
         // Signed: an optimized response can be larger than its original.
-        return formatSignedBytesRate;
+        return averageBytesRateText;
       case "percent":
         return (v) => formatPercent(v);
       case "per-second":
-        return formatRate;
+        return averageRateText;
       default:
         return (v) => formatCount(v);
     }
@@ -569,7 +574,7 @@
         <h2 id="curated-heading" class="section-title">Key graphs</h2>
         <p class="note graphs-legend" data-testid="graphs-legend">
           <span class="legend-key legend-average" aria-hidden="true"></span> Dashed line: average over the range.
-          <span class="legend-key legend-restart" aria-hidden="true"></span> Dotted line: web server restart: counters start again, the line breaks.
+          <span class="legend-key legend-restart" aria-hidden="true"></span> Dotted line: web server restart or configuration reload: counters start again, the line breaks.
           A share's point covers at least {MIN_SHARE_BASE} requests or lookups, joining earlier intervals within the hour when one counted fewer.
           Times are in your time zone ({localZoneText(Date.now())}).
         </p>
@@ -596,7 +601,7 @@
                     <!-- The range's figure leads; the newest interval follows with its span. -->
                     <p class="chart-figure">
                       <span class="metric-label"><span class="legend-key legend-average" aria-hidden="true"></span> Average over the range</span>
-                      <span class="chart-figure-value" data-testid="curated-average">{chart.unit === "per-second" ? averageRateText(chart.average) : format(chart.average)}</span>
+                      <span class="chart-figure-value" data-testid="curated-average">{format(chart.average)}</span>
                     </p>
                   {:else}
                     <p class="chart-figure">
@@ -685,6 +690,7 @@
             <p class="chart-figure">
               <span class="metric-label">Latest</span>
               <span class="chart-figure-value" data-testid="graph-latest" title={latestTitle(chart.timestamps, chart.series)}>{formatSample(latestForDisplay(chart.series), chart.isRate)}</span>
+              {#if serverWide.has(chart.name)}<ScopeChip label="whole server" />{/if}
               {#if chart.liveOnly}
                 <span class="badge badge-outline live-only-tag" data-testid="graph-live-only">Live only<span class="visually-hidden">{LIVE_ONLY_SUFFIX}</span></span>
               {/if}
@@ -827,6 +833,10 @@
     height: 1em;
     border-left: 1px dotted var(--ps-text-secondary);
     margin: 0 var(--ps-space-xs);
+  }
+  /* As wide as its word: the card is a column that would stretch it. */
+  .remove {
+    align-self: flex-start;
   }
   .chart-collecting {
     margin: var(--ps-space-md) 0;

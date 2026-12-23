@@ -68,6 +68,10 @@ export const TERMS = {
   littleTraffic: "not enough traffic yet to show a saving",
   /** The same state as a tile's value, short enough for a narrow tile; the tile's context says the rest. */
   littleTrafficShort: "not enough traffic yet",
+  /** The state of a figure under 1% smaller although many pages were served: more traffic will not change it. */
+  littleLeft: "little left to save",
+  /** The same figure where something the operator can act on holds savings back: the context names it. */
+  heldBack: "little saved so far",
   /** The state of a headline figure while the statistics log has not answered yet. */
   reading: "reading…",
   /** A URL the optimizer will not try again until a time passes. */

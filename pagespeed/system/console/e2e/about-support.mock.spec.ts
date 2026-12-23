@@ -196,7 +196,11 @@ test.describe("About and Support", () => {
   });
 
   test("Support: the diagnostics bundle is shown when the page opens, read once from this console's pages", async ({ page }) => {
-    const mock = await mockAdmin(page, "pagespeed_admin", F.allReplies());
+    const mock = await mockAdmin(page, "pagespeed_admin", {
+      ...F.allReplies(),
+      // As the module answers: the purge set by its name, so the console does not ask again by the old one.
+      cache: (_, { url }) => (url.searchParams.has("purge_set") ? F.ok({ purge_set: "" }) : F.CACHE_STRUCTURE),
+    });
     await openConsole(page, "pagespeed_admin", "#/support");
     await expect(page.getByRole("heading", { name: "Diagnostics", exact: true })).toBeVisible();
     const area = page.getByLabel("Diagnostics text");
@@ -213,7 +217,7 @@ test.describe("About and Support", () => {
     expect(text).toContain("Configuration SHA-256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n");
     expect(text).toMatch(/^(Findings \(\d+, from one reading\):|Findings: none in one reading)$/m);
     expect(text).toMatch(/^Optimizer checks/m);
-    expect(text).toContain("Key counters (since the web server started):\n  page_load_count: ");
+    expect(text).toContain("Key counters (since the web server started or reloaded):\n  page_load_count: ");
     expect(text).toMatch(/^Caches/m);
     expect(text).toMatch(/^Purging: /m);
     expect(text).toContain("[error] [Sat, 26 Sep 2026 10:04:00 GMT] [Error] [531] Fetch of https://www.example.test/a.css failed\n");

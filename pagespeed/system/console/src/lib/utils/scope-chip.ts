@@ -19,6 +19,16 @@ export function scopeChipShown(coversWholeServer: boolean, isGlobal: boolean, le
 }
 
 /**
+ * Whether the module's counters shown here cover the whole server: on the
+ * whole-server console, and on a per-host console of a server that keeps no
+ * per-host statistics (`per_host_statistics` false), whose counters are the
+ * server's.
+ */
+export function moduleCountsWholeServer(isGlobal: boolean, perHostStatistics: boolean | undefined): boolean {
+  return isGlobal || perHostStatistics === false;
+}
+
+/**
  * What the console's scope means, in one sentence after the chip's name.
  * It is part of the chip's text (visually hidden in the top bar, shown in
  * the phone drawer), so keyboard, touch and screen-reader users get it

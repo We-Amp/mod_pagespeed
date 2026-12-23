@@ -46,6 +46,7 @@ export const DIAGNOSTICS_MESSAGES = 50;
  */
 export const KEY_COUNTERS: readonly string[] = [
   "page_load_count",
+  "total_rewrite_count",
   "num_flushes",
   "ipro_daemon_served",
   "ipro_daemon_served_original",
@@ -303,9 +304,14 @@ function isCacheKey(name: string, before: string): boolean {
  * its value with the secret fields inside it replaced.
  */
 function secretField(field: string, name: string, at: number, all: string): string {
-  if (!isCacheKey(name, all.slice(Math.max(0, at - 16), at))) return `${name}${REDACTED}`;
+  const before = all.slice(Math.max(0, at - 16), at);
+  if (KEY_COUNT.test(before + name) && /^\d+$/.test(field.slice(name.length))) return field;
+  if (!isCacheKey(name, before)) return `${name}${REDACTED}`;
   return `${name}${field.slice(name.length).replace(SECRET_FIELD, secretField)}`;
 }
+
+/** A counter of the cache's statistics whose name ends in the word: "updating an existing key: 12". */
+const KEY_COUNT = /(?:^|\s)an existing key["']?\s*[:=]\s*$/i;
 
 /** Header names whose values are secrets wherever they appear. */
 const SECRET_HEADER = /\b((?:set-)?cookie|(?:proxy-)?authorization|x-api-key|x-auth-token)(\s*[:=]\s*)\S[^\n]*/gi;
@@ -488,7 +494,7 @@ function checksLines(checks: DiagnosticsCheck[] | null): string[] {
 function countersLines(counters: Record<string, number> | null): string[] {
   if (counters === null) return [`Key counters: ${UNREAD}`];
   return [
-    "Key counters (since the web server started):",
+    "Key counters (since the web server started or reloaded):",
     ...KEY_COUNTERS.map((name) => `  ${name}: ${name in counters ? String(counters[name]) : "not reported"}`),
   ];
 }

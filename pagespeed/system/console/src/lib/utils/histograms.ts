@@ -129,6 +129,8 @@ export interface HistogramRow {
   n: number;
   mean: number | null;
   stddev: number | null;
+  /** A per-host console: the values are the whole server's all the same. */
+  serverWide: boolean;
 }
 
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -149,6 +151,7 @@ function rowOf(h: HistogramJson): HistogramRow {
     n: total(buckets),
     mean: num(h.avg),
     stddev: num(h.stddev),
+    serverWide: h.server_wide === true,
   };
 }
 
@@ -181,6 +184,7 @@ export function servedPagesRow(parts: readonly HistogramJson[]): HistogramRow | 
     n,
     mean,
     stddev: null,
+    serverWide: rows.every((r) => r.serverWide),
   };
 }
 

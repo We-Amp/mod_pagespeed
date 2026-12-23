@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "$lib/api/client";
 import { figure } from "./delivered";
-import { cacheHeadlineWindow, headlineWindow, LOG_REFETCH_MS, loggedDay, nearZeroFigure, RecentLogReader, YOUNG_MS, youngFigure } from "./headline-window";
+import { cacheHeadlineWindow, headlineWindow, LOG_REFETCH_MS, loggedDay, nearZeroFigure, pagesProcessed, RecentLogReader, YOUNG_MS, youngFigure } from "./headline-window";
 import type { RecentPeriod } from "./ledger";
 
 const NOW = 1_790_000_000_000;
@@ -56,6 +56,29 @@ describe("headlineWindow", () => {
 
   it("a figure past 30 min, over 1 MB and 1% smaller keeps its own window", () => {
     expect(headlineWindow(figure(8_388_608, 419_430), NOW - 40 * MIN, NOW, DAY)).toEqual({ kind: "since-start" });
+  });
+
+  it("few bytes after many pages, hardly smaller: little left to save, not a lack of traffic", () => {
+    const HOUR = 3_600_000;
+    const at = 1_800_000_000_000;
+    const kind = (f: ReturnType<typeof figure>, pages: number, hours = 10) =>
+      headlineWindow(f, at - hours * HOUR, at, null, false, undefined, pages).kind;
+    // 12 B saved of 112 KB over 1,159 pages.
+    expect(kind(figure(114_688, 114_676), 1_159)).toBe("little-left");
+    expect(kind(figure(114_688, 114_676), 99)).toBe("little-traffic");
+    // Something the operator can act on holds savings back: that is named instead.
+    const held = (f: ReturnType<typeof figure>, pages: number) =>
+      headlineWindow(f, at - 10 * HOUR, at, null, false, undefined, pages, "Domain not authorized (12)");
+    expect(held(figure(114_688, 114_676), 1_159)).toEqual({ kind: "held-back", by: "Domain not authorized (12)" });
+    expect(held(figure(114_688, 114_676), 99)).toEqual({ kind: "little-traffic" });
+    // A real share of few bytes: more traffic would show it.
+    expect(kind(figure(114_688, 50_000), 1_159)).toBe("little-traffic");
+    // Sent larger is no "nothing left"; just started is still too early.
+    expect(kind(figure(114_688, 115_000), 1_159)).toBe("little-traffic");
+    expect(kind(figure(114_688, 114_676), 1_159, 0.2)).toBe("too-early");
+    expect(pagesProcessed({ total_rewrite_count: 1_159 })).toBe(1_159);
+    expect(pagesProcessed({})).toBe(0);
+    expect(pagesProcessed(null)).toBe(0);
   });
 
   it("without a log: a young figure near zero is too early; an old one over too few bytes is not enough traffic yet", () => {

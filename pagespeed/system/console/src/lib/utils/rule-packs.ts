@@ -434,10 +434,10 @@ export function rulePacksLead(view: RulePacksView, isGlobal: boolean, perHostSta
   if (view.counters === null) return { configured, effect: null };
   const evaluated = counterValue(view, "rule_pack_pages_evaluated");
   const scopeText = isGlobal
-    ? "since the web server started"
+    ? "since the web server started or reloaded"
     : perHostStatistics === false
-      ? `for the whole server since the web server started (${ONE_SET_OF_COUNTERS})`
-      : "on this host since the web server started";
+      ? `for the whole server since the web server started or reloaded (${ONE_SET_OF_COUNTERS})`
+      : "on this host since the web server started or reloaded";
   if (evaluated === 0) {
     // The counters are this process's view since start; the decision log is every process's, today.
     const logged = view.log.rows.length;

@@ -22,7 +22,9 @@ export interface UrlSortState {
 export const DEFAULT_URL_SORT: UrlSortState = { key: "traffic", asc: true };
 
 export interface UrlRow {
-  key: CacheEntryKey | null; // null: the entry cannot be opened (bad host/scheme/path)
+  key: CacheEntryKey | null; // null: the entry cannot be opened (bad host/scheme/path, hidden query)
+  /** The optimizer hid the query values: this is a public console. */
+  queryHidden: boolean;
   /** Unique within one built page (position + display): duplicate entries key safe. */
   rowKey: string;
   display: string; // "https://www.example.test/hero.png"
@@ -111,7 +113,8 @@ export async function readWholeIndex(
       return { ...(body ?? {}), complete: true };
     }
     const page = Array.isArray(body?.urls) ? body.urls : [];
-    const fresh = first ? page : page.filter((e) => !seen.has(keyOf(e)));
+    // Rows with a hidden query can look the same and be different entries.
+    const fresh = first ? page : page.filter((e) => e?.query_masked === true || !seen.has(keyOf(e)));
     first = false;
     for (const e of page) seen.add(keyOf(e));
     urls.push(...fresh);
@@ -286,14 +289,16 @@ export function buildUrlRows(
     const scheme = entry.scheme === "http" || entry.scheme === "https" ? entry.scheme : "";
     const origin = `${scheme}://${host}`;
     const display = `${origin}${entry.url}`;
+    const queryHidden = entry.query_masked === true;
     rows.push({
-      key: entryKey(entry.url, host, scheme, entry.site),
+      key: queryHidden ? null : entryKey(entry.url, host, scheme, entry.site),
+      queryHidden,
       rowKey: `${rows.length}:${display}`,
       display,
       origin,
       host,
       variants: asCount(entry.alternate_count),
-      cooldown: cooldownByKey.get(cooldownKey(entry.url, host, scheme)) ?? null,
+      cooldown: queryHidden ? null : (cooldownByKey.get(cooldownKey(entry.url, host, scheme)) ?? null),
     });
   }
   const query = search.trim().toLowerCase();

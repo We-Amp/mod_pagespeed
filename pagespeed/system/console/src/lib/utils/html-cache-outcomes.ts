@@ -65,7 +65,7 @@ export const OUTCOME_TEXT = {
   longestScale: "Bars are scaled to the longest row.",
   bar: "Bar",
   notEligibleNote: "Counted per lookup. A request can count more than once, so no shares.",
-  sinceStart: "Since the web server started.",
+  sinceStart: "Since the web server started or reloaded.",
   notGet: (n: string, serving: boolean) =>
     `Not a GET: ${n} pages checked for storing.${
       serving ? " Methods other than GET or HEAD are not looked up; those are in 'Not looked up' above." : ""

@@ -9,7 +9,7 @@ const HTTP = "HTTPCache(Stats(prefix=file_cache,cache=CycloneCache))";
 const METADATA =
   "Compressed(WriteThroughCache(l1=Stats(prefix=shm_cache,cache=SharedMemCache<64>),l2=Stats(prefix=file_cache_small,cache=CycloneCache(small_tier))))";
 const PROPERTY =
-  `beacon_cohort:Stats(prefix=pcache-cohorts-beacon_cohort,cache=${METADATA})\n` +
+  `beacon_css:Stats(prefix=pcache-cohorts-beacon_css,cache=${METADATA})\n` +
   `dom:Stats(prefix=pcache-cohorts-dom,cache=${METADATA})`;
 
 const layers = (s: string) => flattenTree(parseCacheSummary(s));
@@ -34,7 +34,7 @@ describe("cache summaries", () => {
 
   it("the property cache: one pipeline per cohort", () => {
     const cohorts = parseCacheCohorts(PROPERTY)!;
-    expect(cohorts.map((c) => c.name)).toEqual(["beacon_cohort", "dom"]);
+    expect(cohorts.map((c) => c.name)).toEqual(["beacon_css", "dom"]);
     expect(cohorts[0].layers.map((x) => x.label)).toContain("Two levels, written to both");
   });
 

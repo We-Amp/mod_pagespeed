@@ -37,7 +37,7 @@ export const HTML_CACHE_TEXT = {
   inferred: "(inferred from the counters)",
   decisionLog: "Per-request decisions are in the decision log under LogDir/daemon-html on the server.",
   unavailableSince: (n: number) =>
-    `${n.toLocaleString("en-US")} ${n === 1 ? "request" : "requests"} could not use serving since the web server started`,
+    `${n.toLocaleString("en-US")} ${n === 1 ? "request" : "requests"} could not use serving since the web server started or reloaded`,
   mode: "Mode",
   introCached:
     "Serve cached HTML: where this server, the optimizer library (C API 1.15 or newer) and the optimizer support it and AgentOptimize is on, a stored page the origin marked fresh is answered to the requests the scope admits, after the page's own rewriting, and Markdown preferences are answered as in serve-variants. Whether that is happening shows in the counters below.",
@@ -67,7 +67,7 @@ export const HTML_CACHE_TEXT = {
   degraded: "Serving is not active",
   degradedIntro:
     "The module is not serving, so it runs as report-only. Usually one of these holds; the server log names which one:",
-  degradedHistory: "Serving was not active at some point since the web server started. If you have since fixed the cause, this count stops growing.",
+  degradedHistory: "Serving was not active at some point since the web server started or reloaded. If you have since fixed the cause, this count stops growing.",
   degradedCausesSummary: "Possible causes",
   degradedCauses: [
     "optimizer library below 1.15",
@@ -79,7 +79,7 @@ export const HTML_CACHE_TEXT = {
   variantsOnlyIntro:
     "The mode is serve-cached-html but the optimizer library is older than C API 1.15, so this server runs report-only: nothing is stored or served from the HTML cache, Markdown copies included. Update the optimizer library to serve.",
   variantsOnlyHistory:
-    "HTML responses or Markdown requests were seen with the optimizer library below 1.15 at some point since the web server started: nothing was stored or served then. If you have since updated the library, this count stops growing.",
+    "HTML responses or Markdown requests were seen with the optimizer library below 1.15 at some point since the web server started or reloaded: nothing was stored or served then. If you have since updated the library, this count stops growing.",
   settingAgentDefaultOff: "off",
   settingIgnoreOn: "on",
   settingIgnoreOff: "off",
@@ -103,13 +103,13 @@ export const HTML_CACHE_TEXT = {
 
 /** The page's own lines: the lead by mode, what serving needs, the settings and the counters. */
 export const HTML_CACHE_PAGE_TEXT = {
-  leadServing: (served: string) => `Serving stored pages. ${served} pages served from the cache since the web server started.`,
+  leadServing: (served: string) => `Serving stored pages. ${served} pages served from the cache since the web server started or reloaded.`,
   leadReportOnly: "Report only. Nothing is stored or served; this page shows what would be.",
   leadStopped: (why: string, served: string | null) =>
-    `Not serving: ${why}.${served === null ? "" : ` ${served} pages were served from the cache since the web server started.`}`,
+    `Not serving: ${why}.${served === null ? "" : ` ${served} pages were served from the cache since the web server started or reloaded.`}`,
   // A hit-path trip caps serving at serve-variants: stored pages stop, Markdown copies go on.
   leadHitPath: (served: string | null) =>
-    `Not serving stored pages: the circuit breaker is tripped. Markdown copies are still served.${served === null ? "" : ` ${served} pages were served from the cache since the web server started.`}`,
+    `Not serving stored pages: the circuit breaker is tripped. Markdown copies are still served.${served === null ? "" : ` ${served} pages were served from the cache since the web server started or reloaded.`}`,
   stopped: {
     breaker: "the circuit breaker is tripped",
     "breaker-hit-path": "the circuit breaker is tripped",
@@ -180,7 +180,7 @@ export const REASON_WORDS: Readonly<Record<string, string>> = {
   sidecar_missing: "saved response headers missing",
   skew: "stored copy is newer than the request (a clock step)",
   status: "status not 200",
-  url: "path is not a safe cache key",
+  url: "address has a query, a fragment, a percent sign or a path parameter, or is an optimized URL",
 };
 
 export function reasonWord(code: string): string {
@@ -1065,7 +1065,7 @@ export function markdownRateText(b: MarkdownBuckets): string | null {
   // "more" only after a rate: without one there is nothing it adds to.
   if (b.excluded > 0) parts.push(`${formatCount(b.excluded)}${could > 0 ? " more" : ""} ruled out by the request or the configuration, not counted in the rate`);
   if (b.unmapped > 0) parts.push(`${formatCount(b.unmapped)} with a reason this module has no bucket for`);
-  return `${parts.join("; ")}. Requests without If-None-Match or If-Modified-Since only, since the web server started.`;
+  return `${parts.join("; ")}. Requests without If-None-Match or If-Modified-Since only, since the web server started or reloaded.`;
 }
 
 /** The grace window's serves and the refreshes it sent, in one sentence; null when nothing was answered stale. */

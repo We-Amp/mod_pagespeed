@@ -22,6 +22,7 @@ function record(over: Partial<VisitRecord> = {}): VisitRecord {
     at: T0,
     module: "v2.8.1-6-gb33587792",
     moduleStart: T0 - 3 * DAY,
+    serverStart: null,
     optimizer: "2.8.1",
     optimizerStart: T0 - 3 * DAY,
     config: "aaaa",
@@ -112,7 +113,7 @@ describe("readVisit / writeVisit", () => {
   it("checks each field: a wrong type reads as unknown", () => {
     const s = new MemoryStorage();
     s.setItem("k", JSON.stringify({ at: T0, module: 7, moduleStart: "x", optimizer: "x".repeat(500), optimizerStart: -1, config: {} }));
-    expect(readVisit(s, "k")).toEqual({ at: T0, module: null, moduleStart: null, optimizer: null, optimizerStart: null, config: null });
+    expect(readVisit(s, "k")).toEqual({ at: T0, module: null, moduleStart: null, serverStart: null, optimizer: null, optimizerStart: null, config: null });
   });
   it("a browser that refuses storage throws nowhere", () => {
     const s = new ThrowingStorage();
@@ -127,6 +128,13 @@ describe("visitChanges", () => {
   });
   it("a web server restart moves the module's start later", () => {
     expect(visitChanges(record(), record({ moduleStart: T0 + 1000 }))).toEqual(["the web server restarted or reloaded"]);
+  });
+  it("tells a reload from a restart where the module says when the server itself started", () => {
+    const before = record({ serverStart: T0 - 3 * DAY });
+    expect(visitChanges(before, record({ moduleStart: T0 + 1000, serverStart: T0 - 3 * DAY }))).toEqual(["the web server reloaded its configuration"]);
+    expect(visitChanges(before, record({ moduleStart: T0 + 1000, serverStart: T0 + 1000 }))).toEqual(["the web server restarted"]);
+    // Known on one side only: not told apart.
+    expect(visitChanges(record(), record({ moduleStart: T0 + 1000, serverStart: T0 + 1000 }))).toEqual(["the web server restarted or reloaded"]);
   });
   it("a start that moved within the tolerance, or earlier, is no restart", () => {
     const b = record();
@@ -156,7 +164,7 @@ describe("visitChanges", () => {
     ]);
   });
   it("an unknown on either side claims nothing", () => {
-    const unknown = record({ module: null, moduleStart: null, optimizer: null, optimizerStart: null, config: null });
+    const unknown = record({ module: null, moduleStart: null, serverStart: null, optimizer: null, optimizerStart: null, config: null });
     const changed = record({ module: "v9.9.9", moduleStart: T0 + DAY, optimizer: "9", optimizerStart: T0 + DAY, config: "zzzz" });
     expect(visitChanges(unknown, changed)).toEqual([]);
     expect(visitChanges(changed, unknown)).toEqual([]);

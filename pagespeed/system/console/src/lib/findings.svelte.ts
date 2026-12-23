@@ -132,6 +132,9 @@ export class Findings {
     snap.publicByConfig = this.console?.publicByConfig === true;
     // A per-host console names its host: the whole server's log is read for it.
     snap.scopeHost = this.console?.isGlobal === false && this.console.host ? this.console.host : null;
+    // The configuration lists only the options that are set.
+    const config = this.console?.configText ?? "";
+    snap.hostLoadsRulePack = config.trim() === "" ? undefined : /\bRulePackFile\b/.test(config);
     snap.serveUnavailableAtOpen = this.serveUnavailableAtOpen;
     if (snap.daemon !== "transient" || this.last === null) this.last = snap;
     this.alerts = this.tracker.evaluate(snap, sample.at, holdMs, sampleMs);

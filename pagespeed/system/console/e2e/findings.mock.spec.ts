@@ -308,10 +308,10 @@ test.describe("Overview findings", () => {
     });
     const finding = page.getByTestId("alert-fetch-failure-share");
     await expect(finding).toContainText(
-      "Fetches that failed or returned an error since the web server started: 28 of 45 (62%). 11 could not connect or timed out, 17 were answered with an error status such as 404.",
+      "Fetches that failed or returned an error since the web server started or reloaded: 28 of 45 (62%). 11 could not connect or timed out, 17 were answered with an error status such as 404.",
     );
     await expect(finding.getByTestId("finding-fix")).toContainText(
-      "Logs names the URLs that could not connect or timed out: let the web server reach the origin. An error status is not logged: check the pages' links to files that are gone.",
+      "Logs names the URLs that could not connect or timed out: let the web server reach the origin. Logs names, at level info, the old optimized URLs whose original is gone (\"serving 404\"): those need nothing. Logs names other error answers only for optimized URLs (\"origin answered 403\", or \"cannot access the original\" after a 5xx). After a 401, 403 or 429, let the origin accept this web server's own requests; after a 404, check the pages' links to files that are gone; after a 5xx, check the origin.",
     );
     await expect(page.getByTestId("findings-summary")).not.toHaveText(/^Nothing needs action/);
   });

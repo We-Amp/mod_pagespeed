@@ -12,6 +12,7 @@ import {
   checkCommand,
   clientSentence,
   counterReasons,
+  countersNote,
   lookupUserAgent,
   cooldownFor,
   isPageUrl,
@@ -22,7 +23,9 @@ import {
   inspectHrefForLink,
   inspectTarget,
   logsHrefFor,
+  hostConsoleHref,
   lookupIsFinal,
+  lookupRefused,
   moduleLookup,
   urlReasons,
   urlVerdict,
@@ -56,8 +59,16 @@ describe("the pasted URL", () => {
     expect(target.ok && target.key).toEqual({ url: "/", host: "site-a.test", scheme: "http" });
   });
 
-  it("anything that is not a full http(s) URL is refused with what is expected, never guessed", () => {
-    for (const text of ["", "   ", "/img/hero.png", "www.example.test/hero.png", "ftp://example.test/a", "javascript:alert(1)", "https://"]) {
+  it("a host name with a path is taken as https", () => {
+    const target = inspectTarget(" www.example.test/img/hero.png?v=2 ");
+    expect(target.ok && target.key).toEqual(KEY);
+    const port = inspectTarget("Example.test:8443/");
+    expect(port.ok && port.key).toEqual({ url: "/", host: "example.test", scheme: "https" });
+  });
+
+  it("anything without a host is refused with an example, never guessed", () => {
+    expect(INSPECT_INPUT_HELP).toBe("Enter a URL with its host, for example https://www.example.com/page.");
+    for (const text of ["", "   ", "/img/hero.png", "hero.png", "img/hero.png", "www.example.test", "javascript:alert(1)//a.test/x", "a b.test/x", "ftp://example.test/a", "javascript:alert(1)", "https://"]) {
       expect(inspectTarget(text), text).toEqual({ ok: false, message: INSPECT_INPUT_HELP });
     }
   });
@@ -118,10 +129,53 @@ describe("the module's half", () => {
   });
 
   it("an answer that cannot change is final; the others are asked again", () => {
-    expect(["current", "not-current", "original-url", "other-host", "no-answer"].filter((k) => lookupIsFinal(k as never))).toEqual([
-      "original-url",
-      "other-host",
-    ]);
+    const kinds = ["current", "not-current", "original-url", "other-host", "other-settings", "only-site", "host-not-configured", "site-not-active", "no-answer"];
+    expect(kinds.filter((k) => lookupIsFinal(k as never))).toEqual(["original-url", "other-host", "host-not-configured", "site-not-active"]);
+  });
+
+  it("nothing found with another host's settings is no answer about the URL", () => {
+    const at = (over: object, value: string, site?: string) =>
+      moduleLookup(fulfilled<CacheEntryResponse>({ url: "", value, ...(site === undefined ? {} : { site }) }), {
+        isGlobal: true,
+        consoleHost: "www.example.test",
+        urlHost: "demo.example.test",
+        ...over,
+      }).kind;
+    expect(at({}, dump(false))).toBe("other-settings");
+    // Found is found, whatever settings found it.
+    expect(at({}, dump(true))).toBe("current");
+    // The console's own host, or a per-host console: those are the URL's settings.
+    expect(at({ urlHost: "WWW.example.test" }, dump(false))).toBe("not-current");
+    expect(at({ isGlobal: false }, dump(false))).toBe("not-current");
+    // A module that names the site it answered for.
+    expect(at({}, dump(false), "demo.example.test")).toBe("not-current");
+    // An empty name is the only site the module knows, whatever the URL's host.
+    expect(at({}, dump(false), "")).toBe("only-site");
+    expect(at({}, dump(true), "")).toBe("current");
+    expect(at({ urlHost: "www.example.test" }, dump(false), "")).toBe("not-current");
+  });
+
+  it("a host the module has no site for, or is off for, is an answer and no failed read", () => {
+    const refused = (reason?: string) => moduleLookup(rejected(new ApiError(404, "sentence", reason))).kind;
+    expect(refused("host_not_configured")).toBe("host-not-configured");
+    expect(refused("site_not_active")).toBe("site-not-active");
+    expect(refused()).toBe("no-answer");
+    expect(lookupRefused("host-not-configured")).toBe(true);
+    expect(lookupRefused("no-answer")).toBe(false);
+  });
+
+  it("the URL's page on its host's console, only where that console's address is known", () => {
+    const here = { protocol: "https:", port: "" };
+    const detail = "#/urls/detail?url=%2Fimg%2Fhero.png%3Fv%3D2&host=www.example.test&scheme=https";
+    expect(hostConsoleHref("/pagespeed_global_admin", KEY, here)).toBe(`https://www.example.test/pagespeed_admin/${detail}`);
+    // A server on another port has its sites there; another scheme has another port.
+    expect(hostConsoleHref("/pagespeed_global_admin", KEY, { ...here, port: "8443" })).toBe(`https://www.example.test:8443/pagespeed_admin/${detail}`);
+    expect(hostConsoleHref("/pagespeed_global_admin", KEY, { protocol: "http:", port: "8080" })).toBe(`https://www.example.test/pagespeed_admin/${detail}`);
+    // Renamed path, or nothing an address can hold.
+    expect(hostConsoleHref("/my-console", KEY, here)).toBeNull();
+    expect(hostConsoleHref("/pagespeed_global_admin", { ...KEY, scheme: "javascript" as never }, here)).toBeNull();
+    expect(hostConsoleHref("/pagespeed_global_admin", { ...KEY, host: "a.test/x?" }, here)).toBeNull();
+    expect(hostConsoleHref("/pagespeed_global_admin", { ...KEY, host: "me@a.test" }, here)).toBeNull();
   });
 });
 
@@ -230,6 +284,7 @@ describe("the verdict", () => {
       "No record returned.": "no-record-returned",
       "No record found.": "no-record-found",
       "No record.": "no-record",
+      "Not optimized.": "not-optimized",
       "Still looking.": "still-looking",
       "On the whole-server console.": "whole-server",
       "Unknown.": "unknown",
@@ -450,6 +505,32 @@ describe("the verdict", () => {
     }
     // A URL the list links to whose record misses for a moment never reads as unseen.
     expect(line({ notInIndex: true, listed: true })[1]).toMatch(/^No record returned\. /);
+  });
+
+  it("a lookup that says nothing about this URL gives no verdict, and the way to the console that can", () => {
+    const place = { isGlobal: true, consoleHost: "a.test", urlHost: "b.test" };
+    const elsewhere = moduleLookup(fulfilled<CacheEntryResponse>({ url: "", value: "cache_ok:false\n" }), place);
+    const missing = moduleLookup(rejected(new ApiError(404, "x", "host_not_configured")));
+    const off = moduleLookup(rejected(new ApiError(404, "x", "site_not_active")));
+    for (const over of [{ notInIndex: true }, { notInIndex: true, siteCheck: "unresolved" as const }, { access: "none" as const }]) {
+      for (const lookup of [elsewhere, missing]) {
+        const v = urlVerdict(input({ ...over, lookup }));
+        // Only the host this server is known to answer for gets a link: the other name comes from the address alone.
+        expect([v.word, v.hostLink, v.reasons], JSON.stringify(over)).toEqual(["Unknown.", lookup === elsewhere, false]);
+        if (lookup === missing) expect(v.text).toMatch(/If a wildcard or default site serves this name, open that host's own console\.$/);
+        expect(v.text).not.toMatch(/spelling/);
+      }
+      expect(line({ ...over, lookup: off })).toEqual(["not-optimized", "Not optimized. The module is turned off for this host."]);
+    }
+    // A module that answers for every host from its only site says nothing about the name: no link.
+    const only = moduleLookup(fulfilled<CacheEntryResponse>({ url: "", value: "cache_ok:false\n", site: "" }), place);
+    for (const over of [{ notInIndex: true }, { access: "none" as const }]) {
+      const v = urlVerdict(input({ ...over, lookup: only }));
+      expect([v.word, v.hostLink]).toEqual(["Unknown.", false]);
+    }
+    // What the optimizer holds is the answer all the same.
+    const webp = record([variant({ format: "webp", size: 1, original_size: 2 })]);
+    expect(line({ record: webp, lookup: elsewhere })[0]).toBe("optimized");
   });
 
   it("an empty record is no evidence either way", () => {
@@ -687,6 +768,25 @@ describe("what the cache holds", () => {
     );
   });
 
+  it("does not repeat the verdict's reason in the rows", () => {
+    const missing = moduleLookup(rejected(new ApiError(404, "x", "host_not_configured")));
+    expect(said({ url: REWRITTEN, lookup: missing, verdictText: ` ${missing.text}` })).toMatchObject({
+      "rewrite-result": "Not readable from this console.",
+      "rewritten-file": "Not readable from this console.",
+    });
+  });
+
+  it("gives the reason in the rows when the verdict is about something else", () => {
+    const place = { isGlobal: true, consoleHost: "a.test", urlHost: "b.test" };
+    const missed = (site?: string) => moduleLookup(fulfilled<CacheEntryResponse>({ url: "", value: "cache_ok:false\n", ...(site === undefined ? {} : { site }) }), place);
+    const verdictText = " The optimizer holds 2 smaller copies of it.";
+    for (const id of ["rewrite-result", "rewritten-file"]) {
+      expect(said({ url: REWRITTEN, lookup: missed(), verdictText })[id]).toMatch(/^Not readable from this console\. This console looked it up with /);
+      expect(said({ url: REWRITTEN, lookup: missed(""), verdictText })[id]).toMatch(/^Unknown\. The module found nothing in the only site /);
+      expect(said({ url: REWRITTEN, lookup: missed(), verdictText: ` ${missed().text}` })[id]).toBe("Not readable from this console.");
+    }
+  });
+
   it("reads the module's lookup only for a rewritten URL", () => {
     expect(said({ url: REWRITTEN, lookup: CURRENT })).toMatchObject({
       "rewrite-result": "Found. The module has an up-to-date rewrite result for this URL.",
@@ -738,6 +838,12 @@ describe("what this server's counters say", () => {
     expect(counterReasons(vars({ resource_url_domain_rejections: 0 }), T)).toEqual([]);
     expect(counterReasons({ process_start_ms: T - 60_000, resource_url_domain_rejections: 9 }, T)).toEqual([]);
     expect(counterReasons(null, T)).toEqual([]);
+  });
+
+  it("says whose counts they are, and leaves it out until that is known", () => {
+    expect(countersNote(true)).toBe("These are whole-server counts, not a verdict on this URL.");
+    expect(countersNote(false)).toBe("These are this host's counts, not a verdict on this URL.");
+    expect(countersNote(null)).toBe("These counts are not a verdict on this URL.");
   });
 
   it("builds a copyable check command, quoted for a shell", () => {

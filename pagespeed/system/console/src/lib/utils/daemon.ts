@@ -216,7 +216,7 @@ export function objectEntries(value: unknown): Array<[string, unknown]> {
 export function fieldValue(value: unknown): string {
   if (value === undefined || value === null) return "\u2014";
   if (typeof value === "number") {
-    return Number.isFinite(value) ? value.toLocaleString() : "\u2014";
+    return Number.isFinite(value) ? value.toLocaleString("en-US") : "\u2014";
   }
   if (typeof value === "boolean") return value ? "yes" : "no";
   if (typeof value === "string") return value === "" ? "\u2014" : value;

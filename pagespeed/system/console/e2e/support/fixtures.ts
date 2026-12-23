@@ -338,7 +338,7 @@ export const CACHE_STRUCTURE = ok({
     {
       name: "Property Cache",
       summary:
-        "beacon_cohort:Stats(prefix=pcache-cohorts-beacon_cohort,cache=Compressed(WriteThroughCache(l1=Stats(prefix=shm_cache,cache=SharedMemCache<64>),l2=Stats(prefix=file_cache_small,cache=CycloneCache(small_tier)))))\n" +
+        "beacon_css:Stats(prefix=pcache-cohorts-beacon_css,cache=Compressed(WriteThroughCache(l1=Stats(prefix=shm_cache,cache=SharedMemCache<64>),l2=Stats(prefix=file_cache_small,cache=CycloneCache(small_tier)))))\n" +
         "dom:Stats(prefix=pcache-cohorts-dom,cache=Compressed(WriteThroughCache(l1=Stats(prefix=shm_cache,cache=SharedMemCache<64>),l2=Stats(prefix=file_cache_small,cache=CycloneCache(small_tier)))))",
     },
     { name: "FileSystem Metadata Cache", summary: "none" },

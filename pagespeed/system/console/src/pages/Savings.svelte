@@ -63,6 +63,7 @@
     deliveredWindow,
     figure,
     requestsAvoided,
+    sizesNotKnown,
     smallerByText,
     smallerText,
     type DeliveredFigure,
@@ -71,7 +72,7 @@
     withLiveSample,
     liveTailVars,
 } from "$lib/utils/delivered";
-  import { historyLead, hostShareNote, LEDGER_WINDOWS, ledgerNotAdded, ledgerRows, ledgerShareShown, ledgerWindowOf, type LedgerRow, type LedgerWindow } from "$lib/utils/ledger";
+  import { historyLead, hostShareNote, LEDGER_WINDOWS, ledgerNotAdded, ledgerRows, ledgerWindowOf, recentPeriods, recentPeriodsText, type LedgerRow, type LedgerWindow } from "$lib/utils/ledger";
   import { graphsView, isGraphsAbsent, isStatisticsLogOff, type GraphsView } from "$lib/utils/graphs-view";
   import { useConsole } from "$lib/api/context";
   import {
@@ -96,19 +97,19 @@
     SPLIT_PART,
     splitSummaryText,
   } from "$lib/utils/savings";
-  import { COLUMNS, REWRITE_TIME_NOTE, TERMS, capitalize } from "$lib/data/terms";
+  import { COLUMNS, COLUMNS_SHORT, REWRITE_TIME_NOTE, TERMS, capitalize } from "$lib/data/terms";
   import { SAVINGS_QUALIFIER, notServedNote, serveSavingsView } from "$lib/utils/serve-savings";
   import { reportsHtmlCache } from "$lib/utils/cache-answered";
   import { SPLIT_TEXT } from "$lib/data/split-text";
   import { activeLensHost } from "$lib/host-lens.svelte";
   import { withLens } from "$lib/utils/host-lens";
   import { consoleHostName, hostRow, hostSavingsView, siteRow } from "$lib/utils/host-savings";
-  import { serveClock, sinceLabel, sinceSentence, twoClocksNote } from "$lib/utils/since";
+  import { serveClock, sinceLabel, sinceSentence, startedWord, twoClocksNote } from "$lib/utils/since";
   import { globalConsoleHref } from "$lib/utils/urls-api";
-  import { scopeChipShown } from "$lib/utils/scope-chip";
+  import { moduleCountsWholeServer, scopeChipShown } from "$lib/utils/scope-chip";
   import { replaceViewParams } from "$lib/utils/view-address";
   import { toRatesPerSecond } from "$lib/utils/graph-series";
-  import { ALREADY_GOOD, DUE_TO_LOAD, loadFixText, loadSkips, NOT_OPTIMIZED, reasonCount, reasonRows } from "$lib/utils/not-optimized";
+  import { ALREADY_GOOD, DUE_TO_LOAD, loadFixText, loadSkips, NOT_OPTIMIZED, reasonCount, reasonRows, reasonLogsHref } from "$lib/utils/not-optimized";
   import { optionValue, parseConfigText, type ParsedConfig } from "$lib/utils/config-text";
 
   const { api, scope, lens } = useConsole();
@@ -268,6 +269,9 @@
   let avoided = $derived(vars ? requestsAvoided(vars) : []);
   let hitRate = $derived(vars ? optimizedCopyHitRate(vars) : null);
   let reasons = $derived(reasonRows(vars, updatedAt ?? undefined, NOT_OPTIMIZED));
+  // A count that asks for nothing is a line of its own under the reasons.
+  let toFix = $derived(reasons?.filter((r) => r.reason.note !== true) ?? []);
+  let reasonNotes = $derived(reasons?.filter((r) => r.reason.note === true) ?? []);
   let good = $derived(reasonRows(vars, updatedAt ?? undefined, ALREADY_GOOD) ?? []);
   // Images skipped under load: the base always, the fix only when they are worth a change.
   let load = $derived(loadSkips(vars));
@@ -305,6 +309,9 @@
   let historyLog = $derived(withLiveSample(logView, liveTailVars(logView, vars, scope.isGlobal), sampleAt));
   let historyToNow = $derived(historyLog !== logView);
   let historyWindow = $derived(deliveredWindow(historyLog));
+  // The last day and the last week of that history, as far as the log reaches.
+  let recent = $derived(sampleAt === null ? null : recentPeriods(historyLog, sampleAt));
+  let recentLines = $derived(recent === null || sampleAt === null ? [] : recentPeriodsText(recent, sampleAt, historyToNow));
   // The module's split by host: every listed host and the rest, or under the
   // host filter that host alone (when it is listed by name). It is set
   // against the ledger's since-start row as it stood when the split was
@@ -336,14 +343,15 @@
     const v = vars === null ? undefined : num(vars, "process_start_ms");
     return v !== undefined && v > 0 ? v : null;
   });
+  let moduleStarted = $derived(startedWord(vars));
   // The optimizer's figures on this page are its serve counters.
   let optimizerClock = $derived(serveClock(daemonView?.daemonStats));
   let moduleSince = $derived(sampleAt !== null ? sinceLabel(moduleStart, sampleAt) : null);
   let optimizerSince = $derived(sampleAt !== null ? sinceLabel(optimizerClock.startMs, sampleAt) : null);
   // The window each card states and marks (data-window), in its own clock.
-  let moduleWindow = $derived(lowerFirst(sinceSentence(moduleSince, "web server", sampleAt ?? Date.now())));
+  let moduleWindow = $derived(lowerFirst(sinceSentence(moduleSince, "web server", sampleAt ?? Date.now(), moduleStarted)));
   let optimizerWindow = $derived(lowerFirst(sinceSentence(optimizerSince, optimizerClock.event, sampleAt ?? Date.now())));
-  let clocksNote = $derived(sampleAt === null ? null : twoClocksNote(moduleStart, optimizerClock, sampleAt));
+  let clocksNote = $derived(sampleAt === null ? null : twoClocksNote(moduleStart, optimizerClock, sampleAt, moduleStarted));
 
   // The page's one window (window= in the address): since each source
   // started, or the history the statistics log holds. Only the module's
@@ -387,7 +395,7 @@
       at: sampleAt,
       down: false,
       lastAnswerAt: null,
-      module: { summary, startMs: moduleStart },
+      module: { summary, startMs: moduleStart, started: moduleStarted },
       optimizer: {
         availability: daemonView?.daemon ?? "transient",
         serves: daemonView?.daemon === "ok" ? optimizerServes(daemonView.daemonStats) : null,
@@ -415,10 +423,12 @@
     if (!scope.isGlobal) return `No responses counted for ${ownHost ?? "this host"} since the ${optimizerClock.event} started.`;
     return "The optimizer has not served anything yet.";
   }
-  let moduleScopeLabel = $derived<"this host" | "whole server">(scope.isGlobal ? "whole server" : "this host");
+  // A server that keeps no per-host statistics gives a host's console the whole server's counters.
+  let moduleWholeServer = $derived(moduleCountsWholeServer(scope.isGlobal, scope.config?.perHostStatistics));
+  let moduleScopeLabel = $derived<"this host" | "whole server">(moduleWholeServer ? "whole server" : "this host");
   // The module's rewrites do not follow the host lens; the optimizer card's
   // totals cover the whole server (its host row says "this host" itself).
-  let moduleChip = $derived(scopeChipShown(scope.isGlobal, scope.isGlobal, lensHost !== null));
+  let moduleChip = $derived(scopeChipShown(moduleWholeServer, scope.isGlobal, lensHost !== null));
   let optimizerChip = $derived(scopeChipShown(true, scope.isGlobal, lensHost !== null));
   let wholeServerHref = $derived(openHref(globalConsoleHref(api.basePath, "#/savings"), wholeServerReach.state));
   let split = $derived(
@@ -477,10 +487,18 @@
   };
   // Without an optimizer nothing is ever answered from its cache: "yet" would promise something.
   const NO_OPTIMIZER = "No optimizer is configured on this server, so nothing is answered from the optimizer's cache and this stays empty.";
+  // Answered from the optimizer's cache, with or without a size counted; 0 where the module does not count them.
+  let cacheAnswers = $derived(summary?.servedByOptimizer ?? 0);
   let nothingSent = $derived<Record<DeliveredFamilyKey, string>>({
     ...NOTHING_SENT,
     "optimizer-cache":
-      daemonView?.daemon === "not-configured" || daemonView?.daemon === "unsupported" ? NO_OPTIMIZER : NOTHING_SENT["optimizer-cache"],
+      cacheAnswers > 0
+        ? historyShown
+          ? "The recorded history holds no size of an answer from the optimizer's cache."
+          : sizesNotKnown(cacheAnswers)
+        : daemonView?.daemon === "not-configured" || daemonView?.daemon === "unsupported"
+          ? NO_OPTIMIZER
+          : NOTHING_SENT["optimizer-cache"],
   });
   const NOT_ONE_SCALE = "Bars are not on one scale: each is 100% of its own original.";
   // Section 4's parts: an optimized copy solid, a stored original hatched, the origin an outline.
@@ -609,7 +627,7 @@
             restarts included.
           </p>
         {:else if windowKey === "history" && !historyShown && logSettled}
-          <p class="note" data-testid="savings-window-no-history">The statistics log holds no savings yet, so the figures are since the last start.</p>
+          <p class="note" data-testid="savings-window-no-history">The statistics log holds no savings yet, so the figures are since counting started.</p>
         {/if}
         {#if ledgerLead}
           <p class="lead-line" data-testid="savings-ledger-lead">{ledgerLead}</p>
@@ -622,8 +640,8 @@
               <tr>
                 <th scope="col">Source</th>
                 <th scope="col" class="num">{COLUMNS.original}</th>
-                <th scope="col" class="num">{COLUMNS.saved}</th>
                 <th scope="col" class="num">{COLUMNS.sent}</th>
+                <th scope="col" class="num">{COLUMNS.saved}</th>
                 <th scope="col" class="num">{COLUMNS.smallerBy}</th>
               </tr>
             </thead>
@@ -636,9 +654,9 @@
                   </th>
                   {#if row.figure !== null && row.figure.counted}
                     <td class="num" data-label={COLUMNS.original}>{formatBytes(row.figure.original)}</td>
-                    <td class="num" data-label={COLUMNS.saved}>{formatSignedBytes(row.figure.saved)}</td>
                     <td class="num" data-label={COLUMNS.sent}>{formatBytes(row.figure.sent)}</td>
-                    <td class="num" data-label={COLUMNS.smallerBy} data-testid="ledger-share-{row.key}">{!ledgerShareShown(row) ? "—" : rowWarming(row) ? TOO_EARLY : smallerText(row.figure)}</td>
+                    <td class="num" data-label={COLUMNS.saved}>{formatSignedBytes(row.figure.saved)}</td>
+                    <td class="num" data-label={COLUMNS.smallerBy} data-testid="ledger-share-{row.key}">{rowWarming(row) ? TOO_EARLY : smallerText(row.figure)}</td>
                   {:else}
                     <td class="note wrap-cell" colspan="4" data-testid="ledger-empty-{row.key}">{rowEmpty(row)}</td>
                   {/if}
@@ -647,15 +665,15 @@
                   <tr class="part-row" data-testid="ledger-part-optimization">
                     <th scope="row" class="wrap-cell" data-label="">of which by optimization <span class="ledger-basis">Smaller files: recompressed images, minified CSS and JavaScript.</span></th>
                     <td class="num"></td>
-                    <td class="num" data-label={COLUMNS.saved}>{formatSignedBytes(row.parts.optimization)}</td>
                     <td class="num"></td>
+                    <td class="num" data-label={COLUMNS.saved}>{formatSignedBytes(row.parts.optimization)}</td>
                     <td class="num"></td>
                   </tr>
                   <tr class="part-row" data-testid="ledger-part-compression">
                     <th scope="row" class="wrap-cell" data-label="">of which by compression <span class="ledger-basis">Stored gzip or brotli copies sent instead of uncompressed ones.</span></th>
                     <td class="num"></td>
-                    <td class="num" data-label={COLUMNS.saved}>{formatSignedBytes(row.parts.compression)}</td>
                     <td class="num"></td>
+                    <td class="num" data-label={COLUMNS.saved}>{formatSignedBytes(row.parts.compression)}</td>
                     <td class="num"></td>
                   </tr>
                 {/if}
@@ -663,7 +681,7 @@
             </tbody>
           </table>
         </div>
-        {#each ledger.filter((r) => r.host !== null && !ledgerShareShown(r) && r.figure?.counted) as r (r.key)}
+        {#each ledger.filter((r) => r.key === "optimizer" && r.host !== null && r.figure?.counted) as r (r.key)}
           <p class="note" data-testid="savings-ledger-host-share">{hostShareNote(r.host ?? "")}</p>
         {/each}
         {#if ledgerNotAdded(ledger)}
@@ -680,6 +698,9 @@
           </p>
         {/if}
         {#if historyShown}
+          {#each recentLines as line (line.key)}
+            <p class="note" data-testid="savings-recent-{line.key}">{line.text}</p>
+          {/each}
           <p class="note" data-testid="savings-ledger-history-note">{HISTORY_NOTE}</p>
         {/if}
         {#if splitRows !== null && !historyShown && shownModuleFamily?.total.counted}
@@ -689,10 +710,10 @@
           <div class="table-scroll" role="region" aria-labelledby="savings-module-by-host-head" tabindex="0">
             <!-- The heading names the split's window (since the start) and its scope: every host, or the filtered one. -->
             <p class="minor-title" id="savings-module-by-host-head">
-              {#if lensHost === null}{TERMS.savedByModule}, by host across the whole server, since the web server started{#if splitMostly}:{" "}<span
+              {#if lensHost === null}{TERMS.savedByModule}, by host across the whole server, since the web server started or reloaded{#if splitMostly}:{" "}<span
                     class="muted"
                     data-testid="savings-module-mostly">mostly {splitMostly.host}, {splitMostly.share}</span
-                  >{/if}{:else}{TERMS.savedByModule} for {lensHost}, since the web server started{#if splitMostly}{" "}<span
+                  >{/if}{:else}{TERMS.savedByModule} for {lensHost}, since the web server started or reloaded{#if splitMostly}{" "}<span
                     class="muted"
                     data-testid="savings-module-mostly">(whole server: mostly {splitMostly.host}, {splitMostly.share})</span
                   >{/if}{/if}
@@ -718,7 +739,7 @@
           {/if}
         {:else if splitRows !== null && historyShown}
           <p class="note" data-testid="savings-module-by-host-history">
-            The split by host covers only the time since the web server started; the statistics log has no per-host counters.
+            The split by host covers only the time since the web server started or reloaded; the statistics log has no per-host counters.
           </p>
         {/if}
         <p class="note" data-testid="savings-ledger-work">
@@ -748,9 +769,9 @@
             <!-- Five columns are wider than a phone: the table scrolls inside its own named region, not the page. -->
             <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
             <div class="table-scroll" role="region" aria-label="Sizes, {shownModuleFamily.label}" tabindex="0">
-              <table class="data-inline breakdown reads-across" data-testid="savings-delivered-module-table" aria-label="{shownModuleFamily.label}, by type">
+              <table class="data-inline breakdown reads-across phone-grid" data-testid="savings-delivered-module-table" aria-label="{shownModuleFamily.label}, by type">
                 <thead>
-                  <tr><th scope="col">{COLUMNS.type}</th><th scope="col" class="num">{COLUMNS.original}</th><th scope="col" class="num">{COLUMNS.sent}</th><th scope="col" class="num">{COLUMNS.saved}</th><th scope="col" class="num">{COLUMNS.smallerBy}</th></tr>
+                  <tr><th scope="col">{COLUMNS.type}</th><th scope="col" class="num">{COLUMNS.original}</th><th scope="col" class="num">{COLUMNS.sent}</th><th scope="col" class="num">{COLUMNS.saved}</th><th scope="col" class="num"><span class="col-long">{COLUMNS.smallerBy}</span><span class="col-short" aria-hidden="true">{COLUMNS_SHORT.smallerBy}</span></th></tr>
                 </thead>
                 <tbody>
                   {#each shownModuleFamily.rows as row (row.key)}
@@ -993,7 +1014,7 @@
             : servedOptimizedText(files.mode).tooltip}
         </p>
         <p class="since" data-testid="since-hit-rate" title={moduleSince?.iso ?? undefined}>
-          {sinceSentence(moduleSince, "web server", sampleAt ?? Date.now())}
+          {sinceSentence(moduleSince, "web server", sampleAt ?? Date.now(), moduleStarted)}
           {#if moduleSince?.warming}<span class="badge badge-outline-warning" data-testid="warming-pill">{TERMS.tooEarly}</span>{/if}
         </p>
       </section>
@@ -1004,10 +1025,11 @@
          brings it, or one of its rows, into view. -->
     {#if reasons}
       <section class="card reads-across-container" id="savings-holding-back" data-testid="holding-back-card" aria-labelledby="savings-holding-back-heading">
-        <h2 class="card-title" id="savings-holding-back-heading" data-page-focus={linkedSection === "holding-back" ? "" : undefined}>What is holding savings back</h2>
-        {#if reasons.length > 0}
+        <h2 class="card-title" id="savings-holding-back-heading" data-page-focus={linkedSection === "holding-back" ? "" : undefined}>What is holding savings back <ScopeChip label={moduleScopeLabel} shown={moduleChip} /></h2>
+        {#if toFix.length > 0}
           <ul class="reasons" data-testid="savings-reasons">
-            {#each reasons as { reason, count } (reason.counter)}
+            {#each toFix as { reason, count } (reason.counter)}
+              {@const logsHref = reasonLogsHref(reason)}
               {@const loadRow = reason.counter === DUE_TO_LOAD ? load : null}
               {@const noChange = loadRow !== null && !loadRow.worthChanging}
               <li id="reason-{reason.id}" data-testid="reason-{reason.id}">
@@ -1019,18 +1041,23 @@
                 {#if reason.snippets && !noChange}
                   <SnippetBlock id="reason-fix-{reason.id}" snippets={reason.snippets} />
                 {/if}
-                {#if reason.logs}
-                  <a href="#/logs?source=module&level=warning&q={encodeURIComponent(reason.logs)}" data-testid="reason-logs-{reason.id}">Which resources</a>
+                {#if logsHref}
+                  <a href={logsHref} data-testid="reason-logs-{reason.id}">Which resources</a>
                 {/if}
               </li>
             {/each}
           </ul>
         {:else}
-          <p class="note" data-testid="savings-reasons-none">None counted since the web server started.</p>
+          <p class="note" data-testid="savings-reasons-none">{reasonNotes.length > 0 ? "Nothing to change." : "None counted since the web server started or reloaded."}</p>
         {/if}
+        {#each reasonNotes as { reason, count } (reason.counter)}
+          <p class="note" id="reason-{reason.id}" data-testid="reason-{reason.id}">
+            {reason.label}: {formatCount(count)}. {reason.fix} <a href={reasonLogsHref(reason)} data-testid="reason-logs-{reason.id}">Which files</a>
+          </p>
+        {/each}
         {#if good.length > 0}
           <p class="note" data-testid="savings-reasons-good">
-            Nothing to do (already good): {good.map((g) => `${g.reason.label}: ${formatCount(g.count)}`).join(" · ")}
+            Nothing to do: {good.map((g) => `${g.reason.label}: ${formatCount(g.count)}`).join(" · ")}
           </p>
         {/if}
       </section>
@@ -1060,7 +1087,7 @@
               </div>
             </dl>
             <p class="since" data-testid="since-module" title={moduleSince?.iso ?? undefined}>
-              {sinceSentence(moduleSince, "web server", sampleAt ?? Date.now())}
+              {sinceSentence(moduleSince, "web server", sampleAt ?? Date.now(), moduleStarted)}
               {#if moduleSince?.warming}<span class="badge badge-outline-warning" data-testid="warming-pill">{TERMS.tooEarly}</span>{/if}
             </p>
             {#if rows.some((row) => row.regressed)}
@@ -1069,16 +1096,16 @@
                 count as no net savings above.
               </p>
             {/if}
-            <table class="data-inline breakdown reads-across" data-testid="savings-module-table" aria-label="{TERMS.rewriteTimeSavings}, by type">
+            <table class="data-inline breakdown reads-across phone-grid" data-testid="savings-module-table" aria-label="{TERMS.rewriteTimeSavings}, by type">
               <thead>
-                <tr><th scope="col">{COLUMNS.type}</th><th scope="col" class="num">{COLUMNS.saved}</th><th scope="col" class="num">{COLUMNS.original}</th><th scope="col" class="num">{COLUMNS.savedPercent}</th></tr>
+                <tr><th scope="col">{COLUMNS.type}</th><th scope="col" class="num">{COLUMNS.original}</th><th scope="col" class="num">{COLUMNS.saved}</th><th scope="col" class="num">{COLUMNS.savedPercent}</th></tr>
               </thead>
               <tbody>
                 {#each rows as row (row.key)}
                   <tr>
                     <th scope="row">{row.label}</th>
-                    <td class="num">{formatBytes(row.saved)}{#if row.regressed} <span class="note">(no net savings)</span>{/if}</td>
                     <td class="num">{formatBytes(row.original)}</td>
+                    <td class="num">{formatBytes(row.saved)}{#if row.regressed} <span class="note">(no net savings)</span>{/if}</td>
                     <td class="num">{formatPercent(row.percent, row.saved)}</td>
                   </tr>
                 {/each}
@@ -1221,7 +1248,7 @@
         <div class="table-scroll" role="region" aria-label="Savings by host" tabindex="0">
           <table class="data-inline breakdown reads-across card-table" data-testid="savings-by-host" aria-labelledby="savings-by-host-heading">
             <thead>
-              <tr><th scope="col">Host</th><th scope="col" class="num">{COLUMNS.responses}</th><th scope="col" class="num">{COLUMNS.saved}</th><th scope="col" class="num">{COLUMNS.original}</th><th scope="col" class="num">{COLUMNS.savedPercent}</th></tr>
+              <tr><th scope="col">Host</th><th scope="col" class="num">{COLUMNS.responses}</th><th scope="col" class="num">{COLUMNS.original}</th><th scope="col" class="num">{COLUMNS.saved}</th><th scope="col" class="num">{COLUMNS.savedPercent}</th></tr>
             </thead>
             <tbody>
               {#each hostTable.hosts as row (row.host)}
@@ -1237,8 +1264,8 @@
                     {/if}
                   </th>
                   <td class="num" data-label={COLUMNS.responses}>{formatCount(row.hits)}</td>
-                  <td class="num" data-label={COLUMNS.saved}>{formatSignedBytes(row.saved)}</td>
                   <td class="num" data-label={COLUMNS.original}>{formatBytes(row.original)}</td>
+                  <td class="num" data-label={COLUMNS.saved}>{formatSignedBytes(row.saved)}</td>
                   <td class="num" data-label={COLUMNS.savedPercent}>{formatPercent(row.percent, row.saved)}</td>
                 </tr>
               {/each}
@@ -1246,8 +1273,8 @@
                 <tr data-testid="savings-by-host-other">
                   <th scope="row" class="host-cell" data-label="Host">Other hosts and responses without a host</th>
                   <td class="num" data-label={COLUMNS.responses}>{formatCount(hostTable.other.hits)}</td>
-                  <td class="num" data-label={COLUMNS.saved}>{formatSignedBytes(hostTable.other.saved)}</td>
                   <td class="num" data-label={COLUMNS.original}>{formatBytes(hostTable.other.original)}</td>
+                  <td class="num" data-label={COLUMNS.saved}>{formatSignedBytes(hostTable.other.saved)}</td>
                   <td class="num" data-label={COLUMNS.savedPercent}>{formatPercent(hostTable.other.percent, hostTable.other.saved)}</td>
                 </tr>
               {/if}
@@ -1276,6 +1303,10 @@
   }
   .whole-server-head {
     margin: var(--ps-space-lg) 0 var(--ps-space-sm);
+  }
+  /* This card stands on its own between two sections. */
+  #savings-holding-back {
+    margin-top: var(--ps-space-md);
   }
   /* A card's title on the left, the window its figures cover on the right. */
   .card-head {
@@ -1542,6 +1573,14 @@
   @media (max-width: 640px) {
     .ledger td:empty {
       display: none;
+    }
+    /* The source is the card's title, in lines of its own: no label, and not in columns beside each other. */
+    .ledger tbody th[scope="row"] {
+      display: block;
+    }
+    .ledger tbody th[scope="row"]::before,
+    .ledger td.wrap-cell::before {
+      content: none;
     }
   }
 </style>

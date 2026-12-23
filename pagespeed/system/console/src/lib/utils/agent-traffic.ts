@@ -65,7 +65,7 @@ export const SIGNATURES_NOT_CHECKED = "Signatures are not checked on this host, 
  * the card every verified request on the whole server, kept across restarts.
  */
 export const SIGNED_CARD_COUNTS_APART =
-  "This row counts HTML pages looked up since the web server started; the Signed agents card below counts every verified request on the whole server.";
+  "This row counts HTML pages looked up since the web server started or reloaded; the Signed agents card below counts every verified request on the whole server.";
 
 /**
  * The whole-server console reads the server-wide configuration only, and

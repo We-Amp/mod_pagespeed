@@ -113,24 +113,21 @@ test.describe("Histograms page", () => {
 
   test("search filter narrows histogram rows", async ({ page }) => {
     await navigateTo(page, "#/histograms");
-    await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
+    const rows = page.locator("table#histograms-timings-table tbody tr.summary-row");
+    await expect(rows.first()).toBeVisible({ timeout: 10000 });
 
-    const table = page.locator("table#histograms-timings-table");
-    await expect(table).toBeVisible({ timeout: 10000 });
+    // A name the server has now: which histograms have samples depends on
+    // what it served since its last start or reload.
+    const name = (await rows.last().locator(".row-name, .row-raw").first().innerText()).trim();
+    expect(name).not.toBe("");
+    const filter = page.getByLabel("Filter histograms by name");
+    await filter.fill(name.toUpperCase());
+    await expect(rows.first()).toBeVisible();
+    await expect(rows.filter({ hasNotText: name })).toHaveCount(0);
 
-    const totalBefore = await table.locator("tbody tr.summary-row").count();
-
-    // Type a filter that should match only some histograms.
-    await page.getByLabel("Filter histograms by name").fill("Rewrite");
-
-    await expect(async () => {
-      const totalAfter = await table.locator("tbody tr.summary-row").count();
-      expect(totalAfter).toBeGreaterThan(0);
-      expect(totalAfter).toBeLessThan(totalBefore);
-    }).toPass({ timeout: 5000 });
-
-    // The visible row should contain "Rewrite" in its name.
-    await expect(table.locator("tbody tr.summary-row").first().getByRole("button")).toContainText(/rewrite/i);
+    await filter.fill("no histogram has this name");
+    await expect(rows).toHaveCount(0);
+    await expect(page.getByText("No histograms match your filter.")).toBeVisible();
   });
 
   test("auto-refresh controls work", async ({ page }) => {

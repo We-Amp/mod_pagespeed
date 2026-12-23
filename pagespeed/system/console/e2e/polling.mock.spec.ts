@@ -246,14 +246,16 @@ test.describe("Polling", () => {
   test("a kept miss is dropped as soon as the module's lookup holds a current result for the URL", async ({ page }) => {
     await page.clock.install();
     let lookups = 0;
-    const notCurrent = F.ok({ value: "Metadata cache key:rname/ic_QJ3kP/https://www.example.test/hero.png@x@_\ncache_ok:false\n" });
+    // Looked up with the settings of the URL's own host, so the answer counts.
+    const site = "www.example.test";
+    const notCurrent = F.ok({ site, value: "Metadata cache key:rname/ic_QJ3kP/https://www.example.test/hero.png@x@_\ncache_ok:false\n" });
     const mock = await mockAdmin(page, "pagespeed_global_admin", {
       ...F.allReplies(),
       config: F.CONFIG_GLOBAL,
       cache: (_call, request) => {
         if (!request.url.searchParams.has("url")) return F.CACHE_STRUCTURE;
         lookups += 1;
-        return lookups === 1 ? notCurrent : F.LOOKUP_CURRENT;
+        return lookups === 1 ? notCurrent : F.ok({ ...(F.LOOKUP_CURRENT.body as object), site });
       },
       "v1/daemon/cache/alternates": (call) => (call === 0 ? F.ALTERNATES_NOT_IN_INDEX : F.ALTERNATES_HERO),
       "v1/daemon/cooldowns": F.ok({ cooldowns: [] }),
@@ -451,8 +453,10 @@ test.describe("Polling", () => {
     // graph; the chart's text summary repeats it.)
     await expect(page.getByRole("heading", { name: "range_0" })).toBeVisible();
     await page.getByLabel("Time range").selectOption("360");
-    // The 360-minute read is still in flight (800 ms delay) when the range
-    // changes again; its answer is dropped when it lands.
+    // The history is asked for after the statistics answer, so wait for that
+    // request: a second choice before it leaves would replace the first one.
+    // The 360-minute answer is held for 800 ms while the range changes again.
+    await expect.poll(() => mock.calls("graphs")).toBe(2);
     await page.getByLabel("Time range").selectOption("1440");
     await expect(page.getByRole("heading", { name: "range_2" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "range_1" })).toHaveCount(0);

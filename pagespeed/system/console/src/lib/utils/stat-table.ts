@@ -59,22 +59,22 @@ export const STAT_FAMILIES: ReadonlyArray<readonly [key: string, label: string, 
   ["optimizer", "Optimizer serving", "ipro_daemon_ daemon_ zerocopy_ optimizer_volume_"],
   ["html", "Optimizer HTML cache", "daemon_html_ daemon_markdown_"],
   ["packs", "Rule packs", "rule_pack_"],
-  ["http", "HTTP cache", "cache_ compressed_cache_ num_fallback_ num_conditional_ num_proactively_"],
+  ["http", "HTTP cache", "cache_ client_directives_ compressed_cache_ num_fallback_ num_conditional_ num_proactively_"],
   ["file", "File cache", "file_cache_ stdio_fs_"],
   ["shm", "Shared memory cache", "shm_cache_"],
   ["cyclone", "Cyclone cache", "cyclone_cache_"],
   ["external", "Memcached and Redis", "memcache redis_ cache_batcher_"],
   ["pcache", "Property cache", "pcache-"],
-  ["fetch", "Origin fetches", "curl_ http_ dropped-fetch- queued-fetch- current-fetch- num_resource_fetch_ resource_url_ url_input_ font_service_ slurp_"],
+  ["fetch", "Origin fetches", "curl_ http_ dropped-fetch- queued-fetch- current-fetch- num_resource_fetch_ num_resource_fetches_ resource_url_ url_input_ font_service_ slurp_"],
   ["resources", "Optimized resource requests", "total_fetch_ resource_fetch resource_404"],
   ["images", "Images", "image_ num_dedup_inlined_images_ lazyload_ critical_images_ prioritize_critical_images"],
   ["css", "CSS", "css_ flatten_imports_ num_css_ critical_css_ critical_selectors_"],
   ["js", "JavaScript", "javascript_ js_ num_js_"],
-  ["purge", "Purges", "purge_ _purge_ downstream_ successful_downstream_ cache_flush_"],
+  ["purge", "Purges", "purge_ purges_ _purge_ downstream_ successful_downstream_ cache_flush_"],
   ["beacons", "Beacons, ads and local storage", "page_load_ total_page_load_ beacon_ instrumentation_ show_ads_ num_local_storage_"],
   ["proxy", "Proxy-all mode", "proxy-all-mode-"],
   ["botauth", "Web bot authentication", "web_bot_auth_"],
-  ["process", "Server process", "child_shutdown_ process_start_ timestamp_ statistics_"],
+  ["process", "Server process", "child_shutdown_ child_start_ process_start_ server_start_ server_reload_ timestamp_ statistics_"],
 ];
 
 /**
@@ -85,6 +85,12 @@ export const STAT_FAMILIES: ReadonlyArray<readonly [key: string, label: string, 
  * whole-server statistics only.
  */
 export const WHOLE_SERVER_FAMILIES: ReadonlySet<string> = new Set(["file", "shm", "cyclone", "external"]);
+
+/** The counters a per-host answer marks as the whole server's (`server_wide`); empty on the whole-server console and from a module without the field. */
+export function serverWideNames(answer: { server_wide?: unknown } | null | undefined, isGlobal: boolean): ReadonlySet<string> {
+  const names = isGlobal ? undefined : answer?.server_wide;
+  return new Set(Array.isArray(names) ? names.filter((n): n is string => typeof n === "string") : []);
+}
 
 /** What a per-host console says under a whole-server family; null for a family of this host's own. */
 export function wholeServerFamilyNote(key: string): string | null {
@@ -298,7 +304,7 @@ export function nameSegments(name: string): string[] {
 }
 
 /** A counter that holds a moment (epoch milliseconds), not an amount. */
-const TIMESTAMP_COUNTER = /(timestamp_ms|_since_ms|process_start_ms|checkpoint_ms|^optimizer_volume_(attached|failed|gave_up)_ms)$/;
+const TIMESTAMP_COUNTER = /(timestamp_ms|_since_ms|process_start_ms|server_start_ms|checkpoint_ms|^optimizer_volume_(attached|failed|gave_up)_ms)$/;
 
 /**
  * A counter's value as the table shows it: an amount grouped ("1,204"); a

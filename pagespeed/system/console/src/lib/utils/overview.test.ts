@@ -530,6 +530,21 @@ describe("overviewVerdict", () => {
       expect(later.text).toBe("Working. The web server started 5 h ago. Not enough traffic yet to show a saving. The optimizer's cache saved 4.30 MB since then.");
     });
 
+    it("few bytes after many pages: little left to save, never a wait for traffic", () => {
+      const v = overviewVerdict(input({ module: { summary: tiny, startMs: NOW - 5 * HOUR, window: { kind: "little-left" } }, optimizer: moduleOnly }));
+      expect(v.text).toBe("Working. The web server started 5 h ago. Little left to save: the files the module sent were already almost as small as it can make them.");
+    });
+
+    it("little left is not said while something holds savings back", () => {
+      const v = overviewVerdict(input({ module: { summary: tiny, startMs: NOW - 5 * HOUR, window: { kind: "held-back", by: "Domain not authorized (12)" } }, optimizer: moduleOnly }));
+      expect(v.text).toBe("Working. The web server started 5 h ago. Little saved so far. Optional tuning may save more: Domain not authorized (12).");
+    });
+
+    it("after a configuration reload it says reloaded, in the sentence too", () => {
+      const v = overviewVerdict(input({ module: { summary: tiny, startMs: NOW - 5 * HOUR, started: "reloaded", window: { kind: "little-traffic" } }, optimizer: moduleOnly }));
+      expect(v.text).toBe("Working. The web server reloaded 5 h ago. Not enough traffic yet to show a saving.");
+    });
+
     it("past 30 min over too few bytes it is not enough traffic yet; while the log is read, it says so", () => {
       const v = overviewVerdict(input({ module: { summary: tiny, startMs: NOW - 5 * HOUR, window: { kind: "little-traffic" } }, optimizer: moduleOnly }));
       expect(v.text).toBe("Working. The web server started 5 h ago. Not enough traffic yet to show a saving.");
@@ -986,6 +1001,7 @@ describe("timeBase", () => {
     });
     expect(timeBase("module", NOW - 14 * 60_000, NOW)).toMatchObject({ text: "since the web server started 14 min ago", warming: true });
     expect(timeBase("module", NOW - 15 * 60_000, NOW).warming).toBe(false);
+    expect(timeBase("module", NOW - 3 * 3_600_000, NOW, "reloaded").text).toBe("since the web server reloaded 3 h ago");
   });
   it("an unknown or unbelievable start has no age, no tooltip and is never warming", () => {
     for (const start of [null, 0, -5, NOW + 3_600_000]) {

@@ -285,11 +285,11 @@ describe("the text alternative names what is drawn over the line", () => {
   const pct = (v: number) => `${v}%`;
   it("the average over the range and the web server restarts, with their times", () => {
     expect(seriesSummary("Served optimized", series, pct, { average: 80, restarts: [restart], spanSec: 3600, timeZone: "UTC" })).toBe(
-      "Served optimized: latest 83%, average over the range 80%, 2 points, 1 web server restart at 02:41",
+      "Served optimized: latest 83%, average over the range 80%, 2 points, 1 web server restart or reload at 02:41",
     );
     expect(
       seriesSummary("Served optimized", series, pct, { restarts: [restart, restart + 3600, restart + 7200], spanSec: 3 * 86_400, timeZone: "UTC" }),
-    ).toBe("Served optimized: latest 83%, 2 points, 3 web server restarts at Dec 17 02:41, Dec 17 03:41 and Dec 17 04:41");
+    ).toBe("Served optimized: latest 83%, 2 points, 3 web server restarts or reloads at Dec 17 02:41, Dec 17 03:41 and Dec 17 04:41");
   });
   it("words the latest figure as the card's head does when told", () => {
     expect(seriesSummary("Served optimized", series, pct, { latest: "no requests" })).toBe("Served optimized: latest no requests, 2 points");

@@ -87,6 +87,8 @@ export interface AlertSnapshot {
    * its warning count is the whole server's.
    */
   scopeHost?: string | null;
+  /** Whether the shown host's configuration loads a rule pack; undefined while that is not known. */
+  hostLoadsRulePack?: boolean;
 }
 
 /**
@@ -133,6 +135,8 @@ export interface AlertRule {
   snippets?: Snippets;
   /** A console route with the detail, when one exists. */
   link?: string;
+  /** The link for this sample, where the cause the message names is found elsewhere; undefined keeps `link`, null shows none. */
+  linkFor?: (cur: AlertSnapshot) => string | null | undefined;
   /** A documentation page about it, when one exists. */
   doc?: string;
   /**
@@ -299,7 +303,7 @@ export function failedChecks(health: DaemonHealthResponse | null): string[] {
 }
 
 function fmt(n: number): string {
-  return n.toLocaleString();
+  return n.toLocaleString("en-US");
 }
 
 function plural(n: number, one: string, many: string): string {
@@ -345,20 +349,66 @@ export const FETCH_FAIL_MIN_SHARE = 0.2;
  * there are enough fetches to judge. `noAnswer` is the part that got no
  * answer at all (curl_fetch_failure_count: a fetch that could not start, a
  * failed connection, a timeout), which the module logs with its URL; the rest
- * was answered with an error status, which it does not log. `noAnswer` is
- * undefined without that counter.
+ * was answered with an error status, which it logs only for the original of an
+ * optimized URL.
+ * `noAnswer` is undefined without that counter. `gone` is the part made for
+ * an old rewritten address whose original no longer exists
+ * (num_resource_fetches_original_gone): it is in curl_fetch_ultimate_failure
+ * and asks for nothing, so it is taken out of `failed` and `total`; 0 on a
+ * module that does not count it.
  */
-function fetchFailureShare(s: AlertSnapshot): { failed: number; total: number; noAnswer?: number } | undefined {
+function fetchFailureShare(s: AlertSnapshot): { failed: number; total: number; gone: number; noAnswer?: number } | undefined {
   if (!pastWarmup(s.module, s.at)) return undefined;
-  const failed = num(s.module, "curl_fetch_ultimate_failure");
+  const counted = num(s.module, "curl_fetch_ultimate_failure");
   const ok = num(s.module, "curl_fetch_ultimate_success");
-  if (failed === undefined || ok === undefined) return undefined;
+  if (counted === undefined || ok === undefined) return undefined;
+  const gone = Math.min(num(s.module, ORIGINAL_GONE) ?? 0, counted);
+  const failed = counted - gone;
   const transport = num(s.module, "curl_fetch_failure_count");
-  return { failed, total: failed + ok, noAnswer: transport === undefined ? undefined : Math.min(transport, failed) };
+  return { failed, total: failed + ok, gone, noAnswer: transport === undefined ? undefined : Math.min(transport, failed) };
 }
+
+/** Fetches for an old rewritten address whose original is gone; a module without it does not tell them apart. */
+const ORIGINAL_GONE = "num_resource_fetches_original_gone";
 
 const FETCH_FAIL_REPEAT = "A file that keeps failing is counted each time it is tried.";
 const FETCH_FAIL_CAUSES = "Pages that link to files that are gone, or an origin this web server cannot reach, are the usual causes.";
+
+/** The module's log line for a request whose original the origin answered with 404 or 410, at level info. */
+export const GONE_LOG_HREF = "#/logs?source=module&level=info&q=serving%20404";
+const GONE_IN_LOG =
+  "Logs names, at level info, the old optimized URLs whose original is gone (\"serving 404\"): those need nothing.";
+/** The module's warning for a request for an optimized URL whose original the origin refused (any other 4xx). */
+const REFUSED_LOG = /^origin answered\b/;
+const REFUSED_LOG_HREF = "#/logs?source=module&level=warning&q=origin%20answered";
+/**
+ * Its warning where the original could not be had for another reason: a 5xx,
+ * or no answer. The rewritten file's name stands before it.
+ */
+const UNAVAILABLE_LOG = /\bResource based on .* but cannot access the original\b/;
+/** `other`: said after the lines about gone originals. */
+const errorAnswers = (other: boolean): string =>
+  `Logs names ${other ? "other " : ""}error answers only for optimized URLs ("origin answered 403", or "cannot access the original" after a 5xx). ` +
+  "After a 401, 403 or 429, let the origin accept this web server's own requests; after a 404, check the pages' links to files that are gone; " +
+  "after a 5xx, check the origin.";
+
+/**
+ * Where the finding's evidence is: the log's warnings, or, when every fetch
+ * got an answer, the lines that name such answers: "serving 404" (not a
+ * warning) where the module does not count the gone originals apart, else
+ * "origin answered". All warnings when the log has a line about an original
+ * that could not be had, or was not read to its end. Null, no link, when the
+ * whole log was read and names no such answer.
+ */
+function fetchFailureLink(s: AlertSnapshot): string | null | undefined {
+  if (fetchFailureShare(s)?.noAnswer !== 0) return undefined;
+  const log = s.messages;
+  const has = (line: RegExp) => log?.groups.some((g) => line.test(g.template)) === true;
+  if (has(UNAVAILABLE_LOG)) return undefined;
+  if (num(s.module, ORIGINAL_GONE) === undefined) return GONE_LOG_HREF;
+  if (has(REFUSED_LOG)) return REFUSED_LOG_HREF;
+  return log != null && !log.truncated ? null : undefined;
+}
 
 /**
  * The fetch-failure finding's fix with the split known: which of the
@@ -369,7 +419,8 @@ function fetchFailureFix(s: AlertSnapshot): string | undefined {
   const share = fetchFailureShare(s);
   if (share?.noAnswer === undefined) return undefined;
   const logsPart = "Logs names the URLs that could not connect or timed out: let the web server reach the origin.";
-  const statusPart = "An error status is not logged: check the pages' links to files that are gone.";
+  // Where the gone originals are counted apart, none of these failures is one of them.
+  const statusPart = num(s.module, ORIGINAL_GONE) === undefined ? `${GONE_IN_LOG} ${errorAnswers(true)}` : errorAnswers(false);
   if (share.noAnswer === 0) return statusPart;
   return share.noAnswer >= share.failed ? logsPart : `${logsPart} ${statusPart}`;
 }
@@ -497,15 +548,37 @@ function allRecentWarnings(s: AlertSnapshot): MessageGroup[] | undefined {
 
 /**
  * Warning-or-worse groups seen within the window that no other finding
- * reports, most frequent first: one cause is one finding. Every kind is
- * counted on every console: the module log covers the whole server, and the
- * module groups a message with its URLs replaced by "URL", so a kind cannot
- * be put down to one host from its text.
+ * reports, most frequent first: one cause is one finding. The module log
+ * covers the whole server, and the module groups a message with its URLs
+ * replaced by "URL", so most kinds cannot be put down to one host and are
+ * counted on every console. The few that can (aboutAnotherHost) are left
+ * out on the console of a host they are not about.
  */
 function recentWarnings(s: AlertSnapshot): MessageGroup[] | undefined {
   return allRecentWarnings(s)
-    ?.filter((g) => !hasOwnFinding(s, g))
+    ?.filter((g) => !hasOwnFinding(s, g) && !aboutAnotherHost(s, g))
     .sort((a, b) => b.recent - a.recent);
+}
+
+/** A host's own statistics log, by the name the module gives its file; the whole server's is named "global". */
+const STATS_LOG_OF = /\/stats_log_([^\s;,]+?):?(?=[\s;,]|$)/;
+
+/**
+ * Whether a kind is certainly about another host than the per-host console's:
+ * a rule pack, where this host's configuration loads none, or another host's
+ * statistics log. Digit runs are "N" in a kind, so the hosts are compared
+ * that way, and two that differ only in digits are not told apart. The log's
+ * name ends in the port: "host:80", or "host_80" on Windows, where a file name
+ * has no colon.
+ */
+function aboutAnotherHost(s: AlertSnapshot, g: MessageGroup): boolean {
+  if (!s.scopeHost) return false;
+  if (/^rule pack\b/.test(g.template)) return s.hostLoadsRulePack === false;
+  const log = STATS_LOG_OF.exec(g.template)?.[1];
+  if (log === undefined || log === "global") return false;
+  const hostOnly = (name: string) => name.replace(/:(?:\d+|N)?$/, "").replace(/\d+/g, "N").toLowerCase();
+  const logHost = log.includes(":") ? log : log.replace(/_(?:\d+|N)$/, "");
+  return hostOnly(logHost) !== hostOnly(s.scopeHost);
 }
 
 /** What the recent groups count: "warnings and errors" when errors are among them, else "warnings". */
@@ -831,7 +904,7 @@ export const ALERT_RULES: readonly AlertRule[] = [
         "resource",
         "resources",
       )} for optimization: a failed fetch, or an answer that could not be cached ` +
-      `(${fmt(num(cur.module, "num_resource_fetch_failures") ?? 0)} since the web server started); ` +
+      `(${fmt(num(cur.module, "num_resource_fetch_failures") ?? 0)} since the web server started or reloaded); ` +
       "those are served as the origin sent them.",
     fix: "Check that the web server itself can reach the origin for these URLs, and that they are sent with caching headers that allow storing them; Logs lists them.",
   },
@@ -847,9 +920,9 @@ export const ALERT_RULES: readonly AlertRule[] = [
       return share.failed >= FETCH_FAIL_MIN_COUNT && share.failed / share.total >= FETCH_FAIL_MIN_SHARE;
     },
     message: (cur) => {
-      const { failed, total, noAnswer } = fetchFailureShare(cur) ?? { failed: 0, total: 0 };
+      const { failed, total, gone, noAnswer } = fetchFailureShare(cur) ?? { failed: 0, total: 0, gone: 0 };
       const head =
-        `${capitalize(FAILED_FETCHES)} since the web server started: ${fmt(failed)} of ${fmt(total)} ` +
+        `${capitalize(FAILED_FETCHES)} since the web server started or reloaded: ${fmt(failed)} of ${fmt(total)} ` +
         `(${formatShare((failed / Math.max(1, total)) * 100)})`;
       const split =
         noAnswer === undefined
@@ -857,10 +930,12 @@ export const ALERT_RULES: readonly AlertRule[] = [
           : `. ${fmt(noAnswer)} could not connect or timed out, ${fmt(failed - noAnswer)} ${
               failed - noAnswer === 1 ? "was" : "were"
             } answered with an error status such as 404`;
-      return `${head}${split}. Those resources are served as they are. ${FETCH_FAIL_REPEAT}`;
+      const old = gone === 0 ? "" : ` Not counted here: ${fmt(gone)} for an old optimized URL whose original is gone; those need nothing.`;
+      return `${head}${split}. Those resources are served as they are. ${FETCH_FAIL_REPEAT}${old}`;
     },
-    fix: `Logs names the URLs that could not be fetched at all; an answer with an error status is not logged. ${FETCH_FAIL_CAUSES}`,
+    fix: `Logs names the URLs that could not be fetched at all. ${GONE_IN_LOG} ${FETCH_FAIL_CAUSES}`,
     fixFor: fetchFailureFix,
+    linkFor: fetchFailureLink,
   },
   {
     id: "browser-stopped",
@@ -984,7 +1059,17 @@ export const ALERT_RULES: readonly AlertRule[] = [
       const total = groups.reduce((n, g) => n + g.recent, 0);
       const noun = recentNoun(groups);
       // Said when the log holds more than this finding counts, so the two numbers can differ in the open.
-      const elsewhere = (allRecentWarnings(cur) ?? []).length > groups.length ? ", besides those with a finding of their own" : "";
+      const all = allRecentWarnings(cur) ?? [];
+      const others = all.some((g) => aboutAnotherHost(cur, g));
+      const own = all.some((g) => hasOwnFinding(cur, g));
+      const elsewhere =
+        own && others
+          ? ", besides those with a finding of their own and those about another host"
+          : own
+            ? ", besides those with a finding of their own"
+            : others
+              ? ", besides those about another host"
+              : "";
       return `${plural(total, noun.one, noun.many)} ${recentWindow(cur, true)}, of ${plural(groups.length, "kind", "kinds")}${elsewhere}.`;
     },
     // A kind whose message is empty reads as the Logs page shows it, never as a bare count.
@@ -1048,7 +1133,7 @@ export const ALERT_RULES: readonly AlertRule[] = [
     },
     message: (cur, prev) =>
       `The server was too busy to optimize ${plural(rise(cur, prev, moduleOf, DUE_TO_LOAD) ?? 0, "image", "images")} ` +
-      `since the last refresh (${fmt(num(cur.module, DUE_TO_LOAD) ?? 0)} since the web server started); those are served as they are.`,
+      `since the last refresh (${fmt(num(cur.module, DUE_TO_LOAD) ?? 0)} since the web server started or reloaded); those are served as they are.`,
     fix: "Raise ImageMaxRewritesAtOnce (default 8) if the server has spare CPU, or add capacity; Savings shows the current value.",
   },
 ];
@@ -1087,7 +1172,7 @@ export function healthSummary(
   const n = recent?.count;
   const noun = recent?.countNoun ?? { one: "warning", many: "warnings" };
   const window = recent?.countWindow ?? "in the last 15 min";
-  const warnings = n === undefined ? "" : ` · ${n.toLocaleString()} ${n === 1 ? noun.one : noun.many} ${window}`;
+  const warnings = n === undefined ? "" : ` · ${fmt(n)} ${n === 1 ? noun.one : noun.many} ${window}`;
   const acked = acknowledged.length > 0 ? ` · ${acknowledged.length} acknowledged` : "";
   const action = alerts.filter(needsAction).length;
   const notes = alerts.length - action;
@@ -1108,6 +1193,7 @@ interface RuleState {
   lastFired: number;
   message: string;
   fix: string;
+  link?: string;
   snippets?: Snippets;
   details: string[];
   count?: number;
@@ -1142,6 +1228,7 @@ export class AlertTracker {
       if (result === true) {
         this.earlierById.delete(rule.id);
         const fixFor = rule.fixFor?.(cur, this.prev, this.history);
+        const linkFor = rule.linkFor?.(cur);
         // A sustained state counts from its first confirmed sample, and starts over after a gap.
         const continues = st !== undefined && (rule.sustainMs === undefined || nowMs - st.lastFired <= maxGapMs);
         this.state.set(rule.id, {
@@ -1149,6 +1236,7 @@ export class AlertTracker {
           lastFired: nowMs,
           message: rule.message(cur, this.prev, this.history),
           fix: fixFor ?? rule.fix,
+          link: linkFor === undefined ? rule.link : (linkFor ?? undefined),
           snippets: fixFor === undefined ? rule.snippets : undefined,
           details: rule.details ? rule.details(cur, this.prev) : [],
           count: rule.count ? rule.count(cur, this.prev) : undefined,
@@ -1269,7 +1357,7 @@ export class AlertTracker {
         message: st.message,
         fix: st.fix,
         snippets: st.snippets,
-        link: rule.link,
+        link: st.link,
         doc: rule.doc,
         details: st.details,
         count: st.count,

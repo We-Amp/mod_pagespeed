@@ -98,7 +98,7 @@ test.describe("Graphs page", () => {
       if (new URL(r.url()).pathname.endsWith("/stats_json")) statsAnswers++;
     });
     await navigateTo(page, "#/graphs");
-    await expect(page.getByRole("heading", { name: "Graphs" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Graphs", exact: true })).toBeVisible();
     await expect.poll(() => statsAnswers, { timeout: 15000 }).toBeGreaterThanOrEqual(2);
     expect(errors).toEqual([]);
   });

@@ -32,6 +32,7 @@
   import { useConsole } from "$lib/api/context";
   import { router } from "$lib/router.svelte";
   import { ApiError, isUnavailable } from "$lib/api/client";
+  import { HIDDEN_ENTRY_NOTE, isHiddenFromPublic } from "$lib/utils/public-reader";
   import UnavailableCard from "$lib/UnavailableCard.svelte";
   import LoadError from "$lib/LoadError.svelte";
   import InspectUrlForm from "$lib/InspectUrlForm.svelte";
@@ -51,7 +52,9 @@
     wholeServerConsoleOnlyError,
   } from "$lib/utils/daemon";
   import { formatBytes, formatCount, formatIsoTitle, formatLocalDateTime, formatName, formatSpan } from "$lib/utils/format";
-  import { knownPerVhostScope, scopeSettled } from "$lib/utils/config-scope";
+  import { configAnswered, knownPerVhostScope, scopeSettled } from "$lib/utils/config-scope";
+  import { purgeOffered } from "$lib/utils/purge-block";
+  import { moduleCountsWholeServer } from "$lib/utils/scope-chip";
   import { MIN_OPTIMIZER_VERSION, optimizerFloor } from "$lib/utils/overview";
   import { computeUrlStatus, partialMissing } from "$lib/utils/url-status";
   import { findMatchingOriginal } from "$lib/utils/quality";
@@ -61,11 +64,12 @@
   import {
     CHECK_READ,
     COUNTERS_NONE,
-    COUNTERS_NOTE,
     cacheHolds,
     checkCommand,
     clientSentence,
     counterReasons,
+    countersNote,
+    hostConsoleHref,
     LOOKUP_AGENTS,
     lookupUserAgent,
     REWRITTEN_ONLY,
@@ -77,6 +81,7 @@
     cooldownText,
     smallerText,
     lookupIsFinal,
+    lookupRefused,
     logsHrefFor,
     moduleLookup,
     urlReasons,
@@ -111,12 +116,12 @@
   const shown = key === null ? "" : displayUrl(key);
   /** The Cache page's Purge view with this URL in its field. */
   const purgeHref = (url: string) => `#/caches?view=purge&url=${encodeURIComponent(url)}`;
-  // The link to purge only where purging is on: with it off the Purge view has no field for the URL.
+  // The link to purge only where the Purge view offers it: purging on, not blocked, and not a public console.
   // Read once; until it answers, or if it fails, no link.
   let purgeOn = $state(false);
   if (shown !== "") {
-    api.getCacheStructure().then(
-      (s) => (purgeOn = s.purge_enabled === true),
+    Promise.all([api.getCacheStructure(), configAnswered(scope)]).then(
+      ([s]) => (purgeOn = purgeOffered(s, false)),
       () => (purgeOn = false),
     );
   }
@@ -269,6 +274,10 @@
     POLL_MS,
   );
 
+  /** The module's lookup in words, for this URL's host as this console could ask. */
+  const lookupOf = (settled: PromiseSettledResult<CacheEntryResponse> | undefined) =>
+    moduleLookup(settled, { isGlobal: scope.isGlobal, consoleHost: window.location.hostname, urlHost: key?.host ?? "" });
+
   /** One read of every source for this key. */
   async function readAll(key: NonNullable<ReturnType<typeof parseDetailKey>>) {
     // The optimizer's record and its cooldown list are whole-server only
@@ -297,7 +306,7 @@
       if (
         kept !== null &&
         ((results[2].status === "fulfilled" && cooldownFor(normalizeCooldowns(results[2].value), key) !== null) ||
-          moduleLookup(lookupNow).kind === "current")
+          lookupOf(lookupNow).kind === "current")
       ) {
         forgetMiss();
         [alternates] = await Promise.allSettled([api.daemonCacheAlternates(key)]);
@@ -307,7 +316,7 @@
       if (
         alternates.status === "rejected" &&
         alternates.reason instanceof Error &&
-        (errorCode(alternates.reason) === "whole_server_console_only" || isUnavailable(alternates.reason))
+        (errorCode(alternates.reason) === "whole_server_console_only" || isHiddenFromPublic(alternates.reason) || isUnavailable(alternates.reason))
       ) {
         optimizerRefusal = alternates.reason;
       }
@@ -321,7 +330,7 @@
       const lookup = lookupNow;
       const busy = lookup.status === "rejected" && lookup.reason instanceof Error && isBusyAnswer(lookup.reason);
       if (!busy) lastLookup = lookup;
-      if (lookupIsFinal(moduleLookup(lookup).kind)) finalLookup = lookup;
+      if (lookupIsFinal(lookupOf(lookup).kind)) finalLookup = lookup;
       updatedAt = Date.now();
       const data = { health: results[0], alternates, cooldowns: results[2], lookup: lastLookup ?? lookup, stats: results[4] };
       if (
@@ -388,7 +397,7 @@
   );
 
   // The module's half, and what the page says around it.
-  let lookup = $derived(moduleLookup(poll.data?.lookup));
+  let lookup = $derived(lookupOf(poll.data?.lookup));
   // A URL the optimizer holds nothing for can still be in its cooldown list.
   let listedCooldown = $derived(
     key !== null && poll.data?.cooldowns.status === "fulfilled"
@@ -404,7 +413,7 @@
   );
   // The optimizer log is the whole-server console's, and only where an optimizer is connected.
   let optimizerLogShown = $derived(
-    altData !== null || (altError !== null && !perVhost && !noOptimizer && !isUnavailable(altError)),
+    altData !== null || (altError !== null && !perVhost && !noOptimizer && !isUnavailable(altError) && !isHiddenFromPublic(altError)),
   );
   let wholeServer = $derived(wholeServerLine(noOptimizer));
   // An optimizer below the floor cannot answer for the index: its "no record" says nothing.
@@ -449,14 +458,21 @@
     }),
   );
   // What this server's counters say, while the question is open; the usual
-  // reasons only where the URL was seen and no counter says more.
+  // reasons only where the URL was seen and no counter says more (a note,
+  // such as SVG and ICO files, asks for nothing and explains no other file).
   let stats = $derived(poll.data?.stats.status === "fulfilled" ? poll.data.stats.value : null);
   let counters = $derived(
     stats === null ? [] : counterReasons(stats.variables, typeof stats.timestamp_ms === "number" ? stats.timestamp_ms : Date.now()),
   );
+  // Whose counts they are; unknown on a per-host console until the configuration says how the server counts.
+  let countersCoverServer = $derived(
+    !scope.isGlobal && scope.config?.perHostStatistics === undefined
+      ? null
+      : moduleCountsWholeServer(scope.isGlobal, scope.config?.perHostStatistics),
+  );
   let pageLinks = $derived(pageCheckLinks(shown));
   let countersShown = $derived(!isPage && !["Optimized.", "Stored page.", "Being optimized now.", "Being rechecked.", "Still looking."].includes(verdict.word));
-  let reasonsShown = $derived(!isPage && verdict.reasons && counters.length === 0);
+  let reasonsShown = $derived(!isPage && verdict.reasons && counters.every((c) => c.reason.note === true));
   // What the cache holds, from the record and the module's lookup only.
   let holds = $derived(
     cacheHolds({
@@ -467,12 +483,16 @@
       recordError: altError,
       lookup,
       lookupError: poll.data?.lookup.status === "rejected" ? poll.data.lookup.reason : null,
+      verdictText: verdict.text,
       htmlCache,
       nowMs: updatedAt ?? undefined,
     }),
   );
   // This URL's page on the whole-server console (null when the admin path is renamed).
   let globalHref = $derived(key === null ? null : openHref(globalConsoleHref(api.basePath, detailHref(key, { fromIndex: listed })), wholeServerReach.state));
+
+  // This URL's page on its own host's console, where the module looks it up with that host's settings.
+  let hostHref = $derived(key === null ? null : hostConsoleHref(api.basePath, key, window.location));
 
   // "Copy this answer": the verdict, the sizes and the reasons the page shows, as text.
   const consoleVersion = import.meta.env.VITE_APP_VERSION ?? "dev";
@@ -538,7 +558,7 @@
             failedParts: () => [
               healthError,
               altError,
-              poll.data?.lookup.status === "rejected" ? poll.data.lookup.reason : null,
+              poll.data?.lookup.status === "rejected" && !lookupRefused(lookup.kind) ? poll.data.lookup.reason : null,
             ],
           }
     }
@@ -563,7 +583,7 @@
       class:health-strip-ok={verdict.level === "ok"}
       class:health-strip-info={verdict.level === "info"}
       data-testid="url-verdict"
-    ><strong>{verdict.word}</strong>{verdict.text}{#if verdict.logLink}{" "}<a href={logsHrefFor(key, "optimizer")} data-testid="url-verdict-log">Optimizer log</a>{/if}</p>
+    ><strong>{verdict.word}</strong>{verdict.text}{#if verdict.logLink}{" "}<a href={logsHrefFor(key, "optimizer")} data-testid="url-verdict-log">Optimizer log</a>{/if}{#if verdict.hostLink && hostHref !== null}{" "}<a href={hostHref} data-testid="url-verdict-host">Open it on {key.host}'s own console</a>{/if}</p>
     {#if missKept && noRecordAt !== null && notInIndex}
       <p class="note" data-testid="url-miss-kept">
         The optimizer was last asked for this record at {formatLocalDateTime(noRecordAt).slice(11)}; the page asks again
@@ -615,7 +635,7 @@
         <p class="note" data-testid="url-module-log">
           <a href={logsHrefFor(key, "module")}>Search the module log for this URL</a>
         </p>
-        {#if shown !== "" && purgeOn}
+        {#if shown !== "" && purgeOn && !scope.publicByConfig}
           <p class="note" data-testid="url-purge-link">
             <a href={purgeHref(shown)}>Purge this URL</a>
           </p>
@@ -649,16 +669,16 @@
 
       {#if countersShown}
         <section class="card" data-testid="url-counters" aria-labelledby="url-counters-heading">
-          <h2 class="card-title" id="url-counters-heading">What this server's counters say</h2>
+          <h2 class="card-title" id="url-counters-heading">What the counters say</h2>
           {#if counters.length === 0}
             <p class="note" data-testid="url-counters-none">{COUNTERS_NONE}</p>
           {:else}
-            <p class="note">{COUNTERS_NOTE}</p>
+            <p class="note" data-testid="url-counters-note">{countersNote(countersCoverServer)}</p>
             <ul class="reasons" data-testid="url-counter-reasons">
-              {#each counters as { reason, count, fix } (reason.id)}
+              {#each counters as { reason, count, fix, logs } (reason.id)}
                 <li data-testid="url-counter-{reason.id}">
-                  <strong><a href={reasonHref(reason)}>{reason.label}</a>: {formatCount(count)}.</strong>
-                  {fix}
+                  <svelte:element this={reason.note === true ? "span" : "strong"}><a href={reasonHref(reason)}>{reason.label}</a>: {formatCount(count)}.</svelte:element>
+                  {fix}{#if logs}{" "}<a href={logs} data-testid="url-counter-logs-{reason.id}">Which files</a>{/if}
                 </li>
               {/each}
             </ul>
@@ -712,7 +732,12 @@
 
 <!-- Why the optimizer's record of the URL is not shown (the whole-server console's half). -->
 {#snippet optimizerNote(altError: Error)}
-    {#if isUnavailable(altError)}
+    {#if isHiddenFromPublic(altError)}
+      <div class="empty-state" data-testid="url-detail-hidden">
+        <p class="empty-title">Hidden on a public console</p>
+        <p class="empty-detail">{HIDDEN_ENTRY_NOTE}</p>
+      </div>
+    {:else if isUnavailable(altError)}
       <UnavailableCard testid="url-detail-unavailable" />
     {:else if belowFloor && altError instanceof ApiError && (altError.status === 404 || altError.status === 501)}
       <div class="empty-state" data-testid="url-detail-below-floor">

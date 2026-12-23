@@ -34,7 +34,7 @@ export interface SummaryExtras {
   latest?: string;
   /** The average over the range, drawn as the dashed reference line. */
   average?: number | null;
-  /** Web server restarts in the drawn span (epoch seconds), drawn as dotted lines. */
+  /** Web server restarts or reloads in the drawn span (epoch seconds), drawn as dotted lines. */
   restarts?: readonly number[];
   /** The span the time axis covers, in seconds: past a day, a restart's time carries its date. */
   spanSec?: number;
@@ -80,7 +80,7 @@ export function seriesSummary(
   let restartText = "";
   if (restarts.length > 0) {
     const withDate = (extras.spanSec ?? 0) > DAY_SECONDS;
-    const noun = restarts.length === 1 ? "web server restart" : "web server restarts";
+    const noun = restarts.length === 1 ? "web server restart or reload" : "web server restarts or reloads";
     const times = restarts.map((t) => timeTickLabel(t, 60, extras.timeZone, withDate));
     restartText = restarts.length > MAX_RESTART_TIMES ? `, ${restarts.length} ${noun}` : `, ${restarts.length} ${noun} at ${listText(times)}`;
   }

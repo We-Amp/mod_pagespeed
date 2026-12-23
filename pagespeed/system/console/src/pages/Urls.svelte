@@ -64,6 +64,7 @@
   import { router } from "$lib/router.svelte";
   import { replaceViewParams } from "$lib/utils/view-address";
   import { PURGE_TEXT } from "$lib/utils/purge";
+  import { HIDDEN_QUERY_NOTE, queryValuesHidden } from "$lib/utils/public-reader";
 
   const { api, scope, lens } = useConsole();
 
@@ -375,6 +376,9 @@
       <p class="note urls-filter-note" id="urls-filter-note" data-testid="urls-filter-note">
         {coverText}
       </p>
+      {#if queryValuesHidden(urlsData)}
+        <p class="note" data-testid="urls-query-hidden">{HIDDEN_QUERY_NOTE}</p>
+      {/if}
       <!-- The order in force, and the way back to the default one. -->
       <p class="note urls-order" data-testid="urls-order">
         {orderText(sort)}
@@ -422,7 +426,7 @@
                     <a class="url-text" href={detailHref(row.key, { fromIndex: true })}><span class="url-origin">{row.origin}</span>{row.display.slice(row.origin.length)}</a>
                   {:else}
                     <span class="url-origin">{row.origin}</span>{row.display.slice(row.origin.length)}
-                    <span class="url-note">(incomplete entry)</span>
+                    <span class="url-note">({row.queryHidden ? "query hidden" : "incomplete entry"})</span>
                   {/if}
                 </th>
                 {#if showHost}

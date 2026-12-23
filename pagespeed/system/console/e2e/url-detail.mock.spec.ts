@@ -8,7 +8,7 @@
 
 import { expect, test, type Page } from "@playwright/test";
 import * as F from "./support/fixtures";
-import { mockAdmin, openConsole, type Responder } from "./support/mock-admin";
+import { mockAdmin, openConsole, type Reply, type Responder } from "./support/mock-admin";
 
 test.use({ locale: "en-US", timezoneId: "UTC" });
 
@@ -766,7 +766,61 @@ test("with no counter above zero the counters card says so; a missing record lea
   await openConsole(page, "pagespeed_global_admin", DETAIL_HASH);
   await ready(page);
   await expect(page.getByTestId("url-verdict")).toHaveText(/^No record\. /);
-  await expect(page.getByTestId("url-counters-none")).toHaveText("No counter on this server shows a file left as it is.");
+  await expect(page.getByTestId("url-counters-none")).toHaveText("No counter shows a file left as it is.");
+});
+
+test("the whole-server console gives no verdict on another host's URL it looked up with its own host's settings", async ({ page }) => {
+  const NOTHING = { value: "Metadata cache key:rname/cf_abc/https://www.example.test/a.css@x@_\ncache_ok:false\ncan_revalidate:false\n" };
+  const open = async (lookup: Reply, record: Responder = F.ALTERNATES_NOT_IN_INDEX) => {
+    await mockAdmin(page, "pagespeed_global_admin", { ...globalDetail(record), cache: F.cacheWithLookup(lookup) });
+    await openConsole(page, "pagespeed_global_admin", REWRITTEN_HASH);
+    await page.reload();
+    await ready(page);
+  };
+  const verdict = page.getByTestId("url-verdict");
+  const link = page.getByTestId("url-verdict-host");
+  const HOST_PAGE = "https://www.example.test/pagespeed_admin/#/urls/detail?url=%2Fa.css.pagespeed.cf.x.css&host=www.example.test&scheme=https";
+  // A module that does not say whose settings it used.
+  await open(F.ok(NOTHING));
+  await expect(verdict).toHaveText(
+    "Unknown. This console looked it up with the settings of its own host, so its answer does not count for a URL of another host. Open it on www.example.test's own console",
+  );
+  await expect(verdict).not.toContainText("spelling");
+  await expect(link).toHaveAttribute("href", HOST_PAGE);
+  // One that used the settings of the URL's own host: its answer is the answer.
+  await open(F.ok({ ...NOTHING, site: "www.example.test" }));
+  await expect(verdict).toHaveText(/^No record\. The optimizer returned no record for this URL, and the module has no up-to-date rewritten copy of it\./);
+  await expect(link).toHaveCount(0);
+  // One whose only site has no host name: it answered from there, and the page says so.
+  await open(F.ok({ ...NOTHING, site: "" }));
+  await expect(verdict).toHaveText(
+    "Unknown. The module found nothing in the only site it knows on this server, where it looks whatever the host name in the address. If another site serves this host name, that site's own console answers.",
+  );
+  // No link: such a module answers for every host, so the name proves nothing.
+  await expect(link).toHaveCount(0);
+  await expect(page.getByTestId("url-holds-rewrite-result")).toHaveText(/Unknown\.\s*(Look up as|$)/);
+  await open(F.ok({ value: "Metadata cache key:k\ncache_ok:true\ncan_revalidate:false\n", site: "" }));
+  await expect(page.getByTestId("url-holds-rewrite-result")).toContainText(
+    "The module has an up-to-date rewrite result for this URL. It looked in the only site it knows on this server, whatever the host name in the address.",
+  );
+  // One that declines: said as an answer, not as a failed read.
+  await open({ status: 404, body: { success: false, error: "No site of this server has this host name.", reason: "host_not_configured" } });
+  await expect(verdict).toHaveText(
+    "Unknown. No site on this server is configured with exactly this host name, so nothing was looked up. If a wildcard or default site serves this name, open that host's own console.",
+  );
+  await expect(link).toHaveCount(0);
+  // The two rows do not say it again.
+  await expect(page.getByTestId("url-holds-rewrite-result")).toHaveText(/Not readable from this console\.\s*(Look up as|$)/);
+  await expect(page.getByTestId("url-holds-rewritten-file")).toHaveText(/Not readable from this console\.\s*$/);
+  await expect(page.locator("main")).not.toContainText("HTTP 404");
+  await open({ status: 404, body: { success: false, error: "The module is off for this host.", reason: "site_not_active" } });
+  await expect(verdict).toHaveText("Not optimized. The module is turned off for this host.");
+  await expect(link).toHaveCount(0);
+  // With a record the verdict is the optimizer's: the rows give the module's reason themselves.
+  await open(F.ok(NOTHING), F.ALTERNATES_HERO);
+  await expect(verdict).toHaveText(/^Optimized\./);
+  for (const row of ["url-holds-rewrite-result", "url-holds-rewritten-file"])
+    await expect(page.getByTestId(row)).toContainText("Not readable from this console. This console looked it up with the settings of its own host");
 });
 
 test("one image skipped under load is listed with no advice to add capacity", async ({ page }) => {
@@ -807,6 +861,17 @@ test("an open question: what this server's counters say, with a check to run, in
   await expect(card).toContainText("Cache-Control");
   // A counter says more than the generic list: the list is not shown.
   await expect(page.getByTestId("url-reasons")).toHaveCount(0);
+
+  // SVG and ICO files need nothing: a note, not a reason, and it explains no other file.
+  await mockAdmin(page, "pagespeed_global_admin", {
+    ...globalDetail(record),
+    stats_json: F.ok({ variables: { process_start_ms: at - 3_600_000, image_rewrites_dropped_mime_type_unknown: 26 }, maxlength: 2, timestamp_ms: at }),
+  });
+  await page.reload();
+  await ready(page);
+  await expect(page.getByTestId("url-counter-image-format")).toContainText("Unrecognized image format: 26. SVG and ICO files count here and need nothing.");
+  await expect(page.getByTestId("url-counter-image-format").locator("strong")).toHaveCount(0);
+  await expect(page.getByTestId("url-reasons").getByRole("listitem")).toHaveCount(4);
 
   // No counter above zero: the generic list stays, the check line too.
   await mockAdmin(page, "pagespeed_global_admin", { ...globalDetail(record), stats_json: F.ok({ variables: { process_start_ms: at - 3_600_000 }, maxlength: 1, timestamp_ms: at }) });

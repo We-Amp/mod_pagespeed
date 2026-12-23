@@ -32,7 +32,7 @@
 {#if !hidden}
   <section class="public-intro" data-testid="public-intro" aria-label="About this console">
     <p data-testid="public-intro-links">
-      Public console of a live web server. Figures are real. Most restart from zero when the web server restarts.
+      Public console of a live web server. Figures are real. Most restart from zero when the web server restarts or reloads.
       Start with {#each links as link, i (link.href)}{i > 0 ? (i === links.length - 1 ? " or " : ", ") : ""}<a href={link.href}>{link.label}</a>{/each}.
       <a href="#/about" data-testid="public-intro-about">What this console shows</a>
     </p>

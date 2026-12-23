@@ -21,7 +21,7 @@ import { ratioOf, type Ratio } from "$lib/utils/figure";
 import { servedOptimizedText, type OptimizedCopyHitRate } from "$lib/utils/savings";
 import { leadSavings, serveSavingsView, type ServeSavingsTotal } from "$lib/utils/serve-savings";
 import { deliveredFamily, figure, smallerText, type DeliveredFigure } from "$lib/utils/delivered";
-import { agoPhrase, sinceLabel, type ServeClockEvent } from "$lib/utils/since";
+import { agoPhrase, sinceLabel, type ServeClockEvent, type StartedWord } from "$lib/utils/since";
 import { htmlCacheAnswered, htmlRow, MIN_PAGES_FOR_RATE, SUMMARY_TEXT, type OptimizerState } from "$lib/utils/cache-answered";
 import type { HtmlCacheBreakerView, HtmlCacheMode } from "$lib/utils/html-cache";
 import { LAST_DAY_WINDOW, READING_LOG_TEXT, type HeadlineWindow } from "$lib/utils/headline-window";
@@ -464,7 +464,7 @@ export function optimizerStateText(
 
 /** Grouped count, or an em dash for a counter this scope does not report. */
 export function countText(n: number | null): string {
-  return n === null ? "—" : n.toLocaleString();
+  return n === null ? "—" : n.toLocaleString("en-US");
 }
 
 /**
@@ -569,6 +569,8 @@ export interface VerdictInput {
   module: {
     summary: ModuleSummary;
     startMs: number | null;
+    /** What the web server did at `startMs` (startedWord); absent is "started". */
+    started?: StartedWord;
     window?: HeadlineWindow;
     cacheWindow?: HeadlineWindow;
     mostly?: MostlyHost | null;
@@ -638,17 +640,18 @@ export interface TimeBase {
 
 /**
  * A source's time base. The module's counters start over when the web
- * server starts (a restart or a reload); the optimizer's serve counters as
+ * server starts (a restart or a reload; `started` says which, see
+ * startedWord); the optimizer's serve counters as
  * serveClock (since.ts) says. An absent or unbelievable start (see sinceLabel) has no age and is
  * never warming.
  */
-export function timeBase(source: FigureSource, startMs: number | null, at: number): TimeBase {
+export function timeBase(source: FigureSource, startMs: number | null, at: number, started: StartedWord = "started"): TimeBase {
   const label = sinceLabel(startMs, at);
   const name = SOURCE_NAME[source];
   if (label.iso === null || startMs === null) return { text: `since ${name} started`, ago: null, iso: null, warming: false };
   // The one "ago" every page states a counter's window with (never floored to the hour).
   const ago = agoPhrase(startMs, at);
-  return { text: `since ${name} started ${ago}`, ago, iso: label.iso, warming: label.warming };
+  return { text: `since ${name} ${started} ${ago}`, ago, iso: label.iso, warming: label.warming };
 }
 
 /**
@@ -683,7 +686,7 @@ const OPTIMIZER_NOT_ANSWERING_ALONE = "The optimizer is not answering.";
 /** "The module keeps rewriting on its own: 503 KB saved since the web server started 5 h ago." */
 function moduleAlone(input: VerdictInput): string {
   const summary = input.module?.summary;
-  const since = timeBase("module", input.module?.startMs ?? null, input.at).text;
+  const since = timeBase("module", input.module?.startMs ?? null, input.at, input.module?.started).text;
   const sent = summary?.delivered;
   const saved = sent !== null && sent !== undefined && sent.counted ? sent.saved : (summary?.bytesSaved ?? null);
   return saved !== null && saved > 0
@@ -710,7 +713,7 @@ function sampleVerdict(
 
   const { summary } = input.module;
   const { availability, serves } = input.optimizer;
-  const module = timeBase("module", input.module.startMs, input.at);
+  const module = timeBase("module", input.module.startMs, input.at, input.module.started);
   const optimizer = timeBase(input.optimizer.event ?? "optimizer", input.optimizer.startMs, input.at);
   const answers = availability === "ok";
   // An optimizer that does not answer is said in every state but unknown.
@@ -729,7 +732,7 @@ function sampleVerdict(
   if (!summary.active && !optimizerLed) {
     return { state: "idle", word: "Running", text: `Running. No traffic seen yet.${optimizerNote}`, lead: null };
   }
-  const started = module.ago === null ? "The web server just started." : `The web server started ${module.ago}.`;
+  const started = module.ago === null ? "The web server just started." : `The web server ${input.module.started ?? "started"} ${module.ago}.`;
   const working = (rest: string): OverviewVerdict => ({ state: "working", word: "Working", text: `Working. ${rest}`, lead: head.lead });
   // A young figure since the start (headline-window.ts) gives way to the
   // statistics log's last 24 hours, named as such, also while warming up;
@@ -833,10 +836,12 @@ export function headlineOf(summary: ModuleSummary, serves: OptimizerServes | nul
  * both. `mostly`: the host behind most of the module's figure, in the same
  * window ("21.5 MB saved, 99% of it for www.example.test").
  */
-/** The words in place of a figure that is not stated: too early, not enough traffic yet, or reading the log; else null. */
+/** The words in place of a figure that is not stated: too early, not enough traffic yet, little left to save, savings held back, or reading the log; else null. */
 function unstatedWords(w: HeadlineWindow): string | null {
   if (w.kind === "too-early") return `${capitalize(TERMS.tooEarly)} since then.`;
   if (w.kind === "little-traffic") return `${capitalize(TERMS.littleTraffic)}.`;
+  if (w.kind === "little-left") return `${capitalize(TERMS.littleLeft)}: the files the module sent were already almost as small as it can make them.`;
+  if (w.kind === "held-back") return `${capitalize(TERMS.heldBack)}. Optional tuning may save more: ${w.by}.`;
   if (w.kind === "reading") return READING_LOG_TEXT;
   return null;
 }

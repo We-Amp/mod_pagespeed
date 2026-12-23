@@ -32,7 +32,7 @@ import {
   type DeliveredFamily,
   type DeliveredFigure,
 } from "./delivered";
-import { formatBytes, formatHistorySpan } from "./format";
+import { formatBytes, formatHistorySpan, formatShare } from "./format";
 import type { GraphsView } from "./graphs-view";
 
 export type LedgerRowKey = "module" | "optimizer-cache" | "optimizer";
@@ -41,7 +41,7 @@ export type LedgerRowKey = "module" | "optimizer-cache" | "optimizer";
 export type LedgerWindow = "since-start" | "history";
 
 export const LEDGER_WINDOWS: ReadonlyArray<{ key: LedgerWindow; label: string }> = [
-  { key: "since-start", label: "Since the last start" },
+  { key: "since-start", label: "Since counting started" },
   { key: "history", label: "Recorded history" },
 ];
 
@@ -107,19 +107,9 @@ export interface LedgerInput {
   optimizer: OptimizerLedgerInput | null;
 }
 
-/**
- * Whether a row states a share ("81% smaller"). The optimizer's row for one
- * host does not: its per-host figures do not split compression from
- * optimization, so the share would credit gzip or brotli as optimization
- * (the lead gives none either).
- */
-export function ledgerShareShown(row: Pick<LedgerRow, "key" | "host">): boolean {
-  return !(row.key === "optimizer" && row.host !== null);
-}
-
-/** Under the ledger, where the optimizer's row for one host gives no share. */
+/** Under the ledger with the optimizer's row for one host: what its share holds. */
 export const hostShareNote = (host: string): string =>
-  `${TERMS.countedByOptimizer} for ${host} gives no share: the optimizer's per-host figures do not split compression from optimization.`;
+  `${TERMS.countedByOptimizer} for ${host}: compression included; the per-host figures do not split it from optimization.`;
 
 /** The ledger's rows, in page order; a family the module does not report is left out. */
 export function ledgerRows(input: LedgerInput): LedgerRow[] {
@@ -198,7 +188,7 @@ function savedParts(module: DeliveredFigure | null, cache: DeliveredFigure | nul
   return [modulePart, cachePart].filter((p) => p !== null).join("; ");
 }
 
-/** The recent periods Overview states from the statistics log. */
+/** The recent periods Savings states from the statistics log. */
 export const RECENT_PERIODS: ReadonlyArray<{ key: "day" | "week"; label: string; ms: number }> = [
   { key: "day", label: "Last 24 hours", ms: 24 * 3_600_000 },
   { key: "week", label: "Last 7 days", ms: 7 * 24 * 3_600_000 },
@@ -271,15 +261,33 @@ export function recentPeriods(
   return { periods, heldFromMs, heldToMs, held: { module: total("module"), cache: total("optimizer-cache") } };
 }
 
+/**
+ * The Overview's one line of recent history: the last 24 hours, or as much of
+ * them as the log holds. The module's saving, else the optimizer's cache's;
+ * null when neither is worth a line (as savedParts judges it) or the log has
+ * no recent samples. Savings, recorded history, has the rest.
+ */
+export function recentLine(recent: NonNullable<ReturnType<typeof recentPeriods>>, nowMs: number): string | null {
+  if (recent.heldToMs < nowMs - PERIOD_SLACK_MS) return null;
+  const day = recent.periods.find((p) => p.key === "day");
+  if (day === undefined) return null;
+  const { module, cache } = day.kind === "covered" ? day : recent.held;
+  const label = day.kind === "covered" ? day.label : `Last ${formatHistorySpan((recent.heldToMs - recent.heldFromMs) / 1000).replace(/^About /, "").replace(/^Under/, "under")}`;
+  const worth = (f: DeliveredFigure | null): f is DeliveredFigure =>
+    f !== null && f.counted && f.saved >= ALMOST_NOTHING_BYTES && f.percent !== null && f.percent >= ALMOST_NOTHING_PERCENT;
+  if (worth(module)) return `${label}: ${formatBytes(module.saved)} saved (${formatShare(module.percent)}).`;
+  if (worth(cache)) return `${label}: ${formatBytes(cache.saved)} saved from ${TERMS.optimizerCache}.`;
+  return null;
+}
+
 /** The setting that bounds the statistics log, named where the log is too short for a period. */
 export const LOG_SIZE_HINT =
-  "A longer history needs a larger StatisticsLoggingMaxFileSizeKb: at the default 10-minute interval, 12 MB always keeps at least a week, since a full log is cut to half its size.";
+  "A longer history needs a larger StatisticsLoggingMaxFileSizeKb: at the default 10-minute interval, 12 MB normally keeps at least a week, since a full log is cut to half its size.";
 
 /**
- * One sentence per period: its figures, or, for the periods a fresh log is
- * too short for, one sentence with the figures over what the log holds
- * ("Last 1 d 23 h (what the statistics log holds): …") and the setting
- * that bounds it. A log without recent samples says so, in one sentence
+ * One sentence per period: its figures, or, once for the periods a fresh log
+ * is too short for, that it is and the setting that bounds it (the figures
+ * over all it holds are the recorded history's own). A log without recent samples says so, in one sentence
  * for both periods when it covers neither.
  */
 export function recentPeriodsText(
@@ -288,7 +296,6 @@ export function recentPeriodsText(
   /** The log was ended with the live counters (withLiveSample). */
   liveTail = false,
 ): Array<{ key: "day" | "week" | "both"; text: string }> {
-  const span = formatHistorySpan((recent.heldToMs - recent.heldFromMs) / 1000);
   const stale = recent.heldToMs < nowMs - PERIOD_SLACK_MS;
   const shortText = (both: boolean) =>
     `the statistics log has no recent samples, so there ${both ? "are no figures for them" : "is no figure for it"}.`;
@@ -299,19 +306,17 @@ export function recentPeriodsText(
   const lines: Array<{ key: "day" | "week" | "both"; text: string }> = [];
   // The live counters ended the log (withLiveSample): the figures run up to now.
   const toNow = liveTail ? ", up to now" : "";
-  let heldSaid = false;
+  let shortSaid = false;
   for (const p of recent.periods) {
     if (p.kind === "covered") {
       const parts = savedParts(p.module, p.cache);
       lines.push({ key: p.key, text: parts === null ? `${p.label}${toNow}: nothing counted.` : `${p.label}${toNow}: ${parts}.` });
     } else if (stale) {
       lines.push({ key: p.key, text: `${p.label}: ${shortText(false)}` });
-    } else if (!heldSaid) {
-      // The periods the log is too short for: once, what it does hold.
-      heldSaid = true;
-      const parts = savedParts(recent.held.module, recent.held.cache);
-      const label = `Last ${span.replace(/^About /, "")} (what the statistics log holds${toNow})`;
-      lines.push({ key: allShort ? "both" : p.key, text: `${label}: ${parts === null ? "nothing counted" : parts}. ${LOG_SIZE_HINT}` });
+    } else if (!shortSaid) {
+      shortSaid = true;
+      const label = allShort ? "Last 24 hours and last 7 days" : p.label;
+      lines.push({ key: allShort ? "both" : p.key, text: `${label}: the statistics log does not reach back that far. ${LOG_SIZE_HINT}` });
     }
   }
   return lines;

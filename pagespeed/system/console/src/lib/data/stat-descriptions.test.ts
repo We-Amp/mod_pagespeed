@@ -128,7 +128,7 @@ describe("coverage of the counters a running server emits", () => {
   // does not force a bundle rebuild.
   // stat-names.apache-2.8.1.fixture.json is the whole-server dump of an
   // Apache module 2.8.1 with the optimizer, rule packs and the HTML cache
-  // report configured.
+  // report configured. Its beacon cohort counters have their present names.
   it("describes every counter in the captured statistics dumps exactly", () => {
     const misses = CAPTURED_NAMES.filter((name) => statDescriptionSource(name) !== "exact");
     expect(

@@ -93,7 +93,7 @@ export const HTML_CACHE_LATENCY_TEXT = {
   viewAll: "Since start",
   viewWindow: "Last 5 minutes",
   since: "Since",
-  sinceUnknown: "Since the web server started.",
+  sinceUnknown: "Since the web server started or reloaded.",
   windowWaiting: "The window starts at the next refresh: two reads are needed.",
   windowReset: "The statistics started over; the window starts again.",
   windowSpan: "Over the last",

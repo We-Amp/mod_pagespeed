@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2024-2026 We-Amp B.V.
 
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AdminApiClient, ApiError, REQUEST_TIMEOUT_MS, recordedAnswers } from "./client";
 import { NetworkError, connection } from "./connection";
+import type { StatsResponse } from "./types";
 import { reportedServerType, resetDialectForTesting } from "$lib/utils/dialect";
 
 function json(status: number, body: unknown): Response {
@@ -31,6 +33,26 @@ describe("AdminApiClient", () => {
     fetchMock.mockResolvedValueOnce(answer(500, "Apache"));
     await expect(new AdminApiClient("/b").getStats()).rejects.toBeInstanceOf(ApiError);
     expect(reportedServerType()).toBeNull();
+  });
+
+  it("adds the timed counters of a per-host answer to its variables, for a reader of the recorded answer too", async () => {
+    const fixture = JSON.parse(readFileSync(new URL("../../../test-fixtures/rig/stats_json.vhost-a.json", import.meta.url), "utf8")) as StatsResponse;
+    expect(fixture.variables).not.toHaveProperty("num_rewrites_executed");
+    const answer = { ...fixture, timed_variables: { ...fixture.timed_variables, image_rewrites_dropped_due_to_load: 6, page_load_count: 99 } };
+    fetchMock.mockResolvedValueOnce(json(200, answer));
+    const api = new AdminApiClient("/timed");
+    const stats = await api.getStats();
+    expect(stats.variables.image_rewrites_dropped_due_to_load).toBe(6);
+    expect(Object.keys(stats.variables)).toEqual(expect.arrayContaining(Object.keys(fixture.timed_variables ?? {})));
+    // A counter that is in both keeps its value from `variables`.
+    expect(stats.variables.page_load_count).toBe(fixture.variables.page_load_count);
+    expect(api.recentReply<StatsResponse>("/stats_json", 60_000)).toEqual({ data: stats });
+
+    // An answer without them, or without variables, passes through.
+    fetchMock.mockResolvedValueOnce(json(200, { variables: { a: 1 } }));
+    expect(await api.getStats()).toEqual({ variables: { a: 1 } });
+    fetchMock.mockResolvedValueOnce(json(200, { timed_variables: { a: 1 } }));
+    expect(await api.getStats()).toEqual({ timed_variables: { a: 1 } });
   });
 
   it("the purge set: asked by its name, and by the old name of a module that does not know it", async () => {
