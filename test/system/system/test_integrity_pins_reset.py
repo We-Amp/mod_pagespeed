@@ -6,8 +6,7 @@
 the page names with an integrity hash keeps the bytes of the origin.
 
 A browser can ask for the file long after it received the page, so the page is
-requested once, before all of the resets. A restart of the server after its
-cache files were deleted is not covered.
+requested once, before all of the resets.
 """
 
 import base64
