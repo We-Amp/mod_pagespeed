@@ -4,7 +4,7 @@
 - Statistics log: eleven more counters are logged: `num_resource_fetch_failures`, and counters for
   stored originals by type, requests from AI agents and HTML cache lookups. Their graphs now keep
   their history across a web server restart. The renamed `pcache-cohorts-beacon_*` statistics add twelve
-  more. A log sample grows by about 20% (about 900 bytes); at the default interval and size limit the
+  more. A log sample is somewhat larger for it; at the default interval and size limit the
   log still holds more than a day.
 - Admin: with `PublicAdminAccess` on, server paths are shortened to their last part (`…/pagespeed`), and
   cache servers, proxies and loopback or private addresses with a port read `[internal address]`, in

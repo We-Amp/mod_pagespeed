@@ -1,1 +1,0 @@
-- The check for files that a page names with an integrity hash takes little CPU time per request.
