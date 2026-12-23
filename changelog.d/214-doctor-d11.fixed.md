@@ -5,9 +5,7 @@
   also reloads the web server, which the new membership needs. If you followed
   the old advice, run the new `pagespeed-doctor` as root: it recognizes the
   wrong owner and prints the command that gives the directory back to the
-  optimizer. To do it by hand, run
-  `chown -hR pagespeed:pagespeed /var/cache/pagespeed-optimizer/v4`, and then
-  restart `pagespeed-optimizer` and the web server.
+  optimizer.
 - `pagespeed-doctor` prints the repair commands for all cache directories with
   a problem, not only for the last one.
 - When the cache directory of the packaged optimizer is missing,
