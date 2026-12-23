@@ -1602,13 +1602,17 @@ for (const [width, span, minutes, moves] of [
     await openConsole(page, "pagespeed_global_admin", "#/savings");
     const ledger = page.getByTestId("savings-ledger");
     await expect(page.getByTestId("ledger-row-module")).toContainText("38.5 MB");
-    await expect(page.getByTestId("savings-window-history")).toBeDisabled();
-    const before = await ledger.boundingBox();
-    await expect(page.getByTestId("savings-window-history")).toBeEnabled();
-    await expect(page.getByTestId("savings-window-history")).toHaveText(`Recorded history, ${span}`);
-    const after = await ledger.boundingBox();
+    const history = page.getByTestId("savings-window-history");
+    await expect(history).toBeDisabled();
+    const [before, buttonBefore] = [await ledger.boundingBox(), await history.boundingBox()];
+    await expect(history).toBeEnabled();
+    await expect(history).toHaveText(`Recorded history, ${span}`);
+    const [after, buttonAfter] = [await ledger.boundingBox(), await history.boundingBox()];
     expect(Math.abs(after!.y - before!.y)).toBeLessThanOrEqual(1);
-    expect(Math.abs(after!.height - before!.height)).toBeLessThanOrEqual(moves + 1);
+    const grown = after!.height - before!.height;
+    expect(Math.abs(grown)).toBeLessThanOrEqual(moves + 1);
+    // Nothing but the button's own move makes the ledger longer.
+    expect(Math.abs(grown - (buttonAfter!.y - buttonBefore!.y))).toBeLessThanOrEqual(1);
     // The page stays on its window until the reader chooses another.
     await expect(page.getByTestId("savings-window-since-start")).toHaveAttribute("aria-pressed", "true");
   });
