@@ -256,6 +256,49 @@ TEST_F(IntegrityPinsTest, ImportMaps) {
                   "http://test.com/other.js"));
 }
 
+// A map past a limit counts as one that names every file.
+TEST_F(IntegrityPinsTest, ImportMapLimits) {
+  const auto pins_other = [this](StringPiece member) {
+    return Pins(StrCat("<script type=importmap>{\"integrity\":{\"/a.js\":\"x\"},"
+                       "\"more\":",
+                       member, "}</script>"),
+                "http://test.com/other.js");
+  };
+  // The map itself is a level too.
+  const auto nested = [](int levels) {
+    return StrCat(GoogleString(levels - 1, '['),
+                  GoogleString(levels - 1, ']'));
+  };
+  EXPECT_FALSE(pins_other(nested(100)));
+  EXPECT_TRUE(IsPinned("http://test.com/a.js"));
+  EXPECT_TRUE(pins_other(nested(101)));
+  // The map, two members, their two brackets and the commas in the second.
+  const auto wide = [](int values) {
+    GoogleString list("[0");
+    for (int i = 5; i < values; ++i) {
+      list += ",0";
+    }
+    return list + "]";
+  };
+  EXPECT_FALSE(pins_other(wide(65536)));
+  EXPECT_TRUE(IsPinned("http://test.com/a.js"));
+  EXPECT_TRUE(pins_other(wide(65537)));
+  // Brackets and commas in a name or a hash do not count.
+  EXPECT_FALSE(pins_other(StrCat("\"\\\"", GoogleString(1000, '['),
+                                 GoogleString(70000, ','), "\"")));
+  // The count relies on it that a comment is not valid, as in browsers.
+  EXPECT_FALSE(pins_other("0 /* \" */"));
+  EXPECT_FALSE(IsPinned("http://test.com/a.js"));
+  // About as many names with a real hash as fit in the longest map.
+  GoogleString hashes("{\"/0\":\"\"");
+  for (int i = 1; i <= 12000; ++i) {
+    StrAppend(&hashes, ",\"/", IntegerToString(i), "\":\"sha384-",
+              GoogleString(64, 'x'), "\"");
+  }
+  EXPECT_FALSE(pins_other(StrCat(hashes, "}")));
+  EXPECT_TRUE(IsPinned("http://test.com/a.js"));
+}
+
 TEST_F(IntegrityPinsTest, LinkHeaders) {
   rewrite_driver()->AddFilters();
   const auto header = [this](const char* value) {

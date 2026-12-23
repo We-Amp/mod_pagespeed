@@ -171,10 +171,14 @@ bool HasIntegrityParameter(StringPiece parameters) {
   return false;
 }
 
-// How deep the arrays and objects of a JSON text are nested. The JSON reader
-// does not survive a text that is nested without end.
-int JsonDepth(StringPiece json) {
-  int depth = 0, deepest = 0;
+// Whether an import map is small enough for the JSON reader, which needs stack
+// for each level and much more memory than text for each value. A map with a
+// real hash for each name is far below both limits.
+bool FitsJsonReader(StringPiece json) {
+  constexpr int kMaxDepth = 100;
+  constexpr int kMaxValues = 65536;
+  int depth = 0;
+  int values = 1;  // At most: one more after each bracket and comma.
   bool quoted = false;
   for (size_t i = 0; i < json.size(); ++i) {
     const char c = json[i];
@@ -187,12 +191,18 @@ int JsonDepth(StringPiece json) {
     } else if (c == '"') {
       quoted = true;
     } else if (c == '{' || c == '[') {
-      deepest = std::max(deepest, ++depth);
+      ++depth;
+      ++values;
     } else if (c == '}' || c == ']') {
       --depth;
+    } else if (c == ',') {
+      ++values;
+    }
+    if (depth > kMaxDepth || values > kMaxValues) {
+      return false;
     }
   }
-  return deepest;
+  return true;
 }
 
 }  // namespace
@@ -633,7 +643,7 @@ void IntegrityPageScanner::ScanImportMap(HtmlNode* node) {
       import_map_.find("\\u") == GoogleString::npos) {
     return;
   }
-  if (JsonDepth(import_map_) > 100) {
+  if (!FitsJsonReader(import_map_)) {
     PinEverything(node);
     return;
   }
