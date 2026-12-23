@@ -624,8 +624,8 @@ class Provider(abc.ABC):
 
     @abc.abstractmethod
     def counters(self) -> Dict[str, int]:
-        """The module's daemon_* counters, summed over the server's
-        processes."""
+        """The module's daemon_* and integrity_* counters, summed over the
+        server's processes."""
 
     @abc.abstractmethod
     def origin_requests(self) -> List[HeaderLines]:

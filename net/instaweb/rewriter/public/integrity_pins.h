@@ -57,24 +57,34 @@ class IntegrityPins {
   static const char kPinsAdded[];
   // Pins for which there was no room.
   static const char kPinsNoRoom[];
+  // Pins that were refused because the server is past its budget.
+  static const char kPinsOverBudget[];
   // Requests answered with the original: because a page names the file with a
-  // hash, because the table had no room for more names, and because
-  // everything of the server is pinned.
+  // hash, because the table had no room for more names, because everything of
+  // the server is pinned, because the server is past its budget, and because
+  // the page that asks is of another origin while such a page may name a file
+  // that was refused.
   static const char kServedPinned[];
   static const char kServedFullBucket[];
   static const char kServedWildcard[];
-  // Gauges: full buckets of all tables, and servers with everything pinned.
+  static const char kServedOverBudget[];
+  static const char kServedOtherOrigin[];
+  // Gauges: full buckets of all tables, servers with everything pinned,
+  // servers with a budget of their own today, and marks for servers past it.
   static const char kFullBuckets[];
   static const char kWildcards[];
+  static const char kBudgets[];
+  static const char kOverBudget[];
 
   static void InitStats(Statistics* statistics);
 
   // `server` names the virtual host, the same way in every process and after
-  // a reload or restart. `tables` may be null. Owns none of the pointers.
-  IntegrityPins(StringPiece server, IntegrityPinTable* table,
-                IntegrityPinTables* tables, Timer* timer,
-                Statistics* statistics, Statistics* global_statistics,
-                MessageHandler* handler);
+  // a reload or restart. `log_name` is what the operator knows it by.
+  // `tables` may be null. Owns none of the pointers.
+  IntegrityPins(StringPiece server, StringPiece log_name,
+                IntegrityPinTable* table, IntegrityPinTables* tables,
+                Timer* timer, Statistics* statistics,
+                Statistics* global_statistics, MessageHandler* handler);
 
   // Pins `url`, named by a page of this server. With `any_server` it is
   // pinned for every server that answers for the URL's host too. True when
@@ -86,8 +96,11 @@ class IntegrityPins {
   void PinEverything();
 
   // Whether the request for `url`, as the client sent it, must be answered
-  // with the origin's own bytes.
-  bool MustServeOriginal(const GoogleUrl& url);
+  // with the origin's own bytes. `origin` and `sec_fetch_site` are its
+  // headers of these names, or empty.
+  // Sets `*vary_on_origin` when another Origin can give another answer.
+  bool MustServeOriginal(const GoogleUrl& url, StringPiece origin,
+                         StringPiece sec_fetch_site, bool* vary_on_origin);
 
   // When the table was made. A page stored before that may name files that
   // the table does not hold.
@@ -98,7 +111,7 @@ class IntegrityPins {
   static GoogleString Name(const GoogleUrl& url);
 
  private:
-  const GoogleString server_;
+  const GoogleString log_name_;
   const GoogleString server_owner_;
   IntegrityPinTable* const table_;
   IntegrityPinTables* const tables_;
@@ -110,8 +123,14 @@ class IntegrityPins {
   Variable* const served_pinned_;
   Variable* const served_full_bucket_;
   Variable* const served_wildcard_;
+  Variable* const pins_over_budget_;
+  Variable* const served_over_budget_;
+  Variable* const served_other_origin_;
 
   void NoteFullBucket(int64 now_ms);
+  void NoteWildcard(int64 now_ms);
+  void NoteRefused(const GoogleUrl& url, bool other_host, bool shared_budget,
+                   int64 now_ms);
 
   IntegrityPins(const IntegrityPins&) = delete;
   IntegrityPins& operator=(const IntegrityPins&) = delete;

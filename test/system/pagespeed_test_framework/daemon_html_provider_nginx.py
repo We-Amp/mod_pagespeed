@@ -1917,7 +1917,7 @@ http {{
         # table of integrity hashes, or earlier, is not used: a row whose
         # reload makes that table starts in the next second.
         cache_dir = self.flush_cache_dir if self._uses_flush_file(live) else self.cache_dir
-        makes_table = not os.path.exists(os.path.join(cache_dir, "integrity-pins.v1"))
+        makes_table = not os.path.exists(os.path.join(cache_dir, "integrity-pins.v2"))
         self._reload_instances()
         if makes_table:
             time.sleep(int(time.time()) + 1.05 - time.time())
@@ -2311,7 +2311,7 @@ http {{
         total: Dict[str, int] = {}
         for inst in self.instances.values():
             for name, value in self._stats(inst).items():
-                if name.startswith("daemon_"):
+                if name.startswith(("daemon_", "integrity_")):
                     total[name] = total.get(name, 0) + value
         return total
 

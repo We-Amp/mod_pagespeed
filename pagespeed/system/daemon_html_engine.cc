@@ -5505,6 +5505,10 @@ DaemonHtmlServeResult DaemonHtmlEngine::EmitStoredPage(
     return fall_through;
   }
   DaemonHtmlServeResult result;
+  // Always through the rewriter, which reads the names of files with an
+  // integrity hash off the page and its Link headers each time it is sent
+  // (IntegrityPageScanner). An answer that goes around it is only for content
+  // that names no files, like the Markdown copies.
   result.kind = DaemonHtmlServeResult::kAsOrigin;
   result.status = 200;
   result.reason = stale ? "stale_grace" : "fresh";

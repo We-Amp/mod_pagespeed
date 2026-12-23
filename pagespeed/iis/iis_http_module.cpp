@@ -714,9 +714,6 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
                          iis_options->in_place_cors_guard());
   // An entry an admin purge covers is not served.
   reader->set_purge_fence(server_context->file_purge_fence());
-  // A file that a page names with an integrity hash is not changed.
-  reader->set_original_only(
-      server_context->MustServeOriginal(*request_context->gurl()));
   // Lets the arm notice, while it serves a stored original, that the URL's
   // optimized copy has gone missing (DaemonServeDecision::lost_optimized_copy).
   // The limiter is this process's own: one look per URL per window, however
@@ -733,6 +730,12 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
   DaemonServeRequest serve_request;
   BuildDaemonServeRequest(http_context, *request_context->gurl(), site,
                           &serve_request);
+  // A file that a page names with an integrity hash is not changed.
+  bool vary_on_origin;
+  reader->set_original_only(server_context->MustServeOriginal(
+      *request_context->gurl(), serve_request.origin,
+      serve_request.sec_fetch_site, &vary_on_origin));
+  reader->set_vary_on_origin(vary_on_origin);
   const DaemonServeDecision decision =
       reader->Serve(serve_request, server_context->timer()->NowMs() / 1000);
 

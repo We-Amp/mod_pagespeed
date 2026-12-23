@@ -378,37 +378,6 @@ const char* ServeCompressorMediaType(const DaemonServeDecision& decision,
                                        : decision.content_type.c_str();
 }
 
-bool RequestIsSameOrigin(StringPiece scheme, StringPiece host_and_port,
-                         StringPiece origin, StringPiece sec_fetch_site) {
-  if (sec_fetch_site != "same-origin") {
-    return false;
-  }
-  StringPiece default_port;
-  if (StringCaseEqual(scheme, "https")) {
-    default_port = ":443";
-  } else if (StringCaseEqual(scheme, "http")) {
-    default_port = ":80";
-  } else {
-    return false;
-  }
-  if (!StringCaseStartsWith(origin, scheme)) {
-    return false;
-  }
-  origin.remove_prefix(scheme.size());
-  if (!origin.starts_with("://")) {
-    return false;
-  }
-  origin.remove_prefix(3);
-  // What is left has to be the parsed URL's host and port and nothing more,
-  // so a path, user info or a second origin needs no parsing: it differs.
-  for (StringPiece* authority : {&origin, &host_and_port}) {
-    if (authority->ends_with(default_port)) {
-      authority->remove_suffix(default_port.size());
-    }
-  }
-  return !origin.empty() && StringCaseEqual(origin, host_and_port);
-}
-
 GoogleString ServeVarySelectionTokens(const DaemonServeDecision& decision) {
   GoogleString value;
   if (decision.vary_image_selection) {
@@ -947,7 +916,8 @@ void DaemonServeReader::Compose(const DaemonServeRequest& request,
     // Not for a request carrying Origin either: the record arm stores none of
     // those, so the refresh would drop variants that nothing records again.
     decision->stale_variant_expired_by_age =
-        negotiated && !decision->vary_origin && freshness.expired_by_age != 0 &&
+        negotiated && (request.origin.empty() || !decision->vary_origin) &&
+        freshness.expired_by_age != 0 &&
         (freshness.verdict == kPsFreshnessRevalidate ||
          freshness.verdict == kPsFreshnessStaleServeRetired);
     return;
@@ -1210,6 +1180,7 @@ DaemonServeDecision DaemonServeReader::Serve(const DaemonServeRequest& request,
     }
     decision.vary_origin = true;
   }
+  decision.vary_origin = decision.vary_origin || vary_on_origin_;
 
   // THE CAPABILITY MASK IS THE PEER'S ANSWER OVER THIS REQUEST'S HEADERS.
   // Five request fields in (the fifth, the density hint, applied by the

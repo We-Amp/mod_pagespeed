@@ -24,6 +24,7 @@
 #include "pagespeed/kernel/http/content_type.h"
 #include "pagespeed/kernel/http/google_url.h"
 #include "pagespeed/kernel/http/http_names.h"
+#include "pagespeed/kernel/http/request_headers.h"
 #include "pagespeed/kernel/http/response_headers.h"
 #include "pagespeed/kernel/util/integrity_pin_table.h"
 
@@ -38,6 +39,13 @@ const char IntegrityPins::kServedWildcard[] =
     "integrity_originals_served_wildcard";
 const char IntegrityPins::kFullBuckets[] = "integrity_full_buckets";
 const char IntegrityPins::kWildcards[] = "integrity_wildcards_active";
+const char IntegrityPins::kPinsOverBudget[] = "integrity_pins_over_budget";
+const char IntegrityPins::kServedOverBudget[] =
+    "integrity_originals_served_over_budget";
+const char IntegrityPins::kServedOtherOrigin[] =
+    "integrity_originals_served_other_origin";
+const char IntegrityPins::kBudgets[] = "integrity_budgets_in_use";
+const char IntegrityPins::kOverBudget[] = "integrity_over_budget_active";
 
 namespace {
 
@@ -197,13 +205,19 @@ void IntegrityPinTables::UpdateGauges(int64 now_ms, Statistics* statistics) {
   }
   int full_buckets = 0;
   int wildcards = 0;
+  int budgets = 0;
+  int over_budget = 0;
   for (const IntegrityPinTable* table : tables_) {
     const IntegrityPinTable::Usage usage = table->GetUsage(now_ms);
     full_buckets += usage.full_buckets;
     wildcards += usage.wildcards;
+    budgets += usage.budgets;
+    over_budget += usage.over_budget;
   }
   statistics->GetUpDownCounter(IntegrityPins::kFullBuckets)->Set(full_buckets);
   statistics->GetUpDownCounter(IntegrityPins::kWildcards)->Set(wildcards);
+  statistics->GetUpDownCounter(IntegrityPins::kBudgets)->Set(budgets);
+  statistics->GetUpDownCounter(IntegrityPins::kOverBudget)->Set(over_budget);
 }
 
 void IntegrityPins::InitStats(Statistics* statistics) {
@@ -212,16 +226,22 @@ void IntegrityPins::InitStats(Statistics* statistics) {
   statistics->AddVariable(kServedPinned);
   statistics->AddVariable(kServedFullBucket);
   statistics->AddVariable(kServedWildcard);
+  statistics->AddVariable(kPinsOverBudget);
+  statistics->AddVariable(kServedOverBudget);
+  statistics->AddVariable(kServedOtherOrigin);
   statistics->AddGlobalUpDownCounter(kFullBuckets);
   statistics->AddGlobalUpDownCounter(kWildcards);
+  statistics->AddGlobalUpDownCounter(kBudgets);
+  statistics->AddGlobalUpDownCounter(kOverBudget);
 }
 
-IntegrityPins::IntegrityPins(StringPiece server, IntegrityPinTable* table,
+IntegrityPins::IntegrityPins(StringPiece server, StringPiece log_name,
+                             IntegrityPinTable* table,
                              IntegrityPinTables* tables, Timer* timer,
                              Statistics* statistics,
                              Statistics* global_statistics,
                              MessageHandler* handler)
-    : server_(server),
+    : log_name_(log_name),
       server_owner_(StrCat("server ", server)),
       table_(table),
       tables_(tables),
@@ -232,7 +252,10 @@ IntegrityPins::IntegrityPins(StringPiece server, IntegrityPinTable* table,
       pins_no_room_(statistics->GetVariable(kPinsNoRoom)),
       served_pinned_(statistics->GetVariable(kServedPinned)),
       served_full_bucket_(statistics->GetVariable(kServedFullBucket)),
-      served_wildcard_(statistics->GetVariable(kServedWildcard)) {}
+      served_wildcard_(statistics->GetVariable(kServedWildcard)),
+      pins_over_budget_(statistics->GetVariable(kPinsOverBudget)),
+      served_over_budget_(statistics->GetVariable(kServedOverBudget)),
+      served_other_origin_(statistics->GetVariable(kServedOtherOrigin)) {}
 
 GoogleString IntegrityPins::Name(const GoogleUrl& url) {
   // Percent-encoding is undone, so that it does not matter who encoded what.
@@ -262,6 +285,11 @@ GoogleString HostOwner(const GoogleUrl& url) {
   return StrCat("host ", host);
 }
 
+bool IsNamedAsImage(const GoogleUrl& url) {
+  const ContentType* type = NameExtensionToContentType(url.LeafSansQuery());
+  return type != nullptr && type->IsImage();
+}
+
 }  // namespace
 
 void IntegrityPins::NoteFullBucket(int64 now_ms) {
@@ -276,12 +304,104 @@ void IntegrityPins::NoteFullBucket(int64 now_ms) {
   }
 }
 
+void IntegrityPins::NoteWildcard(int64 now_ms) {
+  switch (table_->ClaimWildcardLog(server_owner_, now_ms)) {
+    case IntegrityPinTable::LogClaim::kNone:
+      break;
+    case IntegrityPinTable::LogClaim::kServer:
+      handler_->Message(
+          kWarning,
+          "%s: CSS and JavaScript are served as the origin sends them, "
+          "because a page of this server names more than %d new files with "
+          "an integrity hash, has an import map of more than %d bytes, or "
+          "writes such a name in a way that is not understood. This ends %d "
+          "days after the last such page. Fewer names in one page or a "
+          "smaller import map avoid it. This message comes once a day while "
+          "it lasts.",
+          log_name_.c_str(), IntegrityPageScanner::kMaxNewPinsPerPage,
+          static_cast<int>(IntegrityPageScanner::kMaxImportMapBytes),
+          IntegrityPinTable::kWildcardDays);
+      break;
+    case IntegrityPinTable::LogClaim::kAllServers:
+      handler_->Message(
+          kWarning,
+          "CSS and JavaScript of ALL servers that share the cache directory "
+          "of %s are served as the origin sends them, because more than %d of "
+          "these servers have a page that names too many files with an "
+          "integrity hash, or in a way that is not understood. This ends %d "
+          "days after the last such page. Fewer servers in one cache "
+          "directory avoid it. This message comes once a day while it lasts.",
+          log_name_.c_str(), IntegrityPinTable::kMaxWildcards,
+          IntegrityPinTable::kWildcardDays);
+      break;
+  }
+}
+
+void IntegrityPins::NoteRefused(const GoogleUrl& url, bool other_host,
+                                bool shared_budget, int64 now_ms) {
+  pins_over_budget_->Add(1);
+  if (IsNamedAsImage(url)) {
+    table_->NoteRefusedImage(server_owner_, now_ms);
+  }
+  switch (table_->ClaimOverBudgetLog(server_owner_, now_ms)) {
+    case IntegrityPinTable::LogClaim::kNone:
+      break;
+    case IntegrityPinTable::LogClaim::kServer:
+      if (shared_budget) {
+        handler_->Message(
+            kWarning,
+            "%s: CSS and JavaScript are served as the origin sends them until "
+            "the end of tomorrow. More than %d servers of its cache directory "
+            "name files with an integrity hash today, and the servers above "
+            "that number, of which this is one, have together reached the "
+            "limit of %d for one day. Fewer servers in one cache directory "
+            "avoid it. This message comes once a day while it lasts.",
+            log_name_.c_str(), IntegrityPinTable::kMaxServers,
+            IntegrityPinTable::kMaxPlacesPerDay);
+      } else {
+        handler_->Message(
+            kWarning,
+            "%s: CSS and JavaScript are served as the origin sends them until "
+            "the end of tomorrow, because pages of this server name more than "
+            "%d files with an integrity hash in one day (a file of another "
+            "host counts twice). Other servers keep their own limit. Fewer "
+            "such names, or names that change less often, avoid it. This "
+            "message comes once a day while it lasts.",
+            log_name_.c_str(), IntegrityPinTable::kMaxPlacesPerDay);
+      }
+      break;
+    case IntegrityPinTable::LogClaim::kAllServers:
+      handler_->Message(
+          kWarning,
+          "CSS and JavaScript of ALL servers that share the cache directory "
+          "of %s are served as the origin sends them until the end of "
+          "tomorrow, because more than %d of these servers name too many "
+          "files with an integrity hash. Fewer servers in one cache directory "
+          "avoid it. This message comes once a day while it lasts.",
+          log_name_.c_str(), IntegrityPinTable::kMaxServers);
+      break;
+  }
+  if (other_host && table_->ClaimForeignNameLog(now_ms)) {
+    handler_->Message(
+        kWarning,
+        "%s: a page of this server names a file of another host with an "
+        "integrity hash, and the server is past its limit for such names. "
+        "Until the end of tomorrow all servers that share its cache directory "
+        "serve files as the origin sends them when a page of another origin "
+        "asks for them. This message comes once a day while it lasts, for the "
+        "first such server.",
+        log_name_.c_str());
+  }
+}
+
 bool IntegrityPins::Pin(const GoogleUrl& url, bool any_server) {
   const int64 now_ms = timer_->NowMs();
   const GoogleString name = Name(url);
   bool is_new = false;
   auto pin = [&](const GoogleString& owner) {
-    switch (table_->Pin(owner, name, now_ms)) {
+    const IntegrityPinTable::PinResult result =
+        table_->Pin(owner, name, server_owner_, now_ms);
+    switch (result) {
       case IntegrityPinTable::PinResult::kKnown:
         return;
       case IntegrityPinTable::PinResult::kAdded:
@@ -291,6 +411,12 @@ bool IntegrityPins::Pin(const GoogleUrl& url, bool any_server) {
         pins_no_room_->Add(1);
         NoteFullBucket(now_ms);
         break;
+      case IntegrityPinTable::PinResult::kOverBudget:
+      case IntegrityPinTable::PinResult::kOverSharedBudget:
+        NoteRefused(url, owner != server_owner_,
+                    result == IntegrityPinTable::PinResult::kOverSharedBudget,
+                    now_ms);
+        return;
     }
     is_new = true;
   };
@@ -308,7 +434,10 @@ void IntegrityPins::PinEverything() {
   table_->PinEverything(server_owner_, timer_->NowMs());
 }
 
-bool IntegrityPins::MustServeOriginal(const GoogleUrl& url) {
+bool IntegrityPins::MustServeOriginal(const GoogleUrl& url, StringPiece origin,
+                                      StringPiece sec_fetch_site,
+                                      bool* vary_on_origin) {
+  *vary_on_origin = false;
   if (!url.IsWebValid()) {
     return false;
   }
@@ -316,6 +445,9 @@ bool IntegrityPins::MustServeOriginal(const GoogleUrl& url) {
   if (tables_ != nullptr) {
     tables_->UpdateGauges(now_ms, global_statistics_);
   }
+  // Browsers check the hash of a file of another origin only when they ask for
+  // it with an Origin header.
+  *vary_on_origin = table_->WasForeignNameRefused(now_ms);
   const GoogleString name = Name(url);
   const IntegrityPinTable::Answer by_server =
       table_->Lookup(server_owner_, name, now_ms);
@@ -326,26 +458,21 @@ bool IntegrityPins::MustServeOriginal(const GoogleUrl& url) {
     served_pinned_->Add(1);
     return true;
   }
-  if (table_->IsEverythingPinned(server_owner_, now_ms)) {
-    const ContentType* type = NameExtensionToContentType(url.LeafSansQuery());
-    if (type == nullptr || !type->IsImage()) {
-      served_wildcard_->Add(1);
-      if (table_->ClaimWildcardLog(server_owner_, now_ms)) {
-        handler_->Message(
-            kWarning,
-            "%s: CSS and JavaScript are served as the origin sends them, "
-            "because a page of this server names more than %d new files with "
-            "an integrity hash, has an import map of more than %d bytes, or "
-            "writes such a name in a way that is not understood. This ends %d "
-            "days after the last such page. Fewer names in one page or a "
-            "smaller import map avoid it. This message comes once a day while "
-            "it lasts.",
-            server_.c_str(), IntegrityPageScanner::kMaxNewPinsPerPage,
-            static_cast<int>(IntegrityPageScanner::kMaxImportMapBytes),
-            IntegrityPinTable::kWildcardDays);
-      }
-      return true;
-    }
+  const bool image = IsNamedAsImage(url);
+  if (!image && table_->IsEverythingPinned(server_owner_, now_ms)) {
+    served_wildcard_->Add(1);
+    NoteWildcard(now_ms);
+    return true;
+  }
+  if (table_->IsOverBudget(server_owner_, image, now_ms)) {
+    served_over_budget_->Add(1);
+    return true;
+  }
+  if (*vary_on_origin && !origin.empty() &&
+      !RequestIsSameOrigin(url.Scheme(), url.HostAndPort(), origin,
+                           sec_fetch_site)) {
+    served_other_origin_->Add(1);
+    return true;
   }
   if (by_server == IntegrityPinTable::Answer::kFullBucket ||
       by_host == IntegrityPinTable::Answer::kFullBucket) {

@@ -216,7 +216,7 @@ setup_directories() {
     local suffix
     for suffix in _optionsbycookieson _optionsbycookiesoff _ipro_for_browser \
                   _mpsoff _purge _mpsoff_dir_on _mpsoff_htaccess_on _test \
-                  _external_origin _with_shm _ipro_proxy; do
+                  _external_origin _with_shm _ipro_proxy _integrity; do
         sudo rm -rf "/var/cache/mod_pagespeed$suffix"
         sudo mkdir -p "/var/cache/mod_pagespeed$suffix"
         sudo chown www-data:www-data "/var/cache/mod_pagespeed$suffix"
@@ -2930,6 +2930,28 @@ configure_site_identity_vhosts() {
     done
     printf '<html><head><base href="http://base-b.example.test/"><link rel="stylesheet" href="style.css"></head><body><p>page</p></body></html>\n' \
         | sudo tee "$root/a/base-page.html" > /dev/null
+    # Two sites with a cache directory of their own, for
+    # system/test_integrity_budget.py: the pages of integrity-many name more
+    # files with a hash than one site may in a day.
+    sudo mkdir -p "$root/integrity"
+    local page
+    for page in 1 2 3 4 5; do
+        awk -v page="$page" 'BEGIN {
+            print "<html><head>"
+            for (n = 0; n < 900; ++n) {
+                printf "<link rel=\"preload\" as=\"style\" integrity=\"sha384-x\" href=\"%d-%d.css\">\n", page, n
+            }
+            print "</head><body><p>page</p></body></html>"
+        }' | sudo tee "$root/integrity/many$page.html" > /dev/null
+    done
+    printf '<html><head><link rel="stylesheet" integrity="sha384-x" href="style.css"></head><body><p>page</p></body></html>\n' \
+        | sudo tee "$root/integrity/named.html" > /dev/null
+    printf '<html><head><link rel="stylesheet" crossorigin integrity="sha384-x" href="http://integrity-few.example.test/style.css"></head><body><p>page</p></body></html>\n' \
+        | sudo tee "$root/integrity/other-host.html" > /dev/null
+    for page in style plain; do
+        printf '.integrity-%s {\n  color: #ff0000;\n}\n' "$page" \
+            | sudo tee "$root/integrity/$page.css" > /dev/null
+    done
     local conf="$APACHE_CONF_DIR/sites-available/pagespeed-test-site-identity.conf"
     local name port fragment
     {
@@ -2975,6 +2997,21 @@ EOF
   ModPagespeedInPlaceResourceOptimization on
 </VirtualHost>
 EOF
+        for name in integrity-many integrity-few; do
+            cat << EOF
+<VirtualHost *:$APACHE_SITE_PORT_A>
+  ServerName $name.example.test
+  DocumentRoot "$root/integrity"
+  Header always set Cache-Control "max-age=3600"
+  ModPagespeed on
+  ModPagespeedFileCachePath "/var/cache/mod_pagespeed_integrity"
+  ModPagespeedRewriteLevel PassThrough
+  ModPagespeedEnableFilters rewrite_css
+  ModPagespeedInPlaceResourceOptimization on
+  ModPagespeedInPlaceCorsGuard off
+</VirtualHost>
+EOF
+        done
         for name in site.example.test shared.example.test; do
             for port in "$APACHE_SITE_PORT_A" "$APACHE_SITE_PORT_B"; do
                 dir=a

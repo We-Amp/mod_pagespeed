@@ -1693,6 +1693,34 @@ bool RewriteDriver::FetchResource(const StringPiece& url,
   return handled;
 }
 
+namespace {
+
+// Says on a file that is sent that its bytes depend on the Origin header.
+class VaryOnOriginFetch : public SharedAsyncFetch {
+ public:
+  explicit VaryOnOriginFetch(AsyncFetch* base_fetch)
+      : SharedAsyncFetch(base_fetch) {}
+
+ protected:
+  void HandleHeadersComplete() override {
+    ResponseHeaders* headers = response_headers();
+    if ((headers->status_code() == HttpStatus::kOK ||
+         headers->status_code() == HttpStatus::kNotModified) &&
+        !headers->HasValueCaseInsensitive(HttpAttributes::kVary, "*") &&
+        !headers->HasValueCaseInsensitive(HttpAttributes::kVary,
+                                          HttpAttributes::kOrigin)) {
+      headers->Add(HttpAttributes::kVary, HttpAttributes::kOrigin);
+    }
+    SharedAsyncFetch::HandleHeadersComplete();
+  }
+  void HandleDone(bool success) override {
+    SharedAsyncFetch::HandleDone(success);
+    delete this;
+  }
+};
+
+}  // namespace
+
 void RewriteDriver::FetchInPlaceResource(const GoogleUrl& gurl, bool proxy_mode,
                                          AsyncFetch* async_fetch) {
   CHECK(gurl.IsWebValid()) << "Invalid URL " << gurl.spec_c_str();
@@ -1721,7 +1749,14 @@ void RewriteDriver::FetchInPlaceResource(const GoogleUrl& gurl, bool proxy_mode,
   }
   InPlaceRewriteContext* context = new InPlaceRewriteContext(this, gurl.Spec());
   context->set_proxy_mode(proxy_mode);
-  context->set_original_only(server_context_->MustServeOriginal(gurl));
+  bool vary_on_origin;
+  context->set_original_only(server_context_->MustServeOriginal(
+      gurl, request_headers_->LookupJoined(HttpAttributes::kOrigin),
+      request_headers_->LookupJoined(HttpAttributes::kSecFetchSite),
+      &vary_on_origin));
+  if (vary_on_origin) {
+    async_fetch = new VaryOnOriginFetch(async_fetch);
+  }
 
   ScopedStatsLoggerUpdate stats_update(server_context_->statistics());
 

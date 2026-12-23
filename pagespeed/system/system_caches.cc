@@ -758,8 +758,13 @@ void SystemCaches::SetupCaches(ServerContext* server_context,
     const GoogleString& site =
         system_server_context->global_system_rewrite_options()
             ->cache_fragment();
+    const auto& configured = system_server_context->configured_sites();
+    const GoogleString& name = configured.empty()
+                                   ? system_server_context->display_host()
+                                   : configured[0].names.primary;
     server_context->set_integrity_pins(std::make_unique<IntegrityPins>(
         site.empty() ? system_server_context->hostname_identifier() : site,
+        site.empty() ? name : StrCat(name, " (cache fragment ", site, ")"),
         caches_for_path->integrity_pin_table(), &integrity_pin_tables_,
         server_context->timer(), server_context->statistics(),
         factory_->statistics(), factory_->message_handler()));

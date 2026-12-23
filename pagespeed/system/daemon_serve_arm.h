@@ -28,6 +28,7 @@
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/http/client_directives.h"
+#include "pagespeed/kernel/http/request_headers.h"
 #include "pagespeed/system/daemon_abi.h"
 #include "pagespeed/system/daemon_purge_check.h"
 
@@ -219,23 +220,6 @@ struct DaemonServeRequest {
   // then a cross-origin one.
   StringPiece sec_fetch_site;
 };
-
-// Whether a request that carries `Origin` is one the browser made to the
-// page's own origin.  Browsers send `Origin` there too, for module scripts,
-// web fonts and `crossorigin` elements, and do no CORS check on the answer.
-//
-// BOTH HALVES ARE NEEDED.  Only the browser knows the URL it asked for: a CDN
-// that rewrites `Host`, or a TLS proxy in front, can make a cross-origin
-// request's `Origin` equal to the URL seen here.  `Sec-Fetch-Site`, which page
-// scripts cannot set, states the browser's own answer, and must be exactly
-// `same-origin`.  The comparison is the guard for an intermediary that adds
-// that field itself.
-//
-// `scheme` and `host_and_port` are the request URL's, as parsed.  The host is
-// compared without case and a default port is dropped on both sides.  `null`,
-// a list, or anything after the port is not equal to any parsed host.
-bool RequestIsSameOrigin(StringPiece scheme, StringPiece host_and_port,
-                         StringPiece origin, StringPiece sec_fetch_site);
 
 // The arm's answer, plus the response state a serving seam has to emit.
 //
@@ -452,8 +436,8 @@ struct DaemonServeDecision {
   // page's own origin (RequestIsSameOrigin).  The answer has no
   // Access-Control-Allow-Origin and says `Vary: Origin`: a browser keeps one
   // HTTP cache for all origins of a site, and without it another origin of
-  // that site would be handed this copy and block it.  Never set for a
-  // request without `Origin`.
+  // that site would be handed this copy and block it.  Set for a request
+  // without `Origin` only by DaemonServeReader::set_vary_on_origin.
   bool vary_origin = false;
 
   // The derived, WEAK validator for the bytes being served, and whether one
@@ -1272,6 +1256,9 @@ class DaemonServeReader {
   // `no-transform`: no variant is looked for and none is asked for.
   void set_original_only(bool original_only) { original_only_ = original_only; }
 
+  // Another `Origin` can give another answer: every answer says so.
+  void set_vary_on_origin(bool vary) { vary_on_origin_ = vary; }
+
   // Lets this reader recognise a lost optimized copy while it serves the
   // durable original (DaemonServeDecision::lost_optimized_copy).  Borrowed;
   // must outlive the reader.  Unset -- the default, and every port that has
@@ -1375,6 +1362,7 @@ class DaemonServeReader {
   DaemonHealNotifyLimiter* heal_limiter_ = nullptr;
   DaemonPurgeCheck* purge_fence_ = nullptr;
   bool original_only_ = false;
+  bool vary_on_origin_ = false;
 };
 
 // The peer's serve-stats mmap, opened lazily and held for the process.

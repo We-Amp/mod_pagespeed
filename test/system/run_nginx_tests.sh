@@ -1197,6 +1197,44 @@ EOF
     }
 
 EOF
+        # Two sites with a cache directory of their own, for
+        # system/test_integrity_budget.py: the pages of integrity-many name
+        # more files with a hash than one site may in a day.  That lasts for
+        # two days, so each run starts without the directory.
+        rm -rf "${NGINX_CACHE_DIR}_integrity"
+        mkdir -p "${NGINX_CACHE_DIR}_integrity" "$site_root/integrity"
+        local page
+        for page in 1 2 3 4 5; do
+            awk -v page="$page" 'BEGIN {
+                print "<html><head>"
+                for (n = 0; n < 900; ++n) {
+                    printf "<link rel=\"preload\" as=\"style\" integrity=\"sha384-x\" href=\"%d-%d.css\">\n", page, n
+                }
+                print "</head><body><p>page</p></body></html>"
+            }' > "$site_root/integrity/many$page.html"
+        done
+        printf '<html><head><link rel="stylesheet" integrity="sha384-x" href="style.css"></head><body><p>page</p></body></html>\n' \
+            > "$site_root/integrity/named.html"
+        printf '<html><head><link rel="stylesheet" crossorigin integrity="sha384-x" href="http://integrity-few.example.test/style.css"></head><body><p>page</p></body></html>\n' \
+            > "$site_root/integrity/other-host.html"
+        for page in style plain; do
+            printf '.integrity-%s {\n  color: #ff0000;\n}\n' "$page" \
+                > "$site_root/integrity/$page.css"
+        done
+        local integrity_name
+        for integrity_name in integrity-many integrity-few; do
+            cat >> "$NGINX_CONFIG_FILE" << EOF
+    server {
+        listen 127.0.0.1:$NGINX_SITE_PORT_A;
+        server_name $integrity_name.example.test;
+        root $site_root/integrity;
+        pagespeed FileCachePath ${NGINX_CACHE_DIR}_integrity;
+        pagespeed InPlaceCorsGuard off;
+        $site_common
+    }
+
+EOF
+        done
     fi
 
     # Lane fixture strip_echo: three servers on the main port in front of the

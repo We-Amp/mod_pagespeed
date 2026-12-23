@@ -42,11 +42,11 @@
 
 namespace net_instaweb {
 
-const char IntegrityPinTable::kFileName[] = "integrity-pins.v1";
+const char IntegrityPinTable::kFileName[] = "integrity-pins.v2";
 
 namespace {
 
-constexpr char kMagic[16] = "integrity-pins1";
+constexpr char kMagic[16] = "integrity-pins2";
 
 // A slot holds 48 bits of hash and the day (since 1970) the name was last
 // seen. The day is never 0, so neither is a used slot.
@@ -71,9 +71,19 @@ bool IsRecent(uint64 slot, int64 today) {
   return age >= -1 && age <= 1;
 }
 
-bool IsActiveWildcard(uint64 slot, int64 today) {
+// A mark is good for `days` after its day.
+bool IsActive(uint64 slot, int64 today, int days) {
   const int64 age = Age(slot, today);
-  return slot != 0 && age >= -1 && age <= IntegrityPinTable::kWildcardDays;
+  return slot != 0 && age >= -1 && age <= days;
+}
+
+// As long as a pin is kept, see IsRecent().
+constexpr int kOverBudgetDays = 1;
+
+// Another process can be past midnight already.
+bool IsFromToday(uint64 slot, int64 today) {
+  const int64 age = Age(slot, today);
+  return slot != 0 && age >= -1 && age <= 0;
 }
 
 uint64 Load(const uint64& word) {
@@ -93,6 +103,92 @@ bool ClaimDay(uint64* word, int64 today) {
          Replace(word, &seen, static_cast<uint64>(today));
 }
 
+// Days on which owners were marked, in `size` places.
+template <int size>
+struct OwnerMarks {
+  uint64 any;  // Not 0 once an owner was marked.
+  uint64 all;  // The slot for owners that found no room below.
+  uint64 all_log_day;
+  uint64 owners[size];
+  uint64 log_days[size];
+};
+
+// The index of the active slot of the owner, or -1.
+template <int size>
+int FindMark(const OwnerMarks<size>& marks, uint64 tag, int64 today, int days) {
+  for (int i = 0; i < size; ++i) {
+    const uint64 slot = Load(marks.owners[i]);
+    if ((slot & kTagMask) == tag && IsActive(slot, today, days)) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+template <int size>
+bool IsMarked(const OwnerMarks<size>& marks, uint64 tag, int64 today,
+              int days) {
+  return Load(marks.any) != 0 && (IsActive(Load(marks.all), today, days) ||
+                                  FindMark(marks, tag, today, days) != -1);
+}
+
+template <int size>
+void Mark(uint64 tag, int64 today, int days, OwnerMarks<size>* marks) {
+  const uint64 wanted = MakeSlot(tag, today);
+  std::atomic_ref<uint64>(marks->any).store(1, std::memory_order_release);
+  while (true) {
+    // One pass: all who mark this owner now see the same first free place, or
+    // the one that took it.
+    int place = -1;
+    for (int i = 0; i < size; ++i) {
+      const uint64 slot_i = Load(marks->owners[i]);
+      if (!IsActive(slot_i, today, days)) {
+        place = place == -1 ? i : place;
+      } else if ((slot_i & kTagMask) == tag) {
+        place = i;
+        break;
+      }
+    }
+    uint64* slot = place == -1 ? &marks->all : &marks->owners[place];
+    uint64 seen = Load(*slot);
+    if (IsFromToday(seen, today) && (place == -1 || (seen & kTagMask) == tag)) {
+      return;
+    }
+    // The slot may have been taken since it was chosen.
+    if (place != -1 && (seen & kTagMask) != tag &&
+        IsActive(seen, today, days)) {
+      continue;
+    }
+    if (Replace(slot, &seen, wanted)) {
+      return;
+    }
+  }
+}
+
+template <int size>
+IntegrityPinTable::LogClaim ClaimMarkLog(uint64 tag, int64 today, int days,
+                                         OwnerMarks<size>* marks) {
+  const int place = FindMark(*marks, tag, today, days);
+  if (place != -1) {
+    return ClaimDay(&marks->log_days[place], today)
+               ? IntegrityPinTable::LogClaim::kServer
+               : IntegrityPinTable::LogClaim::kNone;
+  }
+  return IsActive(Load(marks->all), today, days) &&
+                 ClaimDay(&marks->all_log_day, today)
+             ? IntegrityPinTable::LogClaim::kAllServers
+             : IntegrityPinTable::LogClaim::kNone;
+}
+
+template <int size>
+int CountMarks(const OwnerMarks<size>& marks, int64 today, int days) {
+  int count = IsActive(Load(marks.all), today, days) ? 1 : 0;
+  for (const uint64& word : marks.owners) {
+    count += IsActive(Load(word), today, days) ? 1 : 0;
+  }
+  return count;
+}
+
 }  // namespace
 
 // The file. The header is written before the file gets its name and does not
@@ -104,11 +200,16 @@ struct IntegrityPinTable::Layout {
   int64 created_ms;
 
   uint64 full_bucket_log_day;
-  uint64 any_wildcard;  // Not 0 once a wildcard was set.
-  uint64 all_wildcard;  // The slot for owners that found no room below.
-  uint64 all_wildcard_log_day;
-  uint64 wildcards[kMaxWildcards];
-  uint64 wildcard_log_days[kMaxWildcards];
+  OwnerMarks<kMaxWildcards> wildcards;
+  uint64 foreign_name_refused;  // The day, as in a slot.
+  uint64 foreign_name_log_day;
+  uint64 shared_budget_used;  // As in budgets_used.
+
+  // Which server has which budget on which day, and what it has used of it:
+  // the day and, above it, the number of places.
+  alignas(4096) uint64 budget_servers[kMaxServers];
+  uint64 budgets_used[kMaxServers];
+  OwnerMarks<kMaxServers> over_budget;
 
   alignas(4096) uint64 slots[kBuckets][kSlotsPerBucket];
 };
@@ -406,8 +507,12 @@ std::unique_ptr<IntegrityPinTable> IntegrityPinTable::CreateAnonymous(
 
 std::unique_ptr<IntegrityPinTable> IntegrityPinTable::Open(
     const GoogleString& directory, int64 now_ms, MessageHandler* handler) {
-  static_assert(sizeof(Layout) == 4096 + 8 * kBuckets * kSlotsPerBucket);
-  static_assert(offsetof(Layout, slots) == 4096);
+  constexpr size_t kHeaderSize = offsetof(Layout, budget_servers);
+  static_assert(kHeaderSize == 4096);
+  static_assert(offsetof(Layout, slots) == size_t{10} * 4096);
+  static_assert(sizeof(Layout) ==
+                offsetof(Layout, slots) +
+                    sizeof(uint64) * kBuckets * kSlotsPerBucket);
   const GoogleString path = StrCat(directory, "/", kFileName);
   auto header_ok = [](const void* header) {
     uint64 size;
@@ -423,8 +528,7 @@ std::unique_ptr<IntegrityPinTable> IntegrityPinTable::Open(
   for (int i = 0; i < 10; ++i) {
     void* memory = nullptr;
     const OpenStatus status =
-        OpenAndMap(path, sizeof(Layout), offsetof(Layout, slots), header_ok,
-                   &memory, &why);
+        OpenAndMap(path, sizeof(Layout), kHeaderSize, header_ok, &memory, &why);
     if (status == OpenStatus::kOk) {
       return std::unique_ptr<IntegrityPinTable>(
           new IntegrityPinTable(static_cast<Layout*>(memory), true));
@@ -494,9 +598,29 @@ uint64 IntegrityPinTable::Hash(StringPiece owner, StringPiece name) const {
 
 IntegrityPinTable::PinResult IntegrityPinTable::Pin(StringPiece owner,
                                                     StringPiece name,
+                                                    StringPiece server,
                                                     int64 now_ms) {
   const int64 today = DayOf(now_ms);
   const uint64 hash = Hash(owner, name);
+  // Two processes that store or renew the same name at the same moment both
+  // pay for it; that is rare and only counts too much.
+  PinResult charged = PinResult::kKnown;  // Not asked yet.
+  // False when the name is refused. The marks are set then.
+  auto charge = [&] {
+    if (charged == PinResult::kKnown) {
+      charged = Charge(OwnerTag(server), today);
+    }
+    if (charged == PinResult::kAdded) {
+      return true;
+    }
+    if (owner != server &&
+        !IsFromToday(Load(layout_->foreign_name_refused), today)) {
+      std::atomic_ref<uint64>(layout_->foreign_name_refused)
+          .store(MakeSlot(0, today), std::memory_order_release);
+    }
+    Mark(OwnerTag(server), today, kOverBudgetDays, &layout_->over_budget);
+    return false;
+  };
   uint64* bucket = layout_->slots[hash % kBuckets];
   const uint64 wanted = MakeSlot(hash, today);
   // Every lost race means that another writer changed the bucket, perhaps by
@@ -508,7 +632,13 @@ IntegrityPinTable::PinResult IntegrityPinTable::Pin(StringPiece owner,
     for (int i = 0; i < kSlotsPerBucket; ++i) {
       uint64 slot = Load(bucket[i]);
       if (slot != 0 && (slot & kTagMask) == (wanted & kTagMask)) {
-        if (slot == wanted || Replace(&bucket[i], &slot, wanted)) {
+        if (IsFromToday(slot, today)) {
+          return PinResult::kKnown;
+        }
+        if (!charge()) {
+          return charged;
+        }
+        if (Replace(&bucket[i], &slot, wanted)) {
           return PinResult::kKnown;
         }
         retry = true;
@@ -534,6 +664,9 @@ IntegrityPinTable::PinResult IntegrityPinTable::Pin(StringPiece owner,
     }
     if (room == -1) {
       return PinResult::kNoRoom;
+    }
+    if (!charge()) {
+      return charged;
     }
     if (Replace(&bucket[room], &room_value, wanted)) {
       return PinResult::kAdded;
@@ -561,58 +694,78 @@ IntegrityPinTable::Answer IntegrityPinTable::Lookup(StringPiece owner,
   return full ? Answer::kFullBucket : Answer::kNotPinned;
 }
 
-uint64 IntegrityPinTable::WildcardTag(StringPiece owner) const {
+uint64 IntegrityPinTable::OwnerTag(StringPiece owner) const {
   return Hash(owner, "") & kTagMask;  // No URL has an empty name.
 }
 
-int IntegrityPinTable::FindWildcard(uint64 tag, int64 today) const {
-  for (int i = 0; i < kMaxWildcards; ++i) {
-    const uint64 slot = Load(layout_->wildcards[i]);
-    if ((slot & kTagMask) == tag && IsActiveWildcard(slot, today)) {
-      return i;
+uint64 IntegrityPinTable::ImagesTag(StringPiece server) const {
+  return Hash(server, "images") & kTagMask;  // A name starts with '/'.
+}
+
+IntegrityPinTable::PinResult IntegrityPinTable::Charge(uint64 server_tag,
+                                                       int64 today) {
+  uint64* used = nullptr;
+  uint64 day = static_cast<uint64>(today) & kDayMask;
+  while (used == nullptr) {
+    int room = -1;
+    for (int i = 0; used == nullptr && i < kMaxServers; ++i) {
+      const uint64 slot = Load(layout_->budget_servers[i]);
+      if (!IsFromToday(slot, today)) {
+        room = room == -1 ? i : room;
+      } else if ((slot & kTagMask) == server_tag) {
+        used = &layout_->budgets_used[i];
+        day = slot & kDayMask;
+      }
+    }
+    if (used == nullptr && room == -1) {
+      used = &layout_->shared_budget_used;
+    } else if (used == nullptr) {
+      uint64 seen = Load(layout_->budget_servers[room]);
+      if (!IsFromToday(seen, today)) {
+        Replace(&layout_->budget_servers[room], &seen,
+                MakeSlot(server_tag, today));
+      }
+      // Whoever won: the first place of this server is the one that counts.
     }
   }
-  return -1;
+  uint64 seen = Load(*used);
+  while (true) {
+    const uint64 count = (seen & kDayMask) == day ? seen >> 16 : 0;
+    if (count >= kMaxPlacesPerDay) {
+      return used == &layout_->shared_budget_used ? PinResult::kOverSharedBudget
+                                                  : PinResult::kOverBudget;
+    }
+    if (Replace(used, &seen, ((count + 1) << 16) | day)) {
+      return PinResult::kAdded;
+    }
+  }
 }
 
 void IntegrityPinTable::PinEverything(StringPiece owner, int64 now_ms) {
-  const int64 today = DayOf(now_ms);
-  const uint64 tag = WildcardTag(owner);
-  const uint64 wanted = MakeSlot(tag, today);
-  std::atomic_ref<uint64>(layout_->any_wildcard)
-      .store(1, std::memory_order_release);
-  while (true) {
-    int place = FindWildcard(tag, today);
-    for (int i = 0; place == -1 && i < kMaxWildcards; ++i) {
-      if (!IsActiveWildcard(Load(layout_->wildcards[i]), today)) {
-        place = i;
-      }
-    }
-    uint64* slot =
-        place == -1 ? &layout_->all_wildcard : &layout_->wildcards[place];
-    uint64 seen = Load(*slot);
-    if (seen == wanted) {
-      return;
-    }
-    // The slot may have been taken since it was chosen.
-    if (place != -1 && (seen & kTagMask) != tag &&
-        IsActiveWildcard(seen, today)) {
-      continue;
-    }
-    if (Replace(slot, &seen, wanted)) {
-      return;
-    }
-  }
+  Mark(OwnerTag(owner), DayOf(now_ms), kWildcardDays, &layout_->wildcards);
 }
 
 bool IntegrityPinTable::IsEverythingPinned(StringPiece owner,
                                            int64 now_ms) const {
-  if (Load(layout_->any_wildcard) == 0) {
-    return false;
-  }
-  const int64 today = DayOf(now_ms);
-  return IsActiveWildcard(Load(layout_->all_wildcard), today) ||
-         FindWildcard(WildcardTag(owner), today) != -1;
+  return IsMarked(layout_->wildcards, OwnerTag(owner), DayOf(now_ms),
+                  kWildcardDays);
+}
+
+bool IntegrityPinTable::IsOverBudget(StringPiece server, bool images,
+                                     int64 now_ms) const {
+  return IsMarked(layout_->over_budget,
+                  images ? ImagesTag(server) : OwnerTag(server), DayOf(now_ms),
+                  kOverBudgetDays);
+}
+
+void IntegrityPinTable::NoteRefusedImage(StringPiece server, int64 now_ms) {
+  Mark(ImagesTag(server), DayOf(now_ms), kOverBudgetDays,
+       &layout_->over_budget);
+}
+
+bool IntegrityPinTable::WasForeignNameRefused(int64 now_ms) const {
+  return IsActive(Load(layout_->foreign_name_refused), DayOf(now_ms),
+                  kOverBudgetDays);
 }
 
 IntegrityPinTable::Usage IntegrityPinTable::GetUsage(int64 now_ms) const {
@@ -629,11 +782,11 @@ IntegrityPinTable::Usage IntegrityPinTable::GetUsage(int64 now_ms) const {
     }
     usage.full_buckets += recent == kSlotsPerBucket ? 1 : 0;
   }
-  for (const uint64& word : layout_->wildcards) {
-    usage.wildcards += IsActiveWildcard(Load(word), today) ? 1 : 0;
+  usage.wildcards = CountMarks(layout_->wildcards, today, kWildcardDays);
+  for (const uint64& word : layout_->budget_servers) {
+    usage.budgets += IsFromToday(Load(word), today) ? 1 : 0;
   }
-  usage.wildcards +=
-      IsActiveWildcard(Load(layout_->all_wildcard), today) ? 1 : 0;
+  usage.over_budget = CountMarks(layout_->over_budget, today, kOverBudgetDays);
   return usage;
 }
 
@@ -641,12 +794,20 @@ bool IntegrityPinTable::ClaimFullBucketLog(int64 now_ms) {
   return ClaimDay(&layout_->full_bucket_log_day, DayOf(now_ms));
 }
 
-bool IntegrityPinTable::ClaimWildcardLog(StringPiece owner, int64 now_ms) {
-  const int64 today = DayOf(now_ms);
-  const int place = FindWildcard(WildcardTag(owner), today);
-  return ClaimDay(place == -1 ? &layout_->all_wildcard_log_day
-                              : &layout_->wildcard_log_days[place],
-                  today);
+IntegrityPinTable::LogClaim IntegrityPinTable::ClaimWildcardLog(
+    StringPiece owner, int64 now_ms) {
+  return ClaimMarkLog(OwnerTag(owner), DayOf(now_ms), kWildcardDays,
+                      &layout_->wildcards);
+}
+
+IntegrityPinTable::LogClaim IntegrityPinTable::ClaimOverBudgetLog(
+    StringPiece server, int64 now_ms) {
+  return ClaimMarkLog(OwnerTag(server), DayOf(now_ms), kOverBudgetDays,
+                      &layout_->over_budget);
+}
+
+bool IntegrityPinTable::ClaimForeignNameLog(int64 now_ms) {
+  return ClaimDay(&layout_->foreign_name_log_day, DayOf(now_ms));
 }
 
 }  // namespace net_instaweb

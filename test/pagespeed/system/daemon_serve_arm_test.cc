@@ -66,6 +66,7 @@
 #include "pagespeed/system/daemon_purge_check.h"
 #include "pagespeed/system/daemon_record_arm.h"
 #include "pagespeed/system/siphash.h"
+#include "test/pagespeed/kernel/base/gmock.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/kernel/base/mock_timer.h"
 #include "test/pagespeed/system/fake_daemon_volume.h"
@@ -1295,6 +1296,24 @@ TEST_F(DaemonServeArmTest, ASameOriginRequestIsGivenTheDurableOriginalToo) {
   const DaemonServeDecision decision = Serve(request);
   EXPECT_EQ(DaemonServeVerdict::kServeOriginal, decision.verdict);
   EXPECT_TRUE(decision.vary_origin);
+}
+
+TEST_F(DaemonServeArmTest, EveryAnswerCanSayThatItVariesOnOrigin) {
+  for (bool original_only : {false, true}) {
+    SetAlternates("09:00:1,0c:00:0");
+    const DaemonServeRequest request = Request("image/webp");
+    const GoogleString plain = ServeVarySelectionTokens(Serve(request));
+    DaemonServeReader reader(abi_.get(), cache_);
+    reader.set_original_only(original_only);
+    reader.set_vary_on_origin(true);
+    const DaemonServeDecision decision = reader.Serve(request, 1100);
+    EXPECT_EQ(original_only ? DaemonServeVerdict::kServeOriginal
+                            : DaemonServeVerdict::kServeOptimized,
+              decision.verdict);
+    EXPECT_THAT(ServeVarySelectionTokens(decision),
+                ::testing::EndsWith("Origin"));
+    EXPECT_THAT(plain, ::testing::Not(::testing::HasSubstr("Origin")));
+  }
 }
 
 TEST_F(DaemonServeArmTest, AnEqualOriginAloneIsStillACorsRequest) {

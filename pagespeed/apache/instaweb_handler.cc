@@ -863,8 +863,6 @@ bool InstawebHandler::ServeFromDaemonSubstrate() {
                          options_->in_place_cors_guard());
   // An entry an admin purge covers is not served.
   reader->set_purge_fence(server_context_->file_purge_fence());
-  // A file that a page names with an integrity hash is not changed.
-  reader->set_original_only(server_context_->MustServeOriginal(stripped_gurl_));
 
   // Lets the arm notice, while it serves a stored original, that the URL's
   // optimized copy has gone missing (DaemonServeDecision::lost_optimized_copy).
@@ -874,6 +872,12 @@ bool InstawebHandler::ServeFromDaemonSubstrate() {
 
   DaemonServeRequest serve_request;
   BuildDaemonServeRequest(&serve_request);
+  // A file that a page names with an integrity hash is not changed.
+  bool vary_on_origin;
+  reader->set_original_only(server_context_->MustServeOriginal(
+      stripped_gurl_, serve_request.origin, serve_request.sec_fetch_site,
+      &vary_on_origin));
+  reader->set_vary_on_origin(vary_on_origin);
   const DaemonServeDecision decision =
       reader->Serve(serve_request, server_context_->timer()->NowMs() / 1000);
 

@@ -327,8 +327,13 @@ void ServerContext::set_integrity_pins(std::unique_ptr<IntegrityPins> pins) {
   integrity_pins_ = std::move(pins);
 }
 
-bool ServerContext::MustServeOriginal(const GoogleUrl& url) const {
-  return integrity_pins_ != nullptr && integrity_pins_->MustServeOriginal(url);
+bool ServerContext::MustServeOriginal(const GoogleUrl& url, StringPiece origin,
+                                      StringPiece sec_fetch_site,
+                                      bool* vary_on_origin) const {
+  *vary_on_origin = false;
+  return integrity_pins_ != nullptr &&
+         integrity_pins_->MustServeOriginal(url, origin, sec_fetch_site,
+                                            vary_on_origin);
 }
 
 ServerContext::~ServerContext() {

@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <vector>
 
@@ -28,6 +29,7 @@
 namespace net_instaweb {
 
 using Answer = IntegrityPinTable::Answer;
+using LogClaim = IntegrityPinTable::LogClaim;
 using PinResult = IntegrityPinTable::PinResult;
 
 class IntegrityPinTableTest : public testing::Test {
@@ -79,6 +81,20 @@ class IntegrityPinTableTest : public testing::Test {
     return names;
   }
 
+  // Uses `count` places of the budget of `server`, for names that start with
+  // `prefix`. True when none was refused.
+  static bool Use(IntegrityPinTable* table, StringPiece server, int count,
+                  int64 now_ms, StringPiece prefix = "/") {
+    bool ok = true;
+    for (int i = 0; i < count; ++i) {
+      const PinResult result = table->Pin(
+          server, StrCat(prefix, IntegerToString(i)), server, now_ms);
+      ok = ok && result != PinResult::kOverBudget &&
+           result != PinResult::kOverSharedBudget;
+    }
+    return ok;
+  }
+
 #ifndef _WIN32
   // Runs `body` in `count` processes at once. True when it is true in all.
   static bool InProcesses(int count, const std::function<bool(int)>& body) {
@@ -117,8 +133,8 @@ TEST_F(IntegrityPinTableTest, PinsAreFoundUnderTheirOwnerOnly) {
   auto table = IntegrityPinTable::CreateAnonymous(kNow);
   EXPECT_EQ(kNow, table->created_ms());
   EXPECT_EQ(Answer::kNotPinned, table->Lookup("a", "/x.js", kNow));
-  EXPECT_EQ(PinResult::kAdded, table->Pin("a", "/x.js", kNow));
-  EXPECT_EQ(PinResult::kKnown, table->Pin("a", "/x.js", kNow));
+  EXPECT_EQ(PinResult::kAdded, table->Pin("a", "/x.js", "a", kNow));
+  EXPECT_EQ(PinResult::kKnown, table->Pin("a", "/x.js", "a", kNow));
   EXPECT_EQ(Answer::kPinned, table->Lookup("a", "/x.js", kNow));
   EXPECT_EQ(Answer::kNotPinned, table->Lookup("b", "/x.js", kNow));
   EXPECT_EQ(Answer::kNotPinned, table->Lookup("a", "/y.js", kNow));
@@ -133,23 +149,23 @@ TEST_F(IntegrityPinTableTest, AFullBucketAnswersPinnedUntilItHasRoom) {
   const std::vector<GoogleString> names = NamesInOneBucket(*table, "a", 10);
   for (int i = 0; i < 8; ++i) {
     EXPECT_EQ(Answer::kNotPinned, table->Lookup("a", names[8], kNow));
-    EXPECT_EQ(PinResult::kAdded, table->Pin("a", names[i], kNow));
+    EXPECT_EQ(PinResult::kAdded, table->Pin("a", names[i], "a", kNow));
   }
-  EXPECT_EQ(PinResult::kNoRoom, table->Pin("a", names[8], kNow));
+  EXPECT_EQ(PinResult::kNoRoom, table->Pin("a", names[8], "a", kNow));
   EXPECT_EQ(Answer::kFullBucket, table->Lookup("a", names[8], kNow));
   EXPECT_EQ(Answer::kFullBucket, table->Lookup("a", names[9], kNow));
   EXPECT_EQ(Answer::kPinned, table->Lookup("a", names[0], kNow));
   EXPECT_EQ(1, table->GetUsage(kNow).full_buckets);
-  EXPECT_EQ(PinResult::kNoRoom, table->Pin("a", names[8], kNow + kDay));
+  EXPECT_EQ(PinResult::kNoRoom, table->Pin("a", names[8], "a", kNow + kDay));
   EXPECT_EQ(Answer::kFullBucket, table->Lookup("a", names[8], kNow + kDay));
 
   // The day after, all but the names that were seen again can go.
   const int64 later = kNow + 2 * kDay;
-  EXPECT_EQ(PinResult::kKnown, table->Pin("a", names[0], later));
+  EXPECT_EQ(PinResult::kKnown, table->Pin("a", names[0], "a", later));
   EXPECT_EQ(Answer::kNotPinned, table->Lookup("a", names[8], later));
   EXPECT_EQ(0, table->GetUsage(later).full_buckets);
-  EXPECT_EQ(PinResult::kAdded, table->Pin("a", names[8], later));
-  EXPECT_EQ(PinResult::kAdded, table->Pin("a", names[9], later));
+  EXPECT_EQ(PinResult::kAdded, table->Pin("a", names[8], "a", later));
+  EXPECT_EQ(PinResult::kAdded, table->Pin("a", names[9], "a", later));
   EXPECT_EQ(Answer::kPinned, table->Lookup("a", names[0], later));
   EXPECT_EQ(Answer::kPinned, table->Lookup("a", names[8], later));
   EXPECT_EQ(8, table->GetUsage(later).pins);
@@ -160,9 +176,9 @@ TEST_F(IntegrityPinTableTest, TheOldestEntryGoesFirst) {
   const std::vector<GoogleString> names = NamesInOneBucket(*table, "a", 9);
   for (int i = 0; i < 8; ++i) {
     // The fourth is the oldest.
-    table->Pin("a", names[i], kNow + (i == 3 ? 0 : 1 + i) * kDay);
+    table->Pin("a", names[i], "a", kNow + (i == 3 ? 0 : 1 + i) * kDay);
   }
-  EXPECT_EQ(PinResult::kAdded, table->Pin("a", names[8], kNow + 20 * kDay));
+  EXPECT_EQ(PinResult::kAdded, table->Pin("a", names[8], "a", kNow + 20 * kDay));
   for (int i = 0; i < 9; ++i) {
     EXPECT_EQ(i != 3, table->Lookup("a", names[i], kNow + 20 * kDay) ==
                           Answer::kPinned)
@@ -174,10 +190,10 @@ TEST_F(IntegrityPinTableTest, EntriesOfAClockThatWasAheadGoFirst) {
   auto table = IntegrityPinTable::CreateAnonymous(kNow);
   const std::vector<GoogleString> names = NamesInOneBucket(*table, "a", 9);
   for (int i = 0; i < 8; ++i) {
-    table->Pin("a", names[i], kNow + (i == 5 ? 1000 : -100) * kDay);
+    table->Pin("a", names[i], "a", kNow + (i == 5 ? 1000 : -100) * kDay);
   }
   EXPECT_EQ(0, table->GetUsage(kNow).full_buckets);
-  EXPECT_EQ(PinResult::kAdded, table->Pin("a", names[8], kNow));
+  EXPECT_EQ(PinResult::kAdded, table->Pin("a", names[8], "a", kNow));
   EXPECT_NE(Answer::kPinned, table->Lookup("a", names[5], kNow));
   EXPECT_EQ(Answer::kPinned, table->Lookup("a", names[4], kNow));
 }
@@ -221,21 +237,197 @@ TEST_F(IntegrityPinTableTest, LogsAreClaimedOnceADay) {
   EXPECT_FALSE(table->ClaimFullBucketLog(kNow + kDay));
   table->PinEverything("a", kNow);
   table->PinEverything("b", kNow);
-  EXPECT_TRUE(table->ClaimWildcardLog("a", kNow));
-  EXPECT_FALSE(table->ClaimWildcardLog("a", kNow));
-  EXPECT_TRUE(table->ClaimWildcardLog("b", kNow));
-  EXPECT_TRUE(table->ClaimWildcardLog("a", kNow + kDay));
+  EXPECT_EQ(LogClaim::kServer, table->ClaimWildcardLog("a", kNow));
+  EXPECT_EQ(LogClaim::kNone, table->ClaimWildcardLog("a", kNow));
+  EXPECT_EQ(LogClaim::kServer, table->ClaimWildcardLog("b", kNow));
+  EXPECT_EQ(LogClaim::kServer, table->ClaimWildcardLog("a", kNow + kDay));
+}
+
+constexpr int kLimit = IntegrityPinTable::kMaxPlacesPerDay;
+
+TEST_F(IntegrityPinTableTest, AServerPastItsBudgetLeavesTheOthersAlone) {
+  auto table = IntegrityPinTable::CreateAnonymous(kNow);
+  EXPECT_TRUE(Use(table.get(), "a", kLimit, kNow));
+  // A name of today is free.
+  EXPECT_TRUE(Use(table.get(), "a", kLimit, kNow));
+  EXPECT_FALSE(table->IsOverBudget("a", false, kNow));
+  const int pins = table->GetUsage(kNow).pins;
+  EXPECT_LE(kLimit - 10, pins);
+
+  for (int i = 0; i < 100000; ++i) {
+    ASSERT_NE(PinResult::kAdded,
+              table->Pin("a", StrCat("/more", IntegerToString(i)), "a", kNow));
+  }
+  EXPECT_EQ(pins, table->GetUsage(kNow).pins);
+  EXPECT_TRUE(table->IsOverBudget("a", false, kNow));
+  EXPECT_FALSE(table->IsOverBudget("a", true /* images */, kNow));
+  EXPECT_FALSE(table->IsOverBudget("b", false, kNow));
+  EXPECT_FALSE(table->WasForeignNameRefused(kNow));
+  EXPECT_EQ(Answer::kPinned, table->Lookup("a", "/1", kNow));
+  // The others keep their own budget, and find room for nearly all of it.
+  EXPECT_TRUE(Use(table.get(), "b", kLimit, kNow));
+  EXPECT_FALSE(table->IsOverBudget("b", false, kNow));
+  EXPECT_LE(pins + kLimit - 10, table->GetUsage(kNow).pins);
+  EXPECT_GE(5, table->GetUsage(kNow).full_buckets);
+  EXPECT_EQ(2, table->GetUsage(kNow).budgets);
+  EXPECT_EQ(1, table->GetUsage(kNow).over_budget);
+}
+
+// Else a server could keep the names of all days.
+TEST_F(IntegrityPinTableTest, ANameOfAnEarlierDayIsPaidForAgain) {
+  auto table = IntegrityPinTable::CreateAnonymous(kNow);
+  for (int day = 0; day < 20; ++day) {
+    const int64 now = kNow + day * kDay;
+    for (int older = 0; older <= day; ++older) {
+      Use(table.get(), "a", kLimit / 2, now,
+          StrCat("/", IntegerToString(older), "/"));
+    }
+    EXPECT_EQ(day > 1, table->IsOverBudget("a", false, now)) << day;
+    EXPECT_GE(5, table->GetUsage(now).full_buckets) << day;
+  }
+}
+
+TEST_F(IntegrityPinTableTest, OverBudgetLastsAsLongAsAPin) {
+  auto table = IntegrityPinTable::CreateAnonymous(kNow);
+  // The last moment of a day counts for that day.
+  const int64 late = kNow - 5000 + kDay - 1;
+  EXPECT_TRUE(Use(table.get(), "a", kLimit, kNow));
+  EXPECT_FALSE(Use(table.get(), "a", 1, late, "/more"));
+  EXPECT_TRUE(table->IsOverBudget("a", false, late + 1));
+  EXPECT_TRUE(table->IsOverBudget("a", false, late + kDay));
+  EXPECT_FALSE(table->IsOverBudget("a", false, late + kDay + 1));
+  // The budget is there again the day after.
+  EXPECT_TRUE(Use(table.get(), "a", kLimit, late + 1, "/more"));
+  // A process that is not past midnight yet does not shorten it.
+  EXPECT_FALSE(Use(table.get(), "a", 1, late + 1, "/other"));
+  EXPECT_FALSE(Use(table.get(), "a", 1, late, "/other"));
+  EXPECT_TRUE(table->IsOverBudget("a", false, late + 2 * kDay));
+  EXPECT_FALSE(table->IsOverBudget("a", false, late + 2 * kDay + 1));
+}
+
+TEST_F(IntegrityPinTableTest, OverBudgetEveryDayNeverEnds) {
+  auto table = Open();
+  EXPECT_FALSE(Use(table.get(), "a", kLimit + 1, kNow, "/0/"));
+  for (int hour = 1; hour < 5 * 24; ++hour) {
+    const int64 now = kNow + hour * Timer::kHourMs;
+    ASSERT_TRUE(table->IsOverBudget("a", false, now)) << hour;
+    if (hour % 24 == 20) {
+      EXPECT_FALSE(Use(table.get(), "a", kLimit + 1, now,
+                       StrCat("/", IntegerToString(hour), "/")));
+      table = Open(now);  // A restart.
+    }
+  }
+}
+
+TEST_F(IntegrityPinTableTest, OverBudgetIsKeptInTheFile) {
+  auto table = Open();
+  auto other = Open();
+  EXPECT_FALSE(Use(table.get(), "a", kLimit + 1, kNow));
+  EXPECT_TRUE(other->IsOverBudget("a", false, kNow));
+  EXPECT_EQ(PinResult::kOverBudget, other->Pin("a", "/more", "a", kNow));
+  EXPECT_FALSE(other->WasForeignNameRefused(kNow));
+  EXPECT_EQ(PinResult::kOverBudget, other->Pin("host x", "/m", "a", kNow));
+  EXPECT_TRUE(table->WasForeignNameRefused(kNow));
+  table->NoteRefusedImage("a", kNow);
+  table.reset();
+  other.reset();
+  table = Open(kNow + kDay);
+  EXPECT_TRUE(table->IsOverBudget("a", false, kNow + kDay));
+  EXPECT_TRUE(table->IsOverBudget("a", true /* images */, kNow + kDay));
+  EXPECT_TRUE(table->WasForeignNameRefused(kNow + kDay));
+  EXPECT_FALSE(table->IsOverBudget("a", true /* images */, kNow + 2 * kDay));
+  EXPECT_FALSE(table->WasForeignNameRefused(kNow + 2 * kDay));
+}
+
+TEST_F(IntegrityPinTableTest, ANameOfAnotherHostIsPaidForByThePagesServer) {
+  auto table = IntegrityPinTable::CreateAnonymous(kNow);
+  for (int i = 0; i < kLimit; ++i) {
+    ASSERT_NE(PinResult::kOverBudget,
+              table->Pin("host x", IntegerToString(i), "a", kNow));
+  }
+  EXPECT_FALSE(table->WasForeignNameRefused(kNow));
+  EXPECT_EQ(PinResult::kOverBudget, table->Pin("host x", "/m", "a", kNow));
+  EXPECT_TRUE(table->WasForeignNameRefused(kNow));
+  EXPECT_TRUE(table->IsOverBudget("a", false, kNow));
+  EXPECT_FALSE(table->IsOverBudget("host x", false, kNow));
+  EXPECT_EQ(PinResult::kAdded, table->Pin("host x", "/m", "b", kNow));
+}
+
+TEST_F(IntegrityPinTableTest, ServersWithoutABudgetOfTheirOwnShareOne) {
+  constexpr int kServers = IntegrityPinTable::kMaxServers;
+  auto table = IntegrityPinTable::CreateAnonymous(kNow);
+  for (int i = 0; i < kServers; ++i) {
+    ASSERT_TRUE(Use(table.get(), IntegerToString(i), 1, kNow));
+  }
+  EXPECT_EQ(kServers, table->GetUsage(kNow).budgets);
+  EXPECT_TRUE(Use(table.get(), "x", kLimit - 1, kNow));
+  EXPECT_TRUE(Use(table.get(), "y", 1, kNow));
+  EXPECT_EQ(PinResult::kOverSharedBudget, table->Pin("y", "/m", "y", kNow));
+  EXPECT_TRUE(table->IsOverBudget("y", false, kNow));
+  EXPECT_FALSE(table->IsOverBudget("x", false, kNow));
+  EXPECT_FALSE(table->IsOverBudget("1", false, kNow));
+  EXPECT_TRUE(Use(table.get(), "1", kLimit, kNow));
+  // The places are free again on the next day.
+  EXPECT_EQ(0, table->GetUsage(kNow + kDay).budgets);
+  EXPECT_TRUE(Use(table.get(), "y", kLimit, kNow + kDay));
+  EXPECT_EQ(1, table->GetUsage(kNow + kDay).budgets);
+}
+
+TEST_F(IntegrityPinTableTest, OverBudgetLogsAreClaimedOnceADay) {
+  auto table = IntegrityPinTable::CreateAnonymous(kNow);
+  EXPECT_EQ(LogClaim::kNone, table->ClaimOverBudgetLog("a", kNow));
+  EXPECT_FALSE(Use(table.get(), "a", kLimit + 1, kNow));
+  EXPECT_EQ(LogClaim::kServer, table->ClaimOverBudgetLog("a", kNow));
+  EXPECT_EQ(LogClaim::kNone, table->ClaimOverBudgetLog("a", kNow));
+  EXPECT_EQ(LogClaim::kNone, table->ClaimOverBudgetLog("b", kNow));
+  EXPECT_EQ(LogClaim::kServer, table->ClaimOverBudgetLog("a", kNow + kDay));
+  EXPECT_TRUE(table->ClaimForeignNameLog(kNow));
+  EXPECT_FALSE(table->ClaimForeignNameLog(kNow));
+  EXPECT_TRUE(table->ClaimForeignNameLog(kNow + kDay));
+
+  for (int i = 0; i < IntegrityPinTable::kMaxWildcards; ++i) {
+    table->PinEverything(IntegerToString(i), kNow);
+  }
+  EXPECT_EQ(LogClaim::kNone, table->ClaimWildcardLog("one more", kNow));
+  table->PinEverything("one more", kNow);
+  EXPECT_EQ(LogClaim::kAllServers, table->ClaimWildcardLog("one more", kNow));
+  EXPECT_EQ(LogClaim::kNone, table->ClaimWildcardLog("b", kNow));
+}
+
+TEST_F(IntegrityPinTableTest, AFileOfTheFirstVersionIsLeftAlone) {
+  const GoogleString old_path = StrCat(directory_, "/integrity-pins.v1");
+  const GoogleString contents =
+      StrCat(GoogleString("integrity-pins1", 16), GoogleString(528368, 'x'));
+  std::ofstream(old_path, std::ios::binary) << contents;
+  auto table = Open();
+  EXPECT_TRUE(table->is_persistent());
+  EXPECT_EQ(kNow, table->created_ms());
+  EXPECT_EQ(0, table->GetUsage(kNow).pins);
+  table->Pin("a", "/x.js", "a", kNow);
+  EXPECT_EQ(0, handler_.SeriousMessages());
+  std::ifstream old_file(old_path, std::ios::binary);
+  EXPECT_TRUE(contents ==
+              GoogleString(std::istreambuf_iterator<char>(old_file), {}));
+
+  // Also under the name of this version.
+  table.reset();
+  std::filesystem::copy_file(old_path, path_,
+                             std::filesystem::copy_options::overwrite_existing);
+  table = Open(kNow + 1);
+  EXPECT_TRUE(table->is_persistent());
+  EXPECT_EQ(kNow + 1, table->created_ms());
+  EXPECT_EQ(0, table->GetUsage(kNow).pins);
 }
 
 TEST_F(IntegrityPinTableTest, TheFileKeepsPinsAndItsAge) {
   {
     auto table = Open();
     EXPECT_TRUE(table->is_persistent());
-    EXPECT_EQ(PinResult::kAdded, table->Pin("a", "/x.js", kNow));
+    EXPECT_EQ(PinResult::kAdded, table->Pin("a", "/x.js", "a", kNow));
     // A second server on the same directory, while the first one runs.
     auto other = Open(kNow + 1);
     EXPECT_EQ(Answer::kPinned, other->Lookup("a", "/x.js", kNow));
-    EXPECT_EQ(PinResult::kAdded, other->Pin("a", "/y.js", kNow));
+    EXPECT_EQ(PinResult::kAdded, other->Pin("a", "/y.js", "a", kNow));
     EXPECT_EQ(Answer::kPinned, table->Lookup("a", "/y.js", kNow));
   }
   auto table = Open(kNow + 5 * kDay);
@@ -247,7 +439,7 @@ TEST_F(IntegrityPinTableTest, TheFileKeepsPinsAndItsAge) {
 
 TEST_F(IntegrityPinTableTest, ADamagedFileIsReplacedAndNotWrittenTo) {
   auto first = Open();
-  first->Pin("a", "/x.js", kNow);
+  first->Pin("a", "/x.js", "a", kNow);
 #ifndef _WIN32
   {
     // Another server has the file mapped while its header is damaged.
@@ -276,7 +468,7 @@ TEST_F(IntegrityPinTableTest, NoDirectoryMeansMemoryOnly) {
   auto table = Open();
   EXPECT_FALSE(table->is_persistent());
   EXPECT_EQ(1, handler_.SeriousMessages());
-  EXPECT_EQ(PinResult::kAdded, table->Pin("a", "/x.js", kNow));
+  EXPECT_EQ(PinResult::kAdded, table->Pin("a", "/x.js", "a", kNow));
   EXPECT_EQ(Answer::kPinned, table->Lookup("a", "/x.js", kNow));
 }
 
@@ -304,7 +496,7 @@ TEST_F(IntegrityPinTableTest, AFullDiskIsNoticedAtTheStart) {
     setrlimit(RLIMIT_FSIZE, &limit);
     auto table = Open();
     return !table->is_persistent() &&
-           table->Pin("a", "/x.js", kNow) == PinResult::kAdded;
+           table->Pin("a", "/x.js", "a", kNow) == PinResult::kAdded;
   }));
   EXPECT_EQ(0, FilesInDirectory());
 }
@@ -320,7 +512,7 @@ TEST_F(IntegrityPinTableTest, ProcessesThatStartAtOnceShareOneFile) {
     ASSERT_TRUE(InProcesses(16, [this](int i) {
       auto table = Open();
       return table->is_persistent() &&
-             table->Pin("a", IntegerToString(i), kNow) == PinResult::kAdded;
+             table->Pin("a", IntegerToString(i), "a", kNow) == PinResult::kAdded;
     }));
     auto table = Open();
     for (int i = 0; i < 16; ++i) {
@@ -337,7 +529,7 @@ TEST_F(IntegrityPinTableTest, ForkedProcessesSeeEachOthersPins) {
         persistent ? Open() : IntegrityPinTable::CreateAnonymous(kNow);
     ASSERT_EQ(persistent, table->is_persistent());
     ASSERT_TRUE(InProcesses(1, [&](int) {
-      return table->Pin("a", "/x.js", kNow) == PinResult::kAdded;
+      return table->Pin("a", "/x.js", "a", kNow) == PinResult::kAdded;
     }));
     EXPECT_TRUE(InProcesses(1, [&](int) {
       return table->Lookup("a", "/x.js", kNow) == Answer::kPinned;
@@ -354,13 +546,13 @@ TEST_F(IntegrityPinTableTest, NoPinIsLostWhenProcessesWriteAtOnce) {
     const std::vector<GoogleString> names = NamesInOneBucket(*table, "a", 16);
     if (round % 2 == 1) {
       for (int i = 8; i < 16; ++i) {
-        table->Pin("a", names[i], kNow - (3 + i) * kDay);
+        table->Pin("a", names[i], "a", kNow - (3 + i) * kDay);
       }
     }
     // Each name comes from two processes.
     ASSERT_TRUE(InProcesses(8, [&](int i) {
-      return table->Pin("a", names[i % 4], kNow) != PinResult::kNoRoom &&
-             table->Pin("a", names[4 + i % 4], kNow) != PinResult::kNoRoom;
+      return table->Pin("a", names[i % 4], "a", kNow) != PinResult::kNoRoom &&
+             table->Pin("a", names[4 + i % 4], "a", kNow) != PinResult::kNoRoom;
     }));
     for (int i = 0; i < 8; ++i) {
       ASSERT_EQ(Answer::kPinned, table->Lookup("a", names[i], kNow))
@@ -368,6 +560,47 @@ TEST_F(IntegrityPinTableTest, NoPinIsLostWhenProcessesWriteAtOnce) {
     }
     ASSERT_EQ(8, table->GetUsage(kNow).pins);
   }
+}
+
+// Exactly the budget is given out, also around midnight, and whoever is
+// refused leaves the mark before the call returns.
+TEST_F(IntegrityPinTableTest, ProcessesShareABudgetToTheLastPlace) {
+  auto table = IntegrityPinTable::CreateAnonymous(kNow);
+  const int64 midnight = kNow - 5000 + kDay;
+  for (int64 now : {kNow, midnight, midnight + kDay}) {
+    ASSERT_TRUE(InProcesses(8, [&](int process) {
+      for (int i = 0; i < kLimit / 8; ++i) {
+        const PinResult result = table->Pin(
+            "a",
+            StrCat("/", IntegerToString(process), "/", IntegerToString(i)),
+            "a", now);
+        if (result == PinResult::kOverBudget ||
+            result == PinResult::kOverSharedBudget) {
+          return false;
+        }
+      }
+      return true;
+    }));
+    // A full bucket is not charged.
+    int left = 0;
+    while (table->Pin("a", StrCat("/left", IntegerToString(left)), "a", now) !=
+           PinResult::kOverBudget) {
+      ++left;
+    }
+    EXPECT_GE(5, left);
+  }
+  ASSERT_TRUE(InProcesses(8, [&](int process) {
+    const GoogleString server = StrCat("server", IntegerToString(process % 4));
+    int i = 0;
+    while (table->Pin(server,
+                      StrCat("/", IntegerToString(process), "/",
+                             IntegerToString(i)),
+                      server, kNow + 9 * kDay) != PinResult::kOverBudget) {
+      ++i;
+    }
+    return table->IsOverBudget(server, false, kNow + 9 * kDay);
+  }));
+  EXPECT_EQ(4, table->GetUsage(kNow + 9 * kDay).over_budget);
 }
 
 #endif  // !_WIN32

@@ -140,6 +140,23 @@ class RequestHeaders : public Headers<HttpRequestHeaders> {
   RequestHeaders& operator=(const RequestHeaders&) = delete;
 };
 
+// Whether a request that carries `Origin` is one the browser made to the
+// page's own origin.  Browsers send `Origin` there too, for module scripts,
+// web fonts and `crossorigin` elements, and do no CORS check on the answer.
+//
+// BOTH HALVES ARE NEEDED.  Only the browser knows the URL it asked for: a CDN
+// that rewrites `Host`, or a TLS proxy in front, can make a cross-origin
+// request's `Origin` equal to the URL seen here.  `Sec-Fetch-Site`, which page
+// scripts cannot set, states the browser's own answer, and must be exactly
+// `same-origin`.  The comparison is the guard for an intermediary that adds
+// that field itself.
+//
+// `scheme` and `host_and_port` are the request URL's, as parsed.  The host is
+// compared without case and a default port is dropped on both sides.  `null`,
+// a list, or anything after the port is not equal to any parsed host.
+bool RequestIsSameOrigin(StringPiece scheme, StringPiece host_and_port,
+                         StringPiece origin, StringPiece sec_fetch_site);
+
 }  // namespace net_instaweb
 
 #endif  // PAGESPEED_KERNEL_HTTP_REQUEST_HEADERS_H_

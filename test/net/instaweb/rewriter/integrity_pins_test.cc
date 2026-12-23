@@ -19,6 +19,7 @@
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/kernel/base/string_writer.h"
 #include "pagespeed/kernel/base/timer.h"
 #include "pagespeed/kernel/cache/lru_cache.h"
 #include "pagespeed/kernel/http/content_type.h"
@@ -28,6 +29,7 @@
 #include "pagespeed/kernel/http/response_headers.h"
 #include "pagespeed/kernel/util/integrity_pin_table.h"
 #include "test/net/instaweb/rewriter/rewrite_test_base.h"
+#include "test/pagespeed/kernel/base/gmock.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/kernel/thread/worker_test_base.h"
 
@@ -64,15 +66,43 @@ class IntegrityPinsTest : public RewriteTestBase {
   }
 
   std::unique_ptr<IntegrityPins> NewPins(StringPiece server) {
-    return std::make_unique<IntegrityPins>(server, table_.get(), &tables_,
-                                           timer(), statistics(), statistics(),
-                                           message_handler());
+    return std::make_unique<IntegrityPins>(
+        server, StrCat("name of ", server), table_.get(), &tables_, timer(),
+        statistics(), statistics(), message_handler());
   }
 
   IntegrityPins* pins() { return server_context()->integrity_pins(); }
 
   bool IsPinned(StringPiece url) {
-    return pins()->MustServeOriginal(GoogleUrl(url));
+    return MustServeOriginal(pins(), url);
+  }
+
+  static bool MustServeOriginal(IntegrityPins* pins, StringPiece url,
+                                StringPiece origin = "",
+                                bool vary_on_origin = false,
+                                StringPiece sec_fetch_site = "same-origin") {
+    bool vary = !vary_on_origin;
+    const bool original =
+        pins->MustServeOriginal(GoogleUrl(url), origin,
+                                sec_fetch_site, &vary);
+    EXPECT_EQ(vary_on_origin, vary) << url;
+    return original;
+  }
+
+  // A page that names `count` files, which pins them for `pins`.
+  static void Name(int count, StringPiece prefix, IntegrityPins* pins) {
+    for (int i = 0; i < count; ++i) {
+      pins->Pin(GoogleUrl(StrCat("http://test.com/", prefix,
+                                 IntegerToString(i), ".css")),
+                false);
+    }
+  }
+
+  GoogleString Log() {
+    GoogleString log;
+    StringWriter writer(&log);
+    message_handler()->Dump(&writer);
+    return log;
   }
 
   // Whether a page with `html` in its head pins `url`.
@@ -86,7 +116,8 @@ class IntegrityPinsTest : public RewriteTestBase {
   int64 Stat(const char* name) { return statistics()->GetVariable(name)->Get(); }
 
   GoogleString FetchInPlace(StringPiece url, bool proxy_mode = false,
-                            const char* if_none_match = nullptr) {
+                            const char* if_none_match = nullptr,
+                            const char* origin = nullptr) {
     GoogleUrl gurl(url);
     GoogleString content;
     WaitAsyncFetch fetch(CreateRequestContext(), &content,
@@ -95,6 +126,11 @@ class IntegrityPinsTest : public RewriteTestBase {
     response_headers_.Clear();
     if (if_none_match != nullptr) {
       fetch.request_headers()->Add(HttpAttributes::kIfNoneMatch, if_none_match);
+    }
+    if (origin != nullptr) {
+      fetch.request_headers()->Add(HttpAttributes::kOrigin, origin);
+      fetch.request_headers()->Add(HttpAttributes::kSecFetchSite,
+                                   "same-origin");
     }
     rewrite_driver()->SetRequestHeaders(*fetch.request_headers());
     rewrite_driver()->FetchInPlaceResource(gurl, proxy_mode, &fetch);
@@ -246,14 +282,14 @@ TEST_F(IntegrityPinsTest, ServersOfOneTable) {
   ParseUrl(kPage,
            "<link integrity=x href=a.css>"
            "<link integrity=x href='http://cdn.test/c.css'>");
-  EXPECT_TRUE(pins()->MustServeOriginal(GoogleUrl(kCss)));
-  EXPECT_FALSE(other->MustServeOriginal(GoogleUrl(kCss)));
+  EXPECT_TRUE(MustServeOriginal(pins(), kCss));
+  EXPECT_FALSE(MustServeOriginal(other.get(), kCss));
   // Which server answers for another host is not known.
-  EXPECT_TRUE(other->MustServeOriginal(GoogleUrl("http://cdn.test/c.css")));
-  EXPECT_TRUE(other->MustServeOriginal(GoogleUrl("https://cdn.test/c.css")));
-  EXPECT_FALSE(other->MustServeOriginal(GoogleUrl("http://test.com/c.css")));
+  EXPECT_TRUE(MustServeOriginal(other.get(), "http://cdn.test/c.css"));
+  EXPECT_TRUE(MustServeOriginal(other.get(), "https://cdn.test/c.css"));
+  EXPECT_FALSE(MustServeOriginal(other.get(), "http://test.com/c.css"));
   // The same server by another name.
-  EXPECT_TRUE(pins()->MustServeOriginal(GoogleUrl("http://alias/dir/a.css")));
+  EXPECT_TRUE(MustServeOriginal(pins(), "http://alias/dir/a.css"));
 }
 
 TEST_F(IntegrityPinsTest, TooManyNamesOnOnePage) {
@@ -270,8 +306,8 @@ TEST_F(IntegrityPinsTest, TooManyNamesOnOnePage) {
 
   EXPECT_TRUE(Pins(StrCat(html, "<link integrity=x href=1000.css>"),
                    "http://test.com/other.css"));
-  EXPECT_FALSE(NewPins("other:80")->MustServeOriginal(
-      GoogleUrl("http://test.com/other.css")));
+  EXPECT_FALSE(MustServeOriginal(NewPins("other:80").get(),
+                                 "http://test.com/other.css"));
 }
 
 TEST_F(IntegrityPinsTest, Statistics) {
@@ -301,6 +337,117 @@ TEST_F(IntegrityPinsTest, Statistics) {
   AdvanceTimeMs(31 * Timer::kDayMs);
   EXPECT_FALSE(IsPinned("http://test.com/c.css"));
   EXPECT_EQ(0, wildcards->Get());
+}
+
+constexpr int kLimit = IntegrityPinTable::kMaxPlacesPerDay;
+
+TEST_F(IntegrityPinsTest, AServerPastItsBudget) {
+  tables_.Add(table_.get());
+  std::unique_ptr<IntegrityPins> other = NewPins("other:80");
+  Name(kLimit, "", pins());
+  EXPECT_FALSE(IsPinned(kCss));
+  EXPECT_EQ(0, Stat(IntegrityPins::kPinsOverBudget));
+  Name(100, "more", pins());
+  EXPECT_LE(90, Stat(IntegrityPins::kPinsOverBudget));
+  // Every file, but no image: no refused name was one.
+  EXPECT_TRUE(IsPinned(kCss));
+  EXPECT_TRUE(IsPinned("http://test.com/file"));
+  EXPECT_FALSE(IsPinned("http://test.com/a.png"));
+  EXPECT_FALSE(MustServeOriginal(other.get(), kCss));
+  EXPECT_EQ(2, Stat(IntegrityPins::kServedOverBudget));
+  AdvanceTimeMs(2 * Timer::kMinuteMs);
+  EXPECT_TRUE(IsPinned(kCss));
+  EXPECT_EQ(
+      1,
+      statistics()->GetUpDownCounter(IntegrityPins::kOverBudget)->Get());
+  EXPECT_EQ(1,
+            statistics()->GetUpDownCounter(IntegrityPins::kBudgets)->Get());
+  // The operator reads which server it is, once a day.
+  EXPECT_THAT(Log(), ::testing::HasSubstr("name of server:80: CSS and"));
+  EXPECT_EQ(1, message_handler()->MessagesOfType(kWarning));
+  // A refused name does not count for the limit of one page.
+  GoogleString html;
+  for (int i = 0; i <= IntegrityPageScanner::kMaxNewPinsPerPage; ++i) {
+    StrAppend(&html, "<link integrity=x href=p", IntegerToString(i), ".css>");
+  }
+  ParseUrl(kPage, html);
+  EXPECT_FALSE(table_->IsEverythingPinned("server server:80",
+                                          timer()->NowMs()));
+
+  pins()->Pin(GoogleUrl("http://test.com/preload.png"), false);
+  EXPECT_TRUE(IsPinned("http://test.com/a.png"));
+  EXPECT_FALSE(MustServeOriginal(other.get(), "http://test.com/a.png"));
+  EXPECT_EQ(1, message_handler()->MessagesOfType(kWarning));
+  AdvanceTimeMs(2 * Timer::kDayMs);
+  EXPECT_FALSE(IsPinned(kCss));
+  EXPECT_FALSE(IsPinned("http://test.com/a.png"));
+}
+
+TEST_F(IntegrityPinsTest, ARefusedNameUnderAnotherHost) {
+  std::unique_ptr<IntegrityPins> cdn = NewPins("cdn:80");
+  Name(kLimit, "", pins());
+  Name(20, "more", pins());
+  const char kFile[] = "http://cdn.test/c.css";
+  EXPECT_FALSE(MustServeOriginal(cdn.get(), kFile, "http://test.com"));
+  EXPECT_EQ(1, message_handler()->MessagesOfType(kWarning));
+
+  ParseUrl(kPage, StrCat("<link integrity=x href='", kFile, "'>"));
+  EXPECT_FALSE(MustServeOriginal(cdn.get(), kFile, "", true));
+  EXPECT_FALSE(
+      MustServeOriginal(cdn.get(), kFile, "http://cdn.test", true));
+  EXPECT_EQ(0, Stat(IntegrityPins::kServedOtherOrigin));
+  for (const char* origin :
+       {"http://test.com", "null", "https://cdn.test", "http://cdn.test:81",
+        "http://cdn.test, http://cdn.test", "http://cdn.test.evil"}) {
+    EXPECT_TRUE(MustServeOriginal(cdn.get(), kFile, origin, true)) << origin;
+  }
+  // The browser knows better which URL it asked for.
+  EXPECT_TRUE(MustServeOriginal(cdn.get(), kFile, "http://cdn.test", true,
+                                "cross-site"));
+  EXPECT_TRUE(MustServeOriginal(cdn.get(), "http://cdn.test/a.png",
+                                "http://test.com", true));
+  EXPECT_EQ(8, Stat(IntegrityPins::kServedOtherOrigin));
+  EXPECT_THAT(Log(), ::testing::HasSubstr("name of server:80: a page of"));
+  EXPECT_EQ(2, message_handler()->MessagesOfType(kWarning));
+  AdvanceTimeMs(2 * Timer::kDayMs);
+  EXPECT_FALSE(MustServeOriginal(cdn.get(), kFile, "http://test.com"));
+}
+
+TEST_F(IntegrityPinsTest, AFileForAnotherOriginIsServedAsTheOriginal) {
+  // It leaves a request with Origin alone in any case.
+  options()->set_in_place_cors_guard(false);
+  AddFilter(RewriteOptions::kRewriteCss);
+  SetResponseWithDefaultHeaders(kCss, kContentTypeCss, kCssBody, 1000);
+  FetchInPlace(kCss, true);
+  EXPECT_EQ(kMinifiedCss, FetchInPlace(kCss, true, nullptr, "null"));
+  const auto varies = [this] {
+    return response_headers_.HasValue(HttpAttributes::kVary,
+                                      HttpAttributes::kOrigin);
+  };
+  EXPECT_FALSE(varies());
+  const GoogleString etag(response_headers_.Lookup1(HttpAttributes::kEtag));
+
+  // By a page of another server.
+  std::unique_ptr<IntegrityPins> other = NewPins("other:80");
+  Name(kLimit, "", other.get());
+  for (int i = 0; i < 20; ++i) {
+    other->Pin(GoogleUrl(StrCat("http://x.test/", IntegerToString(i))), true);
+  }
+  for (bool proxy_mode : {true, false}) {
+    EXPECT_EQ(kMinifiedCss, FetchInPlace(kCss, proxy_mode));
+    EXPECT_TRUE(varies());
+    EXPECT_EQ("", FetchInPlace(kCss, proxy_mode, etag.c_str()));
+    EXPECT_EQ(HttpStatus::kNotModified, response_headers_.status_code());
+    EXPECT_TRUE(varies());
+    EXPECT_EQ(kCssBody, FetchInPlace(kCss, proxy_mode, nullptr, "null"));
+    EXPECT_TRUE(varies());
+    // What is stored does not have it, and is optimized for all others.
+    EXPECT_EQ(kMinifiedCss,
+              FetchInPlace(kCss, proxy_mode, nullptr, "http://test.com"));
+  }
+  AdvanceTimeMs(2 * Timer::kDayMs);
+  FetchInPlace(kCss, true);
+  EXPECT_FALSE(varies());
 }
 
 // The file was optimized before a page named it with a hash.

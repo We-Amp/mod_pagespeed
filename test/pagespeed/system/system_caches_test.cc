@@ -169,6 +169,13 @@ class SystemServerContextNoProxyHtml : public SystemServerContext {
       const SystemServerContextNoProxyHtml&) = delete;
 };
 
+// `Server` is a ServerContext or its IntegrityPins.
+template <class Server>
+bool MustServeOriginal(Server* server, const GoogleUrl& url) {
+  bool vary_on_origin;
+  return server->MustServeOriginal(url, "", "", &vary_on_origin);
+}
+
 class SystemCachesTest : public CustomRewriteTestBase<SystemRewriteOptions> {
  protected:
   static constexpr int kThreadLimit = 3;
@@ -571,20 +578,27 @@ TEST_F(SystemCachesTest, IntegrityPinsAreSharedAndKept) {
         SetupServerContext(clone.release(), "fake_hostname", 81));
     ASSERT_TRUE(server->integrity_pins() != nullptr);
     created_ms = server->integrity_pins()->created_ms();
-    EXPECT_FALSE(server->MustServeOriginal(url));
+    EXPECT_FALSE(MustServeOriginal(server.get(), url));
     EXPECT_TRUE(server->integrity_pins()->Pin(url, false));
-    EXPECT_TRUE(server->MustServeOriginal(url));
-    EXPECT_FALSE(other_port->MustServeOriginal(url));
+    EXPECT_TRUE(MustServeOriginal(server.get(), url));
+    EXPECT_FALSE(MustServeOriginal(other_port.get(), url));
+    server->integrity_pins()->PinEverything();
+    EXPECT_TRUE(MustServeOriginal(
+        server.get(), GoogleUrl("http://example.com/b.css")));
+    GoogleString log;
+    StringWriter writer(&log);
+    message_handler()->Dump(&writer);
+    EXPECT_THAT(log, ::testing::HasSubstr("fake_hostname:80: CSS and"));
   }
   AdvanceTimeMs(1000);
   std::unique_ptr<IntegrityPinTable> table = IntegrityPinTable::Open(
       kCachePath, timer()->NowMs(), message_handler());
   EXPECT_TRUE(table->is_persistent());
   EXPECT_EQ(created_ms, table->created_ms());
-  IntegrityPins other_process("fake_hostname:80", table.get(), nullptr,
-                              timer(), statistics(), statistics(),
+  IntegrityPins other_process("fake_hostname:80", "example.com", table.get(),
+                              nullptr, timer(), statistics(), statistics(),
                               message_handler());
-  EXPECT_TRUE(other_process.MustServeOriginal(url));
+  EXPECT_TRUE(MustServeOriginal(&other_process, url));
 }
 
 // nginx numbers its server blocks anew when it reads its configuration again,
@@ -606,23 +620,23 @@ TEST_F(SystemCachesTest, IntegrityPinsBelongToTheSiteAcrossReloads) {
   std::unique_ptr<ServerContext> before = server("example.com");
   std::unique_ptr<ServerContext> wildcard = server("*.example.com");
   EXPECT_TRUE(before->integrity_pins()->Pin(url, false));
-  EXPECT_FALSE(wildcard->MustServeOriginal(url));
+  EXPECT_FALSE(MustServeOriginal(wildcard.get(), url));
 
   // More reloads than the table has places for servers with everything pinned.
   for (int i = 0; i < 130; ++i) {
     std::unique_ptr<ServerContext> after = server("example.com");
     std::unique_ptr<ServerContext> wildcard_after = server("*.example.com");
-    ASSERT_TRUE(after->MustServeOriginal(url)) << i;
+    ASSERT_TRUE(MustServeOriginal(after.get(), url)) << i;
     EXPECT_FALSE(after->integrity_pins()->Pin(url, false)) << i;
-    ASSERT_FALSE(after->MustServeOriginal(other_url)) << i;
+    ASSERT_FALSE(MustServeOriginal(after.get(), other_url)) << i;
     wildcard_after->integrity_pins()->PinEverything();
-    EXPECT_TRUE(wildcard->MustServeOriginal(other_url)) << i;
+    EXPECT_TRUE(MustServeOriginal(wildcard.get(), other_url)) << i;
   }
   // From a new worker to an old one.
   std::unique_ptr<ServerContext> after = server("example.com");
   EXPECT_TRUE(after->integrity_pins()->Pin(other_url, false));
-  EXPECT_TRUE(before->MustServeOriginal(other_url));
-  EXPECT_FALSE(server("example.org")->MustServeOriginal(url));
+  EXPECT_TRUE(MustServeOriginal(before.get(), other_url));
+  EXPECT_FALSE(MustServeOriginal(server("example.org").get(), url));
 }
 
 TEST_F(SystemCachesTest, BasicFileOnlyCache) {

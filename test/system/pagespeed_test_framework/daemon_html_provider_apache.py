@@ -1123,7 +1123,7 @@ class ApacheProvider(conf.Provider):
         # table of integrity hashes, or earlier, is not used: a row whose
         # reload makes that table starts in the next second.
         makes_table = not os.path.exists(
-            os.path.join(self.state_dir, "filecache", "integrity-pins.v1"))
+            os.path.join(self.state_dir, "filecache", "integrity-pins.v2"))
         self._write_and_reload(live["mode"])
         if makes_table:
             time.sleep(int(time.time()) + 1.05 - time.time())
@@ -1430,7 +1430,8 @@ class ApacheProvider(conf.Provider):
         finally:
             conn.close()
         from pagespeed_test_framework.stats import parse_statistics
-        return {k: v for k, v in parse_statistics(text).items() if k.startswith("daemon_")}
+        return {k: v for k, v in parse_statistics(text).items() 
+                if k.startswith(("daemon_", "integrity_"))}
 
     def latency_histograms(self) -> Dict[str, int]:
         # The row's virtual host's admin histograms page: the JSON the

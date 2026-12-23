@@ -212,8 +212,13 @@ class ServerContext {
   IntegrityPins* integrity_pins() const { return integrity_pins_.get(); }
   void set_integrity_pins(std::unique_ptr<IntegrityPins> pins);
   // Whether the request for `url`, as the client sent it, must be answered
-  // with the origin's own bytes. Counted: ask once per request.
-  bool MustServeOriginal(const GoogleUrl& url) const;
+  // with the origin's own bytes. `origin` and `sec_fetch_site` are its
+  // headers of these names, or empty.
+  // Sets `*vary_on_origin` when another Origin can give another answer: the
+  // response must say so then. Counted: ask once per request.
+  bool MustServeOriginal(const GoogleUrl& url, StringPiece origin,
+                         StringPiece sec_fetch_site,
+                         bool* vary_on_origin) const;
   RewriteOptionsManager* rewrite_options_manager() const {
     return rewrite_options_manager_.get();
   }
