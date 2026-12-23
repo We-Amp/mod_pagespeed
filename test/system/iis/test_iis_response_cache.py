@@ -30,6 +30,7 @@ import pytest
 from pagespeed_test_framework import PageSpeedClient, Response, assert_http_status
 
 EXAMPLE = "/mod_pagespeed_example"
+POOL_CONFIG = Path(r"C:\inetpub\temp\apppools\PageSpeedTestPool\PageSpeedTestPool.config")
 APPCMD = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/inetsrv/appcmd.exe"
 
 # IIS offers a file to HTTP.sys once it is requested twice within ten seconds.
@@ -37,6 +38,8 @@ BUSY_SECONDS = 3
 BUSY_THREADS = 16
 QUEUE_SECONDS = 60
 SITE_SECONDS = 60
+LEFT_OUT_SECONDS = 10
+CONFIGURATION_CHANGES = 2
 
 pytestmark = pytest.mark.skipif(
     os.name != "nt" or not os.environ.get("PAGESPEED_HTTPS_HOST"),
@@ -256,28 +259,73 @@ def _iis_not_ready(response: Response) -> bool:
     )
 
 
+def _left_out_by_iis(response: Response, port: int) -> bool:
+    """Whether the worker process does not know the site, because IIS left it
+    out of the configuration file it writes for the application pool."""
+    signature = r"IIS Web Core\b.*Error Code 0x80070002\b.*Physical Path Logon Method"
+    if not _iis_not_ready(response) or not re.search(signature, _page(response), re.DOTALL):
+        return False
+    try:
+        written = POOL_CONFIG.read_text(encoding="utf-8", errors="replace")
+    except OSError:  # IIS is writing it.
+        return False
+    return "</configuration>" in written and f'"*:{port}:"' not in written
+
+
+def _change_configuration() -> None:
+    """Adds and removes a directory nothing uses: after any change IIS writes
+    the configuration files of the pools again."""
+    site = "PageSpeedTestSite"
+    path = f"/unused-{uuid.uuid4().hex[:8]}"
+    for command in (
+        ["add", "vdir", f"/app.name:{site}/", f"/path:{path}", r"/physicalPath:C:\inetpub"],
+        ["delete", "vdir", f"{site}{path}"],
+    ):
+        subprocess.run([APPCMD, *command], check=True, capture_output=True)
+
+
 def _wait_until_iis_serves(url_client: PageSpeedClient, path: str) -> None:
     """IIS can answer 500 until its worker process knows the new site, also
     without the module. Only for the start of a site, and only for IIS's own
-    errors: any other answer, and a 500 after this, is a failure."""
-    begin = time.monotonic()
+    errors: any other answer, and a 500 after this, is a failure.
+
+    Now and then IIS leaves the new site out of the configuration of the pool,
+    also without the module. Then the 500s last until the next configuration
+    change, so this makes one that has no effect."""
+    begin = failing_since = time.monotonic()
+    changes = 0
     in_a_row = 0
     skipped = []
     while in_a_row < 3:
         response = url_client.get(path)
         if response.status == 200:
             in_a_row += 1
+            failing_since = time.monotonic()
         else:
             in_a_row = 0
             if not _iis_not_ready(response) or time.monotonic() - begin > SITE_SECONDS:
                 _assert_ok(url_client, path, response)
             skipped.append((time.monotonic() - begin, _page(response)))
+            if (
+                changes < CONFIGURATION_CHANGES
+                and time.monotonic() - failing_since > LEFT_OUT_SECONDS
+                and _left_out_by_iis(response, url_client.port)
+            ):
+                _change_configuration()
+                changes += 1
+                failing_since = time.monotonic()
         time.sleep(0.2)
     if skipped:
         seconds, page = skipped[-1]
         # A warning, because pytest shows it for a test that passes as well.
         warnings.warn(
-            f"IIS answered 500 to {len(skipped)} requests, the last after {seconds:.1f} s: "
+            (
+                f"IIS LEFT THE NEW SITE OUT of {POOL_CONFIG}; "
+                f"{changes} other configuration change(s) needed. "
+                if changes
+                else ""
+            )
+            + f"IIS answered 500 to {len(skipped)} requests, the last after {seconds:.1f} s: "
             + page[page.index("Detailed Error Information") :][:400],
             stacklevel=2,
         )
