@@ -228,7 +228,16 @@ STEP_KEYS = frozenset(["request", "pre", "process", "background", "expect", "win
                        # The ports the step runs on (absent: every port the
                        # row runs on); a step for another port is left out
                        # of the row there, as if it were not written.
-                       "ports"])
+                       "ports",
+                       # true: the request is sent once more, and only the
+                       # second answer is judged, when the first one missed
+                       # for no other reason than an entry held by another
+                       # process (BUSY_COUNTER; RowRunner._held_entry_only).
+                       "again_if_busy"])
+FALLTHROUGH_PREFIX = "daemon_markdown_fallthrough_"
+BUSY_COUNTER = FALLTHROUGH_PREFIX + "busy"
+# What a step that may ask again can expect: nothing that counts requests.
+AGAIN_EXPECT_KEYS = frozenset(["status", "headers_exact", "headers_only", "headers_absent"])
 # A window step (see RowRunner._run_window): after its purge, the same
 # request is sent to one named process every `every_s` seconds for
 # `observe_s` seconds. A response matching `stale` is the pre-purge entry; it
@@ -1269,6 +1278,13 @@ def validate_row(row: dict, bodies: Dict[str, str]) -> List[str]:
                     )
         if not expect:
             errors.append(f"{rid}: {where} expects nothing")
+        if "again_if_busy" in step:
+            if step["again_if_busy"] is not True:
+                errors.append(f"{rid}: {where} again_if_busy is true or absent")
+            if not set(expect) <= AGAIN_EXPECT_KEYS or set(step) & {
+                    "window", "background", "abort_after_ms"}:
+                errors.append(f"{rid}: {where} again_if_busy goes with one plain request "
+                              f"and expects only {', '.join(sorted(AGAIN_EXPECT_KEYS))}")
         if "window" in step:
             errors += _validate_window(rid, where, step)
         for name, spec in expect.get("headers_exact", {}).items():
@@ -1896,7 +1912,15 @@ class RowRunner:
             elif held:
                 response = self._send_with_purge_during_read(index, step, held[0][1])
             else:
+                again = step.get("again_if_busy")
+                busy_before = self.provider.counters() if again else {}
                 response = self._send(step)
+                if again and response.status != expect.get("status", response.status):
+                    self.provider.settle()
+                    if self._held_entry_only(busy_before, self.provider.counters()):
+                        print(f"{self.row['id']} step {index}: the stored entry was held "
+                              f"by another process ({BUSY_COUNTER}); asked once more")
+                        response = self._send(step)
             self.responses[index] = response
             # Before a filled queue is let go: its requests are hits of their
             # own.
@@ -1927,6 +1951,14 @@ class RowRunner:
                                                   class_before, after,
                                                   expect["latency_once"]):
                     self._fail(index, f)
+
+    @staticmethod
+    def _held_entry_only(before: Dict[str, int], after: Dict[str, int]) -> bool:
+        """Whether the one fall-through counted between the two readings is
+        that of an entry another process held."""
+        moved = {name: value - before.get(name, 0) for name, value in after.items()
+                 if name.startswith(FALLTHROUGH_PREFIX) and value != before.get(name, 0)}
+        return moved == {BUSY_COUNTER: 1}
 
     def _wait_reads_pending(self, index: int, want: int) -> bool:
         deadline = self.clock() + READ_PENDING_TIMEOUT_S

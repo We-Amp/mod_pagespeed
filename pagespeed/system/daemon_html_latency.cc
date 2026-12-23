@@ -79,6 +79,7 @@ constexpr DaemonHtmlLatencyOutcome kIneligible =
 constexpr ReasonRow kReasonRows[] = {
     // Miss: the stored entry is absent or unusable.
     {"absent", kMiss},
+    {"busy", kMiss},
     {"stale", kMiss},
     {"purged", kMiss},
     {"needs_validation", kMiss},

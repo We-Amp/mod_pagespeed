@@ -107,6 +107,10 @@ constexpr size_t kCookieEchoMinBytes = 8;
 constexpr char kCookieEchoReason[] = "cookie_echo";
 // A store refusal too, which the library also gives for a coding it sees.
 constexpr char kEncodingReason[] = "encoding";
+// The counter of a fall-through whose cause was a read that failed as busy
+// (ServeBusyReads), in place of the reason's own.  Only the counter: the
+// request's reason, and all that follows from it, is the library's.
+constexpr char kBusyReason[] = "busy";
 // The library's refusal for want of a usable lifetime, and the engine's two
 // parts of it (RewriteStats::kDaemonHtmlRefusedReasons): the origin sent no
 // caching line at all, or it sent one that gives no usable lifetime
@@ -2906,8 +2910,13 @@ void DaemonHtmlEngine::Hook(const char* point) {
 
 void DaemonHtmlEngine::CountFallThrough(const DaemonHtmlRequestFacts& facts,
                                         const GoogleString& reason,
-                                        const DaemonMarkdownBucketFacts& page) {
+                                        const DaemonMarkdownBucketFacts& page,
+                                        bool busy) {
   CountUnconditional(facts, reason, page);
+  if (busy) {
+    counters_->fallthrough.find(kBusyReason)->second->Add(1);
+    return;
+  }
   // The stored entry's own record, for either body.
   if (ValueIn(reason, kEntryRecordReasons)) {
     CountHtmlFallThrough(reason);
@@ -4316,6 +4325,29 @@ void DaemonHtmlEngine::Notify(const DaemonHtmlRequestFacts& facts,
 // ---------------------------------------------------------------------------
 // The serve
 
+// The reads of one lookup that failed because another process held the entry
+// for longer than the library waits (kPsErrBusy).  The entry may be there, so
+// it is not the same as a missing one, though it is answered the same way.
+struct ServeBusyReads {
+  bool original = false;
+  bool markdown = false;
+  bool block = false;
+  bool coded = false;
+
+  // Whether a busy read is why a lookup of the page ended with `reason`.
+  bool CausedForPage(const GoogleString& reason) const {
+    return (original && reason == "absent") ||
+           (block && reason == "sidecar_missing");
+  }
+  // The same for a lookup of the Markdown copy.  With no page stored, the
+  // copy's own read does not matter.
+  bool CausedForMarkdown(const GoogleString& reason, bool page_read) const {
+    return CausedForPage(reason) ||
+           (markdown && page_read && reason == "absent") ||
+           (coded && reason == "no_acceptable_encoding");
+  }
+};
+
 // What one serve carries from PrepareServe through Read to FinishServe.
 struct DaemonHtmlPendingServe::State {
   explicit State(const DaemonAbi* abi) : reads(abi) {}
@@ -4347,6 +4379,7 @@ struct DaemonHtmlPendingServe::State {
 
   // What Read found.
   ServeReads reads;
+  ServeBusyReads busy;
   bool sidecar_present = false;
   bool sidecar_unpaired = false;
   const uint8_t* stamp = nullptr;  // the original's body hash, in `reads`
@@ -4543,26 +4576,30 @@ void DaemonHtmlEngine::ReadForServe(DaemonHtmlPendingServe::State* s) {
   const char* scheme = s->facts.scheme.c_str();
   const GoogleString volume_url = VolumeUrl(s->url);
   auto read = [&](uint8_t id, void** out) {
-    if (abi->CacheReadAlternateSite(s->cache, volume_url.c_str(),
-                                    s->hostname.c_str(), scheme, site, id,
-                                    out) != kPsOk) {
-      *out = nullptr;
-    }
+    const int rc =
+        abi->CacheReadAlternateSite(s->cache, volume_url.c_str(),
+                                    s->hostname.c_str(), scheme, site, id, out);
+    if (rc != kPsOk) *out = nullptr;
+    return rc;
   };
   // The HTML lookup reads the page alone (and its header block): never the
   // Markdown copy or its marker.
-  read(kPsSentinelOriginal, &s->reads.original);
+  s->busy.original =
+      read(kPsSentinelOriginal, &s->reads.original) == kPsErrBusy;
   if (s->kind == DaemonHtmlPendingServe::State::kMarkdown) {
-    read(kPsSentinelAgentMarkdown, &s->reads.markdown);
+    s->busy.markdown =
+        read(kPsSentinelAgentMarkdown, &s->reads.markdown) == kPsErrBusy;
     read(kPsSentinelMarkdownWithheld, &s->reads.withheld);
   }
   s->stamp = s->reads.original == nullptr
                  ? nullptr
                  : abi->ReadOriginHtmlHash(s->reads.original);
-  if (s->reads.original != nullptr &&
+  if (s->reads.original == nullptr) return;
+  const int block_rc =
       abi->HeadersSidecarRead(s->cache, volume_url.c_str(), s->hostname.c_str(),
-                              scheme, site, &s->reads.block) == kPsOk &&
-      s->reads.block != nullptr) {
+                              scheme, site, &s->reads.block);
+  s->busy.block = block_rc == kPsErrBusy;
+  if (block_rc == kPsOk && s->reads.block != nullptr) {
     if (abi->HeaderBlockPairing(s->reads.block, s->stamp) != kPsSidecarPaired) {
       s->sidecar_unpaired = true;
     } else {
@@ -4850,11 +4887,14 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
   const bool sidecar_present = s->sidecar_present;
   const uint8_t* stamp = s->stamp;
   auto read = [&](uint8_t id, void** out) {
-    if (abi->CacheReadAlternateSite(s->cache, VolumeUrl(url).c_str(),
-                                    hostname.c_str(), facts.scheme.c_str(),
-                                    config_.site.c_str(), id, out) != kPsOk) {
-      *out = nullptr;
-    }
+    const int rc = abi->CacheReadAlternateSite(
+        s->cache, VolumeUrl(url).c_str(), hostname.c_str(),
+        facts.scheme.c_str(), config_.site.c_str(), id, out);
+    if (rc != kPsOk) *out = nullptr;
+    return rc;
+  };
+  auto busy = [&](const GoogleString& reason) {
+    return s->busy.CausedForMarkdown(reason, reads.original != nullptr);
   };
   // The codings the request accepts for the copy, most preferred first
   // (C API 1.16): the coded copies read are those it prefers to the plain
@@ -4936,9 +4976,11 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
                               : kPsMarkdownEncodingIdentity;
     coded_read = nullptr;
     if (requested != kPsMarkdownEncodingIdentity) {
-      read(requested == kPsMarkdownEncodingBr ? kPsSentinelMarkdownBr
-                                              : kPsSentinelMarkdownGzip,
-           &reads.coded[attempt]);
+      if (read(requested == kPsMarkdownEncodingBr ? kPsSentinelMarkdownBr
+                                                  : kPsSentinelMarkdownGzip,
+               &reads.coded[attempt]) == kPsErrBusy) {
+        s->busy.coded = true;
+      }
       coded_read = reads.coded[attempt];
     }
     stored = PsHtmlStoredFacts();
@@ -5061,7 +5103,7 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
       }
       result.reason = "other";
     }
-    CountFallThrough(facts, result.reason, page);
+    CountFallThrough(facts, result.reason, page, busy(result.reason));
     if (GraceAppliesTo(cached_html) && result.reason == "stale") {
       CountGraceVeto(facts, policy, stored, match, request.grace_s);
     }
@@ -5120,7 +5162,8 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
       // The Markdown reason is counted above; only a reason of the page's
       // own is counted again.
       if (!ValueIn(result.reason, kEntryRecordReasons)) {
-        CountHtmlFallThrough(result.reason);
+        CountHtmlFallThrough(
+            s->busy.CausedForPage(result.reason) ? kBusyReason : result.reason);
       }
     } else {
       result.reason = "other";
@@ -5180,7 +5223,7 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
     // The plain copy stands behind every coded answer (a port may send it
     // instead): without it nothing is sent.
     result.reason = "absent";
-    CountFallThrough(facts, result.reason, page);
+    CountFallThrough(facts, result.reason, page, busy(result.reason));
     return result;
   }
   void* const body_read = coded_body ? coded_read : reads.markdown;
@@ -5189,7 +5232,7 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
       markdown_len == 0) {
     // Never an empty answer for a copy that cannot be read.
     result.reason = "absent";
-    CountFallThrough(facts, result.reason, page);
+    CountFallThrough(facts, result.reason, page, busy(result.reason));
     return result;
   }
 
@@ -5420,7 +5463,8 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishHtmlServe(
     return result;
   }
   result.reason = name == nullptr ? "other" : name;
-  CountHtmlFallThrough(result.reason);
+  CountHtmlFallThrough(s->busy.CausedForPage(result.reason) ? kBusyReason
+                                                            : result.reason);
   if (result.reason == "stale") {
     CountGraceVeto(s->facts, s->policy, stored, match, request.grace_s);
   }

@@ -1578,10 +1578,13 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
                       const GoogleString& url, const GoogleString& hostname);
   // A Markdown request's fall-through: counted under
   // daemon_markdown_fallthrough_<reason> and, for an unconditional request,
-  // in its bucket (CountUnconditional).  `page` says what was read.
+  // in its bucket (CountUnconditional).  `page` says what was read.  `busy`:
+  // a read that failed as busy is the cause, counted under
+  // daemon_markdown_fallthrough_busy instead.
   void CountFallThrough(
       const DaemonHtmlRequestFacts& facts, const GoogleString& reason,
-      const DaemonMarkdownBucketFacts& page = DaemonMarkdownBucketFacts());
+      const DaemonMarkdownBucketFacts& page = DaemonMarkdownBucketFacts(),
+      bool busy = false);
   // An unconditional Markdown request (a GET with neither If-None-Match nor
   // If-Modified-Since) counted in the bucket daemon_markdown_reasons.h gives
   // `reason`; one without a row in daemon_markdown_unconditional_unmapped,

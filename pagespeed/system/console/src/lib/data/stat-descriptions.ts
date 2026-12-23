@@ -307,6 +307,8 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Requests not looked up because a DaemonHtmlCachePolicy off rule covers the path (Markdown and HTML requests).",
   daemon_html_fallthrough_rule_noncanonical:
     "Requests not looked up because, with DaemonHtmlCachePolicy rules configured, the path is not in canonical form.",
+  daemon_html_fallthrough_busy:
+    "Requests that went to the origin because another process held the stored page, or its saved response headers, for longer than a read waits. The page may be stored; the next request normally finds it.",
   daemon_html_fallthrough_mode:
     "Expected to stay at zero: in serve-cached-html, the optimizer library did not read a lookup of the stored page (an HTML request, or a Markdown request falling back to it) as one although the module did.",
   daemon_html_fallthrough_auth_request:
@@ -443,6 +445,8 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Markdown requests that fell through to the origin page because the stored copy was purged.",
   daemon_markdown_fallthrough_absent:
     "Markdown requests that fell through because nothing is stored for the URL, or the page is stored but no Markdown copy has been made from it yet (or the copy could not be read).",
+  daemon_markdown_fallthrough_busy:
+    "Markdown requests that fell through because another process held the stored page or its Markdown copy for longer than a read waits. The copy may be stored; the next request normally gets it.",
   daemon_markdown_fallthrough_binding_stale:
     "Markdown requests that fell through because the Markdown copy was made from an earlier version of the page.",
   daemon_markdown_fallthrough_parent_stale:

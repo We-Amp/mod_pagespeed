@@ -100,8 +100,9 @@ const StringSet kVhostKnobs = {"header_add",
                                "rewriter_declines"};
 const StringSet kOriginKeys = {"status", "headers", "body_ref",
                                "echo_conditionals", "truncate_body"};
-const StringSet kLiveStepKeys = {"request",    "pre",    "process",
-                                 "background", "expect", "window"};
+const StringSet kLiveStepKeys = {"request",      "pre",    "process",
+                                 "background",   "expect", "window",
+                                 "again_if_busy"};
 const StringSet kLiveWindowKeys = {"stale_max_s", "margin_s", "observe_s",
                                    "every_s", "stale"};
 const StringSet kLiveRequestKeys = {"method", "path", "host", "headers"};

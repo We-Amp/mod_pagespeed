@@ -1183,6 +1183,61 @@ class TestHeadersOnly:
         assert failures == ["synthetic step 0: 2 Date lines; a transport line may appear once"], failures
 
 
+class TestAgainIfBusy:
+    """A second request only for an entry that another process held."""
+
+    class Misses(FakeProvider):
+        def __init__(self, *moves):
+            super().__init__()
+            self.moves = list(moves)
+            self.sent = 0
+
+        def request(self, *a, **k):
+            r = super().request(*a, **k)
+            self.sent += 1
+            if not self.moves:
+                return Response(304, [], b"")
+            for name, by in self.moves.pop(0).items():
+                name = f"daemon_markdown_fallthrough_{name}"
+                self.stats[name] = self.stats.get(name, 0) + by
+            return Response(200, r.headers, r.body)
+
+    def _run(self, *moves, **step):
+        provider = self.Misses(*moves)
+        failures = run(synthetic([{"request": GET_PAGE, "expect": {"status": 304},
+                                   **{"again_if_busy": True, **step}}]), provider)
+        return failures, provider.sent
+
+    def test_a_held_entry_is_asked_for_once_more(self):
+        assert self._run({"busy": 1}) == ([], 2)
+
+    def test_an_answer_as_expected_is_not_asked_for_again(self):
+        assert self._run() == ([], 1)
+
+    @pytest.mark.parametrize("moved", [
+        {"absent": 1}, {"binding_stale": 1}, {}, {"busy": 1, "absent": 1}, {"busy": 2}])
+    def test_any_other_miss_fails_at_once(self, moved):
+        failures, sent = self._run(moved)
+        assert failures == ["synthetic step 0: status 200, expected 304"]
+        assert sent == 1
+
+    def test_a_second_held_entry_fails(self):
+        failures, sent = self._run({"busy": 1}, {"busy": 1})
+        assert failures == ["synthetic step 0: status 200, expected 304"]
+        assert sent == 2
+
+    def test_a_step_without_the_key_fails_at_once(self):
+        provider = self.Misses({"busy": 1})
+        assert run(synthetic([{"request": GET_PAGE, "expect": {"status": 304}}]), provider)
+        assert provider.sent == 1
+
+    def test_the_key_is_refused_beside_an_expectation_that_counts(self):
+        for expect in ({"origin_requests_delta": 0}, {"counter_delta": {"x": 1}}):
+            row = synthetic([{"request": GET_PAGE, "again_if_busy": True,
+                              "expect": {"status": 304, **expect}}])
+            assert any("again_if_busy" in e for e in conf.validate_row(row, BODIES)), expect
+
+
 class TestAppliedKnobs:
     def test_a_knob_the_provider_did_not_apply_fails_the_row(self):
         failures = run(ROWS["live-markdown-first-request-html-then-markdown"],

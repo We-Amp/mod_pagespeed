@@ -59,7 +59,9 @@
     "{status, headers, body_ref,",
     "echo_conditionals, truncate_body (the body ends before its Content-Length)},",
     "and steps [{request {method, path, host, headers}, pre,",
-    "process, background, window, expect}]. live pre ops: purge_url {url, form PURGE |",
+    "process, background, window, again_if_busy (true: ask once more, and judge",
+    "only the second answer, when the one fall-through counted for the first is",
+    "daemon_markdown_fallthrough_busy), expect}]. live pre ops: purge_url {url, form PURGE |",
     "query}, purge_global {via admin | flush_file}, wait_markdown {timeout_s,",
     "expect_ready (default true; false = the copy must NOT become servable",
     "within the timeout)}, sleep_s,",
@@ -18405,6 +18407,7 @@
               "path": "/page",
               "headers": [["Accept", "text/markdown"], ["If-None-Match", "$markdown_etag"]]
             },
+            "again_if_busy": true,
             "expect": {
               "status": 304,
               "headers_exact": {

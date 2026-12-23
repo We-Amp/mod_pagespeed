@@ -176,6 +176,7 @@ export const REASON_WORDS: Readonly<Record<string, string>> = {
   other: "a reason this module has no counter for",
   personalisation_signal: "page was made for one visitor (a form or token)",
   policy_mismatch: "stored under other cookie settings",
+  busy: "stored copy held by another process",
   serve_queue_full: "no room to queue the read",
   sidecar_missing: "saved response headers missing",
   skew: "stored copy is newer than the request (a clock step)",

@@ -571,6 +571,8 @@ const char* const RewriteStats::kDaemonMarkdownFallthroughReasons[] = {
     "request_header",
     // C API 1.15: the request guard's path rule.
     "path",
+    // The page or the copy was held by another process; it may be there.
+    "busy",
     "other",
     nullptr,
 };
@@ -598,6 +600,9 @@ const char* const RewriteStats::kDaemonHtmlFallthroughReasons[] = {
     // canonical form.  Never read.
     "rule_off",
     "rule_noncanonical",
+    // serve-cached-html: the page was held by another process; it may be
+    // there.
+    "busy",
     // serve-cached-html: the optimizer library's other fall-throughs for a
     // stored page (ps_html_serve_reason_name, in its order), and "other"
     // for a reason this module has no counter for.
