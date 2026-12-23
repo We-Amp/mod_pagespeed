@@ -291,6 +291,17 @@ setup_test_content() {
         'echo "script ran: $QUERY_STRING"' | \
         sudo tee /var/www/mod_pagespeed_script_alias/hello.cgi > /dev/null
     sudo chmod 755 /var/www/mod_pagespeed_script_alias/hello.cgi
+    # system/test_csp_nonce.py: a page whose script sets a policy with a nonce
+    # of its own for each request.
+    printf '%s\n' '#!/bin/sh' \
+        'nonce=$(od -An -N16 -tx1 /dev/urandom | tr -d " \n")' \
+        'echo "Content-Type: text/html"' \
+        "echo \"Content-Security-Policy: script-src 'nonce-\$nonce'\"" 'echo' \
+        'echo "<!DOCTYPE html><html><head><title>t</title></head><body>"' \
+        "echo \"<script nonce='\$nonce'>window.own_script=1;</script>\"" \
+        'echo "</body></html>"' | \
+        sudo tee /var/www/mod_pagespeed_script_alias/csp_nonce.cgi > /dev/null
+    sudo chmod 755 /var/www/mod_pagespeed_script_alias/csp_nonce.cgi
 
     # Set permissions
     sudo chown -R www-data:www-data /var/www/html
@@ -317,6 +328,7 @@ setup_test_content() {
 # debug.conf.template are copied from install/debug.conf.template with
 # @@APACHE_DOC_ROOT@@ -> /var/www/html and @@APACHE_DOMAIN@@ -> localhost.
 configure_fixture_server_scope() {
+    sudo a2enmod unique_id > /dev/null 2>&1 || true
     log_info "Configuring server-scope lane fixtures..."
     sudo tee "$APACHE_CONF_DIR/conf-available/pagespeed-test-fixtures.conf" > /dev/null << 'EOF'
 # ---- debug_conf_dirs -------------------------------------------------------
@@ -334,6 +346,18 @@ configure_fixture_server_scope() {
     Header set Cache-control "max-age=600"
     Header append 'Content-Encoding' 'gzip'
     AddType text/javascript .custom_ext
+</Directory>
+
+# Which child process answers (automatic/test_integrity_pins.py): the middle
+# of a unique id is the child's own. mod_unique_id is enabled with a2enmod.
+<Directory "/var/www/html/mod_pagespeed_test/integrity_pins/" >
+    Header set Cache-control "max-age=3600"
+    Header always set X-Unique-Id "%{UNIQUE_ID}e"
+</Directory>
+
+# Files that are fresh for a year (automatic/test_extend_cache.py).
+<Directory "/var/www/html/mod_pagespeed_test/integrity/" >
+    Header set Cache-control "max-age=31536000"
 </Directory>
 
 # debug.conf.template: the following directories are used by
@@ -531,6 +555,11 @@ ModPagespeedDisableFilters lazyload_images
 # /mod_pagespeed_example here)
 <Location /mod_pagespeed_example>
     Header append 'X-Extra-Header' '1'
+</Location>
+
+# system/test_csp_nonce.py: mod_headers adds the policy after the module.
+<Location /mod_pagespeed_test/csp_nonce.html>
+    Header set Content-Security-Policy "script-src 'nonce-c2VydmVyIHNldHM='"
 </Location>
 
 # json_content_type.sh: the module treats JSON as heuristically non-cacheable
@@ -1107,6 +1136,88 @@ configure_fixture_vhosts() {
   DocumentRoot "/var/www/html"
   ModPagespeed unplugged
   Header add PageSpeedFilters remove_comments
+</VirtualHost>
+
+# system/test_operator_controls.py: who may purge what, per virtual host and
+# per directory (test/system/operator_controls/cases.json).
+<VirtualHost *:@@APACHE_SECONDARY_PORT@@>
+  ServerName operator-closed.example.com
+  Header always set X-Test-Vhost "operator-closed.example.com"
+  DocumentRoot "/var/www/html"
+  ModPagespeedFileCachePath "/var/cache/mod_pagespeed_operator_closed"
+  ModPagespeedEnableCachePurge on
+  ModPagespeedPurgeMethod PURGE
+  ModPagespeedBlockPurges method,whole
+  ModPagespeedEnableFilters collapse_whitespace
+  ModPagespeedIgnoreClientDirectives none
+  <Directory "/var/www/html/mod_pagespeed_test/operator_controls/directory">
+    ModPagespeedIgnoreClientDirectives no-transform
+  </Directory>
+  <Directory "/var/www/html/mod_pagespeed_example/images">
+    ModPagespeedBlockPurges none
+  </Directory>
+  <Directory "/var/www/html/mod_pagespeed_test/operator_controls/htaccess">
+    AllowOverride All
+  </Directory>
+</VirtualHost>
+
+<VirtualHost *:@@APACHE_SECONDARY_PORT@@>
+  ServerName operator-open.example.com
+  Header always set X-Test-Vhost "operator-open.example.com"
+  DocumentRoot "/var/www/html"
+  ModPagespeedFileCachePath "/var/cache/mod_pagespeed_operator_open"
+  ModPagespeedEnableCachePurge on
+  ModPagespeedPurgeMethod PURGE
+  ModPagespeedBlockPurges none
+  ModPagespeedEnableFilters collapse_whitespace
+  ModPagespeedIgnoreClientDirectives no-transform
+  <Directory "/var/www/html/mod_pagespeed_test/operator_controls/directory">
+    ModPagespeedIgnoreClientDirectives none
+  </Directory>
+  <Directory "/var/www/html/mod_pagespeed_example/images">
+    ModPagespeedBlockPurges method
+  </Directory>
+</VirtualHost>
+
+<VirtualHost *:@@APACHE_SECONDARY_PORT@@>
+  ServerName operator-shared-a.example.com
+  Header always set X-Test-Vhost "operator-shared-a.example.com"
+  DocumentRoot "/var/www/html"
+  ModPagespeedFileCachePath "/var/cache/mod_pagespeed_operator_shared"
+  ModPagespeedEnableCachePurge on
+  ModPagespeedPurgeMethod PURGE
+  ModPagespeedBlockPurges none
+</VirtualHost>
+
+<VirtualHost *:@@APACHE_SECONDARY_PORT@@>
+  ServerName operator-shared-b.example.com
+  ServerAlias *.operator-shared-b.example.com
+  Header always set X-Test-Vhost "operator-shared-b.example.com"
+  DocumentRoot "/var/www/html"
+  ModPagespeedFileCachePath "/var/cache/mod_pagespeed_operator_shared"
+  ModPagespeedEnableCachePurge on
+  ModPagespeedPurgeMethod PURGE
+  ModPagespeedBlockPurges console,whole
+</VirtualHost>
+
+<VirtualHost *:@@APACHE_SECONDARY_PORT@@>
+  ServerName operator-other-mode.example.com
+  Header always set X-Test-Vhost "operator-other-mode.example.com"
+  DocumentRoot "/var/www/html"
+  ModPagespeedFileCachePath "/var/cache/mod_pagespeed_operator_modes"
+  ModPagespeedEnableCachePurge on
+  ModPagespeedPurgeMethod PURGE
+  ModPagespeedBlockPurges none
+</VirtualHost>
+
+<VirtualHost *:@@APACHE_SECONDARY_PORT@@>
+  ServerName operator-other-mode-off.example.com
+  Header always set X-Test-Vhost "operator-other-mode-off.example.com"
+  DocumentRoot "/var/www/html"
+  ModPagespeedFileCachePath "/var/cache/mod_pagespeed_operator_modes"
+  ModPagespeedEnableCachePurge off
+  ModPagespeedPurgeMethod PURGE
+  ModPagespeedBlockPurges all
 </VirtualHost>
 
 <VirtualHost *:@@APACHE_SECONDARY_PORT@@>
@@ -1820,6 +1931,8 @@ EOF
     provide_fixture secondary_vhosts
     # pagespeed-off and pagespeed-standby.example.com above.
     provide_fixture mode_vhosts
+    # The operator-*.example.com hosts above.
+    provide_fixture operator_vhosts
     provide_fixture experiment_framework
 }
 
@@ -2712,6 +2825,21 @@ apply_daemon_directives() {
         echo '  <FilesMatch "\.css\.gz$">'
         echo '    Header set Cache-Control "max-age=3600"'
         echo '  </FilesMatch>'
+        echo '  <FilesMatch "^header-rule(-br\.css|\.css\.br)$">'
+        echo '    SetEnv no-gzip 1'
+        echo '    ForceType text/css'
+        echo '    Header set Cache-Control "max-age=3600"'
+        echo '    Header set Content-Encoding br'
+        echo '  </FilesMatch>'
+        echo '  <FilesMatch "^compressor-lane\.(css|js)$">'
+        echo '    SetOutputFilter BROTLI_COMPRESS;DEFLATE'
+        echo '    Header set Cache-Control "max-age=3600"'
+        echo '    Header always unset X-Test-Vhost'
+        echo '  </FilesMatch>'
+        echo '  <FilesMatch "^header-rule-zstd\.css$">'
+        echo '    SetEnv no-gzip 1'
+        echo '    Header set Content-Encoding zstd'
+        echo '  </FilesMatch>'
     } > "$block"
     sudo sed -i -e "/#@@DAEMON@@/{r $block" -e 'd}' "$conf"
     rm -f "$block"
@@ -2756,6 +2884,23 @@ write_daemon_content() {
     printf '.precompressed { color: #2468ac; padding: 1px 2px 3px; }\n' \
         | gzip -n \
         | sudo tee /var/www/html/daemon_lane/precompressed.css.gz > /dev/null
+    # Plain files that mod_brotli or mod_deflate compresses for the client.
+    local i
+    for i in 1 2 3 4 5 6 7 8; do
+        echo "/* comment $i */ .compressor-lane-$i { color: #13579b; }"
+    done | sudo tee /var/www/html/daemon_lane/compressor-lane.css > /dev/null
+    for i in 1 2 3 4 5 6 7 8; do
+        echo "/* comment $i */ window.compressorLane$i = 'compressor-lane';"
+    done | sudo tee /var/www/html/daemon_lane/compressor-lane.js > /dev/null
+    # Stored as brotli and zstd, with a Content-Encoding only a "Header set"
+    # rule states. The bytes are literal: the lane has neither compressor.
+    local name
+    for name in header-rule-br.css header-rule.css.br; do
+        echo 'H0sE6C0OzPOTB2mE7lyedbAGUXDZWTF9KTOz1zRjcHjSBicMNuA00kF0XwfhReW2GVJikqXtdjqRAe0L0tCf3wA=' \
+            | base64 -d | sudo tee "/var/www/html/daemon_lane/$name" > /dev/null
+    done
+    echo 'KLUv/QRo9QEAcgMNEpA9BgP1lMgSM6PEHn4Z6yuYAWB/ZWuebXm25ApS6RyzX40ldEq4unXWdv038RX3OfbiCAEAJ4H+FRRJFy3/' \
+        | base64 -d | sudo tee /var/www/html/daemon_lane/header-rule-zstd.css > /dev/null
     # The page the daemon cases fetch to show the daemon serves no HTML: the
     # comment is removed only by the module's own HTML rewriting.
     printf '<!doctype html>\n<html><head><title>lane</title></head>\n<body>\n<!-- lane-comment -->\n<p>daemon lane page</p>\n</body></html>\n' \
@@ -2903,11 +3048,12 @@ EOF
 }
 
 # Lane fixture "webbotauth": Web Bot Auth on Apache
-# (system/test_webbotauth_apache.py). webbotauth.example.com verifies
+# (system/test_webbotauth.py). webbotauth.example.com verifies
 # signatures against a local key file and sends the verdict back from
 # X_VERIFIED_BOT, and serves the counter endpoint in public mode;
-# webbotauth-bd.example.com adds WebBotAuthBotDetection instead;
-# webbotauth-off.example.com is the same without Web Bot Auth. All three
+# webbotauth-bd.example.com adds WebBotAuthBotDetection instead, and
+# webbotauth-accept.example.com WebBotAuthAcceptUnknownSigners;
+# webbotauth-off.example.com is the same without Web Bot Auth. All four
 # inject the instrumentation beacon. The key file holds the public halves of
 # the two fixed test keys the test signs with: test-key-1 (a verified bot)
 # and unreg-kid (in no verified-bot entry).
@@ -2916,13 +3062,17 @@ configure_webbotauth_vhosts() {
     sudo mkdir -p /var/www/html/webbotauth
     printf '<html><head><title>w</title></head><body>probe</body></html>\n' \
         | sudo tee /var/www/html/webbotauth/page.html > /dev/null
+    sudo cp /var/www/html/webbotauth/page.html /var/www/html/webbotauth/index.php
+    sudo mkdir -p /var/www/html/webbotauth/front
+    printf '<html><head><title>s</title></head><body>outer <!--#include virtual="/webbotauth/page.html" --></body></html>\n' \
+        | sudo tee /var/www/html/webbotauth/ssi.html > /dev/null
     local keys="$APACHE_CONF_DIR/pagespeed-test-webbotauth-keys.json"
     printf '%s\n' '{"keys":[{"kty":"OKP","crv":"Ed25519","kid":"test-key-1","x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"},{"kty":"OKP","crv":"Ed25519","kid":"unreg-kid","x":"A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg"}]}' \
         | sudo tee "$keys" > /dev/null
     sudo chmod 644 "$keys"
     local conf="$APACHE_CONF_DIR/sites-available/pagespeed-test-webbotauth.conf"
     local host wba
-    for host in webbotauth webbotauth-bd webbotauth-off; do
+    for host in webbotauth webbotauth-bd webbotauth-accept webbotauth-off; do
         wba="  ModPagespeedWebBotAuth on
   ModPagespeedWebBotAuthTelemetry on
   ModPagespeedWebBotAuthKeyDirectoryFile \"$keys\"
@@ -2932,6 +3082,8 @@ configure_webbotauth_vhosts() {
   ModPagespeedWebBotAuthPublicCounter public" ;;
             webbotauth-bd) wba="$wba
   ModPagespeedWebBotAuthBotDetection on" ;;
+            webbotauth-accept) wba="$wba
+  ModPagespeedWebBotAuthAcceptUnknownSigners on" ;;
             webbotauth-off) wba="" ;;
         esac
         cat << EOF
@@ -2944,10 +3096,30 @@ configure_webbotauth_vhosts() {
   ModPagespeedEnableFilters add_instrumentation
 $wba
   Header always set X-Verified-Bot "%{X_VERIFIED_BOT}e" env=X_VERIFIED_BOT
+  RewriteEngine on
+  RewriteRule ^/webbotauth/loc\.html\$ /webbotauth/page.html [PT]
   <Directory "/var/www/html/webbotauth">
+    Options +Includes
     RewriteEngine on
     RewriteRule ^redirect\.html\$ page.html [L]
+    RewriteRule ^break\.html\$ page.html [END]
+    RewriteRule ^gone\.html\$ missing.html [L]
+    ErrorDocument 403 /webbotauth/page.html
     ErrorDocument 404 /webbotauth/page.html
+    <Files "denied.html">
+      Require all denied
+    </Files>
+    <Files "index.php">
+      SetHandler default-handler
+      ForceType text/html
+    </Files>
+    <Files "ssi.html">
+      SetOutputFilter INCLUDES
+    </Files>
+  </Directory>
+  <Directory "/var/www/html/webbotauth/front">
+    RewriteEngine off
+    FallbackResource /webbotauth/index.php
   </Directory>
 </VirtualHost>
 
@@ -3143,14 +3315,19 @@ EOF
     local site_root=/var/www/daemon_site site name site_port
     for site in a b; do
         sudo rm -rf "$site_root/$site"
-        sudo mkdir -p "$site_root/$site/loc"
-        for name in named.css port.css restart.css after.css plain.css loc/plain.css; do
+        sudo mkdir -p "$site_root/$site/loc" "$site_root/$site/nt" \
+            "$site_root/$site/nt_optimized"
+        for name in named.css port.css restart.css after.css plain.css loc/plain.css \
+            control.css origin.css nt/plain.css nt_optimized/plain.css pinned.css; do
             printf '.daemon-site-%s-only {\n  color: #ff0000;\n}\n' "$site" \
                 | sudo tee "$site_root/$site/$name" > /dev/null
         done
+        echo '<html><head><link rel="stylesheet" href="pinned.css" integrity="sha384-x"></head></html>' \
+            | sudo tee "$site_root/$site/pinned.html" > /dev/null
     done
     echo "ModPagespeedCacheFragment daemon-site-location" \
         | sudo tee "$site_root/a/loc/.htaccess" > /dev/null
+    sudo a2enmod headers > /dev/null 2>&1 || true
     sudo tee -a "$conf" > /dev/null << EOF
 
 Listen $APACHE_DAEMON_SITE_PORT_A
@@ -3172,6 +3349,16 @@ EOF
   ModPagespeedFileCachePath "/var/cache/mod_pagespeed"
   ModPagespeedRewriteLevel PassThrough
   ModPagespeedInPlaceResourceOptimization on
+  # In a <Location>, which is merged after the <FilesMatch> that
+  # apply_daemon_directives adds below for every stylesheet; an .htaccess
+  # file is not.
+  <Location "/nt/">
+    Header set Cache-Control "max-age=3600, no-transform"
+  </Location>
+  <Location "/nt_optimized/">
+    Header set Cache-Control "max-age=3600, no-transform"
+    ModPagespeedDisableRewriteOnNoTransform off
+  </Location>
   #@@DAEMON@@
 </VirtualHost>
 EOF

@@ -171,6 +171,23 @@ TEST_F(HeaderUtilTest, OriginEncodingFromModMime) {
   EXPECT_STREQ("br", headers.Lookup1(HttpAttributes::kContentEncoding));
 }
 
+TEST_F(HeaderUtilTest, ErrHeaderValues) {
+  StringVector values;
+  ErrHeaderValues(request_, "Content-Security-Policy", &values);
+  EXPECT_TRUE(values.empty());
+  apr_table_add(request_.headers_out, "Content-Security-Policy", "img-src *");
+  apr_table_add(request_.err_headers_out, "Content-Security-Policy",
+                "script-src 'nonce-a'");
+  apr_table_add(request_.err_headers_out, "content-security-policy",
+                "style-src *");
+  apr_table_add(request_.err_headers_out,
+                "Content-Security-Policy-Report-Only", "script-src 'none'");
+  ErrHeaderValues(request_, "Content-Security-Policy", &values);
+  ASSERT_EQ(2, values.size());
+  EXPECT_EQ("script-src 'nonce-a'", values[0]);
+  EXPECT_EQ("style-src *", values[1]);
+}
+
 TEST_F(HeaderUtilTest, AnEncodingInHeadersOutStands) {
   // Whatever headers_out already states is authoritative at this point (an
   // upstream's coding sits there), and the helper must not overwrite it

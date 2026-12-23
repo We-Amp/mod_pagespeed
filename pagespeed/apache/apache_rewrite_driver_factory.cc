@@ -21,6 +21,10 @@
 
 #include <unistd.h>
 
+#include <algorithm>
+#include <chrono>
+#include <vector>
+
 #include "ap_mpm.h"
 #include "apr_pools.h"
 #include "base/logging.h"
@@ -45,6 +49,7 @@
 #include "pagespeed/kernel/thread/libevent_dispatcher.h"
 #include "pagespeed/kernel/thread/pthread_shared_mem.h"
 #include "pagespeed/system/curl_url_async_fetcher.h"
+#include "pagespeed/system/daemon_file_purge_refresher.h"
 #include "pagespeed/system/key_directory_fetch.h"
 #include "pagespeed/system/optimization_thread_policy.h"
 #include "pagespeed/system/system_rewrite_options.h"
@@ -54,21 +59,25 @@ namespace net_instaweb {
 
 namespace {
 
-// How long the resource fetcher keeps an idle connection open on the prefork
-// MPM (see CurlUrlAsyncFetcher::set_idle_connection_timeout_ms()). The module
-// mostly fetches from its own server, and under prefork each idle connection
-// holds a whole child there until the server's KeepAliveTimeout (5 s stock)
-// runs out, plus up to about 2 s of lingering close; a burst of fetches could
-// tie up a small pool. One second is at or below any KeepAliveTimeout in
-// practical use, so the fetcher normally closes first and the child is freed
-// then, not seconds later.
+// How long the resource fetcher keeps an idle connection open (see
+// CurlUrlAsyncFetcher::set_idle_connection_timeout_ms()). The module mostly
+// fetches from its own server, where an idle connection costs more than a
+// socket:
+//
+// - prefork: it holds a whole child until the server's KeepAliveTimeout (5 s
+//   stock) runs out, plus up to about 2 s of lingering close; a burst of
+//   fetches could tie up a small pool.
+// - event: a child that is told to stop closes its side and then waits up to
+//   30 s for the other side to close, which is this fetcher, in the same child
+//   or in another one. After a graceful restart old children stayed that long.
+//
+// One second is at or below any KeepAliveTimeout in practical use, so the
+// fetcher normally closes first.
 //
 // The cost: a fetch that follows a quiet second opens a new connection, and
 // because the fetcher closes idle connections by replacing its libcurl multi
 // handle, that handle's DNS cache and TLS session cache go too, so the fetch
-// may also repeat a DNS lookup and do a full TLS handshake. The worker and
-// event MPMs keep idle connections cheaply (a thread, or none), gain nothing
-// from the cap and would pay that cost, so they keep libcurl's default.
+// may also repeat a DNS lookup and do a full TLS handshake.
 const int64 kFetcherIdleConnectionTimeoutMs = 1000;
 
 }  // namespace
@@ -123,6 +132,35 @@ ApacheRewriteDriverFactory::~ApacheRewriteDriverFactory() {
 
   // We still have registered a pool deleter here, right?  This seems risky...
   STLDeleteElements(&uninitialized_server_contexts_);
+}
+
+bool ApacheRewriteDriverFactory::StopBackgroundThreads(int64 timeout_ms) {
+  // Collected first: the visit holds a factory lock.  The limit does not cover
+  // taking that lock; the destructor always took it too.
+  std::vector<ApacheServerContext*> server_contexts;
+  ForEachServerContext([&server_contexts](ServerContext* server_context) {
+    // Null for the decoding server context, which has no such threads.
+    auto* const apache = dynamic_cast<ApacheServerContext*>(server_context);
+    if (apache != nullptr) server_contexts.push_back(apache);
+  });
+  return StopBackgroundThreadsOf(
+      server_contexts, DaemonFilePurgeRefresher::ForProcess(), timeout_ms);
+}
+
+bool ApacheRewriteDriverFactory::StopBackgroundThreadsOf(
+    const std::vector<ApacheServerContext*>& server_contexts,
+    DaemonFilePurgeRefresher* refresher, int64 timeout_ms) {
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  bool stopped = true;
+  for (ApacheServerContext* server_context : server_contexts) {
+    // Every one is asked, also after one that did not stop.
+    if (!server_context->StopBackgroundWork(deadline)) stopped = false;
+  }
+  const int64 left_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            deadline - std::chrono::steady_clock::now())
+                            .count();
+  return refresher->DrainFor(std::max<int64>(0, left_ms)) && stopped;
 }
 
 Timer* ApacheRewriteDriverFactory::DefaultTimer() { return new AprTimer(); }
@@ -278,9 +316,7 @@ UrlAsyncFetcher* ApacheRewriteDriverFactory::AllocateFetcher(
   fetcher->SetHttpsOptions(config->https_options());
   fetcher->SetSslCertificatesDir(config->ssl_cert_directory());
   fetcher->SetSslCertificatesFile(config->ssl_cert_file());
-  if (IsPreforkFromMpmInfo(QueryMpmThreadInfo())) {
-    fetcher->set_idle_connection_timeout_ms(kFetcherIdleConnectionTimeoutMs);
-  }
+  fetcher->set_idle_connection_timeout_ms(kFetcherIdleConnectionTimeoutMs);
   return fetcher;
 }
 

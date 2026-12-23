@@ -43,10 +43,12 @@ pagespeed_cc_test(
         "apache_daemon_html_agent_class_test.cc",
         "apache_daemon_html_test.cc",
         "apache_fetch_test.cc",
+        "apache_fetcher_idle_connection_test.cc",
         "apache_host_names_test.cc",
         "apache_mmap_bucket_test.cc",
         "apache_mpm_detection_test.cc",
         "apache_self_fetch_test.cc",
+        "apache_stop_background_threads_test.cc",
         "apache_webbotauth_test.cc",
         "apache_writer_test.cc",
         "apr_timer_test.cc",
@@ -91,8 +93,10 @@ pagespeed_cc_test(
     deps = [
         # log_message_handler_test.cc includes spdlog sinks directly.
         "@spdlog//:spdlog",
+        "//pagespeed/system:daemon_file_purge_refresher",
         "//pagespeed/system:daemon_html_agent_class",
         "//pagespeed/system:daemon_html_engine",
+        "//pagespeed/system:daemon_html_tick_runner",
         "//pagespeed/system:optimization_thread_policy",
         "//test/pagespeed/apache:test_base",
         "//test/pagespeed/kernel/http:agent_vectors",
