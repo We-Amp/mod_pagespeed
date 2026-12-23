@@ -40,6 +40,10 @@ class RewriteStats {
   static const char kNumCacheControlNotRewritableResources[];
   static const char kNumResourceFetchSuccesses[];
   static const char kNumResourceFetchFailures[];
+  // Fetches of the original of a requested rewritten (.pagespeed.) URL that the
+  // origin answered with 404 or 410. Such a fetch completed, so it is also in
+  // kNumResourceFetchSuccesses.
+  static const char kNumResourceFetchesOriginalGone[];
   static const char kResourceUrlDomainAcceptances[];
   static const char kResourceUrlDomainRejections[];
   static const char kCspBlockedRewrites[];
@@ -260,6 +264,9 @@ class RewriteStats {
   Variable* ipro_daemon_fallthrough_purged() {
     return ipro_daemon_fallthrough_purged_;
   }
+  // Requests that asked for a fresh or an untransformed answer and got the
+  // usual one because of IgnoreClientDirectives.
+  Variable* client_directives_ignored() { return client_directives_ignored_; }
 
   Variable* downstream_cache_purge_attempts() {
     return downstream_cache_purge_attempts_;
@@ -386,6 +393,7 @@ class RewriteStats {
   Variable* daemon_serve_declined_no_site_;
   Variable* daemon_record_declined_no_site_;
   Variable* ipro_daemon_fallthrough_purged_;
+  Variable* client_directives_ignored_;
   Variable* downstream_cache_purge_attempts_;
   Variable* successful_downstream_cache_purges_;
   Variable* image_served_original_bytes_;

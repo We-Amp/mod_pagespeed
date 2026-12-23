@@ -188,3 +188,127 @@ are evicted as the cache fills; to get the space back at once, clear the
 module's cache (for the file cache: empty its directory while the server is
 stopped). Servers of the old and the new version that share a cache do not read
 each other's entries.
+
+## Reload, restart or a process that died
+
+The counters start over when the server reads its configuration, not only when
+it restarts. `/pagespeed_global_admin/stats_json` says which it was:
+
+| Name | Meaning |
+|---|---|
+| `process_start_ms` | since when the counters count |
+| `server_start_ms` | when the main process of the server started; a reload keeps it, 0 means unknown |
+| `server_reload_generation` | 0 after a start, plus 1 for each later reload |
+| `child_start_count` | serving processes started since `process_start_ms` (whole server only) |
+| `child_shutdown_count` | serving processes that shut down in an orderly way since then (whole server only) |
+
+On nginx, with its fixed number of workers, `child_start_count` rising without
+a reload means that a worker ended and was replaced. Apache starts and stops
+processes with the load, so there it means nothing by itself. Its processes can
+also end without being counted in `child_shutdown_count`. On IIS a worker
+process counts as the server.
+
+What counts as a reload depends on the main process. `apachectl restart` keeps
+it, so that is a reload, like `apachectl graceful`. An upgrade of the nginx
+binary starts a new main process, so that is a start.
+
+## What a public console hides
+
+With `PublicAdminAccess on`, the console is meant for everybody. For a reader
+who does not come from the server itself, the module adds the header
+`X-PageSpeed-Public-Reader` to its requests to the optimizer. The optimizer then
+hides the query values of URLs (`/page?id=***`), and refuses its log and entries
+whose URL has a query. The module hides the query values in its own pages too:
+the message history, the purged URLs and the decisions of rule packs. The
+configuration page hides the query of URLs in option values. There and in the
+message history, the user name and password of a URL are hidden too. A lookup of
+a URL leaves out the dump of its cache entry. The path of a URL is always shown.
+
+Query values are hidden because this console is public (PublicAdminAccess on).
+To see them, open the console from the server itself, for example through an
+SSH tunnel, or turn PublicAdminAccess off.
+
+- This holds for everybody from outside, also for an operator who comes in
+  through a password or an address rule: the module cannot see those.
+- A proxy on the same machine must say that it passes a request on, with a
+  header such as `X-Forwarded-For` or with the PROXY protocol. Without it, the
+  module cannot tell the visitors of that proxy from a reader on the server
+  itself, and shows them everything. nginx does not add the header by default.
+  Next to `proxy_pass`, add:
+
+  ```nginx
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  ```
+
+  This also decides who may purge from the console.
+- Purging from the console, deleting a cache entry and re-arming the HTML cache
+  breaker work only for requests from the server itself. `BlockPurges none`
+  allows purging and deleting from everywhere again. `PURGE` requests follow
+  `BlockPurges` only.
+- On Envoy no request counts as coming from the server itself.
+- The module itself does not store a file or an HTML page with the optimizer
+  when its URL has a query. In the optimizer's lists, hiding matters only for
+  URLs that got there in another way.
+- The old message page (`/pagespeed_message` and similar paths) and the
+  configuration on the old statistics page (`?config`) hide them from every
+  reader, also on the server itself.
+- An optimizer that does not know the header ignores it and shows everything.
+  Update the optimizer together with the module, or keep `PublicAdminAccess`
+  off until then.
+
+## Failures and harmless misses
+
+`image_rewrites_dropped_mime_type_unknown` counts images whose format could not
+be recognized. SVG and ICO images, which are not optimized, count in
+`image_rewrites_dropped_unsupported_format`.
+
+`curl_fetch_ultimate_failure` counts every fetch answered with an error status.
+`num_resource_fetches_original_gone` says how many of the 404 and 410 answers
+were for the original of a requested `.pagespeed.` address. These come from
+visitors, mostly crawlers, that ask for an address of a file that was removed.
+Such an answer also counts in `num_resource_fetch_successes`.
+
+## Prometheus metrics
+
+Every page that answers with the statistics as JSON also answers with
+Prometheus metrics (text format 0.0.4) when asked for `?format=prometheus`:
+`StatisticsPath`, `GlobalStatisticsPath` and the `statistics` page below
+`AdminPath` and `GlobalAdminPath`. The access rules are those of the page. The
+answer is 404 when there is nothing to show, so that a scrape fails instead of
+reading zeros: on a site's page while its statistics are off, on the whole
+server's page when no site has them on.
+
+The metrics are a fixed table in `pagespeed/system/prometheus_metrics.cc`, not
+a dump of the statistics. Rules for changing it:
+
+- Names, types, labels and bucket bounds are documented for users. Adding is
+  fine, renaming or removing breaks dashboards;
+  `test/pagespeed/system/testdata/prometheus_metrics.golden` holds the list.
+- Every name starts with `pagespeed_module_`, because the optimizer exports
+  `pagespeed_*` and both can end up in one Prometheus. Counters end in
+  `_total`; times are in seconds, sizes in bytes.
+- Only statistics that never go down are exported as counters, and only those
+  that mean the same on every server and with any number of sites and worker
+  processes.
+- Every server registers every statistic. A row names the servers whose code
+  can count it, and is left out on the others: a 0 that can never move reads
+  as "nothing happened".
+- Refused purges are exported (`purges_refused_total`, the statistic
+  `purges_blocked`). `client_directives_ignored` is left out on purpose: it
+  adds up different kinds of requests, and Envoy counts only one of them.
+- `tools/ci/check_prometheus_metrics.sh` runs `promtool check metrics` over the
+  golden, or over saved answers.
+- No URL, path or other value taken from a request becomes a label. Host names
+  come from the configuration and are limited to 32; the hosts after that are
+  added up under `host="(other)"`. Which hosts are named follows the order of
+  the configuration, never traffic: a series that changes hands goes down, and
+  reads as a restart.
+- A bucket bound must be an edge of the statistic's own buckets, or the count
+  below it is wrong. The statistic's buckets exclude their upper edge, so a
+  value exactly on a bound counts in the next bucket.
+- The bytes of answers from the optimizer's cache are in the optimizer's own
+  totals and are therefore not exported here.
+
+The counters start at zero with every start or reload of the web server, and
+`pagespeed_module_start_time_seconds` moves with them; `rate()` and
+`increase()` handle that.

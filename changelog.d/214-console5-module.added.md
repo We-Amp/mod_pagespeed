@@ -1,0 +1,4 @@
+- **Statistics tell a reload from a restart.** The new `server_start_ms` keeps its value over a reload, `server_reload_generation` counts the reloads, and `child_start_count` counts the serving processes that started. On IIS the worker process counts as the server.
+- **Image counter for formats that are not optimized.** `image_rewrites_dropped_unsupported_format` counts SVG and ICO images.
+- **Counter for old rewritten addresses.** `num_resource_fetches_original_gone` counts fetches that got a 404 or 410 for the original of a requested `.pagespeed.` address, usually a crawler that asks for an address of a removed file.
+- **The statistics JSON names shared values.** On a host's own page, `server_wide` lists the statistics that are read from the whole server, and such a histogram has `"server_wide": true`.

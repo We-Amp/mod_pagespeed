@@ -157,6 +157,18 @@ def _serve_css_until_daemon_served(site, pack_stats, host, counter="ipro_daemon_
     pytest.fail(f"no stylesheet was served by the daemon ({counter}) within {WORKER_DEADLINE_S}s")
 
 
+def _assert_daemon_hit_leg_headers(response, server_config) -> None:
+    """The daemon's hit leg adds Age and, except on IIS, never the module's
+    version header. The IIS module states X-Page-Speed on everything it
+    answers itself, a daemon hit included."""
+    assert response.header("Age"), dict(response.headers)
+    if server_config.is_iis:
+        return
+    assert not response.header("X-Mod-Pagespeed") and not response.header("X-Page-Speed"), dict(
+        response.headers
+    )
+
+
 def _canonicals(html: str) -> List[str]:
     return CANONICAL_RE.findall(html)
 
@@ -838,20 +850,16 @@ class TestDaemonServing:
     daemon's volume rather than by the module's own in-place path.
     """
 
-    def test_a_stylesheet_is_served_by_the_daemon(self, pack_site, pack_stats):
+    def test_a_stylesheet_is_served_by_the_daemon(self, pack_site, pack_stats, server_config):
         site = pack_site(DAEMON_HOST)
         response = _serve_css_until_daemon_served(site, pack_stats, DAEMON_HOST)
-        # The daemon's hit leg adds Age and never the module's version header.
-        assert response.header("Age") is not None, dict(response.headers)
-        assert not response.header("X-Mod-Pagespeed") and not response.header("X-Page-Speed"), dict(
-            response.headers
-        )
+        _assert_daemon_hit_leg_headers(response, server_config)
         # A stylesheet is stored at one device class: no device axes in Vary.
         tokens = {t.strip().lower() for t in response.header("Vary").split(",") if t.strip()}
         assert not tokens & {"user-agent", "save-data"}, dict(response.headers)
 
     def test_a_stylesheet_compressed_by_mod_deflate_is_served_by_the_daemon(
-        self, pack_site, pack_stats
+        self, pack_site, pack_stats, server_config
     ):
         """A browser's request advertises Accept-Encoding, so the lane's
         mod_deflate compresses the stylesheet. The recorder captures the bytes
@@ -890,10 +898,7 @@ class TestDaemonServing:
             "case's precondition is gone"
         )
         # The daemon's hit leg, same marks as the uncompressed sibling.
-        assert response.header("Age"), dict(response.headers)
-        assert not response.header("X-Mod-Pagespeed") and not response.header(
-            "X-Page-Speed"
-        ), dict(response.headers)
+        _assert_daemon_hit_leg_headers(response, server_config)
         # get_gzip handed back the decompressed body: what was recorded and
         # served is the stylesheet, not the gzip bytes verbatim.
         assert b"#13579b" in response.body, response.body[:120]
@@ -936,6 +941,77 @@ class TestDaemonServing:
         assert pack_stats(DAEMON_HOST).get("ipro_daemon_served_css", 0) == (
             before.get("ipro_daemon_served_css", 0)
         )
+
+    @pytest.mark.parametrize(
+        "path,coding",
+        [
+            ("/daemon_lane/header-rule-br.css", "br"),
+            ("/daemon_lane/header-rule.css.br", "br"),
+            ("/daemon_lane/header-rule-zstd.css", "zstd"),
+        ],
+    )
+    def test_a_coding_stated_by_a_header_rule_stays_with_its_bytes(
+        self, server_config, pack_site, path, coding
+    ):
+        """A stylesheet stored as brotli or zstd, whose Content-Encoding only a
+        header rule states ("Header set", add_header), is always the origin's
+        answer: the same bytes with the same coding, for a client that takes
+        the coding and for one that does not. Stored as plain CSS, it would
+        come back without Content-Encoding.
+        """
+        if server_config.server_type not in ("apache", "nginx"):
+            pytest.skip("the header rules are provided on Apache and nginx")
+        site = pack_site(DAEMON_HOST)
+        first = site.get(path)
+        require_status_ok(first, f"{DAEMON_HOST}{path}")
+        # Long enough for the worker to have optimized a wrongly stored copy.
+        deadline = time.time() + 5.0
+        while time.time() < deadline:
+            for accept in ("gzip, deflate, br, zstd", "gzip", "identity"):
+                response = site.get(path, headers={"Accept-Encoding": accept})
+                require_status_ok(response, f"{DAEMON_HOST}{path}")
+                assert response.header("Content-Encoding") == coding, dict(
+                    response.headers
+                )
+                assert not response.header("Age"), dict(response.headers)
+                assert response.body == first.body
+            time.sleep(0.5)
+
+    @pytest.mark.parametrize("extension", ["css", "js"])
+    def test_a_file_the_server_compresses_is_still_optimized(
+        self, server_config, pack_site, extension
+    ):
+        """The other half: a plain file that mod_brotli or mod_deflate
+        compresses for the client also has a Content-Encoding on its final
+        headers, and must still be recorded and optimized. Only clients that
+        take brotli ask for it until the optimizer serves it, so it is
+        recorded from such a response.
+        """
+        if server_config.server_type != "apache":
+            pytest.skip("mod_brotli is an Apache module")
+        site = pack_site(DAEMON_HOST)
+        path = f"/daemon_lane/compressor-lane.{extension}"
+        deadline = time.time() + WORKER_DEADLINE_S
+        while True:
+            response = site.get(path, headers={"Accept-Encoding": "gzip, deflate, br"})
+            require_status_ok(response, f"{DAEMON_HOST}{path}")
+            assert response.header("Content-Encoding") == "br", dict(response.headers)
+            plain = None
+            if response.header("Age"):
+                plain = site.get(path, headers={"Accept-Encoding": "identity"})
+                if b"comment" not in plain.body:
+                    break
+            assert time.time() < deadline, (
+                f"{path} was not optimized; last answer: {dict(response.headers)}"
+            )
+            time.sleep(1.0)
+        assert plain.header("Age"), dict(plain.headers)
+        assert not plain.header("Content-Encoding"), dict(plain.headers)
+        assert plain.body.count(b"ompressor") >= 8, plain.body
+        gzipped = site.get_gzip(path)
+        assert gzipped.header("Content-Encoding") == "gzip", dict(gzipped.headers)
+        assert gzipped.header("Age"), dict(gzipped.headers)
+        assert gzipped.body == plain.body
 
     # One shared IMAGE_WORKER_DEADLINE_S for all four clients to settle, then
     # a few quick requests per client.

@@ -185,7 +185,7 @@ pagespeed RulePackMode report
 ```
 
 On IIS, set the options at the top level of `pagespeed.config`, not inside a
-`host:` match block. Keep the pack outside the site's web root; the application
+`hostname:` match block. Keep the pack outside the site's web root; the application
 pool identity needs read access.
 
 To load more than one pack, repeat `RulePackFile`; see the next section.

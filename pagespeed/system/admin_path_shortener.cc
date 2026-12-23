@@ -27,6 +27,7 @@
 #include <string>
 
 #include "pagespeed/kernel/base/json.h"
+#include "pagespeed/system/query_mask.h"
 
 namespace net_instaweb {
 
@@ -514,14 +515,57 @@ bool IsConfigSection(StringPiece line) {
   return false;
 }
 
-void ShortenJsonStrings(Json::Value* value) {
+using TextTransform = GoogleString (*)(StringPiece text);
+
+void TransformJsonStrings(TextTransform transform, Json::Value* value) {
   if (value->isString()) {
-    *value = Json::Value(ShortenServerMessage(value->asString()));
+    *value = Json::Value(transform(value->asString()));
   } else if (value->isArray() || value->isObject()) {
     for (Json::Value& member : *value) {
-      ShortenJsonStrings(&member);
+      TransformJsonStrings(transform, &member);
     }
   }
+}
+
+// Reads `body` strictly as one JSON object and writes it with every string
+// value transformed; false, leaving `out` alone, when it cannot be read.
+bool TransformJson(TextTransform transform, StringPiece body,
+                   GoogleString* out) {
+  if (body.empty()) return false;
+  Json::CharReaderBuilder reader_builder;
+  Json::CharReaderBuilder::strictMode(&reader_builder.settings_);
+  reader_builder.settings_["stackLimit"] = kMaxNesting;
+  std::unique_ptr<Json::CharReader> reader(reader_builder.newCharReader());
+  Json::Value root;
+  std::string errors;
+  try {
+    if (!reader->parse(body.data(), body.data() + body.size(), &root,
+                       &errors)) {
+      return false;
+    }
+  } catch (const std::exception&) {
+    // The reader throws past its nesting limit.
+    return false;
+  }
+  if (!root.isObject()) return false;
+  TransformJsonStrings(transform, &root);
+  Json::StreamWriterBuilder writer;
+  writer["commentStyle"] = "None";
+  writer["indentation"] = "";
+  // ASCII only: non-ASCII text as \uXXXX escapes, so the answer is valid
+  // UTF-8 whatever bytes the optimizer sent.
+  writer["emitUTF8"] = false;
+  *out = Json::writeString(writer, root);
+  return true;
+}
+
+// A string that is one URL or path is masked to its end, whatever it holds.
+GoogleString MaskQueryValuesInString(StringPiece text) {
+  return strings::StartsWith(text, "/") ||
+                 strings::StartsWith(text, "http://") ||
+                 strings::StartsWith(text, "https://")
+             ? MaskQueryValues(text)
+             : MaskQueryValuesInText(text);
 }
 
 }  // namespace
@@ -642,32 +686,11 @@ GoogleString ShortenServerPathsInConfig(StringPiece config) {
 }
 
 bool ShortenServerPathsInJson(StringPiece body, GoogleString* out) {
-  if (body.empty()) return false;
-  Json::CharReaderBuilder reader_builder;
-  Json::CharReaderBuilder::strictMode(&reader_builder.settings_);
-  reader_builder.settings_["stackLimit"] = kMaxNesting;
-  std::unique_ptr<Json::CharReader> reader(reader_builder.newCharReader());
-  Json::Value root;
-  std::string errors;
-  try {
-    if (!reader->parse(body.data(), body.data() + body.size(), &root,
-                       &errors)) {
-      return false;
-    }
-  } catch (const std::exception&) {
-    // The reader throws past its nesting limit.
-    return false;
-  }
-  if (!root.isObject()) return false;
-  ShortenJsonStrings(&root);
-  Json::StreamWriterBuilder writer;
-  writer["commentStyle"] = "None";
-  writer["indentation"] = "";
-  // ASCII only: non-ASCII text as \uXXXX escapes, so the answer is valid
-  // UTF-8 whatever bytes the optimizer sent.
-  writer["emitUTF8"] = false;
-  *out = Json::writeString(writer, root);
-  return true;
+  return TransformJson(ShortenServerMessage, body, out);
+}
+
+bool MaskQueryValuesInJson(StringPiece body, GoogleString* out) {
+  return TransformJson(MaskQueryValuesInString, body, out);
 }
 
 GoogleString ShortenCacheBackendStatus(StringPiece status,

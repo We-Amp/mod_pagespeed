@@ -23,6 +23,7 @@
 #include "pagespeed/kernel/packs/signature_format.h"
 #include "pagespeed/kernel/packs/template.h"
 #include "pagespeed/system/rule_pack_decision_log.h"
+#include "pagespeed/system/shared_announcement_set.h"
 #include "pagespeed/system/system_rewrite_options.h"
 
 // SHA-256 from BoringSSL, as in option_context.cc: the pack hash keys the
@@ -294,6 +295,13 @@ LoadedRulePack RulePackStore::Get(const std::string& path,
                         sidecar_sha, handler, signature_event);
 }
 
+bool RulePackStore::Announce(const std::string& key, MessageHandler* handler) {
+  // The shared set is asked only by a caller that can log the message.
+  return announced_.insert(key).second &&
+         (handler == nullptr || shared_announcements_ == nullptr ||
+          shared_announcements_->FirstTime(key));
+}
+
 // The signature stage of Get(): which pack this trust configuration may use.
 // Verification runs outside the lock, once per verdict (pack hash x sidecar
 // x trust configuration); the thread whose verdict insert succeeds logs and
@@ -358,16 +366,15 @@ LoadedRulePack RulePackStore::CheckSignature(
       // Bounded like reported_: one load adds at most three lines here.
       if (announced_.size() > max_announced_ - 3) announced_.clear();
       log_signed =
-          verified &&
-          announced_.insert(absl::StrCat(loaded.sha256, "|signed")).second;
+          verified && Announce(absl::StrCat(loaded.sha256, "|signed"), handler);
       log_unsigned =
           !verified &&
-          announced_.insert(absl::StrCat(loaded.sha256, "|unsigned")).second;
+          Announce(absl::StrCat(loaded.sha256, "|unsigned"), handler);
       log_meta = (log_signed || log_unsigned) &&
-                 announced_.insert(absl::StrCat(loaded.sha256, "|meta")).second;
+                 Announce(absl::StrCat(loaded.sha256, "|meta"), handler);
       log_not_verified =
           !verified && verdict.status != SignatureStatus::kUnsigned &&
-          announced_.insert(absl::StrCat(loaded.sha256, "|nv|", phrase)).second;
+          Announce(absl::StrCat(loaded.sha256, "|nv|", phrase), handler);
     } else {
       auto it = accepted_.find(key);
       if (it != accepted_.end()) accepted = it->second;

@@ -1,0 +1,1 @@
+- **Graphs and histograms of a host agree with its statistics page.** The statistics log of a host kept 0 for values that belong to the whole server, such as the disk cache counters. The log and the histograms now read them from the same place as the page.

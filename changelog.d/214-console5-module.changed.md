@@ -1,0 +1,3 @@
+- **SVG and ICO images no longer count as unknown.** `image_rewrites_dropped_mime_type_unknown` only counts images whose format could not be recognized. An alert on this counter can need a lower threshold.
+- **The whole-server console looks a URL up as its own host does.** It uses the settings of the host in the URL and names that host in the answer. A host that is not configured by its exact name is refused, unless the server has only one site and that has no exact name.
+- **A rule pack without a signature is logged less often.** On nginx and Apache the line is written once per version of the pack after each start or reload, no longer once per process.

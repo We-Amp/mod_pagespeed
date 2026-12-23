@@ -109,6 +109,7 @@ class SplitHistogram : public Histogram {
   double BucketStart(int index) override;
   double BucketLimit(int index) override;
   double BucketCount(int index) override;
+  void GetSnapshot(HistogramSnapshot* snapshot) override;
 
  protected:
   double AverageInternal() override;
@@ -169,13 +170,13 @@ class SplitStatistics
 
   ~SplitStatistics() override;
 
-  // Declares that counters whose name starts with 'prefix' describe a resource
+  // Declares that statistics whose name starts with 'prefix' describe a resource
   // shared by every split (for example the disk cache, which all virtual
   // hosts use) and which therefore only the global object ever increments.
-  // Variables added afterwards under such a name read from the global object,
-  // so the per-split view reports the shared value instead of a permanent 0.
-  // Must be called before the matching AddVariable calls; histograms and
-  // other variable kinds are unaffected.
+  // Variables and histograms added afterwards under such a name read from the
+  // global object, so the per-split view reports the shared value instead of a
+  // permanent 0. Must be called before the matching AddVariable and
+  // AddHistogram calls; other kinds are unaffected.
   void AddGlobalReadVariablePrefix(StringPiece prefix) {
     global_read_prefixes_.push_back(GoogleString(prefix));
   }
@@ -197,6 +198,10 @@ class SplitStatistics
     }
   }
 
+  bool ReadsWholeServer(StringPiece name) const override {
+    return global_read_names_.count(GoogleString(name)) != 0;
+  }
+
  protected:
   SplitUpDownCounter* NewUpDownCounter(StringPiece name) override;
   SplitVariable* NewVariable(StringPiece name) override;
@@ -205,10 +210,14 @@ class SplitStatistics
   SplitTimedVariable* NewTimedVariable(StringPiece name) override;
 
  private:
+  bool HasGlobalReadPrefix(StringPiece name) const;
+
   ThreadSystem* thread_system_;
   std::unique_ptr<Statistics> local_;
   Statistics* global_;
   std::vector<GoogleString> global_read_prefixes_;
+  // The names whose values are read from global_.
+  StringSet global_read_names_;
   SplitStatistics(const SplitStatistics&) = delete;
   SplitStatistics& operator=(const SplitStatistics&) = delete;
 };
