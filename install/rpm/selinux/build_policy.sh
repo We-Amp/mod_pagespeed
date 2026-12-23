@@ -7,7 +7,7 @@
 # <outdir>/pagespeed-optimizer.pp with the build host's SELinux devel
 # Makefile. The one recipe for the module: install/rpm/build.sh ships its
 # output, and tools/ci/check_selinux_policy_loads.sh checks that the same
-# output loads on EL9.
+# output loads and labels the daemon's files on EL8, EL9 and EL10.
 #
 # The compile needs the SELinux devel Makefile: selinux-policy-devel (rpm
 # family) / selinux-policy-dev (deb family). Not every package builder
