@@ -45,7 +45,7 @@ while [ $# -gt 0 ]; do
     --target-image) TARGET_IMAGE="${2:?--target-image needs a REF}"; shift 2 ;;
     --arch) ARCH="${2:?--arch needs a value}"; shift 2 ;;
     --require-recipe) REQUIRE_RECIPE=1; shift ;;
-    -h|--help) sed -n '5,37p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '5,35p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
