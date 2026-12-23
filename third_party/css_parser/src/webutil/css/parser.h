@@ -601,6 +601,25 @@ class Parser {
                       const MediaQueries* media_queries,
                       Stylesheet* stylesheet);
 
+  // Both start at a ';' where a statement is expected inside a block (@media
+  // or a group rule).
+  //
+  // SkipTrailingSemicolons() skips the ';' (and any more of them) if nothing
+  // but the end of the block follows, and returns true. Otherwise it consumes
+  // nothing and returns false.
+  bool SkipTrailingSemicolons();
+  // Consumes the ';' and what follows it, through the end of the next {}
+  // block. In preservation mode those bytes are saved as one UnparsedRegion;
+  // otherwise they are dropped and the error is kept. If they cannot be saved
+  // safely, moves to EOF with the error kept, so that callers fall back to the
+  // original stylesheet.
+  void ParseAfterStraySemicolon(const MediaQueries* media_queries,
+                                Stylesheet* stylesheet);
+  // Skips through the end of the next top-level {} block. Returns false,
+  // without consuming it, at a '}' that does not close a '{' opened since the
+  // start, and false at EOF.
+  bool SkipThroughNextBlock();
+
   // Recursively expand shorthand declarations (background, font, ...) in
   // stylesheet and in every group-rule body. Helper for ParseStylesheet().
   void ExpandShorthandDeclarations(Stylesheet* stylesheet);

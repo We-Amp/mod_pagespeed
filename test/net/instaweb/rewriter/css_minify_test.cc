@@ -626,20 +626,87 @@ TEST_F(CssMinifyTest, MediaRegroupingAroundGroupRules) {
                minified);
 }
 
-TEST_F(CssMinifyTest, MediaBodyStraySemicolon) {
-  // A stray ';' after a rule inside @media is a hand-authoring artifact
-  // browsers ignore. It is now dropped rather than surviving as a verbatim
-  // region, so both rules minify normally.
+TEST_F(CssMinifyTest, BlockStraySemicolon) {
+  // Browsers disagree on whether the rule after a stray ';' in a block
+  // applies, so the ';' and that rule keep their bytes. The rules around them
+  // are minified, and a ';' at the end of the block is dropped.
+  const char* const kGroups[] = {"@media screen", "@supports (a:b)",
+                                 "@layer l", "@container (a:b)"};
+  for (const char* group : kGroups) {
+    const GoogleString css = StrCat(group,
+                                    " {\n"
+                                    "  .a { top: 0px };\n"
+                                    "  .b { left: 0px }\n"
+                                    "  .c { right: 0px };\n"
+                                    "}\n"
+                                    ".d { top: 0px }");
+    const GoogleString expected = StrCat(
+        group, "{.a{top:0};\n  .b { left: 0px }.c{right:0}}.d{top:0}");
+    GoogleString minified;
+    StringWriter writer(&minified);
+    CssMinify minify(&writer, &handler_);
+    EXPECT_TRUE(minify.ParseStylesheet(css));
+    EXPECT_EQ(expected, minified);
+
+    // Minifying the output again changes nothing.
+    GoogleString again;
+    StringWriter again_writer(&again);
+    CssMinify minify_again(&again_writer, &handler_);
+    EXPECT_TRUE(minify_again.ParseStylesheet(minified));
+    EXPECT_EQ(minified, again);
+  }
+}
+
+TEST_F(CssMinifyTest, MediaStraySemicolonMergedBlocks) {
+  // Adjacent blocks with the same media become one. The ';' still belongs to
+  // the same rule.
   static const char kCss[] =
-      "@media screen {\n"
-      "  .a { top: 0px };\n"
-      "  .b { left: 0px }\n"
-      "}";
+      "@media screen { .a { top: 0px }; .b { left: 0px } }\n"
+      "@media screen { .c { right: 0px } }\n"
+      "@media screen { ; .d { top: 0px } }";
   GoogleString minified;
   StringWriter writer(&minified);
   CssMinify minify(&writer, &handler_);
   EXPECT_TRUE(minify.ParseStylesheet(kCss));
-  EXPECT_STREQ("@media screen{.a{top:0}.b{left:0}}", minified);
+  EXPECT_STREQ(
+      "@media screen{.a{top:0}; .b { left: 0px }.c{right:0}"
+      "; .d { top: 0px }}",
+      minified);
+}
+
+TEST_F(CssMinifyTest, UnterminatedAtRuleStaysLastInBlock) {
+  // Only the end of the block ends "@foo bar", so nothing may be written after
+  // it in the same block.
+  struct Case {
+    const char* css;
+    const char* expected;
+  };
+  const Case kCases[] = {
+      {"@media screen{.a{b:c} @foo bar}@media screen{.d{e:f}}",
+       "@media screen{.a{b:c}@foo bar}@media screen{.d{e:f}}"},
+      {"@media screen{@foo bar}@media screen{@foo x}@media screen{.d{e:f}}",
+       "@media screen{@foo bar}@media screen{@foo x}@media screen{.d{e:f}}"},
+      {"@media screen{@foo bar\\;}@media screen{.d{e:f}}",
+       "@media screen{@foo bar\\;}@media screen{.d{e:f}}"},
+      {"@media screen{@foo bar;}@media screen{.d{e:f}}",
+       "@media screen{@foo bar;.d{e:f}}"},
+      {"@media screen{@foo{bar}}@media screen{.d{e:f}}",
+       "@media screen{@foo{bar}.d{e:f}}"},
+      {"@media{.a{b:c}@foo bar}.d{e:f}",
+       ".a{b:c}@media all{@foo bar}.d{e:f}"},
+      {"@supports (a:b){@media{@foo bar}.d{e:f}}",
+       "@supports (a:b){@media all{@foo bar}.d{e:f}}"},
+      {"@supports (a:b){.d{e:f}@foo bar}.g{h:i}",
+       "@supports (a:b){.d{e:f}@foo bar}.g{h:i}"},
+  };
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(c.css);
+    GoogleString minified;
+    StringWriter writer(&minified);
+    CssMinify minify(&writer, &handler_);
+    EXPECT_TRUE(minify.ParseStylesheet(c.css));
+    EXPECT_EQ(c.expected, minified);
+  }
 }
 
 TEST_F(CssMinifyTest, RawMediaExpressions) {

@@ -3079,51 +3079,166 @@ TEST_F(ParserTest, TopLevelAtRuleSemicolonUnaffected) {
   }
 }
 
-TEST_F(ParserTest, GroupBodyStraySemicolonRecovered) {
-  // A stray ';' at statement position inside a group body (a common
-  // hand-authoring artifact) is skipped, browser-style, keeping the sheet
-  // cleanly parsed — and therefore combinable. Before group rules were
-  // parsed, the opaque at-rule path also accepted this input; acceptance
-  // must not regress.
-  for (bool preserve : {false, true}) {
-    SCOPED_TRACE(preserve ? "preservation" : "non-preservation");
-    Parser p("@supports (a:b) { .x { width: 1px }; ; .y { width: 2px } }");
-    p.set_preservation_mode(preserve);
-    std::unique_ptr<Stylesheet> t(p.ParseStylesheet());
-    EXPECT_EQ(Parser::kNoError, p.errors_seen_mask());
-    EXPECT_EQ(Parser::kNoError, p.unparseable_sections_seen_mask());
-    EXPECT_TRUE(p.Done());
-    ASSERT_EQ(1, t->rulesets().size());
-    ASSERT_EQ(Ruleset::GROUP_RULE, t->ruleset(0).type());
-    const Stylesheet& body = t->ruleset(0).group_body();
-    ASSERT_EQ(2, body.rulesets().size());
-    EXPECT_EQ(Ruleset::RULESET, body.ruleset(0).type());
-    EXPECT_EQ(Ruleset::RULESET, body.ruleset(1).type());
+// The bytes of an unparsed region.
+string RegionBytes(const Ruleset& ruleset) {
+  CssStringPiece bytes = ruleset.unparsed_region()->bytes_in_original_buffer();
+  return string(bytes.data(), bytes.size());
+}
+
+TEST_F(ParserTest, BlockStraySemicolonKeptWithNextStatement) {
+  // A ';' in front of a statement in a block: browsers disagree on whether
+  // the statement applies, so both are kept verbatim as one region. The rules
+  // around them are parsed as usual.
+  struct Case {
+    const char* body;
+    const char* region;
+    int before;  // Parsed rules before the region.
+    int after;   // Parsed rules after it.
+  };
+  const Case kCases[] = {
+      // Leading, middle, double.
+      {";.x{b:c}", ";.x{b:c}", 0, 0},
+      {".a{b:c};.x{b:c}.d{e:f}", ";.x{b:c}", 1, 1},
+      {".a{b:c}; ; .x { b: c } .d{e:f}", "; ; .x { b: c }", 1, 1},
+      // A trailing ';' after the region is still dropped.
+      {".a{b:c};.x{b:c};", ";.x{b:c}", 1, 0},
+      {".a{b:c};/* } */.x{b:c}", ";/* } */.x{b:c}", 1, 0},
+      // Before an at-rule. A statement without a block does not end the
+      // region: some browsers read on to the next block.
+      {".a{b:c};@font-face{b:c}.d{e:f}", ";@font-face{b:c}", 1, 1},
+      {".a{b:c};@page{b:c}", ";@page{b:c}", 1, 0},
+      {".a{b:c};@supports (g:h){.x{b:c}}.d{e:f}",
+       ";@supports (g:h){.x{b:c}}", 1, 1},
+      {";@layer x;.x{b:c}.d{e:f}", ";@layer x;.x{b:c}", 0, 1},
+      {";b:c;.x{b:c}.d{e:f}", ";b:c;.x{b:c}", 0, 1},
+      // Braces that do not end the block.
+      {";.x[y=\"}\"]{b:\"}\"}.d{e:f}", ";.x[y=\"}\"]{b:\"}\"}", 0, 1},
+      {";.x\\{y{b:url({})}.d{e:f}", ";.x\\{y{b:url({})}", 0, 1},
+      {";.x{b:c)}.d{e:f}", ";.x{b:c)}", 0, 1},
+  };
+  for (const char* group :
+       {"@media screen", "@supports (a:b)", "@layer l", "@container (a:b)"}) {
+    const bool media = string(group) == "@media screen";
+    for (const Case& c : kCases) {
+      const string css = string(group) + "{" + c.body + "}.last{b:c}";
+      SCOPED_TRACE(css);
+      Parser p(css);
+      p.set_preservation_mode(true);
+      std::unique_ptr<Stylesheet> t(p.ParseStylesheet());
+      EXPECT_EQ(Parser::kNoError, p.errors_seen_mask());
+      EXPECT_TRUE(Parser::kSelectorError & p.unparseable_sections_seen_mask());
+      EXPECT_TRUE(p.Done());
+      const int in_block = c.before + 1 + c.after;
+      ASSERT_EQ(media ? in_block + 1 : 2, t->rulesets().size());
+      // The block ends where it did: the rule after it is outside.
+      const Ruleset& last = t->ruleset(t->rulesets().size() - 1);
+      ASSERT_EQ(Ruleset::RULESET, last.type());
+      EXPECT_TRUE(last.media_queries().empty());
+      const Stylesheet& body = media ? *t : t->ruleset(0).group_body();
+      if (!media) {
+        ASSERT_EQ(in_block, body.rulesets().size());
+      }
+      EXPECT_EQ(0, body.font_faces().size());
+      for (int i = 0; i < in_block; ++i) {
+        const Ruleset& r = body.ruleset(i);
+        if (i == c.before) {
+          ASSERT_EQ(Ruleset::UNPARSED_REGION, r.type());
+          EXPECT_EQ(c.region, RegionBytes(r));
+        } else {
+          EXPECT_EQ(Ruleset::RULESET, r.type());
+        }
+        EXPECT_EQ(media ? 1 : 0, r.media_queries().size());
+      }
+    }
   }
 }
 
-TEST_F(ParserTest, MediaBodyStraySemicolonRecovered) {
-  // @media parity with GroupBodyStraySemicolonRecovered above: a stray ';' at
-  // statement position inside an @media body is skipped, browser-style. The
-  // flattened model has no @media node, so both survivors land at top level
-  // carrying the "screen" annotation.
-  for (bool preserve : {false, true}) {
-    SCOPED_TRACE(preserve ? "preservation" : "non-preservation");
-    Parser p("@media screen { .x { width: 1px }; ; .y { width: 2px } }");
-    p.set_preservation_mode(preserve);
+TEST_F(ParserTest, NestedBlockStraySemicolonKept) {
+  // The innermost block holds the region, and every closing brace is found.
+  Parser p(
+      "@layer l{@supports (a:b){@media screen{.a{b:c};.x{b:c}}.d{e:f}}"
+      ".g{h:i}}.last{b:c}");
+  p.set_preservation_mode(true);
+  std::unique_ptr<Stylesheet> t(p.ParseStylesheet());
+  EXPECT_EQ(Parser::kNoError, p.errors_seen_mask());
+  ASSERT_EQ(2, t->rulesets().size());
+  const Stylesheet& layer = t->ruleset(0).group_body();
+  ASSERT_EQ(2, layer.rulesets().size());
+  const Stylesheet& supports = layer.ruleset(0).group_body();
+  ASSERT_EQ(3, supports.rulesets().size());
+  ASSERT_EQ(Ruleset::UNPARSED_REGION, supports.ruleset(1).type());
+  EXPECT_EQ(";.x{b:c}", RegionBytes(supports.ruleset(1)));
+  EXPECT_EQ(1, supports.ruleset(1).media_queries().size());
+  EXPECT_TRUE(supports.ruleset(2).media_queries().empty());
+}
+
+TEST_F(ParserTest, BlockStraySemicolonWithoutSafeRegionFails) {
+  // No verbatim form that is safe on its own: the error is kept, so that the
+  // whole sheet is left as it is.
+  const char* kCases[] = {
+      // No block between the ';' and the end of the enclosing block.
+      "@media screen{.a{b:c};.x}.d{e:f}",
+      "@supports (a:b){.a{b:c};.x}.d{e:f}",
+      "@layer l{.a{b:c};@layer x;}.d{e:f}",
+      // Unbalanced.
+      "@media screen{;.x:is(.y{b:c}}.d{e:f}",
+      "@container (a:b){;.x[y{b:c}}.d{e:f}",
+      // EOF.
+      "@media screen{.a{b:c};.x{b:c",
+      "@supports (a:b){.a{b:c};.x",
+      // Written without an @media block.
+      "@media{.a{b:c};.x{b:c}}",
+      "@supports (a:b){@media{;.x{b:c}}}",
+  };
+  for (const char* css : kCases) {
+    SCOPED_TRACE(css);
+    Parser p(css);
+    p.set_preservation_mode(true);
     std::unique_ptr<Stylesheet> t(p.ParseStylesheet());
-    EXPECT_EQ(Parser::kNoError, p.errors_seen_mask());
-    EXPECT_EQ(Parser::kNoError, p.unparseable_sections_seen_mask());
+    EXPECT_NE(Parser::kNoError, p.errors_seen_mask());
     EXPECT_TRUE(p.Done());
-    ASSERT_EQ(2, t->rulesets().size());
-    EXPECT_EQ(Ruleset::RULESET, t->ruleset(0).type());
-    EXPECT_EQ(Ruleset::RULESET, t->ruleset(1).type());
-    ASSERT_EQ(1, t->ruleset(0).media_queries().size());
-    EXPECT_EQ("screen",
-              UnicodeTextToUTF8(t->ruleset(0).media_query(0).media_type()));
-    ASSERT_EQ(1, t->ruleset(1).media_queries().size());
-    EXPECT_EQ("screen",
-              UnicodeTextToUTF8(t->ruleset(1).media_query(0).media_type()));
+  }
+}
+
+TEST_F(ParserTest, BlockStraySemicolonWithoutPreservationMode) {
+  // Nothing can be kept verbatim: the statement is left out and the error
+  // says so. The rest of the sheet is still parsed.
+  for (const char* css :
+       {"@media screen{.a{b:c};.x{b:c}.d{e:f}}.last{b:c}",
+        "@supports (a:b){.a{b:c};;.x{b:c}.d{e:f}}.last{b:c}"}) {
+    SCOPED_TRACE(css);
+    Parser p(css);
+    std::unique_ptr<Stylesheet> t(p.ParseStylesheet());
+    EXPECT_TRUE(Parser::kSelectorError & p.errors_seen_mask());
+    EXPECT_TRUE(p.Done());
+    const string text = t->ToString();
+    EXPECT_NE(string::npos, text.find("a {")) << text;
+    EXPECT_EQ(string::npos, text.find("x {")) << text;
+    EXPECT_NE(string::npos, text.find("d {")) << text;
+    EXPECT_NE(string::npos, text.find("last {")) << text;
+  }
+}
+
+TEST_F(ParserTest, GroupBodyTailStraySemicolonRecovered) {
+  // With nothing after it in the block, a ';' means the same everywhere and
+  // is dropped.
+  for (const char* css :
+       {"@supports (a:b){.x{c:d};}", "@layer l{.x{c:d};}",
+        "@container (a:b){.x{c:d} ; ; /* e */ }"}) {
+    for (bool preserve : {false, true}) {
+      SCOPED_TRACE(string(preserve ? "preservation " : "plain ") + css);
+      Parser p(css);
+      p.set_preservation_mode(preserve);
+      std::unique_ptr<Stylesheet> t(p.ParseStylesheet());
+      EXPECT_EQ(Parser::kNoError, p.errors_seen_mask());
+      EXPECT_EQ(Parser::kNoError, p.unparseable_sections_seen_mask());
+      EXPECT_TRUE(p.Done());
+      ASSERT_EQ(1, t->rulesets().size());
+      ASSERT_EQ(Ruleset::GROUP_RULE, t->ruleset(0).type());
+      const Stylesheet& body = t->ruleset(0).group_body();
+      ASSERT_EQ(1, body.rulesets().size());
+      EXPECT_EQ(Ruleset::RULESET, body.ruleset(0).type());
+    }
   }
 }
 
@@ -3148,27 +3263,12 @@ TEST_F(ParserTest, MediaBodyTailStraySemicolonRecovered) {
   }
 }
 
-TEST_F(ParserTest, MediaBodyLeadingAndOnlyStraySemicolon) {
-  // The loop-head placement covers a ';' in leading position too, not only
-  // the trailing one, and a body holding nothing but a ';' is accepted as an
-  // empty block. @media has no AST node of its own, so the empty block simply
-  // stops being emitted rather than falling back to original bytes.
+TEST_F(ParserTest, MediaBodyOnlyStraySemicolon) {
+  // A body holding nothing but a ';' is accepted as an empty block. @media has
+  // no AST node of its own, so the empty block simply stops being emitted
+  // rather than falling back to original bytes.
   for (bool preserve : {false, true}) {
     SCOPED_TRACE(preserve ? "preservation" : "non-preservation");
-    {
-      // Leading position: the rule after the ';' still parses.
-      Parser p("@media screen{;.a{b:c}}");
-      p.set_preservation_mode(preserve);
-      std::unique_ptr<Stylesheet> t(p.ParseStylesheet());
-      EXPECT_EQ(Parser::kNoError, p.errors_seen_mask());
-      EXPECT_EQ(Parser::kNoError, p.unparseable_sections_seen_mask());
-      EXPECT_TRUE(p.Done());
-      ASSERT_EQ(1, t->rulesets().size());
-      EXPECT_EQ(Ruleset::RULESET, t->ruleset(0).type());
-      ASSERT_EQ(1, t->ruleset(0).media_queries().size());
-      EXPECT_EQ("screen",
-                UnicodeTextToUTF8(t->ruleset(0).media_query(0).media_type()));
-    }
     {
       // Only a ';': zero rulesets, clean masks.
       Parser p("@media screen{;}");

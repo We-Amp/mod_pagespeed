@@ -212,6 +212,13 @@ const char* const kCorpus[] = {
     "@media screen{;",
     "@media screen{;}",
     "@media screen{.a{b:c}; ) }",
+    // The same with a statement after the ';', which is kept verbatim.
+    "@media screen{.a{b:c};.d{e:f}}",
+    "@media screen{.a{b:c};.d{e:f",
+    "@media screen{;@layer x;.d{e:f}}",
+    "@media{;.d{e:f}}",
+    "@supports (a:b){;.d:is(.e{f:g}}",
+    "@supports (a:b){@media screen{;;.d{e:url(f)}}}",
 };
 
 // Build progressively deeper nested inputs at run time to probe the recursion /

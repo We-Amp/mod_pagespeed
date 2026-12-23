@@ -128,6 +128,15 @@ class CssCombineFilter::CssCombiner : public ResourceCombiner {
       return false;
     }
 
+    // The files are joined as they are, so one that does not end between two
+    // rules would change the start of the next one. For example, browsers take
+    // a ';' after the last rule as the start of the next rule and drop that.
+    if (!CssTagScanner::EndsBetweenRules(
+            resource->ExtractUncompressedContents())) {
+      *failure_reason = "CSS does not end after a complete rule";
+      return false;
+    }
+
     // styles containing @import cannot be appended to others, as any
     // @import in the middle will be ignored.
     // TODO(sligocki): Do CSS parsing and rewriting here so that we can
@@ -360,7 +369,8 @@ class CssCombineFilter::Context : public RewriteContext {
     // Bumped so that entries stored by earlier versions are not reused.
     // v2: a stylesheet with a parent-scoped @scope rule is not appended to a
     // combination.
-    return "v2";
+    // v3: a stylesheet that does not end between two rules is not combined.
+    return "v3";
   }
 
  private:

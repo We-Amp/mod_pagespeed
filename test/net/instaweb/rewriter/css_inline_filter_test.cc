@@ -431,13 +431,11 @@ class CssInlineAndPriotizeFilterTest : public CssInlineFilterTest {
 
     rewrite_driver()->set_property_page(NewMockPage(kTestDomain));
     // Set up pcache for page.
-    const PropertyCache::Cohort* cohort =
-        SetupCohort(page_property_cache(), RewriteDriver::kBeaconCohort);
-    server_context()->set_beacon_cohort(cohort);
+    SetupBeaconCohorts(page_property_cache());
     page_property_cache()->Read(rewrite_driver()->property_page());
     // Set up and register a beacon finder.
     CriticalSelectorFinder* finder = new BeaconCriticalSelectorFinder(
-        server_context()->beacon_cohort(), factory()->nonce_generator(),
+        server_context()->css_beacon_cohorts(), factory()->nonce_generator(),
         statistics());
     server_context()->set_critical_selector_finder(finder);
   }
@@ -616,10 +614,10 @@ TEST_F(CssInlineFilterTest, CharsetDetermination) {
                                                   kUsAsciiCharset);
   EXPECT_STREQ("utf-8", result);
 
-  // The resource's BOM is trumped by the resource's header.
+  // The resource's header is trumped by the resource's BOM.
   result = RewriteFilter::GetCharsetForStylesheet(z_css_resource.get(), "gb",
                                                   kUsAsciiCharset);
-  EXPECT_STREQ("iso-8859-1", result);
+  EXPECT_STREQ("utf-8", result);
 }
 
 TEST_F(CssInlineFilterTest, InlineWithCompatibleBom) {

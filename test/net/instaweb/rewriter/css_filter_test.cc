@@ -2776,6 +2776,14 @@ TEST_F(CssFilterTest, MediaStraySemicolonMinified) {
                   "@media screen{.a{color:red}}", kExpectSuccess);
 }
 
+TEST_F(CssFilterTest, StraySemicolonWithoutBlockFallsBack) {
+  // What follows the ';' has no block of its own, so there is nothing that
+  // can be kept on its own: the original bytes must be served unchanged.
+  DebugWithMessage("<!--CSS rewrite failed: Parse error in %url%-->");
+  ValidateFailParse("stray_semicolon_without_block",
+                    "@media screen { .a { color: red }; .b } .c { top: 0px }");
+}
+
 TEST_F(CssFilterTest, BrokenGroupRuleFallsBack) {
   // EOF inside a group body preserves the parse error; with no fallback
   // configured the original bytes must be served unchanged.
@@ -3379,19 +3387,16 @@ TEST_F(CssFilterTest, AbsolutifyGroupRulePreludeUrlWithDomainMapping) {
 }
 
 TEST_F(CssFilterTest, AbsolutifyMediaStraySemicolonUrlWithDomainMapping) {
-  // Case B of the @media stray-';' recovery: the rule AFTER the ';' used to
-  // be demoted to a dummy-selector verbatim region, which set the
-  // unparseable-section mask and routed its url()s through the textual
-  // absolutify pass. It is now a real parsed ruleset and the sheet is clean,
-  // so the parsed-declaration walk must pick the url() up instead. Either way
-  // the url has to come out absolutified -- this pins that the
-  // unparseable_detected() flip loses no url handling.
+  // The rule after a stray ';' in a block is kept verbatim together with the
+  // ';', as an unparseable section. Its url()s must still be absolutified, by
+  // the textual pass.
   const char css_input[] =
       "@media screen { .x { color: red }; .y { background: url(a.png) } }";
   const char css_output[] =
-      "@media screen{.x{color:red}.y{background:url(http://cdn2.com/a.png)}}";
+      "@media screen{.x{color:red}; "
+      ".y { background: url(http://cdn2.com/a.png) }}";
   TestUrlAbsolutification("absolutify_media_stray_semicolon_url", css_input,
-                          css_output, false /* expect_unparseable_section */,
+                          css_output, true /* expect_unparseable_section */,
                           false /* enable_image_rewriting */,
                           false /* enable_proxy_mode */,
                           true /* enable_mapping_and_sharding */);
