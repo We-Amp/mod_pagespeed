@@ -477,8 +477,8 @@ find /var/cache/mod_pagespeed -user 0 ! -name 'integrity-pins.v*' -exec chown ww
 # directory on first start. Until then the doctor cannot shield it.
 rm -rf /var/cache/pagespeed-optimizer/v4
 run apache_volume_missing
-check "apache, worker volume missing: clean skip with a create hint" \
-  "[ \"\$(code_of D03)\" = 'skip configtest_not_isolated' ] && echo \"\$OUT\" | jq -r '.checks[] | select(.id==\"D03\") | .fix.hint' | grep -q '^Create /var/cache/pagespeed-optimizer/v4 first'"
+check "apache, worker volume missing: clean skip, not to be made for the web server user" \
+  "[ \"\$(code_of D03)\" = 'skip configtest_not_isolated' ] && echo \"\$OUT\" | jq -r '.checks[] | select(.id==\"D03\") | .fix.hint' | grep -q '^This is a directory of the optimizer: do not create it'"
 mkdir -p /var/cache/pagespeed-optimizer/v4
 chown pagespeed:pagespeed /var/cache/pagespeed-optimizer/v4 2>/dev/null || true
 
