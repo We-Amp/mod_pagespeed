@@ -187,7 +187,7 @@
     <h2 class="section-title" id="support-docs-heading">Documentation and help</h2>
     <ul class="docs-list">
       <li><a href={DOCS_URL} target="_blank" rel="noopener noreferrer">Admin console documentation</a></li>
-      <li><a href={SUPPORT_URL} target="_blank" rel="noopener noreferrer">Questions, bugs and security reports</a></li>
+      <li><a href={SUPPORT_URL} target="_blank" rel="noopener noreferrer">Questions, bugs and paid support</a></li>
       <li><a href={SUPPORT_TERMS_URL} target="_blank" rel="noopener noreferrer">Licensing</a></li>
     </ul>
   </section>

@@ -186,7 +186,7 @@ test.describe("About and Support", () => {
     await expect(page.getByRole("link", { name: "Admin console documentation" })).toHaveAttribute(
       "href", "https://modpagespeed.com/docs/admin-console/",
     );
-    await expect(page.getByRole("link", { name: "Questions, bugs and security reports" })).toHaveAttribute(
+    await expect(page.getByRole("link", { name: "Questions, bugs and paid support" })).toHaveAttribute(
       "href", "https://modpagespeed.com/support/",
     );
     await expect(page.getByRole("link", { name: "Licensing", exact: true })).toHaveAttribute(
