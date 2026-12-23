@@ -17,6 +17,7 @@
 #include "net/instaweb/public/version.h"
 #include "net/instaweb/rewriter/public/experiment_matcher.h"
 #include "net/instaweb/rewriter/public/experiment_util.h"
+#include "net/instaweb/rewriter/public/html_vary_filter.h"
 #include "net/instaweb/rewriter/public/process_context.h"
 #include "net/instaweb/rewriter/public/resource_fetch.h"
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
@@ -289,6 +290,17 @@ static bool PathMatchesOrIsSubpath(StringPiece path, const GoogleString& base) {
   return false;
 }
 
+const net_instaweb::RewriteOptions*
+HttpPageSpeedDecoderFilter::AdminPageOptions(const RequestHeaderMap& headers) {
+  net_instaweb::RequestContextPtr request_context(
+      server_context_->NewRequestContext());
+  std::unique_ptr<net_instaweb::RequestHeaders> request_headers =
+      net_instaweb::HeaderUtils::toPageSpeedRequestHeaders(headers);
+  return ComputeCustomOptions(request_context, request_headers.get())
+             ? custom_options_.get()
+             : server_context_->global_options();
+}
+
 // Check if the path matches an admin endpoint and handle it.
 FilterHeadersStatus HttpPageSpeedDecoderFilter::MaybeHandleAdminRequest(
     const RequestHeaderMap& headers, const net_instaweb::GoogleUrl& gurl,
@@ -325,10 +337,12 @@ FilterHeadersStatus HttpPageSpeedDecoderFilter::MaybeHandleAdminRequest(
 
   // Check statistics path
   if (path == options->statistics_path()) {
-    return HandleStatisticsRequest(false /* local */, query_params, options);
+    return HandleStatisticsRequest(false /* local */, query_params,
+                                   AdminPageOptions(headers));
   }
   if (path == options->global_statistics_path()) {
-    return HandleStatisticsRequest(true /* global */, query_params, options);
+    return HandleStatisticsRequest(true /* global */, query_params,
+                                   AdminPageOptions(headers));
   }
 
   // The console's cache actions are gated on this header (see
@@ -344,28 +358,30 @@ FilterHeadersStatus HttpPageSpeedDecoderFilter::MaybeHandleAdminRequest(
     if (!end_stream) {
       // POST request with body not yet received - buffer it.
       pending_admin_dispatch_ = true;
+      pending_admin_options_ = AdminPageOptions(headers);
       pending_admin_is_global_ = false;
       pending_admin_body_.clear();
       pending_admin_method_ = std::string(headers.getMethodValue());
       pending_admin_x_requested_with_ = std::string(x_requested_with);
       return FilterHeadersStatus::StopIteration;
     }
-    return HandleAdminRequest(false /* local */, gurl, query_params, options,
-                              StringPiece(), headers.getMethodValue(),
-                              x_requested_with);
+    return HandleAdminRequest(false /* local */, gurl, query_params,
+                              AdminPageOptions(headers), StringPiece(),
+                              headers.getMethodValue(), x_requested_with);
   }
   if (PathMatchesOrIsSubpath(path, options->global_admin_path())) {
     if (!end_stream) {
       pending_admin_dispatch_ = true;
+      pending_admin_options_ = AdminPageOptions(headers);
       pending_admin_is_global_ = true;
       pending_admin_body_.clear();
       pending_admin_method_ = std::string(headers.getMethodValue());
       pending_admin_x_requested_with_ = std::string(x_requested_with);
       return FilterHeadersStatus::StopIteration;
     }
-    return HandleAdminRequest(true /* global */, gurl, query_params, options,
-                              StringPiece(), headers.getMethodValue(),
-                              x_requested_with);
+    return HandleAdminRequest(true /* global */, gurl, query_params,
+                              AdminPageOptions(headers), StringPiece(),
+                              headers.getMethodValue(), x_requested_with);
   }
 
   // Check console path
@@ -759,8 +775,23 @@ FilterHeadersStatus HttpPageSpeedDecoderFilter::decodeHeaders(
   if (headers.Path() == nullptr) {
     return FilterHeadersStatus::Continue;
   }
-  const std::string url =
-      absl::StrCat("http://", host, headers.Path()->value().getStringView());
+  // A fetch of our own that came back through this listener gets the
+  // origin's own answer: optimizing or recording it here would do the work of
+  // the request that waits for it a second time.  Checked before any route
+  // below, as on the other servers.
+  if (headers.UserAgent() != nullptr &&
+      absl::StrContains(headers.UserAgent()->value().getStringView(),
+                        ::kModPagespeedSubrequestUserAgent)) {
+    return FilterHeadersStatus::Continue;
+  }
+  // The scheme the client used on this listener: the resources of a page are
+  // fetched with the scheme and port of the page's URL.
+  const bool is_https = decoder_callbacks_->streamInfo()
+                            .downstreamAddressProvider()
+                            .sslConnection() != nullptr;
+  const int default_port = is_https ? 443 : 80;
+  const std::string url = absl::StrCat(is_https ? "https://" : "http://", host,
+                                       headers.Path()->value().getStringView());
   pristine_url_ = std::make_unique<net_instaweb::GoogleUrl>(url);
 
   // Take in the cache flushes and purges recorded since the last request (a
@@ -782,7 +813,7 @@ FilterHeadersStatus HttpPageSpeedDecoderFilter::decodeHeaders(
   // Create request context with actual host from request headers.
   // The NewRequestContext method parses the port from hostname if present.
   net_instaweb::RequestContextPtr request_context(
-      server_context_->NewRequestContext(host, 80));
+      server_context_->NewRequestContext(host, default_port));
 
   // Convert Envoy headers to PageSpeed RequestHeaders for query option parsing
   std::unique_ptr<net_instaweb::RequestHeaders> ps_request_headers =
@@ -981,7 +1012,7 @@ FilterDataStatus HttpPageSpeedDecoderFilter::decodeData(Buffer::Instance& data,
       net_instaweb::QueryParams query_params;
       query_params.ParseFromUntrustedString(pristine_url_->Query());
       HandleAdminRequest(pending_admin_is_global_, *pristine_url_, query_params,
-                         server_context_->global_options(), pending_admin_body_,
+                         pending_admin_options_, pending_admin_body_,
                          pending_admin_method_,
                          pending_admin_x_requested_with_);
       return FilterDataStatus::StopIterationNoBuffer;
@@ -1041,10 +1072,18 @@ void HttpPageSpeedDecoderFilter::prepareForIproRecording() {
     return;
   }
 
+  const net_instaweb::RequestHeaders::Properties request_properties =
+      base_fetch_->request_headers()->GetProperties();
+  if (request_properties.has_no_store) {
+    // The client asked that the response is not stored.
+    return;
+  }
+
   // Extract host and port from the recording URL for proper request context.
   GoogleString host_str = recording_url.HostAndPort().as_string();
   net_instaweb::RequestContextPtr request_context(
-      server_context_->NewRequestContext(host_str, 80));
+      server_context_->NewRequestContext(host_str,
+                                         recording_url.EffectiveIntPort()));
   request_context->set_options(options->ComputeHttpOptions());
 
   // Get cache fragment from server context's global options if rewrite_driver_
@@ -1061,8 +1100,7 @@ void HttpPageSpeedDecoderFilter::prepareForIproRecording() {
   // a ResourceNotCacheable entry) so we need to get it into cache
   // (or at least a note that it cannot be cached stored there).
   recorder_ = new net_instaweb::InPlaceResourceRecorder(
-      request_context, recording_url.Spec(), cache_fragment,
-      base_fetch_->request_headers()->GetProperties(),
+      request_context, recording_url.Spec(), cache_fragment, request_properties,
       options->ipro_max_response_bytes(),
       options->ipro_max_concurrent_recordings(), server_context_->http_cache(),
       server_context_->statistics(), &message_handler_);
@@ -1277,6 +1315,24 @@ FilterHeadersStatus HttpPageSpeedDecoderFilter::encodeHeaders(
       net_instaweb::Variable* unavailable =
           server_context_->statistics()->GetVariable("daemon_html_unavailable");
       if (unavailable != nullptr) unavailable->Add(1);
+    }
+
+    // The answer to a HEAD varies on the request headers the rewritten page
+    // would vary on, so that a shared cache learns the same from both.
+    if (is_html && is_success &&
+        client_method_ == net_instaweb::RequestHeaders::kHead &&
+        options_->IsAllowed(pristine_url_->Spec()) &&
+        !ps_response_headers->HasValueCaseInsensitive(
+            net_instaweb::HttpAttributes::kVary, "*")) {
+      net_instaweb::StringVector vary_tokens;
+      net_instaweb::HtmlVaryFilter::HtmlVaryTokens(*options_, &vary_tokens);
+      for (const GoogleString& token : vary_tokens) {
+        if (!ps_response_headers->HasValueCaseInsensitive(
+                net_instaweb::HttpAttributes::kVary, token)) {
+          headers.addCopy(LowerCaseString(net_instaweb::HttpAttributes::kVary),
+                          token);
+        }
+      }
     }
 
     // A response to HEAD has no body to rewrite, even when its headers do

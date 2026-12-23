@@ -89,6 +89,8 @@ class MockStreamDecoderFilterCallbacks
        const absl::optional<Envoy::Grpc::Status::GrpcStatus> grpc_status,
        absl::string_view details));
 
+  Envoy::StreamInfo::MockStreamInfo& stream_info() { return stream_info_; }
+
   // Returns the captured response from sendLocalReply.
   Envoy::Http::Code last_reply_code() const { return last_reply_code_; }
   const std::string& last_reply_body() const { return last_reply_body_; }

@@ -103,6 +103,12 @@ TEST_F(EnvoyServerContextTest, ConfigReturnsEnvoyRewriteOptions) {
   EXPECT_EQ(2 * 1024 * 1024, config->max_html_buffer_bytes());
 }
 
+// There is no handler for beacon reports, so no page may be sent a script that
+// posts one.
+TEST_F(EnvoyServerContextTest, DoesNotUseBeaconResults) {
+  EXPECT_FALSE(factory_->UseBeaconResultsInFilters());
+}
+
 // Test that ProxiesHtml returns false for EnvoyServerContext.
 TEST_F(EnvoyServerContextTest, DoesNotProxyHtml) {
   EXPECT_FALSE(server_context_->ProxiesHtml());

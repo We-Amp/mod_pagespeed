@@ -2,6 +2,8 @@
 
 **Status: Experimental**
 
+The Envoy port is experimental and must not be exposed to untrusted networks.
+
 > **Experimental. Not for production.** The Envoy port is built from source
 > only, has no packaged release, and is not covered by the release security
 > statements. Its administrative paths answer every client unless `admin_auth`
@@ -82,8 +84,7 @@ optimized, and both change the path the upstream receives:
 Rewritten HTML is served as not cacheable by shared caches by default. The
 rewriter adds `Vary: Accept, Save-Data, User-Agent` (the headers its image
 URLs and inlining depend on; fewer when fewer image filters are on) to the
-response headers it produces; that this `Vary` reaches the wire on Envoy is
-not yet verified. If you let a CDN or
+response headers it produces, for GET and HEAD. If you let a CDN or
 proxy store the HTML (for example with `ModifyCachingHeaders off`), see "Behind
 a shared cache or CDN" in
 [daemon-adapter-deployment.md](daemon-adapter-deployment.md), including how to
@@ -116,7 +117,6 @@ The Envoy system tests do not run in CI, so no current pass and skip counts are 
 See [envoy-limitations.md](envoy-limitations.md) for full details.
 
 Key differences from Apache:
-- `X-PSA-Blocking-Rewrite` not supported (Envoy is non-blocking)
+- Filters that learn from browser reports (critical CSS, image priorities, rendered image sizes, load-time statistics) do nothing, because Envoy has no handler for those reports
 - IPRO cache lifetime differs (upstream max-age minus cache time)
-- `combine_css` may timeout
 - Outbound HTTPS uses system CA store via BoringSSL/libcurl, not Envoy's TLS config
