@@ -400,6 +400,19 @@ TEST_F(DaemonMarkdownUnconditionalTest, AHeldCopyIsCountedAsBusy) {
             FellThrough(kMarkdownPrefix));
 }
 
+// Whether the copy was withheld cannot be read: it is not used for this
+// request, whatever the library answers, and is again once it can be.
+TEST_F(DaemonMarkdownUnconditionalTest, AnUnreadableMarkerKeepsTheCopyBack) {
+  volume_.held_ids().insert(kPsSentinelMarkdownWithheld);
+  const DaemonHtmlServeResult held = Run(Serve());
+  EXPECT_EQ(DaemonHtmlServeResult::kFallThrough, held.kind);
+  EXPECT_EQ("absent", held.reason);
+  EXPECT_EQ(Reasons({{"busy", 1}}), FellThrough(kMarkdownPrefix));
+
+  volume_.held_ids().clear();
+  EXPECT_EQ(200, Run(Serve()).status);
+}
+
 TEST_F(DaemonMarkdownUnconditionalTest, AHeldPageIsCountedAsBusy) {
   volume_.held_ids().insert(kPsSentinelOriginal);
   abi_.mutable_injection()->facts.flags = 0;

@@ -4201,6 +4201,117 @@ TEST_F(DaemonHtmlEngineTest, PolicyOffRefusesTheStoreAndRemovesOnce) {
   EXPECT_EQ(2, CallsOf("ps_cache_remove_site"));
 }
 
+// A page whose entry cannot be read at that moment is removed too; one that
+// is not stored is not.  A removal that did not succeed is tried again at the
+// next such request, not a minute later.
+TEST_F(DaemonHtmlEngineTest, PolicyOffRemovesAPageThatCannotBeRead) {
+  config_.path_rules = PolicyRules("/page off");
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  RulePort port;
+  DaemonHtmlRequestFacts facts = MarkdownRequest();
+  facts.accept_lines.clear();
+
+  volume_.held_ids().insert(kPsSentinelOriginal);
+  abi_.mutable_injection()->remove_rc = kPsErrBusy;
+  EXPECT_EQ(nullptr, engine->StartRecording(facts, &port));
+  EXPECT_EQ(1, CallsOf("ps_cache_remove_site"));
+  EXPECT_EQ(0, Counter(&stats_, "daemon_html_removed_rule_off"));
+
+  abi_.mutable_injection()->remove_rc = kPsOk;
+  EXPECT_EQ(nullptr, engine->StartRecording(facts, &port));
+  EXPECT_EQ(2, CallsOf("ps_cache_remove_site"));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_removed"));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_removed_rule_off"));
+
+  // Not stored: nothing to remove.
+  volume_.held_ids().clear();
+  timer_.AdvanceMs(61 * 1000);
+  EXPECT_EQ(nullptr, engine->StartRecording(facts, &port));
+  EXPECT_EQ(2, CallsOf("ps_cache_remove_site"));
+}
+
+// The same for an answer of the origin that removes the stored page.
+TEST_F(DaemonHtmlEngineTest, AGonePageThatCannotBeReadIsRemoved) {
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  DaemonHtmlRequestFacts facts = MarkdownRequest();
+  facts.accept_lines.clear();
+  auto answer = [&](int status) {
+    abi_.Queue(kPsHtmlStoreActionStore, "none");
+    abi_.Queue(kPsHtmlStoreActionRefuse, "status");
+    std::unique_ptr<DaemonHtmlRecording> rec =
+        engine->StartRecording(facts, &port);
+    ASSERT_NE(nullptr, rec);
+    rec->set_status(status);
+    rec->SetOriginHeaders(kOrigin);
+    rec->NoteStoreHeaders(kOrigin);
+    rec->AddBody(kBody, sizeof(kBody) - 1);
+    rec->Finish(false);
+  };
+
+  volume_.held_ids().insert(kPsSentinelOriginal);
+  abi_.mutable_injection()->remove_rc = kPsErrBusy;
+  answer(404);
+  EXPECT_EQ(1, CallsOf("ps_cache_remove_site"));
+  EXPECT_EQ(0, Counter(&stats_, "daemon_html_removed_on_refusal"));
+
+  abi_.mutable_injection()->remove_rc = kPsOk;
+  answer(404);
+  EXPECT_EQ(2, CallsOf("ps_cache_remove_site"));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_removed"));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_removed_on_refusal"));
+
+  // The removal found nothing: not counted as one.
+  timer_.AdvanceMs(61 * 1000);
+  abi_.mutable_injection()->remove_rc = kPsErrNotFound;
+  answer(410);
+  EXPECT_EQ(3, CallsOf("ps_cache_remove_site"));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_removed"));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_removed_on_refusal"));
+
+  // Not stored: no removal.
+  volume_.held_ids().clear();
+  timer_.AdvanceMs(61 * 1000);
+  answer(404);
+  EXPECT_EQ(3, CallsOf("ps_cache_remove_site"));
+}
+
+// An answer that removes only a page past its lifetime leaves one whose age
+// cannot be read, and the next such answer looks again.
+TEST_F(DaemonHtmlEngineTest, AStaleRemovalNeedsThePagesAge) {
+  abi_.mutable_injection()->has_set_16 = true;
+  abi_.mutable_injection()->has_set_17 = true;
+  abi_.mutable_injection()->has_set_18 = true;
+  abi_.mutable_injection()->facts.stored_at =
+      static_cast<uint32_t>(kNowMs / 1000 - 10);
+  abi_.mutable_injection()->facts.lifetime_s = 5;
+  volume_
+      .entries()[{FakeDaemonVolume::Key(kSite, "https://www.example.test/page"),
+                  kPsSentinelOriginal}] = PolicyEntry();
+  config_.mode = DaemonHtmlMode::kServeCachedHtml;
+  config_.grace_s = 600;
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  DaemonHtmlRequestFacts facts = MarkdownRequest();
+  facts.accept_lines.clear();
+  for (const bool held : {true, false}) {
+    SCOPED_TRACE(held);
+    volume_.held_ids().clear();
+    if (held) volume_.held_ids().insert(kPsSentinelOriginal);
+    abi_.Queue(kPsHtmlStoreActionStore, "none");
+    abi_.Queue(kPsHtmlStoreActionRefuse, "status");
+    std::unique_ptr<DaemonHtmlRecording> rec =
+        engine->StartRecording(facts, &port);
+    ASSERT_NE(nullptr, rec);
+    rec->set_status(302);
+    rec->SetOriginHeaders(kOrigin);
+    rec->NoteStoreHeaders(kOrigin);
+    rec->AddBody(kBody, sizeof(kBody) - 1);
+    rec->Finish(false);
+    EXPECT_EQ(held ? 0 : 1, CallsOf("ps_cache_remove_site"));
+  }
+}
+
 TEST_F(DaemonHtmlEngineTest, PolicyOffRemovesOnlyOnACleanGet) {
   config_.path_rules = PolicyRules("/page off");
   volume_

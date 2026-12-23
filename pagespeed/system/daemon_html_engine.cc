@@ -4181,12 +4181,13 @@ void DaemonHtmlEngine::RemoveForRule(const DaemonHtmlRequestFacts& facts,
     if (cache == nullptr) return;
     const char* site = config_.site.c_str();
     ServeReads existing(abi);
-    if (abi->CacheReadAlternateSite(
-            cache, VolumeUrl(url).c_str(), hostname.c_str(), scheme.c_str(),
-            site, kPsSentinelOriginal, &existing.original) != kPsOk) {
-      existing.original = nullptr;
-    }
-    if (existing.original != nullptr) {
+    const int read_rc = abi->CacheReadAlternateSite(
+        cache, VolumeUrl(url).c_str(), hostname.c_str(), scheme.c_str(), site,
+        kPsSentinelOriginal, &existing.original);
+    if (read_rc != kPsOk) existing.original = nullptr;
+    // Any other failure says nothing about the entry: it may be in use.
+    const bool may_be_stored = read_rc != kPsErrNotFound;
+    if (may_be_stored) {
       const int rc =
           abi->CacheRemoveSite(cache, VolumeUrl(url).c_str(), hostname.c_str(),
                                scheme.c_str(), site);
@@ -4251,18 +4252,20 @@ void DaemonHtmlEngine::MaybeRemoveOnRefusal(
     if (cache == nullptr) return;
     const char* site = config_.site.c_str();
     ServeReads existing(abi);
-    if (abi->CacheReadAlternateSite(
-            cache, VolumeUrl(url).c_str(), hostname.c_str(), scheme.c_str(),
-            site, kPsSentinelOriginal, &existing.original) != kPsOk) {
-      existing.original = nullptr;
-    }
-    if (existing.original != nullptr && removing_stale) {
+    const int read_rc = abi->CacheReadAlternateSite(
+        cache, VolumeUrl(url).c_str(), hostname.c_str(), scheme.c_str(), site,
+        kPsSentinelOriginal, &existing.original);
+    if (read_rc != kPsOk) existing.original = nullptr;
+    // Any other failure says nothing about the entry: it may be in use.
+    const bool may_be_stored = read_rc != kPsErrNotFound;
+    if (may_be_stored && removing_stale) {
       // Only an entry past its lifetime (as the HTML path caps it) is
       // removed on these answers; a fresh one, or one whose facts
-      // cannot be read, is left.
+      // cannot be read, is left.  The next such answer tries again.
       PsHtmlStoredFacts entry = {};
       entry.struct_size = HtmlStoredFactsSize(*abi);
-      if (abi->HtmlStoredFactsFromReads(existing.original, nullptr, nullptr, 0,
+      if (existing.original == nullptr ||
+          abi->HtmlStoredFactsFromReads(existing.original, nullptr, nullptr, 0,
                                         &entry) != 0 ||
           (entry.flags & kPsHtmlFactsPresent) == 0) {
         return;
@@ -4275,13 +4278,15 @@ void DaemonHtmlEngine::MaybeRemoveOnRefusal(
               : std::min<int64>(entry.lifetime_s, config_.max_age_s);
       if (age < lifetime) return;
     }
-    if (existing.original != nullptr) {
+    if (may_be_stored) {
       const int rc =
           abi->CacheRemoveSite(cache, VolumeUrl(url).c_str(), hostname.c_str(),
                                scheme.c_str(), site);
       if (rc != kPsOk && rc != kPsErrNotFound) return;
       if (rc == kPsOk) counters_->removed->Add(1);
-      counters_->removed_on_refusal->Add(1);
+      if (rc == kPsOk || existing.original != nullptr) {
+        counters_->removed_on_refusal->Add(1);
+      }
       if (removing_stale) {
         (refused_200 ? counters_->removed_stale_refused
                      : counters_->removed_stale_status)
@@ -4589,7 +4594,15 @@ void DaemonHtmlEngine::ReadForServe(DaemonHtmlPendingServe::State* s) {
   if (s->kind == DaemonHtmlPendingServe::State::kMarkdown) {
     s->busy.markdown =
         read(kPsSentinelAgentMarkdown, &s->reads.markdown) == kPsErrBusy;
-    read(kPsSentinelMarkdownWithheld, &s->reads.withheld);
+    const int withheld_rc =
+        read(kPsSentinelMarkdownWithheld, &s->reads.withheld);
+    // Without an answer about the marker the copy may be one that is not to
+    // be served, so this lookup goes on as if there were none.
+    if (withheld_rc != kPsOk && withheld_rc != kPsErrNotFound) {
+      if (s->reads.markdown != nullptr) abi->ReadFree(s->reads.markdown);
+      s->reads.markdown = nullptr;
+      s->busy.markdown = s->busy.markdown || withheld_rc == kPsErrBusy;
+    }
   }
   s->stamp = s->reads.original == nullptr
                  ? nullptr
