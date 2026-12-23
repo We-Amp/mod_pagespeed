@@ -920,8 +920,8 @@ shielded() {
 }
 
 # The module's list of files with an integrity hash. The server opens it before
-# it drops its privileges and refuses one of another owner, so on a server
-# that starts as root it must stay root's.
+# it drops its privileges and refuses one that does not belong to the user it
+# starts as, so on most servers it must stay root's.
 PIN_FILES='integrity-pins.v*'
 
 root_files_in() { # dir -> root-owned non-directories, bounded
@@ -1705,13 +1705,15 @@ give_dir_cmd() { # USER DIR
   printf "find %s ! -name '%s' -execdir chown -h %s: {} +\n" "$(shquote "$2")" "$PIN_FILES" "$(shquote "$1")"
 }
 
-# True when a server that runs as root cannot use the list in DIR, because it
-# belongs to another user (after a chown -R of the directory).
+# True when the server cannot use the list in DIR, because it does not belong to
+# the user the server starts as (after a chown -R of the directory, or a config
+# test by another user). Copies the module put aside do not count.
 pin_file_refused() { # DIR
   _mpid=$(agent_master_pid)
   [ -n "$_mpid" ] || return 1
-  [ "$(awk '/^Uid:/ { print $3 }' "$PROC_ROOT/$_mpid/status" 2>/dev/null)" = 0 ] || return 1
-  [ -n "$(find "$1" -maxdepth 1 -name "$PIN_FILES" -type f ! -user 0 2>/dev/null)" ]
+  _muid=$(awk '/^Uid:/ { print $3 }' "$PROC_ROOT/$_mpid/status" 2>/dev/null)
+  [ -n "$_muid" ] || return 1
+  [ -n "$(find "$1" -maxdepth 1 -name 'integrity-pins.v[0-9]' -type f ! -user "$_muid" 2>/dev/null)" ]
 }
 
 check_d11() {
@@ -1779,7 +1781,7 @@ check_d11() {
       fi
     fi
     if pin_file_refused "$_d"; then
-      _msgs="$_msgs; the list of files with an integrity hash in $_d does not belong to root, so the server does not use it"
+      _msgs="$_msgs; the list of files with an integrity hash in $_d does not belong to the user the web server starts as, so the server does not use it"
       if [ -z "$_hint" ]; then
         _status=warn; _code=integrity_list_wrong_owner
         _hint="Remove the list and restart the web server, which makes a new one. Until then it forgets at each restart which files pages name with an integrity hash."

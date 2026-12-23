@@ -242,6 +242,20 @@ d11() { echo "$OUT" | jq -r ".checks[] | select(.id==\"D11\") | $1"; }
 rm -f "$PINS"; touch "$PINS"; chmod 600 "$PINS"
 run integrity_list "$WANT_OK"
 check "integrity_list: root-owned list is no D11 finding" "[ \"\$(code_of D11)\" = '$WANT_D11' ]"
+touch "$PINS.bad"; chown www-data: "$PINS.bad"
+run integrity_list_aside "$WANT_OK"
+check "integrity_list_aside: a list put aside is no D11 finding" "[ \"\$(code_of D11)\" = '$WANT_D11' ]"
+rm -f "$PINS.bad"
+# A server that starts as another user needs a list of that user.
+mkdir -p /tmp/proc/7; echo nginx > /tmp/proc/7/comm
+printf 'Uid:\t101\t101\t101\t101\n' > /tmp/proc/7/status
+export PAGESPEED_DOCTOR_PROC_ROOT=/tmp/proc
+run integrity_list_other_user 1
+check "integrity_list_other_user: D11 names root's list" "[ \"\$(code_of D11)\" = 'warn integrity_list_wrong_owner' ]"
+chown 101 "$PINS"
+run integrity_list_own_user "$WANT_OK"
+check "integrity_list_own_user: no D11 finding" "[ \"\$(code_of D11)\" = '$WANT_D11' ]"
+unset PAGESPEED_DOCTOR_PROC_ROOT
 chown www-data: "$PINS"
 run integrity_list_wrong_owner 1
 check "integrity_list_wrong_owner: D11 says so" "[ \"\$(code_of D11)\" = 'warn integrity_list_wrong_owner' ]"
