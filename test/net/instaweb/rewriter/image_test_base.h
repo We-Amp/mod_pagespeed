@@ -33,6 +33,11 @@
 
 namespace net_instaweb {
 
+// Returns `gif` with a copy of its last frame added at the end, so an
+// animation of N frames becomes one of N + 1. Returns an empty string if no
+// frame is found.
+GoogleString AppendCopyOfLastGifFrame(const GoogleString& gif);
+
 class ImageTestBase : public testing::Test {
  protected:
   static const char kTestData[];

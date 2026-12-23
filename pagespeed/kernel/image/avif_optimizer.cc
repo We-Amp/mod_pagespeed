@@ -356,6 +356,13 @@ ScanlineStatus AvifFrameWriter::PrepareImage(const ImageSpec* image_spec) {
         kAvifMaxImagePixels);
   }
 
+  if (image_spec->num_frames > kAvifMaxEncodeFrames) {
+    return PS_LOGGED_STATUS(
+        PS_LOG_INFO, message_handler(), SCANLINE_STATUS_UNSUPPORTED_FEATURE,
+        FRAME_AVIFWRITER, "an animation must have at most %u frames",
+        static_cast<unsigned int>(kAvifMaxEncodeFrames));
+  }
+
   // Budget-derived admission test for STILL images, alongside the absolute
   // pixel cap above. The cap answers "is this image insane?"; this answers
   // "will this image fit the deadline the caller actually configured?".

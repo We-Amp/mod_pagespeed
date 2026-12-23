@@ -81,6 +81,7 @@
 #include "test/net/instaweb/http/mock_callback.h"
 #include "test/net/instaweb/rewriter/image_testing_peer.h"
 #include "test/net/instaweb/rewriter/mock_critical_images_finder.h"
+#include "test/net/instaweb/rewriter/image_test_base.h"
 #include "test/net/instaweb/rewriter/rewrite_test_base.h"
 #include "test/net/instaweb/rewriter/test_rewrite_driver_factory.h"
 #include "test/pagespeed/kernel/base/gmock.h"
@@ -6418,6 +6419,37 @@ TEST_F(ImageRewriteTest, AnimatedGifOverFrameCapNotConverted) {
                           0, 0, 0,  // jpg
                           0, 0, 1,  // gif animated
                           true);
+}
+
+// An animation with more frames than the AVIF writer encodes keeps its URL,
+// and the conversion is not tried again when the next page uses the image.
+TEST_F(ImageRewriteTest, AnimatedGifOverAvifFrameLimitIsTriedOnce) {
+  StdioFileSystem stdio_file_system;
+  GoogleString cradle;
+  ASSERT_TRUE(stdio_file_system.ReadFile(
+      StrCat(GTestSrcDir(), "/test/net/instaweb/rewriter/testdata/",
+             kCradleAnimation)
+          .c_str(),
+      &cradle, message_handler()));
+  const GoogleString gif = AppendCopyOfLastGifFrame(cradle);
+  ASSERT_LT(cradle.size(), gif.size());
+
+  options()->EnableFilter(RewriteOptions::kConvertToAvifAnimated);
+  ResetForAvif();
+  SetResponseWithDefaultHeaders("long.gif", kContentTypeGif, gif, 100);
+  rewrite_driver()->AddFilters();
+
+  Histogram* avif_failures = statistics()->GetHistogram(
+      ImageRewriteFilter::kImageAvifFromGifAnimatedFailureMs);
+  Histogram* avif_successes = statistics()->GetHistogram(
+      ImageRewriteFilter::kImageAvifFromGifAnimatedSuccessMs);
+  for (int i = 0; i < 2; ++i) {
+    Parse(StrCat("long_animation_", i), "<img src=\"long.gif\">");
+    EXPECT_EQ(1, CountSubstring(output_buffer_, "<img src=\"long.gif\">"))
+        << output_buffer_;
+    EXPECT_EQ(1, avif_failures->Count()) << i;
+    EXPECT_EQ(0, avif_successes->Count()) << i;
+  }
 }
 
 TEST_F(ImageRewriteTest, AnimatedGifToWebpNotEnabled) {

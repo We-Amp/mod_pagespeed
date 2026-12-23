@@ -2613,6 +2613,110 @@ TEST_F(ImageTest, AnimatedGifLowResNotConvertedToAvif) {
                    Image::ConversionVariables::FROM_GIF_ANIMATED));
 }
 
+// kCradle has 36 frames, the most the AVIF writer encodes.
+TEST_F(ImageTest, AnimatedGifAtAvifFrameLimitConvertedToAvif) {
+  Image::CompressionOptions* options = new Image::CompressionOptions;
+  ConversionVarChecker conversion_var_checker(options);
+  options->preferred_avif = pagespeed::image_compression::LIBAVIF_ANIMATED;
+  options->allow_avif_animated = true;
+  options->avif_animated_quality = 50;
+
+  GoogleString buffer;
+  ImagePtr image(ReadFromFileWithOptions(kCradle, &buffer, options));
+  image->output_size();
+  EXPECT_EQ(ContentType::kAvif, image->content_type()->type());
+  EXPECT_EQ(IMAGE_AVIF_ANIMATED, image->image_type());
+  EXPECT_EQ(1, conversion_var_checker.AvifSuccesses(
+                   Image::ConversionVariables::FROM_GIF_ANIMATED));
+  EXPECT_EQ(0, conversion_var_checker.AvifFailures(
+                   Image::ConversionVariables::FROM_GIF_ANIMATED));
+}
+
+// One frame more, and the animation is not converted to AVIF. With no other
+// conversion allowed the original is kept, and nothing of an AVIF is left.
+TEST_F(ImageTest, AnimatedGifOverAvifFrameLimitNotConvertedToAvif) {
+  Image::CompressionOptions* options = new Image::CompressionOptions;
+  ConversionVarChecker conversion_var_checker(options);
+  options->preferred_avif = pagespeed::image_compression::LIBAVIF_ANIMATED;
+  options->allow_avif_animated = true;
+  options->avif_animated_quality = 50;
+
+  GoogleString cradle;
+  ASSERT_TRUE(file_system_.ReadFile(
+      StrCat(GTestSrcDir(), kTestData, kCradle).c_str(), &cradle,
+      &message_handler_));
+  const GoogleString buffer = AppendCopyOfLastGifFrame(cradle);
+  ASSERT_LT(cradle.size(), buffer.size());
+  ImagePtr image(NewImage(buffer, "long.gif", GTestTempDir(), options, &timer_,
+                          &message_handler_));
+  image->output_size();
+  EXPECT_EQ(ContentType::kGif, image->content_type()->type());
+  EXPECT_EQ(buffer, image->Contents());
+  EXPECT_EQ(1, conversion_var_checker.AvifFailures(
+                   Image::ConversionVariables::FROM_GIF_ANIMATED));
+  EXPECT_EQ(0, conversion_var_checker.AvifSuccesses(
+                   Image::ConversionVariables::FROM_GIF_ANIMATED));
+  EXPECT_EQ(0, conversion_var_checker.AvifTimeouts(
+                   Image::ConversionVariables::FROM_GIF_ANIMATED));
+}
+
+// The AVIF limit does not touch the animated WebP conversion: the same
+// 37-frame animation is served as animated WebP when that is allowed too.
+TEST_F(ImageTest, AnimatedGifOverAvifFrameLimitFallsBackToWebp) {
+  Image::CompressionOptions* options = new Image::CompressionOptions;
+  ConversionVarChecker conversion_var_checker(options);
+  options->webp_animated_quality = 25;
+  options->allow_webp_animated = true;
+  options->preferred_webp = WEBP_ANIMATED;
+  options->preferred_avif = pagespeed::image_compression::LIBAVIF_ANIMATED;
+  options->allow_avif_animated = true;
+  options->avif_animated_quality = 50;
+
+  GoogleString cradle;
+  ASSERT_TRUE(file_system_.ReadFile(
+      StrCat(GTestSrcDir(), kTestData, kCradle).c_str(), &cradle,
+      &message_handler_));
+  const GoogleString buffer = AppendCopyOfLastGifFrame(cradle);
+  ASSERT_LT(cradle.size(), buffer.size());
+  ImagePtr image(NewImage(buffer, "long.gif", GTestTempDir(), options, &timer_,
+                          &message_handler_));
+  image->output_size();
+  EXPECT_EQ(ContentType::kWebp, image->content_type()->type());
+  EXPECT_EQ(IMAGE_WEBP_ANIMATED, image->image_type());
+  conversion_var_checker.Test(0, 0, 0,  // gif
+                              0, 0, 0,  // png
+                              0, 0, 0,  // jpeg
+                              0, 1, 0,  // gif animated
+                              true);
+  EXPECT_EQ(1, conversion_var_checker.AvifFailures(
+                   Image::ConversionVariables::FROM_GIF_ANIMATED));
+  EXPECT_EQ(0, conversion_var_checker.AvifSuccesses(
+                   Image::ConversionVariables::FROM_GIF_ANIMATED));
+}
+
+// The animation made for the two tests above really has 37 frames: a frame
+// cap of 36 stops its conversion, and one of 37 does not.
+TEST_F(ImageTest, AppendCopyOfLastGifFrameAddsOneFrame) {
+  GoogleString cradle;
+  ASSERT_TRUE(file_system_.ReadFile(
+      StrCat(GTestSrcDir(), kTestData, kCradle).c_str(), &cradle,
+      &message_handler_));
+  const GoogleString buffer = AppendCopyOfLastGifFrame(cradle);
+  for (int cap = 36; cap <= 37; ++cap) {
+    Image::CompressionOptions* options = new Image::CompressionOptions;
+    options->webp_animated_quality = 25;
+    options->allow_webp_animated = true;
+    options->preferred_webp = WEBP_ANIMATED;
+    options->max_animated_frames = cap;
+    ImagePtr image(NewImage(buffer, "long.gif", GTestTempDir(), options,
+                            &timer_, &message_handler_));
+    image->output_size();
+    EXPECT_EQ(cap == 36 ? ContentType::kGif : ContentType::kWebp,
+              image->content_type()->type())
+        << cap;
+  }
+}
+
 TEST_F(ImageTest, AnimatedGifAtFrameCapConverted) {
   Image::CompressionOptions* options = new Image::CompressionOptions;
   ConversionVarChecker conversion_var_checker(options);
