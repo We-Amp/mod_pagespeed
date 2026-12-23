@@ -3,7 +3,7 @@
 
 /**
  * The diagnostics bundle on the Support page: a plain-text summary of this
- * console's server to paste into a support request or an issue report. It
+ * console's server to paste into a question or a bug report. It
  * is assembled from one read of each of this console's own admin pages and
  * goes only to the clipboard, a downloaded file or the text box on the page:
  * nothing is sent anywhere.
@@ -40,7 +40,7 @@ import { optimizerVersions } from "$lib/utils/versions";
 export const DIAGNOSTICS_MESSAGES = 50;
 
 /**
- * The module counters the bundle lists: the ones a support reply asks for
+ * The module counters the bundle lists: the ones an answer asks for
  * first (traffic, the optimizer's serves and fall-throughs, fetches,
  * rewrites, the module's cache).
  */

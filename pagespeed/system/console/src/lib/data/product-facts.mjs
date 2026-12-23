@@ -6,9 +6,8 @@
 // WHAT LIVES HERE
 //   The handful of identity facts every product surface derives its chrome
 //   from — vendor and product names, the canonical site URLs — plus the one
-//   sentence about how the software is licensed and where support
-//   subscriptions are described. Nothing else: no pricing, no plans, no
-//   marketing copy. Those stay with the website, which imports and re-exports
+//   sentence about how the software is licensed and where to find help.
+//   Nothing else: no pricing, no marketing copy. Those stay with the website, which imports and re-exports
 //   these constants from website/src/data/product-facts.mjs so there is exactly
 //   one definition of each value.
 //
@@ -27,8 +26,7 @@
 // --- Vendor / company -------------------------------------------------------
 export const VENDOR = 'We-Amp B.V.';
 export const WEBSITE = 'https://modpagespeed.com';
-// The vendor's corporate site (the support terms live there — see
-// SUPPORT_TERMS_URL below).
+// The vendor's corporate site (its licensing page is SUPPORT_TERMS_URL below).
 export const VENDOR_URL = 'https://we-amp.com/';
 
 // --- Product identity -------------------------------------------------------
@@ -45,16 +43,16 @@ export const PRODUCT_DISPLAY_NAME = 'mod_pagespeed';
 
 // --- Canonical site URLs ----------------------------------------------------
 // Derived from WEBSITE so a domain change flows to every link; the trailing
-// slash is canonical. SUPPORT_URL is the page that presents the support
-// subscriptions — there is no separate support page.
+// slash is canonical. SUPPORT_URL is the page about help: questions, bugs,
+// security reports and paid support.
 export const PRIVACY_URL = `${WEBSITE}/privacy/`;
 export const TERMS_URL = `${WEBSITE}/terms/`;
-export const SUPPORT_URL = `${WEBSITE}/pricing/`;
+export const SUPPORT_URL = `${WEBSITE}/support/`;
 
 // --- Open-source posture and support ---------------------------------------
 // The one sentence a product surface says about how the software is licensed.
 // Render it verbatim; do not paraphrase it.
 export const PRODUCT_STATEMENT = 'mod_pagespeed is open source (Apache-2.0).';
-// Where the support subscriptions and their terms are described. The trailing
-// slash is canonical.
+// The vendor's licensing page.
+// The trailing slash is canonical.
 export const SUPPORT_TERMS_URL = 'https://we-amp.com/licensing/';

@@ -167,7 +167,10 @@ test.describe("About and Support", () => {
     await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/support");
     const panel = page.getByTestId("support-panel");
-    await expect(panel).toContainText("We-Amp B.V. A support subscription");
+    await expect(panel).toContainText("We-Amp B.V. It is open source");
+    await expect(panel.getByRole("link", { name: "info@modpagespeed.com" })).toHaveAttribute(
+      "href", "mailto:info@modpagespeed.com",
+    );
     await expect(panel).not.toContainText("..");
     await page.getByRole("button", { name: "Dismiss support panel" }).click();
     await expect(panel).toHaveCount(0);
@@ -183,10 +186,10 @@ test.describe("About and Support", () => {
     await expect(page.getByRole("link", { name: "Admin console documentation" })).toHaveAttribute(
       "href", "https://modpagespeed.com/docs/admin-console/",
     );
-    await expect(page.getByRole("link", { name: "Support subscriptions", exact: true })).toHaveAttribute(
-      "href", "https://modpagespeed.com/pricing/",
+    await expect(page.getByRole("link", { name: "Questions, bugs and security reports" })).toHaveAttribute(
+      "href", "https://modpagespeed.com/support/",
     );
-    await expect(page.getByRole("link", { name: "Support terms" })).toHaveAttribute(
+    await expect(page.getByRole("link", { name: "Licensing", exact: true })).toHaveAttribute(
       "href", "https://we-amp.com/licensing/",
     );
     await page.getByRole("button", { name: "Dismiss support panel" }).click();
@@ -359,7 +362,7 @@ test.describe("About and Support", () => {
     await openConsole(page, "pagespeed_admin", "#/support");
     const where = page.getByTestId("diagnostics-where");
     await expect(where).toContainText("Where to send it");
-    await expect(where.getByRole("link", { name: "support request" })).toHaveAttribute("href", "https://modpagespeed.com/support/");
+    await expect(where.getByRole("link", { name: "support page" })).toHaveAttribute("href", "https://modpagespeed.com/support/");
     await expect(where.getByRole("link", { name: "troubleshooting guide" })).toHaveAttribute(
       "href",
       "https://modpagespeed.com/docs/troubleshooting/#how-to-get-more-diagnostic-information",
