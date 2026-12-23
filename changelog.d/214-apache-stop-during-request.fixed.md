@@ -5,4 +5,6 @@
   is stopped during a request now ends without cleaning up the module's
   memory, so the module's cleanup no longer makes it crash. In rare cases a
   child can still hang until Apache kills it, or crash, when the stop comes
-  while it is allocating memory.
+  while it is allocating memory. An idle child could also crash, when a
+  background thread received Apache's signal. Those threads no longer receive
+  it.

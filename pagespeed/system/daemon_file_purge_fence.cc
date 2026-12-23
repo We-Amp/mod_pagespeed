@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "pagespeed/kernel/base/message_handler.h"
+#include "pagespeed/kernel/base/scoped_signal_block.h"
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/timer.h"
@@ -127,7 +128,7 @@ void DaemonFilePurgeFence::RequestRead() {
 
 void DaemonFilePurgeFence::PostRefresh() {
   if (!deps_.post_refresh || refresh_queued_.exchange(true)) return;
-  DaemonFilePurgeRefresher::ScopedSignalBlock no_signals;
+  ScopedSignalBlock no_signals;
   std::lock_guard<std::mutex> lock(post_mutex_);
   if (closed_ || !deps_.post_refresh(this, [this] { Refresh(); })) {
     refresh_queued_.store(false);
@@ -135,7 +136,7 @@ void DaemonFilePurgeFence::PostRefresh() {
 }
 
 void DaemonFilePurgeFence::Close() {
-  DaemonFilePurgeRefresher::ScopedSignalBlock no_signals;
+  ScopedSignalBlock no_signals;
   std::lock_guard<std::mutex> lock(post_mutex_);
   closed_ = true;
 }

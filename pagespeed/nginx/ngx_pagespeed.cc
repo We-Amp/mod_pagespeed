@@ -81,6 +81,7 @@
 #include "pagespeed/kernel/base/google_message_handler.h"
 #include "pagespeed/kernel/base/null_message_handler.h"
 #include "pagespeed/kernel/base/posix_timer.h"
+#include "pagespeed/kernel/base/scoped_signal_block.h"
 #include "pagespeed/kernel/base/stack_buffer.h"
 #include "pagespeed/kernel/base/stdio_file_system.h"
 #include "pagespeed/kernel/base/string.h"
@@ -99,7 +100,6 @@
 #include "pagespeed/kernel/webbotauth/webbotauth_counter_store.h"
 #include "pagespeed/system/admin_local_request.h"
 #include "pagespeed/system/admin_site.h"
-#include "pagespeed/system/daemon_file_purge_refresher.h"
 #include "pagespeed/system/daemon_html_engine.h"
 #include "pagespeed/system/daemon_html_latency.h"
 #include "pagespeed/system/daemon_html_path_rules.h"
@@ -8428,7 +8428,7 @@ ngx_int_t ps_init_module(ngx_cycle_t* cycle) {
   // blocked its signals yet.  A thread that takes one of them later runs
   // nginx's handler, but does not wake the main thread, which would then
   // ignore a reload until the next signal.
-  DaemonFilePurgeRefresher::ScopedSignalBlock no_signals;
+  ScopedSignalBlock no_signals;
 
   ps_note_configuration_load(cycle);
 

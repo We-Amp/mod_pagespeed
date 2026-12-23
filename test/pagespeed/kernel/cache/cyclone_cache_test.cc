@@ -27,6 +27,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <new>
 #include <string>
@@ -262,6 +263,62 @@ TEST_F(CycloneCacheTest, VolumeOwnedByAnotherUserIsNotUsed) {
 }
 
 #endif  // _WIN32
+
+#ifdef __linux__
+// The blocked signals of every thread of this process, by thread id.
+std::map<std::string, uint64_t> BlockedSignalsByThread() {
+  std::map<std::string, uint64_t> threads;
+  for (const auto& task :
+       std::filesystem::directory_iterator("/proc/self/task")) {
+    std::ifstream status(task.path() / "status");
+    for (std::string line; std::getline(status, line);) {
+      if (line.rfind("SigBlk:", 0) == 0) {
+        threads[task.path().filename().string()] =
+            std::strtoull(line.c_str() + 7, nullptr, 16);
+      }
+    }
+  }
+  return threads;
+}
+
+// Cyclone's threads take no signal of the server the cache runs in, and the
+// thread that opens the cache takes them again afterwards, also when the cache
+// cannot be opened.
+TEST_F(CycloneCacheTest, ItsThreadsTakeNoSignal) {
+  sigset_t none;
+  sigemptyset(&none);
+  sigset_t saved;
+  ASSERT_EQ(0, pthread_sigmask(SIG_SETMASK, &none, &saved));
+  const std::map<std::string, uint64_t> before = BlockedSignalsByThread();
+  CycloneCache::Config config;
+  config.cache_path = StrCat(cache_path_, "_signals");
+  config.cache_size_bytes = 10 * 1024 * 1024;
+  config.persist_directory = true;
+  CycloneCache cache(config, stats_.get(), handler_.get());
+  sigset_t after;
+  pthread_sigmask(SIG_SETMASK, &none, &after);
+  const std::map<std::string, uint64_t> now = BlockedSignalsByThread();
+  config.cache_path = "/dev/null/no_such_directory/cache";
+  CycloneCache unopened(config, stats_.get(), handler_.get());
+  sigset_t after_failure;
+  pthread_sigmask(SIG_SETMASK, &saved, &after_failure);
+
+  EXPECT_TRUE(cache.IsHealthy());
+  EXPECT_FALSE(unopened.IsHealthy());
+  EXPECT_EQ(0, sigismember(&after, SIGTERM));
+  EXPECT_EQ(0, sigismember(&after_failure, SIGTERM));
+  int started = 0;
+  for (const auto& [thread, blocked] : now) {
+    if (before.count(thread) != 0) continue;
+    ++started;
+    for (int number : {SIGTERM, SIGHUP, SIGINT, SIGUSR1, SIGWINCH}) {
+      EXPECT_TRUE(blocked >> (number - 1) & 1) << thread << " " << number;
+    }
+    EXPECT_FALSE(blocked >> (SIGSEGV - 1) & 1) << thread;
+  }
+  EXPECT_GT(started, 0);
+}
+#endif  // __linux__
 
 // The files of caches that no longer run are removed as asked, and never the
 // running cache's own.

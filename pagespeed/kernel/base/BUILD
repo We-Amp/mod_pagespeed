@@ -211,6 +211,7 @@ cc_library(
         "split_writer.h",
         "std_timer.h",
         "scoped_memory_pool.h",
+        "scoped_signal_block.h",
         "string_multi_map.h",
         "thread.h",
         "waveform.h",

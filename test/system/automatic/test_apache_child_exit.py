@@ -67,6 +67,17 @@ SITES = "/etc/apache2/sites-available"
 # The background thread reads the settings file only with AgentOptimize on.
 MODE_LINE = "ModPagespeedDaemonHtmlCache serve-variants"
 MARK = "#@@child-exit@@"
+# All children start with the server, and none later: one that starts while the
+# settings file is a pipe would read it before it serves anything.
+POOL = 16
+FIXED_POOL = f"""CoreDumpDirectory /tmp
+<IfModule mpm_prefork_module>
+  StartServers {POOL}
+  MinSpareServers 1
+  MaxSpareServers {POOL}
+  MaxRequestWorkers {POOL}
+</IfModule>
+"""
 ENVVARS = "/etc/apache2/envvars"
 ENV_LINE = "export MALLOC_PERTURB_=165"
 SETTINGS_GLOB = "/tmp/apache_pagespeed_test/**/pagespeed-shared.conf"
@@ -220,9 +231,10 @@ def _warm() -> None:
     subprocess.run(["bash", "-c", script], timeout=120, check=False)
 
 
-def _threads_on_the_pipe(children: Set[int]) -> int:
+def _threads_on_the_pipe(children: Set[int], main_only: bool = False) -> int:
     """Threads that wait in open() for the other end of a named pipe."""
-    script = "for f in " + " ".join(f"/proc/{p}/task/*/wchan" for p in children)
+    script = "for f in " + " ".join(
+        f"/proc/{p}/task/{p if main_only else '*'}/wchan" for p in children)
     script += "; do cat $f 2>/dev/null; echo; done"
     out = _sudo("-u", "www-data", "bash", "-c", script, check=False)
     return out.splitlines().count("wait_for_partner")
@@ -254,6 +266,29 @@ def _pipes(files: List[str]) -> Iterator[None]:
             _sudo("rm", "-f", path + ".pipe")
 
 
+@contextlib.contextmanager
+def _background_threads_held(files: List[str], where: str) -> Iterator[Set[int]]:
+    """The children, with background threads that wait on a pipe for `files`.
+
+    No main thread waits on it. One would in a child that serves its first
+    request now, so then the pipes go, which lets it go on, and it starts again.
+    """
+    for _ in range(5):
+        _warm()
+        before = _children()
+        with _pipes(files):
+            time.sleep(TICK_S)
+            # A request posts the tick that is due by now.
+            _warm()
+            children = _children()
+            if children <= before and _threads_on_the_pipe(children, main_only=True) == 0:
+                held = _threads_on_the_pipe(children)
+                assert held > 0, f"TEST SETUP: {where}: no thread waits on the pipe"
+                yield children
+                return
+    pytest.fail(f"TEST SETUP: {where}: every time a child itself waited on the pipe")
+
+
 @pytest.fixture
 def apache() -> Iterator[None]:
     """Apache with the settings reader on and freed memory overwritten."""
@@ -266,7 +301,7 @@ def apache() -> Iterator[None]:
     sites = _sudo("grep", "-rl", MODE_LINE, SITES).split()
     add = f"s|^ *{MODE_LINE}$|&\\n  {MARK}\\n  ModPagespeedAgentOptimize on|"
     try:
-        _sudo("bash", "-c", f"echo 'CoreDumpDirectory /tmp' > {CONF_DROPIN}")
+        _write(CONF_DROPIN, FIXED_POOL)
         _sudo("sed", "-i", add, *sites)
         _sudo("bash", "-c", f"echo '{ENV_LINE}' >> {ENVVARS}")
         _restart_from_scratch()
@@ -306,15 +341,8 @@ def test_child_ends_cleanly_while_its_thread_reads(apache: None) -> None:
         for hold in HOLDS_S:
             where = f"{name}, thread held {hold or 'throughout'}"
             _wait_until_serving()
-            _warm()
             crashes = len(CRASH.findall(_log()))
-            with _pipes(files):
-                time.sleep(TICK_S)
-                # A request posts the tick that is due by now.
-                _warm()
-                old = _children()
-                held = _threads_on_the_pipe(old)
-                assert held > 0, f"TEST SETUP: {where}: no thread waits on the pipe"
+            with _background_threads_held(files, where) as old:
                 try:
                     status = _get(timeout=2.0)
                 except NO_ANSWER as e:
@@ -335,6 +363,112 @@ def test_child_ends_cleanly_while_its_thread_reads(apache: None) -> None:
             new = CRASH.findall(_log())[crashes:]
             assert not new, f"{where}: {len(new)} of {len(old)} children crashed: {new[0]}"
             assert not left, f"{where}: children still there after {EXIT_S} s: {sorted(left)}"
+
+
+# What httpd, or an operator, sends to a server process to steer it.
+STEERING = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGUSR1, signal.SIGWINCH)
+
+
+def _threads(pid: int) -> List[Tuple[int, str, int]]:
+    """(thread id, name, blocked signals) of the background threads of `pid`."""
+    threads = []
+    for path in glob.glob(f"/proc/{pid}/task/[0-9]*/status"):
+        try:
+            with open(path, encoding="utf-8") as f:
+                status = dict(line.rstrip("\n").split(":\t", 1) for line in f if ":\t" in line)
+        except OSError:  # the thread ended
+            continue
+        if int(status["Pid"]) != pid:
+            threads.append((int(status["Pid"]), status["Name"], int(status["SigBlk"], 16)))
+    return threads
+
+
+def _workers() -> Set[int]:
+    """The children that serve requests, once each has opened the cache.
+
+    Children that start together open it one after the other. The two threads
+    of the cache library have no name of their own, so that of the process. A
+    child without them is a helper of Apache that serves no request.
+    """
+    deadline = time.monotonic() + 60
+    while True:
+        _warm()
+        workers = set()
+        for pid in _children():
+            names = [name for _, name, _ in _threads(pid)]
+            maps = _sudo("-u", "www-data", "cat", f"/proc/{pid}/maps", check=False)
+            if "libpagespeed.so" in maps and names.count("apache2") >= 2:
+                workers.add(pid)
+        if len(workers) == POOL:
+            return workers
+        if time.monotonic() > deadline:
+            others = [(pid, _threads(pid), _sudo("cat", f"/proc/{pid}/cmdline", check=False))
+                      for pid in _children() - workers]
+            pytest.fail(f"TEST SETUP: {len(workers)} of {POOL} children opened the cache; "
+                        f"the others: {others}")
+        time.sleep(0.5)
+
+
+def _terminate_threads(threads: List[Tuple[int, int]]) -> None:
+    """SIGTERM to each (process, thread), in this order, at once."""
+    script = (
+        "import ctypes, sys; ids = list(map(int, sys.argv[1:])); libc = ctypes.CDLL(None); "
+        "[libc.tgkill(pid, tid, 15) for pid, tid in zip(ids[::2], ids[1::2])]"
+    )
+    _sudo("python3", "-I", "-c", script, *(str(number) for ids in threads for number in ids))
+
+
+@pytest.mark.apache_only
+@pytest.mark.requires_module
+@pytest.mark.requires_fixture("daemon_arm", "daemon_html_report")
+@pytest.mark.slow
+@pytest.mark.timeout(300)
+def test_no_background_thread_takes_a_signal_of_the_server(apache: None) -> None:
+    """The signals that steer a server process reach its main thread only.
+
+    Under the prefork MPM the handler of SIGTERM ends the process. On a
+    background thread it would do so while the main thread goes on, and a
+    second signal would end the process twice, at the same time.
+    """
+    _wait_until_serving()
+    before = len(_log())
+    children = _workers()
+    # The parent too: it opens the module's own cache.
+    parent = int(_master())
+    threads = {pid: _threads(pid) for pid in [parent, *children]}
+    for pid in threads:
+        kind = "parent" if pid == parent else "child"
+        for tid, name, blocked in sorted(threads[pid]):
+            print(f"{kind} {pid} thread {tid} {name!r} SigBlk {blocked:016x}")
+    open_to = [
+        f"process {pid} thread {tid} {name!r}: {signal.Signals(number).name}"
+        for pid in threads
+        for tid, name, blocked in threads[pid]
+        for number in STEERING
+        if not blocked & 1 << number - 1
+    ]
+    # Straight to a thread, as the kernel may do with a signal for the process.
+    _terminate_threads([(pid, tid) for pid in children for tid, _, _ in threads[pid]])
+    time.sleep(1.0)
+    gone = children - _children()
+
+    # And then one for the main thread, which must end the child, once.
+    _restart_from_scratch()
+    children = _workers()
+    _terminate_threads(
+        [(pid, tid) for pid in children for tid in [*(t[0] for t in _threads(pid)), pid]])
+    left = _wait_until_gone(children)
+    # The master reports how a child ended when it next looks.
+    time.sleep(1.5)
+    _restart_from_scratch()
+    log = _log()[before:]
+    ends = re.findall(r"\[pid (\d+)[^\n]*Shutting down PageSpeed child", log)
+    twice = sorted({pid for pid in ends if ends.count(pid) > 1})
+    crashes = CRASH.findall(log)
+    assert not (open_to or gone or left or twice or crashes), (
+        f"children ended by a signal to a background thread: {sorted(gone)}; still there "
+        f"after {EXIT_S} s: {sorted(left)}; ended twice: {twice}; {len(crashes)} crashed: "
+        f"{sorted(set(crashes))}; signals not blocked: {open_to}")
 
 
 class _SlowOrigin(http.server.ThreadingHTTPServer):

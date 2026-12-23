@@ -5833,6 +5833,40 @@ TEST_F(LoadDaemonAbiTest, BindsTheGenerationReaderWhenPresent) {
   EXPECT_EQ(1u, abi->SharedConfigGeneration("/unused"));
 }
 
+#ifndef _WIN32
+// The library starts threads in this call, which must take no signal of the
+// server. One that arrives during the call is handled after it, whether the
+// attach succeeds or not.
+TEST_F(LoadDaemonAbiTest, ASignalDuringAnAttachIsHandledAfterIt) {
+  std::unique_ptr<DaemonAbi> abi(
+      LoadDaemonAbi(StubPath("libdaemon_stub.so"), &error_));
+  ASSERT_TRUE(abi != nullptr) << error_;
+  static volatile sig_atomic_t handled = 0;
+  struct sigaction action = {};
+  action.sa_handler = [](int) { handled = handled + 1; };
+  struct sigaction saved;
+  ASSERT_EQ(0, sigaction(SIGTERM, &action, &saved));
+  setenv("PS_STUB_ATTACH_RAISE", IntegerToString(SIGTERM).c_str(), 1);
+  void* cache = nullptr;
+  const int attached = abi->CacheAttach(nullptr, 1, &cache);
+  const int handled_after_one = handled;
+  const GoogleString pending_one = getenv("PS_STUB_ATTACH_PENDING");
+  // Without a place for the handle the attach fails.
+  const int refused = abi->CacheAttach(nullptr, 1, nullptr);
+  const int handled_after_two = handled;
+  const GoogleString pending_two = getenv("PS_STUB_ATTACH_PENDING");
+  unsetenv("PS_STUB_ATTACH_RAISE");
+  unsetenv("PS_STUB_ATTACH_PENDING");
+  sigaction(SIGTERM, &saved, nullptr);
+  EXPECT_EQ(kPsOk, attached);
+  EXPECT_EQ("1", pending_one);
+  EXPECT_EQ(1, handled_after_one);
+  EXPECT_NE(kPsOk, refused);
+  EXPECT_EQ("1", pending_two);
+  EXPECT_EQ(2, handled_after_two);
+}
+#endif  // _WIN32
+
 TEST_F(LoadDaemonAbiTest, LoadsALibraryWithoutTheGenerationReader) {
   // A pre-H1 daemon package exports no cache_dir_generation reader. It must
   // still load: the generation is bound OPTIONALLY, and its absence is the

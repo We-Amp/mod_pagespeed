@@ -33,6 +33,7 @@
 
 #include "pagespeed/kernel/base/mapped_shared_string.h"
 #include "pagespeed/kernel/base/message_handler.h"
+#include "pagespeed/kernel/base/scoped_signal_block.h"
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/cache/cyclone/cyclone_wrapper.h"
@@ -215,6 +216,8 @@ CycloneCache::CycloneCache(const Config& config, Statistics* statistics,
   }
 
   // Create the cache
+  // Cyclone's threads start in these calls.
+  ScopedSignalBlock no_signals;
   cache_ = cyclone_cache_create(&c_config);
   if (cache_ == nullptr) {
     const char* error = cyclone_get_last_error();

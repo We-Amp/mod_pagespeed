@@ -185,6 +185,7 @@
 #pragma clang diagnostic ignored "-Wunused-const-variable"
 #endif
 
+#include <csignal>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -1956,6 +1957,18 @@ int ps_cache_open(const StubCacheConfig* config, void** out_cache) {
 #ifndef PS_STUB_OMIT_GENERATION
 int ps_cache_attach(const StubCacheConfig* config, uint32_t /*wait_limit_ms*/,
                     void** out_cache) {
+#ifndef _WIN32
+  // PS_STUB_ATTACH_RAISE: this signal arrives while the call runs.
+  // PS_STUB_ATTACH_PENDING then says whether it waits for the end of the call.
+  const int number = static_cast<int>(EnvOr("PS_STUB_ATTACH_RAISE", 0));
+  if (number != 0) {
+    raise(number);
+    sigset_t pending;
+    sigpending(&pending);
+    setenv("PS_STUB_ATTACH_PENDING",
+           sigismember(&pending, number) == 1 ? "1" : "0", 1);
+  }
+#endif
   return ps_cache_open(config, out_cache);
 }
 #endif  // PS_STUB_OMIT_GENERATION
