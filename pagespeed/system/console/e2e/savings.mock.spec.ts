@@ -1583,19 +1583,32 @@ test("an address that asks for the history before the log answers opens on it on
   await expect(page.getByTestId("ledger-row-module").getByRole("rowheader")).toContainText("9 h of recorded history, up to now.");
 });
 
-for (const width of [1280, 390]) {
-  test(`at ${width} px the ledger does not move when a recorded history arrives`, async ({ page }) => {
+// The button "Recorded history" gets the length of the history once that is
+// read. Known: on a phone "about 9 h" does not fit next to the other button,
+// so it takes a line of its own and what is below moves by that line, 36 px.
+for (const [width, span, minutes, moves] of [
+  [1280, "9 h", 0, 0],
+  [1280, "about 9 h", 2, 0],
+  [390, "9 h", 0, 0],
+  [390, "about 9 h", 2, 36],
+] as const) {
+  test(`at ${width} px the ledger moves by at most ${moves} px when a recorded history of ${span} arrives`, async ({ page }) => {
+    // The history ends at the page's own clock: a slow answer must not change its length.
+    const now = Date.now();
+    await page.clock.setFixedTime(now);
     await page.setViewportSize({ width, height: 900 });
-    await mockAdmin(page, "pagespeed_global_admin", { ...DELIVERED, graphs: F.graphsDeliveredHistory() }, { delayMs: { graphs: 1_500 } });
+    const graphs = F.graphsDeliveredHistory(now, 9 * 3_600_000 + minutes * 60_000);
+    await mockAdmin(page, "pagespeed_global_admin", { ...DELIVERED, graphs }, { delayMs: { graphs: 3_000 } });
     await openConsole(page, "pagespeed_global_admin", "#/savings");
     const ledger = page.getByTestId("savings-ledger");
     await expect(page.getByTestId("ledger-row-module")).toContainText("38.5 MB");
     await expect(page.getByTestId("savings-window-history")).toBeDisabled();
     const before = await ledger.boundingBox();
     await expect(page.getByTestId("savings-window-history")).toBeEnabled();
+    await expect(page.getByTestId("savings-window-history")).toHaveText(`Recorded history, ${span}`);
     const after = await ledger.boundingBox();
     expect(Math.abs(after!.y - before!.y)).toBeLessThanOrEqual(1);
-    expect(Math.abs(after!.height - before!.height)).toBeLessThanOrEqual(28);
+    expect(Math.abs(after!.height - before!.height)).toBeLessThanOrEqual(moves + 1);
     // The page stays on its window until the reader chooses another.
     await expect(page.getByTestId("savings-window-since-start")).toHaveAttribute("aria-pressed", "true");
   });
