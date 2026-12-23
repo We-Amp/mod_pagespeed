@@ -25,6 +25,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from nginx.reload import running_workers, wait_until_gone
+
 pytestmark = [
     pytest.mark.nginx_only,
     pytest.mark.requires_fixture("daemon_arm"),
@@ -293,12 +295,10 @@ class TestAddedHeaderDoesNotBlock:
             server.write(server.location("f", directives, origin))
             server.start()
             assert _values(server.optimized("f"), STS) == ["max-age=1000"]
+            old = running_workers(tmp_path / "error.log")
             server.write(server.location("f", directives.replace("1000", "2000"), origin))
             server.process.send_signal(signal.SIGHUP)
-            deadline = time.time() + 20
-            while _values(server.fetch("f"), STS) != ["max-age=2000"]:
-                assert time.time() < deadline, "the new configuration does not answer"
-                time.sleep(0.2)
+            wait_until_gone(tmp_path / "error.log", old)
             assert _values(server.optimized("f"), STS) == ["max-age=2000"]
         finally:
             server.stop()

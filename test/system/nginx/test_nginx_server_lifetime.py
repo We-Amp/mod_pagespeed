@@ -167,7 +167,9 @@ def test_reload_dead_worker_and_restart(nginx):
     assert after_kill["process_start_ms"] == started["process_start_ms"]
 
     # A reload starts the counters over, not the server.
+    old = nginx.workers()
     os.kill(nginx.master, signal.SIGHUP)
+    _wait_until(lambda: not old & nginx.workers(), "the old workers exit")
     nginx.wait_for("server_reload_generation", 1)
     reloaded = nginx.wait_for("child_start_count", 2)
     assert reloaded["server_start_ms"] == started["server_start_ms"]

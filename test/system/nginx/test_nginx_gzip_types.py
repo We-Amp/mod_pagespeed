@@ -30,6 +30,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from nginx.reload import running_workers, wait_until_gone
+
 CSS = b".rule { color: #123456; margin: 0px 0px 0px 0px; }\n" * 200
 HTML = b"<html><head></head><body>" + b"<p>some text</p>\n" * 200 + b"</body></html>"
 ORIGIN = {
@@ -565,6 +567,7 @@ class TestGzipTypes:
 
         def reload_until(expected, before, **conf):
             """Until then every answer is right for the one or the other."""
+            workers = running_workers(nginx.root / "error.log")
             nginx.write(**conf)
             subprocess.run(nginx.command("-s", "reload"), check=True, timeout=60)
             deadline = time.time() + 30
@@ -574,6 +577,7 @@ class TestGzipTypes:
                 assert all(coding in (old, new) for coding, old, new
                            in zip(seen, before, expected)), (seen, before, expected)
                 if seen == expected:
+                    wait_until_gone(nginx.root / "error.log", workers)
                     return
                 time.sleep(0.2)
             pytest.fail(f"no answer of the new configuration: {expected}")
