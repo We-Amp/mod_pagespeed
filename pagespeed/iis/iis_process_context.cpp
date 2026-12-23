@@ -328,6 +328,20 @@ IisServerContext* IisProcessContext::GetServerContext(const GoogleString& site_a
 		Statistics* global_statistics = nullptr;
 		driver_factory_->set_server_lifetime(
 			WorkerProcessStartMs(), NextSiteGeneration(site_app_id));
+		// PostConfig starts the file cache, which does not make its own
+		// directory: without this, the first worker process of a new site
+		// runs without a disk cache.  The outcome is used below, after the
+		// checks that come first.
+		const GoogleString new_cache_path =
+			server_context->global_system_rewrite_options()->file_cache_path();
+		const IisRewriteOptions* site_options =
+			dynamic_cast<IisRewriteOptions*>(server_context->global_options());
+		const bool auto_create_cache_dir =
+			(site_options == nullptr || site_options->auto_create_cache_path()) &&
+			driver_factory_->IsPathInAutoCreatePrefix(new_cache_path);
+		GoogleString cache_dir_error;
+		const bool cache_dir_ready = auto_create_cache_dir &&
+			driver_factory_->EnsureDirectoryWritable(new_cache_path, &cache_dir_error);
 		driver_factory_->PostConfig(
 			server_contexts, &error_message, &error_index, &global_statistics);
 		if (error_index != -1) {
@@ -442,8 +456,8 @@ IisServerContext* IisProcessContext::GetServerContext(const GoogleString& site_a
 
 		// When AutoCreateCachePath is on
 		// (default) AND the path passes the hardcoded prefix guardrail
-		// (PageSpeed\cache\ OR IISWebSpeed\cache\), delegate to the
-		// factory's mkdir+probe+conditional-ACL sequence. On success,
+		// (PageSpeed\cache\ OR IISWebSpeed\cache\), the factory's
+		// mkdir+probe+conditional-ACL sequence ran before PostConfig. On success,
 		// the directory exists and is writable — skip the legacy
 		// existence check and proceed to the post-create write probe.
 		// On failure, surface kCachePathCreateFailed with the
@@ -456,34 +470,24 @@ IisServerContext* IisProcessContext::GetServerContext(const GoogleString& site_a
 		// inside EnsureDirectoryWritable — so the dispatch can no
 		// longer be silently re-routed by a future edit to a
 		// stringly-typed error message.
-		const bool auto_create_on = effective_options != nullptr
-			? effective_options->auto_create_cache_path()
-			: true;
-		bool autocreate_handled_existence = false;
-		if (auto_create_on &&
-		    driver_factory_->IsPathInAutoCreatePrefix(cache_path)) {
-			GoogleString ec_error;
-			if (driver_factory_->EnsureDirectoryWritable(cache_path, &ec_error)) {
-				autocreate_handled_existence = true;
-			} else {
-				init_failure_kind_ = InitFailureKind::kCachePathCreateFailed;
-				init_error_message_ = ec_error;
-				failed_init_path_ = cache_path;
-				driver_factory_->message_handler()->Message(kError,
-					"Auto-create of FileCachePath failed: %s (identity: %s) - %s",
-					cache_path.c_str(), app_pool_identity_.c_str(),
-					ec_error.c_str());
-				ok_ = false;
-				driver_factory_->ShutDown();
-				return nullptr;
-			}
+		if (auto_create_cache_dir && !cache_dir_ready) {
+			init_failure_kind_ = InitFailureKind::kCachePathCreateFailed;
+			init_error_message_ = cache_dir_error;
+			failed_init_path_ = cache_path;
+			driver_factory_->message_handler()->Message(kError,
+				"Auto-create of FileCachePath failed: %s (identity: %s) - %s",
+				cache_path.c_str(), app_pool_identity_.c_str(),
+				cache_dir_error.c_str());
+			ok_ = false;
+			driver_factory_->ShutDown();
+			return nullptr;
 		}
 
 		// Case 2: path is set but does not resolve to a directory. Distinct
 		// from "not writable" because the operator remedy differs: create
 		// the directory (and grant ACLs) rather than just grant ACLs.
 		// Skipped when auto-create above already created+probed the dir.
-		if (!autocreate_handled_existence) {
+		if (!cache_dir_ready) {
 			DWORD attrs = GetFileAttributesA(cache_path.c_str());
 			if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
 				init_failure_kind_ = InitFailureKind::kCachePathMissing;
