@@ -6,7 +6,8 @@
 the page names with an integrity hash keeps the bytes of the origin.
 
 A browser can ask for the file long after it received the page, so the page is
-requested once, before all of the resets.
+requested once, before all of the resets. A restart of the server after its
+cache files were deleted is not covered.
 """
 
 import base64
@@ -91,6 +92,7 @@ def test_a_cleared_cache_keeps_the_files_that_pages_name(vhost_client, doc_root,
         require_status_ok(client.get(f"/{name}/page.html"), "the page")
         assert client.get(f"/{name}/pinned.css").text == PINNED
 
+        # Last the one that deletes the file _cache_dir looks for.
         for reset in (_console, _flush_file, _delete_files):
             reset(client, server_config, _cache_dir(server_config))
             # The other file shows that the cache was cleared, and then that
