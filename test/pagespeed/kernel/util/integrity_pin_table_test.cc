@@ -172,9 +172,13 @@ TEST_F(IntegrityPinTableTest, AFullBucketAnswersPinnedUntilItHasRoom) {
   EXPECT_EQ(PinResult::kNoRoom, table->Pin("a", names[8], "a", kNow + kDay));
   EXPECT_EQ(Answer::kFullBucket, table->Lookup("a", names[8], kNow + kDay));
 
-  // The day after, all but the names that were seen again can go.
-  const int64 later = kNow + 2 * kDay;
+  // The day after, all but the names that were seen again can go. Until the
+  // end of that day the name without room counts as pinned, like any other.
+  int64 later = kNow + 2 * kDay;
   EXPECT_EQ(PinResult::kKnown, table->Pin("a", names[0], "a", later));
+  EXPECT_EQ(Answer::kFullBucket, table->Lookup("a", names[8], later));
+  EXPECT_EQ(1, table->GetUsage(later).full_buckets);
+  later += kDay;
   EXPECT_EQ(Answer::kNotPinned, table->Lookup("a", names[8], later));
   EXPECT_EQ(0, table->GetUsage(later).full_buckets);
   EXPECT_EQ(PinResult::kAdded, table->Pin("a", names[8], "a", later));
@@ -182,6 +186,52 @@ TEST_F(IntegrityPinTableTest, AFullBucketAnswersPinnedUntilItHasRoom) {
   EXPECT_EQ(Answer::kPinned, table->Lookup("a", names[0], later));
   EXPECT_EQ(Answer::kPinned, table->Lookup("a", names[8], later));
   EXPECT_EQ(8, table->GetUsage(later).pins);
+}
+
+// A name that finds no room must count as pinned for as long as one that does:
+// to the end of the next day, whatever the age of the others.
+TEST_F(IntegrityPinTableTest, ANameWithoutRoomIsKeptOverMidnight) {
+  auto table = Open();
+  const std::vector<GoogleString> names = NamesInOneBucket(*table, "a", 10);
+  const int64 midnight = kNow - 5000 + kDay;
+  for (int i = 0; i < 8; ++i) {
+    table->Pin("a", names[i], "a", midnight - (i == 7 ? 1 : kDay + 1));
+  }
+  EXPECT_EQ(PinResult::kNoRoom,
+            table->Pin("a", names[8], "a", midnight - 1));
+  EXPECT_EQ(Answer::kFullBucket,
+            table->Lookup("a", names[8], midnight - 1));
+  EXPECT_EQ(Answer::kFullBucket, table->Lookup("a", names[8], midnight));
+  EXPECT_EQ(1, table->GetUsage(midnight).full_buckets);
+  // Neither a restart nor a name that takes an old place ends it.
+  table = Open(midnight);
+  EXPECT_EQ(PinResult::kAdded, table->Pin("a", names[9], "a", midnight));
+  EXPECT_EQ(Answer::kFullBucket,
+            table->Lookup("a", names[8], midnight + kDay - 1));
+  // Seen no more, it ends with the day.
+  EXPECT_EQ(Answer::kNotPinned,
+            table->Lookup("a", names[8], midnight + kDay));
+  EXPECT_EQ(0, table->GetUsage(midnight + kDay).full_buckets);
+}
+
+// Each day new names come first, so that one finds no room. It never gets
+// another answer than that, and has a place as soon as the others stay away.
+TEST_F(IntegrityPinTableTest, ABucketThatStaysFull) {
+  auto table = IntegrityPinTable::CreateAnonymous(kNow);
+  const std::vector<GoogleString> names = NamesInOneBucket(*table, "a", 9);
+  for (int hour = 0; hour < 10 * 24; ++hour) {
+    const int64 now = kNow + hour * Timer::kHourMs;
+    if (hour % 24 == 0) {
+      for (int i = 0; i < 8; ++i) {
+        ASSERT_NE(PinResult::kNoRoom, table->Pin("a", names[i], "a", now));
+      }
+      ASSERT_EQ(PinResult::kNoRoom, table->Pin("a", names[8], "a", now));
+    }
+    ASSERT_EQ(Answer::kFullBucket, table->Lookup("a", names[8], now)) << hour;
+  }
+  const int64 later = kNow + 11 * kDay;
+  EXPECT_EQ(PinResult::kAdded, table->Pin("a", names[8], "a", later));
+  EXPECT_EQ(Answer::kPinned, table->Lookup("a", names[8], later));
 }
 
 TEST_F(IntegrityPinTableTest, TheOldestEntryGoesFirst) {

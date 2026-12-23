@@ -71,6 +71,14 @@ bool IsRecent(uint64 slot, int64 today) {
   return age >= -1 && age <= 1;
 }
 
+// Whether an entry still keeps a bucket full for Lookup(): one day longer than
+// it is recent. A name that finds no room when the entries are a day old has
+// to count as pinned until the end of the next day, like one that is stored.
+bool FillsBucket(uint64 slot, int64 today) {
+  const int64 age = Age(slot, today);
+  return age >= -1 && age <= 2;
+}
+
 // A mark is good for `days` after its day.
 bool IsActive(uint64 slot, int64 today, int days) {
   const int64 age = Age(slot, today);
@@ -689,7 +697,7 @@ IntegrityPinTable::Answer IntegrityPinTable::Lookup(StringPiece owner,
     if ((slot & kTagMask) == (hash & kTagMask)) {
       return Answer::kPinned;
     }
-    full = full && IsRecent(slot, today);
+    full = full && FillsBucket(slot, today);
   }
   return full ? Answer::kFullBucket : Answer::kNotPinned;
 }
@@ -772,15 +780,15 @@ IntegrityPinTable::Usage IntegrityPinTable::GetUsage(int64 now_ms) const {
   const int64 today = DayOf(now_ms);
   Usage usage;
   for (const auto& bucket : layout_->slots) {
-    int recent = 0;
+    int filled = 0;
     for (const uint64& word : bucket) {
       const uint64 slot = Load(word);
       if (slot != 0) {
         ++usage.pins;
-        recent += IsRecent(slot, today) ? 1 : 0;
+        filled += FillsBucket(slot, today) ? 1 : 0;
       }
     }
-    usage.full_buckets += recent == kSlotsPerBucket ? 1 : 0;
+    usage.full_buckets += filled == kSlotsPerBucket ? 1 : 0;
   }
   usage.wildcards = CountMarks(layout_->wildcards, today, kWildcardDays);
   for (const uint64& word : layout_->budget_servers) {
