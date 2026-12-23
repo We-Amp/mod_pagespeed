@@ -600,6 +600,12 @@ usable() { # by the optimizer and by the web server
 # shellcheck disable=SC2329 # called from the eval in check
 owners() { find "$O" -printf '%u\n' | sort -u | tr '\n' ' '; }
 
+# shellcheck disable=SC2329 # called from the eval in check
+no_owner_finding() { # a full disk of the test host is not what is tested here
+  case "$(field D11 '.code // ""')" in ""|null|cache_disk_full) return 0 ;; esac
+  return 1
+}
+
 optimizer_reset; optimizer_conf "$W/oc" "$O/cache"; run nginx "$W/opt.conf"
 check "optimizer dir, no group: D12 names the cause" "[ \"\$(field D12 '.code')\" = user_not_in_group ]"
 check "optimizer dir, no group: D11 points to D12, without a command" \
@@ -630,6 +636,45 @@ check "volume owner changed: owner back" "[ \"\$(owners)\" = 'pagespeed ' ]"
 
 optimizer_reset; usermod -a -G pagespeed www-data; : > "$O/left-by-root"; run nginx "$W/opt.conf"; follow
 check "root-owned file in the optimizer dir: never given to the web server user" "! owners | grep -q www-data && ! grep -q www-data '$W/cmds'"
+
+# The configured paths are symbolic links: the commands name what they point to.
+optimizer_reset; usermod -a -G pagespeed www-data; ln -sfn "$O" "$W/olink"; mkdir -p "$W/oc3"; ln -sfn "$W/oc3" "$W/oc3link"
+optimizer_conf "$W/oc3link" "$W/olink/cache"; chown -R www-data: "$O"; run nginx "$W/opt.conf"
+check "symbolic link: D11 sees the wrong owner" "[ \"\$(field D11 .code)\" = optimizer_dir_wrong_owner ]"
+follow
+check "symbolic link: optimizer dir given back, both can use it" "[ \"\$(owners)\" = 'pagespeed ' ] && usable"
+check "symbolic link: the web server's own cache dir is repaired too" "[ \"\$(stat -c %U '$W/oc3')\" = www-data ]"
+optimizer_reset; usermod -a -G pagespeed www-data; chown www-data: "$O/cache-10-abc.vol"; run nginx "$W/opt.conf"; follow
+check "symbolic link: volume owner changed: owner back" "[ \"\$(owners)\" = 'pagespeed ' ]"
+rm -f "$W/olink" "$W/oc3link"
+
+# Repaired with only a chgrp: the optimizer can write the volume, and still
+# refuses to start on a volume it does not own.
+optimizer_reset; optimizer_conf "$W/oc" "$O/cache"; usermod -a -G pagespeed www-data; chown www-data:pagespeed "$O/cache-10-abc.vol"; run nginx "$W/opt.conf"
+check "volume of another owner, writable for the group: D11 says so" "[ \"\$(field D11 .code)\" = optimizer_dir_wrong_owner ]"
+follow
+check "volume of another owner, writable for the group: owner back" "[ \"\$(owners)\" = 'pagespeed ' ]"
+# Files the optimizer never touches, and the records any group member may own.
+optimizer_reset; usermod -a -G pagespeed www-data; : > "$O/notes.txt"; chmod 600 "$O/notes.txt"
+SITE=$(printf '%064d' 0); : > "$O/cache.purge-epoch.$SITE"; : > "$O/cache.html-trip.$SITE"; chown www-data:pagespeed "$O"/cache.*
+run nginx "$W/opt.conf"
+check "files that are not the optimizer's: no finding" "no_owner_finding && [ -z \"\$(commands)\" ]"
+# The module's own list of integrity hashes keeps its owner in the repair.
+optimizer_reset; optimizer_conf "$O" "$O/cache"; usermod -a -G pagespeed www-data; chown www-data: "$O/cache-10-abc.vol"
+: > "$O/integrity-pins.v2"; run nginx "$W/opt.conf"; follow
+check "shared directory: the volume is given back, the hash list is not" \
+  "[ \"\$(stat -c %U '$O/cache-10-abc.vol')\" = pagespeed ] && [ \"\$(stat -c %U '$O/integrity-pins.v2')\" = root ]"
+# The web server's own cache beside the optimizer's directory is the web server's.
+M=/var/cache/pagespeed-optimizer/module
+optimizer_reset; mkdir -p "$M"; chown www-data: "$M"; chmod 755 "$M"; usermod -a -G pagespeed www-data; optimizer_conf "$M" "$O/cache"; run nginx "$W/opt.conf"
+check "the module's cache beside the optimizer's: no finding" "no_owner_finding && [ -z \"\$(commands)\" ]"
+chown root: "$M"; run nginx "$W/opt.conf"; follow
+check "the module's cache beside the optimizer's: repaired for the web server" "[ \"\$(stat -c %U '$M')\" = www-data ] && [ \"\$(owners)\" = 'pagespeed ' ]"
+rm -rf "$M"
+# The service runs without its socket: D12 stops at the socket, so D11 has the command.
+optimizer_reset; optimizer_conf "$W/oc" "$O/cache"; mv "$W/run/notify.sock" "$W/run/away"; run nginx "$W/opt.conf"
+check "no socket, no group: the group command is printed" "[ \"\$(field D12 .code)\" = worker_unreachable ] && commands | grep -q '^usermod'"
+mv "$W/run/away" "$W/run/notify.sock"
 
 # A cache path above the optimizer's directory: no command may reach into it.
 optimizer_reset; optimizer_conf /var/cache "$O/cache"; run nginx "$W/opt.conf"; follow
