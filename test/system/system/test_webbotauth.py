@@ -2,16 +2,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 We-Amp B.V.
 
-"""Web Bot Auth (RFC 9421) on Apache, against a running server.
+"""Web Bot Auth (RFC 9421) on Apache and nginx, against a running server.
 
-Uses the name-based virtual hosts of the "webbotauth" lane fixture:
+Uses the name-based hosts of the "webbotauth" lane fixture:
 
   webbotauth.example.com      WebBotAuth on, a local key file, telemetry on,
                               the counter endpoint in public mode
   webbotauth-bd.example.com   the same plus WebBotAuthBotDetection
+  webbotauth-accept.example.com  the same plus WebBotAuthAcceptUnknownSigners
   webbotauth-off.example.com  the same without Web Bot Auth
 
-Each sends X_VERIFIED_BOT back as X-Verified-Bot when it is set. The test
+Each sends the verdict (X_VERIFIED_BOT on Apache, $x_verified_bot on nginx)
+back as X-Verified-Bot when it is set. The test
 signs its own requests with two fixed Ed25519 test keys whose public halves
 the fixture's key file holds: test-key-1 (verified-bot entry "testbot") and
 unreg-kid (in no entry). It covers the verdicts, the internal redirect
@@ -25,6 +27,7 @@ import hashlib
 import http.client
 import json
 import os
+import socket
 import time
 from typing import Dict, Optional
 
@@ -34,6 +37,7 @@ from pagespeed_test_framework import VhostClient
 
 ON_HOST = "webbotauth.example.com"
 BD_HOST = "webbotauth-bd.example.com"
+ACCEPT_HOST = "webbotauth-accept.example.com"
 OFF_HOST = "webbotauth-off.example.com"
 PAGE = "/webbotauth/page.html"
 REDIRECT = "/webbotauth/redirect.html"
@@ -122,12 +126,17 @@ def test_signer_matches_rfc8032():
 # --- RFC 9421 -------------------------------------------------------------
 
 def signed_headers(authority: str, kid: str = "test-key-1", secret: bytes = KEY_1,
-                   tamper: bool = False) -> Dict[str, str]:
-    """Signature-Input and Signature over ("@authority"), web-bot-auth."""
+                   tamper: bool = False, method: Optional[str] = None) -> Dict[str, str]:
+    """Signature-Input and Signature over ("@authority"), web-bot-auth.
+
+    With `method`, over ("@authority" "@method").
+    """
     created = int(time.time()) - 5
-    params = (f'("@authority");created={created};expires={created + 300}'
+    covered = '"@authority"' + (' "@method"' if method else "")
+    params = (f'({covered});created={created};expires={created + 300}'
               f';keyid="{kid}";alg="ed25519";tag="web-bot-auth"')
-    base = f'"@authority": {authority}\n"@signature-params": {params}'
+    base = (f'"@authority": {authority}\n' + (f'"@method": {method}\n' if method else "")
+            + f'"@signature-params": {params}')
     signature = bytearray(ed25519_sign(secret, base.encode()))
     if tamper:
         signature[0] ^= 1
@@ -144,6 +153,8 @@ _STATS_ARGS: Dict[str, object] = {}
 def _stats_args(server_config):
     _STATS_ARGS["stats_path"] = server_config.stats_path
     _STATS_ARGS["stats_enabled"] = server_config.stats_enabled
+    # With PageSpeed=off nginx does not serve its statistics page.
+    _STATS_ARGS["disable_pagespeed"] = not server_config.is_nginx
 
 
 def _site(host: str) -> VhostClient:
@@ -152,8 +163,9 @@ def _site(host: str) -> VhostClient:
 
 def _stats() -> Dict[str, int]:
     path = str(_STATS_ARGS["stats_path"]).replace("statistics", "global_statistics")
-    got = _site(ON_HOST).get_statistics(stats_path=path)
-    return {name: got.get(name, 0) for name in STATS}
+    got = _site(ON_HOST).get_statistics(
+        stats_path=path, disable_pagespeed=bool(_STATS_ARGS["disable_pagespeed"]))
+    return {name: got[name] for name in STATS}
 
 
 def _fetch(host: str, path: str, headers: Optional[Dict[str, str]] = None,
@@ -181,7 +193,7 @@ def _counted(fn):
 
 
 @pytest.mark.requires_fixture("webbotauth")
-class TestWebBotAuthApache:
+class TestWebBotAuth:
     def test_a_verified_bot(self):
         response, deltas = _counted(
             lambda: _fetch(ON_HOST, PAGE, signed_headers(ON_HOST)))
@@ -223,12 +235,45 @@ class TestWebBotAuthApache:
             assert deltas == {"web_bot_auth_verified_signed_requests": 1,
                               "daemon_html_agent_class_c1": 1}
 
-    def test_an_error_document_carries_the_client_verdict(self):
-        # httpd answers a missing page with the local ErrorDocument, an
+    @pytest.mark.parametrize("path", [
+        "/webbotauth/loc.html",         # rewrite ... last in a location; RewriteRule [PT]
+        "/webbotauth/break.html",       # rewrite ... break; RewriteRule [END]
+        "/webbotauth/front/some/page",  # try_files ... /index.php; FallbackResource
+        "/webbotauth/ssi.html",         # an included subrequest
+        pytest.param("/webbotauth/named/page", marks=pytest.mark.nginx_only),
+        pytest.param("/webbotauth/mirrored.html", marks=pytest.mark.nginx_only),
+    ])
+    def test_every_way_to_another_url_counts_once(self, path):
+        response, deltas = _counted(lambda: _fetch(ON_HOST, path, signed_headers(ON_HOST)))
+        assert "probe" in response.text
+        assert "<!--#include" not in response.text
+        assert _verdict(response) == VERIFIED
+        if deltas is not None:
+            assert deltas == {"web_bot_auth_verified_signed_requests": 1,
+                              "daemon_html_agent_class_c1": 1}
+
+    def test_a_denied_post_is_verified_with_its_own_method(self):
+        # nginx refuses it before the classifier's phase, and serves the error
+        # document with GET; the signature covers the client's method.
+        headers = dict(signed_headers(ON_HOST, method="POST"), **{"User-Agent": "TestBot/1.0"})
+        response, deltas = _counted(lambda: _site(ON_HOST).post(
+            f"/webbotauth/denied.html?wba={time.time()}", data=b"x=1", headers=headers))
+        assert response.status == 403
+        assert "probe" in response.text
+        assert _verdict(response) == VERIFIED
+        if deltas is not None:
+            assert deltas["web_bot_auth_verified_signed_requests"] == 1
+
+    @pytest.mark.parametrize("path", [
+        "/webbotauth/missing.html",
+        "/webbotauth/gone.html",  # rewritten to a page that is missing
+    ])
+    def test_an_error_document_carries_the_client_verdict(self, path):
+        # The server answers a missing page with a local error page, an
         # internal redirect of its own: it carries the client request's
         # verdict, counted once, and an unsigned client's is "human".
         def fetch(headers):
-            return _site(ON_HOST).get(f"/webbotauth/missing.html?wba={time.time()}",
+            return _site(ON_HOST).get(f"{path}?wba={time.time()}",
                                       headers=dict(headers, **{"User-Agent": "TestBot/1.0"}))
         response, deltas = _counted(lambda: fetch(signed_headers(ON_HOST)))
         assert response.status == 404
@@ -239,6 +284,51 @@ class TestWebBotAuthApache:
         unsigned = fetch({})
         assert unsigned.status == 404
         assert _verdict(unsigned) == "human"
+
+    @pytest.mark.nginx_only
+    @pytest.mark.parametrize("request_line, status", [
+        (b"G@T /webbotauth/page.html HTTP/1.1", 400),
+        (b"GET /" + b"a" * 60000 + b" HTTP/1.1", 414),
+    ], ids=["bad method", "long URL"])
+    def test_a_request_nginx_cannot_parse(self, request_line, status):
+        # Its error document runs the classifier with no request line read, or
+        # half of one, and no header list.
+        with socket.create_connection(
+                ("127.0.0.2", int(os.environ["PAGESPEED_SECONDARY_PORT"])), timeout=30) as conn:
+            conn.sendall(request_line + b"\r\nHost: " + ON_HOST.encode() + b"\r\n\r\n")
+            answer = b""
+            try:
+                while chunk := conn.recv(65536):
+                    answer += chunk
+            except ConnectionResetError:
+                pass  # nginx closes with part of the long request unread.
+        head, _, body = answer.partition(b"\r\n\r\n")
+        assert head.startswith(b"HTTP/1.1 %d " % status), head
+        assert b"x-verified-bot: human" in head.lower()
+        assert b"probe" in body
+
+    @pytest.mark.nginx_only
+    def test_a_signed_request_with_two_hosts(self):
+        # Refused with 400 after its header lines were read.
+        def fetch():
+            conn = http.client.HTTPConnection(
+                "localhost", int(os.environ["PAGESPEED_SECONDARY_PORT"]), timeout=30)
+            conn.putrequest("GET", f"http://{ON_HOST}{PAGE}", skip_host=True)
+            for name, value in signed_headers(ON_HOST).items():
+                conn.putheader(name, value)
+            conn.putheader("Host", ON_HOST)
+            conn.putheader("Host", ON_HOST)
+            conn.endheaders()
+            response = conn.getresponse()
+            body = response.read()
+            conn.close()
+            return response, body
+        (response, body), deltas = _counted(fetch)
+        assert response.status == 400
+        assert b"probe" in body
+        assert response.getheader("X-Verified-Bot") == VERIFIED
+        if deltas is not None:
+            assert deltas["web_bot_auth_verified_signed_requests"] == 1
 
     def test_each_request_on_a_kept_alive_connection_has_its_own_verdict(self):
         conn = http.client.HTTPConnection(
@@ -293,6 +383,26 @@ class TestWebBotAuthApache:
         assert _verdict(failed) == "unknown"
         assert BEACON in failed.text
 
+    @pytest.mark.parametrize("path", [
+        REDIRECT, "/webbotauth/loc.html", "/webbotauth/break.html", "/webbotauth/front/some/page"])
+    def test_bot_detection_takes_the_signature_after_a_rewrite(self, path):
+        signed = _fetch(BD_HOST, path, signed_headers(BD_HOST), user_agent=BROWSER)
+        assert "probe" in signed.text
+        assert BEACON not in signed.text
+        assert BEACON in _fetch(BD_HOST, path, user_agent=BROWSER).text
+
+    @pytest.mark.nginx_only
+    def test_bot_detection_after_a_rewrite_where_no_header_shows_the_verdict(self):
+        # A header with $x_verified_bot computes a missing verdict in time for
+        # bot detection, which would hide that the classifier skipped it.
+        path = "/webbotauth/unshown.html"
+        signed = _fetch(BD_HOST, path, signed_headers(BD_HOST), user_agent=BROWSER)
+        assert signed.header("X-Test-Vhost") == "quiet"
+        assert _verdict(signed) is None
+        assert "probe" in signed.text
+        assert BEACON not in signed.text
+        assert BEACON in _fetch(BD_HOST, path, user_agent=BROWSER).text
+
     def test_the_public_counter_endpoint(self):
         _fetch(ON_HOST, PAGE, signed_headers(ON_HOST))
         response = _site(ON_HOST).get(COUNTER)
@@ -310,6 +420,35 @@ class TestWebBotAuthApache:
         # A wrong token is the coarse document too.
         wrong = _site(ON_HOST).get(COUNTER, headers={"Authorization": "Bearer wrong"})
         assert "boot_id" not in json.loads(wrong.text)
+
+    def test_a_signer_no_key_source_knows(self):
+        def fetch(host):
+            return _fetch(host, PAGE,
+                          signed_headers(host, kid="nobody-kid", secret=KEY_UNREG))
+        assert _verdict(fetch(ON_HOST)) == "unknown"
+        assert _verdict(fetch(ACCEPT_HOST)) == "unverified"
+        # A signature that fails against a known key gets nothing from it.
+        assert _verdict(_fetch(ACCEPT_HOST, PAGE,
+                               signed_headers(ACCEPT_HOST, tamper=True))) == "unknown"
+
+    def test_the_signers_page_of_the_admin(self, server_config):
+        def signers():
+            path = f"{server_config.global_admin_path}/web_bot_auth_signers"
+            response = _site(ON_HOST).get(path)
+            assert response.status == 200, response.text
+            return json.loads(response.text)
+
+        def testbot(doc):
+            return sum(s["count"] for s in doc["signers"] if s.get("name") == "testbot")
+
+        _fetch(ON_HOST, PAGE, signed_headers(ON_HOST))
+        before = signers()
+        assert before["counting"] and before["exact"], before
+        _fetch(ON_HOST, PAGE, signed_headers(ON_HOST))
+        _fetch(ON_HOST, PAGE, signed_headers(ON_HOST, kid="nobody-kid", secret=KEY_UNREG))
+        after = signers()
+        assert testbot(after) == testbot(before) + 1
+        assert after["unknown_signer_total"] == before["unknown_signer_total"] + 1
 
     def test_no_counter_endpoint_where_its_mode_is_off(self):
         assert _site(BD_HOST).get(COUNTER).status == 404

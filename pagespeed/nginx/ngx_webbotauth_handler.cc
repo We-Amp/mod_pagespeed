@@ -138,7 +138,14 @@ webbotauth::WbaOutcome ClassifyRequest(ngx_http_request_t* r,
                                        const WebBotAuthService& service) {
   NgxHeaderView headers(&r->headers_in.headers);
   webbotauth::WbaRequest request;
-  request.method = str_to_string_piece(r->method_name);
+  if (r->internal) {
+    // error_page may have turned the method into GET: the client's is the
+    // request line's first token, which no pass rewrites.
+    const StringPiece line = str_to_string_piece(r->request_line);
+    request.method = line.substr(0, line.find(' '));
+  } else {
+    request.method = str_to_string_piece(r->method_name);
+  }
   // The authority as received, port included; the service normalises it.
   // No authority at all (e.g. a bare HTTP/1.0 request line) leaves it
   // empty, which fails a signed request closed. (ps_determine_host would
@@ -169,6 +176,27 @@ void SetNgxVarValue(ngx_http_request_t* r, ngx_http_variable_value_t* v,
   v->data = data;
 }
 
+// The mark that a client request was classified: a cleanup of the request
+// pool that does nothing. An internal redirect keeps the pool, where it
+// clears the module contexts.
+void ClassifiedMark(void* /*data*/) {}
+
+// Marks the main request `r`. False when it was marked before, or cannot be
+// (out of memory): the caller must not classify it then.
+bool MarkClassified(ngx_http_request_t* r) {
+  for (ngx_pool_cleanup_t* c = r->pool->cleanup; c != nullptr; c = c->next) {
+    if (c->handler == ClassifiedMark) {
+      return false;
+    }
+  }
+  ngx_pool_cleanup_t* mark = ngx_pool_cleanup_add(r->pool, 0);
+  if (mark == nullptr) {
+    return false;
+  }
+  mark->handler = ClassifiedMark;
+  return true;
+}
+
 }  // namespace
 
 void ps_webbotauth_set_var_index(ngx_int_t index) { g_xvb_var_index = index; }
@@ -188,23 +216,24 @@ ngx_int_t ps_webbotauth_preaccess_handler(ngx_http_request_t* r) {
     return NGX_DECLINED;
   }
 
-  // Classify ONLY the main request's first (external) pass. Internal
-  // redirects (index resolution, error_page, try_files fallbacks) and
-  // subrequests (SSI, mirror, auth_request) re-enter this phase for the SAME
-  // client transaction; without this guard one signed probe would be
-  // re-verified and double-counted, and an @path-covering signature would
-  // flip the stored verdict to "unknown" after the URI rewrite. The
-  // $x_verified_bot slot stored below persists across internal redirects
-  // (same request object), and the variable get-handler resolves subrequests
-  // against the main request's slot. (Same guard shape as nginx's mirror
-  // module: r == r->main, plus !r->internal.)
-  if (r != r->main || r->internal) {
+  // Subrequests (SSI, mirror, auth_request) are not client requests; the
+  // variable get-handler resolves them against the main request's slot.
+  if (r != r->main) {
     return NGX_DECLINED;
   }
 
   // Built at child init whenever WebBotAuth is on; never null here.
   const WebBotAuthService* service = server_context->web_bot_auth_service();
   if (service == nullptr) {
+    return NGX_DECLINED;
+  }
+
+  // Classify the first pass that gets here only. Internal redirects
+  // (error_page, try_files, index, named locations) re-enter this phase for
+  // the SAME client request. r->internal does not tell the passes apart: a
+  // `rewrite` sets it before the first one. The $x_verified_bot slot stored
+  // below persists across internal redirects (same request object).
+  if (!MarkClassified(r)) {
     return NGX_DECLINED;
   }
 

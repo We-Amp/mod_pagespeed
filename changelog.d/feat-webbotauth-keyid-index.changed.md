@@ -1,5 +1,5 @@
-- Web Bot Auth: a signed request no longer reads the metadata cache once
-  per configured key directory to find its key. Each serving process keeps
+- Web Bot Auth: a signed request no longer reads the metadata cache to find
+  a key from a fetched key directory. Each serving process keeps
   an index of the fetched directories' cached keys, rebuilt every few
   seconds, so a lookup costs the same with one directory or sixteen, and
   for a key id no directory has. A key a directory publishes is used within
