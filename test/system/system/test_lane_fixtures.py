@@ -226,6 +226,12 @@ SECONDARY_VHOSTS = [
     "shmcache.example.com",
     "ipro-proxy.example.com",
     "stats-local-only.example.com",
+    "operator-closed.example.com",
+    "operator-open.example.com",
+    "operator-shared-a.example.com",
+    "operator-shared-b.example.com",
+    "operator-other-mode.example.com",
+    "operator-other-mode-off.example.com",
 ]
 
 # (alias, ServerName) pairs handler_access_messages.sh addresses by alias.

@@ -99,6 +99,10 @@ KNOWN_LANE_FIXTURES = frozenset({
     # enabled, reached by name on PAGESPEED_MODE_VHOSTS_PORT
     # (system/test_pagespeed_modes.py)
     "mode_vhosts",
+    # the operator-*.example.com hosts with BlockPurges set per site and per
+    # directory, on PAGESPEED_MODE_VHOSTS_PORT too
+    # (system/test_operator_controls.py)
+    "operator_vhosts",
     # xfp-map.example.com and xfp-plain.example.com (IIS full-site lane),
     # bound by name on PAGESPEED_XFP_VHOSTS_PORT with RespectXForwardedProto
     # on; xfp-map also maps its public https address onto the back-end one
@@ -159,9 +163,10 @@ KNOWN_LANE_FIXTURES = frozenset({
     # webbotauth.example.com (Web Bot Auth on, a local key file, the verdict
     # sent back as X-Verified-Bot, the public counter endpoint),
     # webbotauth-bd.example.com (plus
-    # WebBotAuthBotDetection) and webbotauth-off.example.com, each with the
+    # WebBotAuthBotDetection), webbotauth-accept.example.com (plus
+    # WebBotAuthAcceptUnknownSigners) and webbotauth-off.example.com, each with the
     # instrumentation beacon and an internal redirect under /webbotauth/
-    # (system/test_webbotauth_apache.py)
+    # (system/test_webbotauth.py)
     "webbotauth",
     # console-etag.example.com on the secondary port: MOD_PAGESPEED_OUTPUT_FILTER
     # added for text/html in the virtual host as well as server-wide, with
@@ -193,7 +198,8 @@ def missing_lane_fixtures(names: Iterable[str], provided: frozenset) -> List[str
 
 
 def daemon_worker_reachable(socket_path: str) -> bool:
-    """True when something accepts connections on the worker's unix socket.
+    """True when something accepts connections on the worker's unix socket
+    (on Windows: when its named pipe exists).
 
     The lane runner advertises "daemon_arm" once it started the worker; a
     worker that died since (or a socket nobody listens on) must make the
@@ -201,6 +207,11 @@ def daemon_worker_reachable(socket_path: str) -> bool:
     """
     if not socket_path:
         return False
+    if os.name == "nt":
+        try:
+            return socket_path in os.listdir("\\\\.\\pipe\\")
+        except OSError:
+            return False
     probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     probe.settimeout(2.0)
     try:
@@ -694,10 +705,10 @@ def flush_cache(server_config: ServerConfig, client: PageSpeedClient) -> Callabl
                     time.sleep(0.1)
                 os.utime(cache_flush_path, (target_sec, target_sec))
                 if server_config.is_iis:
-                    # The IIS lane runs with cache purging enabled, where the
-                    # server watches cache.purge rather than cache.flush, so
-                    # the touch is not reflected in the flush statistics. Keep
-                    # the historical fixed wait there.
+                    # The IIS lane runs with cache purging enabled, where a
+                    # touch counts among the purges and is not reflected in
+                    # the flush statistics. Keep the historical fixed wait
+                    # there.
                     time.sleep(1.5)
                     return
                 if before is None:
@@ -1241,9 +1252,10 @@ def pytest_runtest_setup(item):
         if server_type == "iis":
             pytest.skip("Test not supported on IIS")
 
-    if item.get_closest_marker("not_envoy"):
+    not_envoy = item.get_closest_marker("not_envoy")
+    if not_envoy:
         if server_type == "envoy":
-            pytest.skip("Test not supported on Envoy")
+            pytest.skip(not_envoy.kwargs.get("reason", "Test not supported on Envoy"))
 
     if item.get_closest_marker("nginx_only"):
         if server_type != "nginx":

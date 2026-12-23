@@ -21,16 +21,19 @@ any PageSpeed server. They can be run without any server setup.
 Run with: python -m pytest -v test_framework.py
 """
 
+import http.client
 import itertools
 import re
 import socket
 import socketserver
 import sys
 import threading
+from http.server import BaseHTTPRequestHandler
 
 import pytest
 
 from pagespeed_test_framework.client import Response
+from pagespeed_test_framework.closing_origin import ClosingOrigin
 from pagespeed_test_framework.assertions import (
     assert_contains,
     assert_not_contains,
@@ -1642,7 +1645,7 @@ class TestLaneFixtureGate:
             "rule_pack_no_link_header", "rule_pack_multi", "daemon_arm",
             "aspnet_stream", "daemon_html_report", "self_fetch_access",
             "strip_echo", "daemon_html_conformance", "mode_vhosts",
-            "webbotauth", "xfp_vhosts", "console_etag",
+            "webbotauth", "xfp_vhosts", "console_etag", "operator_vhosts",
         })
 
     def test_daemon_worker_is_only_believed_while_its_socket_answers(self):
@@ -2177,6 +2180,39 @@ class TestVhostClientRawHeaders:
         assert response.header_values("Cache-Control") == ["max-age=1", "private"]
         assert response.header_values("CACHE-CONTROL") == ["max-age=1", "private"]
         assert response.header_values("Vary") == []
+
+
+class TestClosingOrigin:
+    """A closed origin answers no more, on a kept-alive connection either."""
+
+    class _Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):  # noqa: N802 (http.server naming)
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *args):  # quiet
+            pass
+
+    def test_close_ends_a_kept_alive_connection(self):
+        origin = ClosingOrigin(("127.0.0.1", 0), self._Handler)
+        threading.Thread(target=origin.serve_forever, daemon=True).start()
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", origin.server_address[1], timeout=10)
+        try:
+            connection.request("GET", "/")
+            assert connection.getresponse().read() == b"ok"
+            kept_alive = connection.sock
+            assert kept_alive is not None
+            origin.shutdown()
+            origin.server_close()
+            # The end of the connection, not a timeout.
+            assert kept_alive.recv(1) == b""
+        finally:
+            connection.close()
 
 
 if __name__ == "__main__":

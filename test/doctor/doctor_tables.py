@@ -45,9 +45,10 @@ def read(rel):
     return (ROOT / rel).read_text(encoding="utf-8")
 
 
-SCOPE_RANK = {"kQueryScope": 0, "kDirectoryScope": 1, "kServerScope": 2,
+SCOPE_RANK = {"kQueryScope": 0, "kDirectoryScope": 1,
+              "kConfigFileScope": 1, "kServerScope": 2,
               "kLegacyProcessScope": 3, "kProcessScopeStrict": 3}
-SCOPE_RE = r"(kQueryScope|kDirectoryScope|kServerScope|kLegacyProcessScope|kProcessScopeStrict)"
+SCOPE_RE = r"(kQueryScope|kDirectoryScope|kConfigFileScope|kServerScope|kLegacyProcessScope|kProcessScopeStrict)"
 
 
 def strip_prefix(v):

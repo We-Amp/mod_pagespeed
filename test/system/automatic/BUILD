@@ -62,6 +62,7 @@ pagespeed_py_test_suite(
         "test_inline_preview_images.py",
         "test_insert_dns_prefetch.py",
         "test_insert_speculation_rules.py",
+        "test_integrity_pins.py",
         "test_invalid_host_header.py",
         "test_ipro.py",
         "test_js_blacklist.py",
