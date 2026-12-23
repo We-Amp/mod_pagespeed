@@ -1633,6 +1633,8 @@ class RowRunner:
         self.mode = self.live["mode"]
         # When the last purge op returned (the runner's clock).
         self.purged_at: Optional[float] = None
+        # The wall-clock second it returned in.
+        self.purge_second: Optional[int] = None
         # One record per window step run: what the watched process sent.
         self.windows: List[dict] = []
         # The response of each step run, by index (decoded_equals_step,
@@ -1684,7 +1686,15 @@ class RowRunner:
             for bg in pending:
                 self._join(bg)
             self.provider.teardown()
+            # A page stored in the second of a purge counts as purged: the
+            # next row's first store must not fall in this row's purge second.
+            if self.purge_second == int(self.wall()):
+                m2.wait_past_second(self.sleep, self.wall)
         return self.failures
+
+    def _note_purge(self) -> None:
+        self.purged_at = self.clock()
+        self.purge_second = int(self.wall())
 
     # ---- steps
 
@@ -1740,10 +1750,10 @@ class RowRunner:
                 self._wait_markdown(index, request, arg)
             elif name == "purge_url":
                 self.provider.purge_url(arg["url"], arg.get("form", "PURGE"))
-                self.purged_at = self.clock()
+                self._note_purge()
             elif name == "purge_global":
                 self.provider.purge_global(arg["via"])
-                self.purged_at = self.clock()
+                self._note_purge()
             elif name == "origin_set":
                 self.provider.set_origin_body(self.bodies[arg["body_ref"]])
             elif name == "hold_origin":
@@ -1989,7 +1999,7 @@ class RowRunner:
             thread.start()
             if self._wait_reads_pending(index, 1):
                 self.provider.purge_url(arg["url"], arg.get("form", "PURGE"))
-                self.purged_at = self.clock()
+                self._note_purge()
         finally:
             self.provider.hold_serve_reads(False)
         thread.join(120)

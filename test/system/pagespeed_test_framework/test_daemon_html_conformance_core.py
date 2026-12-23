@@ -1583,3 +1583,31 @@ class TestShards:
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+# ---------------------------------------------------------------------------
+# A row that purged ends in a later second than its purge: a page stored in the
+# second of a purge counts as purged, the next row's first page too.
+
+
+@pytest.mark.parametrize("pre, passes_s, waits", [
+    ([{"purge_url": {"url": "/page"}}], 0.0, [0.85]),
+    ([{"purge_global": {"via": "admin"}}], 0.0, [0.85]),
+    ([{"purge_global": {"via": "admin"}}], 0.7, [0.15]),
+    ([{"purge_global": {"via": "admin"}}], 0.8, []),
+    ([], 0.0, []),
+])
+def test_a_row_that_purged_ends_in_a_later_second(pre, passes_s, waits):
+    clock = FakeClock()
+    clock.now = 100.25
+
+    class Provider(FakeProvider):
+        def teardown(self):
+            super().teardown()
+            clock.now += passes_s
+
+    row = synthetic([{"request": GET_PAGE, "pre": pre, "expect": {"status": 200}}])
+    assert conf.run_row(Provider(), row, BODIES, sleep=clock.sleep, clock=clock,
+                        wall=clock) == []
+    assert clock.slept == pytest.approx(waits)
+    assert int(clock.now) > 100 or not pre
