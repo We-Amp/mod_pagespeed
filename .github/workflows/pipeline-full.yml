@@ -1326,32 +1326,7 @@ jobs:
 
       - name: Set up MSVC environment
         run: |
-          $ErrorActionPreference = 'Continue'
-          # Build Tools installs are products too: without -products * vswhere
-          # reports nothing on a host that has only them, hence the fallback.
-          $vsDir = $null
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-          if (Test-Path -LiteralPath $vswhere) {
-            $vsDir = & $vswhere -latest -products * -property installationPath 2>$null
-          }
-          if (-not $vsDir -or -not (Test-Path -LiteralPath "$vsDir\VC\Auxiliary\Build\vcvars64.bat")) {
-            $vsDir = @(
-              (Join-Path $env:ProgramFiles 'Microsoft Visual Studio\2022\Community'),
-              (Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\2022\BuildTools'),
-              (Join-Path $env:ProgramFiles 'Microsoft Visual Studio\2022\BuildTools'),
-              (Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\2022\Community')
-            ) | Where-Object { Test-Path -LiteralPath "$_\VC\Auxiliary\Build\vcvars64.bat" } | Select-Object -First 1
-          }
-          if (-not $vsDir) { Write-Host "::error::no Visual Studio installation found"; exit 1 }
-          $vcvars = "$vsDir\VC\Auxiliary\Build\vcvars64.bat"
-          # Call the command interpreter by its full path: a bare `cmd` can
-          # resolve to another program when a POSIX tools directory precedes
-          # the system directory on PATH.
-          & "$env:ComSpec" /c "`"$vcvars`" >nul 2>&1 && set" | ForEach-Object {
-            if ($_ -match '^(INCLUDE|LIB|PATH)=(.*)$') {
-              "$($Matches[1])=$($Matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            }
-          }
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools\ci\Set-MsvcEnvironment.ps1')
 
       - name: Build the IIS module
         run: |
@@ -1362,7 +1337,7 @@ jobs:
           # Forward slashes for every Bazel path (a Windows Bazel requirement).
           $diskCache = $env:WIN_CACHE_DIR -replace '\\', '/'
           $common = @('--config=windows', '--config=clang-cl', '--jobs=HOST_CPUS*.75', '--nostamp',
-                      '--workspace_status_command=cmd /c echo.', "--disk_cache=$diskCache")
+                      '--workspace_status_command=echo.', "--disk_cache=$diskCache")
           if ($env:CI_WIN_CACHE_MAX_SIZE) { $common += "--experimental_disk_cache_gc_max_size=$($env:CI_WIN_CACHE_MAX_SIZE)" }
           if (Test-Path -LiteralPath 'vendor') { $common += '--config=vendored' }
           if ($env:BAZEL_REMOTE_CACHE_URL) {
@@ -1421,7 +1396,7 @@ jobs:
 
   # Unit tests of the IIS module under the Windows AddressSanitizer. The
   # runtime library comes with LLVM 19, found at the standard install location
-  # or CI_WIN_LLVM_DIR; a runner that has neither skips the job with a notice.
+  # or CI_WIN_LLVM_DIR. A hosted runner installs it; without it the job fails.
   win-asan:
     permissions:
       contents: read
@@ -1444,6 +1419,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: false
+
+      # As in windows-build above. The LLVM installer brings the sanitizer
+      # runtime; "Check the assembler" below installs NASM.
+      - name: Provision the toolchain (hosted runner)
+        if: runner.environment == 'github-hosted'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          choco install llvm --version=19.1.7 --allow-downgrade -y --no-progress
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::llvm install failed"; exit 1 }
+          # gperf for the Bazel genrules, from the MSYS2 that ships with the image.
+          & (Join-Path $env:SystemDrive 'msys64\usr\bin\pacman.exe') -Sy --noconfirm --needed gperf
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::gperf install failed"; exit 1 }
 
       - name: Resolve the runner environment
         run: |
@@ -1470,11 +1457,10 @@ jobs:
           if ($llvm) {
             if (Test-Path -LiteralPath (Join-Path $llvm 'bin')) { $toolDirs += (Join-Path $llvm 'bin') }
             Set-JobEnv 'ASAN_LLVM_DIR' $llvm
-            Set-JobEnv 'ASAN_RUNTIME' 'present'
             Write-Host "the AddressSanitizer runtime was found"
           } else {
-            Set-JobEnv 'ASAN_RUNTIME' 'missing'
-            Write-Host "::notice::LLVM 19 with the AddressSanitizer runtime was not found (standard install location or CI_WIN_LLVM_DIR): skipping this job"
+            Write-Host "::error::LLVM 19 with the AddressSanitizer runtime was not found (standard install location or CI_WIN_LLVM_DIR; docs/ci/runner-environment.md)"
+            exit 1
           }
           if ($toolDirs.Count -gt 0) {
             $toolDirs | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
@@ -1504,7 +1490,6 @@ jobs:
           Write-Host "build tool: $bazel"
 
       - name: Check the assembler
-        if: env.ASAN_RUNTIME == 'present'
         run: |
           $ErrorActionPreference = 'Continue'
           function Test-Nasm {
@@ -1526,7 +1511,6 @@ jobs:
       # The one hardened Windows path, as in windows-build above
       # (tools/ci/fetch-vendor-tarball.ps1, issue #231).
       - name: Use a local vendor tarball when the runner has one
-        if: env.ASAN_RUNTIME == 'present'
         env:
           VENDOR_SHORT_SHA: ${{ needs.vendor.outputs.short_sha }}
         run: |
@@ -1576,29 +1560,8 @@ jobs:
           Write-Host "admin console bundle from this run's console-bundle job in place"
 
       - name: Set up MSVC environment
-        if: env.ASAN_RUNTIME == 'present'
         run: |
-          $ErrorActionPreference = 'Continue'
-          $vsDir = $null
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-          if (Test-Path -LiteralPath $vswhere) {
-            $vsDir = & $vswhere -latest -products * -property installationPath 2>$null
-          }
-          if (-not $vsDir -or -not (Test-Path -LiteralPath "$vsDir\VC\Auxiliary\Build\vcvars64.bat")) {
-            $vsDir = @(
-              (Join-Path $env:ProgramFiles 'Microsoft Visual Studio\2022\Community'),
-              (Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\2022\BuildTools'),
-              (Join-Path $env:ProgramFiles 'Microsoft Visual Studio\2022\BuildTools'),
-              (Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\2022\Community')
-            ) | Where-Object { Test-Path -LiteralPath "$_\VC\Auxiliary\Build\vcvars64.bat" } | Select-Object -First 1
-          }
-          if (-not $vsDir) { Write-Host "::error::no Visual Studio installation found"; exit 1 }
-          $vcvars = "$vsDir\VC\Auxiliary\Build\vcvars64.bat"
-          & "$env:ComSpec" /c "`"$vcvars`" >nul 2>&1 && set" | ForEach-Object {
-            if ($_ -match '^(INCLUDE|LIB|PATH)=(.*)$') {
-              "$($Matches[1])=$($Matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            }
-          }
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools\ci\Set-MsvcEnvironment.ps1')
 
       # The exec-config protobuf compile intermittently fails with "permission
       # denied" opening a freshly materialized _virtual_includes header under
@@ -1606,7 +1569,6 @@ jobs:
       # so each retry re-runs only the actions that did not finish, and the
       # race converges to green without throttling the build.
       - name: Build the IIS module with ASan
-        if: env.ASAN_RUNTIME == 'present'
         timeout-minutes: 45
         run: |
           $ErrorActionPreference = 'Continue'
@@ -1615,7 +1577,7 @@ jobs:
           $root = "--output_user_root=$($env:WIN_BAZEL_OUTPUT_ROOT)"
           $diskCache = $env:WIN_CACHE_DIR -replace '\\', '/'
           $common = @('--config=windows', '--config=clang-cl', '--config=win-asan', '--jobs=HOST_CPUS*.75', '--nostamp',
-                      '--workspace_status_command=cmd /c echo.', "--disk_cache=$diskCache")
+                      '--workspace_status_command=echo.', "--disk_cache=$diskCache")
           if ($env:CI_WIN_CACHE_MAX_SIZE) { $common += "--experimental_disk_cache_gc_max_size=$($env:CI_WIN_CACHE_MAX_SIZE)" }
           if (Test-Path -LiteralPath 'vendor') { $common += '--config=vendored' }
           # The ASan runtime path in the build configuration is the standard
@@ -1641,7 +1603,10 @@ jobs:
           # Build-tool runfiles trees with junctions that an earlier job left in this
           # output base break rules_foreign_cc's tool copy; drop them first.
           $outputBase = "$(& $bazel $root info output_base 2>$null)".Trim()
-          if ($outputBase) { & (Join-Path $env:GITHUB_WORKSPACE 'tools\ci\Remove-StaleToolRunfiles.ps1') -OutputBase $outputBase }
+          # Once more, with Bazel's own message in the log.
+          if (-not $outputBase) { $outputBase = "$(& $bazel $root info output_base)".Trim() }
+          if (-not $outputBase) { Write-Host "::error::bazel info output_base returned nothing; stale runfiles trees cannot be removed"; exit 1 }
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools\ci\Remove-StaleToolRunfiles.ps1') -OutputBase $outputBase
           $built = $false
           for ($attempt = 1; $attempt -le 5; $attempt++) {
             if ($attempt -gt 1) {
@@ -1657,16 +1622,62 @@ jobs:
           ($common -join "`n") | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'asan-flags.txt') -Encoding ASCII
 
       - name: Run the unit tests under ASan
-        if: env.ASAN_RUNTIME == 'present'
         timeout-minutes: 30
         run: |
           $ErrorActionPreference = 'Continue'
           Set-Location $env:GITHUB_WORKSPACE
           $common = @(Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'asan-flags.txt'))
+          # The PATH of the tests comes from .bazelrc (win-asan) or from the build
+          # step's flag, and starts with the LLVM runtime directory. The job's own
+          # PATH must not replace it: it has the MSVC tools, whose AddressSanitizer
+          # DLL has the same name, and a test built for LLVM's does not start with
+          # that one. Windows looks in its own directories before PATH, so a copy
+          # there is what the tests load: a different one is worth a warning.
+          $dll = 'clang_rt.asan_dynamic-x86_64.dll'
+          $llvmDll = Join-Path $env:ASAN_LLVM_DIR "lib\clang\19\lib\windows\$dll"
+          if (-not (Test-Path -LiteralPath $llvmDll)) {
+            Write-Host "::error::LLVM's AddressSanitizer runtime was not found: $llvmDll"
+            exit 1
+          }
+          $llvmHash = (Get-FileHash -LiteralPath $llvmDll).Hash
+          Write-Host "LLVM's AddressSanitizer runtime: $llvmDll ($llvmHash)"
+          $found = @((Join-Path $env:SystemRoot "System32\$dll"), (Join-Path $env:SystemRoot $dll), $llvmDll) |
+            Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (-not $llvmHash) {
+            Write-Host "::error::LLVM's AddressSanitizer runtime could not be read: $llvmDll"
+            exit 1
+          }
+          $foundHash = (Get-FileHash -LiteralPath $found).Hash
+          if ($foundHash -ne $llvmHash) {
+            Write-Host "::warning::the tests will load $found ($foundHash), which is not LLVM's $llvmDll ($llvmHash)"
+          }
+          $started = Get-Date
+          $global:LASTEXITCODE = $null
           & $env:BAZEL_CMD "--output_user_root=$($env:WIN_BAZEL_OUTPUT_ROOT)" test @common --nocache_test_results `
-            --test_output=errors --keep_going --test_env=PATH `
+            --test_output=errors --keep_going `
             -- //test/pagespeed/iis/...
-          exit $LASTEXITCODE
+          $rc = $LASTEXITCODE
+          if ($null -eq $rc) {
+            Write-Host "::error::the tests did not start: $env:BAZEL_CMD could not be run"
+            exit 1
+          }
+          # What a test process really loaded: iis_asan_runtime_test prints it.
+          # Tests that pass without that line did not run under ASan.
+          $logs = "$(& $env:BAZEL_CMD "--output_user_root=$($env:WIN_BAZEL_OUTPUT_ROOT)" info @common bazel-testlogs 2>$null)".Trim()
+          $line = Get-ChildItem -Path "$logs/test/pagespeed/iis/iis_asan_runtime_test" -Recurse -Filter 'test.log' -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTime -ge $started } | Select-String -Pattern '^asan runtime: (.+)$' | Select-Object -First 1
+          if ($line) {
+            $loaded = $line.Matches[0].Groups[1].Value.Trim()
+            $loadedHash = (Get-FileHash -LiteralPath $loaded).Hash
+            Write-Host "AddressSanitizer runtime a test process loaded: $loaded ($loadedHash)"
+            if ($loadedHash -ne $llvmHash) { Write-Host "::warning::the runtime a test process loaded is not LLVM's ($llvmHash)" }
+          } elseif ($rc -eq 0) {
+            Write-Host "::error::the tests passed, but none said which AddressSanitizer runtime it loaded"
+            exit 1
+          } else {
+            Write-Host "::warning::no test process said which AddressSanitizer runtime it loaded"
+          }
+          exit $rc
 
   # Application Verifier with full page heap and concurrency fuzzing on the
   # IIS worker process, running the IIS system tests against the module built

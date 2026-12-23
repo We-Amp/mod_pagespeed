@@ -37,8 +37,7 @@
 #     one retry leg must be success and every retry leg listed must be
 #     success; otherwise skipped is accepted, and a failure or cancellation
 #     refuses like that of any other job.
-#   * full / Windows ASan concludes success even when the ASan runtime is
-#     missing (its test step is then skipped), so the gate also requires that
+#   * full / Windows ASan must have run its tests: the gate also requires that
 #     job's step "Run the unit tests under ASan" to be success.
 #   * Every API call is retried on a transient failure (HTTP 5xx, timeouts,
 #     connection errors) with backoff 10/20/40/80 s; a 4xx is not retried.

@@ -413,6 +413,15 @@ pagespeed_cc_test(
     ],
 )
 
+# Says which AddressSanitizer runtime a test process loads (the Windows ASan
+# job reads it from the log).
+pagespeed_cc_test(
+    name = "iis_asan_runtime_test",
+    srcs = ["iis_asan_runtime_test.cc"],
+    shard_count = 1,
+    target_compatible_with = ["@platforms//os:windows"],
+)
+
 # Windows semantics of StdioFileSystem::RenameFile: renaming
 # onto an existing path must replace it (the POSIX contract WriteFileAtomic
 # and PurgeContext depend on), riding out transient no-share-delete readers.
