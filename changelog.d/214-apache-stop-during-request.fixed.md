@@ -7,4 +7,5 @@
   child can still hang until Apache kills it, or crash, when the stop comes
   while it is allocating memory. An idle child could also crash, when a
   background thread received Apache's signal. Those threads no longer receive
-  it.
+  it. A child that was stopped while it was starting could crash too. It now
+  finishes starting first.

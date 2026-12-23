@@ -43,12 +43,13 @@ import glob
 import http.client
 import http.server
 import os
+import pathlib
 import re
 import signal
 import subprocess
 import threading
 import time
-from typing import Iterator, List, Optional, Set, Tuple
+from typing import Any, Iterator, List, Optional, Set, Tuple
 
 import pytest
 
@@ -78,6 +79,7 @@ FIXED_POOL = f"""CoreDumpDirectory /tmp
   MaxRequestWorkers {POOL}
 </IfModule>
 """
+MUTEX_DIR = "/var/run/apache2/pagespeed_child_exit"
 ENVVARS = "/etc/apache2/envvars"
 ENV_LINE = "export MALLOC_PERTURB_=165"
 SETTINGS_GLOB = "/tmp/apache_pagespeed_test/**/pagespeed-shared.conf"
@@ -231,13 +233,14 @@ def _warm() -> None:
     subprocess.run(["bash", "-c", script], timeout=120, check=False)
 
 
-def _threads_on_the_pipe(children: Set[int], main_only: bool = False) -> int:
-    """Threads that wait in open() for the other end of a named pipe."""
-    script = "for f in " + " ".join(
-        f"/proc/{p}/task/{p if main_only else '*'}/wchan" for p in children)
-    script += "; do cat $f 2>/dev/null; echo; done"
+def _threads_on_the_pipe(children: Set[int]) -> Set[Tuple[int, int]]:
+    """(process, thread) of those that wait in open() for a named pipe's other end."""
+    script = "for f in " + " ".join(f"/proc/{p}/task/*/wchan" for p in children)
+    script += "; do echo \"$f $(cat $f 2>/dev/null)\"; done"
     out = _sudo("-u", "www-data", "bash", "-c", script, check=False)
-    return out.splitlines().count("wait_for_partner")
+    waiting = [line.split()[0].split("/") for line in out.splitlines()
+               if line.endswith(" wait_for_partner")]
+    return {(int(path[2]), int(path[4])) for path in waiting}
 
 
 @contextlib.contextmanager
@@ -268,25 +271,29 @@ def _pipes(files: List[str]) -> Iterator[None]:
 
 @contextlib.contextmanager
 def _background_threads_held(files: List[str], where: str) -> Iterator[Set[int]]:
-    """The children, with background threads that wait on a pipe for `files`.
+    """The workers, each with a background thread that waits on a pipe for `files`.
 
     No main thread waits on it. One would in a child that serves its first
     request now, so then the pipes go, which lets it go on, and it starts again.
     """
     for _ in range(5):
-        _warm()
-        before = _children()
+        workers = _workers()
         with _pipes(files):
-            time.sleep(TICK_S)
-            # A request posts the tick that is due by now.
-            _warm()
-            children = _children()
-            if children <= before and _threads_on_the_pipe(children, main_only=True) == 0:
-                held = _threads_on_the_pipe(children)
-                assert held > 0, f"TEST SETUP: {where}: no thread waits on the pipe"
-                yield children
-                return
-    pytest.fail(f"TEST SETUP: {where}: every time a child itself waited on the pipe")
+            deadline = time.monotonic() + 4 * TICK_S
+            while time.monotonic() < deadline:
+                time.sleep(1)
+                # A request posts the tick that is due by now.
+                _warm()
+                waiting = _threads_on_the_pipe(workers)
+                main = [pid for pid, tid in waiting if pid == tid]
+                if main:
+                    print(f"{where}: main threads on the pipe, once more: {main}")
+                    break
+                if {pid for pid, _ in waiting} == workers:
+                    yield workers
+                    return
+    pytest.fail(f"TEST SETUP: {where}: not every child has only a background thread "
+                f"on the pipe: {len(workers)} children, waiting: {sorted(waiting)}")
 
 
 @pytest.fixture
@@ -469,6 +476,91 @@ def test_no_background_thread_takes_a_signal_of_the_server(apache: None) -> None
         f"children ended by a signal to a background thread: {sorted(gone)}; still there "
         f"after {EXIT_S} s: {sorted(left)}; ended twice: {twice}; {len(crashes)} crashed: "
         f"{sorted(set(crashes))}; signals not blocked: {open_to}")
+
+
+@contextlib.contextmanager
+def _children_wait_before_the_module(workers: Set[int]) -> Iterator[None]:
+    """New children wait before httpd calls the modules' child_init hooks.
+
+    They open the file of the accept lock there: it is a named pipe now.
+    """
+    files = _sudo("bash", "-c", f"ls {MUTEX_DIR}/*").split()
+    assert len(files) == 1, f"TEST SETUP: the accept lock's file: {files}"
+    _sudo("mv", files[0], files[0] + ".real")
+    _sudo("mkfifo", "-m", "666", files[0])
+    try:
+        yield
+    finally:
+        end = os.open(files[0], os.O_RDONLY | os.O_NONBLOCK)
+        _sudo("mv", files[0] + ".real", files[0])
+        time.sleep(0.3)
+        os.close(end)
+
+
+@contextlib.contextmanager
+def _children_wait_in_the_module(workers: Set[int]) -> Iterator[None]:
+    """New children wait in this module's child_init hook, at most five seconds.
+
+    They take a lock on the directory of the optimizer's cache there.
+    """
+    maps = _sudo("-u", "www-data", "cat", f"/proc/{min(workers)}/maps")
+    shared = {line.split(None, 5)[5] for line in maps.splitlines() if " rw-s " in line and "/" in line}
+    dirs = {str(up) for path in shared if path.startswith("/") and not path.startswith("/dev")
+            for up in list(pathlib.PurePath(path).parents)[:3]} - {"/"}
+    assert dirs, f"TEST SETUP: no shared files in {maps}"
+    script = (
+        "import fcntl, os, sys; "
+        "[fcntl.flock(os.open(d, os.O_RDONLY), fcntl.LOCK_EX) for d in sys.argv[1:]]; "
+        "print('held', flush=True); sys.stdin.read()"
+    )
+    with subprocess.Popen(["sudo", "-n", "python3", "-I", "-c", script, *sorted(dirs)],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as holder:
+        assert holder.stdout.readline() == b"held\n"
+        yield
+        holder.stdin.close()
+
+
+@pytest.mark.apache_only
+@pytest.mark.requires_module
+@pytest.mark.requires_fixture("daemon_arm", "daemon_html_report")
+@pytest.mark.slow
+@pytest.mark.timeout(600)
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP], ids=["SIGTERM", "SIGHUP"])
+@pytest.mark.parametrize(
+    "waiting", [_children_wait_before_the_module, _children_wait_in_the_module],
+    ids=["before_the_module", "in_the_module"])
+def test_child_that_is_starting_ends_cleanly(apache: None, waiting: Any, number: int) -> None:
+    """A child has the parent's complete objects at first, and makes them its own.
+
+    A signal that ends it halfway through that is held until it is done.
+    before_the_module is a guard: it has never failed, in_the_module has.
+    """
+    _sudo("mkdir", "-p", MUTEX_DIR)
+    _write(CONF_DROPIN, FIXED_POOL + f"Mutex flock:{MUTEX_DIR} mpm-accept\n")
+    _restart_from_scratch()
+    before = len(_log())
+    for _ in range(3):
+        workers = _workers()
+        old = _children()
+        with waiting(workers):
+            _terminate_threads([(pid, pid) for pid in workers])
+            deadline = time.monotonic() + 15
+            while not _children() - old:
+                assert time.monotonic() < deadline, "TEST SETUP: no new child"
+                time.sleep(0.05)
+            time.sleep(0.5)
+            starting = _children() - old
+            ready = {pid for pid in starting
+                     if [name for _, name, _ in _threads(pid)].count("apache2") >= 2}
+            assert starting and not ready, f"TEST SETUP: of {starting}, {ready} have started"
+            _sudo("kill", f"-{int(number)}", *map(str, starting), check=False)
+            left = _wait_until_gone(starting)
+        # The master reports how a child ended when it next looks.
+        time.sleep(1.5)
+        _restart_from_scratch()
+        crashes = CRASH.findall(_log()[before:])
+        assert not crashes, f"{len(crashes)} crashed: {crashes[0]}"
+        assert not left, f"children still there after {EXIT_S} s: {sorted(left)}"
 
 
 class _SlowOrigin(http.server.ThreadingHTTPServer):

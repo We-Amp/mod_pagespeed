@@ -65,6 +65,7 @@
 // clang-format on
 #include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/message_handler.h"
+#include "pagespeed/kernel/base/scoped_signal_block.h"
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
@@ -1275,6 +1276,11 @@ apr_status_t instaweb_in_place_check_headers_filter(ap_filter_t* filter,
 }
 
 void pagespeed_child_init(apr_pool_t* pool, server_rec* server_list) {
+  // A child that is told to stop runs exit() in its signal handler, which would
+  // destroy a half-initialized factory, perhaps in the middle of a memory
+  // allocation.  The signal is delivered at the end of this function instead.
+  // Before this function the factory is that of the parent, which is complete.
+  ScopedSignalBlock no_signals;
   ApacheWatchChildExit(pool);
   // The bearer token of the Web Bot Auth counter endpoint, from the
   // environment httpd was started with.
