@@ -81,18 +81,31 @@ class IntegrityPinTableTest : public testing::Test {
     return names;
   }
 
-  // Uses `count` places of the budget of `server`, for names that start with
-  // `prefix`. True when none was refused.
+  // Pins `count` names of `owner` that start with `prefix`, for pages of
+  // `server`, and returns the last result. A name in a full bucket uses no
+  // place of the budget, and the seed decides which names those are, so they
+  // do not count here.
+  static PinResult PinNames(IntegrityPinTable* table, StringPiece owner,
+                            StringPiece server, int count, int64 now_ms,
+                            StringPiece prefix) {
+    PinResult result = PinResult::kNoRoom;
+    for (int i = 0; count > 0; ++i) {
+      result = table->Pin(owner, StrCat(prefix, IntegerToString(i)), server,
+                          now_ms);
+      count -= result == PinResult::kNoRoom ? 0 : 1;
+    }
+    return result;
+  }
+
+  // Uses `count` places of the budget of `server`, exactly when the names are
+  // new today. True when none was refused.
   static bool Use(IntegrityPinTable* table, StringPiece server, int count,
                   int64 now_ms, StringPiece prefix = "/") {
-    bool ok = true;
-    for (int i = 0; i < count; ++i) {
-      const PinResult result = table->Pin(
-          server, StrCat(prefix, IntegerToString(i)), server, now_ms);
-      ok = ok && result != PinResult::kOverBudget &&
-           result != PinResult::kOverSharedBudget;
-    }
-    return ok;
+    // A refusal lasts for the day, unless the name is known.
+    const PinResult last =
+        PinNames(table, server, server, count, now_ms, prefix);
+    return last != PinResult::kOverBudget &&
+           last != PinResult::kOverSharedBudget;
   }
 
 #ifndef _WIN32
@@ -251,23 +264,22 @@ TEST_F(IntegrityPinTableTest, AServerPastItsBudgetLeavesTheOthersAlone) {
   // A name of today is free.
   EXPECT_TRUE(Use(table.get(), "a", kLimit, kNow));
   EXPECT_FALSE(table->IsOverBudget("a", false, kNow));
-  const int pins = table->GetUsage(kNow).pins;
-  EXPECT_LE(kLimit - 10, pins);
+  EXPECT_EQ(kLimit, table->GetUsage(kNow).pins);
 
   for (int i = 0; i < 100000; ++i) {
     ASSERT_NE(PinResult::kAdded,
               table->Pin("a", StrCat("/more", IntegerToString(i)), "a", kNow));
   }
-  EXPECT_EQ(pins, table->GetUsage(kNow).pins);
+  EXPECT_EQ(kLimit, table->GetUsage(kNow).pins);
   EXPECT_TRUE(table->IsOverBudget("a", false, kNow));
   EXPECT_FALSE(table->IsOverBudget("a", true /* images */, kNow));
   EXPECT_FALSE(table->IsOverBudget("b", false, kNow));
   EXPECT_FALSE(table->WasForeignNameRefused(kNow));
   EXPECT_EQ(Answer::kPinned, table->Lookup("a", "/1", kNow));
-  // The others keep their own budget, and find room for nearly all of it.
+  // The others keep their own budget.
   EXPECT_TRUE(Use(table.get(), "b", kLimit, kNow));
   EXPECT_FALSE(table->IsOverBudget("b", false, kNow));
-  EXPECT_LE(pins + kLimit - 10, table->GetUsage(kNow).pins);
+  EXPECT_EQ(2 * kLimit, table->GetUsage(kNow).pins);
   EXPECT_GE(5, table->GetUsage(kNow).full_buckets);
   EXPECT_EQ(2, table->GetUsage(kNow).budgets);
   EXPECT_EQ(1, table->GetUsage(kNow).over_budget);
@@ -324,9 +336,11 @@ TEST_F(IntegrityPinTableTest, OverBudgetIsKeptInTheFile) {
   auto other = Open();
   EXPECT_FALSE(Use(table.get(), "a", kLimit + 1, kNow));
   EXPECT_TRUE(other->IsOverBudget("a", false, kNow));
-  EXPECT_EQ(PinResult::kOverBudget, other->Pin("a", "/more", "a", kNow));
+  EXPECT_EQ(PinResult::kOverBudget,
+            PinNames(other.get(), "a", "a", 1, kNow, "/more"));
   EXPECT_FALSE(other->WasForeignNameRefused(kNow));
-  EXPECT_EQ(PinResult::kOverBudget, other->Pin("host x", "/m", "a", kNow));
+  EXPECT_EQ(PinResult::kOverBudget,
+            PinNames(other.get(), "host x", "a", 1, kNow, "/m"));
   EXPECT_TRUE(table->WasForeignNameRefused(kNow));
   table->NoteRefusedImage("a", kNow);
   table.reset();
@@ -341,16 +355,16 @@ TEST_F(IntegrityPinTableTest, OverBudgetIsKeptInTheFile) {
 
 TEST_F(IntegrityPinTableTest, ANameOfAnotherHostIsPaidForByThePagesServer) {
   auto table = IntegrityPinTable::CreateAnonymous(kNow);
-  for (int i = 0; i < kLimit; ++i) {
-    ASSERT_NE(PinResult::kOverBudget,
-              table->Pin("host x", IntegerToString(i), "a", kNow));
-  }
+  EXPECT_EQ(PinResult::kAdded,
+            PinNames(table.get(), "host x", "a", kLimit, kNow, "/"));
   EXPECT_FALSE(table->WasForeignNameRefused(kNow));
-  EXPECT_EQ(PinResult::kOverBudget, table->Pin("host x", "/m", "a", kNow));
+  EXPECT_EQ(PinResult::kOverBudget,
+            PinNames(table.get(), "host x", "a", 1, kNow, "/m"));
   EXPECT_TRUE(table->WasForeignNameRefused(kNow));
   EXPECT_TRUE(table->IsOverBudget("a", false, kNow));
   EXPECT_FALSE(table->IsOverBudget("host x", false, kNow));
-  EXPECT_EQ(PinResult::kAdded, table->Pin("host x", "/m", "b", kNow));
+  EXPECT_EQ(PinResult::kAdded,
+            PinNames(table.get(), "host x", "b", 1, kNow, "/m"));
 }
 
 TEST_F(IntegrityPinTableTest, ServersWithoutABudgetOfTheirOwnShareOne) {
@@ -362,7 +376,8 @@ TEST_F(IntegrityPinTableTest, ServersWithoutABudgetOfTheirOwnShareOne) {
   EXPECT_EQ(kServers, table->GetUsage(kNow).budgets);
   EXPECT_TRUE(Use(table.get(), "x", kLimit - 1, kNow));
   EXPECT_TRUE(Use(table.get(), "y", 1, kNow));
-  EXPECT_EQ(PinResult::kOverSharedBudget, table->Pin("y", "/m", "y", kNow));
+  EXPECT_EQ(PinResult::kOverSharedBudget,
+            PinNames(table.get(), "y", "y", 1, kNow, "/m"));
   EXPECT_TRUE(table->IsOverBudget("y", false, kNow));
   EXPECT_FALSE(table->IsOverBudget("x", false, kNow));
   EXPECT_FALSE(table->IsOverBudget("1", false, kNow));

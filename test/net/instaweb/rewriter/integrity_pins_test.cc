@@ -105,6 +105,19 @@ class IntegrityPinsTest : public RewriteTestBase {
     return log;
   }
 
+  // How many lines of the log name the server. A full part of the table has a
+  // line of its own, and the seed decides whether there is one.
+  int LinesAboutTheServer() {
+    const GoogleString log = Log();
+    int count = 0;
+    for (size_t pos = 0;
+         (pos = log.find("name of server:80: ", pos)) != GoogleString::npos;
+         ++pos) {
+      ++count;
+    }
+    return count;
+  }
+
   // Whether a page with `html` in its head pins `url`.
   bool Pins(StringPiece html, StringPiece url) {
     table_ = IntegrityPinTable::CreateAnonymous(timer()->NowMs());
@@ -407,7 +420,7 @@ TEST_F(IntegrityPinsTest, AServerPastItsBudget) {
             statistics()->GetUpDownCounter(IntegrityPins::kBudgets)->Get());
   // The operator reads which server it is, once a day.
   EXPECT_THAT(Log(), ::testing::HasSubstr("name of server:80: CSS and"));
-  EXPECT_EQ(1, message_handler()->MessagesOfType(kWarning));
+  EXPECT_EQ(1, LinesAboutTheServer());
   // A refused name does not count for the limit of one page.
   GoogleString html;
   for (int i = 0; i <= IntegrityPageScanner::kMaxNewPinsPerPage; ++i) {
@@ -420,7 +433,7 @@ TEST_F(IntegrityPinsTest, AServerPastItsBudget) {
   pins()->Pin(GoogleUrl("http://test.com/preload.png"), false);
   EXPECT_TRUE(IsPinned("http://test.com/a.png"));
   EXPECT_FALSE(MustServeOriginal(other.get(), "http://test.com/a.png"));
-  EXPECT_EQ(1, message_handler()->MessagesOfType(kWarning));
+  EXPECT_EQ(1, LinesAboutTheServer());
   AdvanceTimeMs(2 * Timer::kDayMs);
   EXPECT_FALSE(IsPinned(kCss));
   EXPECT_FALSE(IsPinned("http://test.com/a.png"));
@@ -432,7 +445,7 @@ TEST_F(IntegrityPinsTest, ARefusedNameUnderAnotherHost) {
   Name(20, "more", pins());
   const char kFile[] = "http://cdn.test/c.css";
   EXPECT_FALSE(MustServeOriginal(cdn.get(), kFile, "http://test.com"));
-  EXPECT_EQ(1, message_handler()->MessagesOfType(kWarning));
+  EXPECT_EQ(1, LinesAboutTheServer());
 
   ParseUrl(kPage, StrCat("<link integrity=x href='", kFile, "'>"));
   EXPECT_FALSE(MustServeOriginal(cdn.get(), kFile, "", true));
@@ -451,7 +464,7 @@ TEST_F(IntegrityPinsTest, ARefusedNameUnderAnotherHost) {
                                 "http://test.com", true));
   EXPECT_EQ(8, Stat(IntegrityPins::kServedOtherOrigin));
   EXPECT_THAT(Log(), ::testing::HasSubstr("name of server:80: a page of"));
-  EXPECT_EQ(2, message_handler()->MessagesOfType(kWarning));
+  EXPECT_EQ(2, LinesAboutTheServer());
   AdvanceTimeMs(2 * Timer::kDayMs);
   EXPECT_FALSE(MustServeOriginal(cdn.get(), kFile, "http://test.com"));
 }
