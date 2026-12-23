@@ -139,6 +139,9 @@ void NgxServerContext::InitDaemonHtmlEngine(
                    ? adapter->RecordCacheIfOpen()
                    : nullptr;
       };
+      deps.substrate.volume_replaced_ms = [adapter]() -> int64 {
+        return adapter->VolumeReplacedAtMs();
+      };
       deps.substrate.cache_path = adapter->volume_path();
       deps.substrate.notify_socket = adapter->socket_path();
     }

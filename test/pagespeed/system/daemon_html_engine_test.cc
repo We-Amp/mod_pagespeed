@@ -224,6 +224,34 @@ TEST(DaemonHtmlPurgeOracleTest, TheUnsafeFenceMapDropsItsOldestWhenFull) {
                                    static_cast<uint32>(kNowMs / 1000 + 1)));
 }
 
+// The time the optimizer last emptied its whole cache covers everything
+// inserted at or before it, is never taken as later than now, and is asked
+// anew each time.
+TEST(DaemonHtmlPurgeOracleTest, AnEmptiedCacheCoversWhatWasInsertedBefore) {
+  MockTimer timer(new NullMutex, kNowMs);
+  Source source;
+  DaemonHtmlPurgeOracle oracle(&source, &timer);
+  const uint32 now_s = static_cast<uint32>(kNowMs / 1000);
+  EXPECT_FALSE(oracle.VolumeReplacedSince(now_s - 100));
+  int64 replaced_ms = 0;
+  oracle.set_volume_replaced_source([&replaced_ms]() { return replaced_ms; });
+  // Never emptied.
+  EXPECT_FALSE(oracle.VolumeReplacedSince(0));
+  EXPECT_FALSE(oracle.Purged("https://a.test/p", now_s - 100));
+  replaced_ms = kNowMs - 10 * 1000;
+  EXPECT_TRUE(oracle.VolumeReplacedSince(now_s - 11));
+  EXPECT_TRUE(oracle.VolumeReplacedSince(now_s - 10));
+  EXPECT_FALSE(oracle.VolumeReplacedSince(now_s - 9));
+  EXPECT_TRUE(oracle.Purged("https://a.test/p", now_s - 10));
+  EXPECT_FALSE(oracle.Purged("https://a.test/p", now_s - 9));
+  // A time in the future is taken as now: it covers what is stored up to
+  // now, and nothing stored later (until the clock has moved on).
+  replaced_ms = kNowMs + 3600 * 1000;
+  EXPECT_TRUE(oracle.VolumeReplacedSince(now_s));
+  EXPECT_FALSE(oracle.VolumeReplacedSince(now_s + 1));
+  EXPECT_FALSE(oracle.Purged("https://a.test/p", now_s + 1));
+}
+
 // How long an unsafe fence lasts: twice the larger of the cap and 60 s; with
 // no cap, until the bounded map drops it.
 TEST(DaemonHtmlPurgeOracleTest, TheUnsafeFenceRetentionFollowsTheCap) {
@@ -634,6 +662,9 @@ class DaemonHtmlEngineTest : public testing::Test {
     DaemonHtmlEngine::Deps deps;
     deps.substrate.abi = with_abi ? &abi_ : nullptr;
     deps.substrate.cache = with_cache ? &volume_ : nullptr;
+    if (volume_replaced_ms_) {
+      deps.substrate.volume_replaced_ms = volume_replaced_ms_;
+    }
     deps.substrate.cache_path = cache_path_;
     deps.purge_source = &source_;
     deps.statistics = &stats_;
@@ -652,6 +683,9 @@ class DaemonHtmlEngineTest : public testing::Test {
     return std::make_unique<DaemonHtmlEngine>(config, deps);
   }
   bool apply_stamp_ = true;
+  // When set, the engine is told when the optimizer last emptied its whole
+  // cache (DaemonHtmlSubstrate::volume_replaced_ms).
+  std::function<int64()> volume_replaced_ms_;
   int64 integrity_pins_created_ms_ = 0;
   GoogleString cache_path_;
   int64 Gauge(const char* code) {
@@ -1540,6 +1574,49 @@ TEST_F(DaemonHtmlEngineTest, APageFromBeforeTheIntegrityPinsIsNotStored) {
               stats_.GetVariable("daemon_html_stored")->Get());
     timer_.AdvanceMs(2000);
   }
+}
+
+// The optimizer emptied its whole cache while a response was on its way:
+// the page is from before, so it is not stored into the new cache.  A
+// response that starts afterwards is stored.
+TEST_F(DaemonHtmlEngineTest, AResponseFromBeforeTheCacheWasEmptiedIsNotStored) {
+  int64 replaced_ms = 0;
+  volume_replaced_ms_ = [&replaced_ms]() { return replaced_ms; };
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  class DeferringPort : public InlinePort {
+   public:
+    void RunBlocking(DaemonHtmlCommit commit) override {
+      held = std::move(commit);
+    }
+    DaemonHtmlCommit held;
+  } port;
+  abi_.Queue(kPsHtmlStoreActionStore, "none");
+  abi_.Queue(kPsHtmlStoreActionStore, "none");
+  DaemonHtmlRequestFacts facts = MarkdownRequest();
+  facts.capture_start_ms = kNowMs - 2000;
+  Capture(engine.get(), &port, kOrigin, kOrigin, facts);
+  ASSERT_FALSE(port.held.empty());
+  // The cache is emptied, and this process is on the new one.
+  replaced_ms = kNowMs - 1000;
+  port.held.Run();
+  EXPECT_EQ(0, CallsOf("ps_cache_write_original_site"));
+  EXPECT_EQ(0, CallsOf("ps_cache_write_headers_sidecar_site"));
+  EXPECT_EQ(1, stats_.GetVariable("daemon_html_purge_race_refused")->Get());
+  EXPECT_EQ(0, stats_.GetVariable("daemon_html_stored")->Get());
+  // An entry of that second or earlier counts as purged, a later one not.
+  EXPECT_TRUE(engine->oracle()->Purged(
+      "https://www.example.test/page",
+      static_cast<uint32>((kNowMs - 1000) / 1000)));
+  EXPECT_FALSE(engine->oracle()->Purged(
+      "https://www.example.test/page", static_cast<uint32>(kNowMs / 1000)));
+  // A capture that starts after the cache was emptied stores.
+  abi_.Queue(kPsHtmlStoreActionStore, "none");
+  abi_.Queue(kPsHtmlStoreActionStore, "none");
+  facts.capture_start_ms = kNowMs;
+  Capture(engine.get(), &port, kOrigin, kOrigin, facts);
+  port.held.Run();
+  EXPECT_EQ(1, stats_.GetVariable("daemon_html_stored")->Get());
+  EXPECT_EQ(1, stats_.GetVariable("daemon_html_purge_race_refused")->Get());
 }
 
 TEST_F(DaemonHtmlEngineTest, AnAdminUrlPurgeFencesThisProcessAtOnce) {

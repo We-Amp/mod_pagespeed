@@ -254,6 +254,9 @@ DaemonHtmlEngine* ApacheServerContext::daemon_html_engine() {
                  ? adapter->RecordCacheForRequest()
                  : nullptr;
     };
+    deps.substrate.volume_replaced_ms = [adapter]() -> int64 {
+      return adapter->VolumeReplacedAtMs();
+    };
     deps.substrate.cache_path = adapter->volume_path();
     deps.substrate.notify_socket = adapter->socket_path();
     // This server's purge set and global purge as the cache path's polling

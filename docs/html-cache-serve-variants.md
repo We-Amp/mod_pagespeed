@@ -797,6 +797,12 @@ it.
 
 - A purge takes effect in other server processes within one poll interval
   (`CacheFlushPollIntervalSec`, default 5 seconds).
+- When the optimizer empties its whole cache (its purge of everything), each
+  server process notices within about one second: until then it can still
+  serve a page stored before. A response that was on its way at that moment
+  is not stored. Neither is a response that carries an `Age` from before that
+  moment, as sent by a cache in front of the origin, until that cache has a
+  newer copy.
 - A global purge is kept in a per-site file beside the cache volume. If that
   file cannot be read, the whole site is fenced until it can.
 - The file is `<volume>.purge-epoch.<site>`, where `<volume>` is the

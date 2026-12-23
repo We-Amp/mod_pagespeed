@@ -60,7 +60,11 @@ DaemonFilePurgeFence::DaemonFilePurgeFence(
       read_failed_(deps_.statistics == nullptr
                        ? nullptr
                        : deps_.statistics->FindVariable(kEpochReadFailed)),
-      epochs_(deps_.sites.size()) {}
+      epochs_(deps_.sites.size()) {
+  if (deps_.volume_replaced_ms) {
+    oracle_.set_volume_replaced_source(deps_.volume_replaced_ms);
+  }
+}
 
 DaemonFilePurgeFence::~DaemonFilePurgeFence() = default;
 
@@ -390,6 +394,9 @@ std::unique_ptr<DaemonFilePurgeFence> NewDaemonFilePurgeFenceForServer(
                  : nullptr;
     };
   }
+  deps.volume_replaced_ms = [adapter]() -> int64 {
+    return adapter->VolumeReplacedAtMs();
+  };
   deps.sites = std::move(sites);
   deps.timer = timer;
   deps.handler = handler;

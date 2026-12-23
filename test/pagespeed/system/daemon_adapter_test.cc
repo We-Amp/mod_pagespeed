@@ -32,6 +32,7 @@
 #include "pagespeed/system/daemon_adapter.h"
 
 #ifndef _WIN32
+#include <fcntl.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -3718,6 +3719,39 @@ TEST_F(DaemonAdapterTest, AReplacedVolumeIsReopened) {
   EXPECT_EQ(opens + 1, last_abi_->opens);
 }
 
+// The time of the replacement that made the volume in use is known from the
+// moment its handle is handed out: 0 while the daemon never replaced its
+// volume, and the time the generation was published after that.
+TEST_F(DaemonAdapterTest, TheTimeOfTheReplacementComesWithTheNewHandle) {
+  const GoogleString socket_path = SocketPath("gen1t.sock");
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  std::unique_ptr<DaemonAdapter> adapter(ReadyAdapter(socket_path));
+  ASSERT_TRUE(last_abi_ != nullptr);
+  EXPECT_EQ(0, adapter->VolumeReplacedAtMs());
+  ASSERT_TRUE(adapter->RecordCache() != nullptr);
+  EXPECT_EQ(0, adapter->VolumeReplacedAtMs()) << "no generation file yet";
+
+  const int64_t before_ms =
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::system_clock::now().time_since_epoch())
+          .count();
+  DaemonPublishedGeneration(1);
+  // Seen only at the next look, and known once the new volume is open.
+  EXPECT_EQ(0, adapter->VolumeReplacedAtMs());
+  now_ms_ += DaemonAdapter::kVolumeGenerationCheckIntervalMs;
+  ASSERT_TRUE(adapter->RecordCache() != nullptr);
+  const int64_t replaced_ms = adapter->VolumeReplacedAtMs();
+  // The file's time in whole seconds, on a file system that may round down.
+  EXPECT_GE(replaced_ms, before_ms - 2000);
+  EXPECT_LE(replaced_ms, before_ms + 60000);
+
+  // It never goes back.
+  now_ms_ += 10 * DaemonAdapter::kVolumeGenerationCheckIntervalMs;
+  ASSERT_TRUE(adapter->RecordCache() != nullptr);
+  EXPECT_EQ(replaced_ms, adapter->VolumeReplacedAtMs());
+}
+
 TEST_F(DaemonAdapterTest, TheStaleHandleIsNotHandedOutBeforeTheReopen) {
   // Between the moment the replacement is seen and the reopen, the accessor
   // that never opens must hand out nothing: a request answered by the origin
@@ -5060,6 +5094,89 @@ TEST_F(DaemonAdapterTest, ARequestPathHandleFollowsAVolumeReplacement) {
   EXPECT_EQ(closes, last_abi_->closes);
   EXPECT_TRUE(adapter->RecordCacheIfOpen() != nullptr);
 }
+
+#ifndef _WIN32
+// A caller that asks while another thread's look at the generation is in
+// flight is not answered from that unfinished look.  The generation file is
+// a FIFO here, so the first thread's read waits until the test lets it go:
+// the second caller must then find out for itself, and it is never handed
+// the handle on the volume the daemon has replaced.
+TEST_F(DaemonAdapterTest, ACallerDuringAnotherThreadsLookIsNotHandedAReplacedVolume) {
+  const GoogleString socket_path = SocketPath("reqpath9.sock");
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  std::unique_ptr<DaemonAdapter> adapter(ReadyAdapter(socket_path));
+  ASSERT_TRUE(last_abi_ != nullptr);
+  void* const before = adapter->RecordCacheForRequest();
+  ASSERT_TRUE(before != nullptr);
+  const int opens = last_abi_->opens;
+
+  // The daemon replaced its volume, and this process has been idle since:
+  // the next look at the generation is due.
+  const GoogleString gen = StrCat(volume_, ".gen");
+  unlink(gen.c_str());
+  ASSERT_EQ(0, mkfifo(gen.c_str(), 0644));
+  now_ms_ += 10 * DaemonAdapter::kVolumeGenerationCheckIntervalMs;
+
+  // Every read of the generation is answered with 1, but only once
+  // `release` is set.
+  std::atomic<bool> release{false};
+  std::atomic<bool> stop{false};
+  std::thread feeder([&] {
+    while (!stop.load()) {
+      if (release.load()) {
+        const int fd = open(gen.c_str(), O_WRONLY | O_NONBLOCK);
+        if (fd >= 0) {
+          const ssize_t ignored = write(fd, "1\n", 2);
+          static_cast<void>(ignored);
+          close(fd);
+        }
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  });
+
+  // The first thread starts the look that is due and waits in its read.
+  std::atomic<bool> first_done{false};
+  void* first_result = before;
+  std::thread first([&] {
+    first_result = adapter->RecordCacheIfOpen();
+    first_done.store(true);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  ASSERT_FALSE(first_done.load()) << "the first look did not wait";
+
+  // The second caller, while that read is still in flight.
+  std::atomic<bool> second_done{false};
+  void* second_result = before;
+  std::thread second([&] {
+    second_result = adapter->RecordCacheIfOpen();
+    second_done.store(true);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  // It reads for itself, so it waits too: it has not answered from the
+  // first thread's unfinished look.
+  EXPECT_FALSE(second_done.load())
+      << "a caller answered while another thread's look was in flight";
+
+  release.store(true);
+  first.join();
+  second.join();
+  EXPECT_TRUE(first_result == nullptr);
+  EXPECT_TRUE(second_result == nullptr)
+      << "a caller was handed the handle on the replaced volume while "
+         "another thread's look at the generation was in flight";
+  // Nothing was opened by the accessor that only reports; the next request
+  // opens the new volume.
+  EXPECT_EQ(opens, last_abi_->opens);
+  EXPECT_TRUE(adapter->RecordCacheForRequest() != nullptr);
+  EXPECT_EQ(opens + 1, last_abi_->opens);
+  stop.store(true);
+  feeder.join();
+  unlink(gen.c_str());
+  DaemonPublishedGeneration(1);
+}
+#endif  // !_WIN32
 
 TEST_F(DaemonAdapterTest, ARequestPathHandleIsNullOutsideReady) {
   DaemonAdapter unconfigured("", "", &handler_);

@@ -104,6 +104,7 @@ class DaemonFilePurgeFenceTest : public testing::Test {
     deps.cache_source = [this]() -> void* {
       return has_cache_ ? &volume_token_ : nullptr;
     };
+    deps.volume_replaced_ms = [this]() { return volume_replaced_ms_; };
     deps.sites = std::move(sites);
     deps.timer = &timer_;
     deps.handler = &handler_;
@@ -162,6 +163,8 @@ class DaemonFilePurgeFenceTest : public testing::Test {
   RemoveAbi abi_;
   int volume_token_ = 0;
   bool has_cache_ = true;
+  // When the optimizer last emptied its whole cache, as the fence is told.
+  int64 volume_replaced_ms_ = 0;
   std::vector<std::function<void()>> posted_;
 };
 
@@ -192,6 +195,22 @@ TEST_F(DaemonFilePurgeFenceTest, AUrlPurgeCoversOnlyThatUrlAtOrBeforeIt) {
   EXPECT_FALSE(fence->Covers(kSiteA, "http", "a.test", "/y.css", now_s));
   EXPECT_FALSE(fence->Covers(kSiteA, "https", "a.test", "/x.css", now_s));
   EXPECT_FALSE(fence->Covers(kSiteA, "http", "a.test:8080", "/x.css", now_s));
+}
+
+// The optimizer emptied its whole cache: a file whose response started at
+// or before that moment is covered, whatever its URL and site, so a
+// recording that was on its way is not stored into the new cache.  A
+// response that started later is not covered.
+TEST_F(DaemonFilePurgeFenceTest, AnEmptiedCacheCoversWhatStartedBefore) {
+  std::unique_ptr<DaemonFilePurgeFence> fence = NewFence({kSiteA});
+  ReadEpochs(fence.get());
+  const uint32 now_s = static_cast<uint32>(kNowMs / Timer::kSecondMs);
+  EXPECT_FALSE(fence->Covers(kSiteA, "http", "a.test", "/x.css", now_s - 60));
+  volume_replaced_ms_ = kNowMs - 10 * Timer::kSecondMs;
+  EXPECT_TRUE(fence->Covers(kSiteA, "http", "a.test", "/x.css", now_s - 60));
+  EXPECT_TRUE(fence->Covers(kSiteA, "https", "b.test", "/y.png", now_s - 10));
+  EXPECT_FALSE(fence->Covers(kSiteA, "http", "a.test", "/x.css", now_s - 9));
+  EXPECT_FALSE(fence->Covers(kSiteA, "http", "a.test", "/x.css", now_s));
 }
 
 // A fragment names no other entry: the purge covers the URL without it.

@@ -1188,31 +1188,99 @@ bool DaemonAdapter::ReadVolumeGeneration(StringPiece volume_path,
   return true;
 }
 
+namespace {
+
+int64_t WallClockNowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
+
+// When "<volume_path>.gen" was last written, in milliseconds since the
+// epoch: 0 when there is no such file (the daemon never replaced its
+// volume), and the present moment when the time cannot be read.
+int64_t VolumeGenerationWrittenAtMs(StringPiece volume_path) {
+  const GoogleString path = StrCat(volume_path, ".gen");
+#ifdef _WIN32
+  std::wstring wide;
+  if (!Utf8ToWide(path, &wide)) {
+    return WallClockNowMs();
+  }
+  WIN32_FILE_ATTRIBUTE_DATA data;
+  if (!GetFileAttributesExW(wide.c_str(), GetFileExInfoStandard, &data)) {
+    const DWORD error = GetLastError();
+    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND
+               ? 0
+               : WallClockNowMs();
+  }
+  ULARGE_INTEGER ticks;
+  ticks.LowPart = data.ftLastWriteTime.dwLowDateTime;
+  ticks.HighPart = data.ftLastWriteTime.dwHighDateTime;
+  // 100 ns ticks since 1601-01-01; 11644473600 s lie between that and 1970.
+  const int64_t ms =
+      static_cast<int64_t>(ticks.QuadPart / 10000) - INT64_C(11644473600000);
+  return ms > 0 ? ms : WallClockNowMs();
+#else
+  struct stat st;
+  if (stat(path.c_str(), &st) != 0) {
+    return errno == ENOENT ? 0 : WallClockNowMs();
+  }
+  // Whole seconds, as the fences compare: an entry of the same second as
+  // the replacement counts as older.
+  const int64_t ms = static_cast<int64_t>(st.st_mtime) * 1000;
+  return ms > 0 ? ms : WallClockNowMs();
+#endif
+}
+
+}  // namespace
+
 bool DaemonAdapter::VolumeWasReplaced() const {
   if (record_cache_replaced_.load(std::memory_order_acquire)) {
     return true;
   }
   const int64_t now_ms = monotonic_clock_();
-  int64_t next_ms = generation_next_check_ms_.load(std::memory_order_relaxed);
+  int64_t next_ms = generation_next_check_ms_.load();
   if (now_ms < next_ms) {
-    return false;
+    // The last look is recent.  Its answer is known only once it has
+    // finished: while a look is in flight this caller reads the file itself,
+    // and never answers from a read that has not reported back.  A look
+    // sets the flag before it stops counting, so a count of zero here means
+    // every look that moved the due time has reported, and the flag is its
+    // answer.
+    if (generation_looks_in_flight_.load() == 0) {
+      return record_cache_replaced_.load(std::memory_order_acquire);
+    }
+    return LookAtVolumeGeneration(now_ms);
   }
-  // One thread per interval reads the file; the others answer "no" from the
-  // last read and are right until that thread reports back.
-  if (!generation_next_check_ms_.compare_exchange_strong(
-          next_ms, now_ms + kVolumeGenerationCheckIntervalMs,
-          std::memory_order_relaxed)) {
-    return false;
-  }
+  // A look is due.  Counted BEFORE the due time moves, so no caller can
+  // find the new due time without also finding this look in flight.  One
+  // caller moves the due time; one that loses that race still looks for
+  // itself, for the same reason as above.  So the file is read once per
+  // interval, plus once by each caller that arrives while a read is in
+  // flight -- at most one read per thread in the process, and none on a
+  // server whose requests run on one thread.
+  struct LookInFlight {
+    explicit LookInFlight(std::atomic<int>* count) : count_(count) {
+      count_->fetch_add(1);
+    }
+    ~LookInFlight() { count_->fetch_sub(1); }
+    std::atomic<int>* count_;
+  } in_flight(&generation_looks_in_flight_);
+  generation_next_check_ms_.compare_exchange_strong(
+      next_ms, now_ms + kVolumeGenerationCheckIntervalMs);
+  return LookAtVolumeGeneration(now_ms);
+}
+
+bool DaemonAdapter::LookAtVolumeGeneration(int64_t now_ms) const {
   uint64_t generation = 0;
   if (!ReadVolumeGeneration(volume_path_, &generation)) {
     // UNKNOWN, with nothing detected so far.  Not a replacement: the handle
     // in use stays in use, and the next interval asks again.
-    return false;
+    return record_cache_replaced_.load(std::memory_order_acquire);
   }
   if (generation == record_cache_generation_.load(std::memory_order_acquire)) {
     volume_state_.NoteAttached(now_ms);
-    return false;
+    return record_cache_replaced_.load(std::memory_order_acquire);
   }
   record_cache_replaced_.store(true, std::memory_order_release);
   return true;
@@ -1649,8 +1717,13 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
   }
   record_cache_generation_.store(generation_before_open,
                                  std::memory_order_release);
-  generation_next_check_ms_.store(now_ms + kVolumeGenerationCheckIntervalMs,
-                                  std::memory_order_relaxed);
+  // Before the handle is handed out: whoever stores through it finds the
+  // time of the replacement that made this volume.
+  const int64_t replaced_at_ms = VolumeGenerationWrittenAtMs(volume_path_);
+  if (replaced_at_ms > volume_replaced_at_ms_.load(std::memory_order_acquire)) {
+    volume_replaced_at_ms_.store(replaced_at_ms, std::memory_order_release);
+  }
+  generation_next_check_ms_.store(now_ms + kVolumeGenerationCheckIntervalMs);
   record_cache_replaced_.store(false, std::memory_order_release);
   replaced_recheck_ms_ = 0;
   record_cache_ = cache;

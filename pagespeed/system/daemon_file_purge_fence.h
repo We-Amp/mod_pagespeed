@@ -71,6 +71,10 @@ class DaemonFilePurgeFence : public DaemonPurgeCheck,
     // The volume handle this process holds now, or null; asked at each
     // purge, never held.
     std::function<void*()> cache_source;
+    // The time at which the optimizer last emptied its whole cache, as this
+    // process knows it, or 0 (DaemonAdapter::VolumeReplacedAtMs).  May be
+    // unset.  Must not wait.
+    std::function<int64()> volume_replaced_ms;
     // The sites of the server this fence belongs to: its own first, then
     // those of the server records that share its configuration (Apache).
     std::vector<GoogleString> sites;

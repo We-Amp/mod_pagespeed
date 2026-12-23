@@ -1200,6 +1200,7 @@ bool DaemonHtmlPurgeOracle::Purged(const GoogleString& url,
   const int64 stored_ms = static_cast<int64>(stored_at_s) * Timer::kSecondMs;
   if (global_ms >= 0 && stored_ms <= global_ms) return true;
   if (stored_ms <= local_url_floor_ms_) return true;
+  if (stored_ms <= VolumeReplacedMsLocked()) return true;
   const auto local = local_url_purges_.find(url);
   if (local != local_url_purges_.end() && stored_ms <= local->second) {
     return true;
@@ -1207,6 +1208,27 @@ bool DaemonHtmlPurgeOracle::Purged(const GoogleString& url,
   if (UnsafeFencedLocked(url, stored_ms)) return true;
   return source_ != nullptr &&
          !source_->IsUrlValidIgnoringGlobal(url, stored_ms);
+}
+
+void DaemonHtmlPurgeOracle::set_volume_replaced_source(
+    std::function<int64()> source) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  volume_replaced_source_ = std::move(source);
+}
+
+int64 DaemonHtmlPurgeOracle::VolumeReplacedMsLocked() {
+  if (!volume_replaced_source_) return -1;
+  const int64 replaced_ms = volume_replaced_source_();
+  if (replaced_ms <= 0) return -1;
+  // Never later than now, as for every other purge time.
+  return timer_ != nullptr ? std::min(replaced_ms, timer_->NowMs())
+                           : replaced_ms;
+}
+
+bool DaemonHtmlPurgeOracle::VolumeReplacedSince(uint32 stored_at_s) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return static_cast<int64>(stored_at_s) * Timer::kSecondMs <=
+         VolumeReplacedMsLocked();
 }
 
 void DaemonHtmlPurgeOracle::SetUnsafeRetentionCap(uint32 cap_s) {
@@ -1877,6 +1899,9 @@ DaemonHtmlEngine::DaemonHtmlEngine(Config config, Deps deps)
       oracle_(deps_.purge_source, deps_.timer),
       counters_(new Counters(deps_.statistics)),
       agent_class_counters_(deps_.statistics) {
+  if (deps_.substrate.volume_replaced_ms) {
+    oracle_.set_volume_replaced_source(deps_.substrate.volume_replaced_ms);
+  }
   if (!config_.policy_rule_refused.empty()) {
     // A refused DaemonHtmlCachePolicy line: the rules in force are not the
     // ones written, so nothing is stored or served.  What was configured is
@@ -3838,8 +3863,11 @@ void DaemonHtmlEngine::Commit(const DaemonHtmlRequestFacts& facts,
   const uint32 inserted_at = params.cache_inserted_at;
   // An unsafe request answered for this key in this process after the
   // capture started: what was captured may already be out of date, and the
-  // entry would only be removed again.  Nothing is written.
-  if (oracle_.UnsafeFenced(url, inserted_at)) {
+  // entry would only be removed again.  Nothing is written.  The same for a
+  // capture that started before the optimizer emptied its whole cache: the
+  // handle above is on the new cache, and the page is from before.
+  if (oracle_.UnsafeFenced(url, inserted_at) ||
+      oracle_.VolumeReplacedSince(inserted_at)) {
     counters_->purge_race_refused->Add(1);
     LogServeSide("purged", "purge_race", facts.host, facts.path, 200,
                  body.size(), verdict.lifetime_s, nullptr, -1);

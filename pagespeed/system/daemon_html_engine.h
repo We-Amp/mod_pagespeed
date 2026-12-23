@@ -544,6 +544,10 @@ struct DaemonHtmlSubstrate {
   // removed or served (DaemonAdapter::RecordCacheForRequest).  Each store,
   // serve, removal and tick asks once and keeps that handle to its end.
   std::function<void*()> cache_source;
+  // When set: the time at which the optimizer last emptied its whole cache,
+  // as this process knows it, in milliseconds since the epoch; 0 for never
+  // (DaemonAdapter::VolumeReplacedAtMs).  Must not wait.
+  std::function<int64()> volume_replaced_ms;
   // The directory the worker publishes its shared configuration under.
   GoogleString cache_path;
   // The worker's notification socket.
@@ -624,12 +628,26 @@ class DaemonHtmlPurgeOracle {
   // normalised) is covered by a purge.  Refreshes the global first.
   bool Purged(const GoogleString& url, uint32 stored_at_s);
 
+  // Where the time comes from at which the optimizer last emptied its whole
+  // cache, as this process knows it (DaemonAdapter::VolumeReplacedAtMs); 0
+  // or less for never.  Asked at every Purged and VolumeReplacedSince, so it
+  // must be cheap and must not wait.  Everything inserted at or before that
+  // time counts as purged: a response that was on its way while the cache
+  // was emptied is not stored into the new one.  Set once, before use.
+  void set_volume_replaced_source(std::function<int64()> source);
+  // Whether an entry inserted at `stored_at_s` is from before the optimizer
+  // last emptied its whole cache (also part of Purged).
+  bool VolumeReplacedSince(uint32 stored_at_s);
+
   // For a re-check that must not see more than this process observed.
   void set_recheck_disabled_for_testing(bool v) { recheck_disabled_ = v; }
   bool recheck_disabled() const { return recheck_disabled_; }
 
  private:
   int64 ObserveLocked();
+  // The time the optimizer last emptied its whole cache, never later than
+  // now; negative for never.
+  int64 VolumeReplacedMsLocked();
   bool UnsafeFencedLocked(const GoogleString& url, int64 stored_ms);
   int64 UnsafeRetentionMsLocked() const;
   // The digest an unsafe fence is kept under: the volume entry `url` names.
@@ -652,6 +670,7 @@ class DaemonHtmlPurgeOracle {
   std::map<GoogleString, std::list<std::pair<GoogleString, int64>>::iterator>
       unsafe_fences_;
   uint32 unsafe_cap_s_ = 3600;
+  std::function<int64()> volume_replaced_source_;
   std::atomic<bool> recheck_disabled_{false};
 };
 
