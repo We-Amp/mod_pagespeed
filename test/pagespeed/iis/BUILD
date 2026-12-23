@@ -435,6 +435,17 @@ pagespeed_cc_test(
     ],
 )
 
+# A site's statistics log is a plain file that a trim can replace.
+pagespeed_cc_test(
+    name = "iis_statistics_log_test",
+    srcs = ["iis_statistics_log_test.cc"],
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = [
+        "//pagespeed/iis:iis_module",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
 # The message handler's event-log policy: severity filtering, the
 # off-directive notice, the distinct-text latch and the per-process cap,
 # driven through the facility's sink seam.
@@ -680,7 +691,10 @@ pagespeed_cc_test(
 # into an IIS response. Windows-only: the library under test is.
 pagespeed_cc_test(
     name = "iis_daemon_serve_test",
-    srcs = ["iis_daemon_serve_test.cc"],
+    srcs = [
+        "iis_daemon_serve_test.cc",
+        "stub_iis_http_context.h",
+    ],
     target_compatible_with = ["@platforms//os:windows"],
     deps = [
         "//pagespeed/iis:iis_daemon_serve",

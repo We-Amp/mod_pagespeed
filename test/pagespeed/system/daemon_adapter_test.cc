@@ -32,6 +32,7 @@
 #include "pagespeed/system/daemon_adapter.h"
 
 #ifndef _WIN32
+#include <fcntl.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -63,6 +64,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -3717,6 +3719,39 @@ TEST_F(DaemonAdapterTest, AReplacedVolumeIsReopened) {
   EXPECT_EQ(opens + 1, last_abi_->opens);
 }
 
+// The time of the replacement that made the volume in use is known from the
+// moment its handle is handed out: 0 while the daemon never replaced its
+// volume, and the time the generation was published after that.
+TEST_F(DaemonAdapterTest, TheTimeOfTheReplacementComesWithTheNewHandle) {
+  const GoogleString socket_path = SocketPath("gen1t.sock");
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  std::unique_ptr<DaemonAdapter> adapter(ReadyAdapter(socket_path));
+  ASSERT_TRUE(last_abi_ != nullptr);
+  EXPECT_EQ(0, adapter->VolumeReplacedAtMs());
+  ASSERT_TRUE(adapter->RecordCache() != nullptr);
+  EXPECT_EQ(0, adapter->VolumeReplacedAtMs()) << "no generation file yet";
+
+  const int64_t before_ms =
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::system_clock::now().time_since_epoch())
+          .count();
+  DaemonPublishedGeneration(1);
+  // Seen only at the next look, and known once the new volume is open.
+  EXPECT_EQ(0, adapter->VolumeReplacedAtMs());
+  now_ms_ += DaemonAdapter::kVolumeGenerationCheckIntervalMs;
+  ASSERT_TRUE(adapter->RecordCache() != nullptr);
+  const int64_t replaced_ms = adapter->VolumeReplacedAtMs();
+  // The file's time in whole seconds, on a file system that may round down.
+  EXPECT_GE(replaced_ms, before_ms - 2000);
+  EXPECT_LE(replaced_ms, before_ms + 60000);
+
+  // It never goes back.
+  now_ms_ += 10 * DaemonAdapter::kVolumeGenerationCheckIntervalMs;
+  ASSERT_TRUE(adapter->RecordCache() != nullptr);
+  EXPECT_EQ(replaced_ms, adapter->VolumeReplacedAtMs());
+}
+
 TEST_F(DaemonAdapterTest, TheStaleHandleIsNotHandedOutBeforeTheReopen) {
   // Between the moment the replacement is seen and the reopen, the accessor
   // that never opens must hand out nothing: a request answered by the origin
@@ -4007,6 +4042,74 @@ TEST_F(DaemonAdapterTest, AVolumeFileThatCannotBeLookedAtIsWaitedFor) {
   ASSERT_EQ(0, remove(file.c_str()));
   DaemonCreatedItsVolume(kDaemonSize);
   EXPECT_TRUE(adapter->RecordCache() != nullptr);
+}
+
+TEST_F(DaemonAdapterTest, ASharedConfigThatMayNotBeReadIsNamedInTheLog) {
+  // The optimizer was started by hand as another user: its directory can be
+  // listed, its shared config cannot be read.  The library then answers as
+  // if there were none, at start-up and in a serving process.
+  if (geteuid() == 0) {
+    GTEST_SKIP() << "permission bits do not bind root";
+  }
+  const char kDenied[] =
+      "permission denied reading the optimizer's pagespeed-shared.conf";
+  const GoogleString conf = StrCat(dir_, "/pagespeed-shared.conf");
+  std::ofstream(conf) << "version=1\n";
+  const GoogleString socket_path = SocketPath("conf1.sock");
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  std::unique_ptr<DaemonAdapter> adapter(ReadyAdapter(socket_path));
+  ASSERT_TRUE(last_abi_ != nullptr);
+  EXPECT_EQ("", DaemonAdapter::SharedConfigDenied(volume_));
+
+  ASSERT_EQ(0, chmod(conf.c_str(), 0000));
+  last_abi_->republishes_nothing = true;
+  const int errors = handler_.MessagesOfType(kError);
+  EXPECT_TRUE(adapter->RecordCache() == nullptr);
+  EXPECT_NE(GoogleString::npos, Messages().find(kDenied)) << Messages();
+  // An error: nginx does not show warnings by default.
+  EXPECT_EQ(errors + 1, handler_.MessagesOfType(kError)) << Messages();
+  // Readable again: used without a restart of the web server.
+  ASSERT_EQ(0, chmod(conf.c_str(), 0600));
+  last_abi_->republishes_nothing = false;
+  now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs;
+  EXPECT_TRUE(adapter->RecordCache() != nullptr);
+
+  // The same at start-up, instead of "it may not be running yet".
+  DaemonAdapter::ResetAnnouncementsForTesting();
+  published_size_ = 0;
+  ASSERT_EQ(0, chmod(conf.c_str(), 0000));
+  std::unique_ptr<DaemonAdapter> starting(MakeAdapter(socket_path));
+  EXPECT_EQ(DaemonStartupStatus::kOk, starting->StartupCheck());
+  EXPECT_EQ(DaemonHealth::kUnavailable, starting->health());
+  EXPECT_NE(GoogleString::npos,
+            Messages().find(StrCat("is not used: ", kDenied)))
+      << Messages();
+  EXPECT_EQ(GoogleString::npos, Messages().find("may not be running yet"))
+      << Messages();
+  // No file at all is not a permission problem.
+  ASSERT_EQ(0, remove(conf.c_str()));
+  EXPECT_EQ("", DaemonAdapter::SharedConfigDenied(volume_));
+
+  // The web server started first, and the file came later: named once, at
+  // the next look.
+  DaemonAdapter::ResetAnnouncementsForTesting();
+  std::unique_ptr<DaemonAdapter> first(MakeAdapter(socket_path));
+  EXPECT_EQ(DaemonStartupStatus::kOk, first->StartupCheck());
+  EXPECT_NE(GoogleString::npos, Messages().find("may not be running yet"))
+      << Messages();
+  const int before = handler_.MessagesOfType(kError);
+  now_ms_ += DaemonAdapter::kUnavailableRetryIntervalMs;
+  EXPECT_EQ(DaemonHealth::kUnavailable, first->ServingHealth());
+  EXPECT_EQ(before, handler_.MessagesOfType(kError)) << Messages();
+  std::ofstream(conf) << "version=1\n";
+  ASSERT_EQ(0, chmod(conf.c_str(), 0000));
+  for (int i = 0; i < 3; ++i) {
+    now_ms_ += DaemonAdapter::kUnavailableRetryIntervalMs;
+    EXPECT_EQ(DaemonHealth::kUnavailable, first->ServingHealth());
+  }
+  EXPECT_EQ(before + 1, handler_.MessagesOfType(kError)) << Messages();
+  ASSERT_EQ(0, remove(conf.c_str()));
 }
 
 TEST_F(DaemonAdapterTest, MissingPermissionStillUsesUpTheAttempts) {
@@ -4992,6 +5095,92 @@ TEST_F(DaemonAdapterTest, ARequestPathHandleFollowsAVolumeReplacement) {
   EXPECT_TRUE(adapter->RecordCacheIfOpen() != nullptr);
 }
 
+#ifndef _WIN32
+// A caller that asks while another thread's look at the generation is in
+// flight is not answered from that unfinished look.  The generation file is
+// a FIFO here, so the first thread's read waits until the test lets it go:
+// the second caller must then find out for itself, and it is never handed
+// the handle on the volume the daemon has replaced.  Each thread reads a FIFO
+// of its own, because of two readers of one FIFO only one gets the number.
+TEST_F(DaemonAdapterTest, ACallerDuringAnotherThreadsLookIsNotHandedAReplacedVolume) {
+  const GoogleString socket_path = SocketPath("reqpath9.sock");
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  std::unique_ptr<DaemonAdapter> adapter(ReadyAdapter(socket_path));
+  ASSERT_TRUE(last_abi_ != nullptr);
+  void* const before = adapter->RecordCacheForRequest();
+  ASSERT_TRUE(before != nullptr);
+  const int opens = last_abi_->opens;
+
+  // The daemon replaced its volume, and this process has been idle since:
+  // the next look at the generation is due.
+  const GoogleString gen = StrCat(volume_, ".gen");
+  unlink(gen.c_str());
+  ASSERT_EQ(0, mkfifo(gen.c_str(), 0644));
+  now_ms_ += 10 * DaemonAdapter::kVolumeGenerationCheckIntervalMs;
+
+  // Waits until a thread has opened the FIFO, and returns the other end: that
+  // thread's read ends when a number is written and the end is closed.  -1
+  // when the thread has its answer without a read.
+  auto wait_for_reader = [&gen](const std::atomic<bool>& done) {
+    int fd = -1;
+    while (fd < 0 && !done.load()) {
+      fd = open(gen.c_str(), O_WRONLY | O_NONBLOCK);  // Fails without a reader.
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return fd;
+  };
+  auto answer = [](int fd) {
+    if (fd >= 0) {
+      EXPECT_EQ(2, write(fd, "1\n", 2));
+      close(fd);
+    }
+  };
+
+  // The first thread starts the look that is due and waits in its read.
+  std::atomic<bool> first_done{false};
+  void* first_result = before;
+  std::thread first([&] {
+    first_result = adapter->RecordCacheIfOpen();
+    first_done.store(true);
+  });
+  const int first_read = wait_for_reader(first_done);
+  EXPECT_GE(first_read, 0) << "the first look did not wait";
+  EXPECT_EQ(0, unlink(gen.c_str()));
+  EXPECT_EQ(0, mkfifo(gen.c_str(), 0644));
+
+  // The second caller, while that read is still in flight.  It reads for
+  // itself, so it waits too: it does not answer from the first thread's
+  // unfinished look.
+  std::atomic<bool> second_done{false};
+  void* second_result = before;
+  std::thread second([&] {
+    second_result = adapter->RecordCacheIfOpen();
+    second_done.store(true);
+  });
+  const int second_read = wait_for_reader(second_done);
+  EXPECT_GE(second_read, 0)
+      << "a caller answered while another thread's look was in flight";
+
+  // Every later read finds an ordinary file.
+  EXPECT_EQ(0, unlink(gen.c_str()));
+  DaemonPublishedGeneration(1);
+  answer(first_read);
+  answer(second_read);
+  first.join();
+  second.join();
+  EXPECT_TRUE(first_result == nullptr);
+  EXPECT_TRUE(second_result == nullptr)
+      << "a caller was handed the handle on the replaced volume while "
+         "another thread's look at the generation was in flight";
+  // Nothing was opened by the accessor that only reports; the next request
+  // opens the new volume.
+  EXPECT_EQ(opens, last_abi_->opens);
+  EXPECT_TRUE(adapter->RecordCacheForRequest() != nullptr);
+  EXPECT_EQ(opens + 1, last_abi_->opens);
+}
+#endif  // !_WIN32
+
 TEST_F(DaemonAdapterTest, ARequestPathHandleIsNullOutsideReady) {
   DaemonAdapter unconfigured("", "", &handler_);
   EXPECT_TRUE(unconfigured.RecordCacheForRequest() == nullptr);
@@ -5048,6 +5237,16 @@ TEST_F(DaemonAdapterTest, TheIfOpenFactoryNeverOpensAndTheIfReadyOneOpens) {
       adapter.get(), request, http_options, &timer, &handler_));
   EXPECT_TRUE(ready_recorder2 != nullptr);
   EXPECT_EQ(opens_after_startup + 1, last_abi_->opens);
+
+  // A response to a request that said no-store is not recorded.
+  DaemonRecordRequest no_store = request;
+  no_store.request_properties.has_no_store = true;
+  EXPECT_TRUE(MakeDaemonIproRecorderIfOpen(adapter.get(), no_store,
+                                           http_options, &timer,
+                                           &handler_) == nullptr);
+  EXPECT_TRUE(MakeDaemonIproRecorderIfReady(adapter.get(), no_store,
+                                            http_options, &timer,
+                                            &handler_) == nullptr);
 }
 
 TEST_F(DaemonAdapterTest, TheIfOpenServeFactoryNeverOpensAndNeedsAHandle) {
@@ -5753,6 +5952,40 @@ TEST_F(LoadDaemonAbiTest, BindsTheGenerationReaderWhenPresent) {
   setenv("PS_STUB_GENERATION", "1", 1);
   EXPECT_EQ(1u, abi->SharedConfigGeneration("/unused"));
 }
+
+#ifndef _WIN32
+// The library starts threads in this call, which must take no signal of the
+// server. One that arrives during the call is handled after it, whether the
+// attach succeeds or not.
+TEST_F(LoadDaemonAbiTest, ASignalDuringAnAttachIsHandledAfterIt) {
+  std::unique_ptr<DaemonAbi> abi(
+      LoadDaemonAbi(StubPath("libdaemon_stub.so"), &error_));
+  ASSERT_TRUE(abi != nullptr) << error_;
+  static volatile sig_atomic_t handled = 0;
+  struct sigaction action = {};
+  action.sa_handler = [](int) { handled = handled + 1; };
+  struct sigaction saved;
+  ASSERT_EQ(0, sigaction(SIGTERM, &action, &saved));
+  setenv("PS_STUB_ATTACH_RAISE", IntegerToString(SIGTERM).c_str(), 1);
+  void* cache = nullptr;
+  const int attached = abi->CacheAttach(nullptr, 1, &cache);
+  const int handled_after_one = handled;
+  const GoogleString pending_one = getenv("PS_STUB_ATTACH_PENDING");
+  // Without a place for the handle the attach fails.
+  const int refused = abi->CacheAttach(nullptr, 1, nullptr);
+  const int handled_after_two = handled;
+  const GoogleString pending_two = getenv("PS_STUB_ATTACH_PENDING");
+  unsetenv("PS_STUB_ATTACH_RAISE");
+  unsetenv("PS_STUB_ATTACH_PENDING");
+  sigaction(SIGTERM, &saved, nullptr);
+  EXPECT_EQ(kPsOk, attached);
+  EXPECT_EQ("1", pending_one);
+  EXPECT_EQ(1, handled_after_one);
+  EXPECT_NE(kPsOk, refused);
+  EXPECT_EQ("1", pending_two);
+  EXPECT_EQ(2, handled_after_two);
+}
+#endif  // _WIN32
 
 TEST_F(LoadDaemonAbiTest, LoadsALibraryWithoutTheGenerationReader) {
   // A pre-H1 daemon package exports no cache_dir_generation reader. It must

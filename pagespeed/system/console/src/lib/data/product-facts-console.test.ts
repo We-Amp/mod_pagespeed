@@ -9,7 +9,6 @@ import {
   PRIVACY_URL,
   PRODUCT_DISPLAY_NAME,
   PRODUCT_NAME,
-  SUPPORT_PAGE_URL,
   SUPPORT_URL,
   TERMS_URL,
   VENDOR,
@@ -45,8 +44,8 @@ describe("DOCS_URL", () => {
   });
 });
 
-describe("SUPPORT_PAGE_URL", () => {
-  it("is the website's support page, derived from the canonical site", () => {
-    expect(SUPPORT_PAGE_URL).toBe(`${canonical.WEBSITE}/support/`);
+describe("SUPPORT_URL", () => {
+  it("is the website's support page", () => {
+    expect(SUPPORT_URL).toBe(`${canonical.WEBSITE}/support/`);
   });
 });

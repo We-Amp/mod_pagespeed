@@ -35,13 +35,16 @@
 #include "pagespeed/kernel/base/string_hash.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/timer.h"
+#include "pagespeed/kernel/cache/lru_cache.h"
 #include "pagespeed/kernel/http/google_url.h"
+#include "pagespeed/opt/http/fallback_property_page.h"
 #include "test/net/instaweb/rewriter/critical_images_finder_test_base.h"
 #include "test/net/instaweb/rewriter/rewrite_test_base.h"
 #include "test/net/instaweb/rewriter/test_rewrite_driver_factory.h"
 #include "test/pagespeed/kernel/base/gmock.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/kernel/base/mock_timer.h"
+#include "test/pagespeed/kernel/http/user_agent_matcher_test_base.h"
 
 using ::testing::Eq;
 
@@ -58,14 +61,12 @@ class BeaconCriticalImagesFinderTest : public CriticalImagesFinderTestBase {
 
   void SetUp() override {
     CriticalImagesFinderTestBase::SetUp();
-    const PropertyCache::Cohort* beacon_cohort =
-        SetupCohort(page_property_cache(), RewriteDriver::kBeaconCohort);
-    server_context()->set_beacon_cohort(beacon_cohort);
+    SetupBeaconCohorts(page_property_cache());
     finder_ = new BeaconCriticalImagesFinder(
-        beacon_cohort, factory()->nonce_generator(), statistics());
+        server_context()->image_beacon_cohorts(), factory()->nonce_generator(),
+        statistics());
     server_context()->set_critical_images_finder(finder_);
-    ResetDriver();
-    SetDriverRequestHeaders();
+    StartBrowserView();
     // Set up default critical image sets to use for testing.
     html_images_.insert("x.jpg");
     html_images_.insert("y.png");
@@ -78,12 +79,19 @@ class BeaconCriticalImagesFinderTest : public CriticalImagesFinderTestBase {
 
   void WriteToPropertyCache() {
     rewrite_driver()->property_page()->WriteCohort(
-        server_context()->beacon_cohort());
+        server_context()->image_beacon_cohorts().reports);
   }
 
   void WriteBackAndResetDriver() {
     WriteToPropertyCache();
+    StartBrowserView();
+  }
+
+  // Clears the driver and has it handle a page view by a browser.
+  void StartBrowserView() {
     ResetDriver();
+    SetCurrentUserAgent(UserAgentMatcherTestBase::kChromeUserAgent);
+    AddRequestAttribute("Sec-Fetch-Dest", "document");
     SetDriverRequestHeaders();
   }
 
@@ -197,8 +205,8 @@ class BeaconCriticalImagesFinderTest : public CriticalImagesFinderTestBase {
     EXPECT_FALSE(nonce.empty());
     return finder_->UpdateCriticalImagesCacheEntry(
         html_critical_images_set, css_critical_images_set, nullptr, nonce,
-        server_context()->beacon_cohort(), rewrite_driver()->property_page(),
-        server_context()->timer());
+        server_context()->image_beacon_cohorts(),
+        rewrite_driver()->property_page(), server_context()->timer());
   }
 
   BeaconCriticalImagesFinder* finder_;
@@ -287,15 +295,13 @@ TEST_F(BeaconCriticalImagesFinderTest, BeaconKeepsOnlyPageImages) {
   image->set_rendered_height(4);
   EXPECT_TRUE(BeaconCriticalImagesFinder::UpdateCriticalImagesCacheEntry(
       &html_images_, nullptr, &rendered_images, last_beacon_metadata_.nonce,
-      server_context()->beacon_cohort(), rewrite_driver()->property_page(),
-      server_context()->timer()));
+      server_context()->image_beacon_cohorts(),
+      rewrite_driver()->property_page(), server_context()->timer()));
   EXPECT_STREQ("x.jpg;", CriticalImagesString());
   const CriticalKeys& html_keys =
       GetCriticalImages()->html_critical_image_support();
-  ASSERT_EQ(3, html_keys.key_evidence_size());
+  ASSERT_EQ(1, html_keys.key_evidence_size());
   EXPECT_EQ("x.jpg", html_keys.key_evidence(0).key());
-  EXPECT_EQ("y.png", html_keys.key_evidence(1).key());
-  EXPECT_EQ("z.gif", html_keys.key_evidence(2).key());
   std::unique_ptr<RenderedImages> stored_rendered_images(
       finder_->ExtractRenderedImageDimensionsFromCache(rewrite_driver()));
   ASSERT_TRUE(stored_rendered_images != nullptr);
@@ -320,7 +326,7 @@ bool SendRenderedSizeBeacon(BeaconCriticalImagesFinder* finder,
   }
   return BeaconCriticalImagesFinder::UpdateCriticalImagesCacheEntry(
       nullptr, nullptr, &rendered_images, nonce,
-      server_context->beacon_cohort(), driver->property_page(),
+      server_context->image_beacon_cohorts(), driver->property_page(),
       server_context->timer());
 }
 
@@ -479,6 +485,33 @@ TEST_F(BeaconCriticalImagesFinderTest, DontRebeaconBeforeTimeout) {
   Beacon();  // beacon_reinstrument_time_sec() passes in Beacon() call.
 }
 
+// After a quiet period longer than the lifetime of the data, the first view
+// writes a new request. That must not bring the old reports back.
+TEST_F(BeaconCriticalImagesFinderTest,
+       ExpiredReportsStayUnusedAfterTheNextView) {
+  factory()->set_use_beacon_results_in_filters(true);
+  Beacon();
+  EXPECT_TRUE(UpdateCriticalImagesCacheEntry(&html_images_, &css_images_));
+  WriteBackAndResetDriver();
+  EXPECT_EQ(CriticalImagesFinder::kAvailable,
+            finder_->Available(rewrite_driver()));
+
+  WriteBackAndResetDriver();
+  AdvanceTimeMs(options()->finder_properties_cache_expiration_time_ms() * 3 /
+                2);
+  VerifyBeaconing();
+  UpdateCandidateImages();
+  EXPECT_STREQ(";", CriticalImagesString());
+  EXPECT_EQ(CriticalImagesFinder::kNoDataYet,
+            finder_->Available(rewrite_driver()));
+
+  // Nor may the next report be added to them.
+  StringSet reported;
+  reported.insert("x.jpg");
+  EXPECT_TRUE(UpdateCriticalImagesCacheEntry(&reported, nullptr));
+  EXPECT_STREQ("x.jpg;", CriticalImagesString());
+}
+
 TEST_F(BeaconCriticalImagesFinderTest, RebeaconBeforeTimeoutWithHeader) {
   Beacon();
 
@@ -490,6 +523,7 @@ TEST_F(BeaconCriticalImagesFinderTest, RebeaconBeforeTimeoutWithHeader) {
   // unless the reinstrumentation time interval is exceeded, beacon injection
   // should not happen.
   ResetDriver();
+  AddRequestAttribute("Sec-Fetch-Dest", "document");
   SetDownstreamCacheDirectives("", "", kConfiguredBeaconingKey);
   SetShouldBeaconHeader(kConfiguredBeaconingKey);
   VerifyNoBeaconing();
@@ -499,12 +533,14 @@ TEST_F(BeaconCriticalImagesFinderTest, RebeaconBeforeTimeoutWithHeader) {
   // When the reinstrumentation time interval is exceeded, beacon injection
   // should happen as usual.
   ResetDriver();
+  AddRequestAttribute("Sec-Fetch-Dest", "document");
   SetDownstreamCacheDirectives("", "", kConfiguredBeaconingKey);
   SetShouldBeaconHeader(kConfiguredBeaconingKey);
   VerifyBeaconing();
 
   // Beacon injection should not happen when rebeaconing key is not configured.
   ResetDriver();
+  AddRequestAttribute("Sec-Fetch-Dest", "document");
   SetDownstreamCacheDirectives("", "localhost:80", "");
   SetShouldBeaconHeader(kConfiguredBeaconingKey);
   VerifyNoBeaconing();
@@ -513,6 +549,7 @@ TEST_F(BeaconCriticalImagesFinderTest, RebeaconBeforeTimeoutWithHeader) {
   // absent and both downstream caching and the associated rebeaconing key
   // are configured.
   ResetDriver();
+  AddRequestAttribute("Sec-Fetch-Dest", "document");
   SetDownstreamCacheDirectives("", "localhost:80", kConfiguredBeaconingKey);
   SetDriverRequestHeaders();
   VerifyNoBeaconing();
@@ -520,6 +557,7 @@ TEST_F(BeaconCriticalImagesFinderTest, RebeaconBeforeTimeoutWithHeader) {
   // Beacon injection should not happen when the PS-ShouldBeacon header is
   // incorrect.
   ResetDriver();
+  AddRequestAttribute("Sec-Fetch-Dest", "document");
   SetDownstreamCacheDirectives("", "localhost:80", kConfiguredBeaconingKey);
   SetShouldBeaconHeader(kWrongBeaconingKey);
   VerifyNoBeaconing();
@@ -528,6 +566,7 @@ TEST_F(BeaconCriticalImagesFinderTest, RebeaconBeforeTimeoutWithHeader) {
   // when the pcache value has not expired and the reinstrumentation time
   // interval has not been exceeded.
   ResetDriver();
+  AddRequestAttribute("Sec-Fetch-Dest", "document");
   SetDownstreamCacheDirectives("", "localhost:80", kConfiguredBeaconingKey);
   SetShouldBeaconHeader(kConfiguredBeaconingKey);
   VerifyBeaconing();
@@ -539,6 +578,7 @@ TEST_F(BeaconCriticalImagesFinderTest, RebeaconBeforeTimeoutWithHeader) {
   // passed when downstream caching is enabled but rebeaconing key is not
   // configured.
   ResetDriver();
+  AddRequestAttribute("Sec-Fetch-Dest", "document");
   SetDownstreamCacheDirectives("", "localhost:80", "");
   SetShouldBeaconHeader(kConfiguredBeaconingKey);
   VerifyBeaconing();
@@ -549,6 +589,7 @@ TEST_F(BeaconCriticalImagesFinderTest, RebeaconBeforeTimeoutWithHeader) {
   // Beacon injection should not happen when the PS-ShouldBeacon header is
   // incorrect even if the reinstrumentation time interval has been exceeded.
   ResetDriver();
+  AddRequestAttribute("Sec-Fetch-Dest", "document");
   SetDownstreamCacheDirectives("", "localhost:80", kConfiguredBeaconingKey);
   SetShouldBeaconHeader(kWrongBeaconingKey);
   VerifyNoBeaconing();
@@ -562,11 +603,11 @@ TEST_F(BeaconCriticalImagesFinderTest, LowFrequencyBeaconing) {
   finder_->UpdateCandidateImagesForBeaconing(
       html_critical_images_set, rewrite_driver(), false /* beaconing */);
   // Send enough beacons to put us into low frequency beaconing mode.
-  for (int i = 0; i <= kHighFreqBeaconCount; ++i) {
+  for (int i = 0; i < kHighFreqBeaconCount; ++i) {
     Beacon();
     BeaconCriticalImagesFinder::UpdateCriticalImagesCacheEntry(
         &html_critical_images_set, nullptr, nullptr,
-        last_beacon_metadata_.nonce, server_context()->beacon_cohort(),
+        last_beacon_metadata_.nonce, server_context()->image_beacon_cohorts(),
         rewrite_driver()->property_page(), factory()->mock_timer());
     CriticalKeys* html_critical_images =
         GetCriticalImages()->mutable_html_critical_image_support();
@@ -586,12 +627,19 @@ TEST_F(BeaconCriticalImagesFinderTest, LowFrequencyBeaconing) {
                                      Timer::kSecondMs);
   VerifyNoBeaconing();
 
-  // Now verify that updating the candidate images works correctly. If we are
-  // beaconing, then the next beacon timestamp does not get updated.
+  // Now verify that updating the candidate images works correctly. A new image
+  // on a page that was asked does not have the next one asked at once, but
+  // there are no reports on this set of images yet, so the short interval
+  // applies again.
+  BeaconLowFrequency();
   html_critical_images_set.insert("y.jpg");
   finder_->UpdateCandidateImagesForBeaconing(
       html_critical_images_set, rewrite_driver(), true /* beaconing */);
   VerifyNoBeaconing();
+  // Twice, because the request above was not answered.
+  factory()->mock_timer()->AdvanceMs(
+      2 * options()->beacon_reinstrument_time_sec() * Timer::kSecondMs);
+  VerifyBeaconing();
 
   // Verify that setting the beaconing flag to false when inserting a new
   // candidate key does trigger beaconing on the next request.
@@ -599,6 +647,78 @@ TEST_F(BeaconCriticalImagesFinderTest, LowFrequencyBeaconing) {
   finder_->UpdateCandidateImagesForBeaconing(
       html_critical_images_set, rewrite_driver(), false /* beaconing */);
   Beacon();
+}
+
+// Reports are sent for actual pages. A page view passes what it knows from
+// them on to the page with fallback values, from which other pages start.
+TEST_F(BeaconCriticalImagesFinderTest, ReportsReachThePageWithFallbackValues) {
+  const char kFallbackUrl[] = "http://test.com/#fallback";
+  auto start_view = [&](StringPiece url) {
+    StartBrowserView();
+    MockPropertyPage* page = NewMockPage(url);
+    page_property_cache()->Read(page);
+    MockPropertyPage* fallback = NewMockPage(kFallbackUrl);
+    page_property_cache()->Read(fallback);
+    rewrite_driver()->set_fallback_property_page(
+        new FallbackPropertyPage(page, fallback));
+  };
+  auto ask = [&]() {
+    factory()->mock_timer()->AdvanceMs(
+        options()->beacon_reinstrument_time_sec() * Timer::kSecondMs);
+    VerifyBeaconing();
+    UpdateCandidateImages();
+  };
+  start_view("http://test.com/a");
+  ask();
+  std::unique_ptr<MockPropertyPage> report(NewMockPage("http://test.com/a"));
+  page_property_cache()->Read(report.get());
+  const BeaconCohorts& cohorts = server_context()->image_beacon_cohorts();
+  ASSERT_TRUE(finder_->UpdateCriticalImagesCacheEntry(
+      &html_images_, nullptr, nullptr, last_beacon_metadata_.nonce, cohorts,
+      report.get(), timer()));
+  report->WriteCohort(cohorts.reports);
+
+  start_view("http://test.com/b");
+  EXPECT_FALSE(finder_->IsHtmlCriticalImage("x.jpg", rewrite_driver()));
+  EXPECT_EQ(CriticalImagesFinder::kNoDataYet,
+            finder_->CriticalImagesFinder::Available(rewrite_driver()));
+  start_view("http://test.com/a");
+  ask();
+  start_view("http://test.com/b");
+  EXPECT_STREQ(
+      "x.jpg,y.png,z.gif",
+      JoinCollection(finder_->GetHtmlCriticalImages(rewrite_driver()), ","));
+  EXPECT_EQ(CriticalImagesFinder::kAvailable,
+            finder_->CriticalImagesFinder::Available(rewrite_driver()));
+}
+
+// Nobody ever reports, and the page with fallback values is in use. Each
+// request to a browser writes one record for the page and one for the page with
+// fallback values, and new images found at the end of the first view one more.
+TEST_F(BeaconCriticalImagesFinderTest, WritesInAnHourWithFallbackValues) {
+  const char kUrl[] = "http://test.com/a";
+  const char kFallbackUrl[] = "http://test.com/#fallback";
+  const int inserts = lru_cache()->num_inserts();
+  int asked = 0;
+  for (int second = 0; second < 3600; ++second) {
+    StartBrowserView();
+    MockPropertyPage* page = NewMockPage(kUrl);
+    page_property_cache()->Read(page);
+    MockPropertyPage* fallback = NewMockPage(kFallbackUrl);
+    page_property_cache()->Read(fallback);
+    rewrite_driver()->set_fallback_property_page(
+        new FallbackPropertyPage(page, fallback));
+    const bool ask =
+        finder_->PrepareForBeaconInsertion(rewrite_driver()).status !=
+        kDoNotBeacon;
+    asked += ask;
+    finder_->UpdateCandidateImagesForBeaconing(candidate_images_,
+                                               rewrite_driver(), ask);
+    factory()->mock_timer()->AdvanceMs(Timer::kSecondMs);
+  }
+  RecordProperty("asked", asked);
+  EXPECT_GE(12 + 1 + 60, asked);
+  EXPECT_EQ(2 * (asked + 1), lru_cache()->num_inserts() - inserts);
 }
 
 }  // namespace

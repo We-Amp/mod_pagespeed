@@ -36,6 +36,11 @@ namespace net_instaweb {
 // Content-Type comes in verbatim, parameters and case included.
 bool NgxGZipTypeListMatches(const char* const* types, const char* media_type);
 
+// True for the types the module adds next to the operator's own `gzip on`
+// (NgxGZipSetupMode::kTypesOnly): stylesheets, scripts and SVG images, the
+// ones it optimizes.  Matched as above, "text/html" included.
+bool NgxGZipTypeAddedToGZipOn(const char* media_type);
+
 }  // namespace net_instaweb
 
 #endif  // PAGESPEED_NGINX_NGX_GZIP_TYPE_MATCH_H_

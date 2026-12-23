@@ -15,6 +15,7 @@
   // no section is drawn. The retired Daemon
   // Status, Daemon Back-pressure and Daemon Cache pages redirect here with a
   // section= parameter (redirects.ts).
+  import { HIDDEN_QUERY_NOTE, hasHiddenQuery, queryValuesHidden } from "$lib/utils/public-reader";
   import { tick } from "svelte";
   import { replaceViewParams } from "$lib/utils/view-address";
   import { usePolling } from "$lib/api/polling.svelte";
@@ -45,7 +46,7 @@
   import { foldStatus, optimizerSection, sampleStatus, statusView, type StatusSample } from "$lib/utils/optimizer-status";
   import { SAVINGS_QUALIFIER, notServedNote, serveSavingsView } from "$lib/utils/serve-savings";
   import { optimizerTable, optimizerTotalLine } from "$lib/utils/savings-cards";
-  import { serveClock, sinceLabel, sinceSentence } from "$lib/utils/since";
+  import { serveClock, sinceLabel, sinceSentence, uptimeText } from "$lib/utils/since";
   import { TERMS } from "$lib/data/terms";
   import { reportsHtmlCache } from "$lib/utils/cache-answered";
   import type { StatsResponse } from "$lib/api/types";
@@ -144,6 +145,7 @@
   let checks = $derived(objectEntries(view.health?.checks));
   let browser = $derived(view.health?.browser);
   // Most time remaining first — the entries the operator is waiting on.
+  let cooldownsHidden = $derived(queryValuesHidden(view.cooldowns));
   let cooldownEntries = $derived(
     [...normalizeCooldowns(view.cooldowns)].sort((a, b) => (b.remaining_seconds ?? 0) - (a.remaining_seconds ?? 0)),
   );
@@ -257,7 +259,7 @@
             </tr>
             <tr>
               <th scope="row">Uptime</th>
-              <td class="num">{formatDuration(view.health.uptime_seconds)}</td>
+              <td class="num">{uptimeText(view.health.uptime_seconds)}</td>
             </tr>
             {#if browser}
               <tr data-testid="browser-analysis-state">
@@ -586,6 +588,9 @@
       {:else if cooldownEntries.length === 0}
         <p class="muted">No URLs on hold.</p>
       {:else}
+        {#if cooldownsHidden}
+          <p class="note" data-testid="on-hold-query-hidden">{HIDDEN_QUERY_NOTE}</p>
+        {/if}
         <!-- A table that may scroll sideways is a named region that takes keyboard focus (WCAG 2.1.1). -->
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
         <div class="table-frame" role="region" aria-label="URLs on hold" tabindex="0">
@@ -602,7 +607,7 @@
               <!-- Keyed by index: entry.url is optional and untrusted, so
                    duplicate or absent URLs must not throw. -->
               {#each cooldownEntries as entry, i (i)}
-                {@const key = entryKey(entry.url, entry.hostname, entry.scheme)}
+                {@const key = cooldownsHidden && hasHiddenQuery(entry.url) ? null : entryKey(entry.url, entry.hostname, entry.scheme)}
                 <tr>
                   <th scope="row" class="url-cell">{#if key !== null}<a href={detailHref(key)}>{displayUrl(key)}</a>{:else}{entry.url ?? "—"}{/if}</th>
                   <td>{cooldownReasonLabel(entry.reason) ?? "—"}</td>

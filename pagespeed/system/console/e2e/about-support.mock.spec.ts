@@ -167,7 +167,10 @@ test.describe("About and Support", () => {
     await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/support");
     const panel = page.getByTestId("support-panel");
-    await expect(panel).toContainText("We-Amp B.V. A support subscription");
+    await expect(panel).toContainText("We-Amp B.V. It is open source");
+    await expect(panel.getByRole("link", { name: "info@modpagespeed.com" })).toHaveAttribute(
+      "href", "mailto:info@modpagespeed.com",
+    );
     await expect(panel).not.toContainText("..");
     await page.getByRole("button", { name: "Dismiss support panel" }).click();
     await expect(panel).toHaveCount(0);
@@ -183,10 +186,10 @@ test.describe("About and Support", () => {
     await expect(page.getByRole("link", { name: "Admin console documentation" })).toHaveAttribute(
       "href", "https://modpagespeed.com/docs/admin-console/",
     );
-    await expect(page.getByRole("link", { name: "Support subscriptions", exact: true })).toHaveAttribute(
-      "href", "https://modpagespeed.com/pricing/",
+    await expect(page.getByRole("link", { name: "Questions, bugs and paid support" })).toHaveAttribute(
+      "href", "https://modpagespeed.com/support/",
     );
-    await expect(page.getByRole("link", { name: "Support terms" })).toHaveAttribute(
+    await expect(page.getByRole("link", { name: "Licensing", exact: true })).toHaveAttribute(
       "href", "https://we-amp.com/licensing/",
     );
     await page.getByRole("button", { name: "Dismiss support panel" }).click();
@@ -196,7 +199,11 @@ test.describe("About and Support", () => {
   });
 
   test("Support: the diagnostics bundle is shown when the page opens, read once from this console's pages", async ({ page }) => {
-    const mock = await mockAdmin(page, "pagespeed_admin", F.allReplies());
+    const mock = await mockAdmin(page, "pagespeed_admin", {
+      ...F.allReplies(),
+      // As the module answers: the purge set by its name, so the console does not ask again by the old one.
+      cache: (_, { url }) => (url.searchParams.has("purge_set") ? F.ok({ purge_set: "" }) : F.CACHE_STRUCTURE),
+    });
     await openConsole(page, "pagespeed_admin", "#/support");
     await expect(page.getByRole("heading", { name: "Diagnostics", exact: true })).toBeVisible();
     const area = page.getByLabel("Diagnostics text");
@@ -213,7 +220,7 @@ test.describe("About and Support", () => {
     expect(text).toContain("Configuration SHA-256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n");
     expect(text).toMatch(/^(Findings \(\d+, from one reading\):|Findings: none in one reading)$/m);
     expect(text).toMatch(/^Optimizer checks/m);
-    expect(text).toContain("Key counters (since the web server started):\n  page_load_count: ");
+    expect(text).toContain("Key counters (since the web server started or reloaded):\n  page_load_count: ");
     expect(text).toMatch(/^Caches/m);
     expect(text).toMatch(/^Purging: /m);
     expect(text).toContain("[error] [Sat, 26 Sep 2026 10:04:00 GMT] [Error] [531] Fetch of https://www.example.test/a.css failed\n");
@@ -355,7 +362,7 @@ test.describe("About and Support", () => {
     await openConsole(page, "pagespeed_admin", "#/support");
     const where = page.getByTestId("diagnostics-where");
     await expect(where).toContainText("Where to send it");
-    await expect(where.getByRole("link", { name: "support request" })).toHaveAttribute("href", "https://modpagespeed.com/support/");
+    await expect(where.getByRole("link", { name: "support page" })).toHaveAttribute("href", "https://modpagespeed.com/support/");
     await expect(where.getByRole("link", { name: "troubleshooting guide" })).toHaveAttribute(
       "href",
       "https://modpagespeed.com/docs/troubleshooting/#how-to-get-more-diagnostic-information",

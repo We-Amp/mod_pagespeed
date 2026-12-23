@@ -154,6 +154,26 @@ test("a per-host console marks the shared cache families as whole-server, and sa
   await expect(page.getByRole("region", { name: "Cyclone cache statistics" })).toHaveAttribute("aria-describedby", "stat-group-note-cyclone");
 });
 
+test("a counter the answer marks as the whole server's says so in its row, on a host's console only", async ({ page }) => {
+  const stats = F.STATS_VHOST.body as { variables: Record<string, number> };
+  const body = { ...stats, variables: { ...stats.variables, file_cache_hits: 200, num_flushes: 22, memcache_async: 1 }, server_wide: ["file_cache_hits", "num_flushes"] };
+  await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), config: F.CONFIG_VHOST, stats_json: F.ok(body) });
+  await openConsole(page, "pagespeed_admin", "#/statistics");
+  await page.getByLabel("Search counters").fill("num_flushes");
+  const row = page.getByRole("row", { name: /num_flushes/ });
+  await expect(row.getByTestId("scope-chip-server")).toBeVisible();
+  // Its family says it for the shared caches: not again in each row.
+  await page.getByLabel("Search counters").fill("file_cache_hits");
+  await expect(page.getByRole("row", { name: /file_cache_hits/ })).toBeVisible();
+  await expect(page.getByRole("row", { name: /file_cache_hits/ }).getByTestId("scope-chip-server")).toHaveCount(0);
+  await mockAdmin(page, "pagespeed_global_admin", { ...F.allReplies(), config: F.CONFIG_GLOBAL, stats_json: F.ok({ ...body, scope: "global" }) });
+  await openConsole(page, "pagespeed_global_admin", "#/statistics");
+  await expect(page.getByTestId("statistics-scope")).toHaveText("Whole-server statistics");
+  await page.getByLabel("Search counters").fill("num_flushes");
+  await expect(row).toBeVisible();
+  await expect(row.getByTestId("scope-chip-server")).toHaveCount(0);
+});
+
 test("the whole-server console shows no whole-server notes on its cache families", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", { config: F.CONFIG_GLOBAL, stats_json: F.STATS_GLOBAL });
   await openConsole(page, "pagespeed_global_admin", "#/statistics");

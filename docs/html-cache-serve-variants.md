@@ -792,11 +792,17 @@ A URL purge (the purge method or `?purge=`) removes the stored page and its
 copy; one that cannot remove it reports a failure. The URL is matched with its
 host in lowercase and a default port removed, but a purge for a different
 scheme does not match. A global purge, from the admin page or a touch of
-`cache.flush` (read while `EnableCachePurge` is off), fences everything stored
-before it.
+`cache.flush` in the `FileCachePath` directory, fences everything stored before
+it.
 
 - A purge takes effect in other server processes within one poll interval
   (`CacheFlushPollIntervalSec`, default 5 seconds).
+- When the optimizer empties its whole cache (its purge of everything), each
+  server process notices within about one second: until then it can still
+  serve a page stored before. A response that was on its way at that moment
+  is not stored. Neither is a response that carries an `Age` from before that
+  moment, as sent by a cache in front of the origin, until that cache has a
+  newer copy.
 - A global purge is kept in a per-site file beside the cache volume. If that
   file cannot be read, the whole site is fenced until it can.
 - The file is `<volume>.purge-epoch.<site>`, where `<volume>` is the
@@ -814,6 +820,13 @@ before it.
   fail, the site's stored copies count as purged. Failed writes are counted
   in `daemon_html_epoch_write_failed`; a failed write is retried on the next
   poll.
+- A `cache.flush` whose time is in the future is applied when that time comes;
+  the error log names the file and the time. Touch it again to purge now.
+- While `EnableCachePurge` is on, `CacheFlushFilename` names the file purges are
+  recorded in. If that is `cache.flush` too, touching it has no effect and the
+  error log says so at the start: remove the `CacheFlushFilename` line. The
+  server starts all the same and `BlockPurges` stays in force, so until that is
+  done only a purge that `BlockPurges` allows can empty the cache.
 - After touching `cache.flush`, wait one poll interval
   (`CacheFlushPollIntervalSec`) before wiping the file cache. A wipe before any
   server process has seen the touch loses that purge.
@@ -857,8 +870,9 @@ All are on the statistics page and in the admin console's HTML cache panel.
 | `daemon_markdown_served_br`, `daemon_markdown_served_gzip`, `daemon_markdown_served_identity` | Markdown `200` answers by the coding sent (C API 1.16 libraries). |
 | `daemon_markdown_encoded_copy_missing`, `daemon_markdown_encoded_copy_unbound`, `daemon_markdown_compress_demand_sent` | Compressed copies a request preferred that were not stored yet or were made from an earlier copy, and the requests to the optimizer to write them. |
 | `daemon_markdown_coded_fallback` | Compressed answers sent as the plain copy because a body filter would have rewritten them (nginx). |
-| `daemon_markdown_fallthrough_<reason>` | Requests that preferred Markdown and got HTML, by reason (for example `absent`, `stale`, `withheld`, `url_disagree`, `request_header`, `no_acceptable_encoding`). |
+| `daemon_markdown_fallthrough_<reason>` | Requests that preferred Markdown and got HTML, by reason (for example `absent`, `stale`, `withheld`, `url_disagree`, `request_header`, `no_acceptable_encoding`, `busy`). |
 | `daemon_html_fallthrough_<reason>` | Lookups that went to the origin instead of the stored page, by reason. For either body: the stored entry's own record (`credentialed`, `legacy_entry`, `policy_mismatch`) and the path rules (`rule_off`, `rule_noncanonical`). In `serve-cached-html`, lookups of the stored page, including Markdown requests that fall back to the page: the module's checks (`scope`, `capped`, `conditional`, `path`, `no_rewriter_filter`, `serve_queue_full`) and the optimizer library's answer (for example `absent`, `stale`, `cookie_request`, `client_no_cache`, `purged`); `other` for a reason the module has no counter for. `mode` and `other` should stay 0; the admin console shows them as warnings when they move. |
+| `daemon_markdown_fallthrough_busy`, `daemon_html_fallthrough_busy` | Parts of the two rows above: lookups that went to the origin because another process, for example the optimizer writing a copy, held the stored entry for longer than a read waits (about 10 ms). The entry may well be stored, and the next request normally finds it, so these are not counted under `absent`. A rare count is normal on a busy server; a steady rise means that processes are kept waiting for a CPU or for the disk. The buckets below count them as `miss_no_copy` or `miss_no_page`, as before. |
 | `daemon_markdown_unconditional_hit`, `_miss_no_copy`, `_miss_no_page`, `_miss_stale_page`, `_excluded` | Unconditional Markdown requests by outcome (see below). Each is counted in exactly one. |
 | `daemon_markdown_unconditional_unmapped` | Unconditional Markdown requests that ended with a reason the module has no bucket for; the first of each reason is logged. Should stay 0. |
 | `daemon_html_sidecar_write_failed`, `daemon_html_epoch_read_failed`, `daemon_html_epoch_write_failed`, `daemon_html_purge_remove_failed` | Failures to investigate. |

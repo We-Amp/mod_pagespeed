@@ -8,32 +8,17 @@
 #include "pagespeed/kernel/base/null_message_handler.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/timer.h"
+#include "pagespeed/system/cache_flush_file.h"
 
 namespace net_instaweb {
 
-namespace {
-
-bool IsAbsolutePath(StringPiece path) {
-  if (!path.empty() && path[0] == '/') return true;
-#ifdef _WIN32
-  return path.size() >= 3 && path[1] == ':' &&
-         (path[2] == '\\' || path[2] == '/');
-#else
-  return false;
-#endif
-}
-
-}  // namespace
-
 GoogleString DaemonHtmlCacheFlushPath(StringPiece cache_flush_filename,
                                       StringPiece file_cache_path) {
-  // The rule SystemServerContext::CheckLegacyGlobalCacheFlushFile applies.
-  const StringPiece name = cache_flush_filename.empty()
-                               ? StringPiece("cache.flush")
-                               : cache_flush_filename;
-  if (IsAbsolutePath(name)) return name.as_string();
-  if (file_cache_path.empty()) return GoogleString();
-  return StrCat(file_cache_path, "/", name);
+  // The file SystemServerContext::CheckLegacyGlobalCacheFlushFile reads.
+  CacheFlushSettings settings;
+  settings.cache_flush_filename = cache_flush_filename;
+  settings.file_cache_path = file_cache_path;
+  return FlushFile(settings);
 }
 
 SystemDaemonHtmlPurgeSource::SystemDaemonHtmlPurgeSource(

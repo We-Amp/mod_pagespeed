@@ -31,9 +31,12 @@
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/thread_system.h"
+#include "pagespeed/kernel/http/client_directives.h"
 #include "pagespeed/kernel/http/google_url.h"
 #include "pagespeed/kernel/util/copy_on_write.h"
+#include "pagespeed/system/cache_flush_file.h"
 #include "pagespeed/system/external_server_spec.h"
+#include "pagespeed/system/operator_policy.h"
 
 namespace net_instaweb {
 
@@ -45,7 +48,9 @@ class SystemRewriteOptions : public RewriteOptions {
  public:
   using StaticAssetSet = std::set<StaticAssetEnum::StaticAsset>;
 
+  static const char kBlockPurges[];
   static const char kCentralControllerPort[];
+  static const char kDaemonServeHonorRequestFreshness[];
   static const char kPopularityContestMaxInFlight[];
   static const char kPopularityContestMaxQueueSize[];
   static const char kStaticAssetCDN[];
@@ -241,6 +246,15 @@ class SystemRewriteOptions : public RewriteOptions {
   const GoogleString& cache_flush_filename() const {
     return cache_flush_filename_.value();
   }
+  // What names the purge record and the flush file.  Valid while these
+  // options are.
+  CacheFlushSettings cache_flush_settings() const {
+    CacheFlushSettings settings;
+    settings.enable_cache_purge = enable_cache_purge();
+    settings.cache_flush_filename = cache_flush_filename();
+    settings.file_cache_path = file_cache_path();
+    return settings;
+  }
 
   const GoogleString& https_options() const { return https_options_.value(); }
   const GoogleString& ssl_cert_directory() const {
@@ -347,6 +361,23 @@ class SystemRewriteOptions : public RewriteOptions {
   int shm_metadata_cache_checkpoint_interval_sec() const {
     return shm_metadata_cache_checkpoint_interval_sec_.value();
   }
+  // Which cache purges over the network are refused (BlockPurges).
+  PurgeFacts::Setting block_purges() const {
+    PurgeFacts::Setting setting;
+    setting.mask = block_purges_.value();
+    setting.was_set = block_purges_.was_set();
+    return setting;
+  }
+  void set_block_purges(int mask) { set_option(mask, &block_purges_); }
+
+  // IgnoreClientDirectives with DaemonServeHonorRequestFreshness, the older
+  // name for its word reload-files, applied.
+  int ignored_client_directives() const override;
+  // Whether a client's reload bypasses the optimizer's copy of a file.
+  bool daemon_serve_honor_request_freshness() const {
+    return (ignored_client_directives() & kIgnoreReloadFiles) == 0;
+  }
+
   void set_purge_method(const GoogleString& x) {
     set_option(x, &purge_method_);
   }
@@ -670,6 +701,8 @@ class SystemRewriteOptions : public RewriteOptions {
   Option<int64> default_shared_memory_cache_kb_;
   Option<int> shm_metadata_cache_checkpoint_interval_sec_;
   Option<GoogleString> purge_method_;
+  KeywordMaskOption<&BlockPurgesKeywords> block_purges_;
+  Option<bool> daemon_serve_honor_request_freshness_;
 
   StaticAssetCDNOptions static_assets_to_cdn_;
 

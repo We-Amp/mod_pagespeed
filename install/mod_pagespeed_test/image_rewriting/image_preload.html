@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 We-Amp B.V.
+-->
+<html>
+  <head>
+    <title>Test for image preloads</title>
+    <link id="href" rel="preload" as="image" href="../../mod_pagespeed_example/images/Puzzle.jpg">
+    <link id="list" rel="preload" as="image" imagesrcset="../../mod_pagespeed_example/images/Cuppa.png 1x, ../../mod_pagespeed_example/images/Puzzle.jpg 2x">
+  </head>
+  <body>
+    <img id="one" alt="Puzzle" src="../../mod_pagespeed_example/images/Puzzle.jpg">
+    <img id="two" alt="Cuppa" srcset="../../mod_pagespeed_example/images/Cuppa.png 1x, ../../mod_pagespeed_example/images/Puzzle.jpg 2x">
+  </body>
+</html>

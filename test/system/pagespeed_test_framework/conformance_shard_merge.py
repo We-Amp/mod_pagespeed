@@ -110,12 +110,13 @@ def merge(port: str, n: int, directory: str, run_id: str, attempt: str,
     # The pins: no row leaves the lane's table, or the audit, unnoticed.
     if port in conf.CACHED_HTML_PORTS and len(kept) + len(left) != conf.LIVE_ROWS_THAT_RUN_CACHED_HTML:
         problems.append(f"{len(kept)} kept + {len(left)} left out live rows, pinned at "
-                        f"{conf.LIVE_ROWS_THAT_RUN_CACHED_HTML}")
+                        f"{conf.LIVE_ROWS_THAT_RUN_CACHED_HTML}. {conf.PIN_HELP}")
     audit_ids = "\n".join(sorted(r["id"] for r in audit))
     if len(audit) != conf.MODE_AUDIT_ROWS or \
             hashlib.sha256(audit_ids.encode()).hexdigest() != conf.MODE_AUDIT_IDS_SHA256:
         problems.append(f"the mode audit has {len(audit)} copies that do not match the pinned "
-                        f"{conf.MODE_AUDIT_ROWS} (MODE_AUDIT_IDS_SHA256)")
+                        f"{conf.MODE_AUDIT_ROWS} (MODE_AUDIT_IDS_SHA256, now "
+                        f"{hashlib.sha256(audit_ids.encode()).hexdigest()}). {conf.PIN_HELP}")
     if env.get("PAGESPEED_DHC_PARTIAL") is not None:
         problems.append("PAGESPEED_DHC_PARTIAL is set: a sharded run is the whole table")
 

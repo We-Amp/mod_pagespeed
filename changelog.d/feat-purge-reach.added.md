@@ -9,8 +9,9 @@
 - The admin console's `histograms` path accepts `names=`, a comma-separated
   list of histogram names, and then answers only those histograms.
 - The admin console's cache answer lists each cache file in `cache_files`,
-  with its path, configured and reported size and write-buffer wrap count; a
-  per-host console lists only its own cache file. The configuration answer
+  with its `path`, `configured_size_bytes`, `reported_size_bytes`,
+  `write_buffer_wraps` and `current_entries`; a per-host console lists only its
+  own cache file. The configuration answer
   says in `per_host_statistics` whether statistics are kept per host.
 - New statistics. Histograms of the time to serve HTML pages that are not
   eligible for the HTML cache or not looked up in it, split by AI agents and

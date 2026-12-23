@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { GraphsView } from "./graphs-view";
 import { TERMS } from "$lib/data/terms";
 import { deliveredFamilies, deliveredFamily, figure, withLiveSample } from "./delivered";
-import { historyLead, hostShareNote, ledgerRows, ledgerShareShown, ledgerWindowOf, LOG_SIZE_HINT, recentPeriods, recentPeriodsText, ledgerNotAdded, LEDGER_NOT_ADDED } from "./ledger";
+import { historyLead, hostShareNote, ledgerRows, ledgerWindowOf, LOG_SIZE_HINT, recentLine, recentPeriods, recentPeriodsText, ledgerNotAdded, LEDGER_NOT_ADDED } from "./ledger";
 
 const VARS = {
   image_served_original_bytes: 90_000_000,
@@ -56,7 +56,7 @@ describe("ledgerRows", () => {
 });
 
 describe("ledgerWindowOf", () => {
-  it("reads only history from the address; anything else is since the last start", () => {
+  it("reads only history from the address; anything else is since counting started", () => {
     expect(ledgerWindowOf("history")).toBe("history");
     expect(ledgerWindowOf(null)).toBe("since-start");
     expect(ledgerWindowOf("all")).toBe("since-start");
@@ -109,9 +109,22 @@ describe("recentPeriods", () => {
       { key: "day", text: "Last 24 hours: Saved by the module 2.86 MB (75% smaller)." },
       {
         key: "week",
-        text: `Last 2 d (what the statistics log holds): Saved by the module 5.72 MB (75% smaller). ${LOG_SIZE_HINT}`,
+        text: `Last 7 days: the statistics log does not reach back that far. ${LOG_SIZE_HINT}`,
       },
     ]);
+  });
+  it("the Overview's one line: the last day, or as much of it as the log holds", () => {
+    const line = (view: GraphsView) => recentLine(recentPeriods(view, NOW)!, NOW);
+    expect(line(log([48, 42, 36, 30, 24, 18, 12, 6, 0]))).toBe("Last 24 hours: 2.86 MB saved (75%).");
+    expect(line(log([9, 6, 3, 0]))).toBe("Last 9 h: 2.15 MB saved (75%).");
+    // No recent samples: Savings says so.
+    expect(line(log([200, 100, 50, 2]))).toBeNull();
+    const day = (module: ReturnType<typeof figure> | null, cache: ReturnType<typeof figure> | null) =>
+      recentLine({ periods: [{ key: "day", label: "Last 24 hours", kind: "covered", module, cache }], heldFromMs: NOW - 26 * HOUR, heldToMs: NOW, held: { module, cache } }, NOW);
+    // Next to nothing by the module: the optimizer's cache's, and no line when that is nothing either.
+    expect(day(figure(40_960, 40_910), figure(1_048_576, 524_288))).toBe("Last 24 hours: 512 KB saved from the optimizer's cache.");
+    expect(day(figure(40_960, 40_910), figure(500_000, 499_900))).toBeNull();
+    expect(day(null, null)).toBeNull();
   });
   it("counts across a restart inside the period", () => {
     // A restart at the sample 12 h ago: the counters begin again at zero there.
@@ -173,7 +186,7 @@ describe("recentPeriods", () => {
   });
   it("names the setting that bounds the log", () => {
     expect(LOG_SIZE_HINT).toBe(
-      "A longer history needs a larger StatisticsLoggingMaxFileSizeKb: at the default 10-minute interval, 12 MB always keeps at least a week, since a full log is cut to half its size.",
+      "A longer history needs a larger StatisticsLoggingMaxFileSizeKb: at the default 10-minute interval, 12 MB normally keeps at least a week, since a full log is cut to half its size.",
     );
   });
   it("a log without recent samples covers no period, and says so", () => {
@@ -183,7 +196,7 @@ describe("recentPeriods", () => {
       { key: "both", text: "Last 24 hours and last 7 days: the statistics log has no recent samples, so there are no figures for them." },
     ]);
     expect(recentPeriodsText(recentPeriods(log([9, 6, 3, 0]), NOW)!, NOW)).toEqual([
-      { key: "both", text: `Last 9 h (what the statistics log holds): Saved by the module 2.15 MB (75% smaller). ${LOG_SIZE_HINT}` },
+      { key: "both", text: `Last 24 hours and last 7 days: the statistics log does not reach back that far. ${LOG_SIZE_HINT}` },
     ]);
   });
   it("a log ended with the live counters runs up to now, and says so", () => {
@@ -224,13 +237,10 @@ describe("ledgerNotAdded", () => {
   });
 });
 
-describe("ledgerShareShown", () => {
-  it("the optimizer's row for one host gives no share; every other row does", () => {
-    expect(ledgerShareShown({ key: "optimizer", host: "www.example.test" })).toBe(false);
-    expect(ledgerShareShown({ key: "optimizer", host: null })).toBe(true);
-    expect(ledgerShareShown({ key: "module", host: null })).toBe(true);
+describe("hostShareNote", () => {
+  it("says what the share of the optimizer's row for one host holds", () => {
     expect(hostShareNote("www.example.test")).toBe(
-      "The optimizer's own count for www.example.test gives no share: the optimizer's per-host figures do not split compression from optimization.",
+      "The optimizer's own count for www.example.test: compression included; the per-host figures do not split it from optimization.",
     );
   });
 });

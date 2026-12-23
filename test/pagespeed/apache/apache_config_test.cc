@@ -109,7 +109,7 @@ TEST_F(ApacheConfigOptionContextTest, ThisBinarySeesTheFullPropertyTable) {
   // server flavour is linked and the count is materially smaller. The two
   // together are the proof: same helper, two binaries, two different table
   // sizes, and the bound derived from the larger.
-  EXPECT_GE(config_.all_options().size(), 200u)
+  EXPECT_GE(config_.all_options().size(), 225u)
       << "this binary is not seeing the system/Apache property registrations, "
          "so the worst case measured here is not the worst case that ships";
 }

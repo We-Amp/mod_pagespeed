@@ -103,6 +103,31 @@ TEST_F(CacheStatsTest, BasicOperation) {
   // EXPECT_EQ(1, latency->Count());
 }
 
+// A cache that was shut down answers at once and adds nothing to the request;
+// one next to it that is still in use is not affected.
+TEST_F(CacheStatsTest, AppendGetAfterShutDown) {
+  LRUCache other_cache(kMaxSize);
+  CacheStats::InitStats("other", &stats_);
+  CacheStats other_stats("other", &other_cache, &timer_, &stats_);
+  cache_stats_->ShutDown();
+
+  auto* request = new CacheInterface::MultiGetRequest;
+  CacheTestBase::Callback stopped;
+  CacheTestBase::Callback live;
+  cache_stats_->AppendGet("key", &stopped, request);
+  other_stats.AppendGet("key", &live, request);
+  EXPECT_TRUE(stopped.called());
+  EXPECT_EQ(CacheInterface::kNotFound, stopped.state());
+  EXPECT_FALSE(live.called());
+  ASSERT_EQ(1, request->size());
+
+  other_stats.Backend()->MultiGet(request);
+  EXPECT_TRUE(live.called());
+  EXPECT_EQ(CacheInterface::kNotFound, live.state());
+  EXPECT_EQ(0, stats_.GetVariable("test_misses")->Get());
+  EXPECT_EQ(1, stats_.GetVariable("other_misses")->Get());
+}
+
 TEST_F(CacheStatsTest, Backend) {
   EXPECT_EQ(delay_cache_.get(), cache_stats_->Backend());
 }

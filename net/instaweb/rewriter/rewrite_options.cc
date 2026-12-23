@@ -211,6 +211,7 @@ const char RewriteOptions::kInPlacePreemptiveRewriteImages[] =
     "InPlacePreemptiveRewriteImages";
 const char RewriteOptions::kInPlacePreemptiveRewriteJavascript[] =
     "InPlacePreemptiveRewriteJavascript";
+const char RewriteOptions::kIgnoreClientDirectives[] = "IgnoreClientDirectives";
 const char RewriteOptions::kInPlaceCorsGuard[] = "InPlaceCorsGuard";
 const char RewriteOptions::kInPlaceRewriteDeadlineMs[] =
     "InPlaceRewriteDeadlineMs";
@@ -293,6 +294,8 @@ const char RewriteOptions::kResponsiveImageDensities[] =
     "ResponsiveImageDensities";
 const char RewriteOptions::kRewriteDeadlineMs[] = "RewriteDeadlinePerFlushMs";
 const char RewriteOptions::kRewriteLevel[] = "RewriteLevel";
+const char RewriteOptions::kRewriteDataSrcset[] = "RewriteDataSrcset";
+const char RewriteOptions::kRewritePictureSources[] = "RewritePictureSources";
 const char RewriteOptions::kRewriteRandomDropPercentage[] =
     "RewriteRandomDropPercentage";
 const char RewriteOptions::kRewriteUncacheableResources[] =
@@ -1477,6 +1480,16 @@ void RewriteOptions::AddProperties() {
   // another file; per-directory off is DisableFilters rule_packs. Neither
   // value is part of the signature: they change HTML only, which is never
   // cached, and the filter reads both for every document.
+  AddBaseProperty(kDefaultIgnoredClientDirectives,
+                  &RewriteOptions::ignore_client_directives_, "icd",
+                  kIgnoreClientDirectives, kConfigFileScope,
+                  "Which wishes in a client's Cache-Control and Pragma are "
+                  "ignored: none, all, or a list of reload-html, "
+                  "reload-files and no-transform. Default reload-files.",
+                  true);
+  // It decides which stored bytes a request gets, not what is produced.
+  properties_->property(properties_->size() - 1)
+      ->set_do_not_use_for_signature_computation(true);
   AddBaseProperty(GoogleString(), &RewriteOptions::rule_pack_file_, "rpkf",
                   kRulePackFile, kServerScope,
                   "Path of the rule pack file the rule_packs filter applies.",
@@ -3279,6 +3292,19 @@ bool RewriteOptions::OptionValue(StringPiece name, const char** id,
     }
   }
   return false;
+}
+
+bool RewriteOptions::OptionDefault(StringPiece name,
+                                   GoogleString* value) const {
+  OptionBaseVector::const_iterator it =
+      std::lower_bound(all_options_.begin(), all_options_.end(), name,
+                       RewriteOptions::OptionNameLessThanArg);
+  if (it == all_options_.end() ||
+      !StringCaseEqual(name, (*it)->option_name())) {
+    return false;
+  }
+  *value = (*it)->DefaultToString();
+  return true;
 }
 
 bool RewriteOptions::SetOptionFromNameAndLog(StringPiece name,
@@ -5546,6 +5572,8 @@ GoogleString RewriteOptions::ScopeEnumToString(OptionScope scope) {
       return "Query";
     case kDirectoryScope:
       return "Directory";
+    case kConfigFileScope:
+      return "Config file";
     case kServerScope:
       return "Server";
     case kLegacyProcessScope:

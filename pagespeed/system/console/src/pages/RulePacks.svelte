@@ -53,6 +53,7 @@
     type PackView,
     type RulePacksView,
   } from "$lib/utils/rule-packs";
+  import { HIDDEN_QUERY_NOTE, queryValuesHidden } from "$lib/utils/public-reader";
 
   // A pack's state as a badge: a fill for the states that need a look.
   const BADGE: Record<PackTone, string> = {
@@ -74,6 +75,7 @@
   let pendingPack = $state<string | null>(null);
 
   let updatedAt = $state<number | null>(null);
+  let queriesHidden = $state(false);
   // The default read's decisions (no pack chosen): the only read that is
   // evidence about unread pack files. A chosen pack's log holds no rows of the
   // others, so while one is chosen the last default read stands.
@@ -87,6 +89,7 @@
     }
     const view = rulePacksView(raw, asked === null ? undefined : (defaultRead ?? { rows: [], limit: 0 }));
     if (asked === requestedPack) pendingPack = null;
+    queriesHidden = queryValuesHidden(raw);
     updatedAt = Date.now();
     return view;
   }, POLL_MS);
@@ -376,7 +379,7 @@
         <p class="muted">This server reports no rule pack counters.</p>
       {:else}
         <p class="note" data-testid="rp-counters-note">
-          {scope.isGlobal ? "For the whole server" : perHostOff ? `For the whole server (${ONE_SET_OF_COUNTERS})` : "For this host"}, since the web server started; all packs together. The decision
+          {scope.isGlobal ? "For the whole server" : perHostOff ? `For the whole server (${ONE_SET_OF_COUNTERS})` : "For this host"}, since the web server started or reloaded; all packs together. The decision
           log below breaks decisions down per pack.
         </p>
         <label class="field-label hide-zero">
@@ -418,6 +421,9 @@
           {#if view.log.date}The latest decisions in the log of {view.log.date} (a day in UTC; times below in your time zone), newest first{:else}The latest decisions, newest first{/if}{view.log.limit > 0 ? `, at most ${formatCount(view.log.limit)}` : ""}.
           <a href={rawHref} data-testid="rp-raw-log">Raw log</a>
         </p>
+      {/if}
+      {#if queriesHidden && tailRows.length > 0}
+        <p class="note" data-testid="rp-query-hidden">{HIDDEN_QUERY_NOTE}</p>
       {/if}
       {#if tailNote}
         <p class="notice source-note" data-testid="rp-tail-note">{tailNote}</p>

@@ -19,6 +19,7 @@
 
 #include "pagespeed/apache/apache_mmap_bucket.h"
 
+#include "pagespeed/apache/apache_child_exit.h"
 #include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/statistics.h"
 
@@ -36,6 +37,8 @@ struct MmapBucketData {
 };
 
 void MmapBucketDestroy(void* data) {
+  // The request's pool cleans up its brigades too.
+  if (ApacheChildEndsInRequest()) return;
   MmapBucketData* d = static_cast<MmapBucketData*>(data);
   if (apr_bucket_shared_destroy(d)) {
     delete d->pin;  // Last reference: release the read-handle pin.

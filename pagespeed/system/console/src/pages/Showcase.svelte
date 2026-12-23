@@ -5,7 +5,7 @@
 
 <script lang="ts">
   // The visitor view: where a public console opens. One sentence on what
-  // the product does, the Overview's three figures with their bases, from
+  // the product does, the Overview's figures with their bases, from
   // the module's own statistics on one clock (on a per-host console, the
   // host's own), the module's led by the statistics log's last 24 hours
   // while its figure since the start is young, and, on a click, one image from this server's cache before
@@ -25,8 +25,10 @@
   import { createLimiter, PREVIEW_CONCURRENCY } from "$lib/utils/image-queue";
   import { num } from "$lib/alerts";
   import { moduleSummary, overviewScopeLine, timeBase, variablesOf } from "$lib/utils/overview";
+  import { startedWord } from "$lib/utils/since";
   import { optimizedCopyHitRate } from "$lib/utils/savings";
-  import { formatName } from "$lib/utils/format";
+  import { formatCount, formatName } from "$lib/utils/format";
+  import { heldBackBy } from "$lib/utils/not-optimized";
   import {
     SHOWCASE_SENTENCE,
     SHOWCASE_TITLE,
@@ -38,13 +40,16 @@
     keepPair,
     pairCaptions,
     readKeptPair,
+    SHOWCASE_HISTOGRAMS,
     showcaseFigures,
     type ImagePair,
   } from "$lib/utils/showcase";
   import { toVariantRows } from "$lib/utils/url-detail";
   import { liveTailVars, withLiveSample } from "$lib/utils/delivered";
   import { recentPeriods } from "$lib/utils/ledger";
-  import { cacheHeadlineWindow, headlineWindow, loggedDay } from "$lib/utils/headline-window";
+  import { htmlCacheAnswered } from "$lib/utils/cache-answered";
+  import { latencySamples, type LatencySamples } from "$lib/utils/html-cache-latency";
+  import { cacheHeadlineWindow, headlineWindow, loggedDay, pagesProcessed } from "$lib/utils/headline-window";
   import { mostlyOf } from "$lib/utils/module-host-savings";
   import { HostSplitState, RecentLogState } from "$lib/recent-reads.svelte";
   import { detailHref, URLS_READ_SIZE } from "$lib/utils/urls-api";
@@ -105,6 +110,21 @@
   // page opens, then at most every 15 minutes): the module's figure leads
   // with them while its figure since the start is young.
   const logState = new RecentLogState((range, names) => api.getGraphs(range, names));
+  // How quickly the HTML cache answered: two histograms, read where the cache
+  // served pages, at most every five minutes. A read that fails leaves the
+  // line out, or as it was.
+  const LATENCY_REFETCH_MS = 5 * 60_000;
+  let htmlLatency = $state.raw<LatencySamples | undefined>(undefined);
+  let latencyReadAt = 0;
+  async function readLatency(): Promise<void> {
+    if (Date.now() - latencyReadAt < LATENCY_REFETCH_MS) return;
+    latencyReadAt = Date.now();
+    try {
+      htmlLatency = latencySamples(await api.getHistograms(SHOWCASE_HISTOGRAMS));
+    } catch {
+      // Without them the tile gives the share alone.
+    }
+  }
   const hostSplit = new HostSplitState(() => api.getSavingsByHost());
 
   const poll = usePolling(
@@ -114,6 +134,7 @@
         sampleAt = Date.now();
         // Not awaited: the figures do not wait for the log or the split.
         logState.read();
+        if (htmlCacheAnswered(variablesOf(stats)).served > 0) void readLatency();
         // The module's saving by host, whole-server console only, at most one read a minute.
         if (scope.isGlobal) hostSplit.read(moduleSummary(variablesOf(stats)).delivered);
         return stats;
@@ -129,12 +150,17 @@
   // A console's log is of the same scope as its counters, on a per-host console too (liveTailVars).
   let recentLog = $derived(withLiveSample(logState.view, liveTailVars(logState.view, vars, scope.isGlobal), sampleAt));
   let recent = $derived(logState.readAt > 0 ? recentPeriods(recentLog, Math.max(logState.readAt, sampleAt ?? 0)) : null);
+  // What holds savings back, named where little was saved.
+  let heldBy = $derived.by(() => {
+    const held = heldBackBy(vars, sampleAt ?? undefined);
+    return held === null ? null : `${held.reason.label} (${formatCount(held.count)})`;
+  });
   let figures = $derived.by(() => {
     if (vars === null) return [];
     // Overview's summary and time base, so the view states what Overview's tiles do.
     const summary = moduleSummary(vars);
-    const base = timeBase("module", moduleStart, sampleAt ?? 0);
-    const window = headlineWindow(summary.delivered, moduleStart, sampleAt ?? 0, loggedDay(recent?.periods), !logState.settled);
+    const base = timeBase("module", moduleStart, sampleAt ?? 0, startedWord(vars));
+    const window = headlineWindow(summary.delivered, moduleStart, sampleAt ?? 0, loggedDay(recent?.periods), !logState.settled, undefined, pagesProcessed(vars), heldBy);
     return showcaseFigures({
       window,
       cacheWindow: cacheHeadlineWindow(summary.cacheDelivered, window, moduleStart, sampleAt ?? 0, recent?.periods, !logState.settled),
@@ -142,8 +168,11 @@
       mostly: scope.isGlobal ? mostlyOf(hostSplit.split, summary.delivered) : null,
       module: summary.delivered,
       optimizerCache: summary.cacheDelivered,
+      cacheAnswers: summary.servedByOptimizer,
       served: optimizedCopyHitRate(vars),
       inPlaceRequests: summary.inPlaceRequests,
+      htmlCache: htmlCacheAnswered(vars),
+      htmlLatency,
       warming: base.warming,
       since: base.text,
     });
@@ -179,7 +208,7 @@
       {/each}
     </div>
   {:else}
-    <p class="note" data-testid="showcase-no-figures">Nothing counted yet since the web server started.</p>
+    <p class="note" data-testid="showcase-no-figures">Nothing counted yet since the web server started or reloaded.</p>
   {/if}
 
   {#if wholeServer && pairState !== "shown"}

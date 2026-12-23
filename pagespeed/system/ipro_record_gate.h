@@ -67,7 +67,8 @@ const char* DaemonInitStatusToken(DaemonHealth health,
 // The ONE place in this tree from which a serving seam may construct the
 // classic in-place recorder.
 //
-// Returns nullptr for every disposition other than kClassic, WITHOUT
+// Returns nullptr for a request that said no-store, whose response is not to
+// be stored, and for every disposition other than kClassic, WITHOUT
 // constructing a recorder first and discarding it -- non-instantiation is the
 // contract, not non-use, and InPlaceResourceRecorder::num_constructed() is
 // what pins the difference.  Callers own the returned recorder in the same

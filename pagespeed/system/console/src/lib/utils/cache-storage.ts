@@ -64,7 +64,7 @@ export const STORAGE_TEXT = {
   footSized: "Each cache file is sized by its own setting, named under Sized by.",
   lookupsTitle: "Where rewrite cache lookups were answered",
   lookupsHead: (total: number) =>
-    `${formatCount(total)} lookups for rewrite results and page properties in the metadata cache, whole server, since the web server started. ` +
+    `${formatCount(total)} lookups for rewrite results and page properties in the metadata cache, whole server, since the web server started or reloaded. ` +
     "File lookups in the HTTP cache are counted apart, in the Summary's 'Rewritten files and their inputs'.",
   lookupColumns: ["Step", "Asked", "Lookups", "Share", "Lookup time"],
   memory: "1. Memory",

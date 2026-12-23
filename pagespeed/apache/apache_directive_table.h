@@ -210,6 +210,7 @@ struct OptionCommand {
 constexpr OptionCommand CommandForOptionScope(
     RewriteOptions::OptionScope scope) {
   switch (scope) {
+    case RewriteOptions::kConfigFileScope:
     case RewriteOptions::kDirectoryScope:
     case RewriteOptions::kQueryScope:
       return {kOrAll, VHostHandling::kNotProcessScope};

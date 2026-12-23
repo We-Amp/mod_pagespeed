@@ -1044,7 +1044,8 @@ jobs:
       # runs the same table only when the nginx port changes.
       - name: Run the nginx system tests with the daemon lane required
         run: |
-          docker exec -i -e BZL_FLAGS -e PAGESPEED_DAEMON_LANE=require "${CTR}" bash -s <<'EOS'
+          docker exec -i -e BZL_FLAGS -e PAGESPEED_DAEMON_LANE=require \
+            -e PAGESPEED_SECONDARY_LANE=require "${CTR}" bash -s <<'EOS'
           set -euo pipefail
           unset PAGESPEED_DHC_SHARD PAGESPEED_DHC_PARTIAL
           BAZEL_CONFIG="${BZL_FLAGS} --action_env=CC=clang --action_env=CXX=clang++" \
@@ -1310,7 +1311,11 @@ jobs:
   # the tree: pinned fixtures for React, Next, Vue, Nuxt and Svelte in real
   # Chromium, with detection on (must hydrate, keep stylesheet URLs and inline
   # styles, fetch no resource twice) and off (a control that must show
-  # rewrites). test/browser/hydration/run_module_check.sh is the check. The
+  # rewrites). test/browser/hydration/run_module_check.sh is the check. Then,
+  # in the same server images, pages that name their own files with an
+  # integrity hash, in Chromium, Firefox and WebKit
+  # (test/browser/integrity/run_module_check.sh), and files that two origins
+  # of one site share (test/browser/same_origin/run_module_check.sh). The
   # modules are built as in shared-cache-vary. This job needs the network
   # after the vendor step: the fixtures' pinned npm packages, the packaged
   # server install and the browser image.
@@ -1501,8 +1506,32 @@ jobs:
             export PACKAGE_DIR="${RUNNER_TEMP}/hydration/pkgs-apache"
             so=""
           fi
-          HYDRATION_PREFIX="nightly-hydration-browser-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-a" \
+          P="nightly-hydration-browser-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-a"
+          HYDRATION_PREFIX="${P}" KEEP_IMAGE="${P}-integrity:local" \
             bash test/browser/hydration/run_module_check.sh apache ${so:+"$so"}
+
+      # In the server image that the step above kept; a later step removes it.
+      - name: Integrity hash check, Apache
+        if: ${{ !cancelled() }}
+        run: |
+          so="${RUNNER_TEMP}/hydration/mod_pagespeed.so"
+          if [ "${LOCAL_PACKAGES}" = true ]; then
+            so=""
+          fi
+          P="nightly-hydration-browser-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-a"
+          INTEGRITY_PREFIX="${P}i" \
+            bash test/browser/integrity/run_module_check.sh apache "${P}-integrity:local" ${so:+"$so"}
+
+      - name: Same-origin check, Apache
+        if: ${{ !cancelled() }}
+        run: |
+          so="${RUNNER_TEMP}/hydration/mod_pagespeed.so"
+          if [ "${LOCAL_PACKAGES}" = true ]; then
+            so=""
+          fi
+          P="nightly-hydration-browser-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-a"
+          SAME_ORIGIN_PREFIX="${P}s" \
+            bash test/browser/same_origin/run_module_check.sh apache "${P}-integrity:local" ${so:+"$so"}
 
       - name: Hydration check, nginx
         if: ${{ !cancelled() }}
@@ -1512,8 +1541,32 @@ jobs:
             export PACKAGE_DIR="${RUNNER_TEMP}/hydration/pkgs-nginx"
             so=""
           fi
-          HYDRATION_PREFIX="nightly-hydration-browser-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-n" \
+          P="nightly-hydration-browser-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-n"
+          HYDRATION_PREFIX="${P}" KEEP_IMAGE="${P}-integrity:local" \
             bash test/browser/hydration/run_module_check.sh nginx ${so:+"$so"}
+
+      # In the server image that the step above kept; a later step removes it.
+      - name: Integrity hash check, nginx
+        if: ${{ !cancelled() }}
+        run: |
+          so="${RUNNER_TEMP}/hydration/ngx_pagespeed_module.so"
+          if [ "${LOCAL_PACKAGES}" = true ]; then
+            so=""
+          fi
+          P="nightly-hydration-browser-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-n"
+          INTEGRITY_PREFIX="${P}i" \
+            bash test/browser/integrity/run_module_check.sh nginx "${P}-integrity:local" ${so:+"$so"}
+
+      - name: Same-origin check, nginx
+        if: ${{ !cancelled() }}
+        run: |
+          so="${RUNNER_TEMP}/hydration/ngx_pagespeed_module.so"
+          if [ "${LOCAL_PACKAGES}" = true ]; then
+            so=""
+          fi
+          P="nightly-hydration-browser-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-n"
+          SAME_ORIGIN_PREFIX="${P}s" \
+            bash test/browser/same_origin/run_module_check.sh nginx "${P}-integrity:local" ${so:+"$so"}
 
       - name: Remove what the checks left behind
         if: always()
@@ -1855,7 +1908,8 @@ jobs:
         run: |
           docker exec -i -e BZL_FLAGS "${CTR}" bash -s <<'EOS'
           set -euo pipefail
-          bazel build ${BZL_FLAGS} //pagespeed/nginx:ngx_pagespeed_module.so
+          bazel build ${BZL_FLAGS} //pagespeed/nginx:ngx_pagespeed_module.so \
+            //pagespeed/kernel/webbotauth:webbotauth_sign_tool
           test -f bazel-bin/pagespeed/nginx/ngx_pagespeed_module.so
           EOS
 
@@ -1900,6 +1954,28 @@ jobs:
           export D="${RUNNER_TEMP}/protocol-race-logs/native-ipv6"
           mkdir -p "${D}"
           bash test/system/nginx/native_fetcher_ipv6_smoke.sh
+          EOS
+
+      # Each script starts its own nginx on its own ports and has defaults for
+      # the paths of this container. All of them run; any exit but 0 is red,
+      # a missing prerequisite (exit 2) included. webbotauth_warmfetch_smoke.sh
+      # is not here: it needs CAP_NET_ADMIN.
+      - name: Run the Web Bot Auth, license, fetcher and zero-copy smokes
+        if: ${{ !cancelled() && env.CTR != '' }}
+        run: |
+          docker exec -i "${CTR}" bash -s <<'EOS'
+          set -uo pipefail
+          failed=""
+          for s in webbotauth webbotauth_counter rsl_cap_enforcement native_fetcher_remote_config \
+                   native_fetcher_tls_verification zerocopy_ring_stall; do
+            echo "::group::${s}"
+            rc=0
+            timeout 600 bash "test/system/nginx/${s}_smoke.sh" < /dev/null || rc=$?
+            echo "::endgroup::"
+            echo "${s}: exit ${rc}"
+            [ "${rc}" = 0 ] || failed="${failed} ${s}"
+          done
+          [ -z "${failed}" ] || { echo "::error::failed smokes:${failed}"; exit 1; }
           EOS
 
       - name: Collect the error logs

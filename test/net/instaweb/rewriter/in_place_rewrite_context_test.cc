@@ -709,6 +709,48 @@ TEST_F(InPlaceRewriteContextTest,
   EXPECT_EQ(0, img_filter_->num_rewrites());
 }
 
+// A URL that names a compressed file is left to the server, also when the
+// cache holds it as the module's own fetch for a page that links to it: the
+// server states the coding by the name, whatever body it sends.
+TEST_F(InPlaceRewriteContextTest, FileNamedAsCompressedIsNotAnsweredInPlace) {
+  Init();
+  const struct {
+    const char* url;
+    bool served;
+  } kCases[] = {{"http://www.example.com/x.css", true},
+                {"http://www.example.com/x.css.gz", false},
+                {"http://www.example.com/x.css.gz?v=3", false},
+                {"http://www.example.com/x.css.br", false},
+                {"http://www.example.com/x.css.zst", false}};
+  for (const auto& c : kCases) {
+    SCOPED_TRACE(c.url);
+    ResponseHeaders stored;
+    SetDefaultHeaders(kContentTypeCss.mime_type(), &stored);
+    stored.SetDateAndCaching(start_time_ms(), ttl_ms_);
+    stored.ComputeCaching();
+    HTTPValue value;
+    value.SetHeaders(&stored);
+    value.Write("a{color:red}", message_handler());
+    http_cache()->PutFetchedInput(c.url, rewrite_driver_->CacheFragment(),
+                                  RequestHeaders::Properties(),
+                                  kDefaultHttpOptionsForTests, &value,
+                                  message_handler());
+    ClearRewriteDriver();
+    SetDriverRequestHeaders();
+    StringAsyncFetch fetch(rewrite_driver()->request_context());
+    GoogleUrl gurl(c.url);
+    rewrite_driver()->FetchInPlaceResource(gurl, false /* proxy_mode */,
+                                           &fetch);
+    rewrite_driver()->WaitForShutDown();
+    EXPECT_TRUE(fetch.done());
+    EXPECT_EQ(c.served, fetch.success());
+    EXPECT_EQ(c.served ? static_cast<int>(HttpStatus::kOK)
+                       : CacheUrlAsyncFetcher::kNotInCacheStatus,
+              fetch.response_headers()->status_code());
+    EXPECT_EQ(c.served, !fetch.buffer().empty());
+  }
+}
+
 // A resource URL that does not decode as an optimized one is fetched in
 // place, as a proxy, with the visitor's own request.  When that request
 // carried a cookie, the answer is not stored unless the origin marks it

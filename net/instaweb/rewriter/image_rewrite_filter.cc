@@ -316,6 +316,8 @@ const char ImageRewriteFilter::kImageRewritesDroppedServerWriteFail[] =
     "image_rewrites_dropped_server_write_fail";
 const char ImageRewriteFilter::kImageRewritesDroppedMIMETypeUnknown[] =
     "image_rewrites_dropped_mime_type_unknown";
+const char ImageRewriteFilter::kImageRewritesDroppedUnsupportedFormat[] =
+    "image_rewrites_dropped_unsupported_format";
 const char ImageRewriteFilter::kImageRewritesDroppedNoSavingResize[] =
     "image_rewrites_dropped_nosaving_resize";
 const char ImageRewriteFilter::kImageRewritesDroppedNoSavingNoResize[] =
@@ -605,6 +607,13 @@ class ImageRewriteFilter::Context : public SingleRewriteContext {
   // never sets it and uses the URL's size as it is.
   int density_percent_ = 100;
   ImageDim css_dims_;
+  // For a candidate of a <source> in a <picture>: whether the result has to be
+  // of the source's declared type or, without one, of a type that the client
+  // said it accepts.
+  bool in_picture_source_ = false;
+  const ContentType* declared_type_ = nullptr;
+
+  bool PictureSourceAllowsResult(const CachedResult& result) const;
 
   Context(const Context&) = delete;
   Context& operator=(const Context&) = delete;
@@ -831,6 +840,27 @@ bool ImageRewriteFilter::Context::PolicyPermitsRendering() const {
   return AreOutputsAllowedByCsp(CspDirective::kImgSrc);
 }
 
+bool ImageRewriteFilter::Context::PictureSourceAllowsResult(
+    const CachedResult& result) const {
+  const ContentType* type =
+      NameExtensionToContentType(GoogleUrl(result.url()).LeafSansQuery());
+  if (type == nullptr) {
+    return false;
+  }
+  if (declared_type_ != nullptr) {
+    return type->type() == declared_type_->type();
+  }
+  switch (type->type()) {
+    case ContentType::kWebp:
+      return resource_context()->libwebp_level() !=
+             ResourceContext::LIBWEBP_NONE;
+    case ContentType::kAvif:
+      return resource_context()->avif_level() != ResourceContext::AVIF_NONE;
+    default:
+      return true;
+  }
+}
+
 void ImageRewriteFilter::Context::Render() {
   if (num_output_partitions() != 1) {
     // Partition failed since one of the inputs was unavailable; nothing to do.
@@ -899,6 +929,10 @@ void ImageRewriteFilter::Context::Render() {
     }
     // Use standard rendering in case the rewrite is nested and not inside CSS.
   }
+  if (in_picture_source_ && result->optimizable() &&
+      !PictureSourceAllowsResult(*result)) {
+    resource_slot->set_disable_rendering(true);
+  }
   if (rewrote_url) {
     // We wrote out the URL ourselves; don't let the default handling mess it up
     // (in particular replacing data: with out-of-line version)
@@ -964,6 +998,8 @@ ImageRewriteFilter::ImageRewriteFilter(RewriteDriver* driver)
       stats->GetVariable(kImageRewritesDroppedServerWriteFail);
   image_rewrites_dropped_mime_type_unknown_ =
       stats->GetVariable(kImageRewritesDroppedMIMETypeUnknown);
+  image_rewrites_dropped_unsupported_format_ =
+      stats->GetVariable(kImageRewritesDroppedUnsupportedFormat);
   image_rewrites_dropped_nosaving_resize_ =
       stats->GetVariable(kImageRewritesDroppedNoSavingResize);
   image_rewrites_dropped_nosaving_noresize_ =
@@ -1104,6 +1140,7 @@ void ImageRewriteFilter::InitStats(Statistics* statistics) {
   statistics->AddVariable(kImageRewritesDroppedIntentionally);
   statistics->AddVariable(kImageRewritesDroppedDecodeFailure);
   statistics->AddVariable(kImageRewritesDroppedMIMETypeUnknown);
+  statistics->AddVariable(kImageRewritesDroppedUnsupportedFormat);
   statistics->AddVariable(kImageRewritesDroppedServerWriteFail);
   statistics->AddVariable(kImageRewritesDroppedNoSavingResize);
   statistics->AddVariable(kImageRewritesDroppedNoSavingNoResize);
@@ -1207,7 +1244,7 @@ void ImageRewriteFilter::RenderDone() {
   if (!saw_end_document_) {
     return;
   }
-  if (!image_info_.empty()) {
+  if (!image_info_.empty() && CspPermitsInlineScript()) {
     GoogleString code = "psMobStaticImageInfo = {";
     for (auto& entry : image_info_) {
       const AssociatedImageInfo& image_info = entry.second;
@@ -1505,6 +1542,17 @@ RewriteResult ImageRewriteFilter::RewriteLoadedResourceImpl(
 
   if (original_image_type == IMAGE_UNKNOWN) {
     image_rewrites_dropped_intentionally_->Add(1);
+    if (pagespeed::image_compression::IsUnsupportedImageFormat(
+            input_resource->ExtractUncompressedContents())) {
+      // Nothing is wrong with the file, so it is not counted with those whose
+      // format could not be recognized.
+      image_rewrites_dropped_unsupported_format_->Add(1);
+      driver()->InfoAt(rewrite_context,
+                       "%s: SVG and ICO images are not optimized; "
+                       "rewriting dropped.",
+                       input_resource->url().c_str());
+      return kRewriteFailed;
+    }
     image_rewrites_dropped_mime_type_unknown_->Add(1);
     driver()->InfoAt(rewrite_context,
                      "%s: Image MIME type could not be "
@@ -2000,11 +2048,52 @@ void ImageRewriteFilter::BeginRewriteImageUrl(HtmlElement* element,
   driver()->InitiateRewrite(context);
 }
 
-void ImageRewriteFilter::BeginRewriteSrcSet(HtmlElement* element,
-                                            HtmlElement::Attribute* srcset) {
-  RefCountedPtr<SrcSetSlotCollection> slot_collection(
-      driver()->GetSrcSetSlotCollection(this, element, srcset));
+void ImageRewriteFilter::BeginRewritePictureSource(HtmlElement* source) {
+  StringPiece type(source->AttributeValue(HtmlName::kType));
+  type = type.substr(0, type.find(';'));
+  TrimWhitespace(&type);
+  const ContentType* declared_type = nullptr;
+  if (!type.empty()) {
+    GoogleString lower = type.as_string();
+    LowerString(&lower);
+    declared_type = MimeTypeToContentType(lower);
+    if (declared_type == nullptr) {
+      return;
+    }
+    switch (declared_type->type()) {
+      case ContentType::kJpeg:
+      case ContentType::kPng:
+      case ContentType::kGif:
+      case ContentType::kWebp:
+      case ContentType::kAvif:
+        break;
+      default:
+        return;
+    }
+  }
+  for (HtmlName::Keyword name : {HtmlName::kSrcset, HtmlName::kDataSrcset}) {
+    HtmlElement::Attribute* list = source->FindAttribute(name);
+    if (list != nullptr && (name == HtmlName::kSrcset ||
+                            driver()->options()->rewrite_data_srcset())) {
+      BeginRewriteSrcSet(
+          driver()->GetCheckedSrcSetSlotCollection(this, source, list),
+          true /* in_picture_source */, declared_type);
+    }
+  }
+}
 
+void ImageRewriteFilter::BeginRewriteSrcSet(
+    const SrcSetSlotCollectionPtr& slot_collection) {
+  BeginRewriteSrcSet(slot_collection, false /* in_picture_source */, nullptr);
+}
+
+void ImageRewriteFilter::BeginRewriteSrcSet(
+    const SrcSetSlotCollectionPtr& slot_collection, bool in_picture_source,
+    const ContentType* declared_type) {
+  if (slot_collection.get() == nullptr) {
+    return;
+  }
+  HtmlElement* element = slot_collection->element();
   for (int i = 0; i < slot_collection->num_image_candidates(); ++i) {
     SrcSetSlot* slot = slot_collection->slot(i);
     if (slot == nullptr) {
@@ -2014,6 +2103,13 @@ void ImageRewriteFilter::BeginRewriteSrcSet(HtmlElement* element,
     std::unique_ptr<ResourceContext> resource_context =
         std::make_unique<ResourceContext>();
     EncodeUserAgentIntoResourceContext(resource_context.get());
+    if (declared_type != nullptr &&
+        declared_type->type() != ContentType::kWebp &&
+        declared_type->type() != ContentType::kAvif) {
+      // As for a client that takes neither.
+      resource_context->set_libwebp_level(ResourceContext::LIBWEBP_NONE);
+      resource_context->set_avif_level(ResourceContext::AVIF_NONE);
+    }
 
     Context* context =
         new Context(0 /* No CSS inlining, it's html */, this, driver(),
@@ -2021,6 +2117,8 @@ void ImageRewriteFilter::BeginRewriteSrcSet(HtmlElement* element,
                     Context::Place::kSrcset, image_counter_++,
                     IsInsideSometimesLiteralElement(element),
                     false /*not resizing with rendered dim */);
+    context->in_picture_source_ = in_picture_source;
+    context->declared_type_ = declared_type;
     context->AddSlot(RefCountedPtr<ResourceSlot>(slot));
     ComputePreserveUrls(driver()->options(), slot);
     driver()->InitiateRewrite(context);
@@ -2623,12 +2721,25 @@ void ImageRewriteFilter::StartElementImpl(HtmlElement* element) {
   if (element->FindAttribute(HtmlName::kDataPagespeedNoTransform)) {
     // Remove the attribute
     element->DeleteAttribute(HtmlName::kDataPagespeedNoTransform);
+    driver()->set_images_opted_out(element);
     return;
   }
   if (element->FindAttribute(HtmlName::kPagespeedNoTransform)) {
     // Remove the attribute
     element->DeleteAttribute(HtmlName::kPagespeedNoTransform);
+    driver()->set_images_opted_out(element);
     return;
+  }
+  // ScanFilter has read the opt-outs of a whole <picture>.
+  if (driver()->images_opted_out(element)) {
+    return;
+  }
+  if (element->keyword() == HtmlName::kSource) {
+    if (element->parent() != nullptr &&
+        element->parent()->keyword() == HtmlName::kPicture &&
+        driver()->options()->rewrite_picture_sources()) {
+      BeginRewritePictureSource(element);
+    }
   }
   // Rewrite any image-valued attributes we find.
   resource_tag_scanner::UrlCategoryVector attributes;
@@ -2646,15 +2757,29 @@ void ImageRewriteFilter::StartElementImpl(HtmlElement* element) {
 
   // The srcset belongs to the element, not to any one of its image-valued
   // attributes (there can be several), so start its rewrite once per element.
+  HtmlElement::Attribute* srcset = element->FindAttribute(HtmlName::kSrcset);
+  HtmlElement::Attribute* data_srcset =
+      driver()->options()->rewrite_data_srcset()
+          ? element->FindAttribute(HtmlName::kDataSrcset)
+          : nullptr;
   if (began_rewrite) {
-    HtmlElement::Attribute* srcset = element->FindAttribute(HtmlName::kSrcset);
-    HtmlElement::Attribute* datasrcset =
-        element->FindAttribute(HtmlName::kDataSrcset);
     if (srcset != nullptr) {
-      BeginRewriteSrcSet(element, srcset);
-    } else if (datasrcset != nullptr) {
-      BeginRewriteSrcSet(element, datasrcset);
+      BeginRewriteSrcSet(
+          driver()->GetSrcSetSlotCollection(this, element, srcset));
+    } else if (data_srcset != nullptr) {
+      BeginRewriteSrcSet(
+          driver()->GetSrcSetSlotCollection(this, element, data_srcset));
+      data_srcset = nullptr;
     }
+  } else if (srcset != nullptr && element->keyword() == HtmlName::kImg) {
+    BeginRewriteSrcSet(
+        driver()->GetCheckedSrcSetSlotCollection(this, element, srcset));
+  }
+  // Lazy loading scripts keep the real list in data-srcset, often next to a
+  // srcset that holds a placeholder.
+  if (data_srcset != nullptr && element->keyword() == HtmlName::kImg) {
+    BeginRewriteSrcSet(
+        driver()->GetCheckedSrcSetSlotCollection(this, element, data_srcset));
   }
 }
 

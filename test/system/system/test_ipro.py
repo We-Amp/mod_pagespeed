@@ -352,9 +352,11 @@ class TestIproNoop:
         _wait_for_quiescence(stats_snapshot)
         time.sleep(2)
         first = random.randint(1, 10 ** 9)
-        plain = f"{example_root}/images/Puzzle.jpg"
-        url1 = f"{plain}?PageSpeedNoop={first}"
-        url2 = f"{plain}?PageSpeedNoop={first + 1}"
+        # An address of its own: an entry that another test made may be close
+        # to its expiry, and its early renewal is a fetch too.
+        plain = f"{example_root}/images/Puzzle.jpg?r={secrets.token_hex(8)}"
+        url1 = f"{plain}&PageSpeedNoop={first}"
+        url2 = f"{plain}&PageSpeedNoop={first + 1}"
         require_status_ok(client.get(plain), plain)
         client.fetch_until(
             url1,

@@ -57,11 +57,13 @@
 #include "net/instaweb/rewriter/public/handle_noscript_redirect_filter.h"
 #include "net/instaweb/rewriter/public/html_vary_filter.h"
 #include "net/instaweb/rewriter/public/image_combine_filter.h"
+#include "net/instaweb/rewriter/public/image_hints_filter.h"
 #include "net/instaweb/rewriter/public/image_rewrite_filter.h"
 #include "net/instaweb/rewriter/public/in_place_rewrite_context.h"
 #include "net/instaweb/rewriter/public/insert_amp_link_filter.h"
 #include "net/instaweb/rewriter/public/insert_dns_prefetch_filter.h"
 #include "net/instaweb/rewriter/public/insert_speculation_rules_filter.h"
+#include "net/instaweb/rewriter/public/integrity_pins.h"
 #include "net/instaweb/rewriter/public/javascript_filter.h"
 #include "net/instaweb/rewriter/public/js_combine_filter.h"
 #include "net/instaweb/rewriter/public/js_defer_disabled_filter.h"
@@ -147,8 +149,10 @@ void RewriteDriver::InitStats(Statistics* statistics) {
   DomainRewriteFilter::InitStats(statistics);
   GoogleFontCssInlineFilter::InitStats(statistics);
   ImageCombineFilter::InitStats(statistics);
+  ImageHintsSecondFilter::InitStats(statistics);
   ImageRewriteFilter::InitStats(statistics);
   InPlaceRewriteContext::InitStats(statistics);
+  IntegrityPins::InitStats(statistics);
   JavascriptFilter::InitStats(statistics);
   JsCombineFilter::InitStats(statistics);
   JsInlineFilter::InitStats(statistics);
@@ -251,6 +255,8 @@ void RewriteDriver::AddPreRenderFilters() {
   }
   if (!rewrite_options->preserve_subresource_hints()) {
     AddOwnedEarlyPreRenderFilter(new StripSubresourceHintsFilter(this));
+    image_hints_first_ = new ImageHintsFirstFilter(this);
+    AddOwnedEarlyPreRenderFilter(image_hints_first_);
   }
   if (rewrite_options->Enabled(RewriteOptions::kDecodeRewrittenUrls)) {
     AddOwnedEarlyPreRenderFilter(new DecodeRewrittenUrlsFilter(this));
@@ -352,9 +358,7 @@ void RewriteDriver::AddPreRenderFilters() {
       EnableRewriteFilter(RewriteOptions::kCssFilterId);
     }
   }
-  if ((rewrite_options->Enabled(RewriteOptions::kPrioritizeCriticalCss) &&
-       server_context()->factory()->UseBeaconResultsInFilters()) ||
-      rewrite_options->Enabled(RewriteOptions::kComputeCriticalCss)) {
+  if (UsesCssReports(*rewrite_options, *server_context()->factory())) {
     // Add the critical selector instrumentation before the rewriting filter.
     AppendOwnedPreRenderFilter(new CriticalCssBeaconFilter(this));
   }
@@ -558,6 +562,11 @@ void RewriteDriver::AddPostRenderFilters() {
     // Happens before RemoveQuotes but after everything else.  Note:
     // we Must left trim urls BEFORE quote removal.
     AddUnownedPostRenderFilter(url_trim_filter_.get());
+  }
+  if (image_hints_first_ != nullptr) {
+    // After every filter that changes the URL of an image.
+    AddOwnedPostRenderFilter(
+        new ImageHintsSecondFilter(this, image_hints_first_));
   }
   // Remove quotes and collapse whitespace at the very end for maximum effect.
   if (rewrite_options->Enabled(RewriteOptions::kRemoveQuotes)) {

@@ -45,7 +45,7 @@
     tickValues?: TickFormatter;
     /** "zero": the value axis starts at 0; "percent": 0 to 100, or a floor that shows at least 10 points. */
     scale?: YScale;
-    /** Web server restarts inside the drawn span (epoch seconds): a dotted vertical line each, named "restart". */
+    /** Web server restarts inside the drawn span (epoch seconds): a dotted vertical line each, named "restart or reload": the counters do not tell the two apart. */
     markers?: readonly number[];
     /**
      * A dashed horizontal reference line, named on the line (e.g. "average
@@ -294,7 +294,7 @@
       // (MARKER_LABEL_ROOM_PX), so none is drawn over a line. Restarts
       // close together, or whose labels would touch, are one label with a
       // count, so labels never print over each other.
-      const label = (count: number) => (count === 1 ? "restart" : `${count} restarts`);
+      const label = (count: number) => (count === 1 ? "restart or reload" : `${count} restarts or reloads`);
       const placed = markerLabels(
         inSpan.map((t) => self.valToPos(t, "x", true) / ratio),
         MARKER_GAP_PX,

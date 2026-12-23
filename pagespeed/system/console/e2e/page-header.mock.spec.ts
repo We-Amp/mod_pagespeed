@@ -205,7 +205,7 @@ for (const c of PART_CASES) {
 
 test("each page opens with a one-line intro under its title", async ({ page }) => {
   const INTROS: Array<[string, string]> = [
-    ["#/statistics", "Every counter the module keeps. Most reset when the web server restarts."],
+    ["#/statistics", "Every counter the module keeps. Most reset when the web server restarts or reloads."],
     ["#/histograms", "How long operations took and how large cache entries are, as distributions."],
     ["#/caches", "What this server keeps so it does not do the same work twice."],
     // A per-host console shows the module log only, and says so.

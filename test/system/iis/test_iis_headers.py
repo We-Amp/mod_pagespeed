@@ -183,19 +183,12 @@ class TestForwardedProto:
         url = f"{test_root}/?PageSpeedFilters=add_base_tag"
         response = client.get(url, headers={"X-Forwarded-Proto": "https"})
 
-        if response.status == 200:
-            # When X-Forwarded-Proto is respected, base tag should use https
-            if "<base" in response.text:
-                assert_contains(
-                    response,
-                    r'<base href="https://',
-                    "Base tag should use https when X-Forwarded-Proto: https"
-                )
-            else:
-                # Base tag might not be added if feature is disabled
-                pytest.skip("add_base_tag filter may not be enabled")
-        else:
-            pytest.skip(f"Request returned status {response.status}")
+        assert_http_status(response, 200)
+        assert_contains(
+            response,
+            r'<base href="https://',
+            "Base tag should use https when X-Forwarded-Proto: https"
+        )
 
     @pytest.mark.iis_only
     def test_x_forwarded_proto_http(
@@ -205,13 +198,12 @@ class TestForwardedProto:
         url = f"{test_root}/?PageSpeedFilters=add_base_tag"
         response = client.get(url, headers={"X-Forwarded-Proto": "http"})
 
-        if response.status == 200 and "<base" in response.text:
-            # Base tag should use http
-            assert_contains(
-                response,
-                r'<base href="http://',
-                "Base tag should use http when X-Forwarded-Proto: http"
-            )
+        assert_http_status(response, 200)
+        assert_contains(
+            response,
+            r'<base href="http://',
+            "Base tag should use http when X-Forwarded-Proto: http"
+        )
 
     @pytest.mark.iis_only
     def test_x_forwarded_proto_affects_resource_urls(
@@ -278,7 +270,8 @@ class TestCustomFetchHeaders:
         self, client: PageSpeedClient, example_root: str
     ):
         """If-Modified-Since header should be respected for caching."""
-        url = f"{example_root}/extend_cache.html"
+        # A static file: rewritten HTML is sent without Last-Modified.
+        url = f"{example_root}/styles/yellow.css"
 
         # First request to get Last-Modified
         response1 = client.get(url)

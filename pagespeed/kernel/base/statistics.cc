@@ -116,6 +116,18 @@ FakeTimedVariable::FakeTimedVariable(StringPiece name, Statistics* stats)
 
 FakeTimedVariable::~FakeTimedVariable() {}
 
+void Histogram::GetSnapshot(HistogramSnapshot* snapshot) {
+  const int num_buckets = NumBuckets();
+  // Allocated before the lock is taken.
+  snapshot->buckets.assign(num_buckets, 0);
+  ScopedMutex hold(lock());
+  snapshot->count = CountInternal();
+  snapshot->sum = SumInternal();
+  for (int i = 0; i < num_buckets; ++i) {
+    snapshot->buckets[i] = BucketCount(i);
+  }
+}
+
 void Histogram::WriteRawHistogramData(Writer* writer, MessageHandler* handler) {
   const char bucket_style[] =
       "<tr><td style=\"padding: 0 0 0 0.25em\">"

@@ -18,7 +18,7 @@ export const FINDINGS_COVER_TEXT = "Findings cover the time this console has bee
 
 /** The accessible count beside "Overview": "1 finding needs action", "2 findings need action". */
 export function findingsCountText(n: number): string {
-  return n === 1 ? "1 finding needs action" : `${n.toLocaleString()} findings need action`;
+  return n === 1 ? "1 finding needs action" : `${n.toLocaleString("en-US")} findings need action`;
 }
 
 /**

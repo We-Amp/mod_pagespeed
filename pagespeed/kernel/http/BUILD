@@ -31,6 +31,7 @@ cc_library(
     name = "http",
     srcs = [
         "caching_headers.cc",
+        "client_directives.cc",
         "content_type.cc",
         "data_url.cc",
         "domain_registry.cc",
@@ -48,6 +49,7 @@ cc_library(
     hdrs = [
         "bot_checker.h",
         "caching_headers.h",
+        "client_directives.h",
         "content_type.h",
         "data_url.h",
         "domain_registry.h",
@@ -68,6 +70,19 @@ cc_library(
         "//pagespeed/kernel/base:pagespeed_base",
         "//pagespeed/kernel/util:util_re2",
         "@libpsl//:libpsl",
+    ],
+)
+
+# Whether a response about to be stored as plain is compressed.
+cc_library(
+    name = "compressed_body",
+    srcs = ["compressed_body.cc"],
+    hdrs = ["compressed_body.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":http",
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/packs:entity_decode",
     ],
 )
 

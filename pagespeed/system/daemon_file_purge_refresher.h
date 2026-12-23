@@ -28,12 +28,6 @@
 #include <thread>
 #include <utility>
 
-#ifndef _WIN32
-#include <pthread.h>
-
-#include <csignal>
-#endif
-
 #include "pagespeed/kernel/base/basictypes.h"
 
 namespace net_instaweb {
@@ -51,36 +45,13 @@ class DaemonFilePurgeRefresher {
   DaemonFilePurgeRefresher(const DaemonFilePurgeRefresher&) = delete;
   DaemonFilePurgeRefresher& operator=(const DaemonFilePurgeRefresher&) = delete;
 
-  // Blocks every signal on the calling thread while it lives, then restores
-  // the mask.  A prefork child's stop handler runs on the request thread and
-  // cancels a fence's refresh.  Post, and a fence's post, run under this
-  // block, so the handler never runs while that thread holds the
-  // refresher's lock.  A fence's own lock, taken briefly when a request is
-  // checked, is not held under it: a stop signal there, while the refresher
-  // thread refreshes the same fence, makes CancelFor time out, and the fence
-  // is then left to the process exit.  Nothing on Windows.
-  class ScopedSignalBlock {
-   public:
-    ScopedSignalBlock() {
-#ifndef _WIN32
-      sigset_t all;
-      sigfillset(&all);
-      pthread_sigmask(SIG_SETMASK, &all, &previous_);
-#endif
-    }
-    ~ScopedSignalBlock() {
-#ifndef _WIN32
-      pthread_sigmask(SIG_SETMASK, &previous_, nullptr);
-#endif
-    }
-    ScopedSignalBlock(const ScopedSignalBlock&) = delete;
-    ScopedSignalBlock& operator=(const ScopedSignalBlock&) = delete;
-
-   private:
-#ifndef _WIN32
-    sigset_t previous_;
-#endif
-  };
+  // A prefork child's stop handler runs on the request thread and cancels a
+  // fence's refresh.  Post, and a fence's post, run under a ScopedSignalBlock,
+  // so the handler never runs while that thread holds the refresher's lock.  A
+  // fence's own lock, taken briefly when a request is checked, is not held
+  // under it: a stop signal there, while the refresher thread refreshes the
+  // same fence, makes CancelFor time out, and the fence is then left to the
+  // process exit.
 
   // Queues `work` under `key` and returns at once.  False, and `work`
   // dropped unrun, while work of `key` is queued or running, once shut down,

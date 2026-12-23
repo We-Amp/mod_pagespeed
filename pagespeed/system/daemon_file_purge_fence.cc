@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "pagespeed/kernel/base/message_handler.h"
+#include "pagespeed/kernel/base/scoped_signal_block.h"
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/timer.h"
@@ -59,7 +60,11 @@ DaemonFilePurgeFence::DaemonFilePurgeFence(
       read_failed_(deps_.statistics == nullptr
                        ? nullptr
                        : deps_.statistics->FindVariable(kEpochReadFailed)),
-      epochs_(deps_.sites.size()) {}
+      epochs_(deps_.sites.size()) {
+  if (deps_.volume_replaced_ms) {
+    oracle_.set_volume_replaced_source(deps_.volume_replaced_ms);
+  }
+}
 
 DaemonFilePurgeFence::~DaemonFilePurgeFence() = default;
 
@@ -127,7 +132,7 @@ void DaemonFilePurgeFence::RequestRead() {
 
 void DaemonFilePurgeFence::PostRefresh() {
   if (!deps_.post_refresh || refresh_queued_.exchange(true)) return;
-  DaemonFilePurgeRefresher::ScopedSignalBlock no_signals;
+  ScopedSignalBlock no_signals;
   std::lock_guard<std::mutex> lock(post_mutex_);
   if (closed_ || !deps_.post_refresh(this, [this] { Refresh(); })) {
     refresh_queued_.store(false);
@@ -135,7 +140,7 @@ void DaemonFilePurgeFence::PostRefresh() {
 }
 
 void DaemonFilePurgeFence::Close() {
-  DaemonFilePurgeRefresher::ScopedSignalBlock no_signals;
+  ScopedSignalBlock no_signals;
   std::lock_guard<std::mutex> lock(post_mutex_);
   closed_ = true;
 }
@@ -364,8 +369,9 @@ std::unique_ptr<DaemonFilePurgeFence> NewDaemonFilePurgeFenceForServer(
       std::remove_if(sites.begin(), sites.end(),
                      [](const GoogleString& site) { return !IsSiteId(site); }),
       sites.end());
+  // Nothing is built for an unplugged server.
   if (adapter == nullptr || adapter->abi() == nullptr || options == nullptr ||
-      sites.empty()) {
+      options->unplugged() || sites.empty()) {
     return nullptr;
   }
   const SystemRewriteOptions* system_options =
@@ -388,6 +394,9 @@ std::unique_ptr<DaemonFilePurgeFence> NewDaemonFilePurgeFenceForServer(
                  : nullptr;
     };
   }
+  deps.volume_replaced_ms = [adapter]() -> int64 {
+    return adapter->VolumeReplacedAtMs();
+  };
   deps.sites = std::move(sites);
   deps.timer = timer;
   deps.handler = handler;

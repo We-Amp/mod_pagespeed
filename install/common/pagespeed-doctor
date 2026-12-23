@@ -859,6 +859,96 @@ cache_dirs() { # configured cache directories (paths may hold any character but 
   } | sed 's|/*$||; s|^$|/|' | sort -u
 }
 
+# The optimizer's own directories: its cache and its runtime directory. They
+# belong to the user the optimizer runs as, and it does not start once they
+# belong to another. The web server reaches them through a group.
+OPTIMIZER_TMPFILES=/usr/lib/tmpfiles.d/pagespeed-optimizer.conf
+real_dir() { _rp=$(readlink -f -- "$1" 2>/dev/null); printf '%s\n' "${_rp:-$1}"; }
+
+# One of the package's cache directories, .../v<number>? Another directory
+# beside those is not the optimizer's: a web server can keep its own cache there.
+optimizer_generation_dir() { # REAL_DIR
+  case "$1" in /var/cache/pagespeed-optimizer/v[0-9]*) ;; *) return 1 ;; esac
+  case "${1#/var/cache/pagespeed-optimizer/v}" in *[!0-9]*) return 1 ;; esac
+}
+
+# Whose is DIR? 0: the optimizer's, 2: it holds a directory of the optimizer,
+# 1: neither.
+optimizer_dir() { # DIR
+  _od=$(real_dir "$1")
+  { optimizer_generation_dir "$1" || optimizer_generation_dir "$_od"; } && return 0
+  {
+    for _oo in /var/cache/pagespeed-optimizer/v[0-9]* /run/pagespeed-optimizer; do
+      [ -d "$_oo" ] && printf '%s\n' "$_oo"
+    done
+    corpus_values DaemonVolumePath | while IFS= read -r _v; do
+      if [ -d "$_v" ]; then printf '%s\n' "$_v"; else dirname -- "$_v"; fi
+    done
+    corpus_values DaemonSocketPath | while IFS= read -r _v; do dirname -- "$_v"; done
+  } > "$TMP/optimizer.dirs"
+  _oh=1
+  while IFS= read -r _oo; do
+    case "$_oo" in /*) ;; *) continue ;; esac
+    _oo=$(real_dir "$_oo")
+    [ "$_oo" = "$_od" ] && return 0
+    case "$_oo/" in "${_od%/}"/*) _oh=2 ;; esac
+  done < "$TMP/optimizer.dirs"
+  return "$_oh"
+}
+
+# The directory the packaged optimizer keeps its cache in?
+packaged_optimizer_dir() { # DIR
+  _pd=$(real_dir "$1")
+  { optimizer_generation_dir "$1" || optimizer_generation_dir "$_pd"; } && return 0
+  _pc=$(cat /etc/default/pagespeed-optimizer /etc/pagespeed-optimizer/daemon.env 2>/dev/null |
+    sed -n 's/^[[:space:]]*CACHE_DIR=//p' | tail -n 1 | tr -d "\"'")
+  [ -n "$_pc" ] && [ "$(real_dir "$_pc")" = "$_pd" ]
+}
+
+# The first file in REAL_DIR that the optimizer writes itself and that USER
+# does not own: the optimizer does not start then, whatever the file's mode.
+# It leaves all other files alone, and so does the doctor. Records per site
+# (the last two names) may belong to any member of the group.
+optimizer_file_lost() { # USER REAL_DIR
+  find "$2" -mindepth 1 -maxdepth 1 ! -user "$1" \( -name 'cache*' \
+    -o -name 'pagespeed-shared.conf*' -o -name '.pagespeed-serve-stats*' \
+    -o -name 'pagespeed.license*' -o -name 'pagespeed.instance-id*' \
+    -o -name 'pagespeed-hosts.conf*' -o -name 'pagespeed.json' -o -name 'pagespeed.json.tmp' \
+    -o -name 'pagespeed-webbotauth-keys.conf*' -o -name 'pagespeed-rslcap-keys.conf*' \) \
+    ! -name '*.purge-epoch.*' ! -name '*.html-trip.*' 2>/dev/null | head -n 1
+}
+
+# Does D12 print the command that adds the user to the group?
+d12_adds_group() {
+  if have_systemd && [ -n "$PKG_OPTIMIZER" ] && ! systemctl is-active --quiet pagespeed-optimizer 2>/dev/null; then
+    corpus_has DaemonSocketPath
+    return
+  fi
+  [ -S "$(corpus_values DaemonSocketPath | head -n 1)" ]
+}
+
+# The user the packaged optimizer service runs as, or nothing when that is not
+# known (no package, no such user, a unit the doctor cannot read).
+optimizer_user() {
+  [ -n "$PKG_OPTIMIZER" ] || return 0
+  _ou=pagespeed
+  if have_systemd; then
+    _ou=$(systemctl show -p User pagespeed-optimizer 2>/dev/null | sed -n 's/^User=//p')
+  fi
+  [ -n "$_ou" ] && id -- "$_ou" >/dev/null 2>&1 && printf '%s\n' "$_ou"
+}
+have_systemd() { [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; }
+
+# " && systemctl reload SERVICE" for the end of a repair command: the web
+# server's processes only get a new group, or try the optimizer again, after a
+# reload. Not when the configuration test failed.
+and_reload() {
+  if have_systemd && [ "$(status_of D03)" != fail ] && systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then
+    printf ' && systemctl reload %s' "$SERVICE_NAME"
+  fi
+}
+in_pagespeed_group() { id -nG -- "$1" 2>/dev/null | tr ' ' '\n' | grep -qx pagespeed; }
+
 # Is the module loaded, going by the configuration files?
 module_referenced() {
   if [ "$SERVER" = nginx ]; then
@@ -877,6 +967,7 @@ pagespeed_configured() { awk -F "$US" 'substr($3, 1, 1) != "@" { f = 1 } END { e
 # shielded -- in particular when a cache directory does not exist yet.
 SHIELD_ERROR=""
 SHIELD_HINT=""
+MISSING_OPTIMIZER_DIR="This is a directory of the optimizer: do not create it for the web server user. Check that the optimizer runs, and that DaemonVolumePath names the directory it uses now (an upgrade can change it)."
 NO_CACHE_PATH=0
 shield_plan() {
   : > "$TMP/shield.all"
@@ -897,6 +988,8 @@ shield_plan() {
     if [ ! -d "$_c" ]; then
       SHIELD_ERROR="the cache directory $_c does not exist yet"
       SHIELD_HINT="Create $_c first, owned by the web server user, then run the doctor again; or rerun with --allow-cache-writes."
+      # Created for the web server user, it would keep the optimizer from starting.
+      optimizer_dir "$_c" && SHIELD_HINT="$MISSING_OPTIMIZER_DIR See D11. Then run the doctor again; or rerun with --allow-cache-writes."
       return 1
     fi
     _r=$(readlink -f -- "$_c" 2>/dev/null) || _r=""
@@ -919,11 +1012,16 @@ shielded() {
   awk -v p="$_r" '$0 == p || index(p, $0 "/") == 1 { f = 1 } END { exit !f }' "$TMP/shield.paths"
 }
 
+# The module's list of files with an integrity hash. The server opens it before
+# it drops its privileges and refuses one that does not belong to the user it
+# starts as, so on most servers it must stay root's.
+PIN_FILES='integrity-pins.v*'
+
 root_files_in() { # dir -> root-owned non-directories, bounded
   # Only an absolute path: a relative one such as "-delete" would be read by
   # find as an expression and run against the current directory.
   case "$1" in /*) ;; *) return 0 ;; esac
-  find "$1" -xdev -user 0 ! -type d 2>/dev/null | head -n 1000
+  find "$1" -xdev -user 0 ! -type d ! -name "$PIN_FILES" 2>/dev/null | head -n 1000
 }
 
 # ---------------------------------------------------------------------------
@@ -1350,7 +1448,7 @@ check_d03() {
   _t0=$(now_ms)
   if [ "$CT_RAN" != 1 ]; then
     _hint="Run as root for the config test: sudo pagespeed-doctor"
-    [ "$CT_SKIP_CODE" = configtest_not_isolated ] && _hint="Run the config test yourself and then give the cache back to the web server user, or rerun with --allow-cache-writes."
+    [ "$CT_SKIP_CODE" = configtest_not_isolated ] && _hint="Run the config test yourself and then give root-owned files in the cache back to the owner of the directory, or rerun with --allow-cache-writes."
     [ -n "$CT_SKIP_HINT" ] && _hint="$CT_SKIP_HINT"
     [ "$OPT_CONFIGTEST" = 0 ] && _hint=""
     add_check D03 "Config test" skip "$CT_SKIP_CODE" S1 "skipped: $CT_SKIP_REASON" "$_hint" "" false "" D02 "[]" "" 0
@@ -1694,6 +1792,78 @@ as_user_test() { # USER FLAG PATH
   return 2
 }
 
+# The command that gives a cache directory to USER, without the files that
+# must keep their owner. Like chown -R, it follows no symbolic links.
+give_dir_cmd() { # USER DIR [GROUP]
+  printf "find %s ! -name '%s' -execdir chown -h %s:%s {} +\n" "$(shquote "$(real_dir "$2")")" "$PIN_FILES" "$(shquote "$1")" "${3:-}"
+}
+
+# Findings of D11 can concern more than one directory: keep every hint and
+# command, in the order they were found.
+d11_fix() { # HINT [COMMAND]
+  case "$_hint" in *"$1"*) ;; *) _hint="${_hint:+$_hint }$1" ;; esac
+  if [ -n "${2:-}" ]; then _cmd="${_cmd:+$_cmd && }$2"; _mut=true; fi
+}
+
+# D11 for a directory of the optimizer. Its owner stays the optimizer's user;
+# the only change of owner ever printed gives it back to that user.
+d11_optimizer_dir() { # DIR
+  _ouser=$(optimizer_user)
+  # find and chown stop at a symbolic link: look at, and print, the real path.
+  _oreal=$(real_dir "$1")
+  if [ -n "$_ouser" ] && packaged_optimizer_dir "$1"; then
+    _lost=""
+    for _of in -w -x; do
+      as_user_test "$_ouser" "$_of" "$_oreal"; [ $? = 1 ] && _lost="cannot write $_oreal"
+    done
+    if [ -z "$_lost" ]; then
+      _of=$(optimizer_file_lost "$_ouser" "$_oreal")
+      [ -n "$_of" ] && _lost="does not own $_of"
+    fi
+    if [ -n "$_lost" ]; then
+      _status=fail; _code=optimizer_dir_wrong_owner
+      _msgs="$_msgs; the optimizer (user $_ouser) $_lost, so it does not start or runs without its cache"
+      _give=$(give_dir_cmd "$_ouser" "$_oreal" pagespeed)
+      have_systemd && _give="$_give && systemctl reset-failed pagespeed-optimizer && systemctl restart pagespeed-optimizer"
+      d11_fix "Give the directory back to the optimizer; it must not belong to the web server user." "$_give$(and_reload)"
+      return
+    fi
+  fi
+  [ -n "$_u" ] || return
+  as_user_test "$_u" -w "$1"; _w=$?
+  if [ "$_w" = 2 ]; then
+    [ "$_status" = pass ] && _msgs="$_msgs; $1 (writability not checked: needs root)"
+    return
+  fi
+  [ "$_w" = 1 ] || return
+  if getent group pagespeed >/dev/null 2>&1 && ! in_pagespeed_group "$_u"; then
+    _msgs="$_msgs; $1 is not writable by $_u, which is not in the pagespeed group"
+    if d12_adds_group; then
+      [ "$_status" = fail ] || { _status=warn; _code=optimizer_dir_needs_group; }
+      d11_fix "Do not change the owner of $1: it belongs to the optimizer. See D12."
+    else
+      _status=fail; _code=optimizer_dir_needs_group
+      d11_fix "Add the user to the group. Do not change the owner of $1: it belongs to the optimizer." \
+        "usermod -a -G pagespeed $(shquote "$_u")$(and_reload)"
+    fi
+    return
+  fi
+  _status=fail; _code=optimizer_dir_denied
+  _msgs="$_msgs; $1 is not writable by $_u"
+  d11_fix "Do not change the owner of $1: it belongs to the optimizer. Check that its group (normally pagespeed) can write it, and that $_u is in that group."
+}
+
+# True when the server cannot use the list in DIR, because it does not belong to
+# the user the server starts as (after a chown -R of the directory, or a config
+# test by another user). Copies the module put aside do not count.
+pin_file_refused() { # DIR
+  _mpid=$(agent_master_pid)
+  [ -n "$_mpid" ] || return 1
+  _muid=$(awk '/^Uid:/ { print $3 }' "$PROC_ROOT/$_mpid/status" 2>/dev/null)
+  [ -n "$_muid" ] || return 1
+  [ -n "$(find "$1" -maxdepth 1 -name 'integrity-pins.v[0-9]' -type f ! -user "$_muid" 2>/dev/null)" ]
+}
+
 check_d11() {
   _t0=$(now_ms)
   _title="Cache directory"
@@ -1732,16 +1902,34 @@ check_d11() {
     if [ ! -d "$_d" ]; then
       [ "$_status" = fail ] || { _status=warn; _code=cache_dir_missing; }
       _msgs="$_msgs; $_d does not exist yet"
-      _hint="The module creates it at startup; check the startup log if it stays missing."
+      if optimizer_dir "$_d"; then
+        if have_systemd && cat "$OPTIMIZER_TMPFILES" 2>/dev/null |
+             awk -v d="$_d" '$1 == "d" && $2 == d { f = 1 } END { exit !f }'; then
+          # Its parent belongs to root, so the optimizer cannot make it itself.
+          _status=fail; _code=cache_dir_missing
+          d11_fix "Let the package's own rule make the directory, with the owner the optimizer needs. Do not create it for the web server user." \
+            "systemd-tmpfiles --create $OPTIMIZER_TMPFILES && systemctl reset-failed pagespeed-optimizer && systemctl restart pagespeed-optimizer$(and_reload)"
+        else
+          d11_fix "$MISSING_OPTIMIZER_DIR"
+        fi
+      else
+        d11_fix "The module creates it at startup; check the startup log if it stays missing."
+      fi
       continue
     fi
-    if [ -n "$_u" ]; then
+    optimizer_dir "$_d"; _own=$?
+    if [ "$_own" = 0 ]; then
+      d11_optimizer_dir "$_d"
+    elif [ -n "$_u" ]; then
       as_user_test "$_u" -w "$_d"; _w=$?
       if [ "$_w" = 1 ]; then
         _status=fail; _code=cache_dir_not_writable
         _msgs="$_msgs; $_d is not writable by $_u"
-        _hint="Give the directory to the web server user."
-        _cmd="chown -R $(shquote "$_u"): $(shquote "$_d")"; _mut=true
+        if [ "$_own" = 2 ]; then
+          d11_fix "$_d also holds a directory of the optimizer, which must keep its owner: use another directory for FileCachePath, one that belongs to the web server user."
+        else
+          d11_fix "Give the directory to the web server user." "$(give_dir_cmd "$_u" "$_d")"
+        fi
         continue
       elif [ "$_w" = 2 ] && [ "$_status" = pass ]; then
         _msgs="$_msgs; $_d (writability not checked: needs root)"
@@ -1749,13 +1937,21 @@ check_d11() {
     fi
     _roots=$(root_files_in "$_d" | wc -l | tr -d ' ')
     _created=$(awk -v p="$_d/" 'index($0, p) == 1 { n++ } END { print n + 0 }' "$CT_CREATED")
-    if [ "${_u:-root}" != root ] && [ "${_roots:-0}" -gt 0 ]; then
+    if [ "$_own" = 1 ] && [ "${_u:-root}" != root ] && [ "${_roots:-0}" -gt 0 ]; then
       if [ "$_status" != fail ]; then _status=warn; _code=root_owned_cache_files; fi
       _msgs="$_msgs; $_roots root-owned file(s) in $_d"
       [ "${_created:-0}" -gt 0 ] && _msgs="$_msgs ($_created created by this config test)"
       if [ "$_status" != fail ]; then
-        _hint="The web server user cannot replace root-owned cache files; a config test run as root creates them (mod_pagespeed#780)."
-        _cmd="chown -R $(shquote "$_u"): $(shquote "$_d")"; _mut=true
+        d11_fix "The web server user cannot replace root-owned cache files; a config test run as root creates them (mod_pagespeed#780)." \
+          "$(give_dir_cmd "$_u" "$_d")"
+      fi
+    fi
+    if pin_file_refused "$_d"; then
+      _msgs="$_msgs; the list of files with an integrity hash in $_d does not belong to the user the web server starts as, so the server does not use it"
+      if [ -z "$_hint" ]; then
+        _status=warn; _code=integrity_list_wrong_owner
+        _hint="Remove the list and restart the web server, which makes a new one. Until then it forgets at each restart which files pages name with an integrity hash."
+        _cmd="rm -f $(shquote "$_d")/$PIN_FILES"; _mut=true
       fi
     fi
     if command -v df >/dev/null 2>&1; then
@@ -1820,6 +2016,12 @@ check_d12() {
   _doc="$DOCS/worker-configuration/"
   if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1 && [ -n "$PKG_OPTIMIZER" ]; then
     if ! systemctl is-active --quiet pagespeed-optimizer 2>/dev/null; then
+      if getent group pagespeed >/dev/null 2>&1 && [ -n "$_u" ] && [ "$_u" != root ] && ! in_pagespeed_group "$_u"; then
+        add_check D12 "$_title" fail worker_not_running S12 "the pagespeed-optimizer service is not running, and the web server user $_u is not in the pagespeed group" \
+          "Add the user to the group and start the optimizer worker, then reload the web server." \
+          "usermod -a -G pagespeed $(shquote "$_u") && systemctl start pagespeed-optimizer$(and_reload)" true "$_doc" "" "$_ev" "" $(( $(now_ms) - _t0 ))
+        return
+      fi
       add_check D12 "$_title" fail worker_not_running S12 "the pagespeed-optimizer service is not running" \
         "Start the optimizer worker." "systemctl start pagespeed-optimizer" true "$_doc" "" "$_ev" "" $(( $(now_ms) - _t0 ))
       return
@@ -1833,9 +2035,9 @@ check_d12() {
     return
   fi
   if getent group pagespeed >/dev/null 2>&1 && [ -n "$_u" ] && [ "$_u" != root ]; then
-    if ! id -nG "$_u" 2>/dev/null | tr ' ' '\n' | grep -qx pagespeed; then
+    if ! in_pagespeed_group "$_u"; then
       add_check D12 "$_title" fail user_not_in_group S12 "the web server user $_u is not in the pagespeed group, so it cannot reach the worker" \
-        "Add the user to the group, then restart the web server." "usermod -a -G pagespeed $(shquote "$_u")" true "$_doc" "" "$_ev" "" $(( $(now_ms) - _t0 ))
+        "Add the user to the group, then reload or restart the web server." "usermod -a -G pagespeed $(shquote "$_u")$(and_reload)" true "$_doc" "" "$_ev" "" $(( $(now_ms) - _t0 ))
       return
     fi
   fi
@@ -2889,10 +3091,10 @@ exit "$EXIT"
 #: AvifRecompressionQualityForSmallScreens AvifTimeoutMs
 #: AvoidRenamingIntrospectiveJavascript AwaitPcacheLookup
 #: BeaconReinstrumentTimeSec BeaconUrl BlockingRewriteKey
-#: BlockingRewriteRefererUrls CacheFlushFilename CacheFlushPollIntervalSec
-#: CacheFragment CacheSmallImagesUnrewritten ClientDomainRewrite
-#: CombineAcrossPaths CompressMetadataCache ConsoleDomains ConsolePath
-#: ContentExperimentID ContentExperimentVariantID
+#: BlockingRewriteRefererUrls BlockPurges CacheFlushFilename
+#: CacheFlushPollIntervalSec CacheFragment CacheSmallImagesUnrewritten
+#: ClientDomainRewrite CombineAcrossPaths CompressMetadataCache ConsoleDomains
+#: ConsolePath ContentExperimentID ContentExperimentVariantID
 #: CreateSharedMemoryMetadataCache CriticalCssAboveTheFoldOnly
 #: CriticalImagesBeaconEnabled CssFlattenMaxBytes CssImageInlineMaxBytes
 #: CssInlineMaxBytes CssOutlineMinBytes CssParseMaxBytes CssPreserveURLs
@@ -2922,7 +3124,7 @@ exit "$EXIT"
 #: ForbidFilters ForceBuffering ForceCaching GlobalAdminDomains GlobalAdminPath
 #: GlobalStatisticsDomains GlobalStatisticsPath GoogleFontCssInlineMaxBytes
 #: HideRefererUsingMeta HonorCsp HttpCacheCompressionLevel IdleFlushTimeMs
-#: ImageInlineMaxBytes ImageJpegNumProgressiveScans
+#: IgnoreClientDirectives ImageInlineMaxBytes ImageJpegNumProgressiveScans
 #: ImageJpegNumProgressiveScansForSmallScreens ImageLimitOptimizedPercent
 #: ImageLimitRenderedAreaPercent ImageLimitResizeAreaPercent
 #: ImageMaxAnimatedFrames ImageMaxRewritesAtOnce ImagePreserveURLs
@@ -2966,7 +3168,8 @@ exit "$EXIT"
 #: RejectBlacklistedStatusCode RejectedUrl RemoteConfigurationTimeoutMs
 #: RemoteConfigurationUrl ReportUnloadTime RequestOptionOverride RespectVary
 #: RespectXForwardedProto ResponsiveImageDensities RetainComment
-#: RewriteDeadlinePerFlushMs RewriteLevel RewriteRandomDropPercentage
+#: RewriteDataSrcset RewriteDeadlinePerFlushMs RewriteLevel
+#: RewritePictureSources RewriteRandomDropPercentage
 #: RewriteUncacheableResources RslCapDirectoryHost RslCapEnforcement
 #: RslCapIssuer RslCapKeyDirectoryAllowlist RslCapKeyDirectoryFile
 #: RslCapKeyDirectoryRefreshSec RslCapKeyDirectoryUrl RslCapRequestedLicense

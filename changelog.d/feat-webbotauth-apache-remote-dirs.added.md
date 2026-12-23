@@ -8,9 +8,9 @@
   a single directory, and with more than one URL the list is reported at
   startup and not fetched. A list that names a host twice, a non-https URL
   or more than 16 entries is a configuration error.
-- Apache: fetched key directories now work as on nginx. Each child process
-  refreshes them in the background into the metadata cache, children on one
-  `FileCachePath` fetch each directory once per refresh, and requests only
-  read the cached keys. The startup line about fetch settings that turn
-  fetches off, and the `web_bot_auth_key_directory_fetch_disabled`
-  statistic, now also apply on Apache.
+- Apache: key directories are fetched as on nginx: in the background, once per
+  refresh for all child processes on one `FileCachePath`. Requests only use the
+  keys that were fetched before.
+- nginx and Apache: the new statistic `web_bot_auth_key_directory_fetch_disabled`
+  is 1 while key-directory fetches are off for a server because its `FetchHttps`
+  setting relaxes the certificate checks.

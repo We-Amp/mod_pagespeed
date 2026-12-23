@@ -25,6 +25,7 @@ requests return the optimized version once it's ready.
 """
 
 import json
+import os
 import random
 import re
 import time
@@ -512,6 +513,90 @@ class TestNginxIproMessageHistory:
         assert served >= requests, (
             f"ipro_served grew by {served} for {requests} in-place requests"
         )
+
+
+class TestNginxIproRevalidation:
+    """A file served in place answers its own ETag with a 304."""
+
+    @pytest.mark.nginx_only
+    @pytest.mark.requires_module
+    @pytest.mark.parametrize("coding", ["identity", "gzip"])
+    def test_unchanged_file_revalidates(
+        self, client: PageSpeedClient, test_root: str, stats_snapshot, coding
+    ):
+        """The stylesheet is already minified, so the module serves the
+        origin's bytes from its cache under the origin's own ETag."""
+        doc_root = os.environ.get("PAGESPEED_DOC_ROOT", "")
+        if not doc_root:
+            pytest.skip("needs PAGESPEED_DOC_ROOT")
+        name = f"minified_{random.randint(1, 10**9)}.css"
+        path = os.path.join(doc_root, test_root.strip("/"), "ipro", name)
+        with open(path, "w") as f:
+            f.write("".join(f".m{i}{{color:#12{i:04x}}}" for i in range(200)))
+        try:
+            url = f"{test_root}/ipro/{name}"
+            headers = {"Accept-Encoding": coding}
+
+            def get(**extra):
+                """(response, served from the module's in-place cache)"""
+                before = stats_snapshot().get("ipro_served", 0)
+                response = client.get(url, headers={**headers, **extra})
+                return response, stats_snapshot().get("ipro_served", 0) > before
+
+            # Several in-place answers in a row with one tag: the file was
+            # recorded, and looked at by the optimizer.
+            deadline = time.time() + 60
+            tags = []
+            while len(tags) < 5 and time.time() < deadline:
+                response, in_place = get()
+                assert_http_status(response, 200)
+                tag = response.header("ETag")
+                if not in_place or tags[-1:] not in ([], [tag]):
+                    tags = []
+                if in_place:
+                    tags.append(tag)
+                time.sleep(0.3)
+            assert len(tags) == 5, "the file was not served in place"
+            assert tags[0] and "PSA" not in tags[0], (
+                f"not the origin's tag: {response.headers}")
+
+            again, in_place = get(**{"If-None-Match": tags[0]})
+            assert (again.status, again.body) == (304, b""), (
+                in_place, tags[0], again.headers)
+            assert in_place
+
+            other, _ = get(**{"If-None-Match": '"other"'})
+            assert_http_status(other, 200)
+
+            # The weak and the strong spelling of the tag, a list, and "*".
+            opaque = re.sub("^W/", "", tags[0])
+            for value in (opaque, f"W/{opaque}", f'"other", {opaque}',
+                          f'W/"other",W/{opaque}', "*"):
+                again, in_place = get(**{"If-None-Match": value})
+                assert (again.status, again.body, in_place) == (304, b"", True), value
+            for value in ('"other", "another"', opaque.strip('"')):
+                other, _ = get(**{"If-None-Match": value})
+                assert_http_status(other, 200)
+
+            # The 304 repeats what a cache updates its copy with, and says
+            # nothing about a body.  nginx's gzip filter weakens the tag of
+            # the 200 only, and adds its Vary there.
+            full, _ = get()
+            again, _ = get(**{"If-None-Match": tags[0]})
+            assert again.status == 304
+            assert re.sub("^W/", "", again.header("ETag")) == opaque
+            assert again.header("Cache-Control") == full.header("Cache-Control")
+            assert bool(again.header("Expires")) == bool(full.header("Expires"))
+            assert again.header("Vary") in (None, "", full.header("Vary"))
+            for absent in ("Content-Encoding", "Content-Length", "Content-Type"):
+                assert not again.header(absent), (absent, again.headers)
+
+            head = client.head(url, headers={**headers, "If-None-Match": tags[0]})
+            assert (head.status, head.body) == (304, b""), head.headers
+            head = client.head(url, headers={**headers, "If-None-Match": '"other"'})
+            assert_http_status(head, 200)
+        finally:
+            os.unlink(path)
 
 
 class TestNginxIproRequestSpelling:

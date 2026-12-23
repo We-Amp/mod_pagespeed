@@ -16,9 +16,12 @@
   import Tabs from "$lib/Tabs.svelte";
   import { displayHost, publicByConfiguration, scopeLine } from "$lib/utils/config-scope";
   import { configView, differingLines, parseConfigText } from "$lib/utils/config-text";
+  import { CHANGED_DEFAULTS_TEXT as changedText, changedDefaults } from "$lib/utils/changed-defaults";
+  import CopyText from "$lib/CopyText.svelte";
   import { settledCount } from "$lib/utils/filter-status";
   import { useConsole } from "$lib/api/context";
   import { PUBLIC_PATHS_NOTE } from "$lib/utils/server-paths";
+  import { HIDDEN_QUERY_NOTE, queryValuesHidden } from "$lib/utils/public-reader";
 
   const { api, scope } = useConsole();
 
@@ -66,6 +69,9 @@
   // Fetch on mount.
   fetchConfig();
 
+  // What the operator changed, of the settings the module lists; null when it does not say.
+  let changed = $derived(changedDefaults(data?.changed_defaults));
+
   let hasEffectiveConfig = $derived(data?.effective_config !== undefined);
 
   let serverText = $derived(String(data?.config ?? (data as Record<string, unknown> | null)?.raw ?? ""));
@@ -73,6 +79,8 @@
   // A public console: the module sends its paths and internal addresses shortened. Decided from
   // this page's own answer too, so the note does not wait for, or depend on, the shell's read.
   let publicConsole = $derived(scope.publicByConfig || publicByConfiguration(data?.effective_config ?? data?.config));
+  // The module says so in every such answer; the note is for a text that has a hidden value.
+  let queriesHidden = $derived(queryValuesHidden(data) && /[?&;=]\*\*\*|\/\/\*\*\*@/.test(serverText + effectiveText));
   let configText = $derived(view === "effective" && hasEffectiveConfig ? effectiveText : serverText);
 
   let parsedServer = $derived(parseConfigText(serverText));
@@ -184,6 +192,39 @@
 
   {#if publicConsole && !off}
     <p class="note" data-testid="config-public-paths">{PUBLIC_PATHS_NOTE}</p>
+  {/if}
+  {#if queriesHidden && !off}
+    <p class="note" data-testid="config-query-hidden">{HIDDEN_QUERY_NOTE}</p>
+  {/if}
+  {#if changed !== null && !off && !error}
+    <section class="card changed-defaults" aria-labelledby="changed-defaults-heading" data-testid="config-changed-defaults">
+      <h2 class="card-title" id="changed-defaults-heading">{changedText.title}</h2>
+      {#if changed.length === 0}
+        <p class="note"><CopyText text={changedText.none} /></p>
+      {:else}
+        <div class="table-frame">
+          <table class="data data-dense card-table config-options">
+            <caption class="visually-hidden">{changedText.title}</caption>
+            <thead>
+              <tr>{#each changedText.columns as c (c)}<th scope="col">{c}</th>{/each}</tr>
+            </thead>
+            <tbody>
+              {#each changed as row (row.name)}
+                <tr>
+                  <th scope="row" data-label={changedText.columns[0]}>
+                    {row.name}
+                    {#if row.note}<span class="changed-note">{row.note}</span>{/if}
+                  </th>
+                  <td data-label={changedText.columns[1]}><code class="config-value">{row.value}</code></td>
+                  <td data-label={changedText.columns[2]}><code class="config-value">{row.default}</code></td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+        <p class="note"><CopyText text={changedText.covers} /></p>
+      {/if}
+    </section>
   {/if}
   {#if off}
     <UnavailableCard testid="config-unavailable" />
@@ -301,6 +342,19 @@
 </div>
 
 <style>
+  .changed-defaults {
+    margin-bottom: var(--ps-space-md);
+  }
+
+  /* What a change means, under the setting's name. */
+  .changed-note {
+    display: block;
+    font-size: var(--ps-font-size-xs);
+    font-weight: 400;
+    color: var(--ps-text-secondary);
+    white-space: normal;
+  }
+
   .config-search {
     width: 16rem;
     max-width: 100%;

@@ -470,8 +470,8 @@ class TestPending:
     def test_the_counts_on_a_lane_that_serves_cached_html(self, port):
         rows = conf.live_rows(CASES, port)
         pending = conf.pending_rows(CASES, port)
-        assert len(rows) == conf.LIVE_ROWS_THAT_RUN_CACHED_HTML
-        assert len(pending) == conf.LIVE_ROWS_PENDING_CACHED_HTML
+        assert len(rows) == conf.LIVE_ROWS_THAT_RUN_CACHED_HTML, conf.PIN_HELP
+        assert len(pending) == conf.LIVE_ROWS_PENDING_CACHED_HTML, conf.PIN_HELP
         assert all(r["pending"] == conf.PENDING_HARNESS for r in pending)
 
     @pytest.mark.parametrize("port", sorted(conf.CACHED_HTML_PORTS))
@@ -494,17 +494,17 @@ class TestTheFile:
         assert ids.isdisjoint(ROWS)
         live = [r for r in CASES["rows"] if "live" in r.get("runners", [])]
         assert len(ROWS) + len(pending) == len(live)
-        assert len(ROWS) == conf.LIVE_ROWS_THAT_RUN
-        assert len(pending) == conf.LIVE_ROWS_PENDING
+        assert len(ROWS) == conf.LIVE_ROWS_THAT_RUN, conf.PIN_HELP
+        assert len(pending) == conf.LIVE_ROWS_PENDING, conf.PIN_HELP
         print(f"live rows: {len(ROWS)} run, {len(pending)} pending")
 
     def test_the_mode_audit_reruns_every_markdown_row_in_serve_cached_html(self):
         # Against the pins, never against a restated selection rule: a row
         # cannot leave the audit, or change how it is audited, unnoticed.
         audit = conf.mode_audit_rows(list(ROWS.values()))
-        assert len(audit) == conf.MODE_AUDIT_ROWS
+        assert len(audit) == conf.MODE_AUDIT_ROWS, conf.PIN_HELP
         ids = "\n".join(sorted(r["id"] for r in audit))
-        assert hashlib.sha256(ids.encode()).hexdigest() == conf.MODE_AUDIT_IDS_SHA256
+        assert hashlib.sha256(ids.encode()).hexdigest() == conf.MODE_AUDIT_IDS_SHA256, conf.PIN_HELP
         assert not any("mode_audit_adjusted" in r for r in audit)
         by_source = {r["mode_audit"]: r for r in audit}
         for rid, copy_row in by_source.items():
@@ -1183,6 +1183,61 @@ class TestHeadersOnly:
         assert failures == ["synthetic step 0: 2 Date lines; a transport line may appear once"], failures
 
 
+class TestAgainIfBusy:
+    """A second request only for an entry that another process held."""
+
+    class Misses(FakeProvider):
+        def __init__(self, *moves):
+            super().__init__()
+            self.moves = list(moves)
+            self.sent = 0
+
+        def request(self, *a, **k):
+            r = super().request(*a, **k)
+            self.sent += 1
+            if not self.moves:
+                return Response(304, [], b"")
+            for name, by in self.moves.pop(0).items():
+                name = f"daemon_markdown_fallthrough_{name}"
+                self.stats[name] = self.stats.get(name, 0) + by
+            return Response(200, r.headers, r.body)
+
+    def _run(self, *moves, **step):
+        provider = self.Misses(*moves)
+        failures = run(synthetic([{"request": GET_PAGE, "expect": {"status": 304},
+                                   **{"again_if_busy": True, **step}}]), provider)
+        return failures, provider.sent
+
+    def test_a_held_entry_is_asked_for_once_more(self):
+        assert self._run({"busy": 1}) == ([], 2)
+
+    def test_an_answer_as_expected_is_not_asked_for_again(self):
+        assert self._run() == ([], 1)
+
+    @pytest.mark.parametrize("moved", [
+        {"absent": 1}, {"binding_stale": 1}, {}, {"busy": 1, "absent": 1}, {"busy": 2}])
+    def test_any_other_miss_fails_at_once(self, moved):
+        failures, sent = self._run(moved)
+        assert failures == ["synthetic step 0: status 200, expected 304"]
+        assert sent == 1
+
+    def test_a_second_held_entry_fails(self):
+        failures, sent = self._run({"busy": 1}, {"busy": 1})
+        assert failures == ["synthetic step 0: status 200, expected 304"]
+        assert sent == 2
+
+    def test_a_step_without_the_key_fails_at_once(self):
+        provider = self.Misses({"busy": 1})
+        assert run(synthetic([{"request": GET_PAGE, "expect": {"status": 304}}]), provider)
+        assert provider.sent == 1
+
+    def test_the_key_is_refused_beside_an_expectation_that_counts(self):
+        for expect in ({"origin_requests_delta": 0}, {"counter_delta": {"x": 1}}):
+            row = synthetic([{"request": GET_PAGE, "again_if_busy": True,
+                              "expect": {"status": 304, **expect}}])
+            assert any("again_if_busy" in e for e in conf.validate_row(row, BODIES)), expect
+
+
 class TestAppliedKnobs:
     def test_a_knob_the_provider_did_not_apply_fails_the_row(self):
         failures = run(ROWS["live-markdown-first-request-html-then-markdown"],
@@ -1528,3 +1583,31 @@ class TestShards:
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+# ---------------------------------------------------------------------------
+# A row that purged ends in a later second than its purge: a page stored in the
+# second of a purge counts as purged, the next row's first page too.
+
+
+@pytest.mark.parametrize("pre, passes_s, waits", [
+    ([{"purge_url": {"url": "/page"}}], 0.0, [0.85]),
+    ([{"purge_global": {"via": "admin"}}], 0.0, [0.85]),
+    ([{"purge_global": {"via": "admin"}}], 0.7, [0.15]),
+    ([{"purge_global": {"via": "admin"}}], 0.8, []),
+    ([], 0.0, []),
+])
+def test_a_row_that_purged_ends_in_a_later_second(pre, passes_s, waits):
+    clock = FakeClock()
+    clock.now = 100.25
+
+    class Provider(FakeProvider):
+        def teardown(self):
+            super().teardown()
+            clock.now += passes_s
+
+    row = synthetic([{"request": GET_PAGE, "pre": pre, "expect": {"status": 200}}])
+    assert conf.run_row(Provider(), row, BODIES, sleep=clock.sleep, clock=clock,
+                        wall=clock) == []
+    assert clock.slept == pytest.approx(waits)
+    assert int(clock.now) > 100 or not pre

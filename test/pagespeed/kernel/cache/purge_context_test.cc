@@ -27,10 +27,12 @@
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/kernel/base/string_writer.h"
 #include "pagespeed/kernel/base/thread_system.h"
 #include "pagespeed/kernel/util/platform.h"
 #include "pagespeed/kernel/util/simple_stats.h"
 #include "pagespeed/kernel/util/threadsafe_lock_manager.h"
+#include "test/pagespeed/kernel/base/gmock.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/kernel/base/mem_file_system.h"
 #include "test/pagespeed/kernel/base/mock_message_handler.h"
@@ -320,6 +322,193 @@ TEST_P(PurgeContextTest, EmptyPurgeFile) {
   EXPECT_TRUE(PollAndTest1("b", timer_.NowMs() + 1));
   EXPECT_EQ(0, file_parse_failures());
 }
+
+// The flush file next to the purge file, with individual purging on.
+class PurgeContextFlushFileTest : public PurgeContextTest {
+ protected:
+  static constexpr char kFlushFile[] = "/cache/touch.flush";
+
+  PurgeContextFlushFileTest() {
+    purge_context1_->set_flush_file(kFlushFile);
+    purge_context2_->set_flush_file(kFlushFile);
+  }
+
+  // As `touch` does it, with the clock at `time_ms`.
+  void Touch(int64 time_ms) {
+    const int64 back_us = timer_.NowUs() - time_ms * Timer::kMsUs;
+    timer_.StepWallClockBackUs(back_us);
+    ASSERT_TRUE(file_system_.WriteFile(kFlushFile, "", &message_handler_));
+    timer_.StepWallClockBackUs(-back_us);
+  }
+
+  void Poll() {
+    scheduler_.AdvanceTimeMs(6 * Timer::kSecondMs);
+    purge_context1_->PollFileSystem();
+    purge_context2_->PollFileSystem();
+  }
+
+  // What both processes make of an entry of that time.
+  bool Valid(const GoogleString& url, int64 time_ms) {
+    const bool valid = purge_set1_->IsValid(url, time_ms);
+    EXPECT_EQ(valid, purge_set2_->IsValid(url, time_ms)) << url;
+    return valid;
+  }
+
+  GoogleString PurgeRecord() {
+    GoogleString record;
+    file_system_.ReadFile(kPurgeFile, &record, &message_handler_);
+    return record;
+  }
+};
+
+TEST_P(PurgeContextFlushFileTest, ATouchFlushesAndNoLaterPurgeUndoesIt) {
+  const int64 before = timer_.NowMs() - 1;
+  purge_context1_->AddPurgeUrl("a", before - 1000, ExpectSuccess());
+  Poll();
+  EXPECT_FALSE(Valid("a", before - 1000));
+  EXPECT_TRUE(Valid("b", before));
+  const GoogleString record = PurgeRecord();
+
+  Touch(timer_.NowMs());
+  const int64 flushed = timer_.NowMs();
+  Poll();
+  EXPECT_FALSE(Valid("b", before));
+  EXPECT_TRUE(Valid("b", flushed + 1000));
+  EXPECT_EQ(record, PurgeRecord()) << "the flush went into the purge record";
+
+  // Longer after the flush than the clock skew a purge set accepts.
+  scheduler_.AdvanceTimeMs(2 * PurgeSet::kClockSkewAllowanceMs);
+  purge_context2_->AddPurgeUrl("c", timer_.NowMs(), ExpectSuccess());
+  const int64 purged = timer_.NowMs();
+  Poll();
+  EXPECT_FALSE(Valid("c", purged));
+  EXPECT_FALSE(Valid("b", before));
+  EXPECT_TRUE(Valid("b", flushed + 1000));
+  EXPECT_THAT(PurgeRecord(), ::testing::Not(::testing::HasSubstr(
+                                 Integer64ToString(flushed / 1000 * 1000))));
+}
+
+TEST_P(PurgeContextFlushFileTest, PurgesAloneNeverFlush) {
+  const int64 stored = timer_.NowMs();
+  Poll();
+  for (const char* url : {"a", "c", "d"}) {
+    purge_context1_->AddPurgeUrl(url, timer_.NowMs(), ExpectSuccess());
+    Poll();
+  }
+  EXPECT_FALSE(Valid("a", stored));
+  EXPECT_TRUE(Valid("b", stored));
+}
+
+TEST_P(PurgeContextFlushFileTest, AnOldFileFlushesOnceAtTheStart) {
+  Touch(timer_.NowMs() - Timer::kDayMs);
+  const int64 touched = timer_.NowMs() - Timer::kDayMs;
+  Poll();
+  EXPECT_FALSE(Valid("b", touched - 1000));
+  EXPECT_TRUE(Valid("b", touched + 1000));
+  // The same file is not a change: nobody is told to read again.
+  const int64 index =
+      statistics_->GetVariable(PurgeContext::kPurgeIndex)->Get();
+  Poll();
+  Poll();
+  EXPECT_EQ(index, statistics_->GetVariable(PurgeContext::kPurgeIndex)->Get());
+}
+
+TEST_P(PurgeContextFlushFileTest, ATimeInTheFutureWaitsForTheClock) {
+  const int64 stored = timer_.NowMs();
+  const int64 flush_time = stored + Timer::kHourMs;
+  Touch(flush_time);
+  Poll();
+  Poll();
+  EXPECT_TRUE(Valid("b", stored));
+  // One warning of each process, naming the file.
+  const int warnings = 2;
+  EXPECT_EQ(warnings, message_handler_.MessagesOfType(kWarning));
+  GoogleString messages;
+  StringWriter writer(&messages);
+  message_handler_.Dump(&writer);
+  EXPECT_THAT(messages, ::testing::HasSubstr(kFlushFile));
+
+  scheduler_.AdvanceTimeMs(Timer::kHourMs);
+  Poll();
+  EXPECT_FALSE(Valid("b", stored));
+  // Unchanged, not the time at which each process saw it.
+  EXPECT_FALSE(Valid("b", flush_time / 1000 * 1000));
+  EXPECT_TRUE(Valid("b", flush_time / 1000 * 1000 + 1));
+  EXPECT_EQ(warnings, message_handler_.MessagesOfType(kWarning));
+}
+
+// A process that reads the files because of somebody's purge may be the first
+// to see a touch; the others are told, as they are about a purge.
+TEST_P(PurgeContextFlushFileTest, WhoeverSeesTheTouchTellsTheOthers) {
+  if (!HasValidStats()) {
+    return;
+  }
+  const int64 stored = timer_.NowMs();
+  Poll();
+  purge_context1_->AddPurgeUrl("a", timer_.NowMs(), ExpectSuccess());
+  purge_context2_->PollFileSystem();
+  scheduler_.AdvanceTimeMs(2000);
+  Touch(timer_.NowMs());
+  // The poll interval has not passed: only a signal makes them read.
+  purge_context1_->PollFileSystem();
+  purge_context2_->PollFileSystem();
+  EXPECT_FALSE(Valid("b", stored));
+}
+
+// Somebody else's poll, maybe of another file, says nothing about this file.
+TEST_P(PurgeContextFlushFileTest, ANewProcessReadsTheFileAtItsFirstPoll) {
+  const int64 stored = timer_.NowMs();
+  scheduler_.AdvanceTimeMs(2000);
+  Touch(timer_.NowMs());
+  statistics_->GetUpDownCounter("_purge_poll_timestamp_ms")
+      ->Set(timer_.NowMs());
+  purge_context1_->PollFileSystem();
+  EXPECT_FALSE(purge_set1_->IsValid("b", stored));
+}
+
+// Tidying up after a flush does not bring back what it flushed.
+TEST_P(PurgeContextFlushFileTest, RemovingTheFileDoesNotUndoTheFlush) {
+  const int64 stored = timer_.NowMs();
+  scheduler_.AdvanceTimeMs(2000);
+  Touch(timer_.NowMs());
+  Poll();
+  EXPECT_FALSE(Valid("b", stored));
+  ASSERT_TRUE(file_system_.RemoveFile(kFlushFile, &message_handler_));
+  Poll();
+  purge_context1_->AddPurgeUrl("a", timer_.NowMs(), ExpectSuccess());
+  Poll();
+  EXPECT_FALSE(Valid("b", stored));
+}
+
+// The flush covers the records in a full purge file, so they make room.
+TEST_P(PurgeContextFlushFileTest, ATouchMakesRoomInAFullRecord) {
+  const GoogleString url1 = StrCat("http://a.example/", GoogleString(20, '1'));
+  const GoogleString url2 = StrCat("http://a.example/", GoogleString(20, '2'));
+  const GoogleString url3 = StrCat("http://a.example/", GoogleString(20, '3'));
+  for (const GoogleString& url : {url1, url2}) {
+    purge_context1_->AddPurgeUrlWithoutEviction(url, timer_.NowMs(),
+                                                ExpectSuccess());
+  }
+  Poll();
+  purge_context1_->AddPurgeUrlWithoutEviction(url3, timer_.NowMs(),
+                                              ExpectPurgeSetFull());
+  EXPECT_EQ(1, num_refused_);
+
+  scheduler_.AdvanceTimeMs(2000);
+  Touch(timer_.NowMs());
+  Poll();
+  const int64 stored = timer_.NowMs();
+  scheduler_.AdvanceTimeMs(1000);
+  purge_context1_->AddPurgeUrlWithoutEviction(url3, timer_.NowMs(),
+                                              ExpectSuccess());
+  Poll();
+  EXPECT_FALSE(Valid(url3, stored));
+  EXPECT_TRUE(Valid(url1, stored));
+  EXPECT_TRUE(Valid("b", stored));
+}
+
+INSTANTIATE_TEST_SUITE_P(PurgeContextFlushFileTestInstance,
+                         PurgeContextFlushFileTest, ::testing::Bool());
 
 // NOTE: LockContentionFailure, LockContentionSuccess, FileWriteConflict, and
 // FileWriteConflictWithInterveningUpdate tests were removed when

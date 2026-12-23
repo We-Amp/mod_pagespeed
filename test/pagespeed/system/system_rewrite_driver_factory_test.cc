@@ -41,10 +41,12 @@
 #include <algorithm>
 #include <memory>
 #include <new>
+#include <utility>
 #include <vector>
 
 #include "net/instaweb/rewriter/public/process_context.h"
 #include "net/instaweb/rewriter/public/rewrite_options.h"
+#include "pagespeed/kernel/base/abstract_shared_mem.h"
 #include "pagespeed/kernel/base/circular_buffer.h"
 #include "pagespeed/kernel/base/google_message_handler.h"
 #include "pagespeed/kernel/base/message_handler.h"
@@ -53,8 +55,10 @@
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/kernel/base/string_writer.h"
 #include "pagespeed/kernel/base/thread_system.h"
 #include "pagespeed/kernel/cache/cyclone_cache.h"
+#include "pagespeed/kernel/sharedmem/inprocess_shared_mem.h"
 #include "pagespeed/kernel/util/platform.h"
 #include "pagespeed/kernel/util/simple_stats.h"
 #include "pagespeed/system/optimization_thread_policy.h"
@@ -63,11 +67,22 @@
 #include "pagespeed/system/system_rewrite_options.h"
 #include "pagespeed/system/system_server_context.h"
 #include "pagespeed/system/system_thread_system.h"
+#include "test/pagespeed/kernel/base/gmock.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/kernel/base/mock_message_handler.h"
 
 namespace net_instaweb {
 namespace {
+
+// Windows has no default shared memory: a port brings its own, and the IIS
+// port brings this one.
+AbstractSharedMem* NewSharedMem(ThreadSystem* thread_system) {
+#ifdef _WIN32
+  return new InProcessSharedMem(thread_system);
+#else
+  return nullptr;  // The default of SystemRewriteDriverFactory.
+#endif
+}
 
 // A SystemRewriteDriverFactory with just enough implemented to construct, so
 // thread-count resolution can be exercised without a real server.  The
@@ -78,7 +93,7 @@ class ThreadCountTestFactory : public SystemRewriteDriverFactory {
   ThreadCountTestFactory(const ProcessContext& process_context,
                          SystemThreadSystem* thread_system)
       : SystemRewriteDriverFactory(process_context, thread_system,
-                                   nullptr /* shared_mem_runtime */,
+                                   NewSharedMem(thread_system),
                                    "localhost", 80),
         threaded_(false),
         known_at_init_(true),
@@ -544,6 +559,19 @@ class WebBotAuthNoticeFactory : public ThreadCountTestFactory {
     return recorder_;
   }
 
+  // As a port does with every context it makes.
+  void AddUninitialized(SystemServerContext* context) {
+    uninitialized_server_contexts_.insert(context);
+  }
+
+  // Everything logged so far.
+  GoogleString Log() {
+    GoogleString text;
+    StringWriter writer(&text);
+    recorder_->Dump(&writer);
+    return text;
+  }
+
   // The warnings logged so far.
   int Warnings() {
     message_handler();  // Creates recorder_ on first use.
@@ -610,6 +638,86 @@ class SystemWebBotAuthNoticeTest : public testing::Test {
   std::vector<std::unique_ptr<SystemServerContext>> contexts_;
 };
 
+class SystemFlushFileNoticeTest : public SystemWebBotAuthNoticeTest {
+ protected:
+  void SetUp() override {
+    SystemWebBotAuthNoticeTest::SetUp();
+    for (int i : {0, 1}) {
+      Set(i, "FileCachePath", "/cache");
+      Set(i, "EnableCachePurge", "on");
+    }
+  }
+};
+
+TEST_F(SystemFlushFileNoticeTest, AFlushFileOfItsOwnIsNoNews) {
+  Set(0, "BlockPurges", "all");
+  PostConfig();
+  EXPECT_EQ(0, factory_->Warnings());
+}
+
+// The name that is already in use for the purge record: an existing
+// configuration starts, with one line.
+TEST_F(SystemFlushFileNoticeTest, ANameInUseIsSaidOnce) {
+  Set(0, "CacheFlushFilename", "cache.flush");
+  Set(1, "CacheFlushFilename", "/cache//cache.flush");
+  Set(1, "BlockPurges", "none");
+  PostConfig();
+  EXPECT_EQ(1, factory_->Warnings());
+}
+
+// Blocked purges do not keep the server from starting either, and stay
+// blocked: the one line says what is left to empty the cache with.
+TEST_F(SystemFlushFileNoticeTest, ANameInUseAndBlockedPurgesStart) {
+  const char kSomePurges[] = "only a purge that BlockPurges allows";
+  const char kNoPurge[] = "neither this file nor a purge empties the cache";
+  for (const auto& [value, rest] :
+       std::vector<std::pair<const char*, const char*>>{
+           {"method", kSomePurges},
+           {"console", kSomePurges},
+           {"api", kSomePurges},
+           {"whole", kNoPurge},
+           {"method,console", kNoPurge},
+           {"all", kNoPurge}}) {
+    SCOPED_TRACE(value);
+    Set(0, "CacheFlushFilename", "cache.flush");
+    Set(1, "CacheFlushFilename", "cache.flush");
+    Set(1, "BlockPurges", value);
+    const int before = factory_->Warnings();
+    const size_t logged = before == 0 ? 0 : factory_->Log().size();
+    PostConfig();
+    EXPECT_EQ(before + 1, factory_->Warnings());
+    EXPECT_THAT(
+        factory_->Log().substr(logged),
+        ::testing::AllOf(
+            ::testing::HasSubstr("Touching /cache/cache.flush does not"),
+            ::testing::HasSubstr("remove the CacheFlushFilename line, reload"),
+            ::testing::HasSubstr("then touch the file"),
+            ::testing::HasSubstr(rest)));
+    EXPECT_NE(0, contexts_[1]
+                     ->global_system_rewrite_options()
+                     ->block_purges()
+                     .mask);
+  }
+}
+
+// The record of another site in the same directory counts as well.
+TEST_F(SystemFlushFileNoticeTest, AnotherSitesRecordIsNoFlushFile) {
+  Set(1, "CacheFlushFilename", "cache.flush");
+  Set(0, "BlockPurges", "whole");
+  PostConfig();
+  EXPECT_EQ(1, factory_->Warnings());
+}
+
+TEST_F(SystemFlushFileNoticeTest, WithoutPurgingTheNameIsTheFlushFile) {
+  for (int i : {0, 1}) {
+    Set(i, "EnableCachePurge", "off");
+    Set(i, "CacheFlushFilename", "cache.flush");
+    Set(i, "BlockPurges", "all");
+  }
+  PostConfig();
+  EXPECT_EQ(0, factory_->Warnings());
+}
+
 TEST_F(SystemWebBotAuthNoticeTest, NoOptionSetLogsNothing) {
   PostConfig();
   EXPECT_EQ(0, factory_->Warnings());
@@ -661,6 +769,144 @@ TEST_F(SystemWebBotAuthNoticeTest, ServerContextsAreInCreationOrder) {
   factory_->ClearServerContexts();
   second->~SystemServerContext();
   first->~SystemServerContext();
+}
+
+// ---------------------------------------------------------------------------
+// The shared statistics PostConfig() creates, with statistics per host.
+// ---------------------------------------------------------------------------
+
+class SystemSharedStatisticsTest : public SystemWebBotAuthNoticeTest {
+ protected:
+  void SetUp() override {
+    SystemWebBotAuthNoticeTest::SetUp();
+    log_dir_ = StrCat(
+        GTestTempDir(), "/shared_statistics_",
+        testing::UnitTest::GetInstance()->current_test_info()->name());
+    factory_->file_system()->MakeDir(log_dir_.c_str(), &null_handler_);
+    for (const auto& context : contexts_) {
+      SystemRewriteOptions* options = context->global_system_rewrite_options();
+      options->set_statistics_enabled(true);
+      options->set_statistics_logging_enabled(true);
+      options->set_log_dir(log_dir_);
+    }
+    factory_->Init();
+  }
+
+  void TearDown() override {
+    factory_->ShutDown();
+    SystemWebBotAuthNoticeTest::TearDown();
+  }
+
+  // One configuration load; returns the statistics of the whole server.
+  Statistics* Load() {
+    std::vector<SystemServerContext*> contexts;
+    for (const auto& context : contexts_) {
+      contexts.push_back(context.get());
+    }
+    GoogleString error_message;
+    int error_index = -1;
+    Statistics* global_statistics = nullptr;
+    factory_->PostConfig(contexts, &error_message, &error_index,
+                         &global_statistics);
+    EXPECT_EQ(-1, error_index) << error_message;
+    return global_statistics;
+  }
+
+  NullMessageHandler null_handler_;
+  GoogleString log_dir_;
+};
+
+// The console draws a host's graphs from its log, next to the host's
+// statistics page: both must show the same value of the shared disk cache.
+TEST_F(SystemSharedStatisticsTest, TheLogOfAHostHasTheValuesOfItsPage) {
+  const GoogleString log_file =
+      SystemRewriteDriverFactory::StatisticsLogFileName(
+          log_dir_, contexts_[0]->hostname_identifier());
+  factory_->file_system()->RemoveFile(log_file.c_str(), &null_handler_);
+  Statistics* whole_server = Load();
+  ASSERT_NE(nullptr, whole_server);
+  Statistics* host = contexts_[0]->per_host_statistics();
+  ASSERT_NE(nullptr, host);
+
+  const GoogleString file_hits = StrCat(SystemCachePath::kFileCache, "_hits");
+  whole_server->GetVariable(file_hits)->Add(5);
+  whole_server->GetVariable("num_flushes")->Add(3);
+  host->GetVariable("num_flushes")->Add(1);
+  host->UpdateConsoleLogIfRequired();
+
+  GoogleString log;
+  ASSERT_TRUE(factory_->file_system()->ReadFile(log_file.c_str(), &log,
+                                                &null_handler_));
+  EXPECT_NE(GoogleString::npos, log.find(StrCat(file_hits, ": 5\n"))) << log;
+  EXPECT_NE(GoogleString::npos, log.find("num_flushes: 1\n")) << log;
+}
+
+// Without a word from the port the server started with these statistics.
+TEST_F(SystemSharedStatisticsTest, ServerStartDefaultsToTheStatisticsStart) {
+  Statistics* whole_server = Load();
+  const int64 start_ms = whole_server->LookupValue("process_start_ms");
+  EXPECT_LT(0, start_ms);
+  EXPECT_EQ(start_ms, whole_server->LookupValue("server_start_ms"));
+  EXPECT_EQ(0, whole_server->LookupValue("server_reload_generation"));
+  EXPECT_EQ(0, whole_server->LookupValue("child_start_count"));
+}
+
+// A reload starts the statistics over; the start of the server stays, in the
+// statistics of the whole server and of each host.
+TEST_F(SystemSharedStatisticsTest, AReloadKeepsTheServerStart) {
+  factory_->set_server_lifetime(1234, 2);
+  Statistics* whole_server = Load();
+  for (Statistics* statistics :
+       {whole_server, contexts_[0]->per_host_statistics(),
+        contexts_[1]->per_host_statistics()}) {
+    EXPECT_EQ(1234, statistics->LookupValue("server_start_ms"));
+    EXPECT_EQ(2, statistics->LookupValue("server_reload_generation"));
+    EXPECT_LT(1234, statistics->LookupValue("process_start_ms"));
+  }
+}
+
+TEST_F(SystemSharedStatisticsTest, AProcessThatServesNothingIsNotCounted) {
+  Statistics* whole_server = Load();
+  factory_->RootInit();
+  factory_->set_is_serving_process(false);
+  factory_->ChildInit();
+  EXPECT_EQ(0, whole_server->LookupValue("child_start_count"));
+}
+
+TEST_F(SystemSharedStatisticsTest, UnpluggedHostsAreKnownAfterTheFork) {
+  contexts_[1]->global_options()->set_enabled(
+      RewriteOptions::kEnabledUnplugged);
+  Load();
+  factory_->RootInit();
+  factory_->AddUninitialized(contexts_[1].get());
+  factory_->ChildInit();
+  ASSERT_EQ(1u, factory_->unplugged_server_contexts().size());
+  EXPECT_EQ(contexts_[1].get(), factory_->unplugged_server_contexts()[0]);
+}
+
+TEST_F(SystemSharedStatisticsTest, AServingProcessIsCounted) {
+  Statistics* whole_server = Load();
+  factory_->RootInit();
+  factory_->ChildInit();
+  EXPECT_EQ(1, whole_server->LookupValue("child_start_count"));
+  // The page of a host shows the same number, not a zero of its own.
+  EXPECT_EQ(1, contexts_[0]->per_host_statistics()->LookupValue(
+                   "child_start_count"));
+}
+
+// A colon is not part of a file name on Windows (iis_statistics_log_test.cc);
+// elsewhere the name is the one administrators know.
+TEST(StatisticsLogFileNameTest, NamesTheServer) {
+  EXPECT_EQ("/logs/stats_log_global",
+            SystemRewriteDriverFactory::StatisticsLogFileName("/logs",
+                                                              "global"));
+#ifdef _WIN32
+  const char kSite[] = "/logs/stats_log_www.example.com_80";
+#else
+  const char kSite[] = "/logs/stats_log_www.example.com:80";
+#endif
+  EXPECT_EQ(kSite, SystemRewriteDriverFactory::StatisticsLogFileName(
+                       "/logs", "www.example.com:80"));
 }
 
 }  // namespace

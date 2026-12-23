@@ -4,7 +4,7 @@
 -->
 
 <script module lang="ts">
-  import { serveClock } from "$lib/utils/since";
+  import { serveClock, startedWord } from "$lib/utils/since";
   import { leadSavings } from "$lib/utils/serve-savings";
   import { SPLIT_TEXT } from "$lib/data/split-text";
   import { OVERVIEW_SAMPLE_MS, RATE_ALERT_HOLD_MS } from "$lib/alerts";
@@ -24,15 +24,15 @@
   import { ApiError, isUnavailable } from "$lib/api/client";
   import UnavailableCard from "$lib/UnavailableCard.svelte";
   import type { StatsResponse } from "$lib/api/types";
-  import { healthSummary, needsAction, num, type AlertSnapshot } from "$lib/alerts";
+  import { GONE_LOG_HREF, healthSummary, needsAction, num, type AlertSnapshot } from "$lib/alerts";
   import EmptyState from "$lib/EmptyState.svelte";
   import LoadError from "$lib/LoadError.svelte";
   import FindingsPanel from "$lib/FindingsPanel.svelte";
   import { FINDINGS_COVER_TEXT } from "$lib/utils/findings";
   import { liveTailVars, withLiveSample } from "$lib/utils/delivered";
   import { mostlyOf, mostlyText } from "$lib/utils/module-host-savings";
-  import { recentPeriods, recentPeriodsText } from "$lib/utils/ledger";
-  import { cacheHeadlineWindow, headlineWindow, loggedDay, LAST_DAY_WINDOW } from "$lib/utils/headline-window";
+  import { recentLine, recentPeriods } from "$lib/utils/ledger";
+  import { cacheHeadlineWindow, headlineWindow, loggedDay, LAST_DAY_WINDOW, pagesProcessed } from "$lib/utils/headline-window";
   import { cacheWindowTile, moduleWindowTile } from "$lib/utils/showcase";
   import { HostSplitState, RecentLogState } from "$lib/recent-reads.svelte";
   import InspectUrlForm from "$lib/InspectUrlForm.svelte";
@@ -45,9 +45,9 @@
   import { introFacts, introHidden } from "$lib/utils/public-intro";
   import RefreshNotice from "$lib/RefreshNotice.svelte";
   import ScopeChip from "$lib/ScopeChip.svelte";
-  import { formatBytes, formatCount, formatDuration, formatPercent, formatShare, formatSignedBytes } from "$lib/utils/format";
+  import { formatBytes, formatCount, formatPercent, formatShare, formatSignedBytes } from "$lib/utils/format";
   import StatTile from "$lib/StatTile.svelte";
-  import { holdingBack, NOT_OPTIMIZED, reasonHref, TUNING } from "$lib/utils/not-optimized";
+  import { heldBackBy, holdingBack, NOT_OPTIMIZED, reasonHref, TUNING } from "$lib/utils/not-optimized";
   import { deliveredFamily, smallerByText } from "$lib/utils/delivered";
   import { moduleSavingsByType, optimizedCopyHitRate, perViewRowKey, servedOptimizedText } from "$lib/utils/savings";
   import { shareOf } from "$lib/utils/savings-cards";
@@ -60,9 +60,10 @@
     signaturesChecked,
   } from "$lib/utils/agent-traffic";
   import { SIGNERS_TEXT } from "$lib/utils/web-bot-auth-signers";
+  import { uptimeText } from "$lib/utils/since";
   import { consoleHostName, hostSavingsView, siteRow } from "$lib/utils/host-savings";
   import { globalConsoleHref } from "$lib/utils/urls-api";
-  import { scopeChipShown } from "$lib/utils/scope-chip";
+  import { moduleCountsWholeServer, scopeChipShown } from "$lib/utils/scope-chip";
   import { htmlCacheMode } from "$lib/utils/html-cache";
   import { activeLensHost } from "$lib/host-lens.svelte";
   import { useConsole } from "$lib/api/context";
@@ -132,11 +133,11 @@
   let logUnavailable = $derived(findingsService.logUnavailable);
   let logOff = $derived(findingsService.logOff);
 
-  // The last day and week, from the statistics log (it counts across
+  // The last day, from the statistics log (it counts across
   // restarts): read inside the poll when the page opens and then at most
   // every 15 minutes, the last 7 days only, in 10-minute steps, so the
-  // landing page adds one small read of the log. Off: said in one line; no
-  // endpoint, busy or failed: nothing is said.
+  // landing page adds one small read of the log. Off, no endpoint, busy or
+  // failed: nothing is said here (Savings says how to get a history).
   const logState = new RecentLogState((range, names) => api.getGraphs(range, names));
   const hostSplit = new HostSplitState(() => api.getSavingsByHost());
 
@@ -205,6 +206,7 @@
         at,
         module: moduleVersion,
         moduleStart,
+        serverStart: num(variablesOf(data), "server_start_ms") || null,
         optimizer: typeof version === "string" && version !== "" ? version : null,
         optimizerStart,
         config: scope.configDigest,
@@ -242,17 +244,19 @@
   // A console's log is of the same scope as its counters, on a per-host console too (liveTailVars).
   let recentLog = $derived(withLiveSample(logState.view, liveTailVars(logState.view, vars, scope.isGlobal), sampleAt));
   let recent = $derived(logState.readAt > 0 ? recentPeriods(recentLog, recentAt) : null);
-  let recentLines = $derived(recent !== null ? recentPeriodsText(recent, recentAt, recentLog !== logState.view) : []);
   let moduleStart = $derived.by(() => {
     const v = vars === null ? undefined : num(vars, "process_start_ms");
     return v !== undefined && v > 0 ? v : null;
   });
+  let moduleStarted = $derived(startedWord(vars));
   // The optimizer's figures on this page are its serve counters.
   let optimizerClock = $derived(serveClock(daemonView?.daemonStats));
   // One wording for a time base, in the sentence and in the tiles (overview.ts).
-  let moduleBase = $derived(timeBase("module", moduleStart, sampleAt ?? 0));
+  let moduleBase = $derived(timeBase("module", moduleStart, sampleAt ?? 0, moduleStarted));
   let optimizerBase = $derived(timeBase(optimizerClock.event, optimizerClock.startMs, sampleAt ?? 0));
-  let moduleScopeLabel = $derived<"this host" | "whole server">(scope.isGlobal ? "whole server" : "this host");
+  // A server that keeps no per-host statistics gives a host's console the whole server's counters.
+  let moduleWholeServer = $derived(moduleCountsWholeServer(scope.isGlobal, scope.config?.perHostStatistics));
+  let moduleScopeLabel = $derived<"this host" | "whole server">(moduleWholeServer ? "whole server" : "this host");
   // Neither card follows the host lens: the module's figures cover the
   // console's scope, the optimizer's the whole server.
   let lensActive = $derived(activeLensHost(scope, lens) !== null);
@@ -260,7 +264,7 @@
   // Kept under a host filter: the tile's figure is the whole server's there too.
   let moduleMostlyHost = $derived(scope.isGlobal ? mostlyOf(hostSplit.split, summary?.delivered ?? null) : null);
   let moduleMostly = $derived(mostlyText(moduleMostlyHost));
-  let moduleChip = $derived(scopeChipShown(scope.isGlobal, scope.isGlobal, lensActive));
+  let moduleChip = $derived(scopeChipShown(moduleWholeServer, scope.isGlobal, lensActive));
   let optimizerChip = $derived(scopeChipShown(true, scope.isGlobal, lensActive));
   let wholeServerHref = $derived(openHref(globalConsoleHref(api.basePath, "#/savings"), wholeServerReach.state));
   let scopeLine = $derived(overviewScopeLine(scope.isGlobal, scope.config));
@@ -379,8 +383,15 @@
   );
   // Failed fetches are counted with the resources not safe to optimize: the tile's "Why" leads there.
   const NOT_SAFE = NOT_OPTIMIZED.find((r) => r.id === "not-safe")!;
+  // What holds savings back, named where little was saved.
+  let heldBy = $derived.by(() => {
+    const held = heldBackBy(vars, sampleAt ?? undefined);
+    return held === null ? null : `${held.reason.label} (${formatCount(held.count)})`;
+  });
   // The window the sentence's module figure leads with: the log's last 24 hours while the figure since the start is young.
-  let headWindow = $derived(headlineWindow(summary?.delivered ?? null, moduleStart, sampleAt ?? 0, loggedDay(recent?.periods), !logState.settled));
+  let headWindow = $derived(headlineWindow(summary?.delivered ?? null, moduleStart, sampleAt ?? 0, loggedDay(recent?.periods), !logState.settled, undefined, pagesProcessed(vars), heldBy));
+  // One line of the last day, except where the sentence leads with those hours itself.
+  let recentText = $derived(recent !== null && headWindow.kind !== "day" ? recentLine(recent, recentAt) : null);
   // The optimizer's cache's tile by the same rule: the sentence's day, or its own window, never a near-zero figure.
   let cacheWindow = $derived(
     cacheHeadlineWindow(summary?.cacheDelivered ?? null, headWindow, moduleStart, sampleAt ?? 0, recent?.periods, !logState.settled),
@@ -392,7 +403,7 @@
       at: sampleAt ?? 0,
       down: serverDown,
       lastAnswerAt,
-      module: summary !== null && !moduleStale ? { summary, startMs: moduleStart, window: headWindow, cacheWindow, mostly: moduleMostlyHost } : null,
+      module: summary !== null && !moduleStale ? { summary, startMs: moduleStart, started: moduleStarted, window: headWindow, cacheWindow, mostly: moduleMostlyHost } : null,
       staleFiguresAt: lastModule !== null ? updatedAt : null,
       optimizer: {
         availability: daemonView?.daemon ?? "transient",
@@ -494,14 +505,10 @@
     {#if sinceVisit}
       <p class="note since-visit" data-testid="since-last-visit" title={sinceVisit.iso}>{sinceVisit.text}</p>
     {/if}
-    {#if recentLines.length > 0}
-      <!-- The last day and week from the statistics log, restarts included; a period the log does not cover says so. -->
+    {#if recentText !== null}
+      <!-- One line from the statistics log, restarts included; Savings has the week and what the log holds. -->
       <p class="note since-visit recent-periods" data-testid="overview-recent">
-        {#each recentLines as line, i (line.key)}<span data-testid="overview-recent-{line.key}">{line.text}</span>{i < recentLines.length - 1 ? " " : ""}{/each}
-      </p>
-    {:else if logState.view?.kind === "no-log"}
-      <p class="note since-visit recent-periods" data-testid="overview-recent-no-log">
-        Last 24 hours and last 7 days: statistics logging is off, so there are no figures for them.
+        {recentText} <a href="#/savings?window=history" data-testid="overview-recent-link">Recorded history</a>
       </p>
     {/if}
     {#if logOff}
@@ -563,7 +570,7 @@
             <p class={contextClass} data-testid="optimizer-last-known">Last known state</p>
           {/if}
         </div>
-        <p class={contextClass}>Up {formatDuration(daemonView.health?.uptime_seconds)}</p>
+        <p class={contextClass}>Up {uptimeText(daemonView.health?.uptime_seconds)}</p>
         {#if optimizer.busy}
           <p class={contextClass} data-testid="optimizer-busy">All optimizer threads busy.</p>
         {/if}
@@ -664,11 +671,11 @@
           </section>
         {/if}
 
-        {#if cacheTile === "delivered" && summary.cacheDelivered !== null && cacheWindow.kind !== "since-start"}
+        {#if cacheTile === "delivered" && summary.cacheDelivered !== null && (cacheWindow.kind !== "since-start" || (!summary.cacheDelivered.counted && (summary.servedByOptimizer ?? 0) > 0))}
           <!-- A figure since the start that is young or near zero is not the value: the tile states the log's
                last 24 hours (the sentence's window where it leads with them), reading, too early or not enough
-               traffic yet, as the visitor view does. -->
-          {@const shown = cacheWindowTile(summary.cacheDelivered, cacheWindow, moduleBase.text, moduleBase.warming)}
+               traffic yet, or that no answer had a size to compare, as the visitor view does. -->
+          {@const shown = cacheWindowTile(summary.cacheDelivered, cacheWindow, moduleBase.text, moduleBase.warming, summary.servedByOptimizer ?? 0)}
           <StatTile
             testid="tile-cache"
             label={TERMS.savedByOptimizerCache}
@@ -764,7 +771,7 @@
           <span class="tile-links">
             <a class="stat-tile-link" href="#/logs?source=module&level=warning" data-testid="module-fetch-failures-link"
               >Module log</a
-            >{#if (summary.fetchFailures ?? 0) > 0}<a class="stat-tile-link" href={reasonHref(NOT_SAFE)} data-testid="module-fetch-failures-why"
+            >{#if unusable.notFound}<a class="stat-tile-link" href={GONE_LOG_HREF} data-testid="module-optimized-not-found-link">Which URLs</a>{/if}{#if (summary.fetchFailures ?? 0) > 0}<a class="stat-tile-link" href={reasonHref(NOT_SAFE)} data-testid="module-fetch-failures-why"
                 >Why</a
               >{/if}
           </span>
@@ -821,14 +828,14 @@
             <table class="data-inline breakdown reads-across phone-grid" data-testid="module-by-type">
               <caption>{TERMS.rewriteTimeSavings}, by type</caption>
               <thead>
-                <tr><th scope="col">{COLUMNS.type}</th><th scope="col" class="num">{COLUMNS.saved}</th><th scope="col" class="num">{COLUMNS.original}</th><th scope="col" class="num"><span class="col-long">{COLUMNS.savedPercent}</span><span class="col-short" aria-hidden="true">{COLUMNS_SHORT.percent}</span></th></tr>
+                <tr><th scope="col">{COLUMNS.type}</th><th scope="col" class="num">{COLUMNS.original}</th><th scope="col" class="num">{COLUMNS.saved}</th><th scope="col" class="num"><span class="col-long">{COLUMNS.savedPercent}</span><span class="col-short" aria-hidden="true">{COLUMNS_SHORT.percent}</span></th></tr>
               </thead>
               <tbody>
                 {#each rows as row (row.key)}
                   <tr>
                     <th scope="row">{row.label}</th>
-                    <td class="num">{formatBytes(row.saved)}{#if row.regressed} <span class="note">(no net savings)</span>{/if}</td>
                     <td class="num">{formatBytes(row.original)}</td>
+                    <td class="num">{formatBytes(row.saved)}{#if row.regressed} <span class="note">(no net savings)</span>{/if}</td>
                     <td class="num">{#if moduleBase.warming}<span class="so-far">{soFarText(formatPercent(row.percent, row.saved))}</span>{:else}{formatPercent(row.percent, row.saved)}{/if}</td>
                   </tr>
                 {/each}
@@ -1085,6 +1092,7 @@
   /* A tile's links side by side at its foot. */
   .tile-links {
     display: flex;
+    flex-wrap: wrap;
     gap: var(--ps-space-md);
     margin-top: auto;
   }

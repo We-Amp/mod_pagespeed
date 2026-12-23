@@ -46,6 +46,7 @@ void PageWorkBudget::Reset() {
   contexts_refused_ = 0;
   partition_entries_taken_ = 0;
   repeated_inline_bytes_taken_ = 0;
+  srcset_candidates_taken_ = 0;
 }
 
 bool PageWorkBudget::TakeContext() {
@@ -84,6 +85,16 @@ bool PageWorkBudget::TakeRepeatedInlineBytes(int64 num_bytes) {
     return false;
   }
   repeated_inline_bytes_taken_ += num_bytes;
+  return true;
+}
+
+bool PageWorkBudget::TakeSrcsetCandidates(int64 num_candidates) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (num_candidates < 0 ||
+      num_candidates > limits_.srcset_candidates - srcset_candidates_taken_) {
+    return false;
+  }
+  srcset_candidates_taken_ += num_candidates;
   return true;
 }
 

@@ -48,12 +48,13 @@ import ssl
 import subprocess
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from typing import Dict, Iterable, List, Optional, Tuple
 from urllib.parse import quote, urlsplit
 
 from pagespeed_test_framework import daemon_html_adversarial as adversarial
 from pagespeed_test_framework import daemon_html_conformance as conf
+from pagespeed_test_framework.closing_origin import ClosingOrigin
 from pagespeed_test_framework.daemon_html_conformance import (
     HeaderLines,
     ProviderUnsupported,
@@ -76,7 +77,7 @@ PROBE_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 KNOBS = frozenset([
     "header_add", "header_always", "header_early", "expires", "auth",
     "alias", "default_vhost", "in_place", "pagespeed_off_location",
-    "agent_optimize_off_location",
+    "agent_optimize_off_location", "ignore_client_directives",
     "compress_markdown", "third_party_filter", "poll_interval_s",
     "chained_module_origin", "front_controller",
     # Serving cached HTML.
@@ -85,7 +86,7 @@ KNOBS = frozenset([
     "expires_by_type", "deflate", "brotli", "ssi", "substitute", "proxy_html",
     "rewriter_off_for_type", "rewriter_declines",
     "disable_rewrite_on_no_transform", "tls_front", "respect_xfp",
-    "redirect", "merge_slashes", "policy_rules",
+    "redirect", "merge_slashes", "policy_rules", "filters",
 ])
 
 # The front_controller knob: static pages under /fc/ in the docroot (index.html
@@ -247,6 +248,9 @@ class _Origin:
         self.echo = False
         self.truncate = False
         self.seen: List[HeaderLines] = []
+        # path -> (content type, body): what a page refers to. Requests for
+        # these are not recorded.
+        self.files: Dict[str, Tuple[str, bytes]] = {}
         # hold_origin: the next response waits for `release` after its
         # headers.
         self.hold_next = False
@@ -265,10 +269,16 @@ class _Origin:
             def _answer(self, head: bool) -> None:
                 lines = [(n, v) for n, v in self.headers.items()]
                 with origin.lock:
-                    origin.seen.append(lines)
-                    status, headers, body = origin.status, list(origin.headers), origin.body
-                    hold = origin.release if origin.hold_next else None
-                    origin.hold_next = False
+                    file = origin.files.get(self.path)
+                    if file is not None:
+                        status, body = 200, file[1]
+                        headers = [("Content-Type", file[0]), ("Cache-Control", "max-age=300")]
+                        hold = None
+                    else:
+                        origin.seen.append(lines)
+                        status, headers, body = origin.status, list(origin.headers), origin.body
+                        hold = origin.release if origin.hold_next else None
+                        origin.hold_next = False
                 self.send_response(status)
                 for n, v in headers:
                     self.send_header(n, v)
@@ -302,8 +312,7 @@ class _Origin:
             def do_HEAD(self):  # noqa: N802
                 self._answer(True)
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-        self.server.daemon_threads = True
+        self.server = ClosingOrigin(("127.0.0.1", port), Handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
 
@@ -313,6 +322,7 @@ class _Origin:
             self.status, self.headers, self.body, self.echo = status, headers, body, echo
             self.truncate = truncate
             self.seen = []
+            self.files = {}
             self.hold_next = False
             self.release.set()
             self.release = threading.Event()
@@ -351,6 +361,8 @@ class ApacheProvider(conf.Provider):
     # reports.
     config_load_cap_s = 50.0
     probe_budget_s = 120.0
+    # The highest generation any provider of this process has loaded.
+    last_generation = 0
 
     def __init__(self, server_config) -> None:
         self.server_config = server_config
@@ -368,7 +380,9 @@ class ApacheProvider(conf.Provider):
         self.worker_user = os.environ.get("PAGESPEED_DHC_WORKER_USER", "www-data")
         self.access_log = os.path.join(self.state_dir, "log", "access.log")
         self.origin: Optional[_Origin] = None
-        self.generation = 0
+        # Goes on where an earlier provider of this process stopped: its last
+        # generation must not answer for this provider's first.
+        self.generation = ApacheProvider.last_generation
         self.row_index = 0
         self.live: dict = {}
         self.mode = "off"
@@ -569,6 +583,12 @@ class ApacheProvider(conf.Provider):
             v += [f"  <Location {agent_off}>",
                   "    ModPagespeedAgentOptimize off",
                   "    ModPagespeedRewriteLevel PassThrough", "  </Location>"]
+        ignore = knobs.get("ignore_client_directives")
+        if ignore:
+            path, value = ignore["location"]
+            v += [f"  ModPagespeedIgnoreClientDirectives {ignore['server']}",
+                  f"  <Location {path}>",
+                  f"    ModPagespeedIgnoreClientDirectives {value}", "  </Location>"]
         compress = knobs.get("compress_markdown")
         if compress:
             if isinstance(compress, dict) and compress.get("ignores_no_compress"):
@@ -763,6 +783,11 @@ class ApacheProvider(conf.Provider):
     def _serve_knob_lines(self, knobs: dict) -> List[str]:
         """The serving-cached-HTML knobs as directives of the row's host."""
         out: List[str] = []
+        if "filters" in knobs:
+            out.append(f"ModPagespeedEnableFilters {','.join(knobs['filters'])}")
+            # The host has no address; what the page refers to comes from the origin.
+            out.append(f'ModPagespeedMapOriginDomain "http://127.0.0.1:{self.origin_port}" '
+                       f'"https://{HOST}"')
         for line in knobs.get("policy_rules", []):
             out.append(f"ModPagespeedDaemonHtmlCachePolicy {line}")
         if "serve_scope" in knobs:
@@ -875,6 +900,7 @@ class ApacheProvider(conf.Provider):
 
     def _write_and_reload(self, mode: str) -> None:
         self.generation += 1
+        ApacheProvider.last_generation = self.generation
         text = self._vhost(mode)
         # The first virtual host on the port answers unknown names: a site
         # file that sorts first, enabled directly.
@@ -1093,7 +1119,14 @@ class ApacheProvider(conf.Provider):
         if live.get("vhost", {}).get("front_controller"):
             self._write_front_controller_pages(bodies)
         self._start_window()
+        # A page stored in the second in which the cache directory got its
+        # table of integrity hashes, or earlier, is not used: a row whose
+        # reload makes that table starts in the next second.
+        makes_table = not os.path.exists(
+            os.path.join(self.state_dir, "filecache", "integrity-pins.v2"))
         self._write_and_reload(live["mode"])
+        if makes_table:
+            time.sleep(int(time.time()) + 1.05 - time.time())
         # Every request the reload sent is logged; the row's window starts
         # after them, so each line counted later belongs to a counted
         # request.
@@ -1120,6 +1153,14 @@ class ApacheProvider(conf.Provider):
         if self.worker_levels not in (None, (WORKER_GZIP_LEVEL, WORKER_BROTLI_LEVEL)):
             self.restart_worker(WORKER_GZIP_LEVEL, WORKER_BROTLI_LEVEL)
         self.worker_levels = None
+
+    def close(self) -> None:
+        if self.origin is not None:
+            self.origin.close()
+            self.origin = None
+        if self.app is not None:
+            self.app.stop()
+            self.app = None
 
     def _start_window(self) -> None:
         with self.answered_lock:
@@ -1389,7 +1430,8 @@ class ApacheProvider(conf.Provider):
         finally:
             conn.close()
         from pagespeed_test_framework.stats import parse_statistics
-        return {k: v for k, v in parse_statistics(text).items() if k.startswith("daemon_")}
+        return {k: v for k, v in parse_statistics(text).items() 
+                if k.startswith(("daemon_", "integrity_"))}
 
     def latency_histograms(self) -> Dict[str, int]:
         # The row's virtual host's admin histograms page: the JSON the

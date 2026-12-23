@@ -1,0 +1,356 @@
+# HELP pagespeed_module_info Version of the module, the web server it runs in, and whether these metrics are the whole server's or one site's; always 1.
+# TYPE pagespeed_module_info gauge
+pagespeed_module_info{version="1.2.3",server="nginx",scope="server"} 1
+# HELP pagespeed_module_start_time_seconds Unix time since which these metrics count: the last start or reload of the web server.
+# TYPE pagespeed_module_start_time_seconds gauge
+pagespeed_module_start_time_seconds 1759200000.25
+# HELP pagespeed_module_html_rewrites_total HTML pages rewritten.
+# TYPE pagespeed_module_html_rewrites_total counter
+pagespeed_module_html_rewrites_total 0
+# HELP pagespeed_module_rewrites_total Optimizations of a resource that were run, or dropped because the server was busy.
+# TYPE pagespeed_module_rewrites_total counter
+pagespeed_module_rewrites_total{result="executed"} 0
+pagespeed_module_rewrites_total{result="dropped"} 0
+# HELP pagespeed_module_page_optimizations_total Optimizations wanted for a page, by whether the result, stored or new, was there in time to be used in that page. Not a cache hit rate, and not to be divided by rewrite_cache_misses_total.
+# TYPE pagespeed_module_page_optimizations_total counter
+pagespeed_module_page_optimizations_total{result="in_time"} 0
+pagespeed_module_page_optimizations_total{result="missed_deadline"} 0
+# HELP pagespeed_module_rewrite_cache_misses_total Lookups of a stored optimization result where nothing usable was stored. A stored result that has expired or is outdated is not counted, and there is no matching count of hits; not to be divided by page_optimizations_total.
+# TYPE pagespeed_module_rewrite_cache_misses_total counter
+pagespeed_module_rewrite_cache_misses_total 0
+# HELP pagespeed_module_optimizations_total Images, stylesheets and scripts the module optimized itself, inline blocks included. Counted when optimized, not when served; js counts every script minified without an error, also one that did not get smaller.
+# TYPE pagespeed_module_optimizations_total counter
+pagespeed_module_optimizations_total{type="css"} 0
+pagespeed_module_optimizations_total{type="js"} 0
+pagespeed_module_optimizations_total{type="image"} 0
+# HELP pagespeed_module_original_bytes_served_total Size of the originals behind the responses the module optimized itself, counted per response sent. Answers from the optimizer's cache are in the optimizer's pagespeed_original_bytes_served_total.
+# TYPE pagespeed_module_original_bytes_served_total counter
+pagespeed_module_original_bytes_served_total{type="css"} 0
+pagespeed_module_original_bytes_served_total{type="js"} 0
+pagespeed_module_original_bytes_served_total{type="image"} 0
+# HELP pagespeed_module_optimized_bytes_served_total Size of the responses the module optimized itself, before compression, counted per response sent.
+# TYPE pagespeed_module_optimized_bytes_served_total counter
+pagespeed_module_optimized_bytes_served_total{type="css"} 0
+pagespeed_module_optimized_bytes_served_total{type="js"} 0
+pagespeed_module_optimized_bytes_served_total{type="image"} 0
+# HELP pagespeed_module_inplace_requests_total Requests for a resource under its own URL, by what the module's own cache had for it.
+# TYPE pagespeed_module_inplace_requests_total counter
+pagespeed_module_inplace_requests_total{result="served"} 0
+pagespeed_module_inplace_requests_total{result="not_in_cache"} 0
+pagespeed_module_inplace_requests_total{result="not_rewritable"} 0
+# HELP pagespeed_module_optimizer_requests_total Requests looked up in the optimizer's cache: answered with an optimized copy, with the stored original, or declined and sent on to the site.
+# TYPE pagespeed_module_optimizer_requests_total counter
+pagespeed_module_optimizer_requests_total{result="optimized"} 0
+pagespeed_module_optimizer_requests_total{result="original"} 0
+pagespeed_module_optimizer_requests_total{result="declined"} 0
+# HELP pagespeed_module_optimizer_notifications_total Follow-up notifications to the optimizer: for a better fitting copy (fallback), an expired one (refresh) or a missing one (heal). A rising failed count means the optimizer cannot be reached.
+# TYPE pagespeed_module_optimizer_notifications_total counter
+pagespeed_module_optimizer_notifications_total{reason="fallback",result="sent"} 0
+pagespeed_module_optimizer_notifications_total{reason="fallback",result="failed"} 0
+pagespeed_module_optimizer_notifications_total{reason="refresh",result="sent"} 0
+pagespeed_module_optimizer_notifications_total{reason="refresh",result="failed"} 0
+pagespeed_module_optimizer_notifications_total{reason="heal",result="sent"} 0
+pagespeed_module_optimizer_notifications_total{reason="heal",result="failed"} 0
+# HELP pagespeed_module_http_cache_lookups_total Lookups in the module's HTTP cache.
+# TYPE pagespeed_module_http_cache_lookups_total counter
+pagespeed_module_http_cache_lookups_total{result="hit"} 0
+pagespeed_module_http_cache_lookups_total{result="miss"} 0
+# HELP pagespeed_module_disk_cache_lookups_total Lookups in the module's cache on disk. Always the whole server's.
+# TYPE pagespeed_module_disk_cache_lookups_total counter
+pagespeed_module_disk_cache_lookups_total{result="hit"} 0
+pagespeed_module_disk_cache_lookups_total{result="miss"} 0
+# HELP pagespeed_module_disk_cache_write_failures_total Writes the module's cache on disk could not store. Always the whole server's.
+# TYPE pagespeed_module_disk_cache_write_failures_total counter
+pagespeed_module_disk_cache_write_failures_total 0
+# HELP pagespeed_module_resource_fetches_total Resources fetched in order to optimize them.
+# TYPE pagespeed_module_resource_fetches_total counter
+pagespeed_module_resource_fetches_total{result="success"} 0
+pagespeed_module_resource_fetches_total{result="failure"} 0
+# HELP pagespeed_module_purges_refused_total Purges over the network that were refused: by BlockPurges, or because a public console purges only for the server itself.
+# TYPE pagespeed_module_purges_refused_total counter
+pagespeed_module_purges_refused_total 0
+# HELP pagespeed_module_html_responses_total HTML pages and Markdown answers sent with status 200, by client: an AI agent with a verified signature, an AI agent by its User-Agent, or anything else. Counted while AgentClassCounters is on.
+# TYPE pagespeed_module_html_responses_total counter
+pagespeed_module_html_responses_total{client="signed_agent"} 0
+pagespeed_module_html_responses_total{client="agent"} 0
+pagespeed_module_html_responses_total{client="other"} 0
+# HELP pagespeed_module_html_cache_stored_total Pages stored in the HTML cache.
+# TYPE pagespeed_module_html_cache_stored_total counter
+pagespeed_module_html_cache_stored_total 0
+# HELP pagespeed_module_html_cache_served_total Pages answered from the HTML cache, as HTML or as Markdown.
+# TYPE pagespeed_module_html_cache_served_total counter
+pagespeed_module_html_cache_served_total{format="html"} 0
+pagespeed_module_html_cache_served_total{format="markdown"} 0
+# HELP pagespeed_module_html_cache_breaker_trips_total Times the HTML cache's circuit breaker tripped, by class of the check that failed. Each server process counts for itself, so one incident can add more than one.
+# TYPE pagespeed_module_html_cache_breaker_trips_total counter
+pagespeed_module_html_cache_breaker_trips_total{class="hit_path"} 0
+pagespeed_module_html_cache_breaker_trips_total{class="content"} 0
+# HELP pagespeed_module_html_rewrite_duration_seconds Time from the start to the end of rewriting an HTML page, waiting for the site included.
+# TYPE pagespeed_module_html_rewrite_duration_seconds histogram
+pagespeed_module_html_rewrite_duration_seconds_bucket{le="0.005"} 0
+pagespeed_module_html_rewrite_duration_seconds_bucket{le="0.01"} 0
+pagespeed_module_html_rewrite_duration_seconds_bucket{le="0.025"} 0
+pagespeed_module_html_rewrite_duration_seconds_bucket{le="0.05"} 0
+pagespeed_module_html_rewrite_duration_seconds_bucket{le="0.1"} 0
+pagespeed_module_html_rewrite_duration_seconds_bucket{le="0.25"} 0
+pagespeed_module_html_rewrite_duration_seconds_bucket{le="0.5"} 0
+pagespeed_module_html_rewrite_duration_seconds_bucket{le="1"} 0
+pagespeed_module_html_rewrite_duration_seconds_bucket{le="2.5"} 0
+pagespeed_module_html_rewrite_duration_seconds_bucket{le="5"} 0
+pagespeed_module_html_rewrite_duration_seconds_bucket{le="10"} 0
+pagespeed_module_html_rewrite_duration_seconds_bucket{le="30"} 0
+pagespeed_module_html_rewrite_duration_seconds_bucket{le="60"} 0
+pagespeed_module_html_rewrite_duration_seconds_bucket{le="+Inf"} 0
+pagespeed_module_html_rewrite_duration_seconds_sum 0
+pagespeed_module_html_rewrite_duration_seconds_count 0
+# HELP pagespeed_module_backend_first_byte_seconds Time to the first byte of a response the module fetched from another server to answer a request, as a proxy does (MapProxyDomain).
+# TYPE pagespeed_module_backend_first_byte_seconds histogram
+pagespeed_module_backend_first_byte_seconds_bucket{le="0.005"} 0
+pagespeed_module_backend_first_byte_seconds_bucket{le="0.01"} 0
+pagespeed_module_backend_first_byte_seconds_bucket{le="0.025"} 0
+pagespeed_module_backend_first_byte_seconds_bucket{le="0.05"} 0
+pagespeed_module_backend_first_byte_seconds_bucket{le="0.1"} 0
+pagespeed_module_backend_first_byte_seconds_bucket{le="0.25"} 0
+pagespeed_module_backend_first_byte_seconds_bucket{le="0.5"} 0
+pagespeed_module_backend_first_byte_seconds_bucket{le="1"} 0
+pagespeed_module_backend_first_byte_seconds_bucket{le="2.5"} 0
+pagespeed_module_backend_first_byte_seconds_bucket{le="5"} 0
+pagespeed_module_backend_first_byte_seconds_bucket{le="10"} 0
+pagespeed_module_backend_first_byte_seconds_bucket{le="30"} 0
+pagespeed_module_backend_first_byte_seconds_bucket{le="60"} 0
+pagespeed_module_backend_first_byte_seconds_bucket{le="+Inf"} 0
+pagespeed_module_backend_first_byte_seconds_sum 0
+pagespeed_module_backend_first_byte_seconds_count 0
+# HELP pagespeed_module_html_response_duration_seconds Time from the module's first look at a request for a page until its response is complete, on sites with the HTML cache and AgentClassCounters on: served as HTML from the cache, missed, ineligible (kept from it) or uncached (never looked up), for any AI agent, signed ones included, and for other clients. Markdown answers are not in it.
+# TYPE pagespeed_module_html_response_duration_seconds histogram
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="any_agent",le="0.0001"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="any_agent",le="0.00025"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="any_agent",le="0.0005"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="any_agent",le="0.001"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="any_agent",le="0.0025"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="any_agent",le="0.005"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="any_agent",le="0.01"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="any_agent",le="0.025"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="any_agent",le="0.05"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="any_agent",le="0.1"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="any_agent",le="0.25"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="any_agent",le="0.5"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="any_agent",le="1"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="any_agent",le="2.5"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="any_agent",le="5"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="any_agent",le="+Inf"} 0
+pagespeed_module_html_response_duration_seconds_sum{outcome="served",client="any_agent"} 0
+pagespeed_module_html_response_duration_seconds_count{outcome="served",client="any_agent"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="other",le="0.0001"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="other",le="0.00025"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="other",le="0.0005"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="other",le="0.001"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="other",le="0.0025"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="other",le="0.005"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="other",le="0.01"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="other",le="0.025"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="other",le="0.05"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="other",le="0.1"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="other",le="0.25"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="other",le="0.5"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="other",le="1"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="other",le="2.5"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="other",le="5"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="served",client="other",le="+Inf"} 0
+pagespeed_module_html_response_duration_seconds_sum{outcome="served",client="other"} 0
+pagespeed_module_html_response_duration_seconds_count{outcome="served",client="other"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="any_agent",le="0.0001"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="any_agent",le="0.00025"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="any_agent",le="0.0005"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="any_agent",le="0.001"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="any_agent",le="0.0025"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="any_agent",le="0.005"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="any_agent",le="0.01"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="any_agent",le="0.025"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="any_agent",le="0.05"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="any_agent",le="0.1"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="any_agent",le="0.25"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="any_agent",le="0.5"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="any_agent",le="1"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="any_agent",le="2.5"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="any_agent",le="5"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="any_agent",le="+Inf"} 0
+pagespeed_module_html_response_duration_seconds_sum{outcome="miss",client="any_agent"} 0
+pagespeed_module_html_response_duration_seconds_count{outcome="miss",client="any_agent"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="other",le="0.0001"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="other",le="0.00025"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="other",le="0.0005"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="other",le="0.001"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="other",le="0.0025"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="other",le="0.005"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="other",le="0.01"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="other",le="0.025"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="other",le="0.05"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="other",le="0.1"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="other",le="0.25"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="other",le="0.5"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="other",le="1"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="other",le="2.5"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="other",le="5"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="miss",client="other",le="+Inf"} 0
+pagespeed_module_html_response_duration_seconds_sum{outcome="miss",client="other"} 0
+pagespeed_module_html_response_duration_seconds_count{outcome="miss",client="other"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="any_agent",le="0.0001"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="any_agent",le="0.00025"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="any_agent",le="0.0005"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="any_agent",le="0.001"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="any_agent",le="0.0025"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="any_agent",le="0.005"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="any_agent",le="0.01"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="any_agent",le="0.025"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="any_agent",le="0.05"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="any_agent",le="0.1"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="any_agent",le="0.25"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="any_agent",le="0.5"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="any_agent",le="1"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="any_agent",le="2.5"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="any_agent",le="5"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="any_agent",le="+Inf"} 0
+pagespeed_module_html_response_duration_seconds_sum{outcome="ineligible",client="any_agent"} 0
+pagespeed_module_html_response_duration_seconds_count{outcome="ineligible",client="any_agent"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="other",le="0.0001"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="other",le="0.00025"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="other",le="0.0005"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="other",le="0.001"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="other",le="0.0025"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="other",le="0.005"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="other",le="0.01"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="other",le="0.025"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="other",le="0.05"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="other",le="0.1"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="other",le="0.25"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="other",le="0.5"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="other",le="1"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="other",le="2.5"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="other",le="5"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="ineligible",client="other",le="+Inf"} 0
+pagespeed_module_html_response_duration_seconds_sum{outcome="ineligible",client="other"} 0
+pagespeed_module_html_response_duration_seconds_count{outcome="ineligible",client="other"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="any_agent",le="0.0001"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="any_agent",le="0.00025"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="any_agent",le="0.0005"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="any_agent",le="0.001"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="any_agent",le="0.0025"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="any_agent",le="0.005"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="any_agent",le="0.01"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="any_agent",le="0.025"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="any_agent",le="0.05"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="any_agent",le="0.1"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="any_agent",le="0.25"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="any_agent",le="0.5"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="any_agent",le="1"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="any_agent",le="2.5"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="any_agent",le="5"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="any_agent",le="+Inf"} 0
+pagespeed_module_html_response_duration_seconds_sum{outcome="uncached",client="any_agent"} 0
+pagespeed_module_html_response_duration_seconds_count{outcome="uncached",client="any_agent"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="other",le="0.0001"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="other",le="0.00025"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="other",le="0.0005"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="other",le="0.001"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="other",le="0.0025"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="other",le="0.005"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="other",le="0.01"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="other",le="0.025"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="other",le="0.05"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="other",le="0.1"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="other",le="0.25"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="other",le="0.5"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="other",le="1"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="other",le="2.5"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="other",le="5"} 0
+pagespeed_module_html_response_duration_seconds_bucket{outcome="uncached",client="other",le="+Inf"} 0
+pagespeed_module_html_response_duration_seconds_sum{outcome="uncached",client="other"} 0
+pagespeed_module_html_response_duration_seconds_count{outcome="uncached",client="other"} 0
+# HELP pagespeed_module_beacon_page_load_seconds Page load time reported by browsers (add_instrumentation).
+# TYPE pagespeed_module_beacon_page_load_seconds histogram
+pagespeed_module_beacon_page_load_seconds_bucket{le="0.1"} 0
+pagespeed_module_beacon_page_load_seconds_bucket{le="0.2"} 0
+pagespeed_module_beacon_page_load_seconds_bucket{le="0.5"} 0
+pagespeed_module_beacon_page_load_seconds_bucket{le="0.8"} 0
+pagespeed_module_beacon_page_load_seconds_bucket{le="1.2"} 0
+pagespeed_module_beacon_page_load_seconds_bucket{le="1.8"} 0
+pagespeed_module_beacon_page_load_seconds_bucket{le="2.5"} 0
+pagespeed_module_beacon_page_load_seconds_bucket{le="3"} 0
+pagespeed_module_beacon_page_load_seconds_bucket{le="4"} 0
+pagespeed_module_beacon_page_load_seconds_bucket{le="6"} 0
+pagespeed_module_beacon_page_load_seconds_bucket{le="8"} 0
+pagespeed_module_beacon_page_load_seconds_bucket{le="10"} 0
+pagespeed_module_beacon_page_load_seconds_bucket{le="20"} 0
+pagespeed_module_beacon_page_load_seconds_bucket{le="60"} 0
+pagespeed_module_beacon_page_load_seconds_bucket{le="+Inf"} 0
+pagespeed_module_beacon_page_load_seconds_sum 0
+pagespeed_module_beacon_page_load_seconds_count 0
+# HELP pagespeed_module_beacon_lcp_seconds Largest Contentful Paint reported by browsers (add_instrumentation).
+# TYPE pagespeed_module_beacon_lcp_seconds histogram
+pagespeed_module_beacon_lcp_seconds_bucket{le="0.1"} 0
+pagespeed_module_beacon_lcp_seconds_bucket{le="0.2"} 0
+pagespeed_module_beacon_lcp_seconds_bucket{le="0.5"} 0
+pagespeed_module_beacon_lcp_seconds_bucket{le="0.8"} 0
+pagespeed_module_beacon_lcp_seconds_bucket{le="1.2"} 0
+pagespeed_module_beacon_lcp_seconds_bucket{le="1.8"} 0
+pagespeed_module_beacon_lcp_seconds_bucket{le="2.5"} 0
+pagespeed_module_beacon_lcp_seconds_bucket{le="3"} 0
+pagespeed_module_beacon_lcp_seconds_bucket{le="4"} 0
+pagespeed_module_beacon_lcp_seconds_bucket{le="6"} 0
+pagespeed_module_beacon_lcp_seconds_bucket{le="8"} 0
+pagespeed_module_beacon_lcp_seconds_bucket{le="10"} 0
+pagespeed_module_beacon_lcp_seconds_bucket{le="20"} 0
+pagespeed_module_beacon_lcp_seconds_bucket{le="60"} 0
+pagespeed_module_beacon_lcp_seconds_bucket{le="+Inf"} 0
+pagespeed_module_beacon_lcp_seconds_sum 0
+pagespeed_module_beacon_lcp_seconds_count 0
+# HELP pagespeed_module_beacon_ttfb_seconds Time to first byte reported by browsers (add_instrumentation).
+# TYPE pagespeed_module_beacon_ttfb_seconds histogram
+pagespeed_module_beacon_ttfb_seconds_bucket{le="0.1"} 0
+pagespeed_module_beacon_ttfb_seconds_bucket{le="0.2"} 0
+pagespeed_module_beacon_ttfb_seconds_bucket{le="0.5"} 0
+pagespeed_module_beacon_ttfb_seconds_bucket{le="0.8"} 0
+pagespeed_module_beacon_ttfb_seconds_bucket{le="1.2"} 0
+pagespeed_module_beacon_ttfb_seconds_bucket{le="1.8"} 0
+pagespeed_module_beacon_ttfb_seconds_bucket{le="2.5"} 0
+pagespeed_module_beacon_ttfb_seconds_bucket{le="3"} 0
+pagespeed_module_beacon_ttfb_seconds_bucket{le="4"} 0
+pagespeed_module_beacon_ttfb_seconds_bucket{le="6"} 0
+pagespeed_module_beacon_ttfb_seconds_bucket{le="8"} 0
+pagespeed_module_beacon_ttfb_seconds_bucket{le="10"} 0
+pagespeed_module_beacon_ttfb_seconds_bucket{le="20"} 0
+pagespeed_module_beacon_ttfb_seconds_bucket{le="60"} 0
+pagespeed_module_beacon_ttfb_seconds_bucket{le="+Inf"} 0
+pagespeed_module_beacon_ttfb_seconds_sum 0
+pagespeed_module_beacon_ttfb_seconds_count 0
+# HELP pagespeed_module_beacon_inp_seconds Interaction to Next Paint reported by browsers (add_instrumentation).
+# TYPE pagespeed_module_beacon_inp_seconds histogram
+pagespeed_module_beacon_inp_seconds_bucket{le="0.016"} 0
+pagespeed_module_beacon_inp_seconds_bucket{le="0.05"} 0
+pagespeed_module_beacon_inp_seconds_bucket{le="0.1"} 0
+pagespeed_module_beacon_inp_seconds_bucket{le="0.2"} 0
+pagespeed_module_beacon_inp_seconds_bucket{le="0.3"} 0
+pagespeed_module_beacon_inp_seconds_bucket{le="0.4"} 0
+pagespeed_module_beacon_inp_seconds_bucket{le="0.5"} 0
+pagespeed_module_beacon_inp_seconds_bucket{le="0.75"} 0
+pagespeed_module_beacon_inp_seconds_bucket{le="1"} 0
+pagespeed_module_beacon_inp_seconds_bucket{le="2"} 0
+pagespeed_module_beacon_inp_seconds_bucket{le="5"} 0
+pagespeed_module_beacon_inp_seconds_bucket{le="+Inf"} 0
+pagespeed_module_beacon_inp_seconds_sum 0
+pagespeed_module_beacon_inp_seconds_count 0
+# HELP pagespeed_module_beacon_cls Cumulative Layout Shift reported by browsers (add_instrumentation).
+# TYPE pagespeed_module_beacon_cls histogram
+pagespeed_module_beacon_cls_bucket{le="0.01"} 0
+pagespeed_module_beacon_cls_bucket{le="0.025"} 0
+pagespeed_module_beacon_cls_bucket{le="0.05"} 0
+pagespeed_module_beacon_cls_bucket{le="0.1"} 0
+pagespeed_module_beacon_cls_bucket{le="0.15"} 0
+pagespeed_module_beacon_cls_bucket{le="0.2"} 0
+pagespeed_module_beacon_cls_bucket{le="0.25"} 0
+pagespeed_module_beacon_cls_bucket{le="0.5"} 0
+pagespeed_module_beacon_cls_bucket{le="1"} 0
+pagespeed_module_beacon_cls_bucket{le="+Inf"} 0
+pagespeed_module_beacon_cls_sum 0
+pagespeed_module_beacon_cls_count 0

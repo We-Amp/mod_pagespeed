@@ -144,7 +144,7 @@ describe("diagnosticsText", () => {
         "  cache_open: pass",
         "  shared_config_version: FAIL",
         "",
-        "Key counters (since the web server started):",
+        "Key counters (since the web server started or reloaded):",
         ...KEY_COUNTERS.map((n) => `  ${n}: ${n === "page_load_count" ? "12" : n === "cache_hits" ? "3" : "not reported"}`),
         "",
         "Caches:",
@@ -544,7 +544,7 @@ describe("scrubSecrets and stripQueryStrings", () => {
       "sig=[redacted] X-Amz-Signature=[redacted] session=[redacted] PHPSESSID=[redacted] JSESSIONID=[redacted] " +
         "session_id=[redacted] sid: [redacted]",
     );
-    const plain = "Key counters (since the web server started):\n  keyword: css\n  page=2 monkeys: 3 cache_hits: 4";
+    const plain = "Key counters (since the web server started or reloaded):\n  keyword: css\n  page=2 monkeys: 3 cache_hits: 4";
     expect(scrubSecrets(plain)).toBe(plain);
   });
   it("keep a cache key, and still replace a key", () => {
@@ -557,6 +557,12 @@ describe("scrubSecrets and stripQueryStrings", () => {
     expect(scrubSecrets("fetch /a.css?cache_key=token=t2&x=1 failed")).toBe("fetch /a.css?cache_key=token=[redacted]&x=1 failed");
     expect(stripQueryStrings(scrubSecrets("fetch /a.css?cache_key=token=t2 failed"))).toBe("fetch /a.css?[query removed] failed");
     expect(scrubSecrets("key: k1 api_key=k2 signing key: k3")).toBe("key: [redacted] api_key=[redacted] signing key: [redacted]");
+  });
+  it("keep the cache's count of updated keys, and nothing else after that word", () => {
+    const plain = "  updating an existing key: 12\n  inserts: 3";
+    expect(scrubSecrets(plain)).toBe(plain);
+    expect(scrubSecrets("updating an existing key: k3y")).toBe("updating an existing key: [redacted]");
+    expect(scrubSecrets("signing key: 12")).toBe("signing key: [redacted]");
   });
   it("leave ordinary text alone", () => {
     const plain = "Purging: on; 3 URLs in the purge set\n/var/cache/mod_pagespeed/ is fine? yes.";
@@ -582,7 +588,7 @@ describe("KEY_COUNTERS", () => {
     const names = new Set<string>(
       JSON.parse(readFileSync(new URL("../../../test-fixtures/stat-names.apache-2.8.1.fixture.json", import.meta.url), "utf8")),
     );
-    expect(KEY_COUNTERS.length).toBe(12);
+    expect(KEY_COUNTERS.length).toBe(13);
     for (const n of KEY_COUNTERS) expect(names.has(n), n).toBe(true);
   });
 });

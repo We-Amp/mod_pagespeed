@@ -2708,6 +2708,110 @@ FontFace* Parser::ParseFontFace() {
   return font_face.release();
 }
 
+bool Parser::SkipTrailingSemicolons() {
+  DCHECK_EQ(';', *in_);
+  const char* start = in_;
+  while (in_ < end_ && *in_ == ';') {
+    in_++;
+    SkipSpace();
+  }
+  if (Done() || *in_ == '}') {
+    return true;
+  }
+  in_ = start;
+  return false;
+}
+
+bool Parser::SkipThroughNextBlock() {
+  Tracer trace(__func__, this);
+
+  // Stack of closing delims to look for.
+  string delim_stack;
+  SkipSpace();
+  while (in_ < end_) {
+    switch (*in_) {
+      case '(':
+        ++in_;
+        delim_stack.push_back(')');
+        break;
+      case '[':
+        ++in_;
+        delim_stack.push_back(']');
+        break;
+      case '{':
+        ++in_;
+        delim_stack.push_back('}');
+        break;
+      case '}':
+        if (delim_stack.empty() || delim_stack.back() != '}') {
+          return false;
+        }
+        ++in_;
+        delim_stack.pop_back();
+        if (delim_stack.empty()) {
+          return true;
+        }
+        break;
+      case ')':
+      case ']':
+        // One that closes nothing is an ordinary token.
+        if (!delim_stack.empty() && delim_stack.back() == *in_) {
+          delim_stack.pop_back();
+        }
+        ++in_;
+        break;
+      default:
+        SkipNextToken();
+        break;
+    }
+    SkipSpace();
+  }
+  return false;
+}
+
+// CSS Syntax discards a ';' between the rules of a block, so the next rule
+// applies. Some browsers do that; others read the ';' as the start of the next
+// rule's selector and drop that rule. (At the top level of a stylesheet a ';'
+// always starts a rule, see ParseRawStylesheet().) Keeping the bytes leaves
+// the decision to the browser.
+//
+// The ';' and the statement must stay together: a ';' left behind on its own
+// would take the next rule with it. Both readings are back in step after the
+// first {} block, so that is where the saved region ends.
+void Parser::ParseAfterStraySemicolon(const MediaQueries* media_queries,
+                                      Stylesheet* stylesheet) {
+  Tracer trace(__func__, this);
+
+  DCHECK_EQ(';', *in_);
+  const char* start = in_;
+  const uint64_t start_errors_seen_mask = errors_seen_mask_;
+  ReportParsingError(kSelectorError, "Stray ';' before a statement in a block");
+  if (!SkipThroughNextBlock()) {
+    // No block before the end of the enclosing one. Bytes that do not end in a
+    // block could run into a rule that is written after them.
+    in_ = end_;
+    return;
+  }
+  if (!preservation_mode_) {
+    return;
+  }
+  if (media_queries != nullptr && media_queries->empty()) {
+    // "@media {...}" is written without its @media wrapper. At the top level
+    // the ';' has another meaning than inside a block.
+    in_ = end_;
+    return;
+  }
+  Ruleset* ruleset =
+      new Ruleset(new UnparsedRegion(CssStringPiece(start, in_ - start)));
+  if (media_queries != nullptr) {
+    ruleset->set_media_queries(media_queries->DeepCopy());
+  }
+  stylesheet->mutable_rulesets().push_back(ruleset);
+  // The bytes are saved, so the errors are demoted to unparseable sections.
+  unparseable_sections_seen_mask_ |= errors_seen_mask_;
+  errors_seen_mask_ = start_errors_seen_mask;
+}
+
 bool Parser::ParseGroupRule(const char* at_start,
                             uint64_t start_errors_seen_mask,
                             const MediaQueries* media_queries,
@@ -2776,13 +2880,13 @@ bool Parser::ParseGroupRule(const char* at_start,
   SkipSpace();
   while (in_ < end_ && *in_ != '}') {
     if (*in_ == ';') {
-      // Browser-style recovery for a stray ';' at statement position (a
-      // common hand-authoring artifact, e.g. "{ .x{y:z}; }"): skip it
-      // silently. Left to ParseSelectors' recovery it would eat the group's
-      // closing '}' hunting for a '{' and fail the whole sheet — an input
-      // that was combinable while the group was still an opaque at-rule.
-      in_++;
-      SkipSpace();
+      // A stray ';' at statement position is a common hand-authoring artifact,
+      // e.g. "{ .x{y:z}; }". Left to ParseSelectors' recovery it would eat the
+      // group's closing '}' hunting for a '{' and fail the whole sheet.
+      if (!SkipTrailingSemicolons()) {
+        ParseAfterStraySemicolon(nullptr, body.get());
+        SkipSpace();
+      }
       continue;
     }
     const char* oldin = in_;
@@ -2946,14 +3050,8 @@ void Parser::ParseStatement(const MediaQueries* media_queries,
           SkipSpace();
           const int64_t copy_bytes = media_queries->ApproximateBytes();
           while (in_ < end_ && *in_ != '}') {
-            if (*in_ == ';') {
-              // Browser-style recovery for a stray ';' at statement position,
-              // identical to the group-rule body loop in ParseGroupRule()
-              // above: skip it silently. Left to ParseSelectors' recovery it
-              // would eat the @media block's closing '}' hunting for a '{'
-              // and fail the whole sheet.
-              in_++;
-              SkipSpace();
+            // As in the group-rule body loop in ParseGroupRule() above.
+            if (*in_ == ';' && SkipTrailingSemicolons()) {
               continue;
             }
             // The statement gets its own copy of media_queries. Stop here if
@@ -2966,6 +3064,11 @@ void Parser::ParseStatement(const MediaQueries* media_queries,
                                  "Too many copies of @media queries.");
               in_ = end_;
               break;
+            }
+            if (*in_ == ';') {
+              ParseAfterStraySemicolon(media_queries.get(), stylesheet);
+              SkipSpace();
+              continue;
             }
             const char* oldin = in_;
             // Parse either a ruleset or at-rule.

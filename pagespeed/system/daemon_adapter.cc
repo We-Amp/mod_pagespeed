@@ -412,6 +412,14 @@ const char kGroupMembershipHint[] =
     "or `apache`/`nginx` on an RPM host) and restart the web server.";
 #endif
 
+// `denied` is what DaemonAdapter::SharedConfigDenied says.
+GoogleString SharedConfigDeniedMessage(const GoogleString& volume_path,
+                                       const GoogleString& denied) {
+  return StrCat(
+      "in-place optimization is OFF: the optimizer worker's cache volume at ",
+      volume_path, " is not used: ", denied, ".");
+}
+
 // Whether a file is there but this process may not read it.  Waiting for the
 // daemon does not change that; an operator does.
 bool FileAccessIsDenied(const GoogleString& path) {
@@ -1180,31 +1188,99 @@ bool DaemonAdapter::ReadVolumeGeneration(StringPiece volume_path,
   return true;
 }
 
+namespace {
+
+int64_t WallClockNowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
+
+// When "<volume_path>.gen" was last written, in milliseconds since the
+// epoch: 0 when there is no such file (the daemon never replaced its
+// volume), and the present moment when the time cannot be read.
+int64_t VolumeGenerationWrittenAtMs(StringPiece volume_path) {
+  const GoogleString path = StrCat(volume_path, ".gen");
+#ifdef _WIN32
+  std::wstring wide;
+  if (!Utf8ToWide(path, &wide)) {
+    return WallClockNowMs();
+  }
+  WIN32_FILE_ATTRIBUTE_DATA data;
+  if (!GetFileAttributesExW(wide.c_str(), GetFileExInfoStandard, &data)) {
+    const DWORD error = GetLastError();
+    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND
+               ? 0
+               : WallClockNowMs();
+  }
+  ULARGE_INTEGER ticks;
+  ticks.LowPart = data.ftLastWriteTime.dwLowDateTime;
+  ticks.HighPart = data.ftLastWriteTime.dwHighDateTime;
+  // 100 ns ticks since 1601-01-01; 11644473600 s lie between that and 1970.
+  const int64_t ms =
+      static_cast<int64_t>(ticks.QuadPart / 10000) - INT64_C(11644473600000);
+  return ms > 0 ? ms : WallClockNowMs();
+#else
+  struct stat st;
+  if (stat(path.c_str(), &st) != 0) {
+    return errno == ENOENT ? 0 : WallClockNowMs();
+  }
+  // Whole seconds, as the fences compare: an entry of the same second as
+  // the replacement counts as older.
+  const int64_t ms = static_cast<int64_t>(st.st_mtime) * 1000;
+  return ms > 0 ? ms : WallClockNowMs();
+#endif
+}
+
+}  // namespace
+
 bool DaemonAdapter::VolumeWasReplaced() const {
   if (record_cache_replaced_.load(std::memory_order_acquire)) {
     return true;
   }
   const int64_t now_ms = monotonic_clock_();
-  int64_t next_ms = generation_next_check_ms_.load(std::memory_order_relaxed);
+  int64_t next_ms = generation_next_check_ms_.load();
   if (now_ms < next_ms) {
-    return false;
+    // The last look is recent.  Its answer is known only once it has
+    // finished: while a look is in flight this caller reads the file itself,
+    // and never answers from a read that has not reported back.  A look
+    // sets the flag before it stops counting, so a count of zero here means
+    // every look that moved the due time has reported, and the flag is its
+    // answer.
+    if (generation_looks_in_flight_.load() == 0) {
+      return record_cache_replaced_.load(std::memory_order_acquire);
+    }
+    return LookAtVolumeGeneration(now_ms);
   }
-  // One thread per interval reads the file; the others answer "no" from the
-  // last read and are right until that thread reports back.
-  if (!generation_next_check_ms_.compare_exchange_strong(
-          next_ms, now_ms + kVolumeGenerationCheckIntervalMs,
-          std::memory_order_relaxed)) {
-    return false;
-  }
+  // A look is due.  Counted BEFORE the due time moves, so no caller can
+  // find the new due time without also finding this look in flight.  One
+  // caller moves the due time; one that loses that race still looks for
+  // itself, for the same reason as above.  So the file is read once per
+  // interval, plus once by each caller that arrives while a read is in
+  // flight -- at most one read per thread in the process, and none on a
+  // server whose requests run on one thread.
+  struct LookInFlight {
+    explicit LookInFlight(std::atomic<int>* count) : count_(count) {
+      count_->fetch_add(1);
+    }
+    ~LookInFlight() { count_->fetch_sub(1); }
+    std::atomic<int>* count_;
+  } in_flight(&generation_looks_in_flight_);
+  generation_next_check_ms_.compare_exchange_strong(
+      next_ms, now_ms + kVolumeGenerationCheckIntervalMs);
+  return LookAtVolumeGeneration(now_ms);
+}
+
+bool DaemonAdapter::LookAtVolumeGeneration(int64_t now_ms) const {
   uint64_t generation = 0;
   if (!ReadVolumeGeneration(volume_path_, &generation)) {
     // UNKNOWN, with nothing detected so far.  Not a replacement: the handle
     // in use stays in use, and the next interval asks again.
-    return false;
+    return record_cache_replaced_.load(std::memory_order_acquire);
   }
   if (generation == record_cache_generation_.load(std::memory_order_acquire)) {
     volume_state_.NoteAttached(now_ms);
-    return false;
+    return record_cache_replaced_.load(std::memory_order_acquire);
   }
   record_cache_replaced_.store(true, std::memory_order_release);
   return true;
@@ -1420,7 +1496,12 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
           volume_path_, ": ", reason, ". This process tries again every ",
           Integer64ToString(kRecordCacheMaxBackoffMs / 1000), " seconds.");
       if (ShouldAnnounce(message)) {
-        handler_->Message(kWarning, "%s", message.c_str());
+        // Only an operator can give a permission, and a server that logs
+        // errors only (nginx by default) must show it.
+        handler_->Message(problem == OptimizerVolumeProblem::kNoPermission
+                              ? kError
+                              : kWarning,
+                          "%s", message.c_str());
       }
     }
     return nullptr;
@@ -1474,6 +1555,10 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
     if (volume_size == 0) {
       if (VolumeDirIsDenied(volume_path_)) {
         return access_denied("the size the worker publishes cannot be read");
+      }
+      const GoogleString denied = SharedConfigDenied(volume_path_);
+      if (!denied.empty()) {
+        return wait_for_worker(OptimizerVolumeProblem::kNoPermission, denied);
       }
       return wait_for_worker(
           OptimizerVolumeProblem::kNotPublished,
@@ -1632,8 +1717,13 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
   }
   record_cache_generation_.store(generation_before_open,
                                  std::memory_order_release);
-  generation_next_check_ms_.store(now_ms + kVolumeGenerationCheckIntervalMs,
-                                  std::memory_order_relaxed);
+  // Before the handle is handed out: whoever stores through it finds the
+  // time of the replacement that made this volume.
+  const int64_t replaced_at_ms = VolumeGenerationWrittenAtMs(volume_path_);
+  if (replaced_at_ms > volume_replaced_at_ms_.load(std::memory_order_acquire)) {
+    volume_replaced_at_ms_.store(replaced_at_ms, std::memory_order_release);
+  }
+  generation_next_check_ms_.store(now_ms + kVolumeGenerationCheckIntervalMs);
   record_cache_replaced_.store(false, std::memory_order_release);
   replaced_recheck_ms_ = 0;
   record_cache_ = cache;
@@ -1788,6 +1878,30 @@ std::vector<GoogleString> DaemonAdapter::VolumeFiles(StringPiece volume_path) {
   std::sort(out.begin(), out.end());
   out.erase(std::unique(out.begin(), out.end()), out.end());
   return out;
+}
+
+GoogleString DaemonAdapter::SharedConfigDenied(StringPiece volume_path) {
+  // Where the library reads it: beside the volume.
+#ifdef _WIN32
+  const size_t slash = volume_path.find_last_of("/\\");
+#else
+  const size_t slash = volume_path.find_last_of('/');
+#endif
+  if (slash == StringPiece::npos ||
+      !FileAccessIsDenied(
+          StrCat(volume_path.substr(0, slash + 1), "pagespeed-shared.conf"))) {
+    return GoogleString();
+  }
+#ifdef _WIN32
+  return "permission denied reading the optimizer's pagespeed-shared.conf. "
+         "Grant the web server's worker identity access to the optimizer "
+         "worker's cache directory";
+#else
+  return "permission denied reading the optimizer's pagespeed-shared.conf. "
+         "Only the user and group the optimizer runs as may read it: run the "
+         "optimizer as the user `pagespeed`, not as root, and add the "
+         "web-server user to the `pagespeed` group and restart the web server";
+#endif
 }
 
 DaemonAdapter::DirAccess DaemonAdapter::VolumeDirAccess(
@@ -2253,6 +2367,12 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
     // may simply not be running yet.  This is one of the exits the serving
     // recheck retries.
     unavailable_is_retryable_ = true;
+    const GoogleString denied = SharedConfigDenied(volume_path_);
+    if (!denied.empty()) {
+      unavailable_problem_.store(OptimizerVolumeProblem::kNoPermission);
+      StrAppend(error, SharedConfigDeniedMessage(volume_path_, denied));
+      return DaemonStartupStatus::kOk;
+    }
     unavailable_problem_.store(OptimizerVolumeProblem::kNotPublished);
     StrAppend(error,
               "in-place optimization is OFF: the optimizer worker has not "
@@ -2496,8 +2616,20 @@ DaemonHealth DaemonAdapter::RecheckedHealth() const {
   }
   const uint64_t published = abi_->SharedConfigVolumeSize(volume_path_.c_str());
   if (published == 0) {
-    // The one thing worth a line: the daemon was upgraded while this process
-    // ran, and waiting any longer does not help.
+    // Two things are worth a line, because waiting does not help: the daemon
+    // was upgraded while this process ran, or it started after this process
+    // and this process may not read what it publishes.
+    const GoogleString denied = SharedConfigDenied(volume_path_);
+    if (!denied.empty()) {
+      unavailable_problem_.store(OptimizerVolumeProblem::kNoPermission,
+                                 std::memory_order_relaxed);
+      const GoogleString message =
+          SharedConfigDeniedMessage(volume_path_, denied);
+      if (handler_ != nullptr && ShouldAnnounce(message)) {
+        handler_->Message(kError, "%s", message.c_str());
+      }
+      return verdict;
+    }
     GoogleString replacement;
     const bool moved = generation == kCacheDirGeneration &&
                        InOlderCacheDirectory(volume_path_, &replacement);

@@ -36,9 +36,17 @@
  * gzip_types text/xml;
  * gzip_http_version 1.0;
  *
- * If there is an explicit gzip configuration in the nginx.conf
- * pagespeed will rollback the set configuration and let the
- * user decide what the configuration will be.
+ * An explicit gzip_types, gzip_vary, gzip_proxied or gzip_http_version
+ * anywhere in the nginx.conf rolls all of this back: the user decides what
+ * the configuration will be.
+ *
+ * An explicit gzip directive alone says where compression is on or off, not
+ * what it covers.  It rolls back everything but the type list, which stays
+ * in the blocks with "pagespeed on".  gzip_vary, gzip_proxied and
+ * gzip_http_version then keep nginx's defaults, so HTML behaves as without
+ * the module; for the listed types the module decides per response
+ * (ps_module_gzip_types_header_filter), and lets only stylesheets, scripts
+ * and SVG images through: NgxGZipTypeAddedToGZipOn.
  *
  * It manipulates the configuration by manipulating ngx_flag_t
  * and ngx_uint_t settings directly and using the nginx setter for
@@ -72,8 +80,15 @@ class ngx_command_ctx {
   ngx_command_ctx() : command_(nullptr), module_(nullptr) {}
   void* GetConfPtr(ngx_conf_t* cf);
   char* GetModuleConfPtr(ngx_conf_t* cf);
+  // Replaces the command's setter, and puts the original back.
+  void Redirect(ngx_command_t* command, ngx_module_t* module,
+                char* (*set)(ngx_conf_t*, ngx_command_t*, void*));
+  void Restore();
   ngx_command_t* command_;
   ngx_module_t* module_;
+
+ private:
+  char* (*original_set_)(ngx_conf_t*, ngx_command_t*, void*) = nullptr;
 };
 
 enum gzs_enable_result {
@@ -91,11 +106,24 @@ class NgxGZipSetter {
   ngx_command_ctx gzip_proxied_command_;
   ngx_command_ctx gzip_vary_command_;
   ngx_command_ctx gzip_http_version_command_;
+  // The configuration the record belongs to, null once it is gone.
+  const ngx_cycle_t* cycle_ = nullptr;
+  // Configurations with this module that still exist.  A reload reads the
+  // new one while the old one is in use.
+  int live_cycles_ = 0;
 
  public:
   NgxGZipSetter();
   ~NgxGZipSetter();
   void Init(ngx_conf_t* cf);
+  // Runs when a configuration that called Init is destroyed.  After the last
+  // one the server runs without this module: nginx gets its own directive
+  // setters back.
+  void EndCycle(const ngx_cycle_t* cycle);
+  // Whether the configuration being read is the one the record belongs to.
+  // A configuration without this module never calls Init, and must not
+  // touch what was recorded for the one before it.
+  bool IsReading(const ngx_conf_t* cf) const { return cf->cycle == cycle_; }
 
   void SetNgxConfFlag(ngx_conf_t* cf, ngx_command_ctx* command_ctx,
                       ngx_flag_t value);
@@ -106,9 +134,16 @@ class NgxGZipSetter {
   void EnableGZipForLocation(ngx_conf_t* cf);
   gzs_enable_result SetGZipForLocation(ngx_conf_t* cf, bool value);
   void AddGZipHTTPTypes(ngx_conf_t* cf);
+  // For an explicit gzip directive: keeps the type lists, rolls back the
+  // rest.
+  void KeepTypesOnly(ngx_conf_t* cf);
   void RollBackAndDisable(ngx_conf_t* cf);
 
+  // Whether nginx's gzip directive is on in the block that serves r.
+  bool GZipIsOn(ngx_http_request_t* r) const;
+
   bool enabled() { return rollback_log_.enabled(); }
+  NgxGZipSetupMode mode() const { return rollback_log_.mode(); }
 
  private:
   NgxGZipSetter(const NgxGZipSetter&) = delete;

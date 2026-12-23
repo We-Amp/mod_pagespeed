@@ -3668,7 +3668,8 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File "$($env:GITHUB_WORKSPACE)\tools\ci\Remove-StaleToolRunfiles_test.ps1"
           if ($LASTEXITCODE -ne 0) { Write-Host "::error::Remove-StaleToolRunfiles self-test failed (exit $LASTEXITCODE)"; exit 1 }
           $outputBase = "$(& $bazel $root info output_base 2>$null)".Trim()
-          if ($outputBase) { & (Join-Path $env:GITHUB_WORKSPACE 'tools\ci\Remove-StaleToolRunfiles.ps1') -OutputBase $outputBase }
+          if (-not $outputBase) { Write-Host "::error::bazel info output_base returned nothing; stale runfiles trees cannot be removed"; exit 1 }
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools\ci\Remove-StaleToolRunfiles.ps1') -OutputBase $outputBase
           & $bazel $root build @common -- //pagespeed/iis:pagespeed_iis.dll
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Stage the bundle: the module plus its debug symbols and provenance.
@@ -3988,11 +3989,10 @@ jobs:
           # runs on every branch (a branch that predates the test-tree removal
           # must not run stale binaries either).
           $outputBase = "$(& $bazel $root info output_base 2>$null)".Trim()
-          if ($outputBase) {
-            $rsr = & $dbt -Path 'tools/ci/Remove-StaleToolRunfiles.ps1' -PreferDefault | Select-Object -Last 1
-            if (-not $rsr -or -not (Test-Path -LiteralPath $rsr)) { Write-Host "::error::could not locate Remove-StaleToolRunfiles.ps1"; exit 1 }
-            & $rsr -OutputBase $outputBase
-          }
+          if (-not $outputBase) { Write-Host "::error::bazel info output_base returned nothing; stale runfiles trees cannot be removed"; exit 1 }
+          $rsr = & $dbt -Path 'tools/ci/Remove-StaleToolRunfiles.ps1' -PreferDefault | Select-Object -Last 1
+          if (-not $rsr -or -not (Test-Path -LiteralPath $rsr)) { Write-Host "::error::could not locate Remove-StaleToolRunfiles.ps1"; exit 1 }
+          & $rsr -OutputBase $outputBase
           # A new test-action key, so no test result cached before the
           # test-tree removal (some came from a stale binary) is reused. Bump
           # it whenever cached Windows test results must not be trusted.
@@ -4002,6 +4002,7 @@ jobs:
             //test/pagespeed/system:daemon_adapter_test `
             //test/pagespeed/system:daemon_abi_test `
             //test/pagespeed/system:injected_verdict_daemon_abi_test `
+            //test/pagespeed/system:admin_site_test `
             //test/pagespeed/kernel/image:avif_test `
             //test/pagespeed/kernel/packs/... `
             //test/pagespeed/kernel/net/... `

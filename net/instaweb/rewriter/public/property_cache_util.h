@@ -26,6 +26,7 @@
 
 #include <memory>
 
+#include "net/instaweb/rewriter/public/beacon_cohorts.h"
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
 #include "net/instaweb/rewriter/public/server_context.h"
 #include "net/instaweb/util/public/property_cache.h"
@@ -93,6 +94,13 @@ T* DecodeFromPropertyCache(RewriteDriver* driver,
       driver->server_context()->page_property_cache(), driver->property_page(),
       cohort, property_name, cache_ttl_ms, status);
 }
+
+// Whether the data for one kind of beacon is too old to use: neither the
+// requests nor the reports (in property reports_name) were written within
+// ttl_ms. False if there is none.
+bool BeaconDataExpired(const PropertyCache* cache, const BeaconCohorts& cohorts,
+                       StringPiece reports_name, int64 ttl_ms,
+                       AbstractPropertyPage* page);
 
 enum PropertyCacheUpdateResult {
   kPropertyCacheUpdateNotFound,  // can't find existing value to update

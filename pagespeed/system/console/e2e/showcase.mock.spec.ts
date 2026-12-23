@@ -6,7 +6,7 @@
 
 import { expect, test } from "@playwright/test";
 import * as F from "./support/fixtures";
-import { mockAdmin, openConsole } from "./support/mock-admin";
+import { mockAdmin, openConsole, type Responder } from "./support/mock-admin";
 
 test.use({ locale: "en-US", timezoneId: "UTC" });
 
@@ -365,8 +365,85 @@ test("on the visitor view a figure 100x the one read with the split names no hos
   await expect(page.getByTestId("showcase-figure-module-note")).toHaveCount(0);
 });
 
+test("a server whose HTML cache answers pages leads with that share and how quickly", async ({ page }) => {
+  const HTML = {
+    daemon_html_agent_class_c1: 60_000, daemon_html_agent_class_c4: 45_434,
+    daemon_html_lookup_served_agent: 20_000, daemon_html_lookup_served_browser: 21_166, daemon_html_lookup_miss_browser: 9_000,
+  };
+  const asked: string[] = [];
+  page.on("request", (r) => {
+    const u = new URL(r.url());
+    if (u.pathname.endsWith("/histograms")) asked.push(u.searchParams.get("names") ?? "");
+  });
+  const speed = (name: string, fast: number, slow: number) => ({
+    name, count: fast + slow, buckets: [{ start: 0, limit: 100_000, count: fast }, { start: 100_000, limit: 200_000, count: slow }],
+  });
+  const serve = (histograms: Responder) =>
+    mockAdmin(page, "pagespeed_global_admin", { ...publicReplies(), stats_json: F.statsDelivered(26 * 3_600_000, HTML), histograms });
+  await serve(F.ok({ histograms: [speed("daemon_html_latency_served_agent_us", 970, 30), speed("daemon_html_latency_served_browser_us", 990, 10)] }));
+  await openConsole(page, "pagespeed_global_admin");
+  const tile = page.getByTestId("showcase-figure-html");
+  await expect(tile).toContainText("HTML pages served from the cache (experimental)");
+  await expect(tile.locator(".stat-tile-value")).toHaveText("39%");
+  await expect(tile).toContainText("41,166 of 105,434 pages answered, since the web server started");
+  await expect(page.getByTestId("showcase-figure-html-note")).toHaveText("98% of pages served from the cache were ready in under 100 ms.");
+  // One small read: the two histograms of pages served.
+  expect(asked).toEqual(["daemon_html_latency_served_agent_us,daemon_html_latency_served_browser_us"]);
+  // Without the histograms the share stands alone.
+  await serve({ status: 404, body: { error: "no" } });
+  await page.reload();
+  await expect(tile.locator(".stat-tile-value")).toHaveText("39%");
+  await expect(page.getByTestId("showcase-figure-html-note")).toHaveCount(0);
+});
+
+test("few bytes after many pages: little left to save, on the visitor view and on Overview", async ({ page }) => {
+  const pages = { ...FEW_BYTES, total_rewrite_count: 1_159 };
+  await mockAdmin(page, "pagespeed_global_admin", { ...publicReplies(), stats_json: F.statsDelivered(10 * 3_600_000, pages), graphs: F.GRAPHS_LOGGING_OFF });
+  await openConsole(page, "pagespeed_global_admin");
+  const module = page.getByTestId("showcase-figure-module");
+  await expect(module.locator(".stat-tile-value")).toHaveText("Little left to save");
+  await expect(module).toContainText("The files the module sent were already almost as small as it can make them. 5 B saved of 40.0 KB so far,");
+  await page.getByTestId("showcase-operator").click();
+  await expect(page.getByTestId("health-summary")).toContainText(
+    "Working. The web server started 10 h ago. Little left to save: the files the module sent were already almost as small as it can make them.",
+  );
+  await expect(page.locator("main")).not.toContainText("ot enough traffic");
+  // An image host that is not authorized is something to act on: both pages name it instead.
+  const held = { ...pages, resource_url_domain_rejections: 12 };
+  await mockAdmin(page, "pagespeed_global_admin", { ...publicReplies(), stats_json: F.statsDelivered(10 * 3_600_000, held), graphs: F.GRAPHS_LOGGING_OFF });
+  await openConsole(page, "pagespeed_global_admin", "#/showcase");
+  await page.reload();
+  await expect(module.locator(".stat-tile-value")).toHaveText("Little saved so far");
+  await expect(module).toContainText("Holding savings back: Domain not authorized (12).");
+  await page.getByTestId("showcase-operator").click();
+  await expect(page.getByTestId("health-summary")).toContainText("Little saved so far. Optional tuning may save more: Domain not authorized (12).");
+  await expect(page.locator("main")).not.toContainText("ittle left to save");
+});
+
+test("answers from the optimizer's cache without a size are not called nothing sent, on any page", async ({ page }) => {
+  const unsized = { ...F.DELIVERED_ZERO, css_served_original_bytes: 40_960_000, css_served_optimized_bytes: 10_240_000, ipro_daemon_served: 3_122 };
+  await mockAdmin(page, "pagespeed_global_admin", { ...publicReplies(), stats_json: F.statsDelivered(10 * 3_600_000, unsized), graphs: F.GRAPHS_LOGGING_OFF });
+  await openConsole(page, "pagespeed_global_admin");
+  const UNKNOWN = "Sizes not known: 3,122 answers were sent from the optimizer's cache, none with a size to compare.";
+  await expect(page.getByTestId("showcase-figure-optimizer")).toContainText(UNKNOWN);
+  await page.getByTestId("showcase-operator").click();
+  await expect(page.getByTestId("cache-bytes-saved")).toContainText(UNKNOWN);
+  await page.goto(page.url().replace(/#.*$/, "#/savings"));
+  const empty = page.getByTestId("ledger-empty-optimizer-cache");
+  await expect(empty).toHaveText(UNKNOWN);
+  // On a phone it starts where the row's name does.
+  await page.setViewportSize({ width: 390, height: 844 });
+  const lefts = await empty.evaluate((el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    return [range.getBoundingClientRect().left, el.closest("tr")!.querySelector(".ledger-name")!.getBoundingClientRect().left];
+  });
+  expect(Math.abs(lefts[0] - lefts[1])).toBeLessThanOrEqual(2);
+  await expect(page.locator("main")).not.toContainText("Nothing sent from the optimizer's cache yet");
+});
+
 // 5 B of 40.0 KB since the start: a figure near zero.
-const FEW_BYTES = { ...F.DELIVERED_ZERO, css_served_original_bytes: 40_960, css_served_optimized_bytes: 40_955 };
+const FEW_BYTES = { ...F.DELIVERED_ZERO, total_rewrite_count: 40, css_served_original_bytes: 40_960, css_served_optimized_bytes: 40_955 };
 
 test("while the statistics log has not answered, a near-zero figure is not the headline: the tile and the sentence say they are reading it", async ({ page }) => {
   await mockAdmin(

@@ -39,6 +39,7 @@
 #include "net/instaweb/rewriter/public/process_context.h"
 #include "net/instaweb/rewriter/public/rewrite_options.h"
 #include "net/instaweb/rewriter/public/rewrite_query.h"
+#include "pagespeed/apache/apache_child_exit.h"
 #include "pagespeed/apache/apache_conditional_stash.h"
 #include "pagespeed/apache/apache_config.h"
 #include "pagespeed/apache/apache_daemon_html.h"
@@ -64,6 +65,7 @@
 // clang-format on
 #include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/message_handler.h"
+#include "pagespeed/kernel/base/scoped_signal_block.h"
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
@@ -89,6 +91,7 @@
 #include "apr_pools.h"                               // NOLINT
 #include "apr_strings.h"                             // NOLINT
 #include "http_config.h"                             // NOLINT
+#include "http_core.h"                               // NOLINT
 #include "http_protocol.h"                           // NOLINT
 #include "http_request.h"                            // NOLINT
 #include "pagespeed/apache/apache_httpd_includes.h"  // NOLINT
@@ -246,7 +249,9 @@ apr_bucket* rewrite_html(InstawebContext* context, request_rec* request,
 // as directives-parsing time.
 class ApacheProcessContext {
  public:
-  ApacheProcessContext() : apache_cmds_(nullptr) {
+  ApacheProcessContext()
+      : process_context_(std::make_unique<ProcessContext>()),
+        apache_cmds_(nullptr) {
     ApacheRewriteDriverFactory::Initialize();
     InstallCommands();
   }
@@ -258,7 +263,41 @@ class ApacheProcessContext {
     // LOG() calls crash in spdlog::logger::sink_it_() because spdlog's global
     // logger (a Meyer's singleton) may already be destroyed by the time this
     // static destructor runs (static destruction order fiasco).
+    // Before the stop below: a thread that does not stop goes on to log while
+    // later static destructors run.
     pagespeed_logging::ShutDownLogging();
+
+    // A child ends here (prefork always; event and worker where httpd ends a
+    // child with exit()), while the HTML cache's background threads run.
+    // Not a prefork child that is stopped during a request: that one does not
+    // get here (apache_child_exit.h).
+    // They stop before anything they use is freed: the factory frees its
+    // statistics before its server contexts, whose destructors stop them.
+    // The wait has a limit, for a slow disk, and because a prefork child that
+    // is told to stop gets here from its signal handler: a thread that needs
+    // a lock of the interrupted request never finishes.  Posting to these
+    // threads blocks signals, so their own locks are free.  In the parent
+    // there are no such threads.
+    //
+    // Not covered: httpd -X, for debugging, where one process does all of it
+    // and the configuration pool goes first (pagespeed_child_exit).
+    static constexpr int64 kBackgroundStopMs = 2000;
+    if (factory_ != nullptr &&
+        !factory_->StopBackgroundThreads(kBackgroundStopMs)) {
+      factory_->message_handler()->Message(
+          kWarning,
+          "A background thread did not stop in time; the process ends "
+          "without freeing its memory.");
+      // The thread may use anything the factory owns, so all of it stays
+      // until the process ends, which is now.  No ShutDown() either: it takes
+      // away the caches the thread may be using, and it waits for the worker
+      // threads without a limit, perhaps for the same slow disk.  Those
+      // threads go on too, so what they use stays as well: the protobuf
+      // library and the tables that ProcessContext and Terminate() free.
+      static_cast<void>(factory_.release());
+      static_cast<void>(process_context_.release());
+      return;
+    }
 
     // We must delete the factory before ProcessContext's dtor is called, which
     // terminates the protobuf libraries.  It is unsafe to free our structures
@@ -287,7 +326,7 @@ class ApacheProcessContext {
     // Apache.
     if (factory_.get() == nullptr) {
       factory_ = std::make_unique<ApacheRewriteDriverFactory>(
-          process_context_, server, kModPagespeedVersion);
+          *process_context_, server, kModPagespeedVersion);
       factory_->Init();
     }
     return factory_.get();
@@ -302,7 +341,7 @@ class ApacheProcessContext {
 
   std::unique_ptr<ApacheRewriteDriverFactory> factory_;
   // Process-scoped static variable cleanups, mainly for valgrind.
-  ProcessContext process_context_;
+  std::unique_ptr<ProcessContext> process_context_;
   command_rec* apache_cmds_;
 
   using VhostCommandHandlingMap = std::map<const command_rec*, VHostHandling>;
@@ -361,11 +400,13 @@ void count_agent_class_page(request_rec* request,
 // With the option off the only thing that runs is the mode check in
 // instaweb_out_filter.
 apr_status_t delete_daemon_html_recording(void* data) {
+  if (ApacheChildEndsInRequest()) return APR_SUCCESS;
   delete static_cast<DaemonHtmlRecording*>(data);
   return APR_SUCCESS;
 }
 
 apr_status_t delete_daemon_html_port(void* data) {
+  if (ApacheChildEndsInRequest()) return APR_SUCCESS;
   delete static_cast<ApacheDaemonHtmlPort*>(data);
   return APR_SUCCESS;
 }
@@ -1235,6 +1276,12 @@ apr_status_t instaweb_in_place_check_headers_filter(ap_filter_t* filter,
 }
 
 void pagespeed_child_init(apr_pool_t* pool, server_rec* server_list) {
+  // A child that is told to stop runs exit() in its signal handler, which would
+  // destroy a half-initialized factory, perhaps in the middle of a memory
+  // allocation.  The signal is delivered at the end of this function instead.
+  // Before this function the factory is that of the parent, which is complete.
+  ScopedSignalBlock no_signals;
+  ApacheWatchChildExit(pool);
   // The bearer token of the Web Bot Auth counter endpoint, from the
   // environment httpd was started with.
   WebBotAuthService::ReadCounterToken();
@@ -1358,6 +1405,29 @@ void pagespeed_test_config(apr_pool_t* pconf, server_rec* server_list) {
   }
 }
 
+// Tells the factory when this Apache started and how many configurations it
+// loaded since (graceful and hard restarts alike). Apache unloads the module
+// between configurations, so the start is kept in the pool of the process.
+void pagespeed_note_server_lifetime(ApacheRewriteDriverFactory* factory,
+                                    server_rec* server_list) {
+  // 0 in the preliminary read of the configuration at start-up, 1 for the
+  // configuration the server starts with, and 1 more at each restart.
+  const int generation = ap_state_query(AP_SQ_CONFIG_GEN);
+  const char kStartKey[] = "mod_pagespeed_server_start_ms";
+  apr_pool_t* pool = server_list->process->pool;
+  void* data = nullptr;
+  apr_pool_userdata_get(&data, kStartKey, pool);
+  int64* start_ms = static_cast<int64*>(data);
+  if (start_ms == nullptr) {
+    start_ms = static_cast<int64*>(apr_palloc(pool, sizeof(*start_ms)));
+    // A restart that adds the module cannot tell when the server started.
+    *start_ms = generation <= 1 ? AprTimer().NowMs() : 0;
+    // Copies the key, which goes away with the module.
+    apr_pool_userdata_set(start_ms, kStartKey, apr_pool_cleanup_null, pool);
+  }
+  factory->set_server_lifetime(*start_ms, std::max(0, generation - 1));
+}
+
 // Hook from Apache for initialization after config is read.
 // Initialize statistics, set appropriate directory permissions, etc.
 int pagespeed_post_config(apr_pool_t* pool, apr_pool_t* plog, apr_pool_t* ptemp,
@@ -1451,6 +1521,29 @@ int pagespeed_post_config(apr_pool_t* pool, apr_pool_t* plog, apr_pool_t* ptemp,
         context->global_config()->set_cache_fragment(found->second);
       }
     }
+    for (server_rec* server = server_list; server != nullptr;
+         server = server->next) {
+      SystemServerContext::ConfiguredSite site;
+      site.names = ApacheConfiguredHostNames(server, server_list,
+                                             factory->stated_server_names());
+      if (server->wild_names != nullptr) {
+        // Never exact names (HostExactlyConfigured), but they say which other
+        // hosts are this site's.
+        const char* const* wild =
+            reinterpret_cast<const char* const*>(server->wild_names->elts);
+        site.names.aliases.insert(site.names.aliases.end(), wild,
+                                  wild + server->wild_names->nelts);
+      }
+      for (const server_addr_rec* addr = server->addrs; addr != nullptr;
+           addr = addr->next) {
+        site.ports.push_back(addr->host_port);
+      }
+      site.is_main_server = !server->is_virtual;
+      auto found = site_fragments.find(server);
+      if (found != site_fragments.end()) site.cache_fragment = found->second;
+      InstawebContext::ServerContextFromServerRec(server)->AddConfiguredSite(
+          site);
+    }
     factory->set_site_cache_fragments(std::move(site_fragments));
   }
 
@@ -1495,6 +1588,7 @@ int pagespeed_post_config(apr_pool_t* pool, apr_pool_t* plog, apr_pool_t* ptemp,
   GoogleString error_message;
   int error_index = -1;
   Statistics* global_statistics = nullptr;
+  pagespeed_note_server_lifetime(factory, server_list);
   factory->PostConfig(server_contexts, &error_message, &error_index,
                       &global_statistics);
   if (error_index != -1) {
@@ -1615,6 +1709,11 @@ int pagespeed_strip_module_entity_tags(request_rec* r) {
   return DECLINED;
 }
 
+int pagespeed_create_request(request_rec* r) {
+  ApacheCountRequestInProgress(r);
+  return DECLINED;
+}
+
 // Make sure that requests from ourselves don't get marked as coming from
 // this server, as we don't want them matching 'Require local' or any other
 // rule that admits the server's own addresses: the module fetches its own
@@ -1676,6 +1775,11 @@ void mod_pagespeed_register_hooks(apr_pool_t* pool) {
   static const char* const kRunAfterRemoteIp[] = {"mod_remoteip.c", nullptr};
   ap_hook_post_read_request(pagespeed_modify_request, kRunAfterRemoteIp,
                             nullptr, APR_HOOK_FIRST);
+
+  // Runs for every request, also one that a later hook of another module ends
+  // early and whose error response still passes our output filters.
+  ap_hook_create_request(pagespeed_create_request, nullptr, nullptr,
+                         APR_HOOK_REALLY_FIRST);
 
   // Before every other post_read_request hook, so no module sees a
   // conditional this module minted.
@@ -2320,6 +2424,7 @@ static const command_rec mod_pagespeed_filter_cmds[] = {
 // configs at end-of-process, and keep that set up-to-date when the
 // pool deletion does work.
 apr_status_t delete_config(void* data) {
+  if (ApacheChildEndsInRequest()) return APR_SUCCESS;
   ApacheConfig* config = static_cast<ApacheConfig*>(data);
   delete config;
   return APR_SUCCESS;
@@ -2403,6 +2508,8 @@ void* merge_server_config(apr_pool_t* pool, void* base_conf, void* new_conf) {
   // since it's all related to actually creating the directories + giving
   // permissions, so doing it at top-level is sufficient.
   vhost_context->reset_global_options(merged_config.release());
+  vhost_context->set_server_wide_block_purges(
+      global_context->global_config()->block_purges());
 
   // Merge the overlays, if any exist. (SPDY one no longer supported).
   if (global_context->has_non_spdy_config_overlay() ||

@@ -283,11 +283,10 @@ export const GRAPHS_LOGGING_OFF: Reply = {
  * A statistics log of nine hours for the delivered sizes, with a restart in
  * the middle (every series drops and counts on from zero).
  */
-export const graphsDeliveredHistory = (): Reply => {
-  const now = Date.now();
+export const graphsDeliveredHistory = (now = Date.now(), spanMs = 9 * 3_600_000): Reply => {
   const hour = 3_600_000;
   return ok({
-    timestamps: [now - 9 * hour, now - 6 * hour, now - 3 * hour, now],
+    timestamps: [now - spanMs, now - 6 * hour, now - 3 * hour, now],
     variables: {
       image_served_original_bytes: [1_000_000, 3_000_000, 200_000, 1_200_000],
       image_served_optimized_bytes: [250_000, 750_000, 50_000, 300_000],
@@ -338,7 +337,7 @@ export const CACHE_STRUCTURE = ok({
     {
       name: "Property Cache",
       summary:
-        "beacon_cohort:Stats(prefix=pcache-cohorts-beacon_cohort,cache=Compressed(WriteThroughCache(l1=Stats(prefix=shm_cache,cache=SharedMemCache<64>),l2=Stats(prefix=file_cache_small,cache=CycloneCache(small_tier)))))\n" +
+        "beacon_css:Stats(prefix=pcache-cohorts-beacon_css,cache=Compressed(WriteThroughCache(l1=Stats(prefix=shm_cache,cache=SharedMemCache<64>),l2=Stats(prefix=file_cache_small,cache=CycloneCache(small_tier)))))\n" +
         "dom:Stats(prefix=pcache-cohorts-dom,cache=Compressed(WriteThroughCache(l1=Stats(prefix=shm_cache,cache=SharedMemCache<64>),l2=Stats(prefix=file_cache_small,cache=CycloneCache(small_tier)))))",
     },
     { name: "FileSystem Metadata Cache", summary: "none" },

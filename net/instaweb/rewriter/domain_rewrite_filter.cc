@@ -598,7 +598,7 @@ DomainRewriteFilter::RewriteResult DomainRewriteFilter::Rewrite(
 
 void DomainRewriteFilter::EndDocument() {
   if (!driver()->options()->client_domain_rewrite() ||
-      driver()->is_amp_document()) {
+      driver()->is_amp_document() || !CspPermitsInlineScript()) {
     return;
   }
   const DomainLawyer* lawyer = driver()->options()->domain_lawyer();

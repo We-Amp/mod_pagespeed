@@ -166,7 +166,7 @@ describe("Storage: where rewrite cache lookups were answered", () => {
       "Of every 1,000 lookups, 914 were answered by memory, 5 by disk and 81 by neither. Disk is asked only for what memory could not answer, so it answers few. That is normal.",
     );
     expect(STORAGE_TEXT.lookupsHead(v.total)).toBe(
-      "913,246 lookups for rewrite results and page properties in the metadata cache, whole server, since the web server started. " +
+      "913,246 lookups for rewrite results and page properties in the metadata cache, whole server, since the web server started or reloaded. " +
         "File lookups in the HTTP cache are counted apart, in the Summary's 'Rewritten files and their inputs'.",
     );
   });

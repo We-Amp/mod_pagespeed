@@ -20,7 +20,7 @@ export interface SinceLabel {
 }
 
 /** A relative "since …" label for a start time: "since 5 min", "since 3 h",
- * "since 2 d" — or "since restart" when the start is unknown (absent,
+ * "since 2 d" — or "since restart or reload" when the start is unknown (absent,
  * non-finite, zero or below) or in the future by more than five minutes
  * (a start slightly ahead is clock skew between hosts and still labels;
  * further ahead is not a believable start). */
@@ -31,7 +31,7 @@ export function sinceLabel(
   const start =
     typeof startMs === "number" && Number.isFinite(startMs) && startMs > 0 ? startMs : null;
   if (start === null || start > nowMs + FUTURE_TOLERANCE_MS) {
-    return { text: "since restart", iso: null, warming: false };
+    return { text: "since restart or reload", iso: null, warming: false };
   }
   const ageMs = Math.max(0, nowMs - start);
   let text: string;
@@ -40,6 +40,26 @@ export function sinceLabel(
   else if (ageMs < 24 * 60 * 60_000) text = `since ${Math.floor(ageMs / 3_600_000)} h`;
   else text = `since ${Math.floor(ageMs / 86_400_000)} d`;
   return { text, iso: formatIsoTitle(start), warming: ageMs < WARMUP_MS };
+}
+
+/**
+ * What the web server did when the module's counters began to count: a
+ * configuration reload starts them again too, and leaves the server up.
+ */
+export type StartedWord = "started" | "reloaded" | "started or reloaded";
+
+/**
+ * StartedWord from the module's gauges: `server_start_ms` (the start of the
+ * server itself, 0 when unknown) and `server_reload_generation` (0 after a
+ * start, one more per reload). A module without them does not tell the two
+ * apart and reads "started".
+ */
+export function startedWord(vars: Readonly<Record<string, unknown>> | null | undefined): StartedWord {
+  const start = vars?.server_start_ms;
+  const reloads = vars?.server_reload_generation;
+  if (start === undefined && reloads === undefined) return "started";
+  if (typeof start !== "number" || !(start > 0) || typeof reloads !== "number") return "started or reloaded";
+  return reloads > 0 ? "reloaded" : "started";
 }
 
 /** Whose start a counter's time base begins at. */
@@ -76,10 +96,16 @@ export function serveClock(
  * ago", "Since the optimizer started about 7 h ago", "… under 1 min ago";
  * "Since the optimizer last started" when the start is unknown.
  */
-export function sinceSentence(label: SinceLabel | null, event: SinceEvent, nowMs: number): string {
+export function sinceSentence(label: SinceLabel | null, event: SinceEvent, nowMs: number, started: StartedWord = "started"): string {
   const start = label === null || label.iso === null ? NaN : Date.parse(label.iso);
   if (!Number.isFinite(start)) return `Since the ${event} last started`;
-  return `Since the ${event} started ${agoPhrase(start, nowMs)}`;
+  return `Since the ${event} ${started} ${agoPhrase(start, nowMs)}`;
+}
+
+/** How long something has run, "about 2 d 4 h", in agoPhrase's rounding, so the two agree on one page; an em dash when unknown. */
+export function uptimeText(seconds: number | null | undefined): string {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds) || seconds < 0) return "—";
+  return agoPhrase(0, seconds * 1000).replace(/ ago$/, "");
 }
 
 /**
@@ -99,10 +125,10 @@ export function agoPhrase(startMs: number, nowMs: number): string {
  * clocks: each card counts from its own source's start. Null unless both
  * starts are known.
  */
-export function twoClocksNote(moduleStartMs: number | null, optimizer: ServeClock, nowMs: number): string | null {
+export function twoClocksNote(moduleStartMs: number | null, optimizer: ServeClock, nowMs: number, started: StartedWord = "started"): string | null {
   if (moduleStartMs === null || optimizer.startMs === null) return null;
   return (
-    `The web server and the optimizer count from their own starts: the web server started ${agoPhrase(moduleStartMs, nowMs)}, ` +
+    `The web server and the optimizer count from their own starts: the web server ${started} ${agoPhrase(moduleStartMs, nowMs)}, ` +
     `the ${optimizer.event} ${agoPhrase(optimizer.startMs, nowMs)}. Each card says which one it counts from.`
   );
 }

@@ -19,6 +19,7 @@
     buildRows,
     groupStatRows,
     WHOLE_SERVER_FAMILIES,
+    serverWideNames,
     wholeServerFamilyNote,
     loadDeltaColumn,
     loadDescriptionColumn,
@@ -50,6 +51,9 @@
       }),
     5000,
   );
+
+  // Counters outside the shared cache families that a host's answer holds for the whole server: marked in their own row.
+  let serverWide = $derived(serverWideNames(stats.data, scope.isGlobal));
 
   let search = $state("");
   let sort = $state<SortState>({ ...DEFAULT_SORT });
@@ -142,7 +146,7 @@
   <PageHeader
     title="Statistics"
     sticky
-    subtitle="Every counter the module keeps. Most reset when the web server restarts."
+    subtitle="Every counter the module keeps. Most reset when the web server restarts or reloads."
     updatedAt={updatedAt}
     refresh={{
       autoRefresh: stats.autoRefresh,
@@ -243,7 +247,7 @@
                 {@const valueText = statValueText(entry.name, entry.value)}
                 <tr>
                   <th scope="row" class="name-cell" title={entry.description}>
-                    {#each nameSegments(entry.name) as part, i (i)}{part}<wbr />{/each}
+                    {#each nameSegments(entry.name) as part, i (i)}{part}<wbr />{/each}{#if serverWide.has(entry.name) && !WHOLE_SERVER_FAMILIES.has(group.key)}<ScopeChip label="whole server" />{/if}
                     <!-- On a phone: the row header's name is the counter's name alone (a screen
                          reader repeats it on every cell); the title carries the description. -->
                     {#if descriptionsInline}<div class="stat-desc stat-desc-inline" aria-hidden="true">{entry.description}</div>{/if}

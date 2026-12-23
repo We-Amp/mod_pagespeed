@@ -145,6 +145,26 @@ void ComposeIisServeResponse(const DaemonServeDecision& decision,
 
 #ifdef _WIN32
 
+namespace {
+
+// How many lines of a header the request has.  For a header the server has
+// no number for, GetHeader hands back one line however many there are.
+int CountUnknownHeader(const HTTP_REQUEST* raw, StringPiece name) {
+  int count = 0;
+  if (raw != nullptr && raw->Headers.pUnknownHeaders != nullptr) {
+    for (USHORT i = 0; i < raw->Headers.UnknownHeaderCount; ++i) {
+      const HTTP_UNKNOWN_HEADER& header = raw->Headers.pUnknownHeaders[i];
+      if (header.pName != nullptr &&
+          StringCaseEqual(StringPiece(header.pName, header.NameLength), name)) {
+        ++count;
+      }
+    }
+  }
+  return count;
+}
+
+}  // namespace
+
 void BuildDaemonServeRequest(IHttpContext* http_context, const GoogleUrl& url,
                              const GoogleString& site,
                              DaemonServeRequest* request) {
@@ -167,8 +187,8 @@ void BuildDaemonServeRequest(IHttpContext* http_context, const GoogleUrl& url,
       StringPiece(value == nullptr ? "" : value, value == nullptr ? 0 : length);
 
   // The reload directives, handed over raw: whether they mean a forced
-  // reload is the arm's call (ServeRequestForcesRevalidation), and whether
-  // it bypasses the cache at all is the site's DaemonServeHonorRequestFreshness.
+  // reload, and whether that bypasses the cache at all, is the arm's call
+  // (DecideClientDirectives and the path's IgnoreClientDirectives).
   value = http_context->GetRequest()->GetHeader(HttpAttributes::kCacheControl,
                                                 &length);
   request->cache_control =
@@ -178,11 +198,23 @@ void BuildDaemonServeRequest(IHttpContext* http_context, const GoogleUrl& url,
   request->pragma =
       StringPiece(value == nullptr ? "" : value, value == nullptr ? 0 : length);
   // A request carrying Origin is a CORS request, which the arm leaves to the
-  // plain path (daemon_serve_reason::kCorsRequest).
+  // plain path (daemon_serve_reason::kCorsRequest) unless it is one to the
+  // page's own origin (RequestIsSameOrigin).  The browser's word on that is
+  // handed over only when both headers came exactly once.
   value =
       http_context->GetRequest()->GetHeader(HttpAttributes::kOrigin, &length);
   request->origin =
       StringPiece(value == nullptr ? "" : value, value == nullptr ? 0 : length);
+  if (!request->origin.empty()) {
+    const HTTP_REQUEST* raw = http_context->GetRequest()->GetRawHttpRequest();
+    if (CountUnknownHeader(raw, HttpAttributes::kOrigin) == 1 &&
+        CountUnknownHeader(raw, HttpAttributes::kSecFetchSite) == 1) {
+      value = http_context->GetRequest()->GetHeader(
+          HttpAttributes::kSecFetchSite, &length);
+      request->sec_fetch_site = StringPiece(value == nullptr ? "" : value,
+                                            value == nullptr ? 0 : length);
+    }
+  }
 }
 
 #endif  // _WIN32

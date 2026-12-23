@@ -79,6 +79,12 @@ class StatisticsLogger {
   // It is OK to call this multiple times (e.g. before & after a fork).
   void Init();
 
+  // Samples the statistics from 'stats' from now on, instead of from the
+  // object given to the constructor. The view of a virtual host that combines
+  // its own statistics with those of the whole server uses this, so that the
+  // log has the values the view shows. Calls Init().
+  void set_statistics(Statistics* stats);
+
  private:
   friend class StatisticsLoggerTest;
 

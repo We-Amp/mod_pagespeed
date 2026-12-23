@@ -99,6 +99,7 @@ envoy_cc_test(
         "//pagespeed/envoy:http_filter_lib",
         "//test/pagespeed/kernel/base:kernel_test_util",
         "@envoy//source/common/stats:isolated_store_lib",
+        "@envoy//test/mocks/ssl:ssl_mocks",
     ],
 )
 

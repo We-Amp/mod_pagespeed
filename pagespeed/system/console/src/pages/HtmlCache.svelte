@@ -247,7 +247,7 @@
   const recentWindow = $derived(
     hist && !hist.reset && hist.window !== null && (hist.windowSpanS ?? 0) > 0 ? `over the last ${formatSpan(hist.windowSpanS)}` : "over the last few minutes",
   );
-  const rangeWindow = $derived(range === "all" ? (sinceText === null ? "since the web server started" : `since ${sinceText}`) : recentWindow);
+  const rangeWindow = $derived(range === "all" ? (sinceText === null ? "since the web server started or reloaded" : `since ${sinceText}`) : recentWindow);
   const signedSeen = $derived(((vars.daemon_html_agent_class_c1 as number) ?? 0) > 0 || (view?.servedHtmlC1 ?? 0) > 0);
   const agentsLabel = $derived(signedSeen ? o.agentsWithSigned : o.agents);
   const sigNote = $derived(signatureNote(poll.data?.signed ?? null, scope.isGlobal));
@@ -403,7 +403,7 @@
         testid="html-cache-stored"
         label={o.stored}
         value="{formatCount(view?.stored ?? 0)} times"
-        ratio={{ ...share(view?.stored ?? 0, store.base), base: "pages checked for storing", window: "since the web server started", source: "module" }}
+        ratio={{ ...share(view?.stored ?? 0, store.base), base: "pages checked for storing", window: "since the web server started or reloaded", source: "module" }}
       >
         <p class="note">{shareText(share(view?.stored ?? 0, store.base))} of {formatCount(store.base)} pages checked for storing</p>
         {#if windowed}<p class="note since-mark" data-testid="html-cache-stored-since">{o.sinceStart}</p>{/if}

@@ -117,6 +117,10 @@ class InPlaceRewriteContext : public SingleRewriteContext {
   bool proxy_mode() const { return proxy_mode_; }
   void set_proxy_mode(bool x) { proxy_mode_ = x; }
 
+  // The answer is the original, and no optimized version is made.
+  void set_original_only(bool x) { original_only_ = x; }
+  bool FetchOriginalOnly() const override { return original_only_; }
+
   int64 GetRewriteDeadlineAlarmMs() const override;
 
   // We don't lock for IPRO because IPRO would rather stream back the original
@@ -197,6 +201,7 @@ class InPlaceRewriteContext : public SingleRewriteContext {
   // False means we are running on the origin, so we respect kRecent* messages
   // and let the origin itself serve the resource.
   bool proxy_mode_;
+  bool original_only_ = false;
 
   // Set once this request was refused a copy by CorsAllowsServing.
   bool cors_declined_;

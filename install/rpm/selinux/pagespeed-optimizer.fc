@@ -9,11 +9,12 @@
 
 /var/cache/pagespeed-optimizer(/.*)?            gen_context(system_u:object_r:pagespeed_cache_t,s0)
 
-# The /var/run spelling is the canonical one on the EL family: /run is an
-# equivalency alias of /var/run (file_contexts.subs) and a /run/... spec
-# silently never matches -- semanage refuses it outright ("conflicts with
-# equivalency rule"). Lookups on the /run spelling resolve through the
-# alias and match these rules. The notify pair is split out as
+# Both spellings of the runtime directory are needed. The policy treats one
+# as an alias of the other (file_contexts.subs_dist), and rules written in
+# the alias spelling never match: EL8 and EL9 rewrite /run to /var/run,
+# EL10 rewrites /var/run to /run. Keep the two sets the same;
+# tools/ci/check_selinux_policy_loads.sh checks the labels on all three.
+# The notify pair is split out as
 # pagespeed_notify_t (see the .te); the management sockets (api.sock,
 # notify.sock.mgmt) fall through to the directory rule and stay
 # pagespeed_runtime_t. The notify specs are exact (no trailing (/.*)?), so
@@ -21,3 +22,6 @@
 /var/run/pagespeed-optimizer(/.*)?              gen_context(system_u:object_r:pagespeed_runtime_t,s0)
 /var/run/pagespeed-optimizer/notify\.sock       -s  gen_context(system_u:object_r:pagespeed_notify_t,s0)
 /var/run/pagespeed-optimizer/notify\.sock\.health   -s  gen_context(system_u:object_r:pagespeed_notify_t,s0)
+/run/pagespeed-optimizer(/.*)?                  gen_context(system_u:object_r:pagespeed_runtime_t,s0)
+/run/pagespeed-optimizer/notify\.sock           -s  gen_context(system_u:object_r:pagespeed_notify_t,s0)
+/run/pagespeed-optimizer/notify\.sock\.health   -s  gen_context(system_u:object_r:pagespeed_notify_t,s0)

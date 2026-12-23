@@ -4,8 +4,8 @@
 -->
 
 <script lang="ts">
-  // Support: a diagnostics bundle to paste into a request first, then the
-  // console's single, gentle pointer to support subscriptions and the
+  // Support: a diagnostics bundle to paste into a question or a bug report
+  // first, then the console's single line about paid support and the
   // documentation. No license state, no activation flow, no nag — the panel
   // is dismissible and its dismissal is remembered (support-panel.ts); the
   // rest is permanent. The diagnostics bundle reads this console's own pages once
@@ -17,7 +17,7 @@
     DOCS,
     DOCS_URL,
     PRODUCT_NAME,
-    SUPPORT_PAGE_URL,
+    SUPPORT_EMAIL,
     SUPPORT_TERMS_URL,
     SUPPORT_URL,
     VENDOR,
@@ -132,9 +132,9 @@
       </div>
     </div>
     <p class="note diagnostics-where" data-testid="diagnostics-where">
-      Where to send it: with a
-      <a href={SUPPORT_PAGE_URL} target="_blank" rel="noopener noreferrer">support request</a>,
-      or paste it into an issue report. The
+      Where to send it: paste it into your question or bug report. The
+      <a href={SUPPORT_URL} target="_blank" rel="noopener noreferrer">support page</a>
+      says where those go, and the
       <a href={DOCS.diagnose} target="_blank" rel="noopener noreferrer">troubleshooting guide</a>
       says what else helps.
     </p>
@@ -170,12 +170,9 @@
       <p class="support-text">
         {supportSentence(PRODUCT_NAME, VENDOR)}
       </p>
-      <a
-        href={SUPPORT_URL}
-        target="_blank"
-        rel="noopener noreferrer"
-        class="support-link"
-      >View support subscriptions &rarr;</a>
+      <p class="support-text support-paid">
+        For paid support, write to <a href="mailto:{SUPPORT_EMAIL}" class="support-link">{SUPPORT_EMAIL}</a>.
+      </p>
     </div>
   {:else}
     <p class="note">
@@ -190,8 +187,8 @@
     <h2 class="section-title" id="support-docs-heading">Documentation and help</h2>
     <ul class="docs-list">
       <li><a href={DOCS_URL} target="_blank" rel="noopener noreferrer">Admin console documentation</a></li>
-      <li><a href={SUPPORT_URL} target="_blank" rel="noopener noreferrer">Support subscriptions</a></li>
-      <li><a href={SUPPORT_TERMS_URL} target="_blank" rel="noopener noreferrer">Support terms</a></li>
+      <li><a href={SUPPORT_URL} target="_blank" rel="noopener noreferrer">Questions, bugs and paid support</a></li>
+      <li><a href={SUPPORT_TERMS_URL} target="_blank" rel="noopener noreferrer">Licensing</a></li>
     </ul>
   </section>
 </div>
@@ -233,15 +230,14 @@
     padding-right: var(--ps-space-lg);
   }
 
-  .support-link {
-    font-size: var(--ps-font-size-sm);
-    color: var(--ps-primary);
-    text-decoration: none;
-    font-weight: 500;
+  .support-paid {
+    margin-bottom: 0;
   }
 
-  .support-link:hover {
+  .support-link {
+    color: var(--ps-primary);
     text-decoration: underline;
+    font-weight: 500;
   }
 
   .docs-section,

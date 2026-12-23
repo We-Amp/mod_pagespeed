@@ -26,6 +26,7 @@
 
 #include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/posix_timer.h"
+#include "pagespeed/kernel/base/scoped_signal_block.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/thread.h"
 #include "pagespeed/kernel/base/thread_system.h"
@@ -87,7 +88,14 @@ class PthreadThreadImpl : public ThreadSystem::ThreadImpl {
       return false;
     }
 
-    result = pthread_create(&thread_obj_, &attr, InvokeRun, this);
+    {
+      // The server we run in uses signals for something else, and we don't
+      // want to get in the way.  For example, we don't want Apache's use of
+      // SIGTERM to cause the 'delete everything' handler to be run everywhere.
+      // (This is only needed for prefork, threaded MPMs do it already.)
+      ScopedSignalBlock no_signals;
+      result = pthread_create(&thread_obj_, &attr, InvokeRun, this);
+    }
     if (result != 0) {
       return false;
     }

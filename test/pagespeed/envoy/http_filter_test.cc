@@ -29,6 +29,7 @@
 #include <thread>
 #include <vector>
 
+#include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "net/instaweb/rewriter/public/process_context.h"
 #include "pagespeed/automatic/proxy_fetch.h"
@@ -53,6 +54,7 @@
 #include "pagespeed/system/system_server_context.h"
 #include "pagespeed/system/system_thread_system.h"
 #include "source/common/stats/isolated_store_impl.h"
+#include "test/mocks/ssl/mocks.h"
 #include "test/pagespeed/envoy/mocks.h"
 
 namespace net_instaweb {
@@ -83,6 +85,8 @@ class HttpFilterTest : public ::testing::Test {
     filter_->setDecoderFilterCallbacks(decoder_callbacks_);
     // Every base fetch takes the request's dispatcher when it is made.
     EXPECT_CALL(decoder_callbacks_, dispatcher()).Times(::testing::AnyNumber());
+    // Every request asks for the connection it came in on.
+    EXPECT_CALL(decoder_callbacks_, streamInfo()).Times(::testing::AnyNumber());
   }
 
   void TearDown() override {
@@ -103,6 +107,22 @@ class HttpFilterTest : public ::testing::Test {
   testing::MockStreamDecoderFilterCallbacks decoder_callbacks_;
 };
 
+// Brings the server context up as a running server has it: resource and
+// HTML handling need the decoding driver and the statistics.
+void InitializeServerContext(EnvoyRewriteDriverFactory* factory,
+                             EnvoyServerContext* server_context) {
+  std::vector<SystemServerContext*> server_contexts{server_context};
+  GoogleString error_message;
+  int error_index = -1;
+  Statistics* global_statistics = nullptr;
+  factory->PostConfig(server_contexts, &error_message, &error_index,
+                      &global_statistics);
+  ASSERT_EQ(-1, error_index) << error_message;
+  EnvoyRewriteDriverFactory::InitStats(global_statistics);
+  factory->RootInit();
+  factory->ChildInit();
+}
+
 // A request that carries no path header matches none of the filter's routes
 // and is passed on to the rest of the filter chain.
 TEST_F(HttpFilterTest, RequestWithoutPathHeaderPassesThrough) {
@@ -117,6 +137,124 @@ TEST_F(HttpFilterTest, RequestWithoutHostOrPathHeaderPassesThrough) {
   Envoy::Http::TestRequestHeaderMapImpl headers{{":method", "GET"}};
   EXPECT_EQ(FilterHeadersStatus::Continue,
             filter_->decodeHeaders(headers, true));
+}
+
+// A fetch of our own that comes back through the listener is passed on
+// untouched: no in-place lookup or recording, no admin page and no rewrite of
+// the response.
+TEST_F(HttpFilterTest, OwnFetchesPassThrough) {
+  InitializeServerContext(factory_.get(), server_context_);
+  RewriteOptions* options = server_context_->global_options();
+  options->ClearSignatureForTesting();
+  options->set_enabled(RewriteOptions::kEnabledOn);
+  options->set_in_place_rewriting_enabled(true);
+  server_context_->ComputeSignature(options);
+  EXPECT_CALL(decoder_callbacks_,
+              sendLocalReply(::testing::_, ::testing::_, ::testing::_,
+                             ::testing::_, ::testing::_))
+      .Times(0);
+  for (const char* path :
+       {"/static/a.css", "/page.html", "/pagespeed_admin/config"}) {
+    auto filter = std::make_unique<Envoy::Http::HttpPageSpeedDecoderFilter>(
+        config_, server_context_, nullptr /* proxy_fetch_factory */);
+    filter->setDecoderFilterCallbacks(decoder_callbacks_);
+    Envoy::Http::TestRequestHeaderMapImpl request{
+        {":method", "GET"},
+        {":path", path},
+        {":authority", "example.com"},
+        {"user-agent", "Browser (mod_pagespeed/2.0-0)"}};
+    EXPECT_EQ(FilterHeadersStatus::Continue,
+              filter->decodeHeaders(request, true))
+        << path;
+    EXPECT_EQ(nullptr, filter->base_fetch_for_testing()) << path;
+    Envoy::Http::TestResponseHeaderMapImpl response{
+        {":status", "200"}, {"content-type", "text/html"}};
+    EXPECT_EQ(FilterHeadersStatus::Continue,
+              filter->encodeHeaders(response, false))
+        << path;
+  }
+}
+
+// The URL of a request that arrived over TLS is an https URL: the page's
+// resources are fetched with its scheme.
+TEST_F(HttpFilterTest, RequestOverTlsHasHttpsUrl) {
+  const auto url_of_request = [this]() -> GoogleString {
+    auto filter = std::make_unique<Envoy::Http::HttpPageSpeedDecoderFilter>(
+        config_, server_context_, nullptr /* proxy_fetch_factory */);
+    filter->setDecoderFilterCallbacks(decoder_callbacks_);
+    Envoy::Http::TestRequestHeaderMapImpl request{
+        {":method", "GET"},
+        {":path", "/page.html"},
+        {":authority", "example.com"}};
+    EXPECT_EQ(FilterHeadersStatus::Continue,
+              filter->decodeHeaders(request, true));
+    EnvoyBaseFetch* fetch = filter->base_fetch_for_testing();
+    return fetch == nullptr ? GoogleString() : fetch->url();
+  };
+  InitializeServerContext(factory_.get(), server_context_);
+  EXPECT_EQ("http://example.com/page.html", url_of_request());
+  decoder_callbacks_.stream_info().downstream_connection_info_provider_
+      ->setSslConnection(std::make_shared<
+                         ::testing::NiceMock<Envoy::Ssl::MockConnectionInfo>>());
+  EXPECT_EQ("https://example.com/page.html", url_of_request());
+}
+
+// The admin pages of a host show and use the options of its virtual host,
+// and the ones set in the request.
+TEST_F(HttpFilterTest, AdminPagesUseTheRequestsOptions) {
+  auto host_options = std::make_unique<EnvoyRewriteOptions>(thread_system_);
+  host_options->set_css_flatten_max_bytes(54321);
+  server_context_->vhost_config_manager()->AddVHost("site.example.com", 1,
+                                                    std::move(host_options));
+  server_context_->vhost_config_manager()->SortByPriority();
+  InitializeServerContext(factory_.get(), server_context_);
+  RewriteOptions* options = server_context_->global_options();
+  options->ClearSignatureForTesting();
+  options->set_allow_all_request_options(true);
+  server_context_->ComputeSignature(options);
+
+  GoogleString body;
+  EXPECT_CALL(decoder_callbacks_,
+              sendLocalReply(Envoy::Http::Code::OK, ::testing::_, ::testing::_,
+                             ::testing::_, ::testing::_))
+      .Times(5)
+      .WillRepeatedly(
+          [&body](Envoy::Http::Code, absl::string_view reply,
+                  std::function<void(Envoy::Http::ResponseHeaderMap&)>,
+                  const absl::optional<Envoy::Grpc::Status::GrpcStatus>,
+                  absl::string_view) { body = GoogleString(reply); });
+  const auto config_page = [&](const char* host, const char* method,
+                               const char* query = "") {
+    body.clear();
+    auto filter = std::make_unique<Envoy::Http::HttpPageSpeedDecoderFilter>(
+        config_, server_context_, nullptr /* proxy_fetch_factory */);
+    filter->setDecoderFilterCallbacks(decoder_callbacks_);
+    const bool has_body = StringPiece(method) == "POST";
+    Envoy::Http::TestRequestHeaderMapImpl request{
+        {":method", method},
+        {":path", StrCat("/pagespeed_admin/config", query)},
+        {":authority", host}};
+    EXPECT_EQ(FilterHeadersStatus::StopIteration,
+              filter->decodeHeaders(request, !has_body));
+    if (has_body) {
+      Envoy::Buffer::OwnedImpl data("x=1");
+      filter->decodeData(data, true);
+    }
+    return body;
+  };
+  EXPECT_EQ(GoogleString::npos,
+            config_page("other.example.com", "GET").find("54321"));
+  EXPECT_NE(GoogleString::npos,
+            config_page("site.example.com:8080", "GET").find("54321"));
+  // A request with a body is answered once the body is in.
+  EXPECT_NE(GoogleString::npos,
+            config_page("site.example.com", "POST").find("54321"));
+  // A lookup in the cache needs the options the page was rewritten with.
+  const char* kQuery = "?PageSpeedImageInlineMaxBytes=1234";
+  EXPECT_NE(GoogleString::npos,
+            config_page("other.example.com", "GET", kQuery).find("1234"));
+  EXPECT_NE(GoogleString::npos,
+            config_page("other.example.com", "POST", kQuery).find("1234"));
 }
 
 // A conditional that carries an entity tag this module minted never reaches
@@ -1018,22 +1156,6 @@ TEST_F(HttpFilterTest, AdminReplyAfterFilterDestroyedIsDropped) {
   fake_dispatcher.runAllPendingCallbacks();
 }
 
-// Brings the server context up as a running server has it: resource and
-// HTML handling need the decoding driver and the statistics.
-void InitializeServerContext(EnvoyRewriteDriverFactory* factory,
-                             EnvoyServerContext* server_context) {
-  std::vector<SystemServerContext*> server_contexts{server_context};
-  GoogleString error_message;
-  int error_index = -1;
-  Statistics* global_statistics = nullptr;
-  factory->PostConfig(server_contexts, &error_message, &error_index,
-                      &global_statistics);
-  ASSERT_EQ(-1, error_index) << error_message;
-  EnvoyRewriteDriverFactory::InitStats(global_statistics);
-  factory->RootInit();
-  factory->ChildInit();
-}
-
 // Every request gets a base fetch.  One that is answered or passed on
 // without handing the fetch to PageSpeed must not keep it once the filter is
 // gone: a probe reference taken before the filter is destroyed is then the
@@ -1498,6 +1620,55 @@ TEST_F(HttpFilterTest, HeadResponseIsNotRewritten) {
   EXPECT_EQ(Envoy::Http::FilterDataStatus::Continue,
             filter->encodeData(empty, true));
   filter.reset();
+}
+
+// The answer to a HEAD of a page names the request headers the rewritten
+// page varies on, next to what the origin sent.
+TEST_F(HttpFilterTest, HeadOfHtmlVariesLikeThePage) {
+  InitializeServerContext(factory_.get(), server_context_);
+  RewriteOptions* options = server_context_->global_options();
+  options->ClearSignatureForTesting();
+  options->set_enabled(RewriteOptions::kEnabledOn);
+  options->EnableFilter(RewriteOptions::kInlineImages);
+  options->Disallow("*/private/*");
+  server_context_->ComputeSignature(options);
+
+  const auto vary = [&](const char* path, const char* content_type,
+                        const char* origin_vary) {
+    auto filter = std::make_unique<Envoy::Http::HttpPageSpeedDecoderFilter>(
+        config_, server_context_, nullptr /* proxy_fetch_factory */);
+    filter->setDecoderFilterCallbacks(decoder_callbacks_);
+    Envoy::Http::TestRequestHeaderMapImpl request{
+        {":method", "HEAD"}, {":path", path}, {":authority", "example.com"}};
+    EXPECT_EQ(FilterHeadersStatus::Continue,
+              filter->decodeHeaders(request, true));
+    Envoy::Http::TestResponseHeaderMapImpl response{
+        {":status", "200"}, {"content-type", content_type}};
+    if (*origin_vary != '\0') {
+      response.addCopy(Envoy::Http::LowerCaseString("vary"), origin_vary);
+    }
+    EXPECT_EQ(FilterHeadersStatus::Continue,
+              filter->encodeHeaders(response, true));
+    std::vector<GoogleString> values;
+    const auto entries = response.get(Envoy::Http::LowerCaseString("vary"));
+    for (size_t i = 0; i < entries.size(); ++i) {
+      values.emplace_back(entries[i]->value().getStringView());
+    }
+    return values;
+  };
+  using ::testing::ElementsAre;
+  EXPECT_THAT(vary("/page.html", "text/html", ""),
+              ElementsAre("Accept", "Save-Data", "User-Agent"));
+  EXPECT_THAT(vary("/page.html", "text/html", "Cookie"),
+              ElementsAre("Cookie", "Accept", "Save-Data", "User-Agent"));
+  EXPECT_THAT(vary("/page.html", "text/html", "user-agent"),
+              ElementsAre("user-agent", "Accept", "Save-Data"));
+  EXPECT_THAT(vary("/page.html", "text/html", "*"), ElementsAre("*"));
+  // Not a page that would be rewritten.
+  EXPECT_THAT(vary("/data", "text/plain", ""), ElementsAre());
+  EXPECT_THAT(vary("/private/page.html", "text/html", ""), ElementsAre());
+  EXPECT_THAT(vary("/page.html?PageSpeed=off", "text/html", ""),
+              ElementsAre());
 }
 
 // A resource URL the origin answers with an HTML page (a soft 404, a

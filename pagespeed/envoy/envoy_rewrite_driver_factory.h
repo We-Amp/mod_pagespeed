@@ -63,6 +63,9 @@ class EnvoyRewriteDriverFactory : public SystemRewriteDriverFactory {
   // EnvoyRewriteOptions, and it will have CoreFilters explicitly set.
   RewriteOptions* NewRewriteOptions() override;
   RewriteOptions* NewRewriteOptionsForQuery() override;
+  // The Envoy filter has no handler for beacon reports, so pages must not
+  // carry the scripts that send them.
+  bool UseBeaconResultsInFilters() const override { return false; }
   ServerContext* NewDecodingServerContext() override;
 
   // Returns an EventScheduler so that, once StartThreads() attaches the

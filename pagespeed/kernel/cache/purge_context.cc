@@ -58,11 +58,14 @@ const char PurgeContext::kFileWriteFailures[] = "purge_file_write_failures";
 const char PurgeContext::kFileWrites[] = "purge_file_writes";
 const char PurgeContext::kPurgeIndex[] = "purge_index";
 const char PurgeContext::kPurgeSetFull[] =
-    "purge set is full: purge this URL from the global admin console";
+    "The purge record is full, so this URL was not purged. To make room, purge "
+    "the whole cache, or touch cache.flush on the server unless "
+    "CacheFlushFilename names that file.";
 
 // TODO(jmarantz): make it possible to avoid showing this implementation detail
 // in the statistics page.
 const char PurgeContext::kPurgePollTimestampMs[] = "_purge_poll_timestamp_ms";
+const char PurgeContext::kPurgeFlushTimestampMs[] = "_purge_flush_timestamp_ms";
 
 namespace {
 
@@ -128,6 +131,7 @@ PurgeContext::PurgeContext(StringPiece filename, FileSystem* file_system,
       num_consecutive_failures_(0),
       waiting_for_interprocess_lock_(false),
       reading_(false),
+      has_read_(false),
       enable_purge_(true),
       max_bytes_in_cache_(max_bytes_in_cache),
       request_batching_delay_ms_(0),
@@ -141,6 +145,8 @@ PurgeContext::PurgeContext(StringPiece filename, FileSystem* file_system,
       purge_poll_timestamp_ms_(new BackupUpDownCounter(
           statistics->GetUpDownCounter(kPurgePollTimestampMs),
           thread_system->NewMutex())),
+      purge_flush_timestamp_ms_(
+          statistics->GetUpDownCounter(kPurgeFlushTimestampMs)),
       scheduler_(scheduler),
       message_handler_(handler) {
   purge_set_.MakeWriteable()->set_max_size(max_bytes_in_cache_);
@@ -157,6 +163,7 @@ void PurgeContext::InitStats(Statistics* statistics) {
   statistics->AddVariable(kFileWriteFailures);
   statistics->AddVariable(kPurgeIndex);
   statistics->AddUpDownCounter(kPurgePollTimestampMs);
+  statistics->AddUpDownCounter(kPurgeFlushTimestampMs);
 }
 
 bool PurgeContext::ParseAndValidateTimestamp(StringPiece time_string,
@@ -397,7 +404,9 @@ void PurgeContext::ModifyPurgeSet(PurgeSet* purges_from_file,
   // Merged last, against the set as it now stands in the file: a record
   // that does not fit is refused rather than evicting someone else's.
   for (NonEvictingPurge& purge : pending_non_evicting_purges_) {
-    if (purges_from_file->PutWithoutEviction(purge.url, purge.timestamp_ms)) {
+    if (purges_from_file->PutWithoutEviction(purge.url, purge.timestamp_ms) ||
+        (DropFlushedPurges(purges_from_file) &&
+         purges_from_file->PutWithoutEviction(purge.url, purge.timestamp_ms))) {
       return_non_evicting->push_back(purge);
     } else {
       refused_callbacks->push_back(purge.callback);
@@ -433,6 +442,19 @@ void PurgeContext::ModifyPurgeSet(PurgeSet* purges_from_file,
   // another failure ensues.
   *failures = num_consecutive_failures_;
   num_consecutive_failures_ = 0;
+}
+
+bool PurgeContext::DropFlushedPurges(PurgeSet* purges) {
+  const int64 flush_time_ms = applied_flush_time_ms_;
+  if (flush_time_ms <= purges->global_invalidation_timestamp_ms()) {
+    return false;
+  }
+  // Merging leaves out what the global timestamp covers.
+  PurgeSet kept(max_bytes_in_cache_);
+  kept.UpdateGlobalInvalidationTimestampMs(flush_time_ms);
+  kept.Merge(*purges);
+  purges->Swap(&kept);
+  return true;
 }
 
 bool PurgeContext::WritePurgeFile(const GoogleString& buffer) {
@@ -554,18 +576,61 @@ void PurgeContext::PollFileSystem() {
   int64 global_purge_index = purge_index_->Get();
   mutex_->Lock();
   bool needs_update = (local_purge_index_ < global_purge_index);
-  if (!reading_ && (needs_update || (delta_ms >= kCheckCacheIntervalMs))) {
+  const bool is_due = needs_update || (delta_ms >= kCheckCacheIntervalMs);
+  // The time of the last poll is shared with other processes and other files,
+  // so it says nothing about a file this process has not read yet.
+  if (!reading_ && (is_due || !has_read_)) {
     if (needs_update) {
       local_purge_index_ = global_purge_index;
     }
     reading_ = true;
+    has_read_ = true;
     mutex_->Unlock();
-    purge_poll_timestamp_ms_->Set(now_ms);
-    ReadFileAndCallCallbackIfChanged(needs_update);
+    // A first read that is not due puts off nobody's poll, and what it finds
+    // is not news to the other processes.
+    if (is_due) {
+      purge_poll_timestamp_ms_->Set(now_ms);
+    }
+    ReadFileAndCallCallbackIfChanged(needs_update || !is_due);
     mutex_->Lock();
     reading_ = false;
   }
   mutex_->Unlock();
+}
+
+bool PurgeContext::ApplyFlushFile(PurgeSet* purges) {
+  if (!enable_purge_ || flush_file_.empty()) {
+    return false;
+  }
+  bool is_news = false;
+  NullMessageHandler null_handler;
+  int64 flush_time_sec = 0;
+  if (!file_system_->Mtime(flush_file_, &flush_time_sec, &null_handler)) {
+    flush_time_sec = 0;
+  }
+  const int64 flush_time_ms = flush_time_sec * Timer::kSecondMs;
+  const int64 now_ms = timer_->NowMs();
+  if (flush_time_ms <= now_ms) {
+    if (flush_time_ms > applied_flush_time_ms_) {
+      applied_flush_time_ms_ = flush_time_ms;
+      is_news = purge_flush_timestamp_ms_->SetReturningPreviousValue(
+                    flush_time_ms) != flush_time_ms;
+    }
+  } else if (flush_time_ms != warned_flush_time_ms_) {
+    warned_flush_time_ms_ = flush_time_ms;
+    GoogleString flush_time, now;
+    ConvertTimeToString(flush_time_ms, &flush_time);
+    ConvertTimeToString(now_ms, &now);
+    message_handler_->Message(
+        kWarning,
+        "The time of %s is in the future: %s, and it is now %s. The cache is "
+        "flushed when that time comes; touch the file again to flush it now.",
+        flush_file_.c_str(), flush_time.c_str(), now.c_str());
+  }
+  if (applied_flush_time_ms_ > 0) {
+    purges->UpdateGlobalInvalidationTimestampMs(applied_flush_time_ms_);
+  }
+  return is_news;
 }
 
 void PurgeContext::ReadFileAndCallCallbackIfChanged(bool needs_update) {
@@ -578,17 +643,21 @@ void PurgeContext::ReadFileAndCallCallbackIfChanged(bool needs_update) {
   // But under mutex we have set reading_ so another thread doesn't
   // try a concurrent read.
   DCHECK(reading_);
+  // First, so that the set takes the older times in the purge file as
+  // covered; a set refuses a time far before the last one it was given.
+  const bool new_flush = ApplyFlushFile(mutable_purges_from_file);
   ReadPurgeFile(mutable_purges_from_file);
 
   {
     ScopedMutex lock(mutex_.get());
     if (!purge_set_->Equals(*purges_from_file)) {
-      if (!needs_update) {
+      if (!needs_update || new_flush) {
         // This update was induced by a timeout in this process, rather
         // than by a signal from another process or an UpdateCachePurgeFile
         // in this process.  This signals to other child processes that their
         // local_purge_index_ state is now stale and they must re-read.  We
-        // only do this if the purge-set from disk actually changed.
+        // only do this if the purge-set from disk actually changed.  A touch
+        // of the flush file signals nobody, so whoever sees it first does.
         purge_index_->Add(1);
       }
       purge_set_ = purges_from_file;

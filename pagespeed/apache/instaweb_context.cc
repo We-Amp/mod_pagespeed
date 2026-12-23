@@ -324,6 +324,14 @@ void InstawebContext::Finish() {
 void InstawebContext::PopulateHeaders(request_rec* request) {
   if (!populated_headers_) {
     ApacheRequestToResponseHeaders(*request, response_headers_.get(), nullptr);
+    // httpd sends the err_headers_out lines itself, so they are not written
+    // back with response_headers_.
+    StringVector policies;
+    ErrHeaderValues(*request, HttpAttributes::kContentSecurityPolicy,
+                    &policies);
+    for (const GoogleString& policy : policies) {
+      rewrite_driver_->AddServerCspHeader(policy);
+    }
     populated_headers_ = true;
   }
 }

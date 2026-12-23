@@ -47,6 +47,7 @@ struct DaemonClient {
   GoogleString own_serve_host;  // the per-virtual-host console's own host
   bool shorten_paths = false;   // a public console on a leaf that names
                                 // server paths (ShortenServerPathsInJson)
+  bool public_reader = false;   // the read carries kPublicReaderHeader
 };
 
 // Handles the admin console's /v1/daemon/* endpoints: a read-only proxy to
@@ -146,13 +147,25 @@ class AdminDaemonHandler {
   // last component (ShortenServerPathsInJson); a page the module cannot
   // read is 502 "daemon_unreachable", an upstream error status is sent with
   // {"error":"daemon_error"}.
+  // Unless the request is also local (`request_is_local`,
+  // AdminRequestIsLocal), its reader is a public one: the read carries
+  // kPublicReaderHeader, for which the optimizer hides the query values of
+  // URLs, and what the optimizer refuses such a reader is 403
+  // "hidden_from_public_reader".  An optimizer that predates the header
+  // ignores it.
   // Returns false if `leaf` is not in the endpoint table (the caller
   // responds 404 and must complete `fetch`); otherwise the response has
   // been completed or started asynchronously and the caller must NOT
   // touch `fetch` again.
   bool HandleRequest(StringPiece leaf, const QueryParams& query_params,
                      bool is_global, StringPiece own_serve_host,
-                     bool public_admin_access, AsyncFetch* fetch);
+                     bool public_admin_access, bool request_is_local,
+                     AsyncFetch* fetch);
+
+  // Tells the optimizer that the answer goes to a reader of a public
+  // console.  It only takes rights away.  Set by the module alone: no header
+  // of the client's request is copied to the read.
+  static constexpr char kPublicReaderHeader[] = "X-PageSpeed-Public-Reader";
 
   // Number of entries in the endpoint table.
   static constexpr int kNumEndpoints = 7;
@@ -184,7 +197,8 @@ class AdminDaemonHandler {
   // Hands the callers waiting on the endpoint's shared read to the read
   // that just completed, and marks no read in flight, so the next caller
   // starts a read of its own.
-  void TakeSharedReadClients(int index, std::vector<DaemonClient>* clients);
+  void TakeSharedReadClients(int index, bool public_reader,
+                             std::vector<DaemonClient>* clients);
 
   // Releases one of the endpoint's in-flight slots (and, for the
   // byte-serving leaf, its process-wide slot).  Called by the proxy
@@ -208,13 +222,14 @@ class AdminDaemonHandler {
   std::atomic<int> in_flight_[kNumEndpoints]{};
 
   // The read in flight on each endpoint that shares its reads, and the
-  // callers waiting on it.
+  // callers waiting on it.  Public readers share reads among themselves only
+  // (second index), as their answers differ.
   struct SharedRead {
     bool in_flight = false;
     std::vector<DaemonClient> clients;
   };
   std::mutex shared_mutex_;
-  SharedRead shared_reads_[kNumEndpoints];
+  SharedRead shared_reads_[kNumEndpoints][2];
 
   AdminDaemonHandler(const AdminDaemonHandler&) = delete;
   AdminDaemonHandler& operator=(const AdminDaemonHandler&) = delete;

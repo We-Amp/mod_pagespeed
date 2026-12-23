@@ -109,7 +109,7 @@ test.describe("the answer first", () => {
     await ready(page);
     await expect(page.getByTestId("rp-lead-configured")).toHaveText("1 pack file for this host, in report mode.");
     await expect(page.getByTestId("rp-lead-effect")).toHaveText(
-      "99 pages evaluated on this host since the web server started: 141 changes would apply, on 13 pages; none applied.",
+      "99 pages evaluated on this host since the web server started or reloaded: 141 changes would apply, on 13 pages; none applied.",
     );
     const leadBox = await page.getByTestId("rp-lead").boundingBox();
     const configBox = await page.getByTestId("rp-config").boundingBox();
@@ -125,7 +125,7 @@ test.describe("the answer first", () => {
     await expect(page.getByTestId("rp-counters-table").getByRole("rowheader", { name: /^decisions_would_apply/ })).toBeVisible();
     await expect(rows.filter({ hasText: "decisions_would_apply" })).toContainText("141");
     await expect(rows.filter({ hasText: "decisions_would_apply" })).toContainText("would have changed the page");
-    await expect(page.getByTestId("rp-counters-note")).toContainText("For this host, since the web server started");
+    await expect(page.getByTestId("rp-counters-note")).toContainText("For this host, since the web server started or reloaded");
     await page.getByTestId("rp-hide-zero").uncheck();
     await expect(rows).toHaveCount(Object.keys(R.REAL_COUNTERS).length);
   });
@@ -161,10 +161,10 @@ test.describe("the answer first", () => {
     await openConsole(page, "pagespeed_admin", "#/rule-packs");
     await ready(page);
     await expect(page.getByTestId("rp-lead-effect")).toHaveText(
-      "99 pages evaluated for the whole server since the web server started (this server keeps one set of counters, not one per host): 141 changes would apply, on 13 pages; none applied.",
+      "99 pages evaluated for the whole server since the web server started or reloaded (this server keeps one set of counters, not one per host): 141 changes would apply, on 13 pages; none applied.",
     );
     await expect(page.getByTestId("rp-counters-note")).toContainText(
-      "For the whole server (this server keeps one set of counters, not one per host), since the web server started",
+      "For the whole server (this server keeps one set of counters, not one per host), since the web server started or reloaded",
     );
   });
 
@@ -174,7 +174,7 @@ test.describe("the answer first", () => {
     await openConsole(page, "pagespeed_admin", "#/rule-packs");
     await ready(page);
     await expect(page.getByTestId("rp-lead-effect")).toHaveText(
-      "The counters show no page evaluated on this host since the web server started; the decision log below holds 1 decision.",
+      "The counters show no page evaluated on this host since the web server started or reloaded; the decision log below holds 1 decision.",
     );
   });
 

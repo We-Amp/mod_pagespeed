@@ -182,10 +182,12 @@ bool FileSystem::RecursivelyMakeDir(const StringPiece& full_path_const,
   // Note that we intentionally start searching at pos = 1 to avoid having
   // subpath be "" on absolute paths.
 #if defined(_WIN32) || defined(WIN32)
-  // Skip drive letter prefix (e.g., "C:/") on Windows to avoid trying to
-  // create the drive root as a directory.
+  // The drive (e.g., "C:") is part of every subpath: without it the
+  // directories would be made on the current drive.  The search starts after
+  // the slash behind it, so the root of the drive is not created.
   if (full_path.size() >= 3 && full_path[1] == ':' && full_path[2] == '/') {
     old_pos = 2;
+    subpath.assign(full_path, 0, old_pos);
   }
 #endif
   while ((new_pos = full_path.find('/', old_pos + 1)) != GoogleString::npos) {

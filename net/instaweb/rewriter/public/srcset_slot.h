@@ -115,6 +115,12 @@ class SrcSetSlotCollection : public RefCounted<SrcSetSlotCollection> {
   // resources or fill in slot).
   static void ParseSrcSet(StringPiece input, std::vector<ImageCandidate>* out);
 
+  // True if every candidate has a URL a browser would load and a descriptor
+  // it would accept: none, "100w", "1.5x", or "100w 50h". False for an empty
+  // list and for text that is not a srcset, such as JSON or a URL template
+  // with {braces}, which scripts keep in data-srcset.
+  static bool IsValidSrcSet(const std::vector<ImageCandidate>& candidates);
+
   static GoogleString Serialize(const std::vector<ImageCandidate>& in);
 
  protected:

@@ -81,11 +81,16 @@ GRACEFUL_CYCLES = 25
 CHILD_EXIT_TIMEOUT_S = 20.0
 CHILD_EXIT_POLL_S = 0.25
 
-# Budget for the `apache2ctl graceful` command itself to return.
-GRACEFUL_CMD_TIMEOUT_S = 30
+# Budget for the `apache2ctl graceful` command itself to return. It reads the
+# whole test configuration, with more than a hundred virtual hosts, before it
+# signals the server: about a second on an idle machine, but close to a minute
+# has been seen on a busy one. This limit is there to report a command that
+# hangs. The check for leaked children starts when the command has returned and
+# has its own limit, CHILD_EXIT_TIMEOUT_S.
+GRACEFUL_CMD_TIMEOUT_S = 120
 
 # Total time to keep waiting on a slow graceful before failing the test.
-GRACEFUL_TOTAL_WAIT_S = 120
+GRACEFUL_TOTAL_WAIT_S = 180
 
 
 def _apache_ctl() -> str:
@@ -318,8 +323,9 @@ def _wait_for_pids_to_exit(pids: Set[int], timeout_s: float) -> Set[int]:
 
 @pytest.mark.apache_only
 # 25 graceful cycles with the daemon lane on take minutes (about 5 in the
-# slowest runs), so the 120 s default does not fit.
-@pytest.mark.timeout(600)
+# slowest runs), so the 120 s default does not fit. On a busy machine most of
+# them can be slow; a hang is reported much earlier, see GRACEFUL_CMD_TIMEOUT_S.
+@pytest.mark.timeout(1800)
 @pytest.mark.process_leak
 @pytest.mark.requires_module
 @pytest.mark.slow

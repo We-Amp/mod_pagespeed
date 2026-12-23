@@ -667,18 +667,16 @@ class RewriteContext {
   // where such answers are otherwise public (see FixFetchFallbackHeaders).
   virtual bool FetchOutputVariesByRequest() const { return false; }
 
+  // True if a fetch must be answered with the input's own bytes. What the
+  // metadata cache holds for it is then not looked at.
+  virtual bool FetchOriginalOnly() const { return false; }
+
   // Adjust headers sent out for a stale or in-place result. We may send out
   // stale results in the fallback fetch pathway, but these results should not
   // be cached much.  By default we strip Set-Cookie* headers and Etags, and
   // convert Cache-Control headers to private, max-age=300.
   virtual void FixFetchFallbackHeaders(const CachedResult& cached_result,
                                        ResponseHeaders* headers);
-
-  // Why a fetch whose input loaded fine serves that input instead of a
-  // rewritten copy, when the rewrite declined on purpose (for example
-  // "not cache-extended: already has a long lifetime"). nullptr when the
-  // rewrite failed: the fallback is then logged as a failed rewrite.
-  virtual const char* FetchFallbackDeclineReason() const { return nullptr; }
 
   // Callback once the fetch is done. This calls Driver()->FetchComplete() if
   // notify_driver_on_fetch_done is true.

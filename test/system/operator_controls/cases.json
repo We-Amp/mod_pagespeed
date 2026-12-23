@@ -1,0 +1,44 @@
+{
+  "about": [
+    "What each request gets on the operator-*.example.com hosts, on every web server.",
+    "way: method is a PURGE request for target, console is the purge action of the host's admin page.",
+    "global_console_purges: one URL of any host, purged from the global console of operator-open; operator-shared-b",
+    "also has the name *.operator-shared-b.example.com on nginx and Apache.",
+    "client_directives: optimized says whether the page arrives without its extra white space; closed",
+    "honours no-transform except below operator_controls/directory/, open the other way round.",
+    "only: the web servers the row holds for; every one when left out.",
+    "The hosts are in setup_apache_test.sh, nginx_secondary_vhosts.conf.in and setup_iis_full.ps1:",
+    "operator-closed sets BlockPurges method,whole and none below images/; operator-open sets none and method",
+    "below images/; operator-shared-a (none) and -b (console,whole) share a cache directory, as do",
+    "operator-other-mode (none) and a site with EnableCachePurge off that blocks everything."
+  ],
+  "purges": [
+    {"id": "site-refuses-one-url", "host": "operator-closed.example.com", "way": "method", "target": "/mod_pagespeed_example/styles/yellow.css", "status": 403},
+    {"id": "site-refuses-whole", "host": "operator-closed.example.com", "way": "method", "target": "/*", "status": 403},
+    {"id": "directory-opens-one-url", "host": "operator-closed.example.com", "way": "method", "target": "/mod_pagespeed_example/images/Puzzle.jpg", "status": 200},
+    {"id": "directory-never-opens-whole", "host": "operator-closed.example.com", "way": "method", "target": "/mod_pagespeed_example/images/*", "status": 403},
+    {"id": "htaccess-opens-one-url", "host": "operator-closed.example.com", "way": "method", "target": "/mod_pagespeed_test/operator_controls/htaccess/a.css", "status": 200, "only": ["apache"]},
+    {"id": "htaccess-never-opens-whole", "host": "operator-closed.example.com", "way": "method", "target": "/mod_pagespeed_test/operator_controls/htaccess/*", "status": 403, "only": ["apache"]},
+    {"id": "console-is-not-the-method", "host": "operator-closed.example.com", "way": "console", "target": "/mod_pagespeed_example/styles/yellow.css", "status": 200},
+    {"id": "site-allows-one-url", "host": "operator-open.example.com", "way": "method", "target": "/mod_pagespeed_example/styles/yellow.css", "status": 200},
+    {"id": "directory-refuses-one-url", "host": "operator-open.example.com", "way": "method", "target": "/mod_pagespeed_example/images/Puzzle.jpg", "status": 403},
+    {"id": "directory-never-refuses-whole", "host": "operator-open.example.com", "way": "method", "target": "/mod_pagespeed_example/images/*", "status": 200},
+    {"id": "console-block-refuses-the-console", "host": "operator-shared-b.example.com", "way": "console", "target": "/mod_pagespeed_example/styles/yellow.css", "status": 403},
+    {"id": "console-block-leaves-the-method", "host": "operator-shared-b.example.com", "way": "method", "target": "/mod_pagespeed_example/styles/yellow.css", "status": 200},
+    {"id": "shared-directory-one-url", "host": "operator-shared-a.example.com", "way": "method", "target": "/mod_pagespeed_example/styles/yellow.css", "status": 200},
+    {"id": "shared-directory-other-site-refuses-whole", "host": "operator-shared-a.example.com", "way": "method", "target": "/*", "status": 403, "only": ["nginx", "apache"]},
+    {"id": "other-purge-mode-is-not-reached", "host": "operator-other-mode.example.com", "way": "method", "target": "/*", "status": 200}
+  ],
+  "global_console_purges": [
+    {"id": "host-of-no-site", "target": "http://operator-unlisted.example.net/x.css", "status": 200},
+    {"id": "host-of-a-site-that-blocks", "target": "http://operator-shared-b.example.com/x.css", "status": 403, "only": ["nginx", "apache"]},
+    {"id": "wildcard-host-of-a-site-that-blocks", "target": "http://any.operator-shared-b.example.com/x.css", "status": 403, "only": ["nginx", "apache"]}
+  ],
+  "client_directives": [
+    {"id": "site-honours-no-transform", "host": "operator-closed.example.com", "target": "/mod_pagespeed_test/operator_controls/site/page.html", "cache_control": "no-transform", "optimized": false},
+    {"id": "directory-ignores-no-transform", "host": "operator-closed.example.com", "target": "/mod_pagespeed_test/operator_controls/directory/page.html", "cache_control": "no-transform", "optimized": true},
+    {"id": "htaccess-ignores-no-transform", "host": "operator-closed.example.com", "target": "/mod_pagespeed_test/operator_controls/htaccess/page.html", "cache_control": "no-transform", "optimized": true, "only": ["apache"]},
+    {"id": "site-ignores-no-transform", "host": "operator-open.example.com", "target": "/mod_pagespeed_test/operator_controls/site/page.html", "cache_control": "no-transform", "optimized": true},
+    {"id": "directory-honours-no-transform", "host": "operator-open.example.com", "target": "/mod_pagespeed_test/operator_controls/directory/page.html", "cache_control": "no-transform", "optimized": false}
+  ]
+}

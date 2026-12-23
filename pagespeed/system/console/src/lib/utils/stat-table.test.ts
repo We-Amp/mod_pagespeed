@@ -253,9 +253,17 @@ describe("statGroupKey", () => {
   it("lets the longest pattern win", () => {
     expect(statGroupKey("cache_hits")).toBe("http");
     expect(statGroupKey("cache_flush_count")).toBe("purge");
+    expect(statGroupKey("purges_blocked")).toBe("purge");
+    expect(statGroupKey("client_directives_ignored")).toBe("http");
     expect(statGroupKey("cache_batcher_queued_gets")).toBe("external");
     expect(statGroupKey("cache_extensions")).toBe("rewriting");
   });
+  it("files the server's own start, reloads and processes under Server process", () => {
+    const names = ["process_start_ms", "server_start_ms", "server_reload_generation", "child_start_count", "child_shutdown_count"];
+    const label = (name: string) => STAT_FAMILIES.find(([key]) => key === statGroupKey(name))?.[1];
+    expect(names.map(label)).toEqual(names.map(() => "Server process"));
+  });
+
   it("puts an unknown counter in Other", () => {
     expect(statGroupKey("requests")).toBe(OTHER_FAMILY.key);
     expect(statGroupKey("num_brand_new_thing")).toBe(OTHER_FAMILY.key);
@@ -408,6 +416,8 @@ describe("statValueText", () => {
     expect(statValueText("process_start_ms", at)).toEqual({ text: "2026-12-20 07:00:00", title: `${localZoneText(at)}; ${new Date(at).toISOString()} (${at})` });
     expect(statValueText("cache_flush_timestamp_ms", at).text).toBe("2026-12-20 07:00:00");
     expect(statValueText("daemon_html_latency_since_ms", at).text).toBe("2026-12-20 07:00:00");
+    expect(statValueText("server_start_ms", at).text).toBe("2026-12-20 07:00:00");
+    expect(statValueText("server_reload_generation", 3)).toEqual({ text: "3", title: null });
     // Never set: a 0 stays a count.
     expect(statValueText("cache_flush_timestamp_ms", 0)).toEqual({ text: "0", title: null });
     // Durations in milliseconds are amounts.

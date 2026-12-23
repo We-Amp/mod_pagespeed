@@ -31,6 +31,8 @@ export interface VisitRecord {
   module: string | null;
   /** When the web server started (the server's clock). */
   moduleStart: number | null;
+  /** When the server itself started: a reload moves `moduleStart` alone. Null where the module does not say. */
+  serverStart: number | null;
   /** The optimizer's version. */
   optimizer: string | null;
   /** When the optimizer started (the server's clock). */
@@ -95,6 +97,7 @@ export function readVisit(storage: Storage | null, key: string): VisitRecord | n
       at,
       module: text(r.module),
       moduleStart: time(r.moduleStart),
+      serverStart: time(r.serverStart),
       optimizer: text(r.optimizer),
       optimizerStart: time(r.optimizerStart),
       config: text(r.config),
@@ -125,7 +128,10 @@ function versionChange(what: string, before: string, now: string): string {
 /** What changed between two visits, in words, in the order the line names them. */
 export function visitChanges(before: VisitRecord, now: VisitRecord): string[] {
   const changes: string[] = [];
-  if (restarted(before.moduleStart, now.moduleStart)) changes.push("the web server restarted or reloaded");
+  if (restarted(before.moduleStart, now.moduleStart)) {
+    const known = before.serverStart !== null && now.serverStart !== null;
+    changes.push(!known ? "the web server restarted or reloaded" : restarted(before.serverStart, now.serverStart) ? "the web server restarted" : "the web server reloaded its configuration");
+  }
   const moduleChanged = before.module !== null && now.module !== null && before.module !== now.module;
   // A new module build can list its options differently with the same
   // configuration: the configuration is compared on the same build only.

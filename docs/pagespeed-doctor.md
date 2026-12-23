@@ -34,7 +34,7 @@ repeat.
 | D03 | Config test | `nginx -T` / `apachectl -t` fails. A pagespeed option in the failing line is classified: removed, misspelled (with the closest valid name), set in the wrong block (with where it belongs), or given the wrong arguments. Any other error is reported by class and file:line only (`evidence[].error_class`), never by its text. When the test passes, deprecated options and filters still in the configuration are listed once each (warning) |
 | D04 | Module answering | the test page has no `X-Page-Speed` (nginx) or `X-Mod-Pagespeed` (Apache) header; the likely reason follows: `pagespeed off`/`standby`, no `pagespeed on`, not an HTML page, or the Apache output filter missing |
 | D05 | Optimizing | the page has no optimized (`.pagespeed.`) URLs compared with its `?PageSpeed=off` copy. The statistics name the cause when there is one (resources with `Cache-Control: private/no-store`, unauthorized domains, fetch failures); otherwise it is a warning, because optimization is progressive: request the page again and re-run |
-| D11 | Cache directory | a `FileCachePath` (or the optimizer volume directory) is not writable by the web server user, holds root-owned files, or sits on a file system over 90% full |
+| D11 | Cache directory | a `FileCachePath` (or the optimizer volume directory) is not writable by the web server user, holds root-owned files, holds a list of integrity hashes (`integrity-pins.v2`) that the web server cannot use because it does not belong to the user the server starts as, or sits on a file system over 90% full. The optimizer's own directory keeps its owner: the doctor never advises giving it to the web server user, and when it no longer belongs to the optimizer it prints the command that gives it back |
 | D12 | Optimizer worker | `DaemonSocketPath` is set but the worker is not running, the socket is missing or not writable for the web server user, that user is not in the `pagespeed` group, or the health socket answers `DEGRADED` |
 | D13 | Optimizer library | agent serving is set to a serve mode and the loaded optimizer library is missing or older than C API 1.15 (read from the `daemon_optimizer_api_minor` statistic; without the statistic, inferred from the `pagespeed-optimizer` package version: 2.11 and later carry C API 1.16 or later, earlier releases 1.12 or older; a warning when neither is available). When it passes under `DaemonHtmlCache serve-cached-html` with a library older than C API 1.18 and a grace window above 0, the line says the grace window is not used: stored pages are answered only while fresh. The window is `DaemonHtmlCacheGrace` when set, else the default: 3600 seconds under `DaemonHtmlCacheServeScope agents` (the default scope), 0 under `all` |
 | D14 | Worker agents | `pagespeed-shared.conf`, which the worker writes next to the `DaemonVolumePath` directory, cannot be read, or the worker runs with agent optimization off |
@@ -123,7 +123,9 @@ Codes: `module_not_loaded`, `module_loaded_twice`, `module_file_missing`,
 `output_filter_missing` (D04); `nothing_to_optimize`, `not_optimized_yet`,
 `cache_control_not_rewritable`, `domain_not_authorized`,
 `resource_fetch_failures` (D05); `cache_dir_missing`,
-`cache_dir_not_writable`, `root_owned_cache_files`, `cache_disk_full`,
+`cache_dir_not_writable`, `root_owned_cache_files`,
+`optimizer_dir_wrong_owner`, `optimizer_dir_needs_group`,
+`optimizer_dir_denied`, `integrity_list_wrong_owner`, `cache_disk_full`,
 `configtest_unshielded`, `cache_path_relative` (D11);
 `worker_not_running`, `worker_unreachable`, `user_not_in_group`,
 `worker_socket_denied`, `worker_health_missing`, `worker_degraded`,
@@ -173,7 +175,7 @@ skipped D13 to D18: `agent_serving_not_configured`, `serve_mode_off`,
   include path uses a `${VARIABLE}` the doctor cannot resolve, or pagespeed
   is configured but no `FileCachePath` was found. `--allow-cache-writes`
   runs it anyway; the doctor then lists root-owned cache files before and
-  after, and D11 reports any the test created, with the `chown` that fixes
+  after, and D11 reports any the test created, with the command that fixes
   them. The test runs without a shield only when the module is not loaded at
   all. Printed commands quote every path taken from the configuration.
 - **Root gives the full result.** Without root the config test is skipped and

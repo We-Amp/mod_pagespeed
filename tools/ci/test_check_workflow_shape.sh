@@ -37,9 +37,9 @@ expect_bad() { # <fixture-dir> <message substring>
   local dir="$1" want="$2" out
   if out=$(bash "$CHECK" "${FIX}/${dir}" 2>&1); then
     fail "${dir}: passed unexpectedly"
-  elif ! printf '%s' "$out" | grep -qF "$want"; then
+  elif ! grep -qF -- "$want" <<<"$out"; then
     fail "${dir}: failed but without '${want}': $out"
-  elif [ "${want}" != "fleet-scope" ] && printf '%s' "$out" | grep -qF "(fleet-scope)"; then
+  elif [ "${want}" != "fleet-scope" ] && grep -qF "(fleet-scope)" <<<"$out"; then
     # Every fixture carries the fleet-scope step, so it fails only for its own defect.
     fail "${dir}: failed for '${want}' but also for fleet-scope: $out"
   else

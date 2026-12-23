@@ -43,6 +43,10 @@ from pagespeed_test_framework import (
     assert_http_status,
 )
 
+pytestmark = pytest.mark.not_envoy(
+    reason="Envoy has no handler for the reports browsers send back (beacons)"
+)
+
 # The above-the-fold image on prioritize_critical_images.html that the test
 # beacons back as critical.
 CRITICAL_IMAGE_SRC = "images/Puzzle.jpg"
@@ -130,7 +134,10 @@ def _fetch_instrumented(client: PageSpeedClient, url: str, user_agent: str = "")
         url,
         pattern=r"pagespeed\.CriticalImages\.Run",
         timeout=60.0,
-        headers={"User-Agent": user_agent} if user_agent else None,
+        headers={
+            "Sec-Fetch-Dest": "document",
+            **({"User-Agent": user_agent} if user_agent else {}),
+        },
     )
     assert_http_status(response, 200)
     return response
@@ -192,6 +199,29 @@ class TestPrioritizeCriticalImages:
         )
         assert_http_status(response, 200)
         assert_contains(response, annotated_img)
+
+
+class TestDebugViewSharesThePagesReports:
+    """A debug view of a page works with the page's own report data.
+
+    The data is kept per URL and options hash, so the hash in the measuring
+    script has to be the same with and without the debug filter.
+    """
+
+    def test_debug_filter_keeps_the_options_hash(
+        self, client: PageSpeedClient, example_root: str
+    ):
+        """The configured filters instrument the page; no filter is named."""
+        url = (
+            f"{example_root}/prioritize_critical_images.html"
+            f"?test_id={random.randint(1, 1000000000)}"
+        )
+        plain = _fetch_instrumented(client, url)
+        debug = _fetch_instrumented(client, f"{url}&PageSpeedFilters=+debug")
+        assert (
+            _extract_images_beacon_params(debug.text)["hash"]
+            == _extract_images_beacon_params(plain.text)["hash"]
+        )
 
 
 class TestReportsAreKeptPerDeviceClass:

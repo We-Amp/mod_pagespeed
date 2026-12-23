@@ -121,12 +121,24 @@ const char* const kGraphsVars[] = {
     // Variables used in /pagespeed_admin/graphs.
     // Note: It's fine that some variables here are already listed above.
     "pcache-cohorts-dom_deletes",
-    "pcache-cohorts-beacon_cohort_misses",
+    "pcache-cohorts-beacon_asked_css_misses",
+    "pcache-cohorts-beacon_asked_images_misses",
+    "pcache-cohorts-beacon_css_misses",
+    "pcache-cohorts-beacon_images_misses",
     "pcache-cohorts-dom_inserts",
     "pcache-cohorts-dom_misses",
-    "pcache-cohorts-beacon_cohort_deletes",
-    "pcache-cohorts-beacon_cohort_hits",
-    "pcache-cohorts-beacon_cohort_inserts",
+    "pcache-cohorts-beacon_asked_css_deletes",
+    "pcache-cohorts-beacon_asked_images_deletes",
+    "pcache-cohorts-beacon_css_deletes",
+    "pcache-cohorts-beacon_images_deletes",
+    "pcache-cohorts-beacon_asked_css_hits",
+    "pcache-cohorts-beacon_asked_images_hits",
+    "pcache-cohorts-beacon_css_hits",
+    "pcache-cohorts-beacon_images_hits",
+    "pcache-cohorts-beacon_asked_css_inserts",
+    "pcache-cohorts-beacon_asked_images_inserts",
+    "pcache-cohorts-beacon_css_inserts",
+    "pcache-cohorts-beacon_images_inserts",
     "pcache-cohorts-dom_hits",
     "rewrite_cached_output_missed_deadline",
     "rewrite_cached_output_hits",
@@ -288,6 +300,11 @@ void StatisticsLogger::Init() {
   for (int i = 0, n = std::size(kGraphsVars); i < n; ++i) {
     AddVariable(kGraphsVars[i]);
   }
+}
+
+void StatisticsLogger::set_statistics(Statistics* stats) {
+  statistics_ = stats;
+  Init();
 }
 
 void StatisticsLogger::InitStatsForTest() {

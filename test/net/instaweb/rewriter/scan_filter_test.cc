@@ -269,6 +269,33 @@ TEST_F(ScanFilterTest, CspParseCommaCoalesced) {
       CspDirective::kScriptSrc));
 }
 
+TEST_F(ScanFilterTest, CspFromServerHeaders) {
+  // Policies that the server keeps apart from the response headers count too,
+  // for one document, and don't end up in the response headers.
+  ResponseHeaders headers;
+  headers.Add("Content-Security-Policy", "img-src https:");
+  rewrite_driver()->set_response_headers_ptr(&headers);
+  rewrite_driver()->AddServerCspHeader("script-src 'none', style-src 'none'");
+  rewrite_driver()->AddServerCspHeader("img-src www.example.com");
+  ValidateNoChanges("csp_server", "<head></head>");
+  EXPECT_EQ(4, rewrite_driver()->content_security_policy().policies_size());
+  EXPECT_FALSE(
+      rewrite_driver()->content_security_policy().PermitsInlineScript());
+  EXPECT_FALSE(
+      rewrite_driver()->content_security_policy().PermitsInlineStyle());
+  EXPECT_EQ(1, headers.NumAttributes());
+
+  rewrite_driver()->Clear();
+  EXPECT_TRUE(rewrite_driver()->server_csp_headers().empty());
+}
+
+TEST_F(ScanFilterTest, CspFromServerHeadersOff) {
+  options()->set_honor_csp(false);
+  rewrite_driver()->AddServerCspHeader("script-src 'none'");
+  ValidateNoChanges("csp_server_off", "<head></head>");
+  EXPECT_EQ(0, rewrite_driver()->content_security_policy().policies_size());
+}
+
 TEST_F(ScanFilterTest, CspParseOff) {
   options()->set_honor_csp(false);
 

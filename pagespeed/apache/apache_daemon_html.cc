@@ -12,6 +12,7 @@
 
 #include "net/instaweb/rewriter/public/option_context.h"
 #include "net/instaweb/rewriter/public/rewrite_options.h"
+#include "pagespeed/apache/apache_child_exit.h"
 #include "pagespeed/apache/apache_conditional_stash.h"
 #include "pagespeed/apache/apache_config.h"
 #include "pagespeed/apache/apache_rewrite_driver_factory.h"
@@ -114,6 +115,7 @@ struct MarkdownFilterContext {
 };
 
 apr_status_t DeleteMarkdownFilterContext(void* data) {
+  if (ApacheChildEndsInRequest()) return APR_SUCCESS;
   delete static_cast<MarkdownFilterContext*>(data);
   return APR_SUCCESS;
 }
@@ -668,6 +670,7 @@ void FillApacheDaemonHtmlRequestFacts(request_rec* r,
     // The <Location>, <Directory> or .htaccess value: read from the same
     // per-directory options at the serve point and at the store.
     facts->agent_optimize = options->agent_optimize();
+    facts->ignored_client_directives = options->ignored_client_directives();
     if (OptionContext::Compute(*options, &facts->option_context,
                                &facts->option_signature) !=
         OptionContextStatus::kOk) {

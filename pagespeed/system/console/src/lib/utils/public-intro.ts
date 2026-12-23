@@ -3,7 +3,7 @@
 
 /**
  * The intro line of a console its operator marked public
- * (PublicAdminAccess). The option declares intent and controls no access,
+ * (PublicAdminAccess). The option does not decide who can open the console,
  * so the line claims nothing about who can reach the console, nor that
  * nothing can be changed from it. It offers a page only where that page has
  * something to show.

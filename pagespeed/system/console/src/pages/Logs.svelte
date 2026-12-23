@@ -50,6 +50,7 @@
   import { isBusyAnswer } from "$lib/api/poller";
   import { useConsole } from "$lib/api/context";
   import { ApiError, isUnavailable } from "$lib/api/client";
+  import { HIDDEN_QUERY_NOTE, queryValuesHidden, HIDDEN_LOG_NOTE, isHiddenFromPublic } from "$lib/utils/public-reader";
   import UnavailableCard from "$lib/UnavailableCard.svelte";
   import { router } from "$lib/router.svelte";
   import { activeLensHost } from "$lib/host-lens.svelte";
@@ -121,6 +122,7 @@
 
   // Both buffers are replaced wholesale by each fold, never deep-proxied.
   let messages: MessagesState = $state.raw({ items: [], next: 0 });
+  let messageQueriesHidden = $state(false);
   let optimizer: LogBuffer = $state.raw(EMPTY_LOG_BUFFER);
   let moduleError = $state.raw<Error | null>(null);
   let optimizerError = $state.raw<Error | null>(null);
@@ -156,6 +158,7 @@
     ]);
     if (mod.status === "fulfilled") {
       if (mod.value !== null) {
+        messageQueriesHidden = queryValuesHidden(mod.value);
         messages = mergeMessages(messages, mod.value, MAX_RETAINED_MESSAGES);
       }
       moduleError = null;
@@ -185,7 +188,8 @@
       // optimizer log is no help either (the poller then stops for good);
       // otherwise the optimizer's entries keep refreshing.
       const optimizerGone =
-        opt.status === "rejected" && (isUnavailable(opt.reason) || errorCode(asError(opt.reason)) === "whole_server_console_only");
+        opt.status === "rejected" &&
+        (isUnavailable(opt.reason) || isHiddenFromPublic(asError(opt.reason)) || errorCode(asError(opt.reason)) === "whole_server_console_only");
       if (isUnavailable(err)) {
         if (optimizerGone && messages.items.length === 0 && optimizer.rows.length === 0) throw err;
       } else if (messages.items.length === 0 && optimizer.rows.length === 0) throw err;
@@ -382,6 +386,9 @@
   {#if scope.publicByConfig}
     <p class="note" data-testid="logs-public-paths">{PUBLIC_PATHS_NOTE}</p>
   {/if}
+  {#if messageQueriesHidden && !raw}
+    <p class="note" data-testid="logs-query-hidden">{HIDDEN_QUERY_NOTE}</p>
+  {/if}
   <p class="note" data-testid="logs-zone">Times are in your time zone ({localZoneText(Date.now())}); the module log is to the second.</p>
 
   {#if lensHost !== null}
@@ -426,7 +433,9 @@
         {/if}
       </p>
     {:else if source !== "module" && optimizerError}
-      {#if isUnavailable(optimizerError)}
+      {#if isHiddenFromPublic(optimizerError)}
+        <p class="notice source-note" data-testid="logs-optimizer-hidden">{HIDDEN_LOG_NOTE}</p>
+      {:else if isUnavailable(optimizerError)}
         <p class="notice source-note" data-testid="logs-optimizer-off">
           The optimizer log is turned off on this console.
         </p>

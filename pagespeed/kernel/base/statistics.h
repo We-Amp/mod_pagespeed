@@ -22,6 +22,7 @@
 
 #include <map>
 #include <memory>
+#include <vector>
 
 #include "base/logging.h"
 #include "pagespeed/kernel/base/abstract_mutex.h"
@@ -136,6 +137,15 @@ class MutexedScalar {
   int64 AddLockHeld(int64 delta);
 };
 
+// What a histogram holds at one moment (Histogram::GetSnapshot).
+struct HistogramSnapshot {
+  double count = 0;
+  double sum = 0;
+  // Values per bucket, not cumulative; the bounds are Histogram::BucketStart
+  // and BucketLimit.  Empty for a histogram without buckets.
+  std::vector<double> buckets;
+};
+
 class Histogram {
  public:
   // Minimum number of samples required before percentile estimates
@@ -228,6 +238,10 @@ class Histogram {
   }
   double Median() { return Percentile(50); }
 
+  // Copies count, sum and buckets under one hold of the lock, so they belong
+  // together: the buckets add up to the count.
+  virtual void GetSnapshot(HistogramSnapshot* snapshot);
+
   // Formats the histogram statistics as an HTML table row.  This
   // is intended for use in Statistics::RenderHistograms.
   //
@@ -253,6 +267,9 @@ class Histogram {
   virtual double PercentileInternal(const double perc) = 0;
   virtual double StandardDeviationInternal() = 0;
   virtual double CountInternal() = 0;
+  // The sum of the values added.  The default is computed from the average
+  // and can be off by a rounding step.
+  virtual double SumInternal() { return AverageInternal() * CountInternal(); }
   virtual double MaximumInternal() = 0;
   virtual double MinimumInternal() = 0;
 
@@ -461,6 +478,11 @@ class Statistics {
   // whole-server log keeps receiving samples when per-virtual-host
   // statistics are enabled. Null loggers are tolerated by every override.
   virtual void UpdateConsoleLogIfRequired();
+
+  // Whether this object is the view of one part of the server (one virtual
+  // host) and the statistic 'name' nevertheless reads the value of the whole
+  // server. DumpJson() lists these names as "server_wide".
+  virtual bool ReadsWholeServer(StringPiece name) const { return false; }
 
   // Testing helper method to look up a statistics numeric value by name.
   // Please do not use this in production code.  This finds the current

@@ -79,6 +79,33 @@ class TestEnvoyCollapseWhitespace:
 
 
 @pytest.mark.envoy_only
+class TestEnvoySendsNoBeaconScripts:
+    """Envoy has no handler for beacon reports, so no page may ask for one."""
+
+    @pytest.mark.parametrize(
+        "page, page_filter",
+        [
+            ("prioritize_critical_css.html", "prioritize_critical_css"),
+            ("prioritize_critical_images.html", "prioritize_critical_images"),
+        ],
+    )
+    def test_no_beacon_script(
+        self,
+        client: PageSpeedClient,
+        example_root: str,
+        page: str,
+        page_filter: str,
+    ):
+        """The first views of a page are the ones that would carry a script."""
+        url = f"{example_root}/{page}?PageSpeedFilters={page_filter}"
+        for _ in range(3):
+            response = client.get(url)
+            assert_http_status(response, 200)
+            assert_not_contains(response, "criticalCssBeaconInit")
+            assert_not_contains(response, r"CriticalImages\.Run")
+
+
+@pytest.mark.envoy_only
 class TestEnvoyRemoveComments:
     """Tests for remove_comments filter via Envoy.
 

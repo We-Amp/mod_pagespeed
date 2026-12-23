@@ -68,6 +68,20 @@ TEST_F(NgxDaemonServeEmitTest, ANegotiatedImageVariesOnTheDeviceAxes) {
   }
 }
 
+TEST_F(NgxDaemonServeEmitTest, ASameOriginAnswerVariesOnOriginOnBothLegs) {
+  for (bool not_modified : {false, true}) {
+    DaemonServeDecision decision =
+        HitDecision("text/javascript", not_modified, 10);
+    decision.emit_vary_accept = false;
+    decision.vary_origin = true;
+    ResponseHeaders headers;
+    PsComposeDaemonServeHeaders(decision, "", 10, false, &headers);
+    EXPECT_STREQ("Origin, Accept-Encoding",
+                 headers.LookupJoined(HttpAttributes::kVary).c_str())
+        << not_modified;
+  }
+}
+
 TEST_F(NgxDaemonServeEmitTest, TheTwoLegsCarryTheSameVaryTokenSet) {
   // The durable statement of the contract: the arm's own Vary line is
   // IDENTICAL on the 200 and the 304 of one entry, so the legs agree by
@@ -380,6 +394,56 @@ TEST_F(NgxDaemonServeEmitTest, AFallbackLifetimeOnlyShortensAndIsOneLine) {
   EXPECT_EQ("", cc("max-age=99999999999999999999"));
   EXPECT_EQ("", cc(""));
   EXPECT_EQ("", cc(" , "));
+}
+
+TEST_F(NgxDaemonServeEmitTest, SeveralCacheControlLinesBecomeOne) {
+  auto one = [](const StringPieceVector& lines) {
+    return PsOneCacheControlLine(lines);
+  };
+  EXPECT_EQ("must-revalidate, max-age=600, public",
+            one({"must-revalidate, max-age=600", "public, max-age=600"}));
+  EXPECT_EQ("max-age=300, public, s-maxage=60, immutable",
+            one({"max-age=3600", "public, s-maxage=60, max-age=300",
+                 "Public, immutable, s-maxage=90"}));
+  // Nothing that limits a cache is lost, whatever stands next to it.
+  EXPECT_EQ("max-age=600, public, private",
+            one({"max-age=600, public", "private"}));
+  EXPECT_EQ("max-age=600, no-store", one({"max-age=600", "no-store"}));
+  EXPECT_EQ("max-age=0, no-cache", one({"max-age=600, no-cache", "max-age=0"}));
+  EXPECT_EQ("private=\"x, y\", max-age=5",
+            one({"private=\"x, y\"", "max-age=5"}));
+  // Something that cannot be read: the lines stay as they are.
+  EXPECT_EQ("", one({"max-age=600", "max-age=abc"}));
+  EXPECT_EQ("", one({"max-age=600", "max-age"}));
+  EXPECT_EQ("", one({"max-age=600", "s-maxage=-1"}));
+  EXPECT_EQ("", one({"max-age=600", "max-age=\"60\""}));
+  EXPECT_EQ("", one({"max-age=600", "private=\"x, y"}));
+  EXPECT_EQ("", one({"private=\"x", "ext=\"y\", max-age=5"}));
+  EXPECT_EQ("", one({"max-age=600", "two words"}));
+  EXPECT_EQ("", one({"max-age=600", "private=\"x\"y"}));
+  EXPECT_EQ("", one({}));
+}
+
+TEST_F(NgxDaemonServeEmitTest, ALineAfterTheFallbackLifetimeStaysShort) {
+  // The shortened line of a fallback answer is one line already; merging it
+  // changes nothing.  A configured `private` is left to the merge.
+  const GoogleString line =
+      PsFallbackCacheControl("max-age=60, public, max-age=3600", false, -1, 1);
+  EXPECT_EQ("max-age=60, public", line);
+  EXPECT_EQ(line, PsOneCacheControlLine({line}));
+  EXPECT_EQ("", PsFallbackCacheControl("max-age=60, private", false, -1, 1));
+  EXPECT_EQ("max-age=60, private",
+            PsOneCacheControlLine({"max-age=60", "private"}));
+}
+
+TEST_F(NgxDaemonServeEmitTest, AVaryLineThatOnlyRepeatsNames) {
+  StringSet listed;
+  EXPECT_FALSE(PsVaryLineRepeats("Accept, Accept-Encoding", &listed));
+  EXPECT_TRUE(PsVaryLineRepeats("accept-encoding", &listed));
+  EXPECT_FALSE(PsVaryLineRepeats("Accept-Encoding, Origin", &listed));
+  EXPECT_TRUE(PsVaryLineRepeats("Origin", &listed));
+  EXPECT_FALSE(PsVaryLineRepeats("*", &listed));
+  EXPECT_FALSE(PsVaryLineRepeats("", &listed));
 }
 
 }  // namespace

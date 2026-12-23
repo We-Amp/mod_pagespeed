@@ -297,3 +297,40 @@ for (const scheme of ["light", "dark"] as const) {
     expect(result.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
   });
 }
+
+test.describe("Changed defaults", () => {
+  const withChanged = (changed_defaults?: unknown): Reply => F.ok({ ...rigConfig, changed_defaults });
+
+  test("each changed setting has its value, its default and, where the name does not say it, what it means", async ({ page }) => {
+    await open(
+      page,
+      withChanged([
+        { name: "BlockPurges", value: "whole", default: "none" },
+        { name: "HonorCsp", value: "off", default: "on" },
+        { name: "ImplicitCacheTtlMs", value: "60000", default: "300000" },
+      ]),
+    );
+    const section = page.getByRole("region", { name: "Changed defaults" });
+    await expect(section.getByRole("columnheader")).toHaveText(["Setting", "Value", "Default"]);
+    await expect(section.getByRole("row", { name: /^BlockPurges/ }).getByRole("cell")).toHaveText(["whole", "none"]);
+    await expect(section.getByRole("row", { name: /^BlockPurges/ })).toContainText("Which purges over the network are refused.");
+    await expect(section.getByRole("row", { name: /^HonorCsp/ })).toContainText(
+      "Optimizations that a page's Content-Security-Policy refuses are applied anyway.",
+    );
+    await expect(section.getByRole("row", { name: /^ImplicitCacheTtlMs/ }).getByRole("rowheader")).toHaveText("ImplicitCacheTtlMs");
+    const { violations } = await new AxeBuilder({ page }).analyze();
+    expect(violations.map((v) => v.id)).toEqual([]);
+  });
+
+  test("nothing changed: one sentence, no table", async ({ page }) => {
+    await open(page, withChanged([]));
+    const section = page.getByTestId("config-changed-defaults");
+    await expect(section.locator("p")).toHaveText(/^These settings are all at their default: BlockPurges, .+ and HonorCsp\.$/);
+    await expect(section.getByRole("table")).toHaveCount(0);
+  });
+
+  test("a module that does not send the list: no section", async ({ page }) => {
+    await open(page);
+    await expect(page.getByTestId("config-changed-defaults")).toHaveCount(0);
+  });
+});

@@ -21,10 +21,6 @@
 
 #ifndef _WIN32
 
-#include <pthread.h>
-
-#include <csignal>
-
 #include "base/logging.h"
 
 namespace net_instaweb {
@@ -38,15 +34,6 @@ void SystemThreadSystem::PermitThreadStarting() {
 }
 
 void SystemThreadSystem::BeforeThreadRunHook() {
-  // We disable all signals here, since the server we're hooking into is
-  // probably using signals for something else and we don't want to get in the
-  // way.  For example, we don't want Apache's use of SIGTERM to cause the
-  // 'delete everything' handler to be run everywhere.  (This is only needed for
-  // prefork, threaded MPMs do it already.)
-  sigset_t set;
-  sigfillset(&set);
-  pthread_sigmask(SIG_SETMASK, &set, nullptr);
-
   // If this fails you can get a backtrace from gdb by setting a breakpoint on
   // "pthread_create".
   DCHECK(may_start_threads_);

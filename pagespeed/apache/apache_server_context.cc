@@ -20,6 +20,7 @@
 #include "pagespeed/apache/apache_server_context.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -30,6 +31,7 @@
 // After http_protocol.h, which brings in httpd.h: the directive tree.
 #include "http_config.h"  // NOLINT
 #include "net/instaweb/rewriter/config/measurement_proxy_rewrite_options_manager.h"
+#include "net/instaweb/rewriter/public/integrity_pins.h"
 #include "net/instaweb/rewriter/public/measurement_proxy_url_namer.h"
 #include "pagespeed/apache/apache_config.h"
 #include "pagespeed/apache/apache_daemon_html.h"
@@ -191,6 +193,8 @@ bool ApacheServerContext::RunDaemonStartupCheck(DaemonAdapterPool* pool) {
 DaemonHtmlEngine* ApacheServerContext::daemon_html_engine() {
   std::call_once(daemon_html_engine_once_, [this] {
     const ApacheConfig* config = global_config();
+    // Nothing is built for an unplugged server.
+    if (config->unplugged()) return;
     const DaemonAbi* abi =
         daemon_adapter_ == nullptr ? nullptr : daemon_adapter_->abi();
     if (!DaemonHtmlCacheServes(config->daemon_html_cache()) ||
@@ -250,6 +254,9 @@ DaemonHtmlEngine* ApacheServerContext::daemon_html_engine() {
                  ? adapter->RecordCacheForRequest()
                  : nullptr;
     };
+    deps.substrate.volume_replaced_ms = [adapter]() -> int64 {
+      return adapter->VolumeReplacedAtMs();
+    };
     deps.substrate.cache_path = adapter->volume_path();
     deps.substrate.notify_socket = adapter->socket_path();
     // This server's purge set and global purge as the cache path's polling
@@ -259,6 +266,9 @@ DaemonHtmlEngine* ApacheServerContext::daemon_html_engine() {
         DaemonHtmlCacheFlushPath(config->cache_flush_filename(),
                                  config->file_cache_path()));
     deps.purge_source = daemon_html_purge_source_.get();
+    if (integrity_pins() != nullptr) {
+      deps.integrity_pins_created_ms = integrity_pins()->created_ms();
+    }
     deps.statistics = statistics();
     deps.timer = timer();
     deps.handler = message_handler();
@@ -377,6 +387,18 @@ void ApacheServerContext::CollapseConfigOverlaysAndComputeSignatures() {
 
   spdy_config_overlay_.reset();
   non_spdy_config_overlay_.reset();
+}
+
+bool ApacheServerContext::StopBackgroundWork(
+    std::chrono::steady_clock::time_point deadline) {
+  const int64 left_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            deadline - std::chrono::steady_clock::now())
+                            .count();
+  // The ticks first: a tick can post a refresh.
+  const bool stopped =
+      daemon_html_tick_runner_->ShutDownFor(std::max<int64>(0, left_ms));
+  if (file_purge_fence_ != nullptr) file_purge_fence_->Close();
+  return stopped;
 }
 
 bool ApacheServerContext::PoolDestroyed() {

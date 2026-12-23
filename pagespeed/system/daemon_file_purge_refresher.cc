@@ -6,6 +6,8 @@
 #include <chrono>
 #include <system_error>
 
+#include "pagespeed/kernel/base/scoped_signal_block.h"
+
 namespace net_instaweb {
 
 DaemonFilePurgeRefresher* DaemonFilePurgeRefresher::ForProcess() {
@@ -99,14 +101,6 @@ void DaemonFilePurgeRefresher::ShutDown() {
 }
 
 void DaemonFilePurgeRefresher::Run() {
-#ifndef _WIN32
-  // No signal is delivered here: the server uses them (Apache's SIGTERM
-  // runs a prefork child's exit), as on every other thread this module
-  // starts (SystemThreadSystem::BeforeThreadRunHook).
-  sigset_t all;
-  sigfillset(&all);
-  pthread_sigmask(SIG_BLOCK, &all, nullptr);
-#endif
   std::unique_lock<std::timed_mutex> lock(mutex_);
   while (true) {
     wake_.wait(lock, [this] { return stopping_ || !queue_.empty(); });

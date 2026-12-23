@@ -35,32 +35,13 @@ class TestIisSanity:
 
     @pytest.mark.iis_only
     def test_server_responds(self, client: PageSpeedClient, example_root: str):
-        """Server should respond to basic requests.
-
-        Note: We request a CSS file instead of an HTML page to avoid triggering
-        HTML rewriting. This prevents the heap corruption bug that affects
-        consecutive HTML requests.
-        """
-        # Use a CSS file to avoid triggering HTML rewrite
+        """Server should respond to basic requests."""
         response = client.get(f"{example_root}/styles/yellow.css")
         assert_http_status(response, 200)
 
     @pytest.mark.iis_only
-    @pytest.mark.skip(reason="Heap corruption bug when running after other tests - works in isolation")
     def test_pagespeed_header_present(self, client: PageSpeedClient, example_root: str):
-        """PageSpeed should add X-Mod-Pagespeed or X-Page-Speed header.
-
-        This test verifies the X-Page-Speed header is added to responses.
-        Currently skipped due to a heap corruption bug (0xc0000374) that occurs
-        when this test runs after other tests. The test passes when run in isolation.
-        The X-Page-Speed header functionality is verified to work by other tests.
-
-        Investigation notes:
-        - Crash happens on second request after any previous request type
-        - Works fine with manual curl testing
-        - Timing-related: fast sequential requests trigger the bug
-        - Root cause likely in ProxyFetch/RewriteDriver cleanup or threading
-        """
+        """PageSpeed should add X-Mod-Pagespeed or X-Page-Speed to HTML."""
         response = client.get(f"{example_root}/")
         assert_http_status(response, 200)
 

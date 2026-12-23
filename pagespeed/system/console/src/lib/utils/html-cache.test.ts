@@ -140,8 +140,8 @@ describe("htmlCacheView", () => {
 
   it("marks the HTML cache experimental and says report-only is quiet without a capable library", () => {
     expect(HTML_CACHE_TEXT.heading).toContain("experimental");
-    expect(HTML_CACHE_TEXT.unavailableSince(1)).toBe("1 request could not use serving since the web server started");
-    expect(HTML_CACHE_TEXT.unavailableSince(1204)).toBe("1,204 requests could not use serving since the web server started");
+    expect(HTML_CACHE_TEXT.unavailableSince(1)).toBe("1 request could not use serving since the web server started or reloaded");
+    expect(HTML_CACHE_TEXT.unavailableSince(1204)).toBe("1,204 requests could not use serving since the web server started or reloaded");
     expect(HTML_CACHE_TEXT.waitingReportOnly).toContain("C API 1.14");
     // The panel cannot tell which server it runs in: Envoy, which never reports, is named.
     expect(HTML_CACHE_TEXT.waitingReportOnly).toContain("on Envoy, which has no HTML cache, it does nothing");
@@ -313,7 +313,7 @@ describe("serve-variants", () => {
       "internal_refused", "internal_stored", "internal_served_html", "restored_stamp_mismatch",
       "fallthrough_legacy_entry", "fallthrough_policy_mismatch", "fallthrough_credentialed", "fallthrough_scope",
       "fallthrough_capped", "fallthrough_conditional", "fallthrough_path",
-      "fallthrough_rule_off", "fallthrough_rule_noncanonical", "refused_rule_off", "refused_rule_noncanonical",
+      "fallthrough_rule_off", "fallthrough_rule_noncanonical", "fallthrough_busy", "refused_rule_off", "refused_rule_noncanonical",
       "removed_rule_off", "rule_positive_ignored",
       ...wouldFallthroughReasons().map((r) => `would_fallthrough_${r}`),
     ].map((n) => `daemon_html_${n}`);
@@ -328,7 +328,7 @@ describe("serve-variants", () => {
       "fresh", "mode", "auth_request", "cookie_request", "client_no_cache", "needs_validation", "stale",
       "headers_not_reproducible", "sidecar_missing", "purged", "absent", "binding_stale", "parent_stale",
       "method", "range", "cors", "no_transform", "withheld", "skew", "no_acceptable_encoding", "sidecar_unpaired", "url_disagree",
-      "request_header", "other",
+      "request_header", "busy", "other",
     ].map((n) => `daemon_markdown_fallthrough_${n}`);
     for (const name of [...engine, ...markdown, ...reasons]) {
       expect(statDescriptionSource(name), name).toBe("exact");
@@ -770,7 +770,7 @@ describe("the HTML cache page's own lines", () => {
   it("leads by mode: serving with the served count, report only, off; the waiting states say it themselves", () => {
     const v = { modeInferred: false };
     expect(htmlCacheLead({ ...v, state: "reporting", mode: "serve-cached-html", pagesServed: 23_903 })).toBe(
-      "Serving stored pages. 23,903 pages served from the cache since the web server started.",
+      "Serving stored pages. 23,903 pages served from the cache since the web server started or reloaded.",
     );
     expect(htmlCacheLead({ ...v, state: "reporting", mode: "report-only", pagesServed: 0 })).toBe(
       "Report only. Nothing is stored or served; this page shows what would be.",
@@ -780,7 +780,7 @@ describe("the HTML cache page's own lines", () => {
     expect(htmlCacheLead({ ...v, state: "unavailable", mode: "serve-cached-html", pagesServed: 0 })).toBeNull();
     // A mode read from the counters says so.
     expect(htmlCacheLead({ state: "reporting", mode: "serve-cached-html", pagesServed: 3, modeInferred: true })).toBe(
-      "Serving stored pages. 3 pages served from the cache since the web server started. Mode: serve-cached-html (inferred from the counters).",
+      "Serving stored pages. 3 pages served from the cache since the web server started or reloaded. Mode: serve-cached-html (inferred from the counters).",
     );
   });
 
@@ -791,7 +791,7 @@ describe("the HTML cache page's own lines", () => {
     expect(htmlCacheStop(v, null, 0)).toBeNull();
     expect(htmlCacheStop(v, content, 1)).toBe("breaker");
     expect(lead(htmlCacheStop(v, content, 0))).toBe(
-      "Not serving: the circuit breaker is tripped. 30 pages were served from the cache since the web server started.",
+      "Not serving: the circuit breaker is tripped. 30 pages were served from the cache since the web server started or reloaded.",
     );
     expect(htmlCacheStop({ ...v, variantsOnlyNow: true }, null, 0)).toBe("below-1.15");
     expect(lead("below-1.15")).toMatch(/^Not serving: the optimizer library is older than C API 1\.15\./);
@@ -809,7 +809,7 @@ describe("the HTML cache page's own lines", () => {
     const hitPath = { state: "hit-path" as const, unreadable: false };
     expect(htmlCacheStop(v, hitPath, 0)).toBe("breaker-hit-path");
     expect(htmlCacheLead(v, htmlCacheStop(v, hitPath, 0))).toBe(
-      "Not serving stored pages: the circuit breaker is tripped. Markdown copies are still served. 30 pages were served from the cache since the web server started.",
+      "Not serving stored pages: the circuit breaker is tripped. Markdown copies are still served. 30 pages were served from the cache since the web server started or reloaded.",
     );
     // serve-variants serves Markdown copies only: a hit-path trip changes nothing it does.
     const variants = { ...v, mode: "serve-variants" as const };
@@ -822,6 +822,8 @@ describe("the HTML cache page's own lines", () => {
 
   it("names each reason code in words, and prints an unknown code as it is", () => {
     expect(reasonWord("absent")).toBe("no stored copy");
+    // What the counter counts, in the reader's words.
+    expect(reasonWord("url")).toBe("address has a query, a fragment, a percent sign or a path parameter, or is an optimized URL");
     expect(reasonWord("capped")).toBe("older than the maximum age");
     expect(reasonWord("nonce_csp")).toBe("page uses a CSP nonce");
     expect(reasonWord("some_new_reason")).toBe("some_new_reason");
@@ -902,7 +904,7 @@ describe("markdownRateText", () => {
   });
   it("rates hits over the requests the cache could answer; ruled-out requests stand apart", () => {
     expect(markdownRateText({ ...zero, hit: 3, missNoPage: 1, excluded: 2 })).toBe(
-      "3 of 4 (75%); missed: no stored page 1; 2 more ruled out by the request or the configuration, not counted in the rate. Requests without If-None-Match or If-Modified-Since only, since the web server started.",
+      "3 of 4 (75%); missed: no stored page 1; 2 more ruled out by the request or the configuration, not counted in the rate. Requests without If-None-Match or If-Modified-Since only, since the web server started or reloaded.",
     );
   });
   it("never rounds a hit to 0% or a miss to 100%", () => {
@@ -911,7 +913,7 @@ describe("markdownRateText", () => {
   });
   it("only ruled-out or unmapped requests: no rate", () => {
     expect(markdownRateText({ ...zero, excluded: 5, unmapped: 1 })).toBe(
-      "5 ruled out by the request or the configuration, not counted in the rate; 1 with a reason this module has no bucket for. Requests without If-None-Match or If-Modified-Since only, since the web server started.",
+      "5 ruled out by the request or the configuration, not counted in the rate; 1 with a reason this module has no bucket for. Requests without If-None-Match or If-Modified-Since only, since the web server started or reloaded.",
     );
   });
 });

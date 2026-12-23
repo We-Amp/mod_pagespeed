@@ -2355,6 +2355,46 @@ TEST_F(CssCombineFilterTest, CombineMediaStraySemicolon) {
   EXPECT_EQ(expected_combination, actual_combination);
 }
 
+TEST_F(CssCombineFilterTest, NoCombineAfterOpenEnd) {
+  // Browsers read what follows the last complete rule of these stylesheets as
+  // the start of the next rule, which would be lost in a combination.
+  const char* const kOpenEnds[] = {
+      "a { color: red };",       "a { color: red };\n",
+      "a { color: red }; /**/",  "a { color: red } ; ;",
+      "@media print { a { color: red } };",
+  };
+  int i = 0;
+  for (const char* css : kOpenEnds) {
+    SCOPED_TRACE(css);
+    const GoogleString id = StrCat("open_end", IntegerToString(i++));
+    const GoogleString first = StrCat(id, "a.css");
+    const GoogleString middle = StrCat(id, "b.css");
+    const GoogleString last = StrCat(id, "c.css");
+    SetResponseWithDefaultHeaders(first, kContentTypeCss, "p { top: 0 }", 100);
+    SetResponseWithDefaultHeaders(middle, kContentTypeCss, css, 100);
+    SetResponseWithDefaultHeaders(last, kContentTypeCss, "h2 { top: 0 }", 100);
+    ValidateNoChanges(id, StrCat(CssLinkHref(first), CssLinkHref(middle),
+                                 CssLinkHref(last)));
+  }
+}
+
+TEST_F(CssCombineFilterTest, CombineAroundOpenEnd) {
+  // Only the stylesheet with the open end stays on its own.
+  CssLink::Vector css_in, css_out;
+  css_in.Add("1.css", "a { top: 0 }", "", true);
+  css_in.Add("2.css", "b { top: 0 } /* note */", "", true);
+  css_in.Add("3.css", "i { top: 0 };", "", true);
+  css_in.Add("4.css", "p { top: 0 }\n", "", true);
+  css_in.Add("5.css", "q { top: 0 }", "", true);
+  BarrierTestHelper("combine_around_open_end", css_in, &css_out);
+  ASSERT_EQ(3, css_out.size());
+  EXPECT_STREQ("3.css", css_out[1]->url_);
+  GoogleString combined;
+  EXPECT_TRUE(
+      FetchResourceUrl(StrCat(kTestDomain, css_out[0]->url_), &combined));
+  EXPECT_EQ("a { top: 0 }\nb { top: 0 } /* note */", combined);
+}
+
 TEST_F(CssCombineFilterTest, CombineGroupRulesWithInnerGarbage) {
   // Unparseable statements inside a group body demote to verbatim regions
   // and reset the error mask, so the sheet stays combinable — the same

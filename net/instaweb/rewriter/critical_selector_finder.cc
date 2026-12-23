@@ -51,10 +51,10 @@ const char CriticalSelectorFinder::kCriticalSelectorsExpiredCount[] =
 const char CriticalSelectorFinder::kCriticalSelectorsNotFoundCount[] =
     "critical_selectors_not_found_count";
 
-CriticalSelectorFinder::CriticalSelectorFinder(
-    const PropertyCache::Cohort* cohort, NonceGenerator* nonce_generator,
-    Statistics* statistics)
-    : cohort_(cohort), nonce_generator_(nonce_generator) {
+CriticalSelectorFinder::CriticalSelectorFinder(const BeaconCohorts& cohorts,
+                                               NonceGenerator* nonce_generator,
+                                               Statistics* statistics)
+    : cohorts_(cohorts), nonce_generator_(nonce_generator) {
   critical_selectors_valid_count_ =
       statistics->GetTimedVariable(kCriticalSelectorsValidCount);
   critical_selectors_expired_count_ =
@@ -94,63 +94,68 @@ const StringSet& CriticalSelectorFinder::GetKnownSelectors(
 
 bool CriticalSelectorFinder::HasCurrentBeaconData(RewriteDriver* driver) {
   UpdateCriticalSelectorInfoInDriver(driver);
-  return driver->critical_selector_info()->proto.valid_beacons_received() > 0;
+  const CriticalSelectorInfo& info = *driver->critical_selector_info();
+  return CurrentReportCount(info.requests, info.proto) > 0;
 }
 
-void CriticalSelectorFinder::RecordTruncatedReport(
-    StringPiece nonce, const PropertyCache* cache,
-    const PropertyCache::Cohort* cohort, AbstractPropertyPage* page,
-    Timer* timer) {
-  if (page == nullptr || cohort == nullptr) {
-    return;
+bool CriticalSelectorFinder::AddReport(
+    const StringSet& selector_set, StringPiece nonce, bool truncated,
+    int support_interval, const PropertyCache* cache,
+    const BeaconCohorts& cohorts, AbstractPropertyPage* page, Timer* timer) {
+  PropertyCacheDecodeResult result;
+  std::unique_ptr<BeaconRequests> requests(
+      DecodeFromPropertyCache<BeaconRequests>(cache, page, cohorts.requests,
+                                              kBeaconRequestsPropertyName, -1,
+                                              &result));
+  if (requests == nullptr) {
+    return false;
   }
-  PropertyCacheDecodeResult decode_result;
-  std::unique_ptr<CriticalKeys> critical_keys(
-      DecodeFromPropertyCache<CriticalKeys>(cache, page, cohort,
-                                            kCriticalSelectorsPropertyName, -1,
-                                            &decode_result));
-  if (decode_result != kPropertyCacheDecodeOk || critical_keys == nullptr) {
-    return;
+  std::unique_ptr<CriticalKeys> reports(DecodeFromPropertyCache<CriticalKeys>(
+      cache, page, cohorts.reports, kCriticalSelectorsPropertyName, -1,
+      &result));
+  if (reports == nullptr) {
+    reports = std::make_unique<CriticalKeys>();
   }
-  if (!ValidateAndExpireNonce(timer->NowMs(), nonce, critical_keys.get())) {
-    return;
+  if (ReportsPredateExpiry(*requests, *reports)) {
+    reports->Clear();
   }
-  // No complete report describes the page any more. Counting this one among
-  // the reports that did not arrive makes a page that never fits its
-  // selectors into one report fall back to the long interval instead of
-  // being instrumented at the short one for ever.
-  critical_keys->set_valid_beacons_received(0);
-  critical_keys->set_nonces_recently_expired(
-      critical_keys->nonces_recently_expired() + 1);
-  UpdateInPropertyCache(*critical_keys, cohort, kCriticalSelectorsPropertyName,
-                        false /* write_cohort */, page);
+  const int64 now_ms = timer->NowMs();
+  if (!AcceptNonce(now_ms, nonce, *requests, reports.get())) {
+    return false;
+  }
+  if (truncated) {
+    // No complete report describes the page any more. Counting this one like
+    // those that did not arrive makes a page that never fits its selectors
+    // into one report fall back to the long interval instead of being
+    // instrumented at the short one for ever.
+    reports->set_valid_beacons_received(0);
+    reports->set_cut_short_beacons(reports->cut_short_beacons() + 1);
+    reports->set_last_cut_short_ms(now_ms);
+  } else {
+    RecordCompleteReport(now_ms, *requests, reports.get());
+    UpdateCandidateSupport(now_ms, CandidateKeys(*requests), selector_set,
+                           support_interval, reports.get());
+  }
+  return UpdateInPropertyCache(
+             *reports, cohorts.reports, kCriticalSelectorsPropertyName,
+             false /* write_cohort */, page) == kPropertyCacheUpdateOk;
 }
 
 void CriticalSelectorFinder::WriteCriticalSelectorsToPropertyCache(
     const StringSet& selector_set, StringPiece nonce, RewriteDriver* driver) {
-  DCHECK(cohort_ != nullptr);
-  WriteCriticalSelectorsToPropertyCacheStatic(
-      selector_set, nonce, SupportInterval(), ShouldReplacePriorResult(),
-      driver->server_context()->page_property_cache(), cohort_,
-      driver->property_page(), driver->message_handler(), driver->timer());
-}
-
-void CriticalSelectorFinder::WriteCriticalSelectorsToPropertyCacheStatic(
-    const StringSet& selector_set, StringPiece nonce, int support_interval,
-    bool should_replace_prior_result, const PropertyCache* cache,
-    const PropertyCache::Cohort* cohort, AbstractPropertyPage* page,
-    MessageHandler* message_handler, Timer* timer) {
-  CriticalKeysWriteFlags flags;
-  if (should_replace_prior_result) {
-    flags = kReplacePriorResult;
-  } else {
-    flags = static_cast<CriticalKeysWriteFlags>(kRequirePriorSupport |
-                                                kKeepUnmatchedCandidates);
+  DCHECK(cohorts_.reports != nullptr);
+  if (ShouldReplacePriorResult()) {
+    CriticalKeys reports;
+    UpdateCriticalKeys(nullptr /* any key */, selector_set, SupportInterval(),
+                       &reports);
+    UpdateInPropertyCache(reports, driver, cohorts_.reports,
+                          kCriticalSelectorsPropertyName,
+                          false /* write_cohort */);
+    return;
   }
-
-  WriteCriticalKeysToPropertyCache(selector_set, nonce, support_interval, flags,
-                                   kCriticalSelectorsPropertyName, cache,
-                                   cohort, page, message_handler, timer);
+  AddReport(selector_set, nonce, false /* truncated */, SupportInterval(),
+            driver->server_context()->page_property_cache(), cohorts_,
+            driver->property_page(), driver->timer());
 }
 
 void CriticalSelectorFinder::UpdateCriticalSelectorInfoInDriver(
@@ -159,17 +164,46 @@ void CriticalSelectorFinder::UpdateCriticalSelectorInfoInDriver(
     return;
   }
 
-  PropertyCacheDecodeResult result;
   // NOTE: if any of these checks fail you probably didn't set up your test
   // environment carefully enough.  Figuring that out based on test failures
   // alone will drive you nuts and take hours out of your life, thus DCHECKs.
   DCHECK(driver != nullptr);
-  DCHECK(cohort_ != nullptr);
-  std::unique_ptr<CriticalKeys> critical_keys(
-      DecodeFromPropertyCache<CriticalKeys>(
-          driver, cohort_, kCriticalSelectorsPropertyName,
-          driver->options()->finder_properties_cache_expiration_time_ms(),
-          &result));
+  DCHECK(cohorts_.reports != nullptr);
+  auto info = std::make_unique<CriticalSelectorInfo>();
+  const PropertyCache* cache = driver->server_context()->page_property_cache();
+  AbstractPropertyPage* page = driver->property_page();
+  PropertyCacheDecodeResult result;
+  std::unique_ptr<CriticalKeys> reports(DecodeFromPropertyCache<CriticalKeys>(
+      cache, page, cohorts_.reports, kCriticalSelectorsPropertyName, -1,
+      &result));
+  const int64 ttl_ms =
+      driver->options()->finder_properties_cache_expiration_time_ms();
+  if (BeaconDataExpired(cache, cohorts_, kCriticalSelectorsPropertyName, ttl_ms,
+                        page)) {
+    StartAfterExpiry(driver->timer()->NowMs(), ttl_ms, &info->requests);
+    if (result == kPropertyCacheDecodeOk) {
+      result = kPropertyCacheDecodeExpired;
+    }
+  } else {
+    if (reports != nullptr) {
+      info->proto.Swap(reports.get());
+    }
+    PropertyCacheDecodeResult requests_result;
+    std::unique_ptr<BeaconRequests> requests(
+        DecodeFromPropertyCache<BeaconRequests>(cache, page, cohorts_.requests,
+                                                kBeaconRequestsPropertyName, -1,
+                                                &requests_result));
+    if (requests != nullptr) {
+      info->requests.Swap(requests.get());
+      if (ReportsPredateExpiry(info->requests, info->proto)) {
+        info->proto.Clear();
+        if (result == kPropertyCacheDecodeOk) {
+          result = kPropertyCacheDecodeExpired;
+        }
+      }
+      SettleNonces(driver->timer()->NowMs(), info->proto, &info->requests);
+    }
+  }
   switch (result) {
     case kPropertyCacheDecodeNotFound:
       critical_selectors_not_found_count_->IncBy(1);
@@ -188,23 +222,10 @@ void CriticalSelectorFinder::UpdateCriticalSelectorInfoInDriver(
       critical_selectors_valid_count_->IncBy(1);
   }
 
-  // Create a placeholder CriticalKeys to use in case the call to
-  // DecodeFromPropertyCache above returned NULL.
-  CriticalKeys static_keys;
-  CriticalKeys* keys_to_use =
-      (critical_keys == nullptr) ? &static_keys : critical_keys.get();
-
-  CriticalSelectorInfo* critical_selector_info = new CriticalSelectorInfo;
-  critical_selector_info->proto = *keys_to_use;
-  GetCriticalKeysFromProto(0 /* support_percentage */, *keys_to_use,
-                           &critical_selector_info->critical_selectors);
-  for (int i = 0; i < keys_to_use->key_evidence_size(); ++i) {
-    const GoogleString& key = keys_to_use->key_evidence(i).key();
-    if (!key.empty()) {
-      critical_selector_info->known_selectors.insert(key);
-    }
-  }
-  driver->set_critical_selector_info(critical_selector_info);
+  GetCriticalKeysFromProto(0 /* support_percentage */, info->proto,
+                           &info->critical_selectors);
+  info->known_selectors = CandidateKeys(info->requests);
+  driver->set_critical_selector_info(info.release());
 }
 
 BeaconMetadata CriticalSelectorFinder::PrepareForBeaconInsertion(
@@ -221,52 +242,38 @@ BeaconMetadata CriticalSelectorFinder::PrepareForBeaconInsertion(
     result.status = kBeaconNoNonce;
     return result;
   }
-  // Avoid memory copy by capturing computed_nonce using RVA and swapping the
-  // two strings.
-  CriticalKeys& proto = driver->critical_selector_info()->proto;
-  // If the candidate keys changed, force a rebeacon by clearing the next beacon
-  // timestamp. A report that is still on its way was requested for the old
-  // set of selectors and says nothing about the new ones, so the nonces
-  // handed out before the change are dropped: only a browser that is asked
-  // from here on can make the page's data current again.
-  if (::net_instaweb::UpdateCandidateKeys(selectors, &proto, true)) {
-    proto.clear_pending_nonce();
+  const CriticalKeys& reports = driver->critical_selector_info()->proto;
+  BeaconRequests* requests = &driver->critical_selector_info()->requests;
+  // If the candidate keys changed, the next browser is asked. A report that is
+  // still on its way was requested for the old set of selectors and says
+  // nothing about the new ones, so the nonces handed out before the change are
+  // dropped: only a browser that is asked from here on can make the page's data
+  // current again.
+  if (UpdateCandidateKeys(selectors, reports, requests)) {
+    AskNextBrowser(requests);
+    requests->clear_pending_nonce();
   }
-  net_instaweb::PrepareForBeaconInsertionHelper(
-      &proto, nonce_generator_, driver,
-      true /* using_candidate_key_detection */, &result);
+  // For selectors the long interval is how long a page whose markup changed is
+  // served with rules missing from its inline CSS, so it is kept shorter than
+  // for images.
+  PrepareForBeaconInsertionHelper(reports, kCriticalSelectorLowFreqBeaconMult,
+                                  nonce_generator_, driver, requests, &result);
   if (result.status != kDoNotBeacon) {
-    // Once reports agree the helper waits kLowFreqBeaconMult intervals. For
-    // selectors that wait is how long a page whose markup changed is served
-    // with rules missing from its inline CSS, so it is kept shorter. (When
-    // reports are not arriving at all, the helper's long wait stands.)
-    if (proto.nonces_recently_expired() <= kNonceExpirationLimit &&
-        proto.valid_beacons_received() >= kHighFreqBeaconCount) {
-      proto.set_next_beacon_timestamp_ms(
-          driver->timer()->NowMs() +
-          driver->options()->beacon_reinstrument_time_sec() * Timer::kSecondMs *
-              kCriticalSelectorLowFreqBeaconMult);
-    }
-    DCHECK(cohort_ != nullptr);
-    UpdateInPropertyCache(proto, cohort_, kCriticalSelectorsPropertyName,
-                          true /* write_cohort */, driver->property_page());
+    DCHECK(cohorts_.requests != nullptr);
+    UpdateInPropertyCache(*requests, cohorts_.requests,
+                          kBeaconRequestsPropertyName, true /* write_cohort */,
+                          driver->property_page());
   }
   return result;
 }
 
-void BeaconCriticalSelectorFinder::
+bool BeaconCriticalSelectorFinder::
     WriteCriticalSelectorsToPropertyCacheFromBeacon(
         const StringSet& selector_set, StringPiece nonce, bool truncated,
-        const PropertyCache* cache, const PropertyCache::Cohort* cohort,
-        AbstractPropertyPage* page, MessageHandler* message_handler,
-        Timer* timer) {
-  if (truncated) {
-    RecordTruncatedReport(nonce, cache, cohort, page, timer);
-    return;
-  }
-  return CriticalSelectorFinder::WriteCriticalSelectorsToPropertyCacheStatic(
-      selector_set, nonce, kDefaultSupportInterval, false, cache, cohort, page,
-      message_handler, timer);
+        const PropertyCache* cache, const BeaconCohorts& cohorts,
+        AbstractPropertyPage* page, Timer* timer) {
+  return AddReport(selector_set, nonce, truncated, kDefaultSupportInterval,
+                   cache, cohorts, page, timer);
 }
 
 }  // namespace net_instaweb

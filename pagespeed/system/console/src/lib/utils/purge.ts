@@ -12,6 +12,7 @@
 
 import type { PurgeResponse, PurgeSetResponse, RawPurgeSetResponse } from "$lib/api/types";
 import { formatClock } from "$lib/utils/format";
+import { queryValuesHidden } from "$lib/utils/public-reader";
 
 /** A purged URL and when it was purged; null when the time does not parse. */
 export interface PurgedUrl {
@@ -25,7 +26,7 @@ export interface PurgedUrl {
  * its own time. The URLs are listed newest first (an unparsed time last).
  */
 export function parsePurgeSet(raw: RawPurgeSetResponse): PurgeSetResponse {
-  const result: PurgeSetResponse = {};
+  const result: PurgeSetResponse = queryValuesHidden(raw) ? { query_values_hidden: true } : {};
   const rawStr = raw.purge_set;
   if (typeof rawStr !== "string" || rawStr.length === 0) return result;
 
@@ -99,6 +100,8 @@ export interface PurgeContext {
    * serve-cached-html (true), another mode (false), or not known (null).
    */
   hostServes: boolean | null;
+  /** Purging the entire cache is blocked: nothing is said of a URL ending in *. */
+  entireBlocked?: boolean;
 }
 
 export const PURGE_TEXT = {
@@ -150,13 +153,13 @@ export function purgeReach(c: PurgeContext): string[] {
   }
   if (c.wholeServer) out.push(PURGE_TEXT.cachePath);
   out.push(PURGE_TEXT.resultSays);
-  out.push(c.wholeServer ? `${PURGE_TEXT.reach} ${PURGE_TEXT.reachWildcard}` : PURGE_TEXT.reach);
+  out.push(c.wholeServer && !c.entireBlocked ? `${PURGE_TEXT.reach} ${PURGE_TEXT.reachWildcard}` : PURGE_TEXT.reach);
   return out;
 }
 
 /** The hint under "URL to purge". */
-export function purgeFieldHint(wholeServer: boolean): string {
-  return wholeServer ? `${PURGE_TEXT.fieldHint} ${PURGE_TEXT.reachWildcard}` : PURGE_TEXT.fieldHint;
+export function purgeFieldHint(wholeServer: boolean, entireBlocked = false): string {
+  return wholeServer && !entireBlocked ? `${PURGE_TEXT.fieldHint} ${PURGE_TEXT.reachWildcard}` : PURGE_TEXT.fieldHint;
 }
 
 /** The per-host console's line above the field. */

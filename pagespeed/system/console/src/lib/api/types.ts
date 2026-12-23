@@ -18,17 +18,28 @@ export interface StatsResponse {
   scope?: "global" | "vhost";
   /** The host:port this instance identifies as. */
   host?: string;
-  /** Timed counters as totals since start. */
+  /**
+   * Timed counters as totals since start. A per-host answer has them only
+   * here, not in `variables`; the client adds them there (withTimedVariables).
+   */
   timed_variables?: Record<string, number>;
   /** Names of the up/down counters (gauges): always drawn raw, never
    *  differenced. Absent when the module predates the field. */
   gauges?: string[];
+  /**
+   * A per-host answer: the names in `variables` whose value is the whole
+   * server's all the same. Absent when the module predates the field, and
+   * where the host has no statistics of its own.
+   */
+  server_wide?: string[];
   [key: string]: unknown;
 }
 
 /** GET /config */
 export interface ConfigResponse {
   config: string;
+  /** The queries and passwords of URLs in the answer are hidden ("***"). */
+  query_values_hidden?: boolean;
   effective_config?: string;
   scope?: "global" | "vhost";
   host?: string;
@@ -36,6 +47,8 @@ export interface ConfigResponse {
   per_host_statistics: boolean;
   /** The web server the module runs in: "apache", "nginx", "envoy" or "iis"; absent or "" when the module does not say. */
   server_type?: string;
+  /** The settings that differ from their default, of a fixed set. Absent on an older module. */
+  changed_defaults?: Array<{ name: string; value: string; default: string }>;
   [key: string]: unknown;
 }
 
@@ -49,6 +62,8 @@ export interface HistogramBucket {
 /** One populated histogram, as served by GET /histograms. */
 export interface HistogramJson {
   name: string;
+  /** A per-host answer: true where the values are the whole server's all the same. */
+  server_wide?: boolean;
   count: number;
   avg: number | null;
   stddev: number | null;
@@ -72,6 +87,13 @@ export interface HistogramsResponse {
 export interface CacheEntryResponse {
   url: string;
   value?: string;
+  /**
+   * Whole-server console: the host whose settings the module looked the URL
+   * up with. Absent on a module that uses the settings of the console's own
+   * host for every URL; empty when the only site the module knows has no
+   * exact host name, and so answers for every host.
+   */
+  site?: string;
   error?: string;
   [key: string]: unknown;
 }
@@ -89,6 +111,15 @@ export interface CacheStructureResponse {
     current_entries?: number;
   }>;
   purge_enabled?: boolean;
+  /**
+   * What would refuse a purge of one URL by this reader; absent when nothing
+   * would, and on a module that predates the field.
+   */
+  purge_blocked?: "console" | "public_console";
+  /** Whole-server console: the same for the entire cache. */
+  purge_all_blocked?: "console" | "whole" | "public_console";
+  /** Whether touching the flush file on the server empties the cache. Absent on an older module. */
+  flush_file?: boolean;
   /** Legacy fallback: a single pre-formatted string */
   structure?: string;
   [key: string]: unknown;
@@ -161,12 +192,16 @@ export interface PurgeResponse {
  *  newline-delimited string: "Global@datestring\nurl1@datestring\n..." */
 export interface RawPurgeSetResponse {
   purge_set?: string;
+  /** The query values of URLs in the answer are hidden ("***"). */
+  query_values_hidden?: boolean;
   [key: string]: unknown;
 }
 
 /** Parsed purge-set data used by the UI. */
 export interface PurgeSetResponse {
   purge_set?: string[];
+  /** The query values of URLs in the answer are hidden ("***"). */
+  query_values_hidden?: boolean;
   /** The purged URLs with their times, newest first. */
   purged?: Array<{ url: string; atMs: number | null }>;
   global_invalidation_timestamp_ms?: number;
@@ -190,6 +225,8 @@ export interface MessagesResponse {
   scope?: string;
   /** Monotonic write-count cursor; pass back as `since` to poll incrementally. */
   next?: number;
+  /** The query values of URLs in the answer are hidden ("***"). */
+  query_values_hidden?: boolean;
   messages: Array<{
     timestamp: number;
     severity: string;
@@ -384,12 +421,16 @@ export interface DaemonCacheUrlEntry {
   site?: string;
   alternate_count?: number;
   cache_key?: string;
+  /** The query values of `url` are hidden ("***"): for display only. */
+  query_masked?: boolean;
   [key: string]: unknown;
 }
 
 /** GET /v1/daemon/cache/urls — one page of the URL index. */
 export interface DaemonCacheUrlsResponse {
   urls?: DaemonCacheUrlEntry[];
+  /** The answer is one for a reader of a public console (utils/public-reader.ts). */
+  query_values_hidden?: boolean;
   offset?: number;
   limit?: number;
   next_offset?: number;
@@ -555,6 +596,8 @@ export interface RulePackVhost {
 
 export interface RulePacksResponse {
   schema?: number;
+  /** The query values of URLs in the answer are hidden ("***"). */
+  query_values_hidden?: boolean;
   generated_at?: string;
   host?: string;
   scope?: string;

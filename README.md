@@ -136,7 +136,7 @@ Apache License 2.0. See [LICENSE](LICENSE) for details.
 | Issues | https://github.com/we-amp/mod_pagespeed/issues |
 | Downloads | https://modpagespeed.com/download/ |
 | Upgrade from open-source | https://modpagespeed.com/docs/migrating-to-2-1/ |
-| Support | https://modpagespeed.com/contact/ |
+| Support | https://modpagespeed.com/support/ |
 
 ## Background
 

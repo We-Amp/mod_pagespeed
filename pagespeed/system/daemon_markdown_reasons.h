@@ -115,6 +115,9 @@ inline constexpr DaemonMarkdownReasonRow kDaemonMarkdownReasons[] = {
     // and, with rules configured, a path not in canonical form: never read.
     {"rule_off", DaemonMarkdownRule::kExcluded, true},
     {"rule_noncanonical", DaemonMarkdownRule::kExcluded, true},
+    // A counter's name only: the request keeps the library's reason, and is
+    // counted in that reason's bucket.
+    {"busy", DaemonMarkdownRule::kAbsent, true},
     {"other", DaemonMarkdownRule::kExcluded, true},
     {"unknown", DaemonMarkdownRule::kExcluded, true},
 };

@@ -770,6 +770,144 @@ bool CssTagScanner::HasParentScopedRuleWithMemoLimit(
   return false;
 }
 
+namespace {
+
+bool IsCssNewline(char c) { return c == '\n' || c == '\r' || c == '\f'; }
+
+// Whether css starts with an escape: a backslash and anything but a newline.
+bool StartsCssEscape(StringPiece css) {
+  return css.size() >= 2 && css[0] == '\\' && !IsCssNewline(css[1]);
+}
+
+// Whether css starts with an identifier (as after the '@' of an at-keyword).
+bool StartsCssIdent(StringPiece css) {
+  if (css.starts_with("--")) {
+    return true;
+  }
+  if (css.starts_with("-")) {
+    css.remove_prefix(1);
+  }
+  return StartsCssEscape(css) ||
+         (!css.empty() && css[0] != '-' && !IsDecimalDigit(css[0]) &&
+          IsCssIdentChar(css[0]));
+}
+
+// Removes the quoted string at the start of *css. A newline ends a string too
+// and is left in place. Returns false if the text ends first.
+bool SkipCssStringToken(StringPiece* css) {
+  const char quote = (*css)[0];
+  size_t i = 1;
+  while (i < css->size()) {
+    const char c = (*css)[i];
+    if (c == quote || IsCssNewline(c)) {
+      css->remove_prefix(c == quote ? i + 1 : i);
+      return true;
+    }
+    if (c == '\\') {
+      // CR LF is one newline.
+      i += css->substr(i + 1).starts_with("\r\n") ? 3 : 2;
+    } else {
+      ++i;
+    }
+  }
+  return false;
+}
+
+// Removes the rest of an unquoted url( token, or of a malformed one, from the
+// start of *css: both end at the first ')' that is not escaped. Returns false
+// if the text ends first.
+bool SkipCssUrlToken(StringPiece* css) {
+  size_t i = 0;
+  while (i < css->size()) {
+    if ((*css)[i] == ')') {
+      css->remove_prefix(i + 1);
+      return true;
+    }
+    i += StartsCssEscape(css->substr(i)) ? 2 : 1;
+  }
+  return false;
+}
+
+}  // namespace
+
+bool CssTagScanner::EndsBetweenRules(StringPiece css) {
+  const size_t kWholeName = StringPiece::npos;
+  enum { kBetweenRules, kInAtRule, kInQualifiedRule } state = kBetweenRules;
+  // The closing characters of the open blocks, outermost first.
+  GoogleString closers;
+  while (!css.empty()) {
+    const char c = css[0];
+    if (IsHtmlSpace(c)) {
+      css.remove_prefix(1);
+      continue;
+    }
+    if (css.starts_with("/*")) {
+      const size_t end = css.find("*/", 2);
+      if (end == StringPiece::npos) {
+        return false;
+      }
+      css.remove_prefix(end + 2);
+      continue;
+    }
+    if (state == kBetweenRules) {
+      // Ignored here, and an ordinary token everywhere else.
+      if (css.starts_with("<!--")) {
+        css.remove_prefix(4);
+        continue;
+      }
+      if (css.starts_with("-->")) {
+        css.remove_prefix(3);
+        continue;
+      }
+      state = (c == '@' && StartsCssIdent(css.substr(1))) ? kInAtRule
+                                                          : kInQualifiedRule;
+    }
+    if (c == '"' || c == '\'') {
+      if (!SkipCssStringToken(&css)) {
+        return false;
+      }
+    } else if (c == '@' || c == '#') {
+      // The name that follows is not a url( function.
+      css.remove_prefix(1);
+      ConsumeAtKeywordName(&css, kWholeName);
+    } else if (IsCssIdentChar(c) || StartsCssEscape(css)) {
+      if (ConsumeAtKeywordName(&css, kWholeName) == "url" &&
+          css.starts_with("(")) {
+        StringPiece argument = css.substr(1);
+        while (!argument.empty() && IsHtmlSpace(argument[0])) {
+          argument.remove_prefix(1);
+        }
+        // With a quoted argument it is an ordinary function.
+        if (!argument.starts_with("\"") && !argument.starts_with("'")) {
+          css = argument;
+          if (!SkipCssUrlToken(&css)) {
+            return false;
+          }
+        }
+      }
+    } else {
+      css.remove_prefix(1);
+      if (c == '(') {
+        closers.push_back(')');
+      } else if (c == '[') {
+        closers.push_back(']');
+      } else if (c == '{') {
+        closers.push_back('}');
+      } else if (!closers.empty()) {
+        if (c == closers.back()) {
+          closers.pop_back();
+          if (closers.empty() && c == '}') {
+            state = kBetweenRules;  // The block of the rule.
+          }
+        }
+      } else if (c == ';' && state == kInAtRule) {
+        state = kBetweenRules;
+      }
+    }
+  }
+  return state == kBetweenRules;
+}
+
 bool CssTagScanner::HasUrl(const StringPiece& contents) {
   return (FindIgnoreCase(contents, CssTagScanner::kUriValue) !=
           StringPiece::npos);

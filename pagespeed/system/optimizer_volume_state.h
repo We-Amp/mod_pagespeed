@@ -74,9 +74,9 @@ enum class OptimizerVolumeProblem {
 //
 // THE END OF A PROCESS.  The factory owns the statistics object, and no thread
 // may write after it is deleted.  An Apache child that runs its static
-// destructors deletes the factory there (~ApacheProcessContext), and the
-// statistics go before the server contexts, whose destructors stop the tick
-// thread and the purge refresh: Apache does not yet stop those threads first.
+// destructors deletes the factory there (~ApacheProcessContext), after it has
+// stopped the tick threads and the purge refresher; when one does not stop in
+// time, it leaves the factory, statistics included, to the process exit.
 // nginx deletes the factory with the cycle pool, after its exit hook has
 // joined the pools whose threads write.  IIS removes the statistics from this
 // object, then waits a limited time for its tick threads and purge refreshes,

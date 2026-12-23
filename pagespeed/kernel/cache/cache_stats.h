@@ -50,6 +50,14 @@ class CacheStats : public CacheInterface {
 
   void Get(const GoogleString& key, Callback* callback) override;
   void MultiGet(MultiGetRequest* request) override;
+
+  // Adds a lookup of 'key' to 'request', which the caller then sends to
+  // Backend(). This way one MultiGet serves several CacheStats on the same
+  // backend, and each counts its own lookups. After ShutDown() nothing is
+  // added, and the callback is told right away that the key was not found.
+  void AppendGet(const GoogleString& key, Callback* callback,
+                 MultiGetRequest* request);
+
   void Put(const GoogleString& key, const SharedString& value) override;
   void Delete(const GoogleString& key) override;
   CacheInterface* Backend() override { return cache_; }

@@ -2,7 +2,16 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 import { describe, expect, it } from "vitest";
-import { SCOPE_CHIP_LINK_SUFFIX, SCOPE_CHIP_LINK_TITLE, scopeChipHref, scopeChipShown, scopeExplanation } from "./scope-chip";
+import { SCOPE_CHIP_LINK_SUFFIX, SCOPE_CHIP_LINK_TITLE, moduleCountsWholeServer, scopeChipHref, scopeChipShown, scopeExplanation } from "./scope-chip";
+
+describe("moduleCountsWholeServer", () => {
+  it("is the whole server's on its own console, and on a host's console of a server without per-host statistics", () => {
+    expect(moduleCountsWholeServer(true, undefined)).toBe(true);
+    expect(moduleCountsWholeServer(false, false)).toBe(true);
+    expect(moduleCountsWholeServer(false, true)).toBe(false);
+    expect(moduleCountsWholeServer(false, undefined)).toBe(false);
+  });
+});
 
 describe("scopeChipShown", () => {
   it("shows nothing on the whole-server console without a lens", () => {

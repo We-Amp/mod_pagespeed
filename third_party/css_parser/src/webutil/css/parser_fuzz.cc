@@ -43,6 +43,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "third_party/css_parser/src/webutil/css/parser.h"
@@ -212,6 +213,13 @@ const char* const kCorpus[] = {
     "@media screen{;",
     "@media screen{;}",
     "@media screen{.a{b:c}; ) }",
+    // The same with a statement after the ';', which is kept verbatim.
+    "@media screen{.a{b:c};.d{e:f}}",
+    "@media screen{.a{b:c};.d{e:f",
+    "@media screen{;@layer x;.d{e:f}}",
+    "@media{;.d{e:f}}",
+    "@supports (a:b){;.d:is(.e{f:g}}",
+    "@supports (a:b){@media screen{;;.d{e:url(f)}}}",
 };
 
 // Build progressively deeper nested inputs at run time to probe the recursion /
@@ -291,9 +299,9 @@ int main(int argc, char** argv) {
   // `--dump_corpus=<dir>` writes the embedded corpus to <dir> and exits —
   // used by the scheduled fuzz lane to seed libFuzzer's corpus directory.
   for (int i = 1; i < argc; ++i) {
-    constexpr char kDumpPrefix[] = "--dump_corpus=";
-    if (std::strncmp(argv[i], kDumpPrefix, sizeof(kDumpPrefix) - 1) == 0) {
-      const int dumped = DumpCorpus(argv[i] + sizeof(kDumpPrefix) - 1);
+    constexpr std::string_view kDumpPrefix = "--dump_corpus=";
+    if (std::string_view(argv[i]).starts_with(kDumpPrefix)) {
+      const int dumped = DumpCorpus(argv[i] + kDumpPrefix.size());
       if (dumped < 0) return 1;
       std::fprintf(stderr, "css parser fuzz harness: dumped %d seed inputs\n",
                    dumped);

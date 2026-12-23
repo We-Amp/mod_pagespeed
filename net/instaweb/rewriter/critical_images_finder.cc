@@ -301,7 +301,7 @@ void CriticalImagesFinder::UpdateCriticalImagesSetInDriver(
   CriticalImagesInfo* info = nullptr;
   // Fallback properties can be used for critical images.
   AbstractPropertyPage* page = driver->fallback_property_page();
-  if (page != nullptr && cohort() != nullptr) {
+  if (page != nullptr && page->HasCohort(cohort())) {
     PropertyValue* property_value =
         page->GetProperty(cohort(), kCriticalImagesPropertyName);
     info = ExtractCriticalImagesFromCache(driver, property_value);
@@ -385,6 +385,9 @@ bool CriticalImagesFinder::UpdateCriticalImagesCacheEntry(
     LOG(WARNING) << "Critical Images Cohort is NULL.";
     return false;
   }
+  if (!page->HasCohort(cohort)) {
+    return false;
+  }
   PropertyValue* property_value =
       page->GetProperty(cohort, kCriticalImagesPropertyName);
   // Read in the current critical images, and preserve the current HTML or
@@ -393,7 +396,7 @@ bool CriticalImagesFinder::UpdateCriticalImagesCacheEntry(
   PopulateCriticalImagesFromPropertyValue(property_value, &critical_images);
   return UpdateAndWriteBackCriticalImagesCacheEntry(
       html_critical_images_set, css_critical_images_set, rendered_images_set,
-      support_interval, false /* require_prior_support */, cohort, page,
+      support_interval, nullptr /* any image */, cohort, page,
       &critical_images);
 }
 
@@ -401,11 +404,11 @@ bool CriticalImagesFinder::UpdateAndWriteBackCriticalImagesCacheEntry(
     const StringSet* html_critical_images_set,
     const StringSet* css_critical_images_set,
     const RenderedImages* rendered_images_set, int support_interval,
-    bool require_prior_support, const PropertyCache::Cohort* cohort,
+    const StringSet* candidates, const PropertyCache::Cohort* cohort,
     AbstractPropertyPage* page, CriticalImages* critical_images) {
-  bool updated = UpdateCriticalImages(html_critical_images_set,
-                                      css_critical_images_set, support_interval,
-                                      require_prior_support, critical_images);
+  bool updated =
+      UpdateCriticalImages(html_critical_images_set, css_critical_images_set,
+                           support_interval, candidates, critical_images);
   // Merge the rendered image sizes into the RenderedImages proto in the
   // property cache, so that the stored sizes reflect recent beacon results
   // rather than the last one.
@@ -448,16 +451,15 @@ bool CriticalImagesFinder::UpdateAndWriteBackCriticalImagesCacheEntry(
 
 bool CriticalImagesFinder::UpdateCriticalImages(
     const StringSet* html_critical_images, const StringSet* css_critical_images,
-    int support_interval, bool require_prior_support,
+    int support_interval, const StringSet* candidates,
     CriticalImages* critical_images) {
   DCHECK(critical_images != nullptr);
   if (html_critical_images != nullptr) {
-    UpdateCriticalKeys(require_prior_support, *html_critical_images,
-                       support_interval,
+    UpdateCriticalKeys(candidates, *html_critical_images, support_interval,
                        critical_images->mutable_html_critical_image_support());
   }
   if (css_critical_images != nullptr) {
-    UpdateCriticalKeys(false /* require_prior_support */, *css_critical_images,
+    UpdateCriticalKeys(nullptr /* any image */, *css_critical_images,
                        support_interval,
                        critical_images->mutable_css_critical_image_support());
   }
@@ -551,15 +553,8 @@ RenderedImages* CriticalImagesFinder::JsonMapToRenderedImagesMap(
 CriticalImagesInfo* CriticalImagesFinder::ExtractCriticalImagesFromCache(
     RewriteDriver* driver, const PropertyValue* property_value) {
   CriticalImagesInfo* critical_images_info = nullptr;
-  const PropertyCache* page_property_cache =
-      driver->server_context()->page_property_cache();
-  int64 cache_ttl_ms =
-      driver->options()->finder_properties_cache_expiration_time_ms();
-  // Check if the cache value exists and is not expired.
   if (property_value->has_value()) {
-    const bool is_valid =
-        !page_property_cache->IsExpired(property_value, cache_ttl_ms);
-    if (is_valid) {
+    if (!IsExpired(driver, property_value)) {
       critical_images_info = CriticalImagesInfoFromPropertyValue(
           PercentSeenForCritical(), property_value);
       if (critical_images_info == nullptr) {
@@ -576,13 +571,21 @@ CriticalImagesInfo* CriticalImagesFinder::ExtractCriticalImagesFromCache(
   return critical_images_info;
 }
 
+bool CriticalImagesFinder::IsExpired(RewriteDriver* driver,
+                                     const PropertyValue* property_value) {
+  return driver->server_context()->page_property_cache()->IsExpired(
+      property_value,
+      driver->options()->finder_properties_cache_expiration_time_ms());
+}
+
 CriticalImagesFinder::Availability CriticalImagesFinder::Available(
     RewriteDriver* driver) {
   UpdateCriticalImagesSetInDriver(driver);
   CriticalImagesInfo* info = driver->critical_images_info();
   if (info != nullptr && info->is_critical_image_info_present &&
       info->proto.has_html_critical_image_support() &&
-      IsBeaconDataAvailable(info->proto.html_critical_image_support())) {
+      CurrentReportCount(info->requests,
+                         info->proto.html_critical_image_support()) > 0) {
     return kAvailable;
   } else {
     return kNoDataYet;

@@ -46,6 +46,30 @@ const size_t kMaxSize = 10 * kStackBufferSize;
 const char kPhysicalTrailer[] = "[[]]";
 }
 
+// Counts the lookups that reach the cache, one for each Get or MultiGet.
+class RequestCountingCache : public LRUCache {
+ public:
+  explicit RequestCountingCache(size_t max_size) : LRUCache(max_size) {}
+
+  void Get(const GoogleString& key, Callback* callback) override {
+    ++num_requests_;
+    LRUCache::Get(key, callback);
+  }
+
+  void MultiGet(MultiGetRequest* request) override {
+    ++num_requests_;
+    for (KeyCallback& key_callback : *request) {
+      LRUCache::Get(key_callback.key, key_callback.callback);
+    }
+    delete request;
+  }
+
+  int num_requests() const { return num_requests_; }
+
+ private:
+  int num_requests_ = 0;
+};
+
 class CompressedCacheTest : public CacheTestBase {
  protected:
   CompressedCacheTest()
@@ -95,6 +119,17 @@ TEST_F(CompressedCacheTest, PutGetDelete) {
 
   EXPECT_EQ(0, lru_cache_->size_bytes());
   EXPECT_EQ(0, compressed_cache_->CorruptPayloads());
+}
+
+TEST_F(CompressedCacheTest, MultiGet) { TestMultiGet(); }
+
+// The keys go to the cache below in one request.
+TEST_F(CompressedCacheTest, MultiGetIsPassedOn) {
+  RequestCountingCache counting_cache(kMaxSize);
+  compressed_cache_ =
+      std::make_unique<CompressedCache>(&counting_cache, &stats_);
+  TestMultiGet();
+  EXPECT_EQ(1, counting_cache.num_requests());
 }
 
 TEST_F(CompressedCacheTest, SizeTest) {

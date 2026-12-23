@@ -403,6 +403,11 @@ void AnswerDaemonClient(const DaemonEndpoint& endpoint,
       client_fetch->Write("{\"error\":\"daemon_unreachable\"}",
                           message_handler);
     }
+  } else if (client.public_reader && status == HttpStatus::kUnauthorized) {
+    // The optimizer keeps this from readers of a public console.
+    set_client_status(HttpStatus::kForbidden);
+    client_fetch->Write("{\"error\":\"hidden_from_public_reader\"}",
+                        message_handler);
   } else if (status == HttpStatus::kNotFound) {
     if (endpoint.not_found_is_answer) {
       // Every supported optimizer serves this route, so its 404 is
@@ -549,7 +554,8 @@ class DaemonProxyFetch : public StringAsyncFetch {
     // a read of its own.
     std::vector<DaemonClient> joined;
     if (endpoint.shares_reads) {
-      handler_->TakeSharedReadClients(endpoint_index_, &joined);
+      handler_->TakeSharedReadClients(endpoint_index_, client_.public_reader,
+                                      &joined);
     }
     AnswerDaemonClient(endpoint, answer, client_, message_handler_);
     for (const DaemonClient& client : joined) {
@@ -616,7 +622,8 @@ AdminDaemonHandler::~AdminDaemonHandler() {
 
 bool AdminDaemonHandler::HandleRequest(
     StringPiece leaf, const QueryParams& query_params, bool is_global,
-    StringPiece own_serve_host, bool public_admin_access, AsyncFetch* fetch) {
+    StringPiece own_serve_host, bool public_admin_access, bool request_is_local,
+    AsyncFetch* fetch) {
   int index = -1;
   for (int i = 0; i < kNumEndpoints; ++i) {
     if (leaf == kDaemonEndpoints[i].leaf) {
@@ -866,6 +873,8 @@ bool AdminDaemonHandler::HandleRequest(
   client.site_filter = is_global ? kNoSiteFilter : endpoint.site_filter;
   own_serve_host.CopyToString(&client.own_serve_host);
   client.shorten_paths = public_admin_access && endpoint.names_server_paths;
+  const bool public_reader = public_admin_access && !request_is_local;
+  client.public_reader = public_reader;
 
   // A leaf that shares its reads: a caller that arrives while a read is in
   // flight waits for that read and gets its answer (each caller still gets
@@ -880,7 +889,7 @@ bool AdminDaemonHandler::HandleRequest(
     bool refused = false;
     {
       std::lock_guard<std::mutex> lock(shared_mutex_);
-      SharedRead& shared = shared_reads_[index];
+      SharedRead& shared = shared_reads_[index][public_reader ? 1 : 0];
       if (shared.in_flight) {
         if (TryAcquireSlot(&g_shared_read_waiters, kMaxSharedReadClients)) {
           shared.clients.push_back(std::move(client));
@@ -938,6 +947,9 @@ bool AdminDaemonHandler::HandleRequest(
   // A shared read is always a GET, so any caller can use its answer.
   proxy_fetch->request_headers()->set_method(
       endpoint.shares_reads ? RequestHeaders::kGet : method);
+  if (public_reader) {
+    proxy_fetch->request_headers()->Add(kPublicReaderHeader, "1");
+  }
   reader_->Get(upstream_path,
                endpoint.serves_content ? kMaxContentResponseBytes
                                        : kMaxJsonResponseBytes,
@@ -980,9 +992,9 @@ void AdminDaemonHandler::WriteParamError(AsyncFetch* fetch, StringPiece code,
 }
 
 void AdminDaemonHandler::TakeSharedReadClients(
-    int index, std::vector<DaemonClient>* clients) {
+    int index, bool public_reader, std::vector<DaemonClient>* clients) {
   std::lock_guard<std::mutex> lock(shared_mutex_);
-  SharedRead& shared = shared_reads_[index];
+  SharedRead& shared = shared_reads_[index][public_reader ? 1 : 0];
   clients->swap(shared.clients);
   shared.clients.clear();
   shared.in_flight = false;

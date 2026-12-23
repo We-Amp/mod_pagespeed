@@ -41,6 +41,7 @@
 #include "pagespeed/kernel/base/fast_wildcard_group.h"
 #include "pagespeed/kernel/base/gtest_prod.h"
 #include "pagespeed/kernel/base/hasher.h"
+#include "pagespeed/kernel/base/keyword_mask.h"
 #include "pagespeed/kernel/base/md5_hasher.h"
 #include "pagespeed/kernel/base/proto_util.h"
 #include "pagespeed/kernel/base/sha1_signature.h"
@@ -50,6 +51,7 @@
 #include "pagespeed/kernel/base/thread_annotations.h"
 #include "pagespeed/kernel/base/thread_system.h"
 #include "pagespeed/kernel/base/wildcard.h"
+#include "pagespeed/kernel/http/client_directives.h"
 #include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/kernel/http/semantic_type.h"
 #include "pagespeed/kernel/http/url_spellings.h"
@@ -360,6 +362,7 @@ class RewriteOptions {
   static const char kDefaultCacheHtml[];
   static const char kDisableBackgroundFetchesForBots[];
   static const char kDisableRewriteOnNoTransform[];
+  static const char kIgnoreClientDirectives[];
   static const char kDocumentImageInlineMaxBytes[];
   static const char kDomainRewriteCookies[];
   static const char kDomainRewriteHyperlinks[];
@@ -489,6 +492,8 @@ class RewriteOptions {
   static const char kResponsiveImageDensities[];
   static const char kRewriteDeadlineMs[];
   static const char kRewriteLevel[];
+  static const char kRewriteDataSrcset[];
+  static const char kRewritePictureSources[];
   static const char kRewriteRandomDropPercentage[];
   static const char kRewriteUncacheableResources[];
   static const char kRulePackFile[];
@@ -732,7 +737,10 @@ class RewriteOptions {
     kQueryScope,      // customized at query (query-param, request headers,
                       // response headers)
     kDirectoryScope,  // customized at directory level (.htaccess, <Directory>)
-    kServerScope,     // customized at server level (e.g. VirtualHost)
+    // As kDirectoryScope, but from a configuration file only: never from a
+    // remote configuration, an experiment's options or an optimized URL.
+    kConfigFileScope,
+    kServerScope,  // customized at server level (e.g. VirtualHost)
     // Customized at process level only (command-line flags). This is a legacy
     // value that will make us accept it in a VirtualHost in Apache for
     // backwards compatibility; it should not be used for new options.
@@ -875,6 +883,9 @@ class RewriteOptions {
     virtual bool was_set() const = 0;
     virtual GoogleString Signature(const Hasher* hasher) const = 0;
     virtual GoogleString ToString() const = 0;
+    // The default as ToString() writes it; empty for an option type that has
+    // no such form.
+    virtual GoogleString DefaultToString() const { return GoogleString(); }
     const char* id() const { return property()->id(); }
     const char* help_text() const { return property()->help_text(); }
     OptionScope scope() const { return property()->scope(); }
@@ -1651,6 +1662,10 @@ class RewriteOptions {
   bool OptionValue(StringPiece option_name, const char** id, bool* was_set,
                    GoogleString* value) const;
 
+  // The default of the option `option_name` in the form OptionValue() gives
+  // its value.  False, with *value untouched, if there is no such option.
+  bool OptionDefault(StringPiece option_name, GoogleString* value) const;
+
   // Set all of the options to their values specified in the option set, the
   // options= component of an ExperimentSpec.  As ExperimentSpec is a
   // directory-scope directive, options of a wider scope are refused.
@@ -1895,6 +1910,16 @@ class RewriteOptions {
   }
   void set_preserve_subresource_hints(bool x) {
     set_option(x, &preserve_subresource_hints_);
+  }
+
+  bool rewrite_data_srcset() const { return rewrite_data_srcset_.value(); }
+  void set_rewrite_data_srcset(bool x) { set_option(x, &rewrite_data_srcset_); }
+
+  bool rewrite_picture_sources() const {
+    return rewrite_picture_sources_.value();
+  }
+  void set_rewrite_picture_sources(bool x) {
+    set_option(x, &rewrite_picture_sources_);
   }
 
   bool preserve_url_relativity() const {
@@ -2669,6 +2694,17 @@ class RewriteOptions {
     return enable_defer_js_experimental_.value();
   }
 
+  // What the client's Cache-Control and Pragma may not ask for: a mask of
+  // ClientDirectiveBit (IgnoreClientDirectives).
+  virtual int ignored_client_directives() const {
+    return ignore_client_directives_.value();
+  }
+  bool has_ignored_client_directives() const {
+    return ignore_client_directives_.was_set();
+  }
+  void set_ignored_client_directives(int mask) {
+    set_option(mask, &ignore_client_directives_);
+  }
   void set_disable_rewrite_on_no_transform(bool x) {
     set_option(x, &disable_rewrite_on_no_transform_);
   }
@@ -2747,6 +2783,15 @@ class RewriteOptions {
 
   void set_running_experiment(bool x) { set_option(x, &running_experiment_); }
   bool running_experiment() const { return running_experiment_.value(); }
+  // Leaves a request with its own options out of a running experiment. Without
+  // one, the option is not touched: setting it, even to its default, would
+  // change signature(), and the request would no longer share the page's
+  // property cache entry.
+  void LeaveRunningExperiment() {
+    if (running_experiment()) {
+      set_running_experiment(false);
+    }
+  }
 
   // x should be between 1 and 5 inclusive.
   void set_experiment_ga_slot(int x) { set_option(x, &experiment_ga_slot_); }
@@ -3602,6 +3647,7 @@ class RewriteOptions {
       value_ = property->default_value();
     }
     const PropertyBase* property() const override { return property_; }
+    const T& default_value() const { return property_->default_value(); }
 
     // Sets a the option default value globally.  This is thread-unsafe,
     // and reaches into the option property_ field via a const-cast to
@@ -3665,10 +3711,39 @@ class RewriteOptions {
     GoogleString ToString() const override {
       return RewriteOptions::ToString(this->value());
     }
+    GoogleString DefaultToString() const override {
+      return RewriteOptions::ToString(this->default_value());
+    }
 
    private:
     Option(const Option&) = delete;
     Option& operator=(const Option&) = delete;
+  };
+
+  // An Option written as none, all or a list of words, held as a bit mask.
+  template <const KeywordList& (*kList)()>
+  class KeywordMaskOption : public OptionTemplateBase<int> {
+   public:
+    KeywordMaskOption() {}
+
+    bool SetFromString(StringPiece value_string,
+                       GoogleString* error_detail) override {
+      int mask = 0;
+      if (!ParseKeywordMask(value_string, kList(), &mask, error_detail)) {
+        return false;
+      }
+      this->set(mask);
+      return true;
+    }
+    GoogleString Signature(const Hasher* hasher) const override {
+      return IntegerToString(this->value());
+    }
+    GoogleString ToString() const override {
+      return KeywordMaskToString(this->value(), kList());
+    }
+    GoogleString DefaultToString() const override {
+      return KeywordMaskToString(this->default_value(), kList());
+    }
   };
 
   // An integer-valued Option that rejects, at parse time, any value outside
@@ -4473,6 +4548,7 @@ class RewriteOptions {
 
   // Option to disable rewrite optimizations on no-transform header.
   Option<bool> disable_rewrite_on_no_transform_;
+  KeywordMaskOption<&ClientDirectiveKeywords> ignore_client_directives_;
 
   // Option to disable pre-emptive background fetches for bot requests.
   Option<bool> disable_background_fetches_for_bots_;
@@ -4592,6 +4668,12 @@ class RewriteOptions {
 
   // Keep the original subresource hints
   Option<bool> preserve_subresource_hints_;
+
+  // Rewrite the images in the data-srcset of an <img>.
+  Option<bool> rewrite_data_srcset_;
+
+  // Rewrite the images in the <source> elements of a <picture>.
+  Option<bool> rewrite_picture_sources_;
 
   // Keep rewritten URLs as relative as the original resource URL was.
   // TODO(sligocki): Remove this option once we know it's always safe.

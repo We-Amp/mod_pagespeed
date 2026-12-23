@@ -57,7 +57,6 @@ class TestQueryParamsInResourceFlow:
         )
         assert_http_status(response, 200)
 
-    @pytest.mark.not_envoy(reason="Envoy does not apply PageSpeedFilters header to .pagespeed. resource requests")
     def test_headers_can_disable_rewriting(
         self, client: PageSpeedClient, rewritten_root: str
     ):

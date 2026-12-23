@@ -108,11 +108,15 @@ class TestGzipEncodedResources:
         # Note: +debug ADDS debug to CoreFilters so we get inline_css+inline_javascript+debug
         url = f"{test_root}/gzip_precompressed/?PageSpeedFilters=+debug"
 
-        # Wait until we see 2 "gzip-encoded" debug messages
-        response = client.fetch_until_count(
+        # Wait until the page names the reason for both files (each filter
+        # that looks at a file says it)
+        reasons = [
+            rf"Compressed content, preventing rewriting of \S*/compressed\.{name}-->"
+            for name in ("css", "js")
+        ]
+        response = client.fetch_until(
             url,
-            pattern=r'gzip-encoded',
-            expected_count=2,
+            lambda r: all(re.search(reason, r.text) for reason in reasons),
             timeout=30.0,
         )
 
@@ -122,15 +126,8 @@ class TestGzipEncodedResources:
         assert_contains(response, r"Inline Javascript")
         assert_contains(response, r"Inline Css")
 
-        # Check for the specific debug messages about gzip
-        assert_contains(
-            response,
-            r"JS not inlined because it appears to be gzip-encoded",
-        )
-        assert_contains(
-            response,
-            r"CSS not inlined because it appears to be gzip-encoded",
-        )
+        assert_contains(response, r"href=.?compressed\.css")
+        assert_contains(response, r"src=.?compressed\.js")
 
 
 if __name__ == "__main__":

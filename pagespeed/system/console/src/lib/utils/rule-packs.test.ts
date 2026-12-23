@@ -314,14 +314,14 @@ describe("the page's first line", () => {
   it("says what is configured where, then what it did, from the counters", () => {
     expect(rulePacksLead(rulePacksView(vhostOnly), true)).toEqual({
       configured: "1 pack file on demo.test, in report mode.",
-      effect: "99 pages evaluated since the web server started: 141 changes would apply, on 13 pages; none applied.",
+      effect: "99 pages evaluated since the web server started or reloaded: 141 changes would apply, on 13 pages; none applied.",
     });
   });
 
   it("a per-host page names its own scope", () => {
     const lead = rulePacksLead(rulePacksView({ ...base, counters }), false);
     expect(lead?.configured).toBe("1 pack file for this host, in report mode.");
-    expect(lead?.effect).toMatch(/^99 pages evaluated on this host since the web server started/);
+    expect(lead?.effect).toMatch(/^99 pages evaluated on this host since the web server started or reloaded/);
   });
 
   it("applied changes, mixed modes and several hosts", () => {
@@ -333,12 +333,12 @@ describe("the page's first line", () => {
     });
     const lead = rulePacksLead(v, true);
     expect(lead?.configured).toBe("3 pack files for the whole server and on 2 hosts, in enforce and report modes.");
-    expect(lead?.effect).toBe("99 pages evaluated since the web server started: 1 change applied, on 1 page.");
+    expect(lead?.effect).toBe("99 pages evaluated since the web server started or reloaded: 1 change applied, on 1 page.");
   });
 
   it("nothing evaluated, no counters, nothing configured", () => {
     expect(rulePacksLead(rulePacksView({ ...vhostOnly, counters: { rule_pack_pages_evaluated: 0 } }), true)?.effect).toBe(
-      "No page evaluated since the web server started.",
+      "No page evaluated since the web server started or reloaded.",
     );
     expect(rulePacksLead(rulePacksView({ ...vhostOnly, counters: null }), true)?.effect).toBeNull();
     expect(rulePacksLead(rulePacksView({ ...vhostOnly, vhosts: [] }), true)).toBeNull();
@@ -347,7 +347,7 @@ describe("the page's first line", () => {
   it("a per-host page of a server with one set of counters says they are the whole server's", () => {
     const lead = rulePacksLead(rulePacksView({ ...base, counters }), false, false);
     expect(lead?.effect).toMatch(
-      /^99 pages evaluated for the whole server since the web server started \(this server keeps one set of counters, not one per host\):/,
+      /^99 pages evaluated for the whole server since the web server started or reloaded \(this server keeps one set of counters, not one per host\):/,
     );
     expect(lead?.effect).not.toContain("on this host");
   });
@@ -360,7 +360,7 @@ describe("the page's first line", () => {
       decisions: { date: "2026-12-20", pack: "edge-seo", limit: 1000, status: "ok", error: null, rows },
     });
     expect(rulePacksLead(v, false)?.effect).toBe(
-      "The counters show no page evaluated on this host since the web server started; the decision log below holds 1 decision.",
+      "The counters show no page evaluated on this host since the web server started or reloaded; the decision log below holds 1 decision.",
     );
     // At the read's limit the log may hold more.
     const full = rulePacksView({
@@ -373,6 +373,6 @@ describe("the page's first line", () => {
 
   it("pages evaluated with no change to make say so", () => {
     const lead = rulePacksLead(rulePacksView({ ...base, counters: { rule_pack_pages_evaluated: 5 } }), false);
-    expect(lead?.effect).toBe("5 pages evaluated on this host since the web server started: no rule changed a page or would have.");
+    expect(lead?.effect).toBe("5 pages evaluated on this host since the web server started or reloaded: no rule changed a page or would have.");
   });
 });

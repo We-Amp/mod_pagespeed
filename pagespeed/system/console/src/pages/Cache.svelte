@@ -61,6 +61,21 @@
     wildcardConfirmText,
     type PurgeResult,
   } from "$lib/utils/purge";
+  import {
+    ENTIRE_REFUSED,
+    PURGE_BLOCK_TEXT as blockText,
+    flushFileText,
+    purgeBadge,
+    purgeCommand,
+    purgeOffer,
+    purgeRefusal,
+    type PurgeListing,
+  } from "$lib/utils/purge-block";
+  import { configAnswered } from "$lib/utils/config-scope";
+  import { reportedServerType } from "$lib/utils/dialect";
+  import CopyButton from "$lib/CopyButton.svelte";
+  import CopyText from "$lib/CopyText.svelte";
+  import { HIDDEN_QUERY_NOTE } from "$lib/utils/public-reader";
 
   const { api, scope } = useConsole();
 
@@ -87,8 +102,8 @@
     }
   }
 
-  // Whether purging is on: read once, from the cache listing (Storage reads it on every poll anyway).
-  let purgeEnabledRead: boolean | undefined = undefined;
+  // Whether purging is on, and what blocks it: read once, from the cache listing (Storage reads it on every poll anyway).
+  let purgeListingRead: PurgeListing | undefined = undefined;
   // The last read of it failed, and it is still not known.
   let purgeStateError: unknown = null;
 
@@ -133,7 +148,7 @@
     let result: Sample;
     if (v === "storage") {
       const structure = await api.getCacheStructure();
-      purgeEnabledRead = structure.purge_enabled;
+      purgeListingRead = structure;
       purgeStateError = null;
       const [daemon, vars, histograms] = await Promise.all([
         readDaemon(),
@@ -158,10 +173,11 @@
         statsAt: typeof stats.timestamp_ms === "number" ? stats.timestamp_ms : Date.now(),
       };
     } else {
-      const optimizer = await readOptimizer();
-      if (v === "purge" && purgeEnabledRead === undefined) {
+      // The configuration says whether the console is public: known before any control is drawn.
+      const [optimizer] = await Promise.all([readOptimizer(), configAnswered(scope)]);
+      if (v === "purge" && purgeListingRead?.purge_enabled === undefined) {
         try {
-          purgeEnabledRead = (await api.getCacheStructure()).purge_enabled;
+          purgeListingRead = await api.getCacheStructure();
           purgeStateError = null;
         } catch (err) {
           purgeStateError = err;
@@ -179,17 +195,31 @@
   let structure = $derived(data?.structure ?? null);
   let optimizer = $derived(poll.data?.optimizer ?? null);
   let noOptimizer = $derived(optimizer === "none");
-  let purgeEnabled = $derived.by(() => {
+  let purgeListing = $derived.by(() => {
     void poll.data;
-    return purgeEnabledRead;
+    return purgeListingRead;
   });
+  let purgeEnabled = $derived(purgeListing?.purge_enabled);
   let purgeReadError = $derived.by(() => {
     void poll.data;
-    return purgeEnabledRead === undefined ? purgeStateError : null;
+    return purgeListingRead?.purge_enabled === undefined ? purgeStateError : null;
   });
   // The Purge view draws its texts and controls only once both are known: whether purging is on, and whether an
   // optimizer is configured (its wording differs).
   let purgeKnown = $derived(purgeEnabled !== undefined && optimizer !== null);
+  let badge = $derived(purgeListing === undefined || purgeEnabled === undefined ? null : purgeBadge(purgeListing));
+  // Which purges this console offers, and the way that works on the server where it offers none.
+  let offer = $derived(purgeOffer(purgeListing ?? {}, scope.publicByConfig));
+  let entireBlocked = $derived(offer.all !== null);
+  let flushText = $derived(purgeListing === undefined ? null : flushFileText(purgeListing, scope.configText));
+  let publicReason = $derived(purgeListing?.purge_blocked === "public_console" ? blockText.publicRefused : blockText.publicNotOffered);
+  let commandAddress = $derived({
+    protocol: window.location.protocol,
+    host: window.location.host,
+    basePath: api.basePath,
+    // Known from the same answer as the configuration text.
+    iis: scope.configText !== null && reportedServerType() === "iis",
+  });
 
   function selectView(id: CacheView) {
     if (id === view) return;
@@ -220,7 +250,9 @@
       // The list below shows the purge just made.
       if (reply.success && !reply.error) void fetchPurgeSet();
     } catch (err) {
-      purgeError = err;
+      const refusal = purgeRefusal(err);
+      if (refusal !== null) purgeDone = { text: refusal, ok: false };
+      else purgeError = err;
     } finally {
       purgeLoading = false;
     }
@@ -229,7 +261,13 @@
   async function doPurge() {
     const text = purgeUrl.trim();
     if (!text) return;
-    // A URL that ends in * purges everything: the same question as the button.
+    // A URL that ends in * purges everything: not asked for where that is blocked.
+    if (scope.isGlobal && entireBlocked && purgesEntireCache(text)) {
+      purgeError = null;
+      purgeDone = { text: ENTIRE_REFUSED, ok: false };
+      return;
+    }
+    // The same question as the button.
     if (purgesEntireCache(text) && !window.confirm(wildcardConfirmText(text))) return;
     await purge(text);
   }
@@ -241,7 +279,7 @@
 
   // The configured HTML cache mode of this host, from the configuration the shell holds; null when unread.
   let hostServes = $derived(scope.configText === null ? null : servesFromStore(htmlCacheMode({ config: scope.configText })));
-  let reach = $derived(purgeReach({ wholeServer: scope.isGlobal, noOptimizer, hostServes }));
+  let reach = $derived(purgeReach({ wholeServer: scope.isGlobal, noOptimizer, hostServes, entireBlocked }));
 
   // -- Purged URLs: read when the page opens, when Purge is opened, after a purge and on their Refresh button --
   let purgeSetData = $state<PurgeSetResponse | null>(null);
@@ -333,6 +371,18 @@
   {/if}
 {/snippet}
 
+<!-- A command to run on the server, with Copy. -->
+{#snippet serverCommand(what: "url" | "all", testid: string)}
+  <p class="command-line">
+    <code data-testid={testid}>{purgeCommand(commandAddress, what)}</code>
+    <CopyButton text={purgeCommand(commandAddress, what)} testid="{testid}-copy" />
+  </p>
+{/snippet}
+
+{#snippet flushFile()}
+  {#if flushText !== null}<p class="note" data-testid="purge-flush-file"><CopyText text={flushText} /></p>{/if}
+{/snippet}
+
 {#snippet lastPurge(testid: string)}
   <!-- Until the statistics answer, "never" is not known: no line. -->
   {#if lastPurged.known}
@@ -363,9 +413,9 @@
     }}
   >
     {#snippet toolbar()}
-      {#if purgeEnabled !== undefined}
-        <span class="badge" class:badge-tint-ok={purgeEnabled} class:badge-tint-warning={!purgeEnabled} data-testid="purge-state">
-          {purgeEnabled ? "Purging on" : "Purging off"}
+      {#if badge !== null}
+        <span class="badge" class:badge-tint-ok={badge.ok} class:badge-tint-warning={!badge.ok} data-testid="purge-state">
+          {badge.text}
         </span>
       {:else}
         <!-- Not known yet: the badge's place is kept, so the tabs do not move when it arrives. -->
@@ -524,17 +574,34 @@
           <div class="note purge-off" data-testid="purge-disabled-note">
             <p>Purging is off. Turn it on with <code>EnableCachePurge on</code>.</p>
             <SnippetBlock id="enable-cache-purge" snippets={PURGE_SNIPPETS} />
+            {@render flushFile()}
+          </div>
+        {:else if offer.one === "setting"}
+          <div class="note purge-off" data-testid="purge-blocked-note">
+            <p><CopyText text={blockText.blocked} /></p>
+            {@render flushFile()}
           </div>
         {/if}
 
+        {#if purgeEnabled === false || offer.one === null}
         <section class="card" aria-labelledby="purge-reach-heading" data-testid="purge-reach">
           <h2 class="card-title" id="purge-reach-heading">{PURGE_TEXT.reachTitle}</h2>
           {#each reach as line (line)}
             <p class="reach-line">{line}</p>
           {/each}
         </section>
+        {/if}
 
         {#if purgeEnabled === true}
+          {#if offer.one === "public"}
+          <section class="card" aria-labelledby="purge-server-heading" data-testid="purge-on-server">
+            <h2 class="card-title" id="purge-server-heading">Purge a URL</h2>
+            <p class="reach-line"><CopyText text={publicReason} /></p>
+            <p class="reach-line">{blockText.runOne}</p>
+            {@render serverCommand("url", "purge-command")}
+            <p class="note">{blockText.runNote}</p>
+          </section>
+          {:else if offer.one === null}
           <section class="card" aria-labelledby="purge-url-heading">
             <h2 class="card-title" id="purge-url-heading">Purge a URL</h2>
             {#if !scope.isGlobal && scope.host}
@@ -550,7 +617,7 @@
                 aria-describedby="purge-url-hint"
                 bind:value={purgeUrl}
               />
-              <span class="hint field-text" id="purge-url-hint" data-testid="purge-url-hint">{purgeFieldHint(scope.isGlobal)}</span>
+              <span class="hint field-text" id="purge-url-hint" data-testid="purge-url-hint">{purgeFieldHint(scope.isGlobal, entireBlocked)}</span>
               <button class="btn btn-primary" type="submit" disabled={purgeLoading || !purgeUrl.trim()}>
                 {purgeLoading ? "Purging…" : "Purge URL"}
               </button>
@@ -575,16 +642,26 @@
             {/if}
             <p class="note" data-testid="purge-list-note">{PURGE_TEXT.urlListNote}</p>
           </section>
+          {/if}
 
-          {#if scope.isGlobal}
-            <section class="card purge-all" aria-labelledby="purge-all-heading">
+          {#if scope.isGlobal && offer.one !== "setting"}
+            <section class="card purge-all" aria-labelledby="purge-all-heading" data-testid="purge-all">
               <h2 class="card-title" id="purge-all-heading">Entire cache</h2>
+              {#if offer.all === "setting"}
+              <p class="reach-line"><CopyText text={blockText.allBlocked} /></p>
+              {@render flushFile()}
+              {:else if offer.all === "public"}
+              <p class="reach-line">{blockText.runAll}</p>
+              {@render serverCommand("all", "purge-all-command")}
+              {@render flushFile()}
+              {:else}
               <div class="control-group">
                 <button class="btn btn-danger" onclick={doPurgeAll} disabled={purgeLoading}>
                   Purge entire cache
                 </button>
               </div>
               <p class="hint" data-testid="purge-all-hint">{purgeAllHint(noOptimizer)}</p>
+              {/if}
             </section>
           {/if}
 
@@ -600,6 +677,9 @@
             {:else if purgeSetData}
               {@render lastPurge("purge-global")}
               {#if purgeSetData.purged && purgeSetData.purged.length > 0}
+                {#if purgeSetData.query_values_hidden}
+                  <p class="note" data-testid="purged-query-hidden">{HIDDEN_QUERY_NOTE}</p>
+                {/if}
                 <div class="table-frame">
                   <table class="data" data-testid="purged-table">
                     <thead>
@@ -1314,6 +1394,18 @@
 
   .purge-off p {
     margin: 0 0 var(--ps-space-sm);
+  }
+
+  .command-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ps-space-sm);
+    margin: 0;
+  }
+
+  .command-line code {
+    word-break: break-word;
   }
 
   .url-cell {

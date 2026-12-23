@@ -18,6 +18,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -84,6 +85,8 @@ class FakeDaemonVolume : public DaemonAbi {
   }
   std::map<GoogleString, FakeVolumeSidecar>& sidecars() { return sidecars_; }
   std::map<GoogleString, uint64_t>& epochs() { return epochs_; }
+  // Ids whose reads fail as busy: another process holds the entry.
+  std::set<uint8_t>& held_ids() { return held_ids_; }
 
   const FakeVolumeEntry* Find(StringPiece site, StringPiece url,
                               uint8_t id) const {
@@ -200,6 +203,10 @@ class FakeDaemonVolume : public DaemonAbi {
     if (!IsPath(url)) {
       *out = nullptr;
       return kPsErrInvalidArg;
+    }
+    if (held_ids_.count(id) != 0) {
+      *out = nullptr;
+      return kPsErrBusy;
     }
     auto it = entries_.find({Key(site, url, hostname, scheme), id});
     if (it == entries_.end()) {
@@ -405,6 +412,7 @@ class FakeDaemonVolume : public DaemonAbi {
   uint64_t now_seconds_ = 0;
   mutable std::map<std::pair<GoogleString, uint8_t>, FakeVolumeEntry> entries_;
   mutable std::map<GoogleString, FakeVolumeSidecar> sidecars_;
+  std::set<uint8_t> held_ids_;
   mutable std::map<GoogleString, uint64_t> epochs_;
   mutable int writes_closed_ = 0;
 };

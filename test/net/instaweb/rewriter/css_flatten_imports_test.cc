@@ -1526,6 +1526,49 @@ TEST_F(CssFlattenImportsTest, NoFlattenMediaQueriesChild) {
       kExpectSuccess | kNoClearFetcher | kFlattenImportsComplexQueries);
 }
 
+// A rule kept verbatim with the stray ';' in front of it stays in an @media
+// block, also when the block applies to all media: at the top level browsers
+// read the ';' differently.
+TEST_F(CssFlattenImportsTest, FlattenStraySemicolonStaysInMediaBlock) {
+  SetResponseWithDefaultHeaders(
+      "child.css", kContentTypeCss,
+      "@media all{.a{top:0};.b{left:0}.c{right:0}}", 100);
+  ValidateRewriteExternalCss(
+      "flatten_stray_semicolon_all", "@import url(child.css);",
+      ".a{top:0}@media all{;.b{left:0}}.c{right:0}",
+      kExpectSuccess | kNoClearFetcher);
+  ValidateRewriteExternalCss(
+      "flatten_stray_semicolon_screen", "@import url(child.css) screen;",
+      "@media screen{.a{top:0};.b{left:0}.c{right:0}}",
+      kExpectSuccess | kNoClearFetcher);
+}
+
+// A rule after a stray ';' or '}' at the top level never applies. Some
+// browsers would apply it in an @media block, so it is not moved into one.
+TEST_F(CssFlattenImportsTest, NoFlattenTopLevelStrayCharacterIntoMedia) {
+  const char* const kChildren[] = {
+      ".a{top:0};.b{left:0}.c{right:0}",
+      ".a{top:0}.x;.b{left:0}",
+      ".a{top:0}}.b{left:0}",
+  };
+  int i = 0;
+  for (const char* child : kChildren) {
+    SCOPED_TRACE(child);
+    const GoogleString id = StrCat("stray", IntegerToString(i++));
+    SetResponseWithDefaultHeaders(StrCat(id, ".css"), kContentTypeCss, child,
+                                  100);
+    const GoogleString import =
+        StrCat("@import url(http://test.com/", id, ".css)");
+    ValidateRewriteExternalCss(StrCat(id, "_screen"),
+                               StrCat(import, " screen;"),
+                               StrCat(import, " screen;"),
+                               kExpectSuccess | kNoClearFetcher);
+    // Without media the rule stays at the top level.
+    ValidateRewriteExternalCss(StrCat(id, "_all"), StrCat(import, ";"), child,
+                               kExpectSuccess | kNoClearFetcher);
+  }
+}
+
 // The CSS parser predates cascade layers, so an @import using that syntax
 // fails to parse and is preserved verbatim as an unparsed ruleset, which
 // import expansion cannot see. Flattening a sibling @import would strand

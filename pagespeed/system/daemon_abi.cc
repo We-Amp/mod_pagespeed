@@ -26,6 +26,7 @@
 #include <string>
 
 #include "pagespeed/kernel/base/basictypes.h"
+#include "pagespeed/kernel/base/scoped_signal_block.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 
@@ -922,6 +923,8 @@ class LibraryDaemonAbi : public DaemonAbi {
     if (cache_attach_ == nullptr) {
       return kPsErrInvalidArg;
     }
+    // The threads of the opened cache start in this call.
+    ScopedSignalBlock no_signals;
     return cache_attach_(config, wait_limit_ms, out_cache);
   }
 

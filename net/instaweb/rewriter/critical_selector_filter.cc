@@ -39,6 +39,7 @@
 #include "net/instaweb/rewriter/public/server_context.h"
 #include "net/instaweb/rewriter/public/static_asset_manager.h"
 #include "pagespeed/kernel/base/basictypes.h"
+#include "pagespeed/kernel/base/charset_util.h"
 #include "pagespeed/kernel/base/hasher.h"
 #include "pagespeed/kernel/base/null_message_handler.h"
 #include "pagespeed/kernel/base/stl_util.h"
@@ -54,6 +55,7 @@
 #include "pagespeed/kernel/http/google_url.h"
 #include "pagespeed/opt/logging/enums.pb.h"
 #include "pagespeed/opt/logging/log_record.h"
+#include "third_party/css_parser/src/util/utf8/public/unilib.h"
 #include "third_party/css_parser/src/webutil/css/media.h"
 #include "third_party/css_parser/src/webutil/css/parser.h"
 #include "third_party/css_parser/src/webutil/css/selector.h"
@@ -371,10 +373,58 @@ void RewriteLayeredImportRegions(Css::Stylesheet* stylesheet) {
   Compact(&rulesets);
 }
 
-// The summary of a stylesheet that must not be deferred: its <link> is left
-// exactly as it is. The summarizer cannot produce this text for a stylesheet
-// that has anything else in it.
-const char kKeepBlockingSummary[] = "@pagespeed-keep-stylesheet-blocking;";
+// The summaries of a stylesheet that must not be deferred, one per reason: its
+// <link> is left exactly as it is. The summarizer cannot produce these texts
+// for a stylesheet that has anything else in it.
+const char kKeepBlockingImport[] =
+    "@pagespeed-keep-stylesheet-blocking import;";
+const char kKeepBlockingScope[] = "@pagespeed-keep-stylesheet-blocking scope;";
+const char kKeepBlockingMostlyCritical[] =
+    "@pagespeed-keep-stylesheet-blocking mostly-critical;";
+
+// What the debug filter reports for a summary that keeps the <link>, or
+// nullptr for any other summary.
+const char* KeepBlockingReason(StringPiece summary) {
+  if (summary == kKeepBlockingImport) {
+    return "Critical CSS not inlined: the stylesheet imports another "
+           "stylesheet";
+  }
+  if (summary == kKeepBlockingScope) {
+    return "Critical CSS not inlined: the stylesheet has an @scope rule "
+           "without a scope start";
+  }
+  if (summary == kKeepBlockingMostlyCritical) {
+    return "Critical CSS not inlined: nearly all of the stylesheet is "
+           "critical";
+  }
+  return nullptr;
+}
+
+bool HasNonAscii(StringPiece text) {
+  return std::any_of(text.begin(), text.end(), [](char ch) {
+    return static_cast<unsigned char>(ch) >= 0x80;
+  });
+}
+
+// Whether critical rules with non-ASCII bytes mean the same inside the page
+// as in their stylesheet.
+//
+// A stylesheet that declares no charset (its HTTP headers, @charset, byte
+// order mark and link say nothing) has the charset of the page that links it.
+// Its bytes would then be right in any page, but these are not always its
+// bytes: the serializer writes an escape in a selector as the character
+// itself, in UTF-8. So the page has to be known to be UTF-8, and the rules
+// have to be valid UTF-8: a stylesheet that is not was meant to be read some
+// other way.
+bool NonAsciiCssFitsPage(StringPiece css, StringPiece css_charset,
+                         StringPiece page_charset) {
+  if (css_charset.empty()) {
+    return (StringCaseEqual(page_charset, kUtf8Charset) ||
+            StringCaseEqual(page_charset, "utf8")) &&
+           UniLib::IsInterchangeValid(css.data(), css.size());
+  }
+  return StringCaseEqual(page_charset, css_charset);
+}
 
 // A stylesheet at least this large (minified) keeps its blocking link when
 // the inline subset would be kSubsetShareNumerator/kSubsetShareDenominator
@@ -446,7 +496,7 @@ void CriticalSelectorFilter::Summarize(Css::Stylesheet* stylesheet,
   // a request that blocks rendering. (Imports the server could flatten are
   // gone by now; what is left could not be fetched or was too large.)
   if (HasLiveImport(*stylesheet)) {
-    *out = kKeepBlockingSummary;
+    *out = kKeepBlockingImport;
     return;
   }
 
@@ -462,7 +512,7 @@ void CriticalSelectorFilter::Summarize(Css::Stylesheet* stylesheet,
   // deferred copy would be scoped to the parents of those elements instead;
   // keep the stylesheet as it is.
   if (CssTagScanner::HasParentScopedRule(whole)) {
-    *out = kKeepBlockingSummary;
+    *out = kKeepBlockingScope;
     return;
   }
 
@@ -482,7 +532,7 @@ void CriticalSelectorFilter::Summarize(Css::Stylesheet* stylesheet,
   if (whole.size() >= kMinBytesToWeighSubset &&
       out->size() * kSubsetShareDenominator >=
           whole.size() * kSubsetShareNumerator) {
-    *out = kKeepBlockingSummary;
+    *out = kKeepBlockingMostlyCritical;
   }
 }
 
@@ -616,16 +666,17 @@ void CriticalSelectorFilter::RenderSummary(int pos, HtmlElement* element,
     return;
   }
 
-  // A stylesheet that must stay as it is: it imports another one, or nearly
-  // all of it would be inline (see Summarize).
-  if (summary.data == kKeepBlockingSummary) {
-    return;
-  }
-
   // A stylesheet the page keeps for browsers without scripts, and an
   // alternate stylesheet, do not block rendering; leave them alone.
   if (summary.is_inside_noscript ||
       CssTagScanner::IsAlternateStylesheet(summary.rel)) {
+    return;
+  }
+
+  // A stylesheet that must stay as it is (see Summarize).
+  const char* keep_blocking_reason = KeepBlockingReason(summary.data);
+  if (keep_blocking_reason != nullptr) {
+    driver()->InsertDebugComment(keep_blocking_reason, element);
     return;
   }
 
@@ -696,26 +747,22 @@ void CriticalSelectorFilter::RenderSummary(int pos, HtmlElement* element,
   // (e.g. non-UTF-8 content: strings) --- the equivalent of
   // CssInlineFilter::ShouldInline()'s charset check. A pure-ASCII critical
   // subset is charset-agnostic, so it is still safe. Otherwise leave this
-  // stylesheet alone: its link stays in place and blocking.
-  //
-  // An empty summary.charset means the stylesheet declared no charset (no
-  // Content-Type charset, @charset, BOM, or charset attribute). We cannot
-  // assume it matches the page, so treat unknown as "differs" and apply the
-  // same non-ASCII bail-out --- otherwise mismatched bytes would be inlined
-  // and garbled. CssInlineFilter avoids this by defaulting the charset before
-  // comparing; here we bail whenever the charset is unknown or differs.
-  if (summary.charset.empty() ||
-      !StringCaseEqual(driver()->containing_charset(), summary.charset)) {
-    bool has_non_ascii = false;
-    for (char ch : *css_to_use) {
-      if (static_cast<unsigned char>(ch) >= 0x80) {
-        has_non_ascii = true;
-        break;
-      }
-    }
-    if (has_non_ascii) {
-      return;
-    }
+  // stylesheet alone: its link stays in place and blocking. This is decided
+  // here, for each page, because the summary is shared by all pages that link
+  // the stylesheet.
+  const StringPiece page_charset = driver()->containing_charset();
+  if (HasNonAscii(*css_to_use) &&
+      !NonAsciiCssFitsPage(*css_to_use, summary.charset, page_charset)) {
+    driver()->InsertDebugComment(
+        StrCat(
+            "Critical CSS not inlined: it has non-ASCII characters, the "
+            "charset of the stylesheet is ",
+            summary.charset.empty() ? StringPiece("not declared")
+                                    : StringPiece(summary.charset),
+            " and that of the page is ",
+            page_charset.empty() ? StringPiece("not declared") : page_charset),
+        element);
+    return;
   }
 
   // Prepare the bytes that are actually written, whatever produced them.
@@ -814,9 +861,10 @@ void CriticalSelectorFilter::StartDocumentImpl() {
   // Compute corresponding cache key suffix: the inline subset depends on
   // which selectors are critical and on which have been judged at all. The
   // leading version is bumped when Summarize() changes what it keeps
-  // (v2: a stylesheet with a parent-scoped @scope rule stays blocking).
+  // (v2: a stylesheet with a parent-scoped @scope rule stays blocking; v3: a
+  // stylesheet that stays blocking says why).
   GoogleString all_selectors =
-      StrCat("v2\n", JoinCollection(critical_selectors_, ","), "\n",
+      StrCat("v3\n", JoinCollection(critical_selectors_, ","), "\n",
              JoinCollection(known_selectors_, ","), "\n",
              keep_unknown_selectors_ ? "1" : "0");
   cache_key_suffix_ = context->lock_hasher()->Hash(all_selectors);

@@ -135,7 +135,7 @@ export function filesAnswered(vars: Record<string, unknown>): FilesAnswered {
 
 export const SUMMARY_TEXT = {
   title: "What the cache answered",
-  window: "since the web server started",
+  window: "since the web server started or reloaded",
   columns: ["Feature", "From the cache", "Out of"],
   optimizerHead: "Kept in the optimizer's cache",
   moduleHead: "Kept in the module's cache (FileCachePath)",
@@ -165,7 +165,7 @@ export const SUMMARY_TEXT = {
     inPlace:
       "The in-place row counts requests by a file's original URL. Rewritten .pagespeed. URLs are answered from the " +
       "rewrite cache and are not counted in it. Requests whose type was never learned are not counted.",
-    restart: "These figures start again from zero when the web server restarts.",
+    restart: "These figures start again from zero when the web server restarts or reloads.",
     allHosts: "All hosts are counted, including those where the HTML cache is off.",
     perHostOff: "Per-host statistics are off, so these figures cover the whole server.",
   },

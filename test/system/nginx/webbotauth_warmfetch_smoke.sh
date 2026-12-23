@@ -66,6 +66,7 @@
 set -euo pipefail
 
 WORKSPACE="${WORKSPACE:-/workspace}"
+SERVER_GONE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/pagespeed_test_framework/server_gone.py"
 TOOL="${TOOL:-$WORKSPACE/bazel-bin/pagespeed/kernel/webbotauth/webbotauth_sign_tool}"
 MOD="${MOD:-$WORKSPACE/bazel-bin/pagespeed/nginx/ngx_pagespeed_module.so}"
 NGINX="${NGINX:-/usr/local/src/nginx/objs/nginx}"
@@ -320,9 +321,8 @@ start_nginx() {
   sleep 1
 }
 stop_nginx() {
-  "$NGINX" -c "$BASE/nginx.conf" -p "$BASE" -s stop 2>/dev/null || true
+  python3 "$SERVER_GONE" "$BASE/nginx.pid" -- "$NGINX" -c "$BASE/nginx.conf" -p "$BASE" -s stop
   NGINX_RUNNING=""
-  sleep 1
 }
 
 # Read one counter off the pagespeed statistics page.

@@ -35,6 +35,7 @@
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/time_util.h"
+#include "pagespeed/kernel/http/client_directives.h"
 #include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/system/daemon_adapter.h"
 #include "pagespeed/system/daemon_health.h"
@@ -378,11 +379,19 @@ const char* ServeCompressorMediaType(const DaemonServeDecision& decision,
 }
 
 GoogleString ServeVarySelectionTokens(const DaemonServeDecision& decision) {
+  GoogleString value;
   if (decision.vary_image_selection) {
-    return kPsImageSelectionVary;
+    value = kPsImageSelectionVary;
+  } else if (decision.emit_vary_accept) {
+    value = HttpAttributes::kAccept;
   }
-  return decision.emit_vary_accept ? GoogleString(HttpAttributes::kAccept)
-                                   : GoogleString();
+  if (decision.vary_origin) {
+    if (!value.empty()) {
+      StrAppend(&value, ", ");
+    }
+    StrAppend(&value, HttpAttributes::kOrigin);
+  }
+  return value;
 }
 
 GoogleString ServeVaryFieldValue(const DaemonServeDecision& decision,
@@ -529,18 +538,6 @@ bool WellFormedEntityTag(StringPiece member, StringPiece* opaque) {
   return true;
 }
 
-// A directive's argument with one pair of surrounding quotes removed (RFC
-// 9111 5.2 asks recipients to accept the token and the quoted-string form).
-StringPiece DirectiveArgument(StringPiece argument) {
-  TrimWhitespace(&argument);
-  if (argument.size() >= 2 && argument[0] == '"' &&
-      argument[argument.size() - 1] == '"') {
-    argument.remove_prefix(1);
-    argument.remove_suffix(1);
-  }
-  return argument;
-}
-
 }  // namespace
 
 bool ServeDerivedValidatorMatches(StringPiece if_none_match,
@@ -576,42 +573,7 @@ bool ServeDerivedValidatorMatches(StringPiece if_none_match,
 
 bool ServeRequestForcesRevalidation(StringPiece cache_control,
                                     StringPiece pragma) {
-  TrimWhitespace(&cache_control);
-  if (!cache_control.empty()) {
-    StringPieceVector directives;
-    SplitOutsideQuotes(cache_control, &directives);
-    for (StringPiece directive : directives) {
-      TrimWhitespace(&directive);
-      StringPiece name = directive;
-      StringPiece argument;
-      const size_t equals = directive.find('=');
-      const bool has_argument = equals != StringPiece::npos;
-      if (has_argument) {
-        name = directive.substr(0, equals);
-        argument = DirectiveArgument(directive.substr(equals + 1));
-        TrimWhitespace(&name);
-      }
-      if (StringCaseEqual(name, "no-cache")) {
-        return true;
-      }
-      if (has_argument && StringCaseEqual(name, "max-age") &&
-          !argument.empty() &&
-          argument.find_first_not_of('0') == StringPiece::npos) {
-        return true;
-      }
-    }
-    // A Cache-Control field is present, so Pragma is ignored (RFC 7234 5.4).
-    return false;
-  }
-  StringPieceVector tokens;
-  SplitOutsideQuotes(pragma, &tokens);
-  for (StringPiece token : tokens) {
-    TrimWhitespace(&token);
-    if (StringCaseEqual(token, "no-cache")) {
-      return true;
-    }
-  }
-  return false;
+  return ClientAsksForReload(cache_control, pragma);
 }
 
 bool ServeOriginDateIsUnmodified(StringPiece if_modified_since,
@@ -684,11 +646,13 @@ int DaemonServeReader::ReadById(const DaemonServeRequest& request,
 }
 
 int DaemonServeReader::ProbeOriginalFlags(const DaemonServeRequest& request,
-                                          uint8_t* flags) {
+                                          uint8_t* flags, uint16_t* cc_flags) {
   *flags = 0;
+  *cc_flags = 0;
   const int status = ReadById(request, kPsSentinelOriginal);
   if (status == kPsOk) {
     *flags = abi_->ReadFlags(result_);
+    *cc_flags = abi_->ReadOriginCcFlags(result_);
   }
   // Released either way.  On the declined path nothing is served; otherwise
   // the selection below replaces the held result anyway, so holding it here
@@ -902,12 +866,13 @@ void DaemonServeReader::Compose(const DaemonServeRequest& request,
   // for the next user.
   freshness_input.cache_scope = kPsCacheScopeShared;
   // The client's reload directives, read by the arm (not by the ports) and
-  // only when the operator asked for them to bypass the optimizer's copy.
-  freshness_input.force_revalidate =
-      (honor_request_freshness_ &&
-       ServeRequestForcesRevalidation(request.cache_control, request.pragma))
-          ? 1
-          : 0;
+  // only when IgnoreClientDirectives leaves reload-files out.
+  ClientDirectiveFacts client;
+  client.cache_control = request.cache_control;
+  client.pragma = request.pragma;
+  const ClientDirectiveVerdict client_verdict =
+      DecideClientDirectives(client, ignored_client_directives_);
+  freshness_input.force_revalidate = client_verdict.reload ? 1 : 0;
   freshness_input.origin_cc_flags = abi_->ReadOriginCcFlags(result_);
 
   PsFreshnessResult freshness;
@@ -948,12 +913,17 @@ void DaemonServeReader::Compose(const DaemonServeRequest& request,
     // lifetime is unknown is not evidence the variant set is stale.  What
     // the seam does with the flag, and the split-brain it heals, is
     // documented on the field and on DaemonServeOriginRefreshedNotify.
+    // Not for a request carrying Origin either: the record arm stores none of
+    // those, so the refresh would drop variants that nothing records again.
     decision->stale_variant_expired_by_age =
-        negotiated && freshness.expired_by_age != 0 &&
+        negotiated && (request.origin.empty() || !decision->vary_origin) &&
+        freshness.expired_by_age != 0 &&
         (freshness.verdict == kPsFreshnessRevalidate ||
          freshness.verdict == kPsFreshnessStaleServeRetired);
     return;
   }
+
+  decision->client_reload_ignored = client_verdict.reload_ignored;
 
   // ---- the emitted Cache-Control, built by the peer -------------------
   PsCacheControlInput cc_input;
@@ -1155,7 +1125,9 @@ DaemonServeDecision DaemonServeReader::Serve(const DaemonServeRequest& request,
   // the served entry's own byte is used instead.  Both statements belong to
   // the durable original and neither can be read off an optimized variant.
   uint8_t original_flags = 0;
-  int original_status = ProbeOriginalFlags(request, &original_flags);
+  uint16_t original_cc_flags = 0;
+  int original_status =
+      ProbeOriginalFlags(request, &original_flags, &original_cc_flags);
   // A PROBE ERROR IS RESTRICTIONS UNKNOWN, NOT NONE.  Only the two statuses
   // that carry an answer are taken as one: found hands back the byte, and
   // not found says the URL was never recorded so there is nothing to drop.
@@ -1192,13 +1164,23 @@ DaemonServeDecision DaemonServeReader::Serve(const DaemonServeRequest& request,
   // and a web font or crossorigin script answered from it would be blocked
   // by the browser.  So such a request goes out by the plain path, where
   // the server answers it with its own CORS headers.
+  //
+  // A request to the page's own origin carries Origin too, in browsers that
+  // send it with every module script, web font and crossorigin element.  The
+  // browser does no CORS check on that answer, so it is served, and says that
+  // it varies on Origin (see DaemonServeDecision::vary_origin).
   if (cors_guard_ && !request.origin.empty()) {
-    decision.reason = daemon_serve_reason::kCorsRequest;
-    if (original_status == kPsOk) {
-      decision.serve_class = kPsServeClassOriginalDeclined;
+    if (!RequestIsSameOrigin(request.scheme, request.hostname, request.origin,
+                             request.sec_fetch_site)) {
+      decision.reason = daemon_serve_reason::kCorsRequest;
+      if (original_status == kPsOk) {
+        decision.serve_class = kPsServeClassOriginalDeclined;
+      }
+      return decision;
     }
-    return decision;
+    decision.vary_origin = true;
   }
+  decision.vary_origin = decision.vary_origin || vary_on_origin_;
 
   // THE CAPABILITY MASK IS THE PEER'S ANSWER OVER THIS REQUEST'S HEADERS.
   // Five request fields in (the fifth, the density hint, applied by the
@@ -1226,7 +1208,15 @@ DaemonServeDecision DaemonServeReader::Serve(const DaemonServeRequest& request,
       decision.client_mask, request.accept_encoding, serve_stored_encodings_);
 
   // ---- variant selection ------------------------------------------------
-  int status = ReadBest(request, decision.selection_mask);
+  // An origin that says `Cache-Control: no-transform` gets its own bytes sent
+  // (RFC 9111 section 5.2.2.6).  Variants can still be stored under the key:
+  // the origin may have added the directive after they were made.  So none is
+  // looked for, and the request is answered with the durable original.
+  // Nor for a file that a page names with an integrity hash.
+  int status =
+      original_only_ || (original_cc_flags & kPsCcOriginNoTransform) != 0
+          ? kPsErrNotFound
+          : ReadBest(request, decision.selection_mask);
   if (status == kPsOk) {
     const uint32_t stored_mask = abi_->ReadMask(result_);
     const int stored_content_type = abi_->ReadContentType(result_);
@@ -1378,6 +1368,13 @@ DaemonServeDecision DaemonServeReader::Serve(const DaemonServeRequest& request,
     // publishes for it -- reporting it as OPTIMIZED would make the
     // partition say this substrate optimized something it did not.
     decision.serve_class = kPsServeClassOriginalPending;
+    // Nothing is due for a no-transform original, so nobody is asked: any
+    // notification makes the worker optimize the URL.  Read off the served
+    // entry, which may have been recorded again since the probe.
+    if (original_only_ ||
+        (abi_->ReadOriginCcFlags(result_) & kPsCcOriginNoTransform) != 0) {
+      return decision;
+    }
     // The one durable-original serve that needs someone to ask again: see
     // the field.  A reader with no limiter never looks.
     bool no_worker_copy_seen = false;

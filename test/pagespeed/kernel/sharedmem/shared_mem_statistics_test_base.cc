@@ -19,6 +19,7 @@
 
 #include "test/pagespeed/kernel/sharedmem/shared_mem_statistics_test_base.h"
 
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -45,6 +46,8 @@ const char kHist1[] = "H1";
 const char kHist2[] = "Html Time us Histogram";
 // A histogram with two-significant-digit buckets up to 10^7.
 const char kHistTwoDigit[] = "two_digit_latency_us";
+// Values the other process adds in TestHistogramSnapshotWhileAdding.
+constexpr int kSnapshotAdds = 200000;
 const int kHistTwoDigitMaxPower = 7;
 
 // We cannot init the logger unless all stats are initialized.
@@ -753,6 +756,69 @@ void SharedMemStatisticsTestBase::TestHistogramTwoDigitBuckets() {
   EXPECT_EQ(1, h->Count());
   EXPECT_EQ(100 + 90 * 5 + 2, h->NumBuckets());
   EXPECT_EQ(42, h->BucketStart(OnlyBucketWithValues(h)));
+}
+
+void SharedMemStatisticsTestBase::TestHistogramSnapshot() {
+  ParentInit();
+  Histogram* h = stats_->GetHistogram(kHistTwoDigit);
+  HistogramSnapshot snapshot;
+  // The sum is the stored one: 1.0 / 49 * 49, the average times the count, is
+  // not 1.
+  h->Add(1);
+  for (int i = 0; i < 48; ++i) {
+    h->Add(0);
+  }
+  h->GetSnapshot(&snapshot);
+  EXPECT_EQ(49, snapshot.count);
+  EXPECT_EQ(1.0, snapshot.sum);
+  h->Add(37);
+  h->Add(250);
+  h->GetSnapshot(&snapshot);
+  EXPECT_EQ(51, snapshot.count);
+  EXPECT_EQ(288.0, snapshot.sum);
+  ASSERT_EQ(static_cast<size_t>(h->NumBuckets()), snapshot.buckets.size());
+  double in_buckets = 0;
+  for (int i = 0; i < h->NumBuckets(); ++i) {
+    EXPECT_EQ(h->BucketCount(i), snapshot.buckets[i]) << i;
+    in_buckets += snapshot.buckets[i];
+  }
+  EXPECT_EQ(snapshot.count, in_buckets);
+}
+
+// Another process keeps adding: whatever moment a snapshot catches, its
+// buckets add up to its count and its sum to that many values.
+void SharedMemStatisticsTestBase::TestHistogramSnapshotWhileAdding() {
+  ParentInit();
+  Histogram* h = stats_->GetHistogram(kHistTwoDigit);
+  ASSERT_TRUE(CreateChild(
+      &SharedMemStatisticsTestBase::TestHistogramSnapshotWhileAddingChild));
+  HistogramSnapshot snapshot;
+  int torn = 0;
+  // Ends also when the other process died and the count never arrives.
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(60);
+  do {
+    h->GetSnapshot(&snapshot);
+    double in_buckets = 0;
+    for (double count : snapshot.buckets) {
+      in_buckets += count;
+    }
+    if (snapshot.count != in_buckets || snapshot.sum != 7 * snapshot.count) {
+      ++torn;
+    }
+  } while (snapshot.count < kSnapshotAdds &&
+           std::chrono::steady_clock::now() < deadline);
+  EXPECT_EQ(kSnapshotAdds, snapshot.count);
+  EXPECT_EQ(0, torn);
+  test_env_->WaitForChildren();
+}
+
+void SharedMemStatisticsTestBase::TestHistogramSnapshotWhileAddingChild() {
+  std::unique_ptr<SharedMemStatistics> stats(ChildInit());
+  Histogram* h = stats->GetHistogram(kHistTwoDigit);
+  for (int i = 0; i < kSnapshotAdds; ++i) {
+    h->Add(7);
+  }
 }
 
 // A latency histogram in microseconds: nearly every value is a few tens of

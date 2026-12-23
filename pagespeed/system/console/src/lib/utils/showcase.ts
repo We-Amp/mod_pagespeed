@@ -3,7 +3,7 @@
 
 /**
  * The visitor view of a console its operator made public: one sentence on
- * what the product does, at most three figures, each with its base and
+ * what the product does, at most four figures, each with its base and
  * clock, and one image from this server's cache before and after. Every
  * figure is one the full console shows, in the same words; nothing is
  * claimed beyond them.
@@ -12,11 +12,13 @@
 import type { CacheEntryKey, DaemonCacheUrlEntry } from "$lib/api/types";
 import { capitalize, TERMS } from "$lib/data/terms";
 import { PRODUCT_NAME } from "$lib/data/product-facts-console";
-import { type DeliveredFigure } from "./delivered";
+import { sizesNotKnown, type DeliveredFigure } from "./delivered";
 import { deliveredTileText, notIncludedIn, servedBaseText } from "./overview";
 import { LAST_DAY_WINDOW, READING_LOG_TEXT, type HeadlineWindow } from "./headline-window";
 import { mostlyText, type MostlyHost } from "./module-host-savings";
 import { servedOptimizedText, type OptimizedCopyHitRate } from "./savings";
+import { MIN_PAGES_FOR_RATE, type HtmlCacheAnswered } from "./cache-answered";
+import { LATENCY_HISTOGRAMS, latencyLead, MS, shareUnder, type LatencySamples } from "./html-cache-latency";
 import { formatBytes, formatCount, formatName, formatShare, formatSignedBytes } from "./format";
 import { shareOf } from "./savings-cards";
 import { findMatchingOriginal } from "./quality";
@@ -37,11 +39,11 @@ export const SHOWCASE_TITLE = `${PRODUCT_NAME} on this server`;
 export const SHOWCASE_SENTENCE = `${PRODUCT_NAME} optimizes web pages and their images, scripts and styles on the fly, in the web server.`;
 
 export interface ShowcaseFigure {
-  key: "module" | "optimizer" | "served";
+  key: "module" | "html" | "optimizer" | "served";
   label: string;
   value: string;
   detail: string;
-  /** A line under the detail: the host behind most of the module's figure. */
+  /** A line under the detail: the host behind most of the module's figure, or how quickly the cache answered. */
   note?: string;
   /** The value is a state in words ("Too early for figures"), not a figure: set in smaller type. */
   state?: true;
@@ -66,7 +68,37 @@ export interface ShowcaseInput {
   cacheWindow?: HeadlineWindow;
   /** The host behind most of the module's figure since the start (whole-server console); null or absent when none. */
   mostly?: MostlyHost | null;
+  /** Responses answered from the optimizer's cache (ipro_daemon_served), with a size counted or not. */
+  cacheAnswers?: number | null;
+  /** The HTML pages the cache answered; absent or null where the module does not count them. */
+  htmlCache?: HtmlCacheAnswered | null;
+  /** The HTML latency histograms; absent until read, and on a server without them. */
+  htmlLatency?: LatencySamples;
 }
+
+/** The histograms the visitor view reads: how long pages served from the cache took. */
+export const SHOWCASE_HISTOGRAMS: readonly string[] = [LATENCY_HISTOGRAMS.servedAgent, LATENCY_HISTOGRAMS.servedOther];
+
+/**
+ * The HTML pages answered from the cache, with how quickly, in the HTML cache
+ * page's figures. Null where the cache served none, or under
+ * MIN_PAGES_FOR_RATE pages, or with more served than the base counts.
+ */
+export function htmlCacheFigure(a: HtmlCacheAnswered | null | undefined, latency: LatencySamples | undefined, since: string, warming: boolean): ShowcaseFigure | null {
+  if (!a || a.served === 0 || a.base < MIN_PAGES_FOR_RATE || a.overBase) return null;
+  const lead = latency === undefined ? null : latencyLead(shareUnder(SHOWCASE_HISTOGRAMS.map((h) => latency.get(h)), 100 * MS), shareUnder([], 100 * MS));
+  return {
+    key: "html",
+    label: HTML_CACHE_LABEL,
+    value: warming ? formatCount(a.served) : formatShare(a.percent),
+    detail: warming
+      ? sentenceOf(`of ${formatCount(a.base)} HTML pages answered so far`, since)
+      : sentenceOf(`${formatCount(a.served)} of ${formatCount(a.base)} pages answered`, since),
+    ...(lead === null || warming ? {} : { note: lead }),
+  };
+}
+
+const HTML_CACHE_LABEL = "HTML pages served from the cache (experimental)";
 
 /** A tile's context and its clock as one sentence: "36.7 MB of 54.4 MB, sizes before compression, since …". */
 const sentenceOf = (...parts: string[]) => `${parts.map((p) => p.replace(/,$/, "")).filter((p) => p !== "").join(", ")}.`;
@@ -102,9 +134,11 @@ export function showcaseFigures(input: ShowcaseInput): ShowcaseFigure[] {
       ...(mostly === null ? {} : { note: `${capitalize(mostlyText(mostly)!)}.` }),
     });
   }
+  const html = htmlCacheFigure(input.htmlCache, input.htmlLatency, input.since, input.warming);
+  if (html !== null) figures.push(html);
   const o = input.optimizerCache;
   if (o !== null) {
-    const shown = cacheWindowTile(o, input.cacheWindow ?? (w.kind === "day" ? w : { kind: "since-start" }), input.since, input.warming);
+    const shown = cacheWindowTile(o, input.cacheWindow ?? (w.kind === "day" ? w : { kind: "since-start" }), input.since, input.warming, input.cacheAnswers ?? 0);
     figures.push({
       key: "optimizer",
       label: TERMS.savedByOptimizerCache,
@@ -140,15 +174,26 @@ export interface WindowTile {
   state?: true;
 }
 
+/** The windows stated in words, with the bytes in the context only. */
+type StateWindow = Extract<HeadlineWindow, { kind: "too-early" | "little-traffic" | "little-left" | "held-back" }>;
+const inWords = (w: HeadlineWindow): w is StateWindow =>
+  w.kind === "too-early" || w.kind === "little-traffic" || w.kind === "little-left" || w.kind === "held-back";
+
+/** Why more traffic will not change the figure. */
+const LITTLE_LEFT_WHY = "The files the module sent were already almost as small as it can make them.";
+
 /**
  * A near-zero figure's tile as a state in words, never the figure: "Too
- * early for figures", or "Not enough traffic yet" with the reason first in
- * the context; the bytes so far in the context only. The value stays short,
+ * early for figures", or "Not enough traffic yet" or "Little left to save"
+ * with the reason first in the context; the bytes so far in the context only. The value stays short,
  * so it fits a narrow tile in two lines.
  */
-function stateTile(kind: "too-early" | "little-traffic", f: DeliveredFigure, sizes: string, since: string): WindowTile {
+function stateTile(w: StateWindow, f: DeliveredFigure, sizes: string, since: string): WindowTile {
+  const { kind } = w;
   const bytes = `${formatSignedBytes(f.saved)} saved of ${formatBytes(f.original)} so far`;
   if (kind === "too-early") return { value: capitalize(TERMS.tooEarly), detail: sentenceOf(bytes, sizes, since), state: true };
+  if (kind === "held-back") return { value: capitalize(TERMS.heldBack), detail: `Holding savings back: ${w.by}. ${capitalize(sentenceOf(bytes, sizes, since))}`, state: true };
+  if (kind === "little-left") return { value: capitalize(TERMS.littleLeft), detail: `${LITTLE_LEFT_WHY} ${capitalize(sentenceOf(bytes, sizes, since))}`, state: true };
   return { value: capitalize(TERMS.littleTrafficShort), detail: sentenceOf(`Too few bytes to show a saving: ${bytes}`, sizes, since), state: true };
 }
 
@@ -168,7 +213,7 @@ export function moduleWindowTile(m: DeliveredFigure, w: HeadlineWindow, since: s
     return { value: shown.value, detail: `${sentenceOf(shown.context, "sizes before compression", LAST_DAY_WINDOW)} ${sinceStart}` };
   }
   if (w.kind === "reading") return { value: capitalize(TERMS.reading), detail: READING_LOG_TEXT, state: true };
-  if ((w.kind === "too-early" || w.kind === "little-traffic") && m.counted) return stateTile(w.kind, m, "sizes before compression", since);
+  if (inWords(w) && m.counted) return stateTile(w, m, "sizes before compression", since);
   if (!m.counted) return { value: "—", detail: sentenceOf("no optimized response sent yet", since) };
   const shown = deliveredTileText(m, warming, "");
   return { value: shown.value, detail: sentenceOf(shown.context, "sizes before compression", since) };
@@ -179,16 +224,19 @@ export function moduleWindowTile(m: DeliveredFigure, w: HeadlineWindow, since: s
  * log's last 24 hours, named; reading; too early or not enough traffic yet, the bytes in the context
  * only; or since the start. Overview's tile and the visitor view state it
  * this way. The detail does not include the "not included in" line.
+ * `answers`: the responses sent from that cache, with a size counted or not.
  */
-export function cacheWindowTile(o: DeliveredFigure, w: HeadlineWindow, since: string, warming: boolean): WindowTile {
-  const none = `no response from ${TERMS.optimizerCache}`;
+export function cacheWindowTile(o: DeliveredFigure, w: HeadlineWindow, since: string, warming: boolean, answers = 0): WindowTile {
+  if (!o.counted && answers > 0) return { value: "—", detail: `${sizesNotKnown(answers)} ${capitalize(since)}.` };
+  // Some answers have no size to compare (a "not modified" answer, a part of a file): then only the sizes are known to be missing.
+  const none = `no response${answers > 0 ? " with a known size" : ""} from ${TERMS.optimizerCache}`;
   if (w.kind === "day") {
     if (w.day.cache === null) return { value: "—", detail: sentenceOf(none, "sizes as sent", LAST_DAY_WINDOW) };
     const shown = deliveredTileText(w.day.cache, false, "");
     return { value: shown.value, detail: sentenceOf(shown.context, "sizes as sent", LAST_DAY_WINDOW) };
   }
   if (w.kind === "reading") return { value: capitalize(TERMS.reading), detail: READING_LOG_TEXT, state: true };
-  if ((w.kind === "too-early" || w.kind === "little-traffic") && o.counted) return stateTile(w.kind, o, "sizes as sent", since);
+  if (inWords(w) && o.counted) return stateTile(w, o, "sizes as sent", since);
   if (!o.counted) return { value: "—", detail: sentenceOf(`${none} yet`, "sizes as sent", since) };
   const shown = deliveredTileText(o, warming, "");
   return { value: shown.value, detail: sentenceOf(shown.context, "sizes as sent", since) };

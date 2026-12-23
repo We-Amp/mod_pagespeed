@@ -1401,6 +1401,7 @@ void HtmlLexer::StartParse(const StringPiece& id,
   text_elements_before_end_tag_.clear();
   hidden_end_tag_seen_ = false;
   token_limit_reached_ = false;
+  ended_inside_markup_ = false;
   pending_literal_text_.clear();
   pending_literal_close_.clear();
   pending_literal_close_bytes_.clear();
@@ -1408,6 +1409,10 @@ void HtmlLexer::StartParse(const StringPiece& id,
 }
 
 void HtmlLexer::FinishParse() {
+  // Text, and the text of a script, style or other literal element (which is
+  // given an end tag when something is written after it), are not markup.
+  ended_inside_markup_ =
+      state_ != START && state_ != LITERAL_TAG && state_ != SCRIPT_TAG;
   if (!token_.empty()) {
     SyntaxError("End-of-file in mid-token: %s", token_.c_str());
     token_.clear();

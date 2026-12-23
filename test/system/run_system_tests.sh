@@ -225,6 +225,7 @@ run_tests() {
     # Lane fixture daemon_arm: the optimizer worker's notification socket
     # (setup_apache_test.sh), probed by conftest before the fixture is believed.
     export PAGESPEED_DAEMON_SOCKET="${PAGESPEED_DAEMON_SOCKET:-/tmp/apache_pagespeed_test/daemon/notify.sock}"
+    export PAGESPEED_DAEMON_VOLUME="${PAGESPEED_DAEMON_VOLUME:-/tmp/apache_pagespeed_test/daemon/cache/cache}"
     # Lane fixture daemon_arm, system/test_daemon_site.py: the two
     # single-host listeners, the worker's management API, and the script that
     # restarts the worker (setup_apache_test.sh).

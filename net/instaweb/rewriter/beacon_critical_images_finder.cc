@@ -19,6 +19,8 @@
 
 #include "net/instaweb/rewriter/public/beacon_critical_images_finder.h"
 
+#include <memory>
+
 #include "base/logging.h"
 #include "net/instaweb/rewriter/critical_images.pb.h"
 #include "net/instaweb/rewriter/critical_keys.pb.h"
@@ -39,9 +41,11 @@
 namespace net_instaweb {
 
 BeaconCriticalImagesFinder::BeaconCriticalImagesFinder(
-    const PropertyCache::Cohort* cohort, NonceGenerator* nonce_generator,
+    const BeaconCohorts& cohorts, NonceGenerator* nonce_generator,
     Statistics* stats)
-    : CriticalImagesFinder(cohort, stats), nonce_generator_(nonce_generator) {}
+    : CriticalImagesFinder(cohorts.reports, stats),
+      cohorts_(cohorts),
+      nonce_generator_(nonce_generator) {}
 
 BeaconCriticalImagesFinder::~BeaconCriticalImagesFinder() {}
 
@@ -49,40 +53,39 @@ bool BeaconCriticalImagesFinder::UpdateCriticalImagesCacheEntry(
     const StringSet* html_critical_images_set,
     const StringSet* css_critical_images_set,
     const RenderedImages* rendered_images_set, const StringPiece& nonce,
-    const PropertyCache::Cohort* cohort, AbstractPropertyPage* page,
-    Timer* timer) {
-  DCHECK(cohort != nullptr);
+    const BeaconCohorts& cohorts, AbstractPropertyPage* page, Timer* timer) {
   DCHECK(page != nullptr);
-  PropertyValue* property_value =
-      page->GetProperty(cohort, kCriticalImagesPropertyName);
-  if (property_value == nullptr) {
+  PropertyCacheDecodeResult status;
+  std::unique_ptr<BeaconRequests> requests(
+      DecodeFromPropertyCache<BeaconRequests>(
+          nullptr /* no TTL check */, page, cohorts.requests,
+          kBeaconRequestsPropertyName, -1, &status));
+  if (requests == nullptr || !page->HasCohort(cohorts.reports)) {
     return false;
   }
   CriticalImages critical_images;
-  if (!PopulateCriticalImagesFromPropertyValue(property_value,
-                                               &critical_images)) {
+  PopulateCriticalImagesFromPropertyValue(
+      page->GetProperty(cohorts.reports, kCriticalImagesPropertyName),
+      &critical_images);
+  if (ReportsPredateExpiry(*requests,
+                           critical_images.html_critical_image_support())) {
+    critical_images.Clear();
+  }
+  CriticalKeys* reports = critical_images.mutable_html_critical_image_support();
+  if (!AcceptNonce(timer->NowMs(), nonce, *requests, reports)) {
     return false;
   }
-  if (!ValidateAndExpireNonce(
-          timer->NowMs(), nonce,
-          critical_images.mutable_html_critical_image_support())) {
-    return false;
-  }
-  // The images on the page were registered as candidate keys (support 0) by
+  RecordCompleteReport(timer->NowMs(), *requests, reports);
+  // The images on the page were registered as candidate keys by
   // UpdateCandidateImagesForBeaconing when the page was instrumented. Beacon
   // results for any other key are ignored, like those of the critical
   // selector beacon, so a beacon cannot add entries of its own choosing.
+  const StringSet candidates = CandidateKeys(*requests);
   RenderedImages candidate_rendered_images;
   if (rendered_images_set != nullptr) {
-    const CriticalKeys& candidates =
-        critical_images.html_critical_image_support();
-    StringSet candidate_keys;
-    for (int i = 0; i < candidates.key_evidence_size(); ++i) {
-      candidate_keys.insert(candidates.key_evidence(i).key());
-    }
     for (int i = 0; i < rendered_images_set->image_size(); ++i) {
       const RenderedImages::Image& image = rendered_images_set->image(i);
-      if (candidate_keys.find(image.src()) != candidate_keys.end()) {
+      if (candidates.find(image.src()) != candidates.end()) {
         *candidate_rendered_images.add_image() = image;
       }
     }
@@ -90,8 +93,58 @@ bool BeaconCriticalImagesFinder::UpdateCriticalImagesCacheEntry(
   }
   return CriticalImagesFinder::UpdateAndWriteBackCriticalImagesCacheEntry(
       html_critical_images_set, css_critical_images_set, rendered_images_set,
-      kBeaconImageSupportInterval, true /* require_prior_support */, cohort,
-      page, &critical_images);
+      kBeaconImageSupportInterval, &candidates, cohorts.reports, page,
+      &critical_images);
+}
+
+void BeaconCriticalImagesFinder::UpdateCriticalImagesSetInDriver(
+    RewriteDriver* driver) {
+  if (driver->critical_images_info() != nullptr) {
+    return;
+  }
+  CriticalImagesFinder::UpdateCriticalImagesSetInDriver(driver);
+  const PropertyCache* cache = driver->server_context()->page_property_cache();
+  AbstractPropertyPage* page = driver->fallback_property_page();
+  const int64 ttl_ms =
+      driver->options()->finder_properties_cache_expiration_time_ms();
+  if (BeaconDataExpired(cache, cohorts_, kCriticalImagesPropertyName, ttl_ms,
+                        page)) {
+    StartAfterExpiry(driver->timer()->NowMs(), ttl_ms,
+                     &driver->critical_images_info()->requests);
+    return;
+  }
+  PropertyCacheDecodeResult status;
+  std::unique_ptr<BeaconRequests> requests(
+      DecodeFromPropertyCache<BeaconRequests>(cache, page, cohorts_.requests,
+                                              kBeaconRequestsPropertyName, -1,
+                                              &status));
+  if (requests != nullptr) {
+    CriticalImagesInfo* info = driver->critical_images_info();
+    info->requests.Swap(requests.get());
+    SettleNonces(driver->timer()->NowMs(),
+                 info->proto.html_critical_image_support(), &info->requests);
+  }
+}
+
+bool BeaconCriticalImagesFinder::IsExpired(
+    RewriteDriver* driver, const PropertyValue* property_value) {
+  const PropertyCache* cache = driver->server_context()->page_property_cache();
+  AbstractPropertyPage* page = driver->fallback_property_page();
+  if (BeaconDataExpired(
+          cache, cohorts_, kCriticalImagesPropertyName,
+          driver->options()->finder_properties_cache_expiration_time_ms(),
+          page)) {
+    return true;
+  }
+  PropertyCacheDecodeResult status;
+  std::unique_ptr<BeaconRequests> requests(
+      DecodeFromPropertyCache<BeaconRequests>(cache, page, cohorts_.requests,
+                                              kBeaconRequestsPropertyName, -1,
+                                              &status));
+  CriticalImages images;
+  return requests != nullptr &&
+         PopulateCriticalImagesFromPropertyValue(property_value, &images) &&
+         ReportsPredateExpiry(*requests, images.html_critical_image_support());
 }
 
 GoogleString BeaconCriticalImagesFinder::GetKeyForUrl(StringPiece url) {
@@ -105,7 +158,15 @@ CriticalImagesFinder::Availability BeaconCriticalImagesFinder::Available(
   if (DisabledByConfiguration(driver)) {
     return CriticalImagesFinder::kDisabled;
   }
-  return CriticalImagesFinder::Available(driver);
+  Availability availability = CriticalImagesFinder::Available(driver);
+  if (availability == kAvailable) {
+    const CriticalImagesInfo& info = *driver->critical_images_info();
+    if (CurrentReportCount(info.requests,
+                           info.proto.html_critical_image_support()) == 0) {
+      return kNoDataYet;
+    }
+  }
+  return availability;
 }
 
 bool BeaconCriticalImagesFinder::DisabledByConfiguration(
@@ -116,34 +177,22 @@ bool BeaconCriticalImagesFinder::DisabledByConfiguration(
 
 bool BeaconCriticalImagesFinder::ShouldBeacon(RewriteDriver* driver) {
   UpdateCriticalImagesSetInDriver(driver);
-  int64 next_beacon_timestamp_ms = 0;
-  CriticalImagesInfo* critical_images = driver->critical_images_info();
-  DCHECK(critical_images != nullptr)
-      << "UpdateCriticalImagesSetInDriver must be called before ShouldBeacon";
-  if (critical_images != nullptr) {
-    const CriticalImages& proto = critical_images->proto;
-    if (proto.has_html_critical_image_support()) {
-      next_beacon_timestamp_ms =
-          proto.html_critical_image_support().next_beacon_timestamp_ms();
-    }
-  }
-  return net_instaweb::ShouldBeacon(next_beacon_timestamp_ms, *driver);
+  const CriticalImagesInfo& info = *driver->critical_images_info();
+  return net_instaweb::ShouldBeacon(info.requests,
+                                    info.proto.html_critical_image_support(),
+                                    kLowFreqBeaconMult, *driver);
 }
 
 BeaconMetadata BeaconCriticalImagesFinder::PrepareForBeaconInsertion(
     RewriteDriver* driver) {
   BeaconMetadata metadata;
   UpdateCriticalImagesSetInDriver(driver);
-  CriticalImages& proto = driver->critical_images_info()->proto;
-  // We store the metadata about last beacon time and nonce generation in the
-  // html_critical_image_support field of the CriticalImages proto.
+  CriticalImagesInfo* info = driver->critical_images_info();
   net_instaweb::PrepareForBeaconInsertionHelper(
-      proto.mutable_html_critical_image_support(), nonce_generator_, driver,
-      true /* using_candidate_key_detection */, &metadata);
+      info->proto.html_critical_image_support(), kLowFreqBeaconMult,
+      nonce_generator_, driver, &info->requests, &metadata);
   if (metadata.status != kDoNotBeacon) {
-    UpdateInPropertyCache(proto, cohort(), kCriticalImagesPropertyName,
-                          true /* write_cohort */,
-                          driver->fallback_property_page());
+    WriteRequests(driver);
   }
   return metadata;
 }
@@ -151,12 +200,42 @@ BeaconMetadata BeaconCriticalImagesFinder::PrepareForBeaconInsertion(
 void BeaconCriticalImagesFinder::UpdateCandidateImagesForBeaconing(
     const StringSet& images, RewriteDriver* driver, bool beaconing) {
   UpdateCriticalImagesSetInDriver(driver);
-  CriticalImages& proto = driver->critical_images_info()->proto;
-  if (::net_instaweb::UpdateCandidateKeys(
-          images, proto.mutable_html_critical_image_support(), !beaconing)) {
-    UpdateInPropertyCache(proto, cohort(), kCriticalImagesPropertyName,
-                          true /* write_cohort */,
-                          driver->fallback_property_page());
+  CriticalImagesInfo* info = driver->critical_images_info();
+  if (UpdateCandidateKeys(images, info->proto.html_critical_image_support(),
+                          &info->requests)) {
+    if (!beaconing) {
+      if (GetBeaconLane(*driver) != kBrowserLane) {
+        // A client that fetches many variants of a page should not cause a
+        // write for each.
+        return;
+      }
+      AskNextBrowser(&info->requests);
+    }
+    WriteRequests(driver);
+  }
+}
+
+void BeaconCriticalImagesFinder::WriteRequests(RewriteDriver* driver) {
+  FallbackPropertyPage* page = driver->fallback_property_page();
+  UpdateInPropertyCache(driver->critical_images_info()->requests,
+                        cohorts_.requests, kBeaconRequestsPropertyName,
+                        true /* write_cohort */, page);
+  if (page == nullptr ||
+      page->property_page_with_fallback_values() == nullptr ||
+      !page->HasCohort(cohorts_.reports)) {
+    return;
+  }
+  const PropertyValue* reports = page->actual_property_page()->GetProperty(
+      cohorts_.reports, kCriticalImagesPropertyName);
+  PropertyPage* fallback = page->property_page_with_fallback_values();
+  if (reports->has_value() &&
+      reports->value() !=
+          fallback->GetProperty(cohorts_.reports, kCriticalImagesPropertyName)
+              ->value() &&
+      !IsExpired(driver, reports)) {
+    fallback->UpdateValue(cohorts_.reports, kCriticalImagesPropertyName,
+                          reports->value());
+    fallback->WriteCohort(cohorts_.reports);
   }
 }
 

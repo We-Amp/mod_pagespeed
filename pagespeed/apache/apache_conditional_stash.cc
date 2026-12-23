@@ -5,6 +5,7 @@
 
 #include "apr_pools.h"   // NOLINT
 #include "apr_tables.h"  // NOLINT
+#include "pagespeed/apache/apache_child_exit.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/http/http_names.h"
 
@@ -29,6 +30,7 @@ StringPieceVector Lines(apr_table_t* table, const char* name) {
 }
 
 apr_status_t DeleteStash(void* data) {
+  if (ApacheChildEndsInRequest()) return APR_SUCCESS;
   delete static_cast<ClientConditionalStash*>(data);
   return APR_SUCCESS;
 }

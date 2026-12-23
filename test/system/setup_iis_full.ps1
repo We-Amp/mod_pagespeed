@@ -90,7 +90,41 @@ $ModeSites = @(
     # "pagespeed standby" is not read on IIS; EnableRewriting is.
     @{ Name = "PageSpeedModeStandbySite"; HostName = "pagespeed-standby.example.com";
        StateLine = "pagespeed EnableRewriting standby";
-       Root = "C:\inetpub\pagespeed_test_mode_standby"; Cache = "C:\pagespeed_cache_mode_standby" }
+       Root = "C:\inetpub\pagespeed_test_mode_standby"; Cache = "C:\pagespeed_cache_mode_standby" },
+    # Lane fixture operator_vhosts (system/test_operator_controls.py). Extra
+    # lines come last: a match line owns every line below it.
+    @{ Name = "PageSpeedOperatorClosedSite"; HostName = "operator-closed.example.com";
+       StateLine = "pagespeed on";
+       Root = "C:\inetpub\pagespeed_test_operator_closed"; Cache = "C:\pagespeed_cache_operator_closed";
+       Extra = @("pagespeed EnableCachePurge on", "pagespeed PurgeMethod PURGE", "pagespeed BlockPurges method,whole",
+                 "pagespeed IgnoreClientDirectives none",
+                 "path:/mod_pagespeed_example/images/.*", "pagespeed BlockPurges none",
+                 "path:/mod_pagespeed_test/operator_controls/directory/.*", "pagespeed IgnoreClientDirectives no-transform") },
+    @{ Name = "PageSpeedOperatorOpenSite"; HostName = "operator-open.example.com";
+       StateLine = "pagespeed on";
+       Root = "C:\inetpub\pagespeed_test_operator_open"; Cache = "C:\pagespeed_cache_operator_open";
+       Extra = @("pagespeed EnableCachePurge on", "pagespeed PurgeMethod PURGE", "pagespeed BlockPurges none",
+                 "pagespeed IgnoreClientDirectives no-transform",
+                 "path:/mod_pagespeed_example/images/.*", "pagespeed BlockPurges method",
+                 "path:/mod_pagespeed_test/operator_controls/directory/.*", "pagespeed IgnoreClientDirectives none") },
+    @{ Name = "PageSpeedOperatorSharedASite"; HostName = "operator-shared-a.example.com";
+       StateLine = "pagespeed on";
+       Root = "C:\inetpub\pagespeed_test_operator_shared_a"; Cache = "C:\pagespeed_cache_operator_shared";
+       Extra = @("pagespeed EnableCachePurge on", "pagespeed PurgeMethod PURGE", "pagespeed BlockPurges none") },
+    @{ Name = "PageSpeedOperatorSharedBSite"; HostName = "operator-shared-b.example.com";
+       StateLine = "pagespeed on";
+       Root = "C:\inetpub\pagespeed_test_operator_shared_b"; Cache = "C:\pagespeed_cache_operator_shared";
+       Extra = @("pagespeed EnableCachePurge on", "pagespeed PurgeMethod PURGE", "pagespeed BlockPurges console,whole",
+                 # The name of the purge record: a warning, and the site runs (cases.json asks it for both answers).
+                 "pagespeed CacheFlushFilename cache.flush") },
+    @{ Name = "PageSpeedOperatorOtherModeSite"; HostName = "operator-other-mode.example.com";
+       StateLine = "pagespeed on";
+       Root = "C:\inetpub\pagespeed_test_operator_other_mode"; Cache = "C:\pagespeed_cache_operator_modes";
+       Extra = @("pagespeed EnableCachePurge on", "pagespeed PurgeMethod PURGE", "pagespeed BlockPurges none") },
+    @{ Name = "PageSpeedOperatorOtherModeOffSite"; HostName = "operator-other-mode-off.example.com";
+       StateLine = "pagespeed on";
+       Root = "C:\inetpub\pagespeed_test_operator_other_mode_off"; Cache = "C:\pagespeed_cache_operator_modes";
+       Extra = @("pagespeed EnableCachePurge off", "pagespeed PurgeMethod PURGE", "pagespeed BlockPurges all") }
 )
 # Lane fixture xfp_vhosts (see New-XfpSites): two sites bound by host name on
 # the main site's port, with RespectXForwardedProto on. xfp-map maps its
@@ -103,8 +137,17 @@ $XfpSites = @(
     @{ Name = "PageSpeedXfpPlainSite"; HostName = "xfp-plain.example.com"; Map = $false;
        Root = "C:\inetpub\pagespeed_test_xfp_plain"; Cache = "C:\pagespeed_cache_xfp_plain" }
 )
+# Lane fixture daemon_arm (see New-DaemonHostSites): two sites bound by host
+# name on the main site's port, both handing in-place optimization to the
+# optimizer worker; the second one also carries the main site's rule pack.
+$DaemonHostSites = @(
+    @{ Name = "PageSpeedDaemonHostSite"; HostName = "daemon.example.com"; Packs = $false;
+       Root = "C:\inetpub\pagespeed_test_daemon_host"; Cache = "C:\pagespeed_cache_daemon_host" },
+    @{ Name = "PageSpeedDaemonPackSite"; HostName = "rulepacks.example.com"; Packs = $true;
+       Root = "C:\inetpub\pagespeed_test_daemon_packs"; Cache = "C:\pagespeed_cache_daemon_packs" }
+)
 # The extra sites' file caches, cleaned and created with the main one.
-$ModeCacheDirs = @(($ModeSites + $XfpSites) | ForEach-Object { $_.Cache })
+$ModeCacheDirs = @(($ModeSites + $XfpSites + $DaemonHostSites) | ForEach-Object { $_.Cache } | Select-Object -Unique)
 
 # Auto-detect source root if not provided
 if (-not $SourceRoot) {
@@ -282,6 +325,11 @@ function Initialize-TestEnvironment {
     # See Reset-PageSpeedTestCache for the full rationale.
     Reset-PageSpeedTestCache
 
+    # Start every run without the statistics logs and the rule pack decision
+    # logs of an earlier one.
+    Remove-Item "$LogDir\stats_log_*" -Force -ErrorAction SilentlyContinue
+    Remove-Item "$LogDir\packs" -Recurse -Force -ErrorAction SilentlyContinue
+
     # Create directories
     # Include C:\PageSpeed\cache as a safety net -- the legacy IISpeed XML
     # schema defaulted fileCachePath to this path. The shipped install/iis/pagespeed.config
@@ -455,14 +503,20 @@ function Install-IISComponents {
         }
     } else {
         Write-Status "IIS is already installed" "Green"
-        # Ensure compression features are installed even if IIS was already present
-        try {
-            $compressionFeature = Get-WindowsFeature -Name Web-Stat-Compression -ErrorAction SilentlyContinue
-            if ($compressionFeature -and -not $compressionFeature.Installed) {
-                Write-Status "Installing compression features..." "Yellow"
-                Install-WindowsFeature -Name Web-Stat-Compression,Web-Dyn-Compression | Out-Null
+        # Ensure both compression features are installed even if IIS was already
+        # present. Each is checked by itself: a server can have only one of them.
+        if (Get-Command Get-WindowsFeature -ErrorAction SilentlyContinue) {
+            foreach ($featureName in @('Web-Stat-Compression', 'Web-Dyn-Compression')) {
+                try {
+                    if (-not (Get-WindowsFeature -Name $featureName -ErrorAction Stop).Installed) {
+                        Write-Status "Installing $featureName..." "Yellow"
+                        Install-WindowsFeature -Name $featureName -ErrorAction Stop | Out-Null
+                    }
+                } catch {
+                    Write-Status "Warning: could not install ${featureName}: $_" "Yellow"
+                }
             }
-        } catch { }
+        }
     }
 
     # On a client edition of Windows there is no Get-WindowsFeature; the
@@ -776,6 +830,7 @@ function New-WebConfig {
       <files>
         <clear />
         <add value="index.html" />
+        <add value="default.htm" />
       </files>
     </defaultDocument>
 
@@ -813,6 +868,26 @@ function New-WebConfig {
 
   </system.webServer>
 
+  <!-- automatic/test_extend_cache.py: files that are fresh for a year. -->
+  <location path="mod_pagespeed_test/integrity">
+    <system.webServer>
+      <staticContent>
+        <clientCache cacheControlMode="UseMaxAge" cacheControlMaxAge="365.00:00:00" />
+      </staticContent>
+    </system.webServer>
+  </location>
+
+  <!-- system/test_csp_nonce.py: IIS adds the policy after the module. -->
+  <location path="mod_pagespeed_test/csp_nonce.html">
+    <system.webServer>
+      <httpProtocol>
+        <customHeaders>
+          <add name="Content-Security-Policy" value="script-src 'nonce-c2VydmVyIHNldHM='" />
+        </customHeaders>
+      </httpProtocol>
+    </system.webServer>
+  </location>
+
 </configuration>
 "@
 
@@ -832,6 +907,7 @@ pagespeed AllowAllRequestOptions on
 pagespeed FileCachePath $CacheDir
 pagespeed Statistics on
 pagespeed StatisticsLogging on
+pagespeed LogDir $LogDir
 pagespeed EnableCachePurge on
 pagespeed RateLimitBackgroundFetches on
 pagespeed InPlaceResourceOptimization on
@@ -936,9 +1012,11 @@ pagespeed FileCacheSizeKb 65536
 pagespeed EnableFilters rule_packs
 pagespeed RulePackFile "$rulePackDir\pack.json"
 pagespeed RulePackMode enforce
-host:rulepacks-refused\.example\.com
+hostname:rulepacks-refused\.example\.com
+pagespeed XHeaderValue refused-block
 pagespeed RulePackFile "$rulePackDir\refused-pack.json"
-host:rulepacks-multi\.example\.com
+hostname:rulepacks-multi\.example\.com
+pagespeed XHeaderValue multi-block
 pagespeed RulePackFile "$rulePackDir\multi\a.json"
 pagespeed RulePackFile "$rulePackDir\multi\b.json"
 "@
@@ -959,6 +1037,21 @@ pagespeed CssImageInlineMaxBytes 2048
 
 path:/mod_pagespeed_test/request_options_default/.*
 pagespeed AllowAllRequestOptions off
+"@
+
+        # system/test_option_header_names.py
+        $pagespeedConfig += @"
+
+hostname:request-option-override\.example\.com
+pagespeed RequestOptionOverride abc
+"@
+
+        # system/test_csp_nonce.py loads this page with the images beacon,
+        # which the site leaves off.
+        $pagespeedConfig += @"
+
+path:/aspnet/csp_nonce\.aspx
+pagespeed CriticalImagesBeaconEnabled true
 "@
 
         # Kept for New-DaemonSite, which derives the dedicated daemon site's
@@ -1091,6 +1184,101 @@ pagespeed DaemonHtmlCache off
     Write-Status "Daemon site created: $env:PAGESPEED_IIS_DAEMON_SITE_URL (pipe $daemonSocket, volume $($env:PAGESPEED_OPTIMIZER_VOLUME), cache $DaemonCacheDir)" "Cyan"
 }
 
+function New-DaemonHostSites {
+    # Lane fixture daemon_arm (system/test_rule_packs.py,
+    # iis/test_iis_daemon_image_vary.py): daemon.example.com, a plain site
+    # with in-place optimization handed to the optimizer, and
+    # rulepacks.example.com, the main site's configuration with the same
+    # hand-over. Both are bound by host name on the main site's port. Without
+    # an optimizer worker neither exists and rulepacks.example.com is answered
+    # by the main site. Exports PAGESPEED_DAEMON_SOCKET.
+    foreach ($site in $DaemonHostSites) {
+        Invoke-AppCmd delete site $site.Name | Out-Null
+        if (Test-Path $site.Root) { Remove-Item $site.Root -Recurse -Force }
+    }
+    if (-not $env:PAGESPEED_IIS_DAEMON_SITE_URL) { return }
+    $noBrowse = '<directoryBrowse enabled="false" />'
+    $siteWebConfig = Get-Content -LiteralPath "$WebRoot\web.config" -Raw
+    foreach ($needed in @($noBrowse, "</configuration>")) {
+        if (-not $siteWebConfig.Contains($needed)) { throw "the site web.config has no $needed to extend" }
+    }
+    # Output caching is off, as for the mode sites. The lane's files state a
+    # lifetime (see New-DaemonSite). precompressed.css.gz is a stylesheet the
+    # origin itself sends with Content-Encoding: gzip.
+    $siteWebConfig = $siteWebConfig.Replace($noBrowse, "$noBrowse`r`n`r`n    <caching enabled=`"false`" enableKernelCache=`"false`" />")
+    $siteWebConfig = $siteWebConfig.Replace("</configuration>", @"
+  <location path="daemon_lane">
+    <system.webServer>
+      <staticContent>
+        <clientCache cacheControlMode="UseMaxAge" cacheControlMaxAge="01:00:00" />
+      </staticContent>
+    </system.webServer>
+  </location>
+  <location path="daemon_lane/precompressed.css.gz">
+    <system.webServer>
+      <staticContent>
+        <remove fileExtension=".gz" />
+        <mimeMap fileExtension=".gz" mimeType="text/css" />
+      </staticContent>
+      <urlCompression doStaticCompression="false" doDynamicCompression="false" />
+      <httpProtocol>
+        <customHeaders>
+          <add name="Content-Encoding" value="gzip" />
+        </customHeaders>
+      </httpProtocol>
+    </system.webServer>
+  </location>
+</configuration>
+"@)
+    $daemonSocket = if ($env:PAGESPEED_OPTIMIZER_SOCKET) { $env:PAGESPEED_OPTIMIZER_SOCKET } else { "pagespeed-optimizer" }
+    # First in the file, as in New-DaemonSite.
+    $daemonLines = @(
+        "pagespeed DaemonSocketPath $daemonSocket",
+        "pagespeed DaemonVolumePath `"$($env:PAGESPEED_OPTIMIZER_VOLUME)`"",
+        "pagespeed DaemonHtmlCache off"
+    )
+    foreach ($site in $DaemonHostSites) {
+        Write-Status "Creating the daemon host site: $($site.Name) for $($site.HostName) on port $Port" "Gray"
+        $lane = "$($site.Root)\daemon_lane"
+        New-Item -ItemType Directory -Path $lane -Force | Out-Null
+        [IO.File]::WriteAllText("$lane\lane.css", "body {`n  background: lightblue;`n}`n`n.lane { color: red; }`n")
+        [IO.File]::WriteAllText("$lane\query-record.css", ".query-record-lane { color: #0a0b0c; }`n")
+        # Over 2700 bytes: IIS compresses no smaller static file.
+        [IO.File]::WriteAllText("$lane\deflate.css", ".deflate-lane { color: #13579b; padding: 0 1px 2px 3px; }`n" * 80)
+        [IO.File]::WriteAllText("$lane\lane.html", "<!doctype html>`n<html><head><title>lane</title></head>`n<body>`n<!-- lane-comment -->`n<p>daemon lane page</p>`n</body></html>`n")
+        $css = [Text.Encoding]::ASCII.GetBytes(".precompressed { color: #24680a; }`n" * 20)
+        $file = [IO.File]::Create("$lane\precompressed.css.gz")
+        $gzip = New-Object IO.Compression.GZipStream $file, ([IO.Compression.CompressionMode]::Compress)
+        $gzip.Write($css, 0, $css.Length)
+        $gzip.Dispose()
+        $file.Dispose()
+        Copy-Item "$ExampleSource\images\Puzzle.jpg" "$lane\lane.jpg"
+        $siteWebConfig | Set-Content "$($site.Root)\web.config" -Encoding UTF8
+        if ($site.Packs) {
+            Copy-Item "$WebRoot\mod_pagespeed_test" "$($site.Root)\mod_pagespeed_test" -Recurse
+            $lines = $daemonLines + ($script:BasePagespeedConfig -replace '(?m)^pagespeed FileCachePath .*$', "pagespeed FileCachePath $($site.Cache)")
+        } else {
+            $lines = $daemonLines + @(
+                "pagespeed on",
+                "pagespeed FileCachePath $($site.Cache)",
+                "pagespeed RewriteLevel PassThrough",
+                "pagespeed InPlaceResourceOptimization on",
+                "pagespeed AllowAllRequestOptions on",
+                "pagespeed Statistics on",
+                "pagespeed StatisticsPath /pagespeed_statistics"
+            )
+        }
+        # ASCII: the module's configuration reader has no byte order mark
+        # handling (see New-DaemonSite).
+        $lines -join "`r`n" | Set-Content "$($site.Root)\pagespeed.config" -Encoding ASCII
+        Invoke-AppCmd add site /name:$($site.Name) /physicalPath:$($site.Root) /bindings:"http/*:${Port}:$($site.HostName)" | Out-Null
+        Invoke-AppCmd set site $site.Name /applicationDefaults.applicationPool:$AppPoolName | Out-Null
+        Invoke-AppCmd start site $site.Name | Out-Null
+    }
+    $env:PAGESPEED_DAEMON_SOCKET = $daemonSocket
+    Write-Status "Daemon host sites created on port $Port" "Cyan"
+}
+
 function New-ModeSites {
     # Lane fixture mode_vhosts (system/test_pagespeed_modes.py): a site with
     # the module off and a site on standby, each bound by host name on the
@@ -1119,6 +1307,8 @@ function New-ModeSites {
         if (Test-Path $site.Root) { Remove-Item $site.Root -Recurse -Force }
         New-Item -ItemType Directory -Path $site.Root -Force | Out-Null
         Copy-Item "$WebRoot\mod_pagespeed_example" "$($site.Root)\mod_pagespeed_example" -Recurse
+        New-Item -ItemType Directory -Path "$($site.Root)\mod_pagespeed_test" -Force | Out-Null
+        Copy-Item "$WebRoot\mod_pagespeed_test\operator_controls" "$($site.Root)\mod_pagespeed_test\operator_controls" -Recurse
         $siteWebConfig | Set-Content "$($site.Root)\web.config" -Encoding UTF8
         # ASCII: the module's configuration reader has no byte order mark
         # handling (see New-DaemonSite).
@@ -1128,6 +1318,7 @@ function New-ModeSites {
             "pagespeed RewriteLevel PassThrough",
             "pagespeed EnableFilters collapse_whitespace",
             "pagespeed AllowAllRequestOptions on"
+            $site.Extra
         ) -join "`r`n" | Set-Content "$($site.Root)\pagespeed.config" -Encoding ASCII
         Invoke-AppCmd add site /name:$($site.Name) /physicalPath:$($site.Root) /bindings:"http/*:${Port}:$($site.HostName)" | Out-Null
         Invoke-AppCmd set site $site.Name /applicationDefaults.applicationPool:$AppPoolName | Out-Null
@@ -1673,7 +1864,7 @@ function Stop-IISSite {
         Invoke-AppCmd stop site $DaemonSiteName 2>$null | Out-Null
     } catch { }
 
-    foreach ($site in ($ModeSites + $XfpSites)) {
+    foreach ($site in ($ModeSites + $XfpSites + $DaemonHostSites)) {
         try {
             Invoke-AppCmd stop site $site.Name 2>$null | Out-Null
         } catch { }
@@ -1832,7 +2023,7 @@ function Uninstall-IISSite {
         Invoke-AppCmd delete site $DaemonSiteName 2>$null | Out-Null
     } catch { }
 
-    foreach ($site in ($ModeSites + $XfpSites)) {
+    foreach ($site in ($ModeSites + $XfpSites + $DaemonHostSites)) {
         try {
             Invoke-AppCmd delete site $site.Name 2>$null | Out-Null
             if (Test-Path $site.Root) { Remove-Item $site.Root -Recurse -Force }
@@ -1873,6 +2064,7 @@ function Install-IISSiteComplete {
     New-HttpsBinding
     New-WebConfig
     New-DaemonSite
+    New-DaemonHostSites
     New-ModeSites
     New-XfpSites
     Start-IISSite

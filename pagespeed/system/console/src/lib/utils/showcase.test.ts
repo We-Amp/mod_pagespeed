@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { figure } from "./delivered";
 import { cacheHeadlineWindow } from "./headline-window";
-import { bestImagePair, EXAMPLE_MIN_BYTES, exampleFrom, imageCandidates, keepPair, KEPT_PAIR_MS, landedBare, pairCaptions, readKeptPair, SHOWCASE_SENTENCE, showcaseFigures, type KeptPair, type ShowcaseInput } from "./showcase";
+import { bestImagePair, EXAMPLE_MIN_BYTES, exampleFrom, htmlCacheFigure, imageCandidates, keepPair, KEPT_PAIR_MS, landedBare, pairCaptions, readKeptPair, SHOWCASE_SENTENCE, showcaseFigures, type KeptPair, type ShowcaseInput } from "./showcase";
 import { toVariantRows } from "./url-detail";
 
 const SINCE = "since the web server started 1 d 2 h ago";
@@ -151,6 +151,33 @@ describe("showcaseFigures", () => {
       expect(m).toMatchObject({ value: "Reading…", detail: "Reading the statistics log for the last 24 hours." });
     });
 
+    it("few bytes after many pages: little left to save, with the reason first", () => {
+      const [m] = showcaseFigures(input({ module: figure(114_688, 114_676), window: { kind: "little-left" } }));
+      expect(m).toMatchObject({ value: "Little left to save", state: true });
+      expect(m.detail).toBe(
+        "The files the module sent were already almost as small as it can make them. 12 B saved of 112 KB so far, sizes before compression, since the web server started 1 d 2 h ago.",
+      );
+    });
+
+    it("names what holds savings back in place of little left to save", () => {
+      const [m] = showcaseFigures(input({ module: figure(114_688, 114_676), window: { kind: "held-back", by: "Domain not authorized (12)" } }));
+      expect(m).toMatchObject({ value: "Little saved so far", state: true });
+      expect(m.detail).toBe(
+        "Holding savings back: Domain not authorized (12). 12 B saved of 112 KB so far, sizes before compression, since the web server started 1 d 2 h ago.",
+      );
+    });
+
+    it("answers from the optimizer's cache without a size to compare are not nothing sent", () => {
+      const cacheOf = (cacheAnswers: number, cacheWindow?: ShowcaseInput["cacheWindow"]) =>
+        showcaseFigures(input({ optimizerCache: figure(0, 0), since: YOUNG, cacheAnswers, cacheWindow }))[1];
+      const unknown =
+        "Sizes not known: 3,122 answers were sent from the optimizer's cache, none with a size to compare. Since the web server started about 20 min ago. Not included in Saved by the module.";
+      expect(cacheOf(3_122)).toMatchObject({ value: "—", detail: unknown });
+      expect(cacheOf(3_122, { kind: "day", day: { ...day, cache: null } }).detail).toBe(unknown);
+      expect(cacheOf(1).detail).toContain("Sizes not known: 1 answer was sent from the optimizer's cache, without a size to compare.");
+      expect(cacheOf(0).detail).toContain("no response from the optimizer's cache yet");
+    });
+
     it("past 30 min without a log figure, a figure over too few bytes is not enough traffic yet, its bytes in the context", () => {
       const [m] = showcaseFigures(input({ module: figure(40_000, 39_995), window: { kind: "little-traffic" } }));
       // A short value for a narrow tile, in smaller type; the reason leads the context.
@@ -158,6 +185,35 @@ describe("showcaseFigures", () => {
       expect(m.state).toBe(true);
       expect(m.detail).toBe("Too few bytes to show a saving: 5 B saved of 39.1 KB so far, sizes before compression, since the web server started 1 d 2 h ago.");
     });
+  });
+});
+
+describe("the HTML cache's figure", () => {
+  const SINCE = "since the web server started 1 d 2 h ago";
+  const a = (over: Partial<Parameters<typeof htmlCacheFigure>[0] & object> = {}) => ({
+    served: 41_166, base: 105_434, percent: 39.04, overBase: false, lookups: null, ...over,
+  });
+  const latency = (fast: number, slow: number) =>
+    new Map([["daemon_html_latency_served_browser_us", { buckets: [{ start: 0, limit: 100_000, count: fast }, { start: 100_000, limit: 200_000, count: slow }], min: null, max: null }]]);
+
+  it("is the share with its base and how quickly those pages were ready", () => {
+    expect(htmlCacheFigure(a(), latency(98, 2), SINCE, false)).toEqual({
+      key: "html",
+      label: "HTML pages served from the cache (experimental)",
+      value: "39%",
+      detail: "41,166 of 105,434 pages answered, since the web server started 1 d 2 h ago.",
+      note: "98% of pages served from the cache were ready in under 100 ms.",
+    });
+    // Too few timed pages, or none read: the share alone.
+    expect(htmlCacheFigure(a(), latency(9, 1), SINCE, false)).not.toHaveProperty("note");
+    expect(htmlCacheFigure(a(), undefined, SINCE, false)).not.toHaveProperty("note");
+  });
+
+  it("is a count while the figures are young, and absent without a share to state", () => {
+    expect(htmlCacheFigure(a(), latency(98, 2), SINCE, true)).toMatchObject({ value: "41,166" });
+    for (const none of [null, undefined, a({ served: 0, percent: 0 }), a({ served: 5, base: 19 }), a({ base: 0, percent: null }), a({ overBase: true })]) {
+      expect(htmlCacheFigure(none, undefined, SINCE, false)).toBeNull();
+    }
   });
 });
 

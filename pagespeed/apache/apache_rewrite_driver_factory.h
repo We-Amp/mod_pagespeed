@@ -23,6 +23,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <vector>
 
 // Note: We must include apache_config.h to allow using ApacheConfig*
 // return-types for functions that return RewriteOptions* in base class.
@@ -40,6 +41,7 @@ namespace net_instaweb {
 
 class ApacheMessageHandler;
 class ApacheServerContext;
+class DaemonFilePurgeRefresher;
 class EventScheduler;
 class LibeventDispatcher;
 class MessageHandler;
@@ -108,6 +110,17 @@ class ApacheRewriteDriverFactory : public SystemRewriteDriverFactory {
   // corresponding to given ApacheServerContext. Returns true if it was
   // the last context.
   bool PoolDestroyed(ApacheServerContext* rm);
+
+  // Stops the threads that use this factory, its statistics or its server
+  // contexts and that ShutDown() does not join: the HTML cache's tick threads
+  // and the purge refresher.  Waits at most `timeout_ms` for all of them
+  // together.  False when one is still at work: then nothing it may use can
+  // be destroyed.  For a process that is about to end.
+  bool StopBackgroundThreads(int64 timeout_ms);
+  // The same for the given server contexts and refresher.
+  static bool StopBackgroundThreadsOf(
+      const std::vector<ApacheServerContext*>& server_contexts,
+      DaemonFilePurgeRefresher* refresher, int64 timeout_ms);
 
   ApacheConfig* NewRewriteOptions() override;
 

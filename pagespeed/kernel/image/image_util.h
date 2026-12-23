@@ -164,6 +164,12 @@ inline bool CheckedMulSize(size_t a, size_t b, size_t* result) {
 // file is decoded.
 net_instaweb::ImageType ComputeImageType(const StringPiece& buf);
 
+// Whether 'buf' is an intact-looking image in a format that is never
+// optimized: an SVG document, or a Windows icon or cursor (ICO, CUR).
+// ComputeImageType() answers IMAGE_UNKNOWN for these, as it does for damaged
+// files and for files that are no images; this tells them apart.
+bool IsUnsupportedImageFormat(StringPiece buf);
+
 // Class for managing image conversion timeouts.
 class ConversionTimeoutHandler {
  public:

@@ -98,6 +98,19 @@ TEST_F(MemFileSystemTest, TestRemoveDir) { TestRemoveDir(); }
 
 // We intentionally do not test TestIsDir, TestRecursivelyMakeDir*
 
+#ifdef _WIN32
+// The directories are made on the drive the path names, whatever the current
+// drive is.
+TEST_F(MemFileSystemTest, RecursivelyMakeDirKeepsTheDrive) {
+  // The common code: MemFileSystem has an empty one of its own.
+  ASSERT_TRUE(mem_file_system_.FileSystem::RecursivelyMakeDir("Q:/logs/site",
+                                                              &handler_));
+  EXPECT_TRUE(file_system()->Exists("Q:/logs/", &handler_).is_true());
+  EXPECT_TRUE(file_system()->Exists("Q:/logs/site/", &handler_).is_true());
+  EXPECT_TRUE(file_system()->Exists("/logs/", &handler_).is_false());
+}
+#endif
+
 TEST_F(MemFileSystemTest, TestListContents) { TestListContents(); }
 
 TEST_F(MemFileSystemTest, TestAtime) { TestAtime(); }

@@ -474,6 +474,13 @@ double SharedMemHistogram::CountInternal() {
   return buffer_->count_;
 }
 
+double SharedMemHistogram::SumInternal() {
+  if (buffer_ == nullptr) {
+    return -1.0;
+  }
+  return buffer_->sum_;
+}
+
 double SharedMemHistogram::MaximumInternal() {
   if (buffer_ == nullptr) {
     return -1.0;

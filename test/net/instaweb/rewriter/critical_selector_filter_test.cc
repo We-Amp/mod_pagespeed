@@ -39,6 +39,7 @@
 #include "pagespeed/kernel/html/inline_style_text.h"
 #include "pagespeed/kernel/http/content_type.h"
 #include "pagespeed/kernel/http/http_names.h"
+#include "pagespeed/kernel/http/request_headers.h"
 #include "pagespeed/kernel/http/semantic_type.h"
 #include "pagespeed/opt/logging/enums.pb.h"
 #include "pagespeed/opt/logging/log_record.h"
@@ -65,6 +66,9 @@ class CriticalSelectorFilterTest : public RewriteTestBase {
 
   void SetUp() override {
     RewriteTestBase::SetUp();
+    // For the views that the tests parse, like the headers that the views in
+    // WriteCriticalSelectorsToPropertyCache() have.
+    AddRequestAttribute("Sec-Fetch-Dest", "document");
 
     // Enable critical selector filter alone so that
     // testing isn't disrupted by beacon injection.
@@ -74,14 +78,12 @@ class CriticalSelectorFilterTest : public RewriteTestBase {
     SetUpAfterSelectorsFilter();
     // Setup pcache.
     pcache_ = rewrite_driver()->server_context()->page_property_cache();
-    const PropertyCache::Cohort* beacon_cohort =
-        SetupCohort(pcache_, RewriteDriver::kBeaconCohort);
+    SetupBeaconCohorts(pcache_);
     const PropertyCache::Cohort* dom_cohort =
         SetupCohort(pcache_, RewriteDriver::kDomCohort);
     server_context()->set_dom_cohort(dom_cohort);
-    server_context()->set_beacon_cohort(beacon_cohort);
     server_context()->set_critical_selector_finder(
-        new BeaconCriticalSelectorFinder(server_context()->beacon_cohort(),
+        new BeaconCriticalSelectorFinder(server_context()->css_beacon_cohorts(),
                                          factory()->nonce_generator(),
                                          statistics()));
     ResetDriver();
@@ -127,9 +129,22 @@ class CriticalSelectorFilterTest : public RewriteTestBase {
     SetHtmlMimetype();  // Don't wrap scripts in <![CDATA[ ]]>
   }
 
+  // Starts a page view that is asked for a report: only browsers are.
+  void StartBrowserView() {
+    if (rewrite_driver()->request_headers() != nullptr) {
+      ResetDriver();
+    }
+    RequestHeaders headers;
+    headers.Add(HttpAttributes::kUserAgent,
+                UserAgentMatcherTestBase::kChromeUserAgent);
+    headers.Add("Sec-Fetch-Dest", "document");
+    rewrite_driver()->SetRequestHeaders(headers);
+  }
+
   void WriteCriticalSelectorsToPropertyCache(const StringSet& selectors) {
     factory()->mock_timer()->AdvanceMs(
         options()->beacon_reinstrument_time_sec() * Timer::kSecondMs);
+    StartBrowserView();
     last_beacon_metadata_ =
         server_context()->critical_selector_finder()->PrepareForBeaconInsertion(
             candidates_, rewrite_driver());
@@ -139,7 +154,7 @@ class CriticalSelectorFilterTest : public RewriteTestBase {
         ->critical_selector_finder()
         ->WriteCriticalSelectorsToPropertyCache(
             selectors, last_beacon_metadata_.nonce, rewrite_driver());
-    page_->WriteCohort(server_context()->beacon_cohort());
+    page_->WriteCohort(server_context()->css_beacon_cohorts().reports);
   }
 
   // The script that turns deferred stylesheets on. It is written once per
@@ -688,6 +703,7 @@ TEST_F(CriticalSelectorFilterTest,
   // The page gains a selector; the page view that notices asks browsers
   // about it.
   ResetDriver();
+  StartBrowserView();
   candidates_.insert(".fresh");
   factory()->mock_timer()->AdvanceMs(
       options()->beacon_reinstrument_time_sec() * Timer::kSecondMs);
@@ -710,7 +726,7 @@ TEST_F(CriticalSelectorFilterTest,
       ->critical_selector_finder()
       ->WriteCriticalSelectorsToPropertyCache(selectors, asked.nonce,
                                               rewrite_driver());
-  page_->WriteCohort(server_context()->beacon_cohort());
+  page_->WriteCohort(server_context()->css_beacon_cohorts().reports);
 
   ResetDriver();
   ValidateExpected(
@@ -790,18 +806,120 @@ TEST_F(CriticalSelectorFilterTest, CharsetIncompatibleAsciiOnly) {
              LoadRestOfCss(CssLinkHref("c.css"))));
 }
 
-// Regression test for bug M6: c.css declares no charset at all (no
-// Content-Type charset, no @charset rule, no BOM, no charset attribute), so
-// summary.charset is empty. Its critical subset carries a non-ASCII byte.
-// With the charset unknown the filter cannot assume it matches the page, so
-// inlining could garble the bytes; it must treat the unknown charset as a
-// mismatch and leave the stylesheet alone rather than inline mojibake.
-TEST_F(CriticalSelectorFilterTest, CharsetUnknownNonAsciiNotInlined) {
-  GoogleString css = "div { content: \"\xD2\x90\"; }";  // no BOM / @charset
+// c.css declares no charset at all (no Content-Type charset, no @charset rule,
+// no BOM, no charset attribute), so it has the page's. On a UTF-8 page its
+// non-ASCII critical rules are inlined. On a page in another charset, or in
+// none that is known, the link stays. The pages share one cached summary.
+TEST_F(CriticalSelectorFilterTest, UndeclaredCharsetIsThePages) {
+  GoogleString css = "div { content: \"\xE2\x86\x92\"; }";
   SetResponseWithDefaultHeaders("c.css", kContentTypeCss, css, 100);
+  for (const char* charset : {"utf-8", "UTF-8", "utf8"}) {
+    ResetDriver();
+    const GoogleString meta = StrCat("<meta charset=\"", charset, "\">");
+    ValidateExpected(
+        StrCat("utf8_page_", charset), StrCat(meta, CssLinkHref("c.css")),
+        StrCat(meta, "<style>div{content:\"\xE2\x86\x92\"}</style>",
+               LoadRestOfCss(CssLinkHref("c.css"))));
+  }
+  ResetDriver();
+  ValidateNoChanges("latin1_page", StrCat("<meta charset=\"ISO-8859-1\">",
+                                          CssLinkHref("c.css")));
+  ResetDriver();
+  ValidateNoChanges("undeclared_page", CssLinkHref("c.css"));
+}
+
+// The serializer writes the escape in this selector as a UTF-8 character. The
+// stylesheet itself is all ASCII and right in any page; the inline copy is
+// right in a UTF-8 page only.
+TEST_F(CriticalSelectorFilterTest, UndeclaredCharsetWithAnEscapedSelector) {
+  SetResponseWithDefaultHeaders("c.css", kContentTypeCss,
+                                ".caf\\E9 { color: red; }", 100);
   ValidateNoChanges(
-      "charset_unknown_non_ascii",
+      "escape_latin1_page",
       StrCat("<meta charset=\"ISO-8859-1\">", CssLinkHref("c.css")));
+  ResetDriver();
+  ValidateExpected("escape_utf8_page",
+                   StrCat("<meta charset=\"utf-8\">", CssLinkHref("c.css")),
+                   StrCat("<meta charset=\"utf-8\">",
+                          "<style>.caf\xC3\xA9{color:red}</style>",
+                          LoadRestOfCss(CssLinkHref("c.css"))));
+}
+
+// An undeclared stylesheet whose bytes are not UTF-8 keeps its link on a UTF-8
+// page.
+TEST_F(CriticalSelectorFilterTest, UndeclaredCharsetNotValidUtf8) {
+  SetResponseWithDefaultHeaders("c.css", kContentTypeCss,
+                                "div { content: \"\xE9t\xE9\"; }", 100);
+  ValidateNoChanges("invalid_utf8",
+                    StrCat("<meta charset=\"utf-8\">", CssLinkHref("c.css")));
+}
+
+// A byte order mark counts for more than the charset in the HTTP headers: this
+// stylesheet is UTF-8, so its rules do not fit an ISO-8859-1 page.
+TEST_F(CriticalSelectorFilterTest, ByteOrderMarkBeforeHttpCharset) {
+  ResponseHeaders headers;
+  SetDefaultLongCacheHeaders(&kContentTypeCss, &headers);
+  headers.MergeContentType("text/css; charset=iso-8859-1");
+  SetFetchResponse(StrCat(kTestDomain, "c.css"), headers,
+                   StrCat(kUtf8Bom, "div { content: \"\xE2\x86\x92\"; }"));
+  ValidateNoChanges("bom_latin1_page", StrCat("<meta charset=\"ISO-8859-1\">",
+                                              CssLinkHref("c.css")));
+  ResetDriver();
+  ValidateExpected("bom_utf8_page",
+                   StrCat("<meta charset=\"utf-8\">", CssLinkHref("c.css")),
+                   StrCat("<meta charset=\"utf-8\">",
+                          "<style>div{content:\"\xE2\x86\x92\"}</style>",
+                          LoadRestOfCss(CssLinkHref("c.css"))));
+}
+
+// The debug filter says why a stylesheet keeps its blocking link.
+class CriticalSelectorFilterDebugTest : public CriticalSelectorFilterTest {
+ protected:
+  void SetUpBeforeSelectorsFilter() override {
+    options()->EnableFilter(RewriteOptions::kDebug);
+    CriticalSelectorFilterTest::SetUpBeforeSelectorsFilter();
+  }
+
+  void ExpectReason(StringPiece id, StringPiece css, StringPiece reason) {
+    SetResponseWithDefaultHeaders("c.css", kContentTypeCss, css, 100);
+    Parse(id, StrCat("<meta charset=\"ISO-8859-1\">", CssLinkHref("c.css"),
+                     "<div>Stuff</div>"));
+    EXPECT_NE(GoogleString::npos,
+              output_buffer_.find(
+                  StrCat(CssLinkHref("c.css"),
+                         "<!--Critical CSS not inlined: ", reason, "-->")))
+        << output_buffer_;
+  }
+};
+
+TEST_F(CriticalSelectorFilterDebugTest, UndeclaredCharset) {
+  ExpectReason("undeclared", "div { content: \"\xE2\x86\x92\"; }",
+               "it has non-ASCII characters, the charset of the stylesheet is "
+               "not declared and that of the page is ISO-8859-1");
+}
+
+TEST_F(CriticalSelectorFilterDebugTest, OtherCharset) {
+  ExpectReason("other", StrCat(kUtf8Bom, "div { content: \"\xE2\x86\x92\"; }"),
+               "it has non-ASCII characters, the charset of the stylesheet is "
+               "utf-8 and that of the page is ISO-8859-1");
+}
+
+TEST_F(CriticalSelectorFilterDebugTest, Import) {
+  ExpectReason("import", "@import url(other.css); div { color: red; }",
+               "the stylesheet imports another stylesheet");
+}
+
+TEST_F(CriticalSelectorFilterDebugTest, ParentScope) {
+  ExpectReason("scope", "@scope { div { color: red; } } div { margin: 0; }",
+               "the stylesheet has an @scope rule without a scope start");
+}
+
+TEST_F(CriticalSelectorFilterDebugTest, MostlyCritical) {
+  GoogleString css;
+  for (int i = 0; i < 400; ++i) {
+    StrAppend(&css, "div { margin: ", IntegerToString(i), "px; }\n");
+  }
+  ExpectReason("mostly", css, "nearly all of the stylesheet is critical");
 }
 
 TEST_F(CriticalSelectorFilterTest, CopiesLinkAttributes) {
@@ -1051,16 +1169,16 @@ TEST_F(CriticalSelectorFilterTest, FilterInsideGroupRules) {
                           LoadRestOfCss(CssLinkHref("c.css"))));
 }
 
-TEST_F(CriticalSelectorFilterTest, MediaStraySemicolonRuleFiltered) {
-  // A stray ';' between two rules in an @media body used to leave the rule
-  // after it as a verbatim region with no selectors, which this filter
-  // retained wholesale to be conservative. Now that the ';' is skipped, the
-  // rule has a real selector and is filtered by criticality: "p" is not
-  // critical, so only "div" reaches the critical subset.
+TEST_F(CriticalSelectorFilterTest, MediaStraySemicolonRuleKept) {
+  // Browsers disagree on whether the rule after a stray ';' in a block
+  // applies. It is kept verbatim together with the ';', so it has no selector
+  // to judge and stays in the critical subset although "p" is not critical.
+  // Dropping only the rule would leave the ';' in front of the next one.
   GoogleString css = "@media screen { div { color: red }; p { color: blue } }";
   SetResponseWithDefaultHeaders("c.css", kContentTypeCss, css, 100);
-  ValidateExpected("media_stray_semicolon_filtered", CssLinkHref("c.css"),
-                   StrCat("<style>@media screen{div{color:red}}</style>",
+  ValidateExpected("media_stray_semicolon_kept", CssLinkHref("c.css"),
+                   StrCat("<style>@media screen{div{color:red}"
+                          "; p { color: blue }}</style>",
                           LoadRestOfCss(CssLinkHref("c.css"))));
 }
 
@@ -1261,9 +1379,9 @@ TEST_F(CriticalSelectorFilterTest, UnlayeredRuleBetweenLayersPinned) {
 TEST_F(CriticalSelectorFilterTest, NoSelectorInfo) {
   // We shouldn't change things when there is no info on selectors available.
   GoogleString css = CssLinkHref("a.css");
-  page_->DeleteProperty(server_context()->beacon_cohort(),
+  page_->DeleteProperty(server_context()->css_beacon_cohorts().reports,
                         CriticalSelectorFinder::kCriticalSelectorsPropertyName);
-  page_->WriteCohort(server_context()->beacon_cohort());
+  page_->WriteCohort(server_context()->css_beacon_cohorts().reports);
 
   ResetDriver();
   ValidateNoChanges("no_sel_info", StrCat(css, "<div>Foo</div>"));

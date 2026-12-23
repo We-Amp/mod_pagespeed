@@ -21,6 +21,8 @@ These tests verify that the responsive_images filter correctly adds
 srcset attributes for images.
 """
 
+import re
+
 import pytest
 
 from pagespeed_test_framework import (
@@ -200,6 +202,62 @@ class TestRewriteDataSrcset:
             timeout=30.0,
         )
         assert_http_status(response, 200)
+
+
+class TestPictureSources:
+    """The images of a <source> in a <picture> are optimized and keep the
+    type that the source declares."""
+
+    @pytest.mark.parametrize(
+        "accept, untyped",
+        [("text/html, image/webp", "webp"), ("text/html", "jpg")],
+    )
+    def test_sources_are_rewritten(
+        self, client: PageSpeedClient, test_root: str, accept, untyped
+    ):
+        url = f"{test_root}/image_rewriting/picture.html?PageSpeedFilters=+rewrite_images,-inline_images"
+        # A WebP is only for the source that declares no type.
+        response = client.fetch_until_count(
+            url,
+            pattern=(
+                rf'id="any"[^>]* srcset="[^" ]*\.pagespeed\.ic\.[^" ]*\.{untyped} 1x"'
+                r'|id="jpeg"[^>]* srcset="[^" ]*\.pagespeed\.ic\.[^" ]*\.jpg 1x"'
+            ),
+            expected_count=2,
+            timeout=60.0,
+            headers={"Accept": accept},
+        )
+        assert_http_status(response, 200)
+        for unchanged in ("marked", "video"):
+            assert re.search(
+                rf'id="{unchanged}" srcset="[^" ]*/Puzzle\.jpg 1x"', response.text
+            ), response.text
+
+
+class TestImagePreload:
+    """A page's image preload names the URL that the image gets."""
+
+    def test_preload_follows_the_image(
+        self, client: PageSpeedClient, test_root: str
+    ):
+        url = f"{test_root}/image_rewriting/image_preload.html?PageSpeedFilters=+rewrite_images,-inline_images"
+        response = client.fetch_until_count(
+            url,
+            pattern=r'<img id="(?:one"[^>]* src|two"[^>]* srcset)="[^"]*Puzzle\.jpg\.pagespeed\.ic\.',
+            expected_count=2,
+            timeout=60.0,
+        )
+        assert_http_status(response, 200)
+
+        def value(element, attribute):
+            found = re.search(
+                rf'id="{element}"[^>]* {attribute}="([^"]*)"', response.text
+            )
+            assert found, (element, attribute, response.text)
+            return found.group(1)
+
+        assert value("href", "href") == value("one", "src")
+        assert value("list", "imagesrcset") == value("two", "srcset")
 
 
 if __name__ == "__main__":

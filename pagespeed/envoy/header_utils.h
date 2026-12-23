@@ -56,7 +56,7 @@ class HeaderUtils {
   }
 
   static std::unique_ptr<RequestHeaders> toPageSpeedRequestHeaders(
-      Envoy::Http::HeaderMap& headers) {
+      const Envoy::Http::HeaderMap& headers) {
     std::unique_ptr<RequestHeaders> request_headers =
         std::make_unique<RequestHeaders>();
     auto callback = [&request_headers](const Envoy::Http::HeaderEntry& entry)

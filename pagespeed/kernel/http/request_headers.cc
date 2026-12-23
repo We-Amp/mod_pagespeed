@@ -243,11 +243,13 @@ RequestHeaders::Properties RequestHeaders::GetProperties() const {
     // every anti-caching signal present, and that nothing may be shared.
     Properties properties(true, true, true);
     properties.headers_overflowed = true;
+    properties.has_no_store = true;
     return properties;
   }
   Properties properties(Has(HttpAttributes::kCookie),
                         Has(HttpAttributes::kCookie2),
                         Has(HttpAttributes::kAuthorization));
+  properties.has_no_store = HasCacheControlDirective("no-store");
   return properties;
 }
 
@@ -268,6 +270,37 @@ bool RequestHeaders::HasCookieValue(StringPiece cookie_name,
     }
   }
   return false;
+}
+
+bool RequestIsSameOrigin(StringPiece scheme, StringPiece host_and_port,
+                         StringPiece origin, StringPiece sec_fetch_site) {
+  if (sec_fetch_site != "same-origin") {
+    return false;
+  }
+  StringPiece default_port;
+  if (StringCaseEqual(scheme, "https")) {
+    default_port = ":443";
+  } else if (StringCaseEqual(scheme, "http")) {
+    default_port = ":80";
+  } else {
+    return false;
+  }
+  if (!StringCaseStartsWith(origin, scheme)) {
+    return false;
+  }
+  origin.remove_prefix(scheme.size());
+  if (!origin.starts_with("://")) {
+    return false;
+  }
+  origin.remove_prefix(3);
+  // What is left has to be the parsed URL's host and port and nothing more,
+  // so a path, user info or a second origin needs no parsing: it differs.
+  for (StringPiece* authority : {&origin, &host_and_port}) {
+    if (authority->ends_with(default_port)) {
+      authority->remove_suffix(default_port.size());
+    }
+  }
+  return !origin.empty() && StringCaseEqual(origin, host_and_port);
 }
 
 }  // namespace net_instaweb

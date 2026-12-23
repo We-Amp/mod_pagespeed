@@ -277,6 +277,15 @@ class Resource : public RefCounted<Resource> {
   void set_is_background_fetch(bool x) { is_background_fetch_ = x; }
   bool is_background_fetch() const { return is_background_fetch_; }
 
+  // Whether this resource is loaded to answer a request for a rewritten
+  // (.pagespeed.) URL made from it. Only used for statistics.
+  void set_is_original_of_requested_url(bool x) {
+    is_original_of_requested_url_ = x;
+  }
+  bool is_original_of_requested_url() const {
+    return is_original_of_requested_url_;
+  }
+
   FetchResponseStatus fetch_response_status() { return fetch_response_status_; }
 
   void set_fetch_response_status(FetchResponseStatus x) {
@@ -349,6 +358,8 @@ class Resource : public RefCounted<Resource> {
   // background and is not user-facing unless we explicitly set
   // is_background_fetch_ to false.
   bool is_background_fetch_;
+
+  bool is_original_of_requested_url_ = false;
   bool enable_cache_purge_;
   bool proactive_resource_freshening_;
   bool disable_rewrite_on_no_transform_;

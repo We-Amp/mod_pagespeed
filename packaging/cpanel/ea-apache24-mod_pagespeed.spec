@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2024-2026 We-Amp B.V.
 
-%global mps_version 2.13.0
+%global mps_version 2.14.0
 %global mps_release 1
 %global upstream_rpm mod-pagespeed-%{mps_version}-%{mps_release}.x86_64.rpm
 # The stock upstream RPM filename carries NO dist tag (it is the same artifact

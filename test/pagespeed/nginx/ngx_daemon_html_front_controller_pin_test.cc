@@ -143,9 +143,12 @@ TEST(NgxDaemonHtmlFrontControllerPinTest, AgentOptimizeReadPerLocation) {
   ASSERT_FALSE(facts.empty());
   EXPECT_NE(GoogleString::npos,
             facts.find("constps_loc_conf_t*cfg_l=ps_get_loc_config(r);"
-                       "facts->agent_optimize=cfg_l!=nullptr&&cfg_l->options!="
-                       "nullptr?cfg_l->options->agent_optimize():server_"
-                       "context->global_options()->agent_optimize();"));
+                       "constRewriteOptions*location_options=cfg_l!=nullptr&&"
+                       "cfg_l->options!=nullptr?cfg_l->options:server_context->"
+                       "global_options();facts->agent_optimize=location_"
+                       "options->agent_optimize();facts->ignored_client_"
+                       "directives=location_options->ignored_client_"
+                       "directives();"));
   const GoogleString serve = Body(src, kServe);
   ASSERT_FALSE(serve.empty());
   EXPECT_NE(GoogleString::npos, serve.find("ps_daemon_html_request_facts(r,"));

@@ -196,7 +196,7 @@ TEST(NgxTeardownPinTest, TerminateDetachesWithoutFreeingTheConnection) {
   // or that late WriteEvent would be a use-after-free.
   const GoogleString cc =
       ReadStrippedSource("pagespeed/nginx/ngx_base_fetch.cc");
-  const size_t fn = cc.find("voidNgxBaseFetch::Terminate(){");
+  const size_t fn = cc.find("voidNgxBaseFetch::Terminate(int64timeout_ms){");
   ASSERT_NE(GoogleString::npos, fn) << "Terminate was renamed";
   const size_t open = cc.find('{', fn);
   const size_t close = MatchingBrace(cc, open);

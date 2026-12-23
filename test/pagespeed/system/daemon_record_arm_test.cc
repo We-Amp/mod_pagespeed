@@ -505,6 +505,43 @@ TEST_F(DaemonRecordArmTest, TheReproducibleSetIsWhatAServeCanPutBack) {
                "Content-Security-Policy-Report-Only", "default-src 'self'"})));
 }
 
+TEST_F(DaemonRecordArmTest, OnlyAHeaderOfTheOriginMarksWhenItsListIsKnown) {
+  const auto origin = Headers({"Content-Type", "text/css", "X-Own", "a",
+                               "X-Hidden", "secret", "X-Empty", ""});
+  StringPiece blocking;
+  // Added by the server's configuration.
+  EXPECT_TRUE(OriginHeadersAreReproducible(
+      Headers({"Content-Type", "text/css", "Strict-Transport-Security",
+               "max-age=1000", "X-Added", "", "X-Added", "b"}),
+      &origin, &blocking));
+  EXPECT_TRUE(blocking.empty());
+  // The same response without the origin's list is judged as before.
+  EXPECT_FALSE(OriginHeadersAreReproducible(
+      Headers({"Strict-Transport-Security", "max-age=1000"}), nullptr,
+      &blocking));
+  EXPECT_EQ("Strict-Transport-Security", blocking);
+  // The origin's own, also in another letter case and with a value the
+  // configuration replaced.
+  EXPECT_FALSE(OriginHeadersAreReproducible(
+      Headers({"X-Added", "b", "X-Own", "a"}), &origin, &blocking));
+  EXPECT_EQ("X-Own", blocking);
+  EXPECT_FALSE(OriginHeadersAreReproducible(Headers({"x-OWN", "config"}),
+                                            &origin, nullptr));
+  // Hidden by the server and copied under another name.
+  EXPECT_FALSE(OriginHeadersAreReproducible(Headers({"X-Copy", " secret "}),
+                                            &origin, &blocking));
+  EXPECT_EQ("X-Copy", blocking);
+  // A header of the origin that a filter removed is not on any response.
+  EXPECT_TRUE(OriginHeadersAreReproducible(Headers({"ETag", "\"a\""}), &origin,
+                                           nullptr));
+  // Judged on the finished response, whoever added them.
+  EXPECT_FALSE(OriginHeadersAreReproducible(Headers({"Set-Cookie", "a=b"}),
+                                            &origin, nullptr));
+  EXPECT_FALSE(OriginHeadersAreReproducible(Headers({"Vary", "Origin"}),
+                                            &origin, &blocking));
+  EXPECT_EQ("Vary", blocking);
+}
+
 TEST_F(DaemonRecordArmTest, EveryVaryLineIsJudgedAsOneList) {
   // RFC 9110 s5.3: repeated fields are ONE list.  A per-line check passes the
   // first line and never looks at the second, which is exactly the shape that
@@ -700,6 +737,22 @@ TEST_F(DaemonRecordArmTest, TheTwoStampsAreIndependentAndDoNotCollide) {
 }
 
 // --- rule: no-transform stores and never notifies --------------------------
+
+// DisableRewriteOnNoTransform off: an entry like any other, for the optimizer
+// and for the serve arm, which both read the stored flags.
+TEST_F(DaemonRecordArmTest, AnIgnoredNoTransformIsNotStoredWithTheEntry) {
+  DaemonRecordInput input = EligibleInput();
+  input.cache_control_lines.clear();
+  input.cache_control_lines.push_back("max-age=600, no-transform");
+  input.ignore_origin_no_transform = true;
+
+  const DaemonRecordDecision decision =
+      EvaluateDaemonRecordGate(*abi_, input, 1000);
+  EXPECT_EQ(DaemonRecordVerdict::kStoreAndNotify, decision.verdict);
+  EXPECT_EQ(0, decision.params.origin_cc_flags & kPsCcOriginNoTransform);
+  EXPECT_NE(0, decision.params.origin_cc_flags & kPsCcOriginHeaderPresent);
+  EXPECT_EQ(600, decision.params.origin_max_age);
+}
 
 TEST_F(DaemonRecordArmTest, NoTransformStoresButNeverNotifies) {
   DaemonRecordInput input = EligibleInput();

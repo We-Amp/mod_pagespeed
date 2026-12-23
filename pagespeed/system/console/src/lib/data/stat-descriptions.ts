@@ -44,7 +44,10 @@ export const NOT_RECORDED_COUNTERS: ReadonlySet<string> = new Set([
   "critical_css_no_beacon_due_to_missing_data",
   "critical_css_skipped_due_to_charset",
   "pcache-cohorts-dom_deletes",
-  "pcache-cohorts-beacon_cohort_deletes",
+  "pcache-cohorts-beacon_asked_css_deletes",
+  "pcache-cohorts-beacon_asked_images_deletes",
+  "pcache-cohorts-beacon_css_deletes",
+  "pcache-cohorts-beacon_images_deletes",
   "pcache-cohorts-dependencies_cohort_deletes",
 ]);
 
@@ -139,7 +142,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_refused_size:
     "Refusals: the body is over the size cap.",
   daemon_html_refused_url:
-    "Refusals: the path is not a safe cache key (a query, percent sign, fragment or path parameter, or an optimized URL).",
+    "Refusals: the address has a query, a percent sign, a fragment or a path parameter, or is an optimized URL; the HTML cache stores pages by their plain path.",
   daemon_html_refused_personalisation_signal:
     "Refusals: the body shows it was rendered for one visitor (a CSRF token, or a login, checkout or cart form).",
   daemon_html_unavailable:
@@ -304,6 +307,8 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Requests not looked up because a DaemonHtmlCachePolicy off rule covers the path (Markdown and HTML requests).",
   daemon_html_fallthrough_rule_noncanonical:
     "Requests not looked up because, with DaemonHtmlCachePolicy rules configured, the path is not in canonical form.",
+  daemon_html_fallthrough_busy:
+    "Requests that went to the origin because another process held the stored page, or its saved response headers, for longer than a read waits. The page may be stored; the next request normally finds it.",
   daemon_html_fallthrough_mode:
     "Expected to stay at zero: in serve-cached-html, the optimizer library did not read a lookup of the stored page (an HTML request, or a Markdown request falling back to it) as one although the module did.",
   daemon_html_fallthrough_auth_request:
@@ -440,6 +445,8 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Markdown requests that fell through to the origin page because the stored copy was purged.",
   daemon_markdown_fallthrough_absent:
     "Markdown requests that fell through because nothing is stored for the URL, or the page is stored but no Markdown copy has been made from it yet (or the copy could not be read).",
+  daemon_markdown_fallthrough_busy:
+    "Markdown requests that fell through because another process held the stored page or its Markdown copy for longer than a read waits. The copy may be stored; the next request normally gets it.",
   daemon_markdown_fallthrough_binding_stale:
     "Markdown requests that fell through because the Markdown copy was made from an earlier version of the page.",
   daemon_markdown_fallthrough_parent_stale:
@@ -494,11 +501,11 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   ipro_daemon_purge_epoch_read_failed:
     "Failed reads of the time of a site's last purge from the optimizer's cache. While the reads fail, the site's optimized files are not served from the optimizer's cache, and the ordinary path serves them. Normally zero.",
   ipro_daemon_served_css:
-    "In-place CSS requests served from the optimizer's cache since the web server started.",
+    "In-place CSS requests served from the optimizer's cache since the web server started or reloaded.",
   ipro_daemon_served_js:
-    "In-place JavaScript requests served from the optimizer's cache since the web server started.",
+    "In-place JavaScript requests served from the optimizer's cache since the web server started or reloaded.",
   ipro_daemon_served_image:
-    "In-place image requests served from the optimizer's cache since the web server started.",
+    "In-place image requests served from the optimizer's cache since the web server started or reloaded.",
   ipro_daemon_served_image_original_bytes:
     "Bytes of the originals behind the optimized images served from the optimizer's cache, per response sent. For a stored compressed copy: the original's approximate size in that compression. HEAD and range requests and 304 responses are not counted.",
   ipro_daemon_served_image_optimized_bytes:
@@ -512,13 +519,17 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   ipro_daemon_served_js_optimized_bytes:
     "Bytes of the optimized scripts served from the optimizer's cache, as sent, per response sent. Subtract it from the original bytes for the saving in delivery, which can be negative. Counted apart from what the module optimized itself.",
   ipro_daemon_served_other:
-    "In-place requests of other optimizable types served from the optimizer's cache since the web server started.",
+    "In-place requests of other optimizable types served from the optimizer's cache since the web server started or reloaded.",
   ipro_daemon_fallthrough_css:
     "CSS requests the optimizer's cache declined; counted per class once the origin response names the type, so a decline whose type is never learned stays only in the total.",
   ipro_daemon_fallthrough_js:
     "JavaScript requests the optimizer's cache declined; counted per class once the origin response names the type, so a decline whose type is never learned stays only in the total.",
   ipro_daemon_fallthrough_image:
     "Image requests the optimizer's cache declined; counted per class once the origin response names the type, so a decline whose type is never learned stays only in the total.",
+  server_start_ms:
+    "When the web server's main process started, as a Unix timestamp in milliseconds. A configuration reload does not change it; 0 means not known.",
+  server_reload_generation:
+    "Configuration reloads since the web server started: 0 after a start, one more per reload.",
   process_start_ms:
     "When the module's shared statistics started counting, in milliseconds since the epoch: the window every module-side number on the console covers.",
   optimizer_volume_attached_ms:
@@ -643,6 +654,8 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Fetches of original resources from the origin or upstream that returned content usable for optimization.",
   num_resource_fetch_failures:
     "Fetches of original resources that failed or returned unusable content. A rising value means resources cannot be retrieved, and so cannot be optimized.",
+  num_resource_fetches_original_gone:
+    "Fetches made to answer a request for an optimized (.pagespeed.) URL whose original the origin no longer has (404 or 410), usually a crawler or an old copy of a page. Nothing needs doing.",
   resource_fetch_construct_successes:
     "Requests for an optimized resource URL that were successfully rebuilt on demand. Cheap resources are always rebuilt rather than looked up, so this counts more than just cache misses.",
   resource_fetch_construct_failures:
@@ -704,6 +717,10 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Total microseconds spent in HTTP cache operations. Dominated by lookups -- it is added to once per cache level per lookup, and again on each write -- so a rising total tracks cache latency, not write volume.",
   cache_flush_count:
     "Cache purges observed and applied. Not one per purge: a purge is counted once per configured site and once per worker process that applies it, so a single purge can move this by a large step.",
+  purges_blocked:
+    "Purges over the network that were refused: by BlockPurges, or because a public console purges only for the server itself. The error log says which.",
+  client_directives_ignored:
+    "Requests that asked for a fresh copy or an unchanged response and got the usual answer, because IgnoreClientDirectives says so. Counted only where honouring the request would have given another answer.",
   cache_flush_timestamp_ms:
     "When the most recently applied cache purge took effect, in milliseconds since 1970. A value, not a rate. Set only when the cache is cleared by touching the cache.flush file; purges from this console do not change it.",
 
@@ -799,13 +816,34 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   "pcache-cohorts-dom_inserts":
     "Writes of page-structure properties back to the property cache.",
   "pcache-cohorts-dom_deletes": NOT_RECORDED_NO_DELETE,
-  "pcache-cohorts-beacon_cohort_hits":
-    "Property-cache hits for the measurement group, which holds what in-page beacons report about top-of-page images and style rules.",
-  "pcache-cohorts-beacon_cohort_misses":
-    "Measurement-group lookups that found nothing, so beacon-driven optimizations cannot apply yet. High values mean beacons are not coming back, or entries are evicted.",
-  "pcache-cohorts-beacon_cohort_inserts":
-    "Writes into the measurement group. Mostly ordinary page requests arming the next measurement rather than measurements coming back, so it tracks instrumented traffic more than beacon volume.",
-  "pcache-cohorts-beacon_cohort_deletes": NOT_RECORDED_NO_DELETE,
+  "pcache-cohorts-beacon_asked_css_hits":
+    "Property-cache hits for what visitors' browsers were asked to measure about the style rules at the top of a page.",
+  "pcache-cohorts-beacon_asked_css_misses":
+    "Lookups for a page whose style rules no browser was asked to measure yet, or whose entry was evicted.",
+  "pcache-cohorts-beacon_asked_css_inserts":
+    "Page requests that asked a browser to measure style rules, so it tracks instrumented traffic, not beacons that came back.",
+  "pcache-cohorts-beacon_asked_css_deletes": NOT_RECORDED_NO_DELETE,
+  "pcache-cohorts-beacon_asked_images_hits":
+    "Property-cache hits for what visitors' browsers were asked to measure about the images at the top of a page.",
+  "pcache-cohorts-beacon_asked_images_misses":
+    "Lookups for a page whose images no browser was asked to measure yet, or whose entry was evicted.",
+  "pcache-cohorts-beacon_asked_images_inserts":
+    "Page requests that asked a browser to measure images, so it tracks instrumented traffic, not beacons that came back.",
+  "pcache-cohorts-beacon_asked_images_deletes": NOT_RECORDED_NO_DELETE,
+  "pcache-cohorts-beacon_css_hits":
+    "Property-cache hits for what in-page beacons reported about the style rules at the top of a page.",
+  "pcache-cohorts-beacon_css_misses":
+    "Lookups for a page without beacon reports on its style rules, so optimizations that need them cannot apply yet. High values mean beacons are not coming back, or entries are evicted.",
+  "pcache-cohorts-beacon_css_inserts":
+    "Beacon reports on style rules that were accepted and stored.",
+  "pcache-cohorts-beacon_css_deletes": NOT_RECORDED_NO_DELETE,
+  "pcache-cohorts-beacon_images_hits":
+    "Property-cache hits for what in-page beacons reported about the images at the top of a page.",
+  "pcache-cohorts-beacon_images_misses":
+    "Lookups for a page without beacon reports on its images, so optimizations that need them cannot apply yet. High values mean beacons are not coming back, or entries are evicted.",
+  "pcache-cohorts-beacon_images_inserts":
+    "Beacon reports on images that were accepted and stored.",
+  "pcache-cohorts-beacon_images_deletes": NOT_RECORDED_NO_DELETE,
   "pcache-cohorts-dependencies_cohort_hits":
     "Property-cache hits for the dependency group, which records the resource dependencies discovered for a page. The group is only looked up when an enabled filter asks for it, so a stock configuration leaves this at zero.",
   "pcache-cohorts-dependencies_cohort_misses":
@@ -936,12 +974,16 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
 
   num_deadline_alarm_invocations:
     "Times an optimized-resource fetch missed its deadline and was detached, so the original content was served while optimization continued in the background.",
+  child_start_count:
+    "Serving processes started since the counters started. Apache starts more of them when traffic rises.",
   child_shutdown_count:
     "Times a worker process shut the optimization module down in an orderly way. Restarts and reloads move it, and so does routine worker recycling; a crashing worker never gets to increment it.",
   beacon_overflow_count:
     "Browser measurement reports that arrived flagged as truncated because the payload exceeded its size budget. A high value means some measurement data is being lost.",
   timestamp_:
     "When the most recent statistics snapshot was written to the console log, in milliseconds since 1970. Present only when statistics logging to a file is on.",
+  _purge_flush_timestamp_ms:
+    "The time of the cache.flush file that last emptied the cache, in milliseconds since 1970. A value, not a rate. The web server's processes use it to tell each other.",
   _purge_poll_timestamp_ms:
     "When the purge file was last polled, in milliseconds since 1970. Internal bookkeeping used to pace polling, not a health signal.",
 
@@ -1061,7 +1103,9 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   image_rewrites_dropped_intentionally:
     "Image optimizations that ran and deliberately produced no output, for any of the specific reasons below. Work shed because the server was too busy is counted separately and is not included here.",
   image_rewrites_dropped_mime_type_unknown:
-    "Images skipped because the real format could not be identified from the file's leading bytes. Points at corrupt files, or non-images served under image URLs.",
+    "Images skipped because the real format could not be identified from the file's leading bytes. Points at corrupt files, or non-images served under image URLs. SVG and ICO files count here too on a module that does not count them apart.",
+  image_rewrites_dropped_unsupported_format:
+    "SVG and ICO files, which the module recognizes and sends as they are. Nothing needs doing.",
   image_rewrites_dropped_nosaving_noresize:
     "Recompressed images discarded because the new version was no smaller. Common and harmless on an already optimized image library.",
   image_rewrites_dropped_nosaving_resize:

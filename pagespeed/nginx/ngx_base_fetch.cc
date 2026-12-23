@@ -188,14 +188,14 @@ bool NgxBaseFetch::Initialize(ngx_cycle_t* cycle) {
   return connection->Init(cycle);
 }
 
-void NgxBaseFetch::Terminate() {
+void NgxBaseFetch::Terminate(int64 timeout_ms) {
   // Terminate runs on the nginx main thread, the only writer of the global,
   // so a plain load suffices here.
   NgxEventConnection* connection = event_connection.load();
   if (connection != nullptr) {
     GoogleMessageHandler handler;
     PosixTimer timer;
-    int64 timeout_us = Timer::kSecondUs * 30;
+    int64 timeout_us = timeout_ms * Timer::kMsUs;
     int64 end_us = timer.NowUs() + timeout_us;
     static unsigned int sleep_microseconds = 100;
 

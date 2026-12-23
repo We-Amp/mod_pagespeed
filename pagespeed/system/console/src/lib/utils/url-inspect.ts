@@ -18,12 +18,13 @@ import { parseHash } from "./hash-route";
 import { cooldownReasonLabel, errorCode, NO_OPTIMIZER_CONFIGURED } from "./daemon";
 import { formatBytes, formatSpan } from "./format";
 import { describeLoadError } from "./load-error";
-import { DUE_TO_LOAD, LOAD_MIN_COUNT, LOAD_MIN_SHARE, loadSkips, NOT_OPTIMIZED, reasonRows, type Reason } from "./not-optimized";
+import { DUE_TO_LOAD, LOAD_MIN_COUNT, LOAD_MIN_SHARE, loadSkips, NOT_OPTIMIZED, reasonLogsHref, reasonRows, type Reason } from "./not-optimized";
 import type { Dialect } from "./dialect";
 import { qualityTier, savingsPercent } from "./quality";
 import type { VariantRow } from "./url-detail";
 import { isOptimizedVariant, onlyCompressedCopies, textRewrite, type UrlStatus } from "./url-status";
 import { detailHref, displayUrl, entryKeyFromAbsoluteUrl } from "./urls-api";
+import { hasHiddenQuery } from "$lib/utils/public-reader";
 
 // ── The pasted URL ───────────────────────────────────────────────────
 
@@ -32,16 +33,21 @@ export type InspectTarget =
   | { ok: false; message: string };
 
 /** What the form says when the text is not a URL the console can look up. */
-export const INSPECT_INPUT_HELP = "Enter a full URL, starting with http:// or https://.";
+export const INSPECT_INPUT_HELP = "Enter a URL with its host, for example https://www.example.com/page.";
+
+/** "www.example.com/page", also with a port: a dotted name, then a path. */
+const HOST_AND_PATH = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9](?::\d{1,5})?\/\S*$/i;
 
 /**
- * The pasted text as the URL's inspect page. Only a full http(s) URL is
- * accepted: the optimizer files a URL under its scheme and host, so neither
- * is guessed. Surrounding whitespace is dropped; a fragment never reaches
+ * The pasted text as the URL's inspect page: a full http(s) URL, or a host
+ * name with a path, which is taken as https (the page shows the scheme it
+ * looked up). The host is never guessed: "/a.png", "hero.png" and a name
+ * alone are refused, since a file name and a host name look the same. Surrounding whitespace is dropped; a fragment never reaches
  * the server and is ignored.
  */
 export function inspectTarget(text: string): InspectTarget {
-  const key = entryKeyFromAbsoluteUrl(text.trim());
+  const typed = text.trim();
+  const key = entryKeyFromAbsoluteUrl(HOST_AND_PATH.test(typed) ? `https://${typed}` : typed);
   return key === null ? { ok: false, message: INSPECT_INPUT_HELP } : { ok: true, key, href: detailHref(key) };
 }
 
@@ -57,6 +63,7 @@ export function logsHrefFor(key: CacheEntryKey, source: "module" | "optimizer"):
  * documentation link in a message is never the operator's URL).
  */
 export function inspectHrefForLink(href: string): string | null {
+  if (hasHiddenQuery(href)) return null;
   const key = entryKeyFromAbsoluteUrl(href);
   // The website answers at both its name and www.: compare without the www.
   const bare = (host: string) => host.toLowerCase().replace(/^www\./, "");
@@ -77,9 +84,37 @@ export function wayBack(previous: string, isGlobal: boolean): { href: string; la
   return { href: from ? previous : route!.path, label: route!.title ?? route!.label };
 }
 
+/**
+ * The URL's page on its own host's console, from the whole-server console
+ * at the built-in path; null when that path is renamed (the host's is then
+ * not known) or the host is not one an address can hold. `here` is this
+ * console's address: a server on another port has its sites there too.
+ */
+export function hostConsoleHref(basePath: string, key: CacheEntryKey, here: { protocol: string; port: string }): string | null {
+  if (!/\/pagespeed_global_admin$/.test(basePath) || !/^https?$/.test(key.scheme)) return null;
+  const port = here.protocol === `${key.scheme}:` && here.port !== "" ? `:${here.port}` : "";
+  try {
+    const url = new URL(`${key.scheme}://${key.host}${port}`);
+    if (url.hostname !== key.host.toLowerCase() || url.pathname !== "/") return null;
+    const { site: _site, ...unsited } = key;
+    return `${url.origin}${basePath.replace(/pagespeed_global_admin$/, "pagespeed_admin")}/${detailHref(unsited)}`;
+  } catch {
+    return null;
+  }
+}
+
 // ── The module's half ────────────────────────────────────────────────
 
-export type ModuleLookupKind = "current" | "not-current" | "original-url" | "other-host" | "no-answer";
+export type ModuleLookupKind =
+  | "current"
+  | "not-current"
+  | "original-url"
+  | "other-host"
+  | "other-settings"
+  | "only-site"
+  | "host-not-configured"
+  | "site-not-active"
+  | "no-answer";
 
 export interface ModuleLookup {
   kind: ModuleLookupKind;
@@ -94,8 +129,35 @@ const LOOKUP_TEXT: Record<ModuleLookupKind, string> = {
   "not-current": "The module has no up-to-date rewritten copy of this URL.",
   "original-url": "The module's lookup answers only for rewritten URLs.",
   "other-host": "This URL belongs to another host; that host's console answers for it.",
+  "other-settings":
+    "This console looked it up with the settings of its own host, so its answer does not count for a URL of another host.",
+  // No link for these two: the name comes from the address, and nothing says that this server answers for it.
+  "only-site":
+    "The module found nothing in the only site it knows on this server, where it looks whatever the host name in the address. If another site serves this host name, that site's own console answers.",
+  "host-not-configured":
+    "No site on this server is configured with exactly this host name, so nothing was looked up. If a wildcard or default site serves this name, open that host's own console.",
+  "site-not-active": "The module is turned off for this host.",
   "no-answer": "The module did not answer the lookup.",
 };
+
+/** Added to a result found in the only site, for a URL of another host than the console's. */
+const FOUND_IN_ONLY_SITE = "It looked in the only site it knows on this server, whatever the host name in the address.";
+
+/** The kinds that say nothing about the URL itself: that host's own console may. */
+const ASK_THE_HOST: ReadonlySet<ModuleLookupKind> = new Set<ModuleLookupKind>(["other-settings", "only-site", "host-not-configured"]);
+/** The kinds a refusal of the module gives: answers, not failed reads. */
+const REFUSALS: ReadonlySet<ModuleLookupKind> = new Set<ModuleLookupKind>(["other-host", "host-not-configured", "site-not-active"]);
+
+/** Where the lookup was made, and for which host's URL. */
+export interface LookupPlace {
+  isGlobal: boolean;
+  /** The host name the console was opened on. */
+  consoleHost: string;
+  urlHost: string;
+}
+
+/** Whether the module declined the lookup for a reason it gave: nothing failed. */
+export const lookupRefused = (kind: ModuleLookupKind): boolean => REFUSALS.has(kind);
 
 const lookup = (kind: ModuleLookupKind): ModuleLookup => ({ kind, text: LOOKUP_TEXT[kind] });
 
@@ -109,20 +171,37 @@ const WHOLE_SERVER_RECORD = "The optimizer's record of it, and any copy it store
  * reason there is none to look for. Anything else -- a failed read, a body
  * without that text -- is no result, and is never read as one.
  * `settled` is the lookup's slot of the page's composite read.
+ *
+ * On the whole-server console, a module that names no `site` in its answer
+ * looked the URL up with the settings of the host the console was opened
+ * on. The key of a rewrite result depends on those settings, so for another
+ * host's URL "nothing found" is no answer ("other-settings"); a result that
+ * was found is one. An empty `site` is the only site the module knows, one
+ * without an exact host name: it answers for every host ("only-site").
  */
-export function moduleLookup(settled: PromiseSettledResult<CacheEntryResponse> | undefined): ModuleLookup {
+export function moduleLookup(settled: PromiseSettledResult<CacheEntryResponse> | undefined, place?: LookupPlace): ModuleLookup {
   if (settled === undefined) return lookup("no-answer");
   if (settled.status === "rejected") {
     const error: unknown = settled.reason;
     if (error instanceof ApiError && error.status === 403 && /another host/i.test(errorCode(error))) return lookup("other-host");
+    if (error instanceof ApiError && error.reason === "host_not_configured") return lookup("host-not-configured");
+    if (error instanceof ApiError && error.reason === "site_not_active") return lookup("site-not-active");
     return lookup("no-answer");
   }
   const body: unknown = settled.value;
   const value = body !== null && typeof body === "object" ? (body as CacheEntryResponse).value : undefined;
   if (typeof value !== "string") return lookup("no-answer");
   // Anchored to its own line: the key line above it carries the URL itself.
-  if (/^cache_ok:\s*true$/m.test(value)) return { ...lookup("current"), outcome: lookupOutcome(value) };
-  if (/^cache_ok:\s*false$/m.test(value)) return lookup("not-current");
+  const { site } = body as CacheEntryResponse;
+  const elsewhere = place !== undefined && place.isGlobal && place.urlHost.toLowerCase() !== place.consoleHost.toLowerCase();
+  if (/^cache_ok:\s*true$/m.test(value)) {
+    const found = lookup("current");
+    return { ...found, text: elsewhere && site === "" ? `${found.text} ${FOUND_IN_ONLY_SITE}` : found.text, outcome: lookupOutcome(value) };
+  }
+  if (/^cache_ok:\s*false$/m.test(value)) {
+    if (!elsewhere) return lookup("not-current");
+    return lookup(site === "" ? "only-site" : typeof site === "string" ? "not-current" : "other-settings");
+  }
   if (/unable to decode resource/i.test(value)) return lookup("original-url");
   return lookup("no-answer");
 }
@@ -144,7 +223,7 @@ function lookupOutcome(value: string): "optimized" | "kept" | null {
 }
 
 /** An answer that cannot change while the page is open: asking again would only repeat it. */
-export const lookupIsFinal = (kind: ModuleLookupKind): boolean => kind === "original-url" || kind === "other-host";
+export const lookupIsFinal = (kind: ModuleLookupKind): boolean => kind === "original-url" || REFUSALS.has(kind);
 
 // ── The optimizer's half ─────────────────────────────────────────────
 
@@ -186,7 +265,7 @@ function holdDetail(entry: DaemonCooldownEntry): string {
 // ── The verdict ──────────────────────────────────────────────────────
 
 /**
- * The verdict in a word or two; the page styles and tests by it. Eleven
+ * The verdict in a word or two; the page styles and tests by it. Twelve
  * states, and "Unknown." for a record that cannot be read or an optimizer
  * that does not answer.
  */
@@ -204,6 +283,7 @@ export type UrlVerdictWord =
   | "No record."
   | "Still looking."
   | "On the whole-server console."
+  | "Not optimized."
   | "Unknown.";
 
 /** How the verdict strip is marked: green, informational, or neutral. */
@@ -218,6 +298,8 @@ export interface UrlVerdict {
   reasons: boolean;
   /** Whether the verdict links to the optimizer log entries that name the URL. */
   logLink: boolean;
+  /** Whether the verdict links to the console of the URL's own host. */
+  hostLink: boolean;
 }
 
 /**
@@ -461,6 +543,7 @@ export function urlVerdict(input: UrlVerdictInput): UrlVerdict {
     // The usual reasons only where there is evidence the URL was seen and kept as it is.
     reasons: word === "Stored, not smaller." || word === "On hold.",
     logLink: false,
+    hostLink: false,
     ...over,
   });
   // A page the HTML cache holds: what is stored, before any file verdict.
@@ -496,12 +579,18 @@ export function urlVerdict(input: UrlVerdictInput): UrlVerdict {
     // The index lists the URL under this very key, yet no record came back.
     if (input.listed === true) return say("No record returned.", NO_RECORD_RETURNED);
     if (input.siteCheck === "checking") return say("Still looking.", SITE_CHECKING);
+    // The module's half is open, so there is no verdict, and no spelling to blame.
+    if (ASK_THE_HOST.has(lookup.kind)) return say("Unknown.", LOOKUP_TEXT[lookup.kind], { hostLink: lookup.kind === "other-settings" });
+    if (lookup.kind === "site-not-active") return say("Not optimized.", LOOKUP_TEXT[lookup.kind]);
     if (input.siteCheck === "could-not-check") return say("Unknown.", "Could not check the URL index. Try again.");
     if (input.siteCheck === "unresolved") return say("No record found.", NO_RECORD_FOUND);
     // "Nor the module" only when the module answered for this URL.
     if (lookup.kind === "not-current") return say("No record.", NO_RECORD);
     if (lookup.kind !== "current") return say("No record.", NO_RECORD_OPTIMIZER);
   }
+  if (access === "none" && ASK_THE_HOST.has(lookup.kind))
+    return say("Unknown.", LOOKUP_TEXT[lookup.kind], { hostLink: lookup.kind === "other-settings" });
+  if (access === "none" && lookup.kind === "site-not-active") return say("Not optimized.", LOOKUP_TEXT[lookup.kind]);
   if (access === "none" && lookup.kind === "not-current") return say("No record.", LOOKUP_TEXT["not-current"]);
   // A per-host console: lead with what the module said, then where the optimizer's half is.
   if (access === "not-here" && lookup.kind !== "other-host")
@@ -557,6 +646,8 @@ export interface CacheHoldsInput {
   lookup: ModuleLookup;
   /** The failed lookup, for its cause; null when the module answered. */
   lookupError: unknown;
+  /** The verdict above the card: a reason it gives is not repeated in the rows. */
+  verdictText?: string;
   /** The server reports an HTML cache: only then is an original alone explained as a page's. */
   htmlCache?: boolean;
   /** Now, for the stored page's last read; the clock when absent. */
@@ -609,7 +700,10 @@ export function cacheHolds(input: CacheHoldsInput): CacheHoldsRow[] {
     const row = (state: string, text = ""): CacheHoldsRow => ({ id, label, state, text });
     const { lookup } = input;
     if (lookup.kind === "original-url" || !/\.pagespeed\./.test(input.url)) return row(REWRITTEN_ONLY);
-    if (lookup.kind === "other-host") return row(NOT_READABLE, LOOKUP_TEXT["other-host"]);
+    if (ASK_THE_HOST.has(lookup.kind))
+      return row(lookup.kind === "only-site" ? "Unknown." : NOT_READABLE, input.verdictText?.includes(lookup.text) ? "" : lookup.text);
+    if (lookup.kind === "other-host" || lookup.kind === "site-not-active")
+      return row(NOT_READABLE, LOOKUP_TEXT[lookup.kind]);
     // The module runs one lookup at a time; a second one is answered busy.
     if (lookup.kind === "no-answer" && input.lookupError instanceof ApiError && input.lookupError.status === 429)
       return row(LOOKUP_BUSY);
@@ -617,7 +711,7 @@ export function cacheHolds(input: CacheHoldsInput): CacheHoldsRow[] {
       return input.lookupError === null
         ? row("No answer.", LOOKUP_TEXT["no-answer"])
         : row(NOT_READABLE, describeLoadError(input.lookupError, "the lookup").cause);
-    if (id === "rewrite-result") return lookup.kind === "current" ? row("Found.", LOOKUP_TEXT.current) : row("Not found.");
+    if (id === "rewrite-result") return lookup.kind === "current" ? row("Found.", lookup.text) : row("Not found.");
     if (lookup.kind === "not-current") return row("Not found.", LOOKUP_TEXT["not-current"]);
     return lookup.outcome === "optimized"
       ? row("Found.", "The module has an up-to-date rewritten copy of this URL.")
@@ -648,16 +742,16 @@ export function wholeServerLine(noOptimizer: boolean): { text: string; link: boo
 
 /**
  * The not-optimized reasons whose counter is above zero, in the Savings
- * table's order, with count and fix. Whole-server counts, not a verdict on
- * the URL; nothing is filtered by the URL's host, since whether a host is
+ * table's order, with count and fix. Counts of the console's scope
+ * (countersNote), not a verdict on the URL; nothing is filtered by the URL's host, since whether a host is
  * authorized depends on the referring page's configuration. Empty while the
  * web server warms up or before any counter moved.
  */
 export function counterReasons(
   vars: Record<string, unknown> | null,
   atMs: number | undefined,
-): { reason: Reason; count: number; fix: string }[] {
-  return (reasonRows(vars, atMs, NOT_OPTIMIZED) ?? []).map((row) => ({ ...row, fix: counterFix(vars, row.reason) }));
+): { reason: Reason; count: number; fix: string; logs: string | null }[] {
+  return (reasonRows(vars, atMs, NOT_OPTIMIZED) ?? []).map((row) => ({ ...row, fix: counterFix(vars, row.reason), logs: reasonLogsHref(row.reason) }));
 }
 
 /**
@@ -673,9 +767,16 @@ function counterFix(vars: Record<string, unknown> | null, reason: Reason): strin
   return `No change needed${rewritten}: more capacity is worth it from ${LOAD_MIN_COUNT} skipped and ${Math.round(LOAD_MIN_SHARE * 100)}% of image work.`;
 }
 
-export const COUNTERS_NOTE = "These are whole-server counts, not a verdict on this URL.";
+/**
+ * What those counts cover: the whole server, this host, or, until the
+ * configuration has said whether the server counts per host (`null`), neither.
+ */
+export function countersNote(wholeServer: boolean | null): string {
+  if (wholeServer === null) return "These counts are not a verdict on this URL.";
+  return `These are ${wholeServer ? "whole-server counts" : "this host's counts"}, not a verdict on this URL.`;
+}
 /** The card's line when none of those counters is above zero. */
-export const COUNTERS_NONE = "No counter on this server shows a file left as it is.";
+export const COUNTERS_NONE = "No counter shows a file left as it is.";
 
 /** "curl -sI 'https://www.example.test/a.css'": the URL quoted for a shell; -g for an IPv6 literal. */
 export function checkCommand(url: string): string {

@@ -139,7 +139,7 @@ test("serve-variants: mode, engine counters, the degraded causes as history and 
   await expect(page.getByTestId("html-cache-degraded-history")).toContainText("optimizer library below 1.15");
   await expect(page.getByTestId("html-cache-degraded-history")).toContainText("the optimizer does not derive Markdown copies of stored pages");
   await expect(page.getByTestId("html-cache-degraded-history")).toContainText("the optimizer runs with agent optimization off");
-  await expect(page.getByTestId("html-cache-degraded-history")).toContainText("3 requests could not use serving since the web server started");
+  await expect(page.getByTestId("html-cache-degraded-history")).toContainText("3 requests could not use serving since the web server started or reloaded");
   await expect(page.getByTestId("html-cache-agent-optimize")).toContainText("AgentOptimize off");
   await expect(page.getByTestId("html-cache-log")).toContainText("LogDir/daemon-html");
   await expect(page.getByTestId("html-cache-warnings")).toContainText("daemon_html_epoch_write_failed");
@@ -177,7 +177,7 @@ test("serve-variants: the Markdown hit rate with its misses by cause, and the gr
   // 32 of 32 + 38 + 128 + 5 = 203; the 9 ruled out are said apart, outside the rate.
   await expect(page.getByTestId("html-cache-markdown-rate")).toHaveText(
     "Markdown requests answered from the cache: 32 of 203 (16%); missed: no Markdown copy yet 38, no stored page 128, stored page past its lifetime 5; " +
-      "9 more ruled out by the request or the configuration, not counted in the rate. Requests without If-None-Match or If-Modified-Since only, since the web server started.",
+      "9 more ruled out by the request or the configuration, not counted in the rate. Requests without If-None-Match or If-Modified-Since only, since the web server started or reloaded.",
   );
   await expect(page.getByTestId("html-cache-grace")).toHaveText(
     "Answered past their lifetime, in the grace window: 14 pages and 1 Markdown copy; 6 refreshes sent to the origin to store them again.",
@@ -237,7 +237,7 @@ test("serve-cached-html: settings, served by class, shadow sample, reasons and t
   });
   await openConsole(page, "pagespeed_admin", "#/html-cache");
   await ready(page);
-  await expect(page.getByTestId("html-cache-lead")).toHaveText("Serving stored pages. 30 pages served from the cache since the web server started.");
+  await expect(page.getByTestId("html-cache-lead")).toHaveText("Serving stored pages. 30 pages served from the cache since the web server started or reloaded.");
   // Serving pages shows the requirement is met: not repeated as if it were not.
   await expect(page.getByTestId("html-cache-requirements")).toHaveCount(0);
   const settings = page.getByTestId("html-cache-settings");
@@ -599,7 +599,7 @@ test("a per-host console with verified signers below: 'none seen' is this host's
   const none = page.getByTestId("html-cache-signed-none");
   await expect(none).toContainText("Signatures are not checked on this host, so no agent counts as signed here.");
   await expect(none).toContainText(
-    "This row counts HTML pages looked up since the web server started; the Signed agents card below counts every verified request on the whole server.",
+    "This row counts HTML pages looked up since the web server started or reloaded; the Signed agents card below counts every verified request on the whole server.",
   );
 });
 
@@ -716,7 +716,7 @@ test("the histograms are read once a minute, by name, and the time range scopes 
   await expect(page.getByTestId("html-cache-stored-value")).toHaveText("250 times");
   await expect(page.getByTestId("html-cache-top-fix-value")).toHaveText("No caching header");
   for (const id of ["html-cache-stored-since", "html-cache-top-fix-since", "html-cache-reasons-since"]) {
-    await expect(page.getByTestId(id)).toHaveText("Since the web server started.");
+    await expect(page.getByTestId(id)).toHaveText("Since the web server started or reloaded.");
   }
   // No sentence compares the lookups since start with the pages of the last minutes.
   await expect(page.getByTestId("html-cache-lookup-note")).toHaveCount(0);
@@ -757,7 +757,7 @@ test("a tripped breaker: the lead says serving is stopped, never 'Serving stored
   await ready(page);
   await expect(page.getByTestId("html-cache-breaker")).toBeVisible();
   await expect(page.getByTestId("html-cache-lead")).toHaveText(
-    "Not serving: the circuit breaker is tripped. 280 pages were served from the cache since the web server started.",
+    "Not serving: the circuit breaker is tripped. 280 pages were served from the cache since the web server started or reloaded.",
   );
   // The breaker's lines keep their spaces.
   await expect(page.getByTestId("html-cache-breaker")).toContainText("daemon_html_hit_forbidden_header since");
@@ -786,7 +786,7 @@ test("a hit-path trip in serve-cached-html: stored pages stop, Markdown copies a
   await ready(page);
   await expect(page.getByTestId("html-cache-breaker")).toBeVisible();
   await expect(page.getByTestId("html-cache-lead")).toHaveText(
-    "Not serving stored pages: the circuit breaker is tripped. Markdown copies are still served. 280 pages were served from the cache since the web server started.",
+    "Not serving stored pages: the circuit breaker is tripped. Markdown copies are still served. 280 pages were served from the cache since the web server started or reloaded.",
   );
 });
 

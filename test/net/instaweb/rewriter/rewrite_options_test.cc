@@ -2089,6 +2089,7 @@ TEST_F(RewriteOptionsTest, LookupOptionByNameTest) {
       RewriteOptions::kIncreaseSpeedTracking,
       RewriteOptions::kInlineOnlyCriticalImages,
       RewriteOptions::kInlineResourcesWithoutExplicitAuthorization,
+      RewriteOptions::kIgnoreClientDirectives,
       RewriteOptions::kInPlaceCorsGuard,
       RewriteOptions::kInPlacePreemptiveRewriteCss,
       RewriteOptions::kInPlacePreemptiveRewriteCssImages,
@@ -2154,6 +2155,8 @@ TEST_F(RewriteOptionsTest, LookupOptionByNameTest) {
       RewriteOptions::kResponsiveImageDensities,
       RewriteOptions::kRewriteDeadlineMs,
       RewriteOptions::kRewriteLevel,
+      RewriteOptions::kRewriteDataSrcset,
+      RewriteOptions::kRewritePictureSources,
       RewriteOptions::kRewriteRandomDropPercentage,
       RewriteOptions::kRewriteUncacheableResources,
       RewriteOptions::kRulePackFile,
@@ -4561,6 +4564,8 @@ TEST_F(RewriteOptionsTest, AccessOptionByIdAndName) {
       RewriteOptions::kImageJpegRecompressionQuality, &id, &was_set, &value));
   EXPECT_FALSE(was_set);
   EXPECT_STREQ("iq", id);
+  const GoogleString unset = value;
+  EXPECT_STRNE("63", unset);
   const StringPiece kBogusOptionName("bogosity!");
   EXPECT_EQ(RewriteOptions::kOptionNameUnknown,
             options_.SetOptionFromName(kBogusOptionName, ""));
@@ -4578,6 +4583,15 @@ TEST_F(RewriteOptionsTest, AccessOptionByIdAndName) {
   EXPECT_STREQ("63", value);
 
   EXPECT_FALSE(options_.OptionValue(kBogusOptionName, &id, &was_set, &value));
+
+  // The default is that of the option, also after it was set.
+  EXPECT_TRUE(options_.OptionDefault(
+      RewriteOptions::kImageJpegRecompressionQuality, &value));
+  EXPECT_STREQ(unset, value);
+  EXPECT_TRUE(options_.OptionDefault(RewriteOptions::kIgnoreClientDirectives,
+                                     &value));
+  EXPECT_STREQ("reload-files", value);
+  EXPECT_FALSE(options_.OptionDefault(kBogusOptionName, &value));
 }
 
 TEST_F(RewriteOptionsTest, AccessAcrossThreads) {

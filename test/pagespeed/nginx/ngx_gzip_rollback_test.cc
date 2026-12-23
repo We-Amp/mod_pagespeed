@@ -30,6 +30,7 @@ namespace {
 
 const intptr_t kUnsetFlag = -1;
 const uintptr_t kUnsetUint = static_cast<uintptr_t>(-1);
+const uintptr_t kUnsetBitmask = 0;
 
 // A configuration cycle's pool: the slots the setup writes into.  Freed
 // when the cycle is replaced, like nginx's configuration pool.
@@ -37,6 +38,7 @@ struct CyclePool {
   intptr_t gzip = 0;
   intptr_t vary = 0;
   uintptr_t http_version = 0;
+  uintptr_t proxied = 0;
   void* types = nullptr;
 };
 
@@ -49,8 +51,8 @@ std::vector<void*> RollBackAll(NgxGZipRollbackLog* log) {
         *slot = kUnsetFlag;
         touched.push_back(slot);
       },
-      [&](uintptr_t* slot) {
-        *slot = kUnsetUint;
+      [&](uintptr_t* slot, uintptr_t unset) {
+        *slot = unset;
         touched.push_back(slot);
       },
       [&](void* slot) {
@@ -66,7 +68,9 @@ void SetUpLocation(NgxGZipRollbackLog* log, CyclePool* pool) {
   pool->vary = 1;
   log->RecordFlag(&pool->vary);
   pool->http_version = 10;
-  log->RecordUint(&pool->http_version);
+  log->RecordUint(&pool->http_version, kUnsetUint);
+  pool->proxied = 0x200;
+  log->RecordUint(&pool->proxied, kUnsetBitmask);
   log->RecordTypes(&pool->types);
 }
 
@@ -76,10 +80,11 @@ TEST(NgxGZipRollbackTest, RollBackResetsThisCyclesSlots) {
   EXPECT_TRUE(log.enabled());
   CyclePool pool;
   SetUpLocation(&log, &pool);
-  EXPECT_EQ(4u, RollBackAll(&log).size());
+  EXPECT_EQ(5u, RollBackAll(&log).size());
   EXPECT_EQ(kUnsetFlag, pool.gzip);
   EXPECT_EQ(kUnsetFlag, pool.vary);
   EXPECT_EQ(kUnsetUint, pool.http_version);
+  EXPECT_EQ(kUnsetBitmask, pool.proxied);
   EXPECT_FALSE(log.enabled());
 }
 
@@ -97,7 +102,7 @@ TEST(NgxGZipRollbackTest, SecondCycleNeverTouchesFirstCyclesSlots) {
   CyclePool second;
   SetUpLocation(&log, &second);
   std::vector<void*> touched = RollBackAll(&log);
-  EXPECT_EQ(4u, touched.size());
+  EXPECT_EQ(5u, touched.size());
   for (void* slot : touched) {
     EXPECT_GE(static_cast<char*>(slot), reinterpret_cast<char*>(&second));
     EXPECT_LT(static_cast<char*>(slot), reinterpret_cast<char*>(&second + 1));
@@ -128,6 +133,78 @@ TEST(NgxGZipRollbackTest, UnavailableGzipStaysDisabled) {
   EXPECT_TRUE(log.enabled());
   log.BeginCycle(false);
   EXPECT_FALSE(log.enabled());
+}
+
+// An explicit gzip directive: the switch, vary, version and proxied go back to
+// unset, the type list stays, and a block set up later gets the type list only.
+void KeepTypesOnly(NgxGZipRollbackLog* log) {
+  log->KeepTypesOnly([](intptr_t* slot) { *slot = kUnsetFlag; },
+                     [](uintptr_t* slot, uintptr_t unset) { *slot = unset; });
+}
+
+TEST(NgxGZipRollbackTest, KeepTypesOnlyLeavesTheTypeLists) {
+  NgxGZipRollbackLog log;
+  log.BeginCycle(true);
+  EXPECT_EQ(NgxGZipSetupMode::kAutomatic, log.mode());
+  CyclePool pool;
+  SetUpLocation(&log, &pool);
+  int list = 0;
+  pool.types = &list;
+  KeepTypesOnly(&log);
+  EXPECT_EQ(NgxGZipSetupMode::kTypesOnly, log.mode());
+  EXPECT_FALSE(log.enabled());
+  EXPECT_EQ(kUnsetFlag, pool.gzip);
+  EXPECT_EQ(kUnsetFlag, pool.vary);
+  EXPECT_EQ(kUnsetUint, pool.http_version);
+  EXPECT_EQ(kUnsetBitmask, pool.proxied);
+  EXPECT_EQ(&list, pool.types);
+  EXPECT_TRUE(log.HasTypes(&pool.types));
+  EXPECT_EQ(1u, log.recorded());
+}
+
+TEST(NgxGZipRollbackTest, RollBackAfterKeepTypesOnlyResetsTheTypeLists) {
+  NgxGZipRollbackLog log;
+  log.BeginCycle(true);
+  CyclePool pool;
+  SetUpLocation(&log, &pool);
+  int list = 0;
+  pool.types = &list;
+  KeepTypesOnly(&log);
+  // The operator's own value, set after the directive took effect.
+  pool.gzip = 1;
+  std::vector<void*> touched = RollBackAll(&log);
+  ASSERT_EQ(1u, touched.size());
+  EXPECT_EQ(&pool.types, touched[0]);
+  EXPECT_EQ(nullptr, pool.types);
+  EXPECT_EQ(1, pool.gzip);
+  EXPECT_EQ(NgxGZipSetupMode::kOff, log.mode());
+  EXPECT_FALSE(log.HasTypes(&pool.types));
+
+  log.BeginCycle(true);
+  EXPECT_EQ(NgxGZipSetupMode::kAutomatic, log.mode());
+}
+
+TEST(NgxGZipRollbackTest, HasTypesTellsSlotsApart) {
+  NgxGZipRollbackLog log;
+  log.BeginCycle(true);
+  CyclePool first, second;
+  SetUpLocation(&log, &first);
+  EXPECT_TRUE(log.HasTypes(&first.types));
+  EXPECT_FALSE(log.HasTypes(&second.types));
+}
+
+TEST(NgxGZipRollbackTest, KeepTypesOnlyTwiceChangesNothingMore) {
+  NgxGZipRollbackLog log;
+  log.BeginCycle(true);
+  CyclePool pool;
+  SetUpLocation(&log, &pool);
+  KeepTypesOnly(&log);
+  // The operator's own value stays at the second gzip directive.
+  pool.gzip = 1;
+  KeepTypesOnly(&log);
+  EXPECT_EQ(1, pool.gzip);
+  EXPECT_EQ(NgxGZipSetupMode::kTypesOnly, log.mode());
+  EXPECT_TRUE(log.HasTypes(&pool.types));
 }
 
 }  // namespace

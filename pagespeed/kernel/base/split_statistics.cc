@@ -82,8 +82,8 @@ void SplitHistogram::Add(double value) {
 }
 
 void SplitHistogram::Clear() {
-  // Clear only resets local on purpose, in case it's tied to a clear button
-  // in a UI.
+  // Only clears the histogram that is read: the local one, or the global one
+  // for a name that AddGlobalReadVariablePrefix covers.
   rw_->Clear();
 }
 
@@ -131,6 +131,11 @@ double SplitHistogram::BucketCount(int index) {
   return rw_->BucketCount(index);
 }
 
+void SplitHistogram::GetSnapshot(HistogramSnapshot* snapshot) {
+  // This object's own lock does not guard the values; the one of rw_ does.
+  rw_->GetSnapshot(snapshot);
+}
+
 double SplitHistogram::AverageInternal() { return rw_->Average(); }
 
 double SplitHistogram::PercentileInternal(const double perc) {
@@ -173,6 +178,15 @@ SplitStatistics::SplitStatistics(ThreadSystem* thread_system, Statistics* local,
 
 SplitStatistics::~SplitStatistics() {}
 
+bool SplitStatistics::HasGlobalReadPrefix(StringPiece name) const {
+  for (const GoogleString& prefix : global_read_prefixes_) {
+    if (name.starts_with(prefix)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 SplitUpDownCounter* SplitStatistics::NewUpDownCounter(StringPiece name) {
   UpDownCounter* local_var = local_->FindUpDownCounter(name);
   CHECK(local_var != nullptr);
@@ -191,12 +205,11 @@ SplitVariable* SplitStatistics::NewVariable(StringPiece name) {
   Variable* global_var = global_->FindVariable(name);
   CHECK(global_var != nullptr);
 
-  for (const GoogleString& prefix : global_read_prefixes_) {
-    if (StringPiece(name).starts_with(prefix)) {
-      // Shared resource: only the global object is written, so read it.
-      return new SplitVariable(global_var /* read/write */,
-                               local_var /* write only */);
-    }
+  if (HasGlobalReadPrefix(name)) {
+    // Shared resource: only the global object is written, so read it.
+    global_read_names_.insert(GoogleString(name));
+    return new SplitVariable(global_var /* read/write */,
+                             local_var /* write only */);
   }
   return new SplitVariable(local_var /* read/write */,
                            global_var /* write only */);
@@ -209,6 +222,7 @@ SplitUpDownCounter* SplitStatistics::NewGlobalUpDownCounter(StringPiece name) {
   UpDownCounter* global_var = global_->FindUpDownCounter(name);
   CHECK(global_var != nullptr);
 
+  global_read_names_.insert(GoogleString(name));
   // For NewGlobalUpDownCounter we reverse global and local from their usual
   // behavior in NewVariable, doing reads from the global/aggregate.
   return new SplitUpDownCounter(global_var /* read/write */,
@@ -222,6 +236,12 @@ SplitHistogram* SplitStatistics::NewHistogram(StringPiece name) {
   Histogram* global_histo = global_->FindHistogram(name);
   CHECK(global_histo != nullptr);
 
+  if (HasGlobalReadPrefix(name)) {
+    // Shared resource: only the global object is written, so read it.
+    global_read_names_.insert(GoogleString(name));
+    return new SplitHistogram(thread_system_, global_histo /* read/write */,
+                              local_histo /* write only */);
+  }
   return new SplitHistogram(thread_system_, local_histo /* read/write */,
                             global_histo /* write only */);
 }

@@ -5,6 +5,7 @@
 
 #include "pagespeed/kernel/cache/purge_context.h"
 
+#include "net/instaweb/rewriter/public/integrity_pins.h"
 #include "net/instaweb/rewriter/public/server_context.h"
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
 #include "net/instaweb/rewriter/public/rewrite_driver_pool.h"
@@ -267,6 +268,10 @@ namespace net_instaweb {
 	DaemonHtmlEngine* IisServerContext::daemon_html_engine(uint32_t iis_site_id) {
 		std::call_once(daemon_html_engine_once_, [this, iis_site_id] {
 			const IisRewriteOptions* options = config();
+			// Nothing is built for an unplugged site.
+			if (options->unplugged()) {
+				return;
+			}
 			if (!DaemonHtmlCacheServes(options->daemon_html_cache())) {
 				daemon_html_engine_ = NewDaemonHtmlEngineForPort(
 					options->daemon_html_cache(), options->daemon_html_max_bytes(),
@@ -350,10 +355,16 @@ namespace net_instaweb {
 						? adapter->RecordCacheForRequest()
 						: nullptr;
 				};
+				deps.substrate.volume_replaced_ms = [adapter]() -> int64 {
+					return adapter->VolumeReplacedAtMs();
+				};
 				deps.substrate.cache_path = adapter->volume_path();
 				deps.substrate.notify_socket = adapter->socket_path();
 			}
 			deps.purge_source = daemon_html_purge_source_.get();
+			if (integrity_pins() != nullptr) {
+				deps.integrity_pins_created_ms = integrity_pins()->created_ms();
+			}
 			deps.statistics = statistics();
 			deps.timer = timer();
 			deps.handler = message_handler();

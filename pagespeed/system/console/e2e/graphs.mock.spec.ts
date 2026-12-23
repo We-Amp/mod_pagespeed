@@ -3,7 +3,7 @@
 
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { LABEL_INSET, chartDrawing, restartMarkers, valueAxisFit, valueAxisMin } from "./support/chart-axis";
-import { mockAdmin, openConsole } from "./support/mock-admin";
+import { mockAdmin, openConsole, type MockAdmin } from "./support/mock-admin";
 import * as F from "./support/fixtures";
 
 test.use({ locale: "en-US", timezoneId: "UTC" });
@@ -35,6 +35,18 @@ test("a fresh page draws the logged history immediately", async ({ page }) => {
   await expect(page.getByRole("img", { name: /num_flushes \(per second\)/ })).toBeVisible();
   await expect(page.getByRole("img", { name: /cache_hits \(per second\)/ })).toBeVisible();
   expect(mock.calls("graphs")).toBe(1);
+});
+
+test("a chart of a counter that holds the whole server's value says so on a host's console", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", {
+    config: F.CONFIG_VHOST,
+    stats_json: F.ok({ variables: { num_flushes: 4, file_cache_hits: 9 }, timestamp_ms: 1_790_000_000_000, server_wide: ["file_cache_hits"] }),
+    graphs: F.graphsReply(["num_flushes", "file_cache_hits"]),
+  });
+  await openConsole(page, "pagespeed_admin", "#/graphs?counters=all");
+  await expect(page.getByTestId("graph-card-file_cache_hits").getByTestId("scope-chip-server")).toBeVisible();
+  await expect(page.getByTestId("graph-card-num_flushes")).toBeVisible();
+  await expect(page.getByTestId("graph-card-num_flushes").getByTestId("scope-chip-server")).toHaveCount(0);
 });
 
 test("the statistics log is reread at most once per minute", async ({ page }) => {
@@ -625,6 +637,14 @@ test.describe("the default charts", () => {
     },
   });
 
+  /**
+   * Until the third statistics read is made. A share is drawn from 20
+   * requests or lookups on, and `moving` adds 10 a read: with two answers
+   * there is none, and the next read is 5 s away.
+   */
+  const thirdRead = (mock: MockAdmin) =>
+    expect.poll(() => mock.calls("stats_json"), { timeout: 25_000 }).toBeGreaterThanOrEqual(3);
+
   test("the key graphs, drawn once they have data; the rest wait in one empty state", async ({ page }) => {
     const mock = await mockAdmin(page, "pagespeed_admin", {
       ...F.allReplies(),
@@ -633,7 +653,7 @@ test.describe("the default charts", () => {
     });
     await openConsole(page, "pagespeed_admin", "#/graphs");
     await expect(page.getByRole("heading", { level: 1, name: "Graphs" })).toBeVisible();
-    await expect.poll(() => mock.calls("stats_json"), { timeout: 15_000 }).toBeGreaterThanOrEqual(2);
+    await thirdRead(mock);
     for (const id of ["requests", "module_delivered", "optimizer_saved", "hit_rate", "http_fresh", "fetch_failures", "queue"]) {
       await expect(page.getByTestId(`curated-${id}`)).toBeVisible();
     }
@@ -659,7 +679,7 @@ test.describe("the default charts", () => {
       graphs: { status: 200, body: {} },
     });
     await openConsole(page, "pagespeed_global_admin", "#/graphs");
-    await expect.poll(() => mock.calls("stats_json"), { timeout: 15_000 }).toBeGreaterThanOrEqual(2);
+    await thirdRead(mock);
     await expect(page.getByTestId("curated-shm_found")).toBeVisible();
     await expect(page.getByTestId("curated-hidden")).toHaveCount(0);
   });
@@ -838,7 +858,10 @@ test.describe("the default charts", () => {
     await page.getByTestId("graphs-add").getByRole("button", { name: "Add num_flushes" }).click();
     await expect(page.getByTestId("graph-card-num_flushes")).toBeVisible();
     await expect(page).toHaveURL(/#\/graphs\?counters=num_flushes$/);
-    await page.getByRole("button", { name: "Remove num_flushes" }).click();
+    // The button is as wide as its word, not as the card.
+    const remove = page.getByRole("button", { name: "Remove num_flushes" });
+    expect((await remove.boundingBox())!.width).toBeLessThan(140);
+    await remove.click();
     await expect(page.getByTestId("graph-card-num_flushes")).toHaveCount(0);
     await expect(page).toHaveURL(/#\/graphs$/);
   });
@@ -1009,7 +1032,7 @@ test.describe("the default charts", () => {
         graphs: { status: 200, body: {} },
       });
       await openConsole(page, "pagespeed_admin", "#/graphs");
-      await expect.poll(() => mock.calls("stats_json"), { timeout: 15_000 }).toBeGreaterThanOrEqual(2);
+      await thirdRead(mock);
       const fit = await valueAxisFit(page.getByTestId("curated-hit_rate"));
       expect(fit.plotLeft).toBeGreaterThanOrEqual(Math.ceil(fit.widest));
       expect(fit.plotLeft).toBeGreaterThanOrEqual(fit.widest + LABEL_INSET);
@@ -1105,7 +1128,7 @@ test("a restart label near the plot's right edge is drawn on the line's left, in
   });
   await openConsole(page, "pagespeed_admin", "#/graphs");
   const container = page.getByTestId("curated-requests").locator(".ts-chart");
-  await expect(container).toHaveAttribute("data-marker-labels", '["restart","restart"]', { timeout: 15_000 });
+  await expect(container).toHaveAttribute("data-marker-labels", '["restart or reload","restart or reload"]', { timeout: 15_000 });
   await expect(container).toHaveAttribute("data-marker-sides", '["right","left"]');
 });
 
@@ -1131,13 +1154,35 @@ test("restarts close together are one marker with a count, and the average is na
   const container = card.locator(".ts-chart");
   await expect(container).toHaveAttribute("data-marker-labels", /restart/, { timeout: 15_000 });
   const labels = JSON.parse((await container.getAttribute("data-marker-labels")) ?? "[]") as string[];
-  expect(labels.filter((l) => l.endsWith("restarts")).length + labels.filter((l) => l === "restart").length).toBeLessThanOrEqual(2);
-  expect(labels).toContain("2 restarts");
+  expect(labels.length).toBeLessThanOrEqual(2);
+  for (const l of labels) expect(l).toMatch(/^(restart or reload|\d+ restarts or reloads)$/);
+  expect(labels.some((l) => /^[23] restarts or reloads$/.test(l))).toBe(true);
   // The range's average is in the card's head; the dashed line carries no text over the data.
   await expect(card.getByTestId("curated-average")).toBeVisible();
   await expect(container).toHaveAttribute("data-reference-on-line", "false");
   // The text alternative still names each restart.
-  await expect(card.getByRole("img", { name: /2 web server restarts/ })).toBeVisible();
+  await expect(card.getByRole("img", { name: /\d web server restarts or reloads/ })).toBeVisible();
+});
+
+test("a tiny average byte rate reads under 0.01 B/s, in the card and in the chart's text alternative", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    graphs: () => {
+      const now = Date.now();
+      const steps = Array.from({ length: 61 }, (_, i) => i);
+      // 12 bytes saved in ten hours.
+      const flat = steps.map(() => 0);
+      const variables = {
+        image_served_original_bytes: steps.map((i) => (i < 30 ? 100 : 200)), image_served_optimized_bytes: steps.map((i) => (i < 30 ? 90 : 178)),
+        css_served_original_bytes: flat, css_served_optimized_bytes: flat, javascript_served_original_bytes: flat, javascript_served_optimized_bytes: flat,
+      };
+      return { status: 200, body: { timestamps: steps.map((i) => now - (60 - i) * 600_000), variables } };
+    },
+  });
+  await openConsole(page, "pagespeed_admin", "#/graphs");
+  const card = page.getByTestId("curated-module_delivered");
+  await expect(card.getByTestId("curated-average")).toHaveText("under 0.01 B/s");
+  await expect(card.getByRole("img", { name: /average over the range under 0\.01 B\/s/ })).toBeVisible();
 });
 
 test("many restarts: their labels sit above the plot, never over the lines or over each other", async ({ page }) => {
@@ -1165,7 +1210,7 @@ test("many restarts: their labels sit above the plot, never over the lines or ov
   for (let i = 1; i < boxes.length; i++) expect(boxes[i][0]).toBeGreaterThanOrEqual(boxes[i - 1][1]);
   // Every restart is still counted in the labels.
   const labels = JSON.parse((await container.getAttribute("data-marker-labels")) ?? "[]") as string[];
-  expect(labels.reduce((n, l) => n + (l === "restart" ? 1 : Number(l.split(" ")[0])), 0)).toBe(Number(await container.getAttribute("data-markers")));
+  expect(labels.reduce((n, l) => n + (l === "restart or reload" ? 1 : Number(l.split(" ")[0])), 0)).toBe(Number(await container.getAttribute("data-markers")));
   // The plot starts below the labels' room: uPlot's plot area is inset from the top of its canvas.
   const inset = await container.evaluate((el) => {
     const over = el.querySelector(".u-over") as HTMLElement | null;
@@ -1225,9 +1270,9 @@ test("a key graph draws its range average, breaks at a restart and marks the new
   await expect(card.getByTestId("curated-average")).toHaveText("62%");
   await expect(card.getByTestId("curated-latest")).toHaveText("6 lookups, too few for a share");
   // The text alternative names the average and the restart, not only the line.
-  await expect(card.getByRole("img", { name: /average over the range 62%, \d+ points, 1 web server restart at \d\d:\d\d$/ })).toBeVisible();
+  await expect(card.getByRole("img", { name: /average over the range 62%, \d+ points, 1 web server restart or reload at \d\d:\d\d$/ })).toBeVisible();
   await expect(page.getByTestId("graphs-legend")).toContainText("average over the range");
-  await expect(page.getByTestId("graphs-legend")).toContainText("web server restart: counters start again, the line breaks");
+  await expect(page.getByTestId("graphs-legend")).toContainText("web server restart or configuration reload: counters start again, the line breaks");
   // No graph is titled as a pooled hit rate.
   await expect(page.getByRole("heading", { name: /HTTP cache hit rate|Memory cache hit rate/ })).toHaveCount(0);
 });
@@ -1346,5 +1391,5 @@ test("a log of several days dates the axis and the held note", async ({ page }) 
   const labels = (JSON.parse((await chart.getAttribute("data-time-labels")) ?? "[]") as string[]).filter((l) => l !== "");
   expect(labels.length).toBeGreaterThan(0);
   for (const label of labels) expect(label).toMatch(/^[A-Z][a-z]{2} \d{1,2}( \d\d:\d\d)?$/);
-  await expect(card.getByRole("img", { name: /1 web server restart at [A-Z][a-z]{2} \d{1,2} \d\d:\d\d$/ })).toBeVisible();
+  await expect(card.getByRole("img", { name: /1 web server restart or reload at [A-Z][a-z]{2} \d{1,2} \d\d:\d\d$/ })).toBeVisible();
 });

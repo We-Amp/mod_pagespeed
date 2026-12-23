@@ -158,10 +158,8 @@ class TestPageSpeedStandby:
         _assert_collapse_on(out)
         _assert_debug_on(out)
 
-    # Envoy hands request header names on in lower case, and options are
-    # read from request headers by their exact names, so a PageSpeed request
-    # header sets no options there.
-    @pytest.mark.not_envoy
+    # Envoy hands request header names on in lower case; the names of option
+    # headers ignore case.
     @pytest.mark.requires_fixture("mode_vhosts")
     def test_with_request_header(self, mode_vhost):
         """pagespeed standby, with a PageSpeed: on request header"""

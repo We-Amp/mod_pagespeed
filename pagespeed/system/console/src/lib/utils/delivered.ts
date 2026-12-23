@@ -370,3 +370,15 @@ export function requestsAvoided(vars: unknown): AvoidedRow[] {
     return { counter: name, count, text: count === 1 ? one : many };
   }).filter((r) => r.count > 0);
 }
+
+/**
+ * The optimizer's cache answered, and none of the answers has a size to
+ * compare: a "not modified" answer, an answer without its body or with a
+ * part of it, another type of file, or a copy stored without its original's
+ * size. Not the same as nothing sent.
+ */
+export function sizesNotKnown(answers: number): string {
+  return answers === 1
+    ? `Sizes not known: 1 answer was sent from ${TERMS.optimizerCache}, without a size to compare.`
+    : `Sizes not known: ${answers.toLocaleString("en-US")} answers were sent from ${TERMS.optimizerCache}, none with a size to compare.`;
+}

@@ -37,6 +37,49 @@
 
 namespace net_instaweb {
 
+namespace {
+
+bool AllDigits(StringPiece s) {
+  return !s.empty() && s.find_first_not_of("0123456789") == StringPiece::npos;
+}
+
+// A whole number above zero.
+bool IsPositiveInteger(StringPiece s) {
+  return AllDigits(s) && s.find_first_not_of('0') != StringPiece::npos;
+}
+
+// Digits with at most one decimal point, which digits have to follow.
+bool IsDensity(StringPiece s) {
+  const stringpiece_ssize_type dot = s.find('.');
+  if (dot == StringPiece::npos) {
+    return AllDigits(s);
+  }
+  return (dot == 0 || AllDigits(s.substr(0, dot))) &&
+         AllDigits(s.substr(dot + 1));
+}
+
+bool IsValidDescriptor(StringPiece descriptor) {
+  StringPieceVector tokens;
+  SplitStringPieceToVector(descriptor, " \f\n\r\t", &tokens, true);
+  int widths = 0, heights = 0, densities = 0;
+  for (StringPiece token : tokens) {
+    const char unit = token[token.size() - 1];
+    const StringPiece number = token.substr(0, token.size() - 1);
+    if (unit == 'w' && IsPositiveInteger(number)) {
+      ++widths;
+    } else if (unit == 'h' && IsPositiveInteger(number)) {
+      ++heights;
+    } else if (unit == 'x' && IsDensity(number)) {
+      ++densities;
+    } else {
+      return false;
+    }
+  }
+  return widths + densities <= 1 && heights <= widths;
+}
+
+}  // namespace
+
 SrcSetSlotCollection::SrcSetSlotCollection(RewriteDriver* driver,
                                            HtmlElement* element,
                                            HtmlElement::Attribute* attribute)
@@ -131,6 +174,18 @@ void SrcSetSlotCollection::ParseSrcSet(StringPiece input,
     descriptor.CopyToString(&cand.descriptor);
     out->push_back(cand);
   }
+}
+
+bool SrcSetSlotCollection::IsValidSrcSet(
+    const std::vector<ImageCandidate>& candidates) {
+  for (const ImageCandidate& candidate : candidates) {
+    if (candidate.url.empty() ||
+        candidate.url.find_first_of("{}\"<>") != GoogleString::npos ||
+        !IsValidDescriptor(candidate.descriptor)) {
+      return false;
+    }
+  }
+  return !candidates.empty();
 }
 
 GoogleString SrcSetSlotCollection::Serialize(

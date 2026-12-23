@@ -69,13 +69,19 @@ const int64 kMinThresholdMs = Timer::kMonthMs;
 const char kIntegrityCrossHostMessage[] =
     "Not cache-extending resource with integrity: rewritten URL would be on "
     "another host";
+const char kIntegrityOtherOriginMessage[] =
+    "Not cache-extending resource with integrity: it is not on the page's "
+    "origin";
 
 class CacheExtender::Context : public SingleRewriteContext {
  public:
-  Context(RewriteDriver::InputRole input_role, CacheExtender* extender,
-          RewriteDriver* driver, RewriteContext* parent)
+  // `has_integrity`: the element that names the resource carries integrity=.
+  Context(RewriteDriver::InputRole input_role, bool has_integrity,
+          CacheExtender* extender, RewriteDriver* driver,
+          RewriteContext* parent)
       : SingleRewriteContext(driver, parent, nullptr /* no resource context */),
         input_role_(input_role),
+        has_integrity_(has_integrity),
         extender_(extender) {}
   ~Context() override {}
 
@@ -86,10 +92,19 @@ class CacheExtender::Context : public SingleRewriteContext {
   const char* id() const override { return extender_->id(); }
   OutputResourceKind kind() const override { return kOnTheFlyResource; }
 
-  const char* FetchFallbackDeclineReason() const override {
-    return declined_long_lifetime_
-               ? "not cache-extended: already has a long lifetime"
-               : nullptr;
+  // Elements with and without integrity= can get different answers for one
+  // resource, so they do not share a metadata entry.
+  GoogleString CacheKeySuffix() const override {
+    return has_integrity_ ? "integrity" : "";
+  }
+
+  // A fetch extends a file of any lifetime. It stores that answer only when
+  // an element without integrity= gets the same one: such an element reads
+  // the entry, and a file that already has a long lifetime keeps its URL
+  // there.
+  bool FetchWritesPartition() const override {
+    return extends_without_integrity_ &&
+           SingleRewriteContext::FetchWritesPartition();
   }
 
   void FixFetchFallbackHeaders(const CachedResult& cached_result,
@@ -116,9 +131,11 @@ class CacheExtender::Context : public SingleRewriteContext {
 
  private:
   RewriteDriver::InputRole input_role_;
+  const bool has_integrity_;
+  // On a fetch: whether the rules for an element without integrity= extend
+  // the file too. Set in RewriteSingle().
+  bool extends_without_integrity_ = false;
   CacheExtender* extender_;
-  // Set by RewriteSingle, read by the fetch path after the rewrite is done.
-  bool declined_long_lifetime_ = false;
   Context(const Context&) = delete;
   Context& operator=(const Context&) = delete;
 };
@@ -140,8 +157,8 @@ bool CacheExtender::ShouldRewriteResource(const ResponseHeaders* headers,
                                           int64 now_ms,
                                           const ResourcePtr& input_resource,
                                           const StringPiece& url,
-                                          CachedResult* result,
-                                          bool* declined_long_lifetime) const {
+                                          bool any_lifetime,
+                                          CachedResult* result) const {
   const ContentType* input_resource_type = input_resource->type();
   if (input_resource_type == nullptr) {
     return false;
@@ -170,6 +187,10 @@ bool CacheExtender::ShouldRewriteResource(const ResponseHeaders* headers,
     return false;
   }
 
+  if (any_lifetime) {
+    return true;
+  }
+
   if (url_namer->ProxyMode() == UrlNamer::ProxyExtent::kFull) {
     return !url_namer->IsProxyEncoded(origin_gurl);
   }
@@ -181,12 +202,8 @@ bool CacheExtender::ShouldRewriteResource(const ResponseHeaders* headers,
   // to return true so that we can reconstruct the cache-extension and
   // serve the result with long public caching.  Without IsProxyMapped,
   // we'd serve the result with cache-control:private,max-age=300.
-  const bool rewrite = lawyer->IsProxyMapped(origin_gurl) ||
-                       lawyer->WillDomainChange(origin_gurl);
-  if (!rewrite && declined_long_lifetime != nullptr) {
-    *declined_long_lifetime = true;
-  }
-  return rewrite;
+  return lawyer->IsProxyMapped(origin_gurl) ||
+         lawyer->WillDomainChange(origin_gurl);
 }
 
 void CacheExtender::StartElementImpl(HtmlElement* element) {
@@ -243,7 +260,10 @@ void CacheExtender::StartElementImpl(HtmlElement* element) {
     // and the browser blocks a subresource whose integrity cannot be
     // enforced — even when the bytes match. Leave a resource carrying
     // integrity= on its origin host. (Modules are never extended; see
-    // above.)
+    // above.) A resource on another origin than the page's is left alone too:
+    // it is fetched in CORS mode, and nothing says that the extended URL
+    // answers with the Access-Control-Allow-Origin header that this needs.
+    bool has_integrity = false;
     if (may_load && attribute.url->DecodedValueOrNull() != nullptr &&
         (attribute.category == semantic_type::kScript ||
          attribute.category == semantic_type::kStylesheet) &&
@@ -254,7 +274,12 @@ void CacheExtender::StartElementImpl(HtmlElement* element) {
               integrity_gurl)) {
         driver()->InsertDebugComment(kIntegrityCrossHostMessage, element);
         may_load = false;
+      } else if (integrity_gurl.IsWebValid() &&
+                 integrity_gurl.Origin() != driver()->google_url().Origin()) {
+        driver()->InsertDebugComment(kIntegrityOtherOriginMessage, element);
+        may_load = false;
       }
+      has_integrity = true;
     }
     if (!may_load) {
       continue;
@@ -277,32 +302,58 @@ void CacheExtender::StartElementImpl(HtmlElement* element) {
 
       ResourceSlotPtr slot(
           driver()->GetSlot(input_resource, element, attribute.url));
-      Context* context =
-          new Context(input_role, this, driver(), nullptr /* not nested */);
+      Context* context = new Context(input_role, has_integrity, this, driver(),
+                                     nullptr /* not nested */);
       context->AddSlot(slot);
       driver()->InitiateRewrite(context);
     }
   }
 
+  if (element->keyword() == HtmlName::kSource && element->parent() != nullptr &&
+      element->parent()->keyword() == HtmlName::kPicture &&
+      driver()->options()->rewrite_picture_sources() &&
+      driver()->MayCacheExtendImages()) {
+    for (HtmlName::Keyword name : {HtmlName::kSrcset, HtmlName::kDataSrcset}) {
+      HtmlElement::Attribute* list = element->FindAttribute(name);
+      if (list != nullptr && (name == HtmlName::kSrcset ||
+                              driver()->options()->rewrite_data_srcset())) {
+        ExtendSrcSet(
+            driver()->GetCheckedSrcSetSlotCollection(this, element, list));
+      }
+    }
+  }
   if (element->keyword() == HtmlName::kImg &&
       driver()->MayCacheExtendImages()) {
     HtmlElement::Attribute* srcset = element->FindAttribute(HtmlName::kSrcset);
     if (srcset != nullptr) {
-      SrcSetSlotCollectionPtr slot_collection(
-          driver()->GetSrcSetSlotCollection(this, element, srcset));
-      for (int i = 0; i < slot_collection->num_image_candidates(); ++i) {
-        SrcSetSlot* slot = slot_collection->slot(i);
-        // slot will be null if resource could not be created due to URL parsing
-        // or being against our policy (not authorized domain, etc).
-        if (slot == nullptr) {
-          continue;
-        }
-        Context* context = new Context(RewriteDriver::InputRole::kImg, this,
-                                       driver(), nullptr /* !nested */);
-        context->AddSlot(RefCountedPtr<ResourceSlot>(slot));
-        driver()->InitiateRewrite(context);
-      }
+      ExtendSrcSet(driver()->GetSrcSetSlotCollection(this, element, srcset));
     }
+    HtmlElement::Attribute* data_srcset =
+        element->FindAttribute(HtmlName::kDataSrcset);
+    if (data_srcset != nullptr && driver()->options()->rewrite_data_srcset()) {
+      ExtendSrcSet(
+          driver()->GetCheckedSrcSetSlotCollection(this, element, data_srcset));
+    }
+  }
+}
+
+void CacheExtender::ExtendSrcSet(
+    const SrcSetSlotCollectionPtr& slot_collection) {
+  if (slot_collection.get() == nullptr) {
+    return;
+  }
+  for (int i = 0; i < slot_collection->num_image_candidates(); ++i) {
+    SrcSetSlot* slot = slot_collection->slot(i);
+    // slot will be null if resource could not be created due to URL parsing
+    // or being against our policy (not authorized domain, etc).
+    if (slot == nullptr) {
+      continue;
+    }
+    Context* context =
+        new Context(RewriteDriver::InputRole::kImg, false /* no integrity */,
+                    this, driver(), nullptr /* !nested */);
+    context->AddSlot(RefCountedPtr<ResourceSlot>(slot));
+    driver()->InitiateRewrite(context);
   }
 }
 
@@ -314,9 +365,20 @@ void CacheExtender::Context::RewriteSingle(
   if (ShouldAddCanonical(input_resource)) {
     AddLinkRelCanonical(input_resource, output_resource->response_headers());
   }
-  RewriteDone(extender_->RewriteLoadedResource(input_resource, output_resource,
-                                               mutable_output_partition(0),
-                                               &declined_long_lifetime_),
+  // A fetch does not know which element named the URL, so it takes any
+  // lifetime: the long lifetime of the answer depends on the hash in the
+  // requested URL matching the content.
+  if (IsFetchRewrite()) {
+    CachedResult unused;
+    extends_without_integrity_ = extender_->ShouldRewriteResource(
+        input_resource->response_headers(),
+        FindServerContext()->timer()->NowMs(), input_resource,
+        input_resource->url(), false /* any_lifetime */, &unused);
+  }
+  RewriteDone(extender_->RewriteLoadedResource(
+                  input_resource, output_resource,
+                  has_integrity_ || IsFetchRewrite() /* any_lifetime */,
+                  has_integrity_, mutable_output_partition(0)),
               0);
 }
 
@@ -367,10 +429,7 @@ RewriteResult CacheExtender::RewriteLoadedResource(
     const ResourcePtr& input_resource, const OutputResourcePtr& output_resource,
     // TODO(jmaessen): does this belong in CacheExtender::Context? to this
     // method and ShouldRewriteResource.
-    CachedResult* result, bool* declined_long_lifetime) {
-  if (declined_long_lifetime != nullptr) {
-    *declined_long_lifetime = false;
-  }
+    bool any_lifetime, bool has_integrity, CachedResult* result) {
   CHECK(input_resource->loaded());
 
   MessageHandler* message_handler = driver()->message_handler();
@@ -395,8 +454,8 @@ RewriteResult CacheExtender::RewriteLoadedResource(
     // If you change this behavior that test MUST be updated as it covers
     // security.
     not_cacheable_count_->Add(1);
-  } else if (ShouldRewriteResource(headers, now_ms, input_resource, url, result,
-                                   declined_long_lifetime)) {
+  } else if (ShouldRewriteResource(headers, now_ms, input_resource, url,
+                                   any_lifetime, result)) {
     // We must be careful what Content-Types we allow to be cache extended.
     // Specifically, we do not want to cache extend any Content-Types that
     // could execute scripts when loaded in a browser because that could
@@ -437,6 +496,14 @@ RewriteResult CacheExtender::RewriteLoadedResource(
     return kRewriteFailed;
   }
 
+  GoogleUrl output_base(output_resource->resolved_base());
+  if (has_integrity && (driver()->server_context()->url_namer()->ProxyMode() ==
+                            UrlNamer::ProxyExtent::kFull ||
+                        output_base.Origin() != GoogleUrl(url).Origin())) {
+    // The new URL would be on another host.
+    return kRewriteFailed;
+  }
+
   StringPiece contents(input_resource->ExtractUncompressedContents());
   GoogleString transformed_contents;
   StringWriter writer(&transformed_contents);
@@ -450,6 +517,10 @@ RewriteResult CacheExtender::RewriteLoadedResource(
       case RewriteDriver::kWriteFailed:
         return kRewriteFailed;
       case RewriteDriver::kSuccess:
+        if (has_integrity && contents != transformed_contents) {
+          // The browser checks the hash of the file as the origin sends it.
+          return kRewriteFailed;
+        }
         // TODO(jmarantz): find a mechanism to write this directly into
         // the HTTPValue so we can reduce the number of times that we
         // copy entire resources.
@@ -478,14 +549,16 @@ RewriteResult CacheExtender::RewriteLoadedResource(
 }
 
 RewriteContext* CacheExtender::MakeRewriteContext() {
-  return new Context(RewriteDriver::InputRole::kReconstruction, this, driver(),
+  return new Context(RewriteDriver::InputRole::kReconstruction,
+                     false /* no element */, this, driver(),
                      nullptr /*not nested*/);
 }
 
 RewriteContext* CacheExtender::MakeNestedContext(RewriteContext* parent,
                                                  const ResourceSlotPtr& slot) {
-  Context* context = new Context(RewriteDriver::InputRole::kUnknown, this,
-                                 nullptr /* driver*/, parent);
+  Context* context =
+      new Context(RewriteDriver::InputRole::kUnknown, false /* no element */,
+                  this, nullptr /* driver*/, parent);
   context->AddSlot(slot);
   return context;
 }

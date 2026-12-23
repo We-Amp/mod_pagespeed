@@ -671,6 +671,11 @@ describe("findings from the module's message log", () => {
     expect(t.acknowledged()).toEqual([]);
   });
 
+  const GONE = 'Logs names, at level info, the old optimized URLs whose original is gone ("serving 404"): those need nothing.';
+  const ANSWERED =
+    'Logs names error answers only for optimized URLs ("origin answered 403", or "cannot access the original" after a 5xx). After a 401, 403 or 429, let the origin accept this web server\'s own requests; after a 404, check the pages\' links to files that are gone; after a 5xx, check the origin.';
+  const OTHER_ANSWERED = ANSWERED.replace("names error", "names other error");
+
   it("fetch-failure-share: a finding with its base past 10 failures and a fifth of all fetches, none below", () => {
     const at = T1;
     const module = (failed: number, ok: number) => ({ process_start_ms: at - 3_600_000, curl_fetch_ultimate_failure: failed, curl_fetch_ultimate_success: ok });
@@ -678,26 +683,29 @@ describe("findings from the module's message log", () => {
     const finding = many.find((a) => a.id === "fetch-failure-share");
     expect(finding?.severity).toBe("warning");
     expect(finding?.message).toBe(
-      "Fetches that failed or returned an error since the web server started: 28 of 45 (62%). Each is a failed connection, a timeout, or an error status such as 404. Those resources are served as they are. A file that keeps failing is counted each time it is tried.",
+      "Fetches that failed or returned an error since the web server started or reloaded: 28 of 45 (62%). Each is a failed connection, a timeout, or an error status such as 404. Those resources are served as they are. A file that keeps failing is counted each time it is tried.",
     );
     // Without the transport count the fix does not claim Logs names every one.
     expect(finding?.fix).toBe(
-      "Logs names the URLs that could not be fetched at all; an answer with an error status is not logged. Pages that link to files that are gone, or an origin this web server cannot reach, are the usual causes.",
+      `Logs names the URLs that could not be fetched at all. ${GONE} Pages that link to files that are gone, or an origin this web server cannot reach, are the usual causes.`,
     );
     // With curl_fetch_failure_count the share is split, and the fix says which part Logs names.
     const split = new AlertTracker()
       .evaluate(snap({ at, module: { ...module(28, 17), curl_fetch_failure_count: 11 } }), at)
       .find((a) => a.id === "fetch-failure-share");
     expect(split?.message).toBe(
-      "Fetches that failed or returned an error since the web server started: 28 of 45 (62%). 11 could not connect or timed out, 17 were answered with an error status such as 404. Those resources are served as they are. A file that keeps failing is counted each time it is tried.",
+      "Fetches that failed or returned an error since the web server started or reloaded: 28 of 45 (62%). 11 could not connect or timed out, 17 were answered with an error status such as 404. Those resources are served as they are. A file that keeps failing is counted each time it is tried.",
     );
     expect(split?.fix).toBe(
-      "Logs names the URLs that could not connect or timed out: let the web server reach the origin. An error status is not logged: check the pages' links to files that are gone.",
+      `Logs names the URLs that could not connect or timed out: let the web server reach the origin. ${GONE} ${OTHER_ANSWERED}`,
     );
     const statusOnly = new AlertTracker()
       .evaluate(snap({ at, module: { ...module(28, 17), curl_fetch_failure_count: 0 } }), at)
       .find((a) => a.id === "fetch-failure-share");
-    expect(statusOnly?.fix).toBe("An error status is not logged: check the pages' links to files that are gone.");
+    expect(statusOnly?.fix).toBe(`${GONE} ${OTHER_ANSWERED}`);
+    // Nothing about it is a warning in the log: the link opens the lines that name those URLs.
+    expect(statusOnly?.link).toBe("#/logs?source=module&level=info&q=serving%20404");
+    expect(split?.link).toBe("#/logs?source=module&level=warning");
     const noAnswerOnly = new AlertTracker()
       .evaluate(snap({ at, module: { ...module(28, 17), curl_fetch_failure_count: 28 } }), at)
       .find((a) => a.id === "fetch-failure-share");
@@ -707,6 +715,100 @@ describe("findings from the module's message log", () => {
     expect(ids(new AlertTracker().evaluate(snap({ at, module: module(30, 1000) }), at))).not.toContain("fetch-failure-share");
     // While the web server warms up, or without the counters, no verdict.
     expect(ids(new AlertTracker().evaluate(snap({ at, module: { ...module(28, 17), process_start_ms: at - 1000 } }), at))).not.toContain("fetch-failure-share");
+  });
+
+  it("fetch-failure-share: fetches for an old optimized URL whose original is gone are no failure to act on", () => {
+    const at = T1;
+    const module = (failed: number, gone: number, noAnswer = 0) => ({
+      process_start_ms: at - 3_600_000,
+      curl_fetch_ultimate_failure: failed,
+      curl_fetch_ultimate_success: 52,
+      curl_fetch_failure_count: noAnswer,
+      num_resource_fetches_original_gone: gone,
+    });
+    const finding = (vars: Record<string, number>) =>
+      new AlertTracker().evaluate(snap({ at, module: vars }), at).find((a) => a.id === "fetch-failure-share");
+    // 34 failures of 86, 26 of them for gone originals: 8 of 60 are left, under the threshold.
+    expect(finding(module(34, 26))).toBeUndefined();
+    // Enough others: the finding counts those alone and says how many it left out.
+    const rest = finding(module(60, 30, 4));
+    expect(rest?.message).toContain("30 of 82 (37%). 4 could not connect or timed out, 26 were answered with an error status");
+    expect(rest?.message).toMatch(/ Not counted here: 30 for an old optimized URL whose original is gone; those need nothing\.$/);
+    // Counted apart, so the log's "serving 404" lines are not about these failures.
+    expect(finding(module(30, 0))?.message).not.toContain("Not counted here");
+  });
+
+  it("fetch-failure-share: with every fetch answered, the text and the link agree on what the log holds", () => {
+    const at = T1;
+    const vars = {
+      process_start_ms: at - 3_600_000,
+      curl_fetch_ultimate_failure: 40,
+      curl_fetch_ultimate_success: 10,
+      curl_fetch_failure_count: 0,
+      num_resource_fetches_original_gone: 0,
+    };
+    const finding = (groups: MessageGroup[] | null, truncated = false, over: Record<string, number> = {}) =>
+      new AlertTracker()
+        .evaluate(snap({ at, module: { ...vars, ...over }, messages: groups === null ? null : { groups, source: "module", truncated } }), at)
+        .find((a) => a.id === "fetch-failure-share");
+    const refused = group("origin answered N for the original of URL (URL)", { recent: 4 });
+    const HREF = "#/logs?source=module&level=warning&q=origin%20answered";
+    // The log has such lines: the link opens them.
+    expect(finding([refused])?.fix).toBe(ANSWERED);
+    expect(finding([refused])?.link).toBe(HREF);
+    // It has none, so the failures are of the kind it does not name: no link that opens an empty list.
+    expect(finding([group("Failed to open cache volume")])?.fix).toBe(ANSWERED);
+    expect(finding([group("Failed to open cache volume")])?.link).toBeUndefined();
+    // Not known: the log was not read, or not all of it.
+    const WARNINGS = "#/logs?source=module&level=warning";
+    expect(finding(null)?.link).toBe(WARNINGS);
+    expect(finding([], true)?.link).toBe(WARNINGS);
+    expect(finding([refused], true)?.link).toBe(HREF);
+    // An origin that answers 5xx is logged in other words, after the file's name: the warnings hold it, beside any 403.
+    const unavailable = group("a.css.pagespeed.cf.x.css:N: Resource based on URL but cannot access the original", { recent: 4 });
+    expect(finding([unavailable])?.fix).toBe(ANSWERED);
+    expect(finding([unavailable])?.link).toBe(WARNINGS);
+    expect(finding([refused, unavailable])?.link).toBe(WARNINGS);
+    // Also from a module that does not count the gone originals apart.
+    const { num_resource_fetches_original_gone: _, ...older } = vars;
+    const old = new AlertTracker()
+      .evaluate(snap({ at, module: older, messages: { groups: [unavailable], source: "module", truncated: false } }), at)
+      .find((a) => a.id === "fetch-failure-share");
+    expect(old?.link).toBe(WARNINGS);
+    // Some got no answer: those are in the log's warnings.
+    expect(finding([], false, { curl_fetch_failure_count: 5 })?.link).toBe("#/logs?source=module&level=warning");
+  });
+
+  it("recent-warnings on a per-host console: a kind that is certainly another host's is left out of the count", () => {
+    const unsigned = group("rule pack loaded unsigned: demo-pack@N.N.N sha256=N path=/etc/pagespeed/packs/other.json", { recent: 3 });
+    const logOf = (host: string) => group(`Error opening file for append: /var/log/pagespeed/stats_log_${host}: permission denied`, { recent: 2 });
+    const on = (groups: MessageGroup[], over: Partial<AlertSnapshot>) =>
+      new AlertTracker().evaluate(withLog(groups, { scopeHost: "www.example.test:80", ...over }), T1).find((a) => a.id === "recent-warnings");
+    // This host loads no rule pack: nothing here is about it.
+    expect(on([unsigned], { hostLoadsRulePack: false })).toBeUndefined();
+    // It loads one, or its configuration has not answered: counted.
+    expect(on([unsigned], { hostLoadsRulePack: true })?.count).toBe(3);
+    expect(on([unsigned], {})?.count).toBe(3);
+    // Another host's statistics log is not this host's; its own is.
+    expect(on([logOf("www.example.test:N")], {})?.count).toBe(2);
+    expect(on([logOf("other.example.test:N")], {})).toBeUndefined();
+    // On Windows the port follows an underscore.
+    expect(on([logOf("www.example.test_N")], {})?.count).toBe(2);
+    expect(on([logOf("other.example.test_N")], {})).toBeUndefined();
+    // Only the port is cut, not the end of a host name that looks like one.
+    for (const port of [":N", "_N"]) {
+      expect(on([logOf(`shop_N${port}`)], { scopeHost: "shop_2:80" })?.count).toBe(2);
+      expect(on([logOf(`shop_N${port}`)], { scopeHost: "shop:80" })).toBeUndefined();
+      expect(on([logOf(`shop${port}`)], { scopeHost: "shop_2:80" })).toBeUndefined();
+    }
+    // The whole server's own log is no other host's: a host's console may draw its graphs from it.
+    expect(on([logOf("global")], {})?.message).toBe("2 warnings in the whole server's log in the last 15 minutes, of 1 kind.");
+    // What is left out is said beside what is counted.
+    expect(on([unsigned, group("Fetch timed out: URL", { recent: 5 })], { hostLoadsRulePack: false })?.message).toBe(
+      "5 warnings in the whole server's log in the last 15 minutes, of 1 kind, besides those about another host.",
+    );
+    // The whole-server console counts them all.
+    expect(on([unsigned], { scopeHost: null, hostLoadsRulePack: false })?.count).toBe(3);
   });
 
   it("recent-warnings on a per-host console: every kind counted, said to be the whole server's log", () => {

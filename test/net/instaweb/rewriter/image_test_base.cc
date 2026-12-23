@@ -45,6 +45,54 @@ const char ImageTestBase::kRedbrush[] = "RedbrushAlpha-0.5.png";
 
 ImageTestBase::~ImageTestBase() {}
 
+GoogleString AppendCopyOfLastGifFrame(const GoogleString& gif) {
+  const size_t size = gif.size();
+  // A read past the end looks like the trailer, which ends the walk.
+  auto at = [&gif, size](size_t i) -> size_t {
+    return i < size ? static_cast<unsigned char>(gif[i]) : 0x3B;
+  };
+  auto color_table_bytes = [](size_t flags) -> size_t {
+    return (flags & 0x80) != 0 ? 3 * (static_cast<size_t>(2) << (flags & 7))
+                               : 0;
+  };
+  auto skip_sub_blocks = [&at, size](size_t i) -> size_t {
+    while (i < size && at(i) != 0) {
+      i += at(i) + 1;
+    }
+    return i + 1;
+  };
+
+  // Header and logical screen descriptor, then the global colour table.
+  size_t i = 13 + color_table_bytes(at(10));
+  size_t frame_start = 0;
+  size_t frame_end = 0;
+  size_t control_start = 0;  // A graphic control extension belongs to the
+                             // image that follows it.
+  while (i < size && at(i) != 0x3B) {
+    if (at(i) == 0x21) {  // Extension.
+      if (at(i + 1) == 0xF9) {
+        control_start = i;
+      }
+      i = skip_sub_blocks(i + 2);
+    } else if (at(i) == 0x2C) {  // Image descriptor.
+      frame_start = control_start != 0 ? control_start : i;
+      control_start = 0;
+      i += 10 + color_table_bytes(at(i + 9));
+      i = skip_sub_blocks(i + 1);  // Minimum code size, then the data.
+      frame_end = i;
+    } else {
+      break;
+    }
+  }
+  if (frame_end == 0 || frame_end > size) {
+    return GoogleString();
+  }
+  GoogleString out = gif.substr(0, frame_end);
+  out.append(gif, frame_start, frame_end - frame_start);
+  out.append(gif, frame_end, GoogleString::npos);
+  return out;
+}
+
 // We use the output_type (ultimate expected output type after image
 // processing) to set up rewrite permissions for the resulting Image object.
 Image* ImageTestBase::ImageFromString(ImageType output_type,

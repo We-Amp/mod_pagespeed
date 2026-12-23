@@ -340,6 +340,9 @@ bool RecordingFetch::MayAddSMaxAge() {
 }
 
 bool RecordingFetch::CanInPlaceRewrite() {
+  if (context_->FetchOriginalOnly()) {
+    return false;
+  }
   // A HEAD response carries no body to record or rewrite.
   if (request_headers()->method() == RequestHeaders::kHead) {
     return false;

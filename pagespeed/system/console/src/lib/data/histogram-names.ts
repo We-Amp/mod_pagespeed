@@ -39,7 +39,10 @@ const CACHE_LAYERS: Record<string, string> = {
  * system_caches.cc, SetupPcacheCohorts).
  */
 const PROPERTY_COHORTS: Record<string, string> = {
-  "pcache-cohorts-beacon_cohort": "Page properties: beacon results",
+  "pcache-cohorts-beacon_asked_css": "Page properties: style rule measurements asked for",
+  "pcache-cohorts-beacon_asked_images": "Page properties: image measurements asked for",
+  "pcache-cohorts-beacon_css": "Page properties: style rule beacon results",
+  "pcache-cohorts-beacon_images": "Page properties: image beacon results",
   "pcache-cohorts-dom": "Page properties: page structure",
   "pcache-cohorts-dependencies_cohort": "Page properties: dependencies",
 };
@@ -66,8 +69,15 @@ export const HISTOGRAM_NAMES: Readonly<Record<string, HistogramName>> = {
     name: "A request for a rewritten file (its .pagespeed. address), start to end",
   },
   ...Object.fromEntries(
-    Object.entries({ ...CACHE_LAYERS, ...PROPERTY_COHORTS }).flatMap(([prefix, name]) => [
+    Object.entries(CACHE_LAYERS).flatMap(([prefix, name]) => [
       [`${prefix}_hit_latency_us`, { name }],
+      [`${prefix}_insert_latency_us`, { name }],
+    ]),
+  ),
+  // The groups of a page that are in one cache are looked up with one request.
+  ...Object.fromEntries(
+    Object.entries(PROPERTY_COHORTS).flatMap(([prefix, name]) => [
+      [`${prefix}_hit_latency_us`, { name, note: "until all groups of the page are read, which are requested together" }],
       [`${prefix}_insert_latency_us`, { name }],
     ]),
   ),

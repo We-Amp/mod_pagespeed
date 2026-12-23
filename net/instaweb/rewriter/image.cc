@@ -455,6 +455,23 @@ class ImageImpl : public Image {
     return false;
   }
 
+  // True (and logs) if an animation has more frames than the AVIF writer
+  // encodes. It is then not converted to AVIF, whatever the configured cap.
+  bool AvifFrameLimitExceeded(
+      const pagespeed::image_compression::ImageSpec& image_spec) {
+    if (image_spec.num_frames >
+        pagespeed::image_compression::kAvifMaxEncodeFrames) {
+      PS_LOG_INFO(
+          handler_,
+          "Not converting animation with %s frames to AVIF (limit is %s).",
+          Integer64ToString(image_spec.num_frames).c_str(),
+          Integer64ToString(pagespeed::image_compression::kAvifMaxEncodeFrames)
+              .c_str());
+      return true;
+    }
+    return false;
+  }
+
   const GoogleString file_prefix_;
   std::unique_ptr<MessageHandler> handler_;
   bool changed_;
@@ -1495,9 +1512,11 @@ bool ImageImpl::RewriteToAvif(
   pagespeed::image_compression::FrameSpec frame_spec;
   const void* scan_row = nullptr;
   bool frame_cap_exceeded = false;
-  const bool prepared = reader->GetImageSpec(&image_spec, &status) &&
-                        !(frame_cap_exceeded = FrameCapExceeded(image_spec)) &&
-                        writer->PrepareImage(&image_spec, &status);
+  const bool prepared =
+      reader->GetImageSpec(&image_spec, &status) &&
+      !(frame_cap_exceeded = (FrameCapExceeded(image_spec) ||
+                              AvifFrameLimitExceeded(image_spec))) &&
+      writer->PrepareImage(&image_spec, &status);
   // Whether PrepareImage() refused the image up front because its estimated
   // encode cost did not fit avif_conversion_timeout_ms. This has to be latched
   // here: FinalizeWrite() below runs unconditionally and overwrites 'status'

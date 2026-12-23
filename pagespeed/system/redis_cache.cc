@@ -27,9 +27,11 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <map>
 #include <memory>
 #include <set>
 #include <utility>
+#include <vector>
 
 #include "base/logging.h"
 #include "third_party/redis-crc/redis_crc.h"
@@ -184,6 +186,71 @@ void RedisCache::Get(const GoogleString& key, Callback* callback) {
   ValidateAndReportResult(key, keyState, callback);
 }
 
+void RedisCache::MultiGet(MultiGetRequest* request) {
+  std::unique_ptr<MultiGetRequest> owned_request(request);
+  for (size_t i = 0; i < request->size(); i += kMaxKeysPerRoundTrip) {
+    MultiGetGroup(request->data() + i,
+                  std::min(request->size() - i, kMaxKeysPerRoundTrip));
+  }
+}
+
+void RedisCache::MultiGetGroup(const KeyCallback* group, size_t size) {
+  if (size == 1) {
+    Get(group->key, group->callback);
+    return;
+  }
+
+  std::map<Connection*, std::vector<size_t>> indexes_by_connection;
+  for (size_t i = 0; i < size; ++i) {
+    indexes_by_connection[LookupConnection(group[i].key)].push_back(i);
+  }
+
+  std::vector<RedisReply> replies(size);
+  for (const auto& [connection, indexes] : indexes_by_connection) {
+    if (connection == nullptr) {
+      continue;
+    }
+    std::vector<const GoogleString*> keys;
+    keys.reserve(indexes.size());
+    for (size_t index : indexes) {
+      keys.push_back(&group[index].key);
+    }
+    std::vector<RedisReply> batch;
+    {
+      ScopedMutex lock(connection->GetOperationMutex());
+      batch = connection->GetBatch(keys);
+    }
+    for (size_t i = 0; i < indexes.size(); ++i) {
+      replies[indexes[i]] = std::move(batch[i]);
+    }
+  }
+
+  // Look the redirected keys up again. RedisCommand() follows the redirection
+  // and, for a key that has moved, updates the slot mappings, so that the next
+  // moved key finds its server.
+  for (size_t i = 0; i < size; ++i) {
+    if (replies[i] != nullptr && IsRedirection(*replies[i])) {
+      const GoogleString& key = group[i].key;
+      replies[i] = RedisCommand(LookupConnection(key), "GET %b",
+                                {REDIS_REPLY_STRING, REDIS_REPLY_NIL},
+                                key.data(), key.length());
+    }
+  }
+
+  // All results are in: call back in the order of the request.
+  for (size_t i = 0; i < size; ++i) {
+    const KeyCallback& key_callback = group[i];
+    const redisReply* reply = replies[i].get();
+    KeyState state = CacheInterface::kNotFound;
+    if (reply != nullptr && reply->type == REDIS_REPLY_STRING) {
+      key_callback.callback->set_value(
+          SharedString(StringPiece(reply->str, reply->len)));
+      state = CacheInterface::kAvailable;
+    }
+    ValidateAndReportResult(key_callback.key, state, key_callback.callback);
+  }
+}
+
 void RedisCache::Put(const GoogleString& key, const SharedString& value) {
   RedisReply reply;
 
@@ -331,6 +398,15 @@ RedisCache::RedisReply RedisCache::RedisCommand(
   }
 
   return reply;
+}
+
+bool RedisCache::IsRedirection(const redisReply& reply) {
+  if (reply.type != REDIS_REPLY_ERROR) {
+    return false;
+  }
+  StringPiece error(reply.str, reply.len);
+  return strings::StartsWith(error, "MOVED ") ||
+         strings::StartsWith(error, "ASK ");
 }
 
 // Redis may return errors like this: `MOVED 12182 127.0.0.1:7215`,
@@ -843,6 +919,49 @@ RedisCache::RedisReply RedisCache::Connection::RedisCommand(const char* format,
   RedisCache::RedisReply reply = RedisCommand(format, args);
   va_end(args);
   return reply;
+}
+
+std::vector<RedisCache::RedisReply> RedisCache::Connection::GetBatch(
+    const std::vector<const GoogleString*>& keys) {
+  std::vector<RedisReply> replies(keys.size());
+  // This may replace the context, so it has to be done before the first command
+  // is added. From there on all replies have to be read: one left behind would
+  // be taken as the reply to the next command.
+  if (!EnsureConnectionAndDatabaseSelection()) {
+    return replies;
+  }
+  size_t num_sent = 0;
+  for (const GoogleString* key : keys) {
+    // This only adds to the output buffer; reading the first reply sends it.
+    if (redisAppendCommand(redis_.get(), "GET %b", key->data(),
+                           key->length()) != REDIS_OK) {
+      break;
+    }
+    ++num_sent;
+  }
+  for (size_t i = 0; i < num_sent; ++i) {
+    void* result = nullptr;
+    if (redisGetReply(redis_.get(), &result) != REDIS_OK) {
+      result = nullptr;
+    }
+    RedisReply reply(static_cast<redisReply*>(result));
+    // Validate each reply before reading the next one: after a failure this
+    // drops the connection, and with it the replies that are still to come.
+    if (reply != nullptr && IsRedirection(*reply)) {
+      ValidateRedisReply(reply, {REDIS_REPLY_ERROR}, "GET");
+    } else if (!ValidateRedisReply(reply, {REDIS_REPLY_STRING, REDIS_REPLY_NIL},
+                                   "GET")) {
+      if (reply == nullptr) {
+        break;
+      }
+      reply.reset();
+    }
+    replies[i] = std::move(reply);
+    if (redis_ == nullptr) {
+      break;  // The connection was dropped.
+    }
+  }
+  return replies;
 }
 
 void RedisCache::Connection::LogRedisContextError(redisContext* context,

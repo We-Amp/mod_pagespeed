@@ -213,6 +213,47 @@ TEST_F(CssTagScannerTest, RelCaseInsensitiveOK) {
   EXPECT_EQ(0, nonstandard_attributes_.size());
 }
 
+TEST_F(CssTagScannerTest, EndsBetweenRules) {
+  const char* const kEnds[] = {
+      "", " \n", "/* c */", "a{b:c}", "a{b:c}\n", "a{b:c} /* c */ ",
+      "a{b:c}/*# sourceMappingURL=x.map */", "@import url(x);",
+      "@charset \"utf-8\";", "@layer a,b;", "@media screen{a{b:c}}",
+      "@media screen{a{b:c};}", "@media screen{a{b:c};d{e:f}}",
+      "@font-face{src:url(a.woff)}", "<!-- a{b:c} -->", "-->", "@a;@b{}",
+      // A stray ';' that the next block closes.
+      "a{b:c};d{e:f}", ";a{b:c}", "a{b:c}}d{e:f}",
+      // Characters that are not structure.
+      "a{b:\"}\"}", "a{b:'{'}", "a{b:\"\\\"{\"}", "a{b:/*{*/c}", "a\\{{b:c}",
+      "a{b:url(x{y)}", "a{b:url( x;'\"y )}", "a{b:url(x\\)y{)}",
+      "a{b:URL(x{)}", "a{b:\\75 rl(x{)}", "a{b:url('x)}{')}",
+      "a{b:c)}", "a{b:c]}",
+      // A newline ends a string.
+      "a{b:\"x\n}", "a{b:'x\\\ny}'}",
+      // An escaped CR LF is one newline and does not end it.
+      "a{b:'x\\\r\ny}'}",
+  };
+  for (const char* css : kEnds) {
+    EXPECT_TRUE(CssTagScanner::EndsBetweenRules(css)) << css;
+  }
+  const char* const kOpen[] = {
+      ";", "a{b:c};", "a{b:c} ; \n", "a{b:c};/* c */", "a{b:c}}", "a{b:c})",
+      "a{b:c} // note", "a{b:c} // note\n", "a{b:c}\n//# sourceMappingURL=x",
+      "a{b:c} d", "a{b:c} -", "a{b:c} \\", "a{b:c} <!-", "a{b:c} --",
+      "@import url(x)", "@layer a", "@media screen", "@foo }", "@", "@;",
+      "@1;", "@-1;", "a;", "a{b:c", "@media screen{a{b:c}", "a{b:c} /*",
+      "a{b:c} /* *", "a{b:c} /*/", "a{b:\"x}", "a{b:'x\\", "a{b:(c}",
+      "a{b:[c}", "a{b:(c}]}", "@a (;", "@a [;]",
+      "a{b:url(x}", "a{b:url(x\\)}", "a{b:url('x'}",
+      // Not a url( token, so the "{" opens a block.
+      "a{b:#url(x{)}", "a{b:1url(x{)}", "a{b:xurl(x{)}", "@url(x{);",
+      // The string goes on after the escaped CR LF, up to the second quote.
+      "a{b:'x\\\r\n}/*'*/",
+  };
+  for (const char* css : kOpen) {
+    EXPECT_FALSE(CssTagScanner::EndsBetweenRules(css)) << css;
+  }
+}
+
 TEST_F(CssTagScannerTest, TestHasParentScopedRule) {
   EXPECT_TRUE(CssTagScanner::HasParentScopedRule("@scope{p{color:red}}"));
   EXPECT_TRUE(CssTagScanner::HasParentScopedRule("@SCOPE /* */ {p{}}"));

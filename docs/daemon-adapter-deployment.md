@@ -35,7 +35,8 @@ serve" below.
 | `ModPagespeedDaemonSocketPath` | Path of the worker's notification socket | server / virtual host |
 | `ModPagespeedDaemonVolumePath` | Path of the worker's shared cache volume | server / virtual host |
 | `ModPagespeedDaemonServeStoredEncodings` | `on` or `off` (default `off`): serve the optimizer's stored gzip and brotli copies — see "Serving the stored compressed copies" | server / virtual host |
-| `ModPagespeedDaemonServeHonorRequestFreshness` | `on` or `off` (default `off`): let a client's reload headers (`Cache-Control: no-cache` or `max-age=0`, or `Pragma: no-cache` when there is no `Cache-Control`) bypass the optimizer's cached copy and send the origin's own bytes; off, a reload is served from the cache | server / virtual host (`DaemonServeHonorRequestFreshness` on IIS and nginx) |
+| `ModPagespeedIgnoreClientDirectives` | `none`, `all`, or a comma-separated list of `reload-html`, `reload-files` and `no-transform` (default `reload-files`): what a client asks for in `Cache-Control` or `Pragma` that has no effect. With `reload-files` a reload (`no-cache`, `max-age=0`, or `Pragma: no-cache` when there is no `Cache-Control`) of a stylesheet, script or image is served from the cache; without it, it gets the origin's own bytes. `reload-html` does the same for pages from the HTML cache, and with `no-transform` such a request gets the optimized response. A request's `no-store` is always respected: its response is not stored | server / virtual host / directory (`IgnoreClientDirectives` on IIS and nginx) |
+| `ModPagespeedDaemonServeHonorRequestFreshness` | The older name: `on` takes `reload-files` off the list, `off` puts it on | server / virtual host (`DaemonServeHonorRequestFreshness` on IIS and nginx) |
 
 The two path directives are unset in the module's own defaults, which is the
 classic configuration: in-place optimization behaves exactly as it always has
@@ -317,7 +318,7 @@ needs its own answer.
 **A request the cache does not answer is recorded again**, on Apache and
 nginx alike, because recording is what happens when there is nothing there to
 serve. That covers a URL with no entry, an entry that has aged out, a client
-that asked for a reload while `DaemonServeHonorRequestFreshness` is on (off by
+that asked for a reload while `IgnoreClientDirectives` leaves out `reload-files` (on the list by
 default, a reload is answered from the cache), and a URL whose entry is marked because its origin
 sent headers this module cannot put back (see "Which responses this substrate
 will serve" below): such a URL is served by the ordinary path and recorded
@@ -396,13 +397,19 @@ origin sends a CORS grant, a security policy, a `Set-Cookie`, a
 `Content-Encoding`, a `Vary` on any other axis, or any custom header is served
 by the ordinary path and is not optimized in place.
 
-**A coarse edge worth planning around.** The classification happens after the
-server has finished assembling the response, so a header your configuration
-adds to *every* response is indistinguishable there from one the origin sent
-for that URL alone. Such a header is in fact reproduced — your configuration
-adds it to these responses too — but the module marks the response anyway. A
-server that sets, say, a security header site-wide will therefore get little or
-no in-place optimization from this substrate.
+**Headers your configuration adds.** On nginx the module sees the origin's
+headers before nginx adds its own, so a header from `add_header` or another
+header filter does not mark the response; nginx adds it again to every answer
+from the cache. `Set-Cookie` and a `Vary` on another axis mark it whoever added
+them. See "Limits" in `install-nginx.md`.
+
+On Apache and IIS the classification happens after the server has finished
+assembling the response, so a header your configuration adds to *every*
+response is indistinguishable there from one the origin sent for that URL
+alone. Such a header is in fact reproduced — your configuration adds it to
+these responses too — but the module marks the response anyway. An Apache or
+IIS server that sets, say, a security header site-wide will therefore get
+little or no in-place optimization from this substrate.
 
 ## Serving the stored compressed copies
 

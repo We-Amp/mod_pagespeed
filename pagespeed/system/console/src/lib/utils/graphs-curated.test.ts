@@ -604,7 +604,7 @@ describe("each key graph's own samples, restarts and quiet intervals", () => {
       spanSec: ts[ts.length - 1] - ts[0],
       timeZone: "UTC",
     });
-    expect(text).toMatch(/, 1 web server restart at 00:10$/);
+    expect(text).toMatch(/, 1 web server restart or reload at 00:10$/);
   });
 
   it("finds the interval that holds a restart", () => {

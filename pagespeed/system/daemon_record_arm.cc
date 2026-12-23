@@ -240,10 +240,39 @@ bool OriginExpiresLifetime(const std::vector<DaemonOriginHeader>& headers,
   return true;
 }
 
+// Whether a header of the finished response is, or may be, the origin's own;
+// see the three-argument OriginHeadersAreReproducible.
+bool IsOfTheOrigin(StringPiece name, StringPiece value,
+                   const std::vector<DaemonOriginHeader>* origin) {
+  if (origin == nullptr || StringCaseEqual(name, "set-cookie") ||
+      StringCaseEqual(name, "set-cookie2")) {
+    return true;
+  }
+  TrimWhitespace(&value);
+  for (const DaemonOriginHeader& sent : *origin) {
+    StringPiece sent_name = sent.name;
+    TrimWhitespace(&sent_name);
+    StringPiece sent_value = sent.value;
+    TrimWhitespace(&sent_value);
+    if (StringCaseEqual(name, sent_name) ||
+        (!value.empty() && value == sent_value)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 }  // namespace
 
 bool OriginHeadersAreReproducible(
     const std::vector<DaemonOriginHeader>& headers) {
+  return OriginHeadersAreReproducible(headers, nullptr, nullptr);
+}
+
+bool OriginHeadersAreReproducible(
+    const std::vector<DaemonOriginHeader>& headers,
+    const std::vector<DaemonOriginHeader>* origin,
+    StringPiece* blocking_header) {
   // The `Vary` tokens are gathered across every `Vary` line and judged
   // together.  RFC 9110 s5.3: repeated fields are ONE list, so a per-line
   // check would pass `Vary: Accept-Encoding` and never look at the
@@ -259,11 +288,15 @@ bool OriginHeadersAreReproducible(
     }
     if (NameIsIn(name, kReproducibleHeaders) ||
         NameIsIn(name, kServeGeneratedHeaders) ||
-        NameIsIn(name, kPortCopiedHeaders)) {
+        NameIsIn(name, kPortCopiedHeaders) ||
+        !IsOfTheOrigin(name, header.value, origin)) {
       continue;
     }
     // Anything not positively recognised, including a near neighbour of a
     // member: fail closed.
+    if (blocking_header != nullptr) {
+      *blocking_header = name;
+    }
     return false;
   }
   for (StringPiece token : vary_tokens) {
@@ -271,6 +304,9 @@ bool OriginHeadersAreReproducible(
     // `*` is refused by the same branch as an unhandled axis, and does not
     // need its own: it is not in the handled list and never will be.
     if (!NameIsIn(token, kHandledVaryTokens)) {
+      if (blocking_header != nullptr) {
+        *blocking_header = HttpAttributes::kVary;
+      }
       return false;
     }
   }
@@ -494,8 +530,16 @@ DaemonRecordDecision EvaluateDaemonRecordGate(const DaemonAbi& abi,
   // own front stage keeps a header sidecar and can serve it perfectly.  What
   // changes is what THIS module does at serve time, and that is the serve
   // arm's read of this bit.
-  if (!OriginHeadersAreReproducible(input.response_headers)) {
+  if (!OriginHeadersAreReproducible(
+          input.response_headers,
+          input.has_origin_headers ? &input.origin_headers : nullptr,
+          &decision.blocking_header)) {
     decision.params.flags |= kPsFlagOriginHeadersNotReproducible;
+  }
+  // Left out of the entry, not only of the decision below: the optimizer and
+  // the serve arm both read it there.
+  if (input.ignore_origin_no_transform) {
+    cc.cc_flags &= static_cast<uint16_t>(~kPsCcOriginNoTransform);
   }
   decision.params.origin_max_age = cc.max_age;
   decision.params.origin_s_maxage = cc.s_maxage;

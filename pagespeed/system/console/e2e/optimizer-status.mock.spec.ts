@@ -28,6 +28,8 @@ test("health, load and cache on one page, every leaf read once per refresh", asy
   // A switch reads as a state: one row of the health grid; its details under their own heading.
   await expect(page.getByTestId("browser-analysis-state").locator("td")).toHaveText("on");
   await expect(page.getByRole("heading", { level: 3, name: "Browser analysis" })).toBeVisible();
+  // 27 h 23 min, rounded as every other age: Overview says the same.
+  await expect(page.getByRole("row", { name: /^Uptime/ }).locator("td")).toHaveText("about 1 d 3 h");
   // Connections are shown once, under Load.
   await expect(page.getByRole("row", { name: /Connections/ })).toHaveCount(1);
   await page.getByRole("tab", { name: "Optimizer's cache" }).click();

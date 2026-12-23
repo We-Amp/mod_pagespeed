@@ -321,6 +321,10 @@ Tail ReadDecisionLogTail(const std::string& path, size_t limit,
   std::error_code ec;
   const std::filesystem::path file = Utf8Path(path);
   const std::uintmax_t size = std::filesystem::file_size(file, ec);
+  // On Windows a directory has a size (0) and gives no error.
+  if (!ec && std::filesystem::is_directory(file, ec)) {
+    ec = std::make_error_code(std::errc::is_a_directory);
+  }
   if (ec) {
     if (ec == std::errc::no_such_file_or_directory ||
         ec == std::errc::not_a_directory) {
@@ -451,6 +455,7 @@ std::string RenderJson(const Page& page) {
   root["scope"] = page.scope;
   root["host"] = page.host;
   root["generated_at"] = FormatIso(page.now_ms);
+  if (page.query_values_hidden) root["query_values_hidden"] = true;
 
   Json::Value config(Json::objectValue);
   config["filter_enabled"] = page.filter_enabled;

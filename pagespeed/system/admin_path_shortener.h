@@ -95,6 +95,10 @@ GoogleString ShortenServerPathsInConfig(StringPiece config);
 // false, leaving `out` alone, when it cannot.
 bool ShortenServerPathsInJson(StringPiece body, GoogleString* out);
 
+// The same strict reading of one JSON object, with the query values of the
+// URLs in every string masked (query_mask.h).
+bool MaskQueryValuesInJson(StringPiece body, GoogleString* out);
+
 // `path` known to be one file system path (a path option's value, a cache
 // file, a rule pack file): keeps its last component, whatever spaces or
 // pattern characters the rest holds.  "C:\Program Files\PageSpeed\cache"

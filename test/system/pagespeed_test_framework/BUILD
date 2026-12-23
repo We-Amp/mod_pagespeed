@@ -25,6 +25,7 @@ py_library(
         "__init__.py",
         "assertions.py",
         "client.py",
+        "closing_origin.py",
         "conformance_shard_merge.py",
         "daemon_html_adversarial.py",
         "daemon_html_conformance.py",
@@ -35,6 +36,8 @@ py_library(
         "flush_origin.py",
         "pytest_main.py",
         "require.py",
+        "server_gone.py",
+        "skip_counts.py",
         "stats.py",
         "streaming.py",
     ],
@@ -102,6 +105,14 @@ py_test(
     python_version = "PY3",
 )
 
+# The wait for the end of a server, against small servers of its own.
+py_test(
+    name = "test_server_gone",
+    srcs = ["test_server_gone.py"],
+    deps = [":pagespeed_test_framework"],
+    python_version = "PY3",
+)
+
 # Unit tests for the framework itself
 # These tests don't require a running server
 py_test(
@@ -133,6 +144,14 @@ py_test(
         "test_pytest_exit_status.py",
     ],
     main = "test_pytest_exit_status.py",
+    deps = [":pagespeed_test_framework"],
+    python_version = "PY3",
+)
+
+py_test(
+    name = "test_skip_counts",
+    srcs = ["test_skip_counts.py"],
+    main = "test_skip_counts.py",
     deps = [":pagespeed_test_framework"],
     python_version = "PY3",
 )

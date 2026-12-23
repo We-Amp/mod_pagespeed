@@ -21,6 +21,9 @@ def _lines_containing(text: str, needle: str) -> int:
     return sum(1 for line in text.splitlines() if needle in line)
 
 
+@pytest.mark.not_envoy(
+    reason="Envoy has no handler for the reports browsers send back (beacons)"
+)
 class TestBeaconLoad:
     """add_instrumentation beacons load."""
 

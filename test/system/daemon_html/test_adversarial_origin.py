@@ -299,6 +299,12 @@ class AdversarialOriginTest(unittest.TestCase):
         self.assertIsNotNone(token)
         self.assertEqual(cred, ao.ANONYMOUS_CRED_HASH)
 
+    def test_gzip_unlabelled(self):
+        st, h, raw = self.o.get("/gzip-unlabelled")
+        self.assertEqual(st, 200)
+        self.assertIsNone(h.get("Content-Encoding"))
+        self.assertIsNotNone(ao.parse_markers(gzip.decompress(raw))[0])
+
     def test_csrf_late(self):
         _, body = self.assertPage("/csrf-late", cc="max-age=60")
         self.assertGreater(body.index(b'name="csrf_token"'), 64 * 1024)
@@ -578,7 +584,7 @@ class AdversarialOriginTest(unittest.TestCase):
                 continue
             st, h, body = self.o.get(path, hdrs)
             self.assertCommon(h)
-            if h.get("Content-Encoding") == "gzip":
+            if h.get("Content-Encoding") == "gzip" or path == "/gzip-unlabelled":
                 body = gzip.decompress(body)
             token, cred = ao.parse_markers(body)
             self.assertIsNotNone(token, path)

@@ -100,6 +100,7 @@
 #include "pagespeed/kernel/html/html_node.h"
 #include "pagespeed/kernel/html/html_parse.h"
 #include "pagespeed/kernel/html/html_writer_filter.h"
+#include "pagespeed/kernel/http/compressed_body.h"
 #include "pagespeed/kernel/http/content_type.h"
 #include "pagespeed/kernel/http/google_url.h"
 #include "pagespeed/kernel/http/http_names.h"
@@ -182,7 +183,10 @@ class ScopedStatsLoggerUpdate {
 }  // namespace
 
 const char RewriteDriver::kDomCohort[] = "dom";
-const char RewriteDriver::kBeaconCohort[] = "beacon_cohort";
+const char RewriteDriver::kBeaconAskedCssCohort[] = "beacon_asked_css";
+const char RewriteDriver::kBeaconCssCohort[] = "beacon_css";
+const char RewriteDriver::kBeaconAskedImagesCohort[] = "beacon_asked_images";
+const char RewriteDriver::kBeaconImagesCohort[] = "beacon_images";
 const char RewriteDriver::kDependenciesCohort[] = "dependencies_cohort";
 const char RewriteDriver::kSubresourcesPropertyName[] = "subresources";
 const char RewriteDriver::kStatusCodePropertyName[] = "status_code";
@@ -462,6 +466,7 @@ void RewriteDriver::Clear() NO_THREAD_SAFETY_ANALYSIS {
   num_inline_preview_images_ = 0;
   inlined_image_bytes_ = 0;
   page_work_budget_.Reset();
+  images_opted_out_.clear();
   debug_output_bytes_ = 0;
   debug_output_truncated_ = false;
   debug_truncation_noted_ = false;
@@ -470,6 +475,7 @@ void RewriteDriver::Clear() NO_THREAD_SAFETY_ANALYSIS {
   can_rewrite_resources_ = true;
   is_nested_ = false;
   nested_fetch_may_fall_back_ = false;
+  nested_for_requested_url_ = false;
   num_initiated_rewrites_ = 0;
   num_detached_rewrites_ = 0;
   if (request_context_.get() != nullptr) {
@@ -499,6 +505,7 @@ void RewriteDriver::Clear() NO_THREAD_SAFETY_ANALYSIS {
   user_agent_.clear();
 
   ClearCspPolicies();
+  server_csp_headers_.clear();
 }
 
 // Must be called with rewrite_mutex() held.
@@ -842,6 +849,7 @@ void RewriteDriver::FlushAsyncDone(int num_rewrites, Function* callback) {
       c->Detach();
     }
     srcset_collections_.clear();
+    images_opted_out_.clear();
   }
 
   // Notify all enabled pre-render filters that rendering is done.
@@ -896,12 +904,21 @@ void RewriteDriver::SetServerContext(ServerContext* server_context)
 PropertyCache::CohortVector RewriteDriver::GetCohortList(
     const PropertyCache* pcache, const RewriteOptions* options,
     const ServerContext* server_context) {
-  bool need_deps = options->NeedsDependenciesCohort();
+  const bool need_deps = options->NeedsDependenciesCohort();
+  const RewriteDriverFactory* factory = server_context->factory();
+  const bool need_css = UsesCssReports(*options, *factory);
+  const bool need_images = UsesImageReports(*options, *factory);
+  const BeaconCohorts& css = server_context->css_beacon_cohorts();
+  const BeaconCohorts& images = server_context->image_beacon_cohorts();
   PropertyCache::CohortVector filtered_cohorts;
   for (const PropertyCache::Cohort* cohort : pcache->GetAllCohorts()) {
-    if (need_deps || cohort != server_context->dependencies_cohort()) {
-      filtered_cohorts.push_back(cohort);
+    if ((!need_deps && cohort == server_context->dependencies_cohort()) ||
+        (!need_css && (cohort == css.requests || cohort == css.reports)) ||
+        (!need_images &&
+         (cohort == images.requests || cohort == images.reports))) {
+      continue;
     }
+    filtered_cohorts.push_back(cohort);
   }
   return filtered_cohorts;
 }
@@ -1676,6 +1693,34 @@ bool RewriteDriver::FetchResource(const StringPiece& url,
   return handled;
 }
 
+namespace {
+
+// Says on a file that is sent that its bytes depend on the Origin header.
+class VaryOnOriginFetch : public SharedAsyncFetch {
+ public:
+  explicit VaryOnOriginFetch(AsyncFetch* base_fetch)
+      : SharedAsyncFetch(base_fetch) {}
+
+ protected:
+  void HandleHeadersComplete() override {
+    ResponseHeaders* headers = response_headers();
+    if ((headers->status_code() == HttpStatus::kOK ||
+         headers->status_code() == HttpStatus::kNotModified) &&
+        !headers->HasValueCaseInsensitive(HttpAttributes::kVary, "*") &&
+        !headers->HasValueCaseInsensitive(HttpAttributes::kVary,
+                                          HttpAttributes::kOrigin)) {
+      headers->Add(HttpAttributes::kVary, HttpAttributes::kOrigin);
+    }
+    SharedAsyncFetch::HandleHeadersComplete();
+  }
+  void HandleDone(bool success) override {
+    SharedAsyncFetch::HandleDone(success);
+    delete this;
+  }
+};
+
+}  // namespace
+
 void RewriteDriver::FetchInPlaceResource(const GoogleUrl& gurl, bool proxy_mode,
                                          AsyncFetch* async_fetch) {
   CHECK(gurl.IsWebValid()) << "Invalid URL " << gurl.spec_c_str();
@@ -1693,8 +1738,25 @@ void RewriteDriver::FetchInPlaceResource(const GoogleUrl& gurl, bool proxy_mode,
   }
 
   ref_counts_.AddRef(kRefFetchUserFacing);
+  if (!proxy_mode && UrlNamesCompressedFile(gurl.PathAndLeaf())) {
+    // The server states the coding of such a file by its name, whoever sends
+    // the body, so what the cache holds must not take the file's place.
+    async_fetch->response_headers()->set_status_code(
+        CacheUrlAsyncFetcher::kNotInCacheStatus);
+    async_fetch->Done(false);
+    FetchComplete();
+    return;
+  }
   InPlaceRewriteContext* context = new InPlaceRewriteContext(this, gurl.Spec());
   context->set_proxy_mode(proxy_mode);
+  bool vary_on_origin;
+  context->set_original_only(server_context_->MustServeOriginal(
+      gurl, request_headers_->LookupJoined(HttpAttributes::kOrigin),
+      request_headers_->LookupJoined(HttpAttributes::kSecFetchSite),
+      &vary_on_origin));
+  if (vary_on_origin) {
+    async_fetch = new VaryOnOriginFetch(async_fetch);
+  }
 
   ScopedStatsLoggerUpdate stats_update(server_context_->statistics());
 
@@ -2674,6 +2736,30 @@ SrcSetSlotCollectionPtr RewriteDriver::GetSrcSetSlotCollection(
   return collection;
 }
 
+SrcSetSlotCollectionPtr RewriteDriver::GetCheckedSrcSetSlotCollection(
+    CommonFilter* filter, HtmlElement* element, HtmlElement::Attribute* attr) {
+  if (images_opted_out_.count(element) > 0 ||
+      element->HasAttribute(HtmlName::kDataPagespeedNoTransform) ||
+      element->HasAttribute(HtmlName::kPagespeedNoTransform) ||
+      attr->DecodedValueOrNull() == nullptr) {
+    return SrcSetSlotCollectionPtr();
+  }
+  std::vector<SrcSetSlotCollection::ImageCandidate> candidates;
+  SrcSetSlotCollection::ParseSrcSet(attr->DecodedValueOrNull(), &candidates);
+  if (!SrcSetSlotCollection::IsValidSrcSet(candidates)) {
+    return SrcSetSlotCollectionPtr();
+  }
+  SrcSetSlotCollectionPtr key(new SrcSetSlotCollection(this, element, attr));
+  // An attribute that already has slots was counted, or did not have to be.
+  // One that was refused is refused again: what is left only shrinks.
+  if (srcset_collections_.find(key) == srcset_collections_.end() &&
+      !page_work_budget()->TakeSrcsetCandidates(std::min<int64>(
+          candidates.size(), SrcSetSlotCollection::kMaxSlots))) {
+    return SrcSetSlotCollectionPtr();
+  }
+  return GetSrcSetSlotCollection(filter, element, attr);
+}
+
 bool RewriteDriver::InitiateRewrite(RewriteContext* rewrite_context) {
 #ifndef NDEBUG
   {
@@ -3280,15 +3366,26 @@ GoogleString RewriteDriver::GenerateUnauthorizedDomainDebugComment(
   return escaped;
 }
 
+bool RewriteDriver::UsesCssReports(const RewriteOptions& options,
+                                   const RewriteDriverFactory& factory) {
+  return (options.Enabled(RewriteOptions::kPrioritizeCriticalCss) &&
+          factory.UseBeaconResultsInFilters()) ||
+         options.Enabled(RewriteOptions::kComputeCriticalCss);
+}
+
+bool RewriteDriver::UsesImageReports(const RewriteOptions& options,
+                                     const RewriteDriverFactory& factory) {
+  return (options.Enabled(RewriteOptions::kLazyloadImages) ||
+          options.Enabled(RewriteOptions::kInlineImages) ||
+          options.Enabled(RewriteOptions::kDelayImages) ||
+          options.Enabled(RewriteOptions::kPrioritizeCriticalImages) ||
+          options.Enabled(RewriteOptions::kResizeToRenderedImageDimensions)) &&
+         options.critical_images_beacon_enabled() &&
+         factory.UseBeaconResultsInFilters();
+}
+
 bool RewriteDriver::is_critical_images_beacon_enabled() {
-  return (options()->Enabled(RewriteOptions::kLazyloadImages) ||
-          options()->Enabled(RewriteOptions::kInlineImages) ||
-          options()->Enabled(RewriteOptions::kDelayImages) ||
-          options()->Enabled(RewriteOptions::kPrioritizeCriticalImages) ||
-          options()->Enabled(
-              RewriteOptions::kResizeToRenderedImageDimensions)) &&
-         options()->critical_images_beacon_enabled() &&
-         server_context_->factory()->UseBeaconResultsInFilters() &&
+  return UsesImageReports(*options(), *server_context_->factory()) &&
          server_context_->page_property_cache()->enabled();
 }
 

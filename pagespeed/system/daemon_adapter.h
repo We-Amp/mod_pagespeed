@@ -283,6 +283,12 @@ class DaemonAdapter {
   // failure.
   static DirAccess VolumeDirAccess(StringPiece volume_path);
 
+  // Empty, unless the worker's pagespeed-shared.conf beside `volume_path` is
+  // there and this process may not read it: then what is wrong and what to
+  // do, for a log line (no full stop at the end).  The library reads such a
+  // file as a missing one, so without this the log names another cause.
+  static GoogleString SharedConfigDenied(StringPiece volume_path);
+
   // `socket_path` and `volume_path` come straight from configuration; either
   // or both may be empty, which is the unconfigured state.  Does not take
   // ownership of `handler`.
@@ -477,10 +483,11 @@ class DaemonAdapter {
   // CloseRecordCache() it returns nullptr, and so it does from the moment a
   // replaced volume is noticed until RecordCache() has opened the new one.
   // To notice, it reads the daemon's generation file -- one small file beside
-  // the volume -- at most once per kVolumeGenerationCheckIntervalMs across
-  // all callers; on a port whose caller is an event loop that read runs on
-  // the loop, so a cache directory on a file system that hangs would stall
-  // it for that read.  Callers that need the open to
+  // the volume -- once per kVolumeGenerationCheckIntervalMs, and once more
+  // for each caller that arrives while that read is in flight; on a port
+  // whose caller is an event loop that read runs on the loop, so a cache
+  // directory on a file system that hangs would stall it for that read.
+  // Callers that need the open to
   // happen call RecordCache() instead; this accessor only reports what
   // already is.
   //
@@ -610,6 +617,22 @@ class DaemonAdapter {
   static bool ReadVolumeGeneration(StringPiece volume_path,
                                    uint64_t* generation);
 
+  // When the daemon last replaced its volume (a purge of the whole cache),
+  // as the handle this process holds knows it: the time "<volume_path>.gen"
+  // was last written, in milliseconds since the epoch, read when the handle
+  // was opened.  0 while no handle was opened or the daemon has never
+  // replaced its volume.  A time that could not be read counts as the
+  // moment of the open, so nothing older than the open passes for newer
+  // than the replacement.  Never decreases.  One atomic load: no lock, no
+  // file.
+  //
+  // For the purge fences: a response that was on its way while the cache
+  // was emptied started before this time, and is not stored into the new
+  // volume.
+  int64_t VolumeReplacedAtMs() const {
+    return volume_replaced_at_ms_.load(std::memory_order_acquire);
+  }
+
   bool configured() const {
     return !socket_path_.empty() && !volume_path_.empty();
   }
@@ -691,14 +714,19 @@ class DaemonAdapter {
   static int64_t BackoffMsAfter(int attempts);
 
   // Whether the daemon has replaced its volume since this process opened
-  // the handle it holds.  Reads the generation file at most once per
-  // kVolumeGenerationCheckIntervalMs across all threads; in between it
-  // answers from the last read.  Takes no lock and never opens the VOLUME,
-  // so the accessor that must not wait can call it -- but the read itself
-  // is one open, one small read and one close of a file beside the volume,
-  // on the calling thread.  Once it has answered yes it keeps answering
-  // yes until RecordCache() has decided under its lock.
+  // the handle it holds.  Reads the generation file once per
+  // kVolumeGenerationCheckIntervalMs; in between it answers from the last
+  // read that FINISHED.  A caller that arrives while another thread's read
+  // is in flight reads the file itself, so nobody is told "not replaced" by
+  // a read whose answer is not in yet.  Takes no lock and never opens the
+  // VOLUME, so the accessor that must not wait can call it -- but the read
+  // itself is one open, one small read and one close of a file beside the
+  // volume, on the calling thread.  Once it has answered yes it keeps
+  // answering yes until RecordCache() has decided under its lock.
   bool VolumeWasReplaced() const;
+  // One read of the generation file, compared with the number the handle is
+  // held against.  Sets the replaced flag when they differ.
+  bool LookAtVolumeGeneration(int64_t now_ms) const;
 
   GoogleString socket_path_;
   GoogleString volume_path_;
@@ -769,9 +797,14 @@ class DaemonAdapter {
   // read just before the open that produced it and read again, unchanged,
   // just after.  A handle is never published without one.
   mutable std::atomic<uint64_t> record_cache_generation_{0};
-  // The next moment a read of the generation file is due.  Claimed by
-  // compare-and-swap, so one thread reads per interval.
+  // See VolumeReplacedAtMs().  Stored before the handle is published.
+  std::atomic<int64_t> volume_replaced_at_ms_{0};
+  // The next moment a read of the generation file is due.  Moved by
+  // compare-and-swap, so one thread per interval starts the look.
   mutable std::atomic<int64_t> generation_next_check_ms_{0};
+  // The reads of the generation file that are due-time looks and have not
+  // finished.  While it is above zero the due time says nothing yet.
+  mutable std::atomic<int> generation_looks_in_flight_{0};
   // Set by a read that found another generation.  While set,
   // RecordCacheIfOpen() hands out nothing.  Cleared only by RecordCache(),
   // under its lock, and only on a KNOWN answer: the handle was set aside,

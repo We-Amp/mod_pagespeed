@@ -300,7 +300,7 @@ std::vector<Directive> ReadCorpus(const GoogleString& file, bool nginx) {
       const GoogleString block = w.empty() ? "" : Lower(w[0]);
       scopes.push_back(block == "http"     ? RewriteOptions::kProcessScopeStrict
                        : block == "server" ? RewriteOptions::kServerScope
-                                           : RewriteOptions::kDirectoryScope);
+                                           : RewriteOptions::kConfigFileScope);
       continue;
     }
     if (nginx && line == "}") {
@@ -444,6 +444,7 @@ struct NgxTables {
 RewriteOptions::OptionScope ScopeFromToken(StringPiece token) {
   if (token == "kQueryScope") return RewriteOptions::kQueryScope;
   if (token == "kDirectoryScope") return RewriteOptions::kDirectoryScope;
+  if (token == "kConfigFileScope") return RewriteOptions::kConfigFileScope;
   if (token == "kServerScope") return RewriteOptions::kServerScope;
   if (token == "kLegacyProcessScope") {
     return RewriteOptions::kLegacyProcessScope;
@@ -728,6 +729,8 @@ const char* ScopeLabel(RewriteOptions::OptionScope scope) {
       return "kDirectoryScope";
     case RewriteOptions::kQueryScope:
       return "kQueryScope";
+    case RewriteOptions::kConfigFileScope:
+      return "kConfigFileScope";
     case RewriteOptions::kServerScope:
       return "kServerScope";
     case RewriteOptions::kProcessScopeStrict:
