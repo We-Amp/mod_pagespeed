@@ -85,6 +85,28 @@ TEST(SrcSetSlotParseTest, ParseAndSerialize) {
             SrcSetSlotCollection::Serialize(out2));
 }
 
+TEST(SrcSetSlotParseTest, IsValidSrcSet) {
+  const auto valid = [](StringPiece input) {
+    std::vector<SrcSetSlotCollection::ImageCandidate> candidates;
+    SrcSetSlotCollection::ParseSrcSet(input, &candidates);
+    return SrcSetSlotCollection::IsValidSrcSet(candidates);
+  };
+  for (const char* input :
+       {"a.jpg", "a.jpg 1x, b.jpg 2x", "a.jpg 1.5x", "a.jpg .5x",
+        "a.jpg 100w, b.jpg 200w,", "a.jpg 100w 50h", "a,b.jpg 1x",
+        "data:image/png;base64,AA== 1x, b.jpg 2x", " a.jpg\n 1x "}) {
+    EXPECT_TRUE(valid(input)) << input;
+  }
+  for (const char* input :
+       {"", " , ", "a.jpg 1x 2x", "a.jpg foo", "a.jpg 0w", "a.jpg -1x",
+        "a.jpg 1.x", "a.jpg w", "a.jpg 1.5w", "a.jpg 50h", "a.jpg 100w 2x",
+        "a.jpg 1X", "a.jpg 1x (b, c.jpg 2x", "img-{width}.jpg",
+        "a.jpg 1x, img-{width}.jpg 2x", "{\"640\":\"a.jpg\"}",
+        "[\"a.jpg\"]"}) {
+    EXPECT_FALSE(valid(input)) << input;
+  }
+}
+
 class SrcSetSlotTest : public RewriteTestBase {
  protected:
   bool AddBody() const override { return false; }

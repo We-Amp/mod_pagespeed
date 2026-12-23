@@ -33,6 +33,7 @@
 #include "net/instaweb/rewriter/public/rewrite_options.h"
 #include "net/instaweb/rewriter/public/rewrite_result.h"
 #include "net/instaweb/rewriter/public/server_context.h"
+#include "net/instaweb/rewriter/public/srcset_slot.h"
 #include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/printf_format.h"
 #include "pagespeed/kernel/base/statistics.h"
@@ -83,6 +84,7 @@ class ImageRewriteFilter : public RewriteFilter {
   static const char kImageRewritesDroppedDecodeFailure[];
   static const char kImageRewritesDroppedDueToLoad[];
   static const char kImageRewritesDroppedMIMETypeUnknown[];
+  static const char kImageRewritesDroppedUnsupportedFormat[];
   static const char kImageRewritesDroppedNoSavingNoResize[];
   static const char kImageRewritesDroppedNoSavingResize[];
   static const char kImageRewritesDroppedServerWriteFail[];
@@ -273,7 +275,16 @@ class ImageRewriteFilter : public RewriteFilter {
   const ContentType* ImageToContentType(const GoogleString& origin_url,
                                         Image* image);
   void BeginRewriteImageUrl(HtmlElement* element, HtmlElement::Attribute* src);
-  void BeginRewriteSrcSet(HtmlElement* element, HtmlElement::Attribute* srcset);
+  // Does nothing for a null collection.
+  void BeginRewriteSrcSet(const SrcSetSlotCollectionPtr& slot_collection);
+
+  // Starts the rewrites of a <source> in a <picture>. A browser picks a source
+  // by its type attribute before it downloads anything, so the images in it
+  // keep the type that it declares.
+  void BeginRewritePictureSource(HtmlElement* source);
+  void BeginRewriteSrcSet(const SrcSetSlotCollectionPtr& slot_collection,
+                          bool in_picture_source,
+                          const ContentType* declared_type);
 
   void ComputePreserveUrls(const RewriteOptions* options, ResourceSlot* slot);
 
@@ -363,6 +374,9 @@ class ImageRewriteFilter : public RewriteFilter {
   Variable* image_rewrites_dropped_decode_failure_;
   // # of images not rewritten because the image MIME type is unknown.
   Variable* image_rewrites_dropped_mime_type_unknown_;
+  // # of images not rewritten because they are SVG or ICO, which are never
+  // optimized.
+  Variable* image_rewrites_dropped_unsupported_format_;
   // # of images not rewritten because the server fails to write the merged
   // html files.
   Variable* image_rewrites_dropped_server_write_fail_;

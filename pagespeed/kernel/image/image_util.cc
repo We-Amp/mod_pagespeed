@@ -27,6 +27,8 @@
 #include "external/libwebp/src/webp/decode.h"
 #include "pagespeed/kernel/base/countdown_timer.h"
 #include "pagespeed/kernel/base/message_handler.h"
+#include "pagespeed/kernel/base/string.h"
+#include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/http/image_types.pb.h"
 
 namespace pagespeed {
@@ -118,6 +120,96 @@ size_t GetBytesPerPixel(PixelFormat pixel_format) {
       // No default so compiler will complain if any enum is not processed.
   }
   return 0;
+}
+
+namespace {
+
+// An icon or cursor file starts with a reserved zero, the type (1 for an
+// icon, 2 for a cursor) and the number of images, 16 bits each in
+// little-endian order, followed by a 16-byte directory entry per image. The
+// entry ends with the image's size and offset.
+bool IsIcoOrCur(StringPiece buf) {
+  const size_t kHeaderSize = 6;
+  const size_t kEntrySize = 16;
+  if (buf.size() < kHeaderSize + kEntrySize || CharToInt(buf[0]) != 0 ||
+      CharToInt(buf[1]) != 0 ||
+      (CharToInt(buf[2]) != 1 && CharToInt(buf[2]) != 2) ||
+      CharToInt(buf[3]) != 0) {
+    return false;
+  }
+  const size_t count = static_cast<size_t>(CharToInt(buf[4])) |
+                       (static_cast<size_t>(CharToInt(buf[5])) << 8);
+  const size_t directory_end = kHeaderSize + count * kEntrySize;
+  if (count == 0 || buf.size() <= directory_end) {
+    return false;
+  }
+  size_t offset = 0;
+  for (int i = 3; i >= 0; --i) {
+    offset = (offset << 8) |
+             static_cast<size_t>(CharToInt(buf[kHeaderSize + 12 + i]));
+  }
+  return offset >= directory_end && offset < buf.size();
+}
+
+// Removes everything through the first 'end' from 'buf'; false without one.
+bool SkipPast(StringPiece end, StringPiece* buf) {
+  const size_t pos = buf->find(end);
+  if (pos == StringPiece::npos) {
+    return false;
+  }
+  buf->remove_prefix(pos + end.size());
+  return true;
+}
+
+// Whether the root element of the XML document in 'buf' is svg: only a byte
+// order mark, white space, processing instructions, comments and a document
+// type may come before it.
+bool IsSvg(StringPiece buf) {
+  if (buf.starts_with("\xEF\xBB\xBF")) {
+    buf.remove_prefix(3);
+  }
+  while (true) {
+    net_instaweb::TrimLeadingWhitespace(&buf);
+    if (buf.starts_with("<?")) {
+      if (!SkipPast("?>", &buf)) {
+        return false;
+      }
+    } else if (buf.starts_with("<!--")) {
+      buf.remove_prefix(4);
+      if (!SkipPast("-->", &buf)) {
+        return false;
+      }
+    } else if (buf.starts_with("<!DOCTYPE")) {
+      // Drawing programs put entity declarations in an internal subset,
+      // which ends with "]>" and has a '>' of its own in each declaration.
+      const size_t pos = buf.find_first_of("[>");
+      if (pos == StringPiece::npos) {
+        return false;
+      }
+      const bool has_subset = buf[pos] == '[';
+      buf.remove_prefix(pos + 1);
+      if (has_subset && (!SkipPast("]", &buf) || !SkipPast(">", &buf))) {
+        return false;
+      }
+    } else {
+      break;
+    }
+  }
+  for (StringPiece root : {"<svg", "<svg:svg"}) {
+    if (buf.size() > root.size() && buf.starts_with(root)) {
+      const char next = buf[root.size()];
+      if (next == '>' || next == '/' || net_instaweb::IsHtmlSpace(next)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+bool IsUnsupportedImageFormat(StringPiece buf) {
+  return IsIcoOrCur(buf) || IsSvg(buf);
 }
 
 net_instaweb::ImageType ComputeImageType(const StringPiece& buf) {

@@ -77,11 +77,6 @@ void InsertSpeculationRulesFilter::EndDocument() {
   if (found_speculation_rules_) {
     return;
   }
-  // The ruleset is an inline script; if the page's CSP forbids inline
-  // scripts the browser would just block it.
-  if (!CspPermitsInlineScript()) {
-    return;
-  }
   // Every production port attaches response headers to the driver before HTML
   // rewriting, so a null pointer here only occurs in HTML-only test and
   // embedding contexts; deliberately fail open there rather than making every
@@ -116,7 +111,15 @@ void InsertSpeculationRulesFilter::EndDocument() {
           driver()->request_headers())) {
     return;
   }
+  // The ruleset is an inline script; if the page's CSP blocks it there is no
+  // point in adding it.
+  const OwnInlineScript csp = CspPermitsOwnInlineScript();
+  if (!csp.permitted) {
+    InsertCspDebugComment(csp.reason);
+    return;
+  }
   HtmlElement* script = driver()->NewElement(nullptr, HtmlName::kScript);
+  AddCspNonce(csp.csp_nonce, script);
   driver()->AddAttribute(script, HtmlName::kType, "speculationrules");
   InsertNodeAtBodyEnd(script);
   HtmlNode* json = driver()->NewCharactersNode(script, kSpeculationRulesJson);
