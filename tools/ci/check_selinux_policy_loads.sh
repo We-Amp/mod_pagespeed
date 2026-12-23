@@ -92,7 +92,6 @@ check_pair() {
   # The builder is usually the locally built dev image, which the helper
   # finds in the local store without contacting a registry.
   docker_pull_retry "${builder}" || { sleep 60; docker_pull_retry "${builder}"; } || return 1
-  docker_pull_retry "${target}" || { sleep 60; docker_pull_retry "${target}"; } || return 1
 
   echo "== Compile the module in ${builder}"
   # As root, like the package build in a container, so the on-demand install
@@ -111,6 +110,7 @@ check_pair() {
     return 1
   fi
 
+  docker_pull_retry "${target}" || { sleep 60; docker_pull_retry "${target}"; } || return 1
   echo "== Load it into the targeted policy store of ${target}"
   docker run --rm --user 0 -v "${dir}:/w:ro" "${target}" bash -c '
     set -uo pipefail
