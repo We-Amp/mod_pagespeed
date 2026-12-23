@@ -325,8 +325,10 @@ function Initialize-TestEnvironment {
     # See Reset-PageSpeedTestCache for the full rationale.
     Reset-PageSpeedTestCache
 
-    # Start every run without the statistics logs of an earlier one.
+    # Start every run without the statistics logs and the rule pack decision
+    # logs of an earlier one.
     Remove-Item "$LogDir\stats_log_*" -Force -ErrorAction SilentlyContinue
+    Remove-Item "$LogDir\packs" -Recurse -Force -ErrorAction SilentlyContinue
 
     # Create directories
     # Include C:\PageSpeed\cache as a safety net -- the legacy IISpeed XML

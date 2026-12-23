@@ -281,6 +281,10 @@ function Run-Tests {
             $env:PAGESPEED_LANE_FIXTURES = "rule_packs"
         }
         $env:PAGESPEED_RULE_PACKS_PORT = $env:PAGESPEED_PORT
+        # Lane fixture rule_pack_log: the decision log is under the LogDir
+        # that setup_iis_full.ps1 sets.
+        $env:PAGESPEED_LANE_FIXTURES = "$($env:PAGESPEED_LANE_FIXTURES),rule_pack_log"
+        $env:PAGESPEED_RULE_PACK_LOG_DIR = "C:\pagespeed_logs"
         # Lane fixture aspnet_stream: setup_iis_full.ps1 creates the /aspnet
         # application serving stream.aspx.
         $env:PAGESPEED_LANE_FIXTURES = "$($env:PAGESPEED_LANE_FIXTURES),aspnet_stream"
