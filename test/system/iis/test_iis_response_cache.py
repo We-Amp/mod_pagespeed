@@ -12,18 +12,22 @@ The tests run on the server itself: they read `netsh http show cachestate`
 and, for the sites the module leaves alone, add a site with appcmd.
 """
 
+import ctypes
+import html
 import os
+import re
 import shutil
 import socket
 import subprocess
 import threading
 import time
 import uuid
+import warnings
 from pathlib import Path
 
 import pytest
 
-from pagespeed_test_framework import PageSpeedClient, assert_http_status
+from pagespeed_test_framework import PageSpeedClient, Response, assert_http_status
 
 EXAMPLE = "/mod_pagespeed_example"
 APPCMD = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/inetsrv/appcmd.exe"
@@ -32,6 +36,7 @@ APPCMD = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/inetsrv/a
 BUSY_SECONDS = 3
 BUSY_THREADS = 16
 QUEUE_SECONDS = 60
+SITE_SECONDS = 60
 
 pytestmark = pytest.mark.skipif(
     os.name != "nt" or not os.environ.get("PAGESPEED_HTTPS_HOST"),
@@ -97,9 +102,53 @@ def _kept(path: str) -> bool:
     return any(line.strip().lower().endswith(path.lower()) for line in state.splitlines())
 
 
+def _free_commit_mb() -> int:
+    class Status(ctypes.Structure):
+        _fields_ = [("length", ctypes.c_uint32), ("load", ctypes.c_uint32)] + [
+            (name, ctypes.c_uint64)
+            for name in ("phys", "free_phys", "commit", "free_commit", "virt", "free_virt", "ext")
+        ]
+
+    status = Status(length=ctypes.sizeof(Status))
+    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
+    return status.free_commit // 2**20
+
+
+def _iis_log(port: int, path: str) -> list[str]:
+    """The last lines IIS logged for the path on the port, with the field names."""
+    subprocess.run(["netsh", "http", "flush", "logbuffer"], capture_output=True, timeout=60)
+    found = []
+    logs = Path(os.environ.get("SystemDrive", "C:") + "/inetpub/logs/LogFiles")
+    for log in logs.glob("W3SVC*/u_ex*.log"):
+        lines = log.read_text("utf-8", "replace").splitlines()
+        hits = [x for x in lines if f" {path} " in x and f" {port} " in x]
+        if hits:
+            found += [x for x in lines if x.startswith("#Fields")][-1:] + hits[-5:]
+    return found
+
+
+def _page(response: Response) -> str:
+    """The text of an error page. IIS's own page for a request from the same
+    machine names the module and the error code."""
+    text = re.sub(r"<style.*?</style>|<[^>]+>", " ", response.text, flags=re.S)
+    return " ".join(html.unescape(text).split())
+
+
+def _assert_ok(url_client: PageSpeedClient, path: str, response: Response) -> None:
+    """Fails with what IIS says about the answer; its log has the substatus."""
+    if response.status == 200:
+        return
+    raise AssertionError(
+        f"Expected HTTP 200, got {response.status} for {path}; "
+        f"{_free_commit_mb()} MB can still be committed\n"
+        f"Page: {_page(response)[:4000]}\n"
+        "Log:\n" + "\n".join(_iis_log(url_client.port, path))
+    )
+
+
 def _wait_kept(url_client: PageSpeedClient, path: str) -> bool:
     for _ in range(20):
-        assert_http_status(url_client.get(path), 200)
+        _assert_ok(url_client, path, url_client.get(path))
         if _kept(path):
             return True
         time.sleep(0.2)
@@ -173,7 +222,7 @@ def _add_site(configuration: str | None, port: int) -> Path:
     subprocess.run(
         [
             APPCMD, "add", "site", f"/name:{root.name}", f"/physicalPath:{root}",
-            f"/bindings:http/*:{port}:",
+            f"/bindings:http/*:{port}:", "/serverAutoStart:false",
         ],
         check=True,
         capture_output=True,
@@ -186,8 +235,52 @@ def _add_site(configuration: str | None, port: int) -> Path:
         check=True,
         capture_output=True,
     )  # fmt: skip
-    subprocess.run([APPCMD, "start", "site", root.name], capture_output=True)
-    return root
+    # As in setup_iis_full.ps1: the start fails now and then on a busy machine.
+    for _ in range(5):
+        done = subprocess.run(
+            [APPCMD, "start", "site", root.name], capture_output=True, text=True, errors="replace"
+        )
+        if done.returncode == 0:
+            return root
+        time.sleep(1)
+    raise AssertionError(f"the site does not start: {done.stdout} {done.stderr}")
+
+
+def _iis_not_ready(response: Response) -> bool:
+    """Whether this is IIS's own error page, for an error outside the module."""
+    page = _page(response)
+    return (
+        response.status == 500
+        and "Detailed Error Information" in page
+        and not any(module in page for module in ("PageSpeedModule", "PageSpeedFinalView"))
+    )
+
+
+def _wait_until_iis_serves(url_client: PageSpeedClient, path: str) -> None:
+    """IIS can answer 500 until its worker process knows the new site, also
+    without the module. Only for the start of a site, and only for IIS's own
+    errors: any other answer, and a 500 after this, is a failure."""
+    begin = time.monotonic()
+    in_a_row = 0
+    skipped = []
+    while in_a_row < 3:
+        response = url_client.get(path)
+        if response.status == 200:
+            in_a_row += 1
+        else:
+            in_a_row = 0
+            if not _iis_not_ready(response) or time.monotonic() - begin > SITE_SECONDS:
+                _assert_ok(url_client, path, response)
+            skipped.append((time.monotonic() - begin, _page(response)))
+        time.sleep(0.2)
+    if skipped:
+        seconds, page = skipped[-1]
+        # A warning, because pytest shows it for a test that passes as well.
+        warnings.warn(
+            f"IIS answered 500 to {len(skipped)} requests, the last after {seconds:.1f} s: "
+            + page[page.index("Detailed Error Information") :][:400],
+            stacklevel=2,
+        )
 
 
 @pytest.mark.parametrize(
@@ -202,10 +295,7 @@ def _add_site(configuration: str | None, port: int) -> Path:
 )
 def test_sites_the_module_leaves_alone_keep_the_cache(make_site, configuration, paths):
     site = make_site(configuration)
-    for _ in range(20):
-        if site.get(paths[0]).status == 200:
-            break
-        time.sleep(0.5)
+    _wait_until_iis_serves(site, paths[0])
     _keep_busy(site.host, site.port, paths)
     for path in paths:
         assert _wait_kept(site, path), path
