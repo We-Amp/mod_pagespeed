@@ -32,6 +32,7 @@
 #include "net/instaweb/http/public/http_cache.h"
 #include "net/instaweb/http/public/request_context.h"
 #include "net/instaweb/http/public/url_async_fetcher.h"
+#include "net/instaweb/rewriter/public/beacon_cohorts.h"
 #include "net/instaweb/rewriter/public/named_lock_schedule_rewrite_controller.h"
 #include "net/instaweb/rewriter/public/output_resource.h"
 #include "net/instaweb/rewriter/public/resource.h"
@@ -71,6 +72,7 @@ class RequestProperties;
 class ExperimentMatcher;
 class FileSystem;
 class GoogleUrl;
+class IntegrityPins;
 class MessageHandler;
 class NamedLock;
 class NamedLockManager;
@@ -204,6 +206,14 @@ class ServerContext {
   void set_file_system(FileSystem* fs) { file_system_ = fs; }
   UrlNamer* url_namer() const { return url_namer_; }
   void set_url_namer(UrlNamer* n) { url_namer_ = n; }
+
+  // The files that pages name with an integrity hash, which are served as the
+  // origin sent them. Null when the server does not keep them.
+  IntegrityPins* integrity_pins() const { return integrity_pins_.get(); }
+  void set_integrity_pins(std::unique_ptr<IntegrityPins> pins);
+  // Whether the request for `url`, as the client sent it, must be answered
+  // with the origin's own bytes. Counted: ask once per request.
+  bool MustServeOriginal(const GoogleUrl& url) const;
   RewriteOptionsManager* rewrite_options_manager() const {
     return rewrite_options_manager_.get();
   }
@@ -250,8 +260,22 @@ class ServerContext {
   const PropertyCache::Cohort* dom_cohort() const { return dom_cohort_; }
   void set_dom_cohort(const PropertyCache::Cohort* c) { dom_cohort_ = c; }
 
-  const PropertyCache::Cohort* beacon_cohort() const { return beacon_cohort_; }
-  void set_beacon_cohort(const PropertyCache::Cohort* c) { beacon_cohort_ = c; }
+  const BeaconCohorts& css_beacon_cohorts() const {
+    return css_beacon_cohorts_;
+  }
+  const BeaconCohorts& image_beacon_cohorts() const {
+    return image_beacon_cohorts_;
+  }
+  void set_css_beacon_cohorts(const BeaconCohorts& c) {
+    css_beacon_cohorts_ = c;
+  }
+  void set_image_beacon_cohorts(const BeaconCohorts& c) {
+    image_beacon_cohorts_ = c;
+  }
+  // Adds the cohorts for beacons to pcache. Their statistics must have been
+  // initialized with InitBeaconCohortStats.
+  void AddBeaconCohorts(PropertyCache* pcache);
+  static void InitBeaconCohortStats(Statistics* statistics);
 
   const PropertyCache::Cohort* dependencies_cohort() const {
     return dependencies_cohort_;
@@ -666,9 +690,11 @@ class ServerContext {
 
   // Shows cached data related to a URL.  Ownership of options is transferred
   // to this function. If should_delete is true, deletes the entry as well.
+  // `show_inputs`: whether the answer holds the dump of the entry, which names
+  // the URLs of all its inputs and outputs.
   void ShowCacheHandler(Format format, StringPiece url, StringPiece ua,
                         bool should_delete, AsyncFetch* fetch,
-                        RewriteOptions* options);
+                        RewriteOptions* options, bool show_inputs = true);
 
   // Returns an HTML form for entering a URL for ShowCacheHandler.  If
   // the user_agent is non-null, then it's used to prepopulate the
@@ -742,6 +768,7 @@ class ServerContext {
 
   Timer* timer_;
   std::unique_ptr<HTTPCache> http_cache_;
+  std::unique_ptr<IntegrityPins> integrity_pins_;
   std::unique_ptr<PropertyCache> page_property_cache_;
   CacheInterface* filesystem_metadata_cache_;
   CacheInterface* metadata_cache_;
@@ -755,7 +782,8 @@ class ServerContext {
   MessageHandler* message_handler_;
 
   const PropertyCache::Cohort* dom_cohort_;
-  const PropertyCache::Cohort* beacon_cohort_;
+  BeaconCohorts css_beacon_cohorts_;
+  BeaconCohorts image_beacon_cohorts_;
   const PropertyCache::Cohort* dependencies_cohort_;
   const PropertyCache::Cohort* fix_reflow_cohort_;
 

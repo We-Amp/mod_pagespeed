@@ -1377,6 +1377,10 @@ bool HtmlParse::hidden_end_tag_seen() const {
   return lexer_->hidden_end_tag_seen();
 }
 
+bool HtmlParse::ended_inside_markup() const {
+  return lexer_->ended_inside_markup();
+}
+
 bool HtmlParse::token_limit_reached() const {
   return lexer_->token_limit_reached();
 }

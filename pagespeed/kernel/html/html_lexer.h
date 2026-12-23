@@ -119,6 +119,11 @@ class HtmlLexer {
   // markup that this parser did not see.
   bool hidden_end_tag_seen() const { return hidden_end_tag_seen_; }
 
+  // Whether the input ended inside a tag, a comment or the like: what it had
+  // of it went out as text, and browsers read whatever is written after it as
+  // the rest of it.  Set once the parse is finished.
+  bool ended_inside_markup() const { return ended_inside_markup_; }
+
   // Whether a single token (a comment, a literal element's text, an attribute
   // or a tag) grew past the token ceiling (kMaxTokenSize in html_lexer.cc),
   // so that the token and the rest of the document are passed through from
@@ -513,6 +518,8 @@ class HtmlLexer {
   bool hidden_end_tag_seen_ = false;
   // Set when a token passed kMaxTokenSize; see token_limit_reached().
   bool token_limit_reached_ = false;
+  // See ended_inside_markup().
+  bool ended_inside_markup_ = false;
   // The name of a literal element (style, script, textarea, ...) whose end
   // tag is followed by attributes, which are being read, and that end tag
   // as it came, up to and including the byte after the name.  The element

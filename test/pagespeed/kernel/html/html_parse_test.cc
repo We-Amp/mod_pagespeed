@@ -2267,6 +2267,38 @@ TEST_F(HtmlHiddenEndTagTest, TheSwitchIsAtTheTokenThatHoldsTheEndTag) {
   EXPECT_FALSE(html_parse_.passing_through());
 }
 
+// Whether browsers would read what is written after the input as more of its
+// last tag or comment.
+TEST_F(HtmlHiddenEndTagTest, EndedInsideMarkup) {
+  // Parses input in one piece, and in two with a flush between them.
+  auto check = [this](StringPiece input, bool expected) {
+    for (size_t i = 0; i <= input.size(); ++i) {
+      SetupWriter();
+      html_parse_.StartParse("http://test.com/end.html");
+      EXPECT_FALSE(html_parse_.ended_inside_markup());
+      html_parse_.ParseText(input.substr(0, i));
+      html_parse_.Flush();
+      html_parse_.ParseText(input.substr(i));
+      html_parse_.FinishParse();
+      EXPECT_EQ(expected, html_parse_.ended_inside_markup())
+          << input << " flush at " << i;
+    }
+  };
+  for (const char* input :
+       {"<p>text<script src=x", "<p>text<script src=x ", "<p>text<script src=\"x",
+        "<p>text<script src='x y", "<p>text<b", "<p>text<br /", "<p>text</p ",
+        "<p>text</", "<p>text<", "<p>text<!-", "<p>text<!-- c", "<p>text<!-- c -",
+        "<p>text<!DOCTYPE", "<p>text<?x", "<style>a</style ",
+        "<body>text</body><img alt='"}) {
+    check(input, true);
+  }
+  for (const char* input :
+       {"", "text", "<p>text", "<p>text</p>", "<p>a < b", "<!-- c -->",
+        "<script>if (a < b)", "<style>a", "<textarea><b", "<title>a</title>"}) {
+    check(input, false);
+  }
+}
+
 // The common shapes are not affected: noscript fallbacks, end tags of
 // elements inside them, and end tags in other spellings.
 TEST_F(HtmlHiddenEndTagTest, EndTagsReadAsEndTagsChangeNothing) {

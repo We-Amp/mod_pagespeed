@@ -28,6 +28,7 @@
 #include "pagespeed/kernel/base/gtest_prod.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/kernel/http/client_directives.h"
 #include "pagespeed/kernel/http/headers.h"
 #include "pagespeed/kernel/http/query_params.h"
 #include "pagespeed/kernel/http/request_headers.h"
@@ -122,6 +123,14 @@ class RewriteQuery {
               GoogleUrl* request_url, RequestHeaders* request_headers,
               ResponseHeaders* response_headers, MessageHandler* handler);
 
+  // The mask of client directives the configuration ignores
+  // (RewriteOptions::ignored_client_directives).  With no-transform in it, a
+  // request's Cache-Control: no-transform changes nothing.  Set before
+  // Scan(); a response's no-transform is not a client directive.
+  void set_ignored_client_directives(int mask) {
+    ignored_client_directives_ = mask;
+  }
+
   // Performs the request and response header scanning for Scan(). If any
   // "ModPagespeed" or "PageSpeed" options are found in the headers they are
   // stripped.  Returns kNoneFound if no options found.  Returns kSuccess and
@@ -134,13 +143,16 @@ class RewriteQuery {
   // not kAllOptions and 'request_option_override' is not empty, a matching
   // RequestOptionOverride header in 'headers' raises it to kAllOptions and a
   // wrong one lowers it to kOptionsIgnored.
+  //
+  // 'ignore_no_transform' leaves out Cache-Control: no-transform.
   template <class HeaderT>
   static Status ScanHeader(OptionAccess access,
                            const GoogleString& request_option_override,
                            const RequestContextPtr& request_context,
                            HeaderT* headers,
                            RequestProperties* request_properties,
-                           RewriteOptions* options, MessageHandler* handler);
+                           RewriteOptions* options, MessageHandler* handler,
+                           bool ignore_no_transform = false);
 
   // Given a two-letter filter ID string, generates a query-param for
   // any in the driver's options that are related to the filter, and
@@ -150,8 +162,12 @@ class RewriteQuery {
                                              RewriteDriver* driver);
 
   // Indicates whether the specified name is likely to identify a
-  // custom header or query param.
+  // custom query param or cookie.  These names are case-sensitive.
   static bool MightBeCustomOption(StringPiece name);
+
+  // The same for the name of a header, which is compared without regard to
+  // case.
+  static bool HeaderMightBeCustomOption(StringPiece name);
 
   // True for the header names that carry the RequestOptionOverride token
   // (ModPagespeedRequestOptionOverride, PageSpeedRequestOptionOverride),
@@ -210,7 +226,7 @@ class RewriteQuery {
   static bool MayHaveCustomOptions(
       const QueryParams& params, const RequestHeaders* req_headers,
       const ResponseHeaders* resp_headers,
-      const RequestHeaders::CookieMultimap& cookies);
+      const RequestHeaders::CookieMultimap& cookies, bool request_no_transform);
 
   // As above, but only for headers.
   template <class HeaderT>
@@ -261,6 +277,7 @@ class RewriteQuery {
   QueryParams pagespeed_query_params_;
   QueryParams pagespeed_option_cookies_;
   std::unique_ptr<RewriteOptions> options_;
+  int ignored_client_directives_ = kDefaultIgnoredClientDirectives;
 
   RewriteQuery(const RewriteQuery&) = delete;
   RewriteQuery& operator=(const RewriteQuery&) = delete;

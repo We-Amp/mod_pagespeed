@@ -323,6 +323,7 @@ pagespeed_cc_test(
     size = "large",
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
+        "//pagespeed/system:site_cache_fragment",
         "//test/pagespeed/system:test_base_core",
     ],
 )
@@ -335,6 +336,19 @@ pagespeed_cc_test(
     data = ["testdata/message_templates.tsv"],
     shard_count = 1,
     deps = [
+        "//test/pagespeed/system:test_base_core",
+    ],
+)
+
+# The Prometheus text format: the documented list of metrics as a golden, the
+# buckets, and that every statistic the table reads is registered.
+pagespeed_cc_test(
+    name = "prometheus_metrics_test",
+    srcs = ["prometheus_metrics_test.cc"],
+    data = ["testdata/prometheus_metrics.golden"],
+    shard_count = 1,
+    deps = [
+        "//pagespeed/system:prometheus_metrics",
         "//test/pagespeed/system:test_base_core",
     ],
 )
@@ -878,6 +892,17 @@ pagespeed_cc_test(
 
 # The purge state the HTML cache engine reads from a server's options.
 pagespeed_cc_test(
+    name = "cache_flush_file_test",
+    srcs = ["cache_flush_file_test.cc"],
+    shard_count = 1,
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/system:cache_flush_file",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
+pagespeed_cc_test(
     name = "daemon_html_purge_source_test",
     srcs = ["daemon_html_purge_source_test.cc"],
     shard_count = 1,
@@ -1385,6 +1410,35 @@ pagespeed_cc_test(
     ],
 )
 
+# BlockPurges and IgnoreClientDirectives: the table of cases every
+# implementation of the two decisions runs.
+pagespeed_cc_test(
+    name = "operator_notices_test",
+    srcs = ["operator_notices_test.cc"],
+    shard_count = 1,
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/http",
+        "//pagespeed/system:operator_notices",
+        "//pagespeed/system:operator_policy",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
+pagespeed_cc_test(
+    name = "operator_policy_test",
+    srcs = ["operator_policy_test.cc"],
+    data = ["testdata/operator_policy_cases.json"],
+    shard_count = 1,
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/http",
+        "//pagespeed/system:operator_policy",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+        "@jsoncpp",
+    ],
+)
+
 # FetchHttps keyword parsing shared by every fetcher, IIS included.
 pagespeed_cc_test(
     name = "https_fetch_options_test",
@@ -1464,7 +1518,10 @@ pagespeed_cc_test(
 # addresses: the shapes that are shortened and the ones that must stay.
 pagespeed_cc_test(
     name = "admin_path_shortener_test",
-    srcs = ["admin_path_shortener_test.cc"],
+    srcs = [
+        "admin_path_shortener_test.cc",
+        "query_mask_test.cc",
+    ],
     shard_count = 1,
     deps = [
         "//pagespeed/kernel/base:pagespeed_base",
@@ -1742,5 +1799,8 @@ pagespeed_cc_test(
         "//test/pagespeed/system:test_base_core",
         "@boringssl//:crypto",
         "@com_google_absl//absl/strings",
-    ],
+    ] + select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["//pagespeed/kernel/thread:pthread_thread"],
+    }),
 )

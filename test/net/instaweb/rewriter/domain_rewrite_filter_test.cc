@@ -33,6 +33,7 @@
 #include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/kernel/http/response_headers.h"
 #include "test/net/instaweb/rewriter/rewrite_test_base.h"
+#include "test/pagespeed/kernel/base/gmock.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/kernel/base/mock_message_handler.h"
 
@@ -348,6 +349,26 @@ TEST_F(DomainRewriteFilterTest, ClientDomainRewrite) {
                    "[\"http://clientrewrite.com/\"]);</script>",
                    "</body></html>"),
             output_buffer_);
+}
+
+// The script is inline, so it is left out where the page's policy blocks it.
+TEST_F(DomainRewriteFilterTest, ClientDomainRewriteFollowsCsp) {
+  options()->ClearSignatureForTesting();
+  AddRewriteDomainMapping(kHtmlDomain, "http://clientrewrite.com/");
+  options()->set_domain_rewrite_hyperlinks(true);
+  options()->set_client_domain_rewrite(true);
+  auto page = [](StringPiece script_src) {
+    return StrCat(
+        "<html><meta http-equiv=\"Content-Security-Policy\" "
+        "content=\"script-src ",
+        script_src, "\"><body></body></html>");
+  };
+  for (const char* blocked : {"'self'", "'nonce-abc'"}) {
+    ValidateNoChanges("blocked", page(blocked));
+  }
+  ParseUrl(StrCat(kTestDomain, "allowed.html"), page("'unsafe-inline'"));
+  EXPECT_THAT(output_buffer_,
+              ::testing::HasSubstr("pagespeed.clientDomainRewriterInit("));
 }
 
 TEST_F(DomainRewriteFilterTest, ClientDomainRewriteDisabledDueToAmp) {

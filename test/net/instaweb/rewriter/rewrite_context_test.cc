@@ -1471,6 +1471,79 @@ TEST_F(RewriteContextTest, TrimFetch404SeedsCache) {
   EXPECT_EQ(2, counting_url_async_fetcher()->fetch_count());
 }
 
+// A fetch for a requested .pagespeed. URL whose original is gone is counted
+// apart: visitors and crawlers with old URLs cause it, not the site's pages.
+TEST_F(RewriteContextTest, FetchOfMissingOriginalIsCountedApart) {
+  InitTrimFilters(kRewrittenResource);
+  Variable* gone = statistics()->GetVariable(
+      RewriteStats::kNumResourceFetchesOriginalGone);
+  SetFetchResponse404("404.css");
+  GoogleString content;
+  EXPECT_FALSE(FetchResource(kTestDomain, TrimWhitespaceRewriter::kFilterId,
+                             "404.css", "css", &content));
+  EXPECT_EQ(1, gone->Get());
+  // The origin answered, so the fetch itself completed.
+  EXPECT_EQ(1, fetch_successes_->Get());
+  EXPECT_EQ(0, fetch_failures_->Get());
+
+  ResponseHeaders headers;
+  SetDefaultLongCacheHeaders(&kContentTypeCss, &headers);
+  headers.SetStatusAndReason(HttpStatus::kGone);
+  SetFetchResponse(AbsolutifyUrl("410.css"), headers, "");
+  EXPECT_FALSE(FetchResource(kTestDomain, TrimWhitespaceRewriter::kFilterId,
+                             "410.css", "css", &content));
+  EXPECT_EQ(2, gone->Get());
+
+  // Any other error is not a missing original.
+  headers.SetStatusAndReason(HttpStatus::kForbidden);
+  SetFetchResponse(AbsolutifyUrl("403.css"), headers, "");
+  EXPECT_FALSE(FetchResource(kTestDomain, TrimWhitespaceRewriter::kFilterId,
+                             "403.css", "css", &content));
+  headers.SetStatusAndReason(HttpStatus::kInternalServerError);
+  SetFetchResponse(AbsolutifyUrl("500.css"), headers, "");
+  EXPECT_FALSE(FetchResource(kTestDomain, TrimWhitespaceRewriter::kFilterId,
+                             "500.css", "css", &content));
+  EXPECT_EQ(2, gone->Get());
+}
+
+// A page that links to a missing file needs a look, so it is not counted there.
+TEST_F(RewriteContextTest, MissingFileOfPageIsNotAMissingOriginal) {
+  InitTrimFilters(kRewrittenResource);
+  SetFetchResponse404("404.css");
+  ValidateNoChanges("404", CssLinkHref("404.css"));
+  EXPECT_EQ(1, counting_url_async_fetcher()->fetch_count());
+  EXPECT_EQ(1, fetch_failures_->Get());
+  EXPECT_EQ(0, statistics()
+                   ->GetVariable(RewriteStats::kNumResourceFetchesOriginalGone)
+                   ->Get());
+}
+
+// The original of a chained .pagespeed. URL is loaded by a nested driver; it is
+// counted for a requested URL, not for one that a page links to.
+TEST_F(RewriteContextTest, MissingOriginalOfChainedUrl) {
+  // Filters of the options, which a nested driver has too.
+  options()->EnableFilter(RewriteOptions::kExtendCacheCss);
+  options()->EnableFilter(RewriteOptions::kRewriteCss);
+  rewrite_driver()->AddFilters();
+  Variable* gone = statistics()->GetVariable(
+      RewriteStats::kNumResourceFetchesOriginalGone);
+  SetFetchResponse404("a.css");
+  SetFetchResponse404("b.css");
+  const GoogleString chained =
+      Encode("", RewriteOptions::kCacheExtenderId, "0",
+             Encode("", RewriteOptions::kCssFilterId, "0", "a.css", "css"),
+             "css");
+  GoogleString content;
+  EXPECT_FALSE(FetchResourceUrl(StrCat(kTestDomain, chained), &content));
+  EXPECT_EQ(1, gone->Get());
+
+  ParseUrl(StrCat(kTestDomain, "page.html"),
+           CssLinkHref(Encode("", RewriteOptions::kCssFilterId, "0", "b.css",
+                              "css")));
+  EXPECT_EQ(2, counting_url_async_fetcher()->fetch_count());
+  EXPECT_EQ(1, gone->Get());
+}
+
 // A .pagespeed. fetch whose original the origin answers 404 for is an
 // ordinary 404: one info line that says so, no warning.
 TEST_F(RewriteContextTest, FetchOfMissingOriginalLogsOneInfoLine) {

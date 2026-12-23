@@ -73,6 +73,9 @@ class RequestHeaders : public Headers<HttpRequestHeaders> {
     // and are all reported present.  A response to such a request is not
     // proxy-cacheable (ResponseHeaders::IsProxyCacheable).
     bool headers_overflowed = false;
+    // The request said Cache-Control: no-store, so its response is not to be
+    // stored.  It may still be answered from what is stored already.
+    bool has_no_store = false;
   };
 
   RequestHeaders();

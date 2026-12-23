@@ -29,6 +29,7 @@
 #include <utility>
 
 #include "base/logging.h"
+#include "net/instaweb/http/public/async_fetch.h"
 #include "net/instaweb/http/public/url_async_fetcher.h"
 #include "net/instaweb/http/public/url_async_fetcher_stats.h"
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
@@ -42,15 +43,20 @@
 #include "pagespeed/kernel/base/split_statistics.h"
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/string.h"
+#include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/thread_system.h"
 #include "pagespeed/kernel/base/timer.h"
 #include "pagespeed/kernel/http/google_url.h"
+#include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/kernel/http/query_params.h"
+#include "pagespeed/kernel/http/response_headers.h"
 #include "pagespeed/kernel/sharedmem/shared_mem_statistics.h"
 #include "pagespeed/kernel/util/statistics_logger.h"
 #include "pagespeed/system/add_headers_fetcher.h"
 #include "pagespeed/system/admin_path_shortener.h"
+#include "pagespeed/system/cache_flush_file.h"
 #include "pagespeed/system/loopback_route_fetcher.h"
+#include "pagespeed/system/operator_policy.h"
 #include "pagespeed/system/system_cache_path.h"
 #include "pagespeed/system/system_caches.h"
 #include "pagespeed/system/system_request_context.h"
@@ -70,6 +76,7 @@ const char kHtmlRewriteTimeUsHistogram[] = "Html Time us Histogram";
 const int kHtmlRewriteTimeUsMaxPowerOfTen = 7;
 const char kLocalFetcherStatsPrefix[] = "http";
 const char kCacheFlushCount[] = "cache_flush_count";
+const char kPurgesBlocked[] = "purges_blocked";
 const char kCacheFlushTimestampMs[] = "cache_flush_timestamp_ms";
 const char kStatistics404Count[] = "statistics_404_count";
 
@@ -119,7 +126,9 @@ void SystemServerContext::SetCachePath(SystemCachePath* cache_path) {
 // thus flushing the cache.
 void SystemServerContext::FlushCacheIfNecessary() {
   if (global_system_rewrite_options()->enable_cache_purge()) {
-    cache_path_->FlushCacheIfNecessary();
+    if (cache_path_ != nullptr) {
+      cache_path_->FlushCacheIfNecessary();
+    }
   } else {
     CheckLegacyGlobalCacheFlushFile();
   }
@@ -174,41 +183,8 @@ void SystemServerContext::CheckLegacyGlobalCacheFlushFile() {
     }
 
     if (check_cache_file) {
-      GoogleString cache_flush_filename =
-          global_system_rewrite_options()->cache_flush_filename();
-      if (cache_flush_filename.empty()) {
-        cache_flush_filename = "cache.flush";
-      }
-      if (cache_flush_filename[0] != '/'
-#ifdef _WIN32
-          &&
-          !(cache_flush_filename.size() >= 3 &&
-            cache_flush_filename[1] == ':' &&
-            (cache_flush_filename[2] == '\\' || cache_flush_filename[2] == '/'))
-#endif
-      ) {
-        // cache_flush_filename is relative — prepend file_cache_path.
-        // The path must be absolute and at least one subdirectory deep
-        // (not empty or filesystem root).
-        const GoogleString& fcp =
-            global_system_rewrite_options()->file_cache_path();
-#ifdef _WIN32
-        // Windows absolute: "X:\subdir" — drive letter + colon + sep + name.
-        DCHECK(fcp.size() >= 4 && fcp[1] == ':' &&
-               (fcp[2] == '\\' || fcp[2] == '/'))
-            << "file_cache_path must be an absolute path at least one "
-               "subdirectory deep, got: "
-            << fcp;
-        cache_flush_filename = StrCat(fcp, "/", cache_flush_filename);
-#else
-        // Unix absolute: "/subdir" — starts with / and has more after it.
-        DCHECK(fcp.size() >= 2 && fcp[0] == '/')
-            << "file_cache_path must be an absolute path at least one "
-               "subdirectory deep, got: "
-            << fcp;
-        cache_flush_filename = StrCat(fcp, "/", cache_flush_filename);
-#endif
-      }
+      const GoogleString cache_flush_filename =
+          FlushFile(global_system_rewrite_options()->cache_flush_settings());
       int64 cache_flush_timestamp_sec;
       NullMessageHandler null_handler;
       if (file_system()->Mtime(cache_flush_filename, &cache_flush_timestamp_sec,
@@ -232,6 +208,97 @@ void SystemServerContext::CheckLegacyGlobalCacheFlushFile() {
       }
     }
   }
+}
+
+PurgeVerdict SystemServerContext::JudgePurge(
+    PurgeWay way, bool whole, bool server_wide_console,
+    const RewriteOptions* request_options, bool request_is_local,
+    const std::vector<SystemServerContext*>& url_sites) {
+  const SystemRewriteOptions* site = global_system_rewrite_options();
+  PurgeFacts facts;
+  facts.way = way;
+  facts.whole = whole;
+  facts.server_wide_console = server_wide_console;
+  facts.site = site->block_purges();
+  facts.global = server_wide_block_purges_.value_or(facts.site);
+  if (request_options != nullptr) {
+    // Holds the site's value where no directory sets one of its own.
+    facts.directory =
+        SystemRewriteOptions::DynamicCast(request_options)->block_purges();
+  }
+  if (whole) {
+    facts.reaches_other_sites = cache_path_may_be_shared_;
+    if (cache_path_ != nullptr) {
+      cache_path_->FindOtherSites(this, way, &facts.reaches_other_sites,
+                                  &facts.other_site_refuses);
+    }
+  }
+  if (server_wide_console && !whole) {
+    facts.url_sites.push_back(facts.site);
+    for (SystemServerContext* url_site : url_sites) {
+      facts.url_sites.push_back(
+          url_site->global_system_rewrite_options()->block_purges());
+    }
+  }
+  facts.console_is_public = site->public_admin_access();
+  facts.request_is_local = request_is_local;
+  return DecidePurge(facts);
+}
+
+void SystemServerContext::NoteBlockedPurge(PurgeVerdict verdict) {
+  statistics()->GetVariable(kPurgesBlocked)->Add(1);
+  int count;
+  {
+    const int64 now_ms = timer()->NowMs();
+    std::lock_guard<std::mutex> lock(blocked_purges_mutex_);
+    BlockedPurges& blocked = blocked_purges_[verdict];
+    ++blocked.unlogged;
+    if (blocked.last_logged_ms != 0 &&
+        now_ms - blocked.last_logged_ms < Timer::kMinuteMs) {
+      return;
+    }
+    blocked.last_logged_ms = now_ms;
+    count = blocked.unlogged;
+    blocked.unlogged = 0;
+  }
+  message_handler()->Message(
+      kWarning, "Refused %d %s for %s: %s", count,
+      count == 1 ? "purge" : "purges", hostname_identifier().c_str(),
+      verdict == PurgeVerdict::kPublicConsole
+          ? "the console is public, so it purges only for this server itself "
+            "(BlockPurges none allows everyone)"
+          : StrCat(SystemRewriteOptions::kBlockPurges, " (",
+                   PurgeVerdictName(verdict), ")")
+                .c_str());
+}
+
+void SystemServerContext::PurgeMethodRequest(
+    StringPiece url, const RewriteOptions* request_options, AsyncFetch* fetch) {
+  const PurgeVerdict verdict =
+      JudgePurge(PurgeWay::kMethod, strings::EndsWith(url, "*"),
+                 false /* server_wide_console */, request_options,
+                 false /* request_is_local: not read for the method */);
+  if (verdict == PurgeVerdict::kAllowed) {
+    // A record that evicts another one raises the time before which the whole
+    // cache counts as purged, so that takes the right to purge all of it.
+    const bool may_evict =
+        JudgePurge(PurgeWay::kMethod, true /* whole */,
+                   false /* server_wide_console */, request_options,
+                   false /* request_is_local */) == PurgeVerdict::kAllowed;
+    admin_site_->Purge(url, cache_path_, fetch, may_evict,
+                       HttpStatus::kUnavailable /* full_status */,
+                       nullptr /* system_caches */);
+    return;
+  }
+  NoteBlockedPurge(verdict);
+  ResponseHeaders* headers = fetch->response_headers();
+  headers->SetStatusAndReason(HttpStatus::kForbidden);
+  headers->Replace(HttpAttributes::kContentType, "text/plain");
+  headers->Replace(HttpAttributes::kCacheControl, "no-store");
+  fetch->Write(StrCat("Purge refused: ", SystemRewriteOptions::kBlockPurges,
+                      " (", PurgeVerdictName(verdict), ")\n"),
+               message_handler());
+  fetch->Done(true);
 }
 
 void SystemServerContext::UpdateCachePurgeSet(
@@ -342,10 +409,17 @@ void SystemServerContext::CreateLocalStatistics(
   // local_statistics_ was ::InitStat'd by AllocateAndInitSharedMemStatistics,
   // but we need to take care of split_statistics_.
   factory->NonStaticInitStats(split_statistics_.get());
+  StatisticsLogger* logger = split_statistics_->console_logger();
+  if (logger != nullptr) {
+    // The console draws its graphs from the log, next to the values of
+    // split_statistics_.
+    logger->set_statistics(split_statistics_.get());
+  }
 }
 
 void SystemServerContext::InitStats(Statistics* statistics) {
   statistics->AddVariable(kCacheFlushCount);
+  statistics->AddVariable(kPurgesBlocked);
   statistics->AddUpDownCounter(kCacheFlushTimestampMs);
   statistics->AddVariable(kStatistics404Count);
   Histogram* html_rewrite_time_us_histogram =

@@ -341,19 +341,19 @@ CriticalImagesFinder* RewriteDriverFactory::DefaultCriticalImagesFinder(
     ServerContext* server_context) {
   // TODO(pulkitg): Don't create BeaconCriticalImagesFinder if beacon cohort is
   // not added.
-  const PropertyCache::Cohort* cohort = server_context->beacon_cohort();
+  const BeaconCohorts& cohorts = server_context->image_beacon_cohorts();
   NonceGenerator* nonce = nonce_generator();
   Statistics* stats = statistics();
   BeaconCriticalImagesFinder* finder =
-      new BeaconCriticalImagesFinder(cohort, nonce, stats);
+      new BeaconCriticalImagesFinder(cohorts, nonce, stats);
   return finder;
 }
 
 CriticalSelectorFinder* RewriteDriverFactory::DefaultCriticalSelectorFinder(
     ServerContext* server_context) {
-  if (server_context->beacon_cohort() != nullptr) {
-    return new BeaconCriticalSelectorFinder(server_context->beacon_cohort(),
-                                            nonce_generator(), statistics());
+  if (server_context->css_beacon_cohorts().reports != nullptr) {
+    return new BeaconCriticalSelectorFinder(
+        server_context->css_beacon_cohorts(), nonce_generator(), statistics());
   }
   return nullptr;
 }

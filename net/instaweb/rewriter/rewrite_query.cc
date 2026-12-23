@@ -73,6 +73,23 @@ StringPiece SanitizeValueAsQP(StringPiece untrusted_value, GoogleUrl* storage) {
                      sanitized_value.size() - STATIC_STRLEN(kUrlBase));
 }
 
+// The name of an option header as ScanNameValue() compares it.  Header names
+// ignore case and HTTP/2, HTTP/3 and Envoy send them in lower case, while the
+// names of query parameters and cookies are compared as they are spelled.  The
+// rest of the name is an option name, which is looked up without regard to
+// case.  Any other header name is returned unchanged.
+GoogleString OptionHeaderName(StringPiece name) {
+  for (const char* prefix :
+       {RewriteQuery::kModPagespeed, RewriteQuery::kPageSpeed}) {
+    if (StringCaseStartsWith(name, prefix)) {
+      name.remove_prefix(strlen(prefix));
+      return StrCat(prefix,
+                    StringCaseEqual(name, "Filters") ? "Filters" : name);
+    }
+  }
+  return GoogleString(name);
+}
+
 // Removes the RequestOptionOverride token from the response headers when
 // RewriteQuery::Scan() returns, on every return path.
 class ScopedRemoveRequestOptionOverride {
@@ -102,7 +119,7 @@ RewriteQuery::Status RewriteQuery::ScanHeader(
     OptionAccess access, const GoogleString& request_option_override,
     const RequestContextPtr& request_context, HeaderT* headers,
     RequestProperties* request_properties, RewriteOptions* options,
-    MessageHandler* handler) {
+    MessageHandler* handler, bool ignore_no_transform) {
   Status status = kNoneFound;
 
   if (headers == nullptr) {
@@ -111,14 +128,10 @@ RewriteQuery::Status RewriteQuery::ScanHeader(
 
   // Check to see if the override token exists.
   if (access != kAllOptions && !request_option_override.empty()) {
-    GoogleString mod_pagespeed_override =
-        StrCat(kModPagespeed, RewriteOptions::kRequestOptionOverride);
-    GoogleString page_speed_override =
-        StrCat(kPageSpeed, RewriteOptions::kRequestOptionOverride);
     for (int i = 0, n = headers->NumAttributes(); i < n; ++i) {
       const StringPiece name(headers->Name(i));
       const GoogleString& value = headers->Value(i);
-      if (name == mod_pagespeed_override || name == page_speed_override) {
+      if (IsRequestOptionOverrideName(name)) {
         access =
             (value == request_option_override) ? kAllOptions : kOptionsIgnored;
         break;
@@ -138,12 +151,18 @@ RewriteQuery::Status RewriteQuery::ScanHeader(
   for (int i = 0, n = headers->NumAttributes(); i < n; ++i) {
     const StringPiece name(headers->Name(i));
     const GoogleString& value = headers->Value(i);
-    switch (ScanNameValue(name, value, access, request_context,
-                          request_properties, options, handler)) {
+    if (ignore_no_transform &&
+        StringCaseEqual(name, HttpAttributes::kCacheControl)) {
+      continue;
+    }
+    switch (ScanNameValue(OptionHeaderName(name), value, access,
+                          request_context, request_properties, options,
+                          handler)) {
       case kNoneFound:
         break;
       case kSuccess:
-        if (name.starts_with(kModPagespeed) || name.starts_with(kPageSpeed)) {
+        if (StringCaseStartsWith(name, kModPagespeed) ||
+            StringCaseStartsWith(name, kPageSpeed)) {
           headers_to_remove.Add(name, value);
         }
         status = kSuccess;
@@ -193,6 +212,8 @@ RewriteQuery::Status RewriteQuery::Scan(
   pagespeed_query_params_.Clear();
   pagespeed_option_cookies_.Clear();
   options_.reset(nullptr);
+  const bool ignore_no_transform =
+      (ignored_client_directives_ & kIgnoreNoTransform) != 0;
 
   // To support serving resources from servers that don't share the
   // same settings as the ones generating HTML, we can put whitelisted
@@ -267,7 +288,7 @@ RewriteQuery::Status RewriteQuery::Scan(
   query_params_.ParseFromUrl(*request_url);
   if (return_after_parsing ||
       !MayHaveCustomOptions(query_params_, request_headers, response_headers,
-                            all_cookies)) {
+                            all_cookies, !ignore_no_transform)) {
     return status;
   }
 
@@ -386,7 +407,10 @@ RewriteQuery::Status RewriteQuery::Scan(
   QueryParams temp_query_params;
   for (int i = 0; i < query_params_.size(); ++i) {
     GoogleString unescaped_value;
-    if (query_params_.UnescapedValue(i, &unescaped_value)) {
+    const bool ignored =
+        ignore_no_transform &&
+        StringCaseEqual(query_params_.name(i), HttpAttributes::kCacheControl);
+    if (!ignored && query_params_.UnescapedValue(i, &unescaped_value)) {
       // The Unescaper changes "+" to " ", which is not what we want, and
       // is not what happens for response headers and request headers, so
       // let's fix it now.
@@ -412,6 +436,11 @@ RewriteQuery::Status RewriteQuery::Scan(
           options_.reset(nullptr);
           return status;
       }
+    } else if (ignored) {
+      const GoogleString* escaped = query_params_.EscapedValue(i);
+      temp_query_params.AddEscaped(
+          query_params_.name(i),
+          escaped != nullptr ? StringPiece(*escaped) : StringPiece());
     } else {
       temp_query_params.AddEscaped(query_params_.name(i), StringPiece());
     }
@@ -428,7 +457,7 @@ RewriteQuery::Status RewriteQuery::Scan(
 
   switch (ScanHeader<RequestHeaders>(
       request_access, request_option_override, request_context, request_headers,
-      request_properties.get(), options_.get(), handler)) {
+      request_properties.get(), options_.get(), handler, ignore_no_transform)) {
     case kNoneFound:
       break;
     case kSuccess:
@@ -481,8 +510,13 @@ RewriteQuery::Status RewriteQuery::Scan(
 }
 
 bool RewriteQuery::MightBeCustomOption(StringPiece name) {
-  // TODO(jmarantz): switch to case-insenstive comparisons for these prefixes.
   return name.starts_with(kModPagespeed) || name.starts_with(kPageSpeed) ||
+         StringCaseEqual(name, HttpAttributes::kXPsaClientOptions);
+}
+
+bool RewriteQuery::HeaderMightBeCustomOption(StringPiece name) {
+  return StringCaseStartsWith(name, kModPagespeed) ||
+         StringCaseStartsWith(name, kPageSpeed) ||
          StringCaseEqual(name, HttpAttributes::kXPsaClientOptions);
 }
 
@@ -508,7 +542,7 @@ bool RewriteQuery::HeadersMayHaveCustomOptions(const QueryParams& params,
                                                const HeaderT* headers) {
   if (headers != nullptr) {
     for (int i = 0, n = headers->NumAttributes(); i < n; ++i) {
-      if (MightBeCustomOption(headers->Name(i))) {
+      if (HeaderMightBeCustomOption(headers->Name(i))) {
         return true;
       }
     }
@@ -531,7 +565,7 @@ bool RewriteQuery::CookiesMayHaveCustomOptions(
 bool RewriteQuery::MayHaveCustomOptions(
     const QueryParams& params, const RequestHeaders* req_headers,
     const ResponseHeaders* resp_headers,
-    const RequestHeaders::CookieMultimap& cookies) {
+    const RequestHeaders::CookieMultimap& cookies, bool request_no_transform) {
   for (int i = 0, n = params.size(); i < n; ++i) {
     if (MightBeCustomOption(params.name(i))) {
       return true;
@@ -548,7 +582,8 @@ bool RewriteQuery::MayHaveCustomOptions(
   }
   if (req_headers != nullptr &&
       (req_headers->Has(HttpAttributes::kXPsaClientOptions) ||
-       req_headers->HasCacheControlDirective("no-transform"))) {
+       (request_no_transform &&
+        req_headers->HasCacheControlDirective("no-transform")))) {
     return true;
   }
   if ((resp_headers != nullptr) &&

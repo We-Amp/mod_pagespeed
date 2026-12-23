@@ -138,8 +138,14 @@ cc_library(
 # =============================================================================
 cc_library(
     name = "admin_path_shortener",
-    srcs = ["admin_path_shortener.cc"],
-    hdrs = ["admin_path_shortener.h"],
+    srcs = [
+        "admin_path_shortener.cc",
+        "query_mask.cc",
+    ],
+    hdrs = [
+        "admin_path_shortener.h",
+        "query_mask.h",
+    ],
     visibility = ["//visibility:public"],
     deps = [
         "//pagespeed/kernel/base:pagespeed_base",
@@ -300,15 +306,13 @@ cc_library(
     ],
     visibility = ["//visibility:public"],
     deps = [
+        "//pagespeed/kernel/http:compressed_body",
         ":daemon_adapter",
         ":ipro_recorder",
         ":site_cache_fragment",
         "//net/instaweb/rewriter",
         "//pagespeed/kernel/base:pagespeed_base",
         "//pagespeed/kernel/http",
-        # GzipInflater::HasGzipMagicBytes: the recorder's backstop for a
-        # capture-time view that missed the origin's own coding.
-        "//pagespeed/kernel/util",
     ],
 )
 
@@ -439,6 +443,7 @@ cc_library(
     hdrs = ["daemon_html_engine.h"],
     visibility = ["//visibility:public"],
     deps = [
+        "//pagespeed/kernel/http:compressed_body",
         ":daemon_adapter",
         ":daemon_html_agent_class",
         ":daemon_html_breaker",
@@ -488,11 +493,22 @@ filegroup(
 
 # The purge state a server's options hold, as the HTML cache engine reads it.
 cc_library(
+    name = "cache_flush_file",
+    srcs = ["cache_flush_file.cc"],
+    hdrs = ["cache_flush_file.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+    ],
+)
+
+cc_library(
     name = "daemon_html_purge_source",
     srcs = ["daemon_html_purge_source.cc"],
     hdrs = ["daemon_html_purge_source.h"],
     visibility = ["//visibility:public"],
     deps = [
+        ":cache_flush_file",
         ":daemon_html_engine",
         "//net/instaweb/rewriter",
         "//pagespeed/kernel/base:pagespeed_base",
@@ -616,7 +632,9 @@ cc_library(
     ],
     visibility = ["//visibility:public"],
     deps = [
+        ":cache_flush_file",
         ":external_server_spec",
+        ":operator_policy",
         ":optimization_thread_policy",
         "//net/instaweb/rewriter:rewriter_core",
         "//pagespeed/kernel/base:pagespeed_base",
@@ -764,6 +782,16 @@ pagespeed_system_library(name = "system")
 pagespeed_system_library(name = "system_apache")
 
 
+# The module's metrics in the Prometheus text format: the documented table and
+# its writer.  No web-server types, so every port builds it.
+cc_library(
+    name = "prometheus_metrics",
+    srcs = ["prometheus_metrics.cc"],
+    hdrs = ["prometheus_metrics.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//pagespeed/kernel/base:pagespeed_base"],
+)
+
 # Whether an admin request can only have been made on the server itself, and
 # the request headers a proxy adds when it forwards one.  No web-server types,
 # so every port builds it, IIS included.
@@ -773,6 +801,30 @@ cc_library(
     hdrs = ["admin_local_request.h"],
     visibility = ["//visibility:public"],
     deps = ["//pagespeed/kernel/base:pagespeed_base"],
+)
+
+# Whether a cache purge that arrives over the network is carried out
+# (BlockPurges).  No web-server types, so every port shares the decision.
+cc_library(
+    name = "operator_policy",
+    srcs = ["operator_policy.cc"],
+    hdrs = ["operator_policy.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//pagespeed/kernel/base:pagespeed_base"],
+)
+
+# What a server logs at the start about BlockPurges, IgnoreClientDirectives and
+# the settings around them.
+cc_library(
+    name = "operator_notices",
+    srcs = ["operator_notices.cc"],
+    hdrs = ["operator_notices.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":operator_policy",
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/http",
+    ],
 )
 
 # FetchHttps keyword parsing shared by every fetcher (curl, the nginx native

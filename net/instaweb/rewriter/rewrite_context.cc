@@ -965,16 +965,9 @@ class RewriteContext::FetchContext {
       if (rewrite_context_->CanFetchFallbackToOriginal(kFallbackEmergency)) {
         ResourcePtr input_resource(rewrite_context_->slot(0)->resource());
         if (input_resource.get() != nullptr && input_resource->HttpStatusOk()) {
-          const char* declined = rewrite_context_->FetchFallbackDeclineReason();
-          if (declined != nullptr) {
-            handler_->Message(kInfo, "%s %s; serving the original for %s",
-                              input_resource->UrlForDebug().c_str(), declined,
-                              output_resource_->UrlEvenIfHashNotSet().c_str());
-          } else {
-            handler_->Message(kWarning, "Rewrite %s failed while fetching %s",
-                              input_resource->UrlForDebug().c_str(),
-                              output_resource_->UrlEvenIfHashNotSet().c_str());
-          }
+          handler_->Message(kWarning, "Rewrite %s failed while fetching %s",
+                            input_resource->UrlForDebug().c_str(),
+                            output_resource_->UrlEvenIfHashNotSet().c_str());
           // TODO(sligocki): Log variable for number of failed rewrites in
           // fetch path.
 
@@ -2069,6 +2062,12 @@ void RewriteContext::FetchInputs() {
     page_budget = Driver()->page_work_budget();
     first_slot = next_input_slot_;
   }
+  // Whether the inputs are the originals of a rewritten URL that a client
+  // requested. An in-place fetch has no hash: it is for the original itself. A
+  // nested driver may also rebuild an input for a page.
+  const bool for_requested_url =
+      IsFetchRewrite() && fetch_->output_resource()->has_hash() &&
+      (!Driver()->is_nested() || Driver()->nested_for_requested_url());
   bool started_page_load = false;
   for (int i = first_slot, n = slots_.size(); i < n; ++i) {
     if (IsFetchRewrite()) {
@@ -2123,6 +2122,7 @@ void RewriteContext::FetchInputs() {
         // does not change the combination's name. See SetupDeadlineAlarm().
         nested_driver->set_nested_fetch_may_fall_back(IsFetchRewrite() &&
                                                       (num_slots() > 1));
+        nested_driver->set_nested_for_requested_url(for_requested_url);
         RewriteFilter* filter = nullptr;
         // We grab the filter now (and not just call DecodeOutputResource
         // earlier instead of IsPagespeedResource) so we get a filter that's
@@ -2162,6 +2162,7 @@ void RewriteContext::FetchInputs() {
             noncache_policy = Resource::kLoadEvenIfNotCacheable;
           }
         }
+        resource->set_is_original_of_requested_url(for_requested_url);
         resource->LoadAsync(noncache_policy, Driver()->request_context(),
                             new ResourceFetchCallback(this, resource, i));
       }
@@ -3645,6 +3646,12 @@ void RewriteContext::StartFetchImpl() {
   // fails, and it's ultra-cheap to reconstruct anyway.
   if (kind() == kOnTheFlyResource) {
     StartFetchReconstruction();
+  } else if (FetchOriginalOnly()) {
+    // As for metadata that says the input cannot be optimized: the stored
+    // input when there is one, else a fetch.
+    partitions_->Clear();
+    partitions_->add_partition();
+    FetchTryFallback(slot(0)->resource()->url(), "");
   } else {
     // Try to lookup metadata, as it may mark the result as non-optimizable
     // or point us to the right hash.

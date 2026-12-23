@@ -84,6 +84,7 @@ struct HttpAttributes {
   static const char kRefresh[];
   static const char kSMaxAge[];
   static const char kSaveData[];
+  static const char kSecFetchSite[];
   static const char kServer[];
   static const char kSetCookie[];
   static const char kSetCookie2[];

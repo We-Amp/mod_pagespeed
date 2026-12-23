@@ -20,7 +20,11 @@
 #ifndef PAGESPEED_SYSTEM_SYSTEM_SERVER_CONTEXT_H_
 #define PAGESPEED_SYSTEM_SYSTEM_SERVER_CONTEXT_H_
 
+#include <map>
 #include <memory>
+#include <mutex>
+#include <optional>
+#include <vector>
 
 #include "net/instaweb/http/public/request_context.h"
 #include "net/instaweb/rewriter/public/server_context.h"
@@ -33,6 +37,8 @@
 #include "pagespeed/system/admin_site.h"
 #include "pagespeed/system/daemon_html_agent_class.h"
 #include "pagespeed/system/daemon_html_latency.h"
+#include "pagespeed/system/operator_policy.h"
+#include "pagespeed/system/serve_host_names.h"
 #include "pagespeed/system/webbotauth_service.h"
 
 namespace net_instaweb {
@@ -97,6 +103,28 @@ class SystemServerContext : public ServerContext {
   // unset port is 0 and is not part of the name). hostname_identifier() stays
   // the statistics/shared-memory segment name.
   const GoogleString& display_host() const { return display_host_; }
+
+  // A site the configuration maps to this context: a server block or a virtual
+  // host.  Several virtual hosts can share one context.
+  struct ConfiguredSite {
+    ConfiguredHostNames names;
+    // The ports it listens on; 0 stands for every port.
+    std::vector<int> ports;
+    // The site's own cache fragment, or "" when it is the one of
+    // global_options().
+    GoogleString cache_fragment;
+    // Apache's main server, which only serves what no virtual host does.
+    bool is_main_server = false;
+  };
+
+  // Told by a port that knows its sites while it reads the configuration, in
+  // the order of the configuration.  Not to be changed after that.
+  void AddConfiguredSite(const ConfiguredSite& site) {
+    configured_sites_.push_back(site);
+  }
+  const std::vector<ConfiguredSite>& configured_sites() const {
+    return configured_sites_;
+  }
 
   // Increases with every context created in this process.  Ports create their
   // contexts while they read the configuration, so this follows its order.
@@ -166,6 +194,10 @@ class SystemServerContext : public ServerContext {
   void CreateLocalStatistics(Statistics* global_statistics,
                              SystemRewriteDriverFactory* factory);
 
+  // The statistics of this server alone, or null without
+  // CreateLocalStatistics(). statistics() returns them after ChildInit().
+  Statistics* per_host_statistics() const { return split_statistics_.get(); }
+
   // Whether ChildInit() has been called yet.  Exposed so debugging code can
   // verify initialization proceeded properly.
   bool initialized() const { return initialized_; }
@@ -186,6 +218,37 @@ class SystemServerContext : public ServerContext {
   void AddHtmlRewriteTimeUs(int64 rewrite_time_us);
 
   SystemCachePath* cache_path() { return cache_path_; }
+
+  // The server-wide configuration's BlockPurges, without this site's own
+  // value merged in.  The port sets it while it merges the two; a port with
+  // one configuration level leaves it out, and the site's value is used.
+  void set_server_wide_block_purges(const PurgeFacts::Setting& setting) {
+    server_wide_block_purges_ = setting;
+  }
+  // The port cannot tell which other sites use this site's cache directory
+  // (they run in other processes): a whole purge then needs the server-wide
+  // value's consent too.
+  void set_cache_path_may_be_shared(bool x) { cache_path_may_be_shared_ = x; }
+
+  // Whether BlockPurges and PublicAdminAccess let this purge go on.
+  // `request_options` are the options of the request itself, with those of
+  // its directory; null when there are none, and not read for the console.
+  // `url_sites` are for one URL from the server-wide console: the sites that
+  // have a say in the URL's host.
+  PurgeVerdict JudgePurge(
+      PurgeWay way, bool whole, bool server_wide_console,
+      const RewriteOptions* request_options, bool request_is_local,
+      const std::vector<SystemServerContext*>& url_sites = {});
+
+  // Counts a purge that is refused for `verdict`, and logs it: one line per
+  // kind per minute, with the number since the line before.
+  void NoteBlockedPurge(PurgeVerdict verdict);
+
+  // Answers a request made with the PurgeMethod (IsPurgeRequest): purges
+  // `url`, or refuses with a 403.
+  void PurgeMethodRequest(StringPiece url,
+                          const RewriteOptions* request_options,
+                          AsyncFetch* fetch);
 
   // Hook called after all configuration parsing is done to support implementers
   // like ApacheServerContext that need to collapse configuration inside the
@@ -335,11 +398,21 @@ class SystemServerContext : public ServerContext {
   // used to distinguish the name of shared memory so that each vhost has its
   // own SharedCircularBuffer.
   GoogleString hostname_identifier_;
+  std::vector<ConfiguredSite> configured_sites_;
   GoogleString display_host_;
   const int64 creation_index_;
 
   SystemCaches* system_caches_;
 
+  std::optional<PurgeFacts::Setting> server_wide_block_purges_;
+
+  struct BlockedPurges {
+    int64 last_logged_ms = 0;
+    int unlogged = 0;
+  };
+  std::mutex blocked_purges_mutex_;
+  std::map<PurgeVerdict, BlockedPurges> blocked_purges_;
+  bool cache_path_may_be_shared_ = false;
   SystemCachePath* cache_path_;
 
   SystemServerContext(const SystemServerContext&) = delete;

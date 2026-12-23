@@ -243,11 +243,13 @@ RequestHeaders::Properties RequestHeaders::GetProperties() const {
     // every anti-caching signal present, and that nothing may be shared.
     Properties properties(true, true, true);
     properties.headers_overflowed = true;
+    properties.has_no_store = true;
     return properties;
   }
   Properties properties(Has(HttpAttributes::kCookie),
                         Has(HttpAttributes::kCookie2),
                         Has(HttpAttributes::kAuthorization));
+  properties.has_no_store = HasCacheControlDirective("no-store");
   return properties;
 }
 
