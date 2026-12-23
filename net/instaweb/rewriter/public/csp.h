@@ -23,8 +23,7 @@
 // CspContext is the main class.
 //
 // Limitations versus the full spec:
-// 1) We don't fully parse some kinds of source expressions, like nonce and
-//    hash ones.
+// 1) We don't fully parse some kinds of source expressions, like hash ones.
 // 2) Only some of the directives are parsed.
 // 3) URL matching mostly doesn't support WebSocket (ws: and wss:)
 //    schemes, since mod_pagespeed doesn't rewrite them; the lone-*
@@ -114,6 +113,10 @@ class CspSourceExpression {
 
   bool Matches(const GoogleUrl& origin_url, const GoogleUrl& url) const;
 
+  // For a kNonce expression as written in the policy, the nonce: what is
+  // between 'nonce- and the closing quote. Points into token.
+  static StringPiece NonceValue(StringPiece token);
+
   GoogleString DebugString() const {
     return StrCat("kind:", IntegerToString(kind_), " url_data:{",
                   url_data().DebugString(), "}");
@@ -165,7 +168,14 @@ class CspSourceList {
         saw_strict_dynamic_(false),
         saw_unsafe_hashed_attributes_(false),
         saw_hash_(false),
-        saw_nonce_(false) {}
+        saw_nonce_(false),
+        too_many_nonces_(false) {}
+
+  // Limits on the nonces kept from one source list. The policy is part of the
+  // response, so its size is not ours to choose. A list past either limit
+  // keeps none of them.
+  static constexpr size_t kMaxNonces = 4;
+  static constexpr size_t kMaxNonceBytes = 256;
 
   static std::unique_ptr<CspSourceList> Parse(StringPiece input);
   const std::vector<CspSourceExpression>& expressions() const {
@@ -182,6 +192,10 @@ class CspSourceList {
   bool saw_hash() const { return saw_hash_; }
   bool saw_nonce() const { return saw_nonce_; }
   bool saw_hash_or_nonce() const { return saw_hash_ || saw_nonce_; }
+
+  // The nonces of the list, without duplicates, in order. Empty while
+  // saw_nonce() is true when the list is past the limits above.
+  const StringVector& csp_nonces() const { return csp_nonces_; }
 
   bool Matches(const GoogleUrl& origin_url, const GoogleUrl& url) const;
 
@@ -207,13 +221,17 @@ class CspSourceList {
   bool MatchesNothing() const { return expressions_.empty(); }
 
  private:
+  void AddNonce(StringPiece csp_nonce);
+
   std::vector<CspSourceExpression> expressions_;
+  StringVector csp_nonces_;
   bool saw_unsafe_inline_;
   bool saw_unsafe_eval_;
   bool saw_strict_dynamic_;
   bool saw_unsafe_hashed_attributes_;
   bool saw_hash_;
   bool saw_nonce_;
+  bool too_many_nonces_;
 };
 
 // An individual policy. Note that a page is constrained by an intersection
@@ -236,6 +254,10 @@ class CspPolicy {
   bool PermitsInlineStyle() const;
   bool PermitsInlineStyleAttribute() const;
 
+  // The nonces that let an inline <script> run under this policy, for a
+  // policy that does not permit inline scripts as they are.
+  const StringVector& InlineScriptNonces() const;
+
   // Whether the text of an inline <script> / <style> block may be rewritten
   // without changing whether the browser accepts it. True when no policy
   // restricts the block, or when the governing source list authorizes inline
@@ -251,7 +273,7 @@ class CspPolicy {
   bool PermitsDataImage() const;
 
   // Tests whether 'url' can be loaded within 'origin_url' as 'role', where
-  // 'role' should be kStyleSrc, kScriptSrc or kImgSrc.
+  // 'role' should be kStyleSrc, kScriptSrc, kImgSrc or kConnectSrc.
   bool CanLoadUrl(CspDirective role, const GoogleUrl& origin_url,
                   const GoogleUrl& url) const;
 
@@ -296,6 +318,24 @@ class CspContext {
   bool PermitsInlineScript() const {
     return AllPermit(&CspPolicy::PermitsInlineScript);
   }
+
+  // What an inline <script> that we write ourselves needs to run.
+  enum class OwnInlineScript {
+    kPermitted,             // Nothing: PermitsInlineScript().
+    kPermittedWithNonce,    // The nonce given, as its nonce attribute.
+    kNoNonce,               // It can't: a policy that forbids it has no nonce
+                            // that we can use.
+    kNoNonceForAllPolicies  // It can't: no nonce suits every policy.
+  };
+
+  // Sets csp_nonce for kPermittedWithNonce, and clears it otherwise.
+  //
+  // The nonce vouches for a script's content. It may go only on an element
+  // that we create, holding our own code, and never on content from anywhere
+  // else, such as an inlined or combined file or text taken from the page.
+  // That is why PermitsInlineScript() stays false when only a nonce would do.
+  // Don't log or store the nonce.
+  OwnInlineScript PermitsOwnInlineScript(GoogleString* csp_nonce) const;
 
   bool PermitsInlineScriptAttribute() const {
     return AllPermit(&CspPolicy::PermitsInlineScriptAttribute);
