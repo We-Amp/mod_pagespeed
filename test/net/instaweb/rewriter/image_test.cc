@@ -2684,6 +2684,64 @@ TEST_F(ImageTest, AnimatedGifLowResNotConvertedToAvif) {
                    Image::ConversionVariables::FROM_GIF_ANIMATED));
 }
 
+// How often an animation is played.  0 is for ever.
+struct LoopCase {
+  int gif_count;  // In the loop block of the GIF; -1 is no loop block.
+  int plays;
+};
+
+// A browser shows an animated GIF once, and then repeats it as often as its
+// loop block says.  WebP has room for 65535 plays, so there the last count of a
+// GIF is one play short.
+const LoopCase kLoopCases[] = {{-1, 1}, {0, 0},         {1, 2},
+                               {3, 4},  {65534, 65535}, {65535, 65535}};
+
+// Puts a loop block with this count, or none, into kCradle.
+GoogleString WithLoopCount(const GoogleString& gif, int count) {
+  const GoogleString start(StrCat(StringPiece("\x21\xff\x0b", 3),
+                                  "NETSCAPE2.0", StringPiece("\x03\x01", 2)));
+  const size_t kLoopBlockSize = 19;
+  const size_t pos = gif.find(start);
+  CHECK(pos != GoogleString::npos);
+  GoogleString out(gif);
+  if (count < 0) {
+    out.erase(pos, kLoopBlockSize);
+  } else {
+    out[pos + start.size()] = static_cast<char>(count & 0xff);
+    out[pos + start.size() + 1] = static_cast<char>(count >> 8);
+  }
+  return out;
+}
+
+// The plays in the ANIM chunk of a WebP: after its name and size (4 bytes
+// each) and the background colour (4 bytes), little-endian.
+int WebpPlays(StringPiece webp) {
+  const size_t pos = webp.find("ANIM");
+  CHECK(pos != StringPiece::npos);
+  return static_cast<uint8_t>(webp.at(pos + 12)) |
+         static_cast<uint8_t>(webp.at(pos + 13)) << 8;
+}
+
+TEST_F(ImageTest, AnimatedGifToWebpKeepsLoopCount) {
+  GoogleString cradle;
+  ASSERT_TRUE(
+      file_system_.ReadFile(StrCat(GTestSrcDir(), kTestData, kCradle).c_str(),
+                            &cradle, &message_handler_));
+  for (const LoopCase& loop : kLoopCases) {
+    SCOPED_TRACE(loop.gif_count);
+    Image::CompressionOptions* options = new Image::CompressionOptions;
+    options->preferred_webp = WEBP_ANIMATED;
+    options->allow_webp_animated = true;
+    options->webp_animated_quality = 25;
+    const GoogleString gif = WithLoopCount(cradle, loop.gif_count);
+    ImagePtr image(NewImage(gif, "loop.gif", GTestTempDir(), options, &timer_,
+                            &message_handler_));
+    image->output_size();
+    ASSERT_EQ(IMAGE_WEBP_ANIMATED, image->image_type());
+    EXPECT_EQ(loop.plays, WebpPlays(image->Contents()));
+  }
+}
+
 // kCradle has 36 frames, the most the AVIF writer encodes.
 TEST_F(ImageTest, AnimatedGifAtAvifFrameLimitConvertedToAvif) {
   Image::CompressionOptions* options = new Image::CompressionOptions;
