@@ -283,6 +283,12 @@ class DaemonAdapter {
   // failure.
   static DirAccess VolumeDirAccess(StringPiece volume_path);
 
+  // Empty, unless the worker's pagespeed-shared.conf beside `volume_path` is
+  // there and this process may not read it: then what is wrong and what to
+  // do, for a log line (no full stop at the end).  The library reads such a
+  // file as a missing one, so without this the log names another cause.
+  static GoogleString SharedConfigDenied(StringPiece volume_path);
+
   // `socket_path` and `volume_path` come straight from configuration; either
   // or both may be empty, which is the unconfigured state.  Does not take
   // ownership of `handler`.

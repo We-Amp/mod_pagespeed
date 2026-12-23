@@ -76,7 +76,7 @@ PROBE_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 KNOBS = frozenset([
     "header_add", "header_always", "header_early", "expires", "auth",
     "alias", "default_vhost", "in_place", "pagespeed_off_location",
-    "agent_optimize_off_location",
+    "agent_optimize_off_location", "ignore_client_directives",
     "compress_markdown", "third_party_filter", "poll_interval_s",
     "chained_module_origin", "front_controller",
     # Serving cached HTML.
@@ -85,7 +85,7 @@ KNOBS = frozenset([
     "expires_by_type", "deflate", "brotli", "ssi", "substitute", "proxy_html",
     "rewriter_off_for_type", "rewriter_declines",
     "disable_rewrite_on_no_transform", "tls_front", "respect_xfp",
-    "redirect", "merge_slashes", "policy_rules",
+    "redirect", "merge_slashes", "policy_rules", "filters",
 ])
 
 # The front_controller knob: static pages under /fc/ in the docroot (index.html
@@ -247,6 +247,9 @@ class _Origin:
         self.echo = False
         self.truncate = False
         self.seen: List[HeaderLines] = []
+        # path -> (content type, body): what a page refers to. Requests for
+        # these are not recorded.
+        self.files: Dict[str, Tuple[str, bytes]] = {}
         # hold_origin: the next response waits for `release` after its
         # headers.
         self.hold_next = False
@@ -265,10 +268,16 @@ class _Origin:
             def _answer(self, head: bool) -> None:
                 lines = [(n, v) for n, v in self.headers.items()]
                 with origin.lock:
-                    origin.seen.append(lines)
-                    status, headers, body = origin.status, list(origin.headers), origin.body
-                    hold = origin.release if origin.hold_next else None
-                    origin.hold_next = False
+                    file = origin.files.get(self.path)
+                    if file is not None:
+                        status, body = 200, file[1]
+                        headers = [("Content-Type", file[0]), ("Cache-Control", "max-age=300")]
+                        hold = None
+                    else:
+                        origin.seen.append(lines)
+                        status, headers, body = origin.status, list(origin.headers), origin.body
+                        hold = origin.release if origin.hold_next else None
+                        origin.hold_next = False
                 self.send_response(status)
                 for n, v in headers:
                     self.send_header(n, v)
@@ -313,6 +322,7 @@ class _Origin:
             self.status, self.headers, self.body, self.echo = status, headers, body, echo
             self.truncate = truncate
             self.seen = []
+            self.files = {}
             self.hold_next = False
             self.release.set()
             self.release = threading.Event()
@@ -569,6 +579,12 @@ class ApacheProvider(conf.Provider):
             v += [f"  <Location {agent_off}>",
                   "    ModPagespeedAgentOptimize off",
                   "    ModPagespeedRewriteLevel PassThrough", "  </Location>"]
+        ignore = knobs.get("ignore_client_directives")
+        if ignore:
+            path, value = ignore["location"]
+            v += [f"  ModPagespeedIgnoreClientDirectives {ignore['server']}",
+                  f"  <Location {path}>",
+                  f"    ModPagespeedIgnoreClientDirectives {value}", "  </Location>"]
         compress = knobs.get("compress_markdown")
         if compress:
             if isinstance(compress, dict) and compress.get("ignores_no_compress"):
@@ -763,6 +779,11 @@ class ApacheProvider(conf.Provider):
     def _serve_knob_lines(self, knobs: dict) -> List[str]:
         """The serving-cached-HTML knobs as directives of the row's host."""
         out: List[str] = []
+        if "filters" in knobs:
+            out.append(f"ModPagespeedEnableFilters {','.join(knobs['filters'])}")
+            # The host has no address; what the page refers to comes from the origin.
+            out.append(f'ModPagespeedMapOriginDomain "http://127.0.0.1:{self.origin_port}" '
+                       f'"https://{HOST}"')
         for line in knobs.get("policy_rules", []):
             out.append(f"ModPagespeedDaemonHtmlCachePolicy {line}")
         if "serve_scope" in knobs:
@@ -1093,7 +1114,14 @@ class ApacheProvider(conf.Provider):
         if live.get("vhost", {}).get("front_controller"):
             self._write_front_controller_pages(bodies)
         self._start_window()
+        # A page stored in the second in which the cache directory got its
+        # table of integrity hashes, or earlier, is not used: a row whose
+        # reload makes that table starts in the next second.
+        makes_table = not os.path.exists(
+            os.path.join(self.state_dir, "filecache", "integrity-pins.v1"))
         self._write_and_reload(live["mode"])
+        if makes_table:
+            time.sleep(int(time.time()) + 1.05 - time.time())
         # Every request the reload sent is logged; the row's window starts
         # after them, so each line counted later belongs to a counted
         # request.

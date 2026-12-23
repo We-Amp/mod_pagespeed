@@ -792,8 +792,8 @@ A URL purge (the purge method or `?purge=`) removes the stored page and its
 copy; one that cannot remove it reports a failure. The URL is matched with its
 host in lowercase and a default port removed, but a purge for a different
 scheme does not match. A global purge, from the admin page or a touch of
-`cache.flush` (read while `EnableCachePurge` is off), fences everything stored
-before it.
+`cache.flush` in the `FileCachePath` directory, fences everything stored before
+it.
 
 - A purge takes effect in other server processes within one poll interval
   (`CacheFlushPollIntervalSec`, default 5 seconds).
@@ -814,6 +814,13 @@ before it.
   fail, the site's stored copies count as purged. Failed writes are counted
   in `daemon_html_epoch_write_failed`; a failed write is retried on the next
   poll.
+- A `cache.flush` whose time is in the future is applied when that time comes;
+  the error log names the file and the time. Touch it again to purge now.
+- While `EnableCachePurge` is on, `CacheFlushFilename` names the file purges are
+  recorded in. If that is `cache.flush` too, touching it has no effect and the
+  error log says so at the start: remove the `CacheFlushFilename` line. The
+  server starts all the same and `BlockPurges` stays in force, so until that is
+  done only a purge that `BlockPurges` allows can empty the cache.
 - After touching `cache.flush`, wait one poll interval
   (`CacheFlushPollIntervalSec`) before wiping the file cache. A wipe before any
   server process has seen the touch loses that purge.

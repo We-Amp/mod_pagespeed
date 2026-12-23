@@ -22,6 +22,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 
 #include "pagespeed/kernel/base/atomic_int32.h"
 #include "pagespeed/kernel/base/basictypes.h"
@@ -82,6 +83,10 @@ struct DaemonRecordRequest {
   // a response is not recorded while InPlaceCorsGuard is on; see
   // daemon_record_reason::kCorsRequest.
   bool has_origin = false;
+
+  // DaemonRecordInput::ignore_origin_no_transform, from the options of the
+  // request's directory or location.
+  bool ignore_origin_no_transform = false;
 
   // When the request started, in milliseconds on the server's clock: the
   // time the stored original's age counts from.  0 when the seam could not
@@ -159,12 +164,15 @@ class DaemonIproRecorder : public IproRecorder {
   // that do rewrite caching headers need it.
   void SaveCacheControl(const char* cache_control) override;
 
+  void SetOriginHeaders(std::unique_ptr<ResponseHeaders> origin) override;
+
   void Fail() override { failure_ = true; }
   bool failed() const override { return failure_; }
   // False for HTML decided at the headers, a body past the cap and a failed
   // recording: the three states in which Write keeps nothing.
   bool wants_body() const override {
-    return !(failure_ || over_cap_ || html_at_headers_);
+    return !(failure_ || over_cap_ || html_at_headers_ ||
+             names_compressed_file_);
   }
 
   MessageHandler* handler() override { return handler_; }
@@ -193,6 +201,13 @@ class DaemonIproRecorder : public IproRecorder {
   // Borrowed; must outlive the response.  Unset, nothing is checked.
   void set_purge_fence(DaemonPurgeCheck* fence) { purge_fence_ = fence; }
 
+  // Forgets which header names were reported (kMaxReportedHeaders).
+  static void ClearReportedHeadersForTesting();
+
+  // How many header names one process reports as the reason that a file is not
+  // served in place.
+  static constexpr int kMaxReportedHeaders = 8;
+
   // Bytes of response body currently held.  Test seam only.
   size_t buffered_bytes_for_testing() const { return body_.size(); }
 
@@ -202,6 +217,10 @@ class DaemonIproRecorder : public IproRecorder {
   // either.
   void BuildInput(const ResponseHeaders& response_headers,
                   DaemonRecordInput* input);
+
+  // Tells the operator, once per header name, which response header keeps this
+  // file on the ordinary path.
+  void ReportBlockingHeader(StringPiece name) const;
 
   const DaemonAbi* abi_;
   void* cache_;
@@ -220,10 +239,11 @@ class DaemonIproRecorder : public IproRecorder {
   // after that was added by a compressor later in the server's chain
   // (mod_deflate, mod_brotli, nginx's gzip filter) and describes the bytes
   // the client receives, not the ones recorded.  DoneAndSetHeaders checks
-  // the same claim against the body itself: gzip bytes captured under it
-  // are refused on their magic, the same sniff the classic recorder uses
-  // to decide what the captured body is.
+  // the same claim against the body itself: compressed bytes are refused
+  // (BodyIsCompressed), as the classic recorder does.
   bool captured_identity_ = false;
+  // The request names a compressed file (UrlNamesCompressedFile).
+  const bool names_compressed_file_;
   // The response's Vary lines, joined.  A MEMBER, not a local: the gate's
   // input borrows it as a StringPiece and reads it after the call that fills
   // it returns, so a temporary here is a read of freed storage as soon as the
@@ -233,6 +253,8 @@ class DaemonIproRecorder : public IproRecorder {
   GoogleString vary_storage_;
   // The finalized Content-Encoding lines, joined, for the same reason.
   GoogleString content_encoding_storage_;
+  // What SetOriginHeaders received; borrowed by the gate's input.
+  std::unique_ptr<ResponseHeaders> origin_headers_;
   bool failure_ = false;
   // Set when headers offered to ConsiderResponseHeaders classify as HTML.
   // From then on no body is buffered and the record is refused as

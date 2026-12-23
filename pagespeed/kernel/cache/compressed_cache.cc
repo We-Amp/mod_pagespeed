@@ -146,6 +146,15 @@ void CompressedCache::Get(const GoogleString& key, Callback* callback) {
   cache_->Get(key, cb);
 }
 
+void CompressedCache::MultiGet(MultiGetRequest* request) {
+  for (KeyCallback& key_callback : *request) {
+    // CompressedCallback deletes itself when it is done.
+    key_callback.callback = new CompressedCallback(
+        key_callback.callback, corrupt_payloads_, max_inflated_value_size_);
+  }
+  cache_->MultiGet(request);
+}
+
 void CompressedCache::Put(const GoogleString& key, const SharedString& value) {
   int64 old_size = value.size();
   GoogleString buf;

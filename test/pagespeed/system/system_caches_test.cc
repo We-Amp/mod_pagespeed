@@ -37,6 +37,7 @@
 #include "net/instaweb/http/public/http_cache.h"
 #include "net/instaweb/http/public/http_value.h"
 #include "net/instaweb/http/public/request_context.h"
+#include "net/instaweb/rewriter/public/integrity_pins.h"
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
 #include "net/instaweb/rewriter/public/rewrite_driver_factory.h"
 #include "net/instaweb/rewriter/public/rewrite_options.h"
@@ -80,10 +81,12 @@
 #include "pagespeed/kernel/util/simple_random.h"
 #include "pagespeed/kernel/util/threadsafe_lock_manager.h"
 #include "pagespeed/system/admin_site.h"
+#include "pagespeed/system/cache_flush_file.h"
 #include "pagespeed/system/daemon_html_purge_observer.h"
 #include "pagespeed/system/external_server_spec.h"
 #include "pagespeed/system/memcached_cache.h"
 #include "pagespeed/system/system_cache_path.h"
+#include "pagespeed/system/site_cache_fragment.h"
 #include "pagespeed/system/system_rewrite_options.h"
 #include "pagespeed/system/system_server_context.h"
 #include "test/net/instaweb/rewriter/custom_rewrite_test_base.h"
@@ -95,6 +98,7 @@
 #include "test/pagespeed/kernel/base/mock_message_handler.h"
 #include "test/pagespeed/kernel/base/named_lock_tester.h"
 #include "test/pagespeed/kernel/cache/cache_spammer.h"
+#include "test/pagespeed/kernel/thread/mock_scheduler.h"
 #include "test/pagespeed/kernel/thread/blocking_callback.h"
 #include "test/pagespeed/kernel/thread/worker_test_base.h"
 
@@ -261,13 +265,16 @@ class SystemCachesTest : public CustomRewriteTestBase<SystemRewriteOptions> {
     // kSmallTierActiveFileCacheKb.
     UseFastFileCache(options_.get());
     shared_mem_ = std::make_unique<InProcessSharedMem>(thread_system_.get());
+    // set_hasher() deletes the hasher that the base class has made its server
+    // context and the factory's decoding driver with; neither may keep it.
+    UseMd5Hasher();
     factory_->set_hasher(new MD5Hasher());
+    factory_->RebuildDecodingDriverForTests(server_context_);
     Statistics* stats = factory()->statistics();
     SystemCaches::InitStats(stats);
     SystemServerContext::InitStats(stats);
     // These are normally done by SystemRewriteDriverFactory.
-    CacheStats::InitStats(
-        PropertyCache::GetStatsPrefix(RewriteDriver::kBeaconCohort), stats);
+    ServerContext::InitBeaconCohortStats(stats);
     CacheStats::InitStats(
         PropertyCache::GetStatsPrefix(RewriteDriver::kDomCohort), stats);
     CacheStats::InitStats(
@@ -455,15 +462,17 @@ class SystemCachesTest : public CustomRewriteTestBase<SystemRewriteOptions> {
   }
 
   GoogleString Pcache(StringPiece cache) {
-    return CachePropertyStore::FormatName3(
-        RewriteDriver::kBeaconCohort,
-        Stats(PropertyCache::GetStatsPrefix(RewriteDriver::kBeaconCohort),
-              cache),
-        RewriteDriver::kDependenciesCohort,
-        Stats(PropertyCache::GetStatsPrefix(RewriteDriver::kDependenciesCohort),
-              cache),
-        RewriteDriver::kDomCohort,
-        Stats(PropertyCache::GetStatsPrefix(RewriteDriver::kDomCohort), cache));
+    // In the order of the names.
+    StringVector cohorts;
+    for (const char* cohort :
+         {RewriteDriver::kBeaconAskedCssCohort,
+          RewriteDriver::kBeaconAskedImagesCohort,
+          RewriteDriver::kBeaconCssCohort, RewriteDriver::kBeaconImagesCohort,
+          RewriteDriver::kDependenciesCohort, RewriteDriver::kDomCohort}) {
+      cohorts.push_back(StrCat(
+          cohort, ":", Stats(PropertyCache::GetStatsPrefix(cohort), cache)));
+    }
+    return JoinCollection(cohorts, "\n");
   }
 
   GoogleString Compressed(StringPiece cache) {
@@ -543,6 +552,77 @@ TEST_F(SystemCachesTest, BasicFileAndLruCache) {
   EXPECT_STREQ(HttpCache(FileCacheWithStats()),
                server_context->http_cache()->Name());
   EXPECT_TRUE(server_context->filesystem_metadata_cache() == nullptr);
+}
+
+// What a page of one server process pins is served as the original by every
+// other one, and after a restart.
+TEST_F(SystemCachesTest, IntegrityPinsAreSharedAndKept) {
+  const GoogleUrl url("http://example.com/a.css");
+  int64 created_ms = 0;
+  {
+    options_->set_file_cache_path(kCachePath);
+    options_->set_use_shared_mem_locking(false);
+    UseFastFileCache(options_.get());
+    std::unique_ptr<SystemRewriteOptions> clone(options_->Clone());
+    PrepareWithConfig(options_.get());
+    std::unique_ptr<ServerContext> server(
+        SetupServerContext(options_.release()));
+    std::unique_ptr<ServerContext> other_port(
+        SetupServerContext(clone.release(), "fake_hostname", 81));
+    ASSERT_TRUE(server->integrity_pins() != nullptr);
+    created_ms = server->integrity_pins()->created_ms();
+    EXPECT_FALSE(server->MustServeOriginal(url));
+    EXPECT_TRUE(server->integrity_pins()->Pin(url, false));
+    EXPECT_TRUE(server->MustServeOriginal(url));
+    EXPECT_FALSE(other_port->MustServeOriginal(url));
+  }
+  AdvanceTimeMs(1000);
+  std::unique_ptr<IntegrityPinTable> table = IntegrityPinTable::Open(
+      kCachePath, timer()->NowMs(), message_handler());
+  EXPECT_TRUE(table->is_persistent());
+  EXPECT_EQ(created_ms, table->created_ms());
+  IntegrityPins other_process("fake_hostname:80", table.get(), nullptr,
+                              timer(), statistics(), statistics(),
+                              message_handler());
+  EXPECT_TRUE(other_process.MustServeOriginal(url));
+}
+
+// nginx numbers its server blocks anew when it reads its configuration again,
+// and for a while the workers of both configurations run.
+TEST_F(SystemCachesTest, IntegrityPinsBelongToTheSiteAcrossReloads) {
+  const GoogleUrl url("http://example.com/a.css");
+  const GoogleUrl other_url("http://example.com/b.css");
+  options_->set_file_cache_path(kCachePath);
+  options_->set_use_shared_mem_locking(false);
+  UseFastFileCache(options_.get());
+  PrepareWithConfig(options_.get());
+  int blocks = 0;
+  const auto server = [&](const char* name) {
+    SystemRewriteOptions* config = options_->Clone();
+    config->set_cache_fragment(DeriveSiteCacheFragment({{name}, {"0.0.0.0:80"}}));
+    return std::unique_ptr<ServerContext>(
+        SetupServerContext(config, "dummy_hostname", --blocks));
+  };
+  std::unique_ptr<ServerContext> before = server("example.com");
+  std::unique_ptr<ServerContext> wildcard = server("*.example.com");
+  EXPECT_TRUE(before->integrity_pins()->Pin(url, false));
+  EXPECT_FALSE(wildcard->MustServeOriginal(url));
+
+  // More reloads than the table has places for servers with everything pinned.
+  for (int i = 0; i < 130; ++i) {
+    std::unique_ptr<ServerContext> after = server("example.com");
+    std::unique_ptr<ServerContext> wildcard_after = server("*.example.com");
+    ASSERT_TRUE(after->MustServeOriginal(url)) << i;
+    EXPECT_FALSE(after->integrity_pins()->Pin(url, false)) << i;
+    ASSERT_FALSE(after->MustServeOriginal(other_url)) << i;
+    wildcard_after->integrity_pins()->PinEverything();
+    EXPECT_TRUE(wildcard->MustServeOriginal(other_url)) << i;
+  }
+  // From a new worker to an old one.
+  std::unique_ptr<ServerContext> after = server("example.com");
+  EXPECT_TRUE(after->integrity_pins()->Pin(other_url, false));
+  EXPECT_TRUE(before->MustServeOriginal(other_url));
+  EXPECT_FALSE(server("example.org")->MustServeOriginal(url));
 }
 
 TEST_F(SystemCachesTest, BasicFileOnlyCache) {
@@ -2318,6 +2398,179 @@ TEST_F(SystemCachesTest, PurgeUrl) {
                                  &value, &headers));
 }
 
+// The whole-server console looks up a URL of another site, whose cache path is
+// its own.  That path was flushed before this process started, and the request
+// for the console has made the process read the purges of the console's path.
+TEST_F(SystemCachesTest, ALookupKnowsOfAPurgeBeforeTheSiteHasARequest) {
+  std::unique_ptr<SystemRewriteOptions> other_options(options_->Clone());
+  other_options->set_file_cache_path(kAltCachePath);
+  other_options->set_enable_cache_purge(true);
+  const GoogleString flush_file =
+      FlushFile(other_options->cache_flush_settings());
+  ASSERT_TRUE(file_system()->WriteFile(flush_file.c_str(), "",
+                                       message_handler()));
+  const int64 flush_ms =
+      timer()->NowMs() / Timer::kSecondMs * Timer::kSecondMs;
+  AdvanceTimeMs(Timer::kMinuteMs);
+
+  options_->set_file_cache_path(kCachePath);
+  options_->set_enable_cache_purge(true);
+  system_caches_->RegisterConfig(other_options.get());
+  PrepareWithConfig(options_.get());
+  std::unique_ptr<SystemServerContext> serving(
+      SetupServerContext(options_.release(), "a.example.com"));
+  serving->PostInitHook();
+  // The context goes before the cache paths, which the factory outlives.
+  struct Factory : RewriteDriverFactory {
+    using RewriteDriverFactory::TerminateServerContext;
+  };
+  auto terminate = [this](SystemServerContext* context) {
+    (factory()->*(&Factory::TerminateServerContext))(context);
+    delete context;
+  };
+  std::unique_ptr<SystemServerContext, decltype(terminate)> other(
+      SetupServerContext(other_options.release(), "b.example.com"), terminate);
+  factory()->InitServerContext(other.get());
+  SystemServerContext::ConfiguredSite site;
+  site.names.primary = "b.example.com";
+  site.ports = {80};
+  other->AddConfiguredSite(site);
+
+  serving->FlushCacheIfNecessary();
+  ASSERT_FALSE(other->global_options()->has_cache_invalidation_timestamp_ms());
+
+  const GoogleUrl gurl(
+      "http://a.example.com/pagespeed_global_admin/cache"
+      "?url=http%3A%2F%2Fb.example.com%2Fa.css");
+  QueryParams params;
+  params.ParseFromUrl(gurl);
+  StringAsyncFetch fetch(RequestContextPtr(
+      RequestContext::NewTestRequestContext(thread_system_.get())));
+  serving->admin_site()->PrintCaches(
+      true /* is_global */, AdminSite::kPageSpeedAdmin, gurl, params,
+      serving->global_system_rewrite_options(), serving->cache_path(), &fetch,
+      system_caches_.get(), serving->filesystem_metadata_cache(),
+      serving->http_cache(), serving->metadata_cache(),
+      serving->page_property_cache(), serving.get(),
+      false /* public_admin_access */, false /* request_is_local */);
+  mock_scheduler()->AwaitQuiescence();
+  EXPECT_TRUE(fetch.done());
+  EXPECT_THAT(fetch.buffer(), ::testing::HasSubstr("Metadata cache key:"));
+  ASSERT_TRUE(other->global_options()->has_cache_invalidation_timestamp_ms());
+  EXPECT_EQ(flush_ms, other->global_options()->cache_invalidation_timestamp());
+}
+
+// An evicted purge record raises the time before which the whole cache counts
+// as purged.  Purges of single URLs do that only where a purge of the whole
+// cache is allowed.
+TEST_F(SystemCachesTest, SingleUrlPurgesDoNotEmptyACacheThatMayNotBeEmptied) {
+  options_->set_enable_cache_purge(true);
+  SystemServerContext* server_context = PopulateCacheForPurgeTest();
+  server_context->PostInitHook();
+  SystemRewriteOptions* site = server_context->global_system_rewrite_options();
+  RequestContextPtr request_context(
+      RequestContext::NewTestRequestContext(thread_system_.get()));
+  // Purges `count` other URLs with the purge method; returns the last status.
+  int number = 0;
+  GoogleString last_answer;
+  auto purge = [&](int count, const RewriteOptions* directory) {
+    int status = 0;
+    for (int i = 0; i < count; ++i) {
+      AdvanceTimeMs(1);
+      StringAsyncFetch fetch(request_context);
+      server_context->PurgeMethodRequest(
+          StrCat("http://example.com/", GoogleString(900, 'x'),
+                 IntegerToString(++number)),
+          directory, &fetch);
+      EXPECT_TRUE(fetch.done());
+      status = fetch.response_headers()->status_code();
+      last_answer = fetch.buffer();
+    }
+    server_context->FlushCacheIfNecessary();
+    return status;
+  };
+  auto stored = [&] {
+    ResponseHeaders headers;
+    HTTPValue value;
+    return HttpBlockingFindWithOptions(site, kUrl1,
+                                       server_context->http_cache(), &value,
+                                       &headers) == kFoundResult;
+  };
+  const int more_than_fit = RewriteOptions::kCachePurgeBytes / 900 + 2;
+
+  site->ClearSignatureForTesting();
+  site->set_block_purges(kBlockPurgeWhole);
+  EXPECT_EQ(HttpStatus::kOK, purge(1, nullptr));
+  EXPECT_EQ(HttpStatus::kUnavailable, purge(more_than_fit, nullptr));
+  EXPECT_THAT(last_answer, ::testing::HasSubstr("\"success\":false"));
+  EXPECT_THAT(last_answer, ::testing::HasSubstr("cache.flush"));
+  EXPECT_TRUE(stored());
+
+  // A directory opens the method for its own URLs, and no more than that.
+  site->set_block_purges(kBlockPurgeMethod | kBlockPurgeWhole);
+  std::unique_ptr<RewriteOptions> directory(site->Clone());
+  SystemRewriteOptions::DynamicCast(directory.get())->set_block_purges(0);
+  EXPECT_EQ(HttpStatus::kUnavailable, purge(1, directory.get()));
+  EXPECT_TRUE(stored());
+
+  // Without the setting the oldest record makes room, as before.
+  site->set_block_purges(0);
+  EXPECT_EQ(HttpStatus::kOK, purge(1, nullptr));
+  EXPECT_FALSE(stored());
+}
+
+// Touching cache.flush empties the cache with EnableCachePurge on too, unless
+// that file holds the purge record.
+TEST_F(SystemCachesTest, TouchingTheFlushFileWithPurgingOn) {
+  options_->set_enable_cache_purge(true);
+  SystemServerContext* server_context = PopulateCacheForPurgeTest();
+  server_context->PostInitHook();
+  SystemRewriteOptions* options =
+      server_context->global_system_rewrite_options();
+  const GoogleString flush_file = server_context->cache_path()->flush_file();
+  EXPECT_TRUE(strings::EndsWith(flush_file, "/cache.flush")) << flush_file;
+  ResponseHeaders headers;
+  HTTPValue value;
+  server_context->FlushCacheIfNecessary();
+  EXPECT_EQ(kFoundResult, HttpBlockingFindWithOptions(
+                              options, kUrl1, server_context->http_cache(),
+                              &value, &headers));
+
+  ASSERT_TRUE(factory()->file_system()->WriteFile(flush_file.c_str(), "",
+                                                  message_handler()));
+  AdvanceTimeMs(6 * Timer::kSecondMs);
+  server_context->FlushCacheIfNecessary();
+  EXPECT_EQ(kNotFoundResult, HttpBlockingFindWithOptions(
+                                 options, kUrl1, server_context->http_cache(),
+                                 &value, &headers));
+}
+
+TEST_F(SystemCachesTest, ThePurgeRecordIsNeverAFlushFile) {
+  options_->set_enable_cache_purge(true);
+  options_->set_cache_flush_filename("cache.flush");
+  SystemServerContext* server_context = PopulateCacheForPurgeTest();
+  server_context->PostInitHook();
+  EXPECT_EQ("", server_context->cache_path()->flush_file());
+  SystemRewriteOptions* options =
+      server_context->global_system_rewrite_options();
+  RequestContextPtr request_context(
+      RequestContext::NewTestRequestContext(thread_system_.get()));
+  StringAsyncFetch fetch(request_context);
+  server_context->admin_site()->PurgeHandler(
+      kUrl1, server_context->cache_path(), &fetch);
+  ASSERT_TRUE(fetch.success());
+  AdvanceTimeMs(6 * Timer::kSecondMs);
+  server_context->FlushCacheIfNecessary();
+  ResponseHeaders headers;
+  HTTPValue value;
+  EXPECT_EQ(kNotFoundResult, HttpBlockingFindWithOptions(
+                                 options, kUrl1, server_context->http_cache(),
+                                 &value, &headers));
+  EXPECT_EQ(kFoundResult, HttpBlockingFindWithOptions(
+                              options, kUrl2, server_context->http_cache(),
+                              &value, &headers));
+}
+
 // Records the admin purges it is given and answers with `outcome`.
 class RecordingPurgeObserver : public DaemonHtmlPurgeObserver {
  public:
@@ -2570,7 +2823,7 @@ TEST_F(SystemCachesTest, InvalidateWithPurgeDisabled) {
       server_context->global_system_rewrite_options();
 
   // touch cache.flush
-  file_system()->WriteFile(StrCat(kCachePath, "/cache.flush").c_str(), "",
+  file_system()->WriteFile(StrCat(kCachePath, "cache.flush").c_str(), "",
                            message_handler());
   AdvanceTimeMs(1000);
   server_context->FlushCacheIfNecessary();

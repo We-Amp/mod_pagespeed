@@ -428,6 +428,9 @@ TEST(DaemonSiteFilterTest, CooldownsKeepOnlyTheKeysTheConsoleReads) {
   }
   EXPECT_EQ("{\"cooldowns\":[],\"count\":0,\"enabled\":false}",
             FilteredCooldowns("{\"enabled\":false}", "www.example.test"));
+  EXPECT_EQ("{\"cooldowns\":[],\"count\":0,\"query_values_hidden\":true}",
+            FilteredCooldowns("{\"query_values_hidden\":true}",
+                              "www.example.test"));
 }
 
 TEST(DaemonSiteFilterTest, CooldownsThatAreNotAListBecomeEmpty) {

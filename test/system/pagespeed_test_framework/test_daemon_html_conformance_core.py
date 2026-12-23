@@ -470,8 +470,8 @@ class TestPending:
     def test_the_counts_on_a_lane_that_serves_cached_html(self, port):
         rows = conf.live_rows(CASES, port)
         pending = conf.pending_rows(CASES, port)
-        assert len(rows) == conf.LIVE_ROWS_THAT_RUN_CACHED_HTML
-        assert len(pending) == conf.LIVE_ROWS_PENDING_CACHED_HTML
+        assert len(rows) == conf.LIVE_ROWS_THAT_RUN_CACHED_HTML, conf.PIN_HELP
+        assert len(pending) == conf.LIVE_ROWS_PENDING_CACHED_HTML, conf.PIN_HELP
         assert all(r["pending"] == conf.PENDING_HARNESS for r in pending)
 
     @pytest.mark.parametrize("port", sorted(conf.CACHED_HTML_PORTS))
@@ -494,17 +494,17 @@ class TestTheFile:
         assert ids.isdisjoint(ROWS)
         live = [r for r in CASES["rows"] if "live" in r.get("runners", [])]
         assert len(ROWS) + len(pending) == len(live)
-        assert len(ROWS) == conf.LIVE_ROWS_THAT_RUN
-        assert len(pending) == conf.LIVE_ROWS_PENDING
+        assert len(ROWS) == conf.LIVE_ROWS_THAT_RUN, conf.PIN_HELP
+        assert len(pending) == conf.LIVE_ROWS_PENDING, conf.PIN_HELP
         print(f"live rows: {len(ROWS)} run, {len(pending)} pending")
 
     def test_the_mode_audit_reruns_every_markdown_row_in_serve_cached_html(self):
         # Against the pins, never against a restated selection rule: a row
         # cannot leave the audit, or change how it is audited, unnoticed.
         audit = conf.mode_audit_rows(list(ROWS.values()))
-        assert len(audit) == conf.MODE_AUDIT_ROWS
+        assert len(audit) == conf.MODE_AUDIT_ROWS, conf.PIN_HELP
         ids = "\n".join(sorted(r["id"] for r in audit))
-        assert hashlib.sha256(ids.encode()).hexdigest() == conf.MODE_AUDIT_IDS_SHA256
+        assert hashlib.sha256(ids.encode()).hexdigest() == conf.MODE_AUDIT_IDS_SHA256, conf.PIN_HELP
         assert not any("mode_audit_adjusted" in r for r in audit)
         by_source = {r["mode_audit"]: r for r in audit}
         for rid, copy_row in by_source.items():

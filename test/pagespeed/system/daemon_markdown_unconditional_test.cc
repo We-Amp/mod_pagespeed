@@ -19,6 +19,7 @@
 #include "pagespeed/kernel/util/platform.h"
 #include "pagespeed/kernel/util/simple_stats.h"
 #include "pagespeed/system/daemon_abi.h"
+#include "pagespeed/system/daemon_html_breaker.h"
 #include "pagespeed/system/daemon_html_engine.h"
 #include "pagespeed/system/daemon_markdown_reasons.h"
 #include "pagespeed/system/daemon_serve_arm.h"
@@ -133,6 +134,11 @@ class DaemonMarkdownUnconditionalTest : public testing::Test {
     deps.substrate.abi = &abi_;
     deps.substrate.cache = &volume_;
     deps.substrate.cache_path = "/cache";
+    // Without this a trip is written beside "/cache", where the user may
+    // write on Windows, and every later test starts tripped.
+    deps.trip_store_factory = [](const GoogleString&) {
+      return NewDaemonHtmlTripMemoryStore();
+    };
     deps.purge_source = &source_;
     deps.statistics = &stats_;
     deps.timer = &timer_;

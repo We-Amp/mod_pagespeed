@@ -668,6 +668,7 @@ void FillApacheDaemonHtmlRequestFacts(request_rec* r,
     // The <Location>, <Directory> or .htaccess value: read from the same
     // per-directory options at the serve point and at the store.
     facts->agent_optimize = options->agent_optimize();
+    facts->ignored_client_directives = options->ignored_client_directives();
     if (OptionContext::Compute(*options, &facts->option_context,
                                &facts->option_signature) !=
         OptionContextStatus::kOk) {

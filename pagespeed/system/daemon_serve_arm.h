@@ -27,6 +27,7 @@
 #include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/kernel/http/client_directives.h"
 #include "pagespeed/system/daemon_abi.h"
 #include "pagespeed/system/daemon_purge_check.h"
 
@@ -200,9 +201,8 @@ struct DaemonServeRequest {
 
   // The request's `Cache-Control` and `Pragma` field values, verbatim, with
   // repeated lines comma-joined by the port.  The arm decides what they mean
-  // (ServeRequestForcesRevalidation), and only when the reader's
-  // set_honor_request_freshness switch is on, so the three ports cannot
-  // drift apart.  Empty when the request carries no such field.
+  // (DecideClientDirectives, with the reader's
+  // set_ignored_client_directives), so the three ports cannot drift apart.  Empty when the request carries no such field.
   StringPiece cache_control;
   StringPiece pragma;
 
@@ -211,7 +211,31 @@ struct DaemonServeRequest {
   // decides whether the arm may answer at all (daemon_serve_reason::
   // kCorsRequest).
   StringPiece origin;
+
+  // The request's `Sec-Fetch-Site` field value, verbatim, read only together
+  // with `origin` (RequestIsSameOrigin).  A port that cannot vouch for the two
+  // fields -- it dropped request headers, or either one came more than once
+  // and it holds only one of them -- leaves this empty, and the request is
+  // then a cross-origin one.
+  StringPiece sec_fetch_site;
 };
+
+// Whether a request that carries `Origin` is one the browser made to the
+// page's own origin.  Browsers send `Origin` there too, for module scripts,
+// web fonts and `crossorigin` elements, and do no CORS check on the answer.
+//
+// BOTH HALVES ARE NEEDED.  Only the browser knows the URL it asked for: a CDN
+// that rewrites `Host`, or a TLS proxy in front, can make a cross-origin
+// request's `Origin` equal to the URL seen here.  `Sec-Fetch-Site`, which page
+// scripts cannot set, states the browser's own answer, and must be exactly
+// `same-origin`.  The comparison is the guard for an intermediary that adds
+// that field itself.
+//
+// `scheme` and `host_and_port` are the request URL's, as parsed.  The host is
+// compared without case and a default port is dropped on both sides.  `null`,
+// a list, or anything after the port is not equal to any parsed host.
+bool RequestIsSameOrigin(StringPiece scheme, StringPiece host_and_port,
+                         StringPiece origin, StringPiece sec_fetch_site);
 
 // The arm's answer, plus the response state a serving seam has to emit.
 //
@@ -225,6 +249,10 @@ struct DaemonServeDecision {
   // Exactly one serve class per response, in the peer's numbering.  Written
   // through the peer's serve-stats recorder; see DaemonServeStats.
   int serve_class = kPsServeClassOriginalCold;
+
+  // The request asked for a reload, which IgnoreClientDirectives says to
+  // ignore: without that it would have gone to the origin.  Only on a serve.
+  bool client_reload_ignored = false;
 
   // What the request classified as, and what was selected.  Reported so a
   // harness can grade the selection without asking this module what it
@@ -373,7 +401,8 @@ struct DaemonServeDecision {
   // kServeOriginal verdict.  Counted by RecordDaemonServeCounters so an
   // operator can see how many serves are answered from an original-only
   // entry; a count that stays high while the worker is healthy means the
-  // worker is not producing variants for those URLs.
+  // worker is not producing variants for those URLs.  Never set for an
+  // original the origin marked `no-transform`: no variant is due for it.
   bool original_only_family = false;
 
   // The same serve, when the reader's limiter admitted a new ask for the URL
@@ -418,6 +447,14 @@ struct DaemonServeDecision {
   // something no client sends.  A cache that wants the narrower key has to
   // compute the class itself, at its own edge, and key on that.
   bool vary_image_selection = false;
+
+  // The request carried `Origin` and was answered because it came from the
+  // page's own origin (RequestIsSameOrigin).  The answer has no
+  // Access-Control-Allow-Origin and says `Vary: Origin`: a browser keeps one
+  // HTTP cache for all origins of a site, and without it another origin of
+  // that site would be handed this copy and block it.  Never set for a
+  // request without `Origin`.
+  bool vary_origin = false;
 
   // The derived, WEAK validator for the bytes being served, and whether one
   // of the client's conditionals matched.  Empty when nothing is served,
@@ -927,7 +964,8 @@ GoogleString ServeVaryFieldValue(const DaemonServeDecision& decision,
 
 // The request-header tokens of the `Vary` field that the SELECTION owes,
 // without the encoding axis: kPsImageSelectionVary when
-// `vary_image_selection`, else "Accept" when `emit_vary_accept`, else empty.  Every port's composition starts from this (Apache
+// `vary_image_selection`, else "Accept" when `emit_vary_accept`, else empty;
+// then "Origin" when `vary_origin`.  Every port's composition starts from this (Apache
 // through ServeVaryFieldValue, nginx through ServeVaryFieldValueOnBothLegs,
 // IIS in ComposeIisServeResponse), so the set the response names is the set
 // the classifier read on every port.
@@ -1059,7 +1097,8 @@ bool ServeOriginDateIsUnmodified(StringPiece if_modified_since,
                                  uint32_t origin_last_modified);
 
 // Whether the request's own freshness directives ask for a forced reload.
-// Consulted only when the reader's set_honor_request_freshness switch is on.
+// Consulted only when the reader's set_ignored_client_directives leaves
+// reload-files out.
 //
 // Directives are parsed, not searched for: the field is split on commas
 // outside quotes, names compare case-insensitively, and an argument may be a
@@ -1205,14 +1244,16 @@ class DaemonServeReader {
   // bytes go out in, which the response labels.
   void set_serve_stored_encodings(bool on) { serve_stored_encodings_ = on; }
 
-  // Whether a request that asks for a forced reload (`Cache-Control:
-  // no-cache`, `max-age=0`, or `Pragma: no-cache` without a Cache-Control;
-  // see ServeRequestForcesRevalidation) bypasses the optimizer's copy and
-  // falls through to the origin.  Off unless a seam turns it on from its
-  // port's directive, before Serve(): off, a reload is served from the
-  // optimizer's cache like any other request, which is also how the
-  // optimizer's own front end treats a resource by default.
-  void set_honor_request_freshness(bool on) { honor_request_freshness_ = on; }
+  // The client directives that change nothing here, a mask of
+  // ClientDirectiveBit (IgnoreClientDirectives, for the location or directory
+  // of the request).  With reload-files in it, which is the default, a request
+  // that asks for a forced reload (see ServeRequestForcesRevalidation) is
+  // served from the optimizer's cache like any other, which is also how the
+  // optimizer's own front end treats a resource by default.  Without it, such
+  // a request falls through to the origin.
+  void set_ignored_client_directives(int mask) {
+    ignored_client_directives_ = mask;
+  }
 
   // Whether a request carrying `Origin` falls through rather than being
   // answered with a copy that has no `Access-Control-Allow-Origin`
@@ -1226,6 +1267,10 @@ class DaemonServeReader {
   // kPurged), whether it is an optimized copy or the durable original.
   // Borrowed; must outlive the reader.  Unset, no entry is checked.
   void set_purge_fence(DaemonPurgeCheck* fence) { purge_fence_ = fence; }
+
+  // The answer must be the durable original, as when the origin says
+  // `no-transform`: no variant is looked for and none is asked for.
+  void set_original_only(bool original_only) { original_only_ = original_only; }
 
   // Lets this reader recognise a lost optimized copy while it serves the
   // durable original (DaemonServeDecision::lost_optimized_copy).  Borrowed;
@@ -1278,7 +1323,9 @@ class DaemonServeReader {
   // that ends up SERVING the original, which is the honest cost of asking a
   // question about one entry before reading another -- and it is now paying
   // for two answers rather than one.
-  int ProbeOriginalFlags(const DaemonServeRequest& request, uint8_t* flags);
+  // `cc_flags` is the original's kPsCcOrigin* word, read for `no-transform`.
+  int ProbeOriginalFlags(const DaemonServeRequest& request, uint8_t* flags,
+                         uint16_t* cc_flags);
 
   // After a refusal, asks for a servable variant BY NAME rather than by
   // score.  Returns kPsOk with a usable entry held, or kPsErrNotFound with
@@ -1323,10 +1370,11 @@ class DaemonServeReader {
   void* cache_;
   void* result_ = nullptr;
   bool serve_stored_encodings_ = false;
-  bool honor_request_freshness_ = false;
+  int ignored_client_directives_ = kDefaultIgnoredClientDirectives;
   bool cors_guard_ = true;
   DaemonHealNotifyLimiter* heal_limiter_ = nullptr;
   DaemonPurgeCheck* purge_fence_ = nullptr;
+  bool original_only_ = false;
 };
 
 // The peer's serve-stats mmap, opened lazily and held for the process.

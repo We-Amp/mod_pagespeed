@@ -63,6 +63,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -4009,6 +4010,74 @@ TEST_F(DaemonAdapterTest, AVolumeFileThatCannotBeLookedAtIsWaitedFor) {
   EXPECT_TRUE(adapter->RecordCache() != nullptr);
 }
 
+TEST_F(DaemonAdapterTest, ASharedConfigThatMayNotBeReadIsNamedInTheLog) {
+  // The optimizer was started by hand as another user: its directory can be
+  // listed, its shared config cannot be read.  The library then answers as
+  // if there were none, at start-up and in a serving process.
+  if (geteuid() == 0) {
+    GTEST_SKIP() << "permission bits do not bind root";
+  }
+  const char kDenied[] =
+      "permission denied reading the optimizer's pagespeed-shared.conf";
+  const GoogleString conf = StrCat(dir_, "/pagespeed-shared.conf");
+  std::ofstream(conf) << "version=1\n";
+  const GoogleString socket_path = SocketPath("conf1.sock");
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  std::unique_ptr<DaemonAdapter> adapter(ReadyAdapter(socket_path));
+  ASSERT_TRUE(last_abi_ != nullptr);
+  EXPECT_EQ("", DaemonAdapter::SharedConfigDenied(volume_));
+
+  ASSERT_EQ(0, chmod(conf.c_str(), 0000));
+  last_abi_->republishes_nothing = true;
+  const int errors = handler_.MessagesOfType(kError);
+  EXPECT_TRUE(adapter->RecordCache() == nullptr);
+  EXPECT_NE(GoogleString::npos, Messages().find(kDenied)) << Messages();
+  // An error: nginx does not show warnings by default.
+  EXPECT_EQ(errors + 1, handler_.MessagesOfType(kError)) << Messages();
+  // Readable again: used without a restart of the web server.
+  ASSERT_EQ(0, chmod(conf.c_str(), 0600));
+  last_abi_->republishes_nothing = false;
+  now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs;
+  EXPECT_TRUE(adapter->RecordCache() != nullptr);
+
+  // The same at start-up, instead of "it may not be running yet".
+  DaemonAdapter::ResetAnnouncementsForTesting();
+  published_size_ = 0;
+  ASSERT_EQ(0, chmod(conf.c_str(), 0000));
+  std::unique_ptr<DaemonAdapter> starting(MakeAdapter(socket_path));
+  EXPECT_EQ(DaemonStartupStatus::kOk, starting->StartupCheck());
+  EXPECT_EQ(DaemonHealth::kUnavailable, starting->health());
+  EXPECT_NE(GoogleString::npos,
+            Messages().find(StrCat("is not used: ", kDenied)))
+      << Messages();
+  EXPECT_EQ(GoogleString::npos, Messages().find("may not be running yet"))
+      << Messages();
+  // No file at all is not a permission problem.
+  ASSERT_EQ(0, remove(conf.c_str()));
+  EXPECT_EQ("", DaemonAdapter::SharedConfigDenied(volume_));
+
+  // The web server started first, and the file came later: named once, at
+  // the next look.
+  DaemonAdapter::ResetAnnouncementsForTesting();
+  std::unique_ptr<DaemonAdapter> first(MakeAdapter(socket_path));
+  EXPECT_EQ(DaemonStartupStatus::kOk, first->StartupCheck());
+  EXPECT_NE(GoogleString::npos, Messages().find("may not be running yet"))
+      << Messages();
+  const int before = handler_.MessagesOfType(kError);
+  now_ms_ += DaemonAdapter::kUnavailableRetryIntervalMs;
+  EXPECT_EQ(DaemonHealth::kUnavailable, first->ServingHealth());
+  EXPECT_EQ(before, handler_.MessagesOfType(kError)) << Messages();
+  std::ofstream(conf) << "version=1\n";
+  ASSERT_EQ(0, chmod(conf.c_str(), 0000));
+  for (int i = 0; i < 3; ++i) {
+    now_ms_ += DaemonAdapter::kUnavailableRetryIntervalMs;
+    EXPECT_EQ(DaemonHealth::kUnavailable, first->ServingHealth());
+  }
+  EXPECT_EQ(before + 1, handler_.MessagesOfType(kError)) << Messages();
+  ASSERT_EQ(0, remove(conf.c_str()));
+}
+
 TEST_F(DaemonAdapterTest, MissingPermissionStillUsesUpTheAttempts) {
   // Waiting does not give this process a permission: the retries are bounded,
   // the last line is an error, and every line names the likely fix.
@@ -5048,6 +5117,16 @@ TEST_F(DaemonAdapterTest, TheIfOpenFactoryNeverOpensAndTheIfReadyOneOpens) {
       adapter.get(), request, http_options, &timer, &handler_));
   EXPECT_TRUE(ready_recorder2 != nullptr);
   EXPECT_EQ(opens_after_startup + 1, last_abi_->opens);
+
+  // A response to a request that said no-store is not recorded.
+  DaemonRecordRequest no_store = request;
+  no_store.request_properties.has_no_store = true;
+  EXPECT_TRUE(MakeDaemonIproRecorderIfOpen(adapter.get(), no_store,
+                                           http_options, &timer,
+                                           &handler_) == nullptr);
+  EXPECT_TRUE(MakeDaemonIproRecorderIfReady(adapter.get(), no_store,
+                                            http_options, &timer,
+                                            &handler_) == nullptr);
 }
 
 TEST_F(DaemonAdapterTest, TheIfOpenServeFactoryNeverOpensAndNeedsAHandle) {

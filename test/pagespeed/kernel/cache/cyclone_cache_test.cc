@@ -34,6 +34,7 @@
 #include <vector>
 
 #ifndef _WIN32
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -227,6 +228,7 @@ class CycloneCacheTest : public CacheTestBase {
   GoogleString cache_path_;
 };
 
+#ifndef _WIN32  // Windows has no numeric owner.
 // A volume owned by the configured owner is used (the current user here).
 TEST_F(CycloneCacheTest, VolumeOwnedByTheConfiguredOwnerIsUsed) {
   CycloneCache::Config config;
@@ -258,6 +260,8 @@ TEST_F(CycloneCacheTest, VolumeOwnedByAnotherUserIsNotUsed) {
   EXPECT_FALSE(cache.IsHealthy());
   cache.ShutDown();
 }
+
+#endif  // _WIN32
 
 // The files of caches that no longer run are removed as asked, and never the
 // running cache's own.
@@ -1661,6 +1665,23 @@ class HitCountCallback : public CacheInterface::Callback {
   bool found_ = false;
 };
 
+#ifndef _WIN32
+// As HitCountCallback, and keeps the contents.
+class ContentsCallback : public HitCountCallback {
+ public:
+  void Done(CacheInterface::KeyState state) override {
+    if (state == CacheInterface::kAvailable) {
+      contents_ = GoogleString(value().Value());
+    }
+    HitCountCallback::Done(state);
+  }
+  const GoogleString& contents() const { return contents_; }
+
+ private:
+  GoogleString contents_;
+};
+#endif  // _WIN32
+
 // Small-object tier (metadata L2) coverage.
 //
 // These three probes were written while chasing a production signature: small-
@@ -1748,11 +1769,14 @@ static GoogleString DescribeWaitStatus(int status) {
 // MPM-event workers share cyclone.dat/.small).  The adapter hardcodes
 // multi_process_config.total_processes = 1 for every instance, so no worker
 // knows the others exist.  All writes target the small-object tier, which the
-// volume dwarfs (~7 MB written into 128 MB, no eviction), so any loss here
-// would be cross-process incoherence and not eviction.
+// volume dwarfs (~7 MB written into 128 MB, no eviction).
 //
-// Retention is ~100%: writes from unrelated processes ARE coherent even with
-// total_processes = 1.  A RED here would mean that stopped being true.
+// A write may end in two ways here, and the test keeps them apart:
+//  - Stored: the entry must be there afterwards, with its own contents.  Not
+//    one may be missing.
+//  - Refused: the library gives a write up when other writers keep its locks
+//    busy.  Nothing is stored, and the next write of the key tries again.  A
+//    cache may do that, so only a number far above contention fails the test.
 TEST_F(CycloneCacheTest, SmallTierRetentionMultiProcess) {
   if (!IsHealthyTest()) {
     GTEST_SKIP() << "CycloneCache not available";
@@ -1796,17 +1820,33 @@ TEST_F(CycloneCacheTest, SmallTierRetentionMultiProcess) {
   }
 
   const int kProcs = 8;
-  // 8 x 1000 = 8,000 entries over 16,384 four-slot buckets: a mean of 0.49
-  // keys per bucket, so the expected count of buckets overflowing their
-  // four slots is under 4 (Poisson) -- under 0.05% of the keys, well inside
-  // the 1% tolerance below.  A larger loss points at cross-process
-  // incoherence rather than hash-bucket saturation, which is the property
-  // the old 10 GiB volume bought (#235).  One more source of loss remains:
-  // at 320 MiB all eight writers share one small-tier stripe and its
-  // cross-process write lock, and a Put that waits more than 250 ms for
-  // that lock is dropped as busy; on a starved host such drops count
-  // against the same tolerance.
+  // 8 x 1000 = 8,000 entries over 16,384 four-slot buckets.  The keys are
+  // fixed, and no bucket gets more than its four slots, so no entry has a
+  // reason to give way to another.  If the hash or the number of buckets
+  // changes, a bucket can overflow: the same few keys are then missing in
+  // every run, and the test needs other key names, not a tolerance.
   const int kPerProc = 1000;
+  const int kTotal = kProcs * kPerProc;
+  // Contention under TSan on a busy machine refused 13 to 132 of the 8,000
+  // writes in 110 runs; without a sanitizer the most was 36.  Writers that
+  // do not wait for each other's locks at all lose 860 or more.  400 (5%) is
+  // three times the worst contention and half of that.
+  const int kMaxRefused = kTotal / 20;
+
+  // What each child reports about each of its writes, in memory it shares
+  // with the parent.
+  enum WriteResult : char { kNotTried = 0, kStored, kRefused, kFailed };
+  void* const shared = mmap(nullptr, kTotal, PROT_READ | PROT_WRITE,
+                            MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  ASSERT_NE(MAP_FAILED, shared);
+  char* const results = static_cast<char*>(shared);
+  auto key_of = [](int p, int j) {
+    return StrCat("mp/", IntegerToString(p), "/", IntegerToString(j));
+  };
+  // The contents name the key, so that another entry's do not pass for them.
+  auto contents_of = [](const GoogleString& key) {
+    return StrCat(key, ":", GoogleString(200, 'x'));
+  };
 
   std::vector<pid_t> kids;
   for (int p = 0; p < kProcs; ++p) {
@@ -1832,16 +1872,26 @@ TEST_F(CycloneCacheTest, SmallTierRetentionMultiProcess) {
 #else
       alarm(120);
 #endif
-      CycloneCache child(make_cfg(), stats_.get(), handler_.get());
+      // Put() returns nothing; its counters say how a write ended.
+      std::unique_ptr<ThreadSystem> threads(Platform::CreateThreadSystem());
+      SimpleStats stats(threads.get());
+      CycloneCache::InitStats(&stats);
+      const Variable* inserts = stats.GetVariable(CycloneCache::kInserts);
+      const Variable* failures = stats.GetVariable(CycloneCache::kFailures);
+      CycloneCache child(make_cfg(), &stats, handler_.get());
       if (!child.IsHealthy()) {
         _exit(2);
       }
       CacheInterface* view = child.small_tier_view();
       for (int j = 0; j < kPerProc; ++j) {
-        GoogleString key =
-            StrCat("mp/", IntegerToString(p), "/", IntegerToString(j));
-        SharedString value(GoogleString(200, static_cast<char>('a' + (j % 26))));
-        view->Put(key, value);
+        const GoogleString key = key_of(p, j);
+        const int64 inserts_before = inserts->Get();
+        const int64 failures_before = failures->Get();
+        view->Put(key, SharedString(contents_of(key)));
+        results[p * kPerProc + j] = inserts->Get() > inserts_before ? kStored
+                                    : failures->Get() > failures_before
+                                        ? kFailed
+                                        : kRefused;
       }
       child.ShutDown();
       _exit(0);
@@ -1862,7 +1912,7 @@ TEST_F(CycloneCacheTest, SmallTierRetentionMultiProcess) {
   }
   ASSERT_EQ(0, write_failures)
       << write_failures << " of " << kProcs << " writer processes failed to "
-         "open/attach the shared cache (a distinct fault from write loss): "
+         "open the shared cache or ended early: "
       << failure_notes;
 
   // Parent reopens and reads back every key written by every worker.
@@ -1870,27 +1920,47 @@ TEST_F(CycloneCacheTest, SmallTierRetentionMultiProcess) {
   ASSERT_TRUE(reader.IsHealthy());
   CacheInterface* rview = reader.small_tier_view();
 
-  const int kTotal = kProcs * kPerProc;
-  int hits = 0;
+  int stored = 0;
+  int refused = 0;
+  int failed = 0;
+  int missing = 0;
+  int wrong = 0;
+  GoogleString examples;
   for (int p = 0; p < kProcs; ++p) {
     for (int j = 0; j < kPerProc; ++j) {
-      GoogleString key =
-          StrCat("mp/", IntegerToString(p), "/", IntegerToString(j));
-      HitCountCallback cb;
+      const char result = results[p * kPerProc + j];
+      if (result != kStored) {
+        ++(result == kRefused ? refused : failed);
+        continue;
+      }
+      ++stored;
+      const GoogleString key = key_of(p, j);
+      ContentsCallback cb;
       rview->Get(key, &cb);
-      if (cb.found()) {
-        ++hits;
+      if (cb.found() && cb.contents() == contents_of(key)) {
+        continue;
+      }
+      ++(cb.found() ? wrong : missing);
+      if (missing + wrong <= 5) {
+        StrAppend(&examples, " ", key);
       }
     }
   }
+  EXPECT_EQ(0, munmap(shared, kTotal));
 
-  EXPECT_GE(hits, static_cast<int>(0.99 * kTotal))
-      << "cross-process small-tier retention " << hits << "/" << kTotal
-      << " -- " << kProcs << " workers wrote a shared small volume only ~7 MB "
-         "/ 128 MB full (no eviction); loss here is the total_processes=1 "
-         "directory-coherence fault (cyclone_wrapper.cc hardcodes "
-         "multi_process_config.total_processes = 1 while Apache runs many "
-         "worker processes on the same volume)";
+  const GoogleString counts =
+      StrCat("Of ", IntegerToString(kTotal), " writes by ",
+             IntegerToString(kProcs), " processes: stored ",
+             IntegerToString(stored), ", refused ", IntegerToString(refused),
+             ", failed ", IntegerToString(failed), ".");
+  RecordProperty("refused_writes", refused);
+  EXPECT_EQ(0, missing) << "Stored entries that are gone. " << counts
+                        << " First keys:" << examples;
+  EXPECT_EQ(0, wrong) << "Stored entries with other contents. " << counts
+                      << " First keys:" << examples;
+  EXPECT_EQ(0, failed) << counts;
+  EXPECT_LE(refused, kMaxRefused)
+      << "Far more writes refused than contention explains. " << counts;
 
   reader.ShutDown();
 }

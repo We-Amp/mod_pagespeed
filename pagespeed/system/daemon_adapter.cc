@@ -412,6 +412,14 @@ const char kGroupMembershipHint[] =
     "or `apache`/`nginx` on an RPM host) and restart the web server.";
 #endif
 
+// `denied` is what DaemonAdapter::SharedConfigDenied says.
+GoogleString SharedConfigDeniedMessage(const GoogleString& volume_path,
+                                       const GoogleString& denied) {
+  return StrCat(
+      "in-place optimization is OFF: the optimizer worker's cache volume at ",
+      volume_path, " is not used: ", denied, ".");
+}
+
 // Whether a file is there but this process may not read it.  Waiting for the
 // daemon does not change that; an operator does.
 bool FileAccessIsDenied(const GoogleString& path) {
@@ -1420,7 +1428,12 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
           volume_path_, ": ", reason, ". This process tries again every ",
           Integer64ToString(kRecordCacheMaxBackoffMs / 1000), " seconds.");
       if (ShouldAnnounce(message)) {
-        handler_->Message(kWarning, "%s", message.c_str());
+        // Only an operator can give a permission, and a server that logs
+        // errors only (nginx by default) must show it.
+        handler_->Message(problem == OptimizerVolumeProblem::kNoPermission
+                              ? kError
+                              : kWarning,
+                          "%s", message.c_str());
       }
     }
     return nullptr;
@@ -1474,6 +1487,10 @@ void* DaemonAdapter::RecordCacheLocked(int64_t lock_wait_ms) {
     if (volume_size == 0) {
       if (VolumeDirIsDenied(volume_path_)) {
         return access_denied("the size the worker publishes cannot be read");
+      }
+      const GoogleString denied = SharedConfigDenied(volume_path_);
+      if (!denied.empty()) {
+        return wait_for_worker(OptimizerVolumeProblem::kNoPermission, denied);
       }
       return wait_for_worker(
           OptimizerVolumeProblem::kNotPublished,
@@ -1788,6 +1805,30 @@ std::vector<GoogleString> DaemonAdapter::VolumeFiles(StringPiece volume_path) {
   std::sort(out.begin(), out.end());
   out.erase(std::unique(out.begin(), out.end()), out.end());
   return out;
+}
+
+GoogleString DaemonAdapter::SharedConfigDenied(StringPiece volume_path) {
+  // Where the library reads it: beside the volume.
+#ifdef _WIN32
+  const size_t slash = volume_path.find_last_of("/\\");
+#else
+  const size_t slash = volume_path.find_last_of('/');
+#endif
+  if (slash == StringPiece::npos ||
+      !FileAccessIsDenied(
+          StrCat(volume_path.substr(0, slash + 1), "pagespeed-shared.conf"))) {
+    return GoogleString();
+  }
+#ifdef _WIN32
+  return "permission denied reading the optimizer's pagespeed-shared.conf. "
+         "Grant the web server's worker identity access to the optimizer "
+         "worker's cache directory";
+#else
+  return "permission denied reading the optimizer's pagespeed-shared.conf. "
+         "Only the user and group the optimizer runs as may read it: run the "
+         "optimizer as the user `pagespeed`, not as root, and add the "
+         "web-server user to the `pagespeed` group and restart the web server";
+#endif
 }
 
 DaemonAdapter::DirAccess DaemonAdapter::VolumeDirAccess(
@@ -2253,6 +2294,12 @@ DaemonStartupStatus DaemonAdapter::Resolve(GoogleString* error) {
     // may simply not be running yet.  This is one of the exits the serving
     // recheck retries.
     unavailable_is_retryable_ = true;
+    const GoogleString denied = SharedConfigDenied(volume_path_);
+    if (!denied.empty()) {
+      unavailable_problem_.store(OptimizerVolumeProblem::kNoPermission);
+      StrAppend(error, SharedConfigDeniedMessage(volume_path_, denied));
+      return DaemonStartupStatus::kOk;
+    }
     unavailable_problem_.store(OptimizerVolumeProblem::kNotPublished);
     StrAppend(error,
               "in-place optimization is OFF: the optimizer worker has not "
@@ -2496,8 +2543,20 @@ DaemonHealth DaemonAdapter::RecheckedHealth() const {
   }
   const uint64_t published = abi_->SharedConfigVolumeSize(volume_path_.c_str());
   if (published == 0) {
-    // The one thing worth a line: the daemon was upgraded while this process
-    // ran, and waiting any longer does not help.
+    // Two things are worth a line, because waiting does not help: the daemon
+    // was upgraded while this process ran, or it started after this process
+    // and this process may not read what it publishes.
+    const GoogleString denied = SharedConfigDenied(volume_path_);
+    if (!denied.empty()) {
+      unavailable_problem_.store(OptimizerVolumeProblem::kNoPermission,
+                                 std::memory_order_relaxed);
+      const GoogleString message =
+          SharedConfigDeniedMessage(volume_path_, denied);
+      if (handler_ != nullptr && ShouldAnnounce(message)) {
+        handler_->Message(kError, "%s", message.c_str());
+      }
+      return verdict;
+    }
     GoogleString replacement;
     const bool moved = generation == kCacheDirGeneration &&
                        InOlderCacheDirectory(volume_path_, &replacement);

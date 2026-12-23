@@ -41,12 +41,16 @@
 #include "pagespeed/kernel/cache/lru_cache.h"
 #include "pagespeed/kernel/util/platform.h"
 #include "pagespeed/kernel/util/simple_stats.h"
+#include "pagespeed/opt/http/cache_property_store.h"
+#include "pagespeed/opt/http/property_cache.h"
+#include "pagespeed/opt/http/property_store.h"
 #include "pagespeed/system/external_server_spec.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/kernel/base/mock_hasher.h"
 #include "test/pagespeed/kernel/base/mock_timer.h"
 #include "test/pagespeed/kernel/cache/cache_spammer.h"
 #include "test/pagespeed/kernel/cache/cache_test_base.h"
+#include "test/pagespeed/opt/http/mock_property_page.h"
 
 namespace net_instaweb {
 
@@ -200,6 +204,47 @@ TEST_F(MemcachedCacheTest, MultiGetWithDuplicatedKey) {
   servers_->MultiGet(request);
   WaitAndCheck(first, "value");
   WaitAndCheck(second, "value");
+}
+
+// The records of a page are read with one request, also when one of them is so
+// large that it is kept in the fallback cache.
+TEST_F(MemcachedCacheTest, PropertiesOfAPage) {
+  if (!InitMemcachedOrSkip(true)) {
+    return;
+  }
+  CachePropertyStore store("test/", cache_.get(), &timer_, &statistics_,
+                           thread_system_.get());
+  PropertyStoreGetCallback::InitStats(&statistics_);
+  PropertyCache property_cache(&store, &timer_, &statistics_,
+                               thread_system_.get());
+  PropertyCache::CohortVector cohorts;
+  for (const char* name : {"small", "missing", "large"}) {
+    PropertyCache::InitCohortStats(name, &statistics_);
+    cohorts.push_back(property_cache.AddCohort(name));
+    store.AddCohort(name);
+  }
+  const GoogleString large_value(kLargeWriteSize, 'a');
+  {
+    MockPropertyPage page(thread_system_.get(), &property_cache, "url", "hash",
+                          "suffix");
+    property_cache.Read(&page);
+    EXPECT_FALSE(page.valid());
+    page.UpdateValue(cohorts[0], "property", "value");
+    page.UpdateValue(cohorts[2], "property", large_value);
+    page.WriteCohort(cohorts[0]);
+    EXPECT_EQ(0, lru_cache_->size_bytes());
+    page.WriteCohort(cohorts[2]);
+    EXPECT_LT(kLargeWriteSize, lru_cache_->size_bytes());
+  }
+  MockPropertyPage page(thread_system_.get(), &property_cache, "url", "hash",
+                        "suffix");
+  property_cache.Read(&page);
+  EXPECT_TRUE(page.valid());
+  EXPECT_EQ(CacheInterface::kAvailable, page.GetCacheState(cohorts[0]));
+  EXPECT_EQ(CacheInterface::kNotFound, page.GetCacheState(cohorts[1]));
+  EXPECT_EQ(CacheInterface::kAvailable, page.GetCacheState(cohorts[2]));
+  EXPECT_EQ("value", page.GetProperty(cohorts[0], "property")->value());
+  EXPECT_EQ(large_value, page.GetProperty(cohorts[2], "property")->value());
 }
 
 TEST_F(MemcachedCacheTest, MultiGetWithoutServer) {

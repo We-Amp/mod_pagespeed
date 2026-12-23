@@ -115,6 +115,8 @@ VHOST_KNOBS = frozenset(
         # AgentOptimize off for one location (Apache <Location>, nginx
         # location) under a server that has it on.
         "agent_optimize_off_location",
+        # IgnoreClientDirectives: {server: list, location: [path, list]}.
+        "ignore_client_directives",
         "compress_markdown",
         "third_party_filter",
         "merge_slashes",
@@ -876,11 +878,12 @@ def live_rows(cases: dict, port: Optional[str] = None) -> List[dict]:
 
 # The live rows that run today and the ones held back, pinned so a row cannot
 # leave the run unnoticed: marking a row pending, or adding one, changes these
-# in the same change.
-LIVE_ROWS_THAT_RUN = 168
-LIVE_ROWS_PENDING = 216
+# in the same change. They are not read from conformance_cases.json: a count
+# taken from the file it checks would never notice a row that is gone.
+LIVE_ROWS_THAT_RUN = 171
+LIVE_ROWS_PENDING = 217
 # The same on a lane that serves cached HTML (CACHED_HTML_PORTS).
-LIVE_ROWS_THAT_RUN_CACHED_HTML = 378
+LIVE_ROWS_THAT_RUN_CACHED_HTML = 382
 LIVE_ROWS_PENDING_CACHED_HTML = 6
 
 
@@ -958,7 +961,7 @@ def mode_audit_rows(rows: List[dict], port: Optional[str] = None) -> List[dict]:
 # The mode audit's size, and the copies whose counts a lane that serves
 # cached HTML adjusts (pinned, so a row cannot leave the audit, or change how
 # it is audited, unnoticed).
-MODE_AUDIT_ROWS = 143
+MODE_AUDIT_ROWS = 146
 MODE_AUDIT_ADJUSTED_CACHED_HTML = frozenset([
     "live-ajax-never-stores-never-hits-in-serve-cached-html",
 ])
@@ -976,7 +979,15 @@ MODE_AUDIT_STALE_PARENT = frozenset([
 ])
 # The audit's ids, sorted and joined with newlines, as SHA-256: a row that
 # leaves the audit while another joins it changes this, not the size.
-MODE_AUDIT_IDS_SHA256 = "46185c8914243093f981e54c98103379985a3c9b7ba6d90fc9f740ee80d2571b"
+MODE_AUDIT_IDS_SHA256 = "f429e4fb9d9ae382e570dd12193d6588579700ecee614d95379b4782cce1039f"
+
+
+# What to do when a pin does not match; the checks add it to their message.
+PIN_HELP = ("If rows were added or removed on purpose, name them with "
+            "`git log -p -- test/system/daemon_html/conformance_cases.json` and update "
+            "LIVE_ROWS_*, MODE_AUDIT_ROWS and MODE_AUDIT_IDS_SHA256 in "
+            "test/system/pagespeed_test_framework/daemon_html_conformance.py in the same change. "
+            "If not, a row was lost: restore it.")
 
 
 def pending_rows(cases: dict, port: Optional[str] = None) -> List[dict]:

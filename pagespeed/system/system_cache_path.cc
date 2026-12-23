@@ -32,6 +32,7 @@
 #include "pagespeed/kernel/base/callback.h"
 #include "pagespeed/kernel/base/message_handler.h"
 #include "pagespeed/kernel/base/thread_system.h"
+#include "pagespeed/kernel/base/timer.h"
 #include "pagespeed/kernel/cache/cache_interface.h"
 #include "pagespeed/kernel/cache/cache_stats.h"
 #include "pagespeed/kernel/cache/cyclone_cache.h"
@@ -40,6 +41,7 @@
 #include "pagespeed/kernel/cache/purge_set.h"
 #include "pagespeed/kernel/sharedmem/shared_mem_lock_manager.h"
 #include "pagespeed/kernel/util/threadsafe_lock_manager.h"
+#include "pagespeed/system/cache_flush_file.h"
 #include "pagespeed/system/system_rewrite_options.h"
 #include "pagespeed/system/system_server_context.h"
 
@@ -103,41 +105,14 @@ SystemCachePath::SystemCachePath(
       lru_cache_(nullptr),
       file_cache_(nullptr),
       small_tier_file_cache_(nullptr),
-      cache_flush_filename_(config->cache_flush_filename()),
+      cache_flush_filename_(
+          config->enable_cache_purge()
+              ? PurgeRecordFile(config->cache_flush_settings())
+              : FlushFile(config->cache_flush_settings())),
+      flush_file_(FlushFile(config->cache_flush_settings())),
       unplugged_(config->unplugged()),
       enable_cache_purge_(config->enable_cache_purge()),
       mutex_(factory->thread_system()->NewMutex()) {
-  if (cache_flush_filename_.empty()) {
-    if (enable_cache_purge_) {
-      cache_flush_filename_ = "cache.purge";
-    } else {
-      cache_flush_filename_ = "cache.flush";
-    }
-  }
-  if (cache_flush_filename_[0] != '/'
-#ifdef _WIN32
-      &&
-      !(cache_flush_filename_.size() >= 3 && cache_flush_filename_[1] == ':' &&
-        (cache_flush_filename_[2] == '\\' || cache_flush_filename_[2] == '/'))
-#endif
-  ) {
-    // cache_flush_filename_ is relative — prepend file_cache_path.
-    // There is at least one example where the file cache path check is
-    // violated in ngx_pagespeed (server-level pagespeed off with
-    // FileCachePath set, then pagespeed on in a location block).
-    StringPiece path(config->file_cache_path());
-    cache_flush_filename_ =
-        StrCat(path,
-               (path.size() > 0 && (strings::EndsWith(path, "/")
-#ifdef _WIN32
-                                    || strings::EndsWith(path, "\\")
-#endif
-                                        ))
-                   ? ""
-                   : "/",
-               cache_flush_filename_);
-  }
-
   if (config->use_shared_mem_locking()) {
     shared_mem_lock_manager_ = std::make_unique<SharedMemLockManager>(
         shm_runtime, LockManagerSegmentName(), factory->scheduler(),
@@ -301,6 +276,11 @@ void SystemCachePath::RootInit() {
         std::make_unique<ThreadSafeLockManager>(factory_->scheduler());
     lock_manager_ = fallback_lock_manager_.get();
   }
+  if (!unplugged_) {
+    integrity_pin_table_ =
+        IntegrityPinTable::Open(file_cache_path_, factory_->timer()->NowMs(),
+                                factory_->message_handler());
+  }
 }
 
 void SystemCachePath::ChildInit() {
@@ -328,6 +308,9 @@ void SystemCachePath::ChildInit() {
       lock_manager_, factory_->scheduler(), factory_->statistics(),
       factory_->message_handler());
   purge_context_->set_enable_purge(enable_cache_purge_);
+  if (enable_cache_purge_) {
+    purge_context_->set_flush_file(flush_file_);
+  }
   purge_context_->SetUpdateCallback(
       NewPermanentCallback(this, &SystemCachePath::UpdateCachePurgeSet));
 }
@@ -401,6 +384,24 @@ bool SystemCachePath::HasServerContextNamed(StringPiece host) const {
     }
   }
   return false;
+}
+
+void SystemCachePath::FindOtherSites(const SystemServerContext* self,
+                                     PurgeWay way, bool* found,
+                                     bool* refuses) const {
+  ScopedMutex lock(mutex_.get());
+  for (SystemServerContext* server_context : server_context_set_) {
+    if (server_context == self) {
+      continue;
+    }
+    *found = true;
+    if (BlocksWholePurge(server_context->global_system_rewrite_options()
+                             ->block_purges()
+                             .mask,
+                         way)) {
+      *refuses = true;
+    }
+  }
 }
 
 std::vector<DaemonHtmlPurgeObserver*> SystemCachePath::purge_observers() const {

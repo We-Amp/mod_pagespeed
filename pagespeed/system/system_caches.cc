@@ -55,6 +55,7 @@
 #include "pagespeed/kernel/cache/write_through_cache.h"
 #include "pagespeed/kernel/thread/queued_worker_pool.h"
 #if PAGESPEED_ENABLE_MEMCACHED
+#include "pagespeed/system/cache_flush_file.h"
 #include "pagespeed/system/memcached_cache.h"
 #endif
 #include "pagespeed/system/external_server_spec.h"
@@ -524,8 +525,7 @@ void SystemCaches::SetupPcacheCohorts(ServerContext* server_context,
                                       bool enable_property_cache) {
   server_context->set_enable_property_cache(enable_property_cache);
   PropertyCache* pcache = server_context->page_property_cache();
-  server_context->set_beacon_cohort(
-      server_context->AddCohort(RewriteDriver::kBeaconCohort, pcache));
+  server_context->AddBeaconCohorts(pcache);
   server_context->set_dom_cohort(
       server_context->AddCohort(RewriteDriver::kDomCohort, pcache));
   server_context->set_dependencies_cohort(
@@ -751,6 +751,19 @@ void SystemCaches::SetupCaches(ServerContext* server_context,
   SystemServerContext* system_server_context =
       dynamic_cast<SystemServerContext*>(server_context);
   system_server_context->SetCachePath(caches_for_path);
+  if (caches_for_path->integrity_pin_table() != nullptr) {
+    // The ports set a cache fragment that follows from the configuration of
+    // the site, so it is the same in every process and after a reload. nginx
+    // makes up the host name, anew at each reload.
+    const GoogleString& site =
+        system_server_context->global_system_rewrite_options()
+            ->cache_fragment();
+    server_context->set_integrity_pins(std::make_unique<IntegrityPins>(
+        site.empty() ? system_server_context->hostname_identifier() : site,
+        caches_for_path->integrity_pin_table(), &integrity_pin_tables_,
+        server_context->timer(), server_context->statistics(),
+        factory_->statistics(), factory_->message_handler()));
+  }
 }
 
 void SystemCaches::RegisterConfig(SystemRewriteOptions* config,
@@ -893,6 +906,9 @@ void SystemCaches::RootInit() {
   for (auto& p : path_cache_map_) {
     SystemCachePath* cache = p.second;
     cache->RootInit();
+    if (cache->integrity_pin_table() != nullptr) {
+      integrity_pin_tables_.Add(cache->integrity_pin_table());
+    }
   }
 
   RemoveOldCacheFiles();
@@ -947,8 +963,18 @@ void SystemCaches::ChildInit() {
     }
   }
 
+  StringSet purge_records;
+  for (const auto& p : path_cache_map_) {
+    if (p.second->enable_cache_purge()) {
+      purge_records.insert(CacheFileKey(p.second->purge_file()));
+    }
+  }
   for (auto& p : path_cache_map_) {
     SystemCachePath* cache = p.second;
+    if (cache->enable_cache_purge() &&
+        purge_records.contains(CacheFileKey(cache->flush_file()))) {
+      cache->DisableFlushFile();
+    }
     cache->ChildInit();
   }
 
@@ -1027,6 +1053,8 @@ void SystemCaches::InitStats(Statistics* statistics) {
 void SystemCaches::MarkSharedStats(SplitStatistics* split) {
   split->AddGlobalReadVariablePrefix("cyclone_cache_");
   split->AddGlobalReadVariablePrefix(StrCat(SystemCachePath::kFileCache, "_"));
+  // Starts and shutdowns of the serving processes.
+  split->AddGlobalReadVariablePrefix("child_");
 }
 
 void SystemCaches::PrintCacheStats(StatFlags flags, GoogleString* out) {

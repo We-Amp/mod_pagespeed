@@ -992,9 +992,9 @@ void CacheExtenderTest::TestCanonicalOnFallback(
 }
 
 // Fetching a cache-extended URL for an input that already has a long
-// lifetime serves the input. That is a decline, not a failed rewrite, and is
-// logged once, at info, as one.
-TEST_F(CacheExtenderTest, FetchOfLongLivedInputLogsADeclineAtInfo) {
+// lifetime is not a failed rewrite: the input is served with a long lifetime,
+// and nothing is logged as a warning.
+TEST_F(CacheExtenderTest, FetchOfLongLivedInputKeepsTheLongLifetime) {
   InitTest(kLongTtlSec);
   GoogleString out_jpeg_url(
       Encode(kTestDomain, kFilterId, "0", "b.jpg", "jpg"));
@@ -1004,16 +1004,9 @@ TEST_F(CacheExtenderTest, FetchOfLongLivedInputLogsADeclineAtInfo) {
   EXPECT_TRUE(
       RewriteTestBase::FetchResourceUrl(out_jpeg_url, &content, &headers));
   EXPECT_EQ(warnings_before, message_handler()->MessagesOfType(kWarning));
-  GoogleString logged;
-  StringWriter writer(&logged);
-  message_handler()->Dump(&writer);
-  EXPECT_NE(GoogleString::npos,
-            logged.find(StrCat(kTestDomain,
-                               "b.jpg not cache-extended: already "
-                               "has a long lifetime; serving the "
-                               "original for ")))
-      << logged;
-  EXPECT_EQ(GoogleString::npos, logged.find("failed while fetching")) << logged;
+  EXPECT_EQ(kImageData, content);
+  EXPECT_GE(headers.cache_ttl_ms(), Timer::kMonthMs);
+  EXPECT_TRUE(headers.IsProxyCacheable());
 }
 
 TEST_F(CacheExtenderTest, CanonicalOnFallbackToOtherPageSpeed) {
@@ -1124,6 +1117,142 @@ TEST_F(CacheExtenderTest, IntegrityScriptExtendedOnSameHost) {
              "\" integrity=\"sha384-x\"></script>"));
   EXPECT_EQ(1, num_cache_extended_->Get())
       << "Number of cache extended resources is wrong";
+}
+
+// An element with integrity= is extended whatever the lifetime of its file:
+// the extended URL has the origin's bytes, while the plain URL can answer with
+// a minified copy. The file without integrity= keeps its URL.
+TEST_F(CacheExtenderTest, IntegrityExtendedDespiteLongLifetime) {
+  UseMd5Hasher();
+  InitTest(kLongTtlSec);
+  const GoogleString js_url =
+      Encode("", kFilterId, hasher()->Hash(kJsData), "c.js", "js");
+  const GoogleString css_url =
+      Encode(kCssSubdir, kFilterId, hasher()->Hash(kCssData), kCssTail, "css");
+  const char kPlain[] =
+      "<script src=\"c.js\"></script>"
+      "<link rel=\"stylesheet\" href=\"sub/a.css?v=1\">";
+  const char kFormat[] =
+      "<script src=\"%s\" integrity=\"sha384-x\"></script>"
+      "<link rel=\"stylesheet\" href=\"%s\" integrity=\"sha384-y\">";
+  const GoogleString in = absl::StrFormat(kFormat, "c.js", kCssFile);
+  const GoogleString out =
+      absl::StrFormat(kFormat, js_url.c_str(), css_url.c_str());
+  // The two kinds of elements do not share an answer, in either order.
+  ValidateNoChanges("plain_first", kPlain);
+  ValidateExpected("integrity", in, out);
+  ValidateNoChanges("plain_again", kPlain);
+  ValidateExpected("both", StrCat(kPlain, in), StrCat(kPlain, out));
+
+  // The extended URLs answer with the origin's bytes and a long lifetime,
+  // also on a server that never saw the page.
+  lru_cache()->Clear();
+  GoogleString content;
+  ResponseHeaders headers;
+  ASSERT_TRUE(
+      FetchResourceUrl(StrCat(kTestDomain, js_url), &content, &headers));
+  EXPECT_EQ(kJsData, content);
+  EXPECT_GE(headers.cache_ttl_ms(), Timer::kMonthMs);
+  EXPECT_TRUE(headers.IsProxyCacheable());
+  headers.Clear();
+  ASSERT_TRUE(
+      FetchResourceUrl(StrCat(kTestDomain, css_url), &content, &headers));
+  EXPECT_EQ(kCssData, content);
+  EXPECT_GE(headers.cache_ttl_ms(), Timer::kMonthMs);
+  EXPECT_TRUE(headers.IsProxyCacheable());
+}
+
+// Anybody can request an extended URL. What that fetch stores must not change
+// how pages name a file that already has a long lifetime.
+TEST_F(CacheExtenderTest, FetchDoesNotExtendPlainElements) {
+  UseMd5Hasher();
+  InitTest(kLongTtlSec);
+  const GoogleString js_url =
+      Encode("", kFilterId, hasher()->Hash(kJsData), "c.js", "js");
+  const char kPlain[] = "<script src=\"c.js\"></script>";
+  const char kFormat[] = "<script src=\"%s\" integrity=\"sha384-x\"></script>";
+  const GoogleString in = absl::StrFormat(kFormat, "c.js");
+  const GoogleString out = absl::StrFormat(kFormat, js_url.c_str());
+
+  // The fetch comes first.
+  GoogleString content;
+  ResponseHeaders headers;
+  ASSERT_TRUE(
+      FetchResourceUrl(StrCat(kTestDomain, js_url), &content, &headers));
+  EXPECT_EQ(kJsData, content);
+  EXPECT_GE(headers.cache_ttl_ms(), Timer::kMonthMs);
+  ValidateNoChanges("plain_after_fetch", kPlain);
+  ValidateExpected("integrity_after_fetch", in, out);
+
+  // The page with the plain element comes first.
+  lru_cache()->Clear();
+  ValidateNoChanges("plain_before_fetch", kPlain);
+  content.clear();
+  headers.Clear();
+  ASSERT_TRUE(
+      FetchResourceUrl(StrCat(kTestDomain, js_url), &content, &headers));
+  EXPECT_EQ(kJsData, content);
+  EXPECT_GE(headers.cache_ttl_ms(), Timer::kMonthMs);
+  ValidateNoChanges("plain_after_page_and_fetch", kPlain);
+  ValidateExpected("integrity_after_page_and_fetch", in, out);
+}
+
+TEST_F(CacheExtenderTest, IntegrityNotExtendedWhenUrlsArePreserved) {
+  // The default filters, not extend_cache by name, which overrides these.
+  options()->SetRewriteLevel(RewriteOptions::kCoreFilters);
+  options()->DisableFilter(RewriteOptions::kAddHead);
+  options()->set_js_preserve_urls(true);
+  options()->set_css_preserve_urls(true);
+  InitTestWithoutFilters(kLongTtlSec);
+  ValidateNoChanges("integrity_preserve_urls",
+                    "<script src=\"c.js\" integrity=\"sha384-x\"></script>"
+                    "<link rel=\"stylesheet\" href=\"sub/a.css?v=1\" "
+                    "integrity=\"sha384-y\">");
+}
+
+// A resource on another host of the site is fetched in CORS mode, which the
+// extended URL is not known to allow.
+TEST_F(CacheExtenderTest, IntegrityOnSecondHostNotExtended) {
+  ASSERT_TRUE(AddDomain("http://static.example.org/"));
+  InitTest(kShortTtlSec);
+  InitResource("http://static.example.org/s.js", kContentTypeJavascript,
+               kJsData, kShortTtlSec);
+  ValidateNoChanges("integrity_second_host",
+                    "<script src=\"http://static.example.org/s.js\" "
+                    "crossorigin integrity=\"sha384-x\"></script>");
+  // Control: without integrity= it is extended.
+  ValidateExpected("plain_second_host",
+                   "<script src=\"http://static.example.org/s.js\"></script>",
+                   StrCat("<script src=\"",
+                          Encode("http://static.example.org/", kFilterId, "0",
+                                 "s.js", "js"),
+                          "\"></script>"));
+}
+
+// With an unknown base URL the extender writes the URLs in a stylesheet
+// absolute. A stylesheet with integrity= must keep its bytes, so it is left
+// alone.
+TEST_F(CacheExtenderTest, IntegrityStylesheetNotExtendedWithChangedBytes) {
+  UseMd5Hasher();
+  InitTest(kShortTtlSec);
+  GoogleString long_base = "http://example.com/?";
+  long_base.append(options()->max_url_size() + 1 - long_base.size(), 'a');
+  const GoogleString base = StrCat("<base href=\"", long_base, "\">");
+  const GoogleString css = StrCat(kCssPath, kCssTail);
+  ValidateNoChanges("integrity_changed_bytes",
+                    StrCat(base, "<link rel=\"stylesheet\" href=\"", css,
+                           "\" integrity=\"sha384-x\">"));
+}
+
+// Same for a proxy that puts every extended URL on its own host.
+TEST_F(CacheExtenderTest, IntegrityNotExtendedInFullProxyMode) {
+  InitTest(kShortTtlSec);
+  SetUseTestUrlNamer(true);
+  TestUrlNamer::SetProxyMode(UrlNamer::ProxyExtent::kFull);
+  ValidateNoChanges("integrity_full_proxy",
+                    "<script src=\"c.js\" integrity=\"sha384-x\"></script>"
+                    "<link rel=\"stylesheet\" href=\"sub/a.css?v=1\" "
+                    "integrity=\"sha384-y\">");
 }
 
 TEST_F(CacheExtenderTest, IntegrityStylesheetNotRelocatedByShardDomain) {
@@ -1652,6 +1781,26 @@ TEST_F(CacheExtenderTest, SrcSet) {
   ValidateExpected("srcset", "<img src=a.jpg srcset=\"a.jpg 1x, b.jpg 2x\">",
                    StrCat("<img src=", a_url, " srcset=\"", a_url, " 1x, ",
                           b_url, " 2x\">"));
+}
+
+TEST_F(CacheExtenderTest, DataSrcSet) {
+  InitTest(100);
+  InitResource("a.jpg", kContentTypeJpeg, kImageData, 100);
+
+  const GoogleString a_url = Encode("", kFilterId, "0", "a.jpg", "jpg");
+  ValidateExpected("data-srcset", "<img data-srcset=\"a.jpg 1x\">",
+                   StrCat("<img data-srcset=\"", a_url, " 1x\">"));
+  ValidateNoChanges("template", "<img data-srcset=\"a.jpg 1x,{b}.jpg 2x\">");
+  ValidateNoChanges(
+      "no_transform",
+      "<img data-srcset=\"a.jpg 1x\" data-pagespeed-no-transform>");
+}
+
+TEST_F(CacheExtenderTest, DataSrcSetSwitchedOff) {
+  options()->set_rewrite_data_srcset(false);
+  InitTest(100);
+  InitResource("a.jpg", kContentTypeJpeg, kImageData, 100);
+  ValidateNoChanges("data-srcset", "<img data-srcset=\"a.jpg 1x\">");
 }
 
 TEST_F(CacheExtenderTest, VaryOrigin) {

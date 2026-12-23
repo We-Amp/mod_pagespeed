@@ -520,6 +520,64 @@ TEST_F(InPlaceResourceRecorderTest, BrotliResponseIsNotRecorded) {
               ::testing::HasSubstr("unsupported Content-Encoding"));
 }
 
+TEST_F(InPlaceResourceRecorderTest, CodingFromAHeaderRuleIsNotRecorded) {
+  // brotli and zstd of ".a { color: red }\n" repeated 20 times.  The coding
+  // is in the final headers only (Apache) or in none (IIS).
+  DisableGzip();
+  const unsigned char kBrotli[] = {0x1f, 0x67, 0x01, 0xf8, 0x1d, 0x87, 0xb1, 0xb3, 0xa5, 0x53, 0xca, 0x5f, 0x39, 0x32, 0x52, 0x0d, 0xe2, 0xa2, 0x23, 0xb7, 0xf6, 0xfa, 0x5a, 0x21, 0x8c, 0xac, 0x4c, 0xad, 0xc2, 0x5b, 0x85, 0x30, 0x85, 0xc4, 0x20, 0xe6, 0x27, 0x00};
+  const unsigned char kZstd[] = {0x28, 0xb5, 0x2f, 0xfd, 0x04, 0x68, 0xcd, 0x00, 0x00, 0x90, 0x2e, 0x61, 0x20, 0x7b, 0x20, 0x63, 0x6f, 0x6c, 0x6f, 0x72, 0x3a, 0x20, 0x72, 0x65, 0x64, 0x20, 0x7d, 0x0a, 0x01, 0x00, 0xa6, 0x4a, 0x9d, 0x61, 0x83, 0x15, 0x2c, 0x82};
+  const struct {
+    const char* coding;
+    StringPiece body;
+  } kCases[] = {
+      {"br", StringPiece(reinterpret_cast<const char*>(kBrotli),
+                         sizeof(kBrotli))},
+      {"zstd",
+       StringPiece(reinterpret_cast<const char*>(kZstd), sizeof(kZstd))}};
+  int skipped = 0;
+  for (const auto& c : kCases) {
+    for (bool in_final_headers : {true, false}) {
+      SCOPED_TRACE(StrCat(c.coding, in_final_headers ? " final" : " none"));
+      ResponseHeaders prelim_headers;
+      prelim_headers.set_status_code(HttpStatus::kOK);
+      ResponseHeaders final_headers;
+      SetDefaultLongCacheHeaders(&kContentTypeCss, &final_headers);
+      if (in_final_headers) {
+        final_headers.Add(HttpAttributes::kContentEncoding, c.coding);
+        final_headers.ComputeCaching();
+      }
+      std::unique_ptr<InPlaceResourceRecorder> recorder(
+          MakeRecorder(kTestUrl));
+      recorder->ConsiderResponseHeaders(
+          InPlaceResourceRecorder::kPreliminaryHeaders, &prelim_headers);
+      recorder->Write(c.body, message_handler());
+      recorder.release()->DoneAndSetHeaders(&final_headers, true);
+
+      HTTPValue value_out;
+      ResponseHeaders headers_out;
+      EXPECT_EQ(kNotFoundResult, HttpBlockingFind(kTestUrl, http_cache(),
+                                                  &value_out, &headers_out));
+      EXPECT_EQ(0, IproVar("ipro_recorder_inserted_into_cache"));
+      EXPECT_EQ(++skipped, IproVar("ipro_recorder_skipped_transient"));
+    }
+  }
+}
+
+TEST_F(InPlaceResourceRecorderTest, FileNamedAsCompressedIsNotRecorded) {
+  const GoogleString url = "http://www.example.com/style.css.gz?v=1";
+  ResponseHeaders headers;
+  SetDefaultLongCacheHeaders(&kContentTypeCss, &headers);
+  std::unique_ptr<InPlaceResourceRecorder> recorder(MakeRecorder(url));
+  EXPECT_TRUE(recorder->failed());
+  recorder->ConsiderResponseHeaders(InPlaceResourceRecorder::kFullHeaders,
+                                    &headers);
+  recorder->Write("a{b:c}", message_handler());
+  recorder.release()->DoneAndSetHeaders(&headers, true);
+  EXPECT_EQ(0, IproVar("ipro_recorder_inserted_into_cache"));
+  EXPECT_EQ(1, IproVar("ipro_recorder_skipped_transient"));
+  ExpectTerminalInvariant();
+}
+
 TEST_F(InPlaceResourceRecorderTest, StackedContentCodingsAreNotRecorded) {
   // The inflater undoes only the last coding of a list, so a stacked list --
   // in one header value, one coding per header line, or two gzip layers -- is

@@ -27,6 +27,7 @@
 #include <set>
 #include <vector>
 
+#include "net/instaweb/rewriter/public/integrity_pins.h"
 #include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/cache_interface.h"
 #include "pagespeed/kernel/base/md5_hasher.h"
@@ -103,8 +104,9 @@ class SystemCaches {
   static void InitStats(Statistics* statistics);
 
   // Tells a per-virtual-host statistics view that the disk-cache counters
-  // (Cyclone backend and file_cache*) are process-wide: they are incremented
-  // on the global statistics object only, so the view must read them there.
+  // (Cyclone backend and file_cache*) and the counters of the serving
+  // processes (child_*) are for the whole server: they are incremented on the
+  // global statistics object only, so the view must read them there.
   // Call before InitStats on the split object.
   static void MarkSharedStats(SplitStatistics* split);
 
@@ -255,6 +257,9 @@ class SystemCaches {
   // directory compare equal.  The answer for a path never changes, even if the
   // directory is created later.
   const GoogleString& DirectoryKey(const GoogleString& path);
+
+  // The tables of all cache paths.
+  IntegrityPinTables integrity_pin_tables_;
 
   using MetadataShmCache = SharedMemCache<64>;
   struct MetadataShmCacheInfo {

@@ -59,6 +59,10 @@ manage_files_pattern(pagespeed_t, pagespeed_cache_t, pagespeed_cache_t)
 # covers everything except map (measured: the daemon refuses to start without
 # it).
 allow pagespeed_t pagespeed_cache_t:file map;
+# Before it removes the files of a superseded cache, the daemon checks that
+# the directory is on a local disk (measured: 3x filesystem { getattr } in
+# one start; without it the old files stay on disk).
+fs_getattr_xattr_fs(pagespeed_t)
 
 manage_dirs_pattern(pagespeed_t, pagespeed_runtime_t, pagespeed_runtime_t)
 manage_files_pattern(pagespeed_t, pagespeed_runtime_t, pagespeed_runtime_t)

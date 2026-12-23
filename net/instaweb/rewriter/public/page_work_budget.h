@@ -51,6 +51,14 @@ class PageWorkBudget {
     // one document may copy for repeated references to one resource. A
     // reference past it is left as written.
     int64 repeated_inline_bytes = 16 * 1024 * 1024;
+    // Candidates of <picture> sources, of data-srcset next to a srcset or
+    // without a src, and of the srcset of an <img> without a src, that one
+    // document may optimize. An attribute that does not fit is left as
+    // written; a smaller one after it may still fit.
+    int64 srcset_candidates = 256;
+    // Image URLs one document may record for its image preloads. A preload of
+    // an image after that is treated as one whose image is not known.
+    int64 image_hint_urls = 1024;
   };
 
   PageWorkBudget();
@@ -78,6 +86,10 @@ class PageWorkBudget {
   // Takes num_bytes of repeated inline content and returns true, or returns
   // false and spends the rest of that budget when they do not fit.
   bool TakeRepeatedInlineBytes(int64 num_bytes);
+
+  // Takes num_candidates srcset candidates and returns true, or returns false
+  // and takes nothing when they do not fit.
+  bool TakeSrcsetCandidates(int64 num_candidates);
 
   // True once the inputs loaded for the document reach the byte budget.
   bool InputBytesSpent() const;
@@ -119,6 +131,7 @@ class PageWorkBudget {
   int64 contexts_refused_ = 0;
   int64 partition_entries_taken_ = 0;
   int64 repeated_inline_bytes_taken_ = 0;
+  int64 srcset_candidates_taken_ = 0;
   std::deque<Function*> waiting_;
 
   PageWorkBudget(const PageWorkBudget&) = delete;

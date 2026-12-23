@@ -17,7 +17,9 @@
 #include "pagespeed/kernel/base/message_handler.h"
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/timer.h"
+#include "pagespeed/kernel/http/compressed_body.h"
 #include "pagespeed/system/daemon_abi.h"
+#include "pagespeed/system/daemon_adapter.h"
 #include "pagespeed/system/daemon_html_decision_log.h"
 #include "pagespeed/system/daemon_html_serve_gaps.h"
 #include "pagespeed/system/daemon_notify_params.h"
@@ -103,6 +105,8 @@ constexpr size_t kIgnorableCookieValuesMax = 32;
 constexpr size_t kCookieEchoMinBytes = 8;
 // The engine's refusal of a page that repeats an ignore-listed cookie value.
 constexpr char kCookieEchoReason[] = "cookie_echo";
+// A store refusal too, which the library also gives for a coding it sees.
+constexpr char kEncodingReason[] = "encoding";
 // The library's refusal for want of a usable lifetime, and the engine's two
 // parts of it (RewriteStats::kDaemonHtmlRefusedReasons): the origin sent no
 // caching line at all, or it sent one that gives no usable lifetime
@@ -1177,6 +1181,12 @@ void DaemonHtmlPurgeOracle::NoteUrlPurge(const GoogleString& url,
   local_url_purges_[url] = purge_ms;
 }
 
+void DaemonHtmlPurgeOracle::RaiseFloor(int64 ms) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  local_url_floor_ms_ =
+      std::max(local_url_floor_ms_, std::min(ms, timer_->NowMs()));
+}
+
 bool DaemonHtmlPurgeOracle::Purged(const GoogleString& url,
                                    uint32 stored_at_s) {
   std::lock_guard<std::mutex> lock(mutex_);
@@ -1464,6 +1474,7 @@ struct DaemonHtmlEngine::Counters {
         would_serve_body_differs(
             s->GetVariable("daemon_html_would_serve_body_differs")),
         fresh_body_changed(s->GetVariable("daemon_html_fresh_body_changed")),
+        client_directives_ignored(s->GetVariable("client_directives_ignored")),
         hit_recorded(s->GetVariable("daemon_html_hit_recorded")),
         hit_forbidden_header(
             s->GetVariable("daemon_html_hit_forbidden_header")),
@@ -1624,6 +1635,8 @@ struct DaemonHtmlEngine::Counters {
   Variable* would_serve_html;
   Variable* would_serve_body_differs;
   Variable* fresh_body_changed;
+  // Shared with the files a server answers in place.
+  Variable* client_directives_ignored;
   Variable* hit_recorded;
   Variable* hit_forbidden_header;
   Variable* unexpected_validate;
@@ -1914,6 +1927,9 @@ DaemonHtmlEngine::DaemonHtmlEngine(Config config, Deps deps)
   // committed before the unsafe request, whichever path it was for.  No
   // cap still means "never dropped for age".
   max_grace_s_ = ComputeMaxGraceS();
+  if (deps_.integrity_pins_created_ms > 0) {
+    oracle_.RaiseFloor(deps_.integrity_pins_created_ms);
+  }
   oracle_.SetUnsafeRetentionCap(
       config_.max_age_s == 0 ? 0 : config_.max_age_s + MaxGraceS());
   ReadConditions(/*log_change=*/false);
@@ -2072,10 +2088,10 @@ void DaemonHtmlEngine::ReadConditions(bool log_change) {
                                      mode == kPsHtmlModeMarkdownRendered;
     }
     in.worker_entitled = abi->ReadSharedConfigAgentEntitled(path);
-    // The library reads a missing file as agent optimization off, so the
-    // file itself is looked at (where the library looks: beside the
-    // volume), and only when the answer is not "on".  Without a volume path
-    // the library's -1 is all there is.
+    // The library reads a missing file, and one this process may not read, as
+    // agent optimization off, so the file itself is looked at (where the
+    // library looks: beside the volume), and only when the answer is not
+    // "on".  Without a volume path the library's -1 is all there is.
     if (in.worker_entitled == 1) {
       in.worker_config_present = true;
     } else if (deps_.substrate.cache_path.empty()) {
@@ -2087,7 +2103,8 @@ void DaemonHtmlEngine::ReadConditions(bool log_change) {
           std::filesystem::exists(
               std::filesystem::path(deps_.substrate.cache_path).parent_path() /
                   "pagespeed-shared.conf",
-              ec);
+              ec) &&
+          DaemonAdapter::SharedConfigDenied(deps_.substrate.cache_path).empty();
     }
     codings = abi->HasHtmlServe16Set()
                   ? abi->ReadSharedConfigMarkdownCodings(path)
@@ -2178,7 +2195,11 @@ void DaemonHtmlEngine::LogRuntimeGaps(DaemonHtmlServeGaps gaps,
   const DaemonHtmlServeGaps logged = LoggedRuntimeGaps(gaps);
   for (const DaemonHtmlServeGapRow& row : kDaemonHtmlServeGapTable) {
     if ((logged & DaemonHtmlServeGapBit(row.gap)) != 0) {
-      LogServeGap(deps_.handler, row);
+      LogServeGap(
+          deps_.handler, row,
+          row.gap == DaemonHtmlServeGap::kWorkerConfigMissing
+              ? DaemonAdapter::SharedConfigDenied(deps_.substrate.cache_path)
+              : GoogleString());
     }
   }
   if (policy_unstamped) {
@@ -3617,6 +3638,19 @@ void DaemonHtmlEngine::FinishRecording(DaemonHtmlRecording* r, bool aborted) {
       fin = std::move(fin_default);
     }
   }
+  // A compressed page whose coding a header rule stated: neither view has the
+  // line, which looks like the server's own compressor.
+  if (store_ok && final_ok &&
+      (r->may_store_ ? store.stores() && fin.stores() : fin.would_store()) &&
+      (UrlNamesCompressedFile(r->facts_.path) || TextIsCompressed(r->body_))) {
+    StoreVerdict refused = fin;
+    refused.action = kPsHtmlStoreActionRefuse;
+    refused.reason = kEncodingReason;
+    refused.detail.clear();
+    Report(*r, refused, true, store_view, final_view,
+           /*serve_line=*/r->may_store_);
+    return;
+  }
   if (!r->may_store_) {
     // Report-only: the final view's verdict, the one the report has always
     // read.  A page a store would refuse for an echoed ignore-listed cookie
@@ -4608,9 +4642,12 @@ void DaemonHtmlEngine::FillServeRequest(const DaemonHtmlRequestFacts& facts,
   request->mode =
       cached_html ? kPsHtmlCacheServeCachedHtml : kPsHtmlCacheServeVariants;
   request->method = facts.method.c_str();
+  // With reload-html ignored, what the client says about caching does not
+  // reach the serve decision.  The store decision reads the facts themselves.
+  const bool honor = (facts.ignored_client_directives & kIgnoreReloadHtml) == 0;
   request->cache_control =
-      CStrOrNull(facts.has_cache_control, facts.cache_control);
-  request->pragma = CStrOrNull(facts.has_pragma, facts.pragma);
+      CStrOrNull(honor && facts.has_cache_control, facts.cache_control);
+  request->pragma = CStrOrNull(honor && facts.has_pragma, facts.pragma);
   request->if_none_match =
       CStrOrNull(facts.has_if_none_match, facts.if_none_match);
   request->request_flags = request_flags;
@@ -4749,6 +4786,7 @@ void DaemonHtmlEngine::CountGraceVeto(const DaemonHtmlRequestFacts& facts,
   } else if ((stored.stale_flags & kPsHtmlStaleEvaluated) == 0) {
     cause = "unparsed";
   } else if (facts.has_cache_control &&
+             (facts.ignored_client_directives & kIgnoreReloadHtml) == 0 &&
              (HasDirective(facts.cache_control, "max-age") ||
               HasDirective(facts.cache_control, "min-fresh"))) {
     cause = "client";
@@ -4764,6 +4802,17 @@ void DaemonHtmlEngine::CountGraceVeto(const DaemonHtmlRequestFacts& facts,
   if (cause == nullptr) return;
   auto it = counters_->grace_vetoed.find(cause);
   if (it != counters_->grace_vetoed.end()) it->second->Add(1);
+}
+
+void DaemonHtmlEngine::CountIgnoredReload(const DaemonHtmlRequestFacts& facts) {
+  // An age limit (max-age, min-fresh) that this answer may well have met is
+  // not counted: only a reload would certainly have gone to the origin.
+  if ((facts.ignored_client_directives & kIgnoreReloadHtml) != 0 &&
+      ClientAsksForReload(
+          facts.has_cache_control ? facts.cache_control : GoogleString(),
+          facts.has_pragma ? facts.pragma : GoogleString())) {
+    counters_->client_directives_ignored->Add(1);
+  }
 }
 
 bool DaemonHtmlEngine::CredentialedForbids(const RequestPolicy& policy,
@@ -5254,6 +5303,7 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
   if (not_modified) {
     counters_->markdown_not_modified->Add(1);
   } else {
+    CountIgnoredReload(facts);
     counters_->markdown_served->Add(1);
     // Part of daemon_markdown_served, so never a 304.
     if (stale_markdown) counters_->served_stale_grace_markdown->Add(1);
@@ -5524,6 +5574,7 @@ DaemonHtmlServeResult DaemonHtmlEngine::EmitStoredPage(
     return fall_through;
   }
   counters_->served_html->Add(1);
+  CountIgnoredReload(facts);
   if (stale) {
     counters_->served_stale_grace_html->Add(1);
     // A later pass of this client request answers stale too, and never

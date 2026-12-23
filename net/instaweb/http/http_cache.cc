@@ -59,6 +59,11 @@ namespace {
 // parser's spelling.
 const int kHttpCacheVersion = 7;
 
+// In a remembered failure: the response was compressed, not uncacheable.  Not
+// a status code of its own, because a server of an earlier version that shares
+// the cache would take an unknown code for a response.
+const char kCompressedInputHeader[] = "X-PSA-Compressed-Input";
+
 // Maximum size of response content in bytes. -1 indicates that there is no size
 // limit.
 const int64 kCacheSizeUnlimited = -1;
@@ -250,7 +255,9 @@ class HTTPCacheCallback : public CacheInterface::Callback {
               headers->CacheExpirationTimeMs() - start_ms_;
           result_ = HTTPCache::FindResult(
               HTTPCache::kRecentFailure,
-              HttpCacheFailure::DecodeFailureCachingStatus(http_status));
+              headers->Has(kCompressedInputHeader)
+                  ? kFetchStatusCompressed
+                  : HttpCacheFailure::DecodeFailureCachingStatus(http_status));
           if (handler_ != nullptr) {
             handler_->Message(kInfo,
                               "HTTPCache key=%s fragment=%s: remembering "
@@ -427,6 +434,9 @@ void HTTPCache::RememberFailure(const GoogleString& key,
   int64 ttl_sec = remember_failure_policy_.ttl_sec_for_status[failure_status];
   ResponseHeaders headers;
   headers.set_status_code(code);
+  if (failure_status == kFetchStatusCompressed) {
+    headers.Add(kCompressedInputHeader, "1");
+  }
   int64 now_ms = timer_->NowMs();
   headers.SetDateAndCaching(now_ms, ttl_sec * 1000);
   headers.ComputeCaching();
@@ -627,7 +637,7 @@ void HTTPCache::PutValue(const GoogleString& key, const GoogleString& fragment,
   ResponseHeaders headers(http_options);
   bool success = value->ExtractHeaders(&headers, handler);
   DCHECK(success);
-  if (!MayCacheUrl(key, headers)) {
+  if (!MayCacheUrl(key, headers) || req_properties.has_no_store) {
     return;
   }
   if (!force_caching_ &&
@@ -664,7 +674,7 @@ void HTTPCache::Put(const GoogleString& key, const GoogleString& fragment,
                     ResponseHeaders::VaryOption respect_vary_on_resources,
                     ResponseHeaders* headers, const StringPiece& content,
                     MessageHandler* handler) {
-  if (!MayCacheUrl(key, *headers)) {
+  if (!MayCacheUrl(key, *headers) || req_properties.has_no_store) {
     return;
   }
   int64 start_us = timer_->NowUs();

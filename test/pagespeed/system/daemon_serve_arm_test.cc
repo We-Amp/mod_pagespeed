@@ -281,7 +281,7 @@ class DaemonServeArmTest : public testing::Test {
   // reload headers is ON, as a seam sets it from its port's directive.
   DaemonServeDecision ServeHonouringReloads(const DaemonServeRequest& request) {
     DaemonServeReader reader(abi_.get(), cache_);
-    reader.set_honor_request_freshness(true);
+    reader.set_ignored_client_directives(0);
     return reader.Serve(request, 1100 /* now_seconds */);
   }
 
@@ -435,6 +435,29 @@ TEST_F(DaemonServeArmTest, SelectionTokensNameEveryHeaderTheSelectionRead) {
   decision.vary_image_selection = true;
   EXPECT_EQ(kPsImageSelectionVary, ServeVarySelectionTokens(decision));
   EXPECT_EQ("Accept, Save-Data, User-Agent, Sec-CH-DPR",
+            ServeVarySelectionTokens(decision));
+}
+
+// `Origin` joins whatever the selection read, before the encoding axis, on
+// every composition and on both legs.
+TEST_F(DaemonServeArmTest, ASameOriginAnswerNamesOriginInEveryVary) {
+  DaemonServeDecision decision;
+  decision.vary_origin = true;
+  EXPECT_EQ("Origin", ServeVarySelectionTokens(decision));
+  for (bool not_modified : {false, true}) {
+    decision.not_modified = not_modified;
+    EXPECT_EQ("Origin", ServeVaryFieldValueOnBothLegs(decision, false));
+    EXPECT_EQ("Origin, Accept-Encoding",
+              ServeVaryFieldValueOnBothLegs(decision, true));
+  }
+  decision.not_modified = false;
+  EXPECT_EQ("Origin", ServeVaryFieldValue(decision, true));
+  decision.content_encoding = "br";
+  EXPECT_EQ("Origin, Accept-Encoding", ServeVaryFieldValue(decision, true));
+  decision.emit_vary_accept = true;
+  EXPECT_EQ("Accept, Origin", ServeVarySelectionTokens(decision));
+  decision.vary_image_selection = true;
+  EXPECT_EQ("Accept, Save-Data, User-Agent, Sec-CH-DPR, Origin",
             ServeVarySelectionTokens(decision));
 }
 
@@ -1173,6 +1196,167 @@ TEST_F(DaemonServeArmTest, ACorsRequestIsServedWithTheGuardOff) {
   const DaemonServeDecision decision = reader.Serve(request, 1100);
   EXPECT_EQ(DaemonServeVerdict::kServeOptimized, decision.verdict);
   EXPECT_STREQ(daemon_serve_reason::kOptimizedVariant, decision.reason);
+}
+
+// ---------------------------------------------------------------------------
+// A request to the page's own origin that carries Origin: module scripts, web
+// fonts and crossorigin elements in browsers that send it there too.
+// ---------------------------------------------------------------------------
+
+TEST_F(DaemonServeArmTest, SameOriginNeedsTheBrowsersWordAndAnEqualOrigin) {
+  const struct {
+    const char* scheme;
+    const char* host;
+    const char* origin;
+    const char* sec_fetch_site;
+    bool same;
+  } kCases[] = {
+      {"https", "a.com", "https://a.com", "same-origin", true},
+      {"http", "a.com", "http://a.com", "same-origin", true},
+      {"https", "a.com:8443", "https://a.com:8443", "same-origin", true},
+      {"https", "a.com:443", "https://a.com", "same-origin", true},
+      {"https", "a.com", "https://a.com:443", "same-origin", true},
+      {"http", "a.com:80", "http://a.com", "same-origin", true},
+      {"https", "A.com", "https://a.COM", "same-origin", true},
+      {"http", "[::1]:8080", "http://[::1]:8080", "same-origin", true},
+      // Another origin, whatever the browser's field says.
+      {"https", "a.com", "https://a.com:8443", "same-origin", false},
+      {"https", "a.com:8443", "https://a.com", "same-origin", false},
+      {"https", "a.com", "https://a.com:80", "same-origin", false},
+      {"http", "a.com", "http://a.com:443", "same-origin", false},
+      {"https", "a.com", "http://a.com", "same-origin", false},
+      {"http", "a.com", "https://a.com", "same-origin", false},
+      {"https", "a.com", "https://www.a.com", "same-origin", false},
+      {"https", "a.com", "https://a.com.evil.com", "same-origin", false},
+      // Not one serialized origin.
+      {"https", "a.com", "null", "same-origin", false},
+      {"https", "a.com", "", "same-origin", false},
+      {"https", "a.com", "https://", "same-origin", false},
+      {"https", "", "https://", "same-origin", false},
+      {"https", "a.com", "a.com", "same-origin", false},
+      {"https", "a.com", "https://a.com/", "same-origin", false},
+      {"https", "a.com", "https://a.com:443/", "same-origin", false},
+      {"https", "a.com", "https://u@a.com", "same-origin", false},
+      {"https", "a.com", "https://a.com, https://a.com", "same-origin", false},
+      {"ftp", "a.com", "ftp://a.com", "same-origin", false},
+      // Equal, but the browser does not say so: a CDN that rewrites Host, a
+      // browser without the field, a repeated field.
+      {"https", "a.com", "https://a.com", "cross-site", false},
+      {"https", "a.com", "https://a.com", "same-site", false},
+      {"https", "a.com", "https://a.com", "none", false},
+      {"https", "a.com", "https://a.com", "", false},
+      {"https", "a.com", "https://a.com", "Same-Origin", false},
+      {"https", "a.com", "https://a.com", "same-origin, same-origin", false},
+      {"https", "a.com", "https://a.com", "same-origin, cross-site", false},
+  };
+  for (const auto& c : kCases) {
+    EXPECT_EQ(c.same, RequestIsSameOrigin(c.scheme, c.host, c.origin,
+                                          c.sec_fetch_site))
+        << c.scheme << " " << c.host << " | " << c.origin << " | "
+        << c.sec_fetch_site;
+  }
+}
+
+TEST_F(DaemonServeArmTest, ASameOriginRequestIsServedAndVariesOnOrigin) {
+  // A stamped source binding, so the entry has a validator.
+  setenv("PS_STUB_ORIGIN_HASH_BYTE", "01", 1);
+  SetAlternates("09:00:1,0a:00:1,0c:00:0");
+  DaemonServeRequest request = Request("image/webp,*/*");
+  const DaemonServeDecision plain = Serve(request);
+  ASSERT_EQ(DaemonServeVerdict::kServeOptimized, plain.verdict);
+  EXPECT_FALSE(plain.vary_origin);
+  ASSERT_FALSE(plain.etag.empty());
+  const GoogleString plain_vary = ServeVarySelectionTokens(plain);
+  const GoogleString plain_etag = plain.etag;
+
+  const GoogleString origin = StrCat(kScheme, "://", kHost);
+  request.origin = origin;
+  request.sec_fetch_site = "same-origin";
+  const DaemonServeDecision decision = Serve(request);
+  EXPECT_EQ(DaemonServeVerdict::kServeOptimized, decision.verdict);
+  EXPECT_STREQ(daemon_serve_reason::kOptimizedVariant, decision.reason);
+  EXPECT_EQ(StrCat(plain_vary, ", Origin"), ServeVarySelectionTokens(decision));
+  EXPECT_EQ(plain_etag, decision.etag);
+
+  // The 304 for it says the same.
+  request.if_none_match = plain_etag;
+  const DaemonServeDecision revalidated = Serve(request);
+  EXPECT_TRUE(revalidated.not_modified);
+  EXPECT_EQ(StrCat(plain_vary, ", Origin"),
+            ServeVarySelectionTokens(revalidated));
+}
+
+TEST_F(DaemonServeArmTest, ASameOriginRequestIsGivenTheDurableOriginalToo) {
+  SetAlternates("0c:00:0");
+  DaemonServeRequest request = Request("image/webp");
+  const GoogleString origin = StrCat(kScheme, "://", kHost);
+  request.origin = origin;
+  request.sec_fetch_site = "same-origin";
+  const DaemonServeDecision decision = Serve(request);
+  EXPECT_EQ(DaemonServeVerdict::kServeOriginal, decision.verdict);
+  EXPECT_TRUE(decision.vary_origin);
+}
+
+TEST_F(DaemonServeArmTest, AnEqualOriginAloneIsStillACorsRequest) {
+  // A CDN at its own name that fetches with the site's Host and passes the
+  // page's Origin on: equal here, two origins in the browser.
+  SetAlternates("09:00:1,0c:00:0");
+  DaemonServeRequest request = Request("image/webp");
+  const GoogleString origin = StrCat(kScheme, "://", kHost);
+  request.origin = origin;
+  for (const char* site : {"", "cross-site", "same-site"}) {
+    request.sec_fetch_site = site;
+    const DaemonServeDecision decision = Serve(request);
+    EXPECT_EQ(DaemonServeVerdict::kFallThrough, decision.verdict) << site;
+    EXPECT_STREQ(daemon_serve_reason::kCorsRequest, decision.reason) << site;
+    EXPECT_FALSE(decision.vary_origin) << site;
+  }
+}
+
+TEST_F(DaemonServeArmTest, AMarkedOriginalDeclinesASameOriginRequestFirst) {
+  // The origin sends other headers with this file; no request gets the copy.
+  SetAlternates("09:00:1,0c:08:0");
+  DaemonServeRequest request = Request("image/webp");
+  const DaemonServeDecision plain = Serve(request);
+  ASSERT_STREQ(daemon_serve_reason::kOriginHeadersNotReproducible,
+               plain.reason);
+  const GoogleString origin = StrCat(kScheme, "://", kHost);
+  request.origin = origin;
+  request.sec_fetch_site = "same-origin";
+  const DaemonServeDecision decision = Serve(request);
+  EXPECT_EQ(DaemonServeVerdict::kFallThrough, decision.verdict);
+  EXPECT_STREQ(daemon_serve_reason::kOriginHeadersNotReproducible,
+               decision.reason);
+}
+
+TEST_F(DaemonServeArmTest, WithTheGuardOffASameOriginAnswerIsAsBefore) {
+  SetAlternates("09:00:1,0c:00:0");
+  DaemonServeRequest request = Request("image/webp");
+  const GoogleString origin = StrCat(kScheme, "://", kHost);
+  request.origin = origin;
+  request.sec_fetch_site = "same-origin";
+  DaemonServeReader reader(abi_.get(), cache_);
+  reader.set_cors_guard(false);
+  const DaemonServeDecision decision = reader.Serve(request, 1100);
+  EXPECT_EQ(DaemonServeVerdict::kServeOptimized, decision.verdict);
+  EXPECT_FALSE(decision.vary_origin);
+}
+
+TEST_F(DaemonServeArmTest, ASameOriginRequestAsksForNoOriginRefresh) {
+  // The refresh drops the stored variants on the premise that this request
+  // records the file again.  A request carrying Origin is never recorded, so
+  // each one would drop and rebuild them for nothing.
+  setenv("PS_STUB_INSERTED_AT", "1", 1);  // now is 1100, max-age 600
+  SetAlternates("09:00:1,0c:00:0");
+  DaemonServeRequest request = Request("image/webp");
+  ASSERT_TRUE(Serve(request).stale_variant_expired_by_age);
+  const GoogleString origin = StrCat(kScheme, "://", kHost);
+  request.origin = origin;
+  request.sec_fetch_site = "same-origin";
+  const DaemonServeDecision decision = Serve(request);
+  EXPECT_EQ(DaemonServeVerdict::kFallThrough, decision.verdict);
+  EXPECT_STREQ(daemon_serve_reason::kNeedsRevalidation, decision.reason);
+  EXPECT_FALSE(decision.stale_variant_expired_by_age);
 }
 
 TEST_F(DaemonServeArmTest, TheFlagIsReadOffTheByIdOriginalAndNowhereElse) {
@@ -2033,8 +2217,11 @@ TEST_F(DaemonServeArmTest, AClientReloadIsServedFromTheCopyUnlessHonoured) {
   for (const char* cache_control : {"no-cache", "max-age=0"}) {
     DaemonServeRequest request = Request("image/webp");
     request.cache_control = cache_control;
-    EXPECT_EQ(DaemonServeVerdict::kServeOptimized, Serve(request).verdict)
+    const DaemonServeDecision served = Serve(request);
+    EXPECT_EQ(DaemonServeVerdict::kServeOptimized, served.verdict)
         << cache_control;
+    EXPECT_TRUE(served.client_reload_ignored) << cache_control;
+    EXPECT_FALSE(ServeHonouringReloads(request).client_reload_ignored);
     EXPECT_EQ(DaemonServeVerdict::kFallThrough,
               ServeHonouringReloads(request).verdict)
         << cache_control;
@@ -2044,6 +2231,7 @@ TEST_F(DaemonServeArmTest, AClientReloadIsServedFromTheCopyUnlessHonoured) {
   EXPECT_EQ(DaemonServeVerdict::kServeOptimized, Serve(pragma).verdict);
   EXPECT_EQ(DaemonServeVerdict::kFallThrough,
             ServeHonouringReloads(pragma).verdict);
+  EXPECT_FALSE(Serve(Request("image/webp")).client_reload_ignored);
   // Honoured, an ordinary request still gets the copy.
   EXPECT_EQ(DaemonServeVerdict::kServeOptimized,
             ServeHonouringReloads(Request("image/webp")).verdict);
@@ -4109,6 +4297,75 @@ TEST_F(DaemonServeArmTest, AStylesheetOriginalOnlyFamilyIsReNotifiedToo) {
   ASSERT_EQ(DaemonServeVerdict::kServeOriginal, decision.verdict);
   EXPECT_TRUE(decision.original_only_family);
   EXPECT_TRUE(decision.renotify_original_only);
+}
+
+TEST_F(DaemonServeArmTest, ANoTransformOriginalIsNeverAskedFor) {
+  setenv("PS_STUB_ORIGIN_CCFLAGS",
+         IntegerToString(kPsCcOriginNoTransform).c_str(), 1);
+  DaemonHealNotifyLimiter limiter(1);
+  // An image, a stylesheet with no copy at all, and one that looks as if its
+  // optimized copy went missing: each of them is asked for without the
+  // directive (the cases above).
+  SetAlternates("0c:00:0");
+  const DaemonServeDecision image =
+      ServeWithLimiter(Request("image/webp"), &limiter);
+  setenv("PS_STUB_READ_CONTENT_TYPE", "1", 1);  // css
+  setenv("PS_STUB_ORIGIN_CT", "text/css", 1);
+  const DaemonServeDecision css =
+      ServeWithLimiter(CssRequest("identity"), &limiter);
+  UseStylesheetWithoutAnIdentityCopy("4307", "3899");
+  DaemonHealNotifyLimiter second_limiter(1);
+  const DaemonServeDecision lost =
+      ServeWithLimiter(CssRequest("identity"), &second_limiter);
+  for (const DaemonServeDecision* decision : {&image, &css, &lost}) {
+    ASSERT_EQ(DaemonServeVerdict::kServeOriginal, decision->verdict);
+    EXPECT_FALSE(decision->renotify_original_only);
+    EXPECT_FALSE(decision->lost_optimized_copy);
+    EXPECT_FALSE(decision->original_only_family);
+  }
+}
+
+TEST_F(DaemonServeArmTest, ANoTransformOriginalIsServedInsteadOfItsVariants) {
+  UseStylesheetFamily();
+  ASSERT_EQ(DaemonServeVerdict::kServeOptimized,
+            Serve(CssRequest("identity")).verdict);
+  setenv("PS_STUB_ORIGIN_CCFLAGS",
+         IntegerToString(kPsCcOriginNoTransform).c_str(), 1);
+  const DaemonServeDecision plain = Serve(CssRequest("identity"));
+  EXPECT_EQ(DaemonServeVerdict::kServeOriginal, plain.verdict);
+  EXPECT_EQ(kPsSentinelOriginal, plain.alternate_id);
+  const DaemonServeDecision coded = ServeEncoded(CssRequest("gzip, br"));
+  EXPECT_EQ(DaemonServeVerdict::kServeOriginal, coded.verdict);
+  EXPECT_EQ(kPsSentinelOriginal, coded.alternate_id);
+}
+
+// A file that a page names with an integrity hash.
+TEST_F(DaemonServeArmTest, AnOriginalOnlyReaderSendsAndAsksForNoVariant) {
+  UseStylesheetFamily();
+  ASSERT_EQ(DaemonServeVerdict::kServeOptimized,
+            Serve(CssRequest("identity")).verdict);
+  DaemonServeReader reader(abi_.get(), cache_);
+  reader.set_original_only(true);
+  reader.set_serve_stored_encodings(true);
+  for (const char* encoding : {"identity", "gzip, br"}) {
+    const DaemonServeDecision decision =
+        reader.Serve(CssRequest(encoding), 1100 /* now_seconds */);
+    EXPECT_EQ(DaemonServeVerdict::kServeOriginal, decision.verdict);
+    EXPECT_EQ(kPsSentinelOriginal, decision.alternate_id);
+  }
+
+  // And a file without variants is not asked for.
+  SetAlternates("0c:00:0");
+  DaemonHealNotifyLimiter limiter(1);
+  ASSERT_TRUE(ServeWithLimiter(CssRequest("identity"), &limiter)
+                  .renotify_original_only);
+  DaemonHealNotifyLimiter second_limiter(1);
+  reader.set_heal_notify_limiter(&second_limiter);
+  const DaemonServeDecision alone =
+      reader.Serve(CssRequest("identity"), 1100 /* now_seconds */);
+  EXPECT_EQ(DaemonServeVerdict::kServeOriginal, alone.verdict);
+  EXPECT_FALSE(alone.renotify_original_only);
+  EXPECT_FALSE(alone.original_only_family);
 }
 
 TEST_F(DaemonServeArmTest, TheOriginalOnlyStateIsCounted) {

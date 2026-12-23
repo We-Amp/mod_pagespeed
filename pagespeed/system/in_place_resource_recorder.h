@@ -159,6 +159,9 @@ class InPlaceResourceRecorder : public IproRecorder {
   void DroppedDueToSize();
   void DroppedAsUncacheable();
 
+  // Stops the recording of a response whose body is compressed.
+  void RefuseCompressed();
+
   // Records a specific, non-generic terminal outcome exactly once. The first
   // such outcome wins, which keeps the per-outcome counters mutually
   // exclusive and lets DoneAndSetHeaders() add to num_failed_ only when no

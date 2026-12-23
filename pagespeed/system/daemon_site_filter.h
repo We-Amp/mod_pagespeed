@@ -60,7 +60,8 @@ bool FilterStatsForSite(StringPiece upstream_body, StringPiece own_host,
 // -- drops every other entry, malformed ones, ones without a url and ones
 // with a known field of another type included, and sets "count" to the number kept.  A
 // "cooldowns" value that is missing or not a list becomes an empty list.
-// Of the other top-level keys only "enabled" is kept, and only as a
+// Of the other top-level keys only "enabled" and "query_values_hidden" (the
+// answer is one for a public reader) are kept, and only as a
 // boolean.  Returns false, with `out` empty, when the answer is not exactly
 // one JSON object or anything fails while it is rebuilt.
 bool FilterCooldownsForSite(StringPiece upstream_body, StringPiece own_host,

@@ -162,6 +162,10 @@ struct DaemonRecordInput {
   StringPiece option_context;
   StringPiece option_signature;
 
+  // The operator's DisableRewriteOnNoTransform off: an origin's no-transform
+  // is not recorded, so the entry is optimized and served like any other.
+  bool ignore_origin_no_transform = false;
+
   // EVERY response header the origin sent, verbatim and in order, including
   // the ones named individually above.  Read by two rules -- the
   // reproducible-set predicate below, and the gate's `Expires` lifetime
@@ -181,6 +185,13 @@ struct DaemonRecordInput {
   // nothing.  A port that has not been taught to fill this in therefore keeps
   // its pre-1.8 behaviour rather than marking every entry it records.
   std::vector<DaemonOriginHeader> response_headers;
+
+  // The headers the origin itself sent, before the server's own header filters
+  // ran, hidden ones included.  With them the gate does not mark an entry for
+  // a header the server's configuration adds.  `has_origin_headers` false: the
+  // caller cannot tell, and every header above is judged as the origin's.
+  std::vector<DaemonOriginHeader> origin_headers;
+  bool has_origin_headers = false;
 };
 
 // The gate's answer, plus everything the arm needs to act on it.  `params` is
@@ -208,6 +219,9 @@ struct DaemonRecordDecision {
   PsWriteParams params = {};
   uint32_t notify_mask = 0;
   int content_type = kPsContentOther;
+  // The first header that earned kPsFlagOriginHeadersNotReproducible, or empty.
+  // Borrowed from the input's response headers.
+  StringPiece blocking_header;
 };
 
 // The durable-originals content cap, mirrored from the peer's published one.
@@ -356,7 +370,7 @@ inline DaemonRecordDecision EvaluateDaemonRecordGate(
 // is in that class.  Two: a port's own copies of headers that are present
 // under their real names in the same set -- see kPortCopiedHeaders.
 //
-// WHAT THIS PREDICATE CANNOT SEE, stated because a reader will otherwise
+// WHAT THIS FORM CANNOT SEE, stated because a reader will otherwise
 // assume it can: the list it is handed is the response as the SERVER finalized
 // it, not as the origin sent it, and a header a site-wide server directive
 // adds to every response is indistinguishable here from one the origin sent
@@ -381,6 +395,25 @@ inline DaemonRecordDecision EvaluateDaemonRecordGate(
 // correspondence row by row so the two cannot drift apart in silence.
 bool OriginHeadersAreReproducible(
     const std::vector<DaemonOriginHeader>& headers);
+
+// The same question where the caller knows what the origin itself sent
+// (`origin`) next to the finished response (`headers`).  A header the server's
+// header filters added is added again to an answer from the cache, so it does
+// not count.  A header outside the set counts as the origin's when
+//   - the origin sent a header of that name (in any letter case), also when the
+//     server hid it or replaced its value; or
+//   - it has exactly the value of a header the origin sent: the configuration
+//     copied it, and has nothing to copy on an answer from the cache.
+// `Vary` and `Set-Cookie` are judged on the finished response, whoever added
+// them.
+//
+// Never answers false where the one-argument form answers true.
+// `blocking_header`, when not null, receives the name of the first header that
+// makes the answer false.  `origin` null: the one-argument form.
+bool OriginHeadersAreReproducible(
+    const std::vector<DaemonOriginHeader>& headers,
+    const std::vector<DaemonOriginHeader>* origin,
+    StringPiece* blocking_header);
 
 // True for a URL this module's own rewriting produced.
 //

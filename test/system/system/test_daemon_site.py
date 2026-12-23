@@ -15,6 +15,10 @@ that root has (.daemon-site-a-only, .daemon-site-b-only).
     whatever Host the client sends: one naming A, or one carrying A's port.
   * A location-level (nginx) or per-directory (Apache) CacheFragment does not
     move the site an entry is recorded under.
+  * A file whose origin says Cache-Control: no-transform keeps its bytes.
+  * A request that carries Origin is answered from the worker's cache only
+    when it is one to the page's own origin.
+  * A file that a page names with an integrity hash keeps its bytes.
   * A URL purge through the worker's management API (PAGESPEED_DAEMON_API)
     still finds the entry after the worker restarts
     (PAGESPEED_DAEMON_RESTART); on nginx from
@@ -27,6 +31,7 @@ import hashlib
 import json
 import os
 import re
+import socket
 import subprocess
 import time
 
@@ -150,6 +155,155 @@ def test_a_directory_fragment_does_not_move_the_site(a, api):
     assert len(block_sites) == 1 and SITE_ID.match(block_sites[0]), block
     assert location_sites == block_sites, (block, location)
     assert block_sites[0] != hashlib.sha256(LOCATION_FRAGMENT.encode()).hexdigest()
+
+
+# Waits up to DEADLINE_S twice, then watches for 15 s.
+@pytest.mark.timeout(300)
+def test_a_no_transform_file_is_never_changed(a):
+    """The origin's Cache-Control: no-transform outlives the first serve from
+    the worker's cache: serving the stored original must not ask the worker
+    to optimize it."""
+    original = f".{A_RULE} {{\n  color: #ff0000;\n}}\n"
+    first = _record_through(a, "/nt/plain.css", A_NAME, A_RULE)
+    assert "no-transform" in first.header("Cache-Control"), dict(first.headers)
+    # The worker is up and minifies a file with the same bytes.
+    a.fetch_until(
+        "/control.css",
+        condition=lambda r: _from_worker(r) and A_RULE in r.text and "\n" not in r.text.strip(),
+        timeout=DEADLINE_S,
+        headers={"Host": A_NAME},
+    )
+    until = time.time() + 15
+    while time.time() < until:
+        response = a.get("/nt/plain.css", headers={"Host": A_NAME})
+        assert response.status == 200, (response.status, dict(response.headers))
+        assert response.text == original, (response.text, dict(response.headers))
+        time.sleep(0.5)
+
+
+@pytest.mark.timeout(300)
+def test_a_same_origin_request_with_origin_is_served(a):
+    """Chrome sends Origin with module scripts, web fonts and crossorigin
+    elements of the page's own origin too, and says so in Sec-Fetch-Site.
+    Plain HTTP here, with the headers set by hand; real browsers over HTTPS are
+    in test/browser/same_origin_module_test.mjs."""
+    path = "/origin.css"
+    host = f"{A_NAME}:{_port('PAGESPEED_DAEMON_SITE_PORT_A')}"
+    a.fetch_until(
+        path,
+        condition=lambda r: _from_worker(r) and "\n" not in r.text.strip(),
+        timeout=DEADLINE_S,
+        headers={"Host": host},
+    )
+
+    def get(origin=None, site=None, **extra):
+        headers = {"Host": host, **extra}
+        if origin is not None:
+            headers["Origin"] = origin
+        if site is not None:
+            headers["Sec-Fetch-Site"] = site
+        return a.get(path, headers=headers)
+
+    def vary(response):
+        return {token.strip().lower() for token in response.header("Vary").split(",")}
+
+    own = f"http://{host}"
+    plain = get()
+    assert _from_worker(plain) and "origin" not in vary(plain), dict(plain.headers)
+    same = get(own, "same-origin")
+    assert _from_worker(same), dict(same.headers)
+    assert same.text == plain.text
+    assert vary(same) == (vary(plain) | {"origin"}) - {""}, dict(same.headers)
+
+    etag = {"If-None-Match": same.header("ETag")}
+    not_modified = get(own, "same-origin", **etag)
+    assert not_modified.status == 304, not_modified.status
+    assert "origin" in vary(not_modified), dict(not_modified.headers)
+    plain_not_modified = get(**etag)
+    assert plain_not_modified.status == 304, plain_not_modified.status
+    assert "origin" not in vary(plain_not_modified), dict(plain_not_modified.headers)
+    part = get(own, "same-origin", Range="bytes=0-4")
+    assert part.status == 206 and part.text == plain.text[:5], part.status
+    assert "origin" in vary(part), dict(part.headers)
+
+    for origin, site in (
+        (own, None),
+        (own, "cross-site"),
+        (own, "same-site"),
+        (own, "same-origin, same-origin"),
+        ("null", "same-origin"),
+        (f"https://{host}", "same-origin"),
+        (f"http://{A_NAME}", "same-origin"),
+        (f"http://{B_NAME}", "same-origin"),
+    ):
+        response = get(origin, site)
+        assert response.status == 200, (origin, site, response.status)
+        assert response.header("Age") == "", (origin, site, dict(response.headers))
+
+    # The same fields on lines of their own, as an intermediary that adds one
+    # would send them. (Over HTTP/2: test/browser/same_origin_module_test.mjs.)
+    origin_line = f"Origin: {own}"
+    site_line = "Sec-Fetch-Site: same-origin"
+    once = _raw_head(host, path, origin_line, site_line)
+    assert "\r\nage: " in once, once
+    for lines in (
+        (origin_line, site_line, site_line),
+        (origin_line, site_line, "Sec-Fetch-Site: cross-site"),
+        (origin_line, origin_line, site_line),
+        (origin_line, f"Origin: http://{B_NAME}", site_line),
+    ):
+        head = _raw_head(host, path, *lines)
+        assert head.startswith("http/1.1 200"), (lines, head)
+        assert "\r\nage: " not in head, (lines, head)
+
+
+def _raw_head(host, path, *lines):
+    """The head of A's answer, in lower case, to a request with these lines."""
+    request = "\r\n".join(
+        [f"GET {path} HTTP/1.1", f"Host: {host}", *lines, "Connection: close", "", ""])
+    address = ("127.0.0.1", _port("PAGESPEED_DAEMON_SITE_PORT_A"))
+    with socket.create_connection(address, timeout=30) as sock:
+        sock.sendall(request.encode())
+        data = b""
+        while b"\r\n\r\n" not in data:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+    return data.split(b"\r\n\r\n", 1)[0].decode().lower()
+
+
+@pytest.mark.timeout(300)
+def test_a_no_transform_file_is_optimized_where_the_operator_says_so(a):
+    """DisableRewriteOnNoTransform off for a location or directory."""
+    _record_through(a, "/nt_optimized/plain.css", A_NAME, A_RULE)
+    a.fetch_until(
+        "/nt_optimized/plain.css",
+        condition=lambda r: _from_worker(r) and A_RULE in r.text and "\n" not in r.text.strip(),
+        timeout=DEADLINE_S,
+        headers={"Host": A_NAME},
+    )
+
+
+# Waits up to DEADLINE_S, then watches for 15 s.
+@pytest.mark.timeout(200)
+def test_a_file_named_with_an_integrity_hash_is_sent_unchanged(a):
+    """Also when the worker optimized it before the page was seen."""
+    original = f".{A_RULE} {{\n  color: #ff0000;\n}}\n"
+    a.fetch_until(
+        "/pinned.css",
+        condition=lambda r: _from_worker(r) and A_RULE in r.text and "\n" not in r.text.strip(),
+        timeout=DEADLINE_S,
+        headers={"Host": A_NAME},
+    )
+    page = a.get("/pinned.html", headers={"Host": A_NAME})
+    assert page.status == 200 and "integrity" in page.text, (page.status, page.text)
+    until = time.time() + 15
+    while time.time() < until:
+        response = a.get("/pinned.css", headers={"Host": A_NAME})
+        assert response.status == 200, (response.status, dict(response.headers))
+        assert response.text == original, (response.text, dict(response.headers))
+        time.sleep(0.5)
 
 
 def check_a_url_purge_finds_the_entry_after_a_worker_restart(a, api):

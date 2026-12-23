@@ -40,6 +40,7 @@
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/timer.h"
+#include "pagespeed/kernel/http/compressed_body.h"
 #include "pagespeed/kernel/http/google_url.h"
 #include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/kernel/http/request_headers.h"
@@ -82,6 +83,7 @@ class CacheableResourceBase::FetchCallbackBase : public AsyncFetchWithLock {
         rewrite_options_(rewrite_options),
         message_handler_(handler),
         no_cache_ok_(false),
+        compressed_(false),
         fetcher_(nullptr),
         fallback_fetch_(nullptr) {
     if (fallback_value != nullptr) {
@@ -131,7 +133,8 @@ class CacheableResourceBase::FetchCallbackBase : public AsyncFetchWithLock {
       // LoadAsync) we turn it into a fetch failure so we do not
       // end up inadvertently rewriting something that's private or highly
       // volatile.
-      if ((!cached && !no_cache_ok_) || !http_value_writer()->has_buffered()) {
+      if ((!cached && !no_cache_ok_) || compressed_ ||
+          !http_value_writer()->has_buffered()) {
         success = false;
       }
     }
@@ -240,6 +243,13 @@ class CacheableResourceBase::FetchCallbackBase : public AsyncFetchWithLock {
     }
     FetchResponseStatus fetch_status = HttpCacheFailure::ClassifyFailure(
         *headers, contents, success, cacheable);
+    if (fetch_status == kFetchStatusOK &&
+        FetchedInputIsCompressed(url(), contents, *headers)) {
+      // Read as text it would be damaged, and in a rewritten resource or in
+      // the page it would lose its Content-Encoding.  Its link stays as it is.
+      compressed_ = true;
+      fetch_status = kFetchStatusCompressed;
+    }
     resource_->set_fetch_response_status(fetch_status);
     if (fetch_status == kFetchStatusOK) {
       value->SetHeaders(headers);
@@ -279,6 +289,10 @@ class CacheableResourceBase::FetchCallbackBase : public AsyncFetchWithLock {
   // If this is true, loading of non-cacheable resources will succeed.
   // Used to implement kLoadEvenIfNotCacheable.
   bool no_cache_ok_;
+
+  // The response is compressed in a way that no optimization can undo, so it
+  // is not an input, whatever no_cache_ok_ says.
+  bool compressed_;
 
   // If non-empty, a failure is remembered under this key.
   GoogleString failure_cache_key_;
@@ -398,6 +412,12 @@ class CacheableResourceBase::LoadFetchCallback : public FetchCallbackBase {
     Statistics* stats = resource_->server_context()->statistics();
     if (resource_ok) {
       stats->GetVariable(RewriteStats::kNumResourceFetchSuccesses)->Add(1);
+      const int status = response_headers()->status_code();
+      if (!lock_failure && resource_->is_original_of_requested_url() &&
+          (status == HttpStatus::kNotFound || status == HttpStatus::kGone)) {
+        stats->GetVariable(RewriteStats::kNumResourceFetchesOriginalGone)
+            ->Add(1);
+      }
     } else {
       stats->GetVariable(RewriteStats::kNumResourceFetchFailures)->Add(1);
     }
@@ -540,6 +560,7 @@ void CacheableResourceBase::LoadHttpCacheCallback::HandleRecentFailure(
   //    load-shedding in the past.
   if ((not_cacheable_policy_ == Resource::kLoadEvenIfNotCacheable &&
        (find_result.failure_details == kFetchStatusUncacheable200 ||
+        find_result.failure_details == kFetchStatusCompressed ||
         find_result.failure_details == kFetchStatusUncacheableError ||
         find_result.failure_details == kFetchStatusEmpty)) ||
       (!resource_->is_background_fetch() &&
@@ -548,6 +569,7 @@ void CacheableResourceBase::LoadHttpCacheCallback::HandleRecentFailure(
     LoadAndSaveToCache(failure_cache_key);
   } else {
     if (find_result.failure_details == kFetchStatusUncacheable200 ||
+        find_result.failure_details == kFetchStatusCompressed ||
         find_result.failure_details == kFetchStatusUncacheableError) {
       resource_->recent_uncacheables_failure_->Add(1);
     } else {

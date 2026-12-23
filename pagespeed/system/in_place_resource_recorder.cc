@@ -32,6 +32,7 @@
 #include "pagespeed/kernel/base/message_handler.h"
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/kernel/http/compressed_body.h"
 #include "pagespeed/kernel/http/content_type.h"
 #include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/kernel/http/response_headers.h"
@@ -133,6 +134,8 @@ InPlaceResourceRecorder::InPlaceResourceRecorder(
                       "IPRO: not recording %s: too many concurrent recordings",
                       url_.c_str());
     failure_ = true;
+  } else if (UrlNamesCompressedFile(url_)) {
+    RefuseCompressed();
   }
 
   // The http cache also has a maximum response body length that it will accept,
@@ -175,6 +178,16 @@ bool InPlaceResourceRecorder::RecordSpecificOutcome(Variable* counter) {
   specific_outcome_recorded_ = true;
   counter->Add(1);
   return true;
+}
+
+void InPlaceResourceRecorder::RefuseCompressed() {
+  // Not remembered against the URL: the coding can be negotiated per request,
+  // and the next client may well be answered with a plain body.
+  if (RecordSpecificOutcome(num_skipped_transient_)) {
+    handler_->Message(kInfo, "IPRO: not recording %s: compressed file",
+                      url_.c_str());
+  }
+  failure_ = true;
 }
 
 bool InPlaceResourceRecorder::Write(const StringPiece& contents,
@@ -486,6 +499,20 @@ void InPlaceResourceRecorder::DoneAndSetHeaders(
                         url_.c_str());
     }
     failure_ = true;
+  }
+
+  // The recorder may not have seen the header that states the coding: a
+  // header rule can add it later.  A gzip body whose headers say so is stored
+  // with that header, below.
+  if (!failure_) {
+    StringPiece contents;
+    resource_value_.ExtractContents(&contents);
+    if (!(GzipInflater::HasGzipMagicBytes(contents) &&
+          response_headers->HasValue(HttpAttributes::kContentEncoding,
+                                     HttpAttributes::kGzip)) &&
+        BodyIsCompressed(contents, *response_headers)) {
+      RefuseCompressed();
+    }
   }
 
   if (failure_) {

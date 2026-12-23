@@ -1132,7 +1132,7 @@ TEST_F(DaemonSeamTest, TheReaderTakesTheHostsStoredEncodingsSwitch) {
   EXPECT_EQ(1, CountSubstring(source, "set_serve_stored_encodings("));
 }
 
-TEST_F(DaemonSeamTest, TheReaderTakesTheHostsRequestFreshnessSwitch) {
+TEST_F(DaemonSeamTest, TheReaderTakesTheDirectorysIgnoredClientDirectives) {
   const GoogleString source =
       ReadSource("pagespeed/apache/instaweb_handler.cc");
   const size_t serve =
@@ -1141,16 +1141,16 @@ TEST_F(DaemonSeamTest, TheReaderTakesTheHostsRequestFreshnessSwitch) {
   const size_t fn_end = source.find("\n}\n", serve);
   ASSERT_NE(GoogleString::npos, fn_end);
   const GoogleString body = source.substr(serve, fn_end - serve);
-  const size_t set = body.find("reader->set_honor_request_freshness(");
+  const size_t set = body.find("reader->set_ignored_client_directives(");
   ASSERT_NE(GoogleString::npos, set)
       << "the directive never reaches the serve arm";
   EXPECT_NE(GoogleString::npos,
-            body.find("options_->daemon_serve_honor_request_freshness()", set))
+            body.find("options_->ignored_client_directives()", set))
       << "the switch is not taken from this request's configuration";
   const size_t selection = body.find("reader->Serve(");
   ASSERT_NE(GoogleString::npos, selection);
   EXPECT_LT(set, selection) << "the switch is set after the selection";
-  EXPECT_EQ(1, CountSubstring(source, "set_honor_request_freshness("));
+  EXPECT_EQ(1, CountSubstring(source, "set_ignored_client_directives("));
 }
 
 TEST_F(DaemonSeamTest, TheServeBuilderHandsOverTheRawReloadHeaders) {
@@ -1170,6 +1170,13 @@ TEST_F(DaemonSeamTest, TheServeBuilderHandsOverTheRawReloadHeaders) {
   EXPECT_NE(GoogleString::npos,
             body.find("request->pragma = RequestHeader("
                       "HttpAttributes::kPragma);"));
+  // Origin and the browser's word on it: the arm decides over both.
+  EXPECT_NE(GoogleString::npos,
+            body.find("request->origin = RequestHeader("
+                      "HttpAttributes::kOrigin);"));
+  EXPECT_NE(GoogleString::npos,
+            body.find("request->sec_fetch_site = "
+                      "RequestHeader(HttpAttributes::kSecFetchSite);"));
 }
 
 // Issue #627: every virtual host naming the same socket and volume shares one

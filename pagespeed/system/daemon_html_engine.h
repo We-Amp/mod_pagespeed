@@ -92,6 +92,7 @@
 #include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/kernel/http/client_directives.h"
 #include "pagespeed/system/daemon_html_agent_class.h"
 #include "pagespeed/system/daemon_html_breaker.h"
 #include "pagespeed/system/daemon_html_latency.h"
@@ -221,6 +222,10 @@ struct DaemonHtmlRequestFacts {
   // the serve point and at the store; a port that does not leaves the
   // server's value to decide alone.
   bool agent_optimize = true;
+  // IgnoreClientDirectives, a mask of ClientDirectiveBit, from the same
+  // options.  It decides only whether a stored page answers a reload; what
+  // the request says about storing is always read.
+  int ignored_client_directives = kDefaultIgnoredClientDirectives;
   // The request's agent class (daemon_html_agent_class.h): 0 unknown, 1 a
   // signed agent, 3 a known agent's User-Agent token; 2 is never produced.
   // The port computes it once per client request.  Sent in the
@@ -585,6 +590,8 @@ class DaemonHtmlPurgeOracle {
   // stays fenced.
   void NoteUrlPurge(const GoogleString& url, int64 purge_ms);
   static constexpr size_t kLocalUrlPurgesMax = 1024;
+  // Everything stored at or before `ms` (never later than now) is purged.
+  void RaiseFloor(int64 ms);
 
   // An unsafe request (a POST, PUT, DELETE, ...) this process saw answered
   // with a non-error status, for the cache key `url`, at `fence_ms` (never
@@ -1032,6 +1039,10 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
     DaemonHtmlGraceLeak* grace_leak = nullptr;
     // The compress demands sent; the process's own when null.
     DaemonMarkdownCompressDemands* compress_demands = nullptr;
+    // Pages stored at or before this time are not used: they may name files
+    // with an integrity hash that the server no longer knows about
+    // (IntegrityPins::created_ms).
+    int64 integrity_pins_created_ms = 0;
     // The decision log goes to <log_dir>/daemon-html/; none when empty.
     GoogleString log_dir;
     // Tests only: the store of the breaker's record, given its path (empty
@@ -1595,6 +1606,8 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // Whether the credentialed policy forbids answering `facts` from an entry
   // with these stored facts, whatever the library said.  A filled entry
   // (MatchEntry) never answers a request with a blocking cookie.
+  // A served answer to a reload that the setting says to ignore.
+  void CountIgnoredReload(const DaemonHtmlRequestFacts& facts);
   bool CredentialedForbids(const RequestPolicy& policy,
                            const PsHtmlStoredFacts& stored,
                            const EntryMatch& match) const;

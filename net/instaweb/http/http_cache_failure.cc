@@ -75,6 +75,7 @@ HttpCacheFailurePolicy::HttpCacheFailurePolicy() {
   }
 
   ttl_sec_for_status[kFetchStatusUncacheable200] = kRememberNotCacheableTtlSec;
+  ttl_sec_for_status[kFetchStatusCompressed] = kRememberNotCacheableTtlSec;
   ttl_sec_for_status[kFetchStatusUncacheableError] =
       kRememberNotCacheableTtlSec;
   ttl_sec_for_status[kFetchStatus4xxError] = kRememberFetchFailedTtlSec;
@@ -159,6 +160,7 @@ HttpStatus::Code HttpCacheFailure::EncodeFailureCachingStatus(
     FetchResponseStatus status) {
   switch (status) {
     case kFetchStatusUncacheable200:
+    case kFetchStatusCompressed:
       return HttpStatus::kRememberNotCacheableAnd200StatusCode;
     case kFetchStatusUncacheableError:
       return HttpStatus::kRememberNotCacheableStatusCode;

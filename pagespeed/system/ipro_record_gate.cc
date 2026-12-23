@@ -58,7 +58,8 @@ InPlaceResourceRecorder* MakeIproRecorderIfClassic(
     const RequestHeaders::Properties& request_properties,
     int max_response_bytes, int max_concurrent_recordings, HTTPCache* cache,
     Statistics* statistics, MessageHandler* handler) {
-  if (disposition != IproDisposition::kClassic) {
+  if (disposition != IproDisposition::kClassic ||
+      request_properties.has_no_store) {
     return nullptr;
   }
   return new InPlaceResourceRecorder(
