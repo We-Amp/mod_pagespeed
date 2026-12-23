@@ -22,6 +22,8 @@
 
 #include "pagespeed/system/query_mask.h"
 
+#include <cstddef>
+
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/system/admin_path_shortener.h"
@@ -111,6 +113,70 @@ TEST(QueryMaskTest, MasksTheUserInfoOfUrlsInAText) {
   EXPECT_EQ(MaskQueryValuesInText("http://a,http://u:p@b"),
             "http://a,http://***@b");
   EXPECT_EQ(MaskQueryValuesInText("http://"), "http://");
+}
+
+// The same rule, written with a search from the current place in every round.
+GoogleString MaskInTextSlowly(StringPiece text) {
+  auto ends = [](char c) {
+    return static_cast<unsigned char>(c) <= ' ' || c == '\x7f' || c == '"' ||
+           c == '<' || c == '>';
+  };
+  GoogleString out;
+  while (true) {
+    const size_t query = text.find('?');
+    const size_t scheme = text.find("://");
+    if (scheme < query) {
+      StrAppend(&out, text.substr(0, scheme + 3));
+      text.remove_prefix(scheme + 3);
+      size_t end = 0;
+      while (end < text.size() && !ends(text[end]) && text[end] != '/' &&
+             text[end] != '?' && text[end] != '#') {
+        ++end;
+      }
+      const size_t at = text.substr(0, end).rfind('@');
+      if (at != StringPiece::npos && at > 0) {
+        StrAppend(&out, "***");
+        text.remove_prefix(at);
+      }
+      continue;
+    }
+    if (query == StringPiece::npos) break;
+    StrAppend(&out, text.substr(0, query));
+    text.remove_prefix(query);
+    size_t end = 0;
+    while (end < text.size() && !ends(text[end])) ++end;
+    StrAppend(&out, MaskQueryValues(text.substr(0, end)));
+    text.remove_prefix(end);
+  }
+  StrAppend(&out, text);
+  return out;
+}
+
+TEST(QueryMaskTest, MasksEveryTextAsTheSlowWayDoes) {
+  // Every text of up to seven of these.
+  const StringPiece kPieces[] = {"?", "://", "/", "@", "a", "b=1", "&", " "};
+  int counts[8] = {0};
+  for (int number = 1; number < (1 << 21); ++number) {
+    GoogleString text;
+    for (int rest = number; rest > 0; rest >>= 3) {
+      StrAppend(&text, kPieces[rest & 7]);
+      ++counts[rest & 7];
+    }
+    ASSERT_EQ(MaskQueryValuesInText(text), MaskInTextSlowly(text)) << text;
+  }
+  for (int count : counts) EXPECT_GT(count, 0);
+}
+
+TEST(QueryMaskTest, ReadsATextOnlyOnceForEachSearch) {
+  for (StringPiece piece :
+       {"://", "?", "? ", "://a ", "://u@h ", "http://h/a?b=1 ", "a"}) {
+    GoogleString text;
+    while (text.size() < 50000) StrAppend(&text, piece);
+    size_t searched = 0;
+    EXPECT_EQ(MaskQueryValuesInText(text, &searched), MaskInTextSlowly(text));
+    EXPECT_GE(searched, text.size() / 2) << piece;
+    EXPECT_LE(searched, 2 * text.size()) << piece;
+  }
 }
 
 TEST(QueryMaskTest, MasksTheSecretsOfUrlsInAConfiguration) {

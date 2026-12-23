@@ -23,6 +23,8 @@
 #ifndef PAGESPEED_SYSTEM_QUERY_MASK_H_
 #define PAGESPEED_SYSTEM_QUERY_MASK_H_
 
+#include <cstddef>
+
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 
@@ -38,8 +40,11 @@ GoogleString MaskQueryValues(StringPiece url);
 
 // Text that may hold URLs, such as a log message: whatever follows a '?', up
 // to white space, a double quote or an angle bracket, is masked as a query, and
-// the user name and password of a URL of any scheme become "***".
-GoogleString MaskQueryValuesInText(StringPiece text);
+// the user name and password of a URL of any scheme become "***".  The time is
+// linear in the length of the text: `bytes_searched`, for tests, is how much
+// was read to find each next '?' and "://", at most twice that length.
+GoogleString MaskQueryValuesInText(StringPiece text,
+                                   size_t* bytes_searched = nullptr);
 
 // The text of a configuration: the query of every http(s) URL is masked, and
 // the user name and password of a URL of any scheme become "***".  Every other

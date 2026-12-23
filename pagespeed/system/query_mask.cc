@@ -19,6 +19,7 @@
 
 #include "pagespeed/system/query_mask.h"
 
+#include <algorithm>
 #include <cstddef>
 
 #include "pagespeed/kernel/base/string.h"
@@ -99,31 +100,43 @@ GoogleString MaskQueryValues(StringPiece url) {
   return out;
 }
 
-GoogleString MaskQueryValuesInText(StringPiece text) {
+GoogleString MaskQueryValuesInText(StringPiece text, size_t* bytes_searched) {
+  size_t searched = 0;
+  auto find = [&](StringPiece what, size_t from) {
+    const size_t at = text.find(what, from);
+    searched += std::min(at, text.size()) - from;
+    return at;
+  };
   GoogleString out;
   out.reserve(text.size());
+  size_t done = 0;  // What is before this has been copied or masked.
+  size_t query = find("?", 0);
+  size_t scheme = find(kSchemeEnd, 0);
   while (true) {
-    const size_t query = text.find('?');
-    const size_t scheme = text.find(kSchemeEnd);
+    // Each stays right until the text up to it has been handled.
+    if (query < done) query = find("?", done);
+    if (scheme < done) scheme = find(kSchemeEnd, done);
     if (scheme < query) {
       const size_t host = scheme + STATIC_STRLEN(kSchemeEnd);
-      StrAppend(&out, text.substr(0, host));
-      text.remove_prefix(host);
-      if (const size_t user_info = UserInfoLength(text); user_info > 0) {
+      StrAppend(&out, text.substr(done, host - done));
+      done = host;
+      if (const size_t user_info = UserInfoLength(text.substr(done));
+          user_info > 0) {
         StrAppend(&out, kMaskedQueryValue);
-        text.remove_prefix(user_info);
+        done += user_info;
       }
       continue;
     }
     if (query == StringPiece::npos) break;
-    StrAppend(&out, text.substr(0, query + 1));
-    text.remove_prefix(query + 1);
-    size_t end = 0;
+    StrAppend(&out, text.substr(done, query + 1 - done));
+    done = query + 1;
+    size_t end = done;
     while (end < text.size() && !EndsQueryInText(text[end])) ++end;
-    AppendMaskedQuery(text.substr(0, end), &out);
-    text.remove_prefix(end);
+    AppendMaskedQuery(text.substr(done, end - done), &out);
+    done = end;
   }
-  StrAppend(&out, text);
+  StrAppend(&out, text.substr(done));
+  if (bytes_searched != nullptr) *bytes_searched = searched;
   return out;
 }
 
