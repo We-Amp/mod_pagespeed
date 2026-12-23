@@ -2889,10 +2889,10 @@ exit "$EXIT"
 #: AvifRecompressionQualityForSmallScreens AvifTimeoutMs
 #: AvoidRenamingIntrospectiveJavascript AwaitPcacheLookup
 #: BeaconReinstrumentTimeSec BeaconUrl BlockingRewriteKey
-#: BlockingRewriteRefererUrls CacheFlushFilename CacheFlushPollIntervalSec
-#: CacheFragment CacheSmallImagesUnrewritten ClientDomainRewrite
-#: CombineAcrossPaths CompressMetadataCache ConsoleDomains ConsolePath
-#: ContentExperimentID ContentExperimentVariantID
+#: BlockingRewriteRefererUrls BlockPurges CacheFlushFilename
+#: CacheFlushPollIntervalSec CacheFragment CacheSmallImagesUnrewritten
+#: ClientDomainRewrite CombineAcrossPaths CompressMetadataCache ConsoleDomains
+#: ConsolePath ContentExperimentID ContentExperimentVariantID
 #: CreateSharedMemoryMetadataCache CriticalCssAboveTheFoldOnly
 #: CriticalImagesBeaconEnabled CssFlattenMaxBytes CssImageInlineMaxBytes
 #: CssInlineMaxBytes CssOutlineMinBytes CssParseMaxBytes CssPreserveURLs
@@ -2922,7 +2922,7 @@ exit "$EXIT"
 #: ForbidFilters ForceBuffering ForceCaching GlobalAdminDomains GlobalAdminPath
 #: GlobalStatisticsDomains GlobalStatisticsPath GoogleFontCssInlineMaxBytes
 #: HideRefererUsingMeta HonorCsp HttpCacheCompressionLevel IdleFlushTimeMs
-#: ImageInlineMaxBytes ImageJpegNumProgressiveScans
+#: IgnoreClientDirectives ImageInlineMaxBytes ImageJpegNumProgressiveScans
 #: ImageJpegNumProgressiveScansForSmallScreens ImageLimitOptimizedPercent
 #: ImageLimitRenderedAreaPercent ImageLimitResizeAreaPercent
 #: ImageMaxAnimatedFrames ImageMaxRewritesAtOnce ImagePreserveURLs
@@ -2966,7 +2966,8 @@ exit "$EXIT"
 #: RejectBlacklistedStatusCode RejectedUrl RemoteConfigurationTimeoutMs
 #: RemoteConfigurationUrl ReportUnloadTime RequestOptionOverride RespectVary
 #: RespectXForwardedProto ResponsiveImageDensities RetainComment
-#: RewriteDeadlinePerFlushMs RewriteLevel RewriteRandomDropPercentage
+#: RewriteDataSrcset RewriteDeadlinePerFlushMs RewriteLevel
+#: RewritePictureSources RewriteRandomDropPercentage
 #: RewriteUncacheableResources RslCapDirectoryHost RslCapEnforcement
 #: RslCapIssuer RslCapKeyDirectoryAllowlist RslCapKeyDirectoryFile
 #: RslCapKeyDirectoryRefreshSec RslCapKeyDirectoryUrl RslCapRequestedLicense
