@@ -6,6 +6,7 @@
 #include "pagespeed/iis/iis_deferred_release.h"
 
 #include <sddl.h>      // ConvertSidToStringSidW
+#include <atomic>
 #include <chrono>
 #include <map>
 #include <mutex>       // std::once_flag, std::call_once
@@ -654,8 +655,16 @@ static bool StopBackgroundWork(IisRewriteDriverFactory* factory)
 // Threading rule (issue 313): the final shutdown of a site state runs on a
 // thread that is not one of its own pool threads and holds no request or
 // factory lock, as the other ports do at process exit.
+// Set when the module stops, just before the release thread is drained and
+// joined.  A site state whose last reference goes after that is left as it
+// is: nothing is shut down any more.
+static std::atomic<bool> module_stopped(false);
+
 void IisProcessContext::ReleaseLast(IisProcessContext* context)
 {
+	if (module_stopped.load()) {
+		return;
+	}
 	ReleaseQueue()->Post([context] {
 		context->Shutdown();
 		delete context;
@@ -664,6 +673,7 @@ void IisProcessContext::ReleaseLast(IisProcessContext* context)
 
 void IisProcessContext::DrainDeferredReleases()
 {
+	module_stopped.store(true);
 	ReleaseQueue()->StopAndDrain();
 }
 

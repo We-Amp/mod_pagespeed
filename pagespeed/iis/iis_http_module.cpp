@@ -498,6 +498,11 @@ namespace net_instaweb
 	REQUEST_NOTIFICATION_STATUS
 		IisHttpModule::OnResolveRequestCache(IN IHttpContext * pHttpContext, IN IHttpEventProvider * pProvider)
 	{
+		// Counts this thread as inside the module for the whole handler.
+		ModuleEntry<IisProcessContext> whole_handler;
+		if (!whole_handler.entered()) {
+			return LeaveToIisUncached(pHttpContext);
+		}
 		if (!has_own_iispeed_config(pHttpContext))
 		{
 			log(pHttpContext, "no configuration - bail");
@@ -1521,6 +1526,12 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 	REQUEST_NOTIFICATION_STATUS
 		IisHttpModule::OnBeginRequestPageSpeed(IN IHttpContext * pHttpContext, IN IHttpEventProvider * pProvider)
 	{
+		// This handler keeps the site state until its thread leaves the
+		// module.
+		ModuleEntry<IisProcessContext> entry;
+		if (!entry.entered()) {
+			return LeaveToIisUncached(pHttpContext);
+		}
 		// oschaaf: state is to keep it thread safe
 		std::mbstate_t state = std::mbstate_t();
 		auto request = pHttpContext->GetRootContext()->GetRequest();
@@ -1622,6 +1633,9 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 		IisProcessContext* failed_pc = nullptr;
 		bool unplugged = false;
 		IisModuleRequestContext* ctx = CreateRequestContext(pHttpContext, checkpath, url, url_len, gurl, &failed_pc, &unplugged);
+		if (ctx != nullptr && ctx->GetInnerContext() != nullptr) {
+			entry.Hold(ctx->GetInnerContext()->process_context());
+		}
 		if (unplugged) {
 			log(pHttpContext, "PageSpeed is unplugged for this site. Bail");
 			FreeUnstoredRequestState(ctx, gurl);
@@ -2400,6 +2414,24 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 			log(pHttpContext, "OnSendResponse - no innerContext, bail");
 			return RQ_NOTIFICATION_CONTINUE;
 		}
+
+		// This handler keeps the site state until its thread leaves the
+		// module.
+		ModuleEntry<IisProcessContext> entry;
+		if (!entry.entered()) {
+			// The module is stopping.  The response stays out of IIS's
+			// caches, as one the begin handler leaves.  A page the rewriter
+			// already holds part of cannot be completed: the connection is
+			// reset, so no client or cache takes what was sent for the whole
+			// page.  A response the module has not touched goes out as it is.
+			DisarmResponseCaches(pHttpContext->GetResponse());
+			if (innerContext->proxy_fetch() != nullptr &&
+				pHttpContext->GetResponse() != nullptr) {
+				pHttpContext->GetResponse()->ResetConnection();
+			}
+			return RQ_NOTIFICATION_CONTINUE;
+		}
+		entry.Hold(innerContext->process_context());
 
 		// A later send of a response already handed to the rewriter: from here
 		// on this thread, and only this one, may touch the response until the
@@ -3286,6 +3318,25 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 		// base fetch is guaranteed alive: the inner request context holds
 		// a reference until CleanupStoredContext, which cannot run while a
 		// notification/completion is outstanding.
+		// This handler keeps the site state until its thread leaves the
+		// module.
+		ModuleEntry<IisProcessContext> entry;
+		if (!entry.entered()) {
+			// The module is stopping.  A resource that is being sent in
+			// parts cannot be completed: the connection is reset, so no
+			// client or cache takes what was sent for the whole resource.
+			IisModuleRequestContext* stopped_context =
+			    IisModuleRequestContext::GetRequestContext(pHttpContext);
+			if (dwNotification == RQ_RESOLVE_REQUEST_CACHE &&
+			    stopped_context != nullptr &&
+			    stopped_context->GetInnerContext() != nullptr &&
+			    stopped_context->base_fetch() != nullptr &&
+			    stopped_context->base_fetch()->HasActiveZeroCopyServe() &&
+			    pHttpContext->GetResponse() != nullptr) {
+				pHttpContext->GetResponse()->ResetConnection();
+			}
+			return RQ_NOTIFICATION_CONTINUE;
+		}
 		if (dwNotification == RQ_RESOLVE_REQUEST_CACHE)
 		{
 			IisModuleRequestContext* request_context =
@@ -3293,6 +3344,7 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 			if (request_context != nullptr &&
 			    request_context->GetInnerContext() != nullptr)
 			{
+				entry.Hold(request_context->GetInnerContext()->process_context());
 				IisModuleBaseFetch* bf = request_context->base_fetch();
 				if (bf != nullptr && bf->HasActiveZeroCopyServe())
 				{

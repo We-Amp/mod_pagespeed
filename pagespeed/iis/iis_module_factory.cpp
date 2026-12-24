@@ -207,6 +207,15 @@ HRESULT IisModuleFactory::GetHttpModule(
 void IisModuleFactory::Terminate()
 {
 	message_handler_->Message(kInfo, "IisModuleFactory::Terminate  -> delete process context");
+	// Request handlers that are still running rely on their site state: they
+	// get a moment to leave before any is released. One that does not leave
+	// in time keeps its site state as it is.
+	const int still_inside = StopModuleEntries(10 * 1000);
+	if (still_inside > 0) {
+		message_handler_->Message(kWarning,
+			"%d request thread(s) did not leave the module in time at its stop; "
+			"their site state is left as it is", still_inside);
+	}
 
 	for (auto key=site_contexts_.begin();key!=site_contexts_.end();key++)
 	{
