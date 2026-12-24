@@ -2669,11 +2669,8 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 								pResponseStruct->pEntityChunks, pResponseStruct->EntityChunkCount,
 								&body_length)) {
 							response_headers.SetContentLength(static_cast<int64>(body_length));
-							innerContext->server_context()->message_handler()->Message(
-								kInfo,
-								"in-place optimization: %s states no length, "
-								"taken from its body: %s bytes",
-								innerContext->gurl()->spec_c_str(),
+							log(pHttpContext,
+								"IPRO->no stated length, taken from the body: %s bytes",
 								Integer64ToString(static_cast<int64>(body_length)).c_str());
 						}
 						if (response_headers.status_code() == 200) {
