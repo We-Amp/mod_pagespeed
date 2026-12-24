@@ -19,7 +19,6 @@
 
 #include "net/instaweb/rewriter/public/add_instrumentation_filter.h"
 
-#include "base/logging.h"
 #include "net/instaweb/http/public/request_context.h"
 #include "net/instaweb/http/public/request_timing_info.h"
 #include "net/instaweb/rewriter/public/experiment_util.h"
@@ -141,10 +140,8 @@ void AddInstrumentationFilter::EndElementImpl(HtmlElement* element) {
 }
 
 void AddInstrumentationFilter::EndDocument() {
-  // We relied on the existence of a <head> element.  This should have been
-  // assured by add_head_filter.
+  // add_head_filter assures a <head> element, except in a fragment of a page.
   if (!found_head_) {
-    LOG(WARNING) << "No <head> found for URL " << driver()->url();
     return;
   }
   const OwnInlineScript csp = CspPermitsInstrumentation();
