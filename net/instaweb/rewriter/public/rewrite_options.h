@@ -719,7 +719,15 @@ class RewriteOptions {
   // characters ada keeps, '*' as "%2A" for example.  Such a host only leaves
   // the entries written under its old spelling unread; it cannot make two
   // hosts share a key, because ada never writes a '%' in a host.
-  static constexpr int kOptionsVersion = 19;
+  //
+  // 20: Not for an option.  Rewritten CSS changed: an empty fallback in var()
+  // is kept, and flattened @imports no longer get the media of the <link> or
+  // <style>.  A Redis or memcached server keeps its entries over an upgrade,
+  // and without a new version the wrong CSS in them would be used again.
+  // Deliberately: kOptionContextFormatVersion is NOT bumped for it.  The
+  // cache behind the option context starts empty in the same release, because
+  // its file format changes.
+  static constexpr int kOptionsVersion = 20;
 
   // Number of bytes used for signature hashing.
   static constexpr int kHashBytes = 20;

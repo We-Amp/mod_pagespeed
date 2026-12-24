@@ -1,6 +1,8 @@
 - **The cache has a new file format, and starts empty once after the
   upgrade.** This applies to the module's own cache and to the optimizer's
   cache, which moves from `/var/cache/pagespeed-optimizer/v3` to `v4`.
+  Results that are kept in a shared Redis or memcached server are built again
+  too. The first visits after the upgrade are slower.
 - **Old cache files are removed.** When Apache, nginx or Envoy starts or
   reloads, it deletes cache files in its `FileCachePath` that an earlier cache
   format left behind, and files of another cache size that were not written
