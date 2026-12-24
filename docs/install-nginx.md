@@ -112,7 +112,11 @@ tag only once the package for that version exists.
 ## Configuration
 
 ```nginx
-load_module modules/ngx_pagespeed_module.so;
+# The package loads the module on stock nginx; a second load_module makes
+# nginx refuse to start. Uncomment the next line only when nothing loads it
+# yet, for example for a module you built yourself. On Enterprise Linux the
+# path is /usr/lib64/nginx/modules/ngx_pagespeed_module.so.
+# load_module modules/ngx_pagespeed_module.so;
 
 http {
     # ...
