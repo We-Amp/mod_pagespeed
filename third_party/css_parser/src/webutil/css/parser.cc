@@ -840,6 +840,7 @@ HtmlColor Parser::ParseColor() {
 // consuming final right-paren.
 //
 // Both commas and spaces are allowed as separators and are remembered.
+// An empty argument next to a comma, as in "var(--a,)", is a DEFAULT value.
 FunctionParameters* Parser::ParseFunction(int max_function_depth) {
   Tracer trace(__func__, this);
   std::unique_ptr<FunctionParameters> params(new FunctionParameters);
@@ -852,9 +853,16 @@ FunctionParameters* Parser::ParseFunction(int max_function_depth) {
     switch (*in_) {
       case ')':
         // End of function.
+        if (separator == FunctionParameters::COMMA_SEPARATED) {
+          params->AddSepValue(separator, new Value(Value::DEFAULT));
+        }
         return params.release();
         break;
       case ',':
+        if (separator == FunctionParameters::COMMA_SEPARATED ||
+            params->size() == 0) {
+          params->AddSepValue(separator, new Value(Value::DEFAULT));
+        }
         // Note that next value is comma-separated.
         separator = FunctionParameters::COMMA_SEPARATED;
         in_++;

@@ -2033,6 +2033,57 @@ TEST_F(ParserTest, ComplexFunction) {
       val->ToString());
 }
 
+// An empty function argument is kept: "var(--a,)" has an empty fallback, which
+// is not the same as "var(--a)".
+TEST_F(ParserTest, FunctionEmptyArguments) {
+  static const struct {
+    const char* input;
+    const char* expected;
+    int params;
+  } kCases[] = {
+      {"var(--a,)", "var(--a, )", 2},
+      {"var(--a, )", "var(--a, )", 2},
+      {"var( --a , /* none */ )", "var(--a, )", 2},
+      {"var(--a,,b)", "var(--a, , b)", 3},
+      {"var(--a,,)", "var(--a, , )", 3},
+      {"var(,b)", "var(, b)", 2},
+      {"f(,)", "f(, )", 2},
+      {"env(x,)", "env(x, )", 2},
+      {"var(--a, var(--b,))", "var(--a, var(--b, ))", 2},
+      {"var(--a, b c,)", "var(--a, b c, )", 4},
+      // No empty argument.
+      {"f()", "f()", 0},
+      {"f( )", "f()", 0},
+      {"f(a)", "f(a)", 1},
+      {"f(a , b c)", "f(a, b c)", 3},
+  };
+  for (bool preserve : {false, true}) {
+    for (const auto& c : kCases) {
+      SCOPED_TRACE(c.input);
+      Parser p(c.input);
+      p.set_preservation_mode(preserve);
+      std::unique_ptr<Value> val(ParseAny(&p));
+      ASSERT_TRUE(val != nullptr);
+      EXPECT_EQ(Parser::kNoError, p.errors_seen_mask());
+      ASSERT_EQ(Value::FUNCTION, val->GetLexicalUnitType());
+      EXPECT_EQ(c.params, val->GetParametersWithSeparators()->size());
+      EXPECT_EQ(c.expected, val->ToString());
+      // Copies are equal and keep the empty arguments.
+      const Value copy(*val);
+      EXPECT_TRUE(copy.Equals(*val));
+      EXPECT_EQ(c.expected, copy.ToString());
+    }
+  }
+
+  // The number of arguments counts for rect(), and rgb() takes three numbers.
+  for (const char* input : {"rect(1px,2px,3px,4px,)", "rgb(1,2,3,)"}) {
+    SCOPED_TRACE(input);
+    Parser p(input);
+    std::unique_ptr<Value> val(ParseAny(&p));
+    EXPECT_TRUE(val == nullptr);
+  }
+}
+
 TEST_F(ParserTest, MaxNestedFunctions) {
   Parser p("a(b(1,2,3))");
   p.set_max_function_depth(1);

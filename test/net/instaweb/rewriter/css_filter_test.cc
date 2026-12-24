@@ -4124,6 +4124,71 @@ TEST_F(CssFilterLessThanTest, TailwindV4InlineStyleIsRewritten) {
   EXPECT_NE(GoogleString::npos, text.find("\\3c percentage>")) << text;
 }
 
+// All var() references in css, in order and without white space. A nested one
+// is also a part of the one around it.
+StringVector VarReferences(StringPiece css) {
+  StringVector references;
+  for (size_t pos = css.find("var("); pos != StringPiece::npos;
+       pos = css.find("var(", pos + 1)) {
+    GoogleString reference;
+    int depth = 0;
+    for (size_t i = pos; i < css.size(); ++i) {
+      if (!IsHtmlSpace(css[i])) {
+        reference.push_back(css[i]);
+      }
+      if (css[i] == '(') {
+        ++depth;
+      } else if (css[i] == ')' && --depth == 0) {
+        break;
+      }
+    }
+    references.push_back(reference);
+  }
+  return references;
+}
+
+// Every var() reference in the output of Tailwind CSS 4 is served with the
+// fallback it has in the source, also when that is empty.
+TEST_F(CssFilterLessThanTest, TailwindV4VarFallbacksAreKept) {
+  StdioFileSystem stdio_file_system;
+  GoogleString css;
+  ASSERT_TRUE(stdio_file_system.ReadFile(
+      StrCat(GTestSrcDir(), kTestData, "tailwind_v4.css").c_str(), &css,
+      message_handler()));
+  ASSERT_NE(GoogleString::npos, css.find("filter: var(--tw-blur, ) var("));
+  SetPageType("text/html; charset=utf-8");
+  const GoogleString text =
+      StyleText("tailwind_var", StrCat("<style>", css, "</style>"));
+  EXPECT_NE(css, text);
+  EXPECT_EQ(VarReferences(css), VarReferences(text));
+  EXPECT_NE(GoogleString::npos,
+            text.find("{--tw-blur:blur(var(--blur-sm));"
+                      "filter:var(--tw-blur,) var(--tw-brightness,) "))
+      << text;
+}
+
+TEST_F(CssFilterTest, EmptyVarFallbackInStyleAttribute) {
+  options()->ClearSignatureForTesting();
+  options()->EnableFilter(RewriteOptions::kRewriteStyleAttributes);
+  options()->ComputeSignature();
+  ValidateExpected("style_attribute",
+                   "<div style=\"filter: var(--a, ) var(--b,)\"></div>",
+                   "<div style=\"filter:var(--a,) var(--b,)\"></div>");
+}
+
+// The url() next to an empty fallback is still found and rewritten.
+TEST_F(CssFilterTest, EmptyVarFallbackNextToUrl) {
+  options()->ClearSignatureForTesting();
+  options()->EnableFilter(RewriteOptions::kExtendCacheImages);
+  options()->ComputeSignature();
+  SetResponseWithDefaultHeaders("a.png", kContentTypePng, "image", 100);
+  const GoogleString image = Encode("", "ce", "0", "a.png", "png");
+  ValidateExpected(
+      "url",
+      "<style>.a { background: var(--a, ) url( a.png ) }</style>",
+      StrCat("<style>.a{background:var(--a,) url(", image, ")}</style>"));
+}
+
 // The text a slot writes into a style element must pass the check for the
 // document; otherwise the element keeps its text.
 TEST_F(CssFilterLessThanTest, SlotWritesOnlyTextThatPassesTheCheck) {

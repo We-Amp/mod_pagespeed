@@ -305,6 +305,63 @@ TEST_F(CssMinifyTest, CustomPropertiesKeptVerbatim) {
       minified);
 }
 
+// "var(--a,)" is empty when --a is not set, but "var(--a)" makes the whole
+// declaration invalid, so an empty fallback stays. Tailwind CSS v4 writes
+// filter, transform and other utilities this way.
+TEST_F(CssMinifyTest, EmptyFunctionArgumentsAreKept) {
+  static const struct {
+    const char* input;
+    const char* expected;
+  } kCases[] = {
+      {".a { filter: var(--a,) }", ".a{filter:var(--a,)}"},
+      {".a { filter: var(--a, ) }", ".a{filter:var(--a,)}"},
+      {".a { filter: var(--a, ) var(--b, ) blur( 0px ) }",
+       ".a{filter:var(--a,) var(--b,) blur(0)}"},
+      {".a { filter: var(--a,,b) }", ".a{filter:var(--a,,b)}"},
+      {".a { filter: var(,b) }", ".a{filter:var(,b)}"},
+      {".a { filter: var(--a, var(--b,)) }", ".a{filter:var(--a,var(--b,))}"},
+      {".a { filter: var(--a, ) !important; color: #ff0000 }",
+       ".a{filter:var(--a,)!important;color:red}"},
+      {".a { padding: env(x, ) }", ".a{padding:env(x,)}"},
+      {".a { width: calc(var(--a, ) + 0px) }",
+       ".a{width:calc(var(--a,) + 0px)}"},
+      {".a { background: var(--a, ) url( a.png ) }",
+       ".a{background:var(--a,) url(a.png)}"},
+      {".a { --x: var(--y,); }", ".a{--x:var(--y,)}"},
+      {".a { --x: var(--y, ) url( a.png ); }",
+       ".a{--x:var(--y,) url(a.png)}"},
+      {"@layer u { .a { filter: var(--a, ) } }",
+       "@layer u{.a{filter:var(--a,)}}"},
+      {"@media print { .a { filter: var(--a, ) } }",
+       "@media print{.a{filter:var(--a,)}}"},
+      {"@supports (display: grid) { .a { filter: var(--a, ) } }",
+       "@supports (display: grid){.a{filter:var(--a,)}}"},
+      // Kept as written: not valid, and not made valid.
+      {".a { color: rgb(1,2,3,) }", ".a{color: rgb(1,2,3,) }"},
+      {".a { clip: rect(1px,2px,3px,4px,) }",
+       ".a{clip: rect(1px,2px,3px,4px,) }"},
+      {".a { filter: progid:DXImageTransform.Microsoft.Alpha(Opacity=50,) }",
+       ".a{filter: progid:DXImageTransform.Microsoft.Alpha(Opacity=50,) }"},
+      // Without an empty argument.
+      {".a { color: var( --a , #ff0000 ); width: min( 0px , 10% ) }",
+       ".a{color:var(--a,red);width:min(0px,10%)}"},
+      {".a { background: rgba( 0 , 0 , 0 , 0.5 ) }",
+       ".a{background:rgba(0,0,0,.5)}"},
+  };
+  for (const auto& c : kCases) {
+    SCOPED_TRACE(c.input);
+    GoogleString minified;
+    StringWriter writer(&minified);
+    CssMinify minify(&writer, &handler_);
+    EXPECT_TRUE(minify.ParseStylesheet(c.input));
+    EXPECT_EQ(c.expected, minified);
+    // Minifying the result again changes nothing.
+    GoogleString again;
+    RewriteCss(minified, &again);
+    EXPECT_EQ(minified, again);
+  }
+}
+
 // Class names that start with a digit, such as Tailwind's 2xl: utilities,
 // keep their escape when the stylesheet is minified.
 TEST_F(CssMinifyTest, ClassNameLeadingDigitKeepsEscape) {
