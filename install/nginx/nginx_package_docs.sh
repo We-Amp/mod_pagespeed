@@ -46,8 +46,11 @@ install -m 644 "${SRCDIR}/LICENSE" "${SRCDIR}/NOTICE" \
 
 # --- sample config (started as the tarball builder's copy) ------------------
 cat > "${DOCDIR}/pagespeed.conf.sample" << 'CONF'
-# Load the PageSpeed module (adjust path as needed)
-load_module modules/ngx_pagespeed_module.so;
+# The package loads the module (see README.md); a second load_module makes
+# nginx refuse to start. Uncomment the next line, at the top of nginx.conf,
+# only when nothing loads it yet. On Enterprise Linux the path is
+# /usr/lib64/nginx/modules/ngx_pagespeed_module.so.
+# load_module modules/ngx_pagespeed_module.so;
 
 # In the http {} block:
 # pagespeed on;

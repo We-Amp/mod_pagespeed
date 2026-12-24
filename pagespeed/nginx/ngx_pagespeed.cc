@@ -397,6 +397,14 @@ void ps_set_buffered(ngx_http_request_t* r, bool on) {
 namespace {
 
 void ps_release_base_fetch(ps_request_ctx_t* ctx);
+
+void ps_log_cut_short(ngx_http_request_t* r) {
+  ngx_log_error(NGX_LOG_ERR, r->connection->log, 0,
+                "pagespeed: the origin did not send the whole response for "
+                "\"%V\", or not within FetcherTimeOutMs",
+                &r->uri);
+}
+
 void ps_daemon_html_latency_page_end(ngx_http_request_t* r, ngx_chain_t* in);
 
 // nginx requires a content handler that does not use the request body to
@@ -798,6 +806,11 @@ ngx_int_t ps_base_fetch_handler(ngx_http_request_t* r) {
   if (!r->header_sent) {
     int status_code = ctx->base_fetch->response_headers()->status_code();
     bool status_ok = (status_code != 0) && (status_code < 400);
+    if (status_ok && ctx->base_fetch->CutShort()) {
+      ps_log_cut_short(r);
+      status_code = NGX_HTTP_BAD_GATEWAY;
+      status_ok = false;
+    }
 
     // Pass on error handling for non-success status codes to nginx for
     // responses where PSOL acts as a content generator (pagespeed resource,
@@ -939,9 +952,15 @@ ngx_int_t ps_base_fetch_handler(ngx_http_request_t* r) {
                 "CollectAccumulatedWrites, %d", rc);
 
   if (rc == NGX_ERROR) {
+    if (ctx->base_fetch->CutShort()) {
+      ps_log_cut_short(r);
+    }
     ps_set_buffered(r, false);
     ps_release_base_fetch(ctx);
-    return NGX_HTTP_INTERNAL_SERVER_ERROR;
+    // The headers went out above or in an earlier call, so there is no
+    // status left to answer with: end the request and its connection.  For a
+    // subrequest that ends the main request too, as a failed proxy_pass does.
+    return NGX_ERROR;
   }
 
   if (rc == NGX_AGAIN && cl == nullptr) {

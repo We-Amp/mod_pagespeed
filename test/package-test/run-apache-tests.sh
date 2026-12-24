@@ -160,6 +160,12 @@ EOF
     <Location /mod_pagespeed_example/rewrite_css_images.html>
         ModPagespeedCssImageInlineMaxBytes 2048
     </Location>
+    # Files that are fresh for a year (test_extend_cache.py).
+    <Directory "/var/www/html/mod_pagespeed_test/integrity/">
+        Header set Cache-control "max-age=31536000"
+    </Directory>
+    # Which child process answers there (test_integrity_pins.py).
+    GlobalLog "/var/log/pagespeed/integrity_pins.log" "%P %{X-Lane-Probe}i" "expr=%{REQUEST_URI} =~ m#^/mod_pagespeed_test/integrity_pins/#"
     # The flatten size limit is configuration only (not settable per request).
     <Directory "/var/www/html/mod_pagespeed_test/flatten_limit_tiny">
         ModPagespeedCssFlattenMaxBytes 5
@@ -277,6 +283,12 @@ LoadModule pagespeed_module $APACHE_MODULES_DIR/mod_pagespeed.so
     <Location /mod_pagespeed_example/rewrite_css_images.html>
         ModPagespeedCssImageInlineMaxBytes 2048
     </Location>
+    # Files that are fresh for a year (test_extend_cache.py).
+    <Directory "/var/www/html/mod_pagespeed_test/integrity/">
+        Header set Cache-control "max-age=31536000"
+    </Directory>
+    # Which child process answers there (test_integrity_pins.py).
+    GlobalLog "/var/log/pagespeed/integrity_pins.log" "%P %{X-Lane-Probe}i" "expr=%{REQUEST_URI} =~ m#^/mod_pagespeed_test/integrity_pins/#"
     # The flatten size limit is configuration only (not settable per request).
     <Directory "/var/www/html/mod_pagespeed_test/flatten_limit_tiny">
         ModPagespeedCssFlattenMaxBytes 5
@@ -631,6 +643,10 @@ export PAGESPEED_TEST_ROOT=/mod_pagespeed_test
 # Tests read Apache's error log from this path (test_no_license_apparatus.py,
 # test_mpm_thread_resolution.py); the per-distro default only matches Debian.
 export PAGESPEED_APACHE_ERROR_LOG="$APACHE_ERROR_LOG"
+export PAGESPEED_INTEGRITY_PINS_LOG="$LOG_DIR/integrity_pins.log"
+# test_apache_child_exit.py restarts Apache and follows its child processes.
+# Without sudo and the ptrace capability a container does not allow that.
+export PAGESPEED_NO_APACHE_RESTART="the container has no sudo and no ptrace capability"
 export PYTHONDONTWRITEBYTECODE=1
 
 cd /src/test/system

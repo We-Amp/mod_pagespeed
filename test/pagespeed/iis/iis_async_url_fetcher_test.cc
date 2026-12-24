@@ -61,8 +61,12 @@
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <dbghelp.h>
+#pragma comment(lib, "dbghelp.lib")
 
 #include <atomic>
+#include <cstdio>
+#include <cstring>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -148,6 +152,141 @@ TEST(IisAsyncUrlFetcherDeriveHostTest,
 // header keeps naming the original authority. These tests pin the mapping.
 
 using WinHttpClient = ::ASyncWinHTTP::WinHTTP;
+
+// WinHTTP reports to these tests on threads of the system, and gtest reports
+// only the exceptions of the thread it runs on. For a fault on any other
+// thread this writes the code, the address and the stack to the test log.
+class CrashStackPrinter {
+ public:
+  CrashStackPrinter() {
+#if defined(__SANITIZE_ADDRESS__)
+    // AddressSanitizer keeps the unhandled exception filter for itself. A
+    // vectored handler that runs last sees the faults its own handlers leave.
+    // It runs before any __except, so it never decides about the exception,
+    // and what it prints can be a fault that is handled later.
+    AddVectoredExceptionHandler(0 /* last */, PrintFault);
+#else
+    previous_ = SetUnhandledExceptionFilter(PrintUnhandled);
+#endif
+  }
+
+ private:
+  static LONG WINAPI PrintFault(EXCEPTION_POINTERS* exception) {
+    switch (exception->ExceptionRecord->ExceptionCode) {
+      case EXCEPTION_ACCESS_VIOLATION:
+      case EXCEPTION_IN_PAGE_ERROR:
+      case EXCEPTION_ILLEGAL_INSTRUCTION:
+      case EXCEPTION_PRIV_INSTRUCTION:
+      case EXCEPTION_INT_DIVIDE_BY_ZERO:
+        Print(exception);
+        break;
+      default:  // C++ exceptions, debug output, thread names
+        break;
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+  }
+
+  static LONG WINAPI PrintUnhandled(EXCEPTION_POINTERS* exception) {
+    Print(exception);
+    return previous_ != nullptr ? previous_(exception)
+                                : EXCEPTION_CONTINUE_SEARCH;
+  }
+
+  static void Print(EXCEPTION_POINTERS* exception) {
+    // One at a time, which also covers a fault in here, and only a few: a
+    // fault that is handled may come again.
+    static LONG printing = 0;
+    static LONG printed = 0;
+    if (InterlockedExchange(&printing, 1) != 0) {
+      return;
+    }
+    if (InterlockedIncrement(&printed) <= 4) {
+      PrintRecord(*exception->ExceptionRecord);
+      PrintStack(*exception->ContextRecord);
+      fprintf(stderr, "fault: end\n");
+      fflush(stderr);
+    }
+    InterlockedExchange(&printing, 0);
+  }
+
+  // What is known without the debug help library, each line as soon as it is
+  // there: the rest may not get done in a damaged process.
+  static void PrintRecord(const EXCEPTION_RECORD& record) {
+    fprintf(stderr, "fault: exception 0x%08lx at %p on thread %lu\n",
+            record.ExceptionCode, record.ExceptionAddress,
+            GetCurrentThreadId());
+    fflush(stderr);
+    for (DWORD i = 0; i < record.NumberParameters && i < 2; ++i) {
+      fprintf(stderr, "fault: parameter %lu = 0x%llx\n", i,
+              static_cast<unsigned long long>(record.ExceptionInformation[i]));
+    }
+    fflush(stderr);
+    PrintModule("at", record.ExceptionAddress);
+    fprintf(stderr, "\n");
+    fflush(stderr);
+  }
+
+  // The file name of the module, without its directory, and the offset.
+  static void PrintModule(const char* what, void* address) {
+    HMODULE module = nullptr;
+    char path[MAX_PATH] = "";
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            static_cast<LPCSTR>(address), &module) ||
+        module == nullptr) {
+      fprintf(stderr, "fault: %s %p in no module", what, address);
+      return;
+    }
+    GetModuleFileNameA(module, path, sizeof(path) - 1);
+    const char* slash = strrchr(path, '\\');
+    fprintf(stderr, "fault: %s %p %s+0x%llx", what, address,
+            slash != nullptr ? slash + 1 : path,
+            static_cast<unsigned long long>(static_cast<char*>(address) -
+                                            reinterpret_cast<char*>(module)));
+  }
+
+  static void PrintStack(CONTEXT context) {
+#if defined(_M_X64)
+    const HANDLE process = GetCurrentProcess();
+    SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
+    // Fails when the process has done it before. The list of modules is then
+    // the one of that moment, so it is read again.
+    SymInitialize(process, nullptr, TRUE);
+    SymRefreshModuleList(process);
+    STACKFRAME64 frame = {};
+    frame.AddrPC.Offset = context.Rip;
+    frame.AddrPC.Mode = AddrModeFlat;
+    frame.AddrFrame.Offset = context.Rbp;
+    frame.AddrFrame.Mode = AddrModeFlat;
+    frame.AddrStack.Offset = context.Rsp;
+    frame.AddrStack.Mode = AddrModeFlat;
+    for (int i = 0; i < 64; ++i) {
+      if (!StackWalk64(IMAGE_FILE_MACHINE_AMD64, process, GetCurrentThread(),
+                       &frame, &context, nullptr, SymFunctionTableAccess64,
+                       SymGetModuleBase64, nullptr) ||
+          frame.AddrPC.Offset == 0) {
+        break;
+      }
+      PrintModule("frame", reinterpret_cast<void*>(frame.AddrPC.Offset));
+      char buffer[sizeof(SYMBOL_INFO) + 512] = {};
+      SYMBOL_INFO* symbol = reinterpret_cast<SYMBOL_INFO*>(buffer);
+      symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
+      symbol->MaxNameLen = 500;
+      DWORD64 displacement = 0;
+      if (SymFromAddr(process, frame.AddrPC.Offset, &displacement, symbol)) {
+        fprintf(stderr, " %s+0x%llx", symbol->Name,
+                static_cast<unsigned long long>(displacement));
+      }
+      fprintf(stderr, "\n");
+      fflush(stderr);
+    }
+#endif
+  }
+
+  static LPTOP_LEVEL_EXCEPTION_FILTER previous_;
+};
+LPTOP_LEVEL_EXCEPTION_FILTER CrashStackPrinter::previous_ = nullptr;
+CrashStackPrinter crash_stack_printer;
 
 TEST(WinHttpLoopbackConnectHostTest, LocalhostPinsIpv4ThenIpv6) {
   // First attempt connects to the IPv4 loopback; the single retry attempt
@@ -401,9 +540,13 @@ class LoopbackServer {
     return "http://127.0.0.1:" + std::to_string(port_) + path;
   }
 
-  // True once the server has read the request of a first connection.
-  bool WaitForRequest(DWORD timeout_ms) {
-    return WaitForSingleObject(accepted_, timeout_ms) == WAIT_OBJECT_0;
+  // True once the server has read the request of a first connection. False
+  // after the timeout, or as soon as `ended` is set: the request is over and
+  // will not reach the server any more.
+  bool WaitForRequest(DWORD timeout_ms, HANDLE ended = nullptr) {
+    const HANDLE handles[] = {accepted_, ended};
+    return WaitForMultipleObjects(ended != nullptr ? 2 : 1, handles, FALSE,
+                                  timeout_ms) == WAIT_OBJECT_0;
   }
 
   int connections() const { return connections_.load(); }
@@ -461,6 +604,7 @@ class TestEvent {
   bool Wait(DWORD timeout_ms) {
     return WaitForSingleObject(handle_, timeout_ms) == WAIT_OBJECT_0;
   }
+  HANDLE handle() const { return handle_; }
 
  private:
   HANDLE handle_;
@@ -490,6 +634,36 @@ class HoldingCompletionHandler : public ::ASyncWinHTTP::WinHTTPEvents {
  private:
   const bool hold_;
 };
+
+// Success once the server has the request. Otherwise the request, and what
+// reports on it, may still be busy on another thread: take_down() ends it
+// before the caller returns and the objects of the test go away. What it
+// returns goes with the failure.
+::testing::AssertionResult RequestArrives(
+    LoopbackServer* server, const TestEvent& ended,
+    std::function<std::string()> take_down) {
+  if (server->WaitForRequest(30000, ended.handle())) {
+    return ::testing::AssertionSuccess();
+  }
+  const bool early = WaitForSingleObject(ended.handle(), 0) == WAIT_OBJECT_0;
+  auto details = std::make_shared<std::string>();
+  const bool down = ReturnsWithin(
+      60000, [take_down, details]() { *details = take_down(); });
+  return ::testing::AssertionFailure()
+         << (early ? "the request ended without reaching the server"
+                   : "the request did not reach the server in time")
+         << (down ? *details : "; it could not be ended");
+}
+
+// Ends the client's request, deletes the client and returns its diagnostics,
+// which may only be read when the request has ended.
+std::string TakeDown(WinHttpClient* client) {
+  client->Cancel();
+  client->Wait();
+  const std::string diag = client->Diag();
+  delete client;
+  return ": " + diag;
+}
 
 TEST(WinHttpTeardownTest, DestructorWaitsUntilTheHandlerHasTheOutcome) {
   LoopbackServer server(LoopbackServer::kAnswer);
@@ -538,7 +712,9 @@ TEST(WinHttpTeardownTest, CancelledTwiceCompletesOnceAsCancelled) {
     WinHttpClient* client = new WinHttpClient();
     client->SetEventHandler(&handler);
     ASSERT_TRUE(client->GetUrl(server.Url("/a.txt"), ""));
-    ASSERT_TRUE(server.WaitForRequest(30000));
+    ASSERT_TRUE(RequestArrives(&server, handler.entered, [client]() {
+      return TakeDown(client);
+    })) << mode;
     client->Cancel();
     client->Cancel();
     ASSERT_TRUE(ReturnsWithin(60000, [client]() { client->Wait(); })) << mode;
@@ -630,7 +806,8 @@ TEST(WinHttpTeardownTest, DestroyingAnOpenRequestCompletesItOnce) {
   WinHttpClient* client = new WinHttpClient();
   client->SetEventHandler(&handler);
   ASSERT_TRUE(client->GetUrl(server.Url("/a.txt"), ""));
-  ASSERT_TRUE(server.WaitForRequest(30000));
+  ASSERT_TRUE(RequestArrives(&server, handler.entered,
+                             [client]() { return TakeDown(client); }));
   ASSERT_TRUE(ReturnsWithin(60000, [client]() { delete client; }));
   EXPECT_EQ(1, handler.completions.load());
   EXPECT_TRUE(handler.returned.load());
@@ -664,6 +841,12 @@ class HoldingFetch : public StringAsyncFetch {
   const bool hold_;
 };
 
+// Shuts the fetcher down, which answers its open fetches.
+std::string TakeDown(IisAsyncUrlFetcher* fetcher) {
+  fetcher->ShutDown();
+  return "";
+}
+
 class IisAsyncUrlFetcherShutDownTest : public ::testing::Test {
  protected:
   RequestContextPtr NewContext() {
@@ -681,7 +864,9 @@ TEST_F(IisAsyncUrlFetcherShutDownTest, OpenFetchIsAnsweredOnceAtShutDown) {
     IisAsyncUrlFetcher* fetcher = new IisAsyncUrlFetcher();
     HoldingFetch fetch(NewContext(), false /* hold */);
     fetcher->Fetch(server.Url("/a.css"), &handler_, &fetch);
-    ASSERT_TRUE(server.WaitForRequest(30000));
+    ASSERT_TRUE(RequestArrives(&server, fetch.entered, [fetcher]() {
+      return TakeDown(fetcher);
+    })) << mode;
     EXPECT_EQ(0, fetch.answers.load()) << mode;
 
     DWORD start = GetTickCount();
@@ -772,7 +957,8 @@ TEST_F(IisAsyncUrlFetcherShutDownTest, FetchIsNotAnsweredUnderTheFetchersLock) {
     usable_in_cancel = ReturnsWithin(5000, [&fetcher]() { fetcher.Poll(0); });
   };
   fetcher.Fetch(server.Url("/a.css"), &handler_, &cancelled);
-  ASSERT_TRUE(server.WaitForRequest(30000));
+  ASSERT_TRUE(RequestArrives(&server, cancelled.entered,
+                             [&fetcher]() { return TakeDown(&fetcher); }));
   ASSERT_TRUE(ReturnsWithin(60000, [&fetcher]() { fetcher.ShutDown(); }));
   EXPECT_TRUE(usable_in_cancel.load());
   EXPECT_EQ(1, cancelled.answers.load());
@@ -801,7 +987,8 @@ TEST_F(IisAsyncUrlFetcherShutDownTest, AnAnswerCanStartTheNextFetch) {
     fetcher->Fetch(server.Url("/c.css"), &handler_, &refused);
   };
   fetcher->Fetch(silent.Url("/open.css"), &handler_, &open);
-  ASSERT_TRUE(silent.WaitForRequest(30000));
+  ASSERT_TRUE(RequestArrives(&silent, open.entered,
+                             [fetcher]() { return TakeDown(fetcher); }));
   ASSERT_TRUE(ReturnsWithin(60000, [fetcher]() {
     fetcher->ShutDown();
     delete fetcher;
@@ -861,8 +1048,14 @@ TEST_F(IisAsyncUrlFetcherShutDownTest, TwoFetchersShutDownIndependently) {
   HoldingFetch second_fetch(NewContext(), false /* hold */);
   first.Fetch(first_server.Url("/a.css"), &handler_, &first_fetch);
   second.Fetch(second_server.Url("/b.css"), &handler_, &second_fetch);
-  ASSERT_TRUE(first_server.WaitForRequest(30000));
-  ASSERT_TRUE(second_server.WaitForRequest(30000));
+  auto take_both_down = [&first, &second]() {
+    TakeDown(&first);
+    return TakeDown(&second);
+  };
+  ASSERT_TRUE(
+      RequestArrives(&first_server, first_fetch.entered, take_both_down));
+  ASSERT_TRUE(
+      RequestArrives(&second_server, second_fetch.entered, take_both_down));
 
   ASSERT_TRUE(ReturnsWithin(60000, [&first]() { first.ShutDown(); }));
   EXPECT_EQ(1, first_fetch.answers.load());

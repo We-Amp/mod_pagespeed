@@ -505,6 +505,20 @@ pagespeed_cc_test(
     ],
 )
 
+# A request handler's own hold on the site state and the wait for running
+# handlers when the module stops; runs on every platform, and pins how the
+# module uses both (reads the port source as data).
+pagespeed_cc_test(
+    name = "iis_module_entry_test",
+    srcs = ["iis_module_entry_test.cc"],
+    data = ["//pagespeed/iis:iis_module_srcs"],
+    deps = [
+        "//pagespeed/iis:iis_module_entry",
+        "//pagespeed/kernel/base:pagespeed_base_core",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
 # Ownership of the process context reference the per-request module holds;
 # runs on every platform, and pins how the module uses it (reads the port
 # source as data).

@@ -24,11 +24,13 @@
 #include "pagespeed/kernel/html/empty_html_filter.h"
 
 namespace net_instaweb {
+class HtmlDirectiveNode;
 class HtmlElement;
 class HtmlParse;
 
 // Guarantees there is a head element in HTML. This enables downstream
-// filters to assume that there will be a head.
+// filters to assume that there will be a head.  Only a fragment that starts
+// with a part of a table gets none.
 class AddHeadFilter : public EmptyHtmlFilter {
  public:
   explicit AddHeadFilter(HtmlParse* parser, bool combine_multiple_heads);
@@ -36,6 +38,7 @@ class AddHeadFilter : public EmptyHtmlFilter {
 
   void StartDocument() override;
   void StartElement(HtmlElement* element) override;
+  void Directive(HtmlDirectiveNode* directive) override;
   void EndDocument() override;
   void EndElement(HtmlElement* element) override;
   void Flush() override;
@@ -44,7 +47,8 @@ class AddHeadFilter : public EmptyHtmlFilter {
  private:
   HtmlParse* html_parse_;
   bool combine_multiple_heads_;
-  bool found_head_;
+  bool found_head_;  // or decided that there is none to add
+  bool is_page_;     // seen a doctype or <html>
   HtmlElement* head_element_;
 
   AddHeadFilter(const AddHeadFilter&) = delete;

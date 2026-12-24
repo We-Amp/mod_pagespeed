@@ -81,6 +81,10 @@ bool StripSubresourceHintsFilter::ShouldStrip(HtmlElement* element) {
   //                                         request recorded as rewritten
   //   <link rel=preload as=style href=...>  unless preserve styles
   //
+  // Don't strip a preload or modulepreload with an onload handler, as in
+  //   <link rel=preload as=style href=... onload="this.rel='stylesheet'">
+  // The handler applies what was loaded.
+  //
   // Don't strip other kinds of rel=preload hints, because we don't change
   // their urls, so existing ones are still valid. On a hydrated page script
   // and stylesheet urls stay. ImageHintsSecondFilter decides about image
@@ -95,6 +99,9 @@ bool StripSubresourceHintsFilter::ShouldStrip(HtmlElement* element) {
     if (rel_value != nullptr) {
       if (StringCaseEqual(rel_value, "subresource")) {
         return !hydrated;
+      } else if (element->FindAttribute(HtmlName::kOnload) != nullptr) {
+        // More than a hint: the page loads the stylesheet or script with it.
+        return false;
       } else if (StringCaseEqual(rel_value, "modulepreload")) {
         // Only module script elements are rewritten, never import
         // specifiers, so most modulepreload hints (one per imported chunk)

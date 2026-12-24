@@ -1421,6 +1421,44 @@ TEST_F(DaemonIproRecorderTest, WantsTheBodyOnlyWhileItMayStillRecord) {
   }
 }
 
+// A stated length over the cap is refused at the headers, before a seam
+// reads any of the body; a stated length of exactly the cap is not.
+TEST_F(DaemonIproRecorderTest, AStatedLengthOverTheCapIsRefusedAtTheHeaders) {
+  for (IproRecorder::HeadersKind kind :
+       {IproRecorder::kPreliminaryHeaders, IproRecorder::kFullHeaders}) {
+    ResponseHeaders headers;
+    MakeOkHeaders(&headers);
+    headers.SetContentLength(kDaemonOriginalContentCapBytes + 1);
+    DaemonRecordOutcome outcome;
+    DaemonIproRecorder* recorder = new DaemonIproRecorder(
+        abi_.get(), &cache_token_, "/tmp/socket", request_,
+        kDefaultHttpOptionsForTests, &timer_, nullptr);
+    recorder->set_outcome_sink_for_testing(&outcome);
+    EXPECT_TRUE(recorder->wants_body()) << kind;
+    recorder->ConsiderResponseHeaders(kind, &headers);
+    EXPECT_FALSE(recorder->wants_body()) << kind;
+    EXPECT_FALSE(recorder->failed()) << kind;
+    // Nothing offered afterwards is kept.
+    recorder->Write(kBody, nullptr);
+    EXPECT_EQ(0u, recorder->buffered_bytes_for_testing()) << kind;
+    recorder->DoneAndSetHeaders(&headers, false);
+    EXPECT_TRUE(outcome.done) << kind;
+    EXPECT_FALSE(outcome.stored) << kind;
+  }
+  for (IproRecorder::HeadersKind kind :
+       {IproRecorder::kPreliminaryHeaders, IproRecorder::kFullHeaders}) {
+    ResponseHeaders headers;
+    MakeOkHeaders(&headers);
+    headers.SetContentLength(kDaemonOriginalContentCapBytes);
+    DaemonIproRecorder* recorder = new DaemonIproRecorder(
+        abi_.get(), &cache_token_, "/tmp/socket", request_,
+        kDefaultHttpOptionsForTests, &timer_, nullptr);
+    recorder->ConsiderResponseHeaders(kind, &headers);
+    EXPECT_TRUE(recorder->wants_body()) << kind;
+    recorder->DoneAndSetHeaders(&headers, false);
+  }
+}
+
 // The site is still judged first for HTML, and still counted.
 TEST_F(DaemonIproRecorderTest, HtmlWithoutASiteIsStillCountedAsSuch) {
   SimpleStats stats(thread_system_.get());

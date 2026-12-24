@@ -326,6 +326,27 @@ TEST_F(JsInlineFilterTest, DoNotInlineIntegrityScript) {
   EXPECT_EQ(0, statistics()->GetVariable(JsInlineFilter::kNumJsInlined)->Get());
 }
 
+// Browsers fire a script's load event only when it comes from a URL.
+TEST_F(JsInlineFilterTest, DoNotInlineScriptWithOnload) {
+  SetHtmlMimetype();
+  AddFilter(RewriteOptions::kInlineJavascript);
+  EnableDebug();
+
+  static const char kJs[] = "function init() {}\n";
+  SetResponseWithDefaultHeaders("script.js", kContentTypeJavascript, kJs, 3000);
+
+  ValidateExpected("onload",
+                   "<script src=\"script.js\" OnLoad=\"init()\"></script>",
+                   "<script src=\"script.js\" OnLoad=\"init()\"></script>"
+                   "<!--JS not inlined because of the onload attribute-->");
+  EXPECT_EQ(0, statistics()->GetVariable(JsInlineFilter::kNumJsInlined)->Get());
+
+  // A script that is inlined was loaded, so onerror has nothing to do.
+  ValidateExpected(
+      "onerror", "<script src=\"script.js\" onerror=\"init()\"></script>",
+      StrCat("<script onerror=\"init()\">", kJs, "</script>"));
+}
+
 // Browsers may read the content of <noscript>, <noembed> and <noframes> as
 // text that ends at the element's first end tag, and a script there never
 // runs: such scripts are not inlined. A script elsewhere still is.

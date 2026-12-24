@@ -384,6 +384,39 @@ TEST_F(StripSubresourceHintsFilterTest, DontStripUnknownTypes) {
   ValidateStripSubresourceHint(source, source);
 }
 
+// A preload with an onload handler is not only a hint: the handler applies the
+// stylesheet or runs the script once it is there.
+TEST_F(StripSubresourceHintsFilterTest, PreloadWithOnloadKept) {
+  static const char* const kKept[] = {
+      "<link rel=\"preload\" as=\"style\" href=\"a.css\" "
+      "onload=\"this.onload=null;this.rel='stylesheet'\">"
+      "<noscript><link rel=\"stylesheet\" href=\"a.css\"></noscript>",
+      "<link rel=preload as=script href=a.js onload=\"run(this.href)\">",
+      "<LINK REL=PRELOAD AS=STYLE HREF=a.css ONLOAD=\"this.rel='stylesheet'\">",
+      "<link rel=preload as=style href=a.css onload=\"\">",
+      "<link rel=preload as=style href=a.css onload>",
+      // Not hints.
+      "<link rel=stylesheet href=a.css media=print onload=\"this.media='all'\">",
+      "<link rel=\"preload stylesheet\" as=style href=a.css>",
+  };
+  for (const char* source : kKept) {
+    SCOPED_TRACE(source);
+    ValidateStripSubresourceHint(source, source);
+  }
+
+  // Without a handler it is a hint. Browsers do not load rel=subresource, so
+  // a handler on it never runs.
+  static const char* const kStripped[] = {
+      "<link rel=preload as=style href=a.css>",
+      "<link rel=preload as=script href=a.js>",
+      "<link rel=subresource href=a.css onload=\"run()\">",
+  };
+  for (const char* source : kStripped) {
+    SCOPED_TRACE(source);
+    ValidateStripSubresourceHint(source, "");
+  }
+}
+
 TEST_F(StripSubresourceHintsFilterTestDisabled,
        PreserveSubResourceHintsIsTrue) {
   can_modify_urls_filter_->set_can_modify_urls(true);
@@ -439,6 +472,24 @@ TEST_F(StripSubresourceHintsFilterTestRewriteLevelCoreFilters, MultiResource) {
       "</head>"
       "<body></body>";
   ValidateExpected("multi_resource", source, rewritten);
+}
+
+// The preload keeps the original URL when the stylesheet itself is rewritten
+// elsewhere in the page.
+TEST_F(StripSubresourceHintsFilterTestRewriteLevelCoreFilters,
+       PreloadWithOnloadKeepsOriginalUrl) {
+  SetResponseWithDefaultHeaders("a.css", kContentTypeCss,
+                                ".a { color : red }", 200);
+  static const char preload[] =
+      "<link rel=\"preload\" as=\"style\" href=\"a.css\" "
+      "onload=\"this.onload=null;this.rel='stylesheet'\">";
+  ValidateExpected(
+      "onload",
+      StrCat("<head>", preload, "</head><body><noscript>",
+             "<link rel=\"stylesheet\" href=\"a.css\"></noscript></body>"),
+      StrCat("<head>", preload, "</head><body><noscript>",
+             "<link rel=\"stylesheet\" href=\"",
+             Encode("", "cf", "0", "a.css", "css"), "\"></noscript></body>"));
 }
 
 // modulepreload hints are stripped only for modules the previous request
@@ -522,6 +573,14 @@ TEST_F(StripModulePreloadTest, UpperCaseRelAndAsStripped) {
              "<script type=module src=",
              kRewrittenEntry, "></script>"),
       StrCat("<script type=module src=", kRewrittenEntry, "></script>"));
+}
+
+TEST_F(StripModulePreloadTest, OnloadKept) {
+  Record(kRewrittenEntry);
+  ValidateNoChanges(
+      "onload", StrCat("<link rel=modulepreload href=entry.js onload=\"f()\">"
+                       "<script type=module src=",
+                       kRewrittenEntry, "></script>"));
 }
 
 TEST_F(StripModulePreloadTest, NonScriptAsKept) {

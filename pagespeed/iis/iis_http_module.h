@@ -8,6 +8,7 @@
 #include <sal.h>
 #include <httpserv.h>
 #include "pagespeed/kernel/base/basictypes.h"
+#include "pagespeed/iis/iis_module_entry.h"
 #include "pagespeed/iis/iis_process_context.h"
 #include "pagespeed/iis/iis_request_context.h"
 #include "pagespeed/iis/iis_module_request_context.h"

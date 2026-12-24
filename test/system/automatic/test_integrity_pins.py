@@ -11,7 +11,10 @@ asks for the files over other connections while it still receives the page.
 
 import base64
 import hashlib
+import os
 import re
+import time
+import uuid
 
 import pytest
 
@@ -21,11 +24,27 @@ HASH = re.compile(r"sha384-[A-Za-z0-9+/=]+")
 FILES = ["module.js", "style.css", "preload.js", "script.js"]
 
 
-def _process(response) -> str:
-    """The process that answered, as the nginx and Apache setups tell for this
-    directory: its id, or a mod_unique_id value, which has 4 bytes of time and
-    then 10 random bytes that a child process keeps."""
-    return response.header("X-Server-Process") or (response.header("X-Unique-Id") or "")[6:18]
+def _get(client, path) -> tuple:
+    """The response, and the id of the process that answered.
+
+    From the access log that the nginx and Apache setups keep for this
+    directory. A header would not tell: a stored file has the headers of the
+    process that stored it. The IIS and Envoy setups have no such log.
+    """
+    probe = uuid.uuid4().hex
+    response = client.get(path, headers={"X-Lane-Probe": probe})
+    path_of_log = os.environ.get("PAGESPEED_INTEGRITY_PINS_LOG")
+    if not path_of_log:
+        return response, ""
+    # The server writes the line after it has sent the response.
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        with open(path_of_log) as log:
+            for line in log:
+                if line.endswith(f" {probe}\n"):
+                    return response, line.split()[0]
+        time.sleep(0.05)
+    pytest.fail(f"no line in {path_of_log} for {path}")
 
 
 def _digest(response) -> str:
@@ -46,31 +65,35 @@ def test_every_process_serves_the_original_once_a_page_is_sent(client, server_co
             timeout=60.0,
         )
 
-    page = client.get(DIRECTORY + "page.html")
+    page, sender = _get(client, DIRECTORY + "page.html")
     assert page.status == 200
-    sender = _process(page)
     others = set()
     for _ in range(40):
         for name in FILES:
-            response = client.get(DIRECTORY + name)
+            response, process = _get(client, DIRECTORY + name)
             assert response.status == 200, (name, response.status)
             assert _digest(response) == hashes[name], (
                 name,
                 response.text,
                 sender,
-                _process(response),
+                process,
             )
-            if _process(response) != sender:
-                others.add(_process(response))
+            if process != sender:
+                others.add(process)
         if others:
             break
-    # The IIS and Envoy setups do not tell the process.
-    if server_config.server_type not in ("iis", "envoy"):
-        assert sender, dict(page.headers)
-        assert others, "every request was served by the process that sent the page"
-
     # A file that is named without a hash loses nothing.
     assert "Named" not in client.get(DIRECTORY + "plain.css").text
+
+    if server_config.server_type in ("iis", "envoy"):
+        return
+    if os.environ.get("PAGESPEED_NGINX_WORKER_PROCESSES") == "1":
+        pytest.skip(
+            "the setup runs one nginx worker: it served the right files, but no "
+            "other process can answer (PAGESPEED_NGINX_WORKER_PROCESSES=1)"
+        )
+    assert sender, "PAGESPEED_INTEGRITY_PINS_LOG is not set"
+    assert others, "every request was served by the process that sent the page"
 
 
 if __name__ == "__main__":

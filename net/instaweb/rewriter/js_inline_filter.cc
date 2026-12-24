@@ -190,6 +190,14 @@ void JsInlineFilter::StartElementImpl(HtmlElement* element) {
       driver()->InsertDebugComment(
           "JS not inlined because of the integrity attribute", element);
     }
+    // Browsers fire the load event only for a script that comes from a URL, so
+    // the handler would never run.
+    if (should_inline_ &&
+        element->FindAttribute(HtmlName::kOnload) != nullptr) {
+      should_inline_ = false;
+      driver()->InsertDebugComment(
+          "JS not inlined because of the onload attribute", element);
+    }
     // Inlining a script with async/defer (or IE for/event) would change its
     // execution semantics: async/defer are ignored on scripts without src=,
     // so the script would run synchronously mid-parse instead.

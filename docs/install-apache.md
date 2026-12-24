@@ -82,8 +82,8 @@ LoadModule pagespeed_module /usr/lib/apache2/modules/mod_pagespeed.so
     ModPagespeedEnableFilters collapse_whitespace
 
     # Admin and statistics endpoints (restrict access in production).
-    ModPagespeedAdminDomains localhost
-    ModPagespeedStatisticsDomains localhost
+    ModPagespeedAdminDomains Allow localhost
+    ModPagespeedStatisticsDomains Allow localhost
 </IfModule>
 ```
 

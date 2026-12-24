@@ -1364,6 +1364,22 @@ server {
 
 server {
     listen @@PORT@@;
+    server_name webbotauth-names.example.com;
+    include @@COMMON@@;
+    add_header X-Test-Vhost "webbotauth-names.example.com" always;
+    add_header X-Verified-Bot $x_verified_bot always;
+    root @@DOC_ROOT@@;
+    pagespeed FileCachePath "@@CACHE@@";
+    pagespeed RewriteLevel PassThrough;
+    pagespeed WebBotAuth on;
+    pagespeed WebBotAuthTelemetry on;
+    pagespeed WebBotAuthKeyDirectoryFile "@@WEBBOTAUTH_KEYS@@";
+    pagespeed WebBotAuthVerifiedBots "test-key-1=otherbot";
+    pagespeed WebBotAuthPublicCounter public;
+}
+
+server {
+    listen @@PORT@@;
     server_name webbotauth-accept.example.com;
     include @@COMMON@@;
     add_header X-Test-Vhost "webbotauth-accept.example.com" always;

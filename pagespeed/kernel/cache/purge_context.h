@@ -59,7 +59,7 @@ class PurgeContext {
   using PurgeSetCallback = Callback1<const CopyOnWrite<PurgeSet>&>;
 
   // The source-of-truth of the purge data is kept in files.  These files
-  // are checked for changes via stat every 5 seconds.
+  // are checked for changes via stat every 5 seconds, by every process.
   //
   // TODO(jmarantz): make this settable.
   static const int kCheckCacheIntervalMs = 5 * Timer::kSecondMs;
@@ -288,6 +288,7 @@ class PurgeContext {
   PurgeCallbackVector pending_callbacks_;               // protected by mutex_
   NonEvictingPurgeVector pending_non_evicting_purges_;  // protected by mutex_
   int64 local_purge_index_;                             // protected by mutex_
+  int64 last_poll_ms_;                                  // protected by mutex_
   int num_consecutive_failures_;                        // protected_by mutex_
   bool waiting_for_interprocess_lock_;                  // protected_by mutex_
   bool reading_;                                        // protected_by mutex_
@@ -305,7 +306,7 @@ class PurgeContext {
   Variable* file_write_failures_;
   Variable* file_writes_;
   Variable* purge_index_;
-  std::unique_ptr<UpDownCounter> purge_poll_timestamp_ms_;
+  UpDownCounter* purge_poll_timestamp_ms_;  // only shown, never read here
   UpDownCounter* purge_flush_timestamp_ms_;
 
   Scheduler* scheduler_;

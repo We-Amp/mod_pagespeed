@@ -195,11 +195,6 @@ class CssFilter : public RewriteFilter {
   bool GetApplicableCharset(const HtmlElement* element, GoogleString* charset,
                             GoogleString* failure_reason) const;
 
-  // Get the media specified in the given element, if any. Returns true if
-  // media were found false if not.
-  bool GetApplicableMedia(const HtmlElement* element,
-                          StringVector* media) const;
-
   bool in_style_element_;  // Are we in a style element?
   // This is meaningless if in_style_element_ is false:
   HtmlElement* style_element_;  // The element we are in.

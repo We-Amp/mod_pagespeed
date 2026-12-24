@@ -88,6 +88,9 @@ class SimpleBufferedApacheFetch : public AsyncFetch {
 
   void SendOutHeaders();
 
+  // Whether the fetch ended before a response that had begun well did.
+  bool CutShort() LOCKS_EXCLUDED(mutex_);
+
   std::unique_ptr<ApacheWriter> apache_writer_;
   MessageHandler* message_handler_;
 
@@ -96,6 +99,7 @@ class SimpleBufferedApacheFetch : public AsyncFetch {
   std::queue<OpInfo> queue_;
 
   bool wait_called_ GUARDED_BY(mutex_);
+  bool failed_ GUARDED_BY(mutex_);
 
   SimpleBufferedApacheFetch(const SimpleBufferedApacheFetch&) = delete;
   SimpleBufferedApacheFetch& operator=(const SimpleBufferedApacheFetch&) =

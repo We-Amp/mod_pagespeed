@@ -41,6 +41,19 @@ bool ResolveFileChunkLength(const HTTP_DATA_CHUNK& chunk, ULONGLONG max_length,
 HRESULT ReadFileChunkInto(const HTTP_DATA_CHUNK& chunk, char* buf,
                           ULONGLONG length, ULONGLONG* bytes_read);
 
+// The length of a complete response body that states none: the bytes its
+// `count` chunks add up to, found without reading any of them. False when
+// these chunks are not the whole body (the headers went out earlier, or more
+// data follows: `whole_body_in_this_send`), when the response already states
+// its length (`has_content_length`) or is sent in a transfer coding
+// (`has_transfer_encoding`), and when a chunk's length cannot be determined
+// or the lengths do not add up in 64 bits.
+bool ResponseLengthFromEntityChunks(bool whole_body_in_this_send,
+                                    bool has_content_length,
+                                    bool has_transfer_encoding,
+                                    const HTTP_DATA_CHUNK* chunks, int count,
+                                    ULONGLONG* length);
+
 // Allocates `size` bytes that stay valid for as long as the response (the
 // request memory pool). Returns null on failure.
 using EntityChunkAllocator = void* (*)(void* context, DWORD size);

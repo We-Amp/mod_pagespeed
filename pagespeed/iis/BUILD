@@ -68,6 +68,15 @@ cc_library(
     visibility = ["//visibility:public"],
 )
 
+# A request handler's own hold on the site state, and the wait for running
+# handlers when the module stops. Header-only and free of IIS/Windows
+# headers, like iis_unclaimed_ref.
+cc_library(
+    name = "iis_module_entry",
+    hdrs = ["iis_module_entry.h"],
+    visibility = ["//visibility:public"],
+)
+
 # Removing the RequestOptionOverride token from responses.  Header-only and
 # free of IIS/Windows headers so it is unit-testable on every platform.
 cc_library(
@@ -192,6 +201,7 @@ cc_library(
         ":iis_registration",
         ":iis_site_bindings",
         ":iis_self_fetch",
+        ":iis_module_entry",
         ":iis_unclaimed_ref",
         ":iis_url_port",
         ":iis_zerocopy_serve",

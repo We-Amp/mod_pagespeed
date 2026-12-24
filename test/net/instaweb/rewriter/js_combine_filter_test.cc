@@ -819,12 +819,13 @@ TEST_F(JsCombineFilterTest, ExtraAttributeScriptsNeverCombined) {
   // The combined element is a bare <script>, so a script carrying an
   // attribute the browser or the page acts on must never enter a
   // combination: nomodule would make a legacy bundle run in modern browsers,
-  // and data-*, nonce and crossorigin would vanish from the page. The two
-  // plain scripts after it still combine among themselves.
+  // and data-*, nonce, crossorigin, onload and onerror would vanish from the
+  // page. The two plain scripts after it still combine among themselves.
   ScriptInfoVector scripts;
   PrepareToCollectScriptsInto(&scripts);
   for (const char* attribute :
-       {"nomodule", "data-config=\"x\"", "crossorigin=anonymous", "nonce=n"}) {
+       {"nomodule", "data-config=\"x\"", "crossorigin=anonymous", "nonce=n",
+        "onload=\"f()\"", "onerror=\"f()\""}) {
     SCOPED_TRACE(attribute);
     scripts.clear();
     ParseUrl(kTestDomain, StrCat("<script src=", kJsUrl1, " ", attribute,

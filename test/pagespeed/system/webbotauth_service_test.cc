@@ -1292,5 +1292,39 @@ TEST_F(WebBotAuthServiceUnknownSignerTest, CounterDocumentClaimedHosts) {
   EXPECT_EQ(GoogleString::npos, coarse.find("stranger")) << coarse;
 }
 
+// Two virtual hosts can name the same signer differently, and one may not
+// name it at all. Each gets the document of its own list, also when they are
+// asked within the same second.
+TEST_F(WebBotAuthServiceUnknownSignerTest, CounterDocumentIsPerRegistry) {
+  setenv("PAGESPEED_WEB_BOT_AUTH_COUNTER_TOKEN", "per-registry-token", 1);
+  WebBotAuthService::ReadCounterToken();
+  std::unique_ptr<WebBotAuthService> service = NewService(false);
+  service->Record(Classify(*service, known_, "known"));
+
+  webbotauth::VerifiedBotRegistry one;
+  one.RegisterForSource("known", "file", "FirstName");
+  webbotauth::VerifiedBotRegistry two;
+  two.RegisterForSource("known", "file", "SecondName");
+  const webbotauth::VerifiedBotRegistry none;
+  const auto document = [](const webbotauth::VerifiedBotRegistry& registry,
+                           StringPiece authorization) {
+    ResponseHeaders headers;
+    GoogleString body;
+    EXPECT_TRUE(WebBotAuthService::CounterResponse(
+        "public", authorization, registry, int64_t{1} << 42, &headers, &body));
+    return body;
+  };
+  for (StringPiece authorization : {"", "Bearer per-registry-token"}) {
+    const GoogleString first = document(one, authorization);
+    EXPECT_NE(GoogleString::npos, first.find("FirstName")) << first;
+    const GoogleString second = document(two, authorization);
+    EXPECT_NE(GoogleString::npos, second.find("SecondName")) << second;
+    EXPECT_EQ(GoogleString::npos, second.find("FirstName")) << second;
+    const GoogleString third = document(none, authorization);
+    EXPECT_EQ(GoogleString::npos, third.find("Name")) << third;
+    EXPECT_EQ(first, document(one, authorization));
+  }
+}
+
 }  // namespace
 }  // namespace net_instaweb

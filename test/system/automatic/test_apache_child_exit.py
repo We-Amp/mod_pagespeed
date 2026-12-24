@@ -117,6 +117,16 @@ def _sudo(*argv: str, check: bool = True) -> str:
     return text
 
 
+def _need_control_of_apache() -> None:
+    """Skips only where the setup says that a test cannot restart its Apache.
+    Elsewhere a missing sudo is a failure, so that these tests cannot
+    disappear unnoticed."""
+    reason = os.environ.get("PAGESPEED_NO_APACHE_RESTART")
+    if reason:
+        pytest.skip(f"a test cannot restart Apache in this setup: {reason}")
+    _sudo("true")
+
+
 def _ctl() -> str:
     return os.environ.get("PAGESPEED_APACHE_CTL", "apache2ctl")
 
@@ -302,8 +312,7 @@ def _background_threads_held(files: List[str], where: str) -> Iterator[Set[int]]
 @pytest.fixture
 def apache() -> Iterator[None]:
     """Apache with the settings reader on and freed memory overwritten."""
-    if subprocess.run(["sudo", "-n", "true"], check=False).returncode != 0:
-        pytest.skip("sudo without a password is needed to signal Apache")
+    _need_control_of_apache()
     _refuse_company()
     # `stop` signals the number in the pid file: see that it is an Apache.
     _parent_from_pid_file()
@@ -631,8 +640,7 @@ def _write(path: str, text: str) -> None:
 @pytest.fixture
 def slow_origin() -> Iterator[_SlowOrigin]:
     """Apache with a virtual host whose stylesheets come from a slow origin."""
-    if subprocess.run(["sudo", "-n", "true"], check=False).returncode != 0:
-        pytest.skip("sudo without a password is needed to signal Apache")
+    _need_control_of_apache()
     if "prefork" not in _sudo(_ctl(), "-V"):
         pytest.skip("only a prefork child ends in the middle of a request")
     _refuse_company()

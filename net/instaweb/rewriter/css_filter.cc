@@ -1232,13 +1232,16 @@ void CssFilter::StartInlineRewrite(HtmlCharactersNode* char_node,
   HtmlElement* element = char_node->parent();
   rewriter->SetupInlineRewrite(element, char_node, mode);
 
-  // Get the applicable media and charset. As style elements can't have a
-  // charset attribute pass NULL to GetApplicableCharset instead of 'element'.
+  // Get the applicable charset. As style elements can't have a charset
+  // attribute pass NULL to GetApplicableCharset instead of 'element'.
   // If the resulting charset for the style element doesn't agree with that of
   // the source page, we can't flatten (though that should be impossible since
   // we only look at meta elements and headers in this case).
+  //
+  // The media of the element are not used: they still apply to the whole
+  // stylesheet, a script may change them, and other elements with the same CSS
+  // share the result.
   CssHierarchy* hierarchy = rewriter->mutable_hierarchy();
-  GetApplicableMedia(element, hierarchy->mutable_media());
   GoogleString failure_reason;
   hierarchy->set_flattening_succeeded(GetApplicableCharset(
       nullptr, hierarchy->mutable_charset(), &failure_reason));
@@ -1295,10 +1298,10 @@ void CssFilter::StartExternalRewrite(HtmlElement* link,
   // will always be overwritten later. This should be cleaned up.
   rewriter->SetupExternalRewrite(link, input_resource_gurl, decoded_base_url());
 
-  // Get the applicable media and charset. If the charset on the link doesn't
-  // agree with that of the source page, we can't flatten.
+  // Get the applicable charset. If the charset on the link doesn't agree with
+  // that of the source page, we can't flatten. The media of the link are not
+  // used, see StartInlineRewrite.
   CssHierarchy* hierarchy = rewriter->mutable_hierarchy();
-  GetApplicableMedia(link, hierarchy->mutable_media());
   GoogleString failure_reason;
   hierarchy->set_flattening_succeeded(GetApplicableCharset(
       link, hierarchy->mutable_charset(), &failure_reason));
@@ -1370,21 +1373,6 @@ bool CssFilter::GetApplicableCharset(const HtmlElement* element,
   }
   our_charset.CopyToString(charset);
   return true;
-}
-
-bool CssFilter::GetApplicableMedia(const HtmlElement* element,
-                                   StringVector* media) const {
-  bool result = false;
-  if (element != nullptr) {
-    const HtmlElement::Attribute* media_attribute =
-        element->FindAttribute(HtmlName::kMedia);
-    if (media_attribute != nullptr) {
-      css_util::VectorizeMediaAttribute(media_attribute->DecodedValueOrNull(),
-                                        media);
-      result = true;
-    }
-  }
-  return result;
 }
 
 CssFilter::Context* CssFilter::MakeContext(RewriteDriver* driver,

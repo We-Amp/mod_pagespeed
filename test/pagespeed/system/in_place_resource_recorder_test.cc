@@ -376,6 +376,64 @@ TEST_F(InPlaceResourceRecorderTest, BasicOperationFullHeaders) {
   EXPECT_EQ(StrCat(kHello, kBye), contents);
 }
 
+// A seam that offers its full headers early may state a length there that
+// the response itself does not carry.  What is stored comes from the headers
+// handed over at the end: the stated length is used to judge the size and is
+// not stored.
+TEST_F(InPlaceResourceRecorderTest, ALengthStatedAtTheHeadersIsNotStored) {
+  GoogleString stored[2];
+  for (int with_length = 0; with_length < 2; ++with_length) {
+    const GoogleString url = StrCat(kTestUrl, with_length ? "?a" : "?b");
+    ResponseHeaders offered;
+    SetDefaultLongCacheHeaders(&kContentTypeCss, &offered);
+    if (with_length) {
+      offered.SetContentLength(STATIC_STRLEN(kHello) + STATIC_STRLEN(kBye));
+    }
+    ResponseHeaders final_headers;
+    SetDefaultLongCacheHeaders(&kContentTypeCss, &final_headers);
+
+    std::unique_ptr<InPlaceResourceRecorder> recorder(MakeRecorder(url));
+    recorder->ConsiderResponseHeaders(InPlaceResourceRecorder::kFullHeaders,
+                                      &offered);
+    recorder->Write(kHello, message_handler());
+    recorder->Write(kBye, message_handler());
+    recorder.release()->DoneAndSetHeaders(&final_headers,
+                                          true /* complete response */);
+
+    HTTPValue value_out;
+    ResponseHeaders headers_out;
+    ASSERT_EQ(kFoundResult,
+              HttpBlockingFind(url, http_cache(), &value_out, &headers_out));
+    StringPiece contents;
+    EXPECT_TRUE(value_out.ExtractContents(&contents));
+    EXPECT_EQ(StrCat(kHello, kBye), contents);
+    stored[with_length] = headers_out.ToString();
+  }
+  EXPECT_EQ(stored[0], stored[1]);
+}
+
+// A length stated at the full headers that is over the limit refuses the
+// recording there, and the refusal is remembered for the URL.
+TEST_F(InPlaceResourceRecorderTest, ALengthOverTheLimitIsRefusedAtTheHeaders) {
+  ResponseHeaders offered;
+  SetDefaultLongCacheHeaders(&kContentTypeCss, &offered);
+  offered.SetContentLength(kMaxResponseBytes + 1);
+  InPlaceResourceRecorder* recorder = MakeRecorder(kTestUrl);
+  EXPECT_TRUE(recorder->wants_body());
+  recorder->ConsiderResponseHeaders(InPlaceResourceRecorder::kFullHeaders,
+                                    &offered);
+  EXPECT_FALSE(recorder->wants_body());
+  ResponseHeaders final_headers;
+  SetDefaultLongCacheHeaders(&kContentTypeCss, &final_headers);
+  recorder->DoneAndSetHeaders(&final_headers, false);
+  HTTPValue value_out;
+  ResponseHeaders headers_out;
+  EXPECT_EQ(
+      HTTPCache::FindResult(HTTPCache::kRecentFailure,
+                            kFetchStatusUncacheable200),
+      HttpBlockingFind(kTestUrl, http_cache(), &value_out, &headers_out));
+}
+
 TEST_F(InPlaceResourceRecorderTest, DontRemember304) {
   ResponseHeaders prelim_headers;
   prelim_headers.set_status_code(HttpStatus::kOK);

@@ -498,6 +498,11 @@ namespace net_instaweb
 	REQUEST_NOTIFICATION_STATUS
 		IisHttpModule::OnResolveRequestCache(IN IHttpContext * pHttpContext, IN IHttpEventProvider * pProvider)
 	{
+		// Counts this thread as inside the module for the whole handler.
+		ModuleEntry<IisProcessContext> whole_handler;
+		if (!whole_handler.entered()) {
+			return LeaveToIisUncached(pHttpContext);
+		}
 		if (!has_own_iispeed_config(pHttpContext))
 		{
 			log(pHttpContext, "no configuration - bail");
@@ -1521,6 +1526,12 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 	REQUEST_NOTIFICATION_STATUS
 		IisHttpModule::OnBeginRequestPageSpeed(IN IHttpContext * pHttpContext, IN IHttpEventProvider * pProvider)
 	{
+		// This handler keeps the site state until its thread leaves the
+		// module.
+		ModuleEntry<IisProcessContext> entry;
+		if (!entry.entered()) {
+			return LeaveToIisUncached(pHttpContext);
+		}
 		// oschaaf: state is to keep it thread safe
 		std::mbstate_t state = std::mbstate_t();
 		auto request = pHttpContext->GetRootContext()->GetRequest();
@@ -1622,6 +1633,9 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 		IisProcessContext* failed_pc = nullptr;
 		bool unplugged = false;
 		IisModuleRequestContext* ctx = CreateRequestContext(pHttpContext, checkpath, url, url_len, gurl, &failed_pc, &unplugged);
+		if (ctx != nullptr && ctx->GetInnerContext() != nullptr) {
+			entry.Hold(ctx->GetInnerContext()->process_context());
+		}
 		if (unplugged) {
 			log(pHttpContext, "PageSpeed is unplugged for this site. Bail");
 			FreeUnstoredRequestState(ctx, gurl);
@@ -2364,6 +2378,20 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 		return static_cast<IHttpContext*>(context)->AllocateRequestMemory(size);
 	}
 
+	// Ends a recording that no longer wants the response body, with the
+	// headers as they stand and as incomplete: nothing is stored.  The
+	// recorder does no blocking work in that state, so this runs inline.
+	static void FinishRecorder(IHttpContext* http_context,
+		IisInnerRequestContext* inner_context)
+	{
+		ResponseHeaders response_headers;
+		response_headers.SetDate(inner_context->server_context()->timer()->NowMs());
+		IisModuleBaseFetch::PopulateResponseHeaders(http_context, &response_headers);
+		// Deletes the recorder.
+		inner_context->recorder()->DoneAndSetHeaders(&response_headers, false);
+		inner_context->set_recorder(nullptr);
+	}
+
 	REQUEST_NOTIFICATION_STATUS
 		IisHttpModule::OnSendResponse(IN IHttpContext * pHttpContext, IN ISendResponseProvider * pProvider)
 	{
@@ -2386,6 +2414,24 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 			log(pHttpContext, "OnSendResponse - no innerContext, bail");
 			return RQ_NOTIFICATION_CONTINUE;
 		}
+
+		// This handler keeps the site state until its thread leaves the
+		// module.
+		ModuleEntry<IisProcessContext> entry;
+		if (!entry.entered()) {
+			// The module is stopping.  The response stays out of IIS's
+			// caches, as one the begin handler leaves.  A page the rewriter
+			// already holds part of cannot be completed: the connection is
+			// reset, so no client or cache takes what was sent for the whole
+			// page.  A response the module has not touched goes out as it is.
+			DisarmResponseCaches(pHttpContext->GetResponse());
+			if (innerContext->proxy_fetch() != nullptr &&
+				pHttpContext->GetResponse() != nullptr) {
+				pHttpContext->GetResponse()->ResetConnection();
+			}
+			return RQ_NOTIFICATION_CONTINUE;
+		}
+		entry.Hold(innerContext->process_context());
 
 		// A later send of a response already handed to the rewriter: from here
 		// on this thread, and only this one, may touch the response until the
@@ -2549,6 +2595,115 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 				else
 				{
 					log(pHttpContext, "OnSendResponse --- no content type");
+				}
+
+				// The in-place recorder judges the response from its status,
+				// type and stated length here, before any of the body is read:
+				// a response it will not keep is left to IIS as it is, file
+				// chunks included.  IIS's response caches are left on only
+				// for a refusal the headers of a 200 decided (a type that is
+				// never optimized, a length over the limit): every other
+				// refusal says nothing lasting about the URL, so later
+				// requests for it must still reach the module.
+				if (!innerContext->rewrite_html()) {
+					const bool had_recorder = innerContext->recorder() != nullptr;
+					bool refused_at_headers = false;
+					// THE AUTHORIZATION FACT IS TAKEN HERE, after IIS
+					// authentication has run: connection-based Windows
+					// authentication sends no Authorization header on follow-up
+					// requests on one keep-alive connection, so the begin-time
+					// header presence alone would read an authenticated request as
+					// anonymous and place a private response in a cache other
+					// users' requests reach.  One rule for both arms: the serve
+					// arm takes its facts at this same point.  When in doubt the
+					// request counts as authorized -- nothing is recorded.
+					// Deliberately stricter than the other ports, which fold the
+					// authentication fact into the request properties and can
+					// still record a public response to an authenticated request;
+					// this port refuses the whole recording instead.
+					if (innerContext->recorder() != nullptr) {
+						if (IisRequestIsAuthorized(ReadIisAuthFacts(pHttpContext))) {
+							// One line per refused recording, through the site's
+							// handler so an operator can see why an authenticated
+							// site never records: the alternative silence looks
+							// like a broken substrate.
+							innerContext->server_context()->message_handler()->Message(
+								kInfo,
+								"in-place optimization: authorized request, "
+								"not recorded: %s",
+								innerContext->gurl()->spec_c_str());
+							innerContext->recorder()->Fail();
+							innerContext->recorder()->DoneAndSetHeaders(nullptr, false);
+							innerContext->set_recorder(nullptr);
+						}
+					}
+
+					// A response IIS executes under another path than the one it
+					// routed the request on (a URL Rewrite rule, possibly chosen from
+					// a request header) is not this URL's: nothing is recorded.
+					if (innerContext->recorder() != nullptr &&
+						!IisInPlaceRecordAllowed(pHttpContext)) {
+						innerContext->recorder()->Fail();
+						innerContext->recorder()->DoneAndSetHeaders(nullptr, false);
+						innerContext->set_recorder(nullptr);
+					}
+
+					if (pProvider->GetHeadersBeingSent() && innerContext->recorder() != nullptr)
+					{
+						ResponseHeaders response_headers;
+						response_headers.SetDate(innerContext->server_context()->timer()->NowMs());
+						IisModuleBaseFetch::PopulateResponseHeaders(pHttpContext, &response_headers);
+						GoogleString s;
+						StringWriter sw(&s);
+						response_headers.WriteAsHttp(&sw, nullptr);
+						// A complete response without a stated length: its length is
+						// what its body chunks add up to.  Stated to the recorder
+						// only, so it can refuse a response over its size limit
+						// before any of it is read.
+						ULONGLONG body_length = 0;
+						if (response_headers.status_code() == 200 &&
+							ResponseLengthFromEntityChunks(
+								!more_data,
+								response_headers.Has(HttpAttributes::kContentLength),
+								response_headers.Has(HttpAttributes::kTransferEncoding),
+								pResponseStruct->pEntityChunks, pResponseStruct->EntityChunkCount,
+								&body_length)) {
+							response_headers.SetContentLength(static_cast<int64>(body_length));
+							log(pHttpContext,
+								"IPRO->no stated length, taken from the body: %s bytes",
+								Integer64ToString(static_cast<int64>(body_length)).c_str());
+						}
+						if (response_headers.status_code() == 200) {
+							log(pHttpContext, "IPRO->consider response headers: %s", s.c_str());
+							// kFullHeaders only on this port: the headers are
+							// complete when the recorder first sees them.  The
+							// encoded-refusal therefore happens at Done, after the
+							// body has been accumulated (bounded by the recorder's
+							// content cap), not here.
+							const bool wanted_body = innerContext->recorder()->wants_body();
+							innerContext->recorder()->ConsiderResponseHeaders(IproRecorder::kFullHeaders, &response_headers);
+							refused_at_headers = wanted_body && !innerContext->recorder()->wants_body();
+						}
+						else {
+							// TODO(oschaaf): for 304, we should be able to cancel out the recorder 
+							// without updating any stats. Probably goes for status >200 && < 399.
+							// E.g. this is a benign failure, which should just be retried on the next 
+							// opportunity. No seriuous consequences here AFAICT, so low priority.
+							log(pHttpContext, "IPRO-> abort recording due to status <> 200 (%d)", response_headers.status_code());
+							innerContext->recorder()->Fail();
+							innerContext->recorder()->DoneAndSetHeaders(nullptr, false);
+							innerContext->set_recorder(nullptr);
+
+						}
+					}
+					if (innerContext->recorder() != nullptr &&
+						!innerContext->recorder()->wants_body()) {
+						FinishRecorder(pHttpContext, innerContext);
+					}
+					if (had_recorder && innerContext->recorder() == nullptr &&
+						!refused_at_headers) {
+						DisarmResponseCaches(pHttpResponse);
+					}
 				}
 
 				if (!innerContext->rewrite_html() && innerContext->recorder() == nullptr) {
@@ -2855,75 +3010,6 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 
 
 
-			// THE AUTHORIZATION FACT IS TAKEN HERE, after IIS
-			// authentication has run: connection-based Windows
-			// authentication sends no Authorization header on follow-up
-			// requests on one keep-alive connection, so the begin-time
-			// header presence alone would read an authenticated request as
-			// anonymous and place a private response in a cache other
-			// users' requests reach.  One rule for both arms: the serve
-			// arm takes its facts at this same point.  When in doubt the
-			// request counts as authorized -- nothing is recorded.
-			// Deliberately stricter than the other ports, which fold the
-			// authentication fact into the request properties and can
-			// still record a public response to an authenticated request;
-			// this port refuses the whole recording instead.
-			if (innerContext->recorder() != nullptr) {
-				if (IisRequestIsAuthorized(ReadIisAuthFacts(pHttpContext))) {
-					// One line per refused recording, through the site's
-					// handler so an operator can see why an authenticated
-					// site never records: the alternative silence looks
-					// like a broken substrate.
-					innerContext->server_context()->message_handler()->Message(
-						kInfo,
-						"in-place optimization: authorized request, "
-						"not recorded: %s",
-						innerContext->gurl()->spec_c_str());
-					innerContext->recorder()->Fail();
-					innerContext->recorder()->DoneAndSetHeaders(nullptr, false);
-					innerContext->set_recorder(nullptr);
-				}
-			}
-
-			// A response IIS executes under another path than the one it
-			// routed the request on (a URL Rewrite rule, possibly chosen from
-			// a request header) is not this URL's: nothing is recorded.
-			if (innerContext->recorder() != nullptr &&
-				!IisInPlaceRecordAllowed(pHttpContext)) {
-				innerContext->recorder()->Fail();
-				innerContext->recorder()->DoneAndSetHeaders(nullptr, false);
-				innerContext->set_recorder(nullptr);
-			}
-
-			if (pProvider->GetHeadersBeingSent() && innerContext->recorder() != nullptr)
-			{
-				ResponseHeaders response_headers;
-				response_headers.SetDate(innerContext->server_context()->timer()->NowMs());
-				IisModuleBaseFetch::PopulateResponseHeaders(pHttpContext, &response_headers);
-				GoogleString s;
-				StringWriter sw(&s);
-				response_headers.WriteAsHttp(&sw, nullptr);
-				if (response_headers.status_code() == 200) {
-					log(pHttpContext, "IPRO->consider response headers: %s", s.c_str());
-					// kFullHeaders only on this port: the headers are
-					// complete when the recorder first sees them.  The
-					// encoded-refusal therefore happens at Done, after the
-					// body has been accumulated (bounded by the recorder's
-					// content cap), not here.
-					innerContext->recorder()->ConsiderResponseHeaders(IproRecorder::kFullHeaders, &response_headers);
-				}
-				else {
-					// TODO(oschaaf): for 304, we should be able to cancel out the recorder 
-					// without updating any stats. Probably goes for status >200 && < 399.
-					// E.g. this is a benign failure, which should just be retried on the next 
-					// opportunity. No seriuous consequences here AFAICT, so low priority.
-					log(pHttpContext, "IPRO-> abort recording due to status <> 200 (%d)", response_headers.status_code());
-					innerContext->recorder()->Fail();
-					innerContext->recorder()->DoneAndSetHeaders(nullptr, false);
-					innerContext->set_recorder(nullptr);
-
-				}
-			}
 
 
 			log(pHttpContext, "inspect ---  %d chunks", (int)(pResponseStruct->EntityChunkCount));
@@ -3087,6 +3173,16 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 					} //for (int c=0;c<pResponseStruct->EntityChunkCount;c++)
 
 
+			// More of the response follows, but the recorder has seen enough
+			// to know it will not keep it (over its size limit): the rest
+			// goes out without this module.
+			if (more_data && innerContext->recorder() != nullptr &&
+				innerContext->proxy_fetch() == nullptr &&
+				!innerContext->recorder()->wants_body()) {
+				FinishRecorder(pHttpContext, innerContext);
+				innerContext->set_leave(true);
+			}
+
 			if (!more_data && innerContext->recorder() != nullptr)  {
 				// The recorder reads but does not take ownership of the
 				// headers (in_place_resource_recorder.h), so they live on
@@ -3219,6 +3315,25 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 		// base fetch is guaranteed alive: the inner request context holds
 		// a reference until CleanupStoredContext, which cannot run while a
 		// notification/completion is outstanding.
+		// This handler keeps the site state until its thread leaves the
+		// module.
+		ModuleEntry<IisProcessContext> entry;
+		if (!entry.entered()) {
+			// The module is stopping.  A resource that is being sent in
+			// parts cannot be completed: the connection is reset, so no
+			// client or cache takes what was sent for the whole resource.
+			IisModuleRequestContext* stopped_context =
+			    IisModuleRequestContext::GetRequestContext(pHttpContext);
+			if (dwNotification == RQ_RESOLVE_REQUEST_CACHE &&
+			    stopped_context != nullptr &&
+			    stopped_context->GetInnerContext() != nullptr &&
+			    stopped_context->base_fetch() != nullptr &&
+			    stopped_context->base_fetch()->HasActiveZeroCopyServe() &&
+			    pHttpContext->GetResponse() != nullptr) {
+				pHttpContext->GetResponse()->ResetConnection();
+			}
+			return RQ_NOTIFICATION_CONTINUE;
+		}
 		if (dwNotification == RQ_RESOLVE_REQUEST_CACHE)
 		{
 			IisModuleRequestContext* request_context =
@@ -3226,6 +3341,7 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 			if (request_context != nullptr &&
 			    request_context->GetInnerContext() != nullptr)
 			{
+				entry.Hold(request_context->GetInnerContext()->process_context());
 				IisModuleBaseFetch* bf = request_context->base_fetch();
 				if (bf != nullptr && bf->HasActiveZeroCopyServe())
 				{

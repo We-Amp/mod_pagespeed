@@ -328,7 +328,6 @@ setup_test_content() {
 # debug.conf.template are copied from install/debug.conf.template with
 # @@APACHE_DOC_ROOT@@ -> /var/www/html and @@APACHE_DOMAIN@@ -> localhost.
 configure_fixture_server_scope() {
-    sudo a2enmod unique_id > /dev/null 2>&1 || true
     log_info "Configuring server-scope lane fixtures..."
     sudo tee "$APACHE_CONF_DIR/conf-available/pagespeed-test-fixtures.conf" > /dev/null << 'EOF'
 # ---- debug_conf_dirs -------------------------------------------------------
@@ -348,12 +347,12 @@ configure_fixture_server_scope() {
     AddType text/javascript .custom_ext
 </Directory>
 
-# Which child process answers (automatic/test_integrity_pins.py): the middle
-# of a unique id is the child's own. mod_unique_id is enabled with a2enmod.
 <Directory "/var/www/html/mod_pagespeed_test/integrity_pins/" >
     Header set Cache-control "max-age=3600"
-    Header always set X-Unique-Id "%{UNIQUE_ID}e"
 </Directory>
+# Which child process answers there (automatic/test_integrity_pins.py).
+# GlobalLog: a virtual host with a log of its own writes this one too.
+GlobalLog "/var/log/pagespeed/integrity_pins.log" "%P %{X-Lane-Probe}i" "expr=%{REQUEST_URI} =~ m#^/mod_pagespeed_test/integrity_pins/#"
 
 # Files that are fresh for a year (automatic/test_extend_cache.py).
 <Directory "/var/www/html/mod_pagespeed_test/integrity/" >
@@ -3056,6 +3055,8 @@ configure_strip_tags_vhosts() {
   ModPagespeedFileCachePath "/var/cache/mod_pagespeed"
   ModPagespeedRewriteLevel PassThrough
   ProxyPass /strip_echo/ http://127.0.0.1:$STRIP_ECHO_PORT/
+  # system/test_proxied_answer_cut_off.py, with an origin of its own.
+  ModPagespeedMapProxyDomain http://strip-off.example.com:$APACHE_SECONDARY_PORT/cut_off http://127.0.0.1:$STRIP_ECHO_PORT/cut_off
 </VirtualHost>
 
 <VirtualHost *:$APACHE_SECONDARY_PORT>
@@ -3090,7 +3091,9 @@ EOF
 # X_VERIFIED_BOT, and serves the counter endpoint in public mode;
 # webbotauth-bd.example.com adds WebBotAuthBotDetection instead, and
 # webbotauth-accept.example.com WebBotAuthAcceptUnknownSigners;
-# webbotauth-off.example.com is the same without Web Bot Auth. All four
+# webbotauth-off.example.com is the same without Web Bot Auth;
+# webbotauth-names.example.com is webbotauth.example.com with another name for
+# the same key. All five
 # inject the instrumentation beacon. The key file holds the public halves of
 # the two fixed test keys the test signs with: test-key-1 (a verified bot)
 # and unreg-kid (in no verified-bot entry).
@@ -3109,13 +3112,15 @@ configure_webbotauth_vhosts() {
     sudo chmod 644 "$keys"
     local conf="$APACHE_CONF_DIR/sites-available/pagespeed-test-webbotauth.conf"
     local host wba
-    for host in webbotauth webbotauth-bd webbotauth-accept webbotauth-off; do
+    for host in webbotauth webbotauth-names webbotauth-bd webbotauth-accept webbotauth-off; do
         wba="  ModPagespeedWebBotAuth on
   ModPagespeedWebBotAuthTelemetry on
   ModPagespeedWebBotAuthKeyDirectoryFile \"$keys\"
   ModPagespeedWebBotAuthVerifiedBots \"test-key-1=testbot\""
         case "$host" in
             webbotauth) wba="$wba
+  ModPagespeedWebBotAuthPublicCounter public" ;;
+            webbotauth-names) wba="${wba/=testbot/=otherbot}
   ModPagespeedWebBotAuthPublicCounter public" ;;
             webbotauth-bd) wba="$wba
   ModPagespeedWebBotAuthBotDetection on" ;;

@@ -54,6 +54,33 @@ bool ResolveFileChunkLength(const HTTP_DATA_CHUNK& chunk, ULONGLONG max_length,
   return true;
 }
 
+bool ResponseLengthFromEntityChunks(bool whole_body_in_this_send,
+                                    bool has_content_length,
+                                    bool has_transfer_encoding,
+                                    const HTTP_DATA_CHUNK* chunks, int count,
+                                    ULONGLONG* length) {
+  if (!whole_body_in_this_send || has_content_length ||
+      has_transfer_encoding) {
+    return false;
+  }
+  ULONGLONG total = 0;
+  for (int i = 0; i < count; ++i) {
+    ULONGLONG chunk_length = 0;
+    if (chunks[i].DataChunkType == HttpDataChunkFromMemory) {
+      chunk_length = chunks[i].FromMemory.BufferLength;
+    } else if (chunks[i].DataChunkType != HttpDataChunkFromFileHandle ||
+               !ResolveFileChunkLength(chunks[i], ~0ULL, &chunk_length)) {
+      return false;
+    }
+    if (chunk_length > ~0ULL - total) {
+      return false;
+    }
+    total += chunk_length;
+  }
+  *length = total;
+  return true;
+}
+
 HRESULT ReadFileChunkInto(const HTTP_DATA_CHUNK& chunk, char* buf,
                           ULONGLONG length, ULONGLONG* bytes_read) {
   *bytes_read = 0;

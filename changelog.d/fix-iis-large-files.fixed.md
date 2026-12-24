@@ -1,0 +1,1 @@
+- On IIS, a large download that the module cannot optimize was read into memory in full before its first byte was sent. It is now passed straight to IIS.
