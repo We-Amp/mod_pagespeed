@@ -187,6 +187,8 @@ png_uint_32 AllowedReductions(png_structp png_ptr, png_infop info_ptr) {
 // * in an image reduced from RGB to gray, a color that is not a gray.
 // Kept, the first makes the written file invalid, and the second makes a
 // gray that does occur transparent.
+// Only the low 8 bits of the color count when the samples have 8 bits; a decoder
+// ignores the others.
 void DropUnusedTransparentColor(png_structp png_ptr, png_infop info_ptr,
                                 png_uint_32 reductions) {
   png_bytep alpha = nullptr;
@@ -198,9 +200,11 @@ void DropUnusedTransparentColor(png_structp png_ptr, png_infop info_ptr,
   const bool has_no_table =
       png_get_color_type(png_ptr, info_ptr) == PNG_COLOR_TYPE_PALETTE &&
       alpha == nullptr;
-  const bool is_not_gray =
-      (reductions & OPNG_REDUCE_RGB_TO_GRAY) != 0 &&
-      (color->red != color->green || color->red != color->blue);
+  const int used_bits =
+      png_get_bit_depth(png_ptr, info_ptr) == 16 ? 0xffff : 0xff;
+  const bool is_not_gray = (reductions & OPNG_REDUCE_RGB_TO_GRAY) != 0 &&
+                           (((color->red ^ color->green) & used_bits) != 0 ||
+                            ((color->red ^ color->blue) & used_bits) != 0);
   if (has_no_table || is_not_gray) {
     png_free_data(png_ptr, info_ptr, PNG_FREE_TRNS, -1);
     png_set_invalid(png_ptr, info_ptr, PNG_INFO_tRNS);

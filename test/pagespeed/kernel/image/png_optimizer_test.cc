@@ -1727,11 +1727,12 @@ GoogleString DecodePngToRgba(const GoogleString& png,
   return rgba;
 }
 
-// Optimizes the image both ways. The result is a palette image, a sound file,
-// and has the pixels of the source, alpha included.
+// Optimizes the image both ways. The result has the given color type, is a
+// sound file, and has the pixels of the source, alpha included.
 void CheckTransparencyIsKept(const char* name, const GoogleString& in,
                              bool has_transparent_pixels,
-                             net_instaweb::MessageHandler* handler) {
+                             net_instaweb::MessageHandler* handler,
+                             int out_color_type = PNG_COLOR_TYPE_PALETTE) {
   SCOPED_TRACE(name);
   ASSERT_TRUE(PngChunksAreWhole(in));
   const GoogleString in_rgba = DecodePngToRgba(in, handler);
@@ -1753,7 +1754,7 @@ void CheckTransparencyIsKept(const char* name, const GoogleString& in,
     int width, height, bit_depth, color_type;
     ASSERT_TRUE(
         reader.GetAttributes(out, &width, &height, &bit_depth, &color_type));
-    EXPECT_EQ(PNG_COLOR_TYPE_PALETTE, color_type);
+    EXPECT_EQ(out_color_type, color_type);
     // Not EXPECT_EQ, which would print all pixels.
     EXPECT_TRUE(in_rgba == DecodePngToRgba(out, handler));
   }
@@ -1844,6 +1845,42 @@ TEST_F(PngOptimizerTest, TransparentColorOfGrayImage) {
             8, PNG_COLOR_TYPE_RGB, rgb, "",
             TransparentColor({color.red, color.green, color.blue})),
         color.occurs, &message_handler_);
+  }
+}
+
+TEST_F(PngOptimizerTest, TransparentColorOfRgbImageThatBecomesGray) {
+  // All 256 grays, so that the result is a gray image without a palette. The
+  // two bytes of a 16-bit sample differ, so that it keeps its 16 bits.
+  GoogleString rgb8, rgb16;
+  for (uint32_t i = 0; i < kTrnsSide * kTrnsSide; ++i) {
+    const char sample = static_cast<char>(i % 256);
+    rgb8.append(3, sample);
+    for (int channel = 0; channel < 3; ++channel) {
+      rgb16.push_back(sample);
+      rgb16.push_back(static_cast<char>(255 - i % 256));
+    }
+  }
+  const struct {
+    const char* name;
+    char bit_depth;
+    int red, green, blue;
+    bool occurs;
+  } kColors[] = {
+      {"gray", 8, 0x11, 0x11, 0x11, true},
+      {"green", 8, 0, 0xff, 0, false},
+      {"gray, with a high byte", 8, 0x11, 0x0111, 0x11, true},
+      {"green, with a high byte", 8, 0, 0x01ff, 0, false},
+      {"16 bits, gray", 16, 0x11ee, 0x11ee, 0x11ee, true},
+      {"16 bits, other high byte", 16, 0x11ee, 0x12ee, 0x11ee, false},
+      {"16 bits, other low byte", 16, 0x11ee, 0x11ed, 0x11ee, false}};
+  for (const auto& color : kColors) {
+    CheckTransparencyIsKept(
+        color.name,
+        MakeTransparencyPng(
+            color.bit_depth, PNG_COLOR_TYPE_RGB,
+            color.bit_depth == 16 ? rgb16 : rgb8, "",
+            TransparentColor({color.red, color.green, color.blue})),
+        color.occurs, &message_handler_, PNG_COLOR_TYPE_GRAY);
   }
 }
 
