@@ -67,3 +67,7 @@ def test_purge_method(vhost_client):
     assert_http_status(turned_off, 405)
     turned_on = vhost_client("psoff-dir-on.example.com").purge(path)
     assert_http_status(turned_on, 200)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

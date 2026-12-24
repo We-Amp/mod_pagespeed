@@ -115,3 +115,7 @@ def test_the_origins_header_is_on_every_response(client):
     wrong = [a for a in answers if a[:2] != (200, "1")]
     assert not wrong, (f"{len(wrong)} of {len(answers)} responses in "
                        f"{time.time() - started:.1f} s differ, first: {wrong[:3]}")
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

@@ -110,3 +110,7 @@ def test_pages_can_still_be_turned_on(vhost_client, query, headers):
     response = client.get(_with_query(path, query), headers=headers)
     assert_http_status(response, 200)
     assert response.header("X-Page-Speed")
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))
