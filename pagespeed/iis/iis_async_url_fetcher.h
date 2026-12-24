@@ -4,6 +4,8 @@
 #ifndef IISASYNCURLFETCHER_H
 #define IISASYNCURLFETCHER_H
 #include "pagespeed/iis/asyncwinhttp.h" 
+#include <atomic>
+#include <list>
 #include "net/instaweb/http/public/http_response_parser.h"
 #include "net/instaweb/http/public/async_fetch.h"
 #include "net/instaweb/http/public/url_async_fetcher.h"
@@ -19,15 +21,35 @@ namespace net_instaweb {
 
 class IisAsyncWorker;
 
+// Every fetch is answered with Done() exactly once, on the thread that
+// completes it and never while this fetcher holds its lock. A fetch still
+// open at ShutDown() is cancelled and answered with Done(false); a fetch
+// started after ShutDown() is answered with Done(false) at once.
+//
+// A worker carries one fetch. It is deleted only after its request's last
+// WinHTTP callback has told it the outcome and has finished using it: the
+// worker first moves to finished_workers_, and whoever deletes it there waits
+// for that callback (the WinHTTP client's destructor does).
 class IisAsyncUrlFetcher: public UrlAsyncFetcher
 {
+	// Guards the two lists and shutting_down_. Not held while a fetch is
+	// answered or while waiting for one.
 	CRITICAL_SECTION cs;
+	// Fetches that have not been answered yet.
 	std::list<IisAsyncWorker *> asyncworkers;
+	// Answered fetches whose worker is still to be deleted, by the next
+	// fetch, the next completion or ShutDown().
+	std::list<IisAsyncWorker *> finished_workers_;
+	// Signalled while asyncworkers is empty.
+	HANDLE idle_event_;
+	bool shutting_down_;
 	bool fetcher_supports_https_;
 	bool allow_self_signed_;
+	static void DeleteWorkers(std::list<IisAsyncWorker *> *workers);
 public:
 	IisAsyncUrlFetcher();
-	void StopFetch(IisAsyncWorker *worker);
+	// Called by a worker as the last step of answering its fetch.
+	void FetchFinished(IisAsyncWorker *worker);
 	~IisAsyncUrlFetcher() override;
 	bool SupportsHttps() const override { return fetcher_supports_https_; }
 	void Fetch(const GoogleString& url,
@@ -68,7 +90,9 @@ public:
 	bool allow_self_signed() const { return allow_self_signed_; }
 	void set_allow_self_signed(bool val) { allow_self_signed_ = val; }
 
-	bool shutting_down_;
+	// Cancels the open fetches and returns when each has been answered and
+	// no thread is at work in this fetcher's workers any more. Not to be
+	// called from inside a fetch's Done().
 	void ShutDown() override;
 
 
@@ -88,27 +112,25 @@ class IisAsyncWorker :public ASyncWinHTTP::WinHTTPEvents
 	// delivered nothing is what PSOL classifies as kFetchStatusEmpty, and it costs the
 	// parent page five minutes of un-rewritten HTML. Count them so it cannot be silent.
 	int64 content_bytes_;
-	// Deferred-deletion handshake with IisAsyncUrlFetcher; both flags are
-	// only touched under the fetcher's critical section. WinHTTP can
-	// complete a request synchronously, so OnCompleted -> StopFetch can run
-	// re-entrantly on the SAME thread from inside client.GetUrl() (a
-	// CRITICAL_SECTION is reentrant for its owner) — deleting the worker
-	// there frees the object GetUrl() is still executing on.
-	// StopFetch instead marks the worker deferred; Fetch() performs the
-	// delete after GetUrl() has fully returned.
-	bool starting_;
-	bool deferred_stop_;
+	// A request can complete inside its own start, on the thread that is in
+	// IisAsyncUrlFetcher::Fetch() and holds the fetcher's lock. Such a
+	// completion is only recorded; Fetch() answers the fetch once it has left
+	// the lock. starting_thread_ is the id of the thread inside GetUrl(), or 0.
+	std::atomic<DWORD> starting_thread_;
+	bool completed_in_start_;
+	WinHTTPStatus status_in_start_;
 public:
 	IisAsyncWorker(net_instaweb::IisAsyncUrlFetcher * fetcher, AsyncFetch *fetch, MessageHandler* messagehandler);
 	void OnData(const char *data, int length, WinHTTPContentType type) override;// the data
 	void OnCompleted(WinHTTPStatus status) override;
+	// Asks the request to stop; it is still answered through OnCompleted.
 	void Cancel();
-	// Deferred-deletion handshake; call only under the fetcher's critical
-	// section (see the member comment).
-	bool starting() const { return starting_; }
-	void set_starting(bool val) { starting_ = val; }
-	bool deferred_stop() const { return deferred_stop_; }
-	void set_deferred_stop(bool val) { deferred_stop_ = val; }
+	// Answers the fetch and hands this worker to the fetcher for deletion.
+	void Complete(WinHTTPStatus status);
+	// Around GetUrl() in Fetch(). EndStart returns true when the request
+	// completed inside GetUrl(); the caller then calls Complete(*status).
+	void BeginStart();
+	bool EndStart(WinHTTPStatus *status);
 	bool GetUrl(GoogleString url, const char* host)
 	{
 		CHECK(host != nullptr);

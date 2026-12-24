@@ -53,14 +53,16 @@ from typing import Any, Iterator, List, Optional, Set, Tuple
 
 import pytest
 
-if os.name == "nt":
-    pytest.skip("for Apache on Linux", allow_module_level=True)
-
 from pagespeed_test_framework.daemon_html_provider_apache import (
     _proc_stat,
     _server_parent,
 )
 from pagespeed_test_framework.server_gone import RunningServer
+
+# Windows has no SIGHUP. This file is still imported there, and its cases are
+# skipped one by one (apache_only): a skip of the whole file would count in a
+# run that selects other tests.
+SIGHUP = getattr(signal, "SIGHUP", 1)
 
 VARIANTS_HOST = "daemon-html-variants.example.com"
 PAGE = "/daemon_html/expires.html"
@@ -374,7 +376,11 @@ def test_child_ends_cleanly_while_its_thread_reads(apache: None) -> None:
 
 
 # What httpd, or an operator, sends to a server process to steer it.
-STEERING = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGUSR1, signal.SIGWINCH)
+STEERING = tuple(
+    getattr(signal, name)
+    for name in ("SIGTERM", "SIGHUP", "SIGINT", "SIGUSR1", "SIGWINCH")
+    if hasattr(signal, name)
+)
 
 
 def _threads(pid: int) -> List[Tuple[int, str, int]]:
@@ -526,7 +532,7 @@ def _children_wait_in_the_module(workers: Set[int]) -> Iterator[None]:
 @pytest.mark.requires_fixture("daemon_arm", "daemon_html_report")
 @pytest.mark.slow
 @pytest.mark.timeout(600)
-@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP], ids=["SIGTERM", "SIGHUP"])
+@pytest.mark.parametrize("number", [signal.SIGTERM, SIGHUP], ids=["SIGTERM", "SIGHUP"])
 @pytest.mark.parametrize(
     "waiting", [_children_wait_before_the_module, _children_wait_in_the_module],
     ids=["before_the_module", "in_the_module"])
@@ -688,7 +694,7 @@ def _alive(pids: Set[int]) -> Set[int]:
 @pytest.mark.requires_module
 @pytest.mark.slow
 @pytest.mark.timeout(600 + 10 * STOP_ROUNDS)
-@pytest.mark.parametrize("name, number", [("stop", signal.SIGTERM), ("restart", signal.SIGHUP)])
+@pytest.mark.parametrize("name, number", [("stop", signal.SIGTERM), ("restart", SIGHUP)])
 def test_child_ends_cleanly_during_a_request(
     slow_origin: _SlowOrigin, name: str, number: int
 ) -> None:
