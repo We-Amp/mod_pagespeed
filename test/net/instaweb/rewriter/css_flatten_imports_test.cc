@@ -1195,6 +1195,89 @@ TEST_F(CssFlattenImportsTest, FlattenSimpleMedia) {
                              kExpectCached | kNoOtherContexts);
 }
 
+// The media of the <link> or <style> element stay on the element, where the
+// browser applies them and scripts can change them. Only the media of the
+// @imports are written into the flattened stylesheet.
+class CssFlattenImportsElementMediaTest : public CssFlattenImportsTest {
+ protected:
+  static constexpr char kTop[] =
+      "@import url(plain.css);@import url(print.css) print;"
+      "@import url(screen.css) screen;.top{top:0}";
+  static constexpr char kFlattened[] =
+      ".plain{top:0}@media print{.print{top:0}}"
+      "@media screen{.screen{top:0}}.top{top:0}";
+
+  void SetUp() override {
+    CssFlattenImportsTest::SetUp();
+    SetResponseWithDefaultHeaders("top.css", kContentTypeCss, kTop, 100);
+    SetResponseWithDefaultHeaders("plain.css", kContentTypeCss,
+                                  ".plain{top:0}", 100);
+    SetResponseWithDefaultHeaders("print.css", kContentTypeCss,
+                                  ".print{top:0}", 100);
+    SetResponseWithDefaultHeaders("screen.css", kContentTypeCss,
+                                  ".screen{top:0}", 100);
+  }
+
+  GoogleString FlattenedUrl() { return Encode("", "cf", "0", "top.css", "css"); }
+
+  // Rewrites a <link> with these attributes and returns the stylesheet it then
+  // points to.
+  GoogleString FlattenLink(StringPiece attributes) {
+    ValidateExpected(
+        "link",
+        StrCat("<link rel=stylesheet href=top.css", attributes, ">"),
+        StrCat("<link rel=stylesheet href=", FlattenedUrl(), attributes, ">"));
+    GoogleString content;
+    EXPECT_TRUE(
+        FetchResourceUrl(StrCat(kTestDomain, FlattenedUrl()), &content));
+    return content;
+  }
+};
+
+TEST_F(CssFlattenImportsElementMediaTest, LinkMediaAreNotCopied) {
+  for (const char* attributes :
+       {"", " media=all", " media=\"\"", " media=print", " media=screen",
+        " media=\"print,screen\"",
+        " media=\"screen and (min-width:768px)\"",
+        " media=print onload=\"this.media='all'\""}) {
+    SCOPED_TRACE(attributes);
+    lru_cache()->Clear();
+    EXPECT_EQ(kFlattened, FlattenLink(attributes));
+  }
+}
+
+TEST_F(CssFlattenImportsElementMediaTest, StyleMediaAreNotCopied) {
+  for (const char* attributes :
+       {"", " media=print", " media=\"screen and (min-width:768px)\""}) {
+    SCOPED_TRACE(attributes);
+    lru_cache()->Clear();
+    ValidateExpected("style",
+                     StrCat("<style", attributes, ">", kTop, "</style>"),
+                     StrCat("<style", attributes, ">", kFlattened, "</style>"));
+  }
+}
+
+// One stylesheet used with different media has one result.
+TEST_F(CssFlattenImportsElementMediaTest, OneStylesheetWithDifferentMedia) {
+  EXPECT_EQ(kFlattened, FlattenLink(" media=print"));
+  EXPECT_EQ(kFlattened, FlattenLink(""));
+  EXPECT_EQ(kFlattened, FlattenLink(" media=screen"));
+}
+
+// The stylesheet under its own URL shares the result too.
+TEST_F(CssFlattenImportsElementMediaTest, InPlaceAfterLinkWithMedia) {
+  options()->ClearSignatureForTesting();
+  options()->EnableFilter(RewriteOptions::kRewriteCss);
+  options()->set_in_place_rewriting_enabled(true);
+  options()->set_in_place_wait_for_optimized(true);
+  server_context()->ComputeSignature(options());
+  EXPECT_EQ(kFlattened, FlattenLink(" media=print"));
+  GoogleString content;
+  EXPECT_TRUE(FetchResourceUrl(StrCat(kTestDomain, "top.css"), &content));
+  EXPECT_TRUE(FetchResourceUrl(StrCat(kTestDomain, "top.css"), &content));
+  EXPECT_EQ(kFlattened, content);
+}
+
 TEST_F(CssFlattenImportsTest, FlattenNestedMedia) {
   const char kStylesFilename[] = "styles.css";
   const GoogleString kStylesContents = StrCat(
