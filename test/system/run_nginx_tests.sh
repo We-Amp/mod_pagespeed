@@ -1251,6 +1251,8 @@ EOF
 
         pagespeed on;
         pagespeed RewriteLevel PassThrough;
+        # system/test_proxied_answer_cut_off.py, with an origin of its own.
+        pagespeed MapProxyDomain "http://strip-off.example.com:$NGINX_PORT/cut_off" "http://127.0.0.1:$NGINX_STRIP_ECHO_PORT/cut_off";
 
         location /strip_echo/ {
             proxy_pass http://127.0.0.1:$NGINX_STRIP_ECHO_PORT/;

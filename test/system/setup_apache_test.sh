@@ -3056,6 +3056,8 @@ configure_strip_tags_vhosts() {
   ModPagespeedFileCachePath "/var/cache/mod_pagespeed"
   ModPagespeedRewriteLevel PassThrough
   ProxyPass /strip_echo/ http://127.0.0.1:$STRIP_ECHO_PORT/
+  # system/test_proxied_answer_cut_off.py, with an origin of its own.
+  ModPagespeedMapProxyDomain http://strip-off.example.com:$APACHE_SECONDARY_PORT/cut_off http://127.0.0.1:$STRIP_ECHO_PORT/cut_off
 </VirtualHost>
 
 <VirtualHost *:$APACHE_SECONDARY_PORT>

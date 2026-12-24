@@ -168,6 +168,14 @@ class ApacheFetchTest : public RewriteTestBase {
 
  protected:
   void FetchDone() { apache_fetch_->Done(true); }
+  void FetchFailed() { apache_fetch_->Done(false); }
+
+  void WaitExpectFailure() {
+    rewrite_driver_->scheduler()->AddAlarmAtUs(
+        timer()->NowUs() + 1,
+        MakeFunction(this, &ApacheFetchTest::FetchFailed));
+    apache_fetch_->Wait();
+  }
 
   // After a request is all set up, run through a successful completion and
   // verify that no issues were sent to the message handler.
@@ -379,6 +387,44 @@ TEST_F(ApacheFetchTest, SuccessBuffered) {
   // TODO(jefftk): Cookies are present here even though we asked ApacheWriter to
   // remove them because of an ApacheWriter bug.
   EXPECT_EQ(kExpectedHeaders, HeadersOutToString(&request_));
+}
+
+// The origin broke off, or took too long: nothing was sent yet, so the client
+// gets an error and none of what did arrive.
+TEST_F(ApacheFetchTest, ProxiedAnswerCutShortIsBadGateway) {
+  InitFetchBuffered(kExampleUrl, HttpStatus::kOK);
+  apache_fetch_->set_is_proxy(true);
+  apache_fetch_->response_headers()->Add("Cache-Control", "max-age=600");
+  apache_fetch_->set_content_length(100);
+  EXPECT_TRUE(apache_fetch_->Write("first half", &message_handler_));
+  WaitExpectFailure();
+
+  EXPECT_EQ(502, request_.status);
+  EXPECT_FALSE(apache_fetch_->status_ok());
+  EXPECT_TRUE(apache_fetch_->response_committed());
+  EXPECT_EQ(
+      "ap_set_content_type(text/html) "
+      "ap_remove_output_filter(MOD_EXPIRES) "
+      "ap_remove_output_filter(FIXUP_HEADERS_OUT) "
+      "ap_set_content_type(text/html) "
+      "ap_rwrite(The origin server did not send the whole response)",
+      MockApache::ActionsSinceLastCall());
+  EXPECT_EQ(
+      "Content-Type: text/html\n"
+      "Date: Tue, 02 Feb 2010 18:51:26 GMT\n"
+      "Cache-Control: max-age=0, no-cache\n",
+      HeadersOutToString(&request_));
+}
+
+// An error the origin answered with keeps its own status.
+TEST_F(ApacheFetchTest, ProxiedErrorKeepsItsStatus) {
+  InitFetchBuffered(kExampleUrl, HttpStatus::kNotFound);
+  apache_fetch_->set_is_proxy(true);
+  EXPECT_TRUE(apache_fetch_->Write("Not here", &message_handler_));
+  WaitExpectFailure();
+  EXPECT_EQ(404, request_.status);
+  EXPECT_NE(GoogleString::npos,
+            MockApache::ActionsSinceLastCall().find("ap_rwrite(Not here)"));
 }
 
 TEST_F(ApacheFetchTest, SuccessUnbuffered) {

@@ -209,6 +209,38 @@ TEST_F(SimpleBufferedApacheFetchTest, Success) {
   EXPECT_EQ(kExpectedHeaders, HeadersOutToString(&request_));
 }
 
+// The headers are out by the time the origin breaks off, so the connection
+// ends before the response does.
+TEST_F(SimpleBufferedApacheFetchTest, CutShortClosesTheConnection) {
+  conn_rec connection = {};
+  request_.connection = &connection;
+  InitFetch(HttpStatus::kOK);
+  ThreadRunner t(this, [this] {
+    EXPECT_TRUE(fetch_->Write("first half", message_handler()));
+    fetch_->Done(false);
+  });
+  fetch_->Wait();
+  EXPECT_EQ(200, request_.status);
+  EXPECT_EQ(1, connection.aborted);
+  EXPECT_NE(GoogleString::npos,
+            MockApache::ActionsSinceLastCall().find("ap_rwrite(first half)"));
+}
+
+TEST_F(SimpleBufferedApacheFetchTest, WholeAnswersKeepTheConnection) {
+  conn_rec connection = {};
+  request_.connection = &connection;
+  InitFetch(HttpStatus::kNotFound);
+  ThreadRunner t(this, [this] {
+    EXPECT_TRUE(fetch_->Write("Couldn't find it.", message_handler()));
+    fetch_->Done(false);
+  });
+  fetch_->Wait();
+  EXPECT_EQ(404, request_.status);
+  EXPECT_EQ(0, connection.aborted);
+  EXPECT_NE(GoogleString::npos,
+            MockApache::ActionsSinceLastCall().find("ap_rwrite(Couldn't find it.)"));
+}
+
 TEST_F(SimpleBufferedApacheFetchTest, NotFound404) {
   InitFetch(HttpStatus::kNotFound);
 

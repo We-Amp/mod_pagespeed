@@ -35,7 +35,8 @@ SimpleBufferedApacheFetch::SimpleBufferedApacheFetch(
       message_handler_(handler),
       mutex_(thread_system->NewMutex()),
       notify_(mutex_->NewCondvar()),
-      wait_called_(false) {
+      wait_called_(false),
+      failed_(false) {
   // We are proxying content, and the caching in the http configuration
   // should not apply; we want to use the caching from the proxy.
   apache_writer_->set_disable_downstream_header_filters(true);
@@ -68,6 +69,14 @@ void SimpleBufferedApacheFetch::Wait() {
         apache_writer_->Flush(message_handler_);
         break;
       case kOpDone:
+        if (CutShort()) {
+          // The headers are out, so only a connection that ends early tells
+          // the client that this is not the whole response.
+          message_handler_->Message(
+              kWarning, "Response issued with status %d failed to complete.",
+              response_headers()->status_code());
+          apache_writer_->AbortConnection();
+        }
         return;
       default:
         LOG(DFATAL) << "Weird opcode in SimpleBufferedApacheFetch queue:"
@@ -101,11 +110,15 @@ void SimpleBufferedApacheFetch::SendOutHeaders() {
   apache_writer_->OutputHeaders(response_headers());
 }
 
+bool SimpleBufferedApacheFetch::CutShort() {
+  ScopedMutex lock(mutex_.get());
+  return failed_ && response_headers()->status_code() < 400;
+}
+
 // Called by other threads.
 void SimpleBufferedApacheFetch::HandleDone(bool success) {
-  // TODO(morlovich): ApacheFetch at least warns when success = false,
-  // and headers were successful.
   ScopedMutex lock(mutex_.get());
+  failed_ = !success;
   queue_.emplace(kOpDone, GoogleString());
   notify_->Signal();
 }

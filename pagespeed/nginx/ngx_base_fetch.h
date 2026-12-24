@@ -115,7 +115,7 @@ class NgxBaseFetch : public AsyncFetch {
   static bool PostServeRead(void* sender);
 
   // Puts a chain in link_ptr if we have any output data buffered.  Returns
-  // NGX_OK on success, NGX_ERROR on errors.  If there's no data to send, sends
+  // NGX_OK on success, NGX_ERROR on errors and for a CutShort() response.  If there's no data to send, sends
   // data only if Done() has been called.  Indicates the end of output by
   // setting last_buf on the last buffer in the chain.
   //
@@ -123,6 +123,10 @@ class NgxBaseFetch : public AsyncFetch {
   //
   // Called by nginx in response to seeing a byte on the pipe.
   ngx_int_t CollectAccumulatedWrites(ngx_chain_t** link_ptr);
+
+  // True once a proxied response (MapProxyDomain) failed: the origin broke
+  // off or took too long, so what was fetched is not the whole response.
+  bool CutShort();
 
   // Copies response headers into headers_out.
   //
@@ -217,6 +221,7 @@ class NgxBaseFetch : public AsyncFetch {
   const RewriteOptions* options_;
   bool need_flush_;
   bool done_called_;
+  bool cut_short_;
   bool last_buf_sent_;
   // How many active references there are to this fetch. Starts at two,
   // decremented once when Done() is called and once when Detach() is called.
