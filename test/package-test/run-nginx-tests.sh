@@ -35,6 +35,7 @@ DOC_ROOT="$WORK_DIR/www"
 LOG_DIR="$WORK_DIR/logs"
 CACHE_DIR="$WORK_DIR/cache"
 CONFIG_FILE="$WORK_DIR/nginx.conf"
+WORKER_PROCESSES=1  # the reason is in the configuration below
 PID_FILE="$WORK_DIR/nginx.pid"
 
 # ── Step 1: Verify module and nginx exist ───────────────────────────────────
@@ -88,7 +89,7 @@ cat > "$CONFIG_FILE" << EOF
 # e.g. 128 on the build box) a wedged worker is masked: fresh workers serve the
 # first requests before any single one spins, so the optimizing suite can pass
 # even while the module is silently hanging. A single worker has nowhere to hide.
-worker_processes 1;
+worker_processes $WORKER_PROCESSES;
 pid $PID_FILE;
 error_log $LOG_DIR/error.log info;
 
@@ -192,6 +193,10 @@ http {
         location ^~ /mod_pagespeed_test/flatten_limit_medium/ {
             pagespeed CssFlattenMaxBytes 50;
         }
+        # Files that are fresh for a year (test_extend_cache.py).
+        location ^~ /mod_pagespeed_test/integrity/ {
+            expires 365d;
+        }
         location ~ "^/pagespeed_static/" { }
         location ~ "^/ngx_pagespeed_beacon\$" { }
         location ~ "^/pagespeed_admin" { }
@@ -264,6 +269,8 @@ export PAGESPEED_TEST_ROOT=/mod_pagespeed_test
 # message history is a 100 KB ring that evicts it before the suite gets there,
 # so the test reads it from the error log (error_log level must stay at info).
 export PAGESPEED_NGINX_ERROR_LOG="$LOG_DIR/error.log"
+# With one worker no other process can answer (test_integrity_pins.py).
+export PAGESPEED_NGINX_WORKER_PROCESSES="$WORKER_PROCESSES"
 export PYTHONDONTWRITEBYTECODE=1
 
 cd /src/test/system

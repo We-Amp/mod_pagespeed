@@ -177,6 +177,8 @@ run_tests() {
     export PAGESPEED_SERVER_TYPE="${PAGESPEED_SERVER_TYPE:-apache}"
     export PAGESPEED_APACHE_CTL="${PAGESPEED_APACHE_CTL:-apache2ctl}"
     export PAGESPEED_APACHE_ERROR_LOG="${PAGESPEED_APACHE_ERROR_LOG:-/var/log/apache2/error.log}"
+    # Which child process answered a request below integrity_pins/.
+    export PAGESPEED_INTEGRITY_PINS_LOG="${PAGESPEED_INTEGRITY_PINS_LOG:-/var/log/pagespeed/integrity_pins.log}"
 
     # Lane fixtures (test/system/conftest.py KNOWN_LANE_FIXTURES): the names
     # setup_apache_test.sh provisioned, unless the caller pins a list.

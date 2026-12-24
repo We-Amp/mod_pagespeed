@@ -328,7 +328,6 @@ setup_test_content() {
 # debug.conf.template are copied from install/debug.conf.template with
 # @@APACHE_DOC_ROOT@@ -> /var/www/html and @@APACHE_DOMAIN@@ -> localhost.
 configure_fixture_server_scope() {
-    sudo a2enmod unique_id > /dev/null 2>&1 || true
     log_info "Configuring server-scope lane fixtures..."
     sudo tee "$APACHE_CONF_DIR/conf-available/pagespeed-test-fixtures.conf" > /dev/null << 'EOF'
 # ---- debug_conf_dirs -------------------------------------------------------
@@ -348,12 +347,12 @@ configure_fixture_server_scope() {
     AddType text/javascript .custom_ext
 </Directory>
 
-# Which child process answers (automatic/test_integrity_pins.py): the middle
-# of a unique id is the child's own. mod_unique_id is enabled with a2enmod.
 <Directory "/var/www/html/mod_pagespeed_test/integrity_pins/" >
     Header set Cache-control "max-age=3600"
-    Header always set X-Unique-Id "%{UNIQUE_ID}e"
 </Directory>
+# Which child process answers there (automatic/test_integrity_pins.py).
+# GlobalLog: a virtual host with a log of its own writes this one too.
+GlobalLog "/var/log/pagespeed/integrity_pins.log" "%P %{X-Lane-Probe}i" "expr=%{REQUEST_URI} =~ m#^/mod_pagespeed_test/integrity_pins/#"
 
 # Files that are fresh for a year (automatic/test_extend_cache.py).
 <Directory "/var/www/html/mod_pagespeed_test/integrity/" >

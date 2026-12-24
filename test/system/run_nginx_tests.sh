@@ -495,6 +495,7 @@ http {
     default_type application/octet-stream;
 
     access_log $NGINX_LOG_DIR/access.log;
+    log_format integrity_pins '\$pid \$http_x_lane_probe';
 
     # sendfile must be off for PageSpeed HTML rewriting to work.
     # With sendfile on, static file content bypasses the body filter chain.
@@ -801,10 +802,14 @@ EOF
             proxy_pass http://127.0.0.1:$NGINX_ECHO_PORT;
         }
 
-        # Which worker process answers (automatic/test_integrity_pins.py).
+        # Which worker process answers. The access log names it for each
+        # request (automatic/test_integrity_pins.py). The header only does for
+        # a file that is not stored: a stored file keeps the header of the
+        # worker that stored it (nginx/test_nginx_integrity_pins_reload.py).
         location ^~ /mod_pagespeed_test/integrity_pins/ {
             expires 1h;
             add_header X-Server-Process \$pid;
+            access_log $NGINX_LOG_DIR/integrity_pins.log integrity_pins;
         }
 
         # Filter-order probes. With the module in its proper chain position:
@@ -2361,6 +2366,8 @@ run_tests() {
     # stale-license notice on nginx (the admin message history is a 100 KB
     # ring that evicts it mid-suite). Requires error_log level info.
     export PAGESPEED_NGINX_ERROR_LOG="$NGINX_LOG_DIR/error.log"
+    # Which worker answered a request below integrity_pins/.
+    export PAGESPEED_INTEGRITY_PINS_LOG="$NGINX_LOG_DIR/integrity_pins.log"
     # Where the redirected-request tests count origin consultations.
     export PAGESPEED_REDIRECT_ORIGIN_LOG="$NGINX_LOG_DIR/redirect_origin.access.log"
     # Where the handler access-rule tests reach the restricted server block.
