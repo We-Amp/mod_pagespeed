@@ -394,6 +394,7 @@ TEST_F(ApacheFetchTest, SuccessBuffered) {
 TEST_F(ApacheFetchTest, ProxiedAnswerCutShortIsBadGateway) {
   InitFetchBuffered(kExampleUrl, HttpStatus::kOK);
   apache_fetch_->set_is_proxy(true);
+  apache_fetch_->set_whole_or_error(true);
   apache_fetch_->response_headers()->Add("Cache-Control", "max-age=600");
   apache_fetch_->set_content_length(100);
   EXPECT_TRUE(apache_fetch_->Write("first half", &message_handler_));
@@ -420,11 +421,26 @@ TEST_F(ApacheFetchTest, ProxiedAnswerCutShortIsBadGateway) {
 TEST_F(ApacheFetchTest, ProxiedErrorKeepsItsStatus) {
   InitFetchBuffered(kExampleUrl, HttpStatus::kNotFound);
   apache_fetch_->set_is_proxy(true);
+  apache_fetch_->set_whole_or_error(true);
   EXPECT_TRUE(apache_fetch_->Write("Not here", &message_handler_));
   WaitExpectFailure();
   EXPECT_EQ(404, request_.status);
   EXPECT_NE(GoogleString::npos,
             MockApache::ActionsSinceLastCall().find("ap_rwrite(Not here)"));
+}
+
+// The fetch of a .pagespeed. resource, which ForceBuffering makes a buffered
+// one, answers its failures itself.
+TEST_F(ApacheFetchTest, OnlyAMappedFetchBecomesABadGateway) {
+  InitFetchBuffered(kExampleUrl, HttpStatus::kOK);
+  apache_fetch_->set_is_proxy(true);
+  apache_fetch_->set_handle_error(false);
+  EXPECT_TRUE(apache_fetch_->Write("body", &message_handler_));
+  WaitExpectFailure();
+  EXPECT_EQ(200, request_.status);
+  EXPECT_EQ(0, message_handler_.TotalMessages());
+  EXPECT_NE(GoogleString::npos,
+            MockApache::ActionsSinceLastCall().find("ap_rwrite(body)"));
 }
 
 TEST_F(ApacheFetchTest, SuccessUnbuffered) {

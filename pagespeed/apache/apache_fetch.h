@@ -111,6 +111,11 @@ class ApacheFetch : public AsyncFetch {
   // sending a 'nosniff' header.
   void set_is_proxy(bool x) { is_proxy_ = x; }
 
+  // Answer with a 502 when a buffered fetch fails after a 2xx status came in,
+  // in place of the part that arrived.  Only for MapProxyDomain, whose
+  // responses come straight from an origin.
+  void set_whole_or_error(bool x) { whole_or_error_ = x; }
+
   // Drop the origin's Set-Cookie and the other hop-by-hop headers from the
   // response.  Only the proxy fetches (MapProxyDomain / TestProxy, set
   // together with set_is_proxy) want this, so it is off by default: every
@@ -154,6 +159,7 @@ class ApacheFetch : public AsyncFetch {
   bool headers_sent_;
   bool status_ok_;
   bool is_proxy_;
+  bool whole_or_error_;
   bool buffered_;
   GoogleString debug_info_;
   GoogleString output_bytes_;

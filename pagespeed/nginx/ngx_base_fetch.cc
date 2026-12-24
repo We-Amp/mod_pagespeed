@@ -922,7 +922,9 @@ void NgxBaseFetch::HandleDone(bool success) {
   CHECK(!done_called_) << "Done already called!";
   Lock();
   done_called_ = true;
-  cut_short_ = !success && base_fetch_type_ == kPageSpeedProxy;
+  const int status_code = response_headers()->status_code();
+  cut_short_ = !success && base_fetch_type_ == kPageSpeedProxy &&
+               status_code >= 200 && status_code < 300;
   Unlock();
   RequestCollection(kDone);
   DecrefAndDeleteIfUnreferenced();

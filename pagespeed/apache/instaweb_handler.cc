@@ -1358,6 +1358,7 @@ bool InstawebHandler::HandleAsProxy() {
     // (experiment assignment) ride the same fetch and are dropped with
     // them; every other ApacheFetch serves module-generated responses.
     fetch_->set_strip_cookies(true);
+    fetch_->set_whole_or_error(true);
     DisownDriver();
     server_context_->proxy_fetch_factory()->StartNewProxyFetch(
         mapped_url, fetch_, driver, nullptr, nullptr, is_proxy);

@@ -958,7 +958,8 @@ ngx_int_t ps_base_fetch_handler(ngx_http_request_t* r) {
     ps_set_buffered(r, false);
     ps_release_base_fetch(ctx);
     // The headers went out above or in an earlier call, so there is no
-    // status left to answer with: end the request and its connection.
+    // status left to answer with: end the request and its connection.  For a
+    // subrequest that ends the main request too, as a failed proxy_pass does.
     return NGX_ERROR;
   }
 

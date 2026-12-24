@@ -112,7 +112,8 @@ void SimpleBufferedApacheFetch::SendOutHeaders() {
 
 bool SimpleBufferedApacheFetch::CutShort() {
   ScopedMutex lock(mutex_.get());
-  return failed_ && response_headers()->status_code() < 400;
+  const int status_code = response_headers()->status_code();
+  return failed_ && status_code >= 200 && status_code < 300;
 }
 
 // Called by other threads.

@@ -6,7 +6,7 @@
 
 The host strip-off.example.com (lane fixture strip_echo) maps /cut_off/ to the
 origin this module starts, with MapProxyDomain. That origin sends a file in
-full, stops halfway, or takes longer than FetcherTimeoutMs (5 s by default)
+full, stops halfway, or takes longer than FetcherTimeOutMs (5 s by default)
 over it. A visitor gets the whole file or an error, never part of the file as
 if it were all of it, and never a connection that stays open without the rest.
 """

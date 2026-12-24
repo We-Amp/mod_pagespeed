@@ -75,6 +75,7 @@ ApacheFetch::ApacheFetch(const GoogleString& mapped_url, StringPiece debug_info,
       headers_sent_(false),
       status_ok_(false),
       is_proxy_(false),
+      whole_or_error_(false),
       buffered_(true),
       driver_(driver),
       scheduler_(nullptr) {
@@ -446,7 +447,8 @@ void ApacheFetch::Wait() {
     driver_->SwitchToQueuedWorkerPool();
   }
   if (buffered_) {
-    if (failed && is_proxy_ && response_headers()->status_code() < 400) {
+    const int status_code = response_headers()->status_code();
+    if (failed && whole_or_error_ && status_code >= 200 && status_code < 300) {
       ReplaceWithBadGateway();
     }
     SendOutHeaders();
