@@ -115,9 +115,10 @@ class NgxBaseFetch : public AsyncFetch {
   static bool PostServeRead(void* sender);
 
   // Puts a chain in link_ptr if we have any output data buffered.  Returns
-  // NGX_OK on success, NGX_ERROR on errors and for a CutShort() response.  If there's no data to send, sends
-  // data only if Done() has been called.  Indicates the end of output by
-  // setting last_buf on the last buffer in the chain.
+  // NGX_OK on success, NGX_ERROR on errors and for a CutShort() response.  If
+  // there's no data to send, sends data only if Done() has been called.
+  // Indicates the end of output by setting last_buf on the last buffer in the
+  // chain.
   //
   // Sets link_ptr to a chain of as many buffers are needed for the output.
   //
