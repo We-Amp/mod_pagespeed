@@ -23,7 +23,6 @@
 
 #include "base/logging.h"
 #include "pagespeed/kernel/base/abstract_mutex.h"
-#include "pagespeed/kernel/base/atomic_bool.h"
 #include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/file_system.h"
 #include "pagespeed/kernel/base/function.h"
@@ -67,54 +66,6 @@ const char PurgeContext::kPurgeSetFull[] =
 const char PurgeContext::kPurgePollTimestampMs[] = "_purge_poll_timestamp_ms";
 const char PurgeContext::kPurgeFlushTimestampMs[] = "_purge_flush_timestamp_ms";
 
-namespace {
-
-// Wrapper class around an UpDownCounter which makes it guaranteed to be
-// locally consistent, even if the backing UpDownCounter is non-functional
-// due to a shared-memory failure or statistics being turned off.
-class BackupUpDownCounter : public UpDownCounter {
- public:
-  // Takes ownership of mutex.
-  BackupUpDownCounter(UpDownCounter* counter, AbstractMutex* mutex)
-      : counter_(counter), mutex_(mutex), local_counter_(0) {}
-
-  int64 Get() const override {
-    // Don't take the lock for local_counter unless we have actually set some
-    // value in the past, yet we can't retrieve it from the real UpDownCounter.
-    bool was_set = was_set_.value();
-    int64 val = counter_->Get();
-    if (was_set && (val == 0)) {
-      ScopedMutex lock(mutex_.get());
-      val = local_counter_;
-    }
-    return val;
-  }
-
-  StringPiece GetName() const override { return counter_->GetName(); }
-
-  void Set(int64 value) override {
-    counter_->Set(value);
-    {
-      ScopedMutex lock(mutex_.get());
-      local_counter_ = value;
-      was_set_.set_value(true);
-    }
-  }
-
-  int64 AddHelper(int64 delta) override {
-    LOG(DFATAL) << "AddHelper is not used in PurgeContext";
-    return 0;
-  }
-
- private:
-  UpDownCounter* counter_;
-  std::unique_ptr<AbstractMutex> mutex_;
-  int64 local_counter_ GUARDED_BY(mutex_);
-  AtomicBool was_set_;
-};
-
-}  // namespace
-
 PurgeContext::PurgeContext(StringPiece filename, FileSystem* file_system,
                            Timer* timer, int max_bytes_in_cache,
                            ThreadSystem* thread_system,
@@ -128,6 +79,7 @@ PurgeContext::PurgeContext(StringPiece filename, FileSystem* file_system,
       mutex_(thread_system->NewMutex()),
       pending_purges_(max_bytes_in_cache),
       local_purge_index_(0),
+      last_poll_ms_(0),
       num_consecutive_failures_(0),
       waiting_for_interprocess_lock_(false),
       reading_(false),
@@ -142,9 +94,8 @@ PurgeContext::PurgeContext(StringPiece filename, FileSystem* file_system,
       file_write_failures_(statistics->GetVariable(kFileWriteFailures)),
       file_writes_(statistics->GetVariable(kFileWrites)),
       purge_index_(statistics->GetVariable(kPurgeIndex)),
-      purge_poll_timestamp_ms_(new BackupUpDownCounter(
-          statistics->GetUpDownCounter(kPurgePollTimestampMs),
-          thread_system->NewMutex())),
+      purge_poll_timestamp_ms_(
+          statistics->GetUpDownCounter(kPurgePollTimestampMs)),
       purge_flush_timestamp_ms_(
           statistics->GetUpDownCounter(kPurgeFlushTimestampMs)),
       scheduler_(scheduler),
@@ -572,26 +523,25 @@ void PurgeContext::AddPurgeUrlWithoutEviction(StringPiece url,
 
 void PurgeContext::PollFileSystem() {
   int64 now_ms = timer_->NowMs();
-  int64 delta_ms = now_ms - purge_poll_timestamp_ms_->Get();
   int64 global_purge_index = purge_index_->Get();
   mutex_->Lock();
   bool needs_update = (local_purge_index_ < global_purge_index);
-  const bool is_due = needs_update || (delta_ms >= kCheckCacheIntervalMs);
-  // The time of the last poll is shared with other processes and other files,
-  // so it says nothing about a file this process has not read yet.
-  if (!reading_ && (is_due || !has_read_)) {
+  // Every process keeps the time for each of its files.  The statistics are
+  // shared by all files, so a time in there would let the polls of one file
+  // put off those of another.
+  if (!reading_ && (needs_update || !has_read_ ||
+                    now_ms - last_poll_ms_ >= kCheckCacheIntervalMs)) {
+    // What a first read finds is not news to the other processes.
+    const bool is_first = !has_read_;
     if (needs_update) {
       local_purge_index_ = global_purge_index;
     }
     reading_ = true;
     has_read_ = true;
+    last_poll_ms_ = now_ms;
     mutex_->Unlock();
-    // A first read that is not due puts off nobody's poll, and what it finds
-    // is not news to the other processes.
-    if (is_due) {
-      purge_poll_timestamp_ms_->Set(now_ms);
-    }
-    ReadFileAndCallCallbackIfChanged(needs_update || !is_due);
+    purge_poll_timestamp_ms_->Set(now_ms);
+    ReadFileAndCallCallbackIfChanged(needs_update || is_first);
     mutex_->Lock();
     reading_ = false;
   }

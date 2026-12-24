@@ -85,10 +85,14 @@ class PurgeContextTest : public ::testing::Test,
 
     purge_context1_->SetUpdateCallback(
         NewPermanentCallback(this, &PurgeContextTest::UpdatePurgeSet1));
-    purge_context2_->SetUpdateCallback(
-        NewPermanentCallback(this, &PurgeContextTest::UpdatePurgeSet2));
+    SetCallback2();
 
     message_handler_.AddPatternToSkipPrinting("*opening input file*");
+  }
+
+  void SetCallback2() {
+    purge_context2_->SetUpdateCallback(
+        NewPermanentCallback(this, &PurgeContextTest::UpdatePurgeSet2));
   }
 
   bool HasValidStats() const { return GetParam(); }
@@ -354,6 +358,15 @@ class PurgeContextFlushFileTest : public PurgeContextTest {
     return valid;
   }
 
+  // Makes the second context the one of another cache path.
+  void UseOtherFiles(StringPiece purge_file, StringPiece flush_file) {
+    purge_context2_ = std::make_unique<PurgeContext>(
+        purge_file, &file_system_, &timer_, kMaxBytes, thread_system_.get(),
+        &lock_manager_, &scheduler_, statistics_.get(), &message_handler_);
+    purge_context2_->set_flush_file(flush_file);
+    SetCallback2();
+  }
+
   GoogleString PurgeRecord() {
     GoogleString record;
     file_system_.ReadFile(kPurgeFile, &record, &message_handler_);
@@ -466,6 +479,43 @@ TEST_P(PurgeContextFlushFileTest, ANewProcessReadsTheFileAtItsFirstPoll) {
   EXPECT_FALSE(purge_set1_->IsValid("b", stored));
 }
 
+// Cache paths share the statistics.  Requests for the site of one of them must
+// not put off the polls for another.
+TEST_P(PurgeContextFlushFileTest, ABusyCachePathDoesNotDelayAnother) {
+  const char kOtherPurgeFile[] = "/other/cache.purge";
+  const char kOtherFlushFile[] = "/other/cache.flush";
+  UseOtherFiles(kOtherPurgeFile, kOtherFlushFile);
+
+  const int64 limit_ms = PurgeContext::kCheckCacheIntervalMs;
+  // Polls both, the busy one first, until the other sees what was changed.
+  const auto delay_ms = [&](const GoogleString& url, int64 stored) {
+    const int64 kStepMs = 100;
+    int64 waited_ms = 0;
+    while (purge_set2_->IsValid(url, stored) && waited_ms < Timer::kMinuteMs) {
+      scheduler_.AdvanceTimeMs(kStepMs);
+      waited_ms += kStepMs;
+      purge_context1_->PollFileSystem();
+      purge_context2_->PollFileSystem();
+    }
+    return waited_ms;
+  };
+  purge_context1_->PollFileSystem();
+  purge_context2_->PollFileSystem();
+
+  scheduler_.AdvanceTimeMs(2000);
+  int64 stored = timer_.NowMs() - 2000;
+  ASSERT_TRUE(file_system_.WriteFile(kOtherFlushFile, "", &message_handler_));
+  EXPECT_GE(limit_ms, delay_ms("b", stored));
+
+  // The same for an edit of the purge file.
+  scheduler_.AdvanceTimeMs(2000);
+  stored = timer_.NowMs();
+  ASSERT_TRUE(file_system_.WriteFile(
+      kOtherPurgeFile, StrCat("-1\n", Integer64ToString(stored), " c\n"),
+      &message_handler_));
+  EXPECT_GE(limit_ms, delay_ms("c", stored));
+}
+
 // Tidying up after a flush does not bring back what it flushed.
 TEST_P(PurgeContextFlushFileTest, RemovingTheFileDoesNotUndoTheFlush) {
   const int64 stored = timer_.NowMs();
@@ -527,6 +577,7 @@ TEST_P(PurgeContextTest, InvalidTimestampInPurgeRecord) {
                              &message_handler_));
   EXPECT_FALSE(PollAndTest1("a", 500));
   EXPECT_EQ(ExpectStat(3), file_parse_failures());
+  scheduler_.AdvanceTimeMs(10 * Timer::kSecondMs);  // force poll
   EXPECT_TRUE(PollAndTest1("a", 501));
   EXPECT_EQ(ExpectStat(6), file_parse_failures());
 }
