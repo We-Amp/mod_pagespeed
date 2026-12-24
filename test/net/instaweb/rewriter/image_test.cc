@@ -28,6 +28,7 @@
 #include <memory>
 #include <vector>
 
+#include "avif/avif.h"
 #include "net/instaweb/rewriter/cached_result.pb.h"
 #include "net/instaweb/rewriter/public/image_data_lookup.h"
 #include "net/instaweb/rewriter/public/image_url_encoder.h"
@@ -2692,14 +2693,14 @@ struct LoopCase {
 
 // A browser shows an animated GIF once, and then repeats it as often as its
 // loop block says.  WebP has room for 65535 plays, so there the last count of a
-// GIF is one play short.
+// GIF is one play short, and in AVIF too, where the same count is written.
 const LoopCase kLoopCases[] = {{-1, 1}, {0, 0},         {1, 2},
                                {3, 4},  {65534, 65535}, {65535, 65535}};
 
 // Puts a loop block with this count, or none, into kCradle.
 GoogleString WithLoopCount(const GoogleString& gif, int count) {
-  const GoogleString start(StrCat(StringPiece("\x21\xff\x0b", 3),
-                                  "NETSCAPE2.0", StringPiece("\x03\x01", 2)));
+  const GoogleString start(StrCat(StringPiece("\x21\xff\x0b", 3), "NETSCAPE2.0",
+                                  StringPiece("\x03\x01", 2)));
   const size_t kLoopBlockSize = 19;
   const size_t pos = gif.find(start);
   CHECK(pos != GoogleString::npos);
@@ -2720,6 +2721,41 @@ int WebpPlays(StringPiece webp) {
   CHECK(pos != StringPiece::npos);
   return static_cast<uint8_t>(webp.at(pos + 12)) |
          static_cast<uint8_t>(webp.at(pos + 13)) << 8;
+}
+
+// The plays of an AVIF, as libavif reads it: its count is of the repetitions
+// after the first play.
+int AvifPlays(StringPiece avif) {
+  avifDecoder* decoder = avifDecoderCreate();
+  CHECK_EQ(
+      AVIF_RESULT_OK,
+      avifDecoderSetIOMemory(
+          decoder, reinterpret_cast<const uint8_t*>(avif.data()), avif.size()));
+  CHECK_EQ(AVIF_RESULT_OK, avifDecoderParse(decoder));
+  const int repetitions = decoder->repetitionCount;
+  avifDecoderDestroy(decoder);
+  CHECK_NE(AVIF_REPETITION_COUNT_UNKNOWN, repetitions);
+  return repetitions == AVIF_REPETITION_COUNT_INFINITE ? 0 : repetitions + 1;
+}
+
+TEST_F(ImageTest, AnimatedGifToAvifKeepsLoopCount) {
+  GoogleString cradle;
+  ASSERT_TRUE(
+      file_system_.ReadFile(StrCat(GTestSrcDir(), kTestData, kCradle).c_str(),
+                            &cradle, &message_handler_));
+  for (const LoopCase& loop : kLoopCases) {
+    SCOPED_TRACE(loop.gif_count);
+    Image::CompressionOptions* options = new Image::CompressionOptions;
+    options->preferred_avif = pagespeed::image_compression::LIBAVIF_ANIMATED;
+    options->allow_avif_animated = true;
+    options->avif_animated_quality = 50;
+    const GoogleString gif = WithLoopCount(cradle, loop.gif_count);
+    ImagePtr image(NewImage(gif, "loop.gif", GTestTempDir(), options, &timer_,
+                            &message_handler_));
+    image->output_size();
+    ASSERT_EQ(IMAGE_AVIF_ANIMATED, image->image_type());
+    EXPECT_EQ(loop.plays, AvifPlays(image->Contents()));
+  }
 }
 
 TEST_F(ImageTest, AnimatedGifToWebpKeepsLoopCount) {
