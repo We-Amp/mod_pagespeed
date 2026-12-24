@@ -40,7 +40,11 @@ WinHTTP::WinHTTP()
 	retry_scheduled_=false;
 	retry_attempted_=false;
 	response_data_seen_=false;
-	failed_without_handles_=false;
+	InitializeSRWLock(&handles_lock_);
+	handle_users_=0;
+	close_started_=false;
+	close_pending_=false;
+	cancel_requested_=false;
 }
 void WinHTTP::SetUserAgent(std::string useragent)
 {
@@ -64,7 +68,21 @@ int WinHTTP::GetSendTimeout() {return sendTimeout;}
 int WinHTTP::GetReceiveTimeout() {return receiveTimeout;}
 
 void WinHTTP::SetError(DWORD result,DWORD error) {dwResult=result;dwError=error;status=WinHTTPStatus::Error;}
-void WinHTTP::EventHandlerCompleted() {if (eventhandler) eventhandler->OnCompleted(status);}
+void WinHTTP::Finish()
+{
+	// Every handle is closed, so no read still owns the buffer. A finished
+	// client can stay around for a while; it does not keep the buffer.
+	delete [] tempbuf;
+	tempbuf=nullptr;
+	tempbufSize=0;
+	WinHTTPEvents *handler=eventhandler;
+	WinHTTPStatus final_status=cancel_requested_.load()?WinHTTPStatus::Cancelled:status;
+	if (handler)
+		handler->OnCompleted(final_status);
+	// Keep this the last use of the client: Wait() and the destructor return
+	// as soon as the event is set, and the client may be gone right after.
+	SetEvent(endEvent);
+}
 bool WinHTTP::TotalTimeValid()
 {
 	if ((GetTickCount()-starttime)>totalTimeout)
@@ -80,49 +98,60 @@ bool WinHTTP::TotalTimeValid()
 }
 /*Events */
 void WinHTTP::OnHandleClosing(HINTERNET handle) {
-	//std::cout<<"onhandleclosing" << handle << std::endl;
-	if (handle==requestHandle) 
+	// The handles close in a cascade: request, connection, session. The
+	// closing of the session is the last callback of an attempt.
+	HINTERNET next=nullptr;
+	bool last=false;
+	AcquireSRWLockExclusive(&handles_lock_);
+	if (handle==requestHandle)
 	{
-		//std::cout << "closing connectsession" << std::endl;
 		requestHandle=nullptr;
-		WinHttpCloseHandle(connectSession);
+		next=connectSession;
 	}
-	if (handle==connectSession) 
+	else if (handle==connectSession)
 	{
-		//std::cout << "closing session" << std::endl;
 		connectSession=nullptr;
-		WinHttpCloseHandle(session);
+		next=session;
 	}
-	if (handle==session) 
+	else if (handle==session)
 	{
-		//std::cout << "setting event" << std::endl;
 		session=nullptr;
-		if (retry_scheduled_ && status!=WinHTTPStatus::Cancelled)
-		{
-			// The pinned loopback attempt failed before any response
-			// data and every handle is now gone -- restart the request once
-			// against the other loopback family. endEvent stays unset until
-			// that attempt completes, keeping Wait()/CleanUp semantics intact.
-			retry_scheduled_=false;
-			retry_attempted_=true;
-			if (StartRequest())
-				return;
-			if (session)
-				return; // retry failed mid-setup; its own close cascade finishes
-			diag_+="|retry_start_fail";
-			status=WinHTTPStatus::Error;
-		}
-		retry_scheduled_=false;
-		SetEvent(endEvent);
-		if(eventhandler)
-			eventhandler->OnCompleted(status);
+		last=true;
 	}
+	else
+	{
+		// Not a handle this attempt still waits for.
+		ReleaseSRWLockExclusive(&handles_lock_);
+		return;
+	}
+	ReleaseSRWLockExclusive(&handles_lock_);
+	if (!last && CloseUpward(next))
+		return; // the closing callback of that handle goes on
+	// Every handle of this attempt has reported its closing, or cannot be
+	// closed and so will not report it.
+	if (retry_scheduled_ && !cancel_requested_.load())
+	{
+		// The pinned loopback attempt failed before any response
+		// data and every handle is now gone -- restart the request once
+		// against the other loopback family. endEvent stays unset until
+		// that attempt completes, keeping Wait() semantics intact.
+		retry_scheduled_=false;
+		retry_attempted_=true;
+		if (StartRequest()!=StartFailedWithoutHandles)
+			return; // the retry's own closing callbacks complete the request
+		diag_+="|retry_start_fail";
+		status=WinHTTPStatus::Error;
+	}
+	retry_scheduled_=false;
+	Finish();
 }
 
 		
 void WinHTTP::OnHeadersAvailable()
 {
 	if (!TotalTimeValid()) return;
+	HandleUse use(this);
+	if (!use.ok()) return;
 	// Headers arrived, so the pinned connect address worked; from here on a
 	// loopback retry would re-deliver response data downstream.
 	if (!response_data_seen_) diag_+="|hdrs";
@@ -197,6 +226,8 @@ void WinHTTP::OnReadComplete(char *buffer,DWORD length)
 		return;
 	}
 	if (eventhandler) eventhandler->OnData(buffer,length,Content);
+	HandleUse use(this);
+	if (!use.ok()) return;
 	if (!WinHttpQueryDataAvailable(requestHandle,nullptr))
 	{
 		diag_+="|qda_read_fail="+std::to_string((unsigned long)GetLastError());
@@ -250,6 +281,8 @@ void WinHTTP::OnSendRequestComplete()
 	// REQUEST_ERROR api=API_SEND_REQUEST err=12017 OPERATION_CANCELLED
 	// after headers already arrived, with no handle closed by this class
 	// (every CleanUp path was instrumented and silent).
+	HandleUse use(this);
+	if (!use.ok()) return;
 	if (!WinHttpReceiveResponse(requestHandle,nullptr))
 	{
 		diag_+="|recvresp_fail="+std::to_string((unsigned long)GetLastError());
@@ -288,6 +321,8 @@ void WinHTTP::OnDataAvailable(DWORD bytes)
 	// (-> OnReadComplete) reports the real byte count; lpdwNumberOfBytesRead is never
 	// filled in and must be NULL. Reading it, and freeing the buffer here, handed PSOL
 	// an empty (or garbage) response body whenever the read did not complete inline.
+	HandleUse use(this);
+	if (!use.ok()) return;
 	if (tempbufSize < bytes)
 	{
 		delete [] tempbuf;
@@ -465,25 +500,58 @@ bool WinHTTP::GetUrl(std::string url, std::string host)
 	retry_scheduled_=false;
 	retry_attempted_=false;
 	ResetEvent(endEvent);
-	if (StartRequest())
+	StartResult result=StartRequest();
+	if (result==StartSent)
 		return true;
-	if (failed_without_handles_)
+	if (result==StartFailedWithoutHandles)
 	{
 		// No handle was opened, so no closing callback will finish this
 		// request: finish it here, once.
 		status=WinHTTPStatus::Error;
-		SetEvent(endEvent);
-		EventHandlerCompleted();
+		Finish();
 	}
 	return false;
 }
 
-bool WinHTTP::StartRequest()
+void WinHTTP::SetHandle(HINTERNET *slot,HINTERNET handle)
+{
+	AcquireSRWLockExclusive(&handles_lock_);
+	*slot=handle;
+	ReleaseSRWLockExclusive(&handles_lock_);
+}
+
+WinHTTP::StartResult WinHTTP::StartRequest()
+{
+	// The start counts as a user of the handles it opens: a close asked for
+	// meanwhile, by a callback or by Cancel(), is made at the end, once.
+	AcquireSRWLockExclusive(&handles_lock_);
+	++handle_users_;
+	close_started_=false;
+	close_pending_=false;
+	ReleaseSRWLockExclusive(&handles_lock_);
+
+	bool retrying=false;
+	StartResult result=OpenAndSend(&retrying);
+
+	// Cancel() sets its flag before it takes the lock to look at the
+	// handles, and the flag is read here under the lock after the handles
+	// were published, so one of the two closes a request that was cancelled
+	// while it started.
+	AcquireSRWLockExclusive(&handles_lock_);
+	if (result==StartFailedClosing || cancel_requested_.load())
+		close_pending_=true;
+	ReleaseSRWLockExclusive(&handles_lock_);
+	// May close the handles and complete the request, so no member is used
+	// from here on.
+	EndHandleUse();
+	return (result==StartSent || retrying) ? StartSent : result;
+}
+
+WinHTTP::StartResult WinHTTP::OpenAndSend(bool *retry_scheduled)
 {
 	status=WinHTTPStatus::Running;
 	starttime=GetTickCount();
 	response_data_seen_=false;
-	failed_without_handles_=false;
 	URL_COMPONENTS urlComp;
 	ZeroMemory(&urlComp, sizeof(urlComp));
 	urlComp.dwStructSize = sizeof(urlComp);
@@ -497,8 +565,7 @@ bool WinHTTP::StartRequest()
 	if (!WinHttpCrackUrl(wUrl.c_str(),wcslen(wUrl.c_str()),0,&urlComp))
 	{
 		diag_+="|crackurl_fail="+std::to_string((unsigned long)GetLastError());
-		failed_without_handles_=true;
-		return false;
+		return StartFailedWithoutHandles;
 	}
 	std::wstring server=std::wstring(urlComp.lpszHostName,urlComp.dwHostNameLength);
 	int port=urlComp.nPort;
@@ -539,20 +606,30 @@ bool WinHTTP::StartRequest()
 
 	
 	WinHTTP *thisptr=this;
-	session=WinHttpOpen(useragent.c_str(),WINHTTP_ACCESS_TYPE_NO_PROXY,nullptr,nullptr,WINHTTP_FLAG_ASYNC);
+	SetHandle(&session,WinHttpOpen(useragent.c_str(),WINHTTP_ACCESS_TYPE_NO_PROXY,nullptr,nullptr,WINHTTP_FLAG_ASYNC));
 	WinHttpSetTimeouts(session,resolveTimeout,connectTimeout,sendTimeout,receiveTimeout);
 	if (session)
 	{
 		DWORD setting=WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-		WinHttpSetOption(session,WINHTTP_OPTION_CONTEXT_VALUE,&thisptr,sizeof(thisptr));
 		WinHttpSetOption(session,WINHTTP_OPTION_REDIRECT_POLICY,&setting,sizeof(setting));
 		
-		WINHTTP_STATUS_CALLBACK callback=WinHttpSetStatusCallback(session, (WINHTTP_STATUS_CALLBACK) ASyncWinHTTP::WinHttpCallback,WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS|WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS,0);
+		// The request completes through the callback that reports the
+		// closing of the session. A session that cannot report to this
+		// client is closed here, before any callback is set, and counts as
+		// never opened.
+		if (!WinHttpSetOption(session,WINHTTP_OPTION_CONTEXT_VALUE,&thisptr,sizeof(thisptr)) ||
+			WinHttpSetStatusCallback(session, (WINHTTP_STATUS_CALLBACK) ASyncWinHTTP::WinHttpCallback,WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS|WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS,0)==WINHTTP_INVALID_STATUS_CALLBACK)
+		{
+			diag_+="|callback_fail="+std::to_string((unsigned long)GetLastError());
+			WinHttpCloseHandle(session);
+			SetHandle(&session,nullptr);
+			return StartFailedWithoutHandles;
+		}
 
 		// Security: removed OutputDebugStringW that leaked connection details
 
 
-		connectSession=WinHttpConnect(session,connectHost.c_str(),port,0);
+		SetHandle(&connectSession,WinHttpConnect(session,connectHost.c_str(),port,0));
 		if (connectSession)
 		{
 			// Use TLS for https URLs. WinHttpCrackUrl populated urlComp.nScheme;
@@ -565,7 +642,7 @@ bool WinHTTP::StartRequest()
 			{
 				requestFlags|=WINHTTP_FLAG_SECURE;
 			}
-			requestHandle=WinHttpOpenRequest(connectSession,L"GET",urlpath.c_str(),nullptr,nullptr,nullptr,requestFlags);
+			SetHandle(&requestHandle,WinHttpOpenRequest(connectSession,L"GET",urlpath.c_str(),nullptr,nullptr,nullptr,requestFlags));
 			if (hostHeader != "") {
 				std::wstring w_host = s2ws(hostHeader);
 				w_host = L"Host: " + w_host;
@@ -597,75 +674,164 @@ bool WinHTTP::StartRequest()
 				if (!result)
 				{
 					firstError=GetLastError();
-					// Schedule the loopback fallback before CleanUp --
-					// the close cascade may run inline and consult the flag.
+					// Schedule the loopback fallback before the handles are
+					// closed -- the close cascade may run inline and consult
+					// the flag.
 					bool retrying=LoopbackRetryEligible();
 					if (retrying)
 						retry_scheduled_=true;
+					*retry_scheduled=retrying;
 					diag_+="|send_fail="+std::to_string((unsigned long)firstError)
 						+(retrying?"+retry_sched":"");
-					CleanUp();
-					return retrying;
+					return StartFailedClosing;
 				}
-				return true;
+				return StartSent;
 
 			}
 			else
 			{
 				firstError=GetLastError();
 				diag_+="|openreq_fail="+std::to_string((unsigned long)firstError);
-				CleanUp();
-				return false;
+				return StartFailedClosing;
 			}
 		}
 		else
 		{
 			firstError=GetLastError();
 			diag_+="|connect_fail="+std::to_string((unsigned long)firstError);
-			CleanUp();
-			return false;
+			return StartFailedClosing;
 		}
 	}
 	else
 	{
 		diag_+="|open_fail="+std::to_string((unsigned long)GetLastError());
-		failed_without_handles_=true;
-		return false;
+		return StartFailedWithoutHandles;
 	}
 
 }
+// The handles of an attempt are closed once, top down: closing the request
+// closes the connection and then the session from their closing callbacks
+// (OnHandleClosing). Returns the handle to start with, or nullptr when there
+// is none or the close has already begun. Call with handles_lock_ held.
+HINTERNET WinHTTP::TakeHandleToClose()
+{
+	if (close_started_)
+		return nullptr;
+	HINTERNET handle=requestHandle ? requestHandle : (connectSession ? connectSession : session);
+	if (handle)
+		close_started_=true;
+	return handle;
+}
+
+// Closes a handle TakeHandleToClose() returned. The request cannot complete
+// before that close is made, so the client is still there on entry; it may
+// be gone when WinHttpCloseHandle returns success.
+void WinHTTP::CloseTaken(HINTERNET handle)
+{
+	CloseUpward(handle);
+}
+
+// Closes `handle`, or the first of its parents that can be closed. Returns
+// true when a handle was closed, so that its closing callback will come.
+bool WinHTTP::CloseUpward(HINTERNET handle)
+{
+	while (handle && !WinHttpCloseHandle(handle))
+	{
+		// This handle will not report its closing: go on with its parent.
+		// It stays open, so it must not report anything to this client
+		// later either.
+		WinHttpSetStatusCallback(handle,nullptr,WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS,0);
+		AcquireSRWLockExclusive(&handles_lock_);
+		if (handle==requestHandle)
+		{
+			requestHandle=nullptr;
+			handle=connectSession;
+		}
+		else if (handle==connectSession)
+		{
+			connectSession=nullptr;
+			handle=session;
+		}
+		else
+		{
+			session=nullptr;
+			handle=nullptr;
+		}
+		ReleaseSRWLockExclusive(&handles_lock_);
+	}
+	return handle!=nullptr;
+}
+
+bool WinHTTP::BeginHandleUse()
+{
+	AcquireSRWLockExclusive(&handles_lock_);
+	bool ok=!close_started_ && !close_pending_;
+	if (ok)
+		++handle_users_;
+	ReleaseSRWLockExclusive(&handles_lock_);
+	return ok;
+}
+
+void WinHTTP::EndHandleUse()
+{
+	HINTERNET handle=nullptr;
+	AcquireSRWLockExclusive(&handles_lock_);
+	if (--handle_users_==0 && close_pending_)
+		handle=TakeHandleToClose();
+	ReleaseSRWLockExclusive(&handles_lock_);
+	// Without a handle to close this client may already be gone here.
+	if (handle)
+		CloseTaken(handle);
+}
+
 void WinHTTP::CleanUp()
 {
-	bool ret=true;
-	if (requestHandle)
-		if(WinHttpCloseHandle(requestHandle)) return;
-	
-	if (connectSession)
-	{
-		if (WinHttpCloseHandle(connectSession)) return;
-	}
-	
-	if (session)
-	{
-		if (WinHttpCloseHandle(session)) return;
-	}
+	HINTERNET handle=nullptr;
+	AcquireSRWLockExclusive(&handles_lock_);
+	if (handle_users_>0)
+		close_pending_=true;
+	else
+		handle=TakeHandleToClose();
+	ReleaseSRWLockExclusive(&handles_lock_);
+	// Without a handle to close this client may already be gone here.
+	if (handle)
+		CloseTaken(handle);
+}
 
-	WaitForSingleObject(endEvent,INFINITE);
+void WinHTTP::Cancel()
+{
+	cancel_requested_.store(true);
+	CleanUp();
+}
+
+std::atomic<bool> WinHTTP::process_terminating_(false);
+
+void WinHTTP::SetProcessTerminating()
+{
+	process_terminating_.store(true);
+}
+
+bool WinHTTP::ProcessTerminating()
+{
+	return process_terminating_.load();
 }
 
 void WinHTTP::Wait()
 {
-	WaitForSingleObject(endEvent,INFINITE);
+	// When the process is terminating its other threads are gone, and with
+	// them the callback this would wait for.
+	WaitForSingleObject(endEvent,ProcessTerminating() ? 0 : INFINITE);
 }
 
 
 WinHTTP::~WinHTTP()
 {
-	CleanUp();
-	/*if (WinHttpCloseHandle(session))
-	{*/
-		WaitForSingleObject(endEvent,INFINITE);
-	//}
+	if (ProcessTerminating())
+		return; // nothing completes any more; the process takes the rest
+	Cancel();
+	// The last callback of a request sets endEvent as its last use of this
+	// client, so after this wait no thread is still at work in it.
+	WaitForSingleObject(endEvent,INFINITE);
 	CloseHandle(endEvent);
 	// Only safe after the endEvent wait: a cancelled in-flight WinHttpReadData may
 	// still own this buffer.
