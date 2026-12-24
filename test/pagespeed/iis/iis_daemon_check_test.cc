@@ -32,9 +32,11 @@
 #include "pagespeed/iis/iis_daemon_check.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -951,6 +953,66 @@ TEST_F(IisDaemonCheckTest, ARebuiltContextsHandlerReceivesTheAdaptersMessages) {
       "in-place optimization waits for the optimizer worker's cache "
       "volume"))
       << rebuilt.Dump();
+}
+
+// A handler whose delivery takes a while, as a slow log file would.
+class SlowHandler : public MessageHandler {
+ public:
+  std::atomic<bool> in_delivery{false};
+  std::atomic<bool> delivered{false};
+
+ protected:
+  void MessageSImpl(MessageType /*type*/,
+                    const GoogleString& /*message*/) override {
+    in_delivery.store(true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    delivered.store(true);
+  }
+
+  void FileMessageSImpl(MessageType type, const char* /*filename*/,
+                        int /*line*/, const GoogleString& message) override {
+    MessageSImpl(type, message);
+  }
+};
+
+TEST_F(IisDaemonCheckTest, DeregisteringWaitsForAMessageBeingDelivered) {
+  // A site's handler is deregistered and then deleted while the adapter,
+  // which stays, may be logging through it on another thread at that very
+  // moment.  The deregistration returns only once that delivery is over, and
+  // no later message reaches the handler: deleting it right after is safe.
+  const uint64_t published = 1ULL << 30;
+  const GoogleString volume = StrCat(dir_, "/busy");
+  CreateVolume(volume, published);
+  const GoogleString pipe_name = UniquePipeName();
+  PipeServer server(pipe_name);
+  ASSERT_TRUE(server.valid());
+  CountingBinder binder(published);
+  InstallBinder(&binder);
+
+  SlowHandler* slow = new SlowHandler;
+  IisDaemonCheckRegistry::Result ready = CheckSite(pipe_name, volume, slow);
+  ASSERT_NE(nullptr, ready.adapter);
+  ASSERT_EQ(DaemonHealth::kReady, ready.adapter->health());
+  ASSERT_NE(nullptr, binder.last());
+  binder.last()->set_open_error(kPsErrNotFound);
+  slow->in_delivery.store(false);
+  slow->delivered.store(false);
+
+  // The adapter logs a failed record-cache open through the registry.
+  std::thread logging([&ready] { ready.adapter->RecordCache(); });
+  while (!slow->in_delivery.load()) {
+    std::this_thread::yield();
+  }
+  registry_->UnregisterSiteHandler(slow);
+  EXPECT_TRUE(slow->delivered.load())
+      << "the handler was deregistered while a message was in delivery";
+  delete slow;
+  logging.join();
+
+  // Nothing is delivered to it afterwards.
+  RecordingHandler rebuilt;
+  IisDaemonCheckRegistry::Result again = CheckSite(pipe_name, volume, &rebuilt);
+  EXPECT_EQ(ready.adapter, again.adapter);
 }
 
 #endif  // _WIN32
