@@ -1,0 +1,1 @@
+- On IIS, a response of a type the module never optimizes, such as an archive, a video or a document, is no longer kept out of the caches of IIS on the first request for its URL.
