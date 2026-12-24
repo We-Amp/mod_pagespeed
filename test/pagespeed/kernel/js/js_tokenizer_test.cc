@@ -4983,6 +4983,29 @@ TEST_F(JsTokenizerTest, ExportDefaultFunctionSlashSameLine) {
   ExpectEndOfInput();
 }
 
+TEST_F(JsTokenizerTest, AsyncFunctionInitializerIsExpression) {
+  // Unlike the `default` of an export, the `=` of an initializer has no module
+  // marker beneath, so the closing brace completes an expression.
+  BeginTokenizing("var f=async function(){}\nvar x;");
+  ExpectToken(JsKeywords::kVar, "var", "Start MVar");
+  ExpectToken(JsKeywords::kWhitespace, " ");
+  ExpectToken(JsKeywords::kIdentifier, "f", "Start MVar Expr");
+  ExpectToken(JsKeywords::kOperator, "=", "Start MVar Other Oper");
+  ExpectToken(JsKeywords::kIdentifier, "async", "Start MVar Other Expr");
+  ExpectToken(JsKeywords::kWhitespace, " ");
+  ExpectToken(JsKeywords::kFunction, "function", "Start MVar Other Expr BkKwd");
+  ExpectToken(JsKeywords::kOperator, "(", "Start MVar Other Expr BkKwd (");
+  ExpectToken(JsKeywords::kOperator, ")", "Start MVar Other Expr BkHdr");
+  ExpectToken(JsKeywords::kOperator, "{", "Start MVar Other Expr BkHdr {");
+  ExpectToken(JsKeywords::kOperator, "}", "Start MVar Other Expr");
+  ExpectToken(JsKeywords::kSemiInsert, "\n", "Start");
+  ExpectToken(JsKeywords::kVar, "var", "Start MVar");
+  ExpectToken(JsKeywords::kWhitespace, " ");
+  ExpectToken(JsKeywords::kIdentifier, "x", "Start MVar Expr");
+  ExpectToken(JsKeywords::kOperator, ";", "Start");
+  ExpectEndOfInput();
+}
+
 TEST_F(JsTokenizerTest, ExportDefaultAsyncFunctionSlashSameLine) {
   // Same byte-preserving division read for the `async` form (its
   // identifier interposes a kExpression over the `default` kOtherKeyword,
