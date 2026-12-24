@@ -628,9 +628,8 @@ TEST(LoadFromFileTest, SameFileOrNoFile) {
        nullptr},
       {"http://example.com/static/a%2Eb.css", "/var/www/static/a.b.css",
        nullptr},
-      // pipe-in-path
-      {"http://example.com/static/a|b.css", "/var/www/static/a%7Cb.css",
-       nullptr},
+      // pipe-in-path: googleurl writes it as an escape.
+      {"http://example.com/static/a|b.css", nullptr, nullptr},
       // Dot segments are resolved by the parser on both.
       {"http://example.com/static/x/%2E%2E/a.css", "/var/www/static/a.css",
        "/var/www/static/a.css"},
@@ -681,7 +680,7 @@ TEST(LoadFromFileTest, PunycodeHostPrefix) {
   // A path spelling still keeps the file out.
   GoogleUrl pipe("http://xn--bcher-kva.de/static/a|b.css");
   filename.clear();
-  EXPECT_EQ(!UrlBackendIsAda(), policy.ShouldLoadFromFile(pipe, &filename));
+  EXPECT_FALSE(policy.ShouldLoadFromFile(pipe, &filename));
 }
 
 // --- .pagespeed. names and emitted URLs ----------------------------------
