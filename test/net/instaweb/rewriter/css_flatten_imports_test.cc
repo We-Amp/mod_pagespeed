@@ -412,6 +412,15 @@ TEST_F(CssFlattenImportsTest, FlattenInlineCss) {
   EXPECT_EQ(expected_savings, total_bytes_saved_->Get());
 }
 
+TEST_F(CssFlattenImportsTest, DontFlattenOtherContentType) {
+  const char css_in[] = "@import url(http://test.com/simple.css) ;";
+  SetResponseWithDefaultHeaders(kSimpleCssFile, kContentTypeText, kSimpleCss,
+                                100);
+  ValidateRewriteInlineCss("flatten_text", css_in,
+                           "@import url(http://test.com/simple.css);",
+                           kExpectSuccess);
+}
+
 TEST_F(CssFlattenImportsTest, FlattenInlineCssWithOptionsInUrls) {
   // Flattening an inline style while options are added to URLs names the
   // nested import context with an ID that has no registered filter; that

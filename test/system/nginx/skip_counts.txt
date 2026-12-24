@@ -4,9 +4,9 @@
 # than listed (pagespeed_test_framework/skip_counts.py). Digits read as N.
 532 lane fixture daemon_html_conformance not provided
 325 Lane does not provide fixture(s): daemon_html_report
-100 Lane does not provide fixture(s): debug_conf_dirs
+102 Lane does not provide fixture(s): debug_conf_dirs
 87 Test only runs on Apache
-71 Lane does not provide fixture(s): daemon_arm
+86 Lane does not provide fixture(s): daemon_arm
 46 Lane does not provide fixture(s): admin_handlers
 31 Lane does not provide fixture(s): flush_origin
 26 Lane does not provide fixture(s): external_origin
@@ -24,6 +24,7 @@
 3 Test only runs on Envoy
 3 the row holds for apache
 2 Lane does not provide fixture(s): flush_origin, debug_conf_dirs
+2 nginx gives a configured folder to its workers or does not start
 1 Lane does not provide fixture(s): compressed_metadata_cache
 1 Lane does not provide fixture(s): daemon_html_conformance
 1 Lane does not provide fixture(s): flush_origin, rule_pack_no_link_header

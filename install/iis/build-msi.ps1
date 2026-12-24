@@ -187,6 +187,19 @@ while ($record = $view.Fetch()) {
     $packaged += ([string]$record.StringData(1) -split '\|')[-1]
 }
 $view.Close()
+# The same for the custom actions and the properties they are put together from.
+$tables = @{}
+foreach ($q in @("Property|SELECT ``Property``, ``Value`` FROM ``Property``", "CustomAction|SELECT ``Action``, ``Target`` FROM ``CustomAction``")) {
+    $name, $sql = $q -split '\|'
+    $tables[$name] = @{}
+    [System.Runtime.InteropServices.Marshal]::ReleaseComObject($view) | Out-Null
+    $view = $db.OpenView([string]$sql)
+    $view.Execute()
+    while ($record = $view.Fetch()) {
+        $tables[$name][[string]$record.StringData(1)] = [string]$record.StringData(2)
+    }
+    $view.Close()
+}
 [System.Runtime.InteropServices.Marshal]::ReleaseComObject($view) | Out-Null
 [System.Runtime.InteropServices.Marshal]::ReleaseComObject($db) | Out-Null
 $wantFiles = @("LICENSE", "NOTICE", "THIRD-PARTY-NOTICES")
@@ -201,6 +214,30 @@ foreach ($f in $wantFiles) {
     }
 }
 Write-Host "Licence files in the package: $($wantFiles -join ', ')"
+
+# --- Check the length of the custom actions ---
+# cmd.exe takes a command line of at most 8191 characters, and a longer one
+# fails every install. Counted here as Windows Installer puts it together:
+# the command parts (the properties Ps...) in full, and 100 characters for
+# every other reference, such as a folder.
+$longest = 0
+foreach ($action in $tables["CustomAction"].Keys) {
+    $command = $tables["CustomAction"][$action]
+    foreach ($part in @($tables["Property"].Keys | Where-Object { $_ -cmatch '^Ps[A-Z]' })) {
+        $command = $command.Replace("[$part]", $tables["Property"][$part])
+    }
+    $length = [regex]::Replace($command, '\[[A-Za-z_]\w*\]', ('x' * 100)).Length
+    if ($length -gt $longest) { $longest = $length }
+    if ($length -gt 7000) {
+        Write-Error "The custom action $action in $MsiName can be $length characters long; 7000 is the limit. Split it."
+        exit 1
+    }
+}
+if ($longest -lt 1000) {
+    Write-Error "The custom actions of $MsiName could not be read (longest: $longest characters)."
+    exit 1
+}
+Write-Host "Longest custom action: $longest of at most 7000 characters"
 
 # --- Sign MSI (if signtool available) ---
 # Azure Trusted Signing: requires azure-sign-tool or signtool with Azure Key Vault

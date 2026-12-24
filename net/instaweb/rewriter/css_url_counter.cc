@@ -20,6 +20,7 @@
 #include "net/instaweb/rewriter/public/css_url_counter.h"
 
 #include "net/instaweb/rewriter/public/css_tag_scanner.h"
+#include "net/instaweb/rewriter/public/css_util.h"
 #include "pagespeed/kernel/base/message_handler.h"
 #include "pagespeed/kernel/base/null_writer.h"
 #include "pagespeed/kernel/http/google_url.h"
@@ -41,7 +42,7 @@ CssTagScanner::Transformer::TransformStatus CssUrlCounter::Transform(
   // Note: we do not mess with empty URLs at all, nor with fragment-only
   // references such as url(#clip), which name an element of the document
   // using the stylesheet rather than a resource.
-  if (!str->empty() && (*str)[0] != '#') {
+  if (!css_util::IsReferenceToDocument(*str)) {
     GoogleUrl url(*base_url_, *str);
     if (!url.IsWebOrDataValid()) {
       handler_->Message(kInfo, "Invalid URL in CSS %s expands to %s",

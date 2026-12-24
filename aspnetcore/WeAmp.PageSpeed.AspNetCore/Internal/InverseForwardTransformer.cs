@@ -28,7 +28,10 @@ namespace WeAmp.PageSpeed.AspNetCore.Internal;
 ///   URLs (mixed-content / cache-poison). ngx_pagespeed's
 ///   ps_apply_x_forwarded_proto reads the FIRST XFP header, so a single
 ///   authoritative value is mandatory;</item>
-///   <item>appends <c>X-Forwarded-For</c> with the transport peer;</item>
+///   <item>leaves <c>X-Forwarded-For</c> and <c>X-Forwarded-Host</c> as received,
+///   and records the transport peer, the request's own scheme and the received
+///   <c>X-Forwarded-Proto</c> in two internal headers, from which the raw-origin
+///   branch of the middleware restores the request as the client sent it;</item>
 ///   <item>sets <c>X-PageSpeed-Hop</c> = inbound + 1 (default 1) — the tamper-
 ///   evident cross-hop termination counter;</item>
 ///   <item>sets <c>X-PageSpeed-Internal</c> = the per-process nonce (defense-in-
@@ -51,8 +54,11 @@ public sealed class InverseForwardTransformer : HttpTransformer
     /// <summary>The forwarded-proto header ngx_pagespeed honors (RespectXForwardedProto).</summary>
     public const string ForwardedProtoHeader = "X-Forwarded-Proto";
 
-    /// <summary>The forwarded-for header.</summary>
-    public const string ForwardedForHeader = "X-Forwarded-For";
+    /// <summary>Internal: transport peer address, port and scheme of the public request.</summary>
+    public const string PeerHeader = "X-PageSpeed-Peer";
+
+    /// <summary>Internal: the <c>X-Forwarded-Proto</c> values the public request carried.</summary>
+    public const string ReceivedProtoHeader = "X-PageSpeed-Forwarded-Proto";
 
     private readonly InternalSidecarEndpoint _endpoint;
 
@@ -92,19 +98,27 @@ public sealed class InverseForwardTransformer : HttpTransformer
             proxyRequest.Headers.Host = originalHost;
         }
 
+        // The app must see an optimized request as it sees any other: the same
+        // peer, scheme and forwarded headers. Record what the hop through nginx
+        // changes; the raw-origin branch restores it when the nonce matches.
+        // X-Forwarded-For and X-Forwarded-Host pass as received.
+        var connection = httpContext.Connection;
+        proxyRequest.Headers.Remove(PeerHeader);
+        proxyRequest.Headers.TryAddWithoutValidation(PeerHeader, string.Create(
+            System.Globalization.CultureInfo.InvariantCulture,
+            $"{connection.RemoteIpAddress?.ToString() ?? "-"} {connection.RemotePort} {NormalizeScheme(httpContext.Request.Scheme)}"));
+        proxyRequest.Headers.Remove(ReceivedProtoHeader);
+        var receivedProto = httpContext.Request.Headers[ForwardedProtoHeader];
+        if (receivedProto.Count > 0)
+        {
+            proxyRequest.Headers.TryAddWithoutValidation(ReceivedProtoHeader, (IEnumerable<string?>)receivedProto);
+        }
+
         // X-Forwarded-Proto: REMOVE all inbound, then SET exactly one validated
         // value (ForwardedScheme). First-match-wins in the module makes the
         // single value mandatory.
         proxyRequest.Headers.Remove(ForwardedProtoHeader);
         proxyRequest.Headers.TryAddWithoutValidation(ForwardedProtoHeader, ForwardedScheme(httpContext.Request));
-
-        // X-Forwarded-For: append the transport peer. (nginx re-appends 127.0.0.1
-        // on the inner hop via $proxy_add_x_forwarded_for.)
-        var remoteIp = httpContext.Connection.RemoteIpAddress?.ToString();
-        if (!string.IsNullOrEmpty(remoteIp))
-        {
-            proxyRequest.Headers.TryAddWithoutValidation(ForwardedForHeader, remoteIp);
-        }
 
         // X-PageSpeed-Hop: REMOVE inbound, then SET inbound+1 (default 1). The
         // tamper-evident cross-hop termination counter, independent of identity.

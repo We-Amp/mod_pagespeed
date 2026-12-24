@@ -82,6 +82,13 @@ class RewriteFilter : public CommonFilter {
   virtual void EncodeUserAgentIntoResourceContext(
       ResourceContext* context) const {}
 
+  // Whether browsers may use the resource as a script or as a stylesheet when
+  // it is loaded from its own URL: its content type says so.  One without a
+  // content type counts as neither.  Its text is put into something else only
+  // when this is true.
+  static bool IsServedAsScript(const Resource& resource);
+  static bool IsServedAsCss(const Resource& resource);
+
   // Determine the charset of a script. Logic taken from:
   //   http://www.whatwg.org/specs/web-apps/current-work/multipage/
   //   scripting-1.html#establish-script-block-source

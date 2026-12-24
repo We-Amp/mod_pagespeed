@@ -1316,8 +1316,8 @@ void pagespeed_child_init(apr_pool_t* pool, server_rec* server_list) {
 }
 
 // True when this process runs as root and Apache has parsed a non-root
-// User and Group for its children to switch to: then what the root process
-// creates is for that user.
+// User for its children to switch to: then what the root process creates is
+// for that user. The Group may be root's.
 bool apache_children_switch_user() {
   // (Apache will not switch from current euid if it's not root --- see
   //  http://httpd.apache.org/docs/2.2/mod/mpm_common.html#user).
@@ -1328,7 +1328,6 @@ bool apache_children_switch_user() {
   // .user_id, .group_id default to -1 if they haven't been parsed yet.
   return (unixd_config.user_id != 0) &&
          (unixd_config.user_id != static_cast<uid_t>(-1)) &&
-         (unixd_config.group_id != 0) &&
          (unixd_config.group_id != static_cast<gid_t>(-1));
 }
 
@@ -2085,6 +2084,20 @@ bool StandardParsingHandled(cmd_parms* cmd,
   return true;
 }
 
+// Logs that a directive in .htaccess, or a part of it, is not applied.
+static void LogIgnoredInHtaccess(const cmd_parms* cmd, const char* what) {
+  const char* directive = cmd->directive->directive;
+  const char* file = cmd->directive->filename;
+  if (file == nullptr) {
+    file = "";
+  }
+  if (ShouldLogIgnored(directive, file)) {
+    ap_log_error(APLOG_MARK, APLOG_WARNING, APR_SUCCESS, cmd->server,
+                 "%s in %s line %d is ignored: %s", directive, file,
+                 cmd->directive->line_num, what);
+  }
+}
+
 // Callback function that parses a single-argument directive.  This is called
 // by the Apache config parser.
 static const char* ParseDirective(cmd_parms* cmd, void* data, const char* arg) {
@@ -2095,6 +2108,15 @@ static const char* ParseDirective(cmd_parms* cmd, void* data, const char* arg) {
   StringPiece directive(cmd->directive->directive);
   StringPiece prefix(RewriteQuery::kModPagespeed);
   const char* ret = nullptr;
+  // The same test as in CmdOptions.
+  const bool in_htaccess =
+      ap_check_cmd_context(cmd, NOT_IN_HTACCESS) != nullptr;
+  if (in_htaccess && IsIgnoredInHtaccess(directive)) {
+    LogIgnoredInHtaccess(cmd,
+                         "it has no effect in .htaccess, it belongs in the "
+                         "server or virtual host configuration");
+    return nullptr;
+  }
   ApacheConfig* config;
   ret = CmdOptions(cmd, data, &config);
   if (ret != nullptr) {
@@ -2146,10 +2168,15 @@ static const char* ParseDirective(cmd_parms* cmd, void* data, const char* arg) {
     // as the fetch directives themselves are refused.
     RewriteOptions::OptionSettingResult result =
         (StringCaseEqual(option, RewriteOptions::kExperimentSpec) &&
-         ap_check_cmd_context(cmd, NOT_IN_HTACCESS) != nullptr)
+         in_htaccess)
             ? config->ParseAndSetOptionFromNameWithScope(
                   option, arg, RewriteOptions::kDirectoryScope, &msg, handler)
             : config->ParseAndSetOptionFromName1(option, arg, &msg, handler);
+    if (in_htaccess && result == RewriteOptions::kOptionOk &&
+        StringCaseEqual(option, RewriteOptions::kExperimentSpec) &&
+        !msg.empty()) {
+      LogIgnoredInHtaccess(cmd, msg.c_str());
+    }
     if (result == RewriteOptions::kOptionNameUnknown) {
       // RewriteOptions didn't know; try the driver factory.
       // TODO(morlovich): It may be cleaner to not have process-scope options

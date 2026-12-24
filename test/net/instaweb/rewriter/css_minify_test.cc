@@ -614,6 +614,36 @@ TEST_F(CssMinifyTest, CssUnicodeRangeDescriptor) {
                     minified);
 }
 
+TEST_F(CssMinifyTest, UnicodeRangeSpaceInsideStays) {
+  const struct {
+    const char* in;
+    const char* out;
+  } kCases[] = {
+      {" U+26 , U+04B0-04B1\n,U+0-7F ", "U+26,U+04B0-04B1,U+0-7F"},
+      // The parser does not read "?", so the whole value is left as it is.
+      {" U+26 , u+4??\n,U+0-7F ", " U+26 , u+4??\n,U+0-7F "},
+      {"U+04 00-04FF", "U+04 00-04FF"},
+      {"U+0400 -045F, U+26", "U+0400 -045F,U+26"},
+      {"U+26 U+27", "U+26 U+27"},
+      {"U+26/**/U+27", "U+26/**/U+27"},
+  };
+  for (const auto& test : kCases) {
+    for (const char* name : {"unicode-range", "Unicode-Range"}) {
+      SCOPED_TRACE(test.in);
+      const GoogleString css = StrCat("@font-face{", name, ":", test.in, "}");
+      GoogleString minified;
+      StringWriter writer(&minified);
+      CssMinify minify(&writer, &handler_);
+      EXPECT_TRUE(minify.ParseStylesheet(css));
+      // The case of the name does not matter.
+      GoogleString want = StrCat("unicode-range:", test.out, "}");
+      LowerString(&want);
+      LowerString(&minified);
+      EXPECT_HAS_SUBSTR(want, minified);
+    }
+  }
+}
+
 TEST_F(CssMinifyTest, GroupRules) {
   // Preludes are verbatim source bytes; bodies are minified structure.
   // The @font-face inside @supports stays inside its condition.

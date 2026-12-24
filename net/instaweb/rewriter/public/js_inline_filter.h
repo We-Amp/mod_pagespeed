@@ -88,6 +88,7 @@ class JsInlineFilter : public CommonFilter {
   // inline the script (and set it back to false).  It should never be true
   // outside of <script> and </script>.
   bool should_inline_;
+  bool seen_frameset_ = false;
 
   Variable* num_js_inlined_;
 

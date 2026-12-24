@@ -19,14 +19,19 @@ Ported from: pagespeed/system/system_tests/large_html_files.sh and
 pagespeed/apache/system_tests/max_html_parse_bytes.sh
 """
 
+import re
 import time
 
 import pytest
 
-from pagespeed_test_framework import PageSpeedClient, require_match, require_status_ok
-from pagespeed_test_framework.stats import count_matching_lines
+from pagespeed_test_framework import PageSpeedClient, require_status_ok
+from pagespeed_test_framework.stats import decode_js_literal
 
-REDIRECT = r'window.location=".*&PageSpeed=off'
+
+def _redirect_target(text: str) -> str:
+    """The URL the redirect script goes to, as a browser reads it, or ""."""
+    match = re.search(r'window\.location="([^"]*)"', text)
+    return decode_js_literal(match.group(1)) if match else ""
 
 
 @pytest.mark.requires_fixture("debug_conf_dirs")
@@ -39,10 +44,11 @@ class TestMaxHtmlParseBytesSet:
         url = f"{test_root}/max_html_parse_size/large_file.html?value={int(time.time())}"
         first = client.get(url, headers={"PageSpeedFilters": "rewrite_images"})
         require_status_ok(first, url)
-        require_match(REDIRECT, first, "the PageSpeed=off redirect script")
+        target = _redirect_target(first.text)
+        assert target.endswith(f"{url}&PageSpeed=off"), target or first.text[:400]
         later = client.fetch_until(
             url,
-            condition=lambda r: count_matching_lines(r.text, REDIRECT) == 0,
+            condition=lambda r: "window.location=" not in r.text,
             timeout=100.0,
         )
         assert "pagespeed.ic" not in later.text, "the unparsed page was rewritten"

@@ -21,6 +21,7 @@
 #define NET_INSTAWEB_REWRITER_PUBLIC_PAGE_WORK_BUDGET_H_
 
 #include <deque>
+#include <memory>
 #include <mutex>
 
 #include "pagespeed/kernel/base/basictypes.h"
@@ -29,11 +30,12 @@ namespace net_instaweb {
 
 class Function;
 
-// The rewrite work one HTML document may cause, shared by every rewrite of
-// that document, top-level and nested. A RewriteDriver owns one; rewrites
-// done to answer a .pagespeed. fetch do not use it. The limits are fixed: no
-// option, request or configuration file changes them. Safe to call from any
-// thread.
+// The rewrite work one HTML document or one fetch (of a .pagespeed. URL, or in
+// place) may cause. All rewrites of a document share it, top-level and nested;
+// so do the rewrites nested in the one that answers a fetch, while that one
+// itself has the limits of a fetch instead (see RewriteContext::FetchInputs()).
+// A RewriteDriver owns one. The limits are fixed: no option, request or
+// configuration file changes them. Safe to call from any thread.
 class PageWorkBudget {
  public:
   struct Limits {
@@ -43,7 +45,8 @@ class PageWorkBudget {
     // Input loads one document may have in progress at once. A rewrite that
     // needs another waits for one to finish.
     int input_loads_in_flight = 4;
-    // Rewrites one document may start, top-level and nested.
+    // Rewrites one document may start, top-level and nested, including those
+    // nested in the rebuild of an input (see ShareContextsOf()).
     int64 contexts = 32768;
     // Partition entries the rewrites of one document may copy or report.
     int64 partition_entries = 256 * 1024;
@@ -51,6 +54,11 @@ class PageWorkBudget {
     // one document may copy for repeated references to one resource. A
     // reference past it is left as written.
     int64 repeated_inline_bytes = 16 * 1024 * 1024;
+    // Source expressions of the document's Content-Security-Policy its URLs
+    // may be matched against, each URL checked counting all of them. A URL
+    // checked past it is treated as one the policy does not permit, and is
+    // left as written.
+    int64 csp_source_matches = 4 * 1024 * 1024;
     // Candidates of <picture> sources, of data-srcset next to a srcset or
     // without a src, and of the srcset of an <img> without a src, that one
     // document may optimize. An attribute that does not fit is left as
@@ -78,6 +86,18 @@ class PageWorkBudget {
   // True if TakeContext() would succeed now; takes nothing.
   bool HasContextLeft() const;
 
+  // Counts the rewrites of this budget together with those of other, against
+  // the limit of other, until the next Reset(). For the driver that rebuilds
+  // an input of one of other's rewrites. The remaining limits stay separate:
+  // the rewrite that waits for the rebuild holds one of other's input loads.
+  void ShareContextsOf(const PageWorkBudget& other);
+
+  // Remembers, until the next Reset(), that a rewrite was left undone because
+  // of one of the limits, so that whoever asked for it does not cache what it
+  // got instead.
+  void NoteLimitReached();
+  bool limit_reached() const;
+
   // Takes num_entries partition entries and returns true, or returns false
   // and spends the rest of the budget when they do not fit, so that later
   // callers stop early.
@@ -86,6 +106,11 @@ class PageWorkBudget {
   // Takes num_bytes of repeated inline content and returns true, or returns
   // false and spends the rest of that budget when they do not fit.
   bool TakeRepeatedInlineBytes(int64 num_bytes);
+
+  // Takes the num_sources source expressions one URL is about to be matched
+  // against and returns true, or returns false and spends the rest of that
+  // budget when they do not fit.
+  bool TakeCspSourceMatches(int64 num_sources);
 
   // Takes num_candidates srcset candidates and returns true, or returns false
   // and takes nothing when they do not fit.
@@ -118,8 +143,21 @@ class PageWorkBudget {
   int64 contexts_refused() const;
   int64 partition_entries_taken() const;
   int64 repeated_inline_bytes_taken() const;
+  int64 csp_source_matches_taken() const;
 
  private:
+  // The number of rewrites started, and the most there may be.
+  struct ContextCount {
+    explicit ContextCount(int64 max) : limit(max) {}
+    bool Take();
+    bool HasRoom();
+
+    std::mutex mutex;
+    int64 limit;
+    int64 taken = 0;
+  };
+
+  std::shared_ptr<ContextCount> context_count() const;
   Function* PopWaitingIfRoomLocked();
 
   mutable std::mutex mutex_;
@@ -127,10 +165,12 @@ class PageWorkBudget {
   int64 input_bytes_loaded_ = 0;
   int input_loads_in_flight_ = 0;
   int max_input_loads_in_flight_ = 0;
-  int64 contexts_taken_ = 0;
+  std::shared_ptr<ContextCount> context_count_;  // Never null.
   int64 contexts_refused_ = 0;
+  bool limit_reached_ = false;
   int64 partition_entries_taken_ = 0;
   int64 repeated_inline_bytes_taken_ = 0;
+  int64 csp_source_matches_taken_ = 0;
   int64 srcset_candidates_taken_ = 0;
   std::deque<Function*> waiting_;
 

@@ -46,6 +46,7 @@ class DomainLawyer::Domain {
         name_(name.data(), name.size()),
         rewrite_domain_(nullptr),
         origin_domain_(nullptr),
+        has_own_origin_(false),
         authorized_(false),
         cycle_breadcrumb_(false),
         is_proxy_(false) {}
@@ -62,14 +63,23 @@ class DomainLawyer::Domain {
   // introduce an incremental change that would invalidate existing
   // pagespeed.conf files.
   //
-  void MergeOrigin(Domain* origin_domain, MessageHandler* handler) {
+  // host_header belongs to the mapping to origin_domain, not to that domain,
+  // which others may be mapped to with other headers.  A domain that has a
+  // header for origin_domain from its own mapping keeps that one.
+  void MergeOrigin(Domain* origin_domain, StringPiece host_header,
+                   MessageHandler* handler) {
     if (cycle_breadcrumb_) {
       // See DomainLawyerTest.RewriteOriginCycle
       return;
     }
+    if (has_own_origin_ && !host_header_.empty() &&
+        (origin_domain == origin_domain_)) {
+      return;
+    }
     cycle_breadcrumb_ = true;
-    if ((origin_domain != origin_domain_) && (origin_domain != nullptr)) {
-      if (origin_domain_ != nullptr) {
+    if (((origin_domain != origin_domain_) || (host_header != host_header_)) &&
+        (origin_domain != nullptr)) {
+      if ((origin_domain_ != nullptr) && (origin_domain != origin_domain_)) {
         if (handler != nullptr) {
           handler->Message(kError,
                            "RewriteDomain %s has conflicting origins %s and "
@@ -80,11 +90,13 @@ class DomainLawyer::Domain {
         }
       }
       origin_domain_ = origin_domain;
+      has_own_origin_ = false;
+      host_header.CopyToString(&host_header_);
       for (int i = 0; i < num_shards(); ++i) {
-        shards_[i]->MergeOrigin(origin_domain, handler);
+        shards_[i]->MergeOrigin(origin_domain, host_header_, handler);
       }
       if (rewrite_domain_ != nullptr) {
-        rewrite_domain_->MergeOrigin(origin_domain, handler);
+        rewrite_domain_->MergeOrigin(origin_domain, host_header_, handler);
       }
     }
     cycle_breadcrumb_ = false;
@@ -114,14 +126,21 @@ class DomainLawyer::Domain {
     }
 
     rewrite_domain_ = rewrite_domain;
-    rewrite_domain->MergeOrigin(origin_domain_, handler);
+    rewrite_domain->MergeOrigin(origin_domain_, HostFor(*rewrite_domain),
+                                handler);
     return true;  // don't break old configs on this new consistency check.
   }
 
   // handler==NULL means this is happening from a 'merge' so we will
   // silently let the new origin_domain win.
   bool SetOriginDomain(Domain* origin_domain, MessageHandler* handler) {
-    if (origin_domain == origin_domain_) {
+    return SetOriginDomainAndHost(origin_domain, "", handler);
+  }
+
+  bool SetOriginDomainAndHost(Domain* origin_domain, StringPiece host_header,
+                              MessageHandler* handler) {
+    if ((origin_domain == origin_domain_) && (host_header == host_header_)) {
+      has_own_origin_ = true;
       return true;
     }
 
@@ -131,7 +150,7 @@ class DomainLawyer::Domain {
     // in that context it's a functional problem to have the same
     // proxy directory mapped to multiple origins, so we must fail
     // the configuration.
-    if ((origin_domain_ != nullptr) &&
+    if ((origin_domain_ != nullptr) && (origin_domain_ != origin_domain) &&
         (origin_domain_->is_proxy_ || origin_domain->is_proxy_)) {
       if (handler != nullptr) {
         handler->Message(kError,
@@ -142,10 +161,12 @@ class DomainLawyer::Domain {
       return false;
     }
 
-    MergeOrigin(origin_domain, handler);
+    has_own_origin_ = false;
+    MergeOrigin(origin_domain, host_header, handler);
     if (rewrite_domain_ != nullptr) {
-      rewrite_domain_->MergeOrigin(origin_domain_, handler);
+      rewrite_domain_->MergeOrigin(origin_domain_, host_header_, handler);
     }
+    has_own_origin_ = true;
 
     return true;
   }
@@ -193,7 +214,8 @@ class DomainLawyer::Domain {
         return false;
       }
     }
-    MergeOrigin(rewrite_domain->origin_domain_, handler);
+    MergeOrigin(rewrite_domain->origin_domain_, rewrite_domain->HostFor(*this),
+                handler);
     rewrite_domain->shards_.push_back(this);
     rewrite_domain_ = rewrite_domain;
     return true;
@@ -210,6 +232,7 @@ class DomainLawyer::Domain {
     rewrite_domain_ = clone_of(src.rewrite_domain_);
     origin_domain_ = clone_of(src.origin_domain_);
     host_header_ = src.host_header_;
+    has_own_origin_ = src.has_own_origin_;
     shards_.clear();
     for (const Domain* shard : src.shards_) {
       shards_.push_back(clone_of(shard));
@@ -220,8 +243,34 @@ class DomainLawyer::Domain {
 
   void set_authorized(bool authorized) { authorized_ = authorized; }
   int num_shards() const { return shards_.size(); }
-  void set_host_header(StringPiece x) { x.CopyToString(&host_header_); }
   const GoogleString& host_header() const { return host_header_; }
+
+  // Whether this domain, in a configuration that src is merged into, keeps its
+  // header: src maps the domain of the same name to the same origin, but only
+  // because of a link to another domain, and without a header to replace.
+  bool KeepsHostInMerge(const Domain& src) const {
+    return !host_header_.empty() && !src.has_own_origin_ &&
+           (origin_domain_ != nullptr) && (src.origin_domain_ != nullptr) &&
+           (origin_domain_->name_ == src.origin_domain_->name_) &&
+           (has_own_origin_ || src.host_header_.empty());
+  }
+
+  void CopyHost(const Domain& src) {
+    host_header_ = src.host_header_;
+    has_own_origin_ = src.has_own_origin_;
+  }
+
+  bool has_own_origin() const { return has_own_origin_; }
+  void set_has_own_origin(bool x) { has_own_origin_ = x; }
+
+  void PassHostToShards() {
+    for (Domain* shard : shards_) {
+      if (!shard->has_own_origin_ &&
+          (shard->origin_domain_ == origin_domain_)) {
+        shard->host_header_ = host_header_;
+      }
+    }
+  }
 
   // Indicates whether this domain is authorized when found in URLs
   // HTML files are as direct requests to the web server.  Domains
@@ -295,6 +344,14 @@ class DomainLawyer::Domain {
   }
 
  private:
+  // The header to pass on when `to` is linked to this domain.  The link itself
+  // names no header, so it takes none away for the same origin.
+  const GoogleString& HostFor(const Domain& to) const {
+    return host_header_.empty() && (origin_domain_ == to.origin_domain_)
+               ? to.host_header_
+               : host_header_;
+  }
+
   Wildcard wildcard_;
   GoogleString name_;
 
@@ -313,10 +370,15 @@ class DomainLawyer::Domain {
   // traffic.
   Domain* origin_domain_;
 
-  // Explicitly specified Host header for use with MapOriginDomain.  When
+  // Explicitly specified Host header for use with origin_domain_.  When
   // empty, this indicates that the domain specified in the URL argument
   // to MapOrigin and MapOriginUrl should be used as the host header.
   GoogleString host_header_;
+
+  // Whether origin_domain_ and host_header_ are from a mapping of this domain
+  // itself, and not passed on by one that is rewritten to it or that it is a
+  // shard of.
+  bool has_own_origin_;
 
   // A rewrite_domain keeps track of all its shards.
   DomainVector shards_;
@@ -675,6 +737,19 @@ bool DomainLawyer::MapOrigin(const StringPiece& in, GoogleString* out,
   return gurl.IsWebValid() && MapOriginUrl(gurl, out, host_header, is_proxy);
 }
 
+namespace {
+
+// Whether the path has a ".." segment once it is decoded. GoogleUrl has
+// already resolved those that it can see.
+bool HasEncodedParentSegment(StringPiece path) {
+  const GoogleString decoded = GoogleUrl::UnescapeIgnorePlus(path);
+  StringPieceVector segments;
+  SplitStringPieceToVector(decoded, "/\\", &segments, true);
+  return std::find(segments.begin(), segments.end(), "..") != segments.end();
+}
+
+}  // namespace
+
 bool DomainLawyer::MapOriginUrl(const GoogleUrl& gurl, GoogleString* out,
                                 GoogleString* host_header,
                                 bool* is_proxy) const {
@@ -691,11 +766,18 @@ bool DomainLawyer::MapOriginUrl(const GoogleUrl& gurl, GoogleString* out,
       Domain* origin_domain = domain->origin_domain();
       if (origin_domain != nullptr) {
         GoogleUrl mapped_gurl;
+        *is_proxy = origin_domain->is_proxy();
         if (MapUrlHelper(*domain, *origin_domain, gurl, &mapped_gurl)) {
+          if (GoogleUrl(origin_domain->name()).PathSansLeaf() != "/" &&
+              HasEncodedParentSegment(gurl.PathSansQuery())) {
+            // The path has to stay in the mapped directory when it is decoded
+            // too.
+            out->clear();
+            return false;
+          }
           mapped_gurl.Spec().CopyToString(out);
         }
-        *is_proxy = origin_domain->is_proxy();
-        const GoogleString& origin_header = origin_domain->host_header();
+        const GoogleString& origin_header = domain->host_header();
         if (!origin_header.empty()) {
           *host_header = origin_header;
         }
@@ -1024,7 +1106,10 @@ bool DomainLawyer::MapDomainHelper(
       // Ignore requests to map to the same scheme://hostname:port/.
       from_domain->set_authorized(true);
       accepted_a_domain = true;
-    } else if ((from_domain->*set_domain_fn)(to_domain, handler)) {
+    } else if (host_header.empty()
+                   ? (from_domain->*set_domain_fn)(to_domain, handler)
+                   : from_domain->SetOriginDomainAndHost(to_domain, host_header,
+                                                         handler)) {
       if (domain_name == "*") {
         authorize_all_domains_ = true;
       }
@@ -1050,9 +1135,6 @@ bool DomainLawyer::MapDomainHelper(
     DCHECK(host_header.empty() || !to_domain->is_proxy())
         << "It makes no sense to specify a host header for a proxy:"
         << host_header << ", " << to_domain_name;
-    if (mapped_a_domain) {
-      to_domain->set_host_header(host_header);
-    }
   }
   return (ret && mapped_a_domain);
 }
@@ -1088,14 +1170,20 @@ void DomainLawyer::Swap(DomainLawyer* other) {
 }
 
 DomainLawyer::Domain* DomainLawyer::CloneAndAdd(const Domain* src) {
-  Domain* dst = AddDomainHelper(src->name(), false, src->authorized(),
-                                src->is_proxy(), nullptr);
-  dst->set_host_header(src->host_header());
-  return dst;
+  return AddDomainHelper(src->name(), false, src->authorized(), src->is_proxy(),
+                         nullptr);
 }
 
 void DomainLawyer::Merge(const DomainLawyer& src) {
   int num_existing_wildcards = num_wildcarded_domains();
+  std::map<Domain*, bool> keep_host;  // and whether the origin is its own
+  for (const auto& p : src.domain_map_) {
+    const DomainMap::const_iterator dst = domain_map_.find(p.first);
+    if ((dst != domain_map_.end()) &&
+        dst->second->KeepsHostInMerge(*p.second)) {
+      keep_host[dst->second] = dst->second->has_own_origin();
+    }
+  }
   for (const auto& p : src.domain_map_) {
     Domain* src_domain = p.second;
     Domain* dst_domain = CloneAndAdd(src_domain);
@@ -1105,13 +1193,30 @@ void DomainLawyer::Merge(const DomainLawyer& src) {
     }
     Domain* src_origin_domain = src_domain->origin_domain();
     if (src_origin_domain != nullptr) {
-      dst_domain->SetOriginDomain(CloneAndAdd(src_origin_domain), nullptr);
+      const GoogleString host = dst_domain->KeepsHostInMerge(*src_domain)
+                                    ? dst_domain->host_header()
+                                    : src_domain->host_header();
+      dst_domain->SetOriginDomainAndHost(CloneAndAdd(src_origin_domain), host,
+                                         nullptr);
     }
     for (int i = 0; i < src_domain->num_shards(); ++i) {
       Domain* src_shard = src_domain->shard(i);
       Domain* dst_shard = CloneAndAdd(src_shard);
       dst_shard->SetShardFrom(dst_domain, nullptr);
     }
+  }
+  // The links above were not made in the order of the directives in src, and so
+  // may have passed on other headers.
+  for (const auto& p : src.domain_map_) {
+    Domain* dst_domain = domain_map_[p.first];
+    if ((p.second->origin_domain() != nullptr) &&
+        (keep_host.count(dst_domain) == 0)) {
+      dst_domain->CopyHost(*p.second);
+    }
+  }
+  for (const auto& [domain, own_origin] : keep_host) {
+    domain->set_has_own_origin(own_origin);
+    domain->PassHostToShards();
   }
 
   // Remove the wildcards we just added in map order, and instead add them

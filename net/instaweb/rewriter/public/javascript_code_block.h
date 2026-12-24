@@ -219,12 +219,11 @@ class JavascriptCodeBlock {
   // break if we alter its URL.
   static bool UnsafeToRename(const StringPiece& script);
 
-  // Converts a regular string to what can be used in Javascript directly. Note
-  // that output also contains starting and ending quotes, to facilitate
-  // embedding.
+  // Converts a regular string to a string literal, with its quotes, for a
+  // JavaScript file. Not for text that is written into a page.
   static void ToJsStringLiteral(const StringPiece& original,
                                 GoogleString* escaped) {
-    EscapeToJsStringLiteral(original, true /*add quotes*/, escaped);
+    EscapeToJsFileStringLiteral(original, escaped);
   }
 
   // Generates a hash of a URL escaped to be safe to use in a Javascript

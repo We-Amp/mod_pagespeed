@@ -307,6 +307,36 @@ TEST_F(ContentTypeTest, ParseContentTypeMalformed) {
   EXPECT_EQ("", charset);
 }
 
+TEST_F(ContentTypeTest, ParseContentTypeQuotedParameter) {
+  GoogleString mime_type, charset;
+  // The text of another parameter's quoted value is not a parameter.
+  EXPECT_TRUE(
+      ParseContentType("text/plain; name=\"a; charset=x\"; charset=utf-8",
+                       &mime_type, &charset));
+  EXPECT_EQ("text/plain", mime_type);
+  EXPECT_EQ("utf-8", charset);
+  EXPECT_TRUE(ParseContentType("text/plain; name=\"a\\\"; charset=x\"",
+                               &mime_type, &charset));
+  EXPECT_EQ("text/plain", mime_type);
+  EXPECT_EQ("", charset);
+  EXPECT_TRUE(ParseContentType("text/plain; name=\"a; charset=x", &mime_type,
+                               &charset));
+  EXPECT_EQ("text/plain", mime_type);
+  EXPECT_EQ("", charset);
+}
+
+TEST_F(ContentTypeTest, IsValidCharsetValue) {
+  for (const char* charset : {"utf-8", "UTF-8", "\"utf-8\"", "iso-8859-1",
+                              "ks_c_5601-1987", "\"\\utf-8\""}) {
+    EXPECT_TRUE(IsValidCharsetValue(charset)) << charset;
+  }
+  for (const char* charset :
+       {"", "\"\"", "\"", "utf-8, text/html", "a b", "\"a\"b\"", "a;b",
+        "a\r\nb", "a/b", "\xe9", "\\utf-8", "\"utf-8\\\"", "\"a\\\"b\""}) {
+    EXPECT_FALSE(IsValidCharsetValue(charset)) << charset;
+  }
+}
+
 TEST_F(ContentTypeTest, IsCss) {
   EXPECT_TRUE(kContentTypeCss.IsCss());
   EXPECT_FALSE(kContentTypeHtml.IsCss());

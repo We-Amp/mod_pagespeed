@@ -234,6 +234,32 @@ TEST_F(SrcSetSlotTest, CommitOnce) {
   collection->Detach();
 }
 
+// A URL that would start with a comma once made relative stays absolute: a
+// browser would skip the comma.
+TEST_F(SrcSetSlotTest, LeadingCommaStaysAbsolute) {
+  SetupWriter();
+  RefCountedPtr<SrcSetSlotCollection> collection(
+      new SrcSetSlotCollection(rewrite_driver(), element_, attribute_));
+  collection->Initialize(rewrite_driver()->FindFilter("ic"));
+  ASSERT_EQ(3, collection->num_image_candidates());
+  bool unused;
+  GoogleUrl optimized("http://www.example.com/dir/,b.pagespeed.webp");
+  ResourceSlotPtr slot(collection->slot(1));
+  slot->SetResource(rewrite_driver()->CreateInputResource(
+      optimized, RewriteDriver::InputRole::kImg, &unused));
+  slot->Render();
+  collection->Commit();
+  EXPECT_EQ(
+      "<img srcset=\"a.jpg, http://www.example.com/dir/,b.pagespeed.webp "
+      "100w, c.png 1000w\"/>",
+      GetHtmlDomAsString());
+  std::vector<SrcSetSlotCollection::ImageCandidate> out;
+  SrcSetSlotCollection::ParseSrcSet(attribute_->DecodedValueOrNull(), &out);
+  ASSERT_EQ(3, out.size());
+  EXPECT_EQ("http://www.example.com/dir/,b.pagespeed.webp", out[1].url);
+  collection->Detach();
+}
+
 TEST_F(SrcSetSlotTest, ManyCandidates) {
   // Only the first kMaxSlots candidates of a srcset get a slot; all of them
   // are kept as candidates.

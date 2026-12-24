@@ -22,6 +22,7 @@
 #include <signal.h>
 #include <unistd.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 int main(int argc, char **argv) {
     if (argc < 2) {
@@ -38,9 +39,14 @@ int main(int argc, char **argv) {
     }
 
     /* Race guard: if the parent already exited before the prctl above ran, we have
-     * been reparented to init (PID 1) and the death signal will never arrive.
-     * Detect that and exit rather than outlive the host. */
-    if (getppid() == 1) {
+     * been reparented and the death signal will never arrive. Detect that and exit
+     * rather than outlive the host. The host passes its own pid, because it can be
+     * PID 1 itself (the usual case in a container); without that, a parent with
+     * PID 1 is taken for init. The variable is ours alone: nginx must not see it. */
+    const char *host = getenv("PAGESPEED_LAUNCH_PARENT_PID");
+    int orphaned = host ? getppid() != (pid_t)strtol(host, NULL, 10) : getppid() == 1;
+    unsetenv("PAGESPEED_LAUNCH_PARENT_PID");
+    if (orphaned) {
         fprintf(stderr, "pagespeed-nginx-launch: parent already exited; not starting nginx\n");
         return 0;
     }

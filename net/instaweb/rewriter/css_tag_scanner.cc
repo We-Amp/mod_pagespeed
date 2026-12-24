@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "base/logging.h"
+#include "net/instaweb/rewriter/public/css_util.h"
 #include "net/instaweb/rewriter/public/domain_rewrite_filter.h"
 #include "net/instaweb/rewriter/public/rewrite_options.h"
 #include "net/instaweb/rewriter/public/server_context.h"
@@ -187,10 +188,18 @@ inline LexResult EatLiteralNoCase(CssTagScanner::InputPortion input_kind,
   return kLexInterrupted;
 }
 
+// Whether c, unless it is escaped, makes a url( token without quotes invalid.
+inline bool IsInvalidInUnquotedUrl(char c) {
+  return c == '"' || c == '\'' || c == '(' || c == 0x7f ||
+         (static_cast<unsigned char>(c) < 0x20 && !IsHtmlSpace(c));
+}
+
 // Extract string- or identifier-like content from CSS until reaching the
 // given terminator (which will not be included in the output), handling simple
 // escapes along the way. If is_string is true, will also permit escaped line
-// continuations. Returns whether the content could be successfully extracted.
+// continuations. Returns whether the content could be successfully extracted;
+// if is_string is false, that includes that it has no character which makes an
+// unquoted URL invalid.
 //
 // *in is updated to have either the whole token or up to first clear error
 // consumed.
@@ -295,6 +304,9 @@ LexResult CssExtractUntil(bool is_string,
         //  whitespace).
         *in = StringPiece(in->data() - 1, in->size() + 1);
         break;
+      } else if (!is_string && IsInvalidInUnquotedUrl(c)) {
+        // Escaping it on output would make the URL valid.
+        return kLexNo;
       } else {
         // Normal character.
         out->push_back(c);
@@ -382,6 +394,50 @@ LexResult CssSkipComment(CssTagScanner::InputPortion input_kind,
   return kLexYes;
 }
 
+// Consumes the rest of an unquoted url( token that we do not understand, or
+// that is not valid, up to and including the closing ')'. Quotes and comment
+// openers mean nothing in it.
+LexResult CssSkipUrl(CssTagScanner::InputPortion input_kind, StringPiece* in) {
+  char c;
+  while (PopFirst(in, &c)) {
+    if (c == ')') {
+      return kLexYes;
+    } else if (c == '\\') {
+      PopFirst(in, &c);
+    }
+  }
+  return input_kind == CssTagScanner::kInputDoesNotIncludeEnd ? kLexInterrupted
+                                                              : kLexYes;
+}
+
+// Consumes the rest of an escape whose \ has already been consumed: one
+// character, or up to six hex digits and one white space character.
+LexResult CssSkipEscape(CssTagScanner::InputPortion input_kind,
+                        StringPiece* in) {
+  size_t size = 0;
+  while (size < in->size() && size < 6 && IsHexDigit((*in)[size])) {
+    ++size;
+  }
+  if (size == 0) {
+    size = 1;
+  } else if (size < in->size() && IsHtmlSpace((*in)[size])) {
+    size +=
+        (*in)[size] == '\r' && in->substr(size + 1).starts_with("\n") ? 2 : 1;
+  }
+  if (size >= in->size() &&
+      input_kind == CssTagScanner::kInputDoesNotIncludeEnd) {
+    return kLexInterrupted;
+  }
+  in->remove_prefix(std::min(size, in->size()));
+  return kLexYes;
+}
+
+// Whether c can be part of a CSS name. An escape can be too.
+bool IsCssNameChar(char c) {
+  return IsAsciiAlphaNumeric(c) || c == '-' || c == '_' ||
+         static_cast<unsigned char>(c) >= 0x80;
+}
+
 bool WriteRange(const char* out_begin, const char* out_end, Writer* writer,
                 MessageHandler* handler) {
   if (out_end > out_begin) {
@@ -450,6 +506,9 @@ bool CssTagScanner::TransformUrlsStreaming(
     bool have_term_quote = false;
     bool have_term_paren = false;
     char quote = '?';
+    // Whether what follows c, or the token that starts with it, continues a
+    // name.
+    bool in_name = IsCssNameChar(c) || c == '#' || c == '@';
 
     if (c == '@') {
       // See if we are at an @import. We provisionally set an
@@ -458,6 +517,7 @@ bool CssTagScanner::TransformUrlsStreaming(
       // @import.
       switch (EatLiteralNoCase(input_portion, "import", &remaining)) {
         case kLexYes: {
+          in_name = remaining.empty() || IsCssNameChar(remaining[0]);
           TrimLeadingWhitespace(&remaining);
           // The code here handles @import "foo" and @import 'foo';
           // for @import url(... we simply pass the @import through and let
@@ -479,7 +539,7 @@ bool CssTagScanner::TransformUrlsStreaming(
         case kLexNo:
           break;
       }
-    } else if (c == 'u' || c == 'U') {
+    } else if ((c == 'u' || c == 'U') && !in_name_) {
       // See if we are at url(. Also provisionally set an
       // end point for batch write to exclude the u, so if we
       // write out with transformed URL, we should start with
@@ -487,12 +547,17 @@ bool CssTagScanner::TransformUrlsStreaming(
       GoogleString wrapped_url;
       switch (EatLiteralNoCase(input_portion, "rl(", &remaining)) {
         case kLexYes: {
+          in_name = false;
           TrimLeadingWhitespace(&remaining);
           // Note if we have a quoted URL inside url(), it needs to be
           // parsed as such.
           LexResult quoted_url_argument = CssExtractString(
               input_portion, &remaining, &url, &quote, &have_term_quote);
-          if (quoted_url_argument == kLexYes) {
+          if (quoted_url_argument == kLexYes && !have_term_quote &&
+              !remaining.empty()) {
+            // A newline ended the string, which makes it invalid. Leave it
+            // alone: without that newline it would not end there.
+          } else if (quoted_url_argument == kLexYes) {
             TrimLeadingWhitespace(&remaining);
             switch (EatLiteral(input_portion, ")", &remaining)) {
               case kLexYes:
@@ -516,10 +581,14 @@ bool CssTagScanner::TransformUrlsStreaming(
             LexResult unquoted_url_argument =
                 CssExtractUntil(false, input_portion, ')', &remaining,
                                 &wrapped_url, &have_term_paren);
-            if (unquoted_url_argument == kLexYes) {
+            if (unquoted_url_argument == kLexYes &&
+                (have_term_paren || remaining.empty())) {
               TrimWhitespace(wrapped_url, &url);
               have_url = kUrl;
-            } else if (unquoted_url_argument == kLexInterrupted) {
+            } else if (unquoted_url_argument != kLexInterrupted) {
+              unquoted_url_argument = CssSkipUrl(input_portion, &remaining);
+            }
+            if (unquoted_url_argument == kLexInterrupted) {
               reparse_candidate.CopyToString(&reparse_);
               return ok && WriteRange(out_begin, out_end, writer, handler_);
             }
@@ -551,9 +620,11 @@ bool CssTagScanner::TransformUrlsStreaming(
         return ok && WriteRange(out_begin, out_end, writer, handler_);
       }
     } else if (c == '\\') {
-      // An escaped character does not start anything, notably not a string.
-      if (!PopFirst(&remaining, &c) &&
-          input_portion == kInputDoesNotIncludeEnd) {
+      // An escaped character does not start anything, notably not a string. It
+      // can be part of a name, unless it is a newline.
+      in_name = !remaining.starts_with("\n") && !remaining.starts_with("\r") &&
+                !remaining.starts_with("\f");
+      if (CssSkipEscape(input_portion, &remaining) == kLexInterrupted) {
         reparse_candidate.CopyToString(&reparse_);
         return ok && WriteRange(out_begin, out_end, writer, handler_);
       }
@@ -590,6 +661,7 @@ bool CssTagScanner::TransformUrlsStreaming(
     // right after the last byte we want to output.
     out_end = remaining.data();
     reparse_candidate = remaining;
+    in_name_ = in_name;
   }
 
   // Write out whatever got buffered at the end.
@@ -959,7 +1031,7 @@ CssTagScanner::Transformer::TransformStatus RewriteDomainTransformer::Transform(
   // A fragment-only reference such as url(#clip) names an element of the
   // document that uses the stylesheet, wherever the stylesheet is served
   // from, so it stays as written.
-  if (!str->empty() && (*str)[0] == '#') {
+  if (css_util::IsReferenceToDocument(*str)) {
     return kNoChange;
   }
   GoogleString rewritten;  // Result of rewriting domain.

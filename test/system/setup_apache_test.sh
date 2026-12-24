@@ -198,9 +198,11 @@ setup_directories() {
 
     # Lane fixture "cache_flush": the test runner touches cache.flush in these
     # roots (conftest.py flush_cache; cache_flushing.sh touched the primary and
-    # _secondary roots). Only the top-level directory is opened up; PageSpeed
-    # still owns everything it creates beneath it.
-    sudo chmod 0777 /var/cache/mod_pagespeed /var/cache/mod_pagespeed_secondary
+    # _secondary roots). Only the top-level directory is opened up, and to the
+    # runner's group only: the module closes one that every user can write.
+    # PageSpeed still owns everything it creates beneath it.
+    sudo chgrp "$(id -g)" /var/cache/mod_pagespeed /var/cache/mod_pagespeed_secondary
+    sudo chmod 0775 /var/cache/mod_pagespeed /var/cache/mod_pagespeed_secondary
     provide_fixture cache_flush
 
     # Lane fixture "stats_log": start every run with no statistics log, so
@@ -219,8 +221,8 @@ setup_directories() {
                   _external_origin _with_shm _ipro_proxy _integrity; do
         sudo rm -rf "/var/cache/mod_pagespeed$suffix"
         sudo mkdir -p "/var/cache/mod_pagespeed$suffix"
-        sudo chown www-data:www-data "/var/cache/mod_pagespeed$suffix"
-        sudo chmod 0777 "/var/cache/mod_pagespeed$suffix"
+        sudo chown "www-data:$(id -g)" "/var/cache/mod_pagespeed$suffix"
+        sudo chmod 0775 "/var/cache/mod_pagespeed$suffix"
     done
 
     # Drop-in compatibility fixture: releases before 2.1 kept a license token
@@ -645,6 +647,11 @@ ModPagespeedLoadFromFileRuleMatch Allow exception\.ssp\.css$
   Header append 'Cache-Control' 'no-store'
 </Directory>
 
+# debug.conf.template
+<Directory "/var/www/html/mod_pagespeed_test/retain_cache_control_with_downstream_caching" >
+  ModPagespeedDownstreamCachePurgeLocationPrefix "http://localhost:8020/"
+</Directory>
+
 # debug.conf.template:149-156
 <Directory "/var/www/html/mod_pagespeed_test/htaccess" >
     AllowOverride All
@@ -956,6 +963,8 @@ configure_fixture_vhosts() {
   ModPagespeedMapProxyDomain proxy.pm.example.com/external \
                              origin.pm.example.com \
                              cdn.pm.example.com/external
+  # Only http is mapped, so what a client says about https is for the origin.
+  ModPagespeedRespectXForwardedProto off
   ModPagespeedRewriteLevel CoreFilters
   ModPagespeedRewriteDeadlinePerFlushMs -1
 </VirtualHost>
@@ -966,6 +975,12 @@ configure_fixture_vhosts() {
   Header always set X-Test-Vhost "origin.pm.example.com"
   DocumentRoot "/var/www/html/mod_pagespeed_example/images"
   ModPagespeed unplugged
+
+  # Needs https, and learns from a header what the client used.
+  Alias /https_only/ "/var/www/html/mod_pagespeed_example/images/"
+  RewriteEngine on
+  RewriteCond %{HTTP:X-Forwarded-Proto} !=https
+  RewriteRule ^/https_only/ https://proxy.pm.example.com/external%{REQUEST_URI} [R=301,L]
 </VirtualHost>
 
 # For testing setting options by cookies.

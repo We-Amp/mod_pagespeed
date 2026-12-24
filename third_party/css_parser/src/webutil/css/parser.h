@@ -379,6 +379,10 @@ class Parser {
   // a kUtf8Error will be recorded in errors_seen_mask_.
   char32 ParseEscape();  // return the codepoint for the current escape \12a76f
 
+  // Appends a character of the input to s. One that UnicodeText cannot hold
+  // becomes a space, and a kUtf8Error is recorded in errors_seen_mask_.
+  void AppendRawChar(char32 c, UnicodeText* s);
+
   // Starting at delim, ParseString<char delim>() consumes the string,
   // including the matching end-delim, and returns its unescaped
   // representation, without the delimiters.  If we fail to find the
@@ -646,6 +650,10 @@ class Parser {
   // declaration, but not the closing ;.  It returns a Import*
   // containing the imported name and the media.
   Import* ParseImport();
+
+  // Whether browsers act on the @charset rule that starts at `rule`: only when
+  // it is the first text of the stylesheet, written as @charset "name";
+  bool IsEffectiveCharset(const char* rule) const;
 
   // Parse the charset after an @charset rule.
   UnicodeText ParseCharset();

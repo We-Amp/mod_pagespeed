@@ -1,0 +1,1 @@
+- HTML cache: a page whose head is larger than 64 KiB is judged by its whole head, up to 1 MiB, so it stays storable with an optimizer that reads the head before it stores a page.

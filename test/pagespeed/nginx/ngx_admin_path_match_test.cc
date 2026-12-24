@@ -80,7 +80,8 @@ class NgxAdminRouteTest : public testing::Test {
 
   // The route for a request that was not redirected by the server.
   NgxAdminRoute Route(StringPiece server_uri, StringPiece module_path) const {
-    return NgxDecideAdminRoute(server_uri, module_path, false, paths_);
+    return NgxDecideAdminRoute(server_uri, module_path, false, "a.com", "a.com",
+                               paths_);
   }
 
   // Both readings of the request path are the same.
@@ -152,11 +153,12 @@ TEST_F(NgxAdminRouteTest, MixedCaseConfiguredPathIsServedInThatSpelling) {
 
 TEST_F(NgxAdminRouteTest, UnconfiguredHandlersAreNeverSelected) {
   const NgxAdminHandlerPaths none{};
-  const NgxAdminRoute route =
-      NgxDecideAdminRoute("/pagespeed_admin", "/pagespeed_admin", false, none);
+  const NgxAdminRoute route = NgxDecideAdminRoute(
+      "/pagespeed_admin", "/pagespeed_admin", false, "a.com", "a.com", none);
   EXPECT_EQ(NgxAdminHandler::kNone, route.handler);
   EXPECT_FALSE(route.declined);
-  const NgxAdminRoute root = NgxDecideAdminRoute("/", "/", false, none);
+  const NgxAdminRoute root =
+      NgxDecideAdminRoute("/", "/", false, "a.com", "a.com", none);
   EXPECT_EQ(NgxAdminHandler::kNone, root.handler);
   EXPECT_FALSE(root.declined);
 }
@@ -218,26 +220,40 @@ TEST_F(NgxAdminRouteTest, RequestTargetAndNormalizedUriDisagree7) {
   ExpectLeftToServer("/pagespeed_admin/cache", "/other", true);
 }
 
+TEST_F(NgxAdminRouteTest, HostsDisagree) {
+  // The module reads "%61.com" as "a.com", and nginx does not.
+  const NgxAdminRoute route =
+      NgxDecideAdminRoute("/pagespeed_admin", "/pagespeed_admin", false,
+                          "%61.com", "a.com", paths_);
+  EXPECT_EQ(NgxAdminHandler::kNone, route.handler);
+  EXPECT_TRUE(route.declined);
+  EXPECT_EQ(NgxAdminHandler::kAdmin,
+            NgxDecideAdminRoute("/pagespeed_admin", "/pagespeed_admin", false,
+                                "A.com", "a.com", paths_)
+                .handler);
+}
+
 TEST_F(NgxAdminRouteTest, NeitherReadingSelectsAHandler) {
   ExpectLeftToServer("/a\\..\\b", "/b", false);
   ExpectLeftToServer("/index.html", "/index.html", false);
 }
 
 TEST_F(NgxAdminRouteTest, RequestsTheServerRedirectedAreLeftToTheServer) {
-  const NgxAdminRoute route =
-      NgxDecideAdminRoute("/pagespeed_admin/statistics",
-                          "/pagespeed_admin/statistics", true, paths_);
+  const NgxAdminRoute route = NgxDecideAdminRoute(
+      "/pagespeed_admin/statistics", "/pagespeed_admin/statistics", true,
+      "a.com", "a.com", paths_);
   EXPECT_EQ(NgxAdminHandler::kNone, route.handler);
   EXPECT_TRUE(route.declined);
 
   const NgxAdminRoute exact = NgxDecideAdminRoute(
-      "/ngx_pagespeed_statistics", "/ngx_pagespeed_statistics", true, paths_);
+      "/ngx_pagespeed_statistics", "/ngx_pagespeed_statistics", true, "a.com",
+      "a.com", paths_);
   EXPECT_EQ(NgxAdminHandler::kNone, exact.handler);
   EXPECT_TRUE(exact.declined);
 
   // Nothing to decline when no handler path is involved.
-  const NgxAdminRoute other =
-      NgxDecideAdminRoute("/index.html", "/index.html", true, paths_);
+  const NgxAdminRoute other = NgxDecideAdminRoute(
+      "/index.html", "/index.html", true, "a.com", "a.com", paths_);
   EXPECT_EQ(NgxAdminHandler::kNone, other.handler);
   EXPECT_FALSE(other.declined);
 }

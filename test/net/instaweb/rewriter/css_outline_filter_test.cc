@@ -151,6 +151,15 @@ class CssOutlineFilterTest : public RewriteTestBase {
 };
 
 // Tests for Outlining styles.
+TEST_F(CssOutlineFilterTest, PrivatePageIsNotOutlined) {
+  SetupOutliner();
+  ResponseHeaders headers;
+  headers.SetStatusAndReason(HttpStatus::kOK);
+  headers.Add(HttpAttributes::kCacheControl, "private");
+  rewrite_driver()->set_response_headers_ptr(&headers);
+  ValidateNoChanges("private", "<head><style>a { color: red }</style></head>");
+}
+
 TEST_F(CssOutlineFilterTest, OutlineStyle) {
   SetupOutliner();
   OutlineStyle("outline_styles_no_hash");

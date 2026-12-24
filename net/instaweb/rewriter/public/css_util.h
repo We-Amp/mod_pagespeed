@@ -81,9 +81,12 @@ void ExtractLicenseComments(const StringPiece& css, StringVector* comments);
 // Inserts the given licence comments, each followed by a newline, at the top
 // of the serialized stylesheet 'css': after a UTF-8 BOM and a leading
 // @charset rule if present, since @charset must stay first. A comment that
-// already appears verbatim in 'css' (or earlier in 'comments') is not added
-// again. The comments are inserted in order.
-void InsertLicenseComments(const StringVector& comments, GoogleString* css);
+// 'css' already holds (as ExtractLicenseComments finds it) or that appears
+// earlier in 'comments' is not added again. The comments are inserted in
+// order. If bytes_searched is set, the bytes of 'css' and of 'comments' that
+// were read to find repeats are added to it, for tests.
+void InsertLicenseComments(const StringVector& comments, GoogleString* css,
+                           size_t* bytes_searched = nullptr);
 
 class StyleExtractor {
  public:
@@ -158,6 +161,18 @@ void ConvertStringVectorToMediaQueries(const StringVector& in_vector,
 // Clear the given vector if it contains the media 'all'. This is required
 // because Css::Parser doesn't treat 'all' specially but we do for efficiency.
 void ClearVectorIfContainsMediaAll(StringVector* media);
+
+// Returns true if url, a reference from CSS, is empty or only a fragment. Such
+// a reference names no file: it stands for the document that uses the CSS, so
+// it is to be left as written and not to be resolved.
+bool IsReferenceToDocument(StringPiece url);
+
+// Returns true if css may hold a reference that starts with its query, such as
+// url(?a=b), also if the '?' is escaped. Only such a reference (apart from
+// those of IsReferenceToDocument()) resolves differently for two documents in
+// one directory. May return true for css that has none. If steps is set, the
+// number of characters looked at is added to it, for tests.
+bool MayHaveQueryOnlyReference(StringPiece css, size_t* steps = nullptr);
 
 // Can this media attribute include some kind of screen?
 bool CanMediaAffectScreen(const StringPiece& media);

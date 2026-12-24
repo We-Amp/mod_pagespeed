@@ -20,9 +20,10 @@
 #               module has no license apparatus, so there is nothing to
 #               stage and no licensed/eval split: the header must be ABSENT on
 #               every optimized response, and its presence is a regression.
+# Before those, the launch shim (check-launch-shim.sh).
 #
 # Usage: [EXPECTED_XPS=<version>] check-sidecar-pair.sh <pairdir> <docker-image>
-#   <pairdir>       dir containing nginx + ngx_pagespeed_module.so
+#   <pairdir>       dir containing nginx + ngx_pagespeed_module.so + pagespeed-nginx-launch
 #   <docker-image>  e.g. debian:11, debian:12 (the --platform is the host's arch;
 #                   callers that cross-build pass --platform via DOCKER_DEFAULT_PLATFORM)
 #   EXPECTED_XPS    optional expected X-Page-Speed value; overrides the VERSION-file
@@ -55,7 +56,7 @@ apt_install_retry() {
 PAIR="${1:?usage: check-sidecar-pair.sh <pairdir> <image>}"
 IMAGE="${2:?missing docker image}"
 
-[ -f "$PAIR/nginx" ] && [ -f "$PAIR/ngx_pagespeed_module.so" ] || { echo "FATAL: missing pair in $PAIR"; exit 1; }
+[ -f "$PAIR/nginx" ] && [ -f "$PAIR/ngx_pagespeed_module.so" ] && [ -f "$PAIR/pagespeed-nginx-launch" ] || { echo "FATAL: missing pair in $PAIR"; exit 1; }
 
 # Expected X-Page-Speed value: the version the tree stamps into the module
 # (version.h.in: MAJOR.MINOR.BUILD plus "-PRERELEASE" when non-empty). The
@@ -75,6 +76,10 @@ fi
 
 echo "===== sidecar pair smoke: $IMAGE (expect X-Page-Speed ${EXPECTED_XPS}) ====="
 docker_pull_retry "$IMAGE" ${DOCKER_PLATFORM:+--platform "$DOCKER_PLATFORM"} || exit 1
+# LAUNCH SHIM: without --init, so that the script itself is process 1.
+docker run --rm ${DOCKER_PLATFORM:+--platform "$DOCKER_PLATFORM"} \
+  -v "$PAIR:/p:ro" -v "$(cd "$(dirname "$0")" && pwd)/check-launch-shim.sh:/check-launch-shim.sh:ro" \
+  "$IMAGE" bash /check-launch-shim.sh /p || { echo ">>> launch shim FAILED on $IMAGE"; exit 1; }
 docker run --rm --init ${DOCKER_PLATFORM:+--platform "$DOCKER_PLATFORM"} \
   -v "$PAIR:/p:ro" \
   -e EXPECTED_XPS="$EXPECTED_XPS" \

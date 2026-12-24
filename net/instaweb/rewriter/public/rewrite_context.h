@@ -317,12 +317,12 @@ class RewriteContext {
   RewriteDriver* Driver() const { return driver_; }
 
   // For a filter about to create a nested rewrite of this one: true if the
-  // document may start another rewrite. Otherwise false, and this rewrite is
-  // left undone (too busy, uncached) when it completes, so the filter need
-  // not create the nested rewrite at all. Takes nothing; AddNestedContext()
-  // takes the rewrite. Call it only from this rewrite's Rewrite() or
-  // Harvest(), before its RewriteDone(): a refusal is noted when the rewrite
-  // completes, in RewriteDoneImpl().
+  // document or fetch may start another rewrite. Otherwise false, and this
+  // rewrite is left undone (too busy, uncached) when it completes, so the
+  // filter need not create the nested rewrite at all. Takes nothing;
+  // AddNestedContext() takes the rewrite. Call it only from this rewrite's
+  // Rewrite() or Harvest(), before its RewriteDone(): a refusal is noted when
+  // the rewrite completes, in RewriteDoneImpl().
   bool PageAllowsNestedContext();
 
   // If called with true, forces a rewrite and re-generates the output.
@@ -823,7 +823,7 @@ class RewriteContext {
   void ResourceFetchDone(
       bool success,
       ResourcePtr resource,  // NOLINT(performance-unnecessary-value-param)
-      int slot_index);
+      int slot_index, bool may_remember);
   void ResourceRevalidateDone(InputInfo* input_info, bool success);
 
   // Starts the revalidation loads of revalidate_inputs_ the document has
@@ -831,9 +831,9 @@ class RewriteContext {
   void RevalidateInputs();
   void FinishRevalidation();
 
-  // True if this rewrite counts against the document's PageWorkBudget: it
-  // and every rewrite it is nested in work for an HTML document, not for a
-  // fetch.
+  // True if this rewrite counts against its driver's PageWorkBudget: every
+  // rewrite does, except the one that answers a fetch, which has limits of its
+  // own. The rewrites nested in that one do count.
   bool ChargesPageBudget() const;
 
   // Waits for the document to have room for another input load, then calls
@@ -1109,7 +1109,7 @@ class RewriteContext {
   bool waiting_for_input_load_ = false;
   bool page_input_bytes_spent_ = false;
 
-  // For the document's rewrite budget: whether AddNestedContext() took this
+  // For the driver's rewrite budget: whether AddNestedContext() took this
   // nested rewrite's place in it or found none left, so that Start() does
   // not take it again; and a limit this rewrite reached from its Rewrite() or
   // Harvest() (the only places that set it), noted, and the rewrite left

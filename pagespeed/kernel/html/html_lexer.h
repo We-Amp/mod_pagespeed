@@ -477,6 +477,17 @@ class HtmlLexer {
   // Returns true if current char and buffer indicate --> is closing
   // an HTML comment escape within a script element.
   bool IsScriptHtmlCommentClosing(char c) const;
+
+  // XML has no literal elements: in a <script>, <style> etc. of an XHTML
+  // document, a comment, CDATA section or processing instruction hides what
+  // looks like the end tag. This holds what ends the one we are in, or is
+  // empty; literal_section_body_ is where its text starts in literal_.
+  StringPiece literal_section_end_;
+  size_t literal_section_body_ = 0;
+
+  // Returns true if c, the last character of literal_, is part of such a
+  // section.
+  bool InLiteralSection(char c);
   // in some cases we have to drop what looks like attributes on a closing
   // tag as part of error recovery.
   bool discard_until_start_state_for_error_recovery_;

@@ -74,6 +74,26 @@ TEST(IsSafeInlineStyleTextTest, Strict) {
   EXPECT_FALSE(IsSafeInlineStyleText("<", kStrict));
 }
 
+TEST(IsSafeInlineStyleTextTest, Xml) {
+  const InlineStyleMode kXml = InlineStyleMode::kXml;
+  EXPECT_TRUE(IsSafeInlineStyleText("a>b{c:d[e]}", kXml));
+  EXPECT_FALSE(IsSafeInlineStyleText("(width< 1px)", kXml));
+  EXPECT_FALSE(IsSafeInlineStyleText("a{b:url(c?d&e)}", kXml));
+  EXPECT_FALSE(IsSafeInlineStyleText("a{b:\"]]>\"}", kXml));
+  EXPECT_EQ("REFUSED", PrepareOrRefused("a{b:url(c?d&e)}", kXml));
+  EXPECT_TRUE(
+      IsSafeInlineStyleText("a{b:url(c?d&e)}", InlineStyleMode::kStrict));
+  EXPECT_TRUE(IsSafeInlineStyleText("a{b:url(c?d&e)}", InlineStyleMode::kHtml));
+}
+
+TEST(IsSafeInlineStyleTextTest, EscapeCharacter) {
+  for (InlineStyleMode mode : {InlineStyleMode::kHtml, InlineStyleMode::kStrict,
+                               InlineStyleMode::kXml}) {
+    EXPECT_FALSE(IsSafeInlineStyleText("/* \x1b$B */", mode));
+    EXPECT_EQ("REFUSED", PrepareOrRefused("/* \x1b$B */", mode));
+  }
+}
+
 // Every byte after a '<' outside strings and comments: exactly ASCII
 // whitespace, '=', a digit and '.' keep it; any other byte refuses.
 TEST(InlineStyleTextTest, ByteAfterLessThan) {

@@ -690,6 +690,54 @@ TEST_F(CssFilterGzipConsistencyTest, FailedRewriteServesAConsistentOriginal) {
   EXPECT_EQ(1, ParseMaxBytesExceeded());
 }
 
+TEST(LargeStylesheetShareTest, OnlySoManyBytesAtOnce) {
+  using Share = CssFilter::LargeStylesheetShare;
+  {
+    Share huge, large, small;
+    EXPECT_TRUE(huge.Take(3 * Share::kMaxBytesAtOnce));  // It is alone.
+    EXPECT_FALSE(large.Take(Share::kMinBytes));
+    EXPECT_TRUE(small.Take(Share::kMinBytes - 1));
+  }
+  Share half, other_half, one_more;
+  EXPECT_TRUE(half.Take(Share::kMaxBytesAtOnce / 2));
+  EXPECT_TRUE(other_half.Take(Share::kMaxBytesAtOnce / 2));
+  EXPECT_FALSE(one_more.Take(Share::kMinBytes));
+}
+
+// While other requests rewrite as many large stylesheets as may be in memory,
+// one more is served complete as it is. That is not remembered.
+TEST_F(CssFilterTest, LargeStylesheetWaitsForOthers) {
+  GoogleString css;
+  for (int i = 0; css.size() < CssFilter::LargeStylesheetShare::kMinBytes;
+       ++i) {
+    StrAppend(&css, ".rule", IntegerToString(i), "  { color: red; }\n");
+  }
+  SetResponseWithDefaultHeaders("large.css", kContentTypeCss, css, 100);
+  SetResponseWithDefaultHeaders("small.css", kContentTypeCss,
+                                "a  { color: red; }", 100);
+  const GoogleString large = Encode(kTestDomain, "cf", "0", "large.css", "css");
+  const GoogleString small = Encode(kTestDomain, "cf", "0", "small.css", "css");
+  GoogleString content;
+  {
+    CssFilter::LargeStylesheetShare others;
+    ASSERT_TRUE(others.Take(CssFilter::LargeStylesheetShare::kMaxBytesAtOnce));
+    for (int i = 0; i < 2; ++i) {
+      EXPECT_TRUE(FetchResourceUrl(large, &content));
+      EXPECT_TRUE(css == content) << content.size();
+    }
+    EXPECT_TRUE(FetchResourceUrl(small, &content));
+    EXPECT_EQ("a{color:red}", content);
+  }
+  Variable* put_off = statistics()->GetVariable(CssFilter::kLargePutOff);
+  EXPECT_EQ(2, put_off->Get());
+  // Each request gives its share back.
+  for (int i = 0; i < 2; ++i) {
+    EXPECT_TRUE(FetchResourceUrl(large, &content));
+    EXPECT_TRUE(content.starts_with(".rule0{color:red}.rule1{color:red}"));
+  }
+  EXPECT_EQ(2, put_off->Get());
+}
+
 // As above, but the stylesheet's resources are mapped to another domain, so
 // its relative URLs are corrected on the way out and the body is longer than
 // the stored original. Gzip and plain clients get the same stylesheet.
@@ -1338,8 +1386,15 @@ TEST_F(CssFilterTest, DoesNotBreakOutOfInlineStyleViaEscapedClosingTag) {
 TEST_F(CssFilterTest, InlineStyleDoesNotGainLiteralMarkup) {
   ValidateNoChanges("selector",
                     "<style>li[title=\"1\\3C 2\\3E 0\"]{color:blue}</style>");
-  ValidateNoChanges("charset", "<style>@charset \"\\3Cpre\";</style>");
+  ValidateExpected("charset", "<style>@charset \"\\3Cpre\";</style>",
+                   "<style></style>");
   ValidateNoChanges("id_start_escape", "<style>#\\3Cnav{margin:2px}</style>");
+}
+
+// Browsers ignore an @charset that is not written exactly as it should be.
+TEST_F(CssFilterTest, CharsetWithoutEffectIsDropped) {
+  ValidateRewrite("no_quotes", "@charset utf-8;", "", kExpectSuccess);
+  ValidateRewrite("single_quotes", "@charset 'utf-8'", "", kExpectSuccess);
 }
 
 // An inline <style> without markup characters is still minified.
@@ -1532,8 +1587,6 @@ TEST_F(CssFilterTest, RewriteVariousCss) {
       "@import url(http://www.example.com);",
       "@media a,b{a{color:red}}",
       "@charset \"foobar\";",
-      // Invalid charset (string should be quoted).
-      "@charset utf-8;",
       "@font-face{font-family:'Ubuntu';font-style:normal}",
       // Unescaped string: Odd chars: \(\)\,\"\'
       "a{content:\"Odd chars: \\(\\)\\,\\\"\\\'\"}",
@@ -1737,7 +1790,6 @@ TEST_F(CssFilterTest, RewriteVariousCss) {
       // because combining is invalid for them.
       "@import url(styles.css)",
       "@import url(styles.css) screen",
-      "@charset 'utf-8'",
       "@media print",
       "@media print ",
       "@media print {",
@@ -2994,6 +3046,33 @@ TEST_F(CssFilterTest, RewriteStyleAttributeDifferentDirsRelUrl) {
   EXPECT_EQ(2, statistics()->GetVariable(CssFilter::kBlocksRewritten)->Get());
 }
 
+TEST_F(CssFilterTest, RewriteStyleAttributeDifferentDirsManyUrls) {
+  // The cache key of attribute CSS resolves its URLs against the base up to a
+  // bound. Past it the base is part of the key instead: the same
+  // absolute URLs as in RewriteStyleAttributeDifferentDirsAbsUrl then give 2
+  // separate rewrites.
+  options()->ClearSignatureForTesting();
+  options()->EnableFilter(RewriteOptions::kRewriteStyleAttributes);
+  server_context()->ComputeSignature(options());
+
+  const char kCss[] = "background : url(http://example.com/artful.png); ";
+  const char kMinCss[] = "background:url(http://example.com/artful.png)";
+  const int kNumUrls = 4096;  // Times the length of either base: over 64k.
+  GoogleString css, min_css;
+  for (int i = 0; i < kNumUrls; ++i) {
+    StrAppend(&css, kCss);
+    StrAppend(&min_css, i == 0 ? "" : ";", kMinCss);
+  }
+
+  ValidateExpected("main_page", StrCat("<div style='", css, "'/>"),
+                   StrCat("<div style='", min_css, "'/>"));
+
+  ValidateExpected("subdir/file", StrCat("<div style='", css, "'/>"),
+                   StrCat("<div style='", min_css, "'/>"));
+
+  EXPECT_EQ(2, statistics()->GetVariable(CssFilter::kBlocksRewritten)->Get());
+}
+
 TEST_F(CssFilterTest, DontAbsolutifyCssImportUrls) {
   // Since we are not using a proxy URL namer (TestUrlNamer) nor any
   // domain rewriting/sharding, we expect the relative URLs in
@@ -4219,6 +4298,80 @@ TEST_F(CssFilterLessThanTest, SlotWritesOnlyTextThatPassesTheCheck) {
               node->contents())
         << c.css;
   }
+}
+
+// Which URLs in a stylesheet may be rewritten depends on the origin of the
+// page, so pages on other origins do not share the result.
+class CssFilterPageOriginTest : public CssFilterTestCustomOptions {
+ protected:
+  void SetUp() override {
+    ASSERT_TRUE(options()->WriteableDomainLawyer()->AddDomain(
+        "http://cdn.com/", message_handler()));
+    options()->EnableFilter(RewriteOptions::kExtendCacheImages);
+    options()->EnableFilter(RewriteOptions::kFlattenCssImports);
+    options()->EnableFilter(RewriteOptions::kRewriteStyleAttributes);
+    CssFilterTest::SetUp();
+    SetResponseWithDefaultHeaders("http://test.com/i.png", kContentTypePng,
+                                  "image", 100);
+    SetResponseWithDefaultHeaders("http://third.com/i.png", kContentTypePng,
+                                  "image", 100);
+    SetResponseWithDefaultHeaders(
+        "http://cdn.com/a.css", kContentTypeCss,
+        "a  {  background: url(http://third.com/i.png)  }", 100);
+    SetResponseWithDefaultHeaders("http://cdn.com/b.css", kContentTypeCss,
+                                  "@import url(a.css) ;", 100);
+  }
+
+  // Rewrites html on the origin of the image, and then on another one. Returns
+  // what the second page got, with the stylesheet it links to, if any.
+  GoogleString RewriteOnOtherOriginFirst(StringPiece html) {
+    ParseUrl("http://third.com/page.html", html);
+    EXPECT_NE(GoogleString::npos, WithLinkedCss().find("i.png.pagespeed."))
+        << output_buffer_;
+    ParseUrl("http://test.com/page.html", html);
+    return WithLinkedCss();
+  }
+
+  GoogleString WithLinkedCss() {
+    GoogleString all = output_buffer_;
+    StringVector css_urls;
+    CollectCssLinks("links", output_buffer_, &css_urls);
+    for (const GoogleString& url : css_urls) {
+      GoogleString content;
+      EXPECT_TRUE(FetchResourceUrl(url, &content)) << url;
+      StrAppend(&all, content);
+    }
+    return all;
+  }
+};
+
+TEST_F(CssFilterPageOriginTest, StyleAttribute) {
+  const GoogleString out = RewriteOnOtherOriginFirst(
+      "<div style=\"background :  url(http://third.com/i.png)\"></div>");
+  EXPECT_EQ(GoogleString::npos, out.find("i.png.pagespeed.")) << out;
+}
+
+TEST_F(CssFilterPageOriginTest, ExternalStylesheet) {
+  const GoogleString out =
+      RewriteOnOtherOriginFirst(CssLinkHref("http://cdn.com/a.css"));
+  EXPECT_EQ(GoogleString::npos, out.find("i.png.pagespeed.")) << out;
+}
+
+TEST_F(CssFilterPageOriginTest, ImportedStylesheet) {
+  const GoogleString out =
+      RewriteOnOtherOriginFirst(CssLinkHref("http://cdn.com/b.css"));
+  EXPECT_EQ(GoogleString::npos, out.find("i.png.pagespeed.")) << out;
+}
+
+TEST_F(CssFilterPageOriginTest, PagesOfOneOriginShareTheResult) {
+  const GoogleString html =
+      StrCat(CssLinkHref("http://cdn.com/a.css"),
+             "<div style=\"background :  url(/i.png)\"></div>");
+  ParseUrl("http://test.com/one/page.html", html);
+  const int64 rewritten = num_blocks_rewritten_->Get();
+  EXPECT_EQ(2, rewritten);
+  ParseUrl("http://test.com/two/page.html", html);
+  EXPECT_EQ(rewritten, num_blocks_rewritten_->Get());
 }
 
 }  // namespace

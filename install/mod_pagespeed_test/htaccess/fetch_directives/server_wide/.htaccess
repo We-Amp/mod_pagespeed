@@ -1,0 +1,7 @@
+ModPagespeedAllow *
+Header set Cache-Control "private, max-age=3000"
+ModPagespeedCacheFragment other
+ModPagespeedDownstreamCachePurgeLocationPrefix "http://localhost:8020"
+ModPagespeedProxySuffix .suffix.example.com
+ModPagespeedRemoteConfigurationUrl "http://localhost:8020/none"
+ModPagespeedJsInlineMaxBytes 1234

@@ -339,6 +339,26 @@ TEST_F(CspNonceTest, InputEndsInsideMarkup) {
   EXPECT_THAT(output_buffer_, HasSubstr(kImagesBeacon));
 }
 
+// The page's URL is the only thing from the request in the scripts.
+TEST_F(CspNonceTest, UrlIsEscaped) {
+  Load(kNoncePolicy, {Page("")},
+       "http://test.com/p.html?a='\"\\</script><script>x()<!--\n\r-->");
+  ExpectAllWithNonce();
+  const char kEscapedUrl[] =
+      "'http://test.com/p.html?a=%27%22\\\\%3C/script%3E%3Cscript%3Ex()"
+      "%3C!----%3E'";
+  // In the images beacon and the instrumentation, and in no other form.
+  int with_url = 0;
+  for (const GoogleString& script : Scripts()) {
+    if (script.find("p.html") != GoogleString::npos) {
+      ++with_url;
+      EXPECT_EQ(1, CountSubstring(script, "p.html"));
+      EXPECT_THAT(script, HasSubstr(kEscapedUrl));
+    }
+  }
+  EXPECT_EQ(2, with_url);
+}
+
 TEST_F(CspNonceTest, DebugSaysWhy) {
   options()->ClearSignatureForTesting();
   options()->EnableFilter(RewriteOptions::kDebug);

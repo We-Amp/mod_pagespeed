@@ -205,6 +205,43 @@ public class InverseRequestClassifierTests
         ctx.Response.StatusCode.Should().NotBe(404);
     }
 
+    [Theory]
+    [InlineData("websocket")]
+    [InlineData("WebSocket")]
+    [InlineData("h2c, websocket")]
+    public async Task WebSocketUpgradeHeader_IsBypassed_WithoutTheWebSocketFeature(string upgrade)
+    {
+        // UseWebSockets() after UsePageSpeed(), or inside an endpoint: no feature yet.
+        var fwd = new StubPageSpeedForwarder();
+        var mw = InverseTestSupport.NewMiddleware(fwd, InverseTestSupport.NewEndpoint(), Inverse());
+        var ctx = InverseTestSupport.NewContext(path: "/hub", headers: new Dictionary<string, string>
+        {
+            ["Connection"] = "Upgrade",
+            ["Upgrade"] = upgrade,
+        });
+
+        await mw.InvokeAsync(ctx);
+
+        fwd.SendCount.Should().Be(0, "the loopback hop cannot carry a WebSocket upgrade");
+        InverseTestSupport.NextWasCalled(ctx).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task OtherUpgradeHeader_IsStillForwarded()
+    {
+        var fwd = new StubPageSpeedForwarder();
+        var mw = InverseTestSupport.NewMiddleware(fwd, InverseTestSupport.NewEndpoint(), Inverse());
+        var ctx = InverseTestSupport.NewContext(path: "/", headers: new Dictionary<string, string>
+        {
+            ["Connection"] = "Upgrade",
+            ["Upgrade"] = "h2c",
+        });
+
+        await mw.InvokeAsync(ctx);
+
+        fwd.SendCount.Should().Be(1);
+    }
+
     private sealed class FakeWebSocketFeature : Microsoft.AspNetCore.Http.Features.IHttpWebSocketFeature
     {
         public bool IsWebSocketRequest => true;

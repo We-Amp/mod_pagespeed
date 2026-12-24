@@ -62,6 +62,12 @@ class MemcachedCache : public CacheInterface {
   void Get(const GoogleString& key, Callback* callback) override;
   void Put(const GoogleString& key, const SharedString& value) override;
   void Delete(const GoogleString& key) override;
+  // The most keys that MultiGet looks up at once. More keep others waiting for
+  // longer; fewer mean more round trips.
+  static constexpr size_t kMaxKeysPerRoundTrip = 16;
+  // A request with more keys than that is handled in groups, one after the
+  // other, so that other operations can get their turn in between. After an
+  // error or a timeout the rest of the request is reported as not found.
   void MultiGet(MultiGetRequest* request) override;
 
   bool Connect();
@@ -86,13 +92,28 @@ class MemcachedCache : public CacheInterface {
   void set_timeout_us(int timeout_us);
 
  private:
+  // A callback may use this cache again, so callbacks are never called with
+  // mutex_ held: these two hold it to talk to the servers and only store what
+  // was found, and the callers report the results afterwards.
+  bool Fetch(const GoogleString& key, SharedString* key_and_value);
+  // Looks up at most kMaxKeysPerRoundTrip keys. Sets (*values)[i] and
+  // (*found)[i] for each key i that was found; both must have `size` elements.
+  // Returns false if the servers had an error or did not answer in time.
+  bool MultiFetch(const KeyCallback* group, size_t size,
+                  std::vector<SharedString>* values, std::vector<bool>* found);
+
   void DecodeValueMatchingKeyAndCallCallback(const GoogleString& key,
-                                             const char* data, size_t data_len,
+                                             SharedString key_and_value,
                                              const char* calling_method,
                                              Callback* callback);
   void PutHelper(const GoogleString& key, const SharedString& key_and_value);
 
-  mutable std::mutex mutex_;
+  // Waits for mutex_ for at most the timeout that the servers have, so that an
+  // operation never waits behind a whole row of others. The caller must check
+  // owns_lock(). Not a server error: another operation was in the way.
+  std::unique_lock<std::timed_mutex> LockInTime();
+
+  mutable std::timed_mutex mutex_;
   ExternalClusterSpec cluster_spec_;
   bool valid_server_spec_;
   int timeout_us_;

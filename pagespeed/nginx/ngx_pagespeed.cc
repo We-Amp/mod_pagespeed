@@ -1381,6 +1381,8 @@ ngx_int_t copy_response_headers_to_ngx(
   ngx_http_headers_out_t* headers_out = &r->headers_out;
   headers_out->status = pagespeed_headers.status_code();
 
+  bool has_cache_control = false;
+  GoogleString cache_control;
   ngx_int_t i;
   for (i = 0; i < pagespeed_headers.NumAttributes(); i++) {
     // For IPRO cache misses, these gs_ variables may point to freed memory
@@ -1423,6 +1425,11 @@ ngx_int_t copy_response_headers_to_ngx(
           value_gs.find_first_not_of("0123456789") != GoogleString::npos) {
         continue;
       }
+      // Transfer-Encoding overrides it (RFC 9112, 6.3), so it need not be the
+      // length of the body, which has been decoded.
+      if (pagespeed_headers.Has(HttpAttributes::kTransferEncoding)) {
+        continue;
+      }
     }
 
     // The allocation has to hold the len bytes nginx reads.
@@ -1449,8 +1456,13 @@ ngx_int_t copy_response_headers_to_ngx(
     // net/instaweb/apache/header_util:AddResponseHeadersToRequest
 
     // Make copies of name and value to put into headers_out.
-    if (STR_EQ_LITERAL(name, "Cache-Control")) {
-      ps_set_cache_control(r, reinterpret_cast<char*>(value.data));
+    if (StringCaseEqual(name_gs, HttpAttributes::kCacheControl)) {
+      // Several lines mean the same as one line with their values joined
+      // (RFC 9110, 5.3).
+      has_cache_control = true;
+      if (!value_gs.empty()) {
+        StrAppend(&cache_control, cache_control.empty() ? "" : ", ", value_gs);
+      }
       continue;
     } else if (STR_EQ_LITERAL(name, "Content-Type")) {
       // Unlike all the other headers, content_type is just a string.
@@ -1541,6 +1553,12 @@ ngx_int_t copy_response_headers_to_ngx(
     }
   }
 
+  if (has_cache_control) {
+    char* line = string_piece_to_pool_string(r->pool, cache_control);
+    if (line == nullptr || ps_set_cache_control(r, line) != NGX_OK) {
+      return NGX_ERROR;
+    }
+  }
   return NGX_OK;
 }
 
@@ -2696,6 +2714,26 @@ RewriteOptions* ps_determine_remote_options(ps_srv_conf_t* cfg_s) {
     return remote_options;
   }
   return nullptr;
+}
+
+// Whether the module is on in the configuration of the request's location: the
+// server block, its remote configuration (`remote_options`, null if it has
+// none) and the location itself.
+bool ps_enabled_for_location(ngx_http_request_t* r,
+                             const RewriteOptions* remote_options) {
+  const RewriteOptions* location_options = ps_get_loc_config(r)->options;
+  if (remote_options != nullptr && location_options != nullptr) {
+    std::unique_ptr<RewriteOptions> merged(remote_options->Clone());
+    merged->Merge(*location_options);
+    return merged->enabled();
+  }
+  if (remote_options != nullptr) {
+    return remote_options->enabled();
+  }
+  if (location_options != nullptr) {
+    return location_options->enabled();
+  }
+  return ps_get_srv_config(r)->server_context->global_options()->enabled();
 }
 
 // The option scan in GetQueryOptions() strips the option headers it applied
@@ -4513,6 +4551,9 @@ void ps_release_request_context(void* data) {
   //
   // If this is a resource fetch then proxy_fetch was never initialized.
   if (ctx->proxy_fetch != nullptr) {
+    if (ctx->base_fetch != nullptr) {
+      ctx->base_fetch->Abandon();
+    }
     ctx->proxy_fetch->Done(false /* failure */);
     ctx->proxy_fetch = nullptr;
   }
@@ -4592,8 +4633,9 @@ std::optional<RequestRouting::Response> ps_route_admin_url(
   // blocks that guard these paths were matched against -- with `location`
   // semantics: exact for every handler, plus the subtree below the two admin
   // handlers.  The path of the URL parsed for this request has to select the
-  // same handler; a request nginx redirected internally and a subrequest are
-  // left to the server.
+  // same handler, and its host has to be the one nginx chose the server block
+  // by; a request nginx redirected internally and a subrequest are left to the
+  // server.
   NgxAdminHandlerPaths paths;
   paths.statistics = options->statistics_path();
   paths.global_statistics = options->global_statistics_path();
@@ -4610,7 +4652,8 @@ std::optional<RequestRouting::Response> ps_route_admin_url(
   // its turn.  Each pass removes one handler: at most six passes.
   for (;;) {
     const NgxAdminRoute route =
-        NgxDecideAdminRoute(server_uri, module_path, server_redirected, paths);
+        NgxDecideAdminRoute(server_uri, module_path, server_redirected,
+                            ps_determine_host(r), url.Host(), paths);
     if (route.declined) {
       ps_note_admin_route_declined();
       return std::nullopt;
@@ -5413,7 +5456,19 @@ ngx_int_t ps_resource_handler(ngx_http_request_t* r, bool html_rewrite,
       cfg_s->server_context->NewRequestContext(r));
   GoogleString pagespeed_query_params;
   GoogleString pagespeed_option_cookies;
+  const bool is_an_admin_handler =
+      response_category == RequestRouting::kStatistics ||
+      response_category == RequestRouting::kGlobalStatistics ||
+      response_category == RequestRouting::kConsole ||
+      response_category == RequestRouting::kAdmin ||
+      response_category == RequestRouting::kGlobalAdmin ||
+      response_category == RequestRouting::kCachePurge;
   RewriteOptions* options = ps_determine_remote_options(cfg_s);
+  // These handlers follow the configuration: see ps_enabled_for_location().
+  if (is_an_admin_handler && !ps_enabled_for_location(r, options)) {
+    delete options;
+    return NGX_DECLINED;
+  }
   if (!ps_determine_options(r, request_headers.get(), response_headers.get(),
                             &options, request_context, cfg_s, &url,
                             &pagespeed_query_params, &pagespeed_option_cookies,
@@ -5450,17 +5505,12 @@ ngx_int_t ps_resource_handler(ngx_http_request_t* r, bool html_rewrite,
       !html_rewrite && cfg_s->server_context->IsPagespeedResource(url);
   // A .pagespeed. URL is answered only on the pass its request line started
   // (see ps_on_request_line_pass); any later pass is left to the server.
-  if (pagespeed_resource && !ps_on_request_line_pass(r)) {
+  // So is one whose path nginx reads differently.
+  const bool path_reads_alike = RequestPathReadsAlike(
+      str_to_string_piece(r->unparsed_uri), url.PathSansQuery());
+  if (pagespeed_resource && !(ps_on_request_line_pass(r) && path_reads_alike)) {
     return NGX_DECLINED;
   }
-  bool is_an_admin_handler =
-      response_category == RequestRouting::kStatistics ||
-      response_category == RequestRouting::kGlobalStatistics ||
-      response_category == RequestRouting::kConsole ||
-      response_category == RequestRouting::kAdmin ||
-      response_category == RequestRouting::kGlobalAdmin ||
-      response_category == RequestRouting::kCachePurge;
-
   // Normally if we're disabled we won't handle any requests, but if we're in
   // standby mode we do want to handle requests for .pagespeed. resources.
   if (options->unplugged() || (!options->enabled() && !pagespeed_resource)) {
@@ -5617,9 +5667,10 @@ ngx_int_t ps_resource_handler(ngx_http_request_t* r, bool html_rewrite,
 
     // Only GET and HEAD are answered through the proxy branch (and so from
     // the cache); any other method is left to nginx, and so is any pass but
-    // the one the request line started (see ps_on_request_line_pass).
+    // the one the request line started (see ps_on_request_line_pass), and a
+    // path that nginx reads differently.
     if ((r->method == NGX_HTTP_GET || r->method == NGX_HTTP_HEAD) &&
-        ps_on_request_line_pass(r) &&
+        ps_on_request_line_pass(r) && path_reads_alike &&
         options->domain_lawyer()->MapOriginUrl(url, &mapped_url, &host_header,
                                                &is_proxy) &&
         is_proxy) {
@@ -7370,6 +7421,11 @@ ngx_int_t ps_simple_handler(ngx_http_request_t* r,
       break;
     }
     case RequestRouting::kMessages: {
+      const std::unique_ptr<RewriteOptions> remote_options(
+          ps_determine_remote_options(ps_get_srv_config(r)));
+      if (!ps_enabled_for_location(r, remote_options.get())) {
+        return NGX_DECLINED;
+      }
       // Defense-in-depth: warn once per process if a non-loopback client
       // reaches the message-history endpoint. The web-server-layer ACL is
       // expected to gate this; we only signal that it wasn't effective.

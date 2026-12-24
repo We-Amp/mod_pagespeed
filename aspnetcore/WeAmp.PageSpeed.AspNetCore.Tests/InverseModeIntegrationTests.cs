@@ -35,7 +35,7 @@ namespace WeAmp.PageSpeed.AspNetCore.Tests;
 /// test returns early and passes, which the pass count alone cannot tell apart).
 /// </summary>
 [Trait("Category", "Integration")]
-public class InverseModeIntegrationTests
+public partial class InverseModeIntegrationTests
 {
     /// <summary>Set to 1 by CI: the bundled pair must be present and is required.</summary>
     internal const string RequireLiveNginxVariable = "PAGESPEED_SIDECAR_REQUIRE_LIVE_NGINX";
@@ -386,6 +386,167 @@ public class InverseModeIntegrationTests
         vCss.Should().Contain("host-victim-test", "victim must receive its own content");
         vCss.Should().NotContain("host-attacker-test",
             "a cross-host cache bleed would be a poisoning vulnerability");
+
+        await host.StopAsync();
+    }
+
+    [Fact]
+    public async Task S1_LoginRedirect_KeepsThePortOfTheRequest()
+    {
+        if (SkipUnlessLiveNginx()) return;
+
+        var port = Internal.EphemeralLoopbackPort.Allocate();
+        var builder = Host.CreateDefaultBuilder()
+            .ConfigureWebHostDefaults(web =>
+            {
+                web.UseKestrel();
+                web.ConfigureServices(services =>
+                {
+                    services.AddPageSpeedInverse(o =>
+                    {
+                        o.Sidecar.ListenPort = port;
+                        TestTimeouts.Apply(o.Sidecar);
+                    });
+                    services.AddAuthentication("Cookies").AddCookie("Cookies");
+                    services.AddAuthorization();
+                });
+                web.Configure(app =>
+                {
+                    app.UsePageSpeed();
+                    app.UseRouting();
+                    app.UseAuthentication();
+                    app.UseAuthorization();
+                    app.UseEndpoints(endpoints =>
+                    {
+                        endpoints.MapGet("/account", () => "signed in").RequireAuthorization();
+                        endpoints.MapGet("/host", (HttpContext c) => c.Request.Host.Value ?? "");
+                    });
+                });
+            });
+        using var host = builder.Build();
+        await host.StartAsync();
+        using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+        {
+            BaseAddress = new Uri($"http://127.0.0.1:{port}"),
+        };
+
+        // The app is not on port 80, so the redirect to the login page must name the
+        // port the visitor used: the app builds it from the Host header it receives.
+        using var resp = await client.GetAsync("/account");
+        resp.StatusCode.Should().Be(HttpStatusCode.Redirect);
+        resp.Headers.Location.Should().NotBeNull();
+        resp.Headers.Location!.ToString().Should().StartWith($"http://127.0.0.1:{port}/Account/Login",
+            "the login redirect of an optimized request must point at the port of the request");
+
+        (await client.GetStringAsync("/host")).Should().Be($"127.0.0.1:{port}",
+            "the app sees the Host header as the visitor sent it");
+
+        await host.StopAsync();
+    }
+
+    [Fact]
+    public async Task S1_WebSocket_ConnectsWithTheDocumentedSetup()
+    {
+        if (SkipUnlessLiveNginx()) return;
+
+        var port = Internal.EphemeralLoopbackPort.Allocate();
+        var builder = Host.CreateDefaultBuilder()
+            .ConfigureWebHostDefaults(web =>
+            {
+                web.UseKestrel();
+                web.ConfigureServices(services =>
+                {
+                    services.AddPageSpeedInverse(o =>
+                    {
+                        o.Sidecar.ListenPort = port;
+                        TestTimeouts.Apply(o.Sidecar);
+                    });
+                });
+                web.Configure(app =>
+                {
+                    // UsePageSpeed() first, as documented. WebSocket support comes
+                    // after it, as it does where an endpoint (a SignalR hub, Blazor
+                    // Server) brings its own.
+                    app.UsePageSpeed();
+                    app.UseWebSockets();
+                    app.Run(async context =>
+                    {
+                        if (!context.WebSockets.IsWebSocketRequest)
+                        {
+                            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                            return;
+                        }
+                        using var socket = await context.WebSockets.AcceptWebSocketAsync();
+                        var buffer = new byte[256];
+                        var received = await socket.ReceiveAsync(buffer, context.RequestAborted);
+                        await socket.SendAsync(buffer.AsMemory(0, received.Count),
+                            System.Net.WebSockets.WebSocketMessageType.Text, true, context.RequestAborted);
+                        await socket.CloseAsync(System.Net.WebSockets.WebSocketCloseStatus.NormalClosure,
+                            null, context.RequestAborted);
+                    });
+                });
+            });
+        using var host = builder.Build();
+        await host.StartAsync();
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var ws = new System.Net.WebSockets.ClientWebSocket();
+        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/echo"), cts.Token);
+        await ws.SendAsync(System.Text.Encoding.UTF8.GetBytes("ping"),
+            System.Net.WebSockets.WebSocketMessageType.Text, true, cts.Token);
+        var reply = new byte[256];
+        var result = await ws.ReceiveAsync(reply, cts.Token);
+        System.Text.Encoding.UTF8.GetString(reply, 0, result.Count).Should().Be("ping",
+            "a WebSocket connects and echoes through the public port");
+
+        await host.StopAsync();
+    }
+
+    private sealed class EchoHub : Microsoft.AspNetCore.SignalR.Hub
+    {
+    }
+
+    [Fact]
+    public async Task S1_WebSocket_SignalRHubAcceptsTheWebSocketTransport()
+    {
+        if (SkipUnlessLiveNginx()) return;
+
+        var port = Internal.EphemeralLoopbackPort.Allocate();
+        var builder = Host.CreateDefaultBuilder()
+            .ConfigureWebHostDefaults(web =>
+            {
+                web.UseKestrel();
+                web.ConfigureServices(services =>
+                {
+                    services.AddPageSpeedInverse(o =>
+                    {
+                        o.Sidecar.ListenPort = port;
+                        TestTimeouts.Apply(o.Sidecar);
+                    });
+                    services.AddSignalR();
+                });
+                web.Configure(app =>
+                {
+                    // No UseWebSockets(): the hub endpoint brings its own.
+                    app.UsePageSpeed();
+                    app.UseRouting();
+                    app.UseEndpoints(endpoints => endpoints.MapHub<EchoHub>("/hub"));
+                });
+            });
+        using var host = builder.Build();
+        await host.StartAsync();
+
+        // The WebSocket transport of a hub, as a browser opens it, and the first
+        // exchange of the hub protocol: the handshake request and its empty answer.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var ws = new System.Net.WebSockets.ClientWebSocket();
+        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/hub"), cts.Token);
+        await ws.SendAsync(System.Text.Encoding.UTF8.GetBytes("{\"protocol\":\"json\",\"version\":1}\u001e"),
+            System.Net.WebSockets.WebSocketMessageType.Text, true, cts.Token);
+        var reply = new byte[256];
+        var result = await ws.ReceiveAsync(reply, cts.Token);
+        System.Text.Encoding.UTF8.GetString(reply, 0, result.Count).Should().Be("{}\u001e",
+            "the hub answers the handshake over the WebSocket");
 
         await host.StopAsync();
     }

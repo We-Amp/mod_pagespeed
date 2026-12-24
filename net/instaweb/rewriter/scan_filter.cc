@@ -62,8 +62,7 @@ void ScanFilter::StartDocument() {
   // Set the driver's containing charset to whatever the headers set it to; if
   // they don't set it to anything, blank the driver's so we know it's not set.
   const ResponseHeaders* headers = driver_->response_headers();
-  driver_->set_containing_charset(
-      headers == nullptr ? "" : headers->DetermineCharset());
+  driver_->set_containing_charset(CommonFilter::CharsetFromHeaders(headers));
   driver_->set_document_bom_charset("");
   integrity_scanner_.StartDocument();
 

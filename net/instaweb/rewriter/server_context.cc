@@ -400,7 +400,9 @@ void ServerContext::SetDefaultLongCacheHeaders(const ContentType* content_type,
   header->RemoveAll(HttpAttributes::kContentType);
   if (content_type != nullptr) {
     GoogleString header_val = content_type->mime_type();
-    if (!charset.empty()) {
+    // The charset is the origin's; anything else than a plain value could
+    // change how a browser reads the header.
+    if (IsValidCharsetValue(charset)) {
       // Note: if charset was quoted, content_type's parsing would not unquote
       // it, so here we just append it back in instead of quoting it again.
       StrAppend(&header_val, "; charset=", charset);
@@ -1293,6 +1295,22 @@ void FormatResponse(ServerContext::Format format, const GoogleString& html,
   fetch->Done(true);
 }
 
+// Puts the size of the stored file content in place of the content.
+void ReplaceContentBySize(OutputPartitions* partitions) {
+  const auto size_of = [](const GoogleString& content) {
+    return StrCat(Integer64ToString(content.size()), " bytes");
+  };
+  for (CachedResult& result : *partitions->mutable_partition()) {
+    if (result.has_inlined_data()) {
+      result.set_inlined_data(size_of(result.inlined_data()));
+    }
+    if (result.has_low_resolution_inlined_data()) {
+      result.set_low_resolution_inlined_data(
+          size_of(result.low_resolution_inlined_data()));
+    }
+  }
+}
+
 class MetadataCacheResultCallback
     : public RewriteContext::CacheLookupResultCallback {
  public:
@@ -1361,6 +1379,7 @@ class MetadataCacheResultCallback
       return;
     }
     if (result->partitions.get() != nullptr) {
+      ReplaceContentBySize(result->partitions.get());
       // Display the input info which has the minimum expiration time of all
       // the inputs.
       cache_writer.Write(
@@ -1684,6 +1703,9 @@ void ServerContext::ApplyConfigLine(StringPiece linesp,
       message_handler_->Message(
           kWarning, "Setting option %s with value %s failed: %s",
           name.as_string().c_str(), value.as_string().c_str(), msg.c_str());
+    } else if (!msg.empty()) {
+      message_handler_->Message(kWarning, "%s in the remote configuration: %s",
+                                name.as_string().c_str(), msg.c_str());
     }
   }
 }

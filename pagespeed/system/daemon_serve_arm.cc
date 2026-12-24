@@ -1112,11 +1112,8 @@ DaemonServeDecision DaemonServeReader::Serve(const DaemonServeRequest& request,
   //
   // The reason is its own, not folded into `no-entry`: see the constant.
   //
-  // The probe's STATUS is kept and reused below, so a key with no durable
-  // original pays for this read instead of paying for a second one later --
-  // the extra read is confined to the path that ends up serving the original,
-  // which is the one place the entry is genuinely read twice (the selection
-  // in between replaces whatever result is held).
+  // The original is read a second time only on the path that ends up serving
+  // it (the selection in between replaces whatever result is held).
   //
   // The byte it hands back is ALSO what clause (ii) of the `Vary`
   // biconditional is answered from on the NEGOTIATED (optimized variant)
@@ -1128,20 +1125,16 @@ DaemonServeDecision DaemonServeReader::Serve(const DaemonServeRequest& request,
   uint16_t original_cc_flags = 0;
   int original_status =
       ProbeOriginalFlags(request, &original_flags, &original_cc_flags);
-  // A PROBE ERROR IS RESTRICTIONS UNKNOWN, NOT NONE.  Only the two statuses
-  // that carry an answer are taken as one: found hands back the byte, and
-  // not found says the URL was never recorded so there is nothing to drop.
-  // Every other status -- busy while the original is re-recorded, an I/O
-  // error, a corrupted entry, a closed volume -- leaves both questions this
-  // read answers UNANSWERED, and the zeroed byte it leaves behind is not
-  // "no restrictions", it is what no restrictions looks like.  Serving on
-  // it is the variant leg of a marked URL going out without the origin's
-  // other headers and without its `Vary: Accept`, with a full lifetime --
-  // the exact response rule 6 exists to prevent, delivered by the error
-  // path.  So the request falls through to the origin exactly as a miss
-  // does, in the read-failure class: not cold (the volume was not empty)
-  // and not declined (nothing was refused on purpose -- the substrate
-  // could not answer).
+  // ONLY "FOUND" CARRIES AN ANSWER.  Any other status leaves the zeroed byte
+  // behind, and that byte is not "no restrictions", it is what no
+  // restrictions looks like, so nothing stored is served on it: the request
+  // falls through to the origin exactly as a miss does.
+  //
+  // An error -- busy, I/O, a corrupted entry, a closed volume -- is the
+  // read-failure class: not cold (the volume was not empty) and not declined
+  // (nothing was refused on purpose, the substrate could not answer).
+  //
+  // Not found is handled below, after the CORS guard.
   if (original_status != kPsOk && original_status != kPsErrNotFound) {
     decision.reason = daemon_serve_reason::kReadFailed;
     decision.serve_class = kPsServeClassOriginalPending;
@@ -1181,6 +1174,20 @@ DaemonServeDecision DaemonServeReader::Serve(const DaemonServeRequest& request,
     decision.vary_origin = true;
   }
   decision.vary_origin = decision.vary_origin || vary_on_origin_;
+
+  // ---- no original, no serve ----------------------------------------------
+  //
+  // Not found does not mean "never recorded".  The peer removes the previous
+  // original when a write is opened and has the new one only when it is
+  // closed, so a URL that is being recorded again reads as not found, and so
+  // does one whose last write did not complete.  Its optimized variants can
+  // be there all the same, and what the origin said about them is unknown.
+  // So the request goes to the origin and is recorded again, which brings the
+  // original back.  A cold key ends here too, without a selection.
+  if (original_status == kPsErrNotFound) {
+    decision.serve_class = kPsServeClassOriginalCold;
+    return decision;
+  }
 
   // THE CAPABILITY MASK IS THE PEER'S ANSWER OVER THIS REQUEST'S HEADERS.
   // Five request fields in (the fifth, the density hint, applied by the
@@ -1315,9 +1322,8 @@ DaemonServeDecision DaemonServeReader::Serve(const DaemonServeRequest& request,
   // doing what its own header says it does.  The class is read by exact id,
   // which is the read the peer blesses for it.
   //
-  // The rule-6 probe above already asked this question and its answer is
-  // reused: a key it found nothing under is not asked again, and one it DID
-  // find is re-read because the selection in between released the result.
+  // The rule-6 probe above found it; it is re-read because the selection in
+  // between released the result.
   //
   // The served entry's OWN flags byte decides rule 6 and clause (ii) of the
   // `Vary` biconditional on this path, not the probe's: the original may have
@@ -1331,16 +1337,14 @@ DaemonServeDecision DaemonServeReader::Serve(const DaemonServeRequest& request,
   const bool family_has_no_variants =
       status == kPsErrNotFound && !decision.selected &&
       decision.reason == daemon_serve_reason::kNoEntry;
+  original_status = ReadById(request, kPsSentinelOriginal);
   if (original_status == kPsOk) {
-    original_status = ReadById(request, kPsSentinelOriginal);
-    if (original_status == kPsOk) {
-      served_original_flags = abi_->ReadFlags(result_);
-      if ((served_original_flags & kPsFlagOriginHeadersNotReproducible) != 0) {
-        Release();
-        decision.reason = daemon_serve_reason::kOriginHeadersNotReproducible;
-        decision.serve_class = kPsServeClassOriginalDeclined;
-        return decision;
-      }
+    served_original_flags = abi_->ReadFlags(result_);
+    if ((served_original_flags & kPsFlagOriginHeadersNotReproducible) != 0) {
+      Release();
+      decision.reason = daemon_serve_reason::kOriginHeadersNotReproducible;
+      decision.serve_class = kPsServeClassOriginalDeclined;
+      return decision;
     }
   }
   if (original_status != kPsOk) {

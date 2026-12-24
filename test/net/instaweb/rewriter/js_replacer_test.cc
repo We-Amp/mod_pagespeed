@@ -125,7 +125,7 @@ TEST_F(JsReplacerTest, EscapesRewrittenValue) {
   // A rewritten value containing characters that are significant inside a JS
   // string literal must be escaped so we don't emit broken or injectable JS.
   const char kIn[] = "document.domain = 'x';";
-  const char kOut[] = "document.domain = 'a\\'b\\\"c\\\\d\\ne';";
+  const char kOut[] = "document.domain = 'a\\x27b\\x22c\\\\d\\x0ae';";
   std::unique_ptr<JsReplacer::StringRewriter> rewriter(
       NewPermanentCallback(this, &JsReplacerTest::InjectSpecials));
   replacer_.AddPattern("document", "domain", rewriter.get());
@@ -136,12 +136,14 @@ TEST_F(JsReplacerTest, EscapesRewrittenValue) {
 }
 
 TEST_F(JsReplacerTest, PreservesExistingEscapesRoundTrip) {
-  // A rewriter that leaves the value untouched must reproduce the original
-  // source byte-for-byte, even when the literal already contains escapes: the
-  // value is decoded before the rewriter runs and re-encoded afterwards, so
-  // pre-existing escapes must not get double-escaped.
+  // A rewriter that leaves the value untouched must keep its meaning, even
+  // when the literal already contains escapes: the value is decoded before the
+  // rewriter runs and re-encoded afterwards, so pre-existing escapes must not
+  // get double-escaped. Quotes come back in the \xNN form.
   const char kIn[] =
       "document.domain = 'it\\'s'; a.b.c = \"x\\\\y\"; d.e.f = 'plain';";
+  const char kOut[] =
+      "document.domain = 'it\\x27s'; a.b.c = \"x\\\\y\"; d.e.f = 'plain';";
   std::unique_ptr<JsReplacer::StringRewriter> rewriter(
       NewPermanentCallback(this, &JsReplacerTest::Passthrough));
   std::unique_ptr<JsReplacer::StringRewriter> rewriter2(
@@ -154,13 +156,17 @@ TEST_F(JsReplacerTest, PreservesExistingEscapesRoundTrip) {
 
   GoogleString out;
   replacer_.Transform(kIn, &out);
-  EXPECT_EQ(kIn, out);
+  EXPECT_EQ(kOut, out);
+
+  // The output is stable: a second pass changes nothing.
+  GoogleString again;
+  replacer_.Transform(out, &again);
+  EXPECT_EQ(kOut, again);
 }
 
 TEST_F(JsReplacerTest, SolidusEscapeDecodes) {
-  // "\/" is a legal escape the encoder itself emits (to break "</script"), so
-  // the decoder must accept it. Re-encoding emits a bare "/" when no breakout
-  // sequence is present: semantically identical, not byte-identical.
+  // "\/" is a legal escape, so the decoder must accept it. Re-encoding emits a
+  // bare "/": semantically identical, not byte-identical.
   const char kIn[] = "document.domain = 'https:\\/\\/example.com';";
   std::unique_ptr<JsReplacer::StringRewriter> rewriter(
       NewPermanentCallback(this, &JsReplacerTest::Passthrough));

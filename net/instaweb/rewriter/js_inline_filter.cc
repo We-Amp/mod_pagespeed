@@ -128,7 +128,8 @@ class JsInlineFilter::Context : public InlineRewriteContext {
   // share a metadata cache entry. Both values are page text, so they enter
   // the key as a hash.
   GoogleString CacheKeySuffix() const override {
-    GoogleString charsets = StrCat(htmls_charset_, "/", attrs_charset_);
+    // The last part is changed when ShouldInline() refuses more.
+    GoogleString charsets = StrCat(htmls_charset_, "/", attrs_charset_, "/2");
     LowerString(&charsets);
     return FindServerContext()->lock_hasher()->Hash(charsets);
   }
@@ -164,12 +165,16 @@ void JsInlineFilter::InitStats(Statistics* statistics) {
   statistics->AddVariable(kNumJsInlined);
 }
 
-void JsInlineFilter::StartDocumentImpl() { should_inline_ = false; }
+void JsInlineFilter::StartDocumentImpl() {
+  should_inline_ = false;
+  seen_frameset_ = false;
+}
 
 void JsInlineFilter::EndDocument() {}
 
 void JsInlineFilter::StartElementImpl(HtmlElement* element) {
   DCHECK(!should_inline_);
+  seen_frameset_ |= IsFramesetBrowsersMayHonor(element);
 
   HtmlElement::Attribute* src;
   ScriptTagScanner::ScriptClassification classification =
@@ -180,6 +185,10 @@ void JsInlineFilter::StartElementImpl(HtmlElement* element) {
     // text of the enclosing element, which its bytes could then end early;
     // and the script never runs there anyway.
     if (should_inline_ && IsInsideSometimesLiteralElement(element)) {
+      should_inline_ = false;
+    }
+    // Nor does it run after a <frameset>.
+    if (seen_frameset_) {
       should_inline_ = false;
     }
     // Inlining drops integrity= enforcement (browsers ignore it on an inline
@@ -252,6 +261,17 @@ bool JsInlineFilter::ShouldInline(const ResourcePtr& resource,
   if (contents.size() > size_threshold_bytes_) {
     *reason = StrCat("JS not inlined since it's bigger than ",
                      Integer64ToString(size_threshold_bytes_), " bytes");
+    return false;
+  }
+  // Or if browsers may not run it as a script.
+  if (!RewriteFilter::IsServedAsScript(*resource.get())) {
+    *reason = "JS not inlined because of its content type";
+    return false;
+  }
+  // Or if it has an escape character, which switches the character set in
+  // ISO-2022-JP: then the bytes are not what they look like here.
+  if (contents.find('\x1b') != StringPiece::npos) {
+    *reason = "JS not inlined because it has an escape character";
     return false;
   }
   // Or if it looks like it's gzip encoded.

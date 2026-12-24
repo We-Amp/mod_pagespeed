@@ -22,6 +22,8 @@
 
 #include "net/instaweb/rewriter/public/resource_tag_scanner.h"
 
+#include <bitset>
+
 #include "net/instaweb/rewriter/public/css_tag_scanner.h"
 #include "net/instaweb/rewriter/public/rewrite_options.h"
 #include "pagespeed/kernel/base/string_util.h"
@@ -55,6 +57,19 @@ constexpr int kMaxScannedAttributes = 256;
 
 bool IsAttributeValid(HtmlElement::Attribute* attr) {
   return attr != nullptr && !attr->decoding_error();
+}
+
+// Whether no attribute before 'attribute' has the same name. Only used for the
+// few that a UrlValuedAttribute names, as it walks the attributes.
+bool IsFirstOfName(HtmlElement::AttributeList* attributes,
+                   const HtmlElement::Attribute* attribute) {
+  for (HtmlElement::AttributeIterator i = attributes->begin();
+       i != attributes->end() && i.Get() != attribute; ++i) {
+    if (StringCaseEqual(i->name_str(), attribute->name_str())) {
+      return false;
+    }
+  }
+  return true;
 }
 
 semantic_type::Category CategorizeAttributeBySpec(
@@ -251,14 +266,26 @@ void ScanElement(HtmlElement* element, const RewriteOptions* options,
       return;
     }
   }
+  std::bitset<HtmlName::kNotAKeyword> seen_keywords;
   for (HtmlElement::AttributeIterator i = attrs->begin(); i != attrs->end();
        ++i) {
+    // Browsers use only the first attribute of a name, so the others are left
+    // as they are.
+    const HtmlName::Keyword keyword = i->keyword();
+    if (keyword != HtmlName::kNotAKeyword) {
+      if (seen_keywords.test(keyword)) {
+        continue;
+      }
+      seen_keywords.set(keyword);
+    }
     UrlCategoryPair url_category_pair;
     url_category_pair.url = i.Get();
     if (IsAttributeValid(url_category_pair.url)) {
       url_category_pair.category =
           CategorizeAttribute(element, url_category_pair.url, options);
-      if (url_category_pair.category != semantic_type::kUndefined) {
+      if (url_category_pair.category != semantic_type::kUndefined &&
+          (keyword != HtmlName::kNotAKeyword ||
+           IsFirstOfName(attrs, i.Get()))) {
         attributes->push_back(url_category_pair);
       }
     }

@@ -420,6 +420,7 @@ TEST_F(LazyloadImagesFilterTest, BlankImageUrlIsJsEscaped) {
   EscapeToJsStringLiteral(blank_image_url, true /* add_quotes */, &escaped);
   EXPECT_NE(GoogleString::npos, output_buffer_.find(escaped))
       << "The blank image url should appear JS-escaped in the loader script";
+  EXPECT_EQ("\"http://blank.com/1\\x22.gif\"", escaped);
   EXPECT_EQ(GoogleString::npos,
             output_buffer_.find(StrCat("\"", blank_image_url, "\"")))
       << "The raw blank image url must not appear unescaped in a script";

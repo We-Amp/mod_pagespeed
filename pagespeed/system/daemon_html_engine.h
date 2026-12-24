@@ -683,6 +683,8 @@ class DaemonHtmlByteBudget {
   explicit DaemonHtmlByteBudget(int64 capacity = kDefaultBytes)
       : capacity_(capacity) {}
   bool TryReserve(int64 bytes);
+  // Only while no more than half of the budget is in use with it.
+  bool TryReserveHalf(int64 bytes);
   void Release(int64 bytes);
   int64 in_use() const { return in_use_.load(std::memory_order_relaxed); }
   void set_capacity(int64 bytes) {
@@ -690,6 +692,8 @@ class DaemonHtmlByteBudget {
   }
 
  private:
+  bool TryReserveWithin(int64 bytes, int64 capacity);
+
   std::atomic<int64> capacity_;
   std::atomic<int64> in_use_{0};
 };
@@ -850,7 +854,7 @@ class DaemonHtmlRecording {
 
   // Bounded by the engine's max bytes and the process-wide budget.  A
   // recording that cannot store keeps only the prefix the body scan reads,
-  // outside the budget.
+  // the first 64 KiB of it outside the budget.
   void AddBody(const char* data, size_t size);
   // The server's word that the body ended: a report of a body that never
   // ended reads as incomplete.

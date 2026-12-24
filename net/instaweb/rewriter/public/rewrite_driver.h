@@ -275,9 +275,26 @@ class RewriteDriver : public HtmlParse {
   // we can guarantee this is non-null.
   const ResponseHeaders* response_headers() { return response_headers_; }
 
+  // Whether the page may be meant for one visitor only, so that nothing of it
+  // may be stored where others can get it: the request has credentials, or the
+  // response is an error, sets a cookie, has "private" or "no-store", or
+  // depends on a cookie or credentials (Vary) that the request has. "no-cache"
+  // alone does not count. Known from StartParse on.
+  bool page_may_be_private() const { return page_may_be_private_; }
+
+  // For a server that has response headers which it does not give to
+  // set_response_headers_ptr().  Call it before StartParse.
+  void set_page_may_be_private() { page_may_be_private_ = true; }
+
+  // Whether these headers make a page one that may be private. request_headers
+  // may be null.
+  static bool HeadersMayBePrivate(const ResponseHeaders& headers,
+                                  const RequestHeaders* request_headers);
+
   // Set the pointer to the response headers that filters can update
   // before the first flush.  RewriteDriver does NOT take ownership
   // of this memory.
+  // It must have the origin's headers by the time of StartParse.
   void set_response_headers_ptr(ResponseHeaders* headers) {
     response_headers_ = headers;
   }
@@ -1177,7 +1194,8 @@ class RewriteDriver : public HtmlParse {
   // inlined only when this returns true. Safe to call from any thread.
   bool ReserveInlinedImageBytes(int64 num_bytes);
 
-  // The rewrite work this document may still cause; see PageWorkBudget.
+  // The rewrite work this document or fetch may still cause; see
+  // PageWorkBudget.
   PageWorkBudget* page_work_budget() { return &page_work_budget_; }
 
   // Increment reference count for misc. async ops that need the RewriteDriver
@@ -1401,10 +1419,14 @@ class RewriteDriver : public HtmlParse {
   }
   // The most CSP policies kept for one document.
   static constexpr size_t kMaxCspPolicies = 32;
+  // The most source expressions kept for one document, over all its policies,
+  // in the directives that URLs on the page are matched against.
+  static constexpr size_t kMaxCspSourceExpressions = 2000;
   // Publishes a new CSP context version consisting of the current
   // policies plus 'policy' (copy-on-write; null is ignored). Must only
   // be called from the HTML-parse thread. A document with more than
-  // kMaxCspPolicies policies is treated as one that permits nothing.
+  // kMaxCspPolicies policies, or with more than kMaxCspSourceExpressions
+  // source expressions in them, is treated as one that permits nothing.
   void AddCspPolicy(std::unique_ptr<CspPolicy> policy);
   // Records a Content-Security-Policy header value that the server will send
   // with this response and that response_headers() does not hold, because the
@@ -1762,6 +1784,7 @@ class RewriteDriver : public HtmlParse {
   std::unique_ptr<const RequestHeaders> request_headers_;
 
   int status_code_;  // Status code of response for this request.
+  bool page_may_be_private_ = false;
 
   // This group of rewrite-context-related variables is accessed
   // only in the main thread of RewriteDriver (aka the HTML thread).

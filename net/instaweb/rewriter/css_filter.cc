@@ -20,6 +20,7 @@
 #include "net/instaweb/rewriter/public/css_filter.h"
 
 #include <algorithm>  // for std::merge.
+#include <atomic>
 #include <functional>
 #include <iterator>
 #include <map>
@@ -96,15 +97,36 @@ namespace {
 const char kInlineCspMessage[] =
     "Avoiding modifying inline style with CSP present";
 
+// How many bytes of base URL may be used to resolve the URLs of one style
+// attribute for its cache key; each URL uses the length of the base. Style
+// attributes rarely hold more than a few URLs.
+const int64 kMaxAttributeKeyResolveBytes = int64{64} * 1024;
+
 // A simple transformer that resolves URLs against a base. Unlike
 // RewriteDomainTransformer, does not do any mapping or trimming.
+//
+// Every URL takes the length of the base from max_resolve_bytes. When that
+// does not suffice the remaining URLs are left as written and over_limit()
+// returns true, so the size of the result is bounded.
 class SimpleAbsolutifyTransformer : public CssTagScanner::Transformer {
  public:
-  explicit SimpleAbsolutifyTransformer(const GoogleUrl* base_url)
-      : base_url_(base_url) {}
+  SimpleAbsolutifyTransformer(const GoogleUrl* base_url,
+                              int64 max_resolve_bytes)
+      : base_url_(base_url),
+        resolve_bytes_left_(max_resolve_bytes),
+        over_limit_(false) {}
   ~SimpleAbsolutifyTransformer() override {}
 
   TransformStatus Transform(GoogleString* str) override {
+    if (over_limit_) {
+      return kNoChange;
+    }
+    resolve_bytes_left_ -=
+        static_cast<int64>(base_url_->UncheckedSpec().size());
+    if (resolve_bytes_left_ < 0) {
+      over_limit_ = true;
+      return kNoChange;
+    }
     GoogleUrl abs(*base_url_, *str);
     if (abs.IsWebValid()) {
       abs.Spec().CopyToString(str);
@@ -114,8 +136,13 @@ class SimpleAbsolutifyTransformer : public CssTagScanner::Transformer {
     }
   }
 
+  // True if some URLs were not resolved because the limit was reached.
+  bool over_limit() const { return over_limit_; }
+
  private:
   const GoogleUrl* base_url_;
+  int64 resolve_bytes_left_;
+  bool over_limit_;
   SimpleAbsolutifyTransformer(const SimpleAbsolutifyTransformer&) = delete;
   SimpleAbsolutifyTransformer& operator=(const SimpleAbsolutifyTransformer&) =
       delete;
@@ -179,6 +206,7 @@ const char CssFilter::kBlocksRewritten[] = "css_filter_blocks_rewritten";
 const char CssFilter::kParseFailures[] = "css_filter_parse_failures";
 const char CssFilter::kParseMaxBytesExceeded[] =
     "css_filter_parse_max_bytes_exceeded";
+const char CssFilter::kLargePutOff[] = "css_filter_large_put_off";
 const char CssFilter::kFallbackRewrites[] = "css_filter_fallback_rewrites";
 const char CssFilter::kFallbackFailures[] = "css_filter_fallback_failures";
 const char CssFilter::kRewritesDropped[] = "css_filter_rewrites_dropped";
@@ -219,10 +247,38 @@ CssFilter::Context::Context(CssFilter* filter, RewriteDriver* driver,
   initial_css_base_gurl_.Reset(filter_->decoded_base_url());
   DCHECK(initial_css_base_gurl_.IsWebValid());
   initial_css_trim_gurl_.Reset(initial_css_base_gurl_);
+  initial_css_base_gurl_.Origin().CopyToString(&page_origin_);
   base_unknown_ = filter_->driver()->other_base_problem();
 }
 
 CssFilter::Context::~Context() {}
+
+namespace {
+
+// The sizes of the large stylesheets that are being rewritten, added up.
+std::atomic<int64> large_stylesheet_bytes{0};
+
+}  // namespace
+
+CssFilter::LargeStylesheetShare::~LargeStylesheetShare() {
+  large_stylesheet_bytes.fetch_sub(taken_);
+}
+
+bool CssFilter::LargeStylesheetShare::Take(int64 bytes) {
+  DCHECK_EQ(0, taken_);
+  if (bytes < kMinBytes) {
+    return true;
+  }
+  int64 others = large_stylesheet_bytes.load();
+  do {
+    if (others > 0 && others + bytes > kMaxBytesAtOnce) {
+      return false;
+    }
+  } while (
+      !large_stylesheet_bytes.compare_exchange_weak(others, others + bytes));
+  taken_ = bytes;
+  return true;
+}
 
 // The base URL used when absolutifying sub-resources must be the input
 // URL of this rewrite.
@@ -400,6 +456,7 @@ void CssFilter::Context::SetupInlineRewrite(HtmlElement* style_element,
   rewrite_inline_char_node_ = text;
   rewrite_inline_css_kind_ = kInsideStyleTag;
   inline_style_mode_ = mode;
+  SetInlineBase(text->contents());
 }
 
 void CssFilter::Context::SetupAttributeRewrite(HtmlElement* element,
@@ -411,6 +468,24 @@ void CssFilter::Context::SetupAttributeRewrite(HtmlElement* element,
   rewrite_inline_element_ = element;
   rewrite_inline_attribute_ = src;
   rewrite_inline_css_kind_ = inline_css_kind;
+  SetInlineBase(src->DecodedValueOrNull());
+}
+
+void CssFilter::Context::SetInlineBase(StringPiece css) {
+  // A reference that starts with a query needs the name of the document, and
+  // replaces its query.  All others need the directory only.
+  const bool needs_document = css_util::MayHaveQueryOnlyReference(css);
+  const GoogleUrl& document = filter_->decoded_base_url();
+  const GoogleString base =
+      (needs_document ? document.AllExceptQuery() : document.AllExceptLeaf())
+          .as_string();
+  initial_css_base_gurl_.Reset(base);
+  initial_css_trim_gurl_.Reset(base);
+  // CssTagScanner can miss or misread a URL that the CSS parser does see, if
+  // there is an escape, a comment, or a lone CR or FF.
+  attribute_key_needs_base_ =
+      needs_document || css.find_first_of("\\\r\f") != StringPiece::npos ||
+      css.find("/*") != StringPiece::npos;
 }
 
 void CssFilter::Context::SetupExternalRewrite(HtmlElement* element,
@@ -465,12 +540,19 @@ void CssFilter::Context::RewriteSingle(
   // attribute) and the root of a flattened tree; nested ones are bounded by
   // the flattening limits in CssHierarchy.
   GoogleString message;
-  if (OverParseMaxBytes(Options(), in_text_size_, css_base_gurl_to_use.Spec(),
-                        "CSS not rewritten",
-                        filter_->num_parse_max_bytes_exceeded_,
-                        Driver()->message_handler(), &message)) {
+  if (OverParseMaxBytes(
+          Options(), in_text_size_, NameForMessage(css_base_gurl_to_use),
+          "CSS not rewritten", filter_->num_parse_max_bytes_exceeded_,
+          Driver()->message_handler(), &message)) {
     mutable_output_partition(0)->add_debug_message(message);
     return RewriteDone(kRewriteFailed, 0);
+  }
+  if (!large_stylesheet_share_.Take(in_text_size_)) {
+    filter_->num_large_put_off_->Add(1);
+    Driver()->message_handler()->Message(
+        kInfo, "CSS %s not rewritten now: other large stylesheets are.",
+        input_resource_->UrlForDebug().c_str());
+    return RewriteDone(kTooBusy, 0);
   }
   GoogleUrl css_trim_gurl_to_use;
   GetCssTrimUrlToUse(input_resource, output_resource_, &css_trim_gurl_to_use);
@@ -544,8 +626,8 @@ bool CssFilter::Context::RewriteCssText(const GoogleUrl& css_base_gurl,
     // comment? There are often a lot and they can be quite long, so I'm not
     // sure it's the best idea. Perhaps better to ask users to use the command
     // line utility? Or is it better to give them all the info in one place?
-    mutable_output_partition(0)->add_debug_message(
-        StrCat("CSS rewrite failed: Parse error in ", css_base_gurl.Spec()));
+    mutable_output_partition(0)->add_debug_message(StrCat(
+        "CSS rewrite failed: Parse error in ", NameForMessage(css_base_gurl)));
   } else {
     // Edit stylesheet.
     // A failed @-rule (such as an @import using cascade layer or range media
@@ -698,7 +780,7 @@ void CssFilter::Context::Harvest() {
       GetCssBaseUrlToUse(input_resource_, &css_base_gurl);
       mutable_output_partition(0)->add_debug_message(
           StrCat("CSS rewrite failed: Fallback transformer error in ",
-                 css_base_gurl.Spec()));
+                 NameForMessage(css_base_gurl)));
     }
 
   } else {
@@ -848,7 +930,8 @@ bool CssFilter::Context::SerializeCss(
       }
       filter_->num_rewrites_dropped_->Add(1);
       mutable_output_partition(0)->add_debug_message(
-          StrCat("CSS rewrite failed: Cannot improve ", css_base_gurl.Spec()));
+          StrCat("CSS rewrite failed: Cannot improve ",
+                 NameForMessage(css_base_gurl)));
     }
   }
 
@@ -942,18 +1025,28 @@ bool CssFilter::Context::FetchOutputVariesByRequest() const {
                 "A");
 }
 
+GoogleString CssFilter::Context::PageOriginKey(StringPiece input_url) const {
+  const GoogleUrl input_gurl(input_url);
+  if (input_gurl.IsWebValid() && input_gurl.Origin() == page_origin_) {
+    return GoogleString();
+  }
+  return StrCat("_o@", FindServerContext()->lock_hasher()->Hash(page_origin_));
+}
+
 GoogleString CssFilter::Context::CacheKeySuffix() const {
   GoogleString suffix;
   if (rewrite_inline_element_ != nullptr) {
-    // Incorporate the base path of the HTML as part of the key --- it
-    // matters for inline CSS since resources are resolved against
-    // that (while it doesn't for external CSS, since that uses the
-    // stylesheet as the base).
+    // Incorporate the base URL as part of the key --- it matters for inline
+    // CSS since resources are resolved against that (while it doesn't for
+    // external CSS, since that uses the stylesheet as the base).  Whatever
+    // part of the document's URL the rewrite can see (see SetInlineBase())
+    // must be covered here.
+    //
+    // The 2 in the keys sets them apart from those of earlier versions.
     switch (rewrite_inline_css_kind_) {
       case kInsideStyleTag: {
         const Hasher* hasher = FindServerContext()->lock_hasher();
-        StrAppend(&suffix, "_@",
-                  hasher->Hash(initial_css_base_gurl_.AllExceptLeaf()));
+        StrAppend(&suffix, "_2@", hasher->Hash(initial_css_base_gurl_.Spec()));
         // The rewritten text depends on how CSS may be written into this
         // document, and on the version of those rules.
         StrAppend(&suffix, "_", kInlineStyleScanVersion,
@@ -970,23 +1063,45 @@ GoogleString CssFilter::Context::CacheKeySuffix() const {
         // as a disambiguator, so that paths that resolve URLs the same way
         // get the same keys.
         GoogleString absolutified_version;
-        SimpleAbsolutifyTransformer transformer(&Driver()->decoded_base_url());
+        SimpleAbsolutifyTransformer transformer(&initial_css_base_gurl_,
+                                                kMaxAttributeKeyResolveBytes);
         StringWriter writer(&absolutified_version);
         CssTagScanner::TransformUrls(
             slot(0)->resource()->ExtractUncompressedContents(), &writer,
             &transformer, Driver()->message_handler());
 
+        // The origin of the document decides which URLs may be rewritten.
+        StrAppend(&absolutified_version, "\n", page_origin_);
+
         const Hasher* hasher = FindServerContext()->lock_hasher();
-        StrAppend(&suffix, "_@", hasher->Hash(absolutified_version));
+        if (transformer.over_limit()) {
+          // Not all URLs were resolved, so use the base URL instead.  The
+          // attribute's text is part of the key already, so the key is still
+          // exact; pages with different base URLs do not share the entry.
+          StrAppend(&suffix, "_2b@",
+                    hasher->Hash(initial_css_base_gurl_.Spec()));
+          break;
+        }
+        StrAppend(&suffix, "_2@", hasher->Hash(absolutified_version));
+        if (attribute_key_needs_base_) {
+          StrAppend(&suffix, "_", hasher->Hash(initial_css_base_gurl_.Spec()));
+        }
         break;
       }
 
       case kAttributeWithoutUrls: {
         // If there are no URLs, then there is no dependence on the
         // path, either.
+        StrAppend(&suffix, "_2@");
+        if (attribute_key_needs_base_) {
+          const Hasher* hasher = FindServerContext()->lock_hasher();
+          StrAppend(&suffix, hasher->Hash(initial_css_base_gurl_.Spec()));
+        }
         break;
       }
     }
+  } else {
+    suffix = PageOriginKey(slot(0)->resource()->url());
   }
 
   return suffix;
@@ -1006,6 +1121,7 @@ CssFilter::CssFilter(RewriteDriver* driver, CacheExtender* cache_extender,
   num_parse_failures_ = stats->GetVariable(CssFilter::kParseFailures);
   num_parse_max_bytes_exceeded_ =
       stats->GetVariable(CssFilter::kParseMaxBytesExceeded);
+  num_large_put_off_ = stats->GetVariable(CssFilter::kLargePutOff);
   num_fallback_rewrites_ = stats->GetVariable(CssFilter::kFallbackRewrites);
   num_fallback_failures_ = stats->GetVariable(CssFilter::kFallbackFailures);
   num_rewrites_dropped_ = stats->GetVariable(CssFilter::kRewritesDropped);
@@ -1051,6 +1167,7 @@ void CssFilter::InitStats(Statistics* statistics) {
   statistics->AddVariable(CssFilter::kBlocksRewritten);
   statistics->AddVariable(CssFilter::kParseFailures);
   statistics->AddVariable(CssFilter::kParseMaxBytesExceeded);
+  statistics->AddVariable(CssFilter::kLargePutOff);
   statistics->AddVariable(CssFilter::kFallbackRewrites);
   statistics->AddVariable(CssFilter::kFallbackFailures);
   statistics->AddVariable(CssFilter::kRewritesDropped);
@@ -1343,14 +1460,11 @@ bool CssFilter::GetApplicableCharset(const HtmlElement* element,
   // tag specifies a charset that is used.
   StringPiece our_charset("iso-8859-1");
   const char* our_charset_source = "the default";
-  GoogleString headers_charset;
-  const ResponseHeaders* headers = driver()->response_headers();
-  if (headers != nullptr) {
-    headers_charset = headers->DetermineCharset();
-    if (!headers_charset.empty()) {
-      our_charset = headers_charset;
-      our_charset_source = "from headers";
-    }
+  const GoogleString headers_charset =
+      CharsetFromHeaders(driver()->response_headers());
+  if (!headers_charset.empty()) {
+    our_charset = headers_charset;
+    our_charset_source = "from headers";
   }
   if (headers_charset.empty() && !meta_tag_charset_.empty()) {
     our_charset = meta_tag_charset_;

@@ -43,6 +43,8 @@ CONF
 }
 cat > /tmp/ps/nginx.conf <<CONF
 load_module /build/ngx_pagespeed_module.so;
+# The user the optimizer worker runs as: it owns the volume.
+user $(id -un) $(id -gn);
 worker_processes 1;
 pid /tmp/ps/nginx.pid;
 error_log /logs/error.log info;

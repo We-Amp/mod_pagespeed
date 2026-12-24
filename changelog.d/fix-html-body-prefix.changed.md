@@ -1,0 +1,1 @@
+- HTML cache: in report-only mode the server keeps up to the first 1 MiB of a page while it is being sent (was 64 KiB). What is above 64 KiB counts against the memory budget of the HTML cache, of which these copies use at most half.

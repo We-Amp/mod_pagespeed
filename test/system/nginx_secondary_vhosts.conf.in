@@ -80,6 +80,8 @@ server {
     pagespeed FileCachePath "@@CACHE@@";
     pagespeed off;
     pagespeed EnableFilters collapse_whitespace;
+    pagespeed EnableCachePurge on;
+    pagespeed PurgeMethod PURGE;
     # The mode tests send non-core request options.
     pagespeed AllowAllRequestOptions on;
 }
@@ -115,6 +117,8 @@ server {
     pagespeed FileCachePath "@@CACHE@@";
     pagespeed standby;
     pagespeed EnableFilters collapse_whitespace;
+    pagespeed EnableCachePurge on;
+    pagespeed PurgeMethod PURGE;
     # The mode tests send non-core request options.
     pagespeed AllowAllRequestOptions on;
 }
@@ -209,6 +213,14 @@ server {
     add_header X-Test-Vhost "origin.pm.example.com" always;
     root @@DOC_ROOT@@/mod_pagespeed_example/images;
     pagespeed unplugged;
+
+    # Needs https, and learns from a header what the client used.
+    location /https_only/ {
+        alias @@DOC_ROOT@@/mod_pagespeed_example/images/;
+        if ($http_x_forwarded_proto != "https") {
+            return 301 https://proxy.pm.example.com/external$request_uri;
+        }
+    }
 }
 
 # For testing setting options by cookies.

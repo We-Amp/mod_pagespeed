@@ -1335,6 +1335,15 @@ bool InstawebHandler::HandleAsInPlace() {
   return handled;
 }
 
+bool InstawebHandler::IsProxyMapped() {
+  bool is_proxy = false;
+  GoogleString mapped_url;
+  GoogleString host_header;
+  options_->domain_lawyer()->MapOriginUrl(stripped_gurl_, &mapped_url,
+                                          &host_header, &is_proxy);
+  return is_proxy;
+}
+
 bool InstawebHandler::HandleAsProxy() {
   // Consider Issue 609: proxying an external CSS file via MapProxyDomain, and
   // the CSS file makes reference to a font file, which mod_pagespeed does not
@@ -1419,7 +1428,11 @@ bool InstawebHandler::handle_as_resource(ApacheServerContext* server_context,
 
   // Finally, do the actual handling.
   bool handled = false;
-  if (server_context->IsPagespeedResource(*gurl)) {
+  if (!InstawebContext::PathReadAlike(request) &&
+      (server_context->IsPagespeedResource(*gurl) ||
+       instaweb_handler.IsProxyMapped())) {
+    // httpd read the path differently, so it answers.
+  } else if (server_context->IsPagespeedResource(*gurl)) {
     handled = true;
     instaweb_handler.HandleAsPagespeedResource();
   } else if (instaweb_handler.HandleAsProxy() ||

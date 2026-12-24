@@ -329,7 +329,7 @@ TEST_F(RedirectOnSizeLimitFilterTest, TestEscapingAndFlush) {
       "<script type=\"text/javascript\">"
       "window.location=\"http://test.com/in.html?"
       "%27"
-      "(&PageSpeed=off\";"
+      "(\\x26PageSpeed=off\";"
       "</script>"
       "<script type=\"text/javascript\">alert('123');</script>"
       "</html>";

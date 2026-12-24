@@ -120,6 +120,13 @@ InsertDnsPrefetchFilter::InsertDnsPrefetchFilter(RewriteDriver* driver)
 InsertDnsPrefetchFilter::~InsertDnsPrefetchFilter() {}
 
 void InsertDnsPrefetchFilter::DetermineEnabled(GoogleString* disabled_reason) {
+  if (driver()->page_may_be_private()) {
+    // The hosts it uses are not for other visitors, and it does not get those
+    // that were stored, which it would never replace.
+    set_is_enabled(false);
+    *disabled_reason = "The page may be private";
+    return;
+  }
   set_is_enabled(true);
   driver()->set_write_property_cache_dom_cohort(true);
 }

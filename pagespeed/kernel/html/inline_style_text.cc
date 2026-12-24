@@ -7,9 +7,11 @@
 #include <cstddef>
 #include <iterator>
 
+#include "pagespeed/kernel/base/charset_util.h"
+
 namespace net_instaweb {
 
-const char kInlineStyleScanVersion[] = "s1";
+const char kInlineStyleScanVersion[] = "s2";
 
 namespace {
 
@@ -61,50 +63,6 @@ bool HasNonAscii(StringPiece text) {
     }
   }
   return false;
-}
-
-// Well-formed UTF-8 (RFC 3629: no overlong forms, no surrogates, nothing
-// above U+10FFFF).
-bool IsValidUtf8(StringPiece text) {
-  const size_t n = text.size();
-  size_t i = 0;
-  while (i < n) {
-    const unsigned char c = static_cast<unsigned char>(text[i]);
-    if (c < 0x80) {
-      ++i;
-      continue;
-    }
-    size_t len;
-    unsigned char lo = 0x80, hi = 0xBF;  // bounds of the second byte
-    if (c >= 0xC2 && c <= 0xDF) {
-      len = 2;
-    } else if (c >= 0xE0 && c <= 0xEF) {
-      len = 3;
-      if (c == 0xE0) lo = 0xA0;
-      if (c == 0xED) hi = 0x9F;
-    } else if (c >= 0xF0 && c <= 0xF4) {
-      len = 4;
-      if (c == 0xF0) lo = 0x90;
-      if (c == 0xF4) hi = 0x8F;
-    } else {
-      return false;
-    }
-    if (n - i < len) {
-      return false;
-    }
-    const unsigned char c1 = static_cast<unsigned char>(text[i + 1]);
-    if (c1 < lo || c1 > hi) {
-      return false;
-    }
-    for (size_t k = 2; k < len; ++k) {
-      const unsigned char ck = static_cast<unsigned char>(text[i + k]);
-      if (ck < 0x80 || ck > 0xBF) {
-        return false;
-      }
-    }
-    i += len;
-  }
-  return true;
 }
 
 // Whether "url(" starts at css[i] as the start of an unquoted url token.
@@ -383,7 +341,15 @@ const char* const kCharsetLabels[] = {
 }  // namespace
 
 const char* InlineStyleModeKey(InlineStyleMode mode) {
-  return mode == InlineStyleMode::kHtml ? "h" : "x";
+  switch (mode) {
+    case InlineStyleMode::kHtml:
+      return "h";
+    case InlineStyleMode::kStrict:
+      return "x";
+    case InlineStyleMode::kXml:
+      break;
+  }
+  return "m";
 }
 
 InlineStyleMode InlineStyleModeForCharset(StringPiece charset) {
@@ -409,6 +375,16 @@ StringPieceVector InlineStyleCharsetLabelsForTesting() {
 }
 
 bool IsSafeInlineStyleText(StringPiece text, InlineStyleMode mode) {
+  // An escape character switches the character set in ISO-2022-JP, after which
+  // the bytes are not what they look like here.
+  if (text.find('\x1b') != StringPiece::npos) {
+    return false;
+  }
+  if (mode == InlineStyleMode::kXml &&
+      (text.find('&') != StringPiece::npos ||
+       text.find("]]>") != StringPiece::npos)) {
+    return false;
+  }
   const size_t n = text.size();
   for (size_t i = 0; i < n; ++i) {
     if (text[i] != '<') {
@@ -431,7 +407,7 @@ bool InlineStyleText::Prepare(StringPiece css, InlineStyleMode mode,
   bool changed = false;
   bool ok;
   if (css.find('<') == StringPiece::npos) {
-    // Nothing to check or rewrite in either mode.
+    // Nothing to rewrite in any mode.
     css.CopyToString(&text);
     ok = true;
   } else if (mode != InlineStyleMode::kHtml) {

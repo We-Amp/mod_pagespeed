@@ -30,6 +30,8 @@
 #include "pagespeed/kernel/html/html_name.h"
 #include "pagespeed/kernel/html/html_node.h"
 #include "pagespeed/kernel/http/content_type.h"
+#include "pagespeed/kernel/http/http_names.h"
+#include "pagespeed/kernel/http/response_headers.h"
 #include "pagespeed/kernel/http/semantic_type.h"
 #include "test/net/instaweb/rewriter/rewrite_test_base.h"
 #include "test/pagespeed/kernel/base/gtest.h"
@@ -316,6 +318,25 @@ TEST_F(CssSummarizerBaseTest, OverParseMaxBytesIsNotSummarized) {
       filter_->result());
   EXPECT_EQ(
       1, statistics()->GetVariable(CssFilter::kParseMaxBytesExceeded)->Get());
+}
+
+// A file that was not served as a stylesheet does not get into the page.
+TEST_F(CssSummarizerBaseTest, OtherContentTypeIsNotSummarized) {
+  SetResponseWithDefaultHeaders("text.css", kContentTypeText, "a{color:red}",
+                                100);
+  ResponseHeaders headers;
+  SetDefaultLongCacheHeaders(&kContentTypeCss, &headers);
+  headers.RemoveAll(HttpAttributes::kContentType);
+  headers.ComputeCaching();
+  SetFetchResponse(StrCat(kTestDomain, "none.css"), headers, "b{color:red}");
+  SetResponseWithDefaultHeaders("css.css", kContentTypeCss, "i{color:red}",
+                                100);
+  Parse("types", StrCat(CssLinkHref("text.css"), CssLinkHref("none.css"),
+                        CssLinkHref("css.css")));
+  EXPECT_EQ(GoogleString::npos, filter_->result().find("a{"));
+  EXPECT_EQ(GoogleString::npos, filter_->result().find("b{"));
+  EXPECT_NE(GoogleString::npos, filter_->result().find("i{"))
+      << filter_->result();
 }
 
 TEST_F(CssSummarizerBaseTest, RenderSummary) {

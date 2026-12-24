@@ -2283,6 +2283,15 @@ TEST_F(ResponseHeadersTest, GetCookieString) {
                cookie_str);
 }
 
+TEST_F(ResponseHeadersTest, GetCookieStringEncodesValues) {
+  response_headers_.SetStatusAndReason(HttpStatus::kOK);
+  response_headers_.Add(HttpAttributes::kSetCookie, "a=\"b\"&c");
+
+  GoogleString cookie_str;
+  EXPECT_TRUE(response_headers_.GetCookieString(&cookie_str));
+  EXPECT_STREQ("[\"a=\\x22b\\x22\\x26c\"]", cookie_str);
+}
+
 TEST_F(ResponseHeadersTest, HasCookie) {
   response_headers_.SetStatusAndReason(HttpStatus::kOK);
   response_headers_.SetDate(MockTimer::kApr_5_2010_ms);
@@ -3009,6 +3018,13 @@ TEST_F(ResponseHeadersTest, MergeContentType) {
   EXPECT_TRUE(mime_headers.MergeContentType("text/html; charset=UTF-8"));
   EXPECT_STREQ("text/html; charset=UTF-8",
                mime_headers.Lookup1(HttpAttributes::kContentType));
+
+  // Not one that is no plain value.
+  ResponseHeaders not_plain_headers;
+  not_plain_headers.Add(HttpAttributes::kContentType, "text/html");
+  not_plain_headers.MergeContentType("text/html; charset=\"a, b/c\"");
+  EXPECT_STREQ("text/html",
+               not_plain_headers.Lookup1(HttpAttributes::kContentType));
 
   // A merged value with a control character is rejected outright.
   ResponseHeaders control_headers;

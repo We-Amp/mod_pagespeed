@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "pagespeed/kernel/base/message_handler.h"
+#include "pagespeed/system/file_owner.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -45,6 +46,30 @@ bool IsDate(std::string_view s) {
   }
   return true;
 }
+
+#ifndef _WIN32
+// Takes write permission for others away from a directory of this user.
+void CloseOwnDirectory(const std::filesystem::path& dir) {
+  const int fd =
+      open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (fd < 0) return;
+  struct stat st;
+  if (fstat(fd, &st) == 0 && st.st_uid == geteuid() &&
+      (st.st_mode & S_IWOTH) != 0) {
+    (void)!fchmod(fd, st.st_mode & 07777 & ~(S_IWGRP | S_IWOTH));
+  }
+  close(fd);
+}
+
+// Whether what `st` describes, in or at `dir`, is this user's or root's. On a
+// mount with one fixed owner that owner counts as this user.
+bool IsOwn(const struct stat& st, const std::string& dir) {
+  uid_t uid;
+  gid_t gid;
+  return st.st_uid == geteuid() || st.st_uid == 0 ||
+         (OwnerOfNewFiles(dir, &uid, &gid) && st.st_uid == uid);
+}
+#endif  // !_WIN32
 
 }  // namespace
 
@@ -161,7 +186,29 @@ void RulePackDecisionLog::Open(const std::string& date, int64_t now_ms,
 
   std::error_code ec;
   const std::filesystem::path dir = Utf8Path(dir_);
+#ifdef _WIN32
   std::filesystem::create_directories(dir, ec);
+#else
+  // Not create_directories(): its mode depends on the umask, and a server may
+  // have cleared that.
+  // Other processes may be creating it as well.
+  std::filesystem::path made;
+  for (const std::filesystem::path& part : dir) {
+    made /= part;
+    if (mkdir(made.c_str(), 0755) == 0) continue;
+    const int error = errno;
+    std::error_code ignored;
+    if (!std::filesystem::is_directory(made, ignored)) {
+      ec = std::error_code(error, std::generic_category());
+      break;
+    }
+  }
+  if (!ec) {
+    // An earlier version may have left them open to everyone.
+    CloseOwnDirectory(dir.parent_path());
+    CloseOwnDirectory(dir);
+  }
+#endif
   if (ec) {
     if (handler != nullptr) {
       handler->Message(kWarning,
@@ -171,9 +218,9 @@ void RulePackDecisionLog::Open(const std::string& date, int64_t now_ms,
     }
     return;
   }
-  const std::filesystem::path file = dir / Utf8Path(FileName(date));
   bool created = false;
 #ifdef _WIN32
+  const std::filesystem::path file = dir / Utf8Path(FileName(date));
   // FILE_APPEND_DATA without FILE_WRITE_DATA makes every write an append at
   // the end of the file, whichever process writes.
   const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
@@ -198,17 +245,36 @@ void RulePackDecisionLog::Open(const std::string& date, int64_t now_ms,
   }
   handle_ = h;
 #else
-  const int flags = O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC;
-  int fd;
-  do {
-    fd = open(file.c_str(), flags | O_EXCL, 0640);
-  } while (fd < 0 && errno == EINTR);
-  if (fd >= 0) {
-    created = true;
-  } else if (errno == EEXIST) {
+  const int flags =
+      O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
+  // The directory that was checked is the one the file is opened in.
+  struct stat st;
+  int fd = -1;
+  const int dir_fd = open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (dir_fd >= 0 && (fstat(dir_fd, &st) != 0 || !IsOwn(st, dir_))) {
+    errno = EPERM;
+  } else if (dir_fd >= 0) {
+    const std::string name = FileName(date);
     do {
-      fd = open(file.c_str(), flags, 0640);
+      fd = openat(dir_fd, name.c_str(), flags | O_EXCL, 0640);
     } while (fd < 0 && errno == EINTR);
+    if (fd >= 0) {
+      created = true;
+    } else if (errno == EEXIST) {
+      do {
+        fd = openat(dir_fd, name.c_str(), flags, 0640);
+      } while (fd < 0 && errno == EINTR);
+      if (fd >= 0 && (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+                      st.st_nlink != 1 || !IsOwn(st, dir_))) {
+        close(fd);
+        fd = -1;
+        errno = EPERM;
+      }
+    }
+  }
+  const int open_error = errno;
+  if (dir_fd >= 0) {
+    close(dir_fd);
   }
   if (fd < 0) {
     if (handler != nullptr) {
@@ -216,7 +282,7 @@ void RulePackDecisionLog::Open(const std::string& date, int64_t now_ms,
                        "%s: cannot open %s/%s: %s; "
                        "decisions of this day are not logged by this process",
                        label_.c_str(), dir_.c_str(), FileName(date).c_str(),
-                       std::strerror(errno));
+                       std::strerror(open_error));
     }
     return;
   }

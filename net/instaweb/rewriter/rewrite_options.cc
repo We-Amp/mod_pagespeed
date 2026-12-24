@@ -2623,6 +2623,21 @@ bool RewriteOptions::IsDeprecatedOptionName(StringPiece option_name) {
   return false;
 }
 
+bool RewriteOptions::ExperimentSpec::RemoveServerWideChoices() {
+  const size_t size = filter_options_.size();
+  for (auto it = filter_options_.begin(); it != filter_options_.end();) {
+    it = IsServerWideChoice(it->first) ? filter_options_.erase(it) : ++it;
+  }
+  return filter_options_.size() != size;
+}
+
+bool RewriteOptions::IsServerWideChoice(StringPiece option_name) {
+  return StringCaseEqual(option_name, kCacheFragment) ||
+         StringCaseEqual(option_name, kDownstreamCachePurgeLocationPrefix) ||
+         StringCaseEqual(option_name, kProxySuffix) ||
+         StringCaseEqual(option_name, kRemoteConfigurationUrl);
+}
+
 bool RewriteOptions::SetOptionsFromName(const OptionSet& option_set,
                                         MessageHandler* handler) {
   bool ret = true;
@@ -3021,6 +3036,11 @@ RewriteOptions::ParseAndSetOptionFromNameWithScope(
       if (!clone->SetOptionsFromName(spec->filter_options(), handler)) {
         *msg = "experiment spec has invalid options= component";
         result = RewriteOptions::kOptionValueInvalid;
+      } else if (max_scope < kServerScope && spec->RemoveServerWideChoices()) {
+        // Accepted, so that a configuration that has it keeps working.
+        *msg =
+            "options= names an option that has no effect in an experiment at "
+            "directory scope; it belongs in the server configuration";
       }
     }
   } else if (StringCaseEqual(name, kForbidFilters)) {

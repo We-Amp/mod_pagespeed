@@ -18,6 +18,7 @@
  */
 
 #include "base/logging.h"
+#include "net/instaweb/http/public/counting_url_async_fetcher.h"
 #include "net/instaweb/http/public/http_cache.h"
 #include "net/instaweb/http/public/http_value.h"
 #include "net/instaweb/rewriter/public/domain_lawyer.h"
@@ -28,10 +29,12 @@
 #include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/hasher.h"
 #include "pagespeed/kernel/base/null_mutex.h"
+#include "pagespeed/kernel/base/shared_string.h"
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/stdio_file_system.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/kernel/cache/cache_interface.h"
 #include "pagespeed/kernel/cache/lru_cache.h"
 #include "pagespeed/kernel/http/content_type.h"
 #include "pagespeed/kernel/http/data_url.h"
@@ -1498,6 +1501,296 @@ TEST_F(CssImageRewriterTest, CssInPageUrlIsAbsoluteWhenTheBaseIsUnknown) {
       StrCat(kNoscriptBase, "<style>body{background:url(foo.png)}</style>"),
       StrCat(kNoscriptBase, "<style>body{background:url(",
              Encode(kTestDomain, "ce", "0", "foo.png", "png"), ")}</style>"));
+}
+
+// Notes the keys that are put into another cache, which it does not own.
+class KeyRecordingCache : public CacheInterface {
+ public:
+  explicit KeyRecordingCache(CacheInterface* cache) : cache_(cache) {}
+
+  void Get(const GoogleString& key, Callback* callback) override {
+    cache_->Get(key, callback);
+  }
+  void Put(const GoogleString& key, const SharedString& value) override {
+    StrAppend(&keys_, key, "\n");
+    cache_->Put(key, value);
+  }
+  void Delete(const GoogleString& key) override { cache_->Delete(key); }
+  GoogleString Name() const override { return "KeyRecordingCache"; }
+  bool IsBlocking() const override { return cache_->IsBlocking(); }
+  bool IsHealthy() const override { return cache_->IsHealthy(); }
+  void ShutDown() override { cache_->ShutDown(); }
+
+  // All keys, one on a line.
+  const GoogleString& keys() const { return keys_; }
+
+ private:
+  CacheInterface* cache_;
+  GoogleString keys_;
+};
+
+// The rewritten text of inline CSS is cached and used for other documents and
+// visitors, so nothing of the URL of the document it was made for may be in it
+// that the cache key does not cover.
+class CssInlineBaseTest : public CssImageRewriterTest {
+ protected:
+  // In the directory, name and query of the first visitor's URL.
+  static constexpr char kFirst[] = "first-visitor";
+  static constexpr char kFirstDirectory[] = "dir-first-visitor/";
+
+  void SetUp() override {
+    options()->EnableFilter(RewriteOptions::kDebug);
+    options()->EnableFilter(RewriteOptions::kRewriteStyleAttributes);
+    CssImageRewriterTest::SetUp();
+    // The images are not there; only the URLs matter.
+    SetFetchFailOnUnexpected(false);
+  }
+
+  // Rewrites html for a first visitor, and then for a second one on the same
+  // page, on another page of the directory and in another directory. Returns
+  // what the last of these got; checks that none has the first one's URL.
+  GoogleString RewriteForTwoVisitors(StringPiece html) {
+    const GoogleString first_url =
+        StrCat(kTestDomain, kFirstDirectory, kFirst, ".html?token=", kFirst);
+    // Twice, so that the result is in the cache.
+    ParseUrl(first_url, html);
+    ParseUrl(first_url, html);
+    ParseUrl(StrCat(kTestDomain, kFirstDirectory, kFirst, ".html?token=second"),
+             html);
+    EXPECT_EQ(GoogleString::npos, output_buffer_.find(StrCat("token=", kFirst)))
+        << output_buffer_;
+    for (const char* leaf : {"second.html?token=second", ""}) {
+      ParseUrl(StrCat(kTestDomain, kFirstDirectory, leaf), html);
+      EXPECT_EQ(GoogleString::npos,
+                output_buffer_.find(StrCat(kFirstDirectory, kFirst)))
+          << leaf << ": " << output_buffer_;
+      EXPECT_EQ(GoogleString::npos,
+                output_buffer_.find(StrCat("token=", kFirst)))
+          << leaf << ": " << output_buffer_;
+    }
+    ParseUrl(StrCat(kTestDomain, "other/second.html?token=second"), html);
+    EXPECT_EQ(GoogleString::npos, output_buffer_.find(kFirst))
+        << output_buffer_;
+    return output_buffer_;
+  }
+
+  // By default, CSS that does not get smaller is left alone, which stores a
+  // message instead of the text.
+  void SetAlwaysRewriteCss(bool x) {
+    options()->ClearSignatureForTesting();
+    options()->set_always_rewrite_css(x);
+    server_context()->ComputeSignature(options());
+  }
+
+  void MapTestDomain() {
+    options()->ClearSignatureForTesting();
+    options()->WriteableDomainLawyer()->AddRewriteDomainMapping(
+        "http://new_domain.com", kTestDomain, &message_handler_);
+    options()->DisableFilter(RewriteOptions::kLeftTrimUrls);
+    server_context()->ComputeSignature(options());
+  }
+
+  // The text of the first style element in html.
+  static GoogleString StyleText(const GoogleString& html) {
+    const size_t begin = html.find("<style>");
+    const size_t end = html.find("</style>");
+    EXPECT_NE(GoogleString::npos, end) << html;
+    return html.substr(begin, end - begin);
+  }
+
+  int64 BlocksRewritten() {
+    return statistics()->GetVariable(CssFilter::kBlocksRewritten)->Get();
+  }
+};
+
+TEST_F(CssInlineBaseTest, ReferenceToDocumentIsLeftAsWritten) {
+  static const char* const kCases[][2] = {
+      {"background :  url()  no-repeat", "background:url() no-repeat"},
+      {"background :  url(\"\")  no-repeat", "background:url() no-repeat"},
+      {"background :  url(#)  no-repeat", "background:url(#) no-repeat"},
+      {"background-image :  url(#x) ", "background-image:url(#x)"},
+      {"list-style :  url( ) ", "list-style:url()"},
+      {"fill :  url(#x) ", "fill:url(#x)"},
+  };
+  for (const auto& test_case : kCases) {
+    const GoogleString out = RewriteForTwoVisitors(
+        StrCat("<style>a  {  ", test_case[0], "  }</style>"));
+    EXPECT_NE(GoogleString::npos, out.find(StrCat("a{", test_case[1], "}")))
+        << out;
+  }
+}
+
+TEST_F(CssInlineBaseTest, CssThatDoesNotImproveOrParse) {
+  // The debug messages are stored with the result.
+  for (bool always_rewrite_css : {true, false}) {
+    SetAlwaysRewriteCss(always_rewrite_css);
+    lru_cache()->Clear();
+    for (const char* css :
+         {"color:red", "background:url()", "background:url(#x)",
+          "background:url(?x=1)", "content:'?'", "background:url(a.png)",
+          "background:url(/a.png)"}) {
+      GoogleString out =
+          RewriteForTwoVisitors(StrCat("<style>a{", css, "}</style>"));
+      EXPECT_EQ(!always_rewrite_css,
+                out.find("Cannot improve") != GoogleString::npos)
+          << out;
+      out = RewriteForTwoVisitors(StrCat("<div style=\"", css, "\"></div>"));
+      EXPECT_EQ(!always_rewrite_css,
+                out.find("Cannot improve") != GoogleString::npos)
+          << out;
+    }
+    const GoogleString out =
+        RewriteForTwoVisitors("<style>a{{ color :  red }} } url( </style>");
+    EXPECT_NE(GoogleString::npos, out.find("Parse error in")) << out;
+  }
+}
+
+TEST_F(CssInlineBaseTest, PageWithBase) {
+  static const char kBase[] = "<base href=\"/based/\">";
+  static const char kStyle[] =
+      "<style>a  {  background :  url()  }  b  {  background :  url(c.png)  }"
+      "</style>";
+  RewriteForTwoVisitors(StrCat("<head>", kBase, kStyle, "</head>"));
+  RewriteForTwoVisitors(StrCat("<head>", kStyle, kBase, "</head>"));
+}
+
+TEST_F(CssInlineBaseTest, OtherPlacesForReferences) {
+  RewriteForTwoVisitors(
+      "<style>a  {  background :  image-set( url() 1x )  }</style>");
+  RewriteForTwoVisitors("<style>a  {  border-image :  url(#x) 1  }</style>");
+}
+
+TEST_F(CssInlineBaseTest, MappedDomainKeepsReferencesToDocument) {
+  MapTestDomain();
+  static const char kRules[] =
+      "@font-face  {  font-family :  f ;  src :  url(b.woff)  }"
+      "a  {  background :  url('')  ;  mask :  url(#m)  ;"
+      "  filter :  url(' #f')  ;  border-image :  url(' ') 1  }";
+  // The second one fails to parse, so its URLs are found by CssTagScanner.
+  for (const char* end : {"", "  }}}}"}) {
+    const GoogleString style = StyleText(
+        RewriteForTwoVisitors(StrCat("<style>", kRules, end, "</style>")));
+    // Only the font is a URL to map.
+    const size_t font = style.find("http://new_domain.com/other/b.woff");
+    ASSERT_NE(GoogleString::npos, font) << style;
+    EXPECT_EQ(font, style.find("http:")) << style;
+    EXPECT_EQ(font, style.rfind("http:")) << style;
+    EXPECT_NE(GoogleString::npos, style.find("#m")) << style;
+    EXPECT_NE(GoogleString::npos, style.find("#f")) << style;
+  }
+}
+
+class CssInlineBaseFlattenTest : public CssInlineBaseTest {
+ protected:
+  void SetUp() override {
+    options()->EnableFilter(RewriteOptions::kFlattenCssImports);
+    CssInlineBaseTest::SetUp();
+  }
+};
+
+TEST_F(CssInlineBaseFlattenTest, ImportOfDocumentIsNotFetched) {
+  // Everything that an import below could ask for is there.
+  for (const char* path : {"dir-first-visitor/", "other/",
+                           "dir-first-visitor/b.css", "other/b.css"}) {
+    SetResponseWithDefaultHeaders(StrCat(kTestDomain, path), kContentTypeCss,
+                                  "b  {  color :  blue  }", 100);
+  }
+  for (const char* import : {"@import  '' ;", "@import  url( #x ) ;"}) {
+    RewriteForTwoVisitors(
+        StrCat("<style>", import, "  a  {  color :  red  }</style>"));
+  }
+  EXPECT_EQ(0, counting_url_async_fetcher()->fetch_count());
+  RewriteForTwoVisitors("<style>@import  'b.css' ;</style>");
+  EXPECT_LT(0, counting_url_async_fetcher()->fetch_count());
+}
+
+TEST_F(CssImageRewriterTest, ReferenceInExternalCssIsLeftAsWritten) {
+  ValidateRewriteExternalCss("reference", "a  {  background :  url()  }",
+                             "a{background:url()}", kExpectSuccess);
+  ValidateRewriteExternalCss("fragment", "a  {  background :  url(#x)  }",
+                             "a{background:url(#x)}", kExpectSuccess);
+}
+
+TEST_F(CssInlineBaseTest, KeysDifferFromThoseOfOlderVersions) {
+  // Up to 2.13.0 the key of a style element or attribute had "_@", or nothing.
+  // Entries of those versions are not used.
+  for (const char* html : {"<style>a  {  color :  red  }</style>",
+                           "<div style=\"color :  red\"></div>",
+                           "<div style=\"background :  url(b.png)\"></div>",
+                           "<div style=\"background :  url(?x=1)\"></div>"}) {
+    CacheInterface* cache = server_context()->metadata_cache();
+    KeyRecordingCache recorder(cache);
+    server_context()->set_metadata_cache(&recorder);
+    ParseUrl(StrCat(kTestDomain, "dir/page.html"), html);
+    server_context()->set_metadata_cache(cache);
+    EXPECT_NE(GoogleString::npos, recorder.keys().find("_2@"))
+        << html << "\n"
+        << recorder.keys();
+    EXPECT_EQ(GoogleString::npos, recorder.keys().find("_@"))
+        << html << "\n"
+        << recorder.keys();
+  }
+}
+
+TEST_F(CssInlineBaseTest, EscapesInAttribute) {
+  // The CSS parser reads these as url(), CssTagScanner does not.
+  RewriteForTwoVisitors(
+      "<div style=\"background :  u\\72l()  no-repeat\"></div>");
+  RewriteForTwoVisitors(
+      "<div style=\"background :  u\\72l(?x)  no-repeat\"></div>");
+  RewriteForTwoVisitors(
+      "<div style=\"background :  u\\72l(a.png)  no-repeat\"></div>");
+}
+
+TEST_F(CssInlineBaseTest, QueryOnlyReferenceKeepsItsMeaning) {
+  for (const char* reference : {"?x=1", "\\?x=1", "\\3f x=1"}) {
+    const GoogleString out = RewriteForTwoVisitors(
+        StrCat("<style>a  {  background :  url(", reference, ")  }</style>"));
+    EXPECT_NE(GoogleString::npos,
+              out.find("a{background:url(second.html?x=1)}"))
+        << out;
+  }
+}
+
+TEST_F(CssInlineBaseTest, AttributeKeyCoversWhatTheScannerMisses) {
+  // CssTagScanner reads these otherwise than the CSS parser does.
+  int64 expected = 0;
+  for (const char* css :
+       {"content :  'a&#13;b' ; background :  url(b.png)",
+        "content :  'a&#12;b' ; background :  url(b.png)",
+        "background :  url(/**/b.png)", "background :  u\\72l(b.png)"}) {
+    const GoogleString html = StrCat("<div style=\"", css, "\"></div>");
+    ParseUrl(StrCat(kTestDomain, "one/page.html"), html);
+    ParseUrl(StrCat(kTestDomain, "two/page.html"), html);
+    expected += 2;
+    EXPECT_EQ(expected, BlocksRewritten()) << css;
+  }
+  // One entry for all directories, where the text says enough.
+  static const char kHtml[] = "<div style=\"background :  url(/b.png)\"></div>";
+  ParseUrl(StrCat(kTestDomain, "one/page.html"), kHtml);
+  ParseUrl(StrCat(kTestDomain, "two/page.html"), kHtml);
+  EXPECT_EQ(expected + 1, BlocksRewritten());
+}
+
+TEST_F(CssInlineBaseTest, QuestionMarkInTextSharesTheResultOfOnePage) {
+  static const char kHtml[] = "<style>a:before  {  content :  \"?\"  }</style>";
+  ParseUrl(StrCat(kTestDomain, "dir/one.html?a=1"), kHtml);
+  EXPECT_EQ(1, BlocksRewritten());
+  ParseUrl(StrCat(kTestDomain, "dir/one.html?a=2"), kHtml);
+  EXPECT_EQ(1, BlocksRewritten());
+}
+
+TEST_F(CssInlineBaseTest, PagesOfOneDirectoryShareTheResult) {
+  static const char kHtml[] =
+      "<style>a  {  background :  url(b.png?v=1)  }</style>";
+  ParseUrl(StrCat(kTestDomain, "dir/one.html?a=1"), kHtml);
+  ParseUrl(StrCat(kTestDomain, "dir/two.html?a=2"), kHtml);
+  EXPECT_NE(GoogleString::npos,
+            output_buffer_.find("a{background:url(b.png?v=1)}"))
+      << output_buffer_;
+  EXPECT_EQ(1, BlocksRewritten());
+  ParseUrl(StrCat(kTestDomain, "other/two.html"), kHtml);
+  EXPECT_EQ(2, BlocksRewritten());
 }
 
 }  // namespace net_instaweb

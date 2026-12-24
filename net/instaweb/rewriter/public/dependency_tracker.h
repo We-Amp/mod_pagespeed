@@ -100,6 +100,8 @@ class DependencyTracker {
   // Called on ... so we know when we can finally commit results to property
   // cache once number of outstanding candidates goes to 0.
   bool saw_end_ GUARDED_BY(mutex_);
+  // Then nothing is stored. Set together with saw_end_.
+  bool page_is_private_ GUARDED_BY(mutex_) = false;
 
   DependencyTracker(const DependencyTracker&) = delete;
   DependencyTracker& operator=(const DependencyTracker&) = delete;

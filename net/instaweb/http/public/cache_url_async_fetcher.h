@@ -194,6 +194,11 @@ class CacheUrlAsyncFetcher : public UrlAsyncFetcher {
   void set_cors_guard(bool x) { cors_guard_ = x; }
   bool cors_guard() const { return cors_guard_; }
 
+  // When off, a redirect is passed on but not stored.  For fetches that carry
+  // the client's own request headers.  On by default.
+  void set_store_redirects(bool x) { store_redirects_ = x; }
+  bool store_redirects() const { return store_redirects_; }
+
   // By default, the CacheUrlAsyncFetcher will call its fetcher callbacks
   // on whatever thread the cache or the fetcher happen to be on (e.g. the
   // memcached thread).  Setting the response_sequence ensures that cached
@@ -233,6 +238,7 @@ class CacheUrlAsyncFetcher : public UrlAsyncFetcher {
   bool proactively_freshen_user_facing_request_;
   bool own_fetcher_;  // set true to transfer ownership of fetcher to this.
   bool cors_guard_;
+  bool store_redirects_;
   int64 serve_stale_while_revalidate_threshold_sec_;
   Sequence* response_sequence_;
 

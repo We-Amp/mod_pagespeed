@@ -491,6 +491,12 @@ void ApacheLinter::CheckValue(const Line& at, const ApacheCommand& command) {
       directive = canonical;
     }
     StringPiece option = directive.substr(kPrefixSize);
+    if (at.placement.kind == ContextKind::kHtaccess &&
+        apache_directive::IsIgnoredInHtaccess(directive)) {
+      Add(at, "PS304", Severity::kWarning,
+          StrCat(at.name, " has no effect in .htaccess"));
+      return;
+    }
     if (!option.empty()) {
       filter_list = IsFilterList(option);
       result =

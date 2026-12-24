@@ -2161,6 +2161,24 @@ TEST_F(CssCombineFilterTest, FetchOfInputsBeyondCacheableSizeIsRefused) {
   EXPECT_GT(10, lru_cache()->num_hits() + lru_cache()->num_misses());
 }
 
+TEST_F(CssCombineFilterTest, FetchOfFailedInputsBeyondCacheableSizeStops) {
+  // Inputs whose fetch fails part-way count with what they received: once the
+  // inputs exceed what could be cached, the rest are not loaded.
+  const int kMaxBytes = 1000;
+  http_cache()->set_max_cacheable_response_content_length(kMaxBytes);
+  StringVector names;
+  for (int i = 0; i < 20; ++i) {
+    names.push_back(absl::StrFormat("%d.css", i));
+    SetResponseWithDefaultHeaders(names.back(), kContentTypeCss,
+                                  GoogleString(kMaxBytes / 3, ' '), 100);
+    mock_url_fetcher()->SetResponseFailure(AbsolutifyUrl(names.back()));
+  }
+  EXPECT_FALSE(TryFetchResource(
+      Encode(kTestDomain, RewriteOptions::kCssCombinerId, "0", names, "css")));
+  // Four inputs, and the ones in progress with the fourth.
+  EXPECT_GT(10, counting_url_async_fetcher()->fetch_count());
+}
+
 TEST_F(CssCombineFilterTest, FetchWithOversizedNameIsRefused) {
   // No URL with a segment longer than MaxSegmentLength is ever generated, so
   // none is served either, and nothing such a URL names is looked at.

@@ -1318,8 +1318,10 @@ Image::CompressionOptions* ImageRewriteFilter::ImageOptionsForLoadedResource(
       options->Enabled(RewriteOptions::kRecompressPng);
   image_options->recompress_webp =
       options->Enabled(RewriteOptions::kRecompressWebp);
-  image_options->recompress_avif =
-      options->Enabled(RewriteOptions::kRecompressAvif);
+  // An AVIF original is served as it is, also with recompress_avif on: the
+  // decoder gives 8-bit pixels and applies no rotation, and another lossy
+  // encode needs a check of the source quality first.
+  image_options->recompress_avif = false;
   image_options->retain_color_profile =
       !options->Enabled(RewriteOptions::kStripImageColorProfile);
   image_options->retain_exif_data =
@@ -1739,10 +1741,15 @@ RewriteResult ImageRewriteFilter::RewriteLoadedResourceImpl(
                     original_image_type, cached);
   }
 
+  // A preview of an AVIF original would have to be encoded from its pixels.
+  const bool original_is_avif =
+      original_image_type == IMAGE_AVIF ||
+      original_image_type == IMAGE_AVIF_LOSSLESS_OR_ALPHA ||
+      original_image_type == IMAGE_AVIF_ANIMATED;
   int64 image_size = static_cast<int64>(image->output_size());
   if (options->Enabled(RewriteOptions::kDelayImages) &&
       !rewrite_context->in_noscript_element_ &&
-      !cached->has_low_resolution_inlined_data() &&
+      !cached->has_low_resolution_inlined_data() && !original_is_avif &&
       image_size >= options->min_image_size_low_resolution_bytes() &&
       image_size <= options->max_image_size_low_resolution_bytes()) {
     Image::CompressionOptions* image_options = new Image::CompressionOptions();

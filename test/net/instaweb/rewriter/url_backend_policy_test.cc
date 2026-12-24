@@ -639,15 +639,12 @@ TEST(LoadFromFileTest, SameFileOrNoFile) {
       {"http://example.com/static/%2e%2e/etc/passwd", nullptr, nullptr},
       {"http://example.com/static/x\\..\\a.css", "/var/www/static/a.css",
        "/var/www/static/a.css"},
-      // Encoded separators stay encoded: one file name, no extra segment.
-      {"http://example.com/static/a%2fb.css", "/var/www/static/a%2fb.css",
-       "/var/www/static/a%2fb.css"},
-      {"http://example.com/static/a%5cb.css", "/var/www/static/a%5cb.css",
-       "/var/www/static/a%5cb.css"},
+      // No file is named after an escape, which a server decodes.
+      {"http://example.com/static/a%2fb.css", nullptr, nullptr},
+      {"http://example.com/static/a%5cb.css", nullptr, nullptr},
       // The disallow rule holds under every spelling.
       {"http://example.com/static/secret.css", nullptr, nullptr},
-      {"http://example.com/static/secre%74.css", "/var/www/static/secre%74.css",
-       "/var/www/static/secre%74.css"},
+      {"http://example.com/static/secre%74.css", nullptr, nullptr},
       {"http://example.com/static/secret%2ecss", nullptr, nullptr},
   };
   for (const auto& row : kRows) {

@@ -858,6 +858,8 @@ TEST_F(ServerContextTest, RequestCannotChangePageWorkBudget) {
     EXPECT_EQ(defaults.repeated_inline_bytes, limits.repeated_inline_bytes)
         << source;
     EXPECT_EQ(16 * 1024 * 1024, limits.repeated_inline_bytes);
+    EXPECT_EQ(defaults.csp_source_matches, limits.csp_source_matches) << source;
+    EXPECT_EQ(4 * 1024 * 1024, limits.csp_source_matches);
     driver->Cleanup();
   }
 }
@@ -2741,6 +2743,21 @@ TEST_F(ServerContextTest, RewriteTestBaseDefaultResponseHeaders) {
   ASSERT_TRUE(
       headers.ParseDateHeader(HttpAttributes::kExpires, &expire_time_ms));
   EXPECT_EQ(timer()->NowMs() + 100 * Timer::kSecondMs, expire_time_ms);
+}
+
+TEST_F(ServerContextTest, CharsetOfRewrittenResourceIsPlain) {
+  ResponseHeaders headers;
+  for (const char* charset : {"utf-8", "\"utf-8\"", "Shift_JIS"}) {
+    server_context()->SetDefaultLongCacheHeaders(&kContentTypeText, charset, "",
+                                                 &headers);
+    EXPECT_STREQ(StrCat("text/plain; charset=", charset),
+                 headers.Lookup1(HttpAttributes::kContentType));
+  }
+  for (const char* charset : {"", "x, text/html", "\"x"}) {
+    server_context()->SetDefaultLongCacheHeaders(&kContentTypeText, charset, "",
+                                                 &headers);
+    EXPECT_STREQ("text/plain", headers.Lookup1(HttpAttributes::kContentType));
+  }
 }
 
 }  // namespace net_instaweb

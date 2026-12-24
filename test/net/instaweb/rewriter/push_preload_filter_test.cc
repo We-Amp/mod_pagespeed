@@ -28,6 +28,7 @@
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/http/content_type.h"
 #include "pagespeed/kernel/http/http_names.h"
+#include "pagespeed/kernel/http/request_headers.h"
 #include "pagespeed/kernel/http/response_headers.h"
 #include "pagespeed/opt/http/request_context.h"
 #include "test/net/instaweb/rewriter/rewrite_test_base.h"
@@ -84,6 +85,69 @@ TEST_F(PushPreloadFilterTest, WeirdTiming) {
   rewrite_driver()->StartParse(kTestDomain);
   rewrite_driver()->Flush();
   rewrite_driver()->FinishParse();
+}
+
+TEST_F(PushPreloadFilterTest, PrivatePage) {
+  SetFetchFailOnUnexpected(false);
+  rewrite_driver()->AddFilters();
+  static const char kInput[] =
+      "<link rel=stylesheet href=a.css><script src=b.js></script>";
+  // 0: a public page stores its files; 1: a private page neither uses nor
+  // replaces them; 2: they are still there for the next public page.
+  for (int i = 0; i < 3; ++i) {
+    ResetDriver();
+    if (i == 1) {
+      response_headers_.Add(HttpAttributes::kCacheControl, "private");
+    } else {
+      response_headers_.RemoveAll(HttpAttributes::kCacheControl);
+    }
+    response_headers_.RemoveAll(HttpAttributes::kLink);
+    rewrite_driver()->StartParse(kTestDomain);
+    rewrite_driver()->ParseText("<!doctype html><html>");
+    rewrite_driver()->Flush();
+    EXPECT_EQ(i == 2, response_headers_.Has(HttpAttributes::kLink)) << i;
+    rewrite_driver()->ParseText(i == 1 ? "<script src=c.js></script>" : kInput);
+    rewrite_driver()->FinishParse();
+  }
+  ConstStringStarVector links;
+  ASSERT_TRUE(response_headers_.Lookup(HttpAttributes::kLink, &links));
+  EXPECT_EQ(2, links.size());
+}
+
+// On a site that varies on cookies, visitors without a cookie still teach the
+// filter, also when most visitors have one. Those get no hints and store
+// nothing.
+TEST_F(PushPreloadFilterTest, VaryCookieLearnsFromVisitorsWithoutCookie) {
+  SetFetchFailOnUnexpected(false);
+  rewrite_driver()->AddFilters();
+  static const char kCommon[] =
+      "<link rel=stylesheet href=a.css><script src=b.js></script>";
+  const struct {
+    bool cookie;
+    bool hints;
+  } kVisits[] = {{true, false}, {true, false}, {false, false}, {true, false},
+                 {false, true}, {true, false}, {false, true}};
+  int i = 0;
+  for (const auto& visit : kVisits) {
+    SCOPED_TRACE(i++);
+    ResetDriver();
+    RequestHeaders request_headers;
+    if (visit.cookie) {
+      request_headers.Add(HttpAttributes::kCookie, "analytics=1");
+    }
+    rewrite_driver()->SetRequestHeaders(request_headers);
+    response_headers_.RemoveAll(HttpAttributes::kLink);
+    response_headers_.Replace(HttpAttributes::kVary, HttpAttributes::kCookie);
+    rewrite_driver()->StartParse(kTestDomain);
+    rewrite_driver()->ParseText("<!doctype html><html>");
+    rewrite_driver()->Flush();
+    ConstStringStarVector links;
+    response_headers_.Lookup(HttpAttributes::kLink, &links);
+    EXPECT_EQ(visit.hints ? 2 : 0, links.size());
+    rewrite_driver()->ParseText(visit.cookie ? "<script src=c.js></script>"
+                                             : kCommon);
+    rewrite_driver()->FinishParse();
+  }
 }
 
 TEST_F(PushPreloadFilterTest, BasicOperation) {

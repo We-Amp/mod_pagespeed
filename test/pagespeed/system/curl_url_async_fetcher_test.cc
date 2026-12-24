@@ -1887,6 +1887,7 @@ class CurlOriginalContentLengthTest : public CurlUrlAsyncFetcherTest {
     bool fetch_with_gzip;  // The fetcher's own gzip handling.
     bool request_gzip;     // The caller asks for gzip itself.
     const char* origin_original_length;  // Header sent by the origin, or null.
+    bool wrong_length = false;           // With chunked: a Content-Length too.
   };
 
   static GoogleString PlainBody() {
@@ -1943,6 +1944,9 @@ class CurlOriginalContentLengthTest : public CurlUrlAsyncFetcherTest {
     if (c.chunked) {
       // Two chunks and the terminator.
       const size_t half = body.size() / 2;
+      if (c.wrong_length) {
+        StrAppend(&response, "Content-Length: 5\r\n");
+      }
       StrAppend(&response, "Transfer-Encoding: chunked\r\n\r\n");
       StrAppend(&response, absl::StrFormat("%zx\r\n", half));
       response.append(body, 0, half);
@@ -2238,6 +2242,18 @@ TEST_F(CurlOriginalContentLengthTest, OriginSuppliedLengthIsKept) {
   ASSERT_NO_FATAL_FAILURE(FetchCase(c, &index));
   ASSERT_TRUE(fetches_[index]->success());
   EXPECT_EQ(12345, RecordedOriginalLength(index));
+}
+
+// Transfer-Encoding overrides a Content-Length, which is not kept then: the
+// body that is passed on has another length.
+TEST_F(CurlOriginalContentLengthTest, ChunkedBodyDropsContentLength) {
+  Case c = {"chunked", false, true, false, false, nullptr};
+  c.wrong_length = true;
+  int index = -1;
+  ASSERT_NO_FATAL_FAILURE(FetchCase(c, &index));
+  ASSERT_TRUE(fetches_[index]->success());
+  EXPECT_EQ(PlainBody(), fetches_[index]->buffer());
+  EXPECT_FALSE(response_headers(index)->Has(HttpAttributes::kContentLength));
 }
 
 // Every request the fetcher sends carries the module's marker in its

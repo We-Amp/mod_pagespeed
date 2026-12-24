@@ -723,6 +723,34 @@ std::map<GoogleString, bool> ReadHandWrittenCommands() {
   return out;
 }
 
+TEST(ApacheDirectiveTableTest, IgnoredInHtaccess) {
+  using namespace apache_directive;  // NOLINT(build/namespaces)
+  for (const char* name :
+       {"ModPagespeedCacheFragment", "modpagespeedremoteconfigurationurl",
+        "ModPagespeedProxySuffix",
+        "ModPagespeedDownstreamCachePurgeLocationPrefix"}) {
+    EXPECT_TRUE(IsIgnoredInHtaccess(name)) << name;
+  }
+  for (const char* name : {"ModPagespeed", "ModPagespeedEnableFilters",
+                           "ModPagespeedMapOriginDomain", "CacheFragment"}) {
+    EXPECT_FALSE(IsIgnoredInHtaccess(name)) << name;
+  }
+}
+
+TEST(ApacheDirectiveTableTest, IgnoredIsLoggedOnceForEachFile) {
+  using namespace apache_directive;  // NOLINT(build/namespaces)
+  EXPECT_TRUE(ShouldLogIgnored("A", "/a/.htaccess"));
+  EXPECT_FALSE(ShouldLogIgnored("a", "/a/.htaccess"));
+  EXPECT_TRUE(ShouldLogIgnored("B", "/a/.htaccess"));
+  EXPECT_TRUE(ShouldLogIgnored("A", "/b/.htaccess"));
+  EXPECT_FALSE(ShouldLogIgnored("A", "/a/.htaccess"));
+  size_t logged = 3;
+  for (size_t i = 0; i < 2 * kMaxIgnoredLogged; ++i) {
+    logged += ShouldLogIgnored("A", IntegerToString(i));
+  }
+  EXPECT_EQ(kMaxIgnoredLogged, logged);
+}
+
 const char* ScopeLabel(RewriteOptions::OptionScope scope) {
   switch (scope) {
     case RewriteOptions::kDirectoryScope:

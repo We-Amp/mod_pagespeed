@@ -32,6 +32,7 @@
 #include <windows.h>
 #else
 #include <dirent.h>
+#include <fcntl.h>
 #include <unistd.h>
 #include <utime.h>
 #endif  // _WIN32
@@ -311,14 +312,70 @@ FileSystem::InputFile* StdioFileSystem::OpenInputFile(
   return input_file;
 }
 
+#ifndef _WIN32
+namespace {
+
+// Whether `filename` is a symbolic link that was made by neither root, nor
+// this user, nor the owner of the directory it is in.
+bool IsLinkOfAnotherUser(const char* filename) {
+  struct stat link;
+  struct stat dir;
+  if (lstat(filename, &link) != 0 || !S_ISLNK(link.st_mode) ||
+      link.st_uid == 0 || link.st_uid == geteuid()) {
+    return false;
+  }
+  const GoogleString name(filename);
+  const size_t slash = name.rfind('/');
+  const GoogleString parent =
+      slash == GoogleString::npos ? "." : name.substr(0, slash + 1);
+  return stat(parent.c_str(), &dir) != 0 || dir.st_uid != link.st_uid;
+}
+
+// Opens `filename` for writing as fopen() does, but a new file is writable by
+// its owner only: fopen() leaves the mode to the umask, which a server may
+// have cleared. Does not follow the link of another user. A file of this user
+// that others can write is closed to them, except through a symbolic link.
+FILE* OpenForWriting(const char* filename, bool append) {
+  if (IsLinkOfAnotherUser(filename)) {
+    errno = ELOOP;
+    return nullptr;
+  }
+  const int fd =
+      open(filename, O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC), 0644);
+  if (fd < 0) {
+    return nullptr;
+  }
+  struct stat st;
+  struct stat name;
+  if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+      (st.st_mode & S_IWOTH) != 0 && st.st_uid == geteuid() &&
+      lstat(filename, &name) == 0 && !S_ISLNK(name.st_mode)) {
+    // Best effort: the file is usable either way.
+    (void)!fchmod(fd, st.st_mode & 07777 & ~(S_IWGRP | S_IWOTH));
+  }
+  FILE* f = fdopen(fd, append ? "ab" : "wb");
+  if (f == nullptr) {
+    const int error = errno;
+    close(fd);
+    errno = error;
+  }
+  return f;
+}
+
+}  // namespace
+#endif  // !_WIN32
+
 FileSystem::OutputFile* StdioFileSystem::OpenOutputFileHelper(
     const char* filename, bool append, MessageHandler* message_handler) {
   FileSystem::OutputFile* output_file = nullptr;
   if (strcmp(filename, "-") == 0) {
     output_file = new StdioOutputFile(stdout, "<stdout>", this);
   } else {
-    const char* mode = append ? "ab" : "wb";
-    FILE* f = fopen(filename, mode);
+#ifdef _WIN32
+    FILE* f = fopen(filename, append ? "ab" : "wb");
+#else
+    FILE* f = OpenForWriting(filename, append);
+#endif
     if (f == nullptr) {
       message_handler->Error(filename, 0, "opening output file: %s",
                              strerror(errno));
@@ -443,8 +500,8 @@ bool StdioFileSystem::MakeDir(const char* path, MessageHandler* handler) {
 #ifdef _WIN32
   bool ret = (_mkdir(path) == 0);
 #else
-  // Mode 0777 makes the file use standard umask permissions.
-  bool ret = (mkdir(path, 0777) == 0);
+  // Writable by the owner only, also in a server that cleared its umask.
+  bool ret = (mkdir(path, 0755) == 0);
 #endif  // _WIN32
   if (!ret) {
     handler->Message(kError, "Failed to make directory %s: %s", path,

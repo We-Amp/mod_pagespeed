@@ -186,7 +186,8 @@ uses the same script for the pair it releases (`docs/ci/release.md`).
   OpenSSL; nginx and the shim link no OpenSSL; none of the three needs
   libstdc++, a PCRE library of the host or a glibc above 2.31. The pair then loads, serves and optimizes in
   Debian 11, 12 and 13 and Ubuntu 26.04 containers (`test/package-test/check-sidecar-pair.sh`:
-  `X-Page-Speed` carries the version of the tree, no `X-PageSpeed-Warn`), is
+  `X-Page-Speed` carries the version of the tree, no `X-PageSpeed-Warn`; the shim starts nginx for an
+  app that is process 1 and not for one that is gone), is
   stripped (debug files kept apart), and goes through the gate and the smoke
   again.
 - **Tests.** The xunit suite of `aspnetcore/` runs under .NET 8 and .NET 10 in

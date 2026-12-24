@@ -689,7 +689,7 @@ void StatisticsLogger::PrintVarDataAsJSON(const VarMap& parsed_var_data,
 
     GoogleString json_name;
     HtmlKeywords::Escape(var_name, &html_name);
-    EscapeToJsStringLiteral(html_name, true /* add_quotes*/, &json_name);
+    EscapeToJsonStringLiteral(html_name, true /* add_quotes*/, &json_name);
 
     writer->Write(json_name, message_handler);
     writer->Write(": [", message_handler);

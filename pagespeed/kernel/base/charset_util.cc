@@ -77,4 +77,87 @@ const StringPiece GetCharsetForBom(const StringPiece contents) {
   return StringPiece();
 }
 
+bool IsValidUtf8(StringPiece text) {
+  const size_t n = text.size();
+  size_t i = 0;
+  while (i < n) {
+    const unsigned char c = static_cast<unsigned char>(text[i]);
+    if (c < 0x80) {
+      ++i;
+      continue;
+    }
+    size_t len;
+    unsigned char lo = 0x80, hi = 0xBF;  // bounds of the second byte
+    if (c >= 0xC2 && c <= 0xDF) {
+      len = 2;
+    } else if (c >= 0xE0 && c <= 0xEF) {
+      len = 3;
+      if (c == 0xE0) lo = 0xA0;
+      if (c == 0xED) hi = 0x9F;
+    } else if (c >= 0xF0 && c <= 0xF4) {
+      len = 4;
+      if (c == 0xF0) lo = 0x90;
+      if (c == 0xF4) hi = 0x8F;
+    } else {
+      return false;
+    }
+    if (n - i < len) {
+      return false;
+    }
+    const unsigned char c1 = static_cast<unsigned char>(text[i + 1]);
+    if (c1 < lo || c1 > hi) {
+      return false;
+    }
+    for (size_t k = 2; k < len; ++k) {
+      const unsigned char ck = static_cast<unsigned char>(text[i + k]);
+      if (ck < 0x80 || ck > 0xBF) {
+        return false;
+      }
+    }
+    i += len;
+  }
+  return true;
+}
+
+bool IsUtf8Name(StringPiece charset) {
+  return StringCaseEqual(charset, kUtf8Charset) ||
+         StringCaseEqual(charset, "utf8");
+}
+
+bool ScriptReadsTheSameInAnyCharset(StringPiece script) {
+  // Byte ranges as in https://encoding.spec.whatwg.org/. Whether the last byte
+  // is the first one of a character: in GBK, gb18030, Big5 or EUC-KR, and in
+  // Shift_JIS. That does not depend on which characters exist: where two bytes
+  // are not one, a decoder reads an ASCII second byte again, by itself. The
+  // four-byte characters of gb18030 have only digits in them, and EUC-JP has
+  // no ASCII bytes in a character.
+  bool in_double_byte = false;
+  bool in_shift_jis = false;
+  for (size_t i = 0, n = script.size(); i < n; ++i) {
+    const unsigned char c = static_cast<unsigned char>(script[i]);
+    // UTF-16 has NUL bytes where there is any ASCII, and ISO-2022-JP needs ESC.
+    if (c == 0 || c == 0x1B) {
+      return false;
+    }
+    if (c < 0x80) {
+      if ((in_double_byte || in_shift_jis) && c >= 0x40 && c != 0x7F &&
+          c != '_' && !IsAsciiAlphaNumeric(script[i])) {
+        return false;
+      }
+      in_double_byte = false;
+      in_shift_jis = false;
+      continue;
+    }
+    // U+2028 and U+2029 end a line.
+    if (c == 0xE2 && (script.substr(i).starts_with("\xE2\x80\xA8") ||
+                      script.substr(i).starts_with("\xE2\x80\xA9"))) {
+      return false;
+    }
+    in_double_byte = !in_double_byte && c >= 0x81 && c <= 0xFE;
+    in_shift_jis =
+        !in_shift_jis && ((c >= 0x81 && c <= 0x9F) || (c >= 0xE0 && c <= 0xFC));
+  }
+  return true;
+}
+
 }  // namespace net_instaweb

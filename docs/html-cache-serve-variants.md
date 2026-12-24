@@ -59,7 +59,10 @@ On IIS, in the configuration file: `pagespeed DaemonHtmlCache report-only`.
   - For each HTML response the module rewrites: the request's facts and the
     response's header lines are copied (as the origin sent them and as the
     server sends them; on Apache also a baseline, and a small per-response
-    object is allocated), up to the first 64 KiB of the body is copied, and
+    object is allocated), up to the first 1 MiB of the body is copied
+    (what is above 64 KiB counts against the process's 64 MiB budget, of
+    which such copies use at most half; without room, a page with a longer
+    head is reported as `incomplete`), and
     the library classifies the response. With C API 1.15 or later the request
     policy (credentials, request headers, path) is also evaluated and the body
     is scanned for the values of listed analytics cookies the request carries.
@@ -147,7 +150,7 @@ optimizer library (0 when none is loaded).
 |---|---|---|
 | `library_missing` | No optimizer library is loaded. | Install pagespeed-optimizer, set `DaemonSocketPath`, then restart the web server. |
 | `library_below_1_15` | The optimizer library is older than C API 1.15. | Upgrade pagespeed-optimizer to C API 1.15 or later, restart it, then restart (not reload) the web server. |
-| `module_agent_optimize_off` | A serve mode is set, but `AgentOptimize` is off. | Add `AgentOptimize on` next to `DaemonHtmlCache`, at server or virtual-host level. |
+| `module_agent_optimize_off` | A serve mode is set, but `AgentOptimize` is off. | Add `AgentOptimize on` next to `DaemonHtmlCache`. |
 | `module_report_only` | `AgentOptimize` is on and `DaemonHtmlCache` is `report-only`. Logged as information, not a warning: report-only is your choice. | To serve agents, set `DaemonHtmlCache serve-variants` after reading the report-only counters. |
 | `worker_config_missing` | The optimizer's `pagespeed-shared.conf`, beside the cache volume, does not exist or cannot be read (the optimizer has not started on this volume). | Start the optimizer on the volume named by `DaemonVolumePath`. |
 | `worker_agent_optimize_off` | The optimizer runs with agent optimization off. | Start the optimizer with `--agent-optimize` (Docker: `PAGESPEED_AGENT_OPTIMIZE=true`) and restart it. |
@@ -169,12 +172,12 @@ Do the steps in this order.
    described above).
 3. Set `report-only` first, with `AgentOptimize on`, and let traffic run:
 
-   Apache. Set both directives in the `VirtualHost` (or at server level, which
-   virtual hosts inherit). `AgentOptimize on` inside `<Location>`,
+   Apache. Set both directives in the `VirtualHost`. At server level they work
+   only for virtual hosts that have a PageSpeed directive of their own, such as
+   `ModPagespeed on`. `AgentOptimize on` inside `<Location>`,
    `<Directory>` or `.htaccess` does not turn serving on where the virtual
-   host has it off. To keep a path out, set `ModPagespeedAgentOptimize off`
-   for it (see "Keep a path out" below), turn PageSpeed off there
-   (`ModPagespeed off`), or use `ModPagespeedDisallow`:
+   host has it off. To keep a path out, use a path rule (see "Keep a path
+   out" below):
 
    ```apache
    ModPagespeedAgentOptimize on
@@ -188,29 +191,40 @@ Do the steps in this order.
    pagespeed DaemonHtmlCache report-only;
    ```
 
-   Keep a path out. With `AgentOptimize on` for the virtual host or `server`
-   block, `AgentOptimize off` for a path keeps it out of the HTML cache: its
-   pages are not stored, no Markdown copy is served for it, and its HTML does
-   not carry `Vary: Accept`. The setting of the location or directory that
-   answers the request decides (after an internal redirect, the one the
-   request ends in). Pages stored for the path before the change are no longer
+   Keep a path out. Use a path rule in the `server` block or virtual host,
+   and let the application send `Cache-Control: private` or `no-store` for
+   pages that belong to one visitor:
+
+   ```apache
+   ModPagespeedDaemonHtmlCachePolicy /account* off
+   ```
+
+   ```nginx
+   pagespeed DaemonHtmlCachePolicy /account* off;
+   ```
+
+   The rule is matched against the path the visitor asked for, so it also
+   works on a site that sends its pages through `/index.php`. A copy that was
+   already stored is no longer used once the `off` rule is there. See "Path
+   rules" for the patterns. The header alone does not do that: when only the
+   application starts to send `private`, a copy stored before is still used
+   until it expires or is purged. `Disallow "*/account*"` keeps the path out
+   too, but turns off all of PageSpeed for it.
+
+   On a site that sends its pages through `/index.php` (WordPress, Drupal,
+   Laravel), a setting in `<Location /account/>` or `location /account/`, such
+   as `AgentOptimize off` or PageSpeed off, does not keep the path out: the
+   request ends in `/index.php`, and the setting there decides.
+
+   Where the location or directory itself answers the request,
+   `AgentOptimize off` in it also keeps its pages out of the HTML cache: they
+   are not stored, no Markdown copy is served for them, and their HTML does
+   not carry `Vary: Accept`. Pages stored before the change are no longer
    served there. If the path is switched back on, pages stored earlier are
    served again until they expire or are purged. Its pages are still judged
    and counted as in `report-only` while it is off.
    `AgentOptimize on` for a path does not turn serving on where the virtual
    host or `server` block has it off.
-
-   ```apache
-   <Location /account/>
-     ModPagespeedAgentOptimize off
-   </Location>
-   ```
-
-   ```nginx
-   location /account/ {
-       pagespeed AgentOptimize off;
-   }
-   ```
 
    In `report-only` nothing a client receives changes. Each HTML response is
    judged and counted: `daemon_html_would_store` against
@@ -393,8 +407,11 @@ The Markdown copy is served only for a `GET` or `HEAD` request that prefers it
 (`text/markdown` listed with a q-value at least that of `text/html`). A request
 with cookies, `Authorization`, `Range`, `If-Range` or `Origin` gets the HTML
 page. Access, authentication and authorization run before any Markdown answer.
-A location where PageSpeed is off, or where `AgentOptimize` is off, never serves
-Markdown, and Markdown is served with in-place optimization off.
+A request that ends in a location where PageSpeed is off, or where
+`AgentOptimize` is off, never gets Markdown. On a site that sends its pages
+through `/index.php`, that is the location of `/index.php`, not of the path the
+visitor asked for; use a path rule there (see "Keep a path out" under "Turn it
+on"). Markdown is served with in-place optimization off.
 
 ### The Markdown response
 

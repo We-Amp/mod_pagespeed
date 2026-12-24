@@ -20,48 +20,91 @@
 #include "net/instaweb/rewriter/public/page_work_budget.h"
 
 #include <algorithm>
+#include <memory>
+#include <mutex>
+#include <utility>
 
 #include "base/logging.h"
 #include "pagespeed/kernel/base/function.h"
 
 namespace net_instaweb {
 
-PageWorkBudget::PageWorkBudget() {}
+PageWorkBudget::PageWorkBudget()
+    : context_count_(std::make_shared<ContextCount>(limits_.contexts)) {}
 
 PageWorkBudget::~PageWorkBudget() {
   DCHECK(waiting_.empty());
   DCHECK_EQ(0, input_loads_in_flight_);
 }
 
+bool PageWorkBudget::ContextCount::Take() {
+  std::lock_guard<std::mutex> lock(mutex);
+  if (taken >= limit) {
+    return false;
+  }
+  ++taken;
+  return true;
+}
+
+bool PageWorkBudget::ContextCount::HasRoom() {
+  std::lock_guard<std::mutex> lock(mutex);
+  return taken < limit;
+}
+
+std::shared_ptr<PageWorkBudget::ContextCount> PageWorkBudget::context_count()
+    const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return context_count_;
+}
+
+void PageWorkBudget::ShareContextsOf(const PageWorkBudget& other) {
+  std::shared_ptr<ContextCount> count = other.context_count();
+  std::lock_guard<std::mutex> lock(mutex_);
+  context_count_ = std::move(count);
+}
+
 void PageWorkBudget::set_limits_for_testing(const Limits& limits) {
   std::lock_guard<std::mutex> lock(mutex_);
   limits_ = limits;
+  std::lock_guard<std::mutex> count_lock(context_count_->mutex);
+  context_count_->limit = limits.contexts;
 }
 
 void PageWorkBudget::Reset() {
   std::lock_guard<std::mutex> lock(mutex_);
   input_bytes_loaded_ = 0;
   max_input_loads_in_flight_ = input_loads_in_flight_;
-  contexts_taken_ = 0;
+  // Not cleared: another budget may still share the old count.
+  context_count_ = std::make_shared<ContextCount>(limits_.contexts);
   contexts_refused_ = 0;
+  limit_reached_ = false;
   partition_entries_taken_ = 0;
   repeated_inline_bytes_taken_ = 0;
+  csp_source_matches_taken_ = 0;
   srcset_candidates_taken_ = 0;
 }
 
 bool PageWorkBudget::TakeContext() {
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (contexts_taken_ >= limits_.contexts) {
-    ++contexts_refused_;
-    return false;
+  if (context_count()->Take()) {
+    return true;
   }
-  ++contexts_taken_;
-  return true;
+  std::lock_guard<std::mutex> lock(mutex_);
+  ++contexts_refused_;
+  return false;
 }
 
 bool PageWorkBudget::HasContextLeft() const {
+  return context_count()->HasRoom();
+}
+
+void PageWorkBudget::NoteLimitReached() {
   std::lock_guard<std::mutex> lock(mutex_);
-  return contexts_taken_ < limits_.contexts;
+  limit_reached_ = true;
+}
+
+bool PageWorkBudget::limit_reached() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return limit_reached_;
 }
 
 bool PageWorkBudget::TakePartitionEntries(int64 num_entries) {
@@ -85,6 +128,18 @@ bool PageWorkBudget::TakeRepeatedInlineBytes(int64 num_bytes) {
     return false;
   }
   repeated_inline_bytes_taken_ += num_bytes;
+  return true;
+}
+
+bool PageWorkBudget::TakeCspSourceMatches(int64 num_sources) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (num_sources < 0 ||
+      num_sources > limits_.csp_source_matches - csp_source_matches_taken_) {
+    csp_source_matches_taken_ =
+        std::max(csp_source_matches_taken_, limits_.csp_source_matches);
+    return false;
+  }
+  csp_source_matches_taken_ += num_sources;
   return true;
 }
 
@@ -160,8 +215,9 @@ int PageWorkBudget::max_input_loads_in_flight() const {
 }
 
 int64 PageWorkBudget::contexts_taken() const {
-  std::lock_guard<std::mutex> lock(mutex_);
-  return contexts_taken_;
+  std::shared_ptr<ContextCount> count = context_count();
+  std::lock_guard<std::mutex> lock(count->mutex);
+  return count->taken;
 }
 
 int64 PageWorkBudget::contexts_refused() const {
@@ -177,6 +233,11 @@ int64 PageWorkBudget::partition_entries_taken() const {
 int64 PageWorkBudget::repeated_inline_bytes_taken() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return repeated_inline_bytes_taken_;
+}
+
+int64 PageWorkBudget::csp_source_matches_taken() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return csp_source_matches_taken_;
 }
 
 }  // namespace net_instaweb

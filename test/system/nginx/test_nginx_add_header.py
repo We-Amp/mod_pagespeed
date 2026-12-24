@@ -5,7 +5,9 @@
 """add_header and files served in place from the optimizer worker's cache.
 
 A header that nginx's configuration adds is added again to an answer from the
-cache, so it must not keep a file from being optimized in place.
+cache, so it must not keep a file from being optimized in place. A header the
+origin itself sent cannot be put back, so such a file stays on the ordinary
+path, whatever the configuration adds next to it.
 
 The module's own nginx runs in front of files on disk, an HTTP origin and a
 FastCGI origin, with the lane's optimizer worker.
@@ -34,18 +36,59 @@ pytestmark = [
 ]
 
 CSS = b".rule { color: #123456; margin: 0px 0px 0px 0px; }\n" * 200
+CSP = "default-src 'self'"
+# What the origin sends for /<name>/s.css, next to the type and a lifetime.
+ORIGIN = {
+    "plain": {},
+    "site": {"X-Site": "origin"},
+    "csp": {"Content-Security-Policy": CSP},
+    "cors": {"Access-Control-Allow-Origin": "https://a.test"},
+    "private": {"Cache-Control": "private, max-age=600"},
+    # try_files falls back to a named location, which keeps the URL.
+    "named": {},
+}
 HSTS = 'add_header Strict-Transport-Security "max-age=1000" always;'
 STS = "Strict-Transport-Security"
 
-# location: (directives, origin; None is a file on disk, "proxy" the HTTP origin,
-# "fastcgi" the FastCGI origin)
+# location: (directives, origin name; None is a file on disk; "fastcgi" is the
+# FastCGI origin, "fastcgi-own" one that sends X-Own itself)
 OPTIMIZED = {
     "hsts-file": (f"expires 1h; {HSTS}", None),
-    "hsts-proxy": (HSTS, "proxy"),
+    "hsts-proxy": (HSTS, "plain"),
     "hsts-fastcgi": (HSTS, "fastcgi"),
     "not-always": ('expires 1h; add_header Strict-Transport-Security "max-age=1000";', None),
 }
+# location: (directives, origin name, header, its values on every answer)
+ORDINARY = {
+    "same-name": (f"{HSTS} add_header X-Site config;", "site",
+                  "X-Site", ["origin", "config"]),
+    "same-name-hidden": ("proxy_hide_header X-Site; add_header X-Site config;", "site",
+                         "X-Site", ["config"]),
+    "other-letter-case": (f"{HSTS} add_header x-SITE config;", "site",
+                          "X-Site", ["origin", "config"]),
+    "fastcgi-origin": (HSTS, "fastcgi-own", "X-Own", ["origin"]),
+    "proxy-cache": (f"{HSTS} proxy_cache lane; add_header X-Cache $upstream_cache_status;",
+                    "csp", "Content-Security-Policy", [CSP]),
+    "origin-csp": (HSTS, "csp", "Content-Security-Policy", [CSP]),
+    "origin-cors": (HSTS, "cors", "Access-Control-Allow-Origin", ["https://a.test"]),
+    "hidden-same-name": (
+        "proxy_hide_header Content-Security-Policy;"
+        " add_header Content-Security-Policy $upstream_http_content_security_policy;",
+        "csp", "Content-Security-Policy", [CSP]),
+    "hidden-other-name": (
+        "proxy_hide_header X-Site; add_header X-Copy $upstream_http_x_site;",
+        "site", "X-Copy", ["origin"]),
+    "origin-private": ('add_header Cache-Control "public";', "private",
+                       "Cache-Control", ["private, max-age=600", "public"]),
+    "config-private": ('add_header Cache-Control "private";', "plain",
+                       "Cache-Control", ["max-age=600", "private"]),
+    "set-cookie": ("expires 1h; add_header Set-Cookie who=$http_x_who;", None,
+                   "Set-Cookie", ["who=ann"]),
+    "vary-origin": (f"expires 1h; {HSTS} add_header Vary Origin;", None, STS,
+                    ["max-age=1000"]),
+}
 OTHER = {
+    "control": ("expires 1h;", None),
     "variable": ("expires 1h; add_header X-Who $http_x_who;"
                  " add_header X-Id $request_id;", None),
     "cors-star": ('expires 1h; add_header Access-Control-Allow-Origin "*";', None),
@@ -58,6 +101,7 @@ class _HttpOrigin(BaseHTTPRequestHandler):
     def do_GET(self):
         headers = {"Content-Type": "text/css", "Content-Length": str(len(CSS)),
                    "Cache-Control": "max-age=600", "ETag": '"o1"'}
+        headers.update(ORIGIN[self.path.split("/")[1]])
         self.send_response(200)
         for name, value in headers.items():
             self.send_header(name, value)
@@ -74,6 +118,8 @@ class _HttpOrigin(BaseHTTPRequestHandler):
 class _FastCgiOrigin(socketserver.StreamRequestHandler):
     """Answers every request with the stylesheet."""
 
+    extra = b""
+
     def handle(self):
         while True:
             head = self.rfile.read(8)
@@ -84,12 +130,16 @@ class _FastCgiOrigin(socketserver.StreamRequestHandler):
             if kind == 5 and length == 0:  # the end of the request body
                 break
         answer = (b"Status: 200 OK\r\nContent-Type: text/css\r\n"
-                  b"Cache-Control: max-age=600\r\n\r\n" + CSS)
+                  b"Cache-Control: max-age=600\r\n" + self.extra + b"\r\n" + CSS)
 
         def record(kind, data):
             return struct.pack("!BBHHBx", 1, kind, request_id, len(data), 0) + data
 
         self.wfile.write(record(6, answer) + record(6, b"") + record(3, bytes(8)))
+
+
+class _FastCgiOriginWithHeader(_FastCgiOrigin):
+    extra = b"X-Own: origin\r\n"
 
 
 class _Tcp(socketserver.ThreadingTCPServer):
@@ -99,7 +149,8 @@ class _Tcp(socketserver.ThreadingTCPServer):
 @pytest.fixture(scope="module")
 def origins():
     servers = (ThreadingHTTPServer(("127.0.0.1", 0), _HttpOrigin),
-               _Tcp(("127.0.0.1", 0), _FastCgiOrigin))
+               _Tcp(("127.0.0.1", 0), _FastCgiOrigin),
+               _Tcp(("127.0.0.1", 0), _FastCgiOriginWithHeader))
     for server in servers:
         threading.Thread(target=server.serve_forever, daemon=True).start()
     yield [server.server_address[1] for server in servers]
@@ -111,7 +162,8 @@ def origins():
 class _Nginx:
     def __init__(self, root, origins, host):
         self.root, self.host = root, host
-        self.http, self.fastcgi = origins
+        self.http, *fastcgi = origins
+        self.fastcgi = dict(zip(("fastcgi", "fastcgi-own"), fastcgi))
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
@@ -138,11 +190,11 @@ class _Nginx:
         if origin is None:
             self.file(name)
             source = f"root {self.root}/www;"
-        elif origin == "fastcgi":
-            source = (f"fastcgi_pass 127.0.0.1:{self.fastcgi};"
+        elif origin in self.fastcgi:
+            source = (f"fastcgi_pass 127.0.0.1:{self.fastcgi[origin]};"
                       " fastcgi_param REQUEST_METHOD $request_method;")
         else:
-            source = f"proxy_pass http://127.0.0.1:{self.http};"
+            source = f"proxy_pass http://127.0.0.1:{self.http}/{origin}/;"
         return f"location /{name}/ {{ {directives} {source} }}\n"
 
     def write(self, locations):
@@ -158,6 +210,7 @@ http {{
   client_body_temp_path {self.root}/t1; proxy_temp_path {self.root}/t2;
   fastcgi_temp_path {self.root}/t3; uwsgi_temp_path {self.root}/t4;
   scgi_temp_path {self.root}/t5;
+  proxy_cache_path {self.root}/proxy keys_zone=lane:1m;
   types {{ text/css css; }}
   pagespeed FileCachePath {self.root}/cache;
   server {{
@@ -226,7 +279,7 @@ def _values(response, name):
 @pytest.fixture(scope="module")
 def nginx(tmp_path_factory, origins):
     server = _Nginx(tmp_path_factory.mktemp("addheader"), origins, "add-header.test")
-    cases = {**OPTIMIZED, **OTHER}
+    cases = {**OPTIMIZED, **OTHER, **{k: v[:2] for k, v in ORDINARY.items()}}
     text = "".join(server.location(k, *v) for k, v in cases.items())
     for directory in ("outer", "outer/own", "outer/inherits"):
         server.file(directory)
@@ -235,7 +288,9 @@ def nginx(tmp_path_factory, origins):
       root {server.root}/www; expires 1h; add_header X-Place outer;
       location /outer/own/ {{ add_header X-Place own; }}
       location /outer/inherits/ {{ expires 2h; }}
-    }}"""
+    }}
+    location /named/ {{ root {server.root}/nothing; try_files $uri @app; }}
+    location @app {{ {HSTS} proxy_pass http://127.0.0.1:{server.http}; }}"""
     server.write(text)
     server.start()
     yield server
@@ -302,6 +357,51 @@ class TestAddedHeaderDoesNotBlock:
             assert _values(server.optimized("f"), STS) == ["max-age=2000"]
         finally:
             server.stop()
+
+
+class TestOrdinaryPath:
+    @pytest.mark.parametrize("name", ORDINARY)
+    def test_not_from_the_cache_and_complete(self, nginx, name):
+        """Asked more often, and for longer, than the control file needs."""
+        _, _, header, expected = ORDINARY[name]
+        nginx.optimized("control")
+        for _ in range(12):
+            response = nginx.fetch(name, **{"X-Who": "ann"})
+            assert response.status == 200
+            assert _values(response, header) == expected
+            assert response.getheader("Age") is None
+            assert response.body == CSS
+            time.sleep(0.5)
+        if name == "proxy-cache":
+            assert response.getheader("X-Cache") == "HIT"
+
+    def test_the_log_names_the_header_once(self, nginx):
+        """Two locations have the origin's policy, one line reports it."""
+        def lines():
+            log = (nginx.root / "error.log").read_text(errors="replace")
+            return [line for line in log.splitlines()
+                    if "cannot reproduce its response header" in line]
+
+        deadline = time.time() + 20
+        while not any("Content-Security-Policy" in line for line in lines()):
+            assert time.time() < deadline, lines()
+            nginx.fetch("origin-csp")
+            nginx.fetch("proxy-cache")
+            time.sleep(0.5)
+        policy = [line for line in lines() if "Content-Security-Policy" in line]
+        assert len(policy) == 1, policy
+        assert "/s.css" in policy[0] and "comes from the origin" in policy[0]
+        assert not any(STS in line for line in lines())
+
+    def test_named_location_of_try_files(self, nginx):
+        """Never from the cache: the first location does not have the header."""
+        nginx.optimized("control")
+        for _ in range(12):
+            response = nginx.fetch("named")
+            assert (response.status, response.body) == (200, CSS)
+            assert _values(response, STS) == ["max-age=1000"]
+            assert response.getheader("Age") is None
+            time.sleep(0.5)
 
 
 if __name__ == "__main__":

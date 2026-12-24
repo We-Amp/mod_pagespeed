@@ -613,11 +613,13 @@ class RewriteContext::ResourceCallbackUtils {
                         int slot_index)
       : resource_(resource), rewrite_context_(rc), slot_index_(slot_index) {}
 
-  void Done(bool success) {
+  // may_remember is false if the outcome says nothing about the resource, so
+  // that what is made with it must not be remembered.
+  void Done(bool success, bool may_remember) {
     RewriteDriver* rewrite_driver = rewrite_context_->Driver();
     rewrite_driver->AddRewriteTask(
         MakeFunction(rewrite_context_, &RewriteContext::ResourceFetchDone,
-                     success, resource_, slot_index_));
+                     success, resource_, slot_index_, may_remember));
   }
 
  private:
@@ -631,21 +633,15 @@ class RewriteContext::ResourceFetchCallback : public Resource::AsyncCallback {
  public:
   ResourceFetchCallback(RewriteContext* rc, const ResourcePtr& r,
                         int slot_index)
-      : Resource::AsyncCallback(r),
-        rewrite_context_(rc),
-        delegate_(rc, r, slot_index) {}
+      : Resource::AsyncCallback(r), delegate_(rc, r, slot_index) {}
 
   ~ResourceFetchCallback() override {}
   void Done(bool lock_failure, bool resource_ok) override {
-    if (lock_failure) {
-      rewrite_context_->ok_to_write_output_partitions_ = false;
-    }
-    delegate_.Done(!lock_failure && resource_ok);
+    delegate_.Done(!lock_failure && resource_ok, !lock_failure);
     delete this;
   }
 
  private:
-  RewriteContext* rewrite_context_;
   ResourceCallbackUtils delegate_;
 };
 
@@ -660,6 +656,7 @@ class RewriteContext::ResourceReconstructCallback
       : AsyncFetchUsingWriter(driver->request_context(),
                               resource->BeginWrite(driver->message_handler())),
         driver_(driver),
+        rewrite_context_(rc),
         delegate_(rc, ResourcePtr(resource), slot_index),
         resource_(resource) {
     set_response_headers(resource->response_headers());
@@ -693,7 +690,14 @@ class RewriteContext::ResourceReconstructCallback
     // shortly, and the driver is needed for URL computation.
     resource_->url();
 
-    delegate_.Done(success);
+    // A rebuild that stopped at a limit gave the unoptimized input. That says
+    // nothing about the input, so don't remember what is made of it, here or
+    // in a rewrite that waits for this one.
+    const bool limit_reached = driver_->page_work_budget()->limit_reached();
+    if (limit_reached) {
+      rewrite_context_->Driver()->page_work_budget()->NoteLimitReached();
+    }
+    delegate_.Done(success, !limit_reached);
     driver_->Cleanup();
     delete this;
   }
@@ -702,6 +706,7 @@ class RewriteContext::ResourceReconstructCallback
 
  private:
   RewriteDriver* driver_;
+  RewriteContext* rewrite_context_;
   ResourceCallbackUtils delegate_;
   OutputResourcePtr resource_;
   bool has_size_record_ = false;
@@ -1493,7 +1498,7 @@ void RewriteContext::Start() {
     }
   }
 
-  // Past the number of rewrites one document may start, this one is left
+  // Past the number of rewrites the driver may start, this one is left
   // undone, as when its lock is not available, and nothing is cached for it.
   if (ChargesPageBudget() && !page_context_taken_ &&
       (page_context_refused_ || !Driver()->page_work_budget()->TakeContext())) {
@@ -1904,8 +1909,7 @@ void RewriteContext::OutputCacheRevalidate(
     return;
   }
 
-  // For an HTML document the loads share its PageWorkBudget, as in
-  // FetchInputs().
+  // The loads share the driver's PageWorkBudget, as in FetchInputs().
   revalidate_inputs_ = to_revalidate;
   next_revalidate_input_ = 0;
   RevalidateInputs();
@@ -2050,10 +2054,10 @@ void RewriteContext::FetchInputs() {
   // a time, and no more are started once the ones loaded so far exceed the
   // budget; ResourceFetchDone() calls back here to go on with the rest.
   //
-  // The inputs of the rewrites of an HTML document share its
-  // PageWorkBudget: only a few load at once, a rewrite that finds no room
-  // waits and is resumed here when a load ends, and no load starts once the
-  // document has loaded its byte budget.
+  // The inputs of the rewrites of an HTML document, and of those nested in a
+  // fetch, share the PageWorkBudget of the driver: only a few load at once, a
+  // rewrite that finds no room waits and is resumed here when a load ends, and
+  // no load starts once the byte budget is loaded.
   PageWorkBudget* page_budget = nullptr;
   int first_slot = 0;
   if (IsFetchRewrite()) {
@@ -2110,13 +2114,22 @@ void RewriteContext::FetchInputs() {
         // one. As with a lock failure, this says nothing about the resource,
         // so don't remember it.
         handled_internally = true;
-        ok_to_write_output_partitions_ = false;
         Driver()->message_handler()->Message(
             kInfo, "Not reconstructing %s inside another reconstruction",
             resource->UrlForDebug().c_str());
-        ResourceCallbackUtils(this, resource, i).Done(false);
+        ResourceCallbackUtils(this, resource, i).Done(false, false);
+      } else if (is_pagespeed_resource && !IsFetchRewrite() &&
+                 !Driver()->page_work_budget()->HasContextLeft()) {
+        // Nor does a rebuild start when no rewrite may. One for a fetch does,
+        // as a combination must not lack an input because of the limit: the
+        // rebuild then gives the input as it was before it was optimized.
+        handled_internally = true;
+        NotePageBudgetHit(kRewriteBudgetContextsHits);
+        ResourceCallbackUtils(this, resource, i).Done(false, false);
       } else if (is_pagespeed_resource) {
         RewriteDriver* nested_driver = Driver()->Clone();
+        nested_driver->page_work_budget()->ShareContextsOf(
+            *Driver()->page_work_budget());
         // When this context combines several inputs for a fetch, the rebuild
         // of an input may be given up on for the unoptimized input, if that
         // does not change the combination's name. See SetupDeadlineAlarm().
@@ -2186,13 +2199,7 @@ void RewriteContext::ResumeFetchInputs() {
   FetchInputs();
 }
 
-bool RewriteContext::ChargesPageBudget() const {
-  const RewriteContext* root = this;
-  while (root->parent_ != nullptr) {
-    root = root->parent_;
-  }
-  return !root->IsFetchRewrite();
-}
+bool RewriteContext::ChargesPageBudget() const { return !IsFetchRewrite(); }
 
 void RewriteContext::WaitForPageInputLoad(void (RewriteContext::*resume)()) {
   DCHECK(!waiting_for_input_load_);
@@ -2210,7 +2217,11 @@ void RewriteContext::RunResumed(Function* resume) {
 
 void RewriteContext::NotePageBudgetHit(const char* stat_name) {
   Driver()->statistics()->GetVariable(stat_name)->Add(1);
-  if ((stat_name != kRewriteBudgetInputLoadsHits) && Driver()->DebugMode()) {
+  if (stat_name == kRewriteBudgetInputLoadsHits) {
+    return;  // Only a wait; nothing is left undone.
+  }
+  Driver()->page_work_budget()->NoteLimitReached();
+  if (Driver()->DebugMode()) {
     protobuf::RepeatedPtrField<GoogleString> messages;
     *messages.Add() = kPageBudgetDebugMessage;
     AddDebugMessages(messages);
@@ -2253,9 +2264,12 @@ bool RewriteContext::ChargePagePartitionEntries(int64 num_entries,
 void RewriteContext::ResourceFetchDone(
     bool success,
     ResourcePtr resource,  // NOLINT(performance-unnecessary-value-param)
-    int slot_index) {
+    int slot_index, bool may_remember) {
   CHECK_LT(0, outstanding_fetches_);
   --outstanding_fetches_;
+  if (!may_remember) {
+    ok_to_write_output_partitions_ = false;
+  }
 
   if (success) {
     ResourceSlotPtr slot(slots_[slot_index]);
@@ -2265,15 +2279,16 @@ void RewriteContext::ResourceFetchDone(
     DCHECK_EQ(resource.get(), slot->resource().get());
   }
   if (IsFetchRewrite()) {
-    // A lone input was already held to this limit when it was loaded.
-    if (success && (num_slots() > 1)) {
-      fetch_->AddInputBytes(resource->UncompressedContentsSize());
+    // A lone input was already held to this limit when it was loaded. An
+    // input that failed to load counts too: the resource keeps its body.
+    if (num_slots() > 1) {
+      fetch_->AddInputBytes(resource->RetainedContentsSize());
     }
     FetchInputs();
   } else {
     if (ChargesPageBudget()) {
       RunResumed(Driver()->page_work_budget()->InputLoadDone(
-          resource->loaded() ? resource->UncompressedContentsSize() : 0));
+          resource->RetainedContentsSize()));
     }
     Activate();
   }
@@ -2300,7 +2315,7 @@ void RewriteContext::ResourceRevalidateDone(InputInfo* input_info,
   if (ChargesPageBudget()) {
     ResourcePtr resource = slots_[input_info->index()]->resource();
     RunResumed(Driver()->page_work_budget()->InputLoadDone(
-        resource->loaded() ? resource->UncompressedContentsSize() : 0));
+        resource->RetainedContentsSize()));
     if (waiting_for_input_load_) {
       // RevalidateInputs() goes on with the rest once resumed.
       return;
@@ -2549,7 +2564,7 @@ void RewriteContext::AddNestedContext(RewriteContext* context) {
   ++num_pending_nested_;
   nested_.push_back(context);
   context->parent_ = this;
-  // A nested rewrite takes its place in the document's budget when it is
+  // A nested rewrite takes its place in the driver's budget when it is
   // created, so that the rewrites created ahead of any Start() stay bounded
   // too; one created past it fails in Start().
   if (context->ChargesPageBudget()) {
@@ -2562,7 +2577,7 @@ void RewriteContext::AddNestedContext(RewriteContext* context) {
 }
 
 bool RewriteContext::PageAllowsNestedContext() {
-  if (!ChargesPageBudget() || Driver()->page_work_budget()->HasContextLeft()) {
+  if (Driver()->page_work_budget()->HasContextLeft()) {
     return true;
   }
   deferred_page_budget_hit_ = kRewriteBudgetContextsHits;

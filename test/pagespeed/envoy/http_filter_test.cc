@@ -51,8 +51,10 @@
 #include "pagespeed/system/circuit_breaker.h"
 #include "pagespeed/system/circuit_breaker_fetcher.h"
 #include "pagespeed/system/daemon_html_agent_class.h"
+#include "pagespeed/system/system_request_context.h"
 #include "pagespeed/system/system_server_context.h"
 #include "pagespeed/system/system_thread_system.h"
+#include "source/common/network/address_impl.h"
 #include "source/common/stats/isolated_store_impl.h"
 #include "test/mocks/ssl/mocks.h"
 #include "test/pagespeed/envoy/mocks.h"
@@ -1275,6 +1277,83 @@ TEST_F(HttpFilterTest, BaseFetchHandedToPageSpeedIsReleasedOnce) {
     EXPECT_EQ(1, references);
     EXPECT_EQ(0, fetch->DecrementRefCount());
   }
+}
+
+// The server's own address, port and scheme come from the client's
+// connection, for the request itself and for the rewrite of its response.
+TEST_F(HttpFilterTest, OwnAddressComesFromTheConnection) {
+  InitializeServerContext(factory_.get(), server_context_);
+  RewriteOptions* options = server_context_->global_options();
+  options->ClearSignatureForTesting();
+  options->set_enabled(RewriteOptions::kEnabledOn);
+  server_context_->ComputeSignature(options);
+
+  testing::FakeDispatcher fake_dispatcher;
+  testing::MockStreamEncoderFilterCallbacks encoder_callbacks;
+  ON_CALL(encoder_callbacks, dispatcher())
+      .WillByDefault(::testing::ReturnRef(fake_dispatcher));
+  EXPECT_CALL(encoder_callbacks, dispatcher()).Times(::testing::AnyNumber());
+  EXPECT_CALL(fake_dispatcher, post(::testing::_))
+      .Times(::testing::AnyNumber());
+  EXPECT_CALL(decoder_callbacks_, requestHeaders())
+      .Times(::testing::AnyNumber());
+  auto proxy_fetch_factory =
+      std::make_unique<ProxyFetchFactory>(server_context_);
+
+  const auto expect_own_address = [&](const char* ip, int port,
+                                      const char* scheme) {
+    auto filter = std::make_unique<Envoy::Http::HttpPageSpeedDecoderFilter>(
+        config_, server_context_, proxy_fetch_factory.get());
+    filter->setDecoderFilterCallbacks(decoder_callbacks_);
+    filter->setEncoderFilterCallbacks(encoder_callbacks);
+    Envoy::Http::TestRequestHeaderMapImpl request{
+        {":method", "GET"},
+        {":path", "/page.html"},
+        {":authority", "example.com:1234"}};
+    ASSERT_EQ(FilterHeadersStatus::Continue,
+              filter->decodeHeaders(request, true));
+    ASSERT_NE(nullptr, filter->base_fetch_for_testing());
+    Envoy::Http::TestResponseHeaderMapImpl response{
+        {":status", "200"}, {"content-type", "text/html"}};
+    ASSERT_EQ(FilterHeadersStatus::StopIteration,
+              filter->encodeHeaders(response, false));
+    ASSERT_NE(nullptr, filter->envoy_async_fetch_for_testing());
+    for (const RequestContextPtr& context :
+         {filter->base_fetch_for_testing()->request_context(),
+          filter->envoy_async_fetch_for_testing()->request_context()}) {
+      SystemRequestContext* own =
+          SystemRequestContext::DynamicCast(context.get());
+      ASSERT_NE(nullptr, own);
+      EXPECT_EQ(ip, own->local_ip());
+      EXPECT_EQ(port, own->local_port());
+      EXPECT_EQ(scheme, own->local_scheme());
+    }
+    filter->onDestroy();
+  };
+
+  auto connection =
+      decoder_callbacks_.stream_info().downstream_connection_info_provider_;
+  // What a listener filter reports is not this server's own address.
+  connection->setLocalAddress(
+      std::make_shared<Envoy::Network::Address::Ipv4Instance>("198.51.100.9",
+                                                              99));
+  connection->setDirectLocalAddressForTest(
+      std::make_shared<Envoy::Network::Address::Ipv4Instance>("192.0.2.7",
+                                                              8080));
+  expect_own_address("192.0.2.7", 8080, "http");
+  connection->setDirectLocalAddressForTest(
+      std::make_shared<Envoy::Network::Address::Ipv6Instance>("2001:db8::7",
+                                                              8080));
+  expect_own_address("[2001:db8::7]", 8080, "http");
+  // No address to go by, as with an in-process connection.
+  connection->setDirectLocalAddressForTest(nullptr);
+  expect_own_address("127.0.0.1", 80, "http");
+  connection->setDirectLocalAddressForTest(
+      std::make_shared<Envoy::Network::Address::Ipv4Instance>("192.0.2.7",
+                                                              8443));
+  connection->setSslConnection(
+      std::make_shared<::testing::NiceMock<Envoy::Ssl::MockConnectionInfo>>());
+  expect_own_address("192.0.2.7", 8443, "https");
 }
 
 // A stream that ends before the HTML response body did (the client went

@@ -19,6 +19,7 @@
 
 #include "pagespeed/kernel/image/avif_optimizer.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -44,6 +45,13 @@ namespace {
 const uint32_t kAvifMaxDimension = 16384;         // per-side pixel cap.
 const uint32_t kAvifMaxImagePixels = 100u << 20;  // 100 Mpx total canvas cap.
 const uint32_t kAvifMaxFrameCount = 1024;         // AVIS frame-count cap.
+
+std::atomic<int> decoders_created{0};
+
+avifDecoder* NewDecoder() {
+  decoders_created.fetch_add(1, std::memory_order_relaxed);
+  return avifDecoderCreate();
+}
 
 // Estimated STILL-image AVIF encode cost in milliseconds per megapixel,
 // indexed by avifEncoder->speed (the aom cpu-used analogue), 0..10.
@@ -808,7 +816,7 @@ ScanlineStatus AvifFrameReader::Reset() {
 ScanlineStatus AvifFrameReader::Initialize() {
   Reset();
 
-  decoder_ = avifDecoderCreate();
+  decoder_ = NewDecoder();
   if (decoder_ == nullptr) {
     return PS_LOGGED_STATUS(PS_LOG_ERROR, message_handler(),
                             SCANLINE_STATUS_MEMORY_ERROR, FRAME_AVIFREADER,
@@ -961,6 +969,10 @@ ScanlineStatus AvifFrameReader::GetImageSpec(ImageSpec* image_spec) const {
 
 ////////// AvifExtractMetadata (Stream H)
 
+int AvifDecodersCreatedForTesting() {
+  return decoders_created.load(std::memory_order_relaxed);
+}
+
 bool AvifExtractMetadata(StringPiece avif_bytes, GoogleString* exif_out,
                          GoogleString* icc_out, GoogleString* xmp_out,
                          MessageHandler* handler) {
@@ -974,7 +986,7 @@ bool AvifExtractMetadata(StringPiece avif_bytes, GoogleString* exif_out,
     xmp_out->clear();
   }
 
-  avifDecoder* decoder = avifDecoderCreate();
+  avifDecoder* decoder = NewDecoder();
   if (decoder == nullptr) {
     PS_LOG_INFO(handler, "AvifExtractMetadata: avifDecoderCreate() failed");
     return false;

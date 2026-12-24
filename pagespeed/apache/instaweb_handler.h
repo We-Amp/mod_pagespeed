@@ -122,6 +122,9 @@ class InstawebHandler {
   // occur, and another handler should take over the request.
   bool HandleAsProxy();
 
+  // Whether the URL is one that HandleAsProxy() is for.
+  bool IsProxyMapped();
+
   // Tries to acts as a full-featured proxy, handling both HTML and
   // resources.
   void HandleAsProxyForAll();
