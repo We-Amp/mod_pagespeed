@@ -160,6 +160,15 @@ void DaemonIproRecorder::ConsiderResponseHeaders(
       GoogleString().swap(body_);
     }
   }
+  // A response that states a length over the cap is refused when its body
+  // crosses it (Write).  Decided here instead, for either kind of headers, so
+  // a seam that reads the body in order to offer it does not start.  Sticky.
+  int64 stated_length = 0;
+  if (response_headers->FindContentLength(&stated_length) &&
+      stated_length > kDaemonOriginalContentCapBytes) {
+    over_cap_ = true;
+    GoogleString().swap(body_);
+  }
   if (headers_kind != kPreliminaryHeaders) {
     return;
   }
