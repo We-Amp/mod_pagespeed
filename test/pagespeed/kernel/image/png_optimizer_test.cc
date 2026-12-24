@@ -1862,4 +1862,20 @@ TEST_F(PngOptimizerTest, TransparencyOfPaletteImage) {
       true, &message_handler_);
 }
 
+TEST_F(PngOptimizerTest, PartlyTransparentGrayInPalette) {
+  // More than 16 grays, so that the image keeps 8 bits per pixel.
+  GoogleString indexes, palette;
+  for (uint32_t i = 0; i < kTrnsSide * kTrnsSide; ++i) {
+    indexes.push_back(static_cast<char>(i % 40));
+  }
+  for (int c = 0; c < 40; ++c) {
+    palette.append(3, static_cast<char>(6 * c));
+  }
+  CheckTransparencyIsKept(
+      "gray palette",
+      MakeTransparencyPng(8, PNG_COLOR_TYPE_PALETTE, indexes, palette,
+                          GoogleString("\xff\xff\x80", 3)),
+      true, &message_handler_);
+}
+
 }  // namespace

@@ -162,6 +162,24 @@ inline uint32 ReadUint32FromBigEndianBytes(const unsigned char* read_head) {
          static_cast<uint32>(*(read_head + 3));
 }
 
+// The reductions to apply to an image. A gray image without a palette has one
+// color that is fully transparent, and no partly transparent pixels, so a
+// palette with a partly transparent entry stays a palette.
+png_uint_32 AllowedReductions(png_structp png_ptr, png_infop info_ptr) {
+  png_bytep alpha = nullptr;
+  int num_alpha = 0;
+  // Only a palette image has a table of alpha values.
+  if (png_get_tRNS(png_ptr, info_ptr, &alpha, &num_alpha, nullptr) != 0 &&
+      alpha != nullptr) {
+    for (int i = 0; i < num_alpha; ++i) {
+      if (alpha[i] != 0 && alpha[i] != 255) {
+        return OPNG_REDUCE_ALL & ~OPNG_REDUCE_PALETTE_TO_GRAY;
+      }
+    }
+  }
+  return OPNG_REDUCE_ALL;
+}
+
 // Drops the transparent color of an image when the reduction has left one
 // that no pixel uses:
 // * in a palette image, a tRNS entry without a table of alpha values. The
@@ -328,7 +346,8 @@ bool PngOptimizer::CreateOptimizedPng(const PngReaderInterface& reader,
   // Perform all possible lossless image reductions
   // (e.g. RGB->palette, etc).
   const png_uint_32 reductions =
-      opng_reduce_image(write_.png_ptr(), write_.info_ptr(), OPNG_REDUCE_ALL);
+      opng_reduce_image(write_.png_ptr(), write_.info_ptr(),
+                        AllowedReductions(write_.png_ptr(), write_.info_ptr()));
   DropUnusedTransparentColor(write_.png_ptr(), write_.info_ptr(), reductions);
 
   if (best_compression_) {
