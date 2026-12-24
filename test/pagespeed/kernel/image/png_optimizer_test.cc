@@ -20,6 +20,7 @@
 #include "pagespeed/kernel/image/png_optimizer.h"
 
 #include <cstdlib>
+#include <initializer_list>
 #include <iterator>
 #include <memory>
 #include <vector>
@@ -1642,6 +1643,223 @@ TEST_F(PngScanlineWriterTest, DecodeGrayAlpha) {
                          IMAGE_PNG, ga_image.c_str(), ga_image.length(),
                          false,  // ignore_transparent_rgb
                          &message_handler_);
+}
+
+const uint32_t kTrnsSide = 32;
+
+// A PNG of kTrnsSide x kTrnsSide pixels from its raw samples. The palette and
+// the transparency are left out when empty.
+GoogleString MakeTransparencyPng(char bit_depth, char color_type,
+                                 const GoogleString& samples,
+                                 const GoogleString& palette,
+                                 const GoogleString& transparency) {
+  GoogleString png("\x89PNG\r\n\x1a\n", 8);
+  const char ihdr[13] = {0,         0,         0,          kTrnsSide, 0, 0, 0,
+                         kTrnsSide, bit_depth, color_type, 0,         0, 0};
+  AppendPngChunk(&png, "IHDR", StringPiece(ihdr, sizeof(ihdr)));
+  if (!palette.empty()) {
+    AppendPngChunk(&png, "PLTE", palette);
+  }
+  if (!transparency.empty()) {
+    AppendPngChunk(&png, "tRNS", transparency);
+  }
+  const size_t row_bytes = samples.size() / kTrnsSide;
+  GoogleString raw;
+  for (uint32_t y = 0; y < kTrnsSide; ++y) {
+    raw.push_back(PNG_FILTER_VALUE_NONE);
+    raw.append(samples, y * row_bytes, row_bytes);
+  }
+  uLongf length = compressBound(raw.size());
+  GoogleString idat(length, '\0');
+  EXPECT_EQ(Z_OK,
+            compress(reinterpret_cast<Bytef*>(&idat[0]), &length,
+                     reinterpret_cast<const Bytef*>(raw.data()), raw.size()));
+  idat.resize(length);
+  AppendPngChunk(&png, "IDAT", idat);
+  AppendPngChunk(&png, "IEND", StringPiece("", 0));
+  return png;
+}
+
+// True when the file is a sequence of whole chunks, each with a right CRC,
+// and ends after IEND. A decoder may skip a damaged chunk without an error.
+bool PngChunksAreWhole(const GoogleString& png) {
+  size_t pos = 8;  // After the signature.
+  while (pos + 12 <= png.size()) {
+    const Bytef* chunk = reinterpret_cast<const Bytef*>(png.data()) + pos;
+    const size_t length = png_get_uint_32(chunk);
+    if (length > png.size() - pos - 12 ||
+        crc32(crc32(0, Z_NULL, 0), chunk + 4, static_cast<uInt>(length + 4)) !=
+            png_get_uint_32(chunk + 8 + length)) {
+      return false;
+    }
+    if (png.compare(pos + 4, 4, "IEND") == 0) {
+      return pos + 12 == png.size();
+    }
+    pos += 12 + length;
+  }
+  return false;
+}
+
+// Decodes a PNG of kTrnsSide x kTrnsSide pixels to 8-bit RGBA. Empty when it
+// does not decode.
+GoogleString DecodePngToRgba(const GoogleString& png,
+                             net_instaweb::MessageHandler* handler) {
+  ScopedPngStruct read(ScopedPngStruct::READ, handler);
+  if (!PngReader(handler).ReadPng(png, read.png_ptr(), read.info_ptr(),
+                                  PNG_TRANSFORM_EXPAND |
+                                      PNG_TRANSFORM_STRIP_16 |
+                                      PNG_TRANSFORM_GRAY_TO_RGB,
+                                  false /* require_opaque */) ||
+      png_get_image_width(read.png_ptr(), read.info_ptr()) != kTrnsSide ||
+      png_get_image_height(read.png_ptr(), read.info_ptr()) != kTrnsSide) {
+    return GoogleString();
+  }
+  const size_t channels = png_get_channels(read.png_ptr(), read.info_ptr());
+  png_bytepp rows = png_get_rows(read.png_ptr(), read.info_ptr());
+  GoogleString rgba;
+  for (uint32_t y = 0; y < kTrnsSide; ++y) {
+    for (uint32_t x = 0; x < kTrnsSide; ++x) {
+      const png_bytep pixel = rows[y] + x * channels;
+      rgba.append(reinterpret_cast<const char*>(pixel), 3);
+      rgba.push_back(channels == 4 ? static_cast<char>(pixel[3]) : '\xff');
+    }
+  }
+  return rgba;
+}
+
+// Optimizes the image both ways. The result is a palette image, a sound file,
+// and has the pixels of the source, alpha included.
+void CheckTransparencyIsKept(const char* name, const GoogleString& in,
+                             bool has_transparent_pixels,
+                             net_instaweb::MessageHandler* handler) {
+  SCOPED_TRACE(name);
+  ASSERT_TRUE(PngChunksAreWhole(in));
+  const GoogleString in_rgba = DecodePngToRgba(in, handler);
+  ASSERT_EQ(4u * kTrnsSide * kTrnsSide, in_rgba.size());
+  bool has_transparent = false;
+  for (size_t i = 3; i < in_rgba.size(); i += 4) {
+    has_transparent |= in_rgba[i] != '\xff';
+  }
+  ASSERT_EQ(has_transparent_pixels, has_transparent);
+
+  const PngReader reader(handler);
+  for (const bool best : {false, true}) {
+    SCOPED_TRACE(best);
+    GoogleString out;
+    ASSERT_TRUE(best ? PngOptimizer::OptimizePngBestCompression(reader, in,
+                                                                &out, handler)
+                     : PngOptimizer::OptimizePng(reader, in, &out, handler));
+    EXPECT_TRUE(PngChunksAreWhole(out));
+    int width, height, bit_depth, color_type;
+    ASSERT_TRUE(
+        reader.GetAttributes(out, &width, &height, &bit_depth, &color_type));
+    EXPECT_EQ(PNG_COLOR_TYPE_PALETTE, color_type);
+    // Not EXPECT_EQ, which would print all pixels.
+    EXPECT_TRUE(in_rgba == DecodePngToRgba(out, handler));
+  }
+}
+
+// The transparent color of an image without a palette, with 16-bit samples as
+// the chunk has them.
+GoogleString TransparentColor(std::initializer_list<int> samples) {
+  GoogleString data;
+  for (const int sample : samples) {
+    data.push_back(static_cast<char>(sample >> 8));
+    data.push_back(static_cast<char>(sample));
+  }
+  return data;
+}
+
+TEST_F(PngOptimizerTest, TransparentColorOfRgbImage) {
+  for (const int colors : {2, 16, 200, 256}) {
+    SCOPED_TRACE(colors);
+    // Color i is (i, 255 - i, 7 * i).
+    GoogleString rgb8, rgb16;
+    for (uint32_t i = 0; i < kTrnsSide * kTrnsSide; ++i) {
+      const int c = static_cast<int>(i) % colors;
+      for (const int sample : {c, 255 - c, (7 * c) & 255}) {
+        rgb8.push_back(static_cast<char>(sample));
+        rgb16.append(2, static_cast<char>(sample));
+      }
+    }
+    CheckTransparencyIsKept("no pixel has it",
+                            MakeTransparencyPng(8, PNG_COLOR_TYPE_RGB, rgb8, "",
+                                                TransparentColor({1, 2, 3})),
+                            false, &message_handler_);
+    CheckTransparencyIsKept("some pixels have it",
+                            MakeTransparencyPng(8, PNG_COLOR_TYPE_RGB, rgb8, "",
+                                                TransparentColor({1, 254, 7})),
+                            true, &message_handler_);
+    CheckTransparencyIsKept(
+        "none", MakeTransparencyPng(8, PNG_COLOR_TYPE_RGB, rgb8, "", ""), false,
+        &message_handler_);
+    CheckTransparencyIsKept(
+        "16 bits, no pixel has it",
+        MakeTransparencyPng(16, PNG_COLOR_TYPE_RGB, rgb16, "",
+                            TransparentColor({0x0101, 0x0202, 0x0303})),
+        false, &message_handler_);
+    CheckTransparencyIsKept(
+        "16 bits, some pixels have it",
+        MakeTransparencyPng(16, PNG_COLOR_TYPE_RGB, rgb16, "",
+                            TransparentColor({0x0101, 0xfefe, 0x0707})),
+        true, &message_handler_);
+  }
+}
+
+TEST_F(PngOptimizerTest, TransparentColorOfGrayImage) {
+  // 16 grays, black and white among them.
+  GoogleString gray, rgb;
+  for (uint32_t i = 0; i < kTrnsSide * kTrnsSide; ++i) {
+    const char sample = static_cast<char>(17 * (i % 16));
+    gray.push_back(sample);
+    rgb.append(3, sample);
+  }
+  CheckTransparencyIsKept("no pixel has it",
+                          MakeTransparencyPng(8, PNG_COLOR_TYPE_GRAY, gray, "",
+                                              TransparentColor({1})),
+                          false, &message_handler_);
+  CheckTransparencyIsKept("some pixels have it",
+                          MakeTransparencyPng(8, PNG_COLOR_TYPE_GRAY, gray, "",
+                                              TransparentColor({17})),
+                          true, &message_handler_);
+  CheckTransparencyIsKept(
+      "none", MakeTransparencyPng(8, PNG_COLOR_TYPE_GRAY, gray, "", ""), false,
+      &message_handler_);
+
+  // The same pixels in an RGB file.
+  const struct {
+    const char* name;
+    int red, green, blue;
+    bool occurs;
+  } kColors[] = {{"RGB, gray, no pixel has it", 1, 1, 1, false},
+                 {"RGB, gray, some pixels have it", 17, 17, 17, true},
+                 {"RGB, green", 0, 255, 0, false},
+                 {"RGB, magenta", 255, 0, 255, false},
+                 {"RGB, yellow", 255, 255, 0, false},
+                 {"RGB, cyan", 0, 255, 255, false}};
+  for (const auto& color : kColors) {
+    CheckTransparencyIsKept(
+        color.name,
+        MakeTransparencyPng(
+            8, PNG_COLOR_TYPE_RGB, rgb, "",
+            TransparentColor({color.red, color.green, color.blue})),
+        color.occurs, &message_handler_);
+  }
+}
+
+TEST_F(PngOptimizerTest, TransparencyOfPaletteImage) {
+  GoogleString indexes, palette;
+  for (uint32_t i = 0; i < kTrnsSide * kTrnsSide; ++i) {
+    indexes.push_back(static_cast<char>(i % 16));
+  }
+  for (int c = 0; c < 16; ++c) {
+    palette.append({static_cast<char>(c), static_cast<char>(255 - c), '\x07'});
+  }
+  CheckTransparencyIsKept(
+      "palette",
+      MakeTransparencyPng(8, PNG_COLOR_TYPE_PALETTE, indexes, palette,
+                          GoogleString("\x00\x80", 2)),
+      true, &message_handler_);
 }
 
 }  // namespace

@@ -162,6 +162,33 @@ inline uint32 ReadUint32FromBigEndianBytes(const unsigned char* read_head) {
          static_cast<uint32>(*(read_head + 3));
 }
 
+// Drops the transparent color of an image when the reduction has left one
+// that no pixel uses:
+// * in a palette image, a tRNS entry without a table of alpha values. The
+//   reduction writes that table when the color occurs;
+// * in an image reduced from RGB to gray, a color that is not a gray.
+// Kept, the first makes the written file invalid, and the second makes a
+// gray that does occur transparent.
+void DropUnusedTransparentColor(png_structp png_ptr, png_infop info_ptr,
+                                png_uint_32 reductions) {
+  png_bytep alpha = nullptr;
+  int num_alpha = 0;
+  png_color_16p color = nullptr;
+  if (png_get_tRNS(png_ptr, info_ptr, &alpha, &num_alpha, &color) == 0) {
+    return;
+  }
+  const bool has_no_table =
+      png_get_color_type(png_ptr, info_ptr) == PNG_COLOR_TYPE_PALETTE &&
+      alpha == nullptr;
+  const bool is_not_gray =
+      (reductions & OPNG_REDUCE_RGB_TO_GRAY) != 0 &&
+      (color->red != color->green || color->red != color->blue);
+  if (has_no_table || is_not_gray) {
+    png_free_data(png_ptr, info_ptr, PNG_FREE_TRNS, -1);
+    png_set_invalid(png_ptr, info_ptr, PNG_INFO_tRNS);
+  }
+}
+
 }  // namespace
 
 namespace pagespeed {
@@ -300,7 +327,9 @@ bool PngOptimizer::CreateOptimizedPng(const PngReaderInterface& reader,
 
   // Perform all possible lossless image reductions
   // (e.g. RGB->palette, etc).
-  opng_reduce_image(write_.png_ptr(), write_.info_ptr(), OPNG_REDUCE_ALL);
+  const png_uint_32 reductions =
+      opng_reduce_image(write_.png_ptr(), write_.info_ptr(), OPNG_REDUCE_ALL);
+  DropUnusedTransparentColor(write_.png_ptr(), write_.info_ptr(), reductions);
 
   if (best_compression_) {
     return CreateBestOptimizedPngForParams(kPngCompressionParams, kParamCount,
