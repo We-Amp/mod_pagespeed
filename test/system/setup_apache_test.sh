@@ -3092,7 +3092,9 @@ EOF
 # X_VERIFIED_BOT, and serves the counter endpoint in public mode;
 # webbotauth-bd.example.com adds WebBotAuthBotDetection instead, and
 # webbotauth-accept.example.com WebBotAuthAcceptUnknownSigners;
-# webbotauth-off.example.com is the same without Web Bot Auth. All four
+# webbotauth-off.example.com is the same without Web Bot Auth;
+# webbotauth-names.example.com is webbotauth.example.com with another name for
+# the same key. All five
 # inject the instrumentation beacon. The key file holds the public halves of
 # the two fixed test keys the test signs with: test-key-1 (a verified bot)
 # and unreg-kid (in no verified-bot entry).
@@ -3111,13 +3113,15 @@ configure_webbotauth_vhosts() {
     sudo chmod 644 "$keys"
     local conf="$APACHE_CONF_DIR/sites-available/pagespeed-test-webbotauth.conf"
     local host wba
-    for host in webbotauth webbotauth-bd webbotauth-accept webbotauth-off; do
+    for host in webbotauth webbotauth-names webbotauth-bd webbotauth-accept webbotauth-off; do
         wba="  ModPagespeedWebBotAuth on
   ModPagespeedWebBotAuthTelemetry on
   ModPagespeedWebBotAuthKeyDirectoryFile \"$keys\"
   ModPagespeedWebBotAuthVerifiedBots \"test-key-1=testbot\""
         case "$host" in
             webbotauth) wba="$wba
+  ModPagespeedWebBotAuthPublicCounter public" ;;
+            webbotauth-names) wba="${wba/=testbot/=otherbot}
   ModPagespeedWebBotAuthPublicCounter public" ;;
             webbotauth-bd) wba="$wba
   ModPagespeedWebBotAuthBotDetection on" ;;

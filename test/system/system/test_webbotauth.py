@@ -8,6 +8,7 @@ Uses the name-based hosts of the "webbotauth" lane fixture:
 
   webbotauth.example.com      WebBotAuth on, a local key file, telemetry on,
                               the counter endpoint in public mode
+  webbotauth-names.example.com  the same with another name for the same key
   webbotauth-bd.example.com   the same plus WebBotAuthBotDetection
   webbotauth-accept.example.com  the same plus WebBotAuthAcceptUnknownSigners
   webbotauth-off.example.com  the same without Web Bot Auth
@@ -36,6 +37,7 @@ import pytest
 from pagespeed_test_framework import VhostClient
 
 ON_HOST = "webbotauth.example.com"
+NAMES_HOST = "webbotauth-names.example.com"
 BD_HOST = "webbotauth-bd.example.com"
 ACCEPT_HOST = "webbotauth-accept.example.com"
 OFF_HOST = "webbotauth-off.example.com"
@@ -420,6 +422,20 @@ class TestWebBotAuth:
         # A wrong token is the coarse document too.
         wrong = _site(ON_HOST).get(COUNTER, headers={"Authorization": "Bearer wrong"})
         assert "boot_id" not in json.loads(wrong.text)
+
+    def test_each_host_names_the_signers_of_its_own_list(self):
+        _fetch(ON_HOST, PAGE, signed_headers(ON_HOST))
+        conn = http.client.HTTPConnection(
+            "localhost", int(os.environ["PAGESPEED_SECONDARY_PORT"]), timeout=30)
+        try:
+            # One right after the other on one connection, so in one process.
+            for host in (ON_HOST, NAMES_HOST, NAMES_HOST, ON_HOST, NAMES_HOST, ON_HOST):
+                conn.request("GET", COUNTER, headers={"Host": host})
+                doc = json.loads(conn.getresponse().read())
+                names = [signer["name"] for signer in doc["by_signer"]]
+                assert names == ["testbot" if host == ON_HOST else "otherbot"], host
+        finally:
+            conn.close()
 
     def test_a_signer_no_key_source_knows(self):
         def fetch(host):

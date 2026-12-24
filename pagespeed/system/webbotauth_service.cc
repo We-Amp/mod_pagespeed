@@ -362,26 +362,45 @@ std::mutex g_counter_render_mutex;
 struct CounterRenderCache {
   std::string body;
   time_t rendered_at = 0;
-  bool valid = false;
 };
-CounterRenderCache g_counter_exact_cache;
-CounterRenderCache g_counter_coarse_cache;
+// One entry per document asked for in the last second, by CounterRenderKey.
+std::map<std::string, CounterRenderCache> g_counter_render_cache;
 
-// Render the requested doc into a short-lived per-kind cache under a lock, then
-// copy it out. Bounds render cost under load; the returned copy is what the
-// caller emits, so the served bytes outlive this lock.
+// What a document depends on besides the counter itself: its kind and the
+// registered signers, which each virtual host configures for itself.
+std::string CounterRenderKey(bool exact,
+                             const webbotauth::VerifiedBotRegistry& registry) {
+  std::string key(exact ? "exact" : "coarse");
+  registry.ForEach([&key](StringPiece key_spec, StringPiece bot_name) {
+    for (StringPiece text : {key_spec, bot_name}) {
+      key += ' ';
+      key += std::to_string(text.size());
+      key += ':';
+      key.append(text.data(), text.size());
+    }
+  });
+  return key;
+}
+
+// Render the requested doc into a short-lived cache under a lock, then copy it
+// out. Bounds render cost under load; the returned copy is what the caller
+// emits, so the served bytes outlive this lock.
 void RenderCounterDoc(bool exact,
                       const webbotauth::VerifiedBotRegistry& registry,
                       time_t now, std::string* out) {
+  const std::string key = CounterRenderKey(exact, registry);
   std::lock_guard<std::mutex> lk(g_counter_render_mutex);
-  CounterRenderCache& c =
-      exact ? g_counter_exact_cache : g_counter_coarse_cache;
-  if (!c.valid || now - c.rendered_at >= 1) {
-    c.body = BuildCounterDoc(exact, registry);
-    c.rendered_at = now;
-    c.valid = true;
+  // Drop what is due, so that the cache holds no more than was asked for in
+  // the last second.
+  std::erase_if(g_counter_render_cache, [now](const auto& entry) {
+    return now - entry.second.rendered_at >= 1;
+  });
+  const auto [it, inserted] = g_counter_render_cache.try_emplace(key);
+  if (inserted) {
+    it->second.body = BuildCounterDoc(exact, registry);
+    it->second.rendered_at = now;
   }
-  *out = c.body;
+  *out = it->second.body;
 }
 
 }  // namespace
