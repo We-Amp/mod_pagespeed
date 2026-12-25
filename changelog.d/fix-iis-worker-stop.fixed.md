@@ -1,1 +1,0 @@
-- On IIS, the worker process could crash while it was being recycled or stopped.

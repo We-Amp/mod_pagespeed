@@ -219,6 +219,9 @@ if [ "$1" = "0" ] && [ -x /scripts/restartsrv_httpd ]; then
 fi
 
 %changelog
+* Fri Dec 25 2026 Otto van der Schaaf <oschaaf@we-amp.com> - 2:2.14.0-1.cpanel
+- Repackage mod-pagespeed-2.14.0; mps_version tracks VERSION.
+
 * Wed Dec 16 2026 Otto van der Schaaf <oschaaf@we-amp.com> - 2:2.13.0-1.cpanel
 - Repackage mod-pagespeed-2.13.0; mps_version tracks VERSION.
 
