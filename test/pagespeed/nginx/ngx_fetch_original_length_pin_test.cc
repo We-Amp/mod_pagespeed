@@ -89,6 +89,19 @@ GoogleString FunctionBody(const GoogleString& cc, const char* def) {
 
 const char kFetchSource[] = "pagespeed/nginx/ngx_fetch.cc";
 
+// Through a proxy, the request line names the server too.
+TEST(NgxFetchProxyRequestTest, RequestLineHasTheWholeUrl) {
+  const GoogleString cc = ReadStrippedSource("pagespeed/nginx/ngx_fetch.cc");
+  const size_t origin = cc.find(
+      "if(fetcher_->proxy_.url.len!=0){"
+      "GoogleUrl(str_url_).Origin().CopyToString(&origin);}");
+  ASSERT_NE(GoogleString::npos, origin);
+  EXPECT_NE(GoogleString::npos,
+            cc.find("ngx_cpymem(out_->last,origin.data(),origin.size());"
+                    "out_->last=ngx_cpymem(out_->last,url_.uri.data,",
+                    origin));
+}
+
 TEST(NgxFetchOriginalLengthPinTest, HeaderTimeValueIsTheContentLengthHeader) {
   const GoogleString cc = ReadStrippedSource(kFetchSource);
   const GoogleString body =

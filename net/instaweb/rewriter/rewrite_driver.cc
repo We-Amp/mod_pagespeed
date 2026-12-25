@@ -447,6 +447,7 @@ void RewriteDriver::Clear() NO_THREAD_SAFETY_ANALYSIS {
   request_headers_.reset(nullptr);
   response_headers_ = nullptr;
   status_code_ = 0;
+  page_may_be_private_ = false;
   flush_requested_ = false;
   flush_occurred_ = false;
   html_vary_tokens_added_.clear();
@@ -2029,11 +2030,46 @@ bool RewriteDriver::IsResourceUrlClaimed(const GoogleUrl& url) const {
   return false;
 }
 
+bool RewriteDriver::HeadersMayBePrivate(const ResponseHeaders& headers,
+                                        const RequestHeaders* request_headers) {
+  if (headers.status_code() >= 400 || headers.Has(HttpAttributes::kSetCookie)) {
+    return true;
+  }
+  ConstStringStarVector values;
+  headers.Lookup(HttpAttributes::kCacheControl, &values);
+  for (const GoogleString* value : values) {
+    // "private" can also have a list of fields.
+    if (StringCaseStartsWith(*value, "private") ||
+        StringCaseStartsWith(*value, "no-store")) {
+      return true;
+    }
+  }
+  // The page depends on what these request headers say about the visitor. For a
+  // visitor without them it is the page that everyone without them gets.
+  values.clear();
+  headers.Lookup(HttpAttributes::kVary, &values);
+  for (const GoogleString* value : values) {
+    if (*value == "*") {
+      return true;
+    }
+    if ((StringCaseEqual(*value, HttpAttributes::kCookie) ||
+         StringCaseEqual(*value, HttpAttributes::kAuthorization)) &&
+        request_headers != nullptr && request_headers->Has(*value)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool RewriteDriver::StartParseId(const StringPiece& url, const StringPiece& id,
                                  const ContentType& content_type) {
   if (response_headers_ != nullptr) {
     status_code_ = response_headers_->status_code();
+    page_may_be_private_ |=
+        HeadersMayBePrivate(*response_headers_, request_headers_.get());
   }
+  page_may_be_private_ |= request_headers_ != nullptr &&
+                          request_headers_->Has(HttpAttributes::kAuthorization);
   start_time_ms_ = server_context_->timer()->NowMonotonicMs();
   set_log_rewrite_timing(options()->log_rewrite_timing());
 
@@ -3678,12 +3714,16 @@ void RewriteDriver::AddCspPolicy(std::unique_ptr<CspPolicy> policy) {
   // The policies all have to agree, so the ones past the limit can't just be
   // ignored: one that permits nothing stands in for them. Its base-uri makes us
   // give up on <base> (see ScanFilter), as we can't tell whether the browser
-  // would honor it.
-  const size_t num_policies = csp_context_versions_.back()->policies_size();
+  // would honor it. The same goes for a policy that takes the document past
+  // its limit of source expressions, as the check of one URL may walk them all.
+  const CspContext& current = *csp_context_versions_.back();
+  const size_t num_policies = current.policies_size();
   if (num_policies > kMaxCspPolicies) {
     return;
   }
-  if (num_policies == kMaxCspPolicies) {
+  if (num_policies == kMaxCspPolicies ||
+      current.NumSourceExpressions() + policy->NumSourceExpressions() >
+          kMaxCspSourceExpressions) {
     policy = CspPolicy::Parse("default-src 'none'; base-uri 'self'");
   }
   // Copy-on-write: rewrite threads may be reading the current version
@@ -3703,6 +3743,14 @@ bool RewriteDriver::IsLoadPermittedByCsp(const GoogleUrl& url,
   const CspContext& csp_context = content_security_policy();
   if (csp_context.empty()) {
     return true;
+  }
+
+  // A check may compare the URL with every source expression, so it counts
+  // that many against the document's budget. Past the budget the answer is the
+  // safe one: not permitted, which leaves the URL as written.
+  if (!page_work_budget_.TakeCspSourceMatches(
+          csp_context.NumSourceExpressions())) {
+    return false;
   }
 
   return csp_context.CanLoadUrl(role, google_url(), url);

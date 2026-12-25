@@ -27,7 +27,7 @@ InlineStyleMode InlineStyleModeForDocument(RewriteDriver* driver,
     is_html = driver->content_type().type() == ContentType::kHtml;
   }
   if (!is_html) {
-    return InlineStyleMode::kStrict;
+    return InlineStyleMode::kXml;
   }
   // A byte order mark decides the encoding over any declaration.
   const StringPiece bom = driver->document_bom_charset();

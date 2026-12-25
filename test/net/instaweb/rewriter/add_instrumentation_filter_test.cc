@@ -262,6 +262,13 @@ TEST_F(AddInstrumentationFilterTest, Quoting) {
   EXPECT_EQ(GoogleString::npos, output_buffer_.find("?');alert('foo)"));
 }
 
+// The page URL is a JS string literal: "&" is written as \x26.
+TEST_F(AddInstrumentationFilterTest, PageUrlIsJsEscaped) {
+  RunInjection();
+  EXPECT_NE(GoogleString::npos, output_buffer_.find("index.html?a\\x26b');"))
+      << output_buffer_;
+}
+
 // The configured beacon URL is spliced into a single-quoted JS literal, so it
 // must be JS-escaped exactly like the page URL next to it.
 TEST_F(AddInstrumentationFilterTest, BeaconUrlIsJsEscaped) {
@@ -269,6 +276,7 @@ TEST_F(AddInstrumentationFilterTest, BeaconUrlIsJsEscaped) {
   RunInjection();
   GoogleString escaped;
   EscapeToJsStringLiteral(options()->beacon_url().http, false, &escaped);
+  EXPECT_EQ("http://example.com/beacon?x=\\x27);y=1;//", escaped);
   EXPECT_NE(GoogleString::npos,
             output_buffer_.find(StrCat("'", escaped, "',"))) << output_buffer_;
   // The unescaped splice would terminate the literal at the quote after x=.

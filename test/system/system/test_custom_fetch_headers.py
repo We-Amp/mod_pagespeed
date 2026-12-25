@@ -40,6 +40,12 @@ class TestCustomFetchHeaders:
         assert "header=value" in response.text, response.text[:400]
         assert "x-other=False" in response.text, response.text[:400]
 
+    def test_header_values_are_js_literals(self, client: PageSpeedClient):
+        url = "/mod_pagespeed_log_request_headers.js?PageSpeed=off"
+        response = client.get(url, headers={"X-Quoted": "a\"b'c&d"})
+        require_status_ok(response, url)
+        assert r'alert("X-Quoted=a\x22b\x27c\x26d");' in response.text, response.text[:400]
+
     def test_custom_headers_on_subresource_fetch(self, client: PageSpeedClient, test_root: str):
         page = client.fetch_until(
             f"{test_root}/custom_fetch_headers.html?PageSpeedFilters=inline_javascript",

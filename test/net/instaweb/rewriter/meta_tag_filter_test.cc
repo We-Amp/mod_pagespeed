@@ -160,6 +160,27 @@ TEST_F(MetaTagFilterTest, TestCharsetNoUpstream) {
   EXPECT_FALSE(headers()->Lookup(HttpAttributes::kContentType, &values));
 }
 
+TEST_F(MetaTagFilterTest, TestTooLongCharset) {
+  // A charset longer than any real label does not reach the headers, in
+  // either form of the tag.
+  const GoogleString charset(65, 'a');
+  ValidateNoChanges("convert_too_long_charset",
+                    StrCat("<html><head>"
+                           "<meta charset=\"",
+                           charset,
+                           "\">"
+                           "</head><body></body></html>"));
+  EXPECT_STREQ("text/html", headers()->Lookup1(HttpAttributes::kContentType));
+  ValidateNoChanges("convert_too_long_http_equiv_charset",
+                    StrCat("<html><head>"
+                           "<meta http-equiv=\"Content-Type\" "
+                           "content=\"text/html; charset=",
+                           charset,
+                           "\">"
+                           "</head><body></body></html>"));
+  EXPECT_STREQ("text/html", headers()->Lookup1(HttpAttributes::kContentType));
+}
+
 TEST_F(MetaTagFilterTest, CachingFieldsRecomputedAfterCharset) {
   headers()->SetStatusAndReason(HttpStatus::kOK);
   headers()->SetDate(timer()->NowMs());

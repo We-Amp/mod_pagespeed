@@ -292,18 +292,42 @@ TEST_F(ResourceTagScannerTest, ImageNotAction) {
 TEST_F(ResourceTagScannerTest, ManyAttributes) {
   // An element with a very large number of attributes is left alone, while
   // one with a large but reasonable number is scanned as usual.
-  GoogleString at_limit = "<img";
+  GoogleString at_limit = "<img src=a.jpg";
   GoogleString past_limit = "<img";
-  for (int i = 0; i < 256; ++i) {
-    StrAppend(&at_limit, " src=a.jpg");
+  for (int i = 1; i < 256; ++i) {
+    StrAppend(&at_limit, " data-a", IntegerToString(i), "=b");
   }
   StrAppend(&past_limit, at_limit.substr(4), " src=a.jpg");
   StrAppend(&at_limit, ">");
   StrAppend(&past_limit, ">");
   ValidateNoChanges("AtLimit", at_limit);
-  EXPECT_EQ(static_cast<size_t>(256), resources_.size());
+  EXPECT_EQ(static_cast<size_t>(1), resources_.size());
   ValidateNoChanges("PastLimit", past_limit);
   EXPECT_EQ(static_cast<size_t>(0), resources_.size());
+}
+
+TEST_F(ResourceTagScannerTest, RepeatedAttributes) {
+  // Only the first attribute of a name counts, in any letter case; one that
+  // is not a URL we can use does not make way for a later one.
+  ValidateNoChanges("RepeatedSrc", "<img src=a.jpg SRC=b.jpg src=c.jpg>");
+  ASSERT_EQ(static_cast<size_t>(1), resources_.size());
+  EXPECT_STREQ("a.jpg", resources_[0]);
+
+  ValidateNoChanges("RepeatedHref",
+                    "<link rel=stylesheet href=a.css href=b.css>");
+  ASSERT_EQ(static_cast<size_t>(1), resources_.size());
+  EXPECT_STREQ("a.css", resources_[0]);
+}
+
+TEST_F(ResourceTagScannerTest, RepeatedCustomAttribute) {
+  options()->ClearSignatureForTesting();
+  options()->AddUrlValuedAttribute("img", "data-src", semantic_type::kImage);
+  server_context()->ComputeSignature(options());
+  ValidateNoChanges(
+      "RepeatedDataSrc",
+      "<img data-x=1 data-src=a.jpg data-x=2 DATA-SRC=b.jpg data-src=c.jpg>");
+  ASSERT_EQ(static_cast<size_t>(1), resources_.size());
+  EXPECT_STREQ("a.jpg", resources_[0]);
 }
 
 TEST_F(ResourceTagScannerTest, DoFindInputFormaction) {

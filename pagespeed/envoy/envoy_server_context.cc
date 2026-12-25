@@ -51,28 +51,16 @@ DaemonReader* EnvoyServerContext::NewDaemonReader() {
 }
 
 SystemRequestContext* EnvoyServerContext::NewRequestContext() {
-  // Default to localhost:80 for backward compatibility.
-  return NewRequestContext("localhost", 80);
+  return NewRequestContext("localhost", "127.0.0.1", 80, "http");
 }
 
 SystemRequestContext* EnvoyServerContext::NewRequestContext(
-    StringPiece hostname, int port) {
-  // Parse hostname to extract port if present (e.g., "localhost:8080").
-  GoogleString host_str(hostname.data(), hostname.size());
-  int actual_port = port;
-  size_t colon_pos = host_str.find(':');
-  if (colon_pos != GoogleString::npos) {
-    GoogleString port_str = host_str.substr(colon_pos + 1);
-    actual_port = atoi(port_str.c_str());
-    host_str = host_str.substr(0, colon_pos);
-  }
+    StringPiece hostname, StringPiece local_ip, int local_port,
+    StringPiece local_scheme) {
   SystemRequestContext* ctx = new SystemRequestContext(
-      thread_system()->NewMutex(), timer(), host_str, actual_port, host_str);
+      thread_system()->NewMutex(), timer(), hostname, local_port, local_ip);
   ctx->set_using_http2(false);
-  // No connection info is available here, so local_scheme stays unset and
-  // LoopbackRouteFetcher keeps the resource URL's scheme when munging
-  // (the X-Forwarded-Proto scheme correction is not wired for this port
-  // yet).
+  ctx->set_local_scheme(local_scheme);
   return ctx;
 }
 

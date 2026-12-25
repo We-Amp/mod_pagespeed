@@ -115,6 +115,13 @@ void ApacheRequestToResponseHeaders(const request_rec& request,
   }
   apr_table_do(AddResponseAttributeCallback, headers, request.headers_out,
                NULL);
+  // httpd sends request.content_type, whatever headers_out says: a filter
+  // that converts the body changes only the former, and a proxied response
+  // has both.
+  if (request.content_type != nullptr &&
+      headers->Has(HttpAttributes::kContentType)) {
+    headers->Replace(HttpAttributes::kContentType, request.content_type);
+  }
   if (err_headers != nullptr) {
     apr_table_do(AddResponseAttributeCallback, err_headers,
                  request.err_headers_out, NULL);

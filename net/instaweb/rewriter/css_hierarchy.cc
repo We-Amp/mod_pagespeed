@@ -480,7 +480,7 @@ bool CssHierarchy::ExpandChildren() {
     CssHierarchy* child = children_[i];
     GoogleString url(import->link().utf8_data(), import->link().utf8_length());
     const GoogleUrl import_url(css_resolution_base(), url);
-    if (!import_url.IsWebValid()) {
+    if (css_util::IsReferenceToDocument(url) || !import_url.IsWebValid()) {
       if (filter_ != nullptr) {
         filter_->num_flatten_imports_invalid_url_->Add(1);
       }

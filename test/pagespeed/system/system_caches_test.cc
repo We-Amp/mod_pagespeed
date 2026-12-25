@@ -451,6 +451,12 @@ class SystemCachesTest : public CustomRewriteTestBase<SystemRewriteOptions> {
     return CacheStats::FormatName(prefix, cache);
   }
 
+  // As all keys in memcached and Redis are.
+  GoogleString Prefixed(StringPiece cache) {
+    return CacheKeyPrepender::FormatName(SystemCaches::kExternalCacheKeyPrefix,
+                                         cache);
+  }
+
   GoogleString ThreadsafeLRU() {
     return ThreadsafeCache::FormatName(LRUCache::FormatName());
   }
@@ -771,6 +777,13 @@ class SystemCachesExternalCacheTestBase : public SystemCachesTest {
 
   virtual void SetUpExternalCache(SystemRewriteOptions* options) = 0;
 
+  virtual const char* AsyncStatsName() = 0;
+
+  virtual const char* BlockingStatsName() = 0;
+
+  // A connection of its own to the server, without the stack on top of it.
+  virtual std::unique_ptr<CacheInterface> NewClient() = 0;
+
   // Test helpers
   void TestBasicCacheAndLru();
 
@@ -812,6 +825,126 @@ class SystemCachesExternalCacheTestBase : public SystemCachesTest {
                            thread_system_.get());
   }
 
+  // An entry that a version without the prefix stored, 2.13.0 or older, is not
+  // read, by the asynchronous stack nor by the blocking one.
+  void TestEntriesOfOlderVersion() {
+    if (SkipExternalCacheTests()) {
+      return;
+    }
+    options_->set_file_cache_path(kCachePath);
+    options_->set_use_shared_mem_locking(false);
+    options_->set_lru_cache_kb_per_process(0);
+    options_->set_default_shared_memory_cache_kb(0);
+    options_->set_compress_metadata_cache(false);
+    SetUpExternalCache(options_.get());
+    PrepareWithConfig(options_.get());
+    std::unique_ptr<ServerContext> server_context(
+        SetupServerContext(options_.release()));
+    std::unique_ptr<CacheInterface> client = NewClient();
+    int n = 0;
+    for (CacheInterface* cache :
+         {server_context->metadata_cache(),
+          server_context->filesystem_metadata_cache()}) {
+      SCOPED_TRACE(cache->Name());
+      const GoogleString key =
+          StrCat(SharedServerKeyPrefix(), "format", IntegerToString(n++));
+      TestPut(cache, key, "value");
+      TestGet(cache, key, CacheInterface::kAvailable, "value");
+      TestGet(client.get(), key, CacheInterface::kNotFound, "");
+
+      BlockingCallback stored(thread_system_.get());
+      client->Get(StrCat(SystemCaches::kExternalCacheKeyPrefix, key), &stored);
+      stored.Block();
+      ASSERT_EQ(CacheInterface::kAvailable, stored.result());
+
+      // The same value under the key that the older version used.
+      const GoogleString old_key = StrCat(key, "_old");
+      TestPut(client.get(), old_key, stored.value());
+      TestGet(client.get(), old_key, CacheInterface::kAvailable,
+              stored.value());
+      TestGet(cache, old_key, CacheInterface::kNotFound, "");
+
+      // A purge of one entry reaches it.
+      cache->Delete(key);
+      TestGet(cache, key, CacheInterface::kNotFound, "");
+    }
+  }
+
+  // One lookup of more keys than MemcachedCache asks for in one round trip,
+  // through the whole stack: each callback gets the value of its own key.
+  void TestLookupOfManyKeys() {
+    if (SkipExternalCacheTests()) {
+      return;
+    }
+    options_->set_file_cache_path(kCachePath);
+    options_->set_use_shared_mem_locking(false);
+    options_->set_lru_cache_kb_per_process(0);
+    options_->set_default_shared_memory_cache_kb(0);
+    options_->set_compress_metadata_cache(false);
+    SetUpExternalCache(options_.get());
+    PrepareWithConfig(options_.get());
+    std::unique_ptr<ServerContext> server_context(
+        SetupServerContext(options_.release()));
+    std::unique_ptr<CacheInterface> client = NewClient();
+
+    constexpr int kKeys = 50;
+    // Memcached does not get this one: it is in the file cache.
+    constexpr int kLarge = 37;
+    const GoogleString large(MemcachedCache::kValueSizeThreshold + 1, 'x');
+    int n = 0;
+    for (CacheInterface* cache :
+         {server_context->metadata_cache(),
+          server_context->filesystem_metadata_cache()}) {
+      SCOPED_TRACE(cache->Name());
+      const GoogleString prefix =
+          StrCat(SharedServerKeyPrefix(), "many", IntegerToString(n++), "_");
+      const auto key = [&](int i) {
+        return StrCat(prefix, IntegerToString(i));
+      };
+      const auto value = [&](int i) {
+        return i == kLarge ? large : StrCat("value", IntegerToString(i));
+      };
+      const auto stored = [](int i) { return i % 5 != 0; };
+      for (int i = 0; i < kKeys; ++i) {
+        if (stored(i)) {
+          TestPut(cache, key(i), value(i));
+        }
+      }
+      // On the server the keys have the prefix.
+      TestGet(cache, key(1), CacheInterface::kAvailable, value(1));
+      TestGet(client.get(), key(1), CacheInterface::kNotFound, "");
+
+      // The asynchronous stack asks for the first key alone, and groups those
+      // that arrive before it has the answer. In 3 groups or fewer, one has
+      // more than 16 keys.
+      Histogram* groups = factory()->statistics()->GetHistogram(
+          StrCat(cache->IsBlocking() ? BlockingStatsName() : AsyncStatsName(),
+                 "_get_count"));
+      double num_groups = kKeys;
+      for (int round = 0; round < 20 && num_groups > 3; ++round) {
+        const double before = groups->Count();
+        std::vector<std::unique_ptr<BlockingCallback>> callbacks;
+        auto* request = new CacheInterface::MultiGetRequest;
+        for (int i = 0; i < kKeys; ++i) {
+          callbacks.push_back(
+              std::make_unique<BlockingCallback>(thread_system_.get()));
+          request->emplace_back(key(i), callbacks.back().get());
+        }
+        cache->MultiGet(request);
+        for (int i = 0; i < kKeys; ++i) {
+          SCOPED_TRACE(i);
+          callbacks[i]->Block();
+          EXPECT_EQ(stored(i) ? CacheInterface::kAvailable
+                              : CacheInterface::kNotFound,
+                    callbacks[i]->result());
+          EXPECT_TRUE(callbacks[i]->value() == (stored(i) ? value(i) : ""));
+        }
+        num_groups = groups->Count() - before;
+      }
+      EXPECT_LE(num_groups, 3);
+    }
+  }
+
   void TestCacheShare();
 
   void TestStatsStringMinimal();
@@ -827,6 +960,10 @@ class SystemCachesExternalCacheTestBase : public SystemCachesTest {
   TEST_F(CacheTestClass, BasicCacheShmNoLru) { TestBasicCacheShmNoLru(); }    \
   TEST_F(CacheTestClass, CacheShare) { TestCacheShare(); }                    \
   TEST_F(CacheTestClass, StatsStringMinimal) { TestStatsStringMinimal(); }    \
+  TEST_F(CacheTestClass, EntriesOfOlderVersion) {                             \
+    TestEntriesOfOlderVersion();                                              \
+  }                                                                           \
+  TEST_F(CacheTestClass, LookupOfManyKeys) { TestLookupOfManyKeys(); }        \
   TEST_F(CacheTestClass, StressTest) { StressTestHelper(false); }             \
   TEST_F(CacheTestClass, StressTestWithDeletions) { StressTestHelper(true); } \
   TEST_F(CacheTestClass, BrokenShmFallbackCacheLruShm) {                      \
@@ -863,16 +1000,17 @@ class SystemCachesMemCacheTest : public SystemCachesExternalCacheTestBase {
 
   GoogleString AssembledAsyncCacheWithStats() override {
     return Fallback(
-        Batcher(Stats(SystemCaches::kMemcachedAsync,
-                      AsyncCache::FormatName(MemcachedCache::FormatName())),
-                1, 1000),
+        Prefixed(
+            Batcher(Stats(SystemCaches::kMemcachedAsync,
+                          AsyncCache::FormatName(MemcachedCache::FormatName())),
+                    1, 1000)),
         FileCacheWithStats());
   }
 
   GoogleString AssembledBlockingCacheWithStats() override {
-    return Fallback(
-        Stats(SystemCaches::kMemcachedBlocking, MemcachedCache::FormatName()),
-        FileCacheWithStats());
+    return Fallback(Prefixed(Stats(SystemCaches::kMemcachedBlocking,
+                                   MemcachedCache::FormatName())),
+                    FileCacheWithStats());
   }
 
   void SetUpExternalCache(SystemRewriteOptions* options) override {
@@ -884,11 +1022,29 @@ class SystemCachesMemCacheTest : public SystemCachesExternalCacheTestBase {
     options->set_memcached_timeout_us(5000000);
   }
 
+  const char* AsyncStatsName() override {
+    return SystemCaches::kMemcachedAsync;
+  }
+
+  const char* BlockingStatsName() override {
+    return SystemCaches::kMemcachedBlocking;
+  }
+
+  std::unique_ptr<CacheInterface> NewClient() override {
+    auto client = std::make_unique<MemcachedCache>(
+        ServerSpec(), 1, &client_hasher_, factory()->statistics(),
+        factory()->timer(), factory()->message_handler());
+    client->set_timeout_us(5000000);
+    EXPECT_TRUE(client->Connect());
+    return client;
+  }
+
   void TestBasicMemCacheAndNoLru(int num_threads_specified,
                                  int num_threads_expected);
 
  private:
   ExternalClusterSpec cluster_spec_;
+  MD5Hasher client_hasher_{20};  // As in SystemCaches.
 };
 
 ADD_EXTERNAL_CACHE_TESTS(SystemCachesMemCacheTest)
@@ -1000,6 +1156,8 @@ void SystemCachesMemCacheTest::TestBasicMemCacheAndNoLru(
                 num_threads_expected, 1000);
   }
 
+  mem_cache = Prefixed(mem_cache);
+
   EXPECT_STREQ(
       Compressed(Fallback(mem_cache, Stats("file_cache", FileCacheName()))),
       server_context->metadata_cache()->Name());
@@ -1055,13 +1213,15 @@ class SystemCachesRedisCacheTest : public SystemCachesExternalCacheTestBase {
   }
 
   GoogleString AssembledAsyncCacheWithStats() override {
-    return Batcher(Stats(SystemCaches::kRedisAsync,
-                         AsyncCache::FormatName(RedisCache::FormatName())),
-                   1, 1000);
+    return Prefixed(
+        Batcher(Stats(SystemCaches::kRedisAsync,
+                      AsyncCache::FormatName(RedisCache::FormatName())),
+                1, 1000));
   }
 
   GoogleString AssembledBlockingCacheWithStats() override {
-    return Stats(SystemCaches::kRedisBlocking, RedisCache::FormatName());
+    return Prefixed(
+        Stats(SystemCaches::kRedisBlocking, RedisCache::FormatName()));
   }
 
   void SetUpExternalCache(SystemRewriteOptions* options) override {
@@ -1070,6 +1230,22 @@ class SystemCachesRedisCacheTest : public SystemCachesExternalCacheTestBase {
     // instrumentation a short latency blip of the shared test server times
     // enough operations out to fail the test.
     options->set_redis_timeout_us(5000000);
+  }
+
+  const char* AsyncStatsName() override { return SystemCaches::kRedisAsync; }
+
+  const char* BlockingStatsName() override {
+    return SystemCaches::kRedisBlocking;
+  }
+
+  std::unique_ptr<CacheInterface> NewClient() override {
+    auto client = std::make_unique<RedisCache>(
+        ServerSpec().host, ServerSpec().port, thread_system_.get(),
+        factory()->message_handler(), factory()->timer(),
+        1000 /* reconnection_delay_ms */, 5000000 /* timeout_us */,
+        factory()->statistics(), -1 /* database_index */, -1 /* ttl_sec */);
+    client->StartUp();
+    return client;
   }
 
  private:
@@ -2160,6 +2336,16 @@ class SystemCachesOldFilesTest : public SystemCachesSharedPathTest {
   std::unique_ptr<SystemRewriteOptions> config_;
   std::vector<std::filesystem::path> volumes_;
 };
+
+// Memcached and Redis have no files with a format in the name, so their keys
+// have the same number: change the two together.
+TEST_F(SystemCachesOldFilesTest, ExternalCachesHaveTheFormatOfTheFileCache) {
+  const GoogleString name = MakeVolume(kLargeKb).filename().string();
+  EXPECT_TRUE(StringPiece(name).starts_with(StrCat(
+      "cyclone-",
+      GoogleString(SystemCaches::kExternalCacheKeyPrefix).substr(1, 2), "-")))
+      << name;
+}
 
 TEST_F(SystemCachesOldFilesTest, OtherFormatsAndOldUnusedFilesAreRemoved) {
   const std::filesystem::path written_today = MakeVolume(kSmallKb);

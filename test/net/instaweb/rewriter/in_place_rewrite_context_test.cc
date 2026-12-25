@@ -2151,14 +2151,15 @@ TEST_F(InPlaceRewriteContextTest, PermanentRedirectNoRewriting) {
                         true /* expected_success */, 36000 /* ttl (s) */,
                         nullptr /* etag */, start_time_ms());
 
-  // Don't attempt to rewrite this since it's not a 200 response.
+  // Don't attempt to rewrite this since it's not a 200 response, and it is not
+  // stored.
   EXPECT_EQ(1, counting_url_async_fetcher()->fetch_count());
   EXPECT_EQ(0, http_cache()->cache_hits()->Get());
   EXPECT_EQ(1, http_cache()->cache_misses()->Get());
-  EXPECT_EQ(1, http_cache()->cache_inserts()->Get());
+  EXPECT_EQ(0, http_cache()->cache_inserts()->Get());
   EXPECT_EQ(0, lru_cache()->num_hits());
   EXPECT_EQ(2, lru_cache()->num_misses());
-  EXPECT_EQ(1, lru_cache()->num_inserts());
+  EXPECT_EQ(0, lru_cache()->num_inserts());
   EXPECT_EQ(0, img_filter_->num_rewrites());
   EXPECT_EQ(0, js_filter_->num_rewrites());
   EXPECT_EQ(0, css_filter_->num_rewrites());

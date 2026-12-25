@@ -30,6 +30,7 @@
 #include "net/instaweb/rewriter/public/css_filter.h"
 #include "net/instaweb/rewriter/public/css_hierarchy.h"
 #include "net/instaweb/rewriter/public/css_resource_slot.h"
+#include "net/instaweb/rewriter/public/css_util.h"
 #include "net/instaweb/rewriter/public/image_combine_filter.h"
 #include "net/instaweb/rewriter/public/image_rewrite_filter.h"
 #include "net/instaweb/rewriter/public/resource.h"
@@ -275,6 +276,11 @@ void CssImageRewriter::RewriteRulesets(Css::Rulesets* rulesets,
             if (value->GetLexicalUnitType() == Css::Value::URI) {
               background_image_found = true;
               GoogleString rel_url = UnicodeTextToUTF8(value->GetStringValue());
+              if (css_util::IsReferenceToDocument(rel_url)) {
+                // Not an image. Resolved, it would be the URL of the page or
+                // stylesheet.
+                continue;
+              }
               // TODO(abliss): only do this resolution once.
               const GoogleUrl original_url(hierarchy->css_resolution_base(),
                                            rel_url);

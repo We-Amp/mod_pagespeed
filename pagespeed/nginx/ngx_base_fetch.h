@@ -147,10 +147,17 @@ class NgxBaseFetch : public AsyncFetch {
   // released while the event was in-flight.
   void Detach() {
     detached_ = true;
+    Abandon();
     DecrementRefCount();
   }
 
-  bool detached() { return detached_; }
+  bool detached() const { return detached_; }
+
+  // nginx is releasing the request: there is no client to write to. Call this
+  // before anything that ends the page, so that what is still queued for it is
+  // dropped rather than processed.
+  void Abandon() { abandoned_ = true; }
+  bool IsAbandoned() const override { return abandoned_; }
 
   ngx_http_request_t* request() { return request_; }
   NgxBaseFetchType base_fetch_type() { return base_fetch_type_; }
@@ -234,6 +241,8 @@ class NgxBaseFetch : public AsyncFetch {
   PreserveCachingHeaders preserve_caching_headers_;
   // Set to true just before the nginx side releases its reference
   bool detached_;
+  // See Abandon(). Rewrite threads read it.
+  std::atomic<bool> abandoned_{false};
   bool suppress_;
 
   // Zero-copy ALIASED serve (CycloneZeroCopyServe).  One borrowed blob +

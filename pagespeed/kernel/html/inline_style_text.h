@@ -27,10 +27,12 @@ enum class InlineStyleMode {
   // "\3c "; a '<' elsewhere is kept only before ASCII whitespace, '=', a
   // digit or '.', and any other one refuses the CSS.
   kHtml,
-  // Any other document (XHTML, a type or charset that is not known or not
-  // supported): CSS that holds a '<' anywhere is refused; nothing is
-  // rewritten.
+  // Any other HTML document (a charset that is not known or not supported):
+  // CSS that holds a '<' anywhere is refused; nothing is rewritten.
   kStrict,
+  // XHTML, or a type that is not known: as kStrict, and CSS that holds a '&'
+  // or "]]>", which XML reads as markup, is refused too.
+  kXml,
 };
 
 // Changes whenever the rules above change. Filters put it in the cache keys
@@ -38,7 +40,7 @@ enum class InlineStyleMode {
 // are never read.
 extern const char kInlineStyleScanVersion[];
 
-// The single-character tag of a mode, for cache keys: "h" or "x".
+// The single-character tag of a mode, for cache keys: "h", "x" or "m".
 const char* InlineStyleModeKey(InlineStyleMode mode);
 
 // The mode for an HTML document whose declared charset is `charset` (empty
@@ -52,7 +54,8 @@ InlineStyleMode InlineStyleModeForCharset(StringPiece charset);
 StringPieceVector InlineStyleCharsetLabelsForTesting();
 
 // True iff `text` may be written as the contents of a <style> element of a
-// document in `mode`: in kStrict it holds no '<'; in kHtml every '<' in it
+// document in `mode`: it holds no escape character (0x1b); in kStrict and kXml
+// it holds no '<', and in kXml no '&' or "]]>" either; in kHtml every '<' in it
 // is followed by ASCII whitespace, '=', a digit or '.' (so it is never the
 // last byte). Independent of any CSS parsing.
 bool IsSafeInlineStyleText(StringPiece text, InlineStyleMode mode);

@@ -608,6 +608,21 @@ class RewriteDomainTransformerTest : public RewriteTestBase {
     return result;
   }
 
+  // The whole output for input that comes in two parts.
+  GoogleString TransformInTwoParts(StringPiece first, StringPiece second) {
+    RewriteDomainTransformer transformer(&old_base_url_, &new_base_url_,
+                                         server_context(), options(),
+                                         message_handler());
+    CssTagScanner scanner(&transformer, message_handler());
+    GoogleString result;
+    StringWriter writer(&result);
+    EXPECT_TRUE(scanner.TransformUrlsStreaming(
+        first, CssTagScanner::kInputDoesNotIncludeEnd, &writer));
+    EXPECT_TRUE(scanner.TransformUrlsStreaming(
+        second, CssTagScanner::kInputIncludesEnd, &writer));
+    return result;
+  }
+
  protected:
   GoogleUrl old_base_url_;
   GoogleUrl new_base_url_;
@@ -748,9 +763,89 @@ TEST_F(RewriteDomainTransformerTest, UrlProperClose) {
 }
 
 TEST_F(RewriteDomainTransformerTest, UrlUnquoted) {
-  // Unquoted URLs can't have space in them, either.
-  // The important thing here is that transformed version doesn't get %20.
-  EXPECT_STREQ("url(http://old-base.com/foo bar)", Transform("url(/foo bar)"));
+  // Unquoted URLs can't have space in them, either. A browser ignores this
+  // one, up to the parenthesis, so it is left alone.
+  EXPECT_STREQ("url(/foo bar)url(http://old-base.com/a)",
+               Transform("url(/foo bar)url(/a)"));
+}
+
+TEST_F(RewriteDomainTransformerTest, InvalidUnquotedUrlIsSteppedOver) {
+  // Quotes and comments do not start inside a url( token.
+  EXPECT_STREQ("p{a:url(b \"c)}q{d:url(http://old-base.com/e)}",
+               Transform("p{a:url(b \"c)}q{d:url(e)}"));
+  EXPECT_STREQ("p{a:url(b /*)}q{d:url(http://old-base.com/e)}",
+               Transform("p{a:url(b /*)}q{d:url(e)}"));
+  EXPECT_STREQ("p{a:url(b\\62 'c\\)url(d)}q{e:url(http://old-base.com/f)}",
+               Transform("p{a:url(b\\62 'c\\)url(d)}q{e:url(f)}"));
+  const char* input[] = {"p{a:url(b \"", "c)}q{d:url(e)}", nullptr};
+  EXPECT_EQ(
+      "portion=p{a:, retain=url(b \"|"
+      "portion=url(b \"c)}q{d:url(http://old-base.com/e)}, retain=|",
+      TransformStreaming(input));
+}
+
+TEST_F(RewriteDomainTransformerTest, InvalidCharacterInUnquotedUrl) {
+  // These are left as written.
+  for (const char* url :
+       {"url(a\"b)", "url(a'b)", "url(a(b)", "url(a\x01)", "url(a\x7f)"}) {
+    const GoogleString input = StrCat("p{a:", url, "}q{b:url(");
+    EXPECT_EQ(StrCat(input, "http://old-base.com/c)}"),
+              Transform(StrCat(input, "c)}")));
+  }
+  EXPECT_STREQ("url(http://old-base.com/a\\(b)", Transform("url(a\\(b)"));
+}
+
+TEST_F(RewriteDomainTransformerTest, StreamingInvalidUrlAndLongerName) {
+  // Wherever the input is split, the output is the same.
+  static const char kInput[] = "p{a:my-url(b)url(c\"d)}q{e:url(f)}";
+  static const char kOutput[] =
+      "p{a:my-url(b)url(c\"d)}q{e:url(http://old-base.com/f)}";
+  for (size_t i = 1; i < STATIC_STRLEN(kInput); ++i) {
+    const GoogleString first(kInput, i);
+    EXPECT_EQ(kOutput, TransformInTwoParts(first, kInput + i)) << first;
+  }
+}
+
+TEST_F(RewriteDomainTransformerTest, UrlStringEndedByNewline) {
+  // The string is invalid and ends at the newline, which has to stay.
+  for (const char* newline : {"\n", "\r", "\f", "\r\n"}) {
+    const GoogleString input =
+        StrCat("p{a:url('b", newline, ")}q{c:'d'}r{e:url(");
+    EXPECT_EQ(StrCat(input, "http://old-base.com/f)}"),
+              Transform(StrCat(input, "f)}")));
+  }
+}
+
+TEST_F(RewriteDomainTransformerTest, UrlInLongerName) {
+  // Only a whole name makes a URL use. In others, a quote starts a string.
+  const char* const kNames[] = {
+      "my-url", "xurl",    "-url",  "_url",     "1url",        "#url",
+      "@url",   "\\75url", "\\url", "\\75 url", "\xc3\xa9url", "@importurl"};
+  for (const char* name : kNames) {
+    const GoogleString input = StrCat("p{a:", name, "(b'c)'}");
+    EXPECT_EQ(StrCat(input, "url(http://old-base.com/d)"),
+              Transform(StrCat(input, "url(d)")));
+  }
+  EXPECT_STREQ("a/**/url(http://old-base.com/b)", Transform("a/**/url(b)"));
+  EXPECT_STREQ("'a'url(http://old-base.com/b)", Transform("'a'url(b)"));
+  EXPECT_STREQ("\\\nurl(http://old-base.com/b)", Transform("\\\nurl(b)"));
+  EXPECT_STREQ("@import url(http://old-base.com/b)",
+               Transform("@import url(b)"));
+}
+
+TEST_F(RewriteDomainTransformerTest, StreamingUrlInLongerName) {
+  const char* input[] = {"my-", "url(b)", " url(b)", nullptr};
+  EXPECT_EQ(
+      "portion=my-, retain=|"
+      "portion=url(b), retain=|"
+      "portion= url(http://old-base.com/b), retain=|",
+      TransformStreaming(input));
+  const char* escape[] = {"\\7", "5 ", "url(b)", nullptr};
+  EXPECT_EQ(
+      "portion=, retain=\\7|"
+      "portion=, retain=\\75 |"
+      "portion=\\75 url(b), retain=|",
+      TransformStreaming(escape));
 }
 
 TEST_F(RewriteDomainTransformerTest, LotsOfWhitespace) {

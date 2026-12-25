@@ -329,7 +329,7 @@ bool ResponseHeaders::CombineContentTypes(const StringPiece& orig,
     GoogleString fresh_mime_type, fresh_charset;
     ret = ParseContentType(fresh, &fresh_mime_type, &fresh_charset);
     if (ret) {
-      if (charset.empty()) {
+      if (charset.empty() && IsValidCharsetValue(fresh_charset)) {
         charset = fresh_charset;
       }
       if (mime_type.empty()) {

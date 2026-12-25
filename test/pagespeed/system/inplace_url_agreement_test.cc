@@ -456,6 +456,47 @@ TEST(InPlaceRawPathIsCanonicalTest, ParserDependentSpellings) {
   }
 }
 
+bool PathReadsAlike(StringPiece target) {
+  GoogleUrl url(target[0] == '/' ? StrCat("http://", kHost, target)
+                                 : target.as_string());
+  EXPECT_TRUE(url.IsWebValid()) << target;
+  return RequestPathReadsAlike(target, url.PathSansQuery());
+}
+
+TEST(RequestPathReadsAlikeTest, OrdinarySpellings) {
+  for (const char* target : {"/",
+                             "/a.css",
+                             "/a/b/",
+                             "/a.css?x=/../y",
+                             "/a%20b.css",
+                             "/%61.css",
+                             "/caf%C3%A9.js",
+                             "/a|b.css",
+                             "/a%7Cb.css",
+                             "//a///b.css",
+                             "/a%2Fb.css",
+                             "/x/../a.css",
+                             "/x/./a.css",
+                             "/x/%2e%2e/a.css",
+                             "/x/..",
+                             "/x/.",
+                             "/a,20b.css+c.css.pagespeed.cc.HASH.css",
+                             "/a..b/c...css",
+                             "http://www.example.com/a.css",
+                             "http://www.example.com"}) {
+    EXPECT_TRUE(PathReadsAlike(target)) << target;
+  }
+}
+
+TEST(RequestPathReadsAlikeTest, SpellingsThatTheTwoReadApart) {
+  for (const char* target :
+       {"/a\\b.css", "/x\\..\\a.css", "/x/..\\a.css", "/x%2F..%2Fa.css",
+        "/x%2F..%2Fa.css.pagespeed.ce.HASH.css", "/a%2F.%2Fb.css",
+        "/a.css#/../b.css"}) {
+    EXPECT_FALSE(PathReadsAlike(target)) << target;
+  }
+}
+
 // Only a broken comparison would put another spelling in place: the rows
 // above fail against one that decodes before comparing.
 TEST(InPlaceRawPathIsCanonicalTest, TheComparisonIsByteForByte) {

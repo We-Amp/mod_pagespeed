@@ -204,6 +204,52 @@ TEST_F(CacheableResourceBaseTest, BasicCached) {
   CheckStats(resource_.get(), 2, 0, 0, 0, 1);
 }
 
+// A failed load leaves the body it received in the resource. The next load of
+// the same resource starts empty.
+TEST_F(CacheableResourceBaseTest, LoadAfterFailedLoad) {
+  ResponseHeaders headers;
+  SetDefaultLongCacheHeaders(&kContentTypeText, &headers);
+  headers.SetStatusAndReason(HttpStatus::kUnavailable);
+  const GoogleString error(1000, 'e');
+  SetFetchResponse(kTestUrl, headers, error);
+  MockResourceCallback callback(ResourcePtr(resource_.get()),
+                                server_context()->thread_system());
+  resource_->LoadAsync(
+      Resource::kReportFailureIfNotCacheable,
+      RequestContext::NewTestRequestContext(server_context()->thread_system()),
+      &callback);
+  EXPECT_TRUE(callback.done());
+  EXPECT_FALSE(callback.success());
+  EXPECT_FALSE(resource_->loaded());
+  EXPECT_EQ(static_cast<int64>(error.size()),
+            resource_->RetainedContentsSize());
+
+  // While the failure is remembered, a load fetches nothing.
+  MockResourceCallback callback2(ResourcePtr(resource_.get()),
+                                 server_context()->thread_system());
+  resource_->LoadAsync(
+      Resource::kReportFailureIfNotCacheable,
+      RequestContext::NewTestRequestContext(server_context()->thread_system()),
+      &callback2);
+  EXPECT_FALSE(callback2.success());
+  EXPECT_EQ(1, counting_url_async_fetcher()->fetch_count());
+  EXPECT_EQ(0, resource_->RetainedContentsSize());
+
+  // Later the origin answers again.
+  AdvanceTimeMs(Timer::kDayMs);
+  SetResponseWithDefaultHeaders(kTestUrl, kContentTypeText, kContent, 1000);
+  MockResourceCallback callback3(ResourcePtr(resource_.get()),
+                                 server_context()->thread_system());
+  resource_->LoadAsync(
+      Resource::kReportFailureIfNotCacheable,
+      RequestContext::NewTestRequestContext(server_context()->thread_system()),
+      &callback3);
+  EXPECT_TRUE(callback3.success());
+  EXPECT_EQ(kContent, resource_->ExtractUncompressedContents());
+  EXPECT_EQ(static_cast<int64>(StringPiece(kContent).size()),
+            resource_->RetainedContentsSize());
+}
+
 TEST_F(CacheableResourceBaseTest, Fallback) {
   options()->set_serve_stale_if_fetch_error(true);
   mock_url_fetcher()->Disable();

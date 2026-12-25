@@ -382,6 +382,17 @@ TEST_F(CssInlineFilterTest, CorrectlyInlineCssWithImports) {
                 "@import \"dir/foo.css\"; BODY { color: red; }\n");
 }
 
+TEST_F(CssInlineFilterTest, ContentTypeDecides) {
+  AddFilter(RewriteOptions::kInlineCss);
+  SetResponseWithDefaultHeaders("text.css", kContentTypeText, "a{b:c}", 100);
+  SetResponseWithDefaultHeaders("image.css", kContentTypePng, "a{b:c}", 100);
+  SetResponseWithDefaultHeaders("ok", kContentTypeCss, "a{b:c}", 100);
+  ValidateNoChanges("text", "<link rel=stylesheet href=text.css>");
+  ValidateNoChanges("image", "<link rel=stylesheet href=image.css>");
+  ValidateExpected("css", "<link rel=stylesheet href=ok>",
+                   "<style>a{b:c}</style>");
+}
+
 // https://github.com/apache/incubator-pagespeed-mod/issues/252
 TEST_F(CssInlineFilterTest, ClaimsXhtmlButHasUnclosedLink) {
   // XHTML text should not have unclosed links.  But if they do, like

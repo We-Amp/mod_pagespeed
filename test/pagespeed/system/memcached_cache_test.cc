@@ -21,21 +21,33 @@
 
 #include "pagespeed/system/memcached_cache.h"
 
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <chrono>
 #include <cstddef>
 #include <cstdlib>
+#include <future>
+#include <latch>
 #include <memory>
+#include <vector>
 
+#include "apr_network_io.h"  // NOLINT
 #include "base/logging.h"
 #include "pagespeed/kernel/base/google_message_handler.h"
 #include "pagespeed/kernel/base/hasher.h"
 #include "pagespeed/kernel/base/md5_hasher.h"
 #include "pagespeed/kernel/base/null_mutex.h"
 #include "pagespeed/kernel/base/posix_timer.h"
+#include "pagespeed/kernel/base/shared_string.h"
 #include "pagespeed/kernel/base/stack_buffer.h"
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/thread_system.h"
+#include "pagespeed/kernel/base/timer.h"
+#include "pagespeed/kernel/cache/cache_interface.h"
 #include "pagespeed/kernel/cache/cache_key_prepender.h"
 #include "pagespeed/kernel/cache/fallback_cache.h"
 #include "pagespeed/kernel/cache/lru_cache.h"
@@ -51,16 +63,146 @@
 #include "test/pagespeed/kernel/cache/cache_spammer.h"
 #include "test/pagespeed/kernel/cache/cache_test_base.h"
 #include "test/pagespeed/opt/http/mock_property_page.h"
+#include "test/pagespeed/system/tcp_server_thread_for_testing.h"
 
 namespace net_instaweb {
 
 namespace {
 
+const char kErrorBurstSize[] = "memcache_error_burst_size";
+const char kTimeouts[] = "memcache_timeouts";
 const int kTestValueSizeThreshold = 200;
 const size_t kLRUCacheSize = 3 * kTestValueSizeThreshold;
 const size_t kJustUnderThreshold = kTestValueSizeThreshold - 100;
 const size_t kLargeWriteSize = kTestValueSizeThreshold + 1;
 const size_t kHugeWriteSize = 2 * kTestValueSizeThreshold;
+
+// A memcached server without any values. It writes down how many keys each
+// group of lookups has; read that after the server is gone. The client sends
+// quiet lookups, which get no answer for a missing key, and ends the group with
+// a no-op, which gets one.
+class CountingServerThread : public TcpServerThreadForTesting {
+ public:
+  CountingServerThread(ThreadSystem* thread_system, std::vector<int>* groups)
+      : TcpServerThreadForTesting(0, "memcached_counting_server",
+                                  thread_system),
+        groups_(groups) {}
+  ~CountingServerThread() override { ShutDown(); }
+
+ private:
+  static constexpr size_t kHeaderSize = 24;
+  static constexpr char kGetWithKeyQuietly = 0x0d;
+  static constexpr char kNoOp = 0x0a;
+
+  void HandleClientConnection(apr_socket_t* sock) override {
+    GoogleString input;
+    int num_keys = 0;
+    char buf[4096];
+    apr_size_t size = sizeof(buf);
+    while (apr_socket_recv(sock, buf, &size) == APR_SUCCESS) {
+      input.append(buf, size);
+      size = sizeof(buf);
+      while (input.size() >= kHeaderSize) {
+        // Bytes 8 to 11 are the size of what follows the header. All requests
+        // here are small.
+        const size_t request_size =
+            kHeaderSize + static_cast<unsigned char>(input[11]);
+        if (input.size() < request_size) {
+          break;
+        }
+        const char opcode = input[1];
+        if (opcode == kGetWithKeyQuietly) {
+          ++num_keys;
+        } else if (opcode == kNoOp) {
+          groups_->push_back(num_keys);
+          num_keys = 0;
+          GoogleString reply(kHeaderSize, '\0');
+          reply[0] = static_cast<char>(0x81);
+          reply[1] = opcode;
+          reply.replace(12, 4, input, 12, 4);  // The id of the request.
+          apr_size_t reply_size = reply.size();
+          apr_socket_send(sock, reply.data(), &reply_size);
+        }
+        input.erase(0, request_size);
+      }
+    }
+    apr_socket_close(sock);
+  }
+
+  std::vector<int>* groups_;
+};
+
+// A port on this host where nothing answers: connections are refused, or with
+// `listen` they are accepted and that is all.
+class SilentPort {
+ public:
+  explicit SilentPort(bool listen) : fd_(socket(AF_INET, SOCK_STREAM, 0)) {
+    sockaddr_in address = {};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t size = sizeof(address);
+    CHECK_EQ(0, bind(fd_, reinterpret_cast<sockaddr*>(&address), size));
+    CHECK_EQ(0, getsockname(fd_, reinterpret_cast<sockaddr*>(&address), &size));
+    port_ = ntohs(address.sin_port);
+    if (listen) {
+      CHECK_EQ(0, ::listen(fd_, 100));
+    }
+  }
+  ~SilentPort() { close(fd_); }
+  SilentPort(const SilentPort&) = delete;
+  SilentPort& operator=(const SilentPort&) = delete;
+
+  ExternalServerSpec spec() const {
+    return ExternalServerSpec("127.0.0.1", port_);
+  }
+
+ private:
+  int fd_;
+  int port_;
+};
+
+// Uses the cache again from its callback, which a callback may do. That runs in
+// another thread, so that the test has a time limit.
+class ReentrantCallback : public CacheInterface::Callback {
+ public:
+  explicit ReentrantCallback(CacheInterface* cache) : cache_(cache) {}
+
+  void Done(CacheInterface::KeyState state) override {
+    ++calls_;
+    state_ = state;
+    use_ = std::async(std::launch::async, [this]() {
+      cache_->Put("from callback", SharedString("value"));
+      CacheInterface::SynchronousCallback get;
+      cache_->Get("from callback", &get);
+      cache_->Delete("from callback");
+    });
+    could_use_ =
+        use_.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+  }
+
+  int calls_ = 0;
+  bool could_use_ = false;
+  CacheInterface::KeyState state_ = CacheInterface::kNotFound;
+
+ private:
+  CacheInterface* cache_;
+  std::future<void> use_;  // Its destructor waits for the thread.
+};
+
+// Takes a while, on a mock clock.
+class SlowCallback : public CacheInterface::Callback {
+ public:
+  explicit SlowCallback(MockTimer* timer) : timer_(timer) {}
+  void Done(CacheInterface::KeyState state) override {
+    state_ = state;
+    timer_->AdvanceMs(10 * Timer::kSecondMs);
+  }
+
+  CacheInterface::KeyState state_ = CacheInterface::kNotFound;
+
+ private:
+  MockTimer* timer_;
+};
 
 }  // namespace
 
@@ -125,6 +267,21 @@ class MemcachedCacheTest : public CacheTestBase {
     EXPECT_TRUE(initialized || cluster_spec_.empty())
         << "Please start memcached on " << cluster_spec_.ToString();
     return initialized;
+  }
+
+  // Looks up 100 keys that no server has.
+  void LookUpManyMissingKeys() {
+    auto* request = new CacheInterface::MultiGetRequest;
+    std::vector<Callback*> callbacks;
+    for (int i = 0; i < 100; ++i) {
+      callbacks.push_back(AddCallback());
+      request->push_back(CacheInterface::KeyCallback(
+          StrCat("key", IntegerToString(i)), callbacks.back()));
+    }
+    servers_->MultiGet(request);
+    for (Callback* callback : callbacks) {
+      WaitAndCheckNotFound(callback);
+    }
   }
 
   CacheInterface* Cache() override { return cache_.get(); }
@@ -204,6 +361,245 @@ TEST_F(MemcachedCacheTest, MultiGetWithDuplicatedKey) {
   servers_->MultiGet(request);
   WaitAndCheck(first, "value");
   WaitAndCheck(second, "value");
+}
+
+// Many keys are looked up in groups.
+TEST_F(MemcachedCacheTest, MultiGetOfManyKeysIsSplitUp) {
+  apr_initialize();
+  std::vector<int> groups;
+  auto server =
+      std::make_unique<CountingServerThread>(thread_system_.get(), &groups);
+  ASSERT_TRUE(server->Start());
+  cluster_spec_.servers = {
+      ExternalServerSpec("127.0.0.1", server->GetListeningPort())};
+  servers_ = std::make_unique<MemcachedCache>(cluster_spec_, 5, &md5_hasher_,
+                                              &statistics_, &timer_, &handler_);
+  ASSERT_TRUE(servers_->Connect());
+
+  LookUpManyMissingKeys();
+  EXPECT_EQ(0, statistics_.GetUpDownCounter(kErrorBurstSize)->Get());
+
+  servers_.reset();  // Closes the connection, which ends the server.
+  server.reset();
+  EXPECT_EQ((std::vector<int>{16, 16, 16, 16, 16, 16, 4}), groups);
+}
+
+// Without an answer, a lookup of many keys takes one timeout and counts as one
+// error.
+TEST_F(MemcachedCacheTest, MultiGetOfManyKeysStopsAtTimeout) {
+  for (int num_servers : {1, 2}) {
+    SCOPED_TRACE(num_servers);
+    statistics_.Clear();
+    std::vector<std::unique_ptr<SilentPort>> ports;
+    cluster_spec_.servers.clear();
+    for (int i = 0; i < num_servers; ++i) {
+      ports.push_back(std::make_unique<SilentPort>(true));
+      cluster_spec_.servers.push_back(ports.back()->spec());
+    }
+    PosixTimer timer;
+    servers_ = std::make_unique<MemcachedCache>(
+        cluster_spec_, 5, &md5_hasher_, &statistics_, &timer, &handler_);
+    servers_->set_timeout_us(100 * 1000);
+    ASSERT_TRUE(servers_->Connect());
+    LookUpManyMissingKeys();
+    EXPECT_EQ(1, statistics_.GetVariable(kTimeouts)->Get());
+    EXPECT_EQ(1, statistics_.GetUpDownCounter(kErrorBurstSize)->Get());
+    EXPECT_TRUE(servers_->IsHealthy());
+    servers_.reset();
+  }
+}
+
+// The time that callbacks take does not count as waiting for the servers.
+TEST_F(MemcachedCacheTest, SlowCallbackIsNotATimeout) {
+  if (!InitMemcachedOrSkip(true)) {
+    return;
+  }
+  servers_->set_timeout_us(5 * Timer::kSecondUs);
+  CheckPut(servers_.get(), "slow0", "value");
+  CheckPut(servers_.get(), "slow99", "value");
+  std::vector<std::unique_ptr<SlowCallback>> callbacks;
+  auto* request = new CacheInterface::MultiGetRequest;
+  for (int i = 0; i < 100; ++i) {
+    callbacks.push_back(std::make_unique<SlowCallback>(&timer_));
+    request->push_back(CacheInterface::KeyCallback(
+        StrCat("slow", IntegerToString(i)), callbacks.back().get()));
+  }
+  servers_->MultiGet(request);
+  EXPECT_EQ(CacheInterface::kAvailable, callbacks[0]->state_);
+  EXPECT_EQ(CacheInterface::kNotFound, callbacks[1]->state_);
+  EXPECT_EQ(CacheInterface::kAvailable, callbacks[99]->state_);
+  EXPECT_EQ(0, statistics_.GetVariable(kTimeouts)->Get());
+  EXPECT_EQ(0, statistics_.GetUpDownCounter(kErrorBurstSize)->Get());
+}
+
+// One lookup does not mark all servers as unhealthy when one of them refuses
+// connections.
+TEST_F(MemcachedCacheTest, MultiGetOfManyKeysWithOneServerDown) {
+  SilentPort accepts(true);
+  SilentPort refuses(false);
+  cluster_spec_.servers = {accepts.spec(), refuses.spec()};
+  servers_ = std::make_unique<MemcachedCache>(cluster_spec_, 5, &md5_hasher_,
+                                              &statistics_, &timer_, &handler_);
+  servers_->set_timeout_us(100 * 1000);
+  ASSERT_TRUE(servers_->Connect());
+  LookUpManyMissingKeys();
+  EXPECT_EQ(1, statistics_.GetUpDownCounter(kErrorBurstSize)->Get());
+  EXPECT_TRUE(servers_->IsHealthy());
+}
+
+// While the servers do not answer, operations of other threads wait for one
+// timeout, and not for the timeouts of all operations before them.
+TEST_F(MemcachedCacheTest, WaitsForOtherOperationsInTime) {
+  SilentPort silent(true);
+  cluster_spec_.servers = {silent.spec()};
+  PosixTimer timer;
+  servers_ = std::make_unique<MemcachedCache>(cluster_spec_, 5, &md5_hasher_,
+                                              &statistics_, &timer, &handler_);
+  servers_->set_timeout_us(Timer::kSecondUs);
+  ASSERT_TRUE(servers_->Connect());
+
+  constexpr int kNumThreads = 9;
+  std::latch start(kNumThreads);
+  std::vector<std::future<void>> operations;
+  for (int i = 0; i < kNumThreads; ++i) {
+    operations.push_back(std::async(std::launch::async, [this, i, &start]() {
+      start.arrive_and_wait();
+      if (i % 3 == 0) {
+        CacheInterface::SynchronousCallback get;
+        servers_->Get("key", &get);
+        EXPECT_TRUE(get.called());
+        EXPECT_EQ(CacheInterface::kNotFound, get.state());
+      } else if (i % 3 == 1) {
+        CacheInterface::SynchronousCallback get;
+        auto* request = new CacheInterface::MultiGetRequest;
+        request->push_back(CacheInterface::KeyCallback("key", &get));
+        servers_->MultiGet(request);
+        EXPECT_TRUE(get.called());
+        EXPECT_EQ(CacheInterface::kNotFound, get.state());
+      } else {
+        servers_->Put("key", SharedString("value"));
+      }
+    }));
+  }
+  for (std::future<void>& operation : operations) {
+    operation.get();
+  }
+  // Only the first operation got to the server, and perhaps one that was just
+  // in time.
+  EXPECT_LE(1, statistics_.GetUpDownCounter(kErrorBurstSize)->Get());
+  EXPECT_GE(2, statistics_.GetUpDownCounter(kErrorBurstSize)->Get());
+  EXPECT_LE(kNumThreads - 2, statistics_.GetVariable(kTimeouts)->Get());
+}
+
+// A timeout under a millisecond counts as one millisecond, and not as none: a
+// lookup of missing keys is then not an error. A busy machine can miss that
+// time now and then, but not every time.
+TEST_F(MemcachedCacheTest, SmallTimeoutIsNotZero) {
+  if (!InitMemcachedOrSkip(true)) {
+    return;
+  }
+  servers_->set_timeout_us(500);
+  bool in_time = false;
+  for (int i = 0; i < 100 && !in_time; ++i) {
+    statistics_.Clear();
+    LookUpManyMissingKeys();
+    in_time = statistics_.GetUpDownCounter(kErrorBurstSize)->Get() == 0;
+  }
+  EXPECT_TRUE(in_time);
+}
+
+TEST_F(MemcachedCacheTest, CallbackCanUseTheCache) {
+  if (!InitMemcachedOrSkip(true)) {
+    return;
+  }
+  CheckPut(servers_.get(), "name", "value");
+  for (const char* key : {"name", "missing"}) {
+    const CacheInterface::KeyState expected = StringPiece(key) == "name"
+                                                  ? CacheInterface::kAvailable
+                                                  : CacheInterface::kNotFound;
+    ReentrantCallback get(servers_.get());
+    servers_->Get(key, &get);
+    EXPECT_EQ(1, get.calls_) << key;
+    EXPECT_EQ(expected, get.state_) << key;
+    EXPECT_TRUE(get.could_use_) << key;
+
+    ReentrantCallback multi_get(servers_.get());
+    CacheInterface::MultiGetRequest* request =
+        new CacheInterface::MultiGetRequest;
+    request->push_back(CacheInterface::KeyCallback(key, &multi_get));
+    servers_->MultiGet(request);
+    EXPECT_EQ(1, multi_get.calls_) << key;
+    EXPECT_EQ(expected, multi_get.state_) << key;
+    EXPECT_TRUE(multi_get.could_use_) << key;
+  }
+}
+
+// The same for each of many keys, which are looked up in groups.
+TEST_F(MemcachedCacheTest, CallbacksOfManyKeysCanUseTheCache) {
+  if (!InitMemcachedOrSkip(true)) {
+    return;
+  }
+  std::vector<std::unique_ptr<ReentrantCallback>> callbacks;
+  auto* request = new CacheInterface::MultiGetRequest;
+  for (int i = 0; i < 100; ++i) {
+    const GoogleString key = StrCat("many", IntegerToString(i));
+    if (i % 2 == 0) {
+      CheckPut(servers_.get(), key, "value");
+    }
+    callbacks.push_back(std::make_unique<ReentrantCallback>(servers_.get()));
+    request->push_back(CacheInterface::KeyCallback(key, callbacks[i].get()));
+  }
+  servers_->MultiGet(request);
+  for (int i = 0; i < 100; ++i) {
+    EXPECT_EQ(1, callbacks[i]->calls_) << i;
+    EXPECT_EQ(
+        i % 2 == 0 ? CacheInterface::kAvailable : CacheInterface::kNotFound,
+        callbacks[i]->state_)
+        << i;
+    EXPECT_TRUE(callbacks[i]->could_use_) << i;
+  }
+}
+
+// The same while the servers count as unhealthy; needs no server.
+TEST_F(MemcachedCacheTest, CallbackCanUseTheCacheWhenUnhealthy) {
+  cluster_spec_.servers = {ExternalServerSpec("localhost", 99999)};
+  ConnectToMemcached(true);
+  servers_->ShutDown();
+  ReentrantCallback get(servers_.get());
+  servers_->Get("name", &get);
+  EXPECT_EQ(1, get.calls_);
+  EXPECT_TRUE(get.could_use_);
+
+  ReentrantCallback multi_get(servers_.get());
+  CacheInterface::MultiGetRequest* request =
+      new CacheInterface::MultiGetRequest;
+  request->push_back(CacheInterface::KeyCallback("name", &multi_get));
+  servers_->MultiGet(request);
+  EXPECT_EQ(1, multi_get.calls_);
+  EXPECT_TRUE(multi_get.could_use_);
+}
+
+// The same after an error from the servers; needs no server either.
+TEST_F(MemcachedCacheTest, CallbackCanUseTheCacheAfterError) {
+  cluster_spec_.servers = {ExternalServerSpec("localhost", 99999)};
+  ConnectToMemcached(true);
+  EXPECT_TRUE(servers_->IsHealthy());
+  ReentrantCallback get(servers_.get());
+  servers_->Get("name", &get);
+  EXPECT_EQ(1, get.calls_);
+  EXPECT_EQ(CacheInterface::kNotFound, get.state_);
+  EXPECT_TRUE(get.could_use_);
+
+  statistics_.Clear();  // The callback had errors too.
+  EXPECT_TRUE(servers_->IsHealthy());
+  ReentrantCallback multi_get(servers_.get());
+  CacheInterface::MultiGetRequest* request =
+      new CacheInterface::MultiGetRequest;
+  request->push_back(CacheInterface::KeyCallback("name", &multi_get));
+  servers_->MultiGet(request);
+  EXPECT_EQ(1, multi_get.calls_);
+  EXPECT_EQ(CacheInterface::kNotFound, multi_get.state_);
+  EXPECT_TRUE(multi_get.could_use_);
 }
 
 // The records of a page are read with one request, also when one of them is so
@@ -486,11 +882,11 @@ TEST_F(MemcachedCacheTest, ThreadSafe) {
                          thread_system_.get());
 }
 
-// Tests that a very low timeout value causes a simple Get to fail.
+// Tests that no time at all causes a simple Get to fail.
 // This test is flaky on slow machines. Set $MEMCACHE_TIMEOUT_TEST to run it.
-TEST_F(MemcachedCacheTest, OneMicrosecondGet) {
+TEST_F(MemcachedCacheTest, ZeroTimeoutGet) {
   if (getenv("MEMCACHE_TIMEOUT_TEST") == nullptr) {
-    LOG(WARNING) << "Skipping flaky test MemcachedCacheTest.OneMicrosecondGet, "
+    LOG(WARNING) << "Skipping flaky test MemcachedCacheTest.ZeroTimeoutGet, "
                  << "set $MEMCACHE_TIMEOUT_TEST to run it";
     return;
   }
@@ -502,14 +898,14 @@ TEST_F(MemcachedCacheTest, OneMicrosecondGet) {
   CheckPut("Name", "Value");
   CheckGet("Name", "Value");
 
-  servers_->set_timeout_us(1);
+  servers_->set_timeout_us(0);
   CheckNotFound("Name");
   EXPECT_EQ(1, statistics_.GetVariable("memcache_timeouts")->Get());
 }
 
-TEST_F(MemcachedCacheTest, OneMicrosecondPut) {
+TEST_F(MemcachedCacheTest, ZeroTimeoutPut) {
   if (getenv("MEMCACHE_TIMEOUT_TEST") == nullptr) {
-    LOG(WARNING) << "Skipping flaky test MemcachedCacheTest.OneMicrosecondPut, "
+    LOG(WARNING) << "Skipping flaky test MemcachedCacheTest.ZeroTimeoutPut, "
                  << "set $MEMCACHE_TIMEOUT_TEST to run it";
     return;
   }
@@ -521,16 +917,15 @@ TEST_F(MemcachedCacheTest, OneMicrosecondPut) {
   CheckPut("Name", "Value");
   CheckGet("Name", "Value");
 
-  servers_->set_timeout_us(1);
+  servers_->set_timeout_us(0);
   CheckPut("Name", "Value");
   EXPECT_EQ(1, statistics_.GetVariable("memcache_timeouts")->Get());
 }
 
-TEST_F(MemcachedCacheTest, OneMicrosecondDelete) {
+TEST_F(MemcachedCacheTest, ZeroTimeoutDelete) {
   if (getenv("MEMCACHE_TIMEOUT_TEST") == nullptr) {
-    LOG(WARNING)
-        << "Skipping flaky test MemcachedCacheTest.OneMicrosecondDelete, "
-        << "set $MEMCACHE_TIMEOUT_TEST to run it";
+    LOG(WARNING) << "Skipping flaky test MemcachedCacheTest.ZeroTimeoutDelete, "
+                 << "set $MEMCACHE_TIMEOUT_TEST to run it";
     return;
   }
 
@@ -541,7 +936,7 @@ TEST_F(MemcachedCacheTest, OneMicrosecondDelete) {
   CheckPut("Name", "Value");
   CheckGet("Name", "Value");
 
-  servers_->set_timeout_us(1);
+  servers_->set_timeout_us(0);
   CheckDelete("Name");
   EXPECT_EQ(1, statistics_.GetVariable("memcache_timeouts")->Get());
 }

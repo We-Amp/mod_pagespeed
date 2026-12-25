@@ -159,10 +159,14 @@ public class InverseForwardHeaderTests
     }
 
     [Fact]
-    public async Task ForwardedRequest_AppendsXForwardedFor()
+    public async Task ForwardedRequest_LeavesXForwardedForAsReceived()
     {
-        var req = await Transform(InverseTestSupport.NewEndpoint(), remoteIp: "203.0.113.9");
-        First(req, InverseForwardTransformer.ForwardedForHeader).Should().Contain("203.0.113.9");
+        var none = await Transform(InverseTestSupport.NewEndpoint(), remoteIp: "203.0.113.9");
+        Count(none, "X-Forwarded-For").Should().Be(0, "the app must not see an address the client did not send");
+
+        var sent = await Transform(InverseTestSupport.NewEndpoint(), remoteIp: "203.0.113.9",
+            headers: new Dictionary<string, string> { ["X-Forwarded-For"] = "198.51.100.7" });
+        sent.Headers.GetValues("X-Forwarded-For").Should().Equal("198.51.100.7");
     }
 
     [Fact]

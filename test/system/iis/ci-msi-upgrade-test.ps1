@@ -405,6 +405,27 @@ $installScript = {
     }
     Write-Host "LICENSE + NOTICE + THIRD-PARTY-NOTICES installed alongside the module"
 
+    # The data folders inherit nothing from C:\ProgramData: no account outside
+    # the web server's own may add files, or read the cache and the logs.
+    $users = New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-545'
+    foreach ($d in @('', '\PageSpeed', '\PageSpeed\cache', '\PageSpeed\logs')) {
+        $folder = "C:\ProgramData\We-Amp$d"
+        $rights = 0
+        foreach ($rule in (Get-Acl -LiteralPath $folder).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+            if ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) { continue }
+            if ($rule.IdentityReference -eq $users) { $rights = $rights -bor [int]$rule.FileSystemRights }
+        }
+        $allowed = if ($d -match 'cache|logs') { 0 } else { [int][Security.AccessControl.FileSystemRights]'ReadAndExecute, Synchronize' }
+        if ($rights -band (-bnot $allowed)) { throw "Users have more rights than intended on ${folder}: $((& icacls.exe $folder) -join ' ')" }
+    }
+    # What an upgrade renamed is closed: only SYSTEM and Administrators.
+    foreach ($old in @(Get-ChildItem C:\ProgramData\We-Amp -Recurse -Depth 1 -Force | Where-Object { $_.Name -match '^(cache|logs)\.pre-install-' })) {
+        $others = @((Get-Acl -LiteralPath $old.FullName).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference.Value -notin 'S-1-5-18', 'S-1-5-32-544' })
+        if ($others.Count) { throw "$($old.FullName) is not closed: $((& icacls.exe $old.FullName) -join ' ')" }
+        Write-Host "$($old.Name) is closed"
+    }
+    Write-Host "Data folders: no rights for other users beyond reading the configuration"
+
     # The optimizer, when the package carries it: installed, and off.
     if ($using:expectOptimizer) {
         foreach ($f in @('factory_worker.exe', 'pagespeed.dll', 'optimizer-LICENSE.txt', 'optimizer-NOTICE.txt')) {

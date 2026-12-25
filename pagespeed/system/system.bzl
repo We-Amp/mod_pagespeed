@@ -108,6 +108,7 @@ SYSTEM_CORE_DEPS = [
     ":optimizer_volume_state",
     ":prometheus_metrics",
     ":redis_cache",
+    ":file_owner",
     ":rule_pack_decision_log",
     ":rule_pack_signature",
     ":serve_host_names",

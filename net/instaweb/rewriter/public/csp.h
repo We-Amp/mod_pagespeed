@@ -291,6 +291,10 @@ class CspPolicy {
   // <base> to change the path and thus resolution.
   bool BaseUriDisablesAllBases() const;
 
+  // The number of source expressions in the directives that a URL is matched
+  // against: those CanLoadUrl() and IsBasePermitted() look at.
+  size_t NumSourceExpressions() const;
+
  private:
   // Returns the source list that effectively governs 'specific',
   // following the CSP3 fallback chain: 'specific' if present, else
@@ -431,9 +435,16 @@ class CspContext {
   }
 
   void AddPolicy(std::unique_ptr<CspPolicy> policy);
-  void Clear() { policies_.clear(); }
+  void Clear() {
+    policies_.clear();
+    num_source_expressions_ = 0;
+  }
   size_t policies_size() const { return policies_.size(); }
   bool empty() const { return policies_.empty(); }
+
+  // CspPolicy::NumSourceExpressions() over all policies. CanLoadUrl() matches
+  // one URL against no more than that.
+  size_t NumSourceExpressions() const { return num_source_expressions_; }
 
  private:
   using SimplePredicateFn = bool (CspPolicy::*)() const;
@@ -451,6 +462,7 @@ class CspContext {
   }
 
   std::vector<std::shared_ptr<const CspPolicy>> policies_;
+  size_t num_source_expressions_ = 0;
 };
 
 }  // namespace net_instaweb

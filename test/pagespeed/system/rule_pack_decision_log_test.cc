@@ -103,6 +103,89 @@ TEST_F(RulePackDecisionLogTest, WritesOneLinePerKey) {
 #endif
 }
 
+#ifndef _WIN32
+// Directories are writable by their owner only, also without a umask, and one
+// that an earlier version left open is closed.
+TEST_F(RulePackDecisionLogTest, DirectoriesAreClosedToOthers) {
+  const mode_t saved = umask(0);
+  auto mode = [](const std::filesystem::path& path) {
+    struct stat st;
+    return stat(path.c_str(), &st) == 0 ? st.st_mode & 07777 : 0;
+  };
+  {
+    RulePackDecisionLog log(dir_.string());
+    EXPECT_EQ(RulePackDecisionLog::Result::kWritten,
+              log.Write("k", "x", kNoon, &handler_));
+  }
+  EXPECT_EQ(0755, mode(dir_));
+  EXPECT_EQ(0755, mode(dir_.parent_path()));
+  EXPECT_EQ(0640, mode(Day(kNoon)));
+  ASSERT_EQ(0, chmod(dir_.c_str(), 0777));
+  ASSERT_EQ(0, chmod(dir_.parent_path().c_str(), 0777));
+  RulePackDecisionLog log(dir_.string());
+  EXPECT_EQ(RulePackDecisionLog::Result::kWritten,
+            log.Write("k", "y", kNoon, &handler_));
+  EXPECT_EQ(0755, mode(dir_));
+  EXPECT_EQ(0755, mode(dir_.parent_path()));
+  EXPECT_EQ("x\ny\n", ReadAll(Day(kNoon)));
+  umask(saved);
+}
+
+// What is not a plain file of one name is not written to.
+TEST_F(RulePackDecisionLogTest, DoesNotWriteThroughALink) {
+  std::filesystem::create_directories(dir_);
+  const std::filesystem::path target = dir_ / "target";
+  std::ofstream(target) << "kept";
+  ASSERT_EQ(0, symlink(target.c_str(), Day(kNoon).c_str()));
+  {
+    RulePackDecisionLog log(dir_.string());
+    EXPECT_EQ(RulePackDecisionLog::Result::kDropped,
+              log.Write("k", "x", kNoon, &handler_));
+  }
+  EXPECT_EQ(1, handler_.TotalMessages());
+  std::filesystem::remove(Day(kNoon));
+  ASSERT_EQ(0, link(target.c_str(), Day(kNoon).c_str()));
+  RulePackDecisionLog log(dir_.string());
+  EXPECT_EQ(RulePackDecisionLog::Result::kDropped,
+            log.Write("k", "x", kNoon, &handler_));
+  EXPECT_EQ(2, handler_.TotalMessages());
+  EXPECT_EQ("kept", ReadAll(target));
+}
+
+TEST_F(RulePackDecisionLogTest, DoesNotUseWhatAnotherUserMade) {
+  if (geteuid() != 0) {
+    GTEST_SKIP() << "needs root to make files of another user";
+  }
+  constexpr uid_t kOther = 5432;
+  std::filesystem::create_directories(dir_);
+  std::ofstream(Day(kNoon)) << "kept";
+  ASSERT_EQ(0, chmod(Day(kNoon).c_str(), 0666));
+  ASSERT_EQ(0, chown(Day(kNoon).c_str(), kOther, kOther));
+  {
+    RulePackDecisionLog log(dir_.string());
+    EXPECT_EQ(RulePackDecisionLog::Result::kDropped,
+              log.Write("k", "x", kNoon, &handler_));
+  }
+  EXPECT_EQ("kept", ReadAll(Day(kNoon)));
+  EXPECT_EQ(1, handler_.TotalMessages());
+
+  std::filesystem::remove(Day(kNoon));
+  ASSERT_EQ(0, chown(dir_.c_str(), kOther, kOther));
+  {
+    RulePackDecisionLog log(dir_.string());
+    EXPECT_EQ(RulePackDecisionLog::Result::kDropped,
+              log.Write("k", "x", kNoon, &handler_));
+  }
+  EXPECT_FALSE(std::filesystem::exists(Day(kNoon)));
+  EXPECT_EQ(2, handler_.TotalMessages());
+
+  ASSERT_EQ(0, chown(dir_.c_str(), 0, 0));
+  RulePackDecisionLog log(dir_.string());
+  EXPECT_EQ(RulePackDecisionLog::Result::kWritten,
+            log.Write("k", "x", kNoon, &handler_));
+}
+#endif  // !_WIN32
+
 TEST_F(RulePackDecisionLogTest, AFullKeySetIsClearedNotDropped) {
   RulePackDecisionLog log(dir_.string());
   for (size_t i = 0; i < RulePackDecisionLog::kMaxDedupKeys; ++i) {

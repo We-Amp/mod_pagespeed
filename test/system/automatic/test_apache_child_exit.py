@@ -72,12 +72,15 @@ SITES = "/etc/apache2/sites-available"
 MODE_LINE = "ModPagespeedDaemonHtmlCache serve-variants"
 MARK = "#@@child-exit@@"
 # All children start with the server, and none later: one that starts while the
-# settings file is a pipe would read it before it serves anything.
+# settings file is a pipe would read it before it serves anything. After a
+# graceful restart Apache may start fewer than StartServers: it does not
+# replace a child that ends in the second after it. MinSpareServers brings the
+# rest.
 POOL = 16
 FIXED_POOL = f"""CoreDumpDirectory /tmp
 <IfModule mpm_prefork_module>
   StartServers {POOL}
-  MinSpareServers 1
+  MinSpareServers {POOL}
   MaxSpareServers {POOL}
   MaxRequestWorkers {POOL}
 </IfModule>
@@ -93,6 +96,13 @@ TICK_S = 5.5
 HOLDS_S = (1.0, None)
 # The two seconds, the time Apache itself needs, and room for a busy machine.
 EXIT_S = 10.0
+# A child that starts while the test holds the lock on the directory of the
+# optimizer's cache waits for it when it opens the cache, five seconds at most
+# (kVolumeOpenLockStartupWaitMs). It tries for each virtual host, but not again
+# within a quarter of a second after a wait. On a busy machine the virtual
+# hosts take longer than that, and it waits a second time. Then come the ten
+# seconds that every child gets.
+START_WAITS_S = 2 * 5.0
 # The virtual host, pages and requests of the second case.
 STOP_HOST = "stop-during-request.example.com"
 STOP_SITE = "/etc/apache2/sites-enabled/zz-pagespeed-stop-during-request.conf"
@@ -203,9 +213,9 @@ def _refuse_company() -> None:
             pytest.fail(f"this test restarts Apache, and pytest also runs as {pid}: {argv}")
 
 
-def _wait_until_gone(pids: Set[int]) -> Set[int]:
-    """Those of `pids` that are still children of Apache after EXIT_S."""
-    deadline = time.monotonic() + EXIT_S
+def _wait_until_gone(pids: Set[int], limit: float = EXIT_S) -> Set[int]:
+    """Those of `pids` that are still children of Apache after `limit` seconds."""
+    deadline = time.monotonic() + limit
     while pids & _children() and time.monotonic() < deadline:
         time.sleep(0.1)
     return pids & _children()
@@ -515,7 +525,7 @@ def _children_wait_before_the_module(workers: Set[int]) -> Iterator[None]:
 
 @contextlib.contextmanager
 def _children_wait_in_the_module(workers: Set[int]) -> Iterator[None]:
-    """New children wait in this module's child_init hook, at most five seconds.
+    """New children wait in this module's child_init hook, see START_WAITS_S.
 
     They take a lock on the directory of the optimizer's cache there.
     """
@@ -543,9 +553,12 @@ def _children_wait_in_the_module(workers: Set[int]) -> Iterator[None]:
 @pytest.mark.timeout(600)
 @pytest.mark.parametrize("number", [signal.SIGTERM, SIGHUP], ids=["SIGTERM", "SIGHUP"])
 @pytest.mark.parametrize(
-    "waiting", [_children_wait_before_the_module, _children_wait_in_the_module],
+    "waiting, limit",
+    [(_children_wait_before_the_module, EXIT_S),
+     (_children_wait_in_the_module, START_WAITS_S + EXIT_S)],
     ids=["before_the_module", "in_the_module"])
-def test_child_that_is_starting_ends_cleanly(apache: None, waiting: Any, number: int) -> None:
+def test_child_that_is_starting_ends_cleanly(
+        apache: None, waiting: Any, limit: float, number: int) -> None:
     """A child has the parent's complete objects at first, and makes them its own.
 
     A signal that ends it halfway through that is held until it is done.
@@ -570,13 +583,13 @@ def test_child_that_is_starting_ends_cleanly(apache: None, waiting: Any, number:
                      if [name for _, name, _ in _threads(pid)].count("apache2") >= 2}
             assert starting and not ready, f"TEST SETUP: of {starting}, {ready} have started"
             _sudo("kill", f"-{int(number)}", *map(str, starting), check=False)
-            left = _wait_until_gone(starting)
+            left = _wait_until_gone(starting, limit)
         # The master reports how a child ended when it next looks.
         time.sleep(1.5)
         _restart_from_scratch()
         crashes = CRASH.findall(_log()[before:])
         assert not crashes, f"{len(crashes)} crashed: {crashes[0]}"
-        assert not left, f"children still there after {EXIT_S} s: {sorted(left)}"
+        assert not left, f"children still there after {limit} s: {sorted(left)}"
 
 
 class _SlowOrigin(http.server.ThreadingHTTPServer):

@@ -62,7 +62,8 @@ const int kRequestChainLimit = 5;
 
 namespace {
 
-// Values of the kPagespeedInPlaceUrlAgreement note.
+// Values of the notes kPagespeedInPlaceUrlAgreement and
+// kPagespeedPathReadAlike.
 const char kInPlaceUrlAgrees[] = "<AGREES>";
 const char kInPlaceUrlDiffers[] = "<DIFFERS>";
 
@@ -323,7 +324,10 @@ void InstawebContext::Finish() {
 
 void InstawebContext::PopulateHeaders(request_rec* request) {
   if (!populated_headers_) {
-    ApacheRequestToResponseHeaders(*request, response_headers_.get(), nullptr);
+    ResponseHeaders err_headers(
+        rewrite_driver_->options()->ComputeHttpOptions());
+    ApacheRequestToResponseHeaders(*request, response_headers_.get(),
+                                   &err_headers);
     // httpd sends the err_headers_out lines itself, so they are not written
     // back with response_headers_.
     StringVector policies;
@@ -331,6 +335,11 @@ void InstawebContext::PopulateHeaders(request_rec* request) {
                     &policies);
     for (const GoogleString& policy : policies) {
       rewrite_driver_->AddServerCspHeader(policy);
+    }
+    // httpd sends these too: the cookies of a script are often here.
+    if (RewriteDriver::HeadersMayBePrivate(
+            err_headers, rewrite_driver_->request_headers())) {
+      rewrite_driver_->set_page_may_be_private();
     }
     populated_headers_ = true;
   }
@@ -593,6 +602,15 @@ bool InstawebContext::SaveInPlaceUrlAgreement(request_rec* request,
       apr_table_set(request->notes, kPagespeedInPlaceUri, request->uri);
     }
   }
+  // Computed only for a request that starts a chain, like the verdict above.
+  if (NoteFromRequestChain(request, kPagespeedPathReadAlike) == nullptr &&
+      request->unparsed_uri != nullptr && url.IsWebValid()) {
+    apr_table_setn(
+        request->notes, kPagespeedPathReadAlike,
+        RequestPathReadsAlike(request->unparsed_uri, url.PathSansQuery())
+            ? kInPlaceUrlAgrees
+            : kInPlaceUrlDiffers);
+  }
   // Both values are string literals, so the table need not copy them.
   apr_table_setn(request->notes, kPagespeedInPlaceUrlAgreement, verdict);
   return strcmp(verdict, kInPlaceUrlAgrees) == 0;
@@ -603,6 +621,14 @@ bool InstawebContext::InPlaceUrlAgreed(request_rec* request) {
       apr_table_get(request->notes, kPagespeedInPlaceUrlAgreement);
   if (verdict == nullptr) {
     verdict = NoteFromRequestChain(request, kPagespeedInPlaceUrlAgreement);
+  }
+  return (verdict != nullptr) && (strcmp(verdict, kInPlaceUrlAgrees) == 0);
+}
+
+bool InstawebContext::PathReadAlike(request_rec* request) {
+  const char* verdict = NoteFromRequestChain(request, kPagespeedPathReadAlike);
+  if (verdict == nullptr) {
+    verdict = apr_table_get(request->notes, kPagespeedPathReadAlike);
   }
   return (verdict != nullptr) && (strcmp(verdict, kInPlaceUrlAgrees) == 0);
 }

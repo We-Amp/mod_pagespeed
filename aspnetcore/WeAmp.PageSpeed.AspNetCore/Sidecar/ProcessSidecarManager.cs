@@ -459,6 +459,15 @@ public class ProcessSidecarManager : ISidecarManager, IDisposable
             startInfo.Environment[key] = value;
         }
 
+        if (useShim)
+        {
+            // The shim refuses to start nginx when its parent is no longer this process.
+            // It needs our pid for that: in a container this process is often PID 1,
+            // which otherwise means "reparented to init". The shim removes the variable.
+            startInfo.Environment["PAGESPEED_LAUNCH_PARENT_PID"] =
+                Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
         return startInfo;
     }
 

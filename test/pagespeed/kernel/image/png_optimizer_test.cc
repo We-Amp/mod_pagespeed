@@ -524,6 +524,15 @@ void AssertMatch(const GoogleString& in, const GoogleString& ref,
   EXPECT_NEAR(info.compressed_size_best, out.size(), 20) << info.filename;
   AssertPngEq(ref, out, info.filename, in_rgba);
 
+  // Without time for that, the result is that of OptimizePng().
+  GoogleString out_of_time;
+  ASSERT_TRUE(PngOptimizer::OptimizePngBestCompression(
+      *reader, in, &out_of_time, &message_handler, 0 /* max_ms */))
+      << info.filename;
+  EXPECT_NEAR(info.compressed_size_default, out_of_time.size(), 20)
+      << info.filename;
+  AssertPngEq(ref, out_of_time, info.filename, in_rgba);
+
   ASSERT_TRUE(
       png_reader.GetAttributes(out, &width, &height, &bit_depth, &color_type))
       << info.filename;
@@ -1455,6 +1464,110 @@ TEST_F(PngScanlineWriterTest, OversizedDimensionsRejectedByBestCompression) {
     ASSERT_TRUE(writer_->WriteNextScanline(row.data()));
   }
   EXPECT_FALSE(writer_->FinalizeWrite());
+}
+
+// Without time for the search, the writer keeps what it wrote first.
+TEST_F(PngScanlineWriterTest, BestCompressionStopsAtDeadline) {
+  const size_t kSize = 64;
+  GoogleString images[3];
+  const int64 kMaxMs[] = {
+      -1 /* no search */, 0,
+      pagespeed::image_compression::kMaxPngBestCompressionMs};
+  for (int i = 0; i < 3; ++i) {
+    PngCompressParams params(kMaxMs[i] >= 0, false /*progressive*/);
+    params.max_best_compression_ms = kMaxMs[i];
+    writer_.reset(CreateScanlineWriter(pagespeed::image_compression::IMAGE_PNG,
+                                       pixel_format_, kSize, kSize, &params,
+                                       &images[i], &message_handler_));
+    ASSERT_NE(static_cast<ScanlineWriterInterface*>(nullptr), writer_.get());
+    for (size_t y = 0; y < kSize; ++y) {
+      std::vector<unsigned char> row(kSize);
+      for (size_t x = 0; x < kSize; ++x) {
+        row[x] = (x * y) & 0xf0;
+      }
+      ASSERT_TRUE(writer_->WriteNextScanline(row.data()));
+    }
+    ASSERT_TRUE(writer_->FinalizeWrite());
+  }
+  EXPECT_EQ(images[0], images[1]);
+  EXPECT_GT(images[1].size(), images[2].size());
+}
+
+// A clock that advances 1 ms each time it is read, which is after each row.
+int64 fake_now_ms = 0;
+int64 ReadFakeClock() { return ++fake_now_ms; }
+
+class PngCompressionClockTest : public PngScanlineWriterTest {
+ protected:
+  static constexpr int kSize = 64;
+
+  void SetUp() override {
+    PngScanlineWriterTest::SetUp();
+    pagespeed::image_compression::SetPngCompressionClockForTesting(
+        &ReadFakeClock);
+  }
+  void TearDown() override {
+    pagespeed::image_compression::SetPngCompressionClockForTesting(nullptr);
+    PngScanlineWriterTest::TearDown();
+  }
+
+  static unsigned char Pixel(int x, int y) { return x * y; }
+
+  // max_ms < 0: without the search.
+  GoogleString Write(int64 max_ms) {
+    GoogleString image;
+    PngCompressParams params(max_ms >= 0, false /*progressive*/);
+    params.max_best_compression_ms = max_ms;
+    writer_.reset(CreateScanlineWriter(pagespeed::image_compression::IMAGE_PNG,
+                                       pixel_format_, kSize, kSize, &params,
+                                       &image, &message_handler_));
+    for (int y = 0; y < kSize; ++y) {
+      std::vector<unsigned char> row(kSize);
+      for (int x = 0; x < kSize; ++x) {
+        row[x] = Pixel(x, y);
+      }
+      EXPECT_TRUE(writer_->WriteNextScanline(row.data()));
+    }
+    EXPECT_TRUE(writer_->FinalizeWrite());
+    return image;
+  }
+
+  void ExpectSamePixels(const GoogleString& image) {
+    PngScanlineReaderRaw reader(&message_handler_);
+    ASSERT_TRUE(reader.Initialize(image.data(), image.size()));
+    ASSERT_EQ(kSize, static_cast<int>(reader.GetImageHeight()));
+    for (int y = 0; y < kSize; ++y) {
+      unsigned char* row = nullptr;
+      ASSERT_TRUE(reader.ReadNextScanline(reinterpret_cast<void**>(&row)));
+      for (int x = 0; x < kSize; ++x) {
+        ASSERT_EQ(Pixel(x, y), row[x]) << x << "," << y;
+      }
+    }
+  }
+};
+
+// An attempt that is cut off does not replace the result of an earlier one.
+TEST_F(PngCompressionClockTest, KeepsEarlierAttempt) {
+  message_handler_.AddPatternToSkipPrinting(kMessagePatternLibpngError);
+  message_handler_.AddPatternToSkipPrinting(kMessagePatternLibpngFailure);
+  // Each attempt takes 64 to 66 ms: the first is done, the second is cut.
+  const GoogleString no_search = Write(-1);
+  const GoogleString first = Write(70);
+  EXPECT_EQ(first, Write(100));
+  EXPECT_LT(first.size(), no_search.size());
+  ExpectSamePixels(first);
+
+  // The same for the other way to write one.
+  PngReader reader(&message_handler_);
+  GoogleString plain, one, cut;
+  ASSERT_TRUE(
+      PngOptimizer::OptimizePng(reader, no_search, &plain, &message_handler_));
+  ASSERT_TRUE(PngOptimizer::OptimizePngBestCompression(reader, no_search, &one,
+                                                       &message_handler_, 70));
+  ASSERT_TRUE(PngOptimizer::OptimizePngBestCompression(reader, no_search, &cut,
+                                                       &message_handler_, 100));
+  EXPECT_EQ(one, cut);
+  EXPECT_LT(one.size(), plain.size());
 }
 
 TEST_F(PngScanlineReaderRawTest, InvalidPngs) {

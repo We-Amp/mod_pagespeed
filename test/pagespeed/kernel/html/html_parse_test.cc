@@ -6551,6 +6551,105 @@ TEST_F(HtmlIgnoredSlashTest, CdataInHtmlContentIsABogusComment) {
   EXPECT_EQ("", recorder_.starts());
 }
 
+// Parses inputs as XHTML, CE-HTML and HTML.
+class HtmlXhtmlSectionTest : public HtmlIgnoredSlashTest {
+ protected:
+  struct Case {
+    const char* input;
+    const char* xhtml_starts;
+    const char* html_starts;
+    // If it is not the input.
+    const char* html_output = nullptr;
+  };
+
+  // Checks which elements are seen, and that the output is as expected, with a
+  // flush at every position.
+  void Check(const Case& test) {
+    const struct {
+      const ContentType& type;
+      const char* starts;
+      const char* output;
+    } kTypes[] = {
+        {kContentTypeXhtml, test.xhtml_starts, test.input},
+        {kContentTypeCeHtml, test.xhtml_starts, test.input},
+        {kContentTypeHtml, test.html_starts,
+         test.html_output != nullptr ? test.html_output : test.input}};
+    SetupWriter();
+    const StringPiece input(test.input);
+    for (const auto& type : kTypes) {
+      for (int i = 0; i < static_cast<int>(input.size()); ++i) {
+        output_buffer_.clear();
+        html_parse_.StartParseWithType(absl::StrFormat("http://test.com/%d", i),
+                                       type.type);
+        html_parse_.ParseText(input.substr(0, i));
+        html_parse_.Flush();
+        html_parse_.ParseText(input.substr(i));
+        html_parse_.FinishParse();
+        EXPECT_STREQ(type.output, output_buffer_)
+            << type.type.mime_type() << " flush at " << i;
+        EXPECT_EQ(type.starts, recorder_.starts())
+            << input << " " << type.type.mime_type() << " flush at " << i;
+      }
+    }
+  }
+};
+
+// In XHTML a comment, CDATA section or processing instruction in a <script> or
+// <style> hides an end tag, as in the rest of the document. In HTML it does
+// not.
+TEST_F(HtmlXhtmlSectionTest, EndTagInSectionOfLiteralElement) {
+  const Case kCases[] = {
+      {"<script><![CDATA[</script><i>]]></script><b></b>", "script b",
+       "script i b"},
+      {"<style><![CDATA[</style><i>]]></style><b></b>", "style b", "style i b"},
+      {"<script>/*<![CDATA[*/ x /*]]>*/</script><b></b>", "script b",
+       "script b"},
+      {"<style><!-- </style><i> --></style><b></b>", "style b", "style i b"},
+      {"<script><!-- </script><i> --></script><b></b>", "script b",
+       "script i b"},
+      {"<script><?x </script><i> ?></script><b></b>", "script b", "script i b"},
+      {"<script><![CDATA[]]]></script><b></b>", "script b", "script b"},
+      {"<script><!--> </script><i> --></script><b></b>", "script b",
+       "script i b"},
+      // HTML's rule for a <script> in a comment is not one of XML.
+      {"<script><!--<script>--></script><b></b>", "script b", "script b"},
+      {"<script>a</script><b></b>", "script b", "script b"},
+      {"<title><!-- </title><i> --></title><b></b>", "title b", "title i b"},
+      {"<textarea><![CDATA[</textarea><i>]]></textarea><b></b>", "textarea b",
+       "textarea i b"},
+      // Not closed.
+      {"<style><!-- </style><i>", "style", "style i"},
+      {"<script><![CDATA[</script><i>", "script", "script i"},
+  };
+  for (const Case& test : kCases) {
+    Check(test);
+  }
+}
+
+// Outside such elements, a comment ends only at "-->" in XHTML, and a
+// processing instruction only at "?>".
+TEST_F(HtmlXhtmlSectionTest, CommentsAndInstructions) {
+  const Case kCases[] = {
+      {"<!--><i> --><b></b>", "b", "i b", "<!----><i> --><b></b>"},
+      {"<!---><i> --><b></b>", "b", "i b", "<!----><i> --><b></b>"},
+      {"<!-- x --!><i> --><b></b>", "b", "i b", "<!-- x --><i> --><b></b>"},
+      {"<p><?x ><i> ?></p><b></b>", "p b", "p i b"},
+      {"<?><i> ?><b></b>", "b", "i b"},
+      {"<?x ?><i></i><?y ><u> ?"
+       "?><b></b>",
+       "i b", "i u b"},
+      {"<!----><b></b>", "b", "b"},
+      {"<!-- x --><b></b>", "b", "b"},
+      {"<?x?><b></b>", "b", "b"},
+      // Not closed.
+      {"<b></b><!--><i>", "b", "b i", "<b></b><!----><i>"},
+      {"<b></b><?x ><i>", "b", "b i"},
+  };
+  for (const Case& test : kCases) {
+    Check(test);
+  }
+}
+
 TEST_F(HtmlIgnoredSlashTest, CdataSectionEndAfterMoreBracketsAcrossFlushes) {
   const char kInput[] =
       "<svg><![CDATA[x]]]></svg><base href=\"x\"><svg><![CDATA[]]]></svg>]]>"

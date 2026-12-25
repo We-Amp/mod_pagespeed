@@ -733,6 +733,21 @@ bool CspPolicy::CanLoadUrl(CspDirective role, const GoogleUrl& origin_url,
   return source_list->Matches(origin_url, url);
 }
 
+size_t CspPolicy::NumSourceExpressions() const {
+  size_t total = 0;
+  for (CspDirective directive :
+       {CspDirective::kDefaultSrc, CspDirective::kImgSrc,
+        CspDirective::kScriptSrc, CspDirective::kScriptSrcElem,
+        CspDirective::kStyleSrc, CspDirective::kStyleSrcElem,
+        CspDirective::kConnectSrc, CspDirective::kBaseUri}) {
+    const CspSourceList* source_list = SourceListFor(directive);
+    if (source_list != nullptr) {
+      total += source_list->expressions().size();
+    }
+  }
+  return total;
+}
+
 bool CspPolicy::IsBasePermitted(const GoogleUrl& previous_origin,
                                 const GoogleUrl& base_candidate) const {
   const CspSourceList* source_list = SourceListFor(CspDirective::kBaseUri);
@@ -795,6 +810,7 @@ CspContext::OwnInlineScript CspContext::PermitsOwnInlineScript(
 
 void CspContext::AddPolicy(std::unique_ptr<CspPolicy> policy) {
   if (policy != nullptr) {
+    num_source_expressions_ += policy->NumSourceExpressions();
     policies_.push_back(std::move(policy));
   }
 }

@@ -406,6 +406,15 @@ pagespeed.criticalCssBeaconInit('/beacon', 'http%3A%2F%2Fexample.com', 'abc123',
         assert params["hash"] == "oh1"
         assert params["nonce"] == "n2"
 
+    def test_extract_beacon_params_decodes_literals(self):
+        """extract_beacon_params returns the values a browser reads."""
+        html = (r"pagespeed.criticalCssBeaconInit('/beacon',"
+                r"'http://example.com/a.html?q=1\x26r=\\x26','oh1','n2',"
+                r"pagespeed.selectors);")
+        params = extract_beacon_params(html)
+        assert params is not None
+        assert params["url"] == r"http://example.com/a.html?q=1&r=\x26"
+
     def test_extract_beacon_params_not_found(self):
         """extract_beacon_params returns None when no beacon."""
         html = "<html><body>No beacon here</body></html>"

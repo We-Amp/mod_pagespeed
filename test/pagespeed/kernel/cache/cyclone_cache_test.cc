@@ -36,6 +36,7 @@
 
 #ifndef _WIN32
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -260,6 +261,194 @@ TEST_F(CycloneCacheTest, VolumeOwnedByAnotherUserIsNotUsed) {
   CycloneCache cache(config, stats_.get(), handler_.get());
   EXPECT_FALSE(cache.IsHealthy());
   cache.ShutDown();
+}
+
+// The volume files whose name starts with `stem`, by path, with their status.
+std::map<std::string, struct stat> VolumesOf(const GoogleString& stem) {
+  std::map<std::string, struct stat> files;
+  const std::filesystem::path path(stem);
+  for (const auto& entry :
+       std::filesystem::directory_iterator(path.parent_path())) {
+    struct stat st;
+    if (entry.path().filename().string().rfind(path.filename().string(), 0) ==
+            0 &&
+        lstat(entry.path().c_str(), &st) == 0) {
+      files[entry.path().string()] = st;
+    }
+  }
+  return files;
+}
+
+// A process that cleared its umask, as nginx does.
+class ScopedNoUmask {
+ public:
+  ScopedNoUmask() : saved_(umask(0)) {}
+  ~ScopedNoUmask() { umask(saved_); }
+
+ private:
+  const mode_t saved_;
+};
+
+// Only the owner may write a volume, whatever the umask of the process.
+TEST_F(CycloneCacheTest, VolumeModeDoesNotDependOnTheUmask) {
+  const ScopedNoUmask no_umask;
+  std::unique_ptr<CycloneCache> cache =
+      MakeTieredCache(int64{320} * 1024 * 1024, 20, "mode");
+  ASSERT_TRUE(cache->IsHealthy());
+  const auto files = VolumesOf(StrCat(cache_path_, "_mode"));
+  EXPECT_EQ(2, files.size());  // the volume and that of the small tier
+  for (const auto& [path, st] : files) {
+    EXPECT_EQ(0644, st.st_mode & 07777) << path;
+  }
+  cache->ShutDown();
+}
+
+// What others could write is not trusted: the cache starts with a new file.
+TEST_F(CycloneCacheTest, VolumeWritableByOthersIsReplaced) {
+  SimpleStats stats(Platform::CreateThreadSystem());
+  CycloneCache::InitStats(&stats);
+  const GoogleString stem = StrCat(cache_path_, "_open");
+  std::string path;
+  ino_t before = 0;
+  {
+    auto cache = MakeCountingCache(&stats, handler_.get(), "open");
+    ASSERT_TRUE(cache->IsHealthy());
+    CheckPut(cache.get(), "key", "value");
+    CheckGet(cache.get(), "key", "value");
+    cache->ShutDown();
+  }
+  {
+    // Not writable by others: the same file, with its contents.
+    const auto files = VolumesOf(stem);
+    ASSERT_EQ(1, files.size());
+    path = files.begin()->first;
+    before = files.begin()->second.st_ino;
+    auto cache = MakeCountingCache(&stats, handler_.get(), "open");
+    CheckGet(cache.get(), "key", "value");
+    cache->ShutDown();
+    EXPECT_EQ(before, VolumesOf(stem).begin()->second.st_ino);
+  }
+  // Holds the old file, so that its inode number cannot be used again.
+  std::ifstream holder(path);
+  ASSERT_EQ(0, chmod(path.c_str(), 0666));
+  auto cache = MakeCountingCache(&stats, handler_.get(), "open");
+  EXPECT_TRUE(cache->IsHealthy());
+  CheckNotFound(cache.get(), "key");
+  CheckPut(cache.get(), "key", "new value");
+  CheckGet(cache.get(), "key", "new value");
+  cache->ShutDown();
+  const auto files = VolumesOf(stem);
+  ASSERT_EQ(1, files.size());  // and no temporary file left behind
+  EXPECT_EQ(path, files.begin()->first);
+  EXPECT_NE(before, files.begin()->second.st_ino);
+  EXPECT_EQ(0644, files.begin()->second.st_mode & 07777);
+}
+
+// A volume with a second name may be open to whoever made that name: the cache
+// starts with a new file, and the other name keeps what it had.
+TEST_F(CycloneCacheTest, VolumeWithASecondNameIsReplaced) {
+  const GoogleString stem = StrCat(cache_path_, "_two");
+  MakeCountingCache(stats_.get(), handler_.get(), "two")->ShutDown();
+  const std::string path = VolumesOf(stem).begin()->first;
+  const ino_t before = VolumesOf(stem).begin()->second.st_ino;
+  const std::string other = StrCat(cache_path_, "_second_name");
+  ASSERT_EQ(0, link(path.c_str(), other.c_str()));
+  auto cache = MakeCountingCache(stats_.get(), handler_.get(), "two");
+  EXPECT_TRUE(cache->IsHealthy());
+  CheckPut(cache.get(), "key", "value");
+  CheckGet(cache.get(), "key", "value");
+  cache->ShutDown();
+  EXPECT_NE(before, VolumesOf(stem).begin()->second.st_ino);
+  struct stat st;
+  ASSERT_EQ(0, lstat(other.c_str(), &st));
+  EXPECT_EQ(before, st.st_ino);
+  EXPECT_EQ(1, st.st_nlink);
+}
+
+// A volume of another user than the configured owner is replaced, also in a
+// server that starts as root. One that root left is taken over instead.
+TEST_F(CycloneCacheTest, VolumeOfAnotherUserIsReplacedAsRoot) {
+  if (geteuid() != 0) {
+    GTEST_SKIP() << "needs root to make a file of another user";
+  }
+  CycloneCache::Config config;
+  config.cache_path = StrCat(cache_path_, "_foreign");
+  config.cache_size_bytes = 10 * 1024 * 1024;
+  config.owner = CycloneCache::Config::Owner{4321, 4321};
+  auto open_and_stat = [&] {
+    CycloneCache cache(config, stats_.get(), handler_.get());
+    EXPECT_TRUE(cache.IsHealthy());
+    cache.ShutDown();
+    return *VolumesOf(config.cache_path).begin();
+  };
+  const auto [path, first] = open_and_stat();
+  EXPECT_EQ(4321, first.st_uid);
+  EXPECT_EQ(first.st_ino, open_and_stat().second.st_ino);
+  ASSERT_EQ(0, chown(path.c_str(), 0, 0));
+  const struct stat taken = open_and_stat().second;
+  EXPECT_EQ(first.st_ino, taken.st_ino);
+  EXPECT_EQ(4321, taken.st_uid);
+  ASSERT_EQ(0, chown(path.c_str(), 5432, 5432));
+  std::ifstream holder(path);  // keeps the inode number in use
+  const struct stat replaced = open_and_stat().second;
+  EXPECT_NE(first.st_ino, replaced.st_ino);
+  EXPECT_EQ(4321, replaced.st_uid);
+  EXPECT_EQ(0644, replaced.st_mode & 07777);
+}
+
+// The same in a server that does not start as root.
+TEST_F(CycloneCacheTest, VolumeOfAnotherUserIsReplacedWithoutRoot) {
+  if (geteuid() != 0) {
+    GTEST_SKIP() << "needs root to make a file of another user";
+  }
+  constexpr uid_t kUser = 4321;
+  const GoogleString dir = StrCat(cache_path_, "_dir");
+  ASSERT_EQ(0, mkdir(dir.c_str(), 0755));
+  ASSERT_EQ(0, chown(dir.c_str(), kUser, kUser));
+  CycloneCache::Config config;
+  config.cache_path = StrCat(dir, "/volume");
+  config.cache_size_bytes = 10 * 1024 * 1024;
+  config.owner = CycloneCache::Config::Owner{kUser, kUser};
+  auto open_as_user = [&] {
+    EXPECT_EQ(0, seteuid(kUser));
+    {
+      CycloneCache cache(config, stats_.get(), handler_.get());
+      EXPECT_TRUE(cache.IsHealthy());
+      cache.ShutDown();
+    }
+    EXPECT_EQ(0, seteuid(0));
+    return *VolumesOf(config.cache_path).begin();
+  };
+  const auto [path, first] = open_as_user();
+  EXPECT_EQ(kUser, first.st_uid);
+  EXPECT_EQ(first.st_ino, open_as_user().second.st_ino);
+  ASSERT_EQ(0, chown(path.c_str(), 5432, 5432));
+  std::ifstream holder(path);  // keeps the inode number in use
+  const struct stat replaced = open_as_user().second;
+  EXPECT_NE(first.st_ino, replaced.st_ino);
+  EXPECT_EQ(kUser, replaced.st_uid);
+}
+
+// A symbolic link at the name of a volume is still refused, and what it
+// points to is left as it is.
+TEST_F(CycloneCacheTest, LinkAtTheVolumeNameIsLeftAlone) {
+  const GoogleString stem = StrCat(cache_path_, "_link");
+  MakeCountingCache(stats_.get(), handler_.get(), "link")->ShutDown();
+  const std::string path = VolumesOf(stem).begin()->first;
+  const std::string target = StrCat(cache_path_, "_target");
+  std::ofstream(target) << "not a cache";
+  ASSERT_EQ(0, chmod(target.c_str(), 0666));
+  ASSERT_EQ(0, unlink(path.c_str()));
+  ASSERT_EQ(0, symlink(target.c_str(), path.c_str()));
+  auto cache = MakeCountingCache(stats_.get(), handler_.get(), "link");
+  EXPECT_FALSE(cache->IsHealthy());
+  cache->ShutDown();
+  struct stat st;
+  ASSERT_EQ(0, lstat(target.c_str(), &st));
+  EXPECT_EQ(0666, st.st_mode & 07777);
+  EXPECT_EQ(11, st.st_size);
+  ASSERT_EQ(0, lstat(path.c_str(), &st));
+  EXPECT_TRUE(S_ISLNK(st.st_mode));
 }
 
 #endif  // _WIN32

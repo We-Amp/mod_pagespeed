@@ -230,6 +230,11 @@ bool CssInlineFilter::ShouldInline(const ResourcePtr& resource,
   if (contents.size() > size_threshold_bytes_) {
     return too_big();
   }
+  // Nor if browsers may not use it as a stylesheet.
+  if (!RewriteFilter::IsServedAsCss(*resource.get())) {
+    *reason = "CSS not inlined because of its content type";
+    return false;
+  }
   // Not if the contents could not be written into a <style> element of this
   // document. The text is prepared again at render time, from the final
   // bytes; here it decides, and gives the size that is written.
@@ -245,7 +250,9 @@ bool CssInlineFilter::ShouldInline(const ResourcePtr& resource,
     return false;
   }
   if (!can_write) {
-    *reason = "CSS not inlined since it contains a less-than sign";
+    *reason = contents.find('<') != StringPiece::npos
+                  ? "CSS not inlined since it contains a less-than sign"
+                  : "CSS not inlined since it could be read as markup";
     return false;
   }
 

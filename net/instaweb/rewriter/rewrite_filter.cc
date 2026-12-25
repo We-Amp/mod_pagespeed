@@ -23,6 +23,9 @@
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
 #include "pagespeed/kernel/base/charset_util.h"
 #include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/kernel/http/content_type.h"
+#include "pagespeed/kernel/http/http_names.h"
+#include "pagespeed/kernel/http/response_headers.h"
 #include "third_party/css_parser/src/util/utf8/public/unicodetext.h"
 #include "third_party/css_parser/src/webutil/css/parser.h"
 
@@ -50,6 +53,16 @@ RewriteContext* RewriteFilter::MakeRewriteContext() { return nullptr; }
 RewriteContext* RewriteFilter::MakeNestedRewriteContext(
     RewriteContext* parent, const ResourceSlotPtr& slot) {
   return nullptr;
+}
+
+bool RewriteFilter::IsServedAsScript(const Resource& resource) {
+  const ContentType* type = resource.response_headers()->DetermineContentType();
+  return type != nullptr && type->IsJsLike();
+}
+
+bool RewriteFilter::IsServedAsCss(const Resource& resource) {
+  const ContentType* type = resource.response_headers()->DetermineContentType();
+  return type != nullptr && type->IsCss();
 }
 
 StringPiece RewriteFilter::GetCharsetForScript(

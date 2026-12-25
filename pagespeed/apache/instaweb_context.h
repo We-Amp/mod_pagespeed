@@ -57,6 +57,9 @@ const char kPagespeedOriginalUrl[] = "mod_pagespeed_original_url";
 const char kPagespeedInPlaceUrlAgreement[] =
     "mod_pagespeed_in_place_url_agreement";
 
+// Saved beside it: the same for the path alone (RequestPathReadsAlike).
+const char kPagespeedPathReadAlike[] = "mod_pagespeed_path_read_alike";
+
 // Saved beside it: httpd's request->uri at the time the verdict was made
 // (see InstawebContext::InPlaceTargetKept).
 const char kPagespeedInPlaceUri[] = "mod_pagespeed_in_place_uri";
@@ -188,6 +191,11 @@ class InstawebContext {
   // The verdict SaveInPlaceUrlAgreement recorded for this request, or for the
   // request its URL came from.  False when none was recorded.
   static bool InPlaceUrlAgreed(request_rec* request);
+
+  // Whether httpd and the module read the same path in the target of the
+  // request that the module's URL came from (RequestPathReadsAlike), as
+  // recorded by SaveInPlaceUrlAgreement.  False when nothing was recorded.
+  static bool PathReadAlike(request_rec* request);
 
   // The verdict of the request the client sent, never one a request that
   // follows it computed for itself: for a request that starts a chain its

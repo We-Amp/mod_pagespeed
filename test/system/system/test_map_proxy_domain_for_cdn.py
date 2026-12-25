@@ -81,6 +81,29 @@ class TestMapProxyDomainForCdn:
 
 
 @pytest.mark.requires_secondary
+@pytest.mark.requires_fixture("secondary_vhosts")
+class TestMappedOriginThatNeedsHttps:
+    """The origin redirects a client that did not use https."""
+
+    @pytest.mark.parametrize("first", ["http", None])
+    def test_redirect_for_one_client_is_not_served_to_others(self, vhost_client, first):
+        origin = vhost_client("origin.pm.example.com").get(
+            "/https_only/Puzzle.jpg",
+            headers={"X-Forwarded-Proto": first} if first else {},
+        )
+        assert origin.status == 301, "the origin does not redirect"
+        proxy_pm = vhost_client(PROXY_PM)
+        path = f"/external/https_only/Puzzle.jpg?first={first}"
+        redirect = proxy_pm.get(
+            path, headers={"X-Forwarded-Proto": first} if first else {}
+        )
+        # The redirect has an HTML body, and HTML of a mapped origin is refused.
+        assert redirect.status == 403, redirect.status
+        image = proxy_pm.get(path, headers={"X-Forwarded-Proto": "https"})
+        require_status_ok(image, "the file for a client with https")
+
+
+@pytest.mark.requires_secondary
 @pytest.mark.requires_stats
 @pytest.mark.requires_fixture("secondary_vhosts", "cache_flush")
 class TestMapProxyDomainForCdnReconstruct:

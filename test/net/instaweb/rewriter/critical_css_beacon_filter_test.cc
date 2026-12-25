@@ -75,9 +75,10 @@ const char kStyleB[] =
 // from i.css, the external stylesheet with the inline block's rules.
 const char kSelectorsInline[] = "\"a\",\"p\"";
 const char kSelectorsInlineWithUnauthSelectors[] = "\"a\",\"div\",\"p\"";
-const char kSelectorsA[] = "\".sec h1#id\",\"div ul > li\"";
-const char kSelectorsB[] = "\"a\",\"div ul > li\",\"p\"";
-const char kSelectorsInlineAB[] = "\".sec h1#id\",\"a\",\"div ul > li\",\"p\"";
+const char kSelectorsA[] = "\".sec h1#id\",\"div ul \\x3e li\"";
+const char kSelectorsB[] = "\"a\",\"div ul \\x3e li\",\"p\"";
+const char kSelectorsInlineAB[] =
+    "\".sec h1#id\",\"a\",\"div ul \\x3e li\",\"p\"";
 
 // The following styles do not add selectors to the beacon initialization.
 const char kInlinePrint[] =
@@ -251,7 +252,7 @@ TEST_F(CriticalCssBeaconFilterTest, SelectorsWithLessThanAreLeftOut) {
     // escaped by the CSS serializer; the one holding a '<' is left out.
     const GoogleString selectors = BeaconSelectors(output_buffer_);
     EXPECT_EQ(
-        "pagespeed.selectors=[\"*[title=\\\"\\\\]\\\\]>\\\"]\","
+        "pagespeed.selectors=[\"*[title=\\x22\\\\]\\\\]\\x3e\\x22]\","
         "\"a\",\"span\"];",
         selectors)
         << page;
@@ -380,7 +381,7 @@ TEST_F(CriticalCssBeaconFilterTest, PureGroupRuleArmsBeacon) {
 
 // Regression: the beacon URL is JS-escaped (matching page_url) before it is
 // spliced into the single-quoted criticalCssBeaconInit(...) argument, so a
-// single quote in the (admin-configured) beacon URL is emitted as \' and
+// single quote in the (admin-configured) beacon URL is emitted as \x27 and
 // cannot terminate the JS string literal early. BeaconHtml() applies the same
 // escaping, so the exact-match validation fails if the filter emits a raw
 // quote.
@@ -388,8 +389,12 @@ TEST_F(CriticalCssBeaconFilterTest, BeaconUrlJsEscaped) {
   options()->ClearSignatureForTesting();
   options()->set_beacon_url("http://test.com/beacon'x");
   options()->ComputeSignature();
-  ValidateExpectedUrl(kTestDomain, InputHtml(kLinkI),
-                      BeaconHtml(kLinkI, kSelectorsInline));
+  // Not ValidateExpectedUrl(), which empties output_buffer_.
+  ParseUrl(kTestDomain, InputHtml(kLinkI));
+  EXPECT_EQ(AddHtmlBody(BeaconHtml(kLinkI, kSelectorsInline)), output_buffer_);
+  EXPECT_NE(GoogleString::npos,
+            output_buffer_.find("BeaconInit('http://test.com/beacon\\x27x','"))
+      << output_buffer_;
   // The raw, unescaped single-quote form must not appear in the output.
   EXPECT_EQ(GoogleString::npos, output_buffer_.find("beacon'x"));
 }

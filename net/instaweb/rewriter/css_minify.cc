@@ -485,24 +485,17 @@ void CssMinify::Minify(const Css::Declaration& declaration) {
           ok_ = false;
         }
         break;
-      default:
-        // TODO(ashishk):unicode-range should get resolved to css property
-        // enum.
-        if (declaration.prop_text() == "unicode-range") {
-          // https://github.com/apache/incubator-pagespeed-mod/issues/1572
-          // space separator should not be there in unicode range value
-          JoinMinify(*declaration.values(), "");
-        } else {
-          const bool was_in_flex_declaration = in_flex_declaration_;
-          // -webkit-flex and -ms-flex are aliases with the same grammar.
-          in_flex_declaration_ =
-              StringCaseEqual(declaration.prop_text(), "flex") ||
-              StringCaseEqual(declaration.prop_text(), "-webkit-flex") ||
-              StringCaseEqual(declaration.prop_text(), "-ms-flex");
-          JoinMinify(*declaration.values(), " ");
-          in_flex_declaration_ = was_in_flex_declaration;
-        }
+      default: {
+        const bool was_in_flex_declaration = in_flex_declaration_;
+        // -webkit-flex and -ms-flex are aliases with the same grammar.
+        in_flex_declaration_ =
+            StringCaseEqual(declaration.prop_text(), "flex") ||
+            StringCaseEqual(declaration.prop_text(), "-webkit-flex") ||
+            StringCaseEqual(declaration.prop_text(), "-ms-flex");
+        JoinMinify(*declaration.values(), " ");
+        in_flex_declaration_ = was_in_flex_declaration;
         break;
+      }
     }
     if (declaration.IsImportant()) {
       Write("!important");

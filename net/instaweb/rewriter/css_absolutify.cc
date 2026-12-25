@@ -23,6 +23,7 @@
 #include <memory>
 #include <vector>
 
+#include "net/instaweb/rewriter/public/css_util.h"
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
@@ -92,6 +93,9 @@ bool CssAbsolutify::AbsolutifyImports(Css::Stylesheet* stylesheet,
   for (iter = imports.begin(); iter != imports.end(); ++iter) {
     Css::Import* import = *iter;
     StringPiece url(import->link().utf8_data(), import->link().utf8_length());
+    if (css_util::IsReferenceToDocument(url)) {
+      continue;
+    }
     GoogleUrl gurl(base, url);
     if (gurl.IsWebValid() && gurl.Spec() != url) {
       url = gurl.Spec();

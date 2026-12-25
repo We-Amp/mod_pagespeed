@@ -1101,6 +1101,9 @@ class RewriteOptions {
     FilterSet enabled_filters() const { return enabled_filters_; }
     FilterSet disabled_filters() const { return disabled_filters_; }
     OptionSet filter_options() const { return filter_options_; }
+    // Drops the options that are an IsServerWideChoice(); returns whether there
+    // were any.
+    bool RemoveServerWideChoices();
     bool has_alternate_origin_domains() const {
       return !alternate_origin_domains_.empty();
     }
@@ -3526,6 +3529,12 @@ class RewriteOptions {
   // Determine if this is an option name that used to do things, and which
   // we may therefore want to accept w/a warning for backwards compatibility.
   static bool IsDeprecatedOptionName(StringPiece option_name);
+
+  // Whether the option, although it has directory scope, reaches further than
+  // the pages it is set for: it chooses cache entries, a remote configuration
+  // or where requests go. Only the server's operator may set it, so it has no
+  // effect in .htaccess, nor in an ExperimentSpec there.
+  static bool IsServerWideChoice(StringPiece option_name);
 
   // For a retired option that is still accepted but ignored, sets *message
   // to the warning the parser gives when it is set (naming it as `name`) and

@@ -764,12 +764,8 @@ void ImageImpl::ComputeImageType() {
     case IMAGE_AVIF:
     case IMAGE_AVIF_LOSSLESS_OR_ALPHA:
     case IMAGE_AVIF_ANIMATED:
-      // TODO(avif): implement FindAvifSize() (parse the ISO-BMFF ispe box) to
-      // fill dims_, mirroring FindWebpSize(). Deliberate M2 follow-up: the M1
-      // cut ships without AVIF dimension extraction, so dims_ stays unset for
-      // AVIF sources (ResizeTo guards against this). image_type_ is still
-      // classified correctly by ComputeImageType() above; only dimension
-      // extraction is pending.
+      // No size, so AVIF originals are served
+      // as they are.
     case IMAGE_UNKNOWN:
       break;
   }
@@ -888,10 +884,7 @@ bool ImageImpl::ResizeTo(const ImageDim& new_dim) {
   if (original_format == pagespeed::image_compression::IMAGE_WEBP) {
     return false;
   }
-  // AVIF sources are likewise not resized in M1 (no FindAvifSize yet, so dims_
-  // is never valid for them anyway); bail out here like WebP so a future
-  // dimension source cannot route AVIF into the DFATAL default of the writer
-  // switch below.
+  // AVIF sources are not resized either: it takes another lossy encode.
   if (original_format == pagespeed::image_compression::IMAGE_AVIF) {
     return false;
   }

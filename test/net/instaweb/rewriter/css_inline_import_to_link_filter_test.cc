@@ -128,6 +128,131 @@ TEST_F(CssInlineImportToLinkFilterTest, DoNotConvertIntegrityStyle) {
       "<style INTEGRITY=\"sha384-x\">@import url(assets/styles.css);</style>");
 }
 
+// All the links of a style are made at once, so a style with more @imports
+// than one document may turn into links is left as it was.
+TEST_F(CssInlineImportToLinkFilterTest, DoNotConvertTooManyImports) {
+  AddFilter(RewriteOptions::kInlineImportToLink);
+  GoogleString imports, links;
+  for (int i = 0; i < CssInlineImportToLinkFilter::kMaxLinksPerDocument; ++i) {
+    StrAppend(&imports, "@import url(a.css);");
+    StrAppend(&links, "<link rel=\"stylesheet\" href=\"a.css\">");
+  }
+  ValidateStyleToLink(StrCat("<style>", imports, "</style>"), links);
+  ValidateStyleUnchanged(
+      StrCat("<style>", imports, "@import url(a.css);</style>"));
+}
+
+// Every link gets a copy of all the attributes of its style, so a style whose
+// @imports multiply them past the document's limit is left as it was.
+TEST_F(CssInlineImportToLinkFilterTest, DoNotConvertIfCopiesAreTooLarge) {
+  AddFilter(RewriteOptions::kInlineImportToLink);
+  const int64 kLimit =
+      CssInlineImportToLinkFilter::kMaxCopiedAttributeBytesPerDocument;
+  GoogleString imports;
+  for (int i = 0; i < 20; ++i) {
+    StrAppend(&imports, "@import url(a.css);");
+  }
+  // 20 copies of a tenth of the limit.
+  ValidateStyleUnchanged(StrCat("<style data-x=\"",
+                                GoogleString(kLimit / 10, 'x'), "\">", imports,
+                                "</style>"));
+  // Many small attributes add up in the same way.
+  GoogleString attributes;
+  for (int i = 0; i < kLimit / 500; ++i) {
+    StrAppend(&attributes, " a");
+  }
+  ValidateStyleUnchanged(
+      StrCat("<style", attributes, ">", imports, "</style>"));
+}
+
+// The limits are for the whole document: styles are converted until what was
+// made so far leaves no room for the next one, and a new document starts over.
+TEST_F(CssInlineImportToLinkFilterTest, LimitsArePerDocument) {
+  AddFilter(RewriteOptions::kInlineImportToLink);
+  const int64 kLimit =
+      CssInlineImportToLinkFilter::kMaxCopiedAttributeBytesPerDocument;
+  const GoogleString attribute =
+      StrCat(" data-x=\"", GoogleString(kLimit / 10, 'x'), "\"");
+  const GoogleString style =
+      StrCat("<style", attribute, ">@import url(a.css);@import url(b.css);",
+             "@import url(c.css);</style>");
+  const GoogleString links =
+      StrCat("<link rel=\"stylesheet\" href=\"a.css\"", attribute, ">",
+             "<link rel=\"stylesheet\" href=\"b.css\"", attribute, ">",
+             "<link rel=\"stylesheet\" href=\"c.css\"", attribute, ">");
+  // Each style takes three copies of a tenth of the limit: three styles fit
+  // and the fourth does not. A style that needs less room is still converted
+  // after it.
+  static const char kSmallStyle[] =
+      "<style media=\"print\">@import url(d.css);</style>";
+  static const char kSmallLink[] =
+      "<link rel=\"stylesheet\" href=\"d.css\" media=\"print\">";
+  for (int document = 0; document < 2; ++document) {
+    ValidateStyleToLink(StrCat(style, style, style, style, kSmallStyle),
+                        StrCat(links, links, links, style, kSmallLink));
+  }
+
+  // The same for the number of links.
+  GoogleString imports, many_links;
+  for (int i = 0; i < CssInlineImportToLinkFilter::kMaxLinksPerDocument; ++i) {
+    StrAppend(&imports, "@import url(a.css);");
+    StrAppend(&many_links, "<link rel=\"stylesheet\" href=\"a.css\">");
+  }
+  const GoogleString full_style = StrCat("<style>", imports, "</style>");
+  for (int document = 0; document < 2; ++document) {
+    ValidateStyleToLink(StrCat(full_style, kSmallStyle),
+                        StrCat(many_links, kSmallStyle));
+  }
+}
+
+// A style that the page's policy does not let apply is left alone; one that
+// it allows is converted.
+TEST_F(CssInlineImportToLinkFilterTest, RespectsContentSecurityPolicy) {
+  AddFilter(RewriteOptions::kInlineImportToLink);
+  static const char kStyle[] = "<style>@import url(assets/styles.css);</style>";
+  static const char kNoInline[] =
+      "<meta http-equiv=\"Content-Security-Policy\" "
+      "content=\"style-src *;\">";
+  static const char kInline[] =
+      "<meta http-equiv=\"Content-Security-Policy\" "
+      "content=\"style-src * 'unsafe-inline';\">";
+  ValidateStyleUnchanged(StrCat(kNoInline, kStyle));
+  ValidateStyleToLink(
+      StrCat(kInline, kStyle),
+      StrCat(kInline, "<link rel=\"stylesheet\" href=\"assets/styles.css\">"));
+}
+
+// The nonce of a style is for that element, not for the addresses it imports:
+// such a style is left alone.
+TEST_F(CssInlineImportToLinkFilterTest, LeavesStyleWithNonce) {
+  AddFilter(RewriteOptions::kInlineImportToLink);
+  ValidateStyleUnchanged(
+      "<style nonce=\"abc\">@import url(assets/styles.css);</style>");
+  ValidateStyleUnchanged(
+      "<style NONCE='abc'>@import url(assets/styles.css);</style>");
+  ValidateStyleUnchanged(
+      "<style type=\"text/css\" media=\"screen\" nonce=abc>"
+      "@import url(http://other.com/styles.css);</style>");
+  ValidateStyleUnchanged(
+      "<style nonce=\"\">@import url(assets/styles.css);</style>");
+  ValidateStyleUnchanged(
+      "<style nonce>@import url(assets/styles.css);</style>");
+  // Several imports, and rules after them.
+  ValidateStyleUnchanged(
+      "<style nonce=\"abc\">@import url(a.css);@import url(b.css);\n"
+      ".a { color: red; }</style>");
+}
+
+// The nonce of one style has no effect on another style of the page.
+TEST_F(CssInlineImportToLinkFilterTest, ConvertsStyleNextToStyleWithNonce) {
+  AddFilter(RewriteOptions::kInlineImportToLink);
+  ValidateStyleToLink(
+      "<style nonce=\"abc\">@import url(assets/a.css);</style>"
+      "<style data-nonce=\"abc\">@import url(assets/b.css);</style>",
+      "<style nonce=\"abc\">@import url(assets/a.css);</style>"
+      "<link rel=\"stylesheet\" href=\"assets/b.css\" data-nonce=\"abc\">");
+}
+
 // An SVG or MathML style element is not an HTML style element, so it is not
 // converted; an HTML style inside an integration point is.
 TEST_F(CssInlineImportToLinkFilterTest, DoNotConvertForeignStyle) {

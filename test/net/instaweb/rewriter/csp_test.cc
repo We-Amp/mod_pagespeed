@@ -1430,6 +1430,43 @@ TEST(CspContext, BaseUri) {
   }
 }
 
+TEST(CspContext, NumSourceExpressions) {
+  CspContext ctx;
+  EXPECT_EQ(0, ctx.NumSourceExpressions());
+
+  // Keywords, nonces and hashes are flags, not expressions to match against.
+  ctx.AddPolicy(CspPolicy::Parse("script-src 'unsafe-inline' 'nonce-qwertyu'"));
+  EXPECT_EQ(0, ctx.NumSourceExpressions());
+
+  // Nor are the directives that no URL is matched against.
+  ctx.AddPolicy(CspPolicy::Parse(
+      "frame-src *; child-src https:; script-src-attr b.example.com; "
+      "style-src-attr b.example.com"));
+  EXPECT_EQ(0, ctx.NumSourceExpressions());
+
+  // Repeats count; frame-ancestors isn't parsed.
+  std::unique_ptr<CspPolicy> policy(CspPolicy::Parse(
+      "img-src 'self' https: a.example.com a.example.com; default-src 'none'; "
+      "base-uri *; frame-ancestors b.example.com"));
+  EXPECT_EQ(5, policy->NumSourceExpressions());
+  ctx.AddPolicy(std::move(policy));
+  ctx.AddPolicy(CspPolicy::Parse("style-src *.example.com"));
+  EXPECT_EQ(6, ctx.NumSourceExpressions());
+
+  // A copy shares the policies and counts the same.
+  CspContext copy(ctx);
+  copy.AddPolicy(CspPolicy::Parse("img-src data:"));
+  EXPECT_EQ(7, copy.NumSourceExpressions());
+  EXPECT_EQ(6, ctx.NumSourceExpressions());
+
+  // CanLoadUrl() is asked about the requests of scripts too.
+  copy.AddPolicy(CspPolicy::Parse("connect-src 'self' a.example.com"));
+  EXPECT_EQ(9, copy.NumSourceExpressions());
+
+  ctx.Clear();
+  EXPECT_EQ(0, ctx.NumSourceExpressions());
+}
+
 }  // namespace
 
 }  // namespace net_instaweb

@@ -27,8 +27,29 @@ namespace net_instaweb {
 
 // Appends version of original escaped for JS string syntax, safe for inclusion
 // into HTML, to *escaped, (optionally with quotes, if asked).
+//
+// Quotes of both kinds, <, >, &, bytes below 0x20 and 0x7F are written as
+// \xNN and a backslash as two; all other bytes are copied. That includes U+2028
+// and U+2029, which a string literal may hold only since ES2019: writing them as
+// escapes takes the charset of the page, which is not known here.
+//
+// For '...' and "..." literals only: a template literal also gives ` and ${ a
+// meaning. JSON has no \xNN: use EscapeToJsonStringLiteral for text that is read
+// as JSON.
 void EscapeToJsStringLiteral(const StringPiece& original, bool add_quotes,
                              GoogleString* escaped);
+
+// Appends original to *escaped as a JS string literal with its quotes, for a
+// JavaScript file. Not for text that is written into a page: <, > and & are
+// copied.
+//
+// The literal is in the kind of quotes that occurs least in original, double
+// quotes on a tie. Only that quote is written as \xNN; the other kind is copied.
+// Line ends are written as \n and \r, other bytes below 0x20 and 0x7F as \xNN,
+// a backslash as two, and the UTF-8 form of U+2028 and U+2029 as \u2028 and
+// \u2029. A file with bytes above 0x7F must be read as UTF-8.
+void EscapeToJsFileStringLiteral(const StringPiece& original,
+                                 GoogleString* escaped);
 
 // Appends version of original escaped for JSON string syntax to *escaped,
 // (optionally with quotes, if asked).

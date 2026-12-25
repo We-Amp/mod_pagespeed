@@ -3,6 +3,12 @@
 
 #include "pagespeed/apache/apache_directive_table.h"
 
+#include <mutex>
+#include <set>
+#include <utility>
+
+#include "net/instaweb/rewriter/public/rewrite_query.h"
+
 namespace net_instaweb {
 namespace apache_directive {
 
@@ -36,6 +42,22 @@ StringPiece CanonicalDirectiveName(StringPiece directive) {
     return kModPagespeedImageMaxRewritesAtOnce;
   }
   return directive;
+}
+
+bool IsIgnoredInHtaccess(StringPiece directive) {
+  const StringPiece prefix(RewriteQuery::kModPagespeed);
+  return StringCaseStartsWith(directive, prefix) &&
+         RewriteOptions::IsServerWideChoice(directive.substr(prefix.size()));
+}
+
+bool ShouldLogIgnored(StringPiece directive, StringPiece file) {
+  static std::mutex mutex;
+  static auto* logged = new std::set<std::pair<GoogleString, GoogleString>>;
+  GoogleString name = directive.as_string();
+  LowerString(&name);
+  std::lock_guard<std::mutex> lock(mutex);
+  return logged->size() < kMaxIgnoredLogged &&
+         logged->emplace(std::move(name), file.as_string()).second;
 }
 
 ProcessScopeUse CheckProcessScopeUse(StringPiece directive, VHostHandling mode,

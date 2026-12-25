@@ -24,6 +24,7 @@
 
 #include "base/logging.h"
 #include "net/instaweb/http/public/counting_url_async_fetcher.h"
+#include "net/instaweb/rewriter/public/csp_directive.h"
 #include "net/instaweb/rewriter/public/rewrite_context.h"
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
 #include "net/instaweb/rewriter/public/rewrite_options.h"
@@ -33,7 +34,11 @@
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/timer.h"
+#include "pagespeed/kernel/cache/lru_cache.h"
 #include "pagespeed/kernel/http/content_type.h"
+#include "pagespeed/kernel/http/google_url.h"
+#include "pagespeed/kernel/http/http_names.h"
+#include "pagespeed/kernel/http/response_headers.h"
 #include "test/net/instaweb/rewriter/rewrite_test_base.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 
@@ -80,6 +85,20 @@ class PageWorkBudgetTest : public RewriteTestBase {
     css.append(kInputBytes - css.size() - 1, ' ');
     css.append("\n");
     CHECK_EQ(kInputBytes, static_cast<int>(css.size()));
+    return css;
+  }
+
+  // Serves num_images images of the given contents, and returns a stylesheet
+  // that uses them all.
+  GoogleString StylesheetWithImages(StringPiece prefix, int num_images,
+                                    StringPiece contents) {
+    GoogleString css;
+    for (int i = 0; i < num_images; ++i) {
+      const GoogleString name = StrCat(prefix, IntegerToString(i));
+      SetResponseWithDefaultHeaders(StrCat(name, ".png"), kContentTypePng,
+                                    contents, 100);
+      StrAppend(&css, ".", name, "{background:url(", name, ".png)}");
+    }
     return css;
   }
 
@@ -150,6 +169,69 @@ TEST_F(PageWorkBudgetTest, SeparateRewritesShareInputBytes) {
   EXPECT_EQ(1, budget()->max_input_loads_in_flight());
   EXPECT_EQ(7, Stat(RewriteContext::kRewriteBudgetInputBytesHits));
   EXPECT_EQ(3, CountOf(output_buffer_, ".pagespeed.jm."));
+}
+
+// An input whose load fails (not cacheable, an error status) counts with the
+// body it was sent.
+TEST_F(PageWorkBudgetTest, FailedLoadsCountTowardInputBytes) {
+  ResponseHeaders not_cacheable;
+  DefaultResponseHeaders(kContentTypeJavascript, 100, &not_cacheable);
+  not_cacheable.Replace(HttpAttributes::kCacheControl, "no-cache");
+  not_cacheable.ComputeCaching();
+  ResponseHeaders not_found;
+  DefaultResponseHeaders(kContentTypeJavascript, 100, &not_found);
+  not_found.SetStatusAndReason(HttpStatus::kNotFound);
+  not_found.ComputeCaching();
+  AddFilter(RewriteOptions::kRewriteJavascriptExternal);
+  PageWorkBudget::Limits limits;
+  limits.input_bytes = 3 * kInputBytes;
+  limits.input_loads_in_flight = 1;
+  SetLimits(limits);
+
+  const ResponseHeaders* const kFailures[] = {&not_cacheable, &not_found};
+  for (const ResponseHeaders* headers : kFailures) {
+    const GoogleString status = IntegerToString(headers->status_code());
+    GoogleString html;
+    for (int i = 0; i < 10; ++i) {
+      GoogleString name = StrCat("big", status, ".js?v=", IntegerToString(i));
+      SetFetchResponse(AbsolutifyUrl(name), *headers, Script('x'));
+      StrAppend(&html, "<script src=", name, "></script>");
+    }
+    ClearStats();
+    ParseUrl(kTestDomain, html);
+    EXPECT_EQ(3 * kInputBytes, budget()->input_bytes_loaded()) << status;
+    EXPECT_EQ(3, counting_url_async_fetcher()->fetch_count()) << status;
+    EXPECT_EQ(7, Stat(RewriteContext::kRewriteBudgetInputBytesHits)) << status;
+    EXPECT_EQ(0, CountOf(output_buffer_, ".pagespeed.jm."));
+  }
+}
+
+// A failed input is counted once, however many rewrites try to load it. An
+// image that cannot be recompressed is tried again by the cache extender
+// behind it, which is answered from the remembered failure without a fetch.
+TEST_F(PageWorkBudgetTest, FailedLoadCountsOnce) {
+  ResponseHeaders not_cacheable;
+  DefaultResponseHeaders(kContentTypePng, 100, &not_cacheable);
+  not_cacheable.Replace(HttpAttributes::kCacheControl, "no-cache");
+  not_cacheable.ComputeCaching();
+  options()->EnableFilter(RewriteOptions::kExtendCacheImages);
+  AddFilter(RewriteOptions::kRecompressPng);
+  PageWorkBudget::Limits limits;
+  limits.input_bytes = 6 * kInputBytes;
+  limits.input_loads_in_flight = 1;
+  SetLimits(limits);
+
+  GoogleString html;
+  for (int i = 0; i < 5; ++i) {
+    GoogleString name = StrCat("big.png?v=", IntegerToString(i));
+    SetFetchResponse(AbsolutifyUrl(name), not_cacheable, Script('x'));
+    StrAppend(&html, "<img src=", name, ">");
+  }
+  ParseUrl(kTestDomain, html);
+  EXPECT_EQ(10, budget()->contexts_taken());
+  EXPECT_EQ(5, counting_url_async_fetcher()->fetch_count());
+  EXPECT_EQ(5 * kInputBytes, budget()->input_bytes_loaded());
+  EXPECT_EQ(0, Stat(RewriteContext::kRewriteBudgetInputBytesHits));
 }
 
 // Only a few inputs of one document load at once; the rest wait for them
@@ -345,6 +427,38 @@ TEST_F(PageWorkBudgetTest, RevalidationSharesInputBytes) {
   EXPECT_EQ(kNumStylesheets, CountOf(output_buffer_, ".pagespeed.cf."));
 }
 
+// A revalidation load that fails counts like any other load that fails, and
+// once: the rewrite that follows it is answered from the remembered failure.
+TEST_F(PageWorkBudgetTest, FailedRevalidationsCountTowardInputBytes) {
+  const int kNumStylesheets = 4;
+  AddFilter(RewriteOptions::kRewriteCss);
+  GoogleString html;
+  for (int i = 0; i < kNumStylesheets; ++i) {
+    GoogleString name = StrCat("s", IntegerToString(i), ".css");
+    SetResponseWithDefaultHeaders(name, kContentTypeCss, Stylesheet(i), 100);
+    StrAppend(&html, CssLinkHref(name));
+  }
+  ParseUrl(kTestDomain, html);
+  EXPECT_EQ(kNumStylesheets, CountOf(output_buffer_, ".pagespeed.cf."));
+
+  // The inputs expire, and are not cacheable any more.
+  AdvanceTimeMs(200 * Timer::kSecondMs);
+  for (int i = 0; i < kNumStylesheets; ++i) {
+    AddToResponse(AbsolutifyUrl(StrCat("s", IntegerToString(i), ".css")),
+                  HttpAttributes::kCacheControl, "no-cache");
+  }
+  PageWorkBudget::Limits limits;
+  limits.input_bytes = 2 * kInputBytes + 1;
+  limits.input_loads_in_flight = 1;
+  SetLimits(limits);
+  ClearStats();
+  ParseUrl(kTestDomain, html);
+  EXPECT_EQ(0, CountOf(output_buffer_, ".pagespeed.cf."));
+  EXPECT_EQ(3 * kInputBytes, budget()->input_bytes_loaded());
+  EXPECT_EQ(3, counting_url_async_fetcher()->fetch_count());
+  EXPECT_LE(1, Stat(RewriteContext::kRewriteBudgetInputBytesHits));
+}
+
 // An input that is itself an optimized resource is rebuilt by a separate
 // fetch; the document counts what that fetch hands back, once, not what the
 // fetch loaded to build it.
@@ -440,6 +554,75 @@ TEST_F(PageWorkBudgetTest, RepeatedInlineScriptsStopAtInlineBytes) {
   EXPECT_LE(1, Stat(RewriteContext::kRewriteBudgetPartitionEntriesHits));
 }
 
+// Checking a URL against the document's Content-Security-Policy walks the
+// policy's source expressions. Each check counts them against the document's
+// source matches, and a URL checked past them is not permitted: it keeps its
+// URL.
+TEST_F(PageWorkBudgetTest, CspChecksStopAtSourceMatches) {
+  AddFilter(RewriteOptions::kExtendCacheImages);
+  GoogleString html =
+      "<meta http-equiv=\"Content-Security-Policy\" "
+      "content=\"img-src a.example.com b.example.com 'self'\">";
+  for (int i = 0; i < 10; ++i) {
+    GoogleString image = StrCat("i", IntegerToString(i), ".png");
+    SetResponseWithDefaultHeaders(image, kContentTypePng, "not really", 100);
+    StrAppend(&html, "<img src=\"", image, "\">");
+  }
+  // Three source expressions; each image is checked as the input of a rewrite
+  // and again, under its new URL, before that is written to the page. This is
+  // enough for fifteen of those twenty checks.
+  PageWorkBudget::Limits limits;
+  limits.csp_source_matches = 3 * 15;
+  SetLimits(limits);
+
+  ParseUrl(kTestDomain, html);
+  EXPECT_EQ(limits.csp_source_matches, budget()->csp_source_matches_taken());
+  int extended = CountOf(output_buffer_, ".pagespeed.ce.");
+  EXPECT_LE(1, extended) << output_buffer_;
+  EXPECT_GT(10, extended) << output_buffer_;
+  EXPECT_FALSE(rewrite_driver()->IsLoadPermittedByCsp(
+      GoogleUrl(StrCat(kTestDomain, "i0.png")), CspDirective::kImgSrc));
+}
+
+// With the default limits the longest policy we accept leaves room for the URLs
+// of a large page, and the work for a page with any number of URLs has an end.
+TEST_F(PageWorkBudgetTest, LongestCspIsBounded) {
+  GoogleString html =
+      "<meta http-equiv=\"Content-Security-Policy\" content=\"img-src";
+  const int64 kNumSources = RewriteDriver::kMaxCspSourceExpressions;
+  for (int64 i = 1; i < kNumSources; ++i) {
+    StrAppend(&html, " s", Integer64ToString(i), ".example.com");
+  }
+  StrAppend(&html, " 'self'\">");
+  ParseUrl(kTestDomain, html);
+
+  int permitted = 0;
+  for (int i = 0; i < 10000; ++i) {
+    if (rewrite_driver()->IsLoadPermittedByCsp(
+            GoogleUrl(StrCat(kTestDomain, IntegerToString(i), ".png")),
+            CspDirective::kImgSrc)) {
+      ++permitted;
+    }
+  }
+  const int64 kMaxMatches = PageWorkBudget::Limits().csp_source_matches;
+  EXPECT_EQ(kMaxMatches / kNumSources, permitted);
+  EXPECT_LE(2000, permitted);
+  EXPECT_GE(kMaxMatches, budget()->csp_source_matches_taken());
+}
+
+// A document without a Content-Security-Policy has nothing to match against.
+TEST_F(PageWorkBudgetTest, NoCspTakesNoSourceMatches) {
+  AddFilter(RewriteOptions::kExtendCacheImages);
+  SetResponseWithDefaultHeaders("i.png", kContentTypePng, "not really", 100);
+  PageWorkBudget::Limits limits;
+  limits.csp_source_matches = 0;
+  SetLimits(limits);
+
+  ParseUrl(kTestDomain, "<img src=\"i.png\">");
+  EXPECT_EQ(0, budget()->csp_source_matches_taken());
+  EXPECT_EQ(1, CountOf(output_buffer_, ".pagespeed.ce.")) << output_buffer_;
+}
+
 // With debug on, an element left for a later view says so, once.
 TEST_F(PageWorkBudgetTest, DebugMessageOnElementLeftUndone) {
   options()->EnableFilter(RewriteOptions::kDebug);
@@ -460,16 +643,16 @@ TEST_F(PageWorkBudgetTest, DebugMessageOnElementLeftUndone) {
             output_buffer_.find(RewriteContext::kPageBudgetDebugMessage));
 }
 
-// A .pagespeed. fetch keeps the bounds of a fetch and does not use the
-// document budget of the driver that serves it, nested rewrites included.
-TEST_F(PageWorkBudgetTest, FetchDoesNotUseDocumentBudget) {
+// The rewrite that answers a .pagespeed. fetch has the bounds of a fetch and
+// does not use the budget of the driver that serves it.
+TEST_F(PageWorkBudgetTest, FetchItselfDoesNotUseBudget) {
   options()->EnableFilter(RewriteOptions::kExtendCacheImages);
   options()->EnableFilter(RewriteOptions::kRewriteCss);
   AddFilter(RewriteOptions::kCombineCss);
-  SetResponseWithDefaultHeaders("i.png", kContentTypePng, "not really", 100);
   SetResponseWithDefaultHeaders("a.css", kContentTypeCss,
                                 ".a{background:url(i.png)}", 100);
-  SetResponseWithDefaultHeaders("b.css", kContentTypeCss, ".b{color:red}", 100);
+  SetResponseWithDefaultHeaders("b.css", kContentTypeCss, ".b { color: red }",
+                                100);
   PageWorkBudget::Limits limits;
   limits.input_bytes = 0;
   limits.input_loads_in_flight = 1;
@@ -483,16 +666,176 @@ TEST_F(PageWorkBudgetTest, FetchDoesNotUseDocumentBudget) {
       &content));
   EXPECT_NE(GoogleString::npos, content.find(".a{background:url(i.png)}"))
       << content;
-  EXPECT_NE(GoogleString::npos, content.find(".b{color:red}")) << content;
-  EXPECT_TRUE(FetchResourceUrl(Encode(kTestDomain, "cf", "0", "a.css", "css"),
+  EXPECT_NE(GoogleString::npos, content.find(".b { color: red }")) << content;
+  EXPECT_TRUE(FetchResourceUrl(Encode(kTestDomain, "cf", "0", "b.css", "css"),
                                &content));
-  EXPECT_EQ(
-      StrCat(".a{background:url(", Encode("", "ce", "0", "i.png", "png"), ")}"),
-      content);
+  EXPECT_EQ(".b{color:red}", content);
+  EXPECT_EQ(0, budget()->contexts_taken());
   EXPECT_EQ(0, Stat(RewriteContext::kRewriteBudgetInputBytesHits));
   EXPECT_EQ(0, Stat(RewriteContext::kRewriteBudgetInputLoadsHits));
   EXPECT_EQ(0, Stat(RewriteContext::kRewriteBudgetContextsHits));
   EXPECT_EQ(0, Stat(RewriteContext::kRewriteBudgetPartitionEntriesHits));
+}
+
+// The rewrites nested in it do: a fetched stylesheet gets no more of them for
+// its images than the budget has, and is then served as it is, uncached.
+TEST_F(PageWorkBudgetTest, NestedRewritesOfFetchStopAtContexts) {
+  const int kNumImages = 200;
+  UseMd5Hasher();
+  options()->EnableFilter(RewriteOptions::kExtendCacheImages);
+  AddFilter(RewriteOptions::kRewriteCss);
+  const GoogleString css = StylesheetWithImages("i", kNumImages, "not really");
+  SetResponseWithDefaultHeaders("a.css", kContentTypeCss, css, 100);
+  PageWorkBudget::Limits limits;
+  limits.contexts = 10;
+  SetLimits(limits);
+
+  const GoogleString url = Encode(kTestDomain, "cf", "0", "a.css", "css");
+  GoogleString content;
+  EXPECT_TRUE(FetchResourceUrl(url, &content));
+  EXPECT_EQ(css, content);
+  EXPECT_EQ(1, Stat(RewriteContext::kRewriteBudgetContextsHits));
+  // The stylesheet and the images that got a nested rewrite; nothing was
+  // created for the others.
+  EXPECT_EQ(1 + 10, Stat(RewriteStats::kResourceUrlDomainAcceptances));
+
+  // With the default limits the next fetch rewrites it.
+  SetLimits(PageWorkBudget::Limits());
+  EXPECT_TRUE(FetchResourceUrl(url, &content));
+  EXPECT_EQ(kNumImages, CountOf(content, ".pagespeed.ce."));
+  EXPECT_EQ(1, Stat(RewriteContext::kRewriteBudgetContextsHits));
+}
+
+// They share the input bytes and the loads in progress as well.
+TEST_F(PageWorkBudgetTest, NestedRewritesOfFetchStopAtInputBytes) {
+  UseMd5Hasher();
+  options()->EnableFilter(RewriteOptions::kExtendCacheImages);
+  AddFilter(RewriteOptions::kRewriteCss);
+  const GoogleString css =
+      StylesheetWithImages("i", 10, GoogleString(kInputBytes, 'x'));
+  SetResponseWithDefaultHeaders("a.css", kContentTypeCss, css, 100);
+  PageWorkBudget::Limits limits;
+  limits.input_bytes = 3 * kInputBytes;
+  limits.input_loads_in_flight = 1;
+  SetLimits(limits);
+
+  const GoogleString url = Encode(kTestDomain, "cf", "0", "a.css", "css");
+  GoogleString content;
+  EXPECT_TRUE(FetchResourceUrl(url, &content));
+  // The images after the third are left as they are.
+  EXPECT_EQ(3, CountOf(content, ".pagespeed.ce.")) << content;
+  EXPECT_EQ(10, CountOf(content, "{background:url(")) << content;
+  // The stylesheet and three images.
+  EXPECT_EQ(1 + 3, counting_url_async_fetcher()->fetch_count());
+  EXPECT_LE(1, Stat(RewriteContext::kRewriteBudgetInputBytesHits));
+
+  // That result is not kept: with the default limits all are done.
+  SetLimits(PageWorkBudget::Limits());
+  EXPECT_TRUE(FetchResourceUrl(url, &content));
+  EXPECT_EQ(10, CountOf(content, ".pagespeed.ce.")) << content;
+}
+
+// Rebuilding an optimized input is done by a separate fetch, but the rewrites
+// nested in it count for the document. What a rebuild that hit the limit left
+// undone is not remembered.
+TEST_F(PageWorkBudgetTest, RebuiltInputsShareContexts) {
+  const int kNumImages = 10;
+  options()->EnableFilter(RewriteOptions::kExtendCacheImages);
+  options()->EnableFilter(RewriteOptions::kRewriteCss);
+  AddFilter(RewriteOptions::kCombineCss);
+  GoogleString html;
+  for (const char* name : {"a", "b"}) {
+    const GoogleString file = StrCat(name, ".css");
+    SetResponseWithDefaultHeaders(
+        file, kContentTypeCss,
+        StylesheetWithImages(name, kNumImages, "not really"), 100);
+    StrAppend(&html, CssLinkHref(Encode("", "cf", "0", file, "css")));
+  }
+  PageWorkBudget::Limits limits;
+  limits.contexts = 5;
+  SetLimits(limits);
+
+  ParseUrl(kTestDomain, html);
+  EXPECT_EQ(limits.contexts, budget()->contexts_taken());
+  EXPECT_LE(1, Stat(RewriteContext::kRewriteBudgetContextsHits));
+  EXPECT_EQ(0, CountOf(output_buffer_, "cc.0.css")) << output_buffer_;
+
+  SetLimits(PageWorkBudget::Limits());
+  ParseUrl(kTestDomain, html);
+  EXPECT_LE(2 * kNumImages, budget()->contexts_taken());
+  EXPECT_EQ(1, CountOf(output_buffer_, "cc.0.css")) << output_buffer_;
+}
+
+// A combination that is fetched when no rewrite is left has all its inputs, the
+// ones past the limit as they were before they were optimized.
+TEST_F(PageWorkBudgetTest, FetchedCombinationAtLimitIsComplete) {
+  const int kNumImages = 10;
+  // More than are rebuilt at the same time, so that the last ones start when
+  // the first ones have used up the limit.
+  const char* const kNames[] = {"a", "b", "c", "d", "e", "f", "g", "h"};
+  const int kNumRules = kNumImages * arraysize(kNames);
+  UseMd5Hasher();
+  options()->EnableFilter(RewriteOptions::kExtendCacheImages);
+  AddFilter(RewriteOptions::kRewriteCss);
+  GoogleString url;
+  {
+    StringVector names;
+    for (const char* name : kNames) {
+      const GoogleString file = StrCat(name, ".css");
+      SetResponseWithDefaultHeaders(
+          file, kContentTypeCss,
+          StylesheetWithImages(name, kNumImages, "not really"), 100);
+      names.push_back(Encode("", "cf", "0", file, "css"));
+    }
+    url = Encode(kTestDomain, "cc", "0", names, "css");
+  }
+  PageWorkBudget::Limits limits;
+  for (int contexts : {1, 5, 15}) {
+    lru_cache()->Clear();
+    limits.contexts = contexts;
+    SetLimits(limits);
+    GoogleString content;
+    ASSERT_TRUE(FetchResourceUrl(url, &content)) << contexts;
+    EXPECT_EQ(kNumRules, CountOf(content, "{background:url("))
+        << contexts << ": " << content;
+    for (const char* name : kNames) {
+      EXPECT_EQ(1, CountOf(content, StrCat(".", name, "9{")))
+          << contexts << ": " << content;
+    }
+    EXPECT_GT(kNumRules, CountOf(content, ".pagespeed.ce."));
+  }
+
+  // Nothing of that is kept: with the default limits all of it is optimized.
+  SetLimits(PageWorkBudget::Limits());
+  GoogleString content;
+  ASSERT_TRUE(FetchResourceUrl(url, &content));
+  EXPECT_EQ(kNumRules, CountOf(content, ".pagespeed.ce.")) << content;
+}
+
+// Sharing lasts until the reset of either budget.
+TEST(PageWorkBudgetSharingTest, ResetEndsSharing) {
+  PageWorkBudget::Limits limits;
+  limits.contexts = 3;
+  PageWorkBudget document;
+  document.set_limits_for_testing(limits);
+  PageWorkBudget rebuild;
+  rebuild.ShareContextsOf(document);
+  EXPECT_TRUE(document.TakeContext());
+  EXPECT_TRUE(rebuild.TakeContext());
+  EXPECT_TRUE(rebuild.TakeContext());
+  EXPECT_FALSE(rebuild.TakeContext());
+  EXPECT_FALSE(document.HasContextLeft());
+  EXPECT_EQ(3, document.contexts_taken());
+
+  // The next document starts afresh while the rebuild still runs.
+  document.Reset();
+  EXPECT_TRUE(document.HasContextLeft());
+  EXPECT_FALSE(rebuild.HasContextLeft());
+  EXPECT_EQ(0, document.contexts_taken());
+
+  rebuild.Reset();
+  EXPECT_TRUE(rebuild.TakeContext());
+  EXPECT_EQ(0, document.contexts_taken());
 }
 
 }  // namespace

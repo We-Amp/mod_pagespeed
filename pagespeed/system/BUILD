@@ -52,6 +52,7 @@ cc_library(
     hdrs = ["rule_pack_decision_log.h"],
     visibility = ["//visibility:public"],
     deps = [
+        ":file_owner",
         "//pagespeed/kernel/base:pagespeed_base",
     ],
 )

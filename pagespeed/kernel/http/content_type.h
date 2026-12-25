@@ -151,6 +151,10 @@ const ContentType* MimeTypeToContentType(const StringPiece& mime_type);
 bool ParseContentType(const StringPiece& content_type_str,
                       GoogleString* mime_type, GoogleString* charset);
 
+// Returns true if charset can be written in a Content-Type header as it is: a
+// token, or a quoted string (with or without escapes) that stands for one.
+bool IsValidCharsetValue(StringPiece charset);
+
 // Splits comma-separated string to elements and tries to match each one with
 // a recognized content type. The out set will be cleared first and must be
 // present.

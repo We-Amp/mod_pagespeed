@@ -50,6 +50,15 @@ class CommonFilter : public EmptyHtmlFilter {
   // Debug message to be inserted when resource creation fails.
   static const char kCreateResourceFailedDebugMsg[];
 
+  // The longest charset taken from the headers or a meta tag of a document.
+  // Every label browsers know and every registered charset name is shorter. The
+  // rewrites of a document each keep a copy of its charset.
+  static constexpr size_t kMaxCharsetSize = 64;
+
+  // The charset in the headers of a document. Empty if there is none, or if it
+  // is too long to be one.
+  static GoogleString CharsetFromHeaders(const ResponseHeaders* headers);
+
   explicit CommonFilter(RewriteDriver* driver);
   ~CommonFilter() override;
 

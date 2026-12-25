@@ -30,6 +30,7 @@ const SERVERS = [
 ];
 const POLICIES = {
   header: (n) => `script-src 'nonce-${n}'`,
+  meta: (n) => `script-src 'nonce-${n}'`,
   strict: (n) => `script-src 'nonce-${n}' 'strict-dynamic' https: ` +
                  `'unsafe-inline'; object-src 'none'; base-uri 'none'`,
   closed: (n) => `default-src 'none'; img-src 'self'; connect-src 'self'; ` +
@@ -69,10 +70,12 @@ const app = createServer((req, res) => {
   const policy = (kind === 'nobeacons' ? NO_BEACONS : POLICIES[kind])?.(nonce);
   const headers = { 'Content-Type': 'text/html',
                     'Cache-Control': 'max-age=600' };
-  if (policy) headers['Content-Security-Policy'] = policy;
+  if (policy && kind !== 'meta') headers['Content-Security-Policy'] = policy;
   const attr = policy ? ` nonce="${nonce}"` : '';
+  const meta = kind === 'meta' ?
+      `<meta http-equiv="Content-Security-Policy" content="${policy}">` : '';
   res.writeHead(200, headers);
-  res.end(`<!DOCTYPE html><html><head><title>t</title></head><body>` +
+  res.end(`<!DOCTYPE html><html><head>${meta}<title>t</title></head><body>` +
           `<script${attr}>window.ownScript = true;<\/script>` +
           `<img src="/a.gif" width="50" height="50">` +
           `<a href="/next">next</a></body></html>`);
@@ -161,7 +164,8 @@ async function visit(browser, server, path) {
     scripts: [...document.scripts].map(
         (s) => ({ nonce: s.nonce, text: s.textContent })),
   }));
-  const policy = response.headers()['content-security-policy'];
+  const html = await response.text();
+  const policy = response.headers()['content-security-policy'] ?? html;
   await tab.goto(`http://localhost:${server.port}/next`);
   const instrumentation = await waitFor(
       () => beacons(server.port, INSTRUMENTATION, path) > before.instrumentation,

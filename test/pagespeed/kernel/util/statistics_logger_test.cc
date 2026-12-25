@@ -658,8 +658,17 @@ TEST_F(StatisticsLoggerTest, Escaping) {
   StringWriter writer(&json_dump);
   logger_.DumpJSON(false, var_titles, start_time, end_time, granularity_ms,
                    &writer, &handler_);
-  EXPECT_NE(GoogleString::npos, json_dump.find("&lt;bo_o&gt;\\\\"))
+  EXPECT_NE(GoogleString::npos, json_dump.find("&lt;bo_o&gt;\\u005c"))
       << json_dump;
+
+  // The dump is valid JSON and the name decodes to the HTML-escaped one.
+  std::stringstream stream(json_dump);
+  Json::Value parsed;
+  Json::CharReaderBuilder reader;
+  std::string errors;
+  ASSERT_TRUE(Json::parseFromStream(reader, stream, &parsed, &errors))
+      << json_dump;
+  EXPECT_TRUE(parsed["variables"].isMember("&lt;bo_o&gt;\\")) << json_dump;
 }
 
 // Make sure we return sensible results when there is data missing from log.

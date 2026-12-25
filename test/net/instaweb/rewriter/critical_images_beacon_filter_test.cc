@@ -616,14 +616,14 @@ TEST_F(CriticalImagesBeaconFilterTest, LazyloadJsModeAllCriticalStillBeacons) {
 
 // Regression: the beacon URL is JS-escaped (matching the page URL) before it
 // is spliced into the single-quoted argument of pagespeed.CriticalImages.Run,
-// so a single quote in the (admin-configured) beacon URL is emitted as \' and
+// so a single quote in the (admin-configured) beacon URL is emitted as \x27 and
 // cannot terminate the JS string literal early.
 TEST_F(CriticalImagesBeaconFilterTest, BeaconUrlJsEscaped) {
   options()->set_beacon_url("http://example.com/beacon'x");
   RunInjection();
   VerifyInjection(1);
-  // The single quote is backslash-escaped in the emitted Run(...) call.
-  EXPECT_THAT(output_buffer_, HasSubstr("'http://example.com/beacon\\'x','"));
+  // The single quote is written as \x27 in the emitted Run(...) call.
+  EXPECT_THAT(output_buffer_, HasSubstr("'http://example.com/beacon\\x27x','"));
   // The raw, unescaped single-quote form must not appear.
   EXPECT_THAT(output_buffer_, Not(HasSubstr("beacon'x")));
 }

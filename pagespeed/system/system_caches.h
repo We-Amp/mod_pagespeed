@@ -91,6 +91,12 @@ class SystemCaches {
   static const char kRedisBlocking[];
   static const char kShmCache[];
 
+  // Starts every key in memcached and Redis. Those servers outlive an upgrade,
+  // so the prefix has the format number of the file cache: what a version with
+  // another cache format stored is not read, and servers of both versions can
+  // share one memcached or Redis.
+  static const char kExternalCacheKeyPrefix[];
+
   static const char kDefaultSharedMemoryPath[];
 
   enum StatFlags {
@@ -132,8 +138,8 @@ class SystemCaches {
   // process creates the file caches for them.  Every Cyclone volume this
   // creates afterwards is created for that user and must be a plain file
   // owned by it (CycloneCache::Config::owner).
-  // Call before RegisterConfig/RootInit.  Unset by default: no owner
-  // requirement.
+  // Call before RegisterConfig/RootInit.  Unset by default: then it is the
+  // owner that a new file gets in that directory.
   void set_cache_file_owner(uint32_t uid, uint32_t gid) {
     cache_file_owner_ = CycloneCache::Config::Owner{uid, gid};
   }
@@ -243,6 +249,15 @@ class SystemCaches {
   // The first part of RootInit(): settles the size of every file cache, then
   // creates the caches of the registered configurations.
   void CreateRegisteredCaches();
+
+  // Closes the cache and log folders to other users, before anything in them
+  // is used.
+  void SecureFolders();
+
+  // The owner of the volumes in `directory`: the workers' user, or else the
+  // one that a new file gets there.
+  std::optional<CycloneCache::Config::Owner> VolumeOwner(
+      const GoogleString& directory) const;
 
   // Warns about the registered configurations that set a smaller file cache
   // size than they get: one line for each with a server name, and one line per

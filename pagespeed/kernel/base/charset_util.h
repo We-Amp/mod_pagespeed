@@ -66,6 +66,21 @@ bool StripUtf8Bom(StringPiece* contents);
 // charset is returned, otherwise an empty StringPiece.
 const StringPiece GetCharsetForBom(const StringPiece contents);
 
+// Whether text is well-formed UTF-8 (RFC 3629: no overlong forms, no
+// surrogates, nothing above U+10FFFF).
+bool IsValidUtf8(StringPiece text);
+
+// Whether this is one of the usual names of UTF-8, as a plain value.
+bool IsUtf8Name(StringPiece charset);
+
+// Whether the ASCII characters that mean something in a script (quotes,
+// backslash, slash, line ends and so on) are the same in every charset that a
+// browser may read script in. In some charsets, such as Shift_JIS, GBK and
+// Big5, a byte like that of a backslash can also be the second one of another
+// character, and the bytes of a UTF-8 line separator are only that in UTF-8.
+// Letters, digits and '_' may be such a second byte here.
+bool ScriptReadsTheSameInAnyCharset(StringPiece script);
+
 }  // namespace net_instaweb
 
 #endif  // PAGESPEED_KERNEL_BASE_CHARSET_UTIL_H_

@@ -285,6 +285,76 @@ TEST_F(ParserTest, string) {
   TestSstring("'ab\naoeu", 3, "ab");
   TestDstring("\"ab\naoeu", 3, "ab");
   TestDstring("\"ab\\\naoeu\"", 10, "abaoeu");
+  // The other newlines.
+  TestDstring("\"ab\raoeu", 3, "ab");
+  TestDstring("\"ab\faoeu", 3, "ab");
+  TestDstring("\"ab\\\raoeu\"", 10, "abaoeu");
+  TestDstring("\"ab\\\faoeu\"", 10, "abaoeu");
+  TestDstring("\"ab\\\r\naoeu\"", 11, "abaoeu");
+}
+
+// Text that cannot be read as it is written is kept as it is.
+TEST_F(ParserTest, TextWithErrorsIsKept) {
+  const char* const kDeclarations[] = {
+      // A string that is ended by a newline.
+      "a:'b\nc'", "a:'b\rc'", "a:'b\fc'",
+      // Characters that our strings cannot hold: a control character, a
+      // noncharacter and one past the end of Unicode.
+      "a:'b\x01'", "a:url(b\x01)", "a:url(b\xef\xbf\xbf)", "a:'b\xef\xbf\xbf'",
+      "a:url(b\\110000)", "a:'b\\110000'", "a:b\xef\xbf\xbf"};
+  for (const char* declaration : kDeclarations) {
+    SCOPED_TRACE(declaration);
+    Parser p(declaration);
+    p.set_preservation_mode(true);
+    std::unique_ptr<Declarations> declarations(p.ParseDeclarations());
+    EXPECT_NE(Parser::kNoError, p.unparseable_sections_seen_mask());
+    ASSERT_LE(1, declarations->size());
+    EXPECT_EQ(Property::UNPARSEABLE, declarations->at(0)->prop());
+  }
+}
+
+// A quote or bracket in an address without quotes makes it invalid, up to the
+// next closing parenthesis. The declaration after it is not affected.
+TEST_F(ParserTest, InvalidUnquotedUrlIsKept) {
+  for (const char* url : {"url(a\"b)", "url(a'b)", "url(a(b)", "url(a b')",
+                          "url(a /*b)", "url(a\"\\)b)", "url(/**/\"b\")"}) {
+    SCOPED_TRACE(url);
+    const string text = string("c:") + url + ";color:red";
+    Parser p(text);
+    p.set_preservation_mode(true);
+    std::unique_ptr<Declarations> declarations(p.ParseDeclarations());
+    EXPECT_NE(Parser::kNoError, p.unparseable_sections_seen_mask());
+    ASSERT_EQ(2, declarations->size());
+    EXPECT_EQ(Property::UNPARSEABLE, declarations->at(0)->prop());
+    EXPECT_EQ(Property::COLOR, declarations->at(1)->prop());
+  }
+  for (const char* url : {"url( a\\\"b\\(c )", "url(/*a*/b)", "url('a(b')"}) {
+    SCOPED_TRACE(url);
+    const string text = string("background-image:") + url;
+    Parser p(text);
+    std::unique_ptr<Declarations> declarations(p.ParseDeclarations());
+    ASSERT_EQ(1, declarations->size());
+    ASSERT_EQ(1, declarations->at(0)->values()->size());
+    EXPECT_EQ(Value::URI,
+              declarations->at(0)->values()->at(0)->GetLexicalUnitType());
+    EXPECT_EQ(Parser::kNoError, p.errors_seen_mask());
+  }
+}
+
+TEST_F(ParserTest, ImportWithErrorInUrlIsKept) {
+  for (const char* import : {"@import 'a\\110000';", "@import url(a\\110000);",
+                             "@import 'a\x01';", "@import url(a\xff);"}) {
+    SCOPED_TRACE(import);
+    Parser p(import);
+    p.set_preservation_mode(true);
+    std::unique_ptr<Stylesheet> stylesheet(p.ParseStylesheet());
+    EXPECT_EQ(0, stylesheet->imports().size());
+    ASSERT_EQ(1, stylesheet->rulesets().size());
+    ASSERT_EQ(Ruleset::UNPARSED_REGION, stylesheet->ruleset(0).type());
+    const CssStringPiece bytes =
+        stylesheet->ruleset(0).unparsed_region()->bytes_in_original_buffer();
+    EXPECT_EQ(import, string(bytes.data(), bytes.size()));
+  }
 }
 
 TEST_F(ParserTest, anynum) {
@@ -1897,16 +1967,16 @@ TEST_F(ParserTest, CharsetError) {
   EXPECT_EQ("/* AUTHOR */\n@charset \"UTF-8\";\n\n\n\n",
             stylesheet->ToString());
 
-  // Error: Identifier instead of string.
+  // Browsers ignore it: identifier instead of string.
   Parser p2("@charset foobar;");
   stylesheet.reset(p2.ParseStylesheet());
-  EXPECT_EQ(Parser::kCharsetError, p2.errors_seen_mask());
+  EXPECT_EQ(Parser::kNoError, p2.errors_seen_mask());
   EXPECT_EQ("/* AUTHOR */\n\n\n\n\n", stylesheet->ToString());
 
-  // Error: Bad format.
+  // Browsers ignore it: text after the string.
   Parser p3("@charset \"UTF-8\" \"or 9\";");
   stylesheet.reset(p3.ParseStylesheet());
-  EXPECT_EQ(Parser::kCharsetError, p3.errors_seen_mask());
+  EXPECT_EQ(Parser::kNoError, p3.errors_seen_mask());
   EXPECT_EQ("/* AUTHOR */\n\n\n\n\n", stylesheet->ToString());
 
   // Error: No closing ;
@@ -1916,6 +1986,52 @@ TEST_F(ParserTest, CharsetError) {
   // @charset is still recorded even though it was unclosed.
   EXPECT_EQ("/* AUTHOR */\n@charset \"UTF-8\";\n\n\n\n",
             stylesheet->ToString());
+}
+
+TEST_F(ParserTest, OnlyAnEffectiveCharsetIsKept) {
+  const struct {
+    const char* css;
+    size_t charsets;
+  } kCases[] = {
+      {"@charset \"utf-8\";a{b:c}", 1},
+      {" @charset \"utf-8\";a{b:c}", 0},
+      {"/* x */@charset \"utf-8\";a{b:c}", 0},
+      {"@charset  \"utf-8\";a{b:c}", 0},
+      {"@charset 'utf-8';a{b:c}", 0},
+      {"@CHARSET \"utf-8\";a{b:c}", 0},
+      {"@charset \"utf\\2d 8\";a{b:c}", 0},
+      {"@charset \"utf-8\";@charset \"gbk\";a{b:c}", 1},
+      {"a{}@charset \"gbk\";a{b:c}", 0},
+  };
+  for (const auto& test : kCases) {
+    SCOPED_TRACE(test.css);
+    Parser p(test.css);
+    p.set_preservation_mode(true);
+    std::unique_ptr<Stylesheet> stylesheet(p.ParseStylesheet());
+    EXPECT_EQ(Parser::kNoError, p.errors_seen_mask());
+    EXPECT_EQ(test.charsets, stylesheet->charsets().size());
+    for (const Ruleset* ruleset : stylesheet->rulesets()) {
+      EXPECT_EQ(Ruleset::RULESET, ruleset->type());
+    }
+  }
+}
+
+TEST_F(ParserTest, SelectorErrorSkipsWholeTokens) {
+  // The '{' in a string, in () or in [] is not the start of the declarations.
+  for (const char* selector :
+       {"a % \"{b:c} d\" e", "a % '{' e", "a % ({b:c}) e", "a % [{b:c}] e",
+        "a[%\"{\"] e", "a % \\{ e"}) {
+    SCOPED_TRACE(selector);
+    const string css = string(selector) + "{f:g}h{i:j}";
+    Parser p(css);
+    p.set_preservation_mode(true);
+    std::unique_ptr<Stylesheet> stylesheet(p.ParseStylesheet());
+    EXPECT_EQ(Parser::kNoError, p.errors_seen_mask());
+    ASSERT_EQ(2, stylesheet->rulesets().size());
+    const Selectors& selectors = stylesheet->ruleset(0).selectors();
+    EXPECT_TRUE(selectors.is_dummy());
+    EXPECT_EQ(selector, selectors.bytes_in_original_buffer());
+  }
 }
 
 TEST_F(ParserTest, AcceptCorrectValues) {

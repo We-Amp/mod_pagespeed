@@ -9,6 +9,7 @@ using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 using WeAmp.PageSpeed.AspNetCore.Internal;
 using WeAmp.PageSpeed.AspNetCore.Options;
+using WeAmp.PageSpeed.AspNetCore.Sidecar;
 
 namespace WeAmp.PageSpeed.AspNetCore.Config;
 
@@ -105,6 +106,9 @@ public class NginxConfigGenerator
         Directory.CreateDirectory(logDir);
         TrySetMode(cacheDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         TrySetMode(logDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        // nginx opens its compiled-in default access log, <prefix>/logs/access.log,
+        // also when LogDirectory points elsewhere, and fails without that directory.
+        ProcessSidecarManager.CreatePrivateDirectory(Path.Combine(prefix, "logs"));
 
         // The Kestrel origin the sidecar reverse-proxies to (UDS or loopback);
         // throws if Kestrel was not configured first (fail-fast, surfaced).
@@ -199,6 +203,9 @@ public class NginxConfigGenerator
         // Inverse mode: the ASP.NET Core middleware is the PUBLIC front door and
         // this nginx runs LOOPBACK-ONLY as an optimize-proxy behind it.
         var inverse = options.Sidecar.Mode == SidecarMode.Inverse;
+        // Inverse: the Host header as the client sent it, port included ($host
+        // drops the port). The app builds redirects and links from it.
+        var hostVariable = inverse ? "$http_host" : "$host";
 
         // ---- server scope ----
         sb.AppendLine("  server {");
@@ -313,8 +320,7 @@ public class NginxConfigGenerator
             sb.AppendLine($"    location ~* \"{ExcludePathPattern.ToNginxLocationRegex(pattern)}\" {{");
             sb.AppendLine("      pagespeed off;");
             sb.AppendLine($"      proxy_pass {proxyTarget};");
-            sb.AppendLine("      proxy_set_header Host $host;");
-            sb.AppendLine("      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;");
+            sb.AppendLine($"      proxy_set_header Host {hostVariable};");
             AppendInverseProxyHeaders(sb, inverse);
             sb.AppendLine("    }");
         }
@@ -328,8 +334,7 @@ public class NginxConfigGenerator
         // middleware 404s admin from the public front door unless AllowPublicAdmin.
         sb.AppendLine("    location / {");
         sb.AppendLine($"      proxy_pass {proxyTarget};");
-        sb.AppendLine("      proxy_set_header Host $host;");
-        sb.AppendLine("      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;");
+        sb.AppendLine($"      proxy_set_header Host {hostVariable};");
         AppendInverseProxyHeaders(sb, inverse);
         sb.AppendLine("    }");
 
@@ -346,11 +351,18 @@ public class NginxConfigGenerator
     /// module agree on the public scheme), and force Accept-Encoding to identity
     /// so the raw origin cannot pre-compress past any host ResponseCompression
     /// (nginx controls THAT request — the safer enforcement point; review fix).
-    /// No-op in Process/External.
+    /// In Process/External, appends X-Forwarded-For with the client's address.
     /// </summary>
     private static void AppendInverseProxyHeaders(StringBuilder sb, bool inverse)
     {
-        if (!inverse) return;
+        if (!inverse)
+        {
+            // nginx is the front proxy here and names the client to the app.
+            sb.AppendLine("      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;");
+            return;
+        }
+        // No X-Forwarded-For line: this nginx sits behind the app, and the header
+        // must reach the app as the client sent it.
         sb.AppendLine("      proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;");
         sb.AppendLine("      proxy_set_header Accept-Encoding \"\";");
     }

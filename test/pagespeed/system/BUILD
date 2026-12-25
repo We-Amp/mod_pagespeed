@@ -254,7 +254,7 @@ pagespeed_cc_test(
     shard_count = 1,
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
-        "//test/pagespeed/system:test_base_core",
+        "//test/pagespeed/system:test_base",
     ],
 )
 

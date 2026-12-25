@@ -913,10 +913,16 @@ JsKeywords::Type JsTokenizer::ConsumeCloseBrace(StringPiece* token_out) {
   // `export function f(){}`, `export async function f(){}`,
   // `export default [async] function(){}`, and `export default class {}`
   // (the last two kept the kOtherKeyword carve-out until now).
+  // The kOtherKeyword of an initializer (`var f = async function(){}`) has
+  // no module marker beneath: there the function is a value, and its
+  // kExpression has to stay, or the next linebreak would look like one
+  // directly after the `=` and be dropped.
   if (popped_block_header) {
     if (parse_stack_.back() == kExpression && parse_stack_.size() >= 2 &&
         (parse_stack_[parse_stack_.size() - 2] == kModuleDecl ||
-         parse_stack_[parse_stack_.size() - 2] == kOtherKeyword)) {
+         (parse_stack_.size() >= 3 &&
+          parse_stack_[parse_stack_.size() - 2] == kOtherKeyword &&
+          parse_stack_[parse_stack_.size() - 3] == kModuleDecl))) {
       parse_stack_.pop_back();
     }
     if (parse_stack_.back() == kOtherKeyword && parse_stack_.size() >= 2 &&

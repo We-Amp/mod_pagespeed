@@ -301,6 +301,24 @@ HttpPageSpeedDecoderFilter::AdminPageOptions(const RequestHeaderMap& headers) {
              : server_context_->global_options();
 }
 
+net_instaweb::RequestContextPtr HttpPageSpeedDecoderFilter::NewRequestContext(
+    StringPiece hostname) {
+  const auto& connection =
+      decoder_callbacks_->streamInfo().downstreamAddressProvider();
+  const bool is_https = connection.sslConnection() != nullptr;
+  // The direct address is the listener's own: listener filters, such as the
+  // one for the PROXY protocol, do not change it.
+  const auto& address = connection.directLocalAddress();
+  GoogleString local_ip = "127.0.0.1";
+  int local_port = is_https ? 443 : 80;
+  if (address != nullptr && address->ip() != nullptr) {
+    local_ip = address->ip()->addressAsString();
+    local_port = static_cast<int>(address->ip()->port());
+  }
+  return net_instaweb::RequestContextPtr(server_context_->NewRequestContext(
+      hostname, local_ip, local_port, is_https ? "https" : "http"));
+}
+
 // Check if the path matches an admin endpoint and handle it.
 FilterHeadersStatus HttpPageSpeedDecoderFilter::MaybeHandleAdminRequest(
     const RequestHeaderMap& headers, const net_instaweb::GoogleUrl& gurl,
@@ -789,7 +807,6 @@ FilterHeadersStatus HttpPageSpeedDecoderFilter::decodeHeaders(
   const bool is_https = decoder_callbacks_->streamInfo()
                             .downstreamAddressProvider()
                             .sslConnection() != nullptr;
-  const int default_port = is_https ? 443 : 80;
   const std::string url = absl::StrCat(is_https ? "https://" : "http://", host,
                                        headers.Path()->value().getStringView());
   pristine_url_ = std::make_unique<net_instaweb::GoogleUrl>(url);
@@ -810,10 +827,8 @@ FilterHeadersStatus HttpPageSpeedDecoderFilter::decodeHeaders(
     }
   }
 
-  // Create request context with actual host from request headers.
-  // The NewRequestContext method parses the port from hostname if present.
-  net_instaweb::RequestContextPtr request_context(
-      server_context_->NewRequestContext(host, default_port));
+  net_instaweb::RequestContextPtr request_context =
+      NewRequestContext(pristine_url_->Host());
 
   // Convert Envoy headers to PageSpeed RequestHeaders for query option parsing
   std::unique_ptr<net_instaweb::RequestHeaders> ps_request_headers =
@@ -1079,11 +1094,8 @@ void HttpPageSpeedDecoderFilter::prepareForIproRecording() {
     return;
   }
 
-  // Extract host and port from the recording URL for proper request context.
-  GoogleString host_str = recording_url.HostAndPort().as_string();
-  net_instaweb::RequestContextPtr request_context(
-      server_context_->NewRequestContext(host_str,
-                                         recording_url.EffectiveIntPort()));
+  net_instaweb::RequestContextPtr request_context =
+      NewRequestContext(recording_url.Host());
   request_context->set_options(options->ComputeHttpOptions());
 
   // Get cache fragment from server context's global options if rewrite_driver_
@@ -1365,11 +1377,8 @@ FilterHeadersStatus HttpPageSpeedDecoderFilter::encodeHeaders(
       }
 
       // Create request context for HTML rewriting.
-      // Use the actual port from the URL for correct resource fetching.
-      int port = pristine_url_->EffectiveIntPort();
-      net_instaweb::RequestContextPtr request_context(
-          server_context_->NewRequestContext(pristine_url_->Host().as_string(),
-                                             port));
+      net_instaweb::RequestContextPtr request_context =
+          NewRequestContext(pristine_url_->Host());
       request_context->set_options(options_->ComputeHttpOptions());
 
       // Create EnvoyAsyncFetch to receive ProxyFetch output.

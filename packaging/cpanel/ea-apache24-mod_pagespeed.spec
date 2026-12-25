@@ -130,6 +130,37 @@ sed -e 's|/etc/httpd/|/etc/apache2/|g' \
     -e '/^[[:space:]]*LoadModule[[:space:]]\{1,\}pagespeed_module/d' \
     etc/httpd/conf.d/pagespeed.conf \
     > %{buildroot}%{_httpd_confdir}/pagespeed.conf
+# On a server that many accounts share, the module's own pages stay closed
+# until the administrator opens them.
+cat >> %{buildroot}%{_httpd_confdir}/pagespeed.conf <<'EOF_PAGES'
+
+<IfModule pagespeed_module>
+    # The statistics, message, console and admin pages of mod_pagespeed answer
+    # nobody on a cPanel server until you open them. To open one:
+    #   1. In the <Location> blocks above, replace "Require local" by a rule
+    #      for your own address, such as "Require ip 192.0.2.10". With "Require
+    #      local", every account on this server can open the page.
+    #   2. Add a line with Allow and a host name below the Disallow line of that
+    #      page, for example:
+    #      ModPagespeedGlobalAdminDomains Allow www.example.com
+    #   3. Restart Apache.
+    #
+    # To empty the cache you do not need these pages. As root:
+    #   touch /var/cache/mod_pagespeed/cache.flush
+    ModPagespeedStatisticsDomains Disallow *
+    ModPagespeedGlobalStatisticsDomains Disallow *
+    ModPagespeedMessagesDomains Disallow *
+    ModPagespeedConsoleDomains Disallow *
+    ModPagespeedAdminDomains Disallow *
+    ModPagespeedGlobalAdminDomains Disallow *
+</IfModule>
+EOF_PAGES
+# No package without them.
+for pages in Statistics GlobalStatistics Messages Console Admin GlobalAdmin; do
+    grep -qx "    ModPagespeed${pages}Domains Disallow \*" \
+        %{buildroot}%{_httpd_confdir}/pagespeed.conf ||
+        { echo "pagespeed.conf leaves the ${pages} pages open" >&2; exit 1; }
+done
 sed -e 's|/etc/httpd/|/etc/apache2/|g' \
     -e 's|/usr/lib64/httpd/|/usr/lib64/apache2/|g' \
     etc/httpd/conf.d/pagespeed_libraries.conf \

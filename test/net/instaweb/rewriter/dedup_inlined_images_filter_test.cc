@@ -264,8 +264,8 @@ TEST_F(DedupInlinedImagesTest, EscapesAuthorControlledIdInJsLiteral) {
       << "Unescaped author id broke out of the JS string literal:\n"
       << output_buffer_;
   // The escaped form must be present, confirming the dedup path fired and the
-  // single quote was neutralized as \'.
-  EXPECT_NE(GoogleString::npos, output_buffer_.find("x\\');alert"))
+  // single quote was written as \x27.
+  EXPECT_NE(GoogleString::npos, output_buffer_.find("x\\x27);alert"))
       << output_buffer_;
   output_buffer_.clear();
 }

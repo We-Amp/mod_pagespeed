@@ -230,6 +230,10 @@ class HttpPageSpeedDecoderFilter : public StreamFilter {
   const net_instaweb::RewriteOptions* AdminPageOptions(
       const RequestHeaderMap& headers);
 
+  // A request context for `hostname` with the address, port and scheme of the
+  // client's connection to this server.
+  net_instaweb::RequestContextPtr NewRequestContext(StringPiece hostname);
+
   // Check if the path matches an admin endpoint and handle it.
   // Returns StopIteration if handled, Continue if not an admin path.
   // If auth is required and fails, returns StopIteration with 401 response.

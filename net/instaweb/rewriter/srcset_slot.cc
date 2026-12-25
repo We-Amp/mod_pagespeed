@@ -229,9 +229,15 @@ void SrcSetSlot::Render() {
 
   // Just record the new URL; the attribute is written back once for the
   // whole collection by SrcSetSlotCollection::Commit().
-  parent_->set_url(index_, RelativizeOrPassthrough(
-                               parent_->driver()->options(), resource()->url(),
-                               url_relativity_, parent_->driver()->base_url()));
+  GoogleString url =
+      RelativizeOrPassthrough(parent_->driver()->options(), resource()->url(),
+                              url_relativity_, parent_->driver()->base_url());
+  if (StringPiece(url).starts_with(",")) {
+    // A browser skips commas before a candidate's URL, so it would not read
+    // this one as it is written. Write the absolute URL instead.
+    url = resource()->url();
+  }
+  parent_->set_url(index_, url);
 }
 
 GoogleString SrcSetSlot::LocationString() const {

@@ -158,6 +158,8 @@ class CssTagScanner {
   Transformer* transformer_;
   MessageHandler* handler_;
   GoogleString reparse_;
+  // Whether the text before reparse_ ends in the middle of a name.
+  bool in_name_ = false;
 
   CssTagScanner(const CssTagScanner&) = delete;
   CssTagScanner& operator=(const CssTagScanner&) = delete;

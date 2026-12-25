@@ -149,6 +149,9 @@ bool AvifExtractMetadata(StringPiece avif_bytes, GoogleString* exif_out,
                          GoogleString* icc_out, GoogleString* xmp_out,
                          MessageHandler* handler);
 
+// How many AVIF decoders this process has created.
+int AvifDecodersCreatedForTesting();
+
 // AvifFrameWriter encodes still and animated AVIF, mirroring WebpFrameWriter.
 // Frames are composited onto a full-canvas RGB(A) buffer and handed to
 // avifEncoderAddImage as an image sequence (so animation is a real AV1

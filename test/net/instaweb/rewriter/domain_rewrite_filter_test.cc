@@ -371,6 +371,25 @@ TEST_F(DomainRewriteFilterTest, ClientDomainRewriteFollowsCsp) {
               ::testing::HasSubstr("pagespeed.clientDomainRewriterInit("));
 }
 
+// Mapped domains are written as JavaScript string literals.
+TEST_F(DomainRewriteFilterTest, ClientDomainRewriteEncodesDomains) {
+  options()->ClearSignatureForTesting();
+  AddRewriteDomainMapping(kHtmlDomain, "http://clientrewrite.com/a&b'c/");
+  options()->set_domain_rewrite_hyperlinks(true);
+  options()->set_client_domain_rewrite(true);
+
+  SetupWriter();
+  html_parse()->StartParse("http://test.com/");
+  html_parse()->ParseText("<html><body></body></html>");
+  html_parse()->FinishParse();
+
+  EXPECT_NE(GoogleString::npos,
+            output_buffer_.find("clientDomainRewriterInit("
+                                "[\"http://clientrewrite.com/a\\x26b\\x27c/\"]"
+                                ");</script>"))
+      << output_buffer_;
+}
+
 TEST_F(DomainRewriteFilterTest, ClientDomainRewriteDisabledDueToAmp) {
   options()->ClearSignatureForTesting();
   AddRewriteDomainMapping(kHtmlDomain, "http://clientrewrite.com/");

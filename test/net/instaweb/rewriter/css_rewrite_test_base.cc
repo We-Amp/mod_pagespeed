@@ -55,10 +55,14 @@ bool CssRewriteTestBase::ValidateRewriteInlineCss(
 
   GoogleString html_url = StrCat(kTestDomain, id, ".html");
 
+  // The name used in messages about inline CSS.
+  const GoogleString html_directory =
+      GoogleUrl(html_url).AllExceptLeaf().as_string();
+
   CheckFlags(flags);
   GoogleString html_input = StrCat(prefix, css_input, suffix1, suffix2);
   GoogleString html_output = StrCat(prefix, expected_css_output, suffix1,
-                                    DebugMessage(html_url), suffix2);
+                                    DebugMessage(html_directory), suffix2);
 
   return ValidateWithStats(id, html_input, html_output, css_input,
                            expected_css_output, flags);

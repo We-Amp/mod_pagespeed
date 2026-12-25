@@ -789,6 +789,9 @@ void CacheableResourceBase::RefreshIfImminentlyExpiring() {
 void CacheableResourceBase::LoadAndCallback(
     NotCacheablePolicy not_cacheable_policy,
     const RequestContextPtr& request_context, AsyncCallback* callback) {
+  // Drop what an earlier, failed load left behind, so that afterwards value_
+  // (and RetainedContentsSize()) has only what this load received.
+  value_.Clear();
   LoadHttpCacheCallback* cache_callback = new LoadHttpCacheCallback(
       request_context, not_cacheable_policy, callback, this);
 

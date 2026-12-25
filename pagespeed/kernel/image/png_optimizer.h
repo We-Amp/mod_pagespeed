@@ -55,6 +55,14 @@ using net_instaweb::MessageHandler;
 
 class ScanlineStreamInput;
 
+// The most time spent on trying the best compression settings on one image. A
+// large photo at the default ImageResolutionLimitBytes was measured at 3 to 8
+// seconds for all of them, a large screenshot at 1.
+constexpr int64 kMaxPngBestCompressionMs = 20 * 1000;
+
+// Replaces the clock for that limit; null restores it.
+void SetPngCompressionClockForTesting(int64 (*clock_ms)());
+
 struct PngCompressParams : public ScanlineWriterConfig {
   PngCompressParams(int level, int strategy, bool is_progressive);
   PngCompressParams(bool try_best_compression, bool is_progressive);
@@ -80,6 +88,8 @@ struct PngCompressParams : public ScanlineWriterConfig {
   // Indicates whether to search for the smallest output by using Opti-PNG and
   // multiple runs of compression. This mode will use more computation.
   bool try_best_compression;
+  // When that search stops, with the smallest output so far.
+  int64 max_best_compression_ms = kMaxPngBestCompressionMs;
   // Indicates whether to encode the image in progressive / interlacing format.
   bool is_progressive;
 };
@@ -228,10 +238,13 @@ class PngOptimizer {
                           const GoogleString& in, GoogleString* out,
                           MessageHandler* handler);
 
-  static bool OptimizePngBestCompression(const PngReaderInterface& reader,
-                                         const GoogleString& in,
-                                         GoogleString* out,
-                                         MessageHandler* handler);
+  // Tries several settings and keeps the smallest result. After max_ms it stops
+  // with the smallest one so far, or with that of OptimizePng() if there is
+  // none.
+  static bool OptimizePngBestCompression(
+      const PngReaderInterface& reader, const GoogleString& in,
+      GoogleString* out, MessageHandler* handler,
+      int64 max_ms = kMaxPngBestCompressionMs);
 
   static bool CopyPngStructs(const ScopedPngStruct& from, ScopedPngStruct* to);
 
@@ -248,19 +261,20 @@ class PngOptimizer {
 
   // Turn on best compression. Requires additional CPU but produces
   // smaller files.
-  void EnableBestCompression() { best_compression_ = true; }
+  void EnableBestCompression(int64 max_ms) {
+    best_compression_ = true;
+    max_best_compression_ms_ = max_ms;
+  }
 
-  bool WritePng(ScopedPngStruct* write, GoogleString* buffer);
   bool CopyReadToWrite();
   bool CreateBestOptimizedPngForParams(const PngCompressParams* param_list,
                                        size_t param_list_size,
                                        GoogleString* out);
-  bool CreateOptimizedPngWithParams(ScopedPngStruct* write,
-                                    const PngCompressParams& params,
-                                    GoogleString* out);
+  bool CreateDefaultOptimizedPng(ScopedPngStruct* write, GoogleString* out);
   ScopedPngStruct read_;
   ScopedPngStruct write_;
   bool best_compression_;
+  int64 max_best_compression_ms_ = 0;
   MessageHandler* message_handler_;
 
   PngOptimizer(const PngOptimizer&) = delete;
@@ -396,6 +410,7 @@ class PngScanlineWriter : public ScanlineWriterInterface {
   std::unique_ptr<ScopedPngStruct> png_struct_;
   bool was_initialized_;
   bool try_best_compression_;
+  int64 max_best_compression_ms_ = kMaxPngBestCompressionMs;
   std::unique_ptr<unsigned char[]> pixel_buffer_;
   MessageHandler* message_handler_;
 

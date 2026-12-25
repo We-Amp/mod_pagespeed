@@ -19,6 +19,10 @@
 
 #include "pagespeed/system/system_caches.h"
 
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
 #include <sys/stat.h>
 
 #include <algorithm>
@@ -47,6 +51,7 @@
 #include "pagespeed/kernel/cache/async_cache.h"
 #include "pagespeed/kernel/cache/async_write_behind_cache.h"
 #include "pagespeed/kernel/cache/cache_batcher.h"
+#include "pagespeed/kernel/cache/cache_key_prepender.h"
 #include "pagespeed/kernel/cache/cache_stats.h"
 #include "pagespeed/kernel/cache/compressed_cache.h"
 #include "pagespeed/kernel/cache/cyclone_cache.h"
@@ -54,11 +59,13 @@
 #include "pagespeed/kernel/cache/purge_context.h"
 #include "pagespeed/kernel/cache/write_through_cache.h"
 #include "pagespeed/kernel/thread/queued_worker_pool.h"
+#include "pagespeed/kernel/util/integrity_pin_table.h"
 #if PAGESPEED_ENABLE_MEMCACHED
 #include "pagespeed/system/cache_flush_file.h"
 #include "pagespeed/system/memcached_cache.h"
 #endif
 #include "pagespeed/system/external_server_spec.h"
+#include "pagespeed/system/file_owner.h"
 #include "pagespeed/system/redis_cache.h"
 #include "pagespeed/system/system_cache_path.h"
 #include "pagespeed/system/system_rewrite_options.h"
@@ -103,6 +110,7 @@ const char SystemCaches::kMemcachedBlocking[] = "memcached_blocking";
 const char SystemCaches::kRedisAsync[] = "redis_async";
 const char SystemCaches::kRedisBlocking[] = "redis_blocking";
 const char SystemCaches::kShmCache[] = "shm_cache";
+const char SystemCaches::kExternalCacheKeyPrefix[] = "v10/";
 const char SystemCaches::kDefaultSharedMemoryPath[] = "pagespeed_default_shm";
 
 SystemCaches::SystemCaches(RewriteDriverFactory* factory,
@@ -214,7 +222,7 @@ SystemCachePath* SystemCaches::GetCache(SystemRewriteOptions* config) {
         size != file_cache_sizes_.end()
             ? size->second
             : SystemCachePath::FileCacheSize::FromConfig(*config),
-        factory_, shared_mem_runtime_, cache_file_owner_);
+        factory_, shared_mem_runtime_, VolumeOwner(config->file_cache_path()));
     factory_->TakeOwnership(system_cache_path);
   } else {
     system_cache_path = iter->second;
@@ -256,6 +264,14 @@ SystemCaches::ConstructExternalCacheInterfacesFromBlocking(
   // statistics wrapper.
   result.blocking = new CacheStats(blocking_stats_name, backend,
                                    factory_->timer(), factory_->statistics());
+  factory_->TakeOwnership(result.blocking);
+
+  // On top of the wrappers above, because AsyncCache can store the key in the
+  // value, and that has to be the key with the prefix.
+  result.async = new CacheKeyPrepender(kExternalCacheKeyPrefix, result.async);
+  factory_->TakeOwnership(result.async);
+  result.blocking =
+      new CacheKeyPrepender(kExternalCacheKeyPrefix, result.blocking);
   factory_->TakeOwnership(result.blocking);
   return result;
 }
@@ -776,7 +792,70 @@ void SystemCaches::RegisterConfig(SystemRewriteOptions* config,
   registered_configs_.push_back({config, GoogleString(server_name)});
 }
 
+std::optional<CycloneCache::Config::Owner> SystemCaches::VolumeOwner(
+    const GoogleString& directory) const {
+#ifndef _WIN32
+  uid_t uid;
+  gid_t gid;
+  if (!cache_file_owner_.has_value() &&
+      OwnerOfNewFiles(directory, &uid, &gid)) {
+    return CycloneCache::Config::Owner{uid, gid};
+  }
+#endif
+  return cache_file_owner_;
+}
+
+void SystemCaches::SecureFolders() {
+#ifndef _WIN32
+  struct Folder {
+    StringSet paths;  // the spellings in the configuration
+    std::vector<FolderEntry> entries;
+  };
+  std::map<GoogleString, Folder> folders;  // by DirectoryKey
+  for (const RegisteredConfig& registered : registered_configs_) {
+    const SystemRewriteOptions& config = *registered.config;
+    if (!config.file_cache_path().empty()) {
+      Folder& folder = folders[DirectoryKey(config.file_cache_path())];
+      folder.paths.insert(config.file_cache_path());
+      std::vector<FolderEntry>& entries = folder.entries;
+      entries.push_back({"cyclone.dat", true, FolderEntry::kCache});
+      entries.push_back({"cyclone-", true, FolderEntry::kCache});
+      for (const GoogleString& name :
+           {GoogleString("cache.flush"), GoogleString("cache.purge"),
+            GoogleString(config.cache_flush_filename()),
+            GoogleString(IntegrityPinTable::kFileName),
+            GoogleString(".pagespeed-webbotauth-counter")}) {
+        entries.push_back({name, false, FolderEntry::kRecord});
+      }
+    }
+    if (!config.log_dir().empty()) {
+      Folder& folder = folders[DirectoryKey(config.log_dir())];
+      folder.paths.insert(config.log_dir());
+      std::vector<FolderEntry>& entries = folder.entries;
+      entries.push_back({"stats_log_", true, FolderEntry::kLog});
+      // The decision logs are in these two.
+      entries.push_back({"packs", false, FolderEntry::kRecord});
+      entries.push_back({"daemon-html", false, FolderEntry::kRecord});
+    }
+  }
+  const uid_t worker =
+      cache_file_owner_.has_value() ? cache_file_owner_->uid : geteuid();
+  StringSet configured;
+  for (const auto& [key, folder] : folders) {
+    configured.insert(folder.paths.begin(), folder.paths.end());
+  }
+  for (const auto& [key, folder] : folders) {
+    for (const GoogleString& path : folder.paths) {
+      SecureFolder(path, worker, folder.entries, configured,
+                   factory_->message_handler());
+    }
+  }
+#endif
+}
+
 void SystemCaches::CreateRegisteredCaches() {
+  SecureFolders();
+
   // The volume files are opened when a SystemCachePath is created, and their
   // size is fixed from then on, so all sizes have to be known first.
   //

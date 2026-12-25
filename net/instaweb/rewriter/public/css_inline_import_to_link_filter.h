@@ -65,6 +65,12 @@ class CssInlineImportToLinkFilter : public EmptyHtmlFilter {
   bool SkippedOnHydratedPages() const override { return true; }
   const char* Name() const override { return "InlineImportToLinkCss"; }
 
+  // The most links made for one document, and the most bytes of <style>
+  // attributes copied onto them (every link gets a copy of its style's
+  // attributes). A style that does not fit in what is left stays as written.
+  static constexpr int kMaxLinksPerDocument = 1000;
+  static constexpr int64 kMaxCopiedAttributeBytesPerDocument = 1024 * 1024;
+
  private:
   void ResetState();
   void InlineImportToLinkStyle();
@@ -77,6 +83,10 @@ class CssInlineImportToLinkFilter : public EmptyHtmlFilter {
   HtmlCharactersNode* style_characters_;
   // Statistics count of the number of times we rewrite a style element.
   Variable* counter_;
+  // What this document has left of kMaxLinksPerDocument and of
+  // kMaxCopiedAttributeBytesPerDocument.
+  int links_left_;
+  int64 attribute_bytes_left_;
 
   CssInlineImportToLinkFilter(const CssInlineImportToLinkFilter&) = delete;
   CssInlineImportToLinkFilter& operator=(const CssInlineImportToLinkFilter&) =

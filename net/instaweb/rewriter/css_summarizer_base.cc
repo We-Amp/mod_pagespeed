@@ -280,6 +280,9 @@ bool CssSummarizerBase::Context::Partition(OutputPartitions* partitions,
     // ShouldInline(resource) here?
     return false;
   }
+  if (!rewrite_inline_ && !RewriteFilter::IsServedAsCss(*resource.get())) {
+    return false;
+  }
   // We don't want an output resource but still want a non-trivial partition.
   // We use kOmitInputHash here as this is for content that will be inlined.
   CachedResult* partition = partitions->add_partition();

@@ -52,6 +52,8 @@ NgxAdminHandler NgxAdminHandlerForPath(StringPiece path,
 NgxAdminRoute NgxDecideAdminRoute(StringPiece server_uri,
                                   StringPiece module_path,
                                   bool server_redirected,
+                                  StringPiece server_host,
+                                  StringPiece module_host,
                                   const NgxAdminHandlerPaths& paths) {
   NgxAdminRoute route;
   const NgxAdminHandler by_server = NgxAdminHandlerForPath(server_uri, paths);
@@ -60,7 +62,8 @@ NgxAdminRoute NgxDecideAdminRoute(StringPiece server_uri,
       by_module == NgxAdminHandler::kNone) {
     return route;
   }
-  if (server_redirected || by_server != by_module) {
+  if (server_redirected || by_server != by_module ||
+      !StringCaseEqual(server_host, module_host)) {
     route.declined = true;
     return route;
   }

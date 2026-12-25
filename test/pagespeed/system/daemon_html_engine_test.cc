@@ -463,8 +463,8 @@ class StoreAbi : public InjectedVerdictDaemonAbi {
   int HtmlStoreClassify(int mode, const char*, const char*,
                         uint32_t request_flags, int, const char* const* names,
                         const char* const* values, size_t count, uint64_t, int,
-                        const char*, size_t, uint64_t, uint32_t,
-                        int* out_reason, uint32_t* out_lifetime_s,
+                        const char* prefix, size_t prefix_len, uint64_t,
+                        uint32_t, int* out_reason, uint32_t* out_lifetime_s,
                         uint32_t* out_flags, uint16_t* out_cc_flags,
                         int* out_sidecar, char* detail, size_t capacity,
                         size_t* out_detail_len) const override {
@@ -482,6 +482,10 @@ class StoreAbi : public InjectedVerdictDaemonAbi {
     if (!verdicts_.empty()) {
       v = verdicts_.front();
       verdicts_.erase(verdicts_.begin());
+    }
+    if (reads_head &&
+        StringPiece(prefix, prefix_len).find("</head>") == StringPiece::npos) {
+      v = {kPsHtmlStoreActionRefuse, "incomplete"};
     }
     *out_reason = 0;
     for (size_t i = 0; i < std::size(kReasons); ++i) {
@@ -554,6 +558,9 @@ class StoreAbi : public InjectedVerdictDaemonAbi {
   // no-cache).  A test that depends on any of these differences tests the
   // fake, not the engine.
   bool by_lifetime = false;
+
+  // When set, a page whose head does not end in the bytes given is refused.
+  bool reads_head = false;
   const char* refuse_with_lifetime = nullptr;
 
  private:
@@ -623,8 +630,8 @@ class StoreAbi : public InjectedVerdictDaemonAbi {
     return action;
   }
 
-  static constexpr const char* kReasons[] = {"none", "mode", "private",
-                                             "no_lifetime", "size"};
+  static constexpr const char* kReasons[] = {
+      "none", "mode", "private", "no_lifetime", "size", "incomplete"};
 
  public:
   // PS_HTML_STORE_FLAG_NEEDS_VALIDATION and PS_HTML_STORE_FLAG_HAS_VALIDATORS;
@@ -1719,7 +1726,7 @@ TEST_F(DaemonHtmlEngineTest, AnOversizedBodyIsReportedRefusedForItsSize) {
 }
 
 // Report-only keeps only the body's prefix.  A listed cookie's value that
-// the page repeats past it, across two pieces, is still found: the report
+// the page repeats past that, across two pieces, is still found: the report
 // refuses the page as a store would.
 TEST_F(DaemonHtmlEngineTest, ReportOnlyRefusesAnEchoPastTheKeptPrefix) {
   config_.mode = DaemonHtmlMode::kReportOnly;
@@ -1741,7 +1748,7 @@ TEST_F(DaemonHtmlEngineTest, ReportOnlyRefusesAnEchoPastTheKeptPrefix) {
     rec->NoteStoreHeaders(kOrigin);
     const GoogleString value = echoed ? "GA1.2.1234567890" : "GA1.2.0000000000";
     const GoogleString body =
-        StrCat("<html><body>", GoogleString(70 * 1024, 'x'), "<p>", value,
+        StrCat("<html><body>", GoogleString(1100 * 1024, 'x'), "<p>", value,
                "</p></body></html>");
     const size_t split = body.find(value) + 5;
     rec->AddBody(body.data(), split);
@@ -1754,6 +1761,85 @@ TEST_F(DaemonHtmlEngineTest, ReportOnlyRefusesAnEchoPastTheKeptPrefix) {
   EXPECT_EQ(1, stats_.GetVariable("daemon_html_refused")->Get());
   EXPECT_EQ(1, stats_.GetVariable("daemon_html_refused_cookie_echo")->Get());
   EXPECT_EQ(0, CallsOf("ps_cache_write_original_site"));
+}
+
+// The library refuses a page whose head does not end in the bytes it is
+// given, so it is given a head of more than 64 KiB whole: the page is stored,
+// and the report says it would be.
+TEST_F(DaemonHtmlEngineTest, APageWithALongHeadIsStored) {
+  abi_.reads_head = true;
+  const GoogleString body =
+      StrCat("<html><head><style>", GoogleString(70 * 1024, 'x'),
+             "</style></head><body>hello</body></html>");
+  for (const bool report_only : {false, true}) {
+    config_.mode = report_only ? DaemonHtmlMode::kReportOnly
+                               : DaemonHtmlMode::kServeVariants;
+    std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+    const int action =
+        report_only ? kPsHtmlStoreActionWouldStore : kPsHtmlStoreActionStore;
+    abi_.Queue(action, "none");
+    abi_.Queue(action, "none");
+    InlinePort port;
+    std::unique_ptr<DaemonHtmlRecording> rec =
+        engine->StartRecording(MarkdownRequest(), &port);
+    ASSERT_NE(nullptr, rec);
+    rec->set_status(200);
+    rec->SetOriginHeaders(kOrigin);
+    rec->NoteStoreHeaders(kOrigin);
+    for (size_t i = 0; i < body.size(); i += 16000) {
+      const StringPiece piece = StringPiece(body).substr(i, 16000);
+      rec->AddBody(piece.data(), piece.size());
+    }
+    rec->set_body_ended();
+    rec->Finish(false);
+  }
+  EXPECT_EQ(1, CallsOf("ps_html_store_write_params"));
+  // Counted for the stored page and for the reported one.
+  EXPECT_EQ(2, stats_.GetVariable("daemon_html_would_store")->Get());
+  EXPECT_EQ(0, stats_.GetVariable("daemon_html_refused")->Get());
+  EXPECT_EQ(0, budget_.in_use());
+}
+
+// A report keeps more than the first 64 KiB of a page only within half of
+// the budget, gives it back, and keeps nothing after a piece that did not
+// fit: the page's start is never passed with a hole in it.
+TEST_F(DaemonHtmlEngineTest, AReportOfALongHeadStaysWithinHalfTheBudget) {
+  config_.mode = DaemonHtmlMode::kReportOnly;
+  abi_.reads_head = true;
+  budget_.set_capacity(64 * 1024);
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  const GoogleString free_part =
+      StrCat("<html><head><style>", GoogleString(64 * 1024 - 19, 'x'));
+  ASSERT_EQ(64u * 1024, free_part.size());
+  const GoogleString more(30 * 1024, 'x');
+  const GoogleString end = "</style></head><body></body></html>";
+  InlinePort port;
+  for (const bool finish : {true, false}) {
+    abi_.Queue(kPsHtmlStoreActionWouldStore, "none");
+    abi_.Queue(kPsHtmlStoreActionWouldStore, "none");
+    std::unique_ptr<DaemonHtmlRecording> rec =
+        engine->StartRecording(MarkdownRequest(), &port);
+    ASSERT_NE(nullptr, rec);
+    rec->set_status(200);
+    rec->SetOriginHeaders(kOrigin);
+    rec->NoteStoreHeaders(kOrigin);
+    rec->AddBody(free_part.data(), free_part.size());
+    EXPECT_EQ(0, budget_.in_use());
+    rec->AddBody(more.data(), more.size());
+    EXPECT_EQ(30 * 1024, budget_.in_use());
+    rec->AddBody(more.data(), more.size());  // more than half: not kept
+    EXPECT_EQ(30 * 1024, budget_.in_use());
+    rec->AddBody(end.data(), end.size());  // would fit, but not in its place
+    EXPECT_EQ(30 * 1024, budget_.in_use());
+    if (finish) {
+      rec->set_body_ended();
+      rec->Finish(false);
+    }
+    rec.reset();
+    EXPECT_EQ(0, budget_.in_use());
+  }
+  EXPECT_EQ(1, stats_.GetVariable("daemon_html_refused")->Get());
+  EXPECT_EQ(0, stats_.GetVariable("daemon_html_would_store")->Get());
 }
 
 // The echo check of a body fed in pieces finds what one whole body shows,

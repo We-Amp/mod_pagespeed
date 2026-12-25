@@ -178,6 +178,15 @@ class Resource : public RefCounted<Resource> {
     return val.length();
   }
 
+  // Returns the size of the contents this resource holds after a load,
+  // successful or not: a load that fails (an error status, a response that is
+  // not cacheable) leaves the resource not loaded(), but with the body it
+  // received.
+  int64 RetainedContentsSize() {
+    return loaded() ? static_cast<int64>(UncompressedContentsSize())
+                    : value_.contents_size();
+  }
+
   StringPiece raw_contents() const {
     StringPiece val;
     bool got_contents = value_.ExtractContents(&val);

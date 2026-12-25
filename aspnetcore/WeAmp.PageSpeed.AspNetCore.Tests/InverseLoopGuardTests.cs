@@ -134,6 +134,54 @@ public class InverseLoopGuardTests
         hopSeenByNext.Should().Be("1", "the hop header must NOT be stripped on the raw-origin branch");
     }
 
+    private static async Task<DefaultHttpContext> RawOriginRequest(
+        InternalSidecarEndpoint ep, string? nonce, params (string Name, string Value)[] headers)
+    {
+        var mw = InverseTestSupport.NewMiddleware(new StubPageSpeedForwarder(), ep);
+        var ctx = InverseTestSupport.NewContext(rawOrigin: true, scheme: "http");
+        if (nonce is not null) ctx.Request.Headers[InverseForwardTransformer.InternalHeader] = nonce;
+        foreach (var (name, value) in headers) ctx.Request.Headers.Append(name, value);
+        await mw.InvokeAsync(ctx);
+        InverseTestSupport.NextWasCalled(ctx).Should().BeTrue();
+        ctx.Request.Headers.ContainsKey(InverseForwardTransformer.PeerHeader).Should().BeFalse();
+        ctx.Request.Headers.ContainsKey(InverseForwardTransformer.ReceivedProtoHeader).Should().BeFalse();
+        ctx.Request.Headers.ContainsKey(InverseForwardTransformer.InternalHeader).Should().BeFalse();
+        return ctx;
+    }
+
+    [Theory]
+    [InlineData("203.0.113.9 51234 https", "203.0.113.9")]
+    [InlineData("2001:db8::9 51234 https", "2001:db8::9")]
+    [InlineData("- 0 https", null)]
+    public async Task RawOrigin_RestoresTheClientOfItsOwnForward(string peer, string? expectedAddress)
+    {
+        var ep = InverseTestSupport.NewEndpoint();
+        var ctx = await RawOriginRequest(ep, InverseForwardTransformer.EncodeNonce(ep.InternalNonce),
+            (InverseForwardTransformer.PeerHeader, peer),
+            (InverseForwardTransformer.ReceivedProtoHeader, "http"),
+            (InverseForwardTransformer.ForwardedProtoHeader, "https"),
+            ("X-Forwarded-For", "198.51.100.7"));
+
+        ctx.Connection.RemoteIpAddress?.ToString().Should().Be(expectedAddress);
+        ctx.Connection.RemotePort.Should().Be(expectedAddress is null ? 0 : 51234);
+        ctx.Request.Scheme.Should().Be("https");
+        ctx.Request.Headers[InverseForwardTransformer.ForwardedProtoHeader].ToString().Should().Be("http",
+            "the app sees the X-Forwarded-Proto the public request carried");
+        ctx.Request.Headers["X-Forwarded-For"].ToString().Should().Be("198.51.100.7");
+    }
+
+    [Fact]
+    public async Task RawOrigin_RemovesXForwardedProto_WhenThePublicRequestHadNone()
+    {
+        var ep = InverseTestSupport.NewEndpoint();
+        var ctx = await RawOriginRequest(ep, InverseForwardTransformer.EncodeNonce(ep.InternalNonce),
+            (InverseForwardTransformer.PeerHeader, "203.0.113.9 51234 http"),
+            (InverseForwardTransformer.ForwardedProtoHeader, "http"));
+
+        ctx.Request.Headers.ContainsKey(InverseForwardTransformer.ForwardedProtoHeader).Should().BeFalse();
+        ctx.Request.Scheme.Should().Be("http");
+    }
+
     [Fact]
     public async Task LoopbackRemoteIp_HardRejectsNonLoopbackOnRawOriginBranch()
     {

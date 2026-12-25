@@ -466,9 +466,116 @@ TEST(CssUtilLicenseCommentsTest, Insert) {
   InsertLicenseComments(comments, &css);
   EXPECT_EQ("/*! b */\n@media /*! a */ x{}", css);
 
+  // Text inside a string is not a comment that the output holds.
+  css = "x{content:'/*! a */'}";
+  InsertLicenseComments(comments, &css);
+  EXPECT_EQ("/*! a */\n/*! b */\nx{content:'/*! a */'}", css);
+
   css = "a{}";
   InsertLicenseComments(StringVector(), &css);
   EXPECT_EQ("a{}", css);
+}
+
+TEST(CssUtilReferenceTest, IsReferenceToDocument) {
+  EXPECT_TRUE(IsReferenceToDocument(""));
+  EXPECT_TRUE(IsReferenceToDocument(" \n"));
+  EXPECT_TRUE(IsReferenceToDocument("#"));
+  EXPECT_TRUE(IsReferenceToDocument(" #id"));
+  EXPECT_FALSE(IsReferenceToDocument("a.png"));
+  EXPECT_FALSE(IsReferenceToDocument("a.svg#id"));
+  EXPECT_FALSE(IsReferenceToDocument("?a=b"));
+  EXPECT_FALSE(IsReferenceToDocument("/"));
+}
+
+TEST(CssUtilReferenceTest, MayHaveQueryOnlyReference) {
+  EXPECT_TRUE(MayHaveQueryOnlyReference("a{background:url(?a=b)}"));
+  EXPECT_TRUE(MayHaveQueryOnlyReference("a{background:url( '?a=b')}"));
+  EXPECT_TRUE(MayHaveQueryOnlyReference("a{background:url(\"\n?a=b\")}"));
+  EXPECT_TRUE(MayHaveQueryOnlyReference("@import '?a=b';"));
+  EXPECT_TRUE(MayHaveQueryOnlyReference("a{background:url(\\?a=b)}"));
+  EXPECT_TRUE(MayHaveQueryOnlyReference("a{background:url(\"\\?a=b\")}"));
+  EXPECT_TRUE(MayHaveQueryOnlyReference("a{background:url(\\3f a=b)}"));
+  EXPECT_TRUE(MayHaveQueryOnlyReference("a{background:url(\\00003Fa=b)}"));
+  EXPECT_TRUE(MayHaveQueryOnlyReference("a{background:url('\\\n?a=b')}"));
+  EXPECT_TRUE(MayHaveQueryOnlyReference("a{background:url(/**/?a=b)}"));
+  EXPECT_TRUE(MayHaveQueryOnlyReference("a{background:url( /*x*/ /**/ ?a)}"));
+  EXPECT_FALSE(MayHaveQueryOnlyReference("a{background:url(/*?a=b)}"));
+  EXPECT_TRUE(MayHaveQueryOnlyReference(
+      "a{content:'/*';background:url(?a=b);content:'*/'}"));
+  EXPECT_TRUE(
+      MayHaveQueryOnlyReference("a{content:\"/*\"}b{background:url(?a=b)}"));
+  EXPECT_TRUE(MayHaveQueryOnlyReference(
+      "a{content:'(/*'}b{background:url(?a=b)}c{content:'*/'}"));
+  EXPECT_FALSE(MayHaveQueryOnlyReference("a{background:url(/**/a?b)}"));
+  EXPECT_FALSE(MayHaveQueryOnlyReference("a{content:'\\f101'}"));
+  EXPECT_FALSE(MayHaveQueryOnlyReference("a{content:'\\201c?'}"));
+  EXPECT_FALSE(MayHaveQueryOnlyReference("a{content:'\\"));
+  EXPECT_FALSE(MayHaveQueryOnlyReference(""));
+  EXPECT_FALSE(MayHaveQueryOnlyReference("a{background:url()}"));
+  EXPECT_FALSE(MayHaveQueryOnlyReference("a{background:url(b.png?a=b)}"));
+  EXPECT_FALSE(MayHaveQueryOnlyReference("a{color:red}/* why? */"));
+}
+
+// The work grows with the size of the text, whatever its comments look like.
+TEST(CssUtilReferenceTest, MayHaveQueryOnlyReferenceIsLinear) {
+  for (const char* repeated :
+       {"(/*", "(/*/", "(/**/", "/*(/**/", "/*(/*/", "( /* (/*/ */", "(\\3f"}) {
+    for (const char* end : {"", "*/", "*/a"}) {
+      for (int repeats : {1000, 10000}) {
+        GoogleString css("(");
+        for (int i = 0; i < repeats; ++i) {
+          css += repeated;
+        }
+        css += end;
+        size_t steps = 0;
+        MayHaveQueryOnlyReference(css, &steps);
+        EXPECT_GE(3 * css.size(), steps) << repeated << " " << end;
+      }
+    }
+  }
+}
+
+TEST(CssUtilReferenceTest, MayHaveQueryOnlyReferenceAfterOverlappingComments) {
+  EXPECT_TRUE(MayHaveQueryOnlyReference("url(/*(/**/?a)"));
+  EXPECT_TRUE(MayHaveQueryOnlyReference("url(/*/ */?a)"));
+  EXPECT_TRUE(MayHaveQueryOnlyReference("url(/* '(/*/ */ ?a)"));
+  EXPECT_TRUE(MayHaveQueryOnlyReference("url(/**//**/\\?a)"));
+  EXPECT_FALSE(MayHaveQueryOnlyReference("url(/*/?a)"));
+  EXPECT_FALSE(MayHaveQueryOnlyReference("url(/**/a/**/?a)"));
+  EXPECT_FALSE(MayHaveQueryOnlyReference("a/**/?a"));
+}
+
+// Many distinct comments, each given twice, are all kept, once and in order.
+TEST(CssUtilLicenseCommentsTest, InsertManyDistinct) {
+  const int kNumComments = 5000;
+  StringVector comments;
+  GoogleString expected;
+  for (int i = 0; i < kNumComments; ++i) {
+    comments.push_back(StrCat("/*!", IntegerToString(i), "*/"));
+    StrAppend(&expected, comments.back(), "\n");
+  }
+  const StringVector repeated(comments);
+  comments.insert(comments.end(), repeated.begin(), repeated.end());
+  StrAppend(&expected, "a{color:red}");
+
+  size_t comment_bytes = 0;
+  for (const GoogleString& comment : comments) {
+    comment_bytes += comment.size();
+  }
+
+  // The stylesheet and the comments are each read once.
+  GoogleString css("a{color:red}");
+  size_t bytes_searched = 0;
+  size_t expected_bytes = css.size() + comment_bytes;
+  InsertLicenseComments(comments, &css, &bytes_searched);
+  EXPECT_EQ(expected, css);
+  EXPECT_EQ(expected_bytes, bytes_searched);
+
+  // All of them are in the output now.
+  expected_bytes += css.size() + comment_bytes;
+  InsertLicenseComments(comments, &css, &bytes_searched);
+  EXPECT_EQ(expected, css);
+  EXPECT_EQ(expected_bytes, bytes_searched);
 }
 
 }  // namespace css_util

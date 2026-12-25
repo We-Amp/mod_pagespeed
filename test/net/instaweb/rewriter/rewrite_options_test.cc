@@ -217,6 +217,30 @@ class RewriteOptionsTest : public RewriteOptionsTestBase<RewriteOptions> {
   MockHasher hasher_;
 };
 
+TEST_F(RewriteOptionsTest, DirectoryExperimentSetsNoServerWideChoice) {
+  // An ExperimentSpec in .htaccess stays valid, but such options have no
+  // effect. In the server configuration they do.
+  NullMessageHandler handler;
+  static const char kSpec[] =
+      "id=2;percent=100;options=CacheFragment=other,CssInlineMaxBytes=77";
+  for (bool server : {false, true}) {
+    RewriteOptions options(&thread_system_);
+    options.set_running_experiment(true);
+    GoogleString msg;
+    EXPECT_EQ(RewriteOptions::kOptionOk,
+              options.ParseAndSetOptionFromNameWithScope(
+                  RewriteOptions::kExperimentSpec, kSpec,
+                  server ? RewriteOptions::kServerScope
+                         : RewriteOptions::kDirectoryScope,
+                  &msg, &handler))
+        << msg;
+    EXPECT_EQ(server, msg.empty()) << msg;
+    ASSERT_TRUE(options.SetExperimentState(2));
+    EXPECT_EQ(server ? "other" : "", options.cache_fragment());
+    EXPECT_EQ(77, options.css_inline_max_bytes());
+  }
+}
+
 TEST_F(RewriteOptionsTest, EnabledStates) {
   options_.set_enabled(RewriteOptions::kEnabledUnplugged);
   ASSERT_FALSE(options_.enabled());
@@ -5032,8 +5056,9 @@ TEST_F(RewriteOptionsTest, OptionsToString) {
              "Through\n"
              "\n"
              "Domain Lawyer\n"
-             "  http://from.com/ Auth OriginDomain:http://origin.com/\n"
-             "  http://origin.com/ HostHeader:host.com\n"
+             "  http://from.com/ Auth OriginDomain:http://origin.com/ "
+             "HostHeader:host.com\n"
+             "  http://origin.com/\n"
              "\n"
              "Invalidation Timestamp: Mon, 05 Apr 2010 18:51:26 GMT "
              "(1270493486000)\n"),

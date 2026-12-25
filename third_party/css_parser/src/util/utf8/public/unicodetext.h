@@ -64,8 +64,7 @@
 //
 // UnicodeTexts are safe. Every method that constructs or modifies a
 // UnicodeText tests for interchange-validity, and will substitute a
-// space for the invalid data. Such cases are reported via
-// LOG(WARNING).
+// space for the invalid data. Such cases are not reported.
 //
 // MEMORY MANAGEMENT: copy, take ownership, or point to
 //
@@ -306,9 +305,8 @@ class UnicodeText {
   // There are three methods for initializing a UnicodeText from UTF-8
   // data. They vary in details of memory management. In all cases,
   // the data is tested for interchange-validity. If it is not
-  // interchange-valid, a LOG(WARNING) is issued, and each
-  // structurally invalid byte and each interchange-invalid codepoint
-  // is replaced with a space.
+  // interchange-valid, each structurally invalid byte and each
+  // interchange-invalid codepoint is replaced with a space.
 
   // x.CopyUTF8(buf, len) copies buf into x.
   UnicodeText& CopyUTF8(const char* utf8_buffer, int byte_length);

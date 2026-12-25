@@ -562,7 +562,26 @@ public class ConfigGeneratorTests
     public void Inverse_PreservesHostHeader()
     {
         var conf = GenerateInverse(new PageSpeedOptions(), nginxLoopbackPort: 5100).Conf;
-        conf.Should().Contain("proxy_set_header Host $host;");
+        conf.Should().Contain("proxy_set_header Host $http_host;",
+            "the app must receive the Host header with its port, as the client sent it");
+        conf.Should().NotContain("$host;");
+        Generate(new PageSpeedOptions()).Conf.Should().Contain("proxy_set_header Host $host;",
+            "the front-proxy modes are unchanged");
+    }
+
+    [Fact]
+    public void Inverse_LeavesXForwardedForAsTheClientSentIt()
+    {
+        var options = new PageSpeedOptions();
+        options.ExcludePaths.Add("/api/");
+        GenerateInverse(options, nginxLoopbackPort: 5100).Conf.Should().NotContain("X-Forwarded-For",
+            "nginx sits behind the app in Inverse mode and must not add its own peer");
+
+        var process = new PageSpeedOptions();
+        process.ExcludePaths.Add("/api/");
+        System.Text.RegularExpressions.Regex.Matches(Generate(process).Conf,
+                @"proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;").Count
+            .Should().Be(2, "as a front proxy nginx names the client to the app, in both proxy locations");
     }
 
     [Fact]

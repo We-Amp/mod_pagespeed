@@ -537,7 +537,7 @@ UnicodeText Parser::ParseIdent() {
       int len = charntorune(&rune, in_, end_ - in_);
       if (len && rune != Runeerror) {
         if (rune >= 161) {
-          s.push_back(rune);
+          AppendRawChar(rune, &s);
           in_ += len;
         } else {  // characters 128-160 can't be in identifiers.
           return s;
@@ -606,6 +606,14 @@ char32 Parser::ParseEscape() {
   return codepoint;
 }
 
+void Parser::AppendRawChar(char32 c, UnicodeText* s) {
+  if (!UniLib::IsInterchangeValid(c)) {
+    // push_back() replaces it with a space.
+    ReportParsingError(kUtf8Error, "Character that cannot be kept");
+  }
+  s->push_back(c);
+}
+
 // Starts at delim.
 template <char delim>
 UnicodeText Parser::ParseString() {
@@ -624,9 +632,17 @@ UnicodeText Parser::ParseString() {
         in_++;
         return s;
       case '\n':
+      case '\r':
+      case '\f':
+        // The newline is not part of the string.
+        ReportParsingError(kValueError, "Newline in string");
         return s;
       case '\\':
-        if (in_ + 1 < end_ && in_[1] == '\n') {
+        // An escaped newline is not part of the value.
+        if (in_ + 2 < end_ && in_[1] == '\r' && in_[2] == '\n') {
+          in_ += 3;
+        } else if (in_ + 1 < end_ &&
+                   (in_[1] == '\n' || in_[1] == '\r' || in_[1] == '\f')) {
           in_ += 2;
         } else {
           s.push_back(ParseEscape());
@@ -637,14 +653,14 @@ UnicodeText Parser::ParseString() {
           Rune rune;
           int len = charntorune(&rune, in_, end_ - in_);
           if (len && rune != Runeerror) {
-            s.push_back(rune);
+            AppendRawChar(rune, &s);
             in_ += len;
           } else {
             ReportParsingError(kUtf8Error, "UTF8 parsing error in string");
             in_++;
           }
         } else {
-          s.push_back(*in_);
+          AppendRawChar(*in_, &s);
           in_++;
         }
         break;
@@ -969,7 +985,8 @@ Value* Parser::ParseRgbColor() {
 Value* Parser::ParseUrl() {
   Tracer trace(__func__, this);
 
-  SkipSpace();
+  // Not SkipSpace(): what looks like a comment is a part of the address here.
+  while (!Done() && IsSpace(*in_)) ++in_;
   if (Done()) return nullptr;
   DCHECK_LT(in_, end_);
 
@@ -980,7 +997,8 @@ Value* Parser::ParseUrl() {
     s = ParseString<'"'>();
   } else {
     while (in_ < end_) {
-      if (IsSpace(*in_) || *in_ == ')') {
+      if (IsSpace(*in_) || *in_ == ')' || *in_ == '"' || *in_ == '\'' ||
+          *in_ == '(') {
         break;
       } else if (*in_ == '\\') {
         s.push_back(ParseEscape());
@@ -988,16 +1006,26 @@ Value* Parser::ParseUrl() {
         Rune rune;
         int len = charntorune(&rune, in_, end_ - in_);
         if (len && rune != Runeerror) {
-          s.push_back(rune);
+          AppendRawChar(rune, &s);
           in_ += len;
         } else {
           ReportParsingError(kUtf8Error, "UTF8 parsing error in URL");
           in_++;
         }
       } else {
-        s.push_back(*in_);
+        AppendRawChar(*in_, &s);
         in_++;
       }
+    }
+    while (!Done() && IsSpace(*in_)) ++in_;
+    if (!Done() && *in_ != ')') {
+      // Not valid. It ends at the next parenthesis that is not escaped; quotes,
+      // brackets and comments mean nothing before that.
+      ReportParsingError(kValueError, "Invalid character in URL");
+      while (!Done() && *in_ != ')') {
+        in_ += *in_ == '\\' && in_ + 1 < end_ ? 2 : 1;
+      }
+      return nullptr;
     }
   }
   SkipSpace();
@@ -1732,6 +1760,35 @@ bool ContainsUrlFunction(std::string_view text) {
 }  // namespace
 
 // Parse declarations like "background: white; color: #333; line-height: 1.3;"
+namespace {
+
+// Removes the white space at both ends and, if the value has only characters
+// of ranges, around its commas.
+string TrimUnicodeRange(std::string_view raw) {
+  constexpr std::string_view kSpace = " \t\r\n\f";
+  const size_t begin = raw.find_first_not_of(kSpace);
+  if (begin == std::string_view::npos) return string();
+  raw = raw.substr(begin, raw.find_last_not_of(kSpace) + 1 - begin);
+  if (raw.find_first_not_of("0123456789abcdefABCDEFuU+-?, \t\r\n\f") !=
+      std::string_view::npos) {
+    return string(raw);
+  }
+  string out;
+  for (size_t i = 0; i < raw.size(); ++i) {
+    if (raw[i] == ',') {
+      while (!out.empty() && kSpace.find(out.back()) != std::string_view::npos)
+        out.pop_back();
+    } else if (!out.empty() && out.back() == ',' &&
+               kSpace.find(raw[i]) != std::string_view::npos) {
+      continue;
+    }
+    out.push_back(raw[i]);
+  }
+  return out;
+}
+
+}  // namespace
+
 Declarations* Parser::ParseRawDeclarations() {
   Tracer trace(__func__, this);
 
@@ -1849,6 +1906,9 @@ Declarations* Parser::ParseRawDeclarations() {
           // serialization does not minify it (no zero-unit elision, no
           // colour shortening). Values containing url() or escapes keep the
           // structured form so that URL rewriting still sees them.
+          //
+          // The value of unicode-range is not made of ordinary values: whether
+          // there is space inside a range decides if it is valid.
           if (prop.is_custom_property() &&
               errors_seen_mask_ == start_errors_seen_mask) {
             const char* b = value_start;
@@ -1859,6 +1919,12 @@ Declarations* Parser::ParseRawDeclarations() {
             if (raw.find('\\') == std::string_view::npos &&
                 !ContainsUrlFunction(raw)) {
               declaration->set_verbatim_value(std::string(raw));
+            }
+          } else if (StringCaseEquals(id, "unicode-range") &&
+                     errors_seen_mask_ == start_errors_seen_mask) {
+            const std::string_view raw(value_start, value_end - value_start);
+            if (!ContainsUrlFunction(raw)) {
+              declaration->set_verbatim_value(TrimUnicodeRange(raw));
             }
           }
           declarations->push_back(declaration.release());
@@ -2175,9 +2241,9 @@ Selectors* Parser::ParseSelectors() {
   if (Done()) return nullptr;
   DCHECK_LT(in_, end_);
 
-  // Remember whether anything goes wrong, but continue parsing until the
-  // declaration starts or the position comes to the end. Then discard the
-  // selectors.
+  // When anything goes wrong, the selectors are read again from here, only to
+  // find the '{' that starts the declarations.
+  const char* start = in_;
   bool success = true;
 
   std::unique_ptr<Selectors> selectors(new Selectors());
@@ -2189,7 +2255,7 @@ Selectors* Parser::ParseSelectors() {
   // to know this, so we set this to false here and after ',', and
   // true after we see a simple selector sequence.
   bool expecting_combinator = false;
-  while (in_ < end_ && *in_ != '{') {
+  while (success && in_ < end_ && *in_ != '{') {
     switch (*in_) {
       case ',':
         if (selector->size() == 0) {
@@ -2215,7 +2281,6 @@ Selectors* Parser::ParseSelectors() {
                 kSelectorError,
                 absl::StrFormat("Could not parse selector: illegal char %c",
                                 *in_));
-            in_++;
           }
         } else {
           selector->push_back(simple_selectors);
@@ -2230,10 +2295,20 @@ Selectors* Parser::ParseSelectors() {
 
   if (selector->size() == 0) success = false;
 
-  if (success)
+  if (success) {
     return selectors.release();
-  else
-    return nullptr;
+  }
+  // A '{' in a string or in () or [] does not start the declarations.
+  in_ = start;
+  while (in_ < end_ && *in_ != '{') {
+    if (*in_ == '(' || *in_ == '[') {
+      SkipMatchingQuiet();
+    } else {
+      SkipNextToken();
+    }
+    SkipSpace();
+  }
+  return nullptr;
 }
 
 Import* Parser::ParseNextImport() {
@@ -2293,6 +2368,24 @@ UnicodeText Parser::ExtractCharset() {
     }
   }
   return result;
+}
+
+bool Parser::IsEffectiveCharset(const char* rule) const {
+  constexpr std::string_view kStart = "@charset \"";
+  const std::string_view text(rule, end_ - rule);
+  if (rule != begin_ || text.substr(0, kStart.size()) != kStart) {
+    return false;
+  }
+  const size_t quote = text.find('"', kStart.size());
+  // Without its end the rule is an error, which keeps the stylesheet as it is.
+  if (quote == std::string_view::npos) {
+    return true;
+  }
+  // The name is taken as it is written, so none has an escape.
+  if (text.substr(0, quote).find('\\') != std::string_view::npos) {
+    return false;
+  }
+  return quote + 1 == text.size() || text[quote + 1] == ';';
 }
 
 UnicodeText Parser::ParseCharset() {
@@ -2648,7 +2741,13 @@ Import* Parser::ParseImport() {
   if (Done()) return nullptr;
   DCHECK_LT(in_, end_);
 
+  const uint64_t link_errors_seen_mask = errors_seen_mask_;
   std::unique_ptr<Value> v(ParseAny());
+  if (preservation_mode_ && errors_seen_mask_ != link_errors_seen_mask) {
+    // What was read is not what the text says.
+    ReportParsingError(kImportError, "Error parsing the URL of @import.");
+    return nullptr;
+  }
   if (!v.get() || (v->GetLexicalUnitType() != Value::STRING &&
                    v->GetLexicalUnitType() != Value::URI)) {
     ReportParsingError(kImportError, "Unexpected token while parsing @import");
@@ -2997,10 +3096,9 @@ void Parser::ParseStatement(const MediaQueries* media_queries,
         ReportParsingError(kCharsetError,
                            "@charset found inside @media or group rule");
         correctly_terminated = SkipToAtRuleEnd();
-      } else if (!stylesheet->rulesets().empty() ||
-                 !stylesheet->imports().empty() ||
-                 !stylesheet->font_faces().empty()) {
-        ReportParsingError(kCharsetError, "@charset found after other rules.");
+      } else if (!IsEffectiveCharset(oldin)) {
+        // Browsers ignore this rule. Written back it could become the first
+        // text of the stylesheet, where they do not, so it is left out.
         correctly_terminated = SkipToAtRuleEnd();
       } else {
         UnicodeText s = ParseCharset();

@@ -396,24 +396,53 @@ TEST_F(InflatingFetchTest, ExpectUnGzippedOnEmptyBlacklist) {
   EXPECT_TRUE(mock_fetch_->success());
 }
 
-TEST_F(InflatingFetchTest, ContentGzipAndDeflatedButWantClear) {
+// "identity" is not a coding of its own.
+TEST_F(InflatingFetchTest, GzipWithIdentityIsInflated) {
+  for (const char* codings : {"identity, gzip", "gzip, identity"}) {
+    SCOPED_TRACE(codings);
+    mock_fetch_->Reset();
+    inflating_fetch_ = new InflatingFetch(mock_fetch_.get());
+    inflating_fetch_->response_headers()->Add(HttpAttributes::kContentEncoding,
+                                              codings);
+    inflating_fetch_->response_headers()->SetStatusAndReason(HttpStatus::kOK);
+    inflating_fetch_->Write(gzipped_data_, &message_handler_);
+    inflating_fetch_->Done(true);
+    EXPECT_EQ(kClearData, mock_fetch_->buffer());
+    EXPECT_FALSE(mock_fetch_->response_headers()->IsGzipped());
+    EXPECT_TRUE(mock_fetch_->success());
+  }
+}
+
+// A body with more than one coding is passed on as it is.
+TEST_F(InflatingFetchTest, SeveralCodingsNotChanged) {
   inflating_fetch_->response_headers()->Add(HttpAttributes::kContentEncoding,
                                             HttpAttributes::kDeflate);
-
-  // Apply gzip second so that it gets decoded first as we want to decode
-  // in reverse order to how the encoding was done.
   inflating_fetch_->response_headers()->Add(HttpAttributes::kContentEncoding,
                                             HttpAttributes::kGzip);
   inflating_fetch_->response_headers()->SetStatusAndReason(HttpStatus::kOK);
   inflating_fetch_->Write(gzipped_data_, &message_handler_);
   inflating_fetch_->Done(true);
-  EXPECT_EQ(kClearData, mock_fetch_->buffer())
-      << "data should be auto-unzipped but deflate is not attempted.";
-  EXPECT_STREQ(HttpAttributes::kDeflate,
-               mock_fetch_->response_headers()->Lookup1(
-                   HttpAttributes::kContentEncoding))
-      << "deflate encoding remains though gzip encoding is stripped.";
-  EXPECT_TRUE(mock_fetch_->done());
+  EXPECT_EQ(gzipped_data_, mock_fetch_->buffer());
+  ConstStringStarVector encodings;
+  ASSERT_TRUE(mock_fetch_->response_headers()->Lookup(
+      HttpAttributes::kContentEncoding, &encodings));
+  ASSERT_EQ(2, encodings.size());
+  EXPECT_STREQ(HttpAttributes::kDeflate, *encodings[0]);
+  EXPECT_STREQ(HttpAttributes::kGzip, *encodings[1]);
+  EXPECT_TRUE(mock_fetch_->success());
+}
+
+TEST_F(InflatingFetchTest, GzippedTwiceNotChanged) {
+  inflating_fetch_->response_headers()->Add(HttpAttributes::kContentEncoding,
+                                            "gzip, gzip");
+  inflating_fetch_->response_headers()->SetStatusAndReason(HttpStatus::kOK);
+  GoogleString twice;
+  StringWriter writer(&twice);
+  ASSERT_TRUE(
+      GzipInflater::Deflate(gzipped_data_, GzipInflater::kGzip, 9, &writer));
+  inflating_fetch_->Write(twice, &message_handler_);
+  inflating_fetch_->Done(true);
+  EXPECT_EQ(twice, mock_fetch_->buffer());
   EXPECT_TRUE(mock_fetch_->success());
 }
 
@@ -524,6 +553,28 @@ TEST(StaticInflatingFetchTest, CompressUncompressValue) {
   uncompressed_value.ExtractContents(&contents);
   // We've unzipped the compressed value, it should now say "hello".
   EXPECT_EQ(kHello, contents);
+}
+
+// The same for a cached value.
+TEST(StaticInflatingFetchTest, UncompressValueKeepsEarlierCoding) {
+  GoogleMessageHandler handler;
+  GoogleString twice;
+  StringWriter writer(&twice);
+  const GoogleString once = GzippedBlanks(1000);
+  ASSERT_TRUE(GzipInflater::Deflate(once, GzipInflater::kGzip, 9, &writer));
+  HTTPValue compressed_value;
+  compressed_value.Write(twice, &handler);
+  ResponseHeaders headers;
+  headers.Add(HttpAttributes::kContentEncoding, "gzip, gzip");
+  compressed_value.SetHeaders(&headers);
+  HTTPValue uncompressed_value;
+  ASSERT_TRUE(InflatingFetch::UnGzipValueIfCompressed(
+      compressed_value, &headers, &uncompressed_value, &handler));
+  StringPiece contents;
+  uncompressed_value.ExtractContents(&contents);
+  EXPECT_EQ(once, contents);
+  EXPECT_STREQ(HttpAttributes::kGzip,
+               headers.Lookup1(HttpAttributes::kContentEncoding));
 }
 
 // Tests that a value that inflates past the limit it is given is left

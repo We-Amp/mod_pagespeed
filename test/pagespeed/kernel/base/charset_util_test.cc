@@ -98,5 +98,49 @@ TEST_F(CharsetUtilTest, GetCharsetForBom) {
       contents, kUtf32LittleEndianCharset);
 }
 
+TEST_F(CharsetUtilTest, IsUtf8Name) {
+  EXPECT_TRUE(IsUtf8Name("utf-8"));
+  EXPECT_TRUE(IsUtf8Name("UTF-8"));
+  EXPECT_TRUE(IsUtf8Name("utf8"));
+  for (const char* charset : {"", " utf-8", "\"utf-8\"", "utf-16", "gbk"}) {
+    EXPECT_FALSE(IsUtf8Name(charset)) << charset;
+  }
+}
+
+TEST_F(CharsetUtilTest, ScriptReadsTheSameInAnyCharset) {
+  for (const char* script : {
+           "", "a = 'e';",
+           "a = '\xc3\xa9';",          // U+00E9
+           "a = '\xc3\xa9\\n';",       // two bytes: a pair in both groups
+           "a = '\xe9';",              // a quote is never a second byte
+           "a = '\xe9t\xe9_\xe9 0';",  // but these can be, or a space ends it
+           "a = '\xe4\xb8\xad';",      // U+4E2D
+           "a = '\xe2\x80\xa6';",      // U+2026
+           "a = '\xff\\n\x80\\n';",    // not a first byte
+       }) {
+    EXPECT_TRUE(ScriptReadsTheSameInAnyCharset(script)) << script;
+  }
+  for (const char* script : {
+           "a = '\x83\\n';",
+           "a = '\xe9\\n';",
+           "a = '\xa0\\n';",  // a first byte in GBK only
+           "a = `\xe9`;",
+           "[\xe9]",
+           "{\xe9}",
+           "\xe9|a",
+           "\xe9^a",
+           "\xe9@a",
+           "\xe9~a",
+           "a = '\xe4\xb8\xad\\n';",  // the third byte is a first one
+           "a = '\xc4\x83\x5c';",     // in Shift_JIS, C4 is a character
+           "a = '\x1b$B';",           // ISO-2022-JP
+           "// \xe2\x80\xa8 a",
+           "// \xe2\x80\xa9 a",
+       }) {
+    EXPECT_FALSE(ScriptReadsTheSameInAnyCharset(script)) << script;
+  }
+  EXPECT_FALSE(ScriptReadsTheSameInAnyCharset(StringPiece("a\0;\0", 4)));
+}
+
 }  // namespace
 }  // namespace net_instaweb

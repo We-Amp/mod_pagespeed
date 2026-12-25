@@ -97,6 +97,12 @@ TEST(NgxResponseHeaderCopyPinTest, UnreadableContentLengthIsLeftOut) {
   EXPECT_LT(parse, push);
   EXPECT_NE(GoogleString::npos,
             body.find("value_gs.find_first_not_of(\"0123456789\")", skip));
+  // Nor a length that Transfer-Encoding overrides.
+  const size_t coding = body.find(
+      "if(pagespeed_headers.Has(HttpAttributes::kTransferEncoding)){continue;}",
+      skip);
+  ASSERT_NE(GoogleString::npos, coding);
+  EXPECT_LT(coding, push);
 }
 
 TEST(NgxResponseHeaderCopyPinTest, HeaderBytesAreCopiedAtTheirFullLength) {

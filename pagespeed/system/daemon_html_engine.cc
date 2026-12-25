@@ -86,8 +86,13 @@ uint32_t MergeStoreFlags(uint32_t store, uint32_t final_flags) {
   return out;
 }
 
-// What the body classifier scans; the rest is counted, not kept twice.
-constexpr size_t kBodyPrefixBytes = size_t{64} * 1024;
+// What the body classifier is given.  It reads a page's head to its end, which
+// can lie past the first 64 KiB, and refuses a page whose head it cannot read;
+// it stops at 1 MiB itself.
+constexpr size_t kBodyPrefixBytes = size_t{1024} * 1024;
+
+// What a recording that only reports keeps of it without asking the budget.
+constexpr size_t kFreePrefixBytes = size_t{64} * 1024;
 
 // The refusal-removal set: keys, and how long a key stays in it.
 constexpr size_t kRecentlyRemovedMax = 1024;
@@ -1330,7 +1335,14 @@ size_t DaemonHtmlPurgeOracle::unsafe_fences_size() {
 // DaemonHtmlByteBudget
 
 bool DaemonHtmlByteBudget::TryReserve(int64 bytes) {
-  const int64 capacity = capacity_.load(std::memory_order_relaxed);
+  return TryReserveWithin(bytes, capacity_.load(std::memory_order_relaxed));
+}
+
+bool DaemonHtmlByteBudget::TryReserveHalf(int64 bytes) {
+  return TryReserveWithin(bytes, capacity_.load(std::memory_order_relaxed) / 2);
+}
+
+bool DaemonHtmlByteBudget::TryReserveWithin(int64 bytes, int64 capacity) {
   int64 used = in_use_.load(std::memory_order_relaxed);
   do {
     if (used + bytes > capacity) return false;
@@ -1847,9 +1859,30 @@ void DaemonHtmlRecording::AddBody(const char* data, size_t size) {
   body_bytes_ += size;
   if (!may_store_) {
     // Only classified, never stored: the prefix the body scan reads is all
-    // that is kept, and it is not held against the budget.
-    if (body_.size() < kBodyPrefixBytes) {
-      body_.append(data, std::min(size, kBodyPrefixBytes - body_.size()));
+    // that is kept.  Its first part is not held against the budget.  The rest
+    // is, and only in the half that pages being stored do not need; without
+    // room for it, a page with a longer head is reported as refused.
+    if (body_.size() < kBodyPrefixBytes && !budget_refused_) {
+      size_t take = std::min(size, kBodyPrefixBytes - body_.size());
+      const size_t free =
+          kFreePrefixBytes - std::min(kFreePrefixBytes, body_.size());
+      if (take > free) {
+        DaemonHtmlByteBudget* budget = engine_->deps_.budget;
+        const int64 held = static_cast<int64>(take - free);
+        if (budget == nullptr || budget->TryReserveHalf(held)) {
+          if (budget != nullptr) reserved_ += held;
+          // Doubles, but never past the most that is kept.
+          if (body_.size() + take > body_.capacity()) {
+            body_.reserve(
+                std::min(kBodyPrefixBytes,
+                         std::max(2 * body_.capacity(), body_.size() + take)));
+          }
+        } else {
+          budget_refused_ = true;
+          take = free;
+        }
+      }
+      body_.append(data, take);
     }
     // Past the size cap the library refuses the page by its byte count, so
     // what the echo check would find there is never read.
@@ -1865,8 +1898,8 @@ void DaemonHtmlRecording::AddBody(const char* data, size_t size) {
     // Over the size cap: the library refuses it by the byte count; keep
     // only what the body scan needs.
     over_size_ = true;
-    take = body_.size() < kBodyPrefixBytes
-               ? std::min(size, kBodyPrefixBytes - body_.size())
+    take = body_.size() < kFreePrefixBytes
+               ? std::min(size, kFreePrefixBytes - body_.size())
                : 0;
   }
   if (take == 0) return;

@@ -42,6 +42,17 @@ const char CommonFilter::kCreateResourceFailedDebugMsg[] =
     "InlineUnauthorizedResources is not enabled, or it cannot be fetched "
     "(check the server logs)";
 
+GoogleString CommonFilter::CharsetFromHeaders(const ResponseHeaders* headers) {
+  GoogleString charset;
+  if (headers != nullptr) {
+    charset = headers->DetermineCharset();
+    if (charset.size() > kMaxCharsetSize) {
+      charset.clear();
+    }
+  }
+  return charset;
+}
+
 CommonFilter::CommonFilter(RewriteDriver* driver)
     : driver_(driver),
       server_context_(driver->server_context()),
@@ -378,6 +389,13 @@ bool CommonFilter::ExtractMetaTagDetails(const HtmlElement& element,
     *mime_type = "";
     *charset = cs_attr->DecodedValueOrNull();
     result = true;
+  }
+
+  // A longer one names no encoding. Browsers ignore such a declaration, and so
+  // do we.
+  if (result && charset->size() > kMaxCharsetSize) {
+    charset->clear();
+    result = false;
   }
 
   return result;

@@ -126,6 +126,9 @@ semantic_type::Category CategorizeAttribute(
 //
 // Attributes that we can't decode, such as non-ascii urls, will be skipped.
 //
+// Of several attributes with the same name only the first is considered, as in
+// browsers.
+//
 // Attributes are returned in left-to-right order.
 void ScanElement(HtmlElement* element, const RewriteOptions* options,
                  UrlCategoryVector* attributes);

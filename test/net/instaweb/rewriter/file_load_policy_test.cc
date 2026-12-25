@@ -103,8 +103,11 @@ TEST_F(FileLoadPolicyTest, OnePrefix) {
             LoadFromFile("http://www.example.com/static/foo.png?a?b#/c?foo"));
   EXPECT_EQ("/example/1/foo bar.png",
             LoadFromFile("http://www.example.com/static/foo%20bar.png"));
-  EXPECT_EQ("/example/1/foo%2Fbar.png",
-            LoadFromFile("http://www.example.com/static/foo%2Fbar.png"));
+  // The server decodes any other escape, so it is asked.
+  EXPECT_FALSE(TryLoadFromFile("http://www.example.com/static/foo%2Fbar.png"));
+  EXPECT_FALSE(TryLoadFromFile("http://www.example.com/static/%C3%A9.png"));
+  EXPECT_FALSE(TryLoadFromFile("http://www.example.com/static/a%20%3B.png"));
+  EXPECT_FALSE(TryLoadFromFile("http://www.example.com/static/%2520.png"));
 
   // Don't map other URLs
   EXPECT_FALSE(TryLoadFromFile("http://www.example.com/images/another.gif"));
@@ -139,8 +142,11 @@ TEST_F(FileLoadPolicyTest, ManyPrefixes) {
             LoadFromFile("http://www.example.com/static/foo.png?a?b#/c?foo"));
   EXPECT_EQ("/example/1/foo bar.png",
             LoadFromFile("http://www.example.com/static/foo%20bar.png"));
-  EXPECT_EQ("/example/1/foo%2Fbar.png",
-            LoadFromFile("http://www.example.com/static/foo%2Fbar.png"));
+  // The server decodes any other escape, so it is asked.
+  EXPECT_FALSE(TryLoadFromFile("http://www.example.com/static/foo%2Fbar.png"));
+  EXPECT_FALSE(TryLoadFromFile("http://www.example.com/static/%C3%A9.png"));
+  EXPECT_FALSE(TryLoadFromFile("http://www.example.com/static/a%20%3B.png"));
+  EXPECT_FALSE(TryLoadFromFile("http://www.example.com/static/%2520.png"));
 
   // Map other associations.
   EXPECT_EQ("/example/images/static/another.gif",

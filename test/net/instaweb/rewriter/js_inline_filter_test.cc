@@ -29,6 +29,7 @@
 #include "pagespeed/kernel/cache/lru_cache.h"
 #include "pagespeed/kernel/http/content_type.h"
 #include "pagespeed/kernel/http/google_url.h"
+#include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/kernel/http/response_headers.h"
 #include "pagespeed/kernel/http/semantic_type.h"
 #include "test/net/instaweb/rewriter/rewrite_test_base.h"
@@ -790,6 +791,86 @@ TEST_F(JsInlineFilterTest, TextElementEndTagsAreEscapedOnXhtmlPage) {
                    "\n//]]></script>");
 }
 
+// A combined file holds its scripts as string literals with their markup as it
+// is. When a page inlines the file, no tag in it can be read as one: checked on
+// an HTML and on an XHTML page.
+class JsInlineCombinedFileTest : public JsInlineFilterTest,
+                                 public testing::WithParamInterface<bool> {
+ protected:
+  // FetchResourceUrl() clears the driver, and the type of the page with it: to
+  // be called after it.
+  void SetPageMimetype() {
+    if (GetParam()) {
+      SetXhtmlMimetype();
+    } else {
+      SetHtmlMimetype();
+    }
+  }
+};
+
+TEST_P(JsInlineCombinedFileTest, MarkupIsInlinedEscaped) {
+  const bool xhtml = GetParam();
+  options()->SoftEnableFilterForTesting(RewriteOptions::kInlineJavascript);
+  options()->SoftEnableFilterForTesting(RewriteOptions::kCombineJavascript);
+  rewrite_driver()->AddFilters();
+  SetResponseWithDefaultHeaders("a.js", kContentTypeJavascript,
+                                "var a = '</script><SCRIPT><!-- -->';", 3000);
+  SetResponseWithDefaultHeaders("b.js", kContentTypeJavascript,
+                                "var b = \"</textarea>\";", 3000);
+  SetResponseWithDefaultHeaders("c.js", kContentTypeJavascript,
+                                "var c = \"]]>\";", 3000);
+  GoogleString combined;
+  ASSERT_TRUE(FetchResourceUrl(
+      Encode(kTestDomain, "jc", "0", MultiUrl("a.js", "b.js"), "js"),
+      &combined));
+  EXPECT_NE(GoogleString::npos,
+            combined.find(" = \"var a = '</script><SCRIPT><!-- -->';\";\n"))
+      << combined;
+  EXPECT_NE(GoogleString::npos,
+            combined.find(" = 'var b = \"</textarea>\";';\n"))
+      << combined;
+  SetResponseWithDefaultHeaders("combined.js", kContentTypeJavascript, combined,
+                                3000);
+
+  GoogleString inlined = combined;
+  EXPECT_EQ(1, GlobalReplaceSubstring("</script", "</\\u0073cript", &inlined));
+  EXPECT_EQ(1, GlobalReplaceSubstring("<SCRIPT", "<\\u0053CRIPT", &inlined));
+  EXPECT_EQ(1,
+            GlobalReplaceSubstring("</textarea", "</\\u0074extarea", &inlined));
+  GoogleString lower = inlined;
+  LowerString(&lower);
+  EXPECT_EQ(GoogleString::npos, lower.find("</script")) << inlined;
+  EXPECT_EQ(GoogleString::npos, lower.find("<script")) << inlined;
+
+  const char kIn[] = "<script src=\"combined.js\"></script>";
+  SetPageMimetype();
+  ValidateExpected(
+      "combined", kIn,
+      xhtml ? StrCat("<script>//<![CDATA[\n", inlined, "\n//]]></script>")
+            : StrCat("<script>", inlined, "</script>"));
+
+  // A file with "]]>" stays external on an XHTML page.
+  GoogleString with_cdata_end;
+  ASSERT_TRUE(FetchResourceUrl(
+      Encode(kTestDomain, "jc", "0", MultiUrl("b.js", "c.js"), "js"),
+      &with_cdata_end));
+  EXPECT_NE(GoogleString::npos, with_cdata_end.find("]]>")) << with_cdata_end;
+  SetResponseWithDefaultHeaders("cdata.js", kContentTypeJavascript,
+                                with_cdata_end, 3000);
+  const char kCdataIn[] = "<script src=\"cdata.js\"></script>";
+  SetPageMimetype();
+  if (xhtml) {
+    ValidateNoChanges("cdata", kCdataIn);
+  } else {
+    GlobalReplaceSubstring("</textarea", "</\\u0074extarea", &with_cdata_end);
+    ValidateExpected("cdata", kCdataIn,
+                     StrCat("<script>", with_cdata_end, "</script>"));
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(HtmlAndXhtml, JsInlineCombinedFileTest,
+                         testing::Bool());
+
 // A script inlined after a self-closed textarea tag, and one inside a
 // noscript, has no end tag of either element in its text.
 TEST_F(JsInlineFilterTest, InlinedScriptDoesNotEndEnclosingElement) {
@@ -852,6 +933,60 @@ TEST_F(JsInlineFilterTest, NoFlushSplittingScriptTag) {
   html_parse()->FinishParse();
   EXPECT_STREQ("<div><script>function id(x) { return x; }\n</script> </div>",
                output_buffer_);
+}
+
+TEST_F(JsInlineFilterTest, ContentTypeDecides) {
+  SetHtmlMimetype();
+  AddFilter(RewriteOptions::kInlineJavascript);
+  const struct {
+    const char* type;  // null: none
+    bool inlined;
+  } kCases[] = {{"text/javascript", true},
+                {"application/x-javascript; charset=utf-8", true},
+                {nullptr, false},
+                {"text/plain", false},
+                {"image/png", false},
+                {"text/html", false},
+                {"application/octet-stream", false},
+                {"some/thing", false}};
+  int i = 0;
+  for (const auto& test : kCases) {
+    const GoogleString name = StrCat("type", IntegerToString(i++));
+    ResponseHeaders headers;
+    SetDefaultLongCacheHeaders(&kContentTypeJavascript, &headers);
+    headers.RemoveAll(HttpAttributes::kContentType);
+    if (test.type != nullptr) {
+      headers.Add(HttpAttributes::kContentType, test.type);
+    }
+    headers.ComputeCaching();
+    SetFetchResponse(StrCat(kTestDomain, name, ".js"), headers, "var a;");
+    const GoogleString in = StrCat("<script src=\"", name, ".js\"></script>");
+    ValidateExpected(
+        name, in, test.inlined ? GoogleString("<script>var a;</script>") : in);
+  }
+}
+
+TEST_F(JsInlineFilterTest, EscapeCharacterIsNotInlined) {
+  AddFilter(RewriteOptions::kInlineJavascript);
+  SetResponseWithDefaultHeaders("esc.js", kContentTypeJavascript,
+                                "var a = '\x1b$B';", 100);
+  ValidateNoChanges("esc", "<script src=esc.js></script>");
+}
+
+TEST_F(JsInlineFilterTest, NotInlinedAfterFrameset) {
+  SetHtmlMimetype();
+  AddFilter(RewriteOptions::kInlineJavascript);
+  SetResponseWithDefaultHeaders("a.js", kContentTypeJavascript, "var a;", 100);
+  ValidateExpected("frameset",
+                   "<head><script src=a.js></script></head>"
+                   "<frameset><script src=a.js></script><frame></frameset>"
+                   "<script src=a.js></script>",
+                   "<head><script>var a;</script></head>"
+                   "<frameset><script src=a.js></script><frame></frameset>"
+                   "<script src=a.js></script>");
+  // The next page starts anew.
+  ValidateExpected("no_frameset", "<script src=a.js></script>",
+                   "<script>var a;</script>");
 }
 
 // A script whose charset differs from the page's is copied verbatim into the
