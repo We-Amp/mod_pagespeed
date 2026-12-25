@@ -13,5 +13,5 @@
     "install/debian/optimizer-pin.json. Set PAGESPEED_OPTIMIZER_PIN to that",
     "file to run the lanes against the released optimizer instead."
   ],
-  "optimizer_commit": "3a9e0a55e7e448f7c0ad1225a2638f43287af200"
+  "optimizer_commit": "27958f621354727c067fdf0cf62d7d4d2b5ad044"
 }

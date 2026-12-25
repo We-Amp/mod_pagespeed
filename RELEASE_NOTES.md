@@ -1,3 +1,312 @@
+# mod_pagespeed 2.14.0 Release Notes
+
+**Release date:** 2026-12-25
+
+**Status:** Stable
+
+These notes cover the mod_pagespeed module and its optimizer worker (`pagespeed-optimizer`),
+which are released together. They describe what you may notice. Every change is
+in the [module changelog](https://github.com/We-Amp/mod_pagespeed/blob/module-v2.14.0/CHANGELOG.md)
+and the [optimizer changelog](https://github.com/We-Amp/pagespeed-optimizer/blob/optimizer-v2.14.0/CHANGELOG.md).
+
+## Before you upgrade
+
+- **nginx with the optimizer: change one line.** If you followed our installation guide, your nginx configuration contains `pagespeed DaemonVolumePath /var/cache/pagespeed-optimizer/v3/cache;`. The packages do not change it. After the upgrade, change it everywhere it occurs to `pagespeed DaemonVolumePath /var/cache/pagespeed-optimizer/v4/cache;`. To find the lines: `sudo grep -rn DaemonVolumePath /etc/nginx`. Until you change them, pages are served and rewritten as before, but images, stylesheets and scripts requested at their own address are not optimized. When nginx starts, it then reports "in-place optimization is OFF" and names the new path: in the error log, or in the journal (`sudo journalctl -u nginx`) with the nginx of Debian and Ubuntu. Without a `DaemonVolumePath` line there is nothing to change.
+- **Apache:** the packaged `pagespeed_daemon.conf` needs no change. If you keep an edited `pagespeed_daemon.conf`, change `v3` to `v4` in `ModPagespeedDaemonVolumePath` yourself.
+- **IIS:** nothing to change in the configuration. If you set a `FileCachePath` for a site yourself, the old cache file stays in that directory, because the module removes old files only from the directories it makes itself. To free the space, stop the site and its application pool, empty the directory that `FileCachePath` names, and start both again. Nothing else should be kept in that directory. The cache starts empty with this release anyway. A cache on a network file system also keeps its old files, on every web server.
+- **Upgrade the module and the optimizer together.** With only one of them upgraded, pages are still served and rewritten, but in-place optimization is off. The web server reports why when it starts.
+- **Restart the web server after the upgrade, and then `pagespeed-optimizer`.** The second restart frees the disk space of the old cache.
+- **The cache starts empty once, and the disk needs room for the old and the new cache.** Together they can take up to twice the configured cache size until the old files are removed. If there is too little room, stop the web server and the optimizer and delete the old cache files first. Results kept in a shared Redis or memcached server are built again too.
+
+The other changes that can need action are under [Upgrading](#upgrading).
+
+## Security
+
+Update recommended for all of the following.
+
+**mod_pagespeed module**
+
+- **A public admin console no longer shows the query values of URLs, or user names and passwords in addresses.** With `PublicAdminAccess on`, anyone who could open the console could see them. A reader who does not come from the server itself now sees `***` in their place. Affected: versions 2.6.0 through 2.13.0 with `PublicAdminAccess on`. A proxy on the same machine must send a header such as `X-Forwarded-For`, or its visitors count as the server itself. Without `PublicAdminAccess on`, the console still shows these values to everyone who can open it, so restrict access to it.
+- **A public admin console no longer shows the query values of the optimizer's cached URLs, its log, or cached entries of URLs with a query.** Affected: versions 2.6.0 through 2.13.0 with `PublicAdminAccess on`. Update the module and the optimizer both: an older optimizer still shows them.
+- **On a server with a public admin console, the circuit breaker of the HTML cache can only be re-armed from the server itself.** Affected: versions 2.11.0 through 2.13.0 with `PublicAdminAccess on`.
+
+Most were reported by a security scanner; we found the others ourselves. We don't know of any use of these issues against a site. Affected, unless a point says otherwise: 2.13.0 and earlier.
+
+*Data of other visitors*
+
+- **Part of the address that one visitor opened could end up in the page that others received.** This affects the default filters, on some pages with inline CSS.
+- **Four filters could make a part of a private page available to others:** `outline_javascript`, `outline_css`, `hint_preload_subresources` and `insert_dns_prefetch`. They are off by default. In 2.10.0 and earlier, they did not have to be on in the configuration.
+- **The console's cache lookup shows sizes instead of file content.** For small files it also showed the stored content to anyone who could open the console.
+
+*Content of pages (cross-site scripting)*
+
+- **Scripts that the module adds to a page are written more strictly.** This affects the default filters.
+- **Scripts and stylesheets are only put into a page where a browser reads them the same way,** and rewritten files keep their type and charset. This affects the default filters.
+- **Scripts and styles in pages that are served as XHTML end where browsers end them.**
+- **Invalid rules, strings and addresses in a stylesheet keep the meaning that browsers give them.**
+- **An inline style with a nonce is no longer turned into links.** On a site whose Content-Security-Policy uses nonces, a stylesheet could load that the policy would have blocked. This affects the default filters.
+- **Small corrections in how pages and responses are written.** One of them, about the charset of a page, concerns Apache only.
+
+*Denial of service*
+
+- **With `MemcachedServers` set, a server process could stop serving until it was restarted.**
+- **nginx: a series of requests could slow down the pages of other visitors.**
+- **The work and memory for one page, stylesheet, PNG image or compressed file is limited.** This affects the default filters.
+
+*Access and shared results*
+
+- **Envoy: a remote client could make the server send requests to other hosts.**
+- **The module follows the server's access rules more strictly.** With `MapProxyDomain`, a visitor could reach files on the mapped server that an access rule or the mapped directory leaves out. A visitor or the mapped server could also influence the answer that other visitors get. `MapOriginDomain` to a directory of the origin keeps to that directory too. An access rule was also not applied in every case to rewritten files on nginx and Apache, and to the module's admin pages on nginx.
+- **nginx: the admin pages, statistics and console only answer where the configuration turns the module on.** On a server with several sites, a visitor could open them through a site that has no access rule for them, see the configuration, statistics and log lines of the server, and remove entries from its cache. This is possible when the paths of these pages are set in the `http` block and not every `server` block restricts them. Until you update, put the access rules for these paths in every `server` block, also in the default server. After the update, every `server` block where the module is on still needs its own access rule for these paths.
+- **cPanel (EasyApache 4) package: the module's admin, console, statistics and message pages are closed until you open them.** On a server that several people have an account on, one of them could open these pages and see the configuration, statistics and log lines of all sites. With `EnableCachePurge on` they could also empty the cache. Only the package `ea-apache24-mod_pagespeed` is affected. If you ever changed `pagespeed.conf`, the update keeps your file: then also add the six `Disallow` lines under Upgrading. Those work on older versions too.
+- **ASP.NET Core package `WeAmp.PageSpeed.Sidecar`: the app sees the visitor's own address and scheme on optimized requests.** In Inverse mode, the default, the app saw an optimized request as coming from the machine itself. A rule by client address could then admit visitors it should refuse, and refuse visitors it should admit. An app that calls `UseForwardedHeaders()` could take the scheme or the host name from what the visitor sent. A stylesheet, script or image that the app serves only to local requests could also reach other visitors. What the app gives only to some addresses also needs `Cache-Control: private` or `no-store`; see Upgrading. Affected: 1.15.0 to 2.13.0 in Inverse mode. Read the point about proxies under Upgrading before you update.
+- **Rewritten CSS is no longer shared between host names.** On a server that answers for unknown host names, a visitor could change what others got. No further setting is needed for that. This affects the default filters.
+- **nginx: a file from a mapped server keeps all its `Cache-Control` rules.** When a server named in `MapProxyDomain` sent `Cache-Control` in more than one line, only the last line was passed on. A `private` or `no-store` could then be missing for a CDN or another cache in front of the server. The module's own cache followed all lines. Apache and IIS are not affected.
+- **Some settings no longer reach further than the site they are written for.** This concerns servers that host sites of several owners, nginx with `UseNativeFetcher` and `FetchProxy` together, and `LoadFromFile` with a directory that several people can upload files to. In `.htaccess`, `CacheFragment`, `DownstreamCachePurgeLocationPrefix`, `ProxySuffix` and `RemoteConfigurationUrl` no longer have an effect.
+- **Other local accounts can no longer write to what the module makes in its cache and log folders, unless a folder is shared on purpose.** This only concerns servers on which people or programs have an account of their own next to the web server's.
+  - The error log names a folder that the module cannot close, on nginx only with `error_log ... warn;`; see Upgrading.
+  - nginx, 2.13.0 and earlier: other local accounts could write to the statistics logs, and in some cases to the cache files and to the folders themselves. nginx in the foreground (`daemon off`, usual in containers) with the usual umask of 022 is not affected. Apache is only affected when it is started with a umask of 000.
+  - If you do not update nginx right away, close and clean the folders once. The steps are in the [installation guide](https://modpagespeed.com/docs/installation-module/#nginx-folder-rights).
+  - IIS, 2.13.0 and earlier: ordinary local users could create files in the module's folders for the cache, the logs and the server-level configuration. On a normal install they could not change the files that the module had made there. Until you update, use the commands in the [installation guide](https://modpagespeed.com/docs/install-iis/#folder-rights).
+
+*Image library*
+
+- **Animated AVIF: update if `convert_to_avif_animated` is on.** With that filter on, 2.13.0 and earlier may be affected by CVE-2026-56208, a defect in the library that makes AVIF files. The filter is off by default, but `RewriteLevel AllFilters` turns it on too. Until you update, turn it off with `ForbidFilters convert_to_avif_animated`.
+
+**Optimizer worker**
+
+- **With `--api-read-open`, the console no longer shows the query values of URLs to readers without a token.** The variants and content of a URL with a query now need the token. Affected: versions through 2.13.0 with `--api-read-open` set.
+- **A stored page is used for another visitor only within the lifetime the site stated for it,** or after the origin confirmed it. With the optimizer's own nginx module, a visitor could receive a page that was made for another visitor. The ASP.NET Core middleware used stored pages and files after their lifetime. Affected: 2.13.0 and earlier.
+- **Images over the worker's memory limit are served as they are.** Certain images could make the optimizer worker use much more memory than its limit (denial of service). Affected: 2.1.0 through 2.13.0; for PNG images, 2.13.0 and earlier.
+- **GIF images no longer stop the optimizer process.** Certain GIF images could stop the optimizer process (denial of service). The ASP.NET Core package `WeAmp.PageSpeed.AspNetCore` contains the same worker. Affected: 2.13.0 and earlier.
+- **Linux and macOS: the optimizer no longer waits at start, and no longer reads another file,** when something else is in the place of its statistics file. Only local accounts in the web server's group could cause this. Affected: 2.13.0 and earlier.
+
+**Credits**
+
+Discovered by Anthropic's OSS Scanner, as vulnerabilities ANT-2026-0JFO0LMS, ANT-2026-0MFA0IJB, ANT-2026-17PV0ULH, ANT-2026-2YSJ23G1, ANT-2026-3COBQTUL, ANT-2026-3KYKC5VZ, ANT-2026-5EK23EL9, ANT-2026-67SRGBBH, ANT-2026-7D51BIDX, ANT-2026-7G8JI50G, ANT-2026-7TJ9IPY0, ANT-2026-8TYK0GXB, ANT-2026-8ZWBWF87, ANT-2026-A6Z6HZ9J, ANT-2026-BJALA11J, ANT-2026-BKZ4EZTE, ANT-2026-BVI8VOPF, ANT-2026-CKNWL6TN, ANT-2026-DBK4ZY9B, ANT-2026-DK4GCLRD, ANT-2026-E8L0LC98, ANT-2026-FV0B6SL8, ANT-2026-H5XVA09V, ANT-2026-HYY3GGPM, ANT-2026-IP0NSICV, ANT-2026-IV12B6MS, ANT-2026-JZZA7IVE, ANT-2026-K0CXG166, ANT-2026-KNEKNWYL, ANT-2026-L6G9X12E, ANT-2026-LSNLBAJT, ANT-2026-N7CJZYQQ, ANT-2026-NCAHD46K, ANT-2026-NEMQLXEF, ANT-2026-OVJUHQ6I, ANT-2026-PNXXWG19, ANT-2026-PP35BJTP, ANT-2026-Q1VEJW0C, ANT-2026-RSMK2ZZA, ANT-2026-SZALX7QE, ANT-2026-TNT44LUO, ANT-2026-W072D7VR, ANT-2026-W9OE5I91, ANT-2026-XJD8D58K, ANT-2026-YCEK8E4Y, ANT-2026-YMRGNBXG, ANT-2026-YVMTP7DM, and ANT-2026-ZGOG3B1J. We thank the scanner team for the reports.
+
+## Highlights
+
+- **Files with an `integrity` hash keep their original bytes.** In-place optimization could replace a stylesheet or script with a minified copy that browsers then refused. The hashes in `<script>` and `<link>` elements, import maps and `Link` response headers are now respected. A file that only a script names with a hash is still optimized; exclude it with `Disallow`.
+- **More images are optimized.** This covers the `<source>` elements of a `<picture>`, images whose `<img>` has a `srcset` but no `src`, and `data-srcset` next to `srcset`. Turn the new options `RewritePictureSources` and `RewriteDataSrcset` off to leave them as written.
+- **Image preloads are kept and name the optimized image,** so the preload and the image are one download. Next.js App Router pages no longer download a preloaded image twice.
+- **nginx: more is optimized and compressed with a normal configuration.** `add_header`, for example for HSTS, no longer switches in-place optimization off. Stylesheets, scripts and SVG images are compressed when the configuration has only `gzip on;`, as on Debian and Ubuntu.
+- **Module scripts, web fonts and `crossorigin` files of the site itself are served optimized** when the optimizer runs and the site uses HTTPS.
+- **You decide who can purge.** `BlockPurges` refuses purges over the network, and `IgnoreClientDirectives` says which reload requests of a browser have no effect.
+- **The admin console is redesigned.** It has clearer savings figures, a page for the HTML cache, and works on a phone. The module's statistics are also available as Prometheus metrics.
+
+## Upgrading
+
+**Check whether one of these applies to you:**
+
+- **You use the Docker images, the Helm chart, the optimizer's own nginx module or the ASP.NET Core package, and your pages state no lifetime.** A standard WordPress site is such a site. A lifetime is `Cache-Control: max-age` above zero, or `Expires`. Pages without one are no longer used from the cache without asking your site.
+  - Docker, Helm and the optimizer's nginx module: a page that also has no `ETag` or `Last-Modified` is passed on without HTML optimization. Its images, stylesheets and scripts are still optimized. With an `ETag` or `Last-Modified` the page is still stored and optimized, and your site is asked before every use. ASP.NET Core: the page is still optimized, but the application makes it again for every request; an `ETag` does not change that.
+  - To check your site, request one page a few times with `curl -s -o /dev/null -D - https://example.com/ | grep -i x-pagespeed`. If it says `MISS` every time, the page is not stored. The nginx error log then also has a line "HTML pages of ... are passed on without optimization": in our Docker images by default, in your own nginx only with `error_log ... warn;`.
+  - To get it back, let the site send a lifetime, for example `Cache-Control: max-age=300`. If you cannot change the site, set the lifetime in seconds yourself: `PAGESPEED_HTML_MAX_AGE=300` (Docker), `nginx.htmlMaxAge: 300` (Helm), `pagespeed_html_max_age 300;` (your own nginx configuration) or `HtmlMaxAgeSeconds` (ASP.NET Core). On nginx, Docker and Helm, the setting counts only for pages that the site sends without a `Cache-Control` header, and browsers and a CDN may keep those pages for this time too.
+  - Do not set it when pages differ per visitor (logged in, basket, language or location) and the site does not say so with its own `Cache-Control`. Pages with `Cache-Control: private` or `Set-Cookie` are never stored, and a visitor who sends a cookie always gets the page from your site.
+  - The mod_pagespeed module for Apache, nginx and IIS rewrites such pages as before.
+- **You use the Docker images, the Helm chart or the ASP.NET Core package.** The optimizer worker no longer adds `width` and `height` to images, or `defer` to scripts, unless you switch that on, because both could break pages. Script deferral only ran with browser analysis on, and does not exist in ASP.NET Core. If your pages counted on the added `width` and `height`, layout shift can go up. Switch them on with `--enable-image-dimensions` and `--enable-script-deferral`, or in ASP.NET Core with `EnableImageDimensions` under `PageSpeed:Html`; first check that a stylesheet rule that sets only a width has `height: auto`, and the other way round. ASP.NET Core: remove `"EnableImageDimensions": true` from an `appsettings.json` that started as a copy of our sample, unless you want the feature. Nothing changes for the Apache, nginx and IIS modules, where `insert_image_dimensions` and `defer_javascript` were already off by default.
+- **Your site is behind a CDN or another shared cache.** Purge pages, stylesheets, scripts and images there after the upgrade. It can still hold optimized copies of files with an `integrity` hash, damaged PNG images and stylesheets, pages with a broken address of a compressed file, and results of the issues under Security. Update the module and every optimizer first, on all servers.
+- **You edited settings files on Debian or Ubuntu.** `apt` asks which version to keep. Without a terminal the upgrade stops there with exit code 100, and the site keeps running. To keep your files and finish, run `sudo dpkg --force-confdef --force-confold --configure -a`. In scripts, use `apt-get -o Dpkg::Options::=--force-confold upgrade`. From 2.13.0 this concerns `pagespeed_daemon.conf` and `/etc/default/pagespeed-optimizer`; from 2.10.0 also `pagespeed.conf`.
+- **nginx has only `gzip on;`, and a proxy in front edits stylesheets or scripts.** These files are now compressed in blocks with `pagespeed on;`, also for proxies. Add `proxy_set_header Accept-Encoding "";` to that proxy, or `pagespeed gzip off;` in the block to keep the earlier behavior.
+- **You proxy files with `MapProxyDomain` on nginx or Apache.** If the origin needs more than 5 seconds for a file, or breaks it off, visitors now get an error, or on nginx a download that breaks off. Before, they got only the first part, with status 200. For large or slow files, raise the time in milliseconds in the server or virtual host: `pagespeed FetcherTimeOutMs 60000;` on nginx, `ModPagespeedFetcherTimeOutMs 60000` on Apache. It applies to everything the module fetches for that server. Files over 256 MB always fail this way, whatever the time: use `proxy_pass` or `ProxyPass` for them.
+- **You wrote a cache size with a unit.** `CACHE_SIZE=2G` or `--cache-size 2G` was read as 2 bytes, and the optimizer ran without a cache. It now creates a cache of 2 GiB: check that there is room.
+- **Two web servers share one `FileCachePath`.** Give each its own. If only one is upgraded, the other can start with an empty cache.
+- **Sites on one `FileCachePath` have different sizes.** Set `FileCacheSizeKb` once at the top level. The cache now gets the largest value that one of them sets.
+- **You use Helm and set the sizes yourself.** Make `cache.sizeLimit` larger than `worker.cacheSize`, or `helm upgrade` stops with an error.
+- **You use `cache.flush` with `EnableCachePurge on`.** The file now works there too. Before the upgrade, remove a `cache.flush` with a time in the future, because it empties the cache again when that time comes.
+- **Scripts purge through a console with `PublicAdminAccess on`.** Run them on the server itself, or set `BlockPurges none`. Purging a URL and deleting a cache entry are refused from elsewhere.
+- **Scripts call the screenshot or waterfall captures.** Remove the calls, and `--allow-private-urls` from your configuration. The captures answered 504 for every page and are removed: the optimizer now answers `410 Gone`, and behind the ASP.NET Core middleware the calls reach your application, normally a 404.
+- **Scripts read the console's cache lookups.** For a URL without a record they now answer `no_record_returned`, was `not_in_index`.
+- **You fetch Web Bot Auth or RSL-CAP key directories through a proxy or with an `allow_` keyword in `FetchHttps`.** Use a local key file instead. Key directories are now always fetched directly and with a verified certificate.
+- **A `WebBotAuthKeyDirectoryUrl` must stay unfetched.** Take it off `WebBotAuthKeyDirectoryAllowlist`. It is now fetched without `WebBotAuthDirectoryHost` too.
+- **A proxy filters option headers such as `PageSpeedFilters`.** Make that rule ignore case. The module now accepts them in lower case, as every HTTP/2 request sends them. `RequestOptionOverride` limits them as before.
+- **You set `--svg-color-precision`.** Look at your SVG images after the upgrade. The value now applies to every image, so they can look different and change in size.
+- **You have an alert on `image_rewrites_dropped_mime_type_unknown`, or graphs of `pcache-cohorts-beacon_cohort_*`.** Lower the threshold, because SVG and ICO images no longer count there. The second group is replaced by four groups named `pcache-cohorts-beacon_*`.
+
+**Good to know:**
+
+- Animations of more than 36 frames are no longer converted to AVIF. They are served as animated WebP where `convert_to_webp_animated` is on and the browser accepts it, and otherwise unchanged.
+- nginx with only `gzip on;`: the extra compression costs some CPU per response, in our test about 0.13 ms more for a 28 KB stylesheet, which was sent at a fifth of its size. Compressed answers have no `Content-Length` and no byte ranges.
+- Critical CSS and critical images are measured again. Pages get critical CSS back as visitors open them.
+- `BlockPurges` in a directory or `.htaccess` file goes before the value of the site, in both directions. Someone who can write a `.htaccess` file can therefore allow purges of single URLs with the purge method for that directory again. Purges of the whole cache stay with the site.
+- Helm: the default memory limit of the worker is `2Gi`, was `1Gi`.
+- nginx: a server block that sets `WebBotAuth*` options starts with a cold cache once.
+
+**Going back to 2.13.0:** downgrade the module and the optimizer together, and change `v4` back to `v3` where you set the path yourself. Then restart the optimizer and the web server. The cache starts empty, and the `v4` directory stays until you delete it.
+
+**Shared caches:**
+
+- **memcached and Redis start empty too; you do not have to flush them.** The new release does not read what an earlier one stored: its keys all start with `v10/`. Servers on both releases can share one memcached or Redis during the upgrade. The old entries stay until memcached needs the room or, in Redis, until `RedisTTLSec` ends. If you run Redis without `RedisTTLSec` and without an eviction policy such as `allkeys-lru`, the old entries keep taking up memory, and a Redis that reaches its memory limit refuses new entries. Remove them once no server runs the earlier release. If only mod_pagespeed uses this Redis database, delete every key that does not start with `v10/`. If other applications use it too, do not delete by that rule: their keys do not start with `v10/` either. After a rollback, the earlier release finds its old entries again, including any you purged in the meantime: flush memcached or Redis when you roll back.
+
+**What the security fixes change:**
+
+- If your Content-Security-Policy lists scripts of the module by hash, compute the hashes again.
+- On a page that may be private, `outline_javascript`, `outline_css`, `hint_preload_subresources` and `insert_dns_prefetch` do nothing. On a site that sends `Vary: Cookie`, that includes every visitor with a cookie. A personal page without such a mark cannot be recognized: send `Cache-Control: private` on those pages before you use these filters.
+- A server behind `MapProxyDomain` gets fewer request headers, and no `Referer`. If the mapped server only serves files with a `Referer` of your site, allow this server in another way. Its redirects are not stored.
+- Envoy, on a listener without an IP address: set an origin mapping if the site is not served at 127.0.0.1, port 80 or 443.
+- Apache: move `ModPagespeedCacheFragment`, `ModPagespeedDownstreamCachePurgeLocationPrefix`, `ModPagespeedProxySuffix` and `ModPagespeedRemoteConfigurationUrl` from `.htaccess` to the server or virtual host configuration. In `.htaccess` they are now ignored; the pages keep working, and the error log names the directive and the file.
+- nginx: the statistics, console, admin and messages paths and the purge method answer only where the configuration has the module on for that `server` block or `location`. If you read the messages path or purge on a site where the module is not on, use a site where it is.
+- nginx and Apache, cache and log folders: if every account can write to the folder of `FileCachePath` or `LogDir`, the module closes it at a start or reload and replaces the cache files in it. When the server starts as root, the folder first gets the user of the server's workers as its owner, so that they can go on writing there; nginx did that before, Apache is new. Where that is not possible, for example on a network share, or when the folder belongs to another account and also holds other files, the module leaves the folder open and names it in the error log (on nginx only with `error_log ... warn;`). Then give the folder to the user of the server's workers with `chown` and restart the server. If another account has to write there, for example to touch `cache.flush`, give it access through the group: `chgrp` and `chmod 0775`. The module leaves folders with group access or a sticky bit as you set them. It cannot close a folder on a mount with fixed rights, and it only logs a warning when the configured folder is a link, or when a folder above it is open and holds other things too.
+- **`MapOriginDomain`: add the host header to each line that needs it.** Each line now keeps its own host header. Before, the last line for a server set it for every domain on that server. If several `MapOriginDomain` lines name the same server and only the last one gives a host header, add that header to each line that needs it.
+- nginx: the history of the console's graphs starts empty once, because every account could write to the old statistics logs. Only nginx in the foreground (`daemon off`) with a umask of 022 keeps it. The same goes for the decision log of the rule packs, if you use it; its old files stay in the log folder, under `packs.untrusted-` and a number.
+- Two servers that do not start as root, run under different users and share one `FileCachePath` through a group no longer share one cache volume. Give each its own folder.
+- IIS: setup renames the old cache and log folders once, to `cache.pre-install-<number>` and `logs.pre-install-<number>`. The cache and the history of the console's graphs start empty. Only administrators can open the renamed folders; delete them when you no longer need them.
+- IIS: before you upgrade, check with `dir /q` who owns `pagespeed.config` and `iiswebspeed.config` in `C:\ProgramData\We-Amp\PageSpeed` and `C:\ProgramData\We-Amp\IISWebSpeed`. When the owner is not SYSTEM or an administrator, or the file has a second name (a hard link), the upgrade stops before it changes anything, and the installed version keeps working. The message gives the general steps. To get the name of the file and the exact commands in the Application log, source "We-Amp PageSpeed Installer", start the installer from an administrator Command Prompt.
+- IIS: the upgrade also stops when `We-Amp`, `PageSpeed` or `IISWebSpeed` in `C:\ProgramData` is a link to another place. Put the folder with your settings there instead. To keep the cache and the logs on another disk, set `FileCachePath` and `LogDir`.
+- IIS: when setup stops because a folder is in use, the old version may already be removed. The sites then run without the module until the installer has run again. Close the program that has the folder open, or restart the server, and run the installer again. When you start the installer from an administrator Command Prompt, the Application log names the folder.
+- IIS: an application pool with an account of its own that is not in IIS_IUSRS needs rights on the cache and log folders again, or its sites are not optimized. The commands are in the [installation guide](https://modpagespeed.com/docs/install-iis/#folder-rights).
+- cPanel (EasyApache 4): the module's own pages are closed after the update. If you never changed `/etc/apache2/conf.d/pagespeed.conf`, the update does this for you. If you did, your file stays as it is and the new one is next to it as `pagespeed.conf.rpmnew`. Then add a new block at the end of your own file: a line `<IfModule pagespeed_module>`, the six lines named here, and a line `</IfModule>`. Restart Apache afterwards (`/scripts/restartsrv_httpd`). The six lines: `ModPagespeedStatisticsDomains Disallow *`, `ModPagespeedGlobalStatisticsDomains Disallow *`, `ModPagespeedMessagesDomains Disallow *`, `ModPagespeedConsoleDomains Disallow *`, `ModPagespeedAdminDomains Disallow *` and `ModPagespeedGlobalAdminDomains Disallow *`. To empty the cache, run `touch /var/cache/mod_pagespeed/cache.flush` as root. To use a page, first replace `Require local` in the `<Location>` blocks of that file by a rule for your own address, such as `Require ip 192.0.2.10`: with `Require local`, every account on the server can open the page. Then add a line with `Allow` and a host name below the `Disallow` line of that page. The last line that matches counts, so an `Allow` line that you already have must move below it too.
+  - These lines do not cover the `PURGE` method, which is off by default. If you turned it on, anyone who can reach the server can empty the cache with it, other accounts on the server included. The simplest way to stop that, from 2.14.0, is `ModPagespeedBlockPurges all` in the server configuration. It refuses every purge over the network, and `cache.flush` keeps working. To keep `PURGE` for yourself, put this in the server configuration instead, with your own address:
+
+    ```apache
+    <Location "/">
+      <If "%{REQUEST_METHOD} == 'PURGE' && ! -R '192.0.2.10'">
+        Require all denied
+        Satisfy All
+      </If>
+    </Location>
+    ```
+
+    Do not use an address of the server itself, such as `127.0.0.1`: every account can send requests from there. Use the block as it is: a shorter form does not hold on a server with other accounts.
+- **ASP.NET Core package behind a proxy or TLS terminator: list the proxy for `UseForwardedHeaders()` before you upgrade.** The app now accepts `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` on optimized requests only from a proxy named in `KnownProxies` or `KnownNetworks` (from .NET 10: `KnownIPNetworks`), as on all other requests. Without it, pages can show a redirect loop with `UseHttpsRedirection()`, links that start with `http://`, or the proxy's address in place of the visitor's. Where the proxy's address is not known in advance, clear both lists and make sure the app can only be reached through the proxy.
+- **ASP.NET Core package: send what the app gives only to some client addresses with `Cache-Control: private` or `no-store`.** The optimizer is a shared cache: it keeps a stylesheet, script or image that such a cache may keep, and gives it to every visitor. A file without a `Cache-Control` header is one of those. So a rule by client address in the app needs that header too, also when the app refuses everyone else, and `ExcludePaths` is not enough for files. This is not new in this version. The package's README shows how to add the header to static files. Adding the header does not remove copies that are already stored: if you add it after the upgrade, then also empty the optimizer's cache folder (`Cache.FileCachePath`) while the app is stopped, and a CDN in front of the app. The app sees the optimizer's own requests from the address `224.0.0.0`; do not admit that address to such a file.
+- `LoadFromFile`: a file whose address has an escaped character, such as `caf%C3%A9.css`, is now fetched over HTTP from the site's own server. A space (`%20`) is still read from disk.
+- Very large or unusual stylesheets and images are served as they are, or only partly optimized.
+
+The [upgrade guide](https://modpagespeed.com/docs/upgrade/) has the commands for each platform.
+
+## mod_pagespeed module
+
+### Added
+
+- `BlockPurges` and `IgnoreClientDirectives`, for the server, a site or a directory. The statistics `purges_blocked` and `client_directives_ignored` count what they do.
+- `RewritePictureSources` and `RewriteDataSrcset`, both on by default. At most 256 image addresses per page are optimized in the lists that are new in this release.
+- Prometheus metrics: add `?format=prometheus` to a statistics page. The access rules of that page apply.
+- Pages whose Content-Security-Policy uses a nonce get the module's image beacon, `add_instrumentation` and speculation rules. This works for a policy set by the application or by nginx `add_header`, not for one from Apache's mod_headers or IIS `customHeaders`.
+- Apache: Web Bot Auth signatures are checked with `ModPagespeedWebBotAuth on`, as on nginx. `WebBotAuthKeyDirectoryUrl` takes up to 16 key directories, and `WebBotAuthAcceptUnknownSigners` (off by default) serves requests from unknown signers as those of a known agent.
+- The admin console shows savings by host, signed agents by signer, savings over the last 24 hours and 7 days, and why the web server cannot use the optimizer's cache.
+- New statistics for the HTML cache, failed fetches, reloads and restarts.
+
+### Changed
+
+- The cache has a new file format, and old cache files are removed when no process has them open. This works on local file systems. On IIS it applies to the directories the module makes itself.
+- An optimizer cache that is missing or damaged no longer keeps the web server from starting. In-place optimization stays off until the cache is usable.
+- Purging a URL or the whole cache from the admin console also clears the copies kept for in-place optimization. The answer says what the purge did.
+- With `PublicAdminAccess on`, the console purges and deletes only for requests from the server itself. Whoever can open the console can also look up whether a URL is in the module's cache: on a site's own console for that site, and on the whole-server console for every site of the server. `PublicAdminAccess` does not change that. To close it, restrict who can reach the admin pages with the web server's own rules or the network.
+- The response to a request with `Cache-Control: no-store` is not stored for files either.
+- Fewer round trips to memcached and Redis for each HTML page.
+- The module's scripts are left out of a page whose Content-Security-Policy would block them.
+
+### Fixed
+
+- **Files that you store compressed are no longer damaged.** Some sites store a stylesheet, script or SVG image already compressed, for example as `site.css.br`, and send it with its own `Content-Encoding`. mod_pagespeed could send the compressed contents without that header, or change them, and browsers could then not read the file. Brotli and zstd files are now left alone, and the web server itself answers every URL that ends in `.br`, `.gz` or `.zst`. In 2.13.0:
+
+  | Server | In pages that link to the file | At the file's own address |
+  |---|---|---|
+  | nginx | brotli and zstd | not affected |
+  | Apache | brotli and zstd | brotli and zstd, if a header rule (`Header set Content-Encoding`) states the encoding. Without the optimizer also `.css.gz` and `.js.gz`, for clients that do not accept gzip |
+  | IIS | brotli and zstd | with the optimizer `.css.br` and `.css.zst`; without it `.css.gz` and `.js.gz` |
+
+  If you cannot update yet, add a `Disallow` line for each kind of file you use: `pagespeed Disallow *.css.br*;` on nginx, `ModPagespeedDisallow *.css.br*` on Apache, and `pagespeed Disallow *.css.br*` in `pagespeed.config` on IIS. The `*` at the end makes the line match links with a query string too.
+- **Some PNG images with transparency are no longer damaged.** When such an image was optimized, the file could be broken, black and grey pixels could become transparent, or partly transparent grey pixels could become fully transparent.
+- **CSS written by Tailwind CSS v4 keeps working when it is minified.** An empty fallback, as in `var(--tw-blur, )`, was lost, and browsers then ignored the whole declaration. Filter, backdrop filter, transform and numeric font utilities could stop working.
+- A stylesheet that a page loads with `<link rel="preload" as="style">` and an `onload` attribute, as loadCSS does, is no longer removed from the page.
+- When an `@import` is replaced with the imported rules, the `media` of the `<link>` or `<style>` works again. With a media query such as `screen and (min-width: 768px)`, the imported rules never applied. With `media="print" onload="this.media='all'"`, they stayed print-only.
+- `inline_javascript` leaves a script with an `onload` attribute as it is. After inlining, that handler never ran.
+- An HTML fragment that starts with a part of a table, such as `<tr>`, no longer gets a `<head/>` in front of it. Pages that insert such fragments, as htmx does, lost the rows and cells.
+- `Cache-Control: no-transform` on a stylesheet, script or image is honored again with the optimizer. It was not since 2.7.0.
+- Sites with PageSpeed `unplugged` are served normally. This did not work on IIS, and in 2.13.0 also not on Apache and nginx with the HTML cache on; on nginx, `pagespeed off` was affected in the same way. Until you update, use `off` instead on IIS and Apache, and `pagespeed standby;` on nginx.
+- CSS: combining, flattening and minifying no longer change which rules apply when a stylesheet has a stray `;` or unfinished text.
+- `prioritize_critical_css` handles stylesheets that declare no character set. A stylesheet in another character set than the page is no longer inlined with garbled characters.
+- Critical CSS and critical images: browser reports are no longer lost on busy pages, and crawlers no longer keep a page from being measured.
+- nginx: a reload no longer loses requests that are still open.
+- nginx with `daemon off`, as in most containers: a reload or stop signal is no longer lost when it comes while nginx is busy with its start or with another reload.
+- nginx: a reload after removing the module no longer crashes the master process. When you remove the module from 2.13.0 or earlier, restart nginx instead of reloading it.
+- nginx: files that are already compressed are not compressed twice, `Vary: Accept-Encoding` is not sent twice, your own `gzip_proxied` works below `pagespeed on;`, and a revalidated file is answered with 304.
+- Apache: a child process that is stopped during a request, or ends while the HTML cache is in use, no longer crashes, except in rare cases. A Content-Security-Policy from a CGI script or PHP-FPM is honored.
+- IIS: a new site uses its disk cache right away, a busy page no longer stays unoptimized until its cache entry expires, and the statistics history no longer starts over when the log is full.
+- IIS: the worker process could crash while it was recycled or stopped, or in rare cases when the configuration changed. This is fixed.
+- IIS: a download over 16 MiB is passed straight to IIS. Without the optimizer, so is a smaller archive, video or document. Before, such files were read into memory in full first.
+- With `EnableCachePurge on` and more than one `FileCachePath`, an edit of the `cache.purge` file of a quiet site takes effect within about five seconds. Before, a busy site could delay it.
+- nginx and Apache: with `WebBotAuthPublicCounter` on for several virtual hosts, each virtual host now names the agents from its own list only.
+- The sample configurations for Apache and nginx work again. The web server did not start with them.
+- Envoy: pages on an HTTPS listener are optimized.
+- Enterprise Linux 10 with SELinux enforcing: the optimizer worker starts. With the Apache package of 2.13.0 and earlier it did not (`Failed to bind to /run/pagespeed-optimizer/notify.sock` in its journal), so in-place optimization stayed off; the web server itself kept working. Enterprise Linux 9 is not affected. If you cannot update yet, run this once as root. It survives a reboot:
+
+  ```bash
+  dnf install policycoreutils-python-utils
+  semanage fcontext -a -t pagespeed_runtime_t '/run/pagespeed-optimizer(/.*)?'
+  semanage fcontext -a -f s -t pagespeed_notify_t '/run/pagespeed-optimizer/notify\.sock'
+  semanage fcontext -a -f s -t pagespeed_notify_t '/run/pagespeed-optimizer/notify\.sock\.health'
+  systemctl reset-failed pagespeed-optimizer
+  systemctl restart pagespeed-optimizer httpd
+  ```
+
+  These rules do not get in the way of the update, and are no longer needed after it. Remove them then:
+
+  ```bash
+  semanage fcontext -d '/run/pagespeed-optimizer(/.*)?'
+  semanage fcontext -d -f s '/run/pagespeed-optimizer/notify\.sock'
+  semanage fcontext -d -f s '/run/pagespeed-optimizer/notify\.sock\.health'
+  ```
+- `pagespeed-doctor` no longer advises a command after which the optimizer worker did not start. When the web server user was not in the `pagespeed` group, it told you to give the optimizer's cache directory to that user. It now names the missing group membership. If you followed the old advice, run the new `pagespeed-doctor` as root: it recognizes the wrong owner and prints the command that gives the directory back.
+- With the optimizer worker, an optimized CSS, JavaScript or image file could be sent without headers that the application set on it. Headers set in the server's configuration were not affected. Update recommended for sites whose application sets its own headers on such files.
+- IIS: after an upgrade that fails and is rolled back, the sites are served without the module until the installer has run again. Before, every site on the server could answer 503 until then. That can still happen when another program has the IIS configuration open during setup; run the installer again.
+- **ASP.NET Core package: redirects keep the port of the request.** With the app on a port other than 80 or 443, a redirect such as the one to the login page pointed at the default port.
+- **ASP.NET Core package: WebSocket connections work with the documented setup,** also for SignalR and Blazor Server.
+- **ASP.NET Core package: the app starts as the main process of a container.** An app that was process 1 of its container, the usual way to run one, stopped at startup because the bundled nginx did not start. `docker run --init` or `Sidecar.UseLaunchShim = false` is no longer needed for this.
+- **ASP.NET Core package: the app starts with `Cache.LogDirectory` set.** With a log directory of its own, the app stopped at startup because the bundled nginx looked for a folder that did not exist.
+
+## Optimizer worker, library and images
+
+### Added
+
+- Sizes can have a unit: `--cache-size 2G`, `CACHE_SIZE=512M`, or `"max_html_size": "6M"` in the settings file.
+- `--block-purges` makes the management API refuse purges, all of them or only those of the whole cache.
+- `--reset-serve-counters` sets the savings counters back to zero.
+- The nginx directive `pagespeed_ignore_client_directives` and the ASP.NET Core option `IgnoreClientDirectives`. The older names `pagespeed_force_refresh` and `pagespeed_force_refresh_html` keep working.
+- C API 1.20: `ps_cache_attach` opens a cache volume that another process owns, and never creates or changes it.
+
+### Changed
+
+- The default cache directory is now `/var/cache/pagespeed-optimizer/v4`. Old volumes are removed when no process has them open.
+- The savings counters survive a restart of the optimizer. They start from zero once with this release.
+- On Linux, the optimizer worker now clears the memory it requests before using it.
+- AVIF originals are served as they are, also when the server sends them with another image type or without one. Images in other formats are converted to AVIF as before.
+- Image dimensions and script deferral are off by default (Docker images, Helm chart; image dimensions also in ASP.NET Core), and more careful when you switch them on. The modules do not change.
+
+### Fixed
+
+- Files stored with brotli or zstd compression are left as they are.
+- Some PNG images with transparency are no longer damaged, as in the module.
+- Animated GIFs that play for ever keep playing when the optimizer serves them as WebP. Before, the WebP animation played once and then stopped.
+- A page whose Content-Security-Policy blocks the optimizer's stylesheet loader keeps its stylesheets as they are. Before, a deferred stylesheet was never applied there.
+- The feature switches on the settings page of the web console work again.
+- The nginx module no longer holds up requests when the cache file cannot be opened, and keeps its settings when the published settings file is missing or incomplete.
+- The default number of worker threads follows a CPU limit set on the systemd service.
+- A fixed `--svg-color-precision` now applies to every image.
+- The list of cached URLs no longer keeps URLs whose entries are gone.
+
+### Removed
+
+- Screenshot and waterfall captures. Critical CSS, page measurements, coverage and rendered Markdown are unchanged.
+
+## Known issues
+
+- **JPEG photos can come out turned when the module itself optimizes them.** This concerns photos that are stored sideways and carry an EXIF orientation tag, as many phones make them. The optimized image can lose the tag, and the photo then shows turned by a quarter or half turn, or mirrored. This is not new in 2.14.0. There are two workarounds:
+  - Exclude those photos with a `Disallow` line, for example `ModPagespeedDisallow */photos/*` on Apache or `pagespeed Disallow */photos/*;` on nginx. They are then served as you stored them, without optimization.
+  - Run the optimizer worker and set `ModPagespeedImagePreserveURLs on` on Apache or `pagespeed ImagePreserveURLs on;` on nginx. The worker turns such photos the right way. The addresses of images in your pages then stay as they are, and images are not resized to the size in the HTML.
+
+  Both workarounds were tested on nginx and Apache.
+- **Animated GIFs that play for ever stop after one play when the module itself converts them to WebP.** This is not new in 2.14.0. It happens only with `convert_to_webp_animated` on, which is not the default; `RewriteLevel AllFilters` also turns it on. Until it is fixed, turn that filter off, in the same server, site or directory where it was turned on: `ModPagespeedDisableFilters convert_to_webp_animated` on Apache, `pagespeed DisableFilters convert_to_webp_animated;` on nginx, and `pagespeed DisableFilters convert_to_webp_animated` in `pagespeed.config` on IIS.
+- **Compressed files with a plain name.** A gzip file named, for example, `site.css` on IIS without the optimizer, and a brotli or zstd file with such a name in a directory that `LoadFromFile` maps, can still be damaged. Give the file a name that shows the compression, such as `site.css.gz`, or add a `Disallow` line for it.
+- **Images saved in a wider colour space lose some colour.** This concerns photos and other images in JPEG or PNG that use Display P3, as recent phones save them, or Adobe RGB, as many cameras can save them. The optimized image no longer has the colour profile, so browsers show its colours less saturated. This is not new in 2.14.0. JPEG photos in CMYK, the format for print, that carry a colour profile are affected too: in some browsers their colours are then clearly wrong. There are two workarounds:
+  - For JPEG and PNG: exclude those images with a `Disallow` line whose pattern matches your files, for example `ModPagespeedDisallow "*/photos/*"` on Apache or `pagespeed Disallow "*/photos/*";` on nginx. They are then served as you stored them, without optimization. This also works for photos that come out turned.
+  - For JPEG only: keep the profile in every JPEG image. For PNG this does not help, only the `Disallow` line does. Use `ModPagespeedDisableFilters strip_image_color_profile,convert_jpeg_to_webp` on Apache or `pagespeed DisableFilters strip_image_color_profile,convert_jpeg_to_webp;` on nginx. If you enabled `convert_jpeg_to_avif`, take that out as well. With the optimizer worker, also add `ModPagespeedInPlaceResourceOptimization off` or `pagespeed InPlaceResourceOptimization off;`. The cost: JPEG images are no longer converted to WebP or AVIF, so most browsers get larger files, and with in-place optimization off, files requested at their original address are not optimized.
+
+  Both workarounds were tested on nginx and Apache, with and without the optimizer worker.
+
 # mod_pagespeed 2.13.0 Release Notes
 
 **Release date:** 2026-12-16

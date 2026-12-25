@@ -22,11 +22,11 @@
     "A PLACEHOLDER tag makes the release lane refuse loudly.",
     "",
     "This train's optimizer release was cut from an optimizer commit carrying the",
-    "same cache-library commit this module links (on-disk format v9, cache directory generation 3), so",
+    "same cache-library commit this module links (on-disk format v10, cache directory generation 4), so",
     "the pair speaks one cache format. The pin-pair check in CI asserts that",
     "equality; do not hand-edit this file without re-running it."
   ],
-  "tag": "optimizer-v2.13.0",
-  "optimizer_commit": "765c92244e2a102c4936671048f39ac1881eed7b",
-  "sha256sums_sha256": "b484f10e24a94a2135fd58de55c1cf5a21dddea6e6249ae769f9a79a506d5032"
+  "tag": "optimizer-v2.14.0",
+  "optimizer_commit": "27958f621354727c067fdf0cf62d7d4d2b5ad044",
+  "sha256sums_sha256": "54a3b3ecbc53a9cd1219b56071e0093071b512c21dea0a965d95f8d26e88e8f1"
 }

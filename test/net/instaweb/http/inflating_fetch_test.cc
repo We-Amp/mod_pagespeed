@@ -398,6 +398,7 @@ TEST_F(InflatingFetchTest, ExpectUnGzippedOnEmptyBlacklist) {
 
 // "identity" is not a coding of its own.
 TEST_F(InflatingFetchTest, GzipWithIdentityIsInflated) {
+  inflating_fetch_->Done(false);  // Self-deletes.
   for (const char* codings : {"identity, gzip", "gzip, identity"}) {
     SCOPED_TRACE(codings);
     mock_fetch_->Reset();
