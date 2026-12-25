@@ -646,7 +646,7 @@ leaves the build green while the real code is untouched.
 - If the change is genuinely invisible to users, waive it with a mandatory reason in a commit message or the PR body: `Release-Note: none - <why this is invisible to users>` (`-`, `:`, en dash or em dash all work; the reason must be at least 12 characters).
 - Security fixes are not opened as public pull requests or issues; follow `SECURITY.md`.
 - Check it locally before pushing: `bash tools/ci/check_release_note.sh --base origin/master --head HEAD` (self-test: `--self-test`).
-- The GitHub release body is generated, not hand-written: `tools/ci/release_highlights.sh` takes the `## Highlights` section of the tag's `# mod_pagespeed <version> Release Notes` entry in `RELEASE_NOTES.md`, and the Create Release step fails when it is missing or empty. `tools/ci/release_sha256sums.sh` builds the release `SHA256SUMS` (one sorted row per uploaded asset, `~` written as `.` as GitHub stores it). The release stays a draft until the smokes pass.
+- The GitHub release body is generated, not hand-written: `.github/workflows/pipeline-release-module.yml` takes the whole `# mod_pagespeed <version> Release Notes` section of `RELEASE_NOTES.md` at the tag (`tools/ci/release_notes_section.py extract`) and adds the source commit and how to verify a download. A final release without that section, or with an empty one, stops before the release is created; a pre-release takes the section of its base version, or generic text when there is none. `tools/ci/release_manifest.py` builds `manifest.json` and the release `SHA256SUMS` (one sorted row per file, `~` written as `.` as GitHub stores it). The release stays a draft until its uploaded files match `SHA256SUMS`.
 
 ## Debugging Methodology
 
