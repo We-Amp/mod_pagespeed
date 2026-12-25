@@ -2415,7 +2415,7 @@ bool ApplyDaemonHtmlPolicySettings(const DaemonAbi& abi,
             "DaemonHtmlCacheIgnoreCookie ", addition,
             " is refused: an addition must not be * alone, must have at "
             "least 3 characters before a trailing *, and must not match or "
-            "cover a session cookie name, which is never ignored");
+            "cover a well-known session cookie name, which is never ignored");
       }
       return false;
     }
@@ -6107,7 +6107,7 @@ bool DaemonHtmlCheckIgnoreCookieWithLibrary(StringPiece addition,
         RewriteOptions::kDaemonHtmlCacheIgnoreCookie, " ", name,
         " is refused: an addition must not be * alone, must have at least 3 "
         "characters before a trailing *, and must not match or cover a "
-        "session cookie name, which is never ignored");
+        "well-known session cookie name, which is never ignored");
   }
   return false;
 }
