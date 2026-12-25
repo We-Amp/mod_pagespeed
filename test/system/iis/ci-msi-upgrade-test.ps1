@@ -234,9 +234,10 @@ if ($OldMsiPath) {
 #     GATING. Fixed + VM-validated 2026-06-22. autocreate was REWRITTEN for the
 #     CYCLONE cache (assert cache root + cyclone.dat auto-init + healthy, plus a
 #     cache-path-missing negative; the old per-site-subdir/ACL + create-failed
-#     assertions tested the obsolete pre-Cyclone file-cache). logdir keeps its
-#     positive LogDir auto-create contract; its log-dir-create-failed negative is
-#     RETIRED (a denied LogDir is non-fatal on v1.15.0 - VM-verified).
+#     assertions tested the obsolete pre-Cyclone file-cache). logdir pins the
+#     log folder that the installer makes: the worker writes there, cannot
+#     make folders next to the configuration, and optimizes without the
+#     folder too.
 #   - test_iis_config_fallback.ps1: still NON-GATING. Rewritten to pin the
 #     full config layering on its own throwaway sites (base tier governs an
 #     engage-only site, per-site override wins, legacy IISWebSpeed location

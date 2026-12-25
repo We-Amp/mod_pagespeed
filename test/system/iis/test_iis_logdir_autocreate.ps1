@@ -1,43 +1,29 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2024-2026 We-Amp B.V.
 
-# test_iis_logdir_autocreate.ps1 - Pins the operational contract for LogDir
-# auto-create on IIS: on a successful start the configured
-# LogDir must exist and be writable by the worker identity. Notes:
+# test_iis_logdir_autocreate.ps1 - Pins the contract for the log folder of the
+# shipped configuration (LogDir ...\We-Amp\PageSpeed\logs) on IIS:
 #
-#   - The target directory is the configured LogDir (the literal value from
-#     pagespeed.config, e.g. ...\PageSpeed\logs); there is no per-site suffix.
-#     (The cache fixture is now Cyclone-based and shares no per-site-subdir
-#     structure with this one.)
-#
-#   - The runtime ACL grant is RX+W (no DELETE), mirroring
-#     Product.wxs GrantLogAcl. The positive-path ACE assertion
-#     accepts EITHER an explicit RX+W (= ReadAndExecute + Write) on
-#     the worker SID OR an inherited Modify from the well-known SIDs
-#     the installer ships (S-1-5-32-568 / S-1-5-20) — both are valid:
-#     in the common case the bare mkdir suffices because the worker
-#     already inherits Modify, and the explicit ACE is granted only
-#     when a writability probe fails.
-#
-#   - The NEGATIVE path (log-dir-create-failed) is RETIRED (VM-verified
-#     2026-06-22 on v1.15.0): a non-creatable LogDir is NON-FATAL — the module
-#     serves optimized responses (X-Page-Speed present) and emits no
-#     X-Pagespeed-Init-Status when the LogDir parent is denied WRITE, so the
-#     assertion could only ever time out. This fixture now pins ONLY the
-#     positive contract: after a request the LogDir is (re)created and
-#     worker-writable. (The bare shipped LogDir ...\PageSpeed\logs is
-#     out-of-prefix for the auto-create guard, so the dir is materialized by
-#     the logging substrate rather than EnsureDirectoryWritable — either way the
-#     observable contract holds.) Reachable and gating; see retired-negative note.
+#   1. The installer makes the folder, with the right to write for the
+#      application pools (Product.wxs, GrantLogAcl), and the worker process
+#      writes its statistics logs there.
+#   2. The application pools can make nothing in the folder above it,
+#      ...\We-Amp\PageSpeed, which holds the configuration
+#      (Product.wxs, SecureDataFolders). So a log folder that somebody
+#      removed does not come back by itself; a repair or an upgrade makes it
+#      again. AutoCreateLogDir is for folders below ...\PageSpeed\logs\.
+#   3. A missing log folder is not fatal: the site is still optimized, and no
+#      X-Pagespeed-Init-Status appears. Only the history of the statistics
+#      is not kept.
+#   4. When the folder is back, the worker writes there again.
 #
 # Config path: resolved at runtime via FindConfigFile(<site app physical path>)
 # = <site root>\pagespeed.config (the file the module actually reads), not the
 # legacy ProgramData/IISWebSpeed path the old default pointed at.
 #
-# Logs state is cleared in setup, not teardown, with pre-state asserted -
-# otherwise the diagnostic fixture (which never reads the logs dir) and
-# this fixture (which depends on its absence) can mask each other on a
-# shared host.
+# The folder is renamed and later put back under its name, so that it keeps
+# the rights that the installer gave it: a folder made by this script would
+# get other ones. An interrupted run is put right at the next start.
 #
 # Pre-conditions (the test asserts these and aborts cleanly if absent):
 #   - PageSpeed IIS module already installed + registered
@@ -45,7 +31,7 @@
 #   - Healthy state at script entry: X-Page-Speed header present,
 #     no X-Pagespeed-Init-Status
 #
-# Run as Administrator (icacls + appcmd recycle + Remove-Item on
+# Run as Administrator (the service, appcmd recycle and the rename in
 # ProgramData require it).
 
 [CmdletBinding()]
@@ -132,8 +118,7 @@ function Recycle-AppPool {
 
 function Stop-W3SVC {
     Stop-Service -Name W3SVC -Force -ErrorAction SilentlyContinue
-    # Give w3wp.exe a moment to exit so file handles on the log dir
-    # release before we Remove-Item.
+    # Give w3wp.exe a moment to exit, so that it lets go of its log files.
     Start-Sleep -Seconds 2
 }
 
@@ -142,52 +127,54 @@ function Start-W3SVC {
     Start-Sleep -Seconds 3
 }
 
-function Clear-LogDir {
-    param([string]$dir)
-    # Retry the removal: w3wp holds open handles on the log files it writes and
-    # may not release them the instant W3SVC stops (callers Stop-W3SVC first).
-    # Single-shot Remove-Item + throw would spuriously RED-gate on a transient
-    # handle lag now that this fixture is GATING (mirrors Clear-CacheContents).
-    for ($i = 0; $i -lt 5; $i++) {
-        if (Test-Path -LiteralPath $dir) {
-            Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
-        }
-        if (-not (Test-Path -LiteralPath $dir)) { break }
-        Start-Sleep -Seconds 2
+# w3wp may hold its log files for a moment after W3SVC stops, so try again.
+function Move-Folder {
+    param([string]$from, [string]$to)
+    for ($i = 0; $i -lt 10; $i++) {
+        try { Move-Item -LiteralPath $from -Destination $to -ErrorAction Stop; return }
+        catch { $why = $_.Exception.Message; Start-Sleep -Seconds 2 }
     }
-    # Only fail after retries are exhausted, so a genuinely-stuck handle still
-    # fails the gate but a transient release lag does not.
-    if (Test-Path -LiteralPath $dir) {
-        throw "Failed to remove LogDir after retries (w3wp handle not released?): $dir"
-    }
+    throw "Failed to rename $from to ${to}: $why"
 }
 
-# --- Restore-AllState defined BEFORE setup-clear so the script-scope
-#     trap below can call it if setup throws. Same hoisting fix as
-#     test_iis_cache_diagnostic.ps1 + test_iis_cache_autocreate.ps1.
+# The statistics logs of the worker. The first sample is written when the
+# site starts.
+function Wait-ForStatsLog {
+    param([int]$timeoutSec)
+    for ($elapsed = 0; $elapsed -le $timeoutSec; $elapsed += 2) {
+        Get-PsResponse -u $Url | Out-Null
+        $logs = @(Get-ChildItem -LiteralPath $LogDir -Filter 'stats_log_*' -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 0 })
+        if ($logs.Count) { return $logs[0].Name }
+        Start-Sleep -Seconds 2
+    }
+    return $null
+}
+
+$parent = Split-Path -Parent $LogDir
+$aside = "$LogDir.test-aside"
+
+# Defined before the trap that calls it.
 $restored = $false
 function Restore-AllState {
     if ($script:restored) { return }
-    # Defensive-only since the deny-ACE negative path was retired: this
-    # fixture no longer applies a deny ACE, but clear any stray one anyway so a
-    # manual/aborted run can't leave the LogDir parent write-denied.
-    $parent = Split-Path -Parent $LogDir
-    if (Test-Path -LiteralPath $parent) {
-        & icacls.exe $parent /remove:d "*S-1-5-32-568" 2>&1 | Out-Null
-        & icacls.exe $parent /remove:d "*S-1-5-20"     2>&1 | Out-Null
+    if (Test-Path -LiteralPath $aside) {
+        Stop-W3SVC
+        # Only what this test's own worker made can be there.
+        if (Test-Path -LiteralPath $LogDir) { Remove-Item -LiteralPath $LogDir -Recurse -Force }
+        Move-Folder -from $aside -to $LogDir
     }
+    Start-W3SVC   # leave W3SVC up on every exit path
     Recycle-AppPool -pool $AppPool
-    Start-W3SVC   # leave W3SVC up on every exit path (Clear-LogDir stops it)
     $script:restored = $true
 }
 trap { Restore-AllState; break }
 
-# --- Setup: clear LogDir state in setup, not teardown ---
-Write-Host "=== Setup: clear LogDir (in setup, not teardown) ==="
-Stop-W3SVC
-Clear-LogDir -dir $LogDir
-Write-Host "Pre-state OK: $LogDir does not exist."
-Start-W3SVC
+# --- Setup: an earlier run that was interrupted left the folder aside ---
+if (Test-Path -LiteralPath $aside) {
+    Write-Host "Putting back the log folder of an interrupted run."
+    Restore-AllState
+    $restored = $false
+}
 
 # --- Pre-conditions ---
 Write-Host "=== Pre-conditions ==="
@@ -205,130 +192,81 @@ if (-not $baseline) {
     exit 2
 }
 if (-not $baseline["X-Page-Speed"]) {
-    Write-Host "::warning::Baseline did not show X-Page-Speed header on first poll. Module may still be initializing; continuing - the autocreate-positive assertion below polls."
+    Write-Host "::warning::Baseline did not show X-Page-Speed header on first poll. Module may still be initializing; continuing - the checks below poll."
 }
 
 try {
-    # ============================================================
-    # POSITIVE PATH: auto-create succeeds, request returns 200,
-    # no init-status header, LogDir exists with at least RX+W for
-    # the worker identity.
-    # ============================================================
     Write-Host ""
-    Write-Host "=== Positive path: auto-create on default config ==="
-    Stop-W3SVC
-    Clear-LogDir -dir $LogDir
-    Start-W3SVC
-    Recycle-AppPool -pool $AppPool
-
-    # First request: triggers IisProcessContext::GetServerContext ->
-    # EnsureDirectoryWritable on the LogDir.
-    Write-Host "Sending smoke request to $Url ..."
-    $response = $null
-    $elapsed = 0
-    while ($elapsed -lt $PollSeconds -and -not $response) {
-        $response = Get-PsResponse -u $Url
-        if (-not $response) {
-            Start-Sleep -Seconds 2
-            $elapsed += 2
-        }
-    }
-    if (-not $response) {
-        throw "Positive path: no response from $Url within ${PollSeconds}s."
-    }
-    if ($response.StatusCode -ne 200) {
-        throw "Positive path: expected 200, got $($response.StatusCode)."
-    }
-    Write-Host "Got HTTP $($response.StatusCode) from $Url."
-
-    # Assert: no failure-mode headers. The very first request after
-    # Start-W3SVC + Recycle-AppPool races module init: a freshly recycled
-    # w3wp can transiently emit X-Pagespeed-Init-Status before init's
-    # filesystem prep (LogDir auto-create) completes, then clears within a
-    # few seconds. A one-shot check on the first response flakes;
-    # poll for the header to
-    # be ABSENT instead, mirroring the post-restore sanity-check idiom
-    # used later in this same file.
-    $cleared = Wait-ForHeader -u $Url -name "X-Pagespeed-Init-Status" `
-                              -expectPresent $false -timeoutSec $PollSeconds
-    if ($cleared -eq [string]::Empty) {
-        $h = Get-PsHeaders -u $Url
-        $obs = if ($h) { $h["X-Pagespeed-Init-Status"] } else { "<no response>" }
-        throw ("Positive path: X-Pagespeed-Init-Status did not clear within " +
-               "${PollSeconds}s; observed '$obs'.")
-    }
-
-    # Assert: LogDir exists and is a real directory (not a reparse
-    # point — the reparse-point rejection applies to all
-    # EnsureDirectoryWritable callers, cache or LogDir, because
-    # canonicalizing a path does not resolve junctions).
+    Write-Host "=== The installed log folder ==="
     if (-not (Test-Path -LiteralPath $LogDir -PathType Container)) {
-        throw "Positive path: LogDir was not created: $LogDir"
+        throw "The installer did not make the log folder: $LogDir"
     }
-    $info = Get-Item -LiteralPath $LogDir -Force
-    if ($info.Attributes -match 'ReparsePoint') {
-        throw ("Positive path: LogDir is a reparse point " +
-               "(attrs=$($info.Attributes)); the reparse-point check should " +
-               "have rejected this.")
+    if ((Get-Item -LiteralPath $LogDir -Force).Attributes -match 'ReparsePoint') {
+        throw "The log folder is a link: $LogDir"
     }
-    Write-Host "LogDir exists and is a real directory: $LogDir"
-
-    # Assert: worker has at least RX+W on the new dir. Under the common
-    # case plus the narrower LogDir grant, this is satisfied EITHER
-    # by an explicit RX+W ACE for the worker SID (auto-create's
-    # conditional ACL leg fired because inheritance was broken — note
-    # the absence of DELETE relative to the cache fixture) OR by an
-    # inherited Modify for IIS_IUSRS (S-1-5-32-568) or NETWORK
-    # SERVICE (S-1-5-20) flowing down from the installer's
-    # Product.wxs:343-346 GrantLogAcl grant. Both are valid.
-    $acl = Get-Acl -LiteralPath $LogDir
-    $hasGrant = $false
-    foreach ($ace in $acl.Access) {
-        if ($ace.AccessControlType -ne 'Allow') { continue }
-        $rights = $ace.FileSystemRights.ToString()
-        # Accept Modify (inherited installer grant) OR explicit
-        # ReadAndExecute+Write (conditional leg). FullControl is
-        # also a valid superset.
-        $isAcceptable = ($rights -match 'Modify' -or
-                         $rights -match 'FullControl' -or
-                         ($rights -match 'ReadAndExecute' -and $rights -match 'Write') -or
-                         ($rights -match 'Write' -and $rights -match 'ReadData' -and $rights -match 'ExecuteFile'))
-        if (-not $isAcceptable) { continue }
-        $idRef = $ace.IdentityReference.Value
-        if ($idRef -match 'IIS APPPOOL\\' -or
-            $idRef -match 'IIS_IUSRS' -or
-            $idRef -match 'NETWORK SERVICE' -or
-            $idRef -eq 'S-1-5-32-568' -or
-            $idRef -eq 'S-1-5-20') {
-            $hasGrant = $true
-            Write-Host "Found acceptable LogDir ACE: $idRef ($rights)"
-            break
+    # IIS_IUSRS, NETWORK SERVICE and LOCAL SERVICE.
+    $pools = @('S-1-5-32-568', 'S-1-5-20', 'S-1-5-19')
+    $rights = @{}
+    foreach ($folder in @($LogDir, $parent)) {
+        foreach ($sid in $pools) { $rights["$folder $sid"] = 0 }
+        foreach ($rule in (Get-Acl -LiteralPath $folder).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+            if ($rule.AccessControlType -ne 'Allow') { continue }
+            if ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) { continue }
+            $key = "$folder $($rule.IdentityReference.Value)"
+            if ($rights.ContainsKey($key)) { $rights[$key] = $rights[$key] -bor [int]$rule.FileSystemRights }
         }
     }
-    if (-not $hasGrant) {
-        throw ("Positive path: no acceptable RX+W (or superset) ACE found on $LogDir. " +
-               "Expected either an explicit worker-SID grant (conditional ACL " +
-               "leg fired) or an inherited Modify for IIS_IUSRS/NETWORK SERVICE.")
+    $need = [int][Security.AccessControl.FileSystemRights]'ReadAndExecute, Write'
+    $write = [int][Security.AccessControl.FileSystemRights]'Write, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership'
+    foreach ($sid in $pools) {
+        if (($rights["$LogDir $sid"] -band $need) -ne $need) {
+            throw "$sid cannot write in the log folder: $((& icacls.exe $LogDir) -join ' ')"
+        }
+        if ($rights["$parent $sid"] -band $write) {
+            throw "$sid has more rights than intended on ${parent}: $((& icacls.exe $parent) -join ' ')"
+        }
     }
+    Write-Host "PASS: the application pools can write in $LogDir, and not in $parent."
 
-    Write-Host "PASS: positive path."
+    Write-Host ""
+    Write-Host "=== The worker writes its statistics logs there ==="
+    # Without the old files, so that the file found is a new one.
+    Stop-W3SVC
+    for ($i = 0; $i -lt 10; $i++) {
+        Remove-Item -Path (Join-Path $LogDir 'stats_log_*') -Force -ErrorAction SilentlyContinue
+        if (-not (Test-Path -Path (Join-Path $LogDir 'stats_log_*'))) { break }
+        Start-Sleep -Seconds 2
+    }
+    if (Test-Path -Path (Join-Path $LogDir 'stats_log_*')) { throw "The old statistics logs in $LogDir cannot be removed." }
+    Start-W3SVC
+    $log = Wait-ForStatsLog -timeoutSec $PollSeconds
+    if (-not $log) { throw "The worker wrote no statistics log in $LogDir within ${PollSeconds}s." }
+    Write-Host "PASS: the worker wrote $log."
 
-    # ============================================================
-    # NEGATIVE PATH (log-dir-create-failed): RETIRED (VM-verified
-    # 2026-06-22 on the Windows Server 2016 IIS base image / v1.15.0).
-    # A non-creatable LogDir is NON-FATAL on this build: with the LogDir
-    # parent (C:\ProgramData\We-Amp\PageSpeed) denied WRITE for IIS_IUSRS +
-    # NETWORK SERVICE and the LogDir cleared, the module still serves
-    # OPTIMIZED responses (X-Page-Speed present) and emits NO
-    # X-Pagespeed-Init-Status: log-dir-create-failed (the logs dir is simply
-    # not created). The kLogDirCreateFailed path in iis_process_context.cpp is
-    # not reached for a denied LogDir here, so the old assertion could only
-    # ever time out -> a perpetually-red gate. It is removed rather than left
-    # failing; the positive path above is the gating contract (LogDir IS
-    # auto-created with worker-writable ACLs). If LogDir failure is ever made
-    # fatal again, restore a negative path that asserts the real surfaced kind.
-    # ============================================================
+    Write-Host ""
+    Write-Host "=== Without the log folder the site is still optimized ==="
+    Stop-W3SVC
+    Move-Folder -from $LogDir -to $aside
+    Start-W3SVC
+    $xps = Wait-ForHeader -u $Url -name "X-Page-Speed" -timeoutSec $PollSeconds
+    if (-not $xps) { throw "Without the log folder: no X-Page-Speed within ${PollSeconds}s." }
+    # Longer than the worker needed above for its first log.
+    for ($i = 0; $i -lt 5; $i++) {
+        Start-Sleep -Seconds 2
+        $r = Get-PsResponse -u $Url
+        if (-not $r -or $r.StatusCode -ne 200) { throw "Without the log folder: the site does not answer with 200." }
+        if (-not $r.Headers["X-Page-Speed"]) { throw "Without the log folder: X-Page-Speed is gone." }
+        if ($r.Headers["X-Pagespeed-Init-Status"]) {
+            throw "Without the log folder: X-Pagespeed-Init-Status is '$($r.Headers["X-Pagespeed-Init-Status"])'."
+        }
+    }
+    if (Test-Path -LiteralPath $LogDir) {
+        throw "The worker made $LogDir itself, so it can write in $parent, next to the configuration."
+    }
+    Write-Host "PASS: HTTP 200, X-Page-Speed=$xps, no init status, and the worker made no folder in $parent."
 
+    # A log found after this is a new one.
+    Remove-Item -Path (Join-Path $aside 'stats_log_*') -Force
     Restore-AllState
 
     # ============================================================
@@ -348,17 +286,15 @@ try {
     if (-not $xps) {
         throw "Post-restore: X-Page-Speed did not return within ${PollSeconds}s."
     }
-    Write-Host "PASS: healthy state restored (X-Page-Speed=$xps)."
+    $log = Wait-ForStatsLog -timeoutSec $PollSeconds
+    if (-not $log) { throw "Post-restore: the worker wrote no statistics log in $LogDir within ${PollSeconds}s." }
+    Write-Host "PASS: healthy state restored (X-Page-Speed=$xps), and the worker wrote $log again."
 
     Write-Host ""
     Write-Host "=== test_iis_logdir_autocreate.ps1: ALL PASS ==="
     exit 0
 }
 finally {
-    # Belt-and-braces. trap above handles terminating errors; this catches the
-    # clean exit path. Restore-AllState recycles the pool and defensively clears
-    # any stray deny ACE on the LogDir parent (this fixture no longer backs up or
-    # edits config — the deny-ACE negative path is retired — but a manual/aborted
-    # run could leave a deny ACE, and a stuck deny would break every IIS request).
+    # The trap handles terminating errors; this is for every other way out.
     Restore-AllState
 }
