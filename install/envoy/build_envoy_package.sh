@@ -104,7 +104,7 @@ including admin authentication, Redis cache, and Prometheus metrics.
 - IPRO cache lifetime differs from Apache (returns upstream max-age minus cache time)
 - X-PSA-Blocking-Rewrite header is not supported (Envoy is non-blocking)
 - combine_css may timeout in some configurations
-- See https://modpagespeed.com/docs/install-envoy/#known-limitations for full details
+- For more limits, see https://modpagespeed.com/docs/install-envoy/#known-limitations
 
 ## More Information
 

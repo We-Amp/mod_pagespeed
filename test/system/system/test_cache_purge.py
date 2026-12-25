@@ -163,8 +163,9 @@ class TestPurgeMethodIsTheOnlyGate:
 
     The module answers the verb ahead of the admin access options, so the
     verb is what must be restricted at the web server (see
-    docs/recommended-configuration.md). Any other method at the same URL is
-    not a purge.
+    "Purge with an HTTP method" on
+    https://modpagespeed.com/docs/cache-configuration/). Any other method at
+    the same URL is not a purge.
     """
 
     # A URL no other test in this file uses, so purging it leaves the cache

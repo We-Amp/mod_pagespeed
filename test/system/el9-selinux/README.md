@@ -172,7 +172,7 @@ also works off-host). Phases, mirroring the container rehearsal:
    than `--rc` (1.15.0 while `--rc` is 1.16.x; read with `dnf -y list
    --showduplicates`, same rule as the container rehearsal;
    `--baseline-prefix` narrows it), the documented EL prerequisite
-   `setsebool -P httpd_can_network_connect 1` (`docs/install-apache.md`,
+   `setsebool -P httpd_can_network_connect 1` (<https://modpagespeed.com/docs/installation-module/>,
    `RELEASE_NOTES.md` "Action required when upgrading": the module's
    fetcher reaches the server over loopback, which the stock policy denies
    `httpd_t`; asserted `on`), a customized conffile, the web server

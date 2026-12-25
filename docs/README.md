@@ -20,6 +20,7 @@ docs are not here: they live in the `pagespeed-optimizer` repo at
 |----------|---------|
 | [test-catalog.md](test-catalog.md) | Per-platform test pass/skip catalog. |
 | [operations-monitoring.md](operations-monitoring.md) | Rules for changing the Prometheus metrics. |
+| [pagespeed-doctor.md](pagespeed-doctor.md) | The doctor's result codes, and how it is packaged. |
 | [envoy-limitations.md](envoy-limitations.md) | Known Envoy limitations, and how its tests run. |
 | [iis-limitations.md](iis-limitations.md) | IIS architecture and known limitations. |
 
