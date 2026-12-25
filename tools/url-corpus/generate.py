@@ -28,7 +28,6 @@ file) and off in pagespeed-optimizer.
 
 import argparse
 import hashlib
-import http.client
 import json
 import os
 import re
@@ -37,8 +36,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import time
-import urllib.request
 from pathlib import Path
 
 VERSION = "v2"
@@ -357,25 +354,18 @@ def read_wpt(path: Path):
 # ------------------------------------------------------------------- build --
 
 
-# A download is tried this many times, waiting 5, 10, 20, ... seconds in
-# between; the SHA-256 check is never retried.
-DOWNLOAD_ATTEMPTS = 4
+# Tries a download again when that can help (not after a 404); the SHA-256 check
+# is never retried.
+FETCH_RETRY = Path(__file__).resolve().parent.parent / "ci" / "fetch_retry.sh"
 
 
 def download(url: str) -> bytes:
-    delay = 5
-    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
-        try:
-            with urllib.request.urlopen(url, timeout=120) as resp:
-                return resp.read()
-        except (OSError, http.client.HTTPException) as e:
-            if attempt == DOWNLOAD_ATTEMPTS:
-                sys.exit(f"download of {url} failed {attempt} times: {e}")
-            print(f"download of {url} failed ({e}); retrying in {delay} s",
-                  file=sys.stderr)
-            time.sleep(delay)
-            delay *= 2
-    raise AssertionError("unreachable")
+    with tempfile.TemporaryDirectory() as tmp:
+        dest = Path(tmp) / "download"
+        env = {"FETCH_ATTEMPT_MAX_TIME": "120", **os.environ}
+        if subprocess.run(["bash", str(FETCH_RETRY), url, str(dest)], env=env).returncode:
+            sys.exit(f"download of {url} failed")
+        return dest.read_bytes()
 
 
 def fetch(spec, dest: Path) -> Path:
