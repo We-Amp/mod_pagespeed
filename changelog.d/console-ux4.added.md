@@ -12,7 +12,7 @@
 - Admin: a new `savings_by_host` page gives, per virtual host, the original and the optimized bytes of
   the images, stylesheets and scripts the module sent, the host with the most original bytes first. Hosts with nothing counted are left out, and past 20 hosts
   the rest are added up under `other`. A per-host console gets its own host only. It needs Apache with
-  per-host statistics (`UsePerVhostStatistics`); elsewhere, and on nginx, Envoy and IIS, the answer is
+  per-host statistics (`UsePerVHostStatistics`); elsewhere, and on nginx, Envoy and IIS, the answer is
   `{"per_host":false}`. With `PublicAdminAccess` on, internal host names are masked.
 - Admin console, whole-server Overview and Savings: "Saved by the module" is split by host where
   `savings_by_host` names at least two hosts. Savings lists the hosts, with a "Not split by host" row

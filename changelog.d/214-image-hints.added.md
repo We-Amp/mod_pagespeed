@@ -7,8 +7,10 @@
   after the first 1024 image addresses, when a stylesheet may be its only user,
   when the image was put into the page itself, when it appears in several sizes,
   or when the preload has an `integrity` attribute and its address would change.
-  Pages that React or another framework hydrates are treated as described for
-  Next.js pages. `PreserveSubresourceHints` works as before. With
+  Of the pages that React or another framework hydrates, only those of the
+  Next.js App Router keep their image preloads, as described for Next.js pages.
+  On the others, the module still removes preloads of images that it can
+  rewrite. `PreserveSubresourceHints` works as before. With
   `ImagePreserveURLs` preloads stay as they are, unless a filter that still
   changes image addresses, such as `extend_cache_images`, is enabled by name:
   then they follow the image or are removed like on other pages. Three new

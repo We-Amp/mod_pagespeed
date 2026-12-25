@@ -305,7 +305,8 @@ TEST_F(CycloneCacheTest, VolumeModeDoesNotDependOnTheUmask) {
 
 // What others could write is not trusted: the cache starts with a new file.
 TEST_F(CycloneCacheTest, VolumeWritableByOthersIsReplaced) {
-  SimpleStats stats(Platform::CreateThreadSystem());
+  std::unique_ptr<ThreadSystem> thread_system(Platform::CreateThreadSystem());
+  SimpleStats stats(thread_system.get());
   CycloneCache::InitStats(&stats);
   const GoogleString stem = StrCat(cache_path_, "_open");
   std::string path;
