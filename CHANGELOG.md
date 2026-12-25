@@ -1158,6 +1158,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the connection, as it does for its own proxying. For large or slow files, raise
   `FetcherTimeOutMs` (5000 by default: 5 seconds for the whole file) in the server
   or virtual host.
+
+  The error also comes for an `https` origin that sends neither `Content-Length`
+  nor chunks and closes the connection without ending TLS properly: the module
+  cannot tell whether the file is complete. Let that origin send a
+  `Content-Length`, or use `proxy_pass` or `ProxyPass` for it. Raising
+  `FetcherTimeOutMs` does not help in this case.
 - An HTML fragment that starts with a part of a table, such as `<tr>` or `<td>`,
   no longer gets a `<head/>` in front of it. Pages that insert such a fragment
   through a `<template>` element, as htmx does, lost its rows and cells.
