@@ -672,8 +672,9 @@ elif semver_ge "$(upstream_of "$BASELINE_VERSION")" "$RC"; then
 else
   pass "baseline package installed: mod-pagespeed ${BASELINE_VERSION} (older than ${RC})"
 fi
-# The documented EL prerequisite (docs/install-apache.md, "The module's
-# fetcher needs the httpd_can_network_connect boolean"; RELEASE_NOTES.md,
+# The documented EL prerequisite
+# (https://modpagespeed.com/docs/installation-module/, "Native Apache module",
+# the httpd_can_network_connect boolean; RELEASE_NOTES.md,
 # "Action required when upgrading"): the module fetches subresources over
 # HTTP, including from this server over loopback, and the stock EL9 policy
 # denies httpd_t outbound TCP (name_connect to http_port_t, comm=curl_poll)

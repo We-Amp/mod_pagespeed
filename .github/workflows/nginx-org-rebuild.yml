@@ -904,7 +904,7 @@ jobs:
           fi
           {
             printf '## nginx.org module packages: mod_pagespeed %s for nginx %s\n\n' "$VERSION" "$NGINX_VERSION"
-            printf "The nginx module package \`%s\` for nginx.org's stable nginx %s, built from the source of %s (commit %s). Install it together with the nginx it is pinned to; see docs/install-nginx.md.\n\n" \
+            printf "The nginx module package \`%s\` for nginx.org's stable nginx %s, built from the source of %s (commit %s). Install it together with the nginx it is pinned to; see https://modpagespeed.com/docs/installation-module/.\n\n" \
               nginx-module-pagespeed-nginxorg "$NGINX_VERSION" "$MODULE_TAG" "$SOURCE_SHA"
             printf 'nginx source: nginx-%s.tar.gz, sha256 %s, signature verified against the pinned nginx.org signing keys.\n\n' "$NGINX_VERSION" "$NGINX_SHA256"
             cat <<'NOTES'

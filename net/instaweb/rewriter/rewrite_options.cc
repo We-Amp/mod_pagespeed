@@ -1623,9 +1623,14 @@ void RewriteOptions::AddProperties() {
                   "DaemonHtmlCache (experimental) also ignores; one per "
                   "line, repeatable. "
                   "An addition that is * alone, too short a prefix, or a "
-                  "session cookie name is refused when the configuration "
+                  "well-known session cookie name such as PHPSESSID is "
+                  "refused when the configuration "
                   "is read (on IIS: logged as an error, and the site's "
-                  "HTML cache runs report-only). Needs optimizer C API "
+                  "HTML cache runs report-only). Some other session cookie "
+                  "names, such as sid, are accepted with a warning and have "
+                  "no effect. Any other cookie you name is ignored, so do "
+                  "not name a session cookie of your own application. "
+                  "Needs optimizer C API "
                   "1.15; with an older "
                   "library every cookie counts as a cookie.",
                   true);

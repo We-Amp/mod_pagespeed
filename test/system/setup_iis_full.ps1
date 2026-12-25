@@ -1112,7 +1112,7 @@ pagespeed CriticalImagesBeaconEnabled true
 function New-DaemonSite {
     # A second site, on its own port, for the daemon path. Only this site's
     # pagespeed.config carries DaemonSocketPath and DaemonVolumePath (set both
-    # or neither, docs/daemon-adapter-iis.md); with them the module leaves the
+    # or neither, https://modpagespeed.com/docs/install-iis/); with them the module leaves the
     # classic in-place path for the site. The main site keeps classic
     # in-place optimization, so both are covered. Runs only when the lane
     # started an optimizer worker (tools\ci\Start-OptimizerWorker.ps1), and

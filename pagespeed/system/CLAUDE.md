@@ -104,7 +104,7 @@ is ignored, never served.
 
 HTML has its own, separate path: the HTML cache (`DaemonHtmlCache`, off by
 default; `daemon_html_engine.h`), which can store and serve HTML pages and
-Markdown copies. See `docs/html-cache-serve-variants.md`.
+Markdown copies. See https://modpagespeed.com/docs/html-cache/.
 
 ### Cache Path Management (`system_cache_path.cc`)
 

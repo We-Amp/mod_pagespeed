@@ -254,7 +254,9 @@ TEST_F(NgxDaemonOptionsPinTest, NgxHelpStringsPointAtTheGuideNotReserved) {
   EXPECT_EQ(0, CountSubstring(nginx, kReservedSentence))
       << "the nginx daemon options are documented and working; the Reserved "
          "sentence says otherwise";
-  EXPECT_EQ(2, CountSubstring(nginx, "See docs/install-nginx.md."))
+  EXPECT_EQ(2, CountSubstring(
+                   nginx,
+                   "See https://modpagespeed.com/docs/installation-module/."))
       << "both nginx daemon option help strings must point at the nginx "
          "guide";
 }
@@ -267,7 +269,8 @@ TEST_F(NgxDaemonOptionsPinTest, IisHelpStringsPointAtTheGuideNotReserved) {
   EXPECT_EQ(0, CountSubstring(iis, kIisReservedSentence))
       << "the IIS daemon options are documented and working; the Reserved "
          "sentence says otherwise";
-  EXPECT_EQ(2, CountSubstring(iis, "See docs/daemon-adapter-iis.md."))
+  EXPECT_EQ(2, CountSubstring(
+                   iis, "See https://modpagespeed.com/docs/install-iis/."))
       << "both IIS daemon option help strings must point at the IIS guide";
 }
 

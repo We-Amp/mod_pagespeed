@@ -467,7 +467,8 @@ class TestLinkHeader:
         # A pack edits the Link header while it parses the HTML body, and a
         # HEAD response has no body to parse. So on Apache a HEAD keeps the
         # origin's Link header while the GET of the same URL gets the edited
-        # one (docs/rule-packs.md, "HEAD requests on Apache").
+        # one (https://modpagespeed.com/docs/rule-packs/, "HEAD requests on
+        # Apache").
         if server_config.server_type != "apache":
             pytest.skip("the HEAD behaviour pinned here is the Apache one")
         site = pack_site(ENFORCE_HOST)
