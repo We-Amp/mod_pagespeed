@@ -192,10 +192,6 @@ jobs:
       # <arch>-linux-gnu / <arch>-redhat-linux paths (fixtures, then the tree).
       - name: Container build scripts derive the arch
         run: tools/ci/test_check_arch_paths.sh
-      # docs/install-nginx.md names the nginx.org version the packages are
-      # built for (fixtures, then the doc).
-      - name: nginx.org version in the install docs
-        run: tools/ci/test_check_nginx_doc_version.sh
       # The stamp guard run by check-no-drift.sh (fixtures).
       - name: Admin console bundle stamp guard fixtures
         run: bash pagespeed/system/console/check-bundle-stamp.sh --self-test

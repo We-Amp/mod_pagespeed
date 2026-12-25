@@ -23,6 +23,5 @@ docs are not here: they live in the `pagespeed-optimizer` repo at
 | [envoy-limitations.md](envoy-limitations.md) | Known Envoy limitations, and how its tests run. |
 | [iis-limitations.md](iis-limitations.md) | IIS architecture and known limitations. |
 
-[install-nginx.md](install-nginx.md) is a complete guide. The other files here
-only point to the guides on modpagespeed.com. They stay because published
-release notes link to them.
+The other files here only point to the guides on modpagespeed.com. They stay
+because published release notes link to them.
