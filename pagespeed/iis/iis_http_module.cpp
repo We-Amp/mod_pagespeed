@@ -1688,7 +1688,7 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 			if (failed_pc == nullptr) {
 				init_status = "startup-failed";
 				writer.Write(StrCat(
-					"IISpeed failed to start.\n\n",
+					"mod_pagespeed failed to start.\n\n",
 					"Site: ", site_id, "\n",
 					"(no detail captured — check the Windows Application "
 					"event log and pagespeed LogDir)\n"), &handler);
@@ -1708,7 +1708,7 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 				case IisProcessContext::InitFailureKind::kCachePathEmpty:
 					init_status = "cache-path-empty";
 					writer.Write(StrCat(
-						"IISpeed is not running: no FileCachePath is configured.\n\n",
+						"mod_pagespeed is not running: no FileCachePath is configured.\n\n",
 						"Site:        ", site_id, "\n",
 						"Config file: ", checkpath.empty() ? GoogleString("(none found)") : checkpath, "\n\n",
 						"Add to pagespeed.config:\n",
@@ -1718,7 +1718,7 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 				case IisProcessContext::InitFailureKind::kCachePathMissing:
 					init_status = "cache-path-missing";
 					writer.Write(StrCat(
-						"IISpeed is not running: the configured FileCachePath does not exist\n",
+						"mod_pagespeed is not running: the configured FileCachePath does not exist\n",
 						"and we did not auto-create it.\n\n",
 						"FileCachePath: ", cache_path, "\n",
 						"Identity:      ", identity, "\n",
@@ -1734,7 +1734,7 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 				case IisProcessContext::InitFailureKind::kCachePathUnwritable:
 					init_status = "cache-path-not-writable";
 					writer.Write(StrCat(
-						"IISpeed is not running: the FileCachePath is not writable by the worker identity.\n\n",
+						"mod_pagespeed is not running: the FileCachePath is not writable by the worker identity.\n\n",
 						"FileCachePath: ", cache_path, "\n",
 						"Identity:      ", identity, "\n",
 						"OS error:      ", os_err, "\n\n",
@@ -1745,7 +1745,7 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 				case IisProcessContext::InitFailureKind::kCachePathCreateFailed:
 					init_status = "cache-path-create-failed";
 					writer.Write(StrCat(
-						"IISpeed is not running: auto-create of the per-site cache directory failed.\n\n",
+						"mod_pagespeed is not running: auto-create of the per-site cache directory failed.\n\n",
 						"FileCachePath: ", cache_path, "\n",
 						"Identity:      ", identity, "\n",
 						"OS error:      ", os_err, "\n\n",
@@ -1761,7 +1761,7 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 				case IisProcessContext::InitFailureKind::kDaemonVolumeSplit:
 					init_status = "daemon-volume-split";
 					writer.Write(StrCat(
-						"IISpeed is not running: the module refused to engage because"
+						"mod_pagespeed is not running: the module refused to engage because"
 						" of the optimizer worker's cache volume.\n\n",
 						"Volume path: ", cache_path, "\n\n",
 						"The Application event log entry from the source PageSpeed"
@@ -1781,7 +1781,7 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 					// failure kind; aliased locally for clarity.
 					const GoogleString& log_dir = cache_path;
 					writer.Write(StrCat(
-						"IISpeed is not running: auto-create of the log directory failed.\n\n",
+						"mod_pagespeed is not running: auto-create of the log directory failed.\n\n",
 						"LogDir:    ", log_dir, "\n",
 						"Identity:  ", identity, "\n",
 						"OS error:  ", os_err, "\n\n",
@@ -1798,7 +1798,7 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 				case IisProcessContext::InitFailureKind::kPostConfigFailed:
 					init_status = "post-config-failed";
 					writer.Write(StrCat(
-						"IISpeed failed to start.\n\n",
+						"mod_pagespeed failed to start.\n\n",
 						"Site:   ", site_id, "\n",
 						"Reason: ", os_err, "\n"), &handler);
 					break;
@@ -1807,7 +1807,7 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 				default:
 					init_status = "startup-failed";
 					writer.Write(StrCat(
-						"IISpeed failed to start.\n\n",
+						"mod_pagespeed failed to start.\n\n",
 						"Site: ", site_id, "\n",
 						"(see pagespeed LogDir for details)\n"), &handler);
 					break;

@@ -427,6 +427,15 @@ $installScript = {
     }
     Write-Host "Data folders: no rights for other users beyond reading the configuration"
 
+    # The event source: an entry as the module writes it (source PageSpeed,
+    # event 1000, one string) shows as exactly its text.
+    $since = (Get-Date).AddSeconds(-1)
+    $text = "event source check $([guid]::NewGuid())"
+    Write-EventLog -LogName Application -Source PageSpeed -EventId 1000 -EntryType Information -Message $text
+    $shown = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'PageSpeed'; StartTime = $since } | ForEach-Object { "$($_.Message)".Trim() })
+    if ($shown -notcontains $text) { throw "an event of source PageSpeed does not show as its text: $($shown -join ' | ')" }
+    Write-Host "Event source PageSpeed registered: events show as their text"
+
     # The optimizer, when the package carries it: installed, and off.
     if ($using:expectOptimizer) {
         foreach ($f in @('factory_worker.exe', 'pagespeed.dll', 'optimizer-LICENSE.txt', 'optimizer-NOTICE.txt')) {
@@ -656,6 +665,9 @@ $uninstallScript = {
     $left = (& "$env:SystemRoot\system32\inetsrv\appcmd.exe" list config -section:system.webServer/modules) -join "`n"
     if ($left -match 'PageSpeedFinalView|PageSpeedModule') {
         throw "a PageSpeed entry is still in system.webServer/modules after uninstall"
+    }
+    if (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\PageSpeed') {
+        throw "the event source PageSpeed is still registered after uninstall"
     }
     if (Test-Path "C:\Program Files\We-Amp\PageSpeed\pagespeed_iis.dll") {
         throw "pagespeed_iis.dll still present after uninstall"

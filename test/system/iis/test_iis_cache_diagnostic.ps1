@@ -268,6 +268,12 @@ try {
     }
     Write-Host "PASS: header emitted with value '$diag'."
 
+    $page = "$((Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 5).Content)"
+    if ($page -notmatch 'mod_pagespeed is not running' -or $page -match 'IISpeed') {
+        throw "Regression: the diagnostic page does not name mod_pagespeed: $page"
+    }
+    Write-Host "PASS: the page names mod_pagespeed."
+
     # The page follows the same local-request rule as the admin pages: a
     # request relayed by a reverse proxy on this server (it carries
     # forwarding headers) is not local unless TreatProxiedRequestsAsLocal is
