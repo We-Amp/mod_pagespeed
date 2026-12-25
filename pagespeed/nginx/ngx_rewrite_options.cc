@@ -146,7 +146,8 @@ void NgxRewriteOptions::AddProperties() {
                  "this together with DaemonVolumePath; leave both unset to "
                  "keep the classic in-place path. With both set, the nginx "
                  "port records through the worker and serves the optimized "
-                 "copies from its shared cache. See docs/install-nginx.md.",
+                 "copies from its shared cache. See "
+                 "https://modpagespeed.com/docs/installation-module/.",
                  true);
   add_ngx_option("", &NgxRewriteOptions::daemon_volume_path_, "dmvp",
                  kDaemonVolumePath, kServerScope,
@@ -155,7 +156,8 @@ void NgxRewriteOptions::AddProperties() {
                  "together with DaemonSocketPath; leave both unset to keep "
                  "the classic in-place path. With both set, the nginx port "
                  "records through the worker and serves the optimized copies "
-                 "from its shared cache. See docs/install-nginx.md.",
+                 "from its shared cache. See "
+                 "https://modpagespeed.com/docs/installation-module/.",
                  true);
   add_ngx_option(
       kDefaultDaemonApiSocketPath, &NgxRewriteOptions::daemon_api_socket_path_,

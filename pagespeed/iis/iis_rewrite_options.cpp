@@ -173,7 +173,8 @@ void IisRewriteOptions::AddProperties() {
 		"together with DaemonVolumePath to have the module check the "
 		"worker at startup; leave both unset to keep the classic "
 		"in-place path. With either of the two set, the classic "
-		"in-place recorder is not used. See docs/daemon-adapter-iis.md.",
+		"in-place recorder is not used. See "
+		"https://modpagespeed.com/docs/install-iis/.",
 		true);
 	add_iis_option(
 		"", &IisRewriteOptions::daemon_volume_path_, "dmvp",
@@ -183,7 +184,7 @@ void IisRewriteOptions::AddProperties() {
 		"with DaemonSocketPath to have the module check the worker at "
 		"startup; leave both unset to keep the classic in-place path. "
 		"With either of the two set, the classic in-place recorder is "
-		"not used. See docs/daemon-adapter-iis.md.",
+		"not used. See https://modpagespeed.com/docs/install-iis/.",
 		true);
 	// Access control for the admin-style pages.  Default off: a request that
 	// carries reverse-proxy forwarding headers is not local, however close
