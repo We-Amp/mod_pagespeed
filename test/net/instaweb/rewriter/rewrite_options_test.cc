@@ -5247,6 +5247,22 @@ TEST_F(RewriteOptionsTest, ComputeSignatureAcquiresLockExclusive) {
          "still using ScopedReader (shared)?";
 }
 
+// The source of a merge may be the options of the whole server, which every
+// request that needs its own copy reads at the same time.
+TEST_F(RewriteOptionsTest, MergeOnlyReadsTheSourcesPurgeSet) {
+  RewriteOptions source(&thread_system_);
+  source.PurgeUrl("http://example.com/a.css", 10);
+  ModeTrackingRWLock* source_lock = new ModeTrackingRWLock();
+  source.set_cache_invalidation_timestamp_mutex(source_lock);
+
+  options_.Merge(source);
+
+  EXPECT_EQ(0, source_lock->exclusive_acquisitions());
+  EXPECT_LE(1, source_lock->shared_acquisitions());
+  EXPECT_FALSE(options_.IsUrlCacheValid("http://example.com/a.css", 9, true));
+  EXPECT_TRUE(options_.IsUrlCacheValid("http://example.com/a.css", 11, true));
+}
+
 TEST_F(RewriteOptionsTest, ColorUtilTest) {
   RewriteOptions::Color out;
   EXPECT_FALSE(RewriteOptions::ParseFromString("", &out));
