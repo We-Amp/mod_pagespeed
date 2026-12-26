@@ -219,6 +219,12 @@ class JavascriptCodeBlock {
   // break if we alter its URL.
   static bool UnsafeToRename(const StringPiece& script);
 
+  // Whether the script reads its own address: "currentScript" followed by
+  // ".src" or ".getAttribute('src')", also with "?.".  Other uses, such as
+  // .dataset or .parentNode, don't depend on the address.  Such a script breaks
+  // when it is inlined or combined; UnsafeToRename() does not count it.
+  static bool ReadsCurrentScriptAddress(StringPiece script);
+
   // Converts a regular string to a string literal, with its quotes, for a
   // JavaScript file. Not for text that is written into a page.
   static void ToJsStringLiteral(const StringPiece& original,

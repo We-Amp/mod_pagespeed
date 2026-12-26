@@ -151,9 +151,10 @@ class JsCombineFilter::JsCombiner : public ResourceCombiner {
       return false;
     }
     const RewriteOptions* options = rewrite_driver_->options();
+    const StringPiece contents = resource->ExtractUncompressedContents();
     if (options->avoid_renaming_introspective_javascript() &&
-        JavascriptCodeBlock::UnsafeToRename(
-            resource->ExtractUncompressedContents())) {
+        (JavascriptCodeBlock::UnsafeToRename(contents) ||
+         JavascriptCodeBlock::ReadsCurrentScriptAddress(contents))) {
       *failure_reason = "File seems to look for its URL";
       return false;
     }

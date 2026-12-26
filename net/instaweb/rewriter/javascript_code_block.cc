@@ -178,10 +178,9 @@ bool ConsumeToken(StringPiece prefix, StringPiece* text) {
   return true;
 }
 
-// Whether the script reads its own address: "currentScript" followed by
-// ".src" or ".getAttribute('src')", also with "?.".  Other uses, such as
-// .dataset or .parentNode, don't depend on the address.
-bool ReadsCurrentScriptAddress(StringPiece script) {
+}  // namespace
+
+bool JavascriptCodeBlock::ReadsCurrentScriptAddress(StringPiece script) {
   static const char kCurrentScript[] = "currentScript";
   for (stringpiece_ssize_type pos = script.find(kCurrentScript);
        pos != StringPiece::npos; pos = script.find(kCurrentScript, pos)) {
@@ -206,8 +205,6 @@ bool ReadsCurrentScriptAddress(StringPiece script) {
   return false;
 }
 
-}  // namespace
-
 bool JavascriptCodeBlock::UnsafeToRename(const StringPiece& script) {
   // If you're pulling out script elements it's probably because
   // you're trying to do a kind of reflection that would break if we
@@ -218,8 +215,7 @@ bool JavascriptCodeBlock::UnsafeToRename(const StringPiece& script) {
              StringPiece::npos ||
          script.find("$('script')")  // jquery version
              != StringPiece::npos ||
-         script.find("$(\"script\")") != StringPiece::npos ||
-         ReadsCurrentScriptAddress(script);
+         script.find("$(\"script\")") != StringPiece::npos;
 }
 
 bool JavascriptCodeBlock::Rewrite() {

@@ -265,8 +265,8 @@ TEST_F(JsCodeBlockTest, UnsafeToRename) {
 }
 
 // A script that reads its own address through document.currentScript finds
-// another one, or none, once it is renamed, combined or inlined.
-TEST_F(JsCodeBlockTest, UnsafeToRenameReadsItsOwnAddress) {
+// another one, or none, once it is combined or inlined.
+TEST_F(JsCodeBlockTest, ReadsCurrentScriptAddress) {
   for (const char* script :
        {"var u = document.currentScript.src;",
         "(function(d){var p=d.currentScript.src;})(document);",
@@ -277,7 +277,10 @@ TEST_F(JsCodeBlockTest, UnsafeToRenameReadsItsOwnAddress) {
         "var u = document.currentScript?.getAttribute(\"src\");",
         "var u = document.currentScript . getAttribute ( \"src\" );",
         "f(document.currentScript); g(document.currentScript.src)"}) {
-    EXPECT_TRUE(JavascriptCodeBlock::UnsafeToRename(script)) << script;
+    EXPECT_TRUE(JavascriptCodeBlock::ReadsCurrentScriptAddress(script))
+        << script;
+    // Its address may change, see UnsafeToRename().
+    EXPECT_FALSE(JavascriptCodeBlock::UnsafeToRename(script)) << script;
   }
   for (const char* script :
        {"var s = document.currentScript;", "document.currentScript",
@@ -289,7 +292,8 @@ TEST_F(JsCodeBlockTest, UnsafeToRenameReadsItsOwnAddress) {
         "var p = document.currentScript.getAttribute('src-x');",
         "var p = document.currentScript.getAttribute(",
         "q.push([document.currentScript, 1]); img.src = 'x';"}) {
-    EXPECT_FALSE(JavascriptCodeBlock::UnsafeToRename(script)) << script;
+    EXPECT_FALSE(JavascriptCodeBlock::ReadsCurrentScriptAddress(script))
+        << script;
   }
 }
 
