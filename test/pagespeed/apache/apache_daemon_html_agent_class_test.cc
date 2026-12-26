@@ -433,7 +433,8 @@ TEST(ApacheDaemonHtmlAgentClassPinTest, TheOutputFilterCountsThePage) {
   ASSERT_NE(GoogleString::npos, filter);
   const size_t first = src.find("if(context==nullptr){", filter);
   const size_t built = src.find(
-      "context=build_context_for_request(request,report?&facts:nullptr);"
+      "context=build_context_for_request(request,report?&facts:nullptr,"
+      "&unreadable_coding);"
       "if(context==nullptr){",
       filter);
   const size_t kept = src.find("filter->ctx=context;", built);

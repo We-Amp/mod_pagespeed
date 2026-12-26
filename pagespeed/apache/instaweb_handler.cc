@@ -56,6 +56,7 @@
 #include "pagespeed/apache/apr_timer.h"
 #include "pagespeed/apache/header_util.h"
 #include "pagespeed/apache/in_place_not_modified_vary_fetch.h"
+#include "pagespeed/apache/in_place_record_brigade.h"
 #include "pagespeed/apache/instaweb_context.h"
 #include "pagespeed/apache/mod_instaweb.h"
 #include "pagespeed/apache/simple_buffered_apache_fetch.h"
@@ -569,22 +570,22 @@ void InstawebHandler::AttachInPlaceRecorder(IproRecorder* recorder,
   // See mod_instaweb.cc:mod_pagespeed_register_hooks for why the classic path
   // needs all three filters.
   //
-  // The filters share one slot in the request pool that holds the recorder,
+  // The filters share one struct in the request pool that holds the recorder,
   // not the recorder itself: instaweb_in_place_check_headers_filter deletes
-  // the recorder at EOS and empties the slot, and the filters ahead of it can
-  // still be called after that.
-  IproRecorder** recorder_slot = static_cast<IproRecorder**>(
-      apr_palloc(request_->pool, sizeof(*recorder_slot)));
-  *recorder_slot = recorder;
-  ap_add_output_filter(kModPagespeedInPlaceOriginCachingName, recorder_slot,
+  // the recorder at EOS and sets it to null there, and the filters ahead of it
+  // can still be called after that.
+  InPlaceRecording* recording = static_cast<InPlaceRecording*>(
+      apr_pcalloc(request_->pool, sizeof(*recording)));
+  recording->recorder = recorder;
+  ap_add_output_filter(kModPagespeedInPlaceOriginCachingName, recording,
                        request_, request_->connection);
-  ap_add_output_filter(kModPagespeedInPlaceFilterName, recorder_slot, request_,
+  ap_add_output_filter(kModPagespeedInPlaceFilterName, recording, request_,
                        request_->connection);
   if (rewrite_caching_headers) {
-    ap_add_output_filter(kModPagespeedInPlaceFixHeadersName, recorder_slot,
+    ap_add_output_filter(kModPagespeedInPlaceFixHeadersName, recording,
                          request_, request_->connection);
   }
-  ap_add_output_filter(kModPagespeedInPlaceCheckHeadersName, recorder_slot,
+  ap_add_output_filter(kModPagespeedInPlaceCheckHeadersName, recording,
                        request_, request_->connection);
   // Add a contingency cleanup path in case some module munches
   // (or doesn't produce at all) an EOS bucket. If everything

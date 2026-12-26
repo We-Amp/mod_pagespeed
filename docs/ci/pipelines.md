@@ -567,7 +567,7 @@ Fuzz crash reproducers and corpora are uploaded as workflow artifacts of a publi
 | `iis-appverif-matrix` | fleet-iis | the zero-copy merge gate, then the Application Verifier provider matrix (`arms` input) |
 | `envoy-filter` | fleet-heavy, fleet only | builds the Envoy filter against Envoy 1.40 and runs its four unit tests (`tools/ci/envoy-filter-build.sh`), every night. The filter is an experimental port that no package ships and its build is long, so this is its only CI job (not in the PR or full tier). No hosted twin; it fetches into a per-runner repository cache, pruned at job start. A cold run is about an hour on 8 cores |
 | `nvd-scan` | hosted | rebuilds the vendored-dependency CVE snapshot from the live feed and uploads it with the report; no API key, so a rate-limited run skips instead of failing |
-| `dep-scan-nightly` | hosted | the live-database dependency scan with the image scan mode, and the pin staleness check |
+| `dep-scan-nightly` | hosted | the live-database scan of the npm lockfiles, and the pin staleness check |
 | `selinux-policy` | hosted | the PR tier's SELinux policy check (`tools/ci/check_selinux_policy_loads.sh`), every night: the policy module the generic rpm ships, built in the dev image (built cold) with the package build's recipe, must load into an `almalinux:9` targeted policy store and give the daemon's files their labels, and the same on EL8 and EL10; catches drift in the images. Runs with `--require-recipe`, so a missing build recipe fails it |
 | `url-corpus-check` | hosted | regenerates the shared URL corpus and its googleurl reference file from fresh, SHA-256-verified downloads of the pinned sources (`tools/url-corpus/generate.py --check`) and fails unless every byte matches the committed files |
 | `msi-build-ps51` | hosted (`windows-2022`) | builds the IIS installer with `install/iis/build-msi.ps1` under Windows PowerShell 5.1 (`shell: powershell`, as the release lane does) against a stub module DLL, plus the older installer variant the upgrade gate uses; fails if the script breaks under 5.1. No signing, no secrets |
@@ -580,12 +580,17 @@ pin is older than its `max_age_days`. It is deliberately a scheduled check: a
 forgotten pin reddens the nightly and never someone's pull request. Bumping
 the pin is a reviewed change to the pin file.
 
-**The image scan mode.** `dep-scan-nightly` runs `tools/sbom/dep-scan.sh
---images`, which scans the package-test images from the local container
-cache. A hosted runner has none, so on its own those rows read "not built":
-the scan is honest about it, and "no image findings" there means "no
-images", not "no vulnerabilities". Findings never fail that step; the pin
-age does.
+**No images in the nightly scan.** `dep-scan-nightly` scans the npm lockfiles.
+The C and C++ libraries linked into the module are the subject of `nvd-scan`.
+The package-test images exist only on a machine that built them, so no
+scheduled job scans them; `tools/sbom/dep-scan.sh --images` does it by hand
+and fails when it finds no image to scan.
+
+**A scan that did not run.** `dep-scan-nightly` fails when it scanned nothing:
+no tools after the retries, or no vulnerability database. When only the live
+database is missing it uses the pinned one and prints its date. The pull request
+tier's `dep-scan` gives a warning instead, because a pull request cannot
+repair a download host. The release's scan fails without its tool or database.
 
 The Linux jobs run in the dev image as the host user. Each starts one named
 container (`nightly-<job>-<run id>-<attempt>`), runs its steps in it with
@@ -1448,7 +1453,7 @@ therefore never replaces, and is never replaced by, the push run of the same
 ref. A running run is cancelled only for a pull request, but a newer pending run in
 the same group still replaces an older pending one.
 
-Not listed individually: `pr / Dependency Scan (report-only)` (it never fails
+Not listed individually: `pr / Dependency Scan (report-only)` (findings and a failed download never fail
 the build), `pr / Console bundle (built from source)` (its failure fails the `pr`
 call and with it `CI gate`, and skips the console tests and the build runner
 legs that need it; the release gate requires it by name) and the path-filtered jobs (`pr / Repo signing key embedded`,

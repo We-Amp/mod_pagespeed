@@ -338,6 +338,22 @@
                      Value="$(var.Revision)" />
     </Component>
 
+    <!-- The module writes to the Application event log as source PageSpeed,
+         event 1000, with the whole text as its one string. Event Viewer needs
+         a file with a message for that number, or it puts "The description for
+         Event ID 1000 ... cannot be found" in front. EventCreate.exe is part
+         of Windows and has the message "%1" for the numbers 1 to 1000.
+         TypesSupported: error, warning and information. -->
+    <Component Id="EventSourceKey" Directory="INSTALLDIR" Guid="*">
+      <RegistryValue Root="HKLM"
+                     Key="SYSTEM\CurrentControlSet\Services\EventLog\Application\PageSpeed"
+                     Name="EventMessageFile" Type="expandable"
+                     Value="%SystemRoot%\System32\EventCreate.exe" KeyPath="yes" />
+      <RegistryValue Root="HKLM"
+                     Key="SYSTEM\CurrentControlSet\Services\EventLog\Application\PageSpeed"
+                     Name="TypesSupported" Type="integer" Value="7" />
+    </Component>
+
     <!-- Cache directory — IIS_IUSRS + NETWORK SERVICE get Modify via the
          GrantCacheAcl deferred icacls CA (locale-safe via well-known SIDs,
          no Wix4UtilCA CRT dependency; see comment block on the CA below).
@@ -519,6 +535,7 @@
       <ComponentRef Id="ThirdPartyNoticesFile" />
       <ComponentRef Id="IisServiceControl" />
       <ComponentRef Id="InstalledVersionValue" />
+      <ComponentRef Id="EventSourceKey" />
       <ComponentRef Id="CacheDirComp" />
       <ComponentRef Id="LogDirComp" />
       <ComponentRef Id="PagespeedConfig" />

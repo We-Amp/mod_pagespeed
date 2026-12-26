@@ -40,7 +40,7 @@
 # it compared against is not part of this repository.
 
 # Deferred to the nightly tier: the scheduled grype database pin-age
-# enforcement and the image scan mode of the dependency scan.
+# enforcement.
 name: pipeline-pr
 
 on:
@@ -790,6 +790,12 @@ jobs:
       - name: Test pinned-tool installer aborts on checksum mismatch
         run: bash tools/ci/test_install_pinned_tool.sh
 
+      - name: Test that a dependency scan that scanned nothing is not a clean one
+        run: bash tools/ci/test_dep_scan_not_run.sh
+
+      - name: Test that an image scan without images is not a clean one
+        run: bash tools/ci/test_dep_scan_images.sh
+
       - name: Download retry helper - self-test
         run: bash tools/ci/test_fetch_retry.sh
 
@@ -854,7 +860,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # A download host that refuses or fails, retries included, is nothing a
+      # pull request can repair: the job goes on without the scan, with a
+      # warning on the run. The nightly scan and the release fail on it. A
+      # checksum mismatch and an unreadable pin fail here too.
       - name: Ensure pinned syft + grype
+        id: tools
         run: |
           set -euo pipefail
           # The pins in the checked-out dep-scan.sh win over the static job env:
@@ -872,24 +883,39 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           export PATH="$RUNNER_TEMP/bin:$PATH"
           have() { command -v "$1" >/dev/null 2>&1 && "$1" version 2>/dev/null | awk '/^Version:/{print "v"$2}'; }
-          [ "$(have syft)" = "$SYFT_VERSION" ] || \
-            bash tools/sbom/install-pinned-tool.sh syft "$SYFT_VERSION" "$RUNNER_TEMP/bin"
-          [ "$(have grype)" = "$GRYPE_VERSION" ] || \
-            bash tools/sbom/install-pinned-tool.sh grype "$GRYPE_VERSION" "$RUNNER_TEMP/bin"
+          install_tool() {
+            local rc=0
+            bash tools/sbom/install-pinned-tool.sh "$1" "$2" "$RUNNER_TEMP/bin" || rc=$?
+            [ "$rc" -eq 4 ] || return "$rc"
+            echo "::warning title=Dependency scan did not run::could not download $1 $2; see the log of this step"
+            echo "Dependency scan did not run: could not download $1 $2." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          }
+          [ "$(have syft)" = "$SYFT_VERSION" ] || install_tool syft "$SYFT_VERSION"
+          [ "$(have grype)" = "$GRYPE_VERSION" ] || install_tool grype "$GRYPE_VERSION"
           syft version | awk '/^Version:/{print "syft "$2}'
           grype version | awk '/^Version:/{print "grype "$2}'
+          echo "ready=true" >> "$GITHUB_OUTPUT"
 
       - name: Run dependency scan (report-only)
+        if: steps.tools.outputs.ready == 'true'
         run: |
           set -uo pipefail
-          bash tools/sbom/dep-scan.sh
+          rc=0
+          bash tools/sbom/dep-scan.sh || rc=$?
           # Surface the severity table on the run's Summary tab.
           if [ -f sbom/scan/SUMMARY.md ]; then cat sbom/scan/SUMMARY.md >> "$GITHUB_STEP_SUMMARY"; fi
+          # 4: nothing was scanned (no database). The nightly scan fails on it.
+          if [ "$rc" -eq 4 ]; then
+            echo "::warning title=Dependency scan did not run::see the summary and the log of this step"
+            exit 0
+          fi
+          exit "$rc"
 
       # A new report is produced on every run, so each is kept briefly. A
       # refused upload (artifact storage full) must not turn the scan red.
       - name: Upload SBOMs and grype reports
-        if: always()
+        if: always() && steps.tools.outputs.ready == 'true'
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -585,9 +585,13 @@ apr_status_t instaweb_daemon_html_report_filter(ap_filter_t* filter,
 //
 // When `daemon_html_facts` is given and the request is accepted, it is
 // filled with the request's facts for the HTML cache engine, from the
-// options and URL decided here.
+// options and URL decided here.  `unreadable_coding` is set when only the
+// response's Content-Encoding stands in the way; the facts are filled then
+// too.
 InstawebContext* build_context_for_request(
-    request_rec* request, DaemonHtmlRequestFacts* daemon_html_facts) {
+    request_rec* request, DaemonHtmlRequestFacts* daemon_html_facts,
+    bool* unreadable_coding) {
+  *unreadable_coding = false;
   ApacheServerContext* server_context =
       InstawebContext::ServerContextFromServerRec(request->server);
   // Escape ASAP if we're in unplugged mode or proxy_all_requests_mode.
@@ -736,6 +740,7 @@ InstawebContext* build_context_for_request(
     // We need to cleanup the rewrite driver; the pool will clean up the
     // context object.
     context->Finish();
+    *unreadable_coding = true;
     return nullptr;
   }
 
@@ -893,8 +898,23 @@ apr_status_t instaweb_out_filter(ap_filter_t* filter, apr_bucket_brigade* bb) {
                                       nullptr, request, request->connection)
                : nullptr;
     DaemonHtmlRequestFacts facts;
-    context = build_context_for_request(request, report ? &facts : nullptr);
+    bool unreadable_coding = false;
+    context = build_context_for_request(request, report ? &facts : nullptr,
+                                        &unreadable_coding);
     if (context == nullptr) {
+      if (report && unreadable_coding) {
+        // The page passes as it is.  The engine refuses it for its coding,
+        // whatever its body, and counts that, as on nginx.
+        bool unavailable = false;
+        DaemonHtmlRecording* recording = start_daemon_html_recording(
+            request, report_context, facts, std::move(origin), &unavailable);
+        if (recording != nullptr) {
+          recording->set_body_ended();
+          recording->Finish(false);
+        } else if (unavailable) {
+          report_context->daemon_html_engine()->CountUnavailable();
+        }
+      }
       if (report_filter != nullptr) ap_remove_output_filter(report_filter);
       ap_remove_output_filter(filter);
       return ap_pass_brigade(filter->next, bb);
@@ -1015,8 +1035,9 @@ apr_status_t instaweb_fix_headers_filter(ap_filter_t* filter,
 // InstawebHandler::AttachInPlaceRecorder gave all the in-place filters of a
 // response.  Null once the recorder is finished and deleted.
 IproRecorder* InPlaceRecorder(const ap_filter_t* filter) {
-  IproRecorder** recorder_slot = static_cast<IproRecorder**>(filter->ctx);
-  return (recorder_slot == nullptr) ? nullptr : *recorder_slot;
+  const InPlaceRecording* recording =
+      static_cast<const InPlaceRecording*>(filter->ctx);
+  return (recording == nullptr) ? nullptr : recording->recorder;
 }
 
 // Entry point from Apache for recording resources for IPRO.
@@ -1051,11 +1072,13 @@ apr_status_t instaweb_in_place_filter(ap_filter_t* filter,
     return ap_pass_brigade(filter->next, bb);
   }
 
+  InPlaceRecording* recording = static_cast<InPlaceRecording*>(filter->ctx);
+
   // Feed the body to the recorder.  The walk stops at EOS, or as soon as the
   // recorder no longer wants the body -- a response it will not record, HTML
   // above all, is not read at all, so its FILE buckets stay FILE buckets.
   const apr_status_t return_code =
-      FeedBrigadeToInPlaceRecorder(bb, recorder, [request, recorder]() {
+      FeedBrigadeToInPlaceRecorder(bb, recording, [request, recorder]() {
         ResponseHeaders response_headers(recorder->http_options());
         ApacheRequestToResponseHeaders(*request, &response_headers, nullptr);
 
@@ -1265,10 +1288,10 @@ apr_status_t instaweb_in_place_check_headers_filter(ap_filter_t* filter,
       // identifies a case where there must have been two EOS markers passed
       // into this function, either because there were two in the brigade or
       // because this filter was called twice.  To defend against this, null the
-      // dead recorder pointer and empty the slot the in-place filters share,
+      // dead recorder pointer and the one the in-place filters share,
       // as the filters ahead of this one can be called after this EOS too.
       recorder = nullptr;
-      *static_cast<IproRecorder**>(filter->ctx) = nullptr;
+      static_cast<InPlaceRecording*>(filter->ctx)->recorder = nullptr;
     }
   }
 

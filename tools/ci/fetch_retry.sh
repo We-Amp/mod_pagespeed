@@ -3,8 +3,9 @@
 # Copyright (c) 2024-2026 We-Amp B.V.
 #
 # Download one file with retries, so a short outage of a download host does
-# not fail a CI job. A 5xx, 408 or 429 answer and a failed or cut-off connection
-# are tried again after 1, 2, 4, ... seconds. Any other 4xx (a 404: the file is
+# not fail a CI job. A 5xx, 403 (GitHub's answer over its rate limit), 408 or
+# 429 answer and a failed or cut-off connection are tried again after 1, 2,
+# 4, ... seconds. Any other 4xx (a 404: the file is
 # not there) and a checksum mismatch are NOT retried: they are hard failures.
 #
 # Usage: fetch_retry.sh <url> <dest> [<sha256>]
@@ -57,7 +58,7 @@ while :; do
   status="$(curl "${args[@]}" -w '%{http_code}' -o "$tmp" "$url")" || rc=$?
   [ "$rc" -ne 0 ] || break
   case "$status" in
-    408|429) ;;
+    403|408|429) ;;
     4??) echo "fetch_retry: $url answered $status (not retried)" >&2; exit "$rc" ;;
   esac
   if [ "$retries" -ge "${FETCH_RETRY_COUNT:-8}" ] ||
