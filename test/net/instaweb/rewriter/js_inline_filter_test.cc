@@ -493,6 +493,45 @@ TEST_F(JsInlineFilterTest, DoNotInlineIntrospectiveJavascriptByDefault) {
                          "its source");
 }
 
+class JsInlineOwnUrlTest : public JsInlineFilterTest,
+                           public ::testing::WithParamInterface<const char*> {};
+
+TEST_P(JsInlineOwnUrlTest, DoNotInlineScriptThatMayUseItsAddress) {
+  // Inline, document.currentScript.src is empty and a relative import()
+  // resolves against the page.
+  TestNoInlineJavascript("http://www.example.com/index.html",
+                         "http://www.example.com/js/script.js", "", GetParam(),
+                         "JS not inlined since it may use its own URL");
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    OwnUrl, JsInlineOwnUrlTest,
+    ::testing::Values(
+        "var u = document.currentScript.src;\n",
+        "var s = document.currentScript; var u = s.src;\n",
+        "var u = (document.currentScript || last).src;\n",
+        "var {src} = document.currentScript;\n",
+        "var u = document.currentScript['src'];\n",
+        "var i = document.currentScript.id;\n",
+        "document.currentScript.parentNode.querySelector('script').src;\n",
+        "import('./chunk.js');\n"));
+
+TEST_F(JsInlineFilterTest, DoInlineHarmlessUseOfCurrentScript) {
+  SetHtmlMimetype();
+  int i = 0;
+  for (const char* script :
+       {"f(document.currentScript.dataset.key);\n",
+        "f(document.currentScript.getAttribute('data-key'));\n",
+        "document.currentScript.parentNode.insertBefore(a, b);\n"}) {
+    SCOPED_TRACE(script);
+    ++i;
+    TestInlineJavascript(
+        StrCat("http://www.example.com/index", IntegerToString(i), ".html"),
+        StrCat("http://www.example.com/script", IntegerToString(i), ".js"), "",
+        script, true);
+  }
+}
+
 TEST_F(JsInlineFilterTest, DoInlineIntrospectiveJavascript) {
   options()->set_avoid_renaming_introspective_javascript(false);
   SetHtmlMimetype();

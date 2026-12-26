@@ -279,6 +279,11 @@ class JsTokenizer {
   // into a kBlockKeyword (see the `function*` precedent there).
   bool AtMemberNameAfterModifier() const;
 
+  // Returns true if the next word, of the given size, is the `async` of a
+  // function declaration: at the start of a statement, with `function` after
+  // it on the same line.  An async function elsewhere is an expression.
+  bool AtAsyncFunctionDeclaration(size_t word_size) const;
+
   // Returns true if the next non-whitespace, non-comment character of the
   // remaining input is an ASCII identifier-start character.  A lookahead miss
   // (a non-ASCII byte, an unterminated comment, EOF) answers false, which

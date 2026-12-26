@@ -730,6 +730,53 @@ TEST_F(JsCombineFilterTest, TestBarriers) {
                            "<script src=", kIntrospectiveUrl2, "></script>"));
 }
 
+// A combined script runs from an eval in an element without its attributes, so
+// its own URL is lost.
+TEST_F(JsCombineFilterTest, ScriptThatMayUseItsAddressNotCombined) {
+  options()->ClearSignatureForTesting();
+  options()->set_avoid_renaming_introspective_javascript(true);
+  server_context()->ComputeSignature(options());
+  int i = 0;
+  for (const char* script :
+       {"var u = document.currentScript.src;",
+        "var s = document.currentScript; var u = s.src;",
+        "var u = (document.currentScript || last).src;",
+        "var {src} = document.currentScript;",
+        "var u = document.currentScript['src'];",
+        "var i = document.currentScript.id;",
+        "document.currentScript.parentNode.querySelector('script').src;",
+        "import('./chunk.js');"}) {
+    SCOPED_TRACE(script);
+    const GoogleString url = StrCat("own", IntegerToString(++i), ".js");
+    SimulateJsResource(url, script);
+    ValidateNoChanges(url, StrCat("<script src=", kJsUrl1, "></script>",
+                                  "<script src=", url, "></script>"));
+  }
+}
+
+TEST_F(JsCombineFilterTest, HarmlessUseOfCurrentScriptCombined) {
+  options()->ClearSignatureForTesting();
+  options()->set_avoid_renaming_introspective_javascript(true);
+  server_context()->ComputeSignature(options());
+  ScriptInfoVector scripts;
+  PrepareToCollectScriptsInto(&scripts);
+  int i = 0;
+  for (const char* script :
+       {"f(document.currentScript.dataset.key);",
+        "f(document.currentScript.getAttribute('data-key'));",
+        "document.currentScript.parentNode.insertBefore(a, b);"}) {
+    SCOPED_TRACE(script);
+    const GoogleString url = StrCat("harmless", IntegerToString(++i), ".js");
+    SimulateJsResource(url, script);
+    scripts.clear();
+    ParseUrl(StrCat(kTestDomain, "page", IntegerToString(i), ".html"),
+             StrCat("<script src=", kJsUrl1, "></script>", "<script src=", url,
+                    "></script>"));
+    ASSERT_EQ(3, scripts.size());
+    VerifyCombined(scripts[0], MultiUrl(kJsUrl1, url));
+  }
+}
+
 // Module scripts act as a deliberate combination barrier: their isolated
 // top-level scope, implicit strict mode, and deferred execution cannot be
 // represented by the eval-based combination strategy.

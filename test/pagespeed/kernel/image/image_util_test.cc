@@ -378,6 +378,42 @@ TEST(ImageUtilTest, C2paManifestDetection) {
       ImageHasC2paManifest("a perfectly ordinary caption, no markers"));
 }
 
+TEST(ImageUtilTest, IsAnimatedPng) {
+  using pagespeed::image_compression::IsAnimatedPng;
+
+  const GoogleString sig("\x89PNG\r\n\x1a\n", 8);
+  const GoogleString ihdr("\0\0\0\x0dIHDR0123456789abcCRC.", 25);
+  const GoogleString text("\0\0\0\x04tEXtacTLCRC.", 16);
+  const GoogleString actl(
+      "\0\0\0\x08"
+      "acTL"
+      "\0\0\0\x02\0\0\0\0"
+      "CRC.",
+      20);
+  const GoogleString idat("\0\0\0\x01IDATxCRC.", 13);
+  EXPECT_TRUE(IsAnimatedPng(sig + ihdr + actl + idat));
+  EXPECT_TRUE(IsAnimatedPng(sig + ihdr + text + actl + idat));
+  EXPECT_TRUE(IsAnimatedPng(sig + ihdr + actl));
+
+  // A still PNG, also with the letters inside another chunk, or with the chunk
+  // after the image data, where decoders ignore it.
+  EXPECT_FALSE(IsAnimatedPng(sig + ihdr + idat));
+  EXPECT_FALSE(IsAnimatedPng(sig + ihdr + text + idat));
+  EXPECT_FALSE(IsAnimatedPng(sig + ihdr + idat + actl));
+
+  // Not a PNG, cut off at any place, or with a length beyond the end.
+  EXPECT_FALSE(IsAnimatedPng(ihdr + actl + idat));
+  const GoogleString whole = sig + ihdr + actl;
+  for (size_t size = 0; size < whole.size(); ++size) {
+    EXPECT_FALSE(IsAnimatedPng(StringPiece(whole).substr(0, size))) << size;
+  }
+  for (const char* length :
+       {"\xff\xff\xff\xff", "\xff\xff\xff\xf4", "\x7f\xff\xff\xff"}) {
+    const GoogleString broken = GoogleString(length, 4) + "tEXtabcdCRC.";
+    EXPECT_FALSE(IsAnimatedPng(sig + ihdr + broken + actl + idat));
+  }
+}
+
 // Opt-in carry-through: the PNG carrier-chunk extractor (the JPEG path needs
 // no extractor;
 // jpeg_optimizer carries APP11/JUMBF via libjpeg's marker API).

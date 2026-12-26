@@ -80,6 +80,7 @@ using pagespeed::image_compression::GRAY_8;
 using pagespeed::image_compression::ImageConverter;
 using pagespeed::image_compression::ImageFormat;
 using pagespeed::image_compression::ImageFormatToString;
+using pagespeed::image_compression::IsAnimatedPng;
 using pagespeed::image_compression::JpegCompressionOptions;
 using pagespeed::image_compression::JpegScanlineWriter;
 using pagespeed::image_compression::JpegUtils;
@@ -888,6 +889,13 @@ bool ImageImpl::ResizeTo(const ImageDim& new_dim) {
   if (original_format == pagespeed::image_compression::IMAGE_AVIF) {
     return false;
   }
+  // Only one frame of an animated PNG would be left.
+  if (original_format == pagespeed::image_compression::IMAGE_PNG &&
+      IsAnimatedPng(original_contents_)) {
+    resize_debug_message_ = absl::StrFormat("Cannot resize%s: Animated PNG",
+                                            debug_message_url_.c_str());
+    return false;
+  }
 
   std::unique_ptr<ScanlineReaderInterface> image_reader(
       CreateScanlineReader(original_format, original_contents_.data(),
@@ -1170,6 +1178,10 @@ bool ImageImpl::ComputeOutputContents() {
         }
         break;
       case IMAGE_PNG:
+        if (IsAnimatedPng(original_contents_)) {
+          // Every output would be a still image.
+          break;
+        }
         png_reader = std::make_unique<PngReader>(handler_.get());
         // When png_carry is active, suppress the AVIF pick-smaller candidate:
         // the carry splice below only fits a PNG output, so a winning AVIF

@@ -464,6 +464,19 @@ TEST_F(CacheExtenderTest, DoExtendIntrospectiveJavascript) {
           Encode("", kFilterId, "0", "introspective.js", "js").c_str()));
 }
 
+// Only combining and inlining take away the address that such a script reads.
+TEST_F(CacheExtenderTest, ExtendScriptThatReadsItsAddress) {
+  InitTest(kShortTtlSec);
+  InitResource("own_address.js", kContentTypeJavascript,
+               "var u = document.currentScript.src;", kShortTtlSec);
+  const char kJsTemplate[] = "<script src=\"%s\"></script>";
+  ValidateExpected(
+      "own_address", absl::StrFormat(kJsTemplate, "own_address.js"),
+      absl::StrFormat(
+          kJsTemplate,
+          Encode("", kFilterId, "0", "own_address.js", "js").c_str()));
+}
+
 TEST_F(CacheExtenderTest, DoExtendLinkRelCaseInsensitive) {
   InitTest(kShortTtlSec);
   const char kMixedCaseTemplate[] = "<link rel=StyleSheet href='%s'>";

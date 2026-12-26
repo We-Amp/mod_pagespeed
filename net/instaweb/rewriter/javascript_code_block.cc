@@ -164,6 +164,87 @@ StringPiece JavascriptCodeBlock::ComputeJavascriptLibrary() const {
   return result;
 }
 
+namespace {
+
+// Removes prefix, and any whitespace before it, from the start of *text.
+bool ConsumeToken(StringPiece prefix, StringPiece* text) {
+  StringPiece rest = *text;
+  TrimLeadingWhitespace(&rest);
+  if (!strings::StartsWith(rest, prefix)) {
+    return false;
+  }
+  rest.remove_prefix(prefix.size());
+  *text = rest;
+  return true;
+}
+
+// Like ConsumeToken(), but not when a longer name starts with this one.
+bool ConsumeName(StringPiece name, StringPiece* text) {
+  StringPiece rest = *text;
+  if (!ConsumeToken(name, &rest) ||
+      (!rest.empty() &&
+       (IsAsciiAlphaNumeric(rest[0]) || rest[0] == '_' || rest[0] == '$'))) {
+    return false;
+  }
+  *text = rest;
+  return true;
+}
+
+bool ConsumeDot(StringPiece* text) {
+  return ConsumeToken("?.", text) || ConsumeToken(".", text);
+}
+
+// Whether the text after "currentScript" is a use that still works when the
+// script is inlined or combined: its data- attributes (a script that has any
+// that matter is not combined), and adding or removing nodes at its place.
+bool IsHarmlessUseOfCurrentScript(StringPiece rest) {
+  if (!ConsumeDot(&rest)) {
+    return false;
+  }
+  if (ConsumeName("dataset", &rest)) {
+    return true;
+  }
+  if (ConsumeName("getAttribute", &rest)) {
+    return ConsumeToken("(", &rest) &&
+           (ConsumeToken("'data-", &rest) || ConsumeToken("\"data-", &rest));
+  }
+  if (ConsumeName("parentNode", &rest) || ConsumeName("parentElement", &rest)) {
+    return ConsumeDot(&rest) && (ConsumeName("insertBefore", &rest) ||
+                                 ConsumeName("appendChild", &rest) ||
+                                 ConsumeName("removeChild", &rest));
+  }
+  return false;
+}
+
+}  // namespace
+
+bool JavascriptCodeBlock::DependsOnOwnUrl(StringPiece script) {
+  static const char kCurrentScript[] = "currentScript";
+  for (size_t pos = script.find(kCurrentScript); pos != StringPiece::npos;
+       pos = script.find(kCurrentScript, pos)) {
+    pos += STATIC_STRLEN(kCurrentScript);
+    if (!IsHarmlessUseOfCurrentScript(script.substr(pos))) {
+      return true;
+    }
+  }
+  static const char kImport[] = "import";
+  for (size_t pos = script.find(kImport); pos != StringPiece::npos;
+       pos = script.find(kImport, pos + 1)) {
+    const char before = pos == 0 ? ' ' : script[pos - 1];
+    if (IsAsciiAlphaNumeric(before) || before == '_' || before == '$') {
+      continue;  // The end of a longer name.
+    }
+    StringPiece rest = script.substr(pos + STATIC_STRLEN(kImport));
+    TrimLeadingWhitespace(&rest);
+    if (strings::StartsWith(rest, "(") || strings::StartsWith(rest, ".defer") ||
+        strings::StartsWith(rest, ".source") ||
+        strings::StartsWith(rest, "/*") || strings::StartsWith(rest, "//")) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool JavascriptCodeBlock::UnsafeToRename(const StringPiece& script) {
   // If you're pulling out script elements it's probably because
   // you're trying to do a kind of reflection that would break if we

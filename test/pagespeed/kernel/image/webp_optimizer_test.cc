@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <iterator>
 #include <memory>
+#include <vector>
 
 #include "base/logging.h"
 #include "pagespeed/kernel/base/message_handler.h"
@@ -41,6 +42,7 @@ namespace {
 using net_instaweb::MockMessageHandler;
 using net_instaweb::NullMutex;
 using pagespeed::image_compression::FrameSpec;
+using pagespeed::image_compression::GifTestFrame;
 using pagespeed::image_compression::IMAGE_GIF;
 using pagespeed::image_compression::IMAGE_PNG;
 using pagespeed::image_compression::IMAGE_WEBP;
@@ -52,6 +54,7 @@ using pagespeed::image_compression::kMessagePatternWritingToWebp;
 using pagespeed::image_compression::kPngSuiteTestDir;
 using pagespeed::image_compression::kTestRootDir;
 using pagespeed::image_compression::kWebpTestDir;
+using pagespeed::image_compression::MakeAnimatedGif;
 using pagespeed::image_compression::PixelFormat;
 using pagespeed::image_compression::PngScanlineReaderRaw;
 using pagespeed::image_compression::QUIRKS_CHROME;
@@ -64,6 +67,7 @@ using pagespeed::image_compression::SCANLINE_STATUS_SUCCESS;
 using pagespeed::image_compression::ScanlineReaderInterface;
 using pagespeed::image_compression::ScanlineStatus;
 using pagespeed::image_compression::ScanlineWriterInterface;
+using pagespeed::image_compression::ShownMs;
 using pagespeed::image_compression::size_px;
 using pagespeed::image_compression::WebpConfiguration;
 using pagespeed::image_compression::WebpScanlineReader;
@@ -382,6 +386,26 @@ class AnimatedWebpTest : public testing::Test {
   ImageSpec image_spec_;
 };
 
+// Returns the duration of each frame of an animated WebP file.
+std::vector<int> WebpFrameDurations(const GoogleString& webp) {
+  std::vector<int> durations_ms;
+  auto byte_at = [&](size_t pos) {
+    return static_cast<uint32_t>(static_cast<uint8_t>(webp[pos]));
+  };
+  size_t pos = 12;  // Skips "RIFF", the size and "WEBP".
+  while (pos + 8 <= webp.size()) {
+    const uint32_t size = byte_at(pos + 4) | byte_at(pos + 5) << 8 |
+                          byte_at(pos + 6) << 16 | byte_at(pos + 7) << 24;
+    if (webp.compare(pos, 4, "ANMF") == 0 && pos + 24 <= webp.size()) {
+      durations_ms.push_back(static_cast<int>(byte_at(pos + 20) |
+                                              byte_at(pos + 21) << 8 |
+                                              byte_at(pos + 22) << 16));
+    }
+    pos += 8 + static_cast<size_t>(size) + (size & 1);
+  }
+  return durations_ms;
+}
+
 struct ProgressData {
   net_instaweb::MessageHandler* handler;
   int times_called;
@@ -602,6 +626,61 @@ TEST_F(AnimatedWebpTest, RestoreCacheReleasedByKeptFrame) {
     }
   }
   EXPECT_TRUE(writer_->FinalizeWrite(&status));
+}
+
+// Browsers show a frame of 10 ms or less for 100 ms.  The encoder joins equal
+// frames, and the joined frame must be shown as long as they were.
+TEST_F(AnimatedWebpTest, JoinedShortFramesKeepTheirPlaySpeed) {
+  for (const int short_ms : {0, 10}) {
+    SCOPED_TRACE(short_ms);
+    std::vector<GifTestFrame> frames;
+    for (int run = 0; run < 2; ++run) {
+      frames.push_back({0, 300});
+      frames.insert(frames.end(), 5, {1, short_ms});
+    }
+    WebpConfiguration webp_config;
+    GoogleString webp;
+    ConvertGifToWebp("made here", MakeAnimatedGif(frames), &webp_config, &webp);
+    const std::vector<int> durations_ms = WebpFrameDurations(webp);
+    EXPECT_EQ(4u, durations_ms.size());
+    EXPECT_EQ(1600, ShownMs(durations_ms));
+  }
+}
+
+// Without equal neighbors nothing is joined.
+TEST_F(AnimatedWebpTest, DifferentShortFramesKeepTheirPlaySpeed) {
+  const std::vector<int> kGifMs = {0, 10, 50, 0, 10, 100, 20, 0, 10, 50, 10, 0};
+  std::vector<GifTestFrame> frames;
+  for (size_t i = 0; i < kGifMs.size(); ++i) {
+    frames.push_back({static_cast<int>(i % 4), kGifMs[i]});
+  }
+  WebpConfiguration webp_config;
+  GoogleString webp;
+  ConvertGifToWebp("made here", MakeAnimatedGif(frames), &webp_config, &webp);
+  const std::vector<int> durations_ms = WebpFrameDurations(webp);
+  EXPECT_EQ(kGifMs.size(), durations_ms.size());
+  EXPECT_EQ(1020, ShownMs(kGifMs));
+  EXPECT_EQ(1020, ShownMs(durations_ms));
+}
+
+// Times above 10 ms are written as they are, also when frames are joined.
+TEST_F(AnimatedWebpTest, LongerFrameTimesAreUnchanged) {
+  WebpConfiguration webp_config;
+  GoogleString webp;
+  ConvertGifToWebp(
+      "made here",
+      MakeAnimatedGif(
+          {{0, 20}, {1, 30}, {2, 90}, {3, 100}, {0, 110}, {1, 2000}}),
+      &webp_config, &webp);
+  EXPECT_EQ((std::vector<int>{20, 30, 90, 100, 110, 2000}),
+            WebpFrameDurations(webp));
+
+  webp.clear();
+  ConvertGifToWebp(
+      "made here",
+      MakeAnimatedGif({{0, 300}, {1, 20}, {1, 20}, {1, 20}, {2, 50}}),
+      &webp_config, &webp);
+  EXPECT_EQ((std::vector<int>{300, 60, 50}), WebpFrameDurations(webp));
 }
 
 }  // namespace

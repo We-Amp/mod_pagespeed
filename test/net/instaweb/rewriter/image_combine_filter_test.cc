@@ -40,6 +40,7 @@
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/kernel/base/mock_message_handler.h"
 #include "test/pagespeed/kernel/html/html_parse_test_base.h"
+#include "test/pagespeed/kernel/image/test_utils.h"
 #include "test/pagespeed/kernel/thread/worker_test_base.h"
 
 namespace net_instaweb {
@@ -393,6 +394,16 @@ TEST_F(CssImageCombineTest, NoCrashZeroDimensionImage) {
       "#div2{background-image:url(zero2.png);width:0;height:0}"
       "</style></head>";
   ValidateExpected("zero_dimension_sprite", before, after);
+}
+
+// A sprite is a still image.
+TEST_F(CssImageCombineTest, NoSpriteWithAnimatedPng) {
+  GoogleString png;
+  ASSERT_TRUE(LoadFile(kBikePngFile, &png));
+  SetResponseWithDefaultHeaders(
+      kBikePngFile, kContentTypePng,
+      pagespeed::image_compression::MakeAnimatedPng(png), 100);
+  TestSpriting("0 0", "0 -70px", false);
 }
 
 TEST_F(CssImageCombineTest, SpritesImagesExternal) {

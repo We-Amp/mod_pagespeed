@@ -426,6 +426,32 @@ uint32_t ReadBE32(const char* p) {
 
 }  // namespace
 
+bool IsAnimatedPng(StringPiece buf) {
+  static const char kPngSignature[] = "\x89PNG\r\n\x1a\n";
+  const size_t kSignatureSize = sizeof(kPngSignature) - 1;
+  if (buf.substr(0, kSignatureSize) != kPngSignature) {
+    return false;
+  }
+  // A chunk is its length (4), type (4), data and CRC (4).
+  const size_t kChunkOverhead = 12;
+  size_t pos = kSignatureSize;
+  while (buf.size() - pos >= kChunkOverhead) {
+    const size_t data_size = ReadBE32(buf.data() + pos);
+    if (data_size > buf.size() - pos - kChunkOverhead) {
+      return false;
+    }
+    const StringPiece type = buf.substr(pos + 4, 4);
+    if (type == "acTL") {
+      return true;
+    }
+    if (type == "IDAT") {
+      return false;
+    }
+    pos += kChunkOverhead + data_size;
+  }
+  return false;
+}
+
 net_instaweb::StringPieceVector ExtractPngC2paChunks(StringPiece bytes) {
   // Provenance carry-through (Level A): capture the verbatim bytes of the C2PA
   // carrier chunk ("caBX") and the linked XMP chunk ("iTXt"). Whole chunks
