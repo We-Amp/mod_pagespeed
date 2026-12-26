@@ -144,12 +144,17 @@ class InPlaceRecordBrigadeTest : public testing::Test {
     APR_BRIGADE_INSERT_TAIL(bb_, bucket);
   }
 
+  void AppendFlush() {
+    APR_BRIGADE_INSERT_TAIL(bb_, apr_bucket_flush_create(alloc_));
+  }
+
   void AppendEos() {
     APR_BRIGADE_INSERT_TAIL(bb_, apr_bucket_eos_create(alloc_));
   }
 
   apr_status_t Feed(ScriptedRecorder* recorder) {
-    return FeedBrigadeToInPlaceRecorder(bb_, recorder, [recorder]() {
+    recording_.recorder = recorder;
+    return FeedBrigadeToInPlaceRecorder(bb_, &recording_, [recorder]() {
       ResponseHeaders headers;
       recorder->ConsiderResponseHeaders(IproRecorder::kPreliminaryHeaders,
                                         &headers);
@@ -172,6 +177,7 @@ class InPlaceRecordBrigadeTest : public testing::Test {
   apr_pool_t* pool_ = nullptr;
   apr_bucket_alloc_t* alloc_ = nullptr;
   apr_bucket_brigade* bb_ = nullptr;
+  InPlaceRecording recording_ = {};
 };
 
 TEST_F(InPlaceRecordBrigadeTest, HtmlIsDecidedAtTheHeadersAndNeverRead) {
@@ -220,6 +226,41 @@ TEST_F(InPlaceRecordBrigadeTest, ALaterBrigadeOfADeclinedBodyIsNotTouched) {
   EXPECT_EQ(1, recorder.offers());
   EXPECT_EQ("", recorder.written());
   EXPECT_EQ(1, FileBuckets());
+}
+
+TEST_F(InPlaceRecordBrigadeTest, TheHeadersAreReadBeforeAFlushWithoutData) {
+  // mod_proxy passes a FLUSH bucket on when the origin's headers arrive ahead
+  // of its body.  mod_deflate, next in the chain, then states its compression
+  // in the headers, so they are not read again when the body comes.
+  ScriptedRecorder recorder(false /* html */);
+  AppendFlush();
+  EXPECT_EQ(APR_SUCCESS, Feed(&recorder));
+  EXPECT_EQ(1, recorder.offers());
+  apr_brigade_cleanup(bb_);
+  AppendHeap("abcd");
+  AppendEos();
+  EXPECT_EQ(APR_SUCCESS, Feed(&recorder));
+  EXPECT_EQ(1, recorder.offers());
+  EXPECT_EQ("abcd", recorder.written());
+}
+
+TEST_F(InPlaceRecordBrigadeTest, TheHeadersAreReadOnceForABodyInParts) {
+  ScriptedRecorder recorder(false /* html */);
+  AppendHeap("abcd");
+  EXPECT_EQ(APR_SUCCESS, Feed(&recorder));
+  apr_brigade_cleanup(bb_);
+  AppendHeap("efgh");
+  AppendEos();
+  EXPECT_EQ(APR_SUCCESS, Feed(&recorder));
+  EXPECT_EQ(1, recorder.offers());
+  EXPECT_EQ("abcdefgh", recorder.written());
+}
+
+TEST_F(InPlaceRecordBrigadeTest, AnEmptyResponseIsNotDecidedHere) {
+  ScriptedRecorder recorder(false /* html */);
+  AppendEos();
+  EXPECT_EQ(APR_SUCCESS, Feed(&recorder));
+  EXPECT_EQ(0, recorder.offers());
 }
 
 TEST_F(InPlaceRecordBrigadeTest, AnErrorBucketFailsTheRecording) {
