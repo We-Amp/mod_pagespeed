@@ -352,7 +352,7 @@ google_forward() { # google_forward <label> <log name>
 google_server_can_start() {
   if [[ "$SERVER" == nginx ]]; then
     check "$1: load_module lines for PageSpeed" "1" \
-      "$(in_ctr "nginx -T 2>/dev/null | grep -cE '^[[:space:]]*load_module.*pagespeed'" || true)"
+      "$(in_ctr "cat /etc/nginx/nginx.conf /etc/nginx/modules-enabled/*.conf | grep -cE '^[[:space:]]*load_module.*pagespeed'" || true)"
   fi
   if restart_web; then
     pass "$1: ${WEB_UNIT} starts again"
