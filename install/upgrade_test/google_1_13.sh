@@ -157,7 +157,8 @@ google_compare_guide() {
     "$f" >"$WORK/guide-block"
     python3 - "$WORK/guide.md" "$WORK/guide-block" <<'PY' || missing="${missing} ${f}"
 import sys
-page, block = (open(p, encoding="utf-8").read() for p in sys.argv[1:])
+# Without the outer spaces of each line: the page has blocks inside lists.
+page, block = ("\n".join(l.strip() for l in open(p, encoding="utf-8")) for p in sys.argv[1:])
 sys.exit(0 if block.strip() in page else 1)
 PY
   done
