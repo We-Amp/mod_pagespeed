@@ -238,6 +238,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Compare what the lanes ran
+        id: compare
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -I tools/ci/never_run_tests.py --run "${GITHUB_RUN_ID}"
+      # A night in which a lane was skipped ends green but is not judged. Who
+      # needs a judged night (a release) looks for a success of this step.
+      - name: The night was judged
+        if: steps.compare.outputs.judged == 'true'
+        run: echo "Every lane ran, and no test is missing."

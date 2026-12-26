@@ -635,11 +635,18 @@ A system test may skip in a lane that lacks what it needs, but must run in
 another one. The hosted job `never-run` in `nightly.yml` (`System tests no
 lane runs`; `actions: read`, `contents: read`, no secret) reads the logs of
 the night's system-test jobs after both tiers and fails when a test skipped in
-all of them, or when no lane started a test file
-(`tools/ci/never_run_tests.py`; its `LANES` name the jobs). Known cases are in
-`test/system/never_run.txt` with their reason; an entry that runs again fails
-too. When one of those jobs did not succeed the night is not judged, and the
-job says so in a notice.
+all of them, or when none of them collected it (`tools/ci/never_run_tests.py`;
+its `LANES` name the jobs). It also fails, without a verdict on the tests,
+when what it read from a log differs from pytest's own totals. Known cases are
+in `test/system/never_run.txt` with their reason; an entry that runs again
+fails too.
+
+When one of those jobs was skipped (the build runners are switched off, for
+example) or failed, the night is not judged: the job stays green, with a
+warning and a line in its summary, and its step `The night was judged` is
+skipped. A release needs a night in which that step succeeded, no older than
+the last change to a test or a lane: `never_run_tests.py --release <commit>`
+finds it, or says that there is none.
 
 ### The nightly-red issue
 

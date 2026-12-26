@@ -18,12 +18,15 @@
 # removed at the end. PACKAGED_NGINX_CONTAINER names it.
 set -euo pipefail
 
-SO="$(realpath "${1:?usage: run_packaged_nginx_tests.sh <ngx_pagespeed_module.so>}")"
+SO="${1:?usage: run_packaged_nginx_tests.sh <ngx_pagespeed_module.so>}"
+# docker would make a folder of a path that does not exist.
+[ -f "${SO}" ] || { echo "no such file: ${SO}" >&2; exit 2; }
+SO="$(realpath "${SO}")"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 # The image the shared-cache check pins.
 IMAGE="$(sed -n 's/^FROM //p' "${ROOT}/test/system/shared_cache/Dockerfile.nginx")"
 
-docker run --rm --init \
+docker run --rm --init --cpus=2 --memory=4g --memory-swap=4g \
   --name "${PACKAGED_NGINX_CONTAINER:-packaged-nginx-tests-$$}" \
   -e DEBIAN_FRONTEND=noninteractive -e UBUNTU_MIRROR \
   -v "${ROOT}:/src:ro" \

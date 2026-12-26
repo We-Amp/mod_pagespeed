@@ -7,13 +7,13 @@ mod_pagespeed 1.1 has NO markdown render moat (no headless browser). Whatever th
 agent_optimize configuration, an ``Accept: text/markdown`` request for an HTML
 page MUST receive a normal HTML 200 — never a markdown body and never a 4xx
 decline. That "never mis-serve, never cloak" invariant is the load-bearing
-safety property, and because this file runs under EVERY port's system-test job
-(Apache / nginx / Envoy / IIS), a pass on all of them IS the port-parity proof.
+safety property.
 
 With ``AgentOptimize on`` (the operator flag is the only gate, with no
 server-side entitlement of any kind) an ``Accept: text/markdown`` HTML response
 also names ``Accept`` in ``Vary``. Two servers of the secondary port that
-differ in that option alone show it (lane fixture secondary_vhosts).
+differ in that option alone show it (lane fixture secondary_vhosts, which the
+Apache and nginx lanes have).
 
 Ported intent: port-parity for negotiation and safety; the render-fidelity
 rows do not apply on 1.1, which has no headless browser.

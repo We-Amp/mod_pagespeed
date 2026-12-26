@@ -5,29 +5,41 @@
 
     never_run_tests.py --run <run id>     read the logs of that nightly run
     never_run_tests.py <log> ...          read these job logs instead
+    never_run_tests.py --release <commit>  is there a judged night for it?
     never_run_tests.py --self-test
 
 A test may skip in a lane that lacks what it needs, but must run in another
 one; of a test with parameters, one case that runs is enough. This reads the
 case lines (pytest -v) in the logs of the jobs in LANES and fails for a test
-that skips in every lane, for a test file of FOLDERS that no lane starts, and
-for a lane whose log has no case lines. test/system/never_run.txt lists the
-known ones, each with its reason; an entry that does run now fails too, so
-that the list stays true.
+that skips in every lane and for a test in FOLDERS that no lane collects.
+test/system/never_run.txt lists the known tests, or whole files, each with its
+reason; an entry that does run now fails, so that the list stays true.
 
-A night in which a lane did not succeed proves nothing about the tests of the
-others, so it is not judged (exit 0, with a notice). --run needs the gh
-command and a token that may read Actions; GITHUB_REPOSITORY names the
-repository.
+The cases read from a log must add up to pytest's own totals. When they do
+not, the check fails because it could not read the log, and says nothing about
+the tests.
+
+A night in which a lane was skipped or failed proves nothing about the tests
+of the others. It is not judged: exit 0, with a warning, a line in the job
+summary, and without the output judged=true (GITHUB_OUTPUT), on which
+nightly.yml runs its step "The night was judged". --release looks for that
+step: it wants a judged night on master at the commit or before it, with no
+change to a test or a lane (LANE_FILES) in between, and otherwise says what is
+missing and exits 1. It needs a checkout with the history.
+
+--run and --release need the gh command and a token that may read Actions;
+GITHUB_REPOSITORY names the repository.
 """
 
+import ast
 import collections
 import json
 import os
 import re
 import subprocess
 import sys
-from typing import Dict, Iterable, List, Set, Tuple
+import time
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 LANES = (
     "nightly / Apache system tests (daemon lane)",
@@ -40,18 +52,104 @@ LANES = (
 # "" is test/system itself. The other folders hold tests of the test tools,
 # which Bazel runs, and the Envoy lane, which is not part of the night.
 FOLDERS = ("", "automatic/", "iis/", "nginx/", "system/")
+# What decides which tests a lane runs.
+LANE_FILES = ("test/system", "docker", "tools/ci/never_run_tests.py",
+              ".github/workflows/nightly.yml", ".github/workflows/pipeline-nightly.yml",
+              ".github/workflows/pipeline-full.yml")
+JOB, STEP = "System tests no lane runs", "The night was judged"
+NIGHTS = 20
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SYSTEM = os.path.join(ROOT, "test", "system")
-CASE = re.compile(
-    r"([\w/\\.-]+\.py::.*?) (PASSED|FAILED|ERROR|XFAIL|XPASS|SKIPPED)\b")
+WORKFLOWS = os.path.join(ROOT, ".github", "workflows")
+
+# The time stamp of a job log, and colours.
+NOISE = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ?|\x1b\[[0-9;]*[A-Za-z]")
+# No \b at the end: the reason of a skip that is too long for the line follows
+# without a space ("SKIPPEDn) [  6%]").
+CASE = re.compile(r"(\S+\.py::[\w:]+)(?:\[.*?\])? "
+                  r"(PASSED|FAILED|ERROR|XFAIL|XPASS|SKIPPED)")
+# A test that prints has its outcome on a later line.
+OPEN_CASE = re.compile(r"(\S+\.py::[\w:]+)(?:[\[ ]|$)")
+OUTCOME = re.compile(r"(PASSED|FAILED|XFAIL|XPASS|SKIPPED|ERROR(?= *(?:\[|$)))")
+TOTALS = re.compile(r"=+ (.*\d+ \w+.*) in [\d.]+s.*=+$")
+WORDS = {"passed": "PASSED", "failed": "FAILED", "skipped": "SKIPPED",
+         "xfailed": "XFAIL", "xpassed": "XPASS", "error": "ERROR", "errors": "ERROR"}
 
 
-def cases(log: str) -> Iterable[Tuple[str, bool]]:
-    """(test without its parameters, whether it ran) for every case line."""
-    for name, outcome in CASE.findall(log):
-        name = name.split("[")[0].replace("\\", "/").split("test/system/")[-1]
-        yield name, outcome != "SKIPPED"
+def sessions(log: str) -> Iterable[Tuple[List[Tuple[str, str]], Optional[Dict[str, int]]]]:
+    """(name and outcome of each case, pytest's totals) for each pytest run."""
+    found: Optional[List[Tuple[str, str]]] = None
+    pending = ""
+    cases_over = False
+    for raw in log.splitlines():
+        line = NOISE.sub("", raw)
+        if re.match(r"=+ test session starts =+$", line):
+            if found is not None:
+                yield found, None
+            found, pending, cases_over = [], "", False
+            continue
+        if found is None:
+            continue
+        totals = TOTALS.match(line)
+        if totals:
+            count = {}
+            for number, word in re.findall(r"(\d+) (\w+)", totals.group(1)):
+                if word in WORDS:
+                    count[WORDS[word]] = int(number)
+            yield found, count
+            found = None
+            continue
+        # Failures, warnings: sections that name tests as well.
+        cases_over = cases_over or line.startswith("====")
+        if cases_over:
+            continue
+        case, started, outcome = CASE.match(line), OPEN_CASE.match(line), OUTCOME.match(line)
+        if case:
+            found.append((_name(case.group(1)), case.group(2)))
+            pending = ""
+        elif started:
+            pending = _name(started.group(1))
+        elif outcome and pending:
+            found.append((pending, outcome.group(1)))
+            pending = ""
+    if found is not None:
+        yield found, None
+
+
+def _name(name: str) -> str:
+    return name.replace("\\", "/").split("test/system/")[-1]
+
+
+def read_lane(log: str) -> Tuple[List[Tuple[str, str]], str]:
+    """(the cases of a lane, why its log could not be read)."""
+    cases: List[Tuple[str, str]] = []
+    runs = list(sessions(log))
+    if not runs:
+        return [], "no pytest run in it"
+    for i, (found, totals) in enumerate(runs):
+        if totals is None:
+            # A lane may try again after a run that did not get to its end.
+            if i + 1 < len(runs):
+                continue
+            return [], "the last pytest run has no totals"
+        read = dict(collections.Counter(outcome for _, outcome in found))
+        if read != totals:
+            return [], f"found {read}, pytest counted {totals}"
+        cases += found
+    return cases, ""
+
+
+def tests_in(source: str) -> List[str]:
+    """The tests a file defines, as pytest names them (inherited ones not)."""
+    names = []
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.FunctionDef) and node.name.startswith("test_"):
+            names.append(node.name)
+        if isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+            names += [f"{node.name}::{f.name}" for f in node.body
+                      if isinstance(f, ast.FunctionDef) and f.name.startswith("test_")]
+    return names
 
 
 def parse_known(text: str) -> Dict[str, str]:
@@ -65,82 +163,162 @@ def parse_known(text: str) -> Dict[str, str]:
     return known
 
 
-def check(logs: Dict[str, str], files: Iterable[str], known: Dict[str, str]) -> List[str]:
-    errors = []
+def check(logs: Dict[str, str], tests: Iterable[str], known: Dict[str, str]) -> List[str]:
+    unread = []
     ran: Set[str] = set()
-    skipped: Dict[str, int] = collections.Counter()
+    skipped: Set[str] = set()
     for lane, log in logs.items():
-        found = list(cases(log))
-        if not found:
-            errors.append(f"no test results in the log of {lane}")
-        for name, did_run in found:
-            if did_run:
-                ran.add(name)
-            else:
-                skipped[name] += 1
-    if errors:
-        return errors
-    started = {name.split("::")[0] for name in ran | set(skipped)}
-    never = {name: "skips in every lane" for name in skipped if name not in ran}
-    never.update((f, "no lane starts this file") for f in files if f not in started)
-    for name in sorted(never):
-        if name not in known:
-            errors.append(f"{name}: {never[name]}")
-    for name in sorted(known):
-        if name not in never:
-            errors.append(f"{name}: runs now, or is gone; remove it from never_run.txt")
+        cases, why = read_lane(log)
+        if why:
+            unread.append(f"could not read the log of {lane}: {why}")
+        for name, outcome in cases:
+            (skipped if outcome == "SKIPPED" else ran).add(name)
+    if unread:
+        return unread
+    never = {name: "skips in every lane" for name in skipped - ran}
+    never.update((name, "no lane collects this test")
+                 for name in tests if name not in ran | skipped)
+    errors = [f"{name}: {never[name]}" for name in sorted(never)
+              if name not in known and name.split("::")[0] not in known]
+    errors += [f"{entry}: runs now, or is gone; remove it from never_run.txt"
+               for entry in sorted(known)
+               if not any(name == entry or name.startswith(entry + "::") for name in never)]
     return errors
 
 
 def _gh(*args: str) -> str:
-    return subprocess.run(["gh", "api", *args], check=True, stdout=subprocess.PIPE,
-                          encoding="utf-8", errors="replace").stdout
+    """gh api, up to five tries when the server or the network fails."""
+    for delay in (10, 20, 40, 80, 0):
+        done = subprocess.run(["gh", "api", *args], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, encoding="utf-8", errors="replace")
+        if done.returncode == 0:
+            return done.stdout
+        # 404: the log of a job that has just ended may not be there yet.
+        if not delay or re.search(r"HTTP 4(?!04|08|29)\d\d", done.stderr):
+            break
+        print(f"gh api failed, again in {delay}s: {done.stderr[:200]}", file=sys.stderr)
+        time.sleep(delay)
+    raise SystemExit(f"::error::gh api {args[-1]}: {done.stderr[:300]}")
 
 
 def night(run: str) -> Dict[str, str]:
     """The logs of the lanes, or nothing when a lane did not succeed."""
     path = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions"
-    lines = _gh("--paginate", f"{path}/runs/{run}/jobs?per_page=100",
-                "--jq", ".jobs[] | [.name, .conclusion, .id] | @json")
+    lines = _gh("--paginate", "--jq", ".jobs[] | [.name, .conclusion, .id] | @json",
+                f"{path}/runs/{run}/jobs?per_page=100")
     jobs = {name: (conclusion, job) for name, conclusion, job in
             map(json.loads, lines.splitlines())}
     missing = [lane for lane in LANES if lane not in jobs]
     if missing:
         raise SystemExit(f"::error::this run has no job {missing}: update LANES")
-    failed = [lane for lane in LANES if jobs[lane][0] != "success"]
-    if failed:
-        print(f"::notice::not judged, these lanes did not succeed: {', '.join(failed)}")
+    other = [f"{lane} ({jobs[lane][0]})" for lane in LANES if jobs[lane][0] != "success"]
+    if other:
+        text = f"Not judged, these lanes did not succeed: {', '.join(other)}"
+        print(f"::warning::{text}")
+        _append("GITHUB_STEP_SUMMARY", f"### System tests no lane runs\n\n{text}.")
         return {}
     # Job logs hold escape sequences, which gh prints only when told to.
     return {lane: _gh("--allow-escape-sequences", f"{path}/jobs/{jobs[lane][1]}/logs")
             for lane in LANES}
 
 
+def _git(*args: str) -> "subprocess.CompletedProcess[str]":
+    return subprocess.run(["git", "-C", ROOT, *args], stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, encoding="utf-8")
+
+
+def release(commit: str) -> str:
+    """Why no judged night covers the commit, or nothing when one does."""
+    path = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions"
+    runs = json.loads(_gh(f"{path}/workflows/nightly.yml/runs"
+                          f"?branch=master&status=completed&per_page={NIGHTS}"))
+    for run in runs["workflow_runs"]:
+        steps = _gh("--paginate", "--jq",
+                    f'.jobs[] | select(.name == "{JOB}") | .steps[]'
+                    f' | select(.name == "{STEP}") | .conclusion',
+                    f"{path}/runs/{run['id']}/jobs?per_page=100").split()
+        head = run["head_sha"]
+        if steps != ["success"] or _git("merge-base", "--is-ancestor", head, commit).returncode:
+            continue
+        changed = _git("diff", "--name-only", head, commit, "--", *LANE_FILES)
+        if changed.returncode:
+            raise SystemExit(f"::error::git diff: {changed.stderr[:300]}")
+        night_of = f"night {run['id']} of {run['created_at'][:10]} at {head[:12]}"
+        if changed.stdout:
+            files = changed.stdout.split()
+            return (f"the last judged one, {night_of}, is older than changes to "
+                    f"{len(files)} files of the tests or lanes, such as {files[0]}")
+        print(f"judged: {night_of}")
+        return ""
+    return f"none of the last {len(runs['workflow_runs'])} nightly runs was judged"
+
+
+def _append(variable: str, text: str) -> None:
+    if os.environ.get(variable):
+        with open(os.environ[variable], "a", encoding="utf-8") as f:
+            f.write(text + "\n")
+
+
+def _read(*path: str) -> str:
+    with open(os.path.join(*path), encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def all_tests() -> List[str]:
+    return [f"{folder}{name}::{test}" for folder in FOLDERS
+            for name in sorted(os.listdir(os.path.join(SYSTEM, folder)))
+            if name.startswith("test_") and name.endswith(".py")
+            for test in tests_in(_read(SYSTEM, folder, name))]
+
+
 def self_test() -> None:
-    a = ("2026-01-01T00:00:00Z system/test_a.py::T::test_one PASSED [ 1%]\n"
-         "system/test_a.py::test_two[a b-1] SKIPPED (needs x) [ 2%]\n"
-         "system/test_a.py::test_two[c] SKIPPED (needs x) [ 3%]\n")
-    b = ("test\\system\\system\\test_a.py::T::test_one SKIPPED (y)\n"
-         "test\\system\\iis\\test_b.py::test_three FAILED\n")
-    files = ["system/test_a.py", "iis/test_b.py"]
-    two = "system/test_a.py::test_two"
-    assert check({"a": a, "b": b}, files, {}) == [f"{two}: skips in every lane"]
-    assert check({"a": a, "b": b}, files, {two: "why"}) == []
-    # One parameter that runs is enough.
-    assert check({"a": a, "b": b + f"{two}[c] PASSED\n"}, files, {}) == []
-    assert check({"a": a, "b": b}, files + ["test_c.py"], {two: "why"}) == [
-        "test_c.py: no lane starts this file"]
-    assert "runs now" in check({"a": a, "b": b}, files,
-                               {two: "why", "iis/test_b.py::test_three": "why"})[0]
-    assert check({"a": a, "b": "nothing"}, files, {}) == [
-        "no test results in the log of b"]
+    def log(cases: str, totals: str) -> str:
+        return (f"noise\n=== test session starts ===\n{cases}"
+                f"=== warnings summary ===\nsystem/test_a.py::test_two[c]\n"
+                f"=== {totals} in 1.00s (0:00:01) ===\n")
+
+    one, two, three = ("system/test_a.py::T::test_one", "system/test_a.py::test_two",
+                       "iis/test_b.py::test_three")
+    a = log(f"2026-01-01T00:00:00.0Z {one} PASSED [ 1%]\n"
+            f"{two}[a b-1] SKIPPED (needs x) [ 2%]\n"
+            f"{two}[c] SKIPPEDn) [  6%]\n", "1 passed, 2 skipped, 3 deselected")
+    b = log("test\\system\\system\\test_a.py::T::test_one SKIPPED (y)\n"
+            "test\\system\\iis\\test_b.py::test_three some output\n"
+            "ERROR ( message: printed )\nPASSED\n", "1 passed, 1 skipped, 1 warning")
+    tests = [one, two, three]
+    assert check({"a": a, "b": b}, tests, {}) == [f"{two}: skips in every lane"]
+    assert check({"a": a, "b": b}, tests, {two: "why"}) == []
+    assert check({"a": a, "b": b}, tests, {"system/test_a.py": "why"}) == []
+    # One case that runs is enough.
+    c = log(f"{two}[c] PASSED\n", "1 passed")
+    assert check({"a": a, "b": b, "c": c}, tests, {}) == []
+    four = "system/test_a.py::test_four"
+    assert check({"a": a, "b": b}, tests + [four], {two: "why"}) == [
+        f"{four}: no lane collects this test"]
+    assert check({"a": a, "b": b}, tests, {two: "why", three: "why"}) == [
+        f"{three}: runs now, or is gone; remove it from never_run.txt"]
+    cut = a[:a.index("=== 1 passed")]
+    for broken, words in (("nothing", "no pytest run"), (cut, "no totals"),
+                          (a.replace(f"{two}[c] SKIPPEDn", "x"), "pytest counted")):
+        errors = check({"a": a, "b": broken}, tests, {})
+        assert len(errors) == 1 and words in errors[0], errors
+        assert errors[0].startswith("could not read the log of b"), errors
+    # A run that broke off and was tried again.
+    assert read_lane(cut + a) == read_lane(a)
+    assert tests_in("def test_x(): pass\nclass TestY:\n def test_z(self): pass\n"
+                    "class _Base:\n def test_no(self): pass\n") == ["test_x", "TestY::test_z"]
     assert parse_known(f"# c\n\n{two} the reason\n") == {two: "the reason"}
-    with open(os.path.join(SYSTEM, "never_run.txt"), encoding="utf-8") as f:
-        for name in parse_known(f.read()):
-            path, *test = name.split("::")
-            with open(os.path.join(SYSTEM, path), encoding="utf-8") as source:
-                text = source.read()
-            assert all(part in text for part in test), name
+
+    for entry in parse_known(_read(SYSTEM, "never_run.txt")):
+        path, *test = entry.split("::")
+        text = _read(SYSTEM, path)
+        assert all(part in text for part in test), entry
+    for lane in LANES:
+        tier, _, name = lane.partition(" / ")
+        assert f"\n    name: {name}\n" in _read(WORKFLOWS, f"pipeline-{tier}.yml"), lane
+    nightly = _read(WORKFLOWS, "nightly.yml")
+    assert f"\n    name: {JOB}\n" in nightly and f"\n      - name: {STEP}\n" in nightly
+    assert all(os.path.exists(os.path.join(ROOT, path)) for path in LANE_FILES)
     print("self-test passed")
 
 
@@ -148,28 +326,28 @@ def main(args: List[str]) -> int:
     if args == ["--self-test"]:
         self_test()
         return 0
+    if len(args) == 2 and args[0] == "--release":
+        why = release(args[1])
+        if why:
+            print(f"::error::no judged night for {args[1]}: {why}")
+        return 1 if why else 0
     if len(args) == 2 and args[0] == "--run":
         logs = night(args[1])
         if not logs:
             return 0
     elif args and not args[0].startswith("-"):
-        logs = {}
-        for path in args:
-            with open(path, encoding="utf-8", errors="replace") as f:
-                logs[path] = f.read()
+        logs = {path: _read(path) for path in args}
     else:
         print(__doc__, file=sys.stderr)
         return 2
-    files = [folder + name for folder in FOLDERS
-             for name in sorted(os.listdir(os.path.join(SYSTEM, folder)))
-             if name.startswith("test_") and name.endswith(".py")]
-    with open(os.path.join(SYSTEM, "never_run.txt"), encoding="utf-8") as f:
-        errors = check(logs, files, parse_known(f.read()))
+    errors = check(logs, all_tests(), parse_known(_read(SYSTEM, "never_run.txt")))
     for error in errors:
         print(f"::error::{error}")
-    if not errors:
-        print("every system test runs in at least one lane, or is listed")
-    return 1 if errors else 0
+    if errors:
+        return 1
+    print("every system test runs in at least one lane, or is listed")
+    _append("GITHUB_OUTPUT", "judged=true")
+    return 0
 
 
 if __name__ == "__main__":
