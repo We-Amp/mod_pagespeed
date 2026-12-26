@@ -43,7 +43,7 @@ describe("parseConfigText on the captured server text", () => {
         expect(parsed.optionList).toHaveLength(8);
         expect(parsed.options).toEqual({
           DaemonSocketPath: "/run/pagespeed-optimizer/notify.sock",
-          DaemonVolumePath: "/var/cache/pagespeed-optimizer/v3/cache",
+          DaemonVolumePath: "/var/cache/pagespeed-optimizer/v4/cache",
           EnableRewriting: "1",
           FileCachePath: "/var/cache/mod_pagespeed/",
           InPlaceResourceOptimization: "True",
@@ -94,7 +94,7 @@ describe("parseConfigText on the captured server text", () => {
     expect(lines.map((i) => parsed.lines[i])).not.toContain("Filters");
     const match = lineMatcher("cache path");
     expect(lines.filter((i) => match(parsed.lines[i])).map((i) => parsed.lines[i].trim())).toEqual([
-      "DaemonVolumePath (dmvp)             /var/cache/pagespeed-optimizer/v3/cache",
+      "DaemonVolumePath (dmvp)             /var/cache/pagespeed-optimizer/v4/cache",
       "FileCachePath (afcp)                /var/cache/mod_pagespeed/",
     ]);
   });

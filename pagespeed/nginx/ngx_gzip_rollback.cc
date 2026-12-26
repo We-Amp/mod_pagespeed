@@ -19,6 +19,8 @@
 
 #include "pagespeed/nginx/ngx_gzip_rollback.h"
 
+#include <algorithm>
+
 namespace net_instaweb {
 
 void NgxGZipRollbackLog::BeginCycle(bool gzip_available) {
@@ -27,26 +29,38 @@ void NgxGZipRollbackLog::BeginCycle(bool gzip_available) {
   flags_.clear();
   uints_.clear();
   types_.clear();
-  enabled_ = gzip_available;
+  mode_ =
+      gzip_available ? NgxGZipSetupMode::kAutomatic : NgxGZipSetupMode::kOff;
+}
+
+bool NgxGZipRollbackLog::HasTypes(const void* slot) const {
+  return std::find(types_.begin(), types_.end(), slot) != types_.end();
+}
+
+void NgxGZipRollbackLog::KeepTypesOnly(
+    const std::function<void(intptr_t*)>& reset_flag,
+    const std::function<void(uintptr_t*, uintptr_t)>& reset_uint) {
+  for (intptr_t* slot : flags_) {
+    reset_flag(slot);
+  }
+  for (const Uint& uint : uints_) {
+    reset_uint(uint.slot, uint.unset);
+  }
+  flags_.clear();
+  uints_.clear();
+  mode_ = NgxGZipSetupMode::kTypesOnly;
 }
 
 void NgxGZipRollbackLog::RollBack(
     const std::function<void(intptr_t*)>& reset_flag,
-    const std::function<void(uintptr_t*)>& reset_uint,
+    const std::function<void(uintptr_t*, uintptr_t)>& reset_uint,
     const std::function<void(void*)>& reset_types) {
-  for (intptr_t* slot : flags_) {
-    reset_flag(slot);
-  }
-  for (uintptr_t* slot : uints_) {
-    reset_uint(slot);
-  }
+  KeepTypesOnly(reset_flag, reset_uint);
   for (void* slot : types_) {
     reset_types(slot);
   }
-  flags_.clear();
-  uints_.clear();
   types_.clear();
-  enabled_ = false;
+  mode_ = NgxGZipSetupMode::kOff;
 }
 
 }  // namespace net_instaweb

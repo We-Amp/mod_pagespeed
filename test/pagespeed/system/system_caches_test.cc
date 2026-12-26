@@ -23,9 +23,13 @@
 
 #include <unistd.h>
 
+#include <algorithm>
+#include <chrono>
+#include <climits>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "base/logging.h"
@@ -33,6 +37,7 @@
 #include "net/instaweb/http/public/http_cache.h"
 #include "net/instaweb/http/public/http_value.h"
 #include "net/instaweb/http/public/request_context.h"
+#include "net/instaweb/rewriter/public/integrity_pins.h"
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
 #include "net/instaweb/rewriter/public/rewrite_driver_factory.h"
 #include "net/instaweb/rewriter/public/rewrite_options.h"
@@ -50,6 +55,9 @@
 #include "pagespeed/kernel/base/shared_string.h"
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/stl_util.h"
+#include "pagespeed/kernel/base/string.h"
+#include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/kernel/base/string_writer.h"
 #include "pagespeed/kernel/base/thread_system.h"
 #include "pagespeed/kernel/base/timer.h"
 #include "pagespeed/kernel/cache/async_cache.h"
@@ -73,10 +81,12 @@
 #include "pagespeed/kernel/util/simple_random.h"
 #include "pagespeed/kernel/util/threadsafe_lock_manager.h"
 #include "pagespeed/system/admin_site.h"
+#include "pagespeed/system/cache_flush_file.h"
 #include "pagespeed/system/daemon_html_purge_observer.h"
 #include "pagespeed/system/external_server_spec.h"
 #include "pagespeed/system/memcached_cache.h"
 #include "pagespeed/system/system_cache_path.h"
+#include "pagespeed/system/site_cache_fragment.h"
 #include "pagespeed/system/system_rewrite_options.h"
 #include "pagespeed/system/system_server_context.h"
 #include "test/net/instaweb/rewriter/custom_rewrite_test_base.h"
@@ -88,6 +98,7 @@
 #include "test/pagespeed/kernel/base/mock_message_handler.h"
 #include "test/pagespeed/kernel/base/named_lock_tester.h"
 #include "test/pagespeed/kernel/cache/cache_spammer.h"
+#include "test/pagespeed/kernel/thread/mock_scheduler.h"
 #include "test/pagespeed/kernel/thread/blocking_callback.h"
 #include "test/pagespeed/kernel/thread/worker_test_base.h"
 
@@ -158,6 +169,13 @@ class SystemServerContextNoProxyHtml : public SystemServerContext {
       const SystemServerContextNoProxyHtml&) = delete;
 };
 
+// `Server` is a ServerContext or its IntegrityPins.
+template <class Server>
+bool MustServeOriginal(Server* server, const GoogleUrl& url) {
+  bool vary_on_origin;
+  return server->MustServeOriginal(url, "", "", &vary_on_origin);
+}
+
 class SystemCachesTest : public CustomRewriteTestBase<SystemRewriteOptions> {
  protected:
   static constexpr int kThreadLimit = 3;
@@ -197,8 +215,8 @@ class SystemCachesTest : public CustomRewriteTestBase<SystemRewriteOptions> {
   static constexpr int64 kSmallTierActiveFileCacheKb = 264 * 1024;
 
   // SystemCaches builds a volume per distinct cache path key (the key also
-  // covers the purge settings and flush filename), and the first config to
-  // produce a key fixes that volume's size. So every config this fixture
+  // covers the purge settings and flush filename), and the largest size among
+  // the configs of a directory fixes the size. So every config this fixture
   // hands to SystemCaches states its size explicitly instead of silently
   // getting the 1 GB product default; tests whose scenario needs the small
   // tier set kSmallTierActiveFileCacheKb instead.
@@ -254,13 +272,16 @@ class SystemCachesTest : public CustomRewriteTestBase<SystemRewriteOptions> {
     // kSmallTierActiveFileCacheKb.
     UseFastFileCache(options_.get());
     shared_mem_ = std::make_unique<InProcessSharedMem>(thread_system_.get());
+    // set_hasher() deletes the hasher that the base class has made its server
+    // context and the factory's decoding driver with; neither may keep it.
+    UseMd5Hasher();
     factory_->set_hasher(new MD5Hasher());
+    factory_->RebuildDecodingDriverForTests(server_context_);
     Statistics* stats = factory()->statistics();
     SystemCaches::InitStats(stats);
     SystemServerContext::InitStats(stats);
     // These are normally done by SystemRewriteDriverFactory.
-    CacheStats::InitStats(
-        PropertyCache::GetStatsPrefix(RewriteDriver::kBeaconCohort), stats);
+    ServerContext::InitBeaconCohortStats(stats);
     CacheStats::InitStats(
         PropertyCache::GetStatsPrefix(RewriteDriver::kDomCohort), stats);
     CacheStats::InitStats(
@@ -430,6 +451,12 @@ class SystemCachesTest : public CustomRewriteTestBase<SystemRewriteOptions> {
     return CacheStats::FormatName(prefix, cache);
   }
 
+  // As all keys in memcached and Redis are.
+  GoogleString Prefixed(StringPiece cache) {
+    return CacheKeyPrepender::FormatName(SystemCaches::kExternalCacheKeyPrefix,
+                                         cache);
+  }
+
   GoogleString ThreadsafeLRU() {
     return ThreadsafeCache::FormatName(LRUCache::FormatName());
   }
@@ -448,15 +475,17 @@ class SystemCachesTest : public CustomRewriteTestBase<SystemRewriteOptions> {
   }
 
   GoogleString Pcache(StringPiece cache) {
-    return CachePropertyStore::FormatName3(
-        RewriteDriver::kBeaconCohort,
-        Stats(PropertyCache::GetStatsPrefix(RewriteDriver::kBeaconCohort),
-              cache),
-        RewriteDriver::kDependenciesCohort,
-        Stats(PropertyCache::GetStatsPrefix(RewriteDriver::kDependenciesCohort),
-              cache),
-        RewriteDriver::kDomCohort,
-        Stats(PropertyCache::GetStatsPrefix(RewriteDriver::kDomCohort), cache));
+    // In the order of the names.
+    StringVector cohorts;
+    for (const char* cohort :
+         {RewriteDriver::kBeaconAskedCssCohort,
+          RewriteDriver::kBeaconAskedImagesCohort,
+          RewriteDriver::kBeaconCssCohort, RewriteDriver::kBeaconImagesCohort,
+          RewriteDriver::kDependenciesCohort, RewriteDriver::kDomCohort}) {
+      cohorts.push_back(StrCat(
+          cohort, ":", Stats(PropertyCache::GetStatsPrefix(cohort), cache)));
+    }
+    return JoinCollection(cohorts, "\n");
   }
 
   GoogleString Compressed(StringPiece cache) {
@@ -536,6 +565,84 @@ TEST_F(SystemCachesTest, BasicFileAndLruCache) {
   EXPECT_STREQ(HttpCache(FileCacheWithStats()),
                server_context->http_cache()->Name());
   EXPECT_TRUE(server_context->filesystem_metadata_cache() == nullptr);
+}
+
+// What a page of one server process pins is served as the original by every
+// other one, and after a restart.
+TEST_F(SystemCachesTest, IntegrityPinsAreSharedAndKept) {
+  const GoogleUrl url("http://example.com/a.css");
+  int64 created_ms = 0;
+  {
+    options_->set_file_cache_path(kCachePath);
+    options_->set_use_shared_mem_locking(false);
+    UseFastFileCache(options_.get());
+    std::unique_ptr<SystemRewriteOptions> clone(options_->Clone());
+    PrepareWithConfig(options_.get());
+    std::unique_ptr<ServerContext> server(
+        SetupServerContext(options_.release()));
+    std::unique_ptr<ServerContext> other_port(
+        SetupServerContext(clone.release(), "fake_hostname", 81));
+    ASSERT_TRUE(server->integrity_pins() != nullptr);
+    created_ms = server->integrity_pins()->created_ms();
+    EXPECT_FALSE(MustServeOriginal(server.get(), url));
+    EXPECT_TRUE(server->integrity_pins()->Pin(url, false));
+    EXPECT_TRUE(MustServeOriginal(server.get(), url));
+    EXPECT_FALSE(MustServeOriginal(other_port.get(), url));
+    server->integrity_pins()->PinEverything();
+    EXPECT_TRUE(MustServeOriginal(
+        server.get(), GoogleUrl("http://example.com/b.css")));
+    GoogleString log;
+    StringWriter writer(&log);
+    message_handler()->Dump(&writer);
+    EXPECT_THAT(log, ::testing::HasSubstr("fake_hostname:80: CSS and"));
+  }
+  AdvanceTimeMs(1000);
+  std::unique_ptr<IntegrityPinTable> table = IntegrityPinTable::Open(
+      kCachePath, timer()->NowMs(), message_handler());
+  EXPECT_TRUE(table->is_persistent());
+  EXPECT_EQ(created_ms, table->created_ms());
+  IntegrityPins other_process("fake_hostname:80", "example.com", table.get(),
+                              nullptr, timer(), statistics(), statistics(),
+                              message_handler());
+  EXPECT_TRUE(MustServeOriginal(&other_process, url));
+}
+
+// nginx numbers its server blocks anew when it reads its configuration again,
+// and for a while the workers of both configurations run.
+TEST_F(SystemCachesTest, IntegrityPinsBelongToTheSiteAcrossReloads) {
+  const GoogleUrl url("http://example.com/a.css");
+  const GoogleUrl other_url("http://example.com/b.css");
+  options_->set_file_cache_path(kCachePath);
+  options_->set_use_shared_mem_locking(false);
+  UseFastFileCache(options_.get());
+  PrepareWithConfig(options_.get());
+  int blocks = 0;
+  const auto server = [&](const char* name) {
+    SystemRewriteOptions* config = options_->Clone();
+    config->set_cache_fragment(DeriveSiteCacheFragment({{name}, {"0.0.0.0:80"}}));
+    return std::unique_ptr<ServerContext>(
+        SetupServerContext(config, "dummy_hostname", --blocks));
+  };
+  std::unique_ptr<ServerContext> before = server("example.com");
+  std::unique_ptr<ServerContext> wildcard = server("*.example.com");
+  EXPECT_TRUE(before->integrity_pins()->Pin(url, false));
+  EXPECT_FALSE(MustServeOriginal(wildcard.get(), url));
+
+  // More reloads than the table has places for servers with everything pinned.
+  for (int i = 0; i < 130; ++i) {
+    std::unique_ptr<ServerContext> after = server("example.com");
+    std::unique_ptr<ServerContext> wildcard_after = server("*.example.com");
+    ASSERT_TRUE(MustServeOriginal(after.get(), url)) << i;
+    EXPECT_FALSE(after->integrity_pins()->Pin(url, false)) << i;
+    ASSERT_FALSE(MustServeOriginal(after.get(), other_url)) << i;
+    wildcard_after->integrity_pins()->PinEverything();
+    EXPECT_TRUE(MustServeOriginal(wildcard.get(), other_url)) << i;
+  }
+  // From a new worker to an old one.
+  std::unique_ptr<ServerContext> after = server("example.com");
+  EXPECT_TRUE(after->integrity_pins()->Pin(other_url, false));
+  EXPECT_TRUE(MustServeOriginal(before.get(), other_url));
+  EXPECT_FALSE(MustServeOriginal(server("example.org").get(), url));
 }
 
 TEST_F(SystemCachesTest, BasicFileOnlyCache) {
@@ -670,6 +777,13 @@ class SystemCachesExternalCacheTestBase : public SystemCachesTest {
 
   virtual void SetUpExternalCache(SystemRewriteOptions* options) = 0;
 
+  virtual const char* AsyncStatsName() = 0;
+
+  virtual const char* BlockingStatsName() = 0;
+
+  // A connection of its own to the server, without the stack on top of it.
+  virtual std::unique_ptr<CacheInterface> NewClient() = 0;
+
   // Test helpers
   void TestBasicCacheAndLru();
 
@@ -711,6 +825,126 @@ class SystemCachesExternalCacheTestBase : public SystemCachesTest {
                            thread_system_.get());
   }
 
+  // An entry that a version without the prefix stored, 2.13.0 or older, is not
+  // read, by the asynchronous stack nor by the blocking one.
+  void TestEntriesOfOlderVersion() {
+    if (SkipExternalCacheTests()) {
+      return;
+    }
+    options_->set_file_cache_path(kCachePath);
+    options_->set_use_shared_mem_locking(false);
+    options_->set_lru_cache_kb_per_process(0);
+    options_->set_default_shared_memory_cache_kb(0);
+    options_->set_compress_metadata_cache(false);
+    SetUpExternalCache(options_.get());
+    PrepareWithConfig(options_.get());
+    std::unique_ptr<ServerContext> server_context(
+        SetupServerContext(options_.release()));
+    std::unique_ptr<CacheInterface> client = NewClient();
+    int n = 0;
+    for (CacheInterface* cache :
+         {server_context->metadata_cache(),
+          server_context->filesystem_metadata_cache()}) {
+      SCOPED_TRACE(cache->Name());
+      const GoogleString key =
+          StrCat(SharedServerKeyPrefix(), "format", IntegerToString(n++));
+      TestPut(cache, key, "value");
+      TestGet(cache, key, CacheInterface::kAvailable, "value");
+      TestGet(client.get(), key, CacheInterface::kNotFound, "");
+
+      BlockingCallback stored(thread_system_.get());
+      client->Get(StrCat(SystemCaches::kExternalCacheKeyPrefix, key), &stored);
+      stored.Block();
+      ASSERT_EQ(CacheInterface::kAvailable, stored.result());
+
+      // The same value under the key that the older version used.
+      const GoogleString old_key = StrCat(key, "_old");
+      TestPut(client.get(), old_key, stored.value());
+      TestGet(client.get(), old_key, CacheInterface::kAvailable,
+              stored.value());
+      TestGet(cache, old_key, CacheInterface::kNotFound, "");
+
+      // A purge of one entry reaches it.
+      cache->Delete(key);
+      TestGet(cache, key, CacheInterface::kNotFound, "");
+    }
+  }
+
+  // One lookup of more keys than MemcachedCache asks for in one round trip,
+  // through the whole stack: each callback gets the value of its own key.
+  void TestLookupOfManyKeys() {
+    if (SkipExternalCacheTests()) {
+      return;
+    }
+    options_->set_file_cache_path(kCachePath);
+    options_->set_use_shared_mem_locking(false);
+    options_->set_lru_cache_kb_per_process(0);
+    options_->set_default_shared_memory_cache_kb(0);
+    options_->set_compress_metadata_cache(false);
+    SetUpExternalCache(options_.get());
+    PrepareWithConfig(options_.get());
+    std::unique_ptr<ServerContext> server_context(
+        SetupServerContext(options_.release()));
+    std::unique_ptr<CacheInterface> client = NewClient();
+
+    constexpr int kKeys = 50;
+    // Memcached does not get this one: it is in the file cache.
+    constexpr int kLarge = 37;
+    const GoogleString large(MemcachedCache::kValueSizeThreshold + 1, 'x');
+    int n = 0;
+    for (CacheInterface* cache :
+         {server_context->metadata_cache(),
+          server_context->filesystem_metadata_cache()}) {
+      SCOPED_TRACE(cache->Name());
+      const GoogleString prefix =
+          StrCat(SharedServerKeyPrefix(), "many", IntegerToString(n++), "_");
+      const auto key = [&](int i) {
+        return StrCat(prefix, IntegerToString(i));
+      };
+      const auto value = [&](int i) {
+        return i == kLarge ? large : StrCat("value", IntegerToString(i));
+      };
+      const auto stored = [](int i) { return i % 5 != 0; };
+      for (int i = 0; i < kKeys; ++i) {
+        if (stored(i)) {
+          TestPut(cache, key(i), value(i));
+        }
+      }
+      // On the server the keys have the prefix.
+      TestGet(cache, key(1), CacheInterface::kAvailable, value(1));
+      TestGet(client.get(), key(1), CacheInterface::kNotFound, "");
+
+      // The asynchronous stack asks for the first key alone, and groups those
+      // that arrive before it has the answer. In 3 groups or fewer, one has
+      // more than 16 keys.
+      Histogram* groups = factory()->statistics()->GetHistogram(
+          StrCat(cache->IsBlocking() ? BlockingStatsName() : AsyncStatsName(),
+                 "_get_count"));
+      double num_groups = kKeys;
+      for (int round = 0; round < 20 && num_groups > 3; ++round) {
+        const double before = groups->Count();
+        std::vector<std::unique_ptr<BlockingCallback>> callbacks;
+        auto* request = new CacheInterface::MultiGetRequest;
+        for (int i = 0; i < kKeys; ++i) {
+          callbacks.push_back(
+              std::make_unique<BlockingCallback>(thread_system_.get()));
+          request->emplace_back(key(i), callbacks.back().get());
+        }
+        cache->MultiGet(request);
+        for (int i = 0; i < kKeys; ++i) {
+          SCOPED_TRACE(i);
+          callbacks[i]->Block();
+          EXPECT_EQ(stored(i) ? CacheInterface::kAvailable
+                              : CacheInterface::kNotFound,
+                    callbacks[i]->result());
+          EXPECT_TRUE(callbacks[i]->value() == (stored(i) ? value(i) : ""));
+        }
+        num_groups = groups->Count() - before;
+      }
+      EXPECT_LE(num_groups, 3);
+    }
+  }
+
   void TestCacheShare();
 
   void TestStatsStringMinimal();
@@ -726,6 +960,10 @@ class SystemCachesExternalCacheTestBase : public SystemCachesTest {
   TEST_F(CacheTestClass, BasicCacheShmNoLru) { TestBasicCacheShmNoLru(); }    \
   TEST_F(CacheTestClass, CacheShare) { TestCacheShare(); }                    \
   TEST_F(CacheTestClass, StatsStringMinimal) { TestStatsStringMinimal(); }    \
+  TEST_F(CacheTestClass, EntriesOfOlderVersion) {                             \
+    TestEntriesOfOlderVersion();                                              \
+  }                                                                           \
+  TEST_F(CacheTestClass, LookupOfManyKeys) { TestLookupOfManyKeys(); }        \
   TEST_F(CacheTestClass, StressTest) { StressTestHelper(false); }             \
   TEST_F(CacheTestClass, StressTestWithDeletions) { StressTestHelper(true); } \
   TEST_F(CacheTestClass, BrokenShmFallbackCacheLruShm) {                      \
@@ -762,16 +1000,17 @@ class SystemCachesMemCacheTest : public SystemCachesExternalCacheTestBase {
 
   GoogleString AssembledAsyncCacheWithStats() override {
     return Fallback(
-        Batcher(Stats(SystemCaches::kMemcachedAsync,
-                      AsyncCache::FormatName(MemcachedCache::FormatName())),
-                1, 1000),
+        Prefixed(
+            Batcher(Stats(SystemCaches::kMemcachedAsync,
+                          AsyncCache::FormatName(MemcachedCache::FormatName())),
+                    1, 1000)),
         FileCacheWithStats());
   }
 
   GoogleString AssembledBlockingCacheWithStats() override {
-    return Fallback(
-        Stats(SystemCaches::kMemcachedBlocking, MemcachedCache::FormatName()),
-        FileCacheWithStats());
+    return Fallback(Prefixed(Stats(SystemCaches::kMemcachedBlocking,
+                                   MemcachedCache::FormatName())),
+                    FileCacheWithStats());
   }
 
   void SetUpExternalCache(SystemRewriteOptions* options) override {
@@ -783,11 +1022,29 @@ class SystemCachesMemCacheTest : public SystemCachesExternalCacheTestBase {
     options->set_memcached_timeout_us(5000000);
   }
 
+  const char* AsyncStatsName() override {
+    return SystemCaches::kMemcachedAsync;
+  }
+
+  const char* BlockingStatsName() override {
+    return SystemCaches::kMemcachedBlocking;
+  }
+
+  std::unique_ptr<CacheInterface> NewClient() override {
+    auto client = std::make_unique<MemcachedCache>(
+        ServerSpec(), 1, &client_hasher_, factory()->statistics(),
+        factory()->timer(), factory()->message_handler());
+    client->set_timeout_us(5000000);
+    EXPECT_TRUE(client->Connect());
+    return client;
+  }
+
   void TestBasicMemCacheAndNoLru(int num_threads_specified,
                                  int num_threads_expected);
 
  private:
   ExternalClusterSpec cluster_spec_;
+  MD5Hasher client_hasher_{20};  // As in SystemCaches.
 };
 
 ADD_EXTERNAL_CACHE_TESTS(SystemCachesMemCacheTest)
@@ -899,6 +1156,8 @@ void SystemCachesMemCacheTest::TestBasicMemCacheAndNoLru(
                 num_threads_expected, 1000);
   }
 
+  mem_cache = Prefixed(mem_cache);
+
   EXPECT_STREQ(
       Compressed(Fallback(mem_cache, Stats("file_cache", FileCacheName()))),
       server_context->metadata_cache()->Name());
@@ -954,13 +1213,15 @@ class SystemCachesRedisCacheTest : public SystemCachesExternalCacheTestBase {
   }
 
   GoogleString AssembledAsyncCacheWithStats() override {
-    return Batcher(Stats(SystemCaches::kRedisAsync,
-                         AsyncCache::FormatName(RedisCache::FormatName())),
-                   1, 1000);
+    return Prefixed(
+        Batcher(Stats(SystemCaches::kRedisAsync,
+                      AsyncCache::FormatName(RedisCache::FormatName())),
+                1, 1000));
   }
 
   GoogleString AssembledBlockingCacheWithStats() override {
-    return Stats(SystemCaches::kRedisBlocking, RedisCache::FormatName());
+    return Prefixed(
+        Stats(SystemCaches::kRedisBlocking, RedisCache::FormatName()));
   }
 
   void SetUpExternalCache(SystemRewriteOptions* options) override {
@@ -969,6 +1230,22 @@ class SystemCachesRedisCacheTest : public SystemCachesExternalCacheTestBase {
     // instrumentation a short latency blip of the shared test server times
     // enough operations out to fail the test.
     options->set_redis_timeout_us(5000000);
+  }
+
+  const char* AsyncStatsName() override { return SystemCaches::kRedisAsync; }
+
+  const char* BlockingStatsName() override {
+    return SystemCaches::kRedisBlocking;
+  }
+
+  std::unique_ptr<CacheInterface> NewClient() override {
+    auto client = std::make_unique<RedisCache>(
+        ServerSpec().host, ServerSpec().port, thread_system_.get(),
+        factory()->message_handler(), factory()->timer(),
+        1000 /* reconnection_delay_ms */, 5000000 /* timeout_us */,
+        factory()->statistics(), -1 /* database_index */, -1 /* ttl_sec */);
+    client->StartUp();
+    return client;
   }
 
  private:
@@ -1750,6 +2027,453 @@ TEST_F(SystemCachesTest, FileCacheNoConflictTwoPaths) {
   EXPECT_EQ(0, message_handler()->MessagesOfType(kWarning));
 }
 
+// Several servers can use one FileCachePath with different sizes.  All of them
+// then share a cache of the largest size that one of them sets, whatever the
+// order they register in.
+class SystemCachesSharedPathTest : public SystemCachesTest {
+ protected:
+  // All below the size at which a volume gets a second stripe, see
+  // kFastFileCacheKb.
+  static constexpr int64 kSmallKb = kFastFileCacheKb;
+  static constexpr int64 kMediumKb = kFastFileCacheKb + 4 * 1024;
+  static constexpr int64 kLargeKb = kFastFileCacheKb + 8 * 1024;
+
+  // For MakeConfig: leaves the option at its default.
+  static constexpr int kNotSet = -1;
+
+  std::unique_ptr<SystemRewriteOptions> MakeConfig(StringPiece path,
+                                                   int64 size_kb,
+                                                   int small_tier_percent) {
+    std::unique_ptr<SystemRewriteOptions> config(options_->NewOptions());
+    config->set_file_cache_path(GoogleString(path));
+    if (size_kb != kNotSet) {
+      config->set_file_cache_clean_size_kb(size_kb);
+    }
+    if (small_tier_percent != kNotSet) {
+      config->set_file_cache_small_tier_percent(small_tier_percent);
+    }
+    config->set_default_shared_memory_cache_kb(0);
+    return config;
+  }
+
+  // Checks what the file cache that serves `config` was created with.
+  void ExpectFileCache(SystemRewriteOptions* config, int64 size_kb,
+                       int small_tier_percent) {
+    CycloneCache* cache = system_caches_->GetCache(config)->cyclone_cache();
+    ASSERT_TRUE(cache != nullptr);
+    EXPECT_EQ(size_kb * 1024, cache->config().cache_size_bytes);
+    EXPECT_EQ(small_tier_percent, cache->config().small_tier_percent);
+  }
+
+  int CountInLog(StringPiece text) {
+    GoogleString log;
+    StringWriter writer(&log);
+    message_handler()->Dump(&writer);
+    return CountSubstring(log, text);
+  }
+
+  // Part of every warning about one server that sets less than it gets, and of
+  // the one about servers without a name.
+  static constexpr char kRaised[] = "but the cache it shares";
+  static constexpr char kRaisedUnnamed[] = "number of servers that set";
+  static constexpr char kLate[] = "was not set up at server start";
+};
+
+TEST_F(SystemCachesSharedPathTest, LargestValuesWinInEveryOrder) {
+  // The largest size and the largest percentage are on different servers.
+  std::unique_ptr<SystemRewriteOptions> configs[] = {
+      MakeConfig(kCachePath, kSmallKb, 5), MakeConfig(kCachePath, kLargeKb, 10),
+      MakeConfig(kCachePath, kMediumKb, 30)};
+  std::vector<int> order = {0, 1, 2};
+  int rounds = 0;
+  do {
+    SCOPED_TRACE(StrCat("order ", order[0], order[1], order[2]));
+    RestartPreservingDisk();
+    for (int i : order) {
+      system_caches_->RegisterConfig(configs[i].get(), StrCat("host", i));
+    }
+    system_caches_->RootInit();
+    system_caches_->ChildInit();
+    for (const auto& config : configs) {
+      ExpectFileCache(config.get(), kLargeKb, 30);
+    }
+    // Each server is short of one of the values, or of both: one warning each.
+    ++rounds;
+    EXPECT_EQ(3 * rounds, CountInLog(kRaised));
+    for (int i : order) {
+      EXPECT_EQ(rounds, CountInLog(StrCat(": host", i, " sets ")));
+    }
+  } while (std::next_permutation(order.begin(), order.end()));
+  EXPECT_EQ(6, rounds);
+  // The options still say what each server was configured with.
+  EXPECT_EQ(kSmallKb, configs[0]->file_cache_clean_size_kb());
+  EXPECT_EQ(5, configs[0]->file_cache_small_tier_percent());
+}
+
+TEST_F(SystemCachesSharedPathTest, WarnsOncePerServerThatGetsMore) {
+  auto small = MakeConfig(kCachePath, kSmallKb, 5);
+  auto large = MakeConfig(kCachePath, kLargeKb, 10);
+  auto also_large = MakeConfig(kCachePath, kLargeKb, 10);
+  system_caches_->RegisterConfig(small.get(), "small.example");
+  system_caches_->RegisterConfig(large.get(), "large.example");
+  system_caches_->RegisterConfig(also_large.get(), "also-large.example");
+  system_caches_->RootInit();
+  EXPECT_EQ(1, CountInLog(kRaised));
+  EXPECT_EQ(1, CountInLog(StrCat(
+                   "FileCachePath ", kCachePath,
+                   ": small.example sets FileCacheSizeKb ", kSmallKb,
+                   " and FileCacheSmallTierPercent 5, but the cache it shares "
+                   "with other servers uses the largest value set, "
+                   "FileCacheSizeKb ",
+                   kLargeKb, " and FileCacheSmallTierPercent 10.")));
+}
+
+// A value that a server sets beats the default of a server that does not, also
+// when it is smaller, and for each of the two options on its own.
+TEST_F(SystemCachesSharedPathTest, SetValueBeatsDefaultInBothOrders) {
+  auto sets_size = MakeConfig(kCachePath, kSmallKb, kNotSet);
+  auto sets_percent = MakeConfig(kCachePath, kNotSet, 5);
+  ASSERT_GT(sets_percent->file_cache_clean_size_kb(), kSmallKb);
+  ASSERT_GT(sets_size->file_cache_small_tier_percent(), 5);
+  for (bool size_first : {true, false}) {
+    SCOPED_TRACE(size_first);
+    RestartPreservingDisk();
+    system_caches_->RegisterConfig(
+        size_first ? sets_size.get() : sets_percent.get(), "one");
+    system_caches_->RegisterConfig(
+        size_first ? sets_percent.get() : sets_size.get(), "two");
+    system_caches_->RootInit();
+    system_caches_->ChildInit();
+    ExpectFileCache(sets_size.get(), kSmallKb, 5);
+    ExpectFileCache(sets_percent.get(), kSmallKb, 5);
+  }
+  // A server that gets less than a default it did not set is not reported.
+  EXPECT_EQ(0, CountInLog(kRaised));
+}
+
+// The usual setup: options at the top level, merged into every server.
+TEST_F(SystemCachesSharedPathTest, InheritedValueCountsAsSet) {
+  auto top_level = MakeConfig(kCachePath, kLargeKb, kNotSet);
+  auto inherits = MakeConfig(kCachePath, kNotSet, kNotSet);
+  auto overrides = MakeConfig(kCachePath, kSmallKb, kNotSet);
+  std::unique_ptr<SystemRewriteOptions> servers[] = {
+      std::unique_ptr<SystemRewriteOptions>(top_level->NewOptions()),
+      std::unique_ptr<SystemRewriteOptions>(top_level->NewOptions())};
+  servers[0]->Merge(*top_level);
+  servers[0]->Merge(*inherits);
+  servers[1]->Merge(*top_level);
+  servers[1]->Merge(*overrides);
+  EXPECT_TRUE(servers[0]->has_file_cache_clean_size_kb());
+  EXPECT_FALSE(servers[0]->has_file_cache_small_tier_percent());
+  system_caches_->RegisterConfig(servers[1].get(), "overrides.example");
+  system_caches_->RegisterConfig(servers[0].get(), "inherits.example");
+  system_caches_->RootInit();
+  ExpectFileCache(servers[1].get(), kLargeKb, 10);
+  EXPECT_EQ(1, CountInLog(kRaised));
+  EXPECT_EQ(1, CountInLog(": overrides.example sets "));
+}
+
+TEST_F(SystemCachesSharedPathTest, SymlinkToTheDirectoryCountsAsTheDirectory) {
+  const GoogleString link = StrCat(kAltCachePath, "link");
+  std::filesystem::create_directory_symlink(kCachePath, link);
+  auto direct = MakeConfig(kCachePath, kSmallKb, 10);
+  auto linked = MakeConfig(link, kLargeKb, 10);
+  system_caches_->RegisterConfig(direct.get());
+  system_caches_->RegisterConfig(linked.get());
+  system_caches_->RootInit();
+  ExpectFileCache(direct.get(), kLargeKb, 10);
+  ExpectFileCache(linked.get(), kLargeKb, 10);
+}
+
+// The size chosen for a directory still applies when the directory is created
+// after RootInit().
+TEST_F(SystemCachesSharedPathTest, DirectoryCreatedLaterKeepsItsSize) {
+  const GoogleString path = StrCat(kCachePath, "later");
+  auto small = MakeConfig(path, kSmallKb, 10);
+  auto large = MakeConfig(path, kLargeKb, 10);
+  system_caches_->RegisterConfig(small.get(), "small.example");
+  system_caches_->RegisterConfig(large.get(), "large.example");
+  system_caches_->RootInit();
+  system_caches_->ChildInit();
+  EXPECT_EQ(1, CountInLog(kRaised));
+
+  std::filesystem::create_directories(path);
+  auto purge = MakeConfig(path, kSmallKb, 10);
+  purge->set_enable_cache_purge(true);
+  ExpectFileCache(purge.get(), kLargeKb, 10);
+}
+
+TEST_F(SystemCachesSharedPathTest, OutOfRangePercentIsClampedBeforeComparing) {
+  auto at_limit = MakeConfig(kCachePath, kSmallKb, 50);
+  auto over_limit = MakeConfig(kCachePath, kSmallKb, 200);
+  system_caches_->RegisterConfig(at_limit.get());
+  system_caches_->RegisterConfig(over_limit.get());
+  system_caches_->RootInit();
+  ExpectFileCache(at_limit.get(), kSmallKb, 50);
+  EXPECT_EQ(0, CountInLog(kRaisedUnnamed));
+}
+
+// Purge settings give a server its own SystemCachePath, but the volume files
+// are in the same directory.
+TEST_F(SystemCachesSharedPathTest, CachesInOneDirectoryGetOneSize) {
+  auto flush = MakeConfig(kCachePath, kSmallKb, 10);
+  auto purge = MakeConfig(kCachePath, kLargeKb, 10);
+  purge->set_enable_cache_purge(true);
+  // Another spelling of the directory (kCachePath ends in a slash).
+  auto spelled = MakeConfig(StrCat(kCachePath, "."), kMediumKb, 10);
+  system_caches_->RegisterConfig(flush.get());
+  system_caches_->RegisterConfig(purge.get());
+  system_caches_->RegisterConfig(spelled.get());
+  system_caches_->RootInit();
+  EXPECT_NE(system_caches_->GetCache(flush.get()),
+            system_caches_->GetCache(purge.get()));
+  EXPECT_NE(system_caches_->GetCache(flush.get()),
+            system_caches_->GetCache(spelled.get()));
+  ExpectFileCache(flush.get(), kLargeKb, 10);
+  ExpectFileCache(purge.get(), kLargeKb, 10);
+  ExpectFileCache(spelled.get(), kLargeKb, 10);
+  // Servers without a name share one line.
+  EXPECT_EQ(0, CountInLog(kRaised));
+  EXPECT_EQ(1, CountInLog(kRaisedUnnamed));
+  EXPECT_EQ(1, CountInLog("cache they share uses: 2."));
+}
+
+TEST_F(SystemCachesSharedPathTest, DifferentDirectoriesKeepTheirOwnSizes) {
+  auto small = MakeConfig(kCachePath, kSmallKb, 5);
+  auto large = MakeConfig(kAltCachePath, kLargeKb, 10);
+  system_caches_->RegisterConfig(small.get());
+  system_caches_->RegisterConfig(large.get());
+  system_caches_->RootInit();
+  ExpectFileCache(small.get(), kSmallKb, 5);
+  ExpectFileCache(large.get(), kLargeKb, 10);
+  EXPECT_EQ(0, CountInLog(kRaisedUnnamed));
+  EXPECT_EQ(0, CountInLog(kLate));
+}
+
+// An unplugged server does not use its cache, so its size does not matter.
+TEST_F(SystemCachesSharedPathTest, UnpluggedServerDoesNotCount) {
+  auto unplugged = MakeConfig(kCachePath, kLargeKb, 30);
+  unplugged->set_enabled(RewriteOptions::kEnabledUnplugged);
+  auto small = MakeConfig(kCachePath, kSmallKb, 5);
+  system_caches_->RegisterConfig(unplugged.get());
+  system_caches_->RegisterConfig(small.get());
+  system_caches_->RootInit();
+  ExpectFileCache(small.get(), kSmallKb, 5);
+  ExpectFileCache(unplugged.get(), kSmallKb, 5);
+  EXPECT_EQ(0, CountInLog(kRaisedUnnamed));
+}
+
+// Setting up memcached looks up the file cache, for values that are too large
+// for memcached.  That must not create the file cache before every size is
+// known.  Nothing connects to the server before ChildInit().
+TEST_F(SystemCachesSharedPathTest, MemcachedServerGetsTheSharedFileCache) {
+  auto memcached = MakeConfig(kCachePath, kSmallKb, 10);
+  ExternalClusterSpec cluster;
+  cluster.servers.emplace_back("localhost", 11211);
+  memcached->set_memcached_servers(cluster);
+  auto large = MakeConfig(kCachePath, kLargeKb, 10);
+  system_caches_->RegisterConfig(memcached.get());
+  system_caches_->RegisterConfig(large.get());
+  system_caches_->RootInit();
+  EXPECT_EQ(system_caches_->GetCache(large.get()),
+            system_caches_->GetCache(memcached.get()));
+  ExpectFileCache(memcached.get(), kLargeKb, 10);
+}
+
+// Which old cache files a server start removes.
+class SystemCachesOldFilesTest : public SystemCachesSharedPathTest {
+ protected:
+  static constexpr char kRemoved[] = "Removed old cache file ";
+
+  // Starts with a cache of `size_kb`, stops, and returns its volume file.
+  std::filesystem::path MakeVolume(int64 size_kb) {
+    auto config = MakeConfig(kCachePath, size_kb, 0);
+    system_caches_->RegisterConfig(config.get());
+    system_caches_->RootInit();
+    CycloneCache* cache =
+        system_caches_->GetCache(config.get())->cyclone_cache();
+    std::filesystem::path file;
+    if (cache != nullptr) {
+      const std::vector<std::filesystem::path> known = volumes_;
+      for (const auto& entry :
+           std::filesystem::directory_iterator(kCachePath)) {
+        const bool is_volume =
+            StringPiece(entry.path().filename().string())
+                .starts_with("cyclone-");
+        if (is_volume && std::find(known.begin(), known.end(), entry.path()) ==
+                             known.end()) {
+          file = entry.path();
+          volumes_.push_back(file);
+        }
+      }
+      cache->ShutDown();
+    }
+    RestartPreservingDisk();
+    return file;
+  }
+
+  // The name the file would have in cache file format 9.
+  static std::filesystem::path InFormat9(const std::filesystem::path& file) {
+    const std::string name = file.filename().string();
+    const size_t hash = name.rfind('-');
+    return file.parent_path() / ("cyclone-9" + name.substr(hash));
+  }
+
+  static void MakeOld(const std::filesystem::path& file) {
+    std::filesystem::last_write_time(
+        file, std::filesystem::file_time_type::clock::now() -
+                  std::chrono::hours(25));
+  }
+
+  // Starts with a cache of kLargeKb and leaves it running.
+  void Start() {
+    config_ = MakeConfig(kCachePath, kLargeKb, 0);
+    system_caches_->RegisterConfig(config_.get());
+    system_caches_->RootInit();
+    ExpectFileCache(config_.get(), kLargeKb, 0);
+  }
+
+  std::unique_ptr<SystemRewriteOptions> config_;
+  std::vector<std::filesystem::path> volumes_;
+};
+
+// Memcached and Redis have no files with a format in the name, so their keys
+// have the same number: change the two together.
+TEST_F(SystemCachesOldFilesTest, ExternalCachesHaveTheFormatOfTheFileCache) {
+  const GoogleString name = MakeVolume(kLargeKb).filename().string();
+  EXPECT_TRUE(StringPiece(name).starts_with(StrCat(
+      "cyclone-",
+      GoogleString(SystemCaches::kExternalCacheKeyPrefix).substr(1, 2), "-")))
+      << name;
+}
+
+TEST_F(SystemCachesOldFilesTest, OtherFormatsAndOldUnusedFilesAreRemoved) {
+  const std::filesystem::path written_today = MakeVolume(kSmallKb);
+  const std::filesystem::path old = MakeVolume(kMediumKb);
+  ASSERT_FALSE(written_today.empty());
+  ASSERT_FALSE(old.empty());
+  const std::filesystem::path other_format = InFormat9(written_today);
+  std::filesystem::copy_file(written_today, other_format);
+  const std::filesystem::path unrelated = StrCat(kCachePath, "/other-9.dat");
+  std::filesystem::copy_file(written_today, unrelated);
+  MakeOld(old);
+
+  system_caches_->set_remove_old_cache_files(true);
+  Start();
+  EXPECT_FALSE(std::filesystem::exists(other_format));
+  EXPECT_FALSE(std::filesystem::exists(old));
+  // Perhaps another server's, which is not running at the moment.
+  EXPECT_TRUE(std::filesystem::exists(written_today));
+  EXPECT_TRUE(std::filesystem::exists(unrelated));
+  EXPECT_EQ(2, CountInLog(kRemoved));
+  EXPECT_EQ(1, CountInLog("another cache file format"));
+  EXPECT_EQ(1, CountInLog("no server uses a cache of its size"));
+}
+
+TEST_F(SystemCachesOldFilesTest, NothingIsRemovedUnlessAskedFor) {
+  const std::filesystem::path old = MakeVolume(kSmallKb);
+  ASSERT_FALSE(old.empty());
+  std::filesystem::copy_file(old, InFormat9(old));
+  MakeOld(old);
+  Start();
+  EXPECT_TRUE(std::filesystem::exists(old));
+  EXPECT_TRUE(std::filesystem::exists(InFormat9(old)));
+  EXPECT_EQ(0, CountInLog(kRemoved));
+}
+
+TEST_F(SystemCachesOldFilesTest, APrivateDirectoryKeepsNoUnusedFile) {
+  const std::filesystem::path written_today = MakeVolume(kSmallKb);
+  ASSERT_FALSE(written_today.empty());
+  system_caches_->AddPrivateCacheDirectory(kCachePath);
+  Start();
+  EXPECT_FALSE(std::filesystem::exists(written_today));
+}
+
+// Another server, or a worker that still runs after a reload.
+TEST_F(SystemCachesOldFilesTest, AFileThatIsOpenIsKept) {
+  const std::filesystem::path file = MakeVolume(kSmallKb);
+  ASSERT_FALSE(file.empty());
+  CycloneCache::Config config;
+  config.cache_path = StrCat(kCachePath, "/cyclone.dat");
+  config.cache_size_bytes = kSmallKb * 1024;
+  CycloneCache other(config, factory()->statistics(), message_handler());
+  ASSERT_TRUE(other.IsHealthy());
+  MakeOld(file);
+  system_caches_->AddPrivateCacheDirectory(kCachePath);
+  Start();
+  EXPECT_TRUE(std::filesystem::exists(file));
+  EXPECT_EQ(0, CountInLog(kRemoved));
+  other.ShutDown();
+}
+
+#ifndef _WIN32
+// The cache that did not start could be the one a file belongs to.
+TEST_F(SystemCachesOldFilesTest, UnusedFilesAreKeptWhenACacheDidNotStart) {
+  const std::filesystem::path old = MakeVolume(kSmallKb);
+  ASSERT_FALSE(old.empty());
+  std::filesystem::copy_file(old, InFormat9(old));
+  MakeOld(old);
+  // The same directory by a name that leaves no room for a file name in it.
+  GoogleString long_path = kCachePath;
+  while (long_path.size() + 2 < PATH_MAX) {
+    StrAppend(&long_path, "/.");
+  }
+  ASSERT_TRUE(std::filesystem::is_directory(long_path));
+  auto fails = MakeConfig(long_path, kLargeKb, 0);
+  fails->set_use_shared_mem_locking(false);
+  system_caches_->RegisterConfig(fails.get());
+  system_caches_->set_remove_old_cache_files(true);
+  Start();
+  ASSERT_TRUE(system_caches_->GetCache(fails.get())->cyclone_cache() ==
+              nullptr);
+  EXPECT_TRUE(std::filesystem::exists(old));
+  // Files of another format are nobody's current file.
+  EXPECT_FALSE(std::filesystem::exists(InFormat9(old)));
+}
+#endif
+
+// The number of bytes has to fit in 63 bits.
+TEST_F(SystemCachesSharedPathTest, OutOfRangeSizeIsReported) {
+  constexpr int64 kMaxKb = SystemCachePath::FileCacheSize::kMaxSizeKb;
+  auto negative = MakeConfig(kCachePath, -5, 0);
+  // Not a directory: some filesystems would accept a file of this size.
+  auto too_large = MakeConfig("/dev/null/cache", kMaxKb + 1, 0);
+  system_caches_->RegisterConfig(negative.get());
+  system_caches_->RegisterConfig(too_large.get());
+  // Neither cache can start; the servers do, without a file cache.
+  system_caches_->RootInit();
+  EXPECT_EQ(1, CountInLog("FileCacheSizeKb -5 for FileCachePath"));
+  EXPECT_EQ(1, CountInLog(StrCat("FileCacheSizeKb ", kMaxKb + 1, " for")));
+  EXPECT_EQ(2, CountInLog("the file cache is off until the server is"));
+}
+
+TEST_F(SystemCachesSharedPathTest, CacheCreatedAfterRootInitIsReported) {
+  auto small = MakeConfig(kCachePath, kSmallKb, 10);
+  auto large = MakeConfig(kCachePath, kLargeKb, 10);
+  system_caches_->RegisterConfig(small.get());
+  system_caches_->RegisterConfig(large.get());
+  system_caches_->RootInit();
+  system_caches_->ChildInit();
+  // Registered configurations find their caches.
+  EXPECT_TRUE(system_caches_->GetLockManager(small.get()) != nullptr);
+  ExpectFileCache(small.get(), kLargeKb, 10);
+  EXPECT_EQ(0, CountInLog(kLate));
+
+  // A directory RootInit() did not know: created with the config's own size.
+  auto elsewhere = MakeConfig(kAltCachePath, kMediumKb, 10);
+  ExpectFileCache(elsewhere.get(), kMediumKb, 10);
+  EXPECT_EQ(1, CountInLog(kLate));
+  // Reported when it is created, not on every use.
+  ExpectFileCache(elsewhere.get(), kMediumKb, 10);
+  EXPECT_EQ(1, CountInLog(kLate));
+
+  // Another cache in a known directory joins the size chosen for it.
+  auto purge = MakeConfig(kCachePath, kSmallKb, 10);
+  purge->set_enable_cache_purge(true);
+  ExpectFileCache(purge.get(), kLargeKb, 10);
+  EXPECT_EQ(2, CountInLog(kLate));
+}
+
 // The cache listing carries each Cyclone cache file's sizes and wrap count as
 // fields: on the whole-server listing every file, on a host's listing that
 // host's own file.
@@ -1797,9 +2521,40 @@ TEST_F(SystemCachesTest, CacheListingCarriesTheCacheFileFields) {
                           Integer64ToString(configured))))
         << "global=" << is_global;
     EXPECT_THAT(body, ::testing::HasSubstr(",\"reported_size_bytes\":"));
-    EXPECT_THAT(body, ::testing::HasSubstr(",\"write_buffer_wraps\":0}]"));
+    EXPECT_THAT(body, ::testing::HasSubstr(
+                          ",\"write_buffer_wraps\":0,\"current_entries\":"));
     // The text block the listing printed before is still there.
     EXPECT_THAT(body, ::testing::HasSubstr("Write buffer wraps: 0"));
+  }
+}
+
+// A public console's cache listing names each cache file by its last path
+// component only, in the file fields and in the status text alike.
+TEST_F(SystemCachesTest, PublicCacheListingShortensTheCacheFilePaths) {
+  SystemServerContext* server_context = PopulateCacheForPurgeTest();
+  server_context->PostInitHook();
+  SystemCachePath* cache_path = server_context->cache_path();
+  ASSERT_TRUE(cache_path != nullptr);
+  RequestContextPtr request_context(
+      RequestContext::NewTestRequestContext(thread_system_.get()));
+  for (bool is_global : {true, false}) {
+    StringAsyncFetch fetch(request_context);
+    QueryParams no_params;
+    server_context->admin_site()->PrintCaches(
+        is_global, AdminSite::kPageSpeedAdmin, GoogleUrl(), no_params,
+        server_context->global_system_rewrite_options(), cache_path, &fetch,
+        system_caches_.get(), server_context->filesystem_metadata_cache(),
+        server_context->http_cache(), server_context->metadata_cache(),
+        server_context->page_property_cache(), server_context,
+        true /* public_admin_access */, false /* request_is_local */);
+    ASSERT_TRUE(fetch.done());
+    const GoogleString& body = fetch.buffer();
+    EXPECT_THAT(
+        body, ::testing::HasSubstr("\"cache_files\":[{\"path\":\"\xE2\x80\xA6/"
+                                   "cyclone.dat\",\"configured_size_bytes\":"))
+        << "global=" << is_global;
+    EXPECT_THAT(body, ::testing::Not(::testing::HasSubstr(kCachePath)))
+        << "global=" << is_global << ": " << body;
   }
 }
 
@@ -1841,6 +2596,179 @@ TEST_F(SystemCachesTest, PurgeUrl) {
   EXPECT_EQ(kNotFoundResult, HttpBlockingFindWithOptions(
                                  options, kUrl2, server_context->http_cache(),
                                  &value, &headers));
+}
+
+// The whole-server console looks up a URL of another site, whose cache path is
+// its own.  That path was flushed before this process started, and the request
+// for the console has made the process read the purges of the console's path.
+TEST_F(SystemCachesTest, ALookupKnowsOfAPurgeBeforeTheSiteHasARequest) {
+  std::unique_ptr<SystemRewriteOptions> other_options(options_->Clone());
+  other_options->set_file_cache_path(kAltCachePath);
+  other_options->set_enable_cache_purge(true);
+  const GoogleString flush_file =
+      FlushFile(other_options->cache_flush_settings());
+  ASSERT_TRUE(file_system()->WriteFile(flush_file.c_str(), "",
+                                       message_handler()));
+  const int64 flush_ms =
+      timer()->NowMs() / Timer::kSecondMs * Timer::kSecondMs;
+  AdvanceTimeMs(Timer::kMinuteMs);
+
+  options_->set_file_cache_path(kCachePath);
+  options_->set_enable_cache_purge(true);
+  system_caches_->RegisterConfig(other_options.get());
+  PrepareWithConfig(options_.get());
+  std::unique_ptr<SystemServerContext> serving(
+      SetupServerContext(options_.release(), "a.example.com"));
+  serving->PostInitHook();
+  // The context goes before the cache paths, which the factory outlives.
+  struct Factory : RewriteDriverFactory {
+    using RewriteDriverFactory::TerminateServerContext;
+  };
+  auto terminate = [this](SystemServerContext* context) {
+    (factory()->*(&Factory::TerminateServerContext))(context);
+    delete context;
+  };
+  std::unique_ptr<SystemServerContext, decltype(terminate)> other(
+      SetupServerContext(other_options.release(), "b.example.com"), terminate);
+  factory()->InitServerContext(other.get());
+  SystemServerContext::ConfiguredSite site;
+  site.names.primary = "b.example.com";
+  site.ports = {80};
+  other->AddConfiguredSite(site);
+
+  serving->FlushCacheIfNecessary();
+  ASSERT_FALSE(other->global_options()->has_cache_invalidation_timestamp_ms());
+
+  const GoogleUrl gurl(
+      "http://a.example.com/pagespeed_global_admin/cache"
+      "?url=http%3A%2F%2Fb.example.com%2Fa.css");
+  QueryParams params;
+  params.ParseFromUrl(gurl);
+  StringAsyncFetch fetch(RequestContextPtr(
+      RequestContext::NewTestRequestContext(thread_system_.get())));
+  serving->admin_site()->PrintCaches(
+      true /* is_global */, AdminSite::kPageSpeedAdmin, gurl, params,
+      serving->global_system_rewrite_options(), serving->cache_path(), &fetch,
+      system_caches_.get(), serving->filesystem_metadata_cache(),
+      serving->http_cache(), serving->metadata_cache(),
+      serving->page_property_cache(), serving.get(),
+      false /* public_admin_access */, false /* request_is_local */);
+  mock_scheduler()->AwaitQuiescence();
+  EXPECT_TRUE(fetch.done());
+  EXPECT_THAT(fetch.buffer(), ::testing::HasSubstr("Metadata cache key:"));
+  ASSERT_TRUE(other->global_options()->has_cache_invalidation_timestamp_ms());
+  EXPECT_EQ(flush_ms, other->global_options()->cache_invalidation_timestamp());
+}
+
+// An evicted purge record raises the time before which the whole cache counts
+// as purged.  Purges of single URLs do that only where a purge of the whole
+// cache is allowed.
+TEST_F(SystemCachesTest, SingleUrlPurgesDoNotEmptyACacheThatMayNotBeEmptied) {
+  options_->set_enable_cache_purge(true);
+  SystemServerContext* server_context = PopulateCacheForPurgeTest();
+  server_context->PostInitHook();
+  SystemRewriteOptions* site = server_context->global_system_rewrite_options();
+  RequestContextPtr request_context(
+      RequestContext::NewTestRequestContext(thread_system_.get()));
+  // Purges `count` other URLs with the purge method; returns the last status.
+  int number = 0;
+  GoogleString last_answer;
+  auto purge = [&](int count, const RewriteOptions* directory) {
+    int status = 0;
+    for (int i = 0; i < count; ++i) {
+      AdvanceTimeMs(1);
+      StringAsyncFetch fetch(request_context);
+      server_context->PurgeMethodRequest(
+          StrCat("http://example.com/", GoogleString(900, 'x'),
+                 IntegerToString(++number)),
+          directory, &fetch);
+      EXPECT_TRUE(fetch.done());
+      status = fetch.response_headers()->status_code();
+      last_answer = fetch.buffer();
+    }
+    server_context->FlushCacheIfNecessary();
+    return status;
+  };
+  auto stored = [&] {
+    ResponseHeaders headers;
+    HTTPValue value;
+    return HttpBlockingFindWithOptions(site, kUrl1,
+                                       server_context->http_cache(), &value,
+                                       &headers) == kFoundResult;
+  };
+  const int more_than_fit = RewriteOptions::kCachePurgeBytes / 900 + 2;
+
+  site->ClearSignatureForTesting();
+  site->set_block_purges(kBlockPurgeWhole);
+  EXPECT_EQ(HttpStatus::kOK, purge(1, nullptr));
+  EXPECT_EQ(HttpStatus::kUnavailable, purge(more_than_fit, nullptr));
+  EXPECT_THAT(last_answer, ::testing::HasSubstr("\"success\":false"));
+  EXPECT_THAT(last_answer, ::testing::HasSubstr("cache.flush"));
+  EXPECT_TRUE(stored());
+
+  // A directory opens the method for its own URLs, and no more than that.
+  site->set_block_purges(kBlockPurgeMethod | kBlockPurgeWhole);
+  std::unique_ptr<RewriteOptions> directory(site->Clone());
+  SystemRewriteOptions::DynamicCast(directory.get())->set_block_purges(0);
+  EXPECT_EQ(HttpStatus::kUnavailable, purge(1, directory.get()));
+  EXPECT_TRUE(stored());
+
+  // Without the setting the oldest record makes room, as before.
+  site->set_block_purges(0);
+  EXPECT_EQ(HttpStatus::kOK, purge(1, nullptr));
+  EXPECT_FALSE(stored());
+}
+
+// Touching cache.flush empties the cache with EnableCachePurge on too, unless
+// that file holds the purge record.
+TEST_F(SystemCachesTest, TouchingTheFlushFileWithPurgingOn) {
+  options_->set_enable_cache_purge(true);
+  SystemServerContext* server_context = PopulateCacheForPurgeTest();
+  server_context->PostInitHook();
+  SystemRewriteOptions* options =
+      server_context->global_system_rewrite_options();
+  const GoogleString flush_file = server_context->cache_path()->flush_file();
+  EXPECT_TRUE(strings::EndsWith(flush_file, "/cache.flush")) << flush_file;
+  ResponseHeaders headers;
+  HTTPValue value;
+  server_context->FlushCacheIfNecessary();
+  EXPECT_EQ(kFoundResult, HttpBlockingFindWithOptions(
+                              options, kUrl1, server_context->http_cache(),
+                              &value, &headers));
+
+  ASSERT_TRUE(factory()->file_system()->WriteFile(flush_file.c_str(), "",
+                                                  message_handler()));
+  AdvanceTimeMs(6 * Timer::kSecondMs);
+  server_context->FlushCacheIfNecessary();
+  EXPECT_EQ(kNotFoundResult, HttpBlockingFindWithOptions(
+                                 options, kUrl1, server_context->http_cache(),
+                                 &value, &headers));
+}
+
+TEST_F(SystemCachesTest, ThePurgeRecordIsNeverAFlushFile) {
+  options_->set_enable_cache_purge(true);
+  options_->set_cache_flush_filename("cache.flush");
+  SystemServerContext* server_context = PopulateCacheForPurgeTest();
+  server_context->PostInitHook();
+  EXPECT_EQ("", server_context->cache_path()->flush_file());
+  SystemRewriteOptions* options =
+      server_context->global_system_rewrite_options();
+  RequestContextPtr request_context(
+      RequestContext::NewTestRequestContext(thread_system_.get()));
+  StringAsyncFetch fetch(request_context);
+  server_context->admin_site()->PurgeHandler(
+      kUrl1, server_context->cache_path(), &fetch);
+  ASSERT_TRUE(fetch.success());
+  AdvanceTimeMs(6 * Timer::kSecondMs);
+  server_context->FlushCacheIfNecessary();
+  ResponseHeaders headers;
+  HTTPValue value;
+  EXPECT_EQ(kNotFoundResult, HttpBlockingFindWithOptions(
+                                 options, kUrl1, server_context->http_cache(),
+                                 &value, &headers));
+  EXPECT_EQ(kFoundResult, HttpBlockingFindWithOptions(
+                              options, kUrl2, server_context->http_cache(),
+                              &value, &headers));
 }
 
 // Records the admin purges it is given and answers with `outcome`.
@@ -2095,7 +3023,7 @@ TEST_F(SystemCachesTest, InvalidateWithPurgeDisabled) {
       server_context->global_system_rewrite_options();
 
   // touch cache.flush
-  file_system()->WriteFile(StrCat(kCachePath, "/cache.flush").c_str(), "",
+  file_system()->WriteFile(StrCat(kCachePath, "cache.flush").c_str(), "",
                            message_handler());
   AdvanceTimeMs(1000);
   server_context->FlushCacheIfNecessary();

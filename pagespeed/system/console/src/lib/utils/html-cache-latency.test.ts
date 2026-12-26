@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 We-Amp B.V.
 
+import { localZoneText } from "./format";
 import { describe, expect, it } from "vitest";
 import type { HistogramsResponse } from "$lib/api/types";
 import {
@@ -283,8 +284,12 @@ describe("the time base", () => {
   it("labels the start in local time with its age", () => {
     const since = new Date(2026, 11, 17, 9, 12).getTime();
     expect(formatLocalMinute(since)).toBe("2026-12-17 09:12");
-    expect(latencySinceText(since, since + 3 * 3_600_000)).toBe("2026-12-17 09:12 (3 h ago)");
-    expect(latencySinceText(since, since + 1_000)).toBe("2026-12-17 09:12 (less than a minute ago)");
+    const zone = localZoneText(since);
+    expect(zone).toMatch(/^UTC[+−]\d{2}:\d{2}$/);
+    expect(latencySinceText(since, since + 3 * 3_600_000)).toBe(`2026-12-17 09:12 ${zone} (3 h ago)`);
+    // Never floored to the hour: 1 h 28 min is not "1 h ago".
+    expect(latencySinceText(since, since + 88 * 60_000)).toBe(`2026-12-17 09:12 ${zone} (about 1 h 30 min ago)`);
+    expect(latencySinceText(since, since + 1_000)).toBe(`2026-12-17 09:12 ${zone} (under 1 min ago)`);
     expect(latencySinceText(null, since)).toBeNull();
     expect(latencySinceText(since + 3_600_000, since), "a start in the future").toBeNull();
   });

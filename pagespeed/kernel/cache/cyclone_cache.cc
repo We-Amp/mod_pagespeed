@@ -21,15 +21,19 @@
 
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
+#include <vector>
 
 #include "pagespeed/kernel/base/mapped_shared_string.h"
 #include "pagespeed/kernel/base/message_handler.h"
+#include "pagespeed/kernel/base/scoped_signal_block.h"
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/cache/cyclone/cyclone_wrapper.h"
@@ -175,11 +179,9 @@ CycloneCache::CycloneCache(const Config& config, Statistics* statistics,
   // check cache_ like the primary interface does.
   small_tier_view_ = std::make_unique<SmallTierView>(this);
 
-  // Remove stale 0-byte cache files from a previous failed initialization.
-  // A 0-byte file is not a valid Cyclone cache and will cause start() to
-  // fail.  Check the small-object tier's sidecar volume ("<path>.small")
-  // too: a crash during first-init could leave a 0-byte sidecar that would
-  // otherwise wedge startup into the LRU fallback until manually cleared.
+  // Remove 0-byte files at the configured names.  Cyclone's own files have the
+  // format and layout in their names, so these are leftovers of a failed
+  // first start of a version from before that, and nothing uses them.
   for (const GoogleString& stale_candidate :
        {config_.cache_path, StrCat(config_.cache_path, ".small")}) {
     struct stat st;
@@ -214,6 +216,8 @@ CycloneCache::CycloneCache(const Config& config, Statistics* statistics,
   }
 
   // Create the cache
+  // Cyclone's threads start in these calls.
+  ScopedSignalBlock no_signals;
   cache_ = cyclone_cache_create(&c_config);
   if (cache_ == nullptr) {
     const char* error = cyclone_get_last_error();
@@ -507,12 +511,14 @@ void CycloneCache::PrintStats(GoogleString* out) const {
   // read 0, not garbage.
   CycloneCacheStats stats = {};
   cyclone_cache_get_stats(cache_, &stats);
-  // Hit, read and eviction counters live in this process; entries, size
-  // and buffer wraps come from the cache file shared by all processes.
+  // Hit, read and eviction counters live in this process; entries, size,
+  // buffer wraps and the per-volume rows come from the cache file shared by
+  // all processes.
   StrAppend(out, "Scope: ",
             "hit, read and eviction counts are for this server process "
-            "since it started; entries, size and write buffer wraps are "
-            "for the whole cache file; the Statistics page shows totals "
+            "since it started; entries, size, write buffer wraps and full "
+            "buckets are for the whole cache file since it was created; the "
+            "Statistics page shows totals "
             "for all processes",
             "\n");
   StrAppend(out, "Current entries: ",
@@ -564,6 +570,76 @@ void CycloneCache::PrintStats(GoogleString* out) const {
   StrAppend(out, "Resets gate verified: ",
             Integer64ToString(static_cast<int64>(stats.resets_gate_verified)),
             "\n");
+  // Not called evictions: those rows are for this process (see Scope).
+  const auto print = [out](const char* label, uint64_t value) {
+    StrAppend(out, label, Integer64ToString(static_cast<int64>(value)), "\n");
+  };
+  print("Main volume entries: ", stats.default_tier_entries);
+  print("Main volume full buckets: ",
+        stats.default_tier_bucket_full_evictions +
+            stats.default_tier_tag_collision_evictions);
+  if (cyclone_cache_small_tier_active(cache_) != 0) {
+    print("Small-object volume entries: ", stats.small_tier_entries);
+    print("Small-object volume full buckets: ",
+          stats.small_tier_bucket_full_evictions +
+              stats.small_tier_tag_collision_evictions);
+  }
+  print("Removed old cache files, bytes: ", stats.reclaimed_bytes);
+  print("Opens without a file lock: ", stats.lock_degraded_opens);
+}
+
+namespace {
+
+void LogRemovedFile(void* context, const char* path, uint64_t bytes,
+                    CycloneOldFileReason reason) {
+  const char* why = "it has another cache file format";
+  switch (reason) {
+    case CYCLONE_OLD_FILE_OTHER_FORMAT:
+      break;
+    case CYCLONE_OLD_FILE_LEGACY:
+      why = "an earlier version created it";
+      break;
+    case CYCLONE_OLD_FILE_UNUSED:
+      why = "no server uses a cache of its size any more";
+      break;
+  }
+  static_cast<MessageHandler*>(context)->Message(
+      kInfo, "Removed old cache file %s (%s bytes): %s.", path,
+      Integer64ToString(static_cast<int64>(bytes)).c_str(), why);
+}
+
+}  // namespace
+
+// static
+int CycloneCache::RemoveOldFiles(const std::vector<CycloneCache*>& caches,
+                                 UnusedFiles unused, MessageHandler* handler) {
+  if (caches.empty()) {
+    return 0;
+  }
+  // The handles stay valid while their locks are held.
+  std::vector<std::shared_lock<std::shared_mutex>> locks;
+  std::vector<CycloneCacheHandle*> handles;
+  for (CycloneCache* cache : caches) {
+    locks.emplace_back(cache->handle_mutex_);
+    if (cache->cache_ == nullptr) {
+      return 0;
+    }
+    handles.push_back(cache->cache_);
+  }
+  const GoogleString& path = caches.front()->config_.cache_path;
+#ifdef _WIN32
+  const size_t slash = path.find_last_of("/\\");
+#else
+  const size_t slash = path.find_last_of('/');
+#endif
+  GoogleString directory = ".";
+  if (slash != GoogleString::npos) {
+    directory = path.substr(0, std::max<size_t>(slash, 1));
+  }
+  return static_cast<int>(cyclone_remove_old_cache_files(
+      directory.c_str(), handles.data(), handles.size(),
+      unused != UnusedFiles::kKeep ? 1 : 0,
+      unused == UnusedFiles::kRemoveAll ? 1 : 0, LogRemovedFile, handler));
 }
 
 bool CycloneCache::GetFileStats(FileStats* out) const {
@@ -579,6 +655,7 @@ bool CycloneCache::GetFileStats(FileStats* out) const {
   out->configured_size_bytes = static_cast<int64>(config_.cache_size_bytes);
   out->reported_size_bytes = static_cast<int64>(stats.current_size_bytes);
   out->write_buffer_wraps = static_cast<int64>(stats.write_buffer_wraps);
+  out->current_entries = static_cast<int64>(stats.current_entries);
   return true;
 }
 

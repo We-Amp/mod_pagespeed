@@ -62,6 +62,38 @@ bool InPlaceRawPathIsCanonical(StringPiece request_target,
   return !path.empty() && path == module_path;
 }
 
+bool RequestPathReadsAlike(StringPiece request_target,
+                           StringPiece module_path) {
+  if (request_target.find('#') != StringPiece::npos) {
+    return false;
+  }
+  StringPiece target_path = InPlaceRequestTargetPath(request_target);
+  if (target_path.empty()) {
+    target_path = "/";
+  }
+  const GoogleString sent = GoogleUrl::UnescapeIgnorePlus(target_path);
+  const GoogleString parsed = GoogleUrl::UnescapeIgnorePlus(module_path);
+  StringPieceVector sent_segments, parsed_segments, resolved;
+  SplitStringPieceToVector(sent, "/", &sent_segments, true);
+  SplitStringPieceToVector(parsed, "/", &parsed_segments, true);
+  bool is_directory = StringPiece(sent).ends_with("/");
+  for (const StringPiece segment : sent_segments) {
+    if (segment == "..") {
+      if (resolved.empty()) {
+        return false;
+      }
+      resolved.pop_back();
+    } else if (segment != ".") {
+      resolved.push_back(segment);
+    }
+  }
+  if (!sent_segments.empty()) {
+    is_directory |= sent_segments.back() == "." || sent_segments.back() == "..";
+  }
+  return resolved == parsed_segments &&
+         is_directory == StringPiece(parsed).ends_with("/");
+}
+
 bool InPlaceRawTargetIsCanonical(StringPiece request_target,
                                  const GoogleUrl& module_url) {
   // The module's URL drops a fragment and keeps the rest of the target in

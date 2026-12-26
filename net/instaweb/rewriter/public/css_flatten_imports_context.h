@@ -83,6 +83,9 @@ class CssFlattenImportsContext : public SingleRewriteContext {
       StrAppend(&suffix, "|trim", IntegerToString(trim_base.size()), ":",
                 trim_base);
     }
+    StrAppend(&suffix, rewriter_->PageOriginKey(slot(0)->resource()->url()));
+    // Changed when RewriteSingle() refuses more.
+    StrAppend(&suffix, "|2");
     return suffix;
   }
 
@@ -135,6 +138,10 @@ class CssFlattenImportsContext : public SingleRewriteContext {
       failure_reason =
           StrCat("Cannot parse the CSS in ", hierarchy_->url_for_humans());
       filter_->num_flatten_imports_minify_failed_->Add(1);
+    } else if (!RewriteFilter::IsServedAsCss(*input_resource.get())) {
+      ok = false;
+      failure_reason = StrCat("Content type of ", hierarchy_->url_for_humans(),
+                              " is not that of a stylesheet");
     } else if (!hierarchy_->CheckCharsetOk(input_resource, &failure_reason)) {
       ok = false;
       filter_->num_flatten_imports_charset_mismatch_->Add(1);

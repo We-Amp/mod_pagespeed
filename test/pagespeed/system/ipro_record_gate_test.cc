@@ -59,8 +59,12 @@ class IproRecordGateTest : public RewriteTestBase {
   }
 
   // Calls the gate exactly as the Apache seam does.
-  InPlaceResourceRecorder* CallGate(IproDisposition disposition) {
+  InPlaceResourceRecorder* CallGate(IproDisposition disposition,
+                                    const char* cache_control = nullptr) {
     RequestHeaders headers;
+    if (cache_control != nullptr) {
+      headers.Add(HttpAttributes::kCacheControl, cache_control);
+    }
     return MakeIproRecorderIfClassic(
         disposition,
         RequestContext::NewTestRequestContext(
@@ -101,6 +105,14 @@ TEST_F(IproRecordGateTest, TheInitStatusTokenNamesOnlyTheUnavailableVerdict) {
   EXPECT_EQ(nullptr, DaemonInitStatusToken(DaemonHealth::kNotConfigured));
 }
 
+TEST_F(IproRecordGateTest, TheInitStatusTokenNamesAVolumeThatStaysUnavailable) {
+  EXPECT_STREQ("daemon-volume-unavailable",
+               DaemonInitStatusToken(DaemonHealth::kReady, true));
+  EXPECT_STREQ("daemon-unavailable",
+               DaemonInitStatusToken(DaemonHealth::kUnavailable, true));
+  EXPECT_EQ(nullptr, DaemonInitStatusToken(DaemonHealth::kNotConfigured, true));
+}
+
 // --- non-instantiation ------------------------------------------------------
 
 TEST_F(IproRecordGateTest, DaemonAbsentConstructsNoRecorder) {
@@ -127,6 +139,17 @@ TEST_F(IproRecordGateTest, ClassicPathStillConstructsARecorder) {
       CallGate(IproDisposition::kClassic));
   EXPECT_TRUE(recorder.get() != nullptr);
   EXPECT_EQ(before + 1, InPlaceResourceRecorder::num_constructed());
+}
+
+// The client asked that nothing of its request or the response is stored.
+TEST_F(IproRecordGateTest, ARequestWithNoStoreConstructsNoRecorder) {
+  const int64 before = InPlaceResourceRecorder::num_constructed();
+  EXPECT_TRUE(CallGate(IproDisposition::kClassic, "no-cache, No-Store") ==
+              nullptr);
+  EXPECT_EQ(before, InPlaceResourceRecorder::num_constructed());
+  std::unique_ptr<InPlaceResourceRecorder> recorder(
+      CallGate(IproDisposition::kClassic, "no-cache"));
+  EXPECT_TRUE(recorder.get() != nullptr);
 }
 
 // --- end to end through the health verdict ----------------------------------

@@ -234,9 +234,10 @@ if ($OldMsiPath) {
 #     GATING. Fixed + VM-validated 2026-06-22. autocreate was REWRITTEN for the
 #     CYCLONE cache (assert cache root + cyclone.dat auto-init + healthy, plus a
 #     cache-path-missing negative; the old per-site-subdir/ACL + create-failed
-#     assertions tested the obsolete pre-Cyclone file-cache). logdir keeps its
-#     positive LogDir auto-create contract; its log-dir-create-failed negative is
-#     RETIRED (a denied LogDir is non-fatal on v1.15.0 - VM-verified).
+#     assertions tested the obsolete pre-Cyclone file-cache). logdir pins the
+#     log folder that the installer makes: the worker writes there, cannot
+#     make folders next to the configuration, and optimizes without the
+#     folder too.
 #   - test_iis_config_fallback.ps1: still NON-GATING. Rewritten to pin the
 #     full config layering on its own throwaway sites (base tier governs an
 #     engage-only site, per-site override wins, legacy IISWebSpeed location
@@ -404,6 +405,27 @@ $installScript = {
         throw "$installDir\LICENSE is not the Apache License text"
     }
     Write-Host "LICENSE + NOTICE + THIRD-PARTY-NOTICES installed alongside the module"
+
+    # The data folders inherit nothing from C:\ProgramData: no account outside
+    # the web server's own may add files, or read the cache and the logs.
+    $users = New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-545'
+    foreach ($d in @('', '\PageSpeed', '\PageSpeed\cache', '\PageSpeed\logs')) {
+        $folder = "C:\ProgramData\We-Amp$d"
+        $rights = 0
+        foreach ($rule in (Get-Acl -LiteralPath $folder).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+            if ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) { continue }
+            if ($rule.IdentityReference -eq $users) { $rights = $rights -bor [int]$rule.FileSystemRights }
+        }
+        $allowed = if ($d -match 'cache|logs') { 0 } else { [int][Security.AccessControl.FileSystemRights]'ReadAndExecute, Synchronize' }
+        if ($rights -band (-bnot $allowed)) { throw "Users have more rights than intended on ${folder}: $((& icacls.exe $folder) -join ' ')" }
+    }
+    # What an upgrade renamed is closed: only SYSTEM and Administrators.
+    foreach ($old in @(Get-ChildItem C:\ProgramData\We-Amp -Recurse -Depth 1 -Force | Where-Object { $_.Name -match '^(cache|logs)\.pre-install-' })) {
+        $others = @((Get-Acl -LiteralPath $old.FullName).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference.Value -notin 'S-1-5-18', 'S-1-5-32-544' })
+        if ($others.Count) { throw "$($old.FullName) is not closed: $((& icacls.exe $old.FullName) -join ' ')" }
+        Write-Host "$($old.Name) is closed"
+    }
+    Write-Host "Data folders: no rights for other users beyond reading the configuration"
 
     # The optimizer, when the package carries it: installed, and off.
     if ($using:expectOptimizer) {

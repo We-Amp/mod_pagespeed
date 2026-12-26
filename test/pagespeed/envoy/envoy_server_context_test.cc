@@ -103,6 +103,12 @@ TEST_F(EnvoyServerContextTest, ConfigReturnsEnvoyRewriteOptions) {
   EXPECT_EQ(2 * 1024 * 1024, config->max_html_buffer_bytes());
 }
 
+// There is no handler for beacon reports, so no page may be sent a script that
+// posts one.
+TEST_F(EnvoyServerContextTest, DoesNotUseBeaconResults) {
+  EXPECT_FALSE(factory_->UseBeaconResultsInFilters());
+}
+
 // Test that ProxiesHtml returns false for EnvoyServerContext.
 TEST_F(EnvoyServerContextTest, DoesNotProxyHtml) {
   EXPECT_FALSE(server_context_->ProxiesHtml());
@@ -147,45 +153,29 @@ TEST_F(EnvoyServerContextTest, GetOptionsForHostNoVHostsReturnsGlobal) {
   EXPECT_EQ(server_context_->global_options(), opts);
 }
 
-// Test request context creation with default parameters.
+// Without a connection this server is reached at 127.0.0.1.
 TEST_F(EnvoyServerContextTest, NewRequestContextDefault) {
-  SystemRequestContext* ctx = server_context_->NewRequestContext();
+  RequestContextPtr rc(server_context_->NewRequestContext());
+  SystemRequestContext* ctx = SystemRequestContext::DynamicCast(rc.get());
   ASSERT_NE(nullptr, ctx);
 
-  // Default should be localhost:80.
   EXPECT_EQ(80, ctx->local_port());
-  EXPECT_EQ("localhost", ctx->local_ip());
+  EXPECT_EQ("127.0.0.1", ctx->local_ip());
+  EXPECT_EQ("http", ctx->local_scheme());
   EXPECT_FALSE(ctx->using_http2());
-
-  // Request context is ref-counted, drop our reference.
-  ctx->Release();
 }
 
-// Test request context creation with explicit hostname and port.
-TEST_F(EnvoyServerContextTest, NewRequestContextWithHostPort) {
-  SystemRequestContext* ctx =
-      server_context_->NewRequestContext("myhost.example.com", 9090);
+// The address, port and scheme are the ones given, whatever the host name.
+TEST_F(EnvoyServerContextTest, NewRequestContextWithConnection) {
+  RequestContextPtr rc(server_context_->NewRequestContext(
+      "myhost.example.com", "192.0.2.7", 8443, "https"));
+  SystemRequestContext* ctx = SystemRequestContext::DynamicCast(rc.get());
   ASSERT_NE(nullptr, ctx);
 
-  EXPECT_EQ(9090, ctx->local_port());
-  EXPECT_EQ("myhost.example.com", ctx->local_ip());
+  EXPECT_EQ(8443, ctx->local_port());
+  EXPECT_EQ("192.0.2.7", ctx->local_ip());
+  EXPECT_EQ("https", ctx->local_scheme());
   EXPECT_FALSE(ctx->using_http2());
-
-  ctx->Release();
-}
-
-// Test request context creation with port in hostname.
-TEST_F(EnvoyServerContextTest, NewRequestContextHostnameWithPort) {
-  // When hostname contains a port (e.g., from Host header), it should be parsed.
-  SystemRequestContext* ctx =
-      server_context_->NewRequestContext("myhost.example.com:8888", 9090);
-  ASSERT_NE(nullptr, ctx);
-
-  // Port from hostname should override the explicit port.
-  EXPECT_EQ(8888, ctx->local_port());
-  EXPECT_EQ("myhost.example.com", ctx->local_ip());
-
-  ctx->Release();
 }
 
 // Test message handler access.

@@ -455,6 +455,23 @@ class ImageImpl : public Image {
     return false;
   }
 
+  // True (and logs) if an animation has more frames than the AVIF writer
+  // encodes. It is then not converted to AVIF, whatever the configured cap.
+  bool AvifFrameLimitExceeded(
+      const pagespeed::image_compression::ImageSpec& image_spec) {
+    if (image_spec.num_frames >
+        pagespeed::image_compression::kAvifMaxEncodeFrames) {
+      PS_LOG_INFO(
+          handler_,
+          "Not converting animation with %s frames to AVIF (limit is %s).",
+          Integer64ToString(image_spec.num_frames).c_str(),
+          Integer64ToString(pagespeed::image_compression::kAvifMaxEncodeFrames)
+              .c_str());
+      return true;
+    }
+    return false;
+  }
+
   const GoogleString file_prefix_;
   std::unique_ptr<MessageHandler> handler_;
   bool changed_;
@@ -747,12 +764,8 @@ void ImageImpl::ComputeImageType() {
     case IMAGE_AVIF:
     case IMAGE_AVIF_LOSSLESS_OR_ALPHA:
     case IMAGE_AVIF_ANIMATED:
-      // TODO(avif): implement FindAvifSize() (parse the ISO-BMFF ispe box) to
-      // fill dims_, mirroring FindWebpSize(). Deliberate M2 follow-up: the M1
-      // cut ships without AVIF dimension extraction, so dims_ stays unset for
-      // AVIF sources (ResizeTo guards against this). image_type_ is still
-      // classified correctly by ComputeImageType() above; only dimension
-      // extraction is pending.
+      // No size, so AVIF originals are served
+      // as they are.
     case IMAGE_UNKNOWN:
       break;
   }
@@ -871,10 +884,7 @@ bool ImageImpl::ResizeTo(const ImageDim& new_dim) {
   if (original_format == pagespeed::image_compression::IMAGE_WEBP) {
     return false;
   }
-  // AVIF sources are likewise not resized in M1 (no FindAvifSize yet, so dims_
-  // is never valid for them anyway); bail out here like WebP so a future
-  // dimension source cannot route AVIF into the DFATAL default of the writer
-  // switch below.
+  // AVIF sources are not resized either: it takes another lossy encode.
   if (original_format == pagespeed::image_compression::IMAGE_AVIF) {
     return false;
   }
@@ -1495,9 +1505,11 @@ bool ImageImpl::RewriteToAvif(
   pagespeed::image_compression::FrameSpec frame_spec;
   const void* scan_row = nullptr;
   bool frame_cap_exceeded = false;
-  const bool prepared = reader->GetImageSpec(&image_spec, &status) &&
-                        !(frame_cap_exceeded = FrameCapExceeded(image_spec)) &&
-                        writer->PrepareImage(&image_spec, &status);
+  const bool prepared =
+      reader->GetImageSpec(&image_spec, &status) &&
+      !(frame_cap_exceeded = (FrameCapExceeded(image_spec) ||
+                              AvifFrameLimitExceeded(image_spec))) &&
+      writer->PrepareImage(&image_spec, &status);
   // Whether PrepareImage() refused the image up front because its estimated
   // encode cost did not fit avif_conversion_timeout_ms. This has to be latched
   // here: FinalizeWrite() below runs unconditionally and overwrites 'status'

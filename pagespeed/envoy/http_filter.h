@@ -224,6 +224,16 @@ class HttpPageSpeedDecoderFilter : public StreamFilter {
   bool ComputeCustomOptions(net_instaweb::RequestContextPtr& request_context,
                             net_instaweb::RequestHeaders* request_headers);
 
+  // The options an admin page shows and uses, found as for any request: those
+  // of the server or the matching virtual host, with the options the request
+  // sets itself.  Valid as long as the filter.
+  const net_instaweb::RewriteOptions* AdminPageOptions(
+      const RequestHeaderMap& headers);
+
+  // A request context for `hostname` with the address, port and scheme of the
+  // client's connection to this server.
+  net_instaweb::RequestContextPtr NewRequestContext(StringPiece hostname);
+
   // Check if the path matches an admin endpoint and handle it.
   // Returns StopIteration if handled, Continue if not an admin path.
   // If auth is required and fails, returns StopIteration with 401 response.
@@ -354,6 +364,7 @@ class HttpPageSpeedDecoderFilter : public StreamFilter {
   // we need to buffer the body before dispatching to HandleAdminRequest.
   bool pending_admin_dispatch_{false};
   bool pending_admin_is_global_{false};
+  const net_instaweb::RewriteOptions* pending_admin_options_{nullptr};
   std::string pending_admin_body_;
   std::string pending_admin_method_;
   // The request's X-Requested-With value: the admin cache actions accept only

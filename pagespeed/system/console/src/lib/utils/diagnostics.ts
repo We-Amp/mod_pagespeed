@@ -3,7 +3,7 @@
 
 /**
  * The diagnostics bundle on the Support page: a plain-text summary of this
- * console's server to paste into a support request or an issue report. It
+ * console's server to paste into a question or a bug report. It
  * is assembled from one read of each of this console's own admin pages and
  * goes only to the clipboard, a downloaded file or the text box on the page:
  * nothing is sent anywhere.
@@ -29,8 +29,9 @@ import type {
 import { ALERT_RULES, AlertTracker, failedChecks, optimizerStartMs, type AlertSeverity } from "$lib/alerts";
 import { PRODUCT_NAME } from "$lib/data/product-facts-console";
 import { SAFE_OPTION_NAMES } from "$lib/data/safe-option-names";
-import { DIALECTS, type Dialect } from "$lib/utils/dialect";
+import { SERVER_LABELS, serverTypeOf, type ServerType } from "$lib/utils/dialect";
 import { formatDuration } from "$lib/utils/format";
+import { lastPurge } from "$lib/utils/purge";
 import { daemonAvailability, sampleOverview, toSnapshot, variablesOf } from "$lib/utils/overview";
 import { sha256Hex } from "$lib/utils/sha256";
 import { optimizerVersions } from "$lib/utils/versions";
@@ -39,12 +40,13 @@ import { optimizerVersions } from "$lib/utils/versions";
 export const DIAGNOSTICS_MESSAGES = 50;
 
 /**
- * The module counters the bundle lists: the ones a support reply asks for
+ * The module counters the bundle lists: the ones an answer asks for
  * first (traffic, the optimizer's serves and fall-throughs, fetches,
  * rewrites, the module's cache).
  */
 export const KEY_COUNTERS: readonly string[] = [
   "page_load_count",
+  "total_rewrite_count",
   "num_flushes",
   "ipro_daemon_served",
   "ipro_daemon_served_original",
@@ -105,7 +107,7 @@ export interface DiagnosticsData {
   /** The browser's user agent, as it reports itself. */
   userAgent: string;
   /** The web server the console's own responses named; null when none did. */
-  server: Dialect | null;
+  server: ServerType | null;
   /** Epoch ms; null when unknown. */
   moduleStartMs: number | null;
   optimizerStartMs: number | null;
@@ -302,9 +304,14 @@ function isCacheKey(name: string, before: string): boolean {
  * its value with the secret fields inside it replaced.
  */
 function secretField(field: string, name: string, at: number, all: string): string {
-  if (!isCacheKey(name, all.slice(Math.max(0, at - 16), at))) return `${name}${REDACTED}`;
+  const before = all.slice(Math.max(0, at - 16), at);
+  if (KEY_COUNT.test(before + name) && /^\d+$/.test(field.slice(name.length))) return field;
+  if (!isCacheKey(name, before)) return `${name}${REDACTED}`;
   return `${name}${field.slice(name.length).replace(SECRET_FIELD, secretField)}`;
 }
+
+/** A counter of the cache's statistics whose name ends in the word: "updating an existing key: 12". */
+const KEY_COUNT = /(?:^|\s)an existing key["']?\s*[:=]\s*$/i;
 
 /** Header names whose values are secrets wherever they appear. */
 const SECRET_HEADER = /\b((?:set-)?cookie|(?:proxy-)?authorization|x-api-key|x-auth-token)(\s*[:=]\s*)\S[^\n]*/gi;
@@ -457,14 +464,11 @@ function startLine(label: string, startMs: number | null, at: number): string {
 /** What a section says when its read failed. */
 const UNREAD = "could not be read";
 
-// The server is read from the Server response header, which a proxy in
-// front of the web server replaces with its own: the line says so, so a
-// report from behind a proxy is not taken as the web server's.
-function serverLine(server: Dialect | null): string {
-  const label = DIALECTS.find((d) => d.id === server)?.label;
-  return label === undefined
-    ? "Web server: not detected"
-    : `Web server: ${label} (from the Server response header; a proxy in front of the web server sets its own)`;
+// The server is the one the module reports in its /config answer; a module
+// that does not report it is said so, never guessed from a Server header,
+// which a proxy in front of the web server writes.
+function serverLine(server: ServerType | null): string {
+  return server === null ? "Web server: not reported" : `Web server: ${SERVER_LABELS[server]} (reported by the module)`;
 }
 
 function findingsLines(findings: DiagnosticsFinding[] | null): string[] {
@@ -490,12 +494,12 @@ function checksLines(checks: DiagnosticsCheck[] | null): string[] {
 function countersLines(counters: Record<string, number> | null): string[] {
   if (counters === null) return [`Key counters: ${UNREAD}`];
   return [
-    "Key counters (since the web server started):",
+    "Key counters (since the web server started or reloaded):",
     ...KEY_COUNTERS.map((name) => `  ${name}: ${name in counters ? String(counters[name]) : "not reported"}`),
   ];
 }
 
-function cacheLines(cache: DiagnosticsCache | null, purge: DiagnosticsPurge | null): string[] {
+function cacheLines(cache: DiagnosticsCache | null, purge: DiagnosticsPurge | null, flushMs?: number): string[] {
   const out: string[] = [];
   if (cache === null) {
     out.push(`Caches: ${UNREAD}`);
@@ -506,12 +510,16 @@ function cacheLines(cache: DiagnosticsCache | null, purge: DiagnosticsPurge | nu
   }
   const enabled = cache?.purgeEnabled;
   const purging = enabled === true ? "on" : enabled === false ? "off" : "unknown";
+  // One last-purge time, as the Cache page states it (lastPurge): the later of
+  // a purge from this console and the flush file, saying which.
   if (purge === null) {
     out.push(`Purging: ${purging}; purge set ${UNREAD}`);
+    const flush = lastPurge(null, flushMs);
+    if (flush.atMs !== null) out.push(`Entire cache last purged: ${iso(flush.atMs)}${flush.how}`);
   } else {
     const urls = purge.urls === 1 ? "1 URL" : `${purge.urls} URLs`;
-    const global = purge.globalMs === null ? "none" : iso(purge.globalMs);
-    out.push(`Purging: ${purging}; last whole-cache purge: ${global}; ${urls} in the purge set`);
+    const last = lastPurge(purge.globalMs, flushMs);
+    out.push(`Purging: ${purging}; entire cache last purged: ${last.atMs === null ? "never" : iso(last.atMs)}${last.how}; ${urls} in the purge set`);
   }
   return out;
 }
@@ -587,7 +595,7 @@ export function diagnosticsText(
     "",
     ...countersLines(d.counters),
     "",
-    ...cacheLines(d.cache, d.purge),
+    ...cacheLines(d.cache, d.purge, d.counters?.cache_flush_timestamp_ms),
     "",
     ...warningLines(d.messages),
     ...configLines(d, options),
@@ -672,7 +680,7 @@ function settledValue<T>(r: PromiseSettledResult<T>): T | null {
 export interface CollectContext {
   build: string;
   userAgent: string;
-  server: Dialect | null;
+  server: ServerType | null;
 }
 
 /** Read each source once and gather what the bundle is written from. Never rejects. */
@@ -716,7 +724,7 @@ export async function collectDiagnostics(
     generatedAt: at,
     build: ctx.build,
     userAgent: ctx.userAgent,
-    server: ctx.server,
+    server: serverTypeOf((configValue as { server_type?: unknown } | null)?.server_type) ?? ctx.server,
     moduleStartMs: moduleStart !== undefined && moduleStart > 0 ? moduleStart : null,
     optimizerStartMs: optimizerStart !== undefined && optimizerStart > 0 ? optimizerStart : null,
     optimizer: optimizerLine(health),

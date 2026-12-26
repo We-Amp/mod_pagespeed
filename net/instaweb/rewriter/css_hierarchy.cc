@@ -59,6 +59,31 @@ bool HasGroupRules(const Css::Stylesheet& stylesheet) {
   return false;
 }
 
+// Whether the ruleset is a statement kept verbatim together with a stray ';'
+// in front of it.
+bool StartsWithSemicolon(const Css::Ruleset& ruleset) {
+  if (ruleset.type() != Css::Ruleset::UNPARSED_REGION) {
+    return false;
+  }
+  const CssStringPiece bytes =
+      ruleset.unparsed_region()->bytes_in_original_buffer();
+  return !bytes.empty() && bytes[0] == ';';
+}
+
+// Whether the ruleset, written at the top level, has a selector that would be
+// read differently inside a block. At the top level a stray ';' or '}' is part
+// of the (invalid) selector, so the rule never applies; in a block it ends
+// what is before it, and the rest may be a rule that applies.
+bool SelectorChangesInBlock(const Css::Ruleset& ruleset) {
+  if (ruleset.type() != Css::Ruleset::RULESET ||
+      !ruleset.selectors().is_dummy()) {
+    return false;
+  }
+  const CssStringPiece bytes = ruleset.selectors().bytes_in_original_buffer();
+  return StringPiece(bytes.data(), bytes.size()).find_first_of(";}") !=
+         StringPiece::npos;
+}
+
 // Flattening gives a copy of the applicable media to every @import and to
 // every ruleset that has no media of its own. Returns whether num_copies copies of media are within
 // what the parser allows a stylesheet of css_bytes bytes for its own copies of
@@ -340,8 +365,21 @@ bool CssHierarchy::Parse() {
         if (css_util::ConvertMediaQueriesToStringVector(
                 ruleset->media_queries(), &ruleset_media)) {
           if (DetermineRulesetMedia(&ruleset_media)) {
-            css_util::ConvertStringVectorToMediaQueries(
-                ruleset_media, &ruleset->mutable_media_queries());
+            if (!ruleset_media.empty() && SelectorChangesInBlock(*ruleset)) {
+              set_flattening_succeeded(false);
+              AddFlatteningFailureReason(
+                  StrCat("A rule cannot be moved into an @media block in ",
+                         url_for_humans()));
+              break;
+            }
+            // No media left means that the ruleset is written without an
+            // @media block. One that starts with a stray ';' has to stay in
+            // its block ("@media all"), because browsers read the ';'
+            // differently at the top level.
+            if (!ruleset_media.empty() || !StartsWithSemicolon(*ruleset)) {
+              css_util::ConvertStringVectorToMediaQueries(
+                  ruleset_media, &ruleset->mutable_media_queries());
+            }
             rulesets[kept++] = ruleset;
           } else {
             delete ruleset;
@@ -442,7 +480,7 @@ bool CssHierarchy::ExpandChildren() {
     CssHierarchy* child = children_[i];
     GoogleString url(import->link().utf8_data(), import->link().utf8_length());
     const GoogleUrl import_url(css_resolution_base(), url);
-    if (!import_url.IsWebValid()) {
+    if (css_util::IsReferenceToDocument(url) || !import_url.IsWebValid()) {
       if (filter_ != nullptr) {
         filter_->num_flatten_imports_invalid_url_->Add(1);
       }

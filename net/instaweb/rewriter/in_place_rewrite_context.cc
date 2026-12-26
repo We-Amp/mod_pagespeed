@@ -340,6 +340,9 @@ bool RecordingFetch::MayAddSMaxAge() {
 }
 
 bool RecordingFetch::CanInPlaceRewrite() {
+  if (context_->FetchOriginalOnly()) {
+    return false;
+  }
   // A HEAD response carries no body to record or rewrite.
   if (request_headers()->method() == RequestHeaders::kHead) {
     return false;
@@ -872,6 +875,7 @@ void InPlaceRewriteContext::StartFetchReconstruction() {
         // not served to this client, whoever fetched it; the origin is asked
         // with the client's own headers instead (see CanInPlaceRewrite).
         cache_fetcher_->set_respect_vary(true);
+        cache_fetcher_->set_store_redirects(false);
       } else {
         cache_fetcher_.reset(Driver()->CreateCacheOnlyFetcher());
         // Since we are not proxying resources to user, we can respect

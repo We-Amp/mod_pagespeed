@@ -29,14 +29,16 @@
 #include "base/logging.h"
 #include "net/instaweb/public/global_constants.h"
 #include "net/instaweb/rewriter/critical_keys.pb.h"
-#include "net/instaweb/rewriter/public/property_cache_util.h"
+#include "net/instaweb/rewriter/public/request_properties.h"
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
 #include "net/instaweb/rewriter/public/rewrite_options.h"
-#include "net/instaweb/util/public/property_cache.h"
 #include "pagespeed/kernel/base/base64_util.h"
 #include "pagespeed/kernel/base/message_handler.h"
+#include "pagespeed/kernel/base/string_hash.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/timer.h"
+#include "pagespeed/kernel/http/google_url.h"
+#include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/kernel/http/request_headers.h"
 #include "pagespeed/kernel/util/nonce_generator.h"
 
@@ -46,7 +48,7 @@ namespace {
 
 using SupportMap = std::map<GoogleString, int>;
 
-// Length of the nonces handed out by AddNonceToCriticalSelectors: the first
+// Length of the nonces handed out by AddNonce: the first
 // 11 web64 characters (66 bits) of an encoded 64-bit value. No nonce the
 // server issues is longer than this.
 const size_t kNonceSize = 11;
@@ -56,11 +58,6 @@ inline void SaturatingAddTo(int32 addend, int32* dest) {
   int64 result = *dest;
   result += addend;
   *dest = (result > kint32max) ? kint32max : static_cast<int32>(result);
-}
-
-bool LessBySupportMapValue(const SupportMap::value_type& pair1,
-                           const SupportMap::value_type& pair2) {
-  return (pair1.second < pair2.second);
 }
 
 SupportMap ConvertCriticalKeysProtoToSupportMap(
@@ -121,55 +118,60 @@ void DecaySupportMap(int support_interval, SupportMap* support_map) {
 
 // Forget the candidate keys that are neither on the page now (in keys) nor
 // supported by any beacon result, once there are more of them than the page
-// has keys or kMaxStaleCandidateKeys, whichever is larger. DecaySupportMap
-// only removes a key whose support falls to 0, so a key that no beacon ever
-// supported would otherwise stay forever. Keeping a few lets a page that
+// has keys or kMaxStaleCandidateKeys, whichever is larger. A key that no beacon
+// ever supported would otherwise stay forever. Keeping a few lets a page that
 // alternates between variants settle on the union of their keys.
-void ExpireStaleCandidates(const StringSet& keys, SupportMap* support_map) {
-  std::vector<SupportMap::iterator> stale;
-  for (SupportMap::iterator it = support_map->begin(); it != support_map->end();
-       ++it) {
-    if (it->second <= 0 && keys.find(it->first) == keys.end()) {
-      stale.push_back(it);
+void ExpireStaleCandidates(const StringSet& keys, const CriticalKeys& reports,
+                           StringSet* candidates) {
+  const SupportMap support_map = ConvertCriticalKeysProtoToSupportMap(reports);
+  StringVector stale;
+  for (const GoogleString& candidate : *candidates) {
+    SupportMap::const_iterator support = support_map.find(candidate);
+    if (keys.find(candidate) == keys.end() &&
+        (support == support_map.end() || support->second <= 0)) {
+      stale.push_back(candidate);
     }
   }
   const size_t limit =
       std::max(static_cast<size_t>(kMaxStaleCandidateKeys), keys.size());
   if (stale.size() > limit) {
-    for (SupportMap::iterator it : stale) {
-      support_map->erase(it);
+    for (const GoogleString& key : stale) {
+      candidates->erase(key);
     }
   }
 }
 
-void ClearInvalidNonces(const int64 now_ms, CriticalKeys* critical_keys) {
-  // Invalidate expired entries, and if no valid entries remain then delete all
-  // outstanding entries.
-  bool found_valid_nonce = false;
-  for (int i = 0; i < critical_keys->pending_nonce_size(); ++i) {
-    CriticalKeys::PendingNonce* entry = critical_keys->mutable_pending_nonce(i);
-    if (!entry->has_nonce()) {
-      // Entry unoccupied.  Fall through.
-    } else if ((entry->timestamp_ms() + kBeaconTimeoutIntervalMs) < now_ms) {
-      entry->clear_timestamp_ms();
-      entry->clear_nonce();
-      critical_keys->set_nonces_recently_expired(
-          critical_keys->nonces_recently_expired() + 1);
-    } else {
-      found_valid_nonce = true;
-    }
+// The sizes are part of the hashed text, so that no two sets give the same.
+uint64 Fingerprint(const StringSet& keys) {
+  GoogleString text;
+  for (const GoogleString& key : keys) {
+    StrAppend(&text, IntegerToString(key.size()), ":", key);
   }
-  if (!found_valid_nonce) {
-    critical_keys->clear_pending_nonce();
+  return HashString<CasePreserve, uint64>(text.data(), text.size());
+}
+
+bool HasTimedOut(int64 now_ms, int64 timestamp_ms) {
+  return timestamp_ms + kBeaconTimeoutIntervalMs < now_ms;
+}
+
+// Counts a request that was not answered, unless a beacon arrived since. One
+// that was cut short has a count of its own.
+void CountUnanswered(const BeaconRequests::PendingNonce& entry,
+                     const CriticalKeys& reports, BeaconRequests* requests) {
+  if (entry.timestamp_ms() >
+      std::max(requests->unanswered_since_ms(), reports.last_cut_short_ms())) {
+    BeaconRequests::Lane* lane = entry.browser()
+                                     ? requests->mutable_browser_lane()
+                                     : requests->mutable_other_lane();
+    lane->set_unanswered(lane->unanswered() + 1);
   }
 }
 
 // Generate a nonce and record the existence of a beacon with that nonce sent at
 // timestamp_ms, updating *nonce with the new value.
-void AddNonceToCriticalSelectors(const int64 timestamp_ms,
-                                 NonceGenerator* nonce_generator,
-                                 CriticalKeys* critical_keys,
-                                 GoogleString* nonce) {
+void AddNonce(const int64 timestamp_ms, bool browser,
+              const CriticalKeys& reports, NonceGenerator* nonce_generator,
+              BeaconRequests* requests, GoogleString* nonce) {
   CHECK(nonce_generator != nullptr);
   uint64 nonce_value = nonce_generator->NewNonce();
   StringPiece nonce_piece(reinterpret_cast<char*>(&nonce_value),
@@ -179,46 +181,124 @@ void AddNonceToCriticalSelectors(const int64 timestamp_ms,
     // Only keep the first 66 bits of nonce since original value is 64 bits.
     nonce->resize(kNonceSize);
   }
-  ClearInvalidNonces(timestamp_ms, critical_keys);
-  // Look for an invalid entry to reuse.
-  CriticalKeys::PendingNonce* pending_nonce = nullptr;
-  for (int i = 0; i < critical_keys->pending_nonce_size(); ++i) {
-    CriticalKeys::PendingNonce* entry = critical_keys->mutable_pending_nonce(i);
-    if (!entry->has_nonce()) {
-      pending_nonce = entry;
-      break;
-    }
-  }
-  if (pending_nonce == nullptr) {
-    if (critical_keys->pending_nonce_size() < kMaxPendingNonces) {
-      // No entry to reuse; create new entry
-      pending_nonce = critical_keys->add_pending_nonce();
-    } else {
-      // The list is full of live nonces: replace the oldest, whose beacon is
-      // the least likely to still arrive.
-      for (int i = 0; i < critical_keys->pending_nonce_size(); ++i) {
-        CriticalKeys::PendingNonce* entry =
-            critical_keys->mutable_pending_nonce(i);
-        if (pending_nonce == nullptr ||
-            entry->timestamp_ms() < pending_nonce->timestamp_ms()) {
-          pending_nonce = entry;
-        }
+  BeaconRequests::PendingNonce* pending_nonce = nullptr;
+  if (requests->pending_nonce_size() < kMaxPendingNonces) {
+    pending_nonce = requests->add_pending_nonce();
+  } else {
+    // The list is full of live nonces: replace the oldest, whose beacon is
+    // the least likely to still arrive. It counts as unanswered now, because
+    // it will not be there to time out.
+    for (int i = 0; i < requests->pending_nonce_size(); ++i) {
+      BeaconRequests::PendingNonce* entry = requests->mutable_pending_nonce(i);
+      if (pending_nonce == nullptr ||
+          entry->timestamp_ms() < pending_nonce->timestamp_ms()) {
+        pending_nonce = entry;
       }
     }
+    CountUnanswered(*pending_nonce, reports, requests);
   }
   pending_nonce->set_timestamp_ms(timestamp_ms);
   pending_nonce->set_nonce(*nonce);
+  pending_nonce->set_browser(browser);
+}
+
+bool HasWord(const RequestHeaders& headers, StringPiece name,
+             StringPiece word) {
+  ConstStringStarVector values;
+  headers.Lookup(name, &values);
+  for (const GoogleString* value : values) {
+    if (value != nullptr && FindIgnoreCase(*value, word) != StringPiece::npos) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Browsers say what they fetch a page for in Sec-Fetch-Dest, but only on
+// secure origins. On others we go by the headers that they send with a
+// navigation and that simple clients leave out.
+bool LooksLikeBrowserNavigation(const RequestHeaders& headers, bool is_http) {
+  const char* dest = headers.Lookup1("Sec-Fetch-Dest");
+  if (dest != nullptr) {
+    return StringCaseEqual(dest, "document");
+  }
+  const char* upgrade = headers.Lookup1("Upgrade-Insecure-Requests");
+  return is_http && !headers.Has("Sec-Fetch-Mode") &&
+         !headers.Has("Sec-Fetch-Site") && !headers.Has("Sec-Fetch-User") &&
+         !HasWord(headers, "X-Forwarded-Proto", "https") &&
+         !HasWord(headers, "Forwarded", "proto=https") &&
+         !HasWord(headers, "Forwarded", "proto=\"https") &&
+         HasWord(headers, HttpAttributes::kAccept, "text/html") &&
+         headers.Has("Accept-Language") && upgrade != nullptr &&
+         StringPiece(upgrade) == "1";
+}
+
+bool HasRebeaconingKey(const RewriteOptions& options) {
+  return options.IsDownstreamCacheIntegrationEnabled() &&
+         options.IsDownstreamCacheRebeaconingKeyConfigured();
+}
+
+// Decays all support, and counts one more report in maximum_possible_support.
+SupportMap DecayForNewReport(int support_value, CriticalKeys* critical_keys) {
+  SupportMap support_map = ConvertCriticalKeysProtoToSupportMap(*critical_keys);
+  DecaySupportMap(support_value, &support_map);
+  int maximum_support =
+      critical_keys->has_maximum_possible_support()
+          ? Decay(support_value, critical_keys->maximum_possible_support())
+          : 0;
+  SaturatingAddTo(support_value, &maximum_support);
+  critical_keys->set_maximum_possible_support(maximum_support);
+  return support_map;
 }
 
 }  // namespace
 
-// Check whether the given nonce is valid, invalidating any expired nonce
-// entries we might encounter.  To avoid the need to copy and clear the nonce
-// list, we invalidate the entry used and any expired entries by clearing the
-// nonce value and timestamp.  These entries will be reused by
-// AddNonceToCriticalSelectors.
-bool ValidateAndExpireNonce(int64 now_ms, StringPiece nonce,
-                            CriticalKeys* critical_keys) {
+const char kBeaconRequestsPropertyName[] = "beacon_requests";
+
+void SettleNonces(int64 now_ms, const CriticalKeys& reports,
+                  BeaconRequests* requests) {
+  if (requests->unanswered_since_ms() != reports.last_accepted_ms()) {
+    requests->set_unanswered_since_ms(reports.last_accepted_ms());
+    if (requests->has_browser_lane()) {
+      requests->mutable_browser_lane()->clear_unanswered();
+    }
+    if (requests->has_other_lane()) {
+      requests->mutable_other_lane()->clear_unanswered();
+    }
+  }
+  StringSet used;
+  for (const CriticalKeys::UsedNonce& entry : reports.used_nonce()) {
+    used.insert(entry.nonce());
+  }
+  BeaconRequests settled;
+  for (const BeaconRequests::PendingNonce& entry : requests->pending_nonce()) {
+    if (used.find(entry.nonce()) != used.end()) {
+      continue;
+    }
+    if (!HasTimedOut(now_ms, entry.timestamp_ms())) {
+      *settled.add_pending_nonce() = entry;
+    } else {
+      CountUnanswered(entry, reports, requests);
+    }
+  }
+  requests->mutable_pending_nonce()->Swap(settled.mutable_pending_nonce());
+}
+
+void StartAfterExpiry(int64 now_ms, int64 ttl_ms, BeaconRequests* requests) {
+  requests->Clear();
+  // Not now_ms: with several servers on one cache a report can carry a time
+  // that is a little behind.
+  requests->set_reports_valid_from_ms(now_ms - ttl_ms);
+}
+
+bool ReportsPredateExpiry(const BeaconRequests& requests,
+                          const CriticalKeys& reports) {
+  return std::max(reports.last_accepted_ms(), reports.last_cut_short_ms()) <
+         requests.reports_valid_from_ms();
+}
+
+bool AcceptNonce(int64 now_ms, StringPiece nonce,
+                 const BeaconRequests& requests, CriticalKeys* reports) {
   if (nonce.empty() || nonce.size() > kNonceSize) {
     // Someone sent us a clearly bogus beacon result. A nonce longer than any
     // we issue is refused here rather than compared: ConstantTimeCompare below
@@ -227,17 +307,51 @@ bool ValidateAndExpireNonce(int64 now_ms, StringPiece nonce,
     // nonce is public, so returning early here reveals nothing.
     return false;
   }
-  ClearInvalidNonces(now_ms, critical_keys);
-  for (int i = 0; i < critical_keys->pending_nonce_size(); ++i) {
-    CriticalKeys::PendingNonce* entry = critical_keys->mutable_pending_nonce(i);
-    if (ConstantTimeCompare(nonce, entry->nonce())) {
-      // Matched.  Entry is valid.  Remove it.
-      entry->clear_timestamp_ms();
-      entry->clear_nonce();
-      return true;
+  for (const CriticalKeys::UsedNonce& entry : reports->used_nonce()) {
+    if (ConstantTimeCompare(nonce, entry.nonce())) {
+      return false;
     }
   }
+  for (const BeaconRequests::PendingNonce& entry : requests.pending_nonce()) {
+    if (HasTimedOut(now_ms, entry.timestamp_ms()) ||
+        !ConstantTimeCompare(nonce, entry.nonce())) {
+      continue;
+    }
+    // Matched. Forget the used ones that time refuses by now.
+    CriticalKeys kept;
+    for (const CriticalKeys::UsedNonce& used : reports->used_nonce()) {
+      if (!HasTimedOut(now_ms, used.timestamp_ms())) {
+        *kept.add_used_nonce() = used;
+      }
+    }
+    CriticalKeys::UsedNonce* used = kept.add_used_nonce();
+    used->set_timestamp_ms(entry.timestamp_ms());
+    used->set_nonce(entry.nonce());
+    reports->mutable_used_nonce()->Swap(kept.mutable_used_nonce());
+    return true;
+  }
   return false;
+}
+
+void RecordCompleteReport(int64 now_ms, const BeaconRequests& requests,
+                          CriticalKeys* reports) {
+  if (reports->candidate_fingerprint() != requests.candidate_fingerprint()) {
+    reports->set_candidate_fingerprint(requests.candidate_fingerprint());
+    reports->clear_valid_beacons_received();
+  }
+  reports->set_last_accepted_ms(now_ms);
+  reports->clear_cut_short_beacons();
+}
+
+int64 CurrentReportCount(const BeaconRequests& requests,
+                         const CriticalKeys& reports) {
+  return requests.candidate_fingerprint() == reports.candidate_fingerprint()
+             ? reports.valid_beacons_received()
+             : 0;
+}
+
+StringSet CandidateKeys(const BeaconRequests& requests) {
+  return StringSet(requests.candidate().begin(), requests.candidate().end());
 }
 
 void GetCriticalKeysFromProto(int64 support_percentage,
@@ -258,179 +372,111 @@ void GetCriticalKeysFromProto(int64 support_percentage,
   }
 }
 
-// Merge the given set into the existing critical key proto by adding
-// support for new_set to existing support.
-void UpdateCriticalKeys(bool require_prior_support, const StringSet& new_set,
+void UpdateCriticalKeys(const StringSet* candidates, const StringSet& new_set,
                         int support_value, CriticalKeys* critical_keys) {
   DCHECK(critical_keys != nullptr);
-  SupportMap support_map = ConvertCriticalKeysProtoToSupportMap(*critical_keys);
-  DecaySupportMap(support_value, &support_map);
-  // Update maximum_possible_support.  Initial value must account for legacy
-  // data.
-  int maximum_support;
-  if (critical_keys->has_maximum_possible_support()) {
-    maximum_support =
-        Decay(support_value, critical_keys->maximum_possible_support());
-  } else if (support_map.empty()) {
-    maximum_support = 0;
-  } else {
-    maximum_support = std::max_element(support_map.begin(), support_map.end(),
-                                       LessBySupportMapValue)
-                          ->second;
-  }
-  SaturatingAddTo(support_value, &maximum_support);
-  critical_keys->set_maximum_possible_support(maximum_support);
-  // Actually add the new_set to the support_map.
-  if (require_prior_support) {
-    for (const auto& s : new_set) {
-      // Only add entries that are already in the support_map
-      // (critical_css_beacon_filter initializes candidate entries to have
-      // support 0).  This avoids a cache-fill DoS with spurious beacon data.
-      SupportMap::iterator entry = support_map.find(s);
-      if (entry != support_map.end()) {
-        SaturatingAddTo(support_value, &entry->second);
-      }
-    }
-  } else {
-    // Unconditionally add entries to support_map.
-    for (const auto& s : new_set) {
+  SupportMap support_map = DecayForNewReport(support_value, critical_keys);
+  for (const auto& s : new_set) {
+    if (candidates == nullptr || candidates->find(s) != candidates->end()) {
       SaturatingAddTo(support_value, &support_map[s]);
     }
   }
   critical_keys->set_valid_beacons_received(
       critical_keys->valid_beacons_received() + 1);
-  critical_keys->set_nonces_recently_expired(0);
   WriteSupportMapToCriticalKeysProto(support_map, critical_keys);
 }
 
-void UpdateCandidateSupport(const StringSet& matched, int support_value,
+void UpdateCandidateSupport(int64 now_ms, const StringSet& candidates,
+                            const StringSet& matched, int support_value,
                             CriticalKeys* critical_keys) {
   DCHECK(critical_keys != nullptr);
-  SupportMap support_map = ConvertCriticalKeysProtoToSupportMap(*critical_keys);
-  for (auto& entry : support_map) {
-    entry.second = Decay(support_value, entry.second);
-  }
-  int maximum_support =
-      critical_keys->has_maximum_possible_support()
-          ? Decay(support_value, critical_keys->maximum_possible_support())
-          : 0;
-  SaturatingAddTo(support_value, &maximum_support);
-  critical_keys->set_maximum_possible_support(maximum_support);
-
+  SupportMap support_map = DecayForNewReport(support_value, critical_keys);
   bool newly_matching = false;
   for (const auto& s : matched) {
-    SupportMap::iterator entry = support_map.find(s);
-    if (entry != support_map.end()) {
-      if (entry->second == 0) {
-        newly_matching = true;
-      }
-      SaturatingAddTo(support_value, &entry->second);
+    if (candidates.find(s) != candidates.end()) {
+      int32* support = &support_map[s];
+      newly_matching |= (*support == 0);
+      SaturatingAddTo(support_value, support);
     }
   }
   if (newly_matching) {
     critical_keys->set_valid_beacons_received(1);
-    critical_keys->clear_next_beacon_timestamp_ms();
+    critical_keys->set_news_ms(now_ms);
   } else {
     critical_keys->set_valid_beacons_received(
         critical_keys->valid_beacons_received() + 1);
   }
-  critical_keys->set_nonces_recently_expired(0);
   WriteSupportMapToCriticalKeysProto(support_map, critical_keys);
 }
 
-void WriteCriticalKeysToPropertyCache(
-    const StringSet& new_keys, StringPiece nonce, int support_interval,
-    CriticalKeysWriteFlags flags, StringPiece property_name,
-    const PropertyCache* cache, const PropertyCache::Cohort* cohort,
-    AbstractPropertyPage* page, MessageHandler* message_handler, Timer* timer) {
-  // We can't do anything here if page is NULL, so bail out early.
-  if (page == nullptr) {
-    return;
+BeaconLane GetBeaconLane(const RewriteDriver& driver) {
+  if (HasRebeaconingKey(*driver.options())) {
+    // The cache in front of us decides which requests are asked.
+    return kBrowserLane;
   }
-  std::unique_ptr<CriticalKeys> critical_keys;
-  // TODO(jud): Consider refactoring this into the subclasses as part of the
-  // WriteCriticalSelectors refactoring that's ongoing.  Note that this may
-  // break slamm's tests at the bottom of critical_selector_finder_test.cc
-  // depending on how subclassing is done, so some care will be required.
-  if (flags & kReplacePriorResult) {
-    critical_keys = std::make_unique<CriticalKeys>();
-  } else {
-    // We first need to read the current critical keys in the property cache,
-    // then update it with the new set if it exists, or create it if it doesn't.
-    PropertyCacheDecodeResult decode_result;
-    critical_keys.reset(DecodeFromPropertyCache<CriticalKeys>(
-        cache, page, cohort, property_name, -1, &decode_result));
-    switch (decode_result) {
-      case kPropertyCacheDecodeOk:
-        // We successfully decoded the property cache value, so use the returned
-        // CriticalKeys.
-        break;
-      case kPropertyCacheDecodeNotFound:
-        // We either got here because the property cache is not set up correctly
-        // (the cohort doesn't exist), or we just don't have a value already.
-        // For the former, bail out since there is no use trying to update the
-        // property cache if it is not setup. For the later, create a new
-        // CriticalKeys, since we just haven't written a value before.
-        if (cohort == nullptr) {
-          return;
-        }
-        FALLTHROUGH_INTENDED;
-      case kPropertyCacheDecodeExpired:
-      case kPropertyCacheDecodeParseError:
-        // We can proceed here, but we need to create a new CriticalKeys.
-        critical_keys = std::make_unique<CriticalKeys>();
-        break;
-    }
-
-    if (!(flags & kSkipNonceCheck) &&
-        !ValidateAndExpireNonce(timer->NowMs(), nonce, critical_keys.get())) {
-      return;
-    }
+  const RequestHeaders* headers = driver.request_headers();
+  if (driver.request_properties()->IsBot() ||
+      (headers != nullptr &&
+       (HasWord(*headers, "Sec-Purpose", "prefetch") ||
+        HasWord(*headers, HttpAttributes::kPurpose, "prefetch")))) {
+    return kNoLane;
   }
-  if (flags & kKeepUnmatchedCandidates) {
-    UpdateCandidateSupport(new_keys, support_interval, critical_keys.get());
-  } else {
-    UpdateCriticalKeys(flags & kRequirePriorSupport, new_keys, support_interval,
-                       critical_keys.get());
-  }
-
-  PropertyCacheUpdateResult result = UpdateInPropertyCache(
-      *critical_keys, cohort, property_name, false /* write_cohort */, page);
-  switch (result) {
-    case kPropertyCacheUpdateNotFound:
-      message_handler->MessageS(kWarning,
-                                "Unable to get Critical keys set for update.");
-      break;
-    case kPropertyCacheUpdateEncodeError:
-      message_handler->MessageS(kWarning, "Trouble marshaling CriticalKeys!?");
-      break;
-    case kPropertyCacheUpdateOk:
-      // Nothing more to do.
-      break;
-  }
+  return headers != nullptr &&
+                 LooksLikeBrowserNavigation(
+                     *headers, driver.google_url().SchemeIs("http"))
+             ? kBrowserLane
+             : kOtherLane;
 }
 
-bool ShouldBeacon(int64 next_beacon_timestamp_ms, const RewriteDriver& driver) {
+bool ShouldBeacon(const BeaconRequests& requests, const CriticalKeys& reports,
+                  int64 low_freq_mult, const RewriteDriver& driver) {
   // When downstream cache integration is enabled, and there is a rebeaconing
   // key already specified in the config, we should only rebeacon when there
   // is a matching key in the beacon requesting header.
-  if (driver.options()->IsDownstreamCacheIntegrationEnabled() &&
-      driver.options()->IsDownstreamCacheRebeaconingKeyConfigured()) {
+  if (HasRebeaconingKey(*driver.options())) {
     return driver.options()->MatchesDownstreamCacheRebeaconingKey(
         driver.request_headers()->Lookup1(kPsaShouldBeacon));
   }
-  int64 now_ms = driver.timer()->NowMs();
-  return now_ms >= next_beacon_timestamp_ms;
+  const BeaconLane beacon_lane = GetBeaconLane(driver);
+  if (beacon_lane == kNoLane) {
+    return false;
+  }
+  const bool browser = beacon_lane == kBrowserLane;
+  const BeaconRequests::Lane& lane =
+      browser ? requests.browser_lane() : requests.other_lane();
+  if (!lane.has_last_ask_ms() ||
+      (reports.has_news_ms() && reports.news_ms() != lane.news_seen_ms())) {
+    return true;
+  }
+  int64 mult = 1;
+  const int64 max_mult =
+      browser ? kBrowserLaneMaxBeaconMult : kLowFreqBeaconMult;
+  // A report that was cut short does not help the page either.
+  const int64 unanswered = lane.unanswered() + reports.cut_short_beacons();
+  for (int64 i = 0; i < unanswered && mult < max_mult; ++i) {
+    mult *= 2;
+  }
+  mult = std::min(mult, max_mult);
+  if (CurrentReportCount(requests, reports) >= kHighFreqBeaconCount) {
+    mult = std::max(mult, low_freq_mult);
+  }
+  // TODO(jmaessen): Add noise to inter-beacon interval.  How? Currently first
+  // visit to page after the interval will beacon.
+  return driver.timer()->NowMs() >=
+         lane.last_ask_ms() +
+             mult * driver.options()->beacon_reinstrument_time_sec() *
+                 Timer::kSecondMs;
 }
 
-void PrepareForBeaconInsertionHelper(CriticalKeys* proto,
+void PrepareForBeaconInsertionHelper(const CriticalKeys& reports,
+                                     int64 low_freq_mult,
                                      NonceGenerator* nonce_generator,
                                      RewriteDriver* driver,
-                                     bool using_candidate_key_detection,
+                                     BeaconRequests* requests,
                                      BeaconMetadata* result) {
   result->status = kDoNotBeacon;
-  CHECK(proto);
-  if (!ShouldBeacon(proto->next_beacon_timestamp_ms(), *driver)) {
+  CHECK(requests);
+  if (!ShouldBeacon(*requests, reports, low_freq_mult, *driver)) {
     return;
   }
 
@@ -448,58 +494,39 @@ void PrepareForBeaconInsertionHelper(CriticalKeys* proto,
         "downstream-caching#beaconing "
         "for more details.");
   }
-  // We need to rebeacon so update the timestamp for the next time to
-  // rebeacon. If we are using candidate key detection, then check how many
-  // valid beacons we have received since the last time the candidate keys
-  // changed to determine if we are doing high frequency vs low frequency
-  // beaconing.
-  // TODO(jmaessen): Add noise to inter-beacon interval.  How? Currently first
-  // visit to page after next_beacon_timestamp_ms will beacon.
-  int64 beacon_reinstrument_time_ms =
-      driver->options()->beacon_reinstrument_time_sec() * Timer::kSecondMs;
-  if ((proto->nonces_recently_expired() > kNonceExpirationLimit) ||
-      (using_candidate_key_detection &&
-       (proto->valid_beacons_received() >= kHighFreqBeaconCount))) {
-    beacon_reinstrument_time_ms *= kLowFreqBeaconMult;
-  }
   int64 now_ms = driver->timer()->NowMs();
-  proto->set_next_beacon_timestamp_ms(now_ms + beacon_reinstrument_time_ms);
-
-  AddNonceToCriticalSelectors(now_ms, nonce_generator, proto, &result->nonce);
+  const bool browser = GetBeaconLane(*driver) == kBrowserLane;
+  BeaconRequests::Lane* lane = browser ? requests->mutable_browser_lane()
+                                       : requests->mutable_other_lane();
+  lane->set_last_ask_ms(now_ms);
+  lane->set_news_seen_ms(reports.news_ms());
+  AddNonce(now_ms, browser, reports, nonce_generator, requests, &result->nonce);
   result->status = kBeaconWithNonce;
 }
 
-bool UpdateCandidateKeys(const StringSet& keys, CriticalKeys* proto,
-                         bool clear_rebeacon_timestamp) {
-  // Check to see if candidate keys are already known to pcache.  Insert
-  // previously-unknown candidates with a support of 0, to indicate that beacon
-  // results for those keys will be considered valid.  Other keys returned in a
-  // beacon result will simply be ignored, avoiding DoSing the pcache.  New
-  // candidate keys cause us to re-beacon.
-  SupportMap support_map = ConvertCriticalKeysProtoToSupportMap(*proto);
-  bool support_map_changed = false;
-  for (const auto& key : keys) {
-    if (support_map.insert(std::pair<GoogleString, int>(key, 0)).second) {
-      support_map_changed = true;
-    }
+bool UpdateCandidateKeys(const StringSet& keys, const CriticalKeys& reports,
+                         BeaconRequests* requests) {
+  // Reports are only counted for candidates; other keys in them are ignored,
+  // which avoids DoSing the pcache.
+  StringSet candidates = CandidateKeys(*requests);
+  const size_t old_size = candidates.size();
+  candidates.insert(keys.begin(), keys.end());
+  if (candidates.size() == old_size) {
+    return false;
   }
-  if (support_map_changed) {
-    ExpireStaleCandidates(keys, &support_map);
-    // The candidate keys changed, so we need to go into high frequency
-    // beaconing mode. Reset the number of beacons received to signal this.
-    proto->set_valid_beacons_received(0);
-    // Clear the rebeaconing timestamp to force rebeaconing if requested.
-    if (clear_rebeacon_timestamp) {
-      proto->clear_next_beacon_timestamp_ms();
-    }
-    // Update the proto value with the new set of keys. Note that we are not
-    // changing the calculated set of critical keys, so we don't need to
-    // update the state in the RewriteDriver.
-    WriteSupportMapToCriticalKeysProto(support_map, proto);
-    return true;
+  ExpireStaleCandidates(keys, reports, &candidates);
+  requests->clear_candidate();
+  for (const GoogleString& candidate : candidates) {
+    requests->add_candidate(candidate);
   }
+  requests->set_candidate_fingerprint(Fingerprint(candidates));
+  return true;
+}
 
-  return false;
+void AskNextBrowser(BeaconRequests* requests) {
+  if (requests->has_browser_lane()) {
+    requests->mutable_browser_lane()->clear_last_ask_ms();
+  }
 }
 
 }  // namespace net_instaweb

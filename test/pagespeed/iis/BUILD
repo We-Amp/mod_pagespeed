@@ -413,6 +413,15 @@ pagespeed_cc_test(
     ],
 )
 
+# Says which AddressSanitizer runtime a test process loads (the Windows ASan
+# job reads it from the log).
+pagespeed_cc_test(
+    name = "iis_asan_runtime_test",
+    srcs = ["iis_asan_runtime_test.cc"],
+    shard_count = 1,
+    target_compatible_with = ["@platforms//os:windows"],
+)
+
 # Windows semantics of StdioFileSystem::RenameFile: renaming
 # onto an existing path must replace it (the POSIX contract WriteFileAtomic
 # and PurgeContext depend on), riding out transient no-share-delete readers.
@@ -423,6 +432,17 @@ pagespeed_cc_test(
     target_compatible_with = ["@platforms//os:windows"],
     deps = [
         "//pagespeed/kernel/base:pagespeed_base_core",
+    ],
+)
+
+# A site's statistics log is a plain file that a trim can replace.
+pagespeed_cc_test(
+    name = "iis_statistics_log_test",
+    srcs = ["iis_statistics_log_test.cc"],
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = [
+        "//pagespeed/iis:iis_module",
+        "//test/pagespeed/kernel/base:kernel_test_util",
     ],
 )
 
@@ -480,6 +500,20 @@ pagespeed_cc_test(
     srcs = ["iis_recorder_gate_seam_test.cc"],
     data = ["//pagespeed/iis:iis_module_srcs"],
     deps = [
+        "//pagespeed/kernel/base:pagespeed_base_core",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
+# A request handler's own hold on the site state and the wait for running
+# handlers when the module stops; runs on every platform, and pins how the
+# module uses both (reads the port source as data).
+pagespeed_cc_test(
+    name = "iis_module_entry_test",
+    srcs = ["iis_module_entry_test.cc"],
+    data = ["//pagespeed/iis:iis_module_srcs"],
+    deps = [
+        "//pagespeed/iis:iis_module_entry",
         "//pagespeed/kernel/base:pagespeed_base_core",
         "//test/pagespeed/kernel/base:kernel_test_util",
     ],
@@ -671,7 +705,10 @@ pagespeed_cc_test(
 # into an IIS response. Windows-only: the library under test is.
 pagespeed_cc_test(
     name = "iis_daemon_serve_test",
-    srcs = ["iis_daemon_serve_test.cc"],
+    srcs = [
+        "iis_daemon_serve_test.cc",
+        "stub_iis_http_context.h",
+    ],
     target_compatible_with = ["@platforms//os:windows"],
     deps = [
         "//pagespeed/iis:iis_daemon_serve",

@@ -9,9 +9,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <sstream>
 #include <utility>
 #include <vector>
 
+#include "json/json.h"
 #include "pagespeed/kernel/base/cache_interface.h"
 #include "pagespeed/kernel/base/null_message_handler.h"
 #include "pagespeed/kernel/base/shared_string.h"
@@ -461,6 +463,340 @@ TEST_F(WebBotAuthServiceFetchedTest, NothingWarmedOrNoCacheIsUnknown) {
   WbaOutcome expired = Classify(*later, signer_a_, "ka");
   EXPECT_EQ(Verdict::kUnknown, expired.verdict);
   EXPECT_EQ("key-not-found", expired.reason);
+}
+
+// The admin console's breakdown of the counter by signer.
+class WebBotAuthServiceSignerBreakdownTest
+    : public WebBotAuthServiceFetchedTest {
+ protected:
+  void SetUp() override {
+    counter_path_ = StrCat(GTestTempDir(), "/wba_signer_breakdown_counter");
+    std::remove(counter_path_.c_str());
+    store_ = webbotauth::OpenOrCreateWebBotAuthCounter(counter_path_);
+    ASSERT_NE(nullptr, store_);
+    // A fixed start day, so the answers can be compared whole.
+    store_->counting_since_unix_day = kSinceDay;
+    WebBotAuthService::SetCounterStore(store_);
+  }
+
+  static constexpr uint64_t kSinceDay = 20000;  // 2024-10-04
+
+  void TearDown() override {
+    WebBotAuthService::SetCounterStore(nullptr);
+    webbotauth::CloseWebBotAuthCounter(store_);
+  }
+
+  // Signer A verifies as the registered BotA (key "ka" from a.test) twice;
+  // signer B, whose key b.test publishes without a kid, verifies once under
+  // its thumbprint and has no registered name; one unknown signer claims
+  // stranger.example.
+  void CountTraffic(const WebBotAuthService& service) {
+    for (int i = 0; i < 2; ++i) {
+      WbaOutcome a = Classify(service, signer_a_, "ka");
+      ASSERT_EQ(Verdict::kVerifiedBot, a.verdict) << a.reason;
+      service.Record(a);
+    }
+    WbaOutcome b = Classify(service, signer_b_, signer_b_.Thumbprint());
+    ASSERT_EQ(Verdict::kSignedAgent, b.verdict) << b.reason;
+    service.Record(b);
+    WbaOutcome stranger;
+    stranger.verdict = Verdict::kUnknown;
+    stranger.unknown_signer = true;
+    stranger.claimed_host = "stranger.example";
+    stranger.claimed_host_ok = true;
+    service.Record(stranger);
+  }
+
+  GoogleString counter_path_;
+  webbotauth::WebBotAuthCounterStats* store_ = nullptr;
+};
+
+TEST_F(WebBotAuthServiceSignerBreakdownTest, ExactNamesEverySigner) {
+  Warm();
+  std::unique_ptr<WebBotAuthService> service =
+      NewService("ka@a.test=BotA", &cache_);
+  CountTraffic(*service);
+  const GoogleString json =
+      WebBotAuthService::SignerBreakdownJson(true, service.get());
+  EXPECT_EQ(
+      StrCat("{\"counting\":true,\"exact\":true,\"scope\":\"server\",\"since\":"
+             "\"2024-10-04\",\"verified_total\":3,"
+             "\"signers\":["
+             "{\"signer\":\"BotA\",\"name\":\"BotA\",\"directory\":"
+             "\"a.test\",\"key\":\"ka\",\"count\":2},"
+             "{\"signer\":\"b.test\",\"directory\":\"b.test\",\"key\":\"",
+             signer_b_.Thumbprint(),
+             "\",\"count\":1}],"
+             "\"other_verified\":0,\"unknown_signer_total\":1,"
+             "\"unknown_signers\":[{\"claimed_host\":\"stranger.example\","
+             "\"count\":1}],\"unknown_signer_other_hosts\":0,"
+             "\"unknown_signer_no_claimed_host\":0}"),
+      json);
+}
+
+TEST_F(WebBotAuthServiceSignerBreakdownTest, CoarseGivesNamesAndTiersOnly) {
+  Warm();
+  std::unique_ptr<WebBotAuthService> service =
+      NewService("ka@a.test=BotA", &cache_);
+  CountTraffic(*service);
+  const GoogleString json =
+      WebBotAuthService::SignerBreakdownJson(false, service.get());
+  EXPECT_EQ(
+      "{\"counting\":true,\"exact\":false,\"scope\":\"server\","
+      "\"verified_total\":\"1-99\","
+      "\"signers\":["
+      "{\"signer\":\"BotA\",\"name\":\"BotA\",\"directory\":\"a.test\","
+      "\"count\":\"1-99\"},"
+      "{\"signer\":\"b.test\",\"directory\":\"b.test\",\"count\":\"1-99\"}],"
+      "\"other_verified\":\"0\",\"unknown_signer_total\":\"1-99\"}",
+      json);
+  // No keyid, and no host a requester chose.
+  EXPECT_EQ(GoogleString::npos, json.find(signer_b_.Thumbprint()));
+  EXPECT_EQ(GoogleString::npos, json.find("stranger"));
+}
+
+// Counts `n` verified requests under `counter_key`, as Record() does for a
+// signer the classifier gave that key.
+void CountVerified(const WebBotAuthService& service, StringPiece counter_key,
+                   int n) {
+  WbaOutcome outcome;
+  outcome.verdict = Verdict::kSignedAgent;
+  counter_key.CopyToString(&outcome.counter_key);
+  for (int i = 0; i < n; ++i) service.Record(outcome);
+}
+
+TEST_F(WebBotAuthServiceSignerBreakdownTest, CoarseIsOneRowPerDirectory) {
+  // b.test publishes two keys: signer B's without a kid and signer C's as
+  // "kc". Each is counted on its own slot.
+  WbaTestSigner signer_c(0x33);
+  webbotauth::WarmKeyDirectoryCache(
+      &cache_, "wba", "b.test",
+      StrCat("{\"keys\":[", signer_b_.Jwk(""), ",", signer_c.Jwk("kc"), "]}"),
+      kNow, 3600);
+  std::unique_ptr<WebBotAuthService> service = NewService("", &cache_);
+  CountVerified(*service, signer_b_.Thumbprint(), 60);
+  CountVerified(*service, "kc", 60);
+  // One row, and the tier of the sum, not of either key.
+  EXPECT_EQ(
+      "{\"counting\":true,\"exact\":false,\"scope\":\"server\","
+      "\"verified_total\":\"100-999\","
+      "\"signers\":[{\"signer\":\"b.test\",\"directory\":\"b.test\","
+      "\"count\":\"100-999\"}],\"other_verified\":\"0\","
+      "\"unknown_signer_total\":\"0\"}",
+      WebBotAuthService::SignerBreakdownJson(false, service.get()));
+  // The exact breakdown keeps one row per key.
+  const GoogleString exact =
+      WebBotAuthService::SignerBreakdownJson(true, service.get());
+  EXPECT_NE(GoogleString::npos, exact.find("\"key\":\"kc\",\"count\":60}"))
+      << exact;
+  EXPECT_NE(GoogleString::npos,
+            exact.find(StrCat("\"key\":\"", signer_b_.Thumbprint(),
+                              "\",\"count\":60}")))
+      << exact;
+}
+
+TEST_F(WebBotAuthServiceSignerBreakdownTest, CoarseIsOneRowPerName) {
+  // Two keys registered under one name, from two directories.
+  Warm();
+  std::unique_ptr<WebBotAuthService> service = NewService(
+      StrCat("ka@a.test=BotA,", signer_b_.Thumbprint(), "@b.test=BotA"),
+      &cache_);
+  CountVerified(*service, "ka@a.test", 60);
+  CountVerified(*service, StrCat(signer_b_.Thumbprint(), "@b.test"), 60);
+  // One row; a name whose keys come from two directories names neither.
+  EXPECT_EQ(
+      "{\"counting\":true,\"exact\":false,\"scope\":\"server\","
+      "\"verified_total\":\"100-999\","
+      "\"signers\":[{\"signer\":\"BotA\",\"name\":\"BotA\","
+      "\"count\":\"100-999\"}],\"other_verified\":\"0\","
+      "\"unknown_signer_total\":\"0\"}",
+      WebBotAuthService::SignerBreakdownJson(false, service.get()));
+  const GoogleString exact =
+      WebBotAuthService::SignerBreakdownJson(true, service.get());
+  EXPECT_NE(GoogleString::npos,
+            exact.find("\"directory\":\"a.test\",\"key\":\"ka\",\"count\":60}"))
+      << exact;
+  EXPECT_NE(GoogleString::npos, exact.find("\"directory\":\"b.test\""))
+      << exact;
+}
+
+// Rows are merged on the label as the page shows it: two names that differ
+// only past the shown length, or only by a control character (which is
+// dropped), are one row with one tier.
+TEST_F(WebBotAuthServiceSignerBreakdownTest, CoarseRowsMergeOnTheShownLabel) {
+  Warm();
+  const GoogleString prefix(64, 'x');
+  std::unique_ptr<WebBotAuthService> service = NewService(
+      StrCat("ka@a.test=", prefix, "A,", signer_b_.Thumbprint(), "@b.test=",
+             prefix, "B"),
+      &cache_);
+  CountVerified(*service, "ka@a.test", 60);
+  CountVerified(*service, StrCat(signer_b_.Thumbprint(), "@b.test"), 60);
+  EXPECT_EQ(StrCat("{\"counting\":true,\"exact\":false,\"scope\":\"server\","
+                   "\"verified_total\":\"100-999\","
+                   "\"signers\":[{\"signer\":\"",
+                   prefix, "\",\"name\":\"", prefix,
+                   "\",\"count\":\"100-999\"}],\"other_verified\":\"0\","
+                   "\"unknown_signer_total\":\"0\"}"),
+            WebBotAuthService::SignerBreakdownJson(false, service.get()));
+}
+
+TEST_F(WebBotAuthServiceSignerBreakdownTest, DirectoriesAreLowerCased) {
+  // A directory renamed by its configured host keeps the operator's
+  // spelling as its source name; the breakdown shows it lower-cased, as it
+  // shows a directory a registry entry names.
+  webbotauth::WarmKeyDirectoryCache(&cache_, "wba", "Crawler.Example",
+                                    signer_a_.Jwks("ka"), kNow, 3600);
+  WebBotAuthServiceConfig config;
+  config.key_directory_url = "https://a.test/d";
+  config.key_directory_allowlist = "https://a.test";
+  config.directory_host = "Crawler.Example";
+  WebBotAuthService service(config, &file_system_, &timer_, &handler_, &cache_,
+                            nullptr);
+  CountVerified(service, "ka", 1);
+  const GoogleString exact = WebBotAuthService::SignerBreakdownJson(true, &service);
+  EXPECT_NE(GoogleString::npos,
+            exact.find("{\"signer\":\"crawler.example\",\"directory\":"
+                       "\"crawler.example\",\"key\":\"ka\""))
+      << exact;
+}
+
+// Names and keyids are operator and third-party text: every one is escaped
+// for JSON and for an HTML page (quote, backslash, < and >), loses its
+// control characters, and is cut to its field's length; both answers stay
+// valid JSON.
+TEST_F(WebBotAuthServiceSignerBreakdownTest, HostileTextIsEscaped) {
+  // A kid with a quote, <, a backslash and >, as a directory may publish
+  // it (JSON-encoded in the JWKS), and a name with the same plus a control
+  // character and more than the name field's 64 bytes.
+  const GoogleString kid = "k\"<\\/script>&'";
+  const GoogleString kid_in_jwks = "k\\\"<\\\\/script>&'";
+  const GoogleString unnamed_kid = "<b>\"\\";
+  const GoogleString unnamed_in_jwks = "<b>\\\"\\\\";
+  const GoogleString name = StrCat("Bot\"\\<b>\x01", GoogleString(100, 'n'));
+  WbaTestSigner signer_c(0x33);
+  auto with_kid = [](const GoogleString& jwk, const GoogleString& encoded) {
+    return StrCat("{\"kid\":\"", encoded, "\",", jwk.substr(1));
+  };
+  webbotauth::WarmKeyDirectoryCache(
+      &cache_, "wba", "a.test",
+      StrCat("{\"keys\":[", with_kid(signer_a_.Jwk(""), kid_in_jwks), "]}"),
+      kNow, 3600);
+  webbotauth::WarmKeyDirectoryCache(
+      &cache_, "wba", "b.test",
+      StrCat("{\"keys\":[", with_kid(signer_c.Jwk(""), unnamed_in_jwks), "]}"),
+      kNow, 3600);
+  std::unique_ptr<WebBotAuthService> service =
+      NewService(StrCat(kid, "@a.test=", name), &cache_);
+  CountVerified(*service, StrCat(kid, "@a.test"), 5);
+  CountVerified(*service, unnamed_kid, 3);
+
+  // What the page shows: the name cut to 64 bytes, its control character
+  // dropped.
+  const GoogleString shown_name =
+      StrCat("Bot\"\\<b>", GoogleString(64 - 9, 'n'));
+  auto parse = [](const GoogleString& text, Json::Value* root) {
+    Json::CharReaderBuilder builder;
+    std::string errors;
+    std::istringstream in(text);
+    return Json::parseFromStream(builder, in, root, &errors);
+  };
+  for (bool exact : {true, false}) {
+    const GoogleString text =
+        WebBotAuthService::SignerBreakdownJson(exact, service.get());
+    SCOPED_TRACE(text);
+    // Nothing that could open a tag or break out of a string.
+    EXPECT_EQ(GoogleString::npos, text.find('<'));
+    EXPECT_EQ(GoogleString::npos, text.find('>'));
+    EXPECT_EQ(GoogleString::npos, text.find('\x01'));
+    EXPECT_NE(GoogleString::npos,
+              text.find(StrCat("\"name\":\"Bot\\\"\\\\\\u003cb\\u003e",
+                               GoogleString(64 - 9, 'n'), "\"")));
+    Json::Value root;
+    ASSERT_TRUE(parse(text, &root)) << exact;
+    const Json::Value& signers = root["signers"];
+    if (exact) {
+      ASSERT_EQ(2u, signers.size());
+      EXPECT_EQ(shown_name, signers[0]["signer"].asString());
+      EXPECT_EQ(shown_name, signers[0]["name"].asString());
+      EXPECT_EQ("a.test", signers[0]["directory"].asString());
+      EXPECT_EQ(kid, signers[0]["key"].asString());
+      EXPECT_EQ(5, signers[0]["count"].asInt());
+      EXPECT_NE(GoogleString::npos,
+                text.find("\"key\":\"k\\\"\\u003c\\\\/script\\u003e&'\""));
+      EXPECT_EQ("b.test", signers[1]["signer"].asString());
+      EXPECT_EQ(unnamed_kid, signers[1]["key"].asString());
+      EXPECT_EQ(3, signers[1]["count"].asInt());
+    } else {
+      // The coarse answer names the registered signer and the directory,
+      // never a keyid.
+      ASSERT_EQ(2u, signers.size());
+      EXPECT_EQ(shown_name, signers[0]["signer"].asString());
+      EXPECT_EQ("1-99", signers[0]["count"].asString());
+      EXPECT_EQ("b.test", signers[1]["signer"].asString());
+      EXPECT_EQ(GoogleString::npos, text.find("script"));
+      EXPECT_FALSE(signers[0].isMember("key"));
+    }
+  }
+}
+
+TEST_F(WebBotAuthServiceSignerBreakdownTest, UnresolvedSignersByHash) {
+  Warm();
+  {
+    std::unique_ptr<WebBotAuthService> service =
+        NewService("ka@a.test=BotA", &cache_);
+    CountTraffic(*service);
+  }
+  // Without a service (Web Bot Auth off for the server) nothing names the
+  // counted signers: the exact breakdown lists them by keyid hash, the
+  // coarse one counts them with the overflow.
+  const GoogleString exact = WebBotAuthService::SignerBreakdownJson(true, nullptr);
+  char hash[17];
+  std::snprintf(hash, sizeof(hash), "%016llx",
+                static_cast<unsigned long long>(
+                    webbotauth::HashWebBotAuthKeyid("ka@a.test")));
+  EXPECT_NE(GoogleString::npos,
+            exact.find(StrCat("{\"signer\":\"hash:", hash,
+                              "\",\"key\":\"hash:", hash, "\",\"count\":2}")))
+      << exact;
+  EXPECT_EQ(GoogleString::npos, exact.find("BotA"));
+  EXPECT_EQ(
+      "{\"counting\":true,\"exact\":false,\"scope\":\"server\","
+      "\"verified_total\":\"1-99\","
+      "\"signers\":[],\"other_verified\":\"1-99\","
+      "\"unknown_signer_total\":\"1-99\"}",
+      WebBotAuthService::SignerBreakdownJson(false, nullptr));
+}
+
+// The exact breakdown says on which day the counter file started counting,
+// in the counter document's format; the coarse one, like the counter's
+// coarse document, leaves the instance's age out.
+TEST_F(WebBotAuthServiceSignerBreakdownTest, SinceOnTheExactAnswerOnly) {
+  Warm();
+  std::unique_ptr<WebBotAuthService> service =
+      NewService("ka@a.test=BotA", &cache_);
+  CountTraffic(*service);
+  // kSinceDay as the counter's exact document writes it (CounterFormatSince).
+  EXPECT_NE(GoogleString::npos,
+            WebBotAuthService::SignerBreakdownJson(true, service.get())
+                .find(",\"since\":\"2024-10-04\","));
+  EXPECT_NE(GoogleString::npos,
+            WebBotAuthService::SignerBreakdownJson(true, nullptr)
+                .find(",\"since\":\"2024-10-04\","));
+  for (const WebBotAuthService* named :
+       {static_cast<const WebBotAuthService*>(service.get()),
+        static_cast<const WebBotAuthService*>(nullptr)}) {
+    const GoogleString coarse =
+        WebBotAuthService::SignerBreakdownJson(false, named);
+    EXPECT_EQ(GoogleString::npos, coarse.find("since")) << coarse;
+    EXPECT_EQ(GoogleString::npos, coarse.find("2024")) << coarse;
+  }
+}
+
+TEST_F(WebBotAuthServiceSignerBreakdownTest, NoCounterSaysSo) {
+  WebBotAuthService::SetCounterStore(nullptr);
+  EXPECT_EQ("{\"counting\":false,\"exact\":true,\"scope\":\"server\"}",
+            WebBotAuthService::SignerBreakdownJson(true, nullptr));
 }
 
 // Record() is the one writer: the opt-in counter store always, the
@@ -954,6 +1290,40 @@ TEST_F(WebBotAuthServiceUnknownSignerTest, CounterDocumentClaimedHosts) {
       << coarse;
   EXPECT_EQ(GoogleString::npos, coarse.find("claimed_host")) << coarse;
   EXPECT_EQ(GoogleString::npos, coarse.find("stranger")) << coarse;
+}
+
+// Two virtual hosts can name the same signer differently, and one may not
+// name it at all. Each gets the document of its own list, also when they are
+// asked within the same second.
+TEST_F(WebBotAuthServiceUnknownSignerTest, CounterDocumentIsPerRegistry) {
+  setenv("PAGESPEED_WEB_BOT_AUTH_COUNTER_TOKEN", "per-registry-token", 1);
+  WebBotAuthService::ReadCounterToken();
+  std::unique_ptr<WebBotAuthService> service = NewService(false);
+  service->Record(Classify(*service, known_, "known"));
+
+  webbotauth::VerifiedBotRegistry one;
+  one.RegisterForSource("known", "file", "FirstName");
+  webbotauth::VerifiedBotRegistry two;
+  two.RegisterForSource("known", "file", "SecondName");
+  const webbotauth::VerifiedBotRegistry none;
+  const auto document = [](const webbotauth::VerifiedBotRegistry& registry,
+                           StringPiece authorization) {
+    ResponseHeaders headers;
+    GoogleString body;
+    EXPECT_TRUE(WebBotAuthService::CounterResponse(
+        "public", authorization, registry, int64_t{1} << 42, &headers, &body));
+    return body;
+  };
+  for (StringPiece authorization : {"", "Bearer per-registry-token"}) {
+    const GoogleString first = document(one, authorization);
+    EXPECT_NE(GoogleString::npos, first.find("FirstName")) << first;
+    const GoogleString second = document(two, authorization);
+    EXPECT_NE(GoogleString::npos, second.find("SecondName")) << second;
+    EXPECT_EQ(GoogleString::npos, second.find("FirstName")) << second;
+    const GoogleString third = document(none, authorization);
+    EXPECT_EQ(GoogleString::npos, third.find("Name")) << third;
+    EXPECT_EQ(first, document(one, authorization));
+  }
 }
 
 }  // namespace

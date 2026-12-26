@@ -19,13 +19,14 @@
 
 #include "pagespeed/system/system_rewrite_driver_factory.h"
 
-#include <algorithm>  // for min, max
+#include <algorithm>  // for min, max, sort
 #include <cstdio>
 #include <cstdlib>
 #include <map>
 #include <memory>
 #include <set>
 #include <utility>  // for pair
+#include <vector>
 
 #include "base/logging.h"
 #include "net/instaweb/http/public/http_dump_url_async_writer.h"
@@ -67,9 +68,14 @@
 #include "pagespeed/kernel/thread/queued_worker_pool.h"
 #include "pagespeed/kernel/util/input_file_nonce_generator.h"
 #include "pagespeed/kernel/util/nonce_generator.h"
+#include "pagespeed/system/cache_flush_file.h"
 #include "pagespeed/system/in_place_resource_recorder.h"
+#include "pagespeed/system/operator_notices.h"
+#include "pagespeed/system/operator_policy.h"
 #include "pagespeed/system/optimization_thread_policy.h"
+#include "pagespeed/system/optimizer_volume_state.h"
 #include "pagespeed/system/rule_pack_store.h"
+#include "pagespeed/system/shared_announcement_set.h"
 #include "pagespeed/system/system_caches.h"
 #include "pagespeed/system/system_process_options.h"
 #include "pagespeed/system/system_rewrite_options.h"
@@ -91,6 +97,11 @@ static_assert(SystemRewriteDriverFactory::kAutoThreadCount ==
               "one auto thread-count value");
 
 }  // namespace
+
+const char SystemRewriteDriverFactory::kServerStartMs[] = "server_start_ms";
+const char SystemRewriteDriverFactory::kServerReloadGeneration[] =
+    "server_reload_generation";
+const char SystemRewriteDriverFactory::kChildStartCount[] = "child_start_count";
 
 SystemRewriteDriverFactory::SystemRewriteDriverFactory(
     const ProcessContext& process_context, SystemThreadSystem* thread_system,
@@ -158,6 +169,7 @@ RulePackProvider* SystemRewriteDriverFactory::rule_pack_provider() {
   std::call_once(rule_pack_store_once_, [this] {
     rule_pack_store_ = std::make_unique<RulePackStore>(
         timer(), pagespeed::packs::EngineVersion());
+    rule_pack_store_->set_shared_announcements(shared_announcements_.get());
   });
   return rule_pack_store_.get();
 }
@@ -177,6 +189,17 @@ Statistics* SystemRewriteDriverFactory::SetUpGlobalSharedMemStatistics(
   return shared_mem_statistics_.get();
 }
 
+GoogleString SystemRewriteDriverFactory::StatisticsLogFileName(
+    StringPiece log_dir, StringPiece name) {
+  GoogleString file_name = StrCat("stats_log_", name);
+#ifdef _WIN32
+  // A colon would write to an alternate data stream of another file, which
+  // cannot be renamed when the log is trimmed.
+  std::replace(file_name.begin(), file_name.end(), ':', '_');
+#endif
+  return StrCat(log_dir, "/", file_name);
+}
+
 SharedMemStatistics*
 SystemRewriteDriverFactory::AllocateAndInitSharedMemStatistics(
     bool local, const StringPiece& name, const SystemRewriteOptions& options) {
@@ -187,7 +210,7 @@ SystemRewriteDriverFactory::AllocateAndInitSharedMemStatistics(
   bool logging_enabled = false;
   if (!options.log_dir().empty()) {
     // Only enable statistics logging if a log_dir() is actually specified.
-    log_filename = StrCat(options.log_dir(), "/stats_log_", name);
+    log_filename = StatisticsLogFileName(options.log_dir(), name);
     logging_enabled = options.statistics_logging_enabled();
   } else if (!local && options.statistics_logging_enabled()) {
     message_handler()->Message(
@@ -216,6 +239,10 @@ SystemRewriteDriverFactory::AllocateAndInitSharedMemStatistics(
   // The HTML cache latency histograms count from the same moment.
   stats->GetUpDownCounter(RewriteStats::kDaemonHtmlLatencySinceMs)
       ->Set(start_ms);
+  stats->GetUpDownCounter(kServerStartMs)
+      ->Set(server_lifetime_known_ ? server_start_ms_ : start_ms);
+  stats->GetUpDownCounter(kServerReloadGeneration)
+      ->Set(server_reload_generation_);
   if (local && init_ok) {
     local_shm_stats_segment_names_.push_back(stats->SegmentName());
   }
@@ -229,14 +256,18 @@ void SystemRewriteDriverFactory::InitStats(Statistics* statistics) {
   // Init System-specific stats.
   StdioFileSystem::InitStats(statistics);
   SystemCaches::InitStats(statistics);
-  PropertyCache::InitCohortStats(RewriteDriver::kBeaconCohort, statistics);
+  ServerContext::InitBeaconCohortStats(statistics);
   PropertyCache::InitCohortStats(RewriteDriver::kDomCohort, statistics);
   PropertyCache::InitCohortStats(RewriteDriver::kDependenciesCohort,
                                  statistics);
   InPlaceResourceRecorder::InitStats(statistics);
   RateController::InitStats(statistics);
+  OptimizerVolumeState::InitStats(statistics);
 
   statistics->AddVariable(kShutdownCount);
+  statistics->AddVariable(kChildStartCount);
+  statistics->AddUpDownCounter(kServerStartMs);
+  statistics->AddUpDownCounter(kServerReloadGeneration);
 }
 
 NonceGenerator* SystemRewriteDriverFactory::DefaultNonceGenerator() {
@@ -306,6 +337,22 @@ QueuedWorkerPool* SystemRewriteDriverFactory::CreateWorkerPool(
 
 void SystemRewriteDriverFactory::ParentOrChildInit() {
   SharedCircularBufferInit(is_root_process_);
+  shared_announcements_ = std::make_unique<SharedAnnouncementSet>(
+      shared_mem_runtime(),
+      StrCat(filename_prefix(), "announcements.", hostname_identifier()));
+  shared_announcements_->InitSegment(is_root_process_);
+}
+
+std::vector<SystemServerContext*>
+SystemRewriteDriverFactory::ServerContextsInCreationOrder() const {
+  std::vector<SystemServerContext*> server_contexts(
+      uninitialized_server_contexts_.begin(),
+      uninitialized_server_contexts_.end());
+  std::sort(server_contexts.begin(), server_contexts.end(),
+            [](const SystemServerContext* a, const SystemServerContext* b) {
+              return a->creation_index() < b->creation_index();
+            });
+  return server_contexts;
 }
 
 void SystemRewriteDriverFactory::RootInit() {
@@ -313,8 +360,15 @@ void SystemRewriteDriverFactory::RootInit() {
 
   // Let SystemCaches know about the various paths we have in configuration
   // first, as well as external cache instances.
-  for (auto server_context : uninitialized_server_contexts_) {
-    caches_->RegisterConfig(server_context->global_system_rewrite_options());
+  for (SystemServerContext* server_context : ServerContextsInCreationOrder()) {
+    // A server without a host name has an empty name or only a port here.
+    StringPiece name;
+    if (server_context->NamesHosts() &&
+        !strings::StartsWith(server_context->display_host(), ":")) {
+      name = server_context->display_host();
+    }
+    caches_->RegisterConfig(server_context->global_system_rewrite_options(),
+                            name);
   }
 
   caches_->RootInit();
@@ -342,6 +396,9 @@ void SystemRewriteDriverFactory::ChildInit() {
 
   if (shared_mem_statistics_.get() != nullptr) {
     shared_mem_statistics_->Init(false, message_handler());
+    if (is_serving_process_) {
+      shared_mem_statistics_->GetVariable(kChildStartCount)->Add(1);
+    }
   }
 
   caches_->ChildInit();
@@ -358,6 +415,9 @@ void SystemRewriteDriverFactory::ChildInit() {
 
   for (auto server_context : uninitialized_server_contexts_) {
     server_context->ChildInit(this);
+    if (server_context->global_options()->unplugged()) {
+      unplugged_server_contexts_.push_back(server_context);
+    }
   }
   uninitialized_server_contexts_.clear();
 }
@@ -455,6 +515,22 @@ void SystemRewriteDriverFactory::PostConfig(
   // per-process latching is already once per load.
   RewriteOptions::ResetDeprecatedFilterWarnings();
   bool web_bot_auth_notice_logged = false;
+  // The files that hold a purge record: none of them can also be a flush
+  // file.
+  StringSet purge_records;
+  // The flush files that are off for that reason: the path, and what the
+  // sites that have it block (a whole purge takes the permission of all).
+  std::map<GoogleString, std::pair<GoogleString, int>> flush_files_off;
+  std::vector<OperatorSettings> operator_settings;
+  for (SystemServerContext* server_context : server_contexts) {
+    const SystemRewriteOptions* options =
+        server_context->global_system_rewrite_options();
+    const GoogleString record =
+        PurgeRecordFile(options->cache_flush_settings());
+    if (!options->unplugged() && !record.empty()) {
+      purge_records.insert(CacheFileKey(record));
+    }
+  }
   for (int i = 0, n = server_contexts.size(); i < n; ++i) {
     server_contexts[i]->CollapseConfigOverlaysAndComputeSignatures();
     SystemRewriteOptions* options =
@@ -481,6 +557,31 @@ void SystemRewriteDriverFactory::PostConfig(
       }
     }
 
+    // A flush file that holds a purge record is off (SystemCaches::ChildInit).
+    // The server starts all the same, and BlockPurges stays in force.
+    const GoogleString flush_file = FlushFile(options->cache_flush_settings());
+    const bool flush_file_off =
+        options->enable_cache_purge() && !flush_file.empty() &&
+        purge_records.contains(CacheFileKey(flush_file));
+    if (flush_file_off) {
+      // The first site's spelling of the path is the one to show.
+      auto off =
+          flush_files_off.try_emplace(CacheFileKey(flush_file), flush_file, 0)
+              .first;
+      off->second.second |= options->block_purges().mask;
+    }
+
+    if (options->enabled()) {
+      OperatorSettings settings;
+      settings.block_purges = options->block_purges();
+      settings.ignored_client_directives = options->ignored_client_directives();
+      settings.enable_cache_purge = options->enable_cache_purge();
+      settings.public_admin_access = options->public_admin_access();
+      settings.honor_csp = options->honor_csp();
+      settings.flush_file_off = flush_file_off;
+      operator_settings.push_back(settings);
+    }
+
     if (options->statistics_enabled()) {
       // Lazily create shared-memory statistics if enabled in any config, even
       // when PageSpeed is totally disabled.  This allows statistics to work if
@@ -494,6 +595,32 @@ void SystemRewriteDriverFactory::PostConfig(
         server_contexts[i]->CreateLocalStatistics(*global_statistics, this);
       }
     }
+  }
+  for (const auto& [key, off] : flush_files_off) {
+    const auto& [flush_file, blocked] = off;
+    const char* until_then = "";
+    if (BlocksWholePurge(blocked, PurgeWay::kMethod) &&
+        BlocksWholePurge(blocked, PurgeWay::kConsole)) {
+      until_then =
+          " Until then neither this file nor a purge empties the cache: "
+          "BlockPurges refuses every purge of the whole cache.";
+    } else if (blocked != 0) {
+      until_then =
+          " Until then, only a purge that BlockPurges allows can empty the "
+          "cache.";
+    }
+    message_handler()->MessageS(
+        kWarning,
+        StrCat("Touching ", flush_file,
+               " does not empty the cache: CacheFlushFilename names that file "
+               "and EnableCachePurge is on, so purges are recorded in it. To "
+               "empty the cache with it, remove the CacheFlushFilename line, "
+               "reload the server (on IIS, recycle the application pool) and "
+               "then touch the file.",
+               until_then));
+  }
+  for (const OperatorNotice& notice : OperatorNotices(operator_settings)) {
+    message_handler()->MessageS(notice.warning ? kWarning : kInfo, notice.text);
   }
 }
 
@@ -551,6 +678,9 @@ void SystemRewriteDriverFactory::ShutDown() {
     GoogleMessageHandler handler;
     if (shared_circular_buffer_ != nullptr) {
       shared_circular_buffer_->GlobalCleanup(&handler);
+    }
+    if (shared_announcements_ != nullptr) {
+      shared_announcements_->GlobalCleanup();
     }
   }
 }

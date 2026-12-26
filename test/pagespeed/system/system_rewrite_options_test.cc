@@ -23,7 +23,10 @@
 #include <memory>
 
 #include "pagespeed/kernel/base/google_message_handler.h"
+#include "pagespeed/kernel/base/keyword_mask.h"
+#include "pagespeed/kernel/http/client_directives.h"
 #include "pagespeed/kernel/http/google_url.h"
+#include "pagespeed/system/operator_policy.h"
 #include "test/net/instaweb/rewriter/rewrite_options_test_base.h"
 #include "test/pagespeed/kernel/base/gmock.h"
 #include "test/pagespeed/kernel/base/gtest.h"
@@ -662,6 +665,157 @@ TEST_F(SystemRewriteOptionsTest, WebBotAuthKeyDirectoryUrlIsAList) {
                                               "https://k16.example/j", &msg,
                                               &handler_));
   EXPECT_NE(GoogleString::npos, msg.find("more than 16")) << msg;
+}
+
+// BlockPurges and IgnoreClientDirectives, and the older name of the latter's
+// word reload-files.
+class OperatorSettingsTest : public SystemRewriteOptionsTest {
+ protected:
+  RewriteOptions::OptionSettingResult Set(SystemRewriteOptions* options,
+                                          const char* name, const char* value) {
+    GoogleString msg;
+    return options->ParseAndSetOptionFromName1(name, value, &msg, &handler_);
+  }
+
+  // The words ignored after `site` is merged into `global`; "" for either
+  // name leaves that name unset at that level.
+  GoogleString Ignored(const char* global_new, const char* global_old,
+                       const char* site_new, const char* site_old) {
+    SystemRewriteOptions global("global", &thread_system_);
+    SystemRewriteOptions site("site", &thread_system_);
+    SetBoth(&global, global_new, global_old);
+    SetBoth(&site, site_new, site_old);
+    std::unique_ptr<SystemRewriteOptions> merged(global.Clone());
+    merged->Merge(site);
+    EXPECT_EQ(
+        (merged->ignored_client_directives() & kIgnoreReloadFiles) == 0,
+        merged->daemon_serve_honor_request_freshness());
+    return KeywordMaskToString(merged->ignored_client_directives(),
+                               ClientDirectiveKeywords());
+  }
+
+  void SetBoth(SystemRewriteOptions* options, const char* new_value,
+               const char* old_value) {
+    if (*new_value != '\0') {
+      EXPECT_EQ(RewriteOptions::kOptionOk,
+                Set(options, "IgnoreClientDirectives", new_value));
+    }
+    if (*old_value != '\0') {
+      EXPECT_EQ(RewriteOptions::kOptionOk,
+                Set(options, "DaemonServeHonorRequestFreshness", old_value));
+    }
+  }
+};
+
+TEST_F(OperatorSettingsTest, Defaults) {
+  EXPECT_EQ(0, options_.block_purges().mask);
+  EXPECT_FALSE(options_.block_purges().was_set);
+  EXPECT_EQ("reload-files", Ignored("", "", "", ""));
+}
+
+TEST_F(OperatorSettingsTest, ParseAndPrint) {
+  EXPECT_EQ(RewriteOptions::kOptionOk,
+            Set(&options_, "BlockPurges", "Whole, method"));
+  EXPECT_EQ(kBlockPurgeMethod | kBlockPurgeWhole, options_.block_purges().mask);
+  EXPECT_TRUE(options_.block_purges().was_set);
+  EXPECT_THAT(options_.OptionsToString(), ::testing::HasSubstr("method,whole"));
+
+  GoogleString msg;
+  EXPECT_EQ(RewriteOptions::kOptionValueInvalid,
+            options_.ParseAndSetOptionFromName1("BlockPurges", "purge", &msg,
+                                                &handler_));
+  EXPECT_THAT(msg, ::testing::HasSubstr("method,console,api,whole"));
+  EXPECT_EQ(kBlockPurgeMethod | kBlockPurgeWhole, options_.block_purges().mask);
+  EXPECT_EQ(RewriteOptions::kOptionValueInvalid,
+            Set(&options_, "IgnoreClientDirectives", "none,no-transform"));
+}
+
+TEST_F(OperatorSettingsTest, TheNearerLevelReplacesTheList) {
+  SystemRewriteOptions site("site", &thread_system_);
+  Set(&options_, "BlockPurges", "all");
+  std::unique_ptr<SystemRewriteOptions> merged(options_.Clone());
+  merged->Merge(site);
+  EXPECT_EQ(BlockPurgesKeywords().all(), merged->block_purges().mask);
+  EXPECT_TRUE(merged->block_purges().was_set);
+  Set(&site, "BlockPurges", "none");
+  merged->Merge(site);
+  EXPECT_EQ(0, merged->block_purges().mask);
+  EXPECT_TRUE(merged->block_purges().was_set);
+  EXPECT_EQ("no-transform", Ignored("all", "", "no-transform", ""));
+}
+
+TEST_F(OperatorSettingsTest, OnlyFromAConfigurationFile) {
+  for (const char* name : {"BlockPurges", "IgnoreClientDirectives"}) {
+    SCOPED_TRACE(name);
+    EXPECT_EQ(RewriteOptions::kOptionNameUnknown,
+              options_.SetOptionFromQuery(name, "none"));
+    EXPECT_EQ(RewriteOptions::kOptionNameUnknown,
+              options_.SetOptionFromUrlSegment(name, "none"));
+    EXPECT_EQ(RewriteOptions::kOptionNameUnknown,
+              options_.SetOptionFromRemoteConfig(name, "none"));
+    RewriteOptions::OptionSet experiment;
+    experiment.insert(RewriteOptions::OptionStringPair(name, "none"));
+    EXPECT_FALSE(options_.SetOptionsFromName(experiment, &handler_));
+    GoogleString msg;
+    EXPECT_EQ(RewriteOptions::kOptionOk,
+              options_.ParseAndSetOptionFromNameWithScope(
+                  name, "none", RewriteOptions::kConfigFileScope, &msg,
+                  &handler_));
+  }
+}
+
+TEST_F(OperatorSettingsTest, OlderNameChangesItsOneWord) {
+  EXPECT_EQ("none", Ignored("", "on", "", ""));
+  EXPECT_EQ("reload-files", Ignored("", "on", "", "off"));
+  EXPECT_EQ("reload-html,no-transform", Ignored("all", "", "", "on"));
+  EXPECT_EQ("reload-files", Ignored("none", "", "", "off"));
+  EXPECT_EQ("all", Ignored("", "on", "all", ""));
+}
+
+TEST_F(OperatorSettingsTest, NewNameWinsAtOneLevelWithAWarning) {
+  MockMessageHandler handler(thread_system_.NewMutex());
+  GoogleString msg;
+  SystemRewriteOptions site("site", &thread_system_);
+  site.ParseAndSetOptionFromName1("IgnoreClientDirectives", "all", &msg,
+                                  &handler);
+  EXPECT_EQ(0, handler.MessagesOfType(kWarning));
+  site.ParseAndSetOptionFromName1("DaemonServeHonorRequestFreshness", "on",
+                                  &msg, &handler);
+  EXPECT_EQ(1, handler.MessagesOfType(kWarning));
+  EXPECT_EQ(ClientDirectiveKeywords().all(), site.ignored_client_directives());
+  EXPECT_EQ("all", Ignored("", "", "all", "on"));
+  EXPECT_EQ("all", Ignored("none", "on", "all", "on"));
+  EXPECT_EQ("none", Ignored("all", "off", "none", "off"));
+}
+
+// The order in which three levels are merged must not matter.
+TEST_F(OperatorSettingsTest, OlderNameMergesAssociatively) {
+  SystemRewriteOptions a("a", &thread_system_);
+  SystemRewriteOptions b("b", &thread_system_);
+  SystemRewriteOptions c("c", &thread_system_);
+  Set(&a, "IgnoreClientDirectives", "all");
+  Set(&b, "DaemonServeHonorRequestFreshness", "on");
+  std::unique_ptr<SystemRewriteOptions> left(a.Clone());
+  left->Merge(b);
+  left->Merge(c);
+  std::unique_ptr<SystemRewriteOptions> bc(b.Clone());
+  bc->Merge(c);
+  std::unique_ptr<SystemRewriteOptions> right(a.Clone());
+  right->Merge(*bc);
+  EXPECT_EQ(kIgnoreReloadHtml | kIgnoreNoTransform,
+            left->ignored_client_directives());
+  EXPECT_EQ(left->ignored_client_directives(),
+            right->ignored_client_directives());
+}
+
+TEST_F(OperatorSettingsTest, NotInTheSignature) {
+  options_.ComputeSignature();
+  SystemRewriteOptions other("other", &thread_system_);
+  Set(&other, "BlockPurges", "all");
+  Set(&other, "IgnoreClientDirectives", "all");
+  Set(&other, "DaemonServeHonorRequestFreshness", "on");
+  other.ComputeSignature();
+  EXPECT_EQ(options_.signature(), other.signature());
 }
 
 }  // namespace net_instaweb

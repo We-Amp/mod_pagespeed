@@ -26,6 +26,7 @@ extern "C" {
 #include <algorithm>
 #include <utility>
 
+#include "net/instaweb/rewriter/public/integrity_pins.h"
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
 #include "ngx_message_handler.h"
 #include "ngx_pagespeed.h"
@@ -98,7 +99,9 @@ void NgxServerContext::InitDaemonHtmlEngine(
     const RewriteOptions* options = global_options();
     const SystemRewriteOptions* system_options =
         SystemRewriteOptions::DynamicCast(options);
-    if (DaemonHtmlCacheQuiet(
+    // Nothing is built for an unplugged server.
+    if (options->unplugged() ||
+        DaemonHtmlCacheQuiet(
             options->daemon_html_cache(),
             daemon_adapter_ == nullptr ? nullptr : daemon_adapter_->abi()) ||
         system_options == nullptr) {
@@ -136,10 +139,16 @@ void NgxServerContext::InitDaemonHtmlEngine(
                    ? adapter->RecordCacheIfOpen()
                    : nullptr;
       };
+      deps.substrate.volume_replaced_ms = [adapter]() -> int64 {
+        return adapter->VolumeReplacedAtMs();
+      };
       deps.substrate.cache_path = adapter->volume_path();
       deps.substrate.notify_socket = adapter->socket_path();
     }
     deps.purge_source = daemon_html_purge_source_.get();
+    if (integrity_pins() != nullptr) {
+      deps.integrity_pins_created_ms = integrity_pins()->created_ms();
+    }
     deps.statistics = statistics();
     deps.timer = timer();
     deps.handler = message_handler();
@@ -170,10 +179,18 @@ void NgxServerContext::InitDaemonFilePurgeFence(
       file_system(),
       {SiteIdFromServerFragment(global_options()->cache_fragment())}, timer(),
       message_handler(), runner, statistics());
-  if (file_purge_fence_ == nullptr || cache_path() == nullptr) return;
+  if (file_purge_fence_ == nullptr) return;
+  // Only with a cache path: the engine observes purges there.
   if (daemon_html_observing_) {
     file_purge_fence_->set_engine(daemon_html_engine_.get());
   }
+  // The purge time is read now, on the runner, with the handle this worker
+  // opened at start: nginx hands each new connection to whichever worker is
+  // free, so waiting for a request per worker would keep the first requests
+  // of every worker from being stored or served.  After set_engine, so a
+  // purge of everything on record is written by the engine alone.
+  file_purge_fence_->RequestRead();
+  if (cache_path() == nullptr) return;
   cache_path()->AddPurgeObserver(file_purge_fence_.get());
 }
 

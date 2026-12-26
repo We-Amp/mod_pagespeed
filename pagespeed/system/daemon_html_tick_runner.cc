@@ -8,54 +8,21 @@
 #include <exception>
 #include <utility>
 
-#ifndef _WIN32
-#include <pthread.h>
-
-#include <csignal>
-#endif
-
+#include "pagespeed/kernel/base/scoped_signal_block.h"
 #include "pagespeed/kernel/base/timer.h"
 #include "pagespeed/system/daemon_html_engine.h"
 
 namespace net_instaweb {
 
-namespace {
-
-// Blocks every signal on the calling thread while it lives, then restores
-// the mask.  A prefork child's stop handler runs on the request thread and
-// destroys the runner; it must never run while that thread holds the
-// runner's lock or waits on it.  Nothing on Windows.
-class ScopedSignalBlock {
- public:
-  ScopedSignalBlock() {
-#ifndef _WIN32
-    sigset_t all;
-    sigfillset(&all);
-    pthread_sigmask(SIG_SETMASK, &all, &previous_);
-#endif
-  }
-  ~ScopedSignalBlock() {
-#ifndef _WIN32
-    pthread_sigmask(SIG_SETMASK, &previous_, nullptr);
-#endif
-  }
-  ScopedSignalBlock(const ScopedSignalBlock&) = delete;
-  ScopedSignalBlock& operator=(const ScopedSignalBlock&) = delete;
-
- private:
-#ifndef _WIN32
-  sigset_t previous_;
-#endif
-};
-
-}  // namespace
+// A prefork child's stop handler runs on the request thread and destroys the
+// runner; it must never run while that thread holds the runner's lock or waits
+// on it.  So what runs there takes the lock under a ScopedSignalBlock.
 
 DaemonHtmlTickRunner::~DaemonHtmlTickRunner() { ShutDown(); }
 
 bool DaemonHtmlTickRunner::StartThreadLocked() {
   if (thread_.joinable()) return true;
-  // The caller blocks every signal, so the thread starts with none, before
-  // Run blocks them too.
+  // The caller holds a ScopedSignalBlock, so the thread takes no signal.
   try {
     thread_ = std::thread([this] { Run(); });
   } catch (const std::exception&) {
@@ -100,14 +67,6 @@ void DaemonHtmlTickRunner::AdoptOnTickThread(DaemonHtmlEngine* engine) {
 }
 
 void DaemonHtmlTickRunner::Run() {
-#ifndef _WIN32
-  // No signal is delivered here: the server uses them (Apache's SIGTERM
-  // runs a prefork child's exit), as on every other thread this module
-  // starts (SystemThreadSystem::BeforeThreadRunHook).
-  sigset_t all;
-  sigfillset(&all);
-  pthread_sigmask(SIG_BLOCK, &all, nullptr);
-#endif
   std::unique_lock<std::timed_mutex> lock(mutex_);
   while (true) {
     wake_.wait(lock, [this] { return stopping_ || !queue_.empty(); });

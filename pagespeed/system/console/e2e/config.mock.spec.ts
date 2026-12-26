@@ -84,6 +84,34 @@ test.describe("Configuration", () => {
     expect(errors).toEqual([]);
   });
 
+  test("a public console shows the module's shortened text as sent, says so, and copies what it shows", async ({ page }) => {
+    await grantClipboard(page);
+    // The module shortens paths on a public console; the console rewrites nothing, URL patterns included.
+    const shortened = (text: string) =>
+      text
+        .replace("  FileCachePath (afcp)", "  PublicAdminAccess (paa)             True\n  FileCachePath (afcp)")
+        .replace(/(FileCachePath \(afcp\)\s+)\S+/, "$1…/mod_pagespeed")
+        .replace(/(LogDir \(ald\)\s+)\S+/, "$1…/pagespeed");
+    const config = shortened(rigConfig.config);
+    await open(page, F.ok({ ...rigConfig, config, effective_config: shortened(rigConfig.effective_config) }));
+    await expect(page.getByTestId("config-public-paths")).toHaveText("Server paths and internal addresses are shortened on a public console.");
+    const options = page.getByTestId("config-options");
+    await expect(options.getByRole("row", { name: /FileCachePath/ }).getByRole("cell")).toHaveText(["afcp", "…/mod_pagespeed"]);
+    await expect(options.getByRole("row", { name: /LogDir/ }).getByRole("cell")).toHaveText(["ald", "…/pagespeed"]);
+    // A path the module left whole stays whole: the console has no rule of its own.
+    const socket = /DaemonSocketPath \(dmsp\)\s+(\S+)/.exec(config)?.[1] ?? "";
+    expect(socket).not.toBe("");
+    await expect(options.getByRole("row", { name: /DaemonSocketPath/ }).getByRole("cell")).toHaveText(["dmsp", socket]);
+    await page.getByTestId("config-copy").click();
+    expect(await copied(page)).toContain("…/mod_pagespeed");
+  });
+
+  test("a private console has no note on shortened paths", async ({ page }) => {
+    await open(page);
+    await expect(page.getByTestId("config-options")).toBeVisible();
+    await expect(page.getByTestId("config-public-paths")).toHaveCount(0);
+  });
+
   test("the filter narrows every section, counts what is left and says it once the box is quiet", async ({ page }) => {
     await open(page);
     const search = page.getByRole("searchbox", { name: "Filter configuration lines" });
@@ -210,6 +238,40 @@ test.describe("Configuration", () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
 
+  test("on a phone a card's label stays whole beside a long value: never \"Valu\" over \"e\"", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 800 });
+    await open(page);
+    const row = page.getByTestId("config-options").getByRole("row", { name: /DaemonVolumePath/ });
+    const labels = await row.locator("th, td").evaluateAll((els) =>
+      els.map((el) => {
+        const before = getComputedStyle(el, "::before");
+        return { text: before.content, whiteSpace: before.whiteSpace, shrink: before.flexShrink };
+      }),
+    );
+    expect(labels.map((l) => l.text)).toEqual(['"Option"', '"ID"', '"Value"']);
+    for (const l of labels) expect(l).toMatchObject({ whiteSpace: "nowrap", shrink: "0" });
+  });
+
+  test("at 1024 px an option name stays on one line, and on a phone the page scrolls the text, not a box", async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await open(page);
+    const names = page.getByTestId("config-options").locator("tbody th");
+    // Each name is one line: a range over its text has a single line box.
+    const broken = await names.evaluateAll((els) =>
+      els
+        .filter((el) => {
+          const r = document.createRange();
+          r.selectNodeContents(el);
+          return new Set([...r.getClientRects()].map((b) => Math.round(b.top))).size > 1;
+        })
+        .map((el) => el.textContent),
+    );
+    expect(await names.count()).toBeGreaterThan(5);
+    expect(broken).toEqual([]);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.locator(".config-wrapper").first()).toHaveCSS("max-height", "none");
+  });
+
   test("at 320 px neither the page nor the configuration box scrolls sideways", async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 800 });
     await open(page, F.ok({ ...rigConfig, effective_config: EFFECTIVE_DIFFERS }));
@@ -235,3 +297,40 @@ for (const scheme of ["light", "dark"] as const) {
     expect(result.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
   });
 }
+
+test.describe("Changed defaults", () => {
+  const withChanged = (changed_defaults?: unknown): Reply => F.ok({ ...rigConfig, changed_defaults });
+
+  test("each changed setting has its value, its default and, where the name does not say it, what it means", async ({ page }) => {
+    await open(
+      page,
+      withChanged([
+        { name: "BlockPurges", value: "whole", default: "none" },
+        { name: "HonorCsp", value: "off", default: "on" },
+        { name: "ImplicitCacheTtlMs", value: "60000", default: "300000" },
+      ]),
+    );
+    const section = page.getByRole("region", { name: "Changed defaults" });
+    await expect(section.getByRole("columnheader")).toHaveText(["Setting", "Value", "Default"]);
+    await expect(section.getByRole("row", { name: /^BlockPurges/ }).getByRole("cell")).toHaveText(["whole", "none"]);
+    await expect(section.getByRole("row", { name: /^BlockPurges/ })).toContainText("Which purges over the network are refused.");
+    await expect(section.getByRole("row", { name: /^HonorCsp/ })).toContainText(
+      "Optimizations that a page's Content-Security-Policy refuses are applied anyway.",
+    );
+    await expect(section.getByRole("row", { name: /^ImplicitCacheTtlMs/ }).getByRole("rowheader")).toHaveText("ImplicitCacheTtlMs");
+    const { violations } = await new AxeBuilder({ page }).analyze();
+    expect(violations.map((v) => v.id)).toEqual([]);
+  });
+
+  test("nothing changed: one sentence, no table", async ({ page }) => {
+    await open(page, withChanged([]));
+    const section = page.getByTestId("config-changed-defaults");
+    await expect(section.locator("p")).toHaveText(/^These settings are all at their default: BlockPurges, .+ and HonorCsp\.$/);
+    await expect(section.getByRole("table")).toHaveCount(0);
+  });
+
+  test("a module that does not send the list: no section", async ({ page }) => {
+    await open(page);
+    await expect(page.getByTestId("config-changed-defaults")).toHaveCount(0);
+  });
+});

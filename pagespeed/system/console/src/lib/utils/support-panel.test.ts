@@ -70,12 +70,11 @@ describe("supportSentence", () => {
   it("does not double the full stop after a vendor name that ends in one", () => {
     const s = supportSentence("mod_pagespeed", "We-Amp B.V.");
     expect(s).toBe(
-      "mod_pagespeed is developed and maintained by We-Amp B.V. A support subscription funds that work; " +
-        "the software is fully functional without one.",
+      "mod_pagespeed is developed and maintained by We-Amp B.V. It is open source, with every feature included.",
     );
     expect(s).not.toContain("..");
   });
   it("ends the first sentence when the vendor name does not", () => {
-    expect(supportSentence("x", "Acme")).toMatch(/^x is developed and maintained by Acme\. A support/);
+    expect(supportSentence("x", "Acme")).toMatch(/^x is developed and maintained by Acme\. It is open source/);
   });
 });

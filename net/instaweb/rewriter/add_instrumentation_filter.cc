@@ -19,7 +19,6 @@
 
 #include "net/instaweb/rewriter/public/add_instrumentation_filter.h"
 
-#include "base/logging.h"
 #include "net/instaweb/http/public/request_context.h"
 #include "net/instaweb/http/public/request_timing_info.h"
 #include "net/instaweb/rewriter/public/experiment_util.h"
@@ -43,6 +42,8 @@
 namespace net_instaweb {
 
 namespace {
+
+const char kHeadScriptJs[] = "window.mod_pagespeed_start = Number(new Date());";
 
 // The javascript tag to insert in the top of the <head> element.  We want this
 // as early as possible in the html.  It must be short and fast.
@@ -92,10 +93,19 @@ void AddInstrumentationFilter::AddHeadScript(HtmlElement* element) {
     // The timing snippet is an inline script; when the page's CSP forbids
     // inline scripts, don't add it (and don't mark it added: permission
     // only shrinks as policies accumulate, so this stays blocked).
-    if (!CspPermitsInlineScript()) {
+    const OwnInlineScript csp = CspPermitsInstrumentation();
+    if (!csp.permitted) {
       return;
     }
     added_head_script_ = true;
+    if (!csp.csp_nonce.empty()) {
+      HtmlElement* script = driver()->NewElement(nullptr, HtmlName::kScript);
+      AddCspNonce(csp.csp_nonce, script);
+      driver()->InsertNodeBeforeCurrent(script);
+      AddJsToElement(kHeadScriptJs, script);
+      instrumentation_script_added_count_->Add(1);
+      return;
+    }
     // TODO(abliss): add an actual element instead, so other filters can
     // rewrite this JS
     HtmlCharactersNode* script = nullptr;
@@ -130,25 +140,46 @@ void AddInstrumentationFilter::EndElementImpl(HtmlElement* element) {
 }
 
 void AddInstrumentationFilter::EndDocument() {
-  // We relied on the existence of a <head> element.  This should have been
-  // assured by add_head_filter.
+  // add_head_filter assures a <head> element, except in a fragment of a page.
   if (!found_head_) {
-    LOG(WARNING) << "No <head> found for URL " << driver()->url();
     return;
   }
-  if (!CspPermitsInlineScript()) {
+  const OwnInlineScript csp = CspPermitsInstrumentation();
+  if (!csp.permitted) {
     // The beacon collector runs from an inline script the page's CSP would
     // block; injecting it would only add dead bytes.
+    InsertCspDebugComment(csp.reason);
     return;
   }
   GoogleString js = GetScriptJs();
   HtmlElement* script = driver()->NewElement(nullptr, HtmlName::kScript);
+  AddCspNonce(csp.csp_nonce, script);
   if (!driver()->defer_instrumentation_script()) {
     driver()->AddAttribute(script, HtmlName::kDataPagespeedNoDefer,
                            StringPiece());
   }
   InsertNodeAtBodyEnd(script);
   AddJsToElement(js, script);
+}
+
+const GoogleString& AddInstrumentationFilter::BeaconUrl() const {
+  const RewriteOptions::BeaconUrl& beacons = driver()->options()->beacon_url();
+  return driver()->IsHttps() ? beacons.https : beacons.http;
+}
+
+CommonFilter::OwnInlineScript
+AddInstrumentationFilter::CspPermitsInstrumentation() const {
+  OwnInlineScript csp = CspPermitsOwnInlineScript();
+  // The collector reports on every page view, so where the policy blocks that
+  // each view would cost the site a violation report. Without a nonce the
+  // scripts are added as before: there the image request it falls back to may
+  // still be allowed.
+  if (!csp.csp_nonce.empty() && !CspPermitsBeacon(BeaconUrl())) {
+    csp.permitted = false;
+    csp.csp_nonce.clear();
+    csp.reason = kCspBlocksBeacon;
+  }
+  return csp;
 }
 
 GoogleString AddInstrumentationFilter::GetScriptJs() {
@@ -163,9 +194,6 @@ GoogleString AddInstrumentationFilter::GetScriptJs() {
             static_asset_manager->GetAsset(
                 StaticAssetEnum::ADD_INSTRUMENTATION_JS, driver()->options()));
 
-  const RewriteOptions::BeaconUrl& beacons = driver()->options()->beacon_url();
-  const GoogleString* beacon_url =
-      driver()->IsHttps() ? &beacons.https : &beacons.http;
   GoogleString extra_params;
   if (driver()->options()->running_experiment()) {
     int experiment_state = driver()->options()->experiment_id();
@@ -212,7 +240,7 @@ GoogleString AddInstrumentationFilter::GetScriptJs() {
   EscapeToJsStringLiteral(driver()->google_url().Spec(), false, /* no quotes */
                           &html_url);
   GoogleString escaped_beacon_url;
-  EscapeToJsStringLiteral(*beacon_url, false, /* no quotes */
+  EscapeToJsStringLiteral(BeaconUrl(), false, /* no quotes */
                           &escaped_beacon_url);
 
   StrAppend(&js, "\npagespeed.addInstrumentationInit(");

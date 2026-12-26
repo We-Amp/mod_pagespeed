@@ -8,6 +8,10 @@
 
 #include "pagespeed/system/daemon_html_engine.h"
 
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -107,6 +111,22 @@ TEST(DaemonHtmlPurgeOracleTest, AFailedEpochReadFencesTheWholeSite) {
   EXPECT_TRUE(oracle.Purged("https://a.test/", 1789999990));
 }
 
+// Pages from before the server knew which files they name with a hash.
+TEST(DaemonHtmlPurgeOracleTest, NothingFromBeforeTheFloorIsUsed) {
+  MockTimer timer(new NullMutex, kNowMs);
+  Source source;
+  DaemonHtmlPurgeOracle oracle(&source, &timer);
+  const uint32 now_s = static_cast<uint32>(kNowMs / 1000);
+  EXPECT_FALSE(oracle.Purged("https://a.test/", now_s - 10));
+  oracle.RaiseFloor(kNowMs - 10000);
+  EXPECT_TRUE(oracle.Purged("https://a.test/", now_s - 10));
+  EXPECT_FALSE(oracle.Purged("https://a.test/", now_s - 9));
+  // A floor set by a clock that was ahead does not reach into the future.
+  oracle.RaiseFloor(kNowMs + 1000000);
+  EXPECT_TRUE(oracle.Purged("https://a.test/", now_s));
+  EXPECT_FALSE(oracle.Purged("https://a.test/", now_s + 1));
+}
+
 // A URL purge the bounded map had to forget still fences everything stored
 // at or before it, whatever its URL, and nothing newer.
 TEST(DaemonHtmlPurgeOracleTest, AForgottenUrlPurgeStillFences) {
@@ -202,6 +222,34 @@ TEST(DaemonHtmlPurgeOracleTest, TheUnsafeFenceMapDropsItsOldestWhenFull) {
   oracle.NoteUnsafeInvalidation("https://a.test/later", kNowMs + 3600 * 1000);
   EXPECT_FALSE(oracle.UnsafeFenced("https://a.test/later",
                                    static_cast<uint32>(kNowMs / 1000 + 1)));
+}
+
+// The time the optimizer last emptied its whole cache covers everything
+// inserted at or before it, is never taken as later than now, and is asked
+// anew each time.
+TEST(DaemonHtmlPurgeOracleTest, AnEmptiedCacheCoversWhatWasInsertedBefore) {
+  MockTimer timer(new NullMutex, kNowMs);
+  Source source;
+  DaemonHtmlPurgeOracle oracle(&source, &timer);
+  const uint32 now_s = static_cast<uint32>(kNowMs / 1000);
+  EXPECT_FALSE(oracle.VolumeReplacedSince(now_s - 100));
+  int64 replaced_ms = 0;
+  oracle.set_volume_replaced_source([&replaced_ms]() { return replaced_ms; });
+  // Never emptied.
+  EXPECT_FALSE(oracle.VolumeReplacedSince(0));
+  EXPECT_FALSE(oracle.Purged("https://a.test/p", now_s - 100));
+  replaced_ms = kNowMs - 10 * 1000;
+  EXPECT_TRUE(oracle.VolumeReplacedSince(now_s - 11));
+  EXPECT_TRUE(oracle.VolumeReplacedSince(now_s - 10));
+  EXPECT_FALSE(oracle.VolumeReplacedSince(now_s - 9));
+  EXPECT_TRUE(oracle.Purged("https://a.test/p", now_s - 10));
+  EXPECT_FALSE(oracle.Purged("https://a.test/p", now_s - 9));
+  // A time in the future is taken as now: it covers what is stored up to
+  // now, and nothing stored later (until the clock has moved on).
+  replaced_ms = kNowMs + 3600 * 1000;
+  EXPECT_TRUE(oracle.VolumeReplacedSince(now_s));
+  EXPECT_FALSE(oracle.VolumeReplacedSince(now_s + 1));
+  EXPECT_FALSE(oracle.Purged("https://a.test/p", now_s + 1));
 }
 
 // How long an unsafe fence lasts: twice the larger of the cap and 60 s; with
@@ -415,8 +463,8 @@ class StoreAbi : public InjectedVerdictDaemonAbi {
   int HtmlStoreClassify(int mode, const char*, const char*,
                         uint32_t request_flags, int, const char* const* names,
                         const char* const* values, size_t count, uint64_t, int,
-                        const char*, size_t, uint64_t, uint32_t,
-                        int* out_reason, uint32_t* out_lifetime_s,
+                        const char* prefix, size_t prefix_len, uint64_t,
+                        uint32_t, int* out_reason, uint32_t* out_lifetime_s,
                         uint32_t* out_flags, uint16_t* out_cc_flags,
                         int* out_sidecar, char* detail, size_t capacity,
                         size_t* out_detail_len) const override {
@@ -434,6 +482,10 @@ class StoreAbi : public InjectedVerdictDaemonAbi {
     if (!verdicts_.empty()) {
       v = verdicts_.front();
       verdicts_.erase(verdicts_.begin());
+    }
+    if (reads_head &&
+        StringPiece(prefix, prefix_len).find("</head>") == StringPiece::npos) {
+      v = {kPsHtmlStoreActionRefuse, "incomplete"};
     }
     *out_reason = 0;
     for (size_t i = 0; i < std::size(kReasons); ++i) {
@@ -506,6 +558,9 @@ class StoreAbi : public InjectedVerdictDaemonAbi {
   // no-cache).  A test that depends on any of these differences tests the
   // fake, not the engine.
   bool by_lifetime = false;
+
+  // When set, a page whose head does not end in the bytes given is refused.
+  bool reads_head = false;
   const char* refuse_with_lifetime = nullptr;
 
  private:
@@ -575,8 +630,8 @@ class StoreAbi : public InjectedVerdictDaemonAbi {
     return action;
   }
 
-  static constexpr const char* kReasons[] = {"none", "mode", "private",
-                                             "no_lifetime", "size"};
+  static constexpr const char* kReasons[] = {
+      "none", "mode", "private", "no_lifetime", "size", "incomplete"};
 
  public:
   // PS_HTML_STORE_FLAG_NEEDS_VALIDATION and PS_HTML_STORE_FLAG_HAS_VALIDATORS;
@@ -614,6 +669,9 @@ class DaemonHtmlEngineTest : public testing::Test {
     DaemonHtmlEngine::Deps deps;
     deps.substrate.abi = with_abi ? &abi_ : nullptr;
     deps.substrate.cache = with_cache ? &volume_ : nullptr;
+    if (volume_replaced_ms_) {
+      deps.substrate.volume_replaced_ms = volume_replaced_ms_;
+    }
     deps.substrate.cache_path = cache_path_;
     deps.purge_source = &source_;
     deps.statistics = &stats_;
@@ -621,6 +679,7 @@ class DaemonHtmlEngineTest : public testing::Test {
     deps.handler = &handler_;
     deps.limiter = &limiter_;
     deps.budget = &budget_;
+    deps.integrity_pins_created_ms = integrity_pins_created_ms_;
     // As a port's configuration load would (ApplyPolicySettings): with the
     // 1.15 set, the policy has a stamp unless a test says otherwise.
     DaemonHtmlEngine::Config config = config_;
@@ -631,6 +690,10 @@ class DaemonHtmlEngineTest : public testing::Test {
     return std::make_unique<DaemonHtmlEngine>(config, deps);
   }
   bool apply_stamp_ = true;
+  // When set, the engine is told when the optimizer last emptied its whole
+  // cache (DaemonHtmlSubstrate::volume_replaced_ms).
+  std::function<int64()> volume_replaced_ms_;
+  int64 integrity_pins_created_ms_ = 0;
   GoogleString cache_path_;
   int64 Gauge(const char* code) {
     return stats_.GetUpDownCounter(StrCat("daemon_html_serve_gap_", code))
@@ -1196,6 +1259,43 @@ TEST_F(DaemonHtmlEngineTest, AMissingSharedConfigIsNamedAsSuch) {
   std::filesystem::remove_all(dir);
 }
 
+#ifndef _WIN32
+// A pagespeed-shared.conf this process may not read reads as agent
+// optimization off too.  The log names the permission, not --agent-optimize.
+TEST_F(DaemonHtmlEngineTest, ASharedConfigThatMayNotBeReadIsNamedAsSuch) {
+  if (geteuid() == 0) {
+    GTEST_SKIP() << "permission bits do not bind root";
+  }
+  const std::filesystem::path dir =
+      std::filesystem::path(GTestTempDir()) / "shared-config-denied";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir / "volume");
+  std::ofstream(dir / "pagespeed-shared.conf") << "version=1\n";
+  std::filesystem::permissions(dir / "pagespeed-shared.conf",
+                               std::filesystem::perms::none);
+  cache_path_ = (dir / "volume").string();
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  EXPECT_TRUE(engine->serving());
+  abi_.mutable_injection()->agent_entitled = 0;  // what the library answers
+  engine->OnPurgePollTick();
+  EXPECT_FALSE(engine->serving());
+  EXPECT_NE(
+      0u, engine->serve_gaps() &
+              DaemonHtmlServeGapBit(DaemonHtmlServeGap::kWorkerConfigMissing));
+  EXPECT_EQ(0u, engine->serve_gaps() &
+                    DaemonHtmlServeGapBit(
+                        DaemonHtmlServeGap::kWorkerAgentOptimizeOff));
+  GoogleString log;
+  StringWriter writer(&log);
+  handler_.Dump(&writer);
+  EXPECT_NE(GoogleString::npos,
+            log.find("pagespeed-shared.conf cannot be read (permission denied"))
+      << log;
+  EXPECT_EQ(GoogleString::npos, log.find("--agent-optimize")) << log;
+  std::filesystem::remove_all(dir);
+}
+#endif  // !_WIN32
+
 // A port engine for a correct serving configuration on a 1.15 library
 // logs nothing: such an engine never applies the policy settings, and an
 // unstamped policy matters only to a configuration that serves itself.
@@ -1465,6 +1565,67 @@ TEST_F(DaemonHtmlEngineTest, AHandleSourceIsAskedAtEachUse) {
 // An admin URL purge fences this process at once: the purge set it reads
 // purges from learns of the purge only at its next poll, and a commit whose
 // capture predates the purge must not survive until then.
+// The table of files named with a hash does not know the files of a page from
+// before it was made.
+TEST_F(DaemonHtmlEngineTest, APageFromBeforeTheIntegrityPinsIsNotStored) {
+  integrity_pins_created_ms_ = kNowMs;
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  DaemonHtmlRequestFacts facts = MarkdownRequest();
+  for (const int64 start_ms : {kNowMs - 2000, kNowMs + 2000}) {
+    abi_.Queue(kPsHtmlStoreActionStore, "none");
+    abi_.Queue(kPsHtmlStoreActionStore, "none");
+    facts.capture_start_ms = start_ms;
+    Capture(engine.get(), &port, kOrigin, kOrigin, facts);
+    EXPECT_EQ(start_ms > kNowMs ? 1 : 0,
+              stats_.GetVariable("daemon_html_stored")->Get());
+    timer_.AdvanceMs(2000);
+  }
+}
+
+// The optimizer emptied its whole cache while a response was on its way:
+// the page is from before, so it is not stored into the new cache.  A
+// response that starts afterwards is stored.
+TEST_F(DaemonHtmlEngineTest, AResponseFromBeforeTheCacheWasEmptiedIsNotStored) {
+  int64 replaced_ms = 0;
+  volume_replaced_ms_ = [&replaced_ms]() { return replaced_ms; };
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  class DeferringPort : public InlinePort {
+   public:
+    void RunBlocking(DaemonHtmlCommit commit) override {
+      held = std::move(commit);
+    }
+    DaemonHtmlCommit held;
+  } port;
+  abi_.Queue(kPsHtmlStoreActionStore, "none");
+  abi_.Queue(kPsHtmlStoreActionStore, "none");
+  DaemonHtmlRequestFacts facts = MarkdownRequest();
+  facts.capture_start_ms = kNowMs - 2000;
+  Capture(engine.get(), &port, kOrigin, kOrigin, facts);
+  ASSERT_FALSE(port.held.empty());
+  // The cache is emptied, and this process is on the new one.
+  replaced_ms = kNowMs - 1000;
+  port.held.Run();
+  EXPECT_EQ(0, CallsOf("ps_cache_write_original_site"));
+  EXPECT_EQ(0, CallsOf("ps_cache_write_headers_sidecar_site"));
+  EXPECT_EQ(1, stats_.GetVariable("daemon_html_purge_race_refused")->Get());
+  EXPECT_EQ(0, stats_.GetVariable("daemon_html_stored")->Get());
+  // An entry of that second or earlier counts as purged, a later one not.
+  EXPECT_TRUE(engine->oracle()->Purged(
+      "https://www.example.test/page",
+      static_cast<uint32>((kNowMs - 1000) / 1000)));
+  EXPECT_FALSE(engine->oracle()->Purged(
+      "https://www.example.test/page", static_cast<uint32>(kNowMs / 1000)));
+  // A capture that starts after the cache was emptied stores.
+  abi_.Queue(kPsHtmlStoreActionStore, "none");
+  abi_.Queue(kPsHtmlStoreActionStore, "none");
+  facts.capture_start_ms = kNowMs;
+  Capture(engine.get(), &port, kOrigin, kOrigin, facts);
+  port.held.Run();
+  EXPECT_EQ(1, stats_.GetVariable("daemon_html_stored")->Get());
+  EXPECT_EQ(1, stats_.GetVariable("daemon_html_purge_race_refused")->Get());
+}
+
 TEST_F(DaemonHtmlEngineTest, AnAdminUrlPurgeFencesThisProcessAtOnce) {
   std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
   class DeferringPort : public InlinePort {
@@ -1565,7 +1726,7 @@ TEST_F(DaemonHtmlEngineTest, AnOversizedBodyIsReportedRefusedForItsSize) {
 }
 
 // Report-only keeps only the body's prefix.  A listed cookie's value that
-// the page repeats past it, across two pieces, is still found: the report
+// the page repeats past that, across two pieces, is still found: the report
 // refuses the page as a store would.
 TEST_F(DaemonHtmlEngineTest, ReportOnlyRefusesAnEchoPastTheKeptPrefix) {
   config_.mode = DaemonHtmlMode::kReportOnly;
@@ -1587,7 +1748,7 @@ TEST_F(DaemonHtmlEngineTest, ReportOnlyRefusesAnEchoPastTheKeptPrefix) {
     rec->NoteStoreHeaders(kOrigin);
     const GoogleString value = echoed ? "GA1.2.1234567890" : "GA1.2.0000000000";
     const GoogleString body =
-        StrCat("<html><body>", GoogleString(70 * 1024, 'x'), "<p>", value,
+        StrCat("<html><body>", GoogleString(1100 * 1024, 'x'), "<p>", value,
                "</p></body></html>");
     const size_t split = body.find(value) + 5;
     rec->AddBody(body.data(), split);
@@ -1600,6 +1761,85 @@ TEST_F(DaemonHtmlEngineTest, ReportOnlyRefusesAnEchoPastTheKeptPrefix) {
   EXPECT_EQ(1, stats_.GetVariable("daemon_html_refused")->Get());
   EXPECT_EQ(1, stats_.GetVariable("daemon_html_refused_cookie_echo")->Get());
   EXPECT_EQ(0, CallsOf("ps_cache_write_original_site"));
+}
+
+// The library refuses a page whose head does not end in the bytes it is
+// given, so it is given a head of more than 64 KiB whole: the page is stored,
+// and the report says it would be.
+TEST_F(DaemonHtmlEngineTest, APageWithALongHeadIsStored) {
+  abi_.reads_head = true;
+  const GoogleString body =
+      StrCat("<html><head><style>", GoogleString(70 * 1024, 'x'),
+             "</style></head><body>hello</body></html>");
+  for (const bool report_only : {false, true}) {
+    config_.mode = report_only ? DaemonHtmlMode::kReportOnly
+                               : DaemonHtmlMode::kServeVariants;
+    std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+    const int action =
+        report_only ? kPsHtmlStoreActionWouldStore : kPsHtmlStoreActionStore;
+    abi_.Queue(action, "none");
+    abi_.Queue(action, "none");
+    InlinePort port;
+    std::unique_ptr<DaemonHtmlRecording> rec =
+        engine->StartRecording(MarkdownRequest(), &port);
+    ASSERT_NE(nullptr, rec);
+    rec->set_status(200);
+    rec->SetOriginHeaders(kOrigin);
+    rec->NoteStoreHeaders(kOrigin);
+    for (size_t i = 0; i < body.size(); i += 16000) {
+      const StringPiece piece = StringPiece(body).substr(i, 16000);
+      rec->AddBody(piece.data(), piece.size());
+    }
+    rec->set_body_ended();
+    rec->Finish(false);
+  }
+  EXPECT_EQ(1, CallsOf("ps_html_store_write_params"));
+  // Counted for the stored page and for the reported one.
+  EXPECT_EQ(2, stats_.GetVariable("daemon_html_would_store")->Get());
+  EXPECT_EQ(0, stats_.GetVariable("daemon_html_refused")->Get());
+  EXPECT_EQ(0, budget_.in_use());
+}
+
+// A report keeps more than the first 64 KiB of a page only within half of
+// the budget, gives it back, and keeps nothing after a piece that did not
+// fit: the page's start is never passed with a hole in it.
+TEST_F(DaemonHtmlEngineTest, AReportOfALongHeadStaysWithinHalfTheBudget) {
+  config_.mode = DaemonHtmlMode::kReportOnly;
+  abi_.reads_head = true;
+  budget_.set_capacity(64 * 1024);
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  const GoogleString free_part =
+      StrCat("<html><head><style>", GoogleString(64 * 1024 - 19, 'x'));
+  ASSERT_EQ(64u * 1024, free_part.size());
+  const GoogleString more(30 * 1024, 'x');
+  const GoogleString end = "</style></head><body></body></html>";
+  InlinePort port;
+  for (const bool finish : {true, false}) {
+    abi_.Queue(kPsHtmlStoreActionWouldStore, "none");
+    abi_.Queue(kPsHtmlStoreActionWouldStore, "none");
+    std::unique_ptr<DaemonHtmlRecording> rec =
+        engine->StartRecording(MarkdownRequest(), &port);
+    ASSERT_NE(nullptr, rec);
+    rec->set_status(200);
+    rec->SetOriginHeaders(kOrigin);
+    rec->NoteStoreHeaders(kOrigin);
+    rec->AddBody(free_part.data(), free_part.size());
+    EXPECT_EQ(0, budget_.in_use());
+    rec->AddBody(more.data(), more.size());
+    EXPECT_EQ(30 * 1024, budget_.in_use());
+    rec->AddBody(more.data(), more.size());  // more than half: not kept
+    EXPECT_EQ(30 * 1024, budget_.in_use());
+    rec->AddBody(end.data(), end.size());  // would fit, but not in its place
+    EXPECT_EQ(30 * 1024, budget_.in_use());
+    if (finish) {
+      rec->set_body_ended();
+      rec->Finish(false);
+    }
+    rec.reset();
+    EXPECT_EQ(0, budget_.in_use());
+  }
+  EXPECT_EQ(1, stats_.GetVariable("daemon_html_refused")->Get());
+  EXPECT_EQ(0, stats_.GetVariable("daemon_html_would_store")->Get());
 }
 
 // The echo check of a body fed in pieces finds what one whole body shows,
@@ -1984,6 +2224,37 @@ TEST_F(DaemonHtmlEngineTest, GraceIsSentOnlyUnderServeCachedHtmlOrOnIis) {
   }
 }
 
+// IgnoreClientDirectives: with reload-html on the list the library is not
+// told what the client said about caching, and the store decision still is.
+TEST_F(DaemonHtmlEngineTest, AnIgnoredReloadDoesNotReachTheServeDecision) {
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  DaemonHtmlRequestFacts facts = MarkdownRequest();
+  facts.has_cache_control = true;
+  facts.cache_control = "no-cache, no-store";
+  facts.has_pragma = true;
+  facts.pragma = "no-cache";
+  for (const int ignored :
+       {0, kIgnoreReloadFiles | kIgnoreNoTransform, +kIgnoreReloadHtml}) {
+    SCOPED_TRACE(ignored);
+    facts.ignored_client_directives = ignored;
+    const bool honoured = (ignored & kIgnoreReloadHtml) == 0;
+    abi_.ResetHtmlCalls();
+    engine->Serve(facts, &port);
+    ASSERT_FALSE(abi_.serve_requests().empty());
+    const RecordedServeRequest& sent = abi_.serve_requests()[0];
+    EXPECT_EQ(honoured, !sent.cache_control_null);
+    EXPECT_EQ(honoured, !sent.pragma_null);
+
+    abi_.Queue(kPsHtmlStoreActionStore, "none");
+    abi_.Queue(kPsHtmlStoreActionStore, "none");
+    Capture(engine.get(), &port, kOrigin, kOrigin, facts);
+    ASSERT_FALSE(abi_.store_request_flags.empty());
+    // The no-store bit of the library's store request flags.
+    EXPECT_NE(0u, abi_.store_request_flags[0] & 8u);
+  }
+}
+
 // A redirect for the URL of an entry past its lifetime removes it only
 // where grace applies (serve-cached-html, or IIS in either serving mode);
 // in serve-variants and report-only it is left, as a fresh entry is.
@@ -2089,14 +2360,15 @@ DaemonHtmlPurgeOutcome PurgeOutcome(DaemonHtmlEngine* engine, StringPiece url,
 class DaemonHtmlEngineFileFenceTest : public DaemonHtmlEngineTest {
  protected:
   std::unique_ptr<DaemonFilePurgeFence> NewFence(
-      DaemonHtmlEngine* engine, std::vector<GoogleString> sites = {kSite}) {
+      DaemonHtmlEngine* engine, std::vector<GoogleString> sites = {kSite},
+      std::unique_ptr<Source> source = std::make_unique<Source>()) {
     DaemonFilePurgeFence::Deps deps;
     deps.abi = &abi_;
     deps.cache_source = [this]() -> void* { return &volume_; };
     deps.sites = std::move(sites);
     deps.timer = &timer_;
-    auto fence = std::make_unique<DaemonFilePurgeFence>(
-        std::move(deps), std::make_unique<Source>());
+    auto fence = std::make_unique<DaemonFilePurgeFence>(std::move(deps),
+                                                        std::move(source));
     fence->set_engine(engine);
     return fence;
   }
@@ -2108,8 +2380,10 @@ class DaemonHtmlEngineFileFenceTest : public DaemonHtmlEngineTest {
                                       StringPiece url,
                                       DaemonHtmlPurgeOutcome* reply) {
     abi_.ResetHtmlCalls();
-    *reply = CombineDaemonHtmlPurgeOutcomes(PurgeOutcome(engine, url),
-                                            Purge(fence, url));
+    // In this order: the arguments of a call have none.
+    const DaemonHtmlPurgeOutcome by_engine = PurgeOutcome(engine, url);
+    const DaemonHtmlPurgeOutcome by_fence = Purge(fence, url);
+    *reply = CombineDaemonHtmlPurgeOutcomes(by_engine, by_fence);
     std::vector<GoogleString> removals;
     for (const InjectedHtmlCall& c : abi_.html_calls()) {
       if (c.fn == "ps_cache_remove_site" && c.args.size() == 4) {
@@ -2177,6 +2451,30 @@ TEST_F(DaemonHtmlEngineFileFenceTest,
   // Covered in this process all the same.
   EXPECT_TRUE(fence->Covers(kSite, "https", "www.example.test", "/a.css",
                             static_cast<uint32>(kNowMs / 1000)));
+}
+
+// A purge of everything is on record when a serving process starts.  The
+// read it asks for at start, run once the engine is set, leaves the purge
+// time to the engine; run before, the fence writes the same time itself.
+TEST_F(DaemonHtmlEngineFileFenceTest,
+       TheReadAskedForAtStartLeavesThePurgeTimeToTheEngine) {
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  ASSERT_TRUE(engine->RemovesOnAdminPurge());
+  for (const bool engine_set : {true, false}) {
+    SCOPED_TRACE(engine_set ? "engine set" : "engine not set yet");
+    auto source = std::make_unique<Source>();
+    source->purge_set.UpdateGlobalInvalidationTimestampMs(kNowMs - 5000);
+    std::unique_ptr<DaemonFilePurgeFence> fence = NewFence(
+        engine_set ? engine.get() : nullptr, {kSite}, std::move(source));
+    const int writes = CallsOf("ps_cache_write_site_purge_epoch");
+    fence->RequestRead();
+    fence->Refresh();
+    EXPECT_EQ(writes + (engine_set ? 0 : 1),
+              CallsOf("ps_cache_write_site_purge_epoch"));
+    // Read either way: a later file is not covered.
+    EXPECT_FALSE(fence->Covers(kSite, "https", "www.example.test", "/a.css",
+                               static_cast<uint32>(kNowMs / 1000) + 1));
+  }
 }
 
 TEST_F(DaemonHtmlEngineFileFenceTest, BelowServeVariantsTheFenceWritesIt) {
@@ -3091,6 +3389,42 @@ TEST_F(DaemonHtmlNoLifetimeTest, AgentDefaultIsCappedByMaxAge) {
   const std::vector<GoogleString> args = WriteParamsArgs();
   ASSERT_GE(args.size(), 2u);
   EXPECT_EQ("60", args[1]);
+}
+
+// A page stored as brotli whose Content-Encoding only a header rule states
+// is refused: by its bytes, or by its name.
+TEST_F(DaemonHtmlNoLifetimeTest, ACompressedPageIsNotStored) {
+  const DaemonHtmlHeaderLines kOrigin = {{"Content-Type", "text/html"},
+                                         {"Cache-Control", "max-age=600"}};
+  DaemonHtmlHeaderLines with_rule = kOrigin;
+  with_rule.emplace_back("Content-Encoding", "br");
+  // brotli of "<p>hi</p>".
+  const StringPiece kBrotliPage("\x0f" "\x04" "\x80" "\x3c" "\x70" "\x3e" "\x68" "\x69" "\x3c" "\x2f" "\x70" "\x3e" "\x03", 13);
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  int refused = 0;
+  for (const bool by_name : {false, true}) {
+    SCOPED_TRACE(by_name ? "name" : "bytes");
+    DaemonHtmlRequestFacts facts = MarkdownRequest();
+    if (by_name) facts.path = "/page.html.br";
+    std::unique_ptr<DaemonHtmlRecording> rec =
+        engine->StartRecording(facts, &port);
+    ASSERT_NE(nullptr, rec);
+    rec->set_status(200);
+    rec->SetOriginHeaders(kOrigin);
+    rec->SetBaselineHeaders(kOrigin);
+    rec->NoteStoreHeaders(kOrigin);
+    rec->NoteFinalHeaders(with_rule);
+    const StringPiece body = by_name ? StringPiece("<p>hi</p>") : kBrotliPage;
+    rec->AddBody(body.data(), body.size());
+    rec->set_body_ended();
+    rec->Finish(false);
+    EXPECT_EQ(++refused, Count("daemon_html_refused_encoding"));
+    EXPECT_EQ(0, CallsOf("ps_cache_write_headers_sidecar_site"));
+  }
+  // The server's own compressor does not stop a store.
+  Record(engine.get(), &port, kOrigin, nullptr, &with_rule);
+  EXPECT_EQ(1, CallsOf("ps_cache_write_headers_sidecar_site"));
 }
 
 // Never for a page that sent a caching line (no-cache, or one the module's
@@ -4028,6 +4362,117 @@ TEST_F(DaemonHtmlEngineTest, PolicyOffRefusesTheStoreAndRemovesOnce) {
   timer_.AdvanceMs(31 * 1000);
   EXPECT_EQ(nullptr, engine->StartRecording(facts, &port));
   EXPECT_EQ(2, CallsOf("ps_cache_remove_site"));
+}
+
+// A page whose entry cannot be read at that moment is removed too; one that
+// is not stored is not.  A removal that did not succeed is tried again at the
+// next such request, not a minute later.
+TEST_F(DaemonHtmlEngineTest, PolicyOffRemovesAPageThatCannotBeRead) {
+  config_.path_rules = PolicyRules("/page off");
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  RulePort port;
+  DaemonHtmlRequestFacts facts = MarkdownRequest();
+  facts.accept_lines.clear();
+
+  volume_.held_ids().insert(kPsSentinelOriginal);
+  abi_.mutable_injection()->remove_rc = kPsErrBusy;
+  EXPECT_EQ(nullptr, engine->StartRecording(facts, &port));
+  EXPECT_EQ(1, CallsOf("ps_cache_remove_site"));
+  EXPECT_EQ(0, Counter(&stats_, "daemon_html_removed_rule_off"));
+
+  abi_.mutable_injection()->remove_rc = kPsOk;
+  EXPECT_EQ(nullptr, engine->StartRecording(facts, &port));
+  EXPECT_EQ(2, CallsOf("ps_cache_remove_site"));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_removed"));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_removed_rule_off"));
+
+  // Not stored: nothing to remove.
+  volume_.held_ids().clear();
+  timer_.AdvanceMs(61 * 1000);
+  EXPECT_EQ(nullptr, engine->StartRecording(facts, &port));
+  EXPECT_EQ(2, CallsOf("ps_cache_remove_site"));
+}
+
+// The same for an answer of the origin that removes the stored page.
+TEST_F(DaemonHtmlEngineTest, AGonePageThatCannotBeReadIsRemoved) {
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  DaemonHtmlRequestFacts facts = MarkdownRequest();
+  facts.accept_lines.clear();
+  auto answer = [&](int status) {
+    abi_.Queue(kPsHtmlStoreActionStore, "none");
+    abi_.Queue(kPsHtmlStoreActionRefuse, "status");
+    std::unique_ptr<DaemonHtmlRecording> rec =
+        engine->StartRecording(facts, &port);
+    ASSERT_NE(nullptr, rec);
+    rec->set_status(status);
+    rec->SetOriginHeaders(kOrigin);
+    rec->NoteStoreHeaders(kOrigin);
+    rec->AddBody(kBody, sizeof(kBody) - 1);
+    rec->Finish(false);
+  };
+
+  volume_.held_ids().insert(kPsSentinelOriginal);
+  abi_.mutable_injection()->remove_rc = kPsErrBusy;
+  answer(404);
+  EXPECT_EQ(1, CallsOf("ps_cache_remove_site"));
+  EXPECT_EQ(0, Counter(&stats_, "daemon_html_removed_on_refusal"));
+
+  abi_.mutable_injection()->remove_rc = kPsOk;
+  answer(404);
+  EXPECT_EQ(2, CallsOf("ps_cache_remove_site"));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_removed"));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_removed_on_refusal"));
+
+  // The removal found nothing: not counted as one.
+  timer_.AdvanceMs(61 * 1000);
+  abi_.mutable_injection()->remove_rc = kPsErrNotFound;
+  answer(410);
+  EXPECT_EQ(3, CallsOf("ps_cache_remove_site"));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_removed"));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_removed_on_refusal"));
+
+  // Not stored: no removal.
+  volume_.held_ids().clear();
+  timer_.AdvanceMs(61 * 1000);
+  answer(404);
+  EXPECT_EQ(3, CallsOf("ps_cache_remove_site"));
+}
+
+// An answer that removes only a page past its lifetime leaves one whose age
+// cannot be read, and the next such answer looks again.
+TEST_F(DaemonHtmlEngineTest, AStaleRemovalNeedsThePagesAge) {
+  abi_.mutable_injection()->has_set_16 = true;
+  abi_.mutable_injection()->has_set_17 = true;
+  abi_.mutable_injection()->has_set_18 = true;
+  abi_.mutable_injection()->facts.stored_at =
+      static_cast<uint32_t>(kNowMs / 1000 - 10);
+  abi_.mutable_injection()->facts.lifetime_s = 5;
+  volume_
+      .entries()[{FakeDaemonVolume::Key(kSite, "https://www.example.test/page"),
+                  kPsSentinelOriginal}] = PolicyEntry();
+  config_.mode = DaemonHtmlMode::kServeCachedHtml;
+  config_.grace_s = 600;
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  DaemonHtmlRequestFacts facts = MarkdownRequest();
+  facts.accept_lines.clear();
+  for (const bool held : {true, false}) {
+    SCOPED_TRACE(held);
+    volume_.held_ids().clear();
+    if (held) volume_.held_ids().insert(kPsSentinelOriginal);
+    abi_.Queue(kPsHtmlStoreActionStore, "none");
+    abi_.Queue(kPsHtmlStoreActionRefuse, "status");
+    std::unique_ptr<DaemonHtmlRecording> rec =
+        engine->StartRecording(facts, &port);
+    ASSERT_NE(nullptr, rec);
+    rec->set_status(302);
+    rec->SetOriginHeaders(kOrigin);
+    rec->NoteStoreHeaders(kOrigin);
+    rec->AddBody(kBody, sizeof(kBody) - 1);
+    rec->Finish(false);
+    EXPECT_EQ(held ? 0 : 1, CallsOf("ps_cache_remove_site"));
+  }
 }
 
 TEST_F(DaemonHtmlEngineTest, PolicyOffRemovesOnlyOnACleanGet) {

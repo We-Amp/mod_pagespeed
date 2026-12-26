@@ -25,12 +25,21 @@
 
 #include "pagespeed/kernel/cache/cyclone/cyclone_wrapper.h"
 
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 #include <atomic>
+#include <cerrno>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -40,6 +49,7 @@
 #include "cyclone/config.hpp"
 #include "cyclone/error.hpp"
 #include "cyclone/key.hpp"
+#include "cyclone/reclaim.hpp"
 
 // Thread cancellation on glibc unwinds the stack with abi::__forced_unwind,
 // which must not be swallowed: the runtime aborts the process if it is.  The
@@ -60,6 +70,7 @@ thread_local std::string g_last_error;
 struct CycloneCacheHandle {
   std::unique_ptr<cyclone::Cache> impl;
   std::string cache_path;
+  std::optional<uint32_t> owner_uid;  // CycloneCacheConfig::owner_uid
   bool running = false;
 };
 
@@ -248,6 +259,63 @@ static cyclone::Tier ToCycloneTier(CycloneTier tier) {
                                     : cyclone::Tier::kDefault;
 }
 
+#ifndef _WIN32
+// Creates `path` for Cyclone to fill, or checks the file that is there, so
+// that only its owner can write a volume.  Cyclone takes an empty file as a
+// new volume, but creates one with a mode that depends on the umask, and a
+// server may have cleared that.
+//
+// A file that someone else can write may hold anything, so it is replaced by
+// an empty one.  A process that still has the old file open keeps using that.
+// Returns false with the reason in *error when such a file cannot be
+// replaced; any other problem is left for Cyclone to find and report.
+static bool PrepareVolumeFile(const std::string& path,
+                              std::optional<uint32_t> owner,
+                              std::string* error) {
+  constexpr mode_t kMode = 0644;
+  int fd = open(path.c_str(),
+                O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, kMode);
+  if (fd >= 0) {
+    close(fd);
+    return true;
+  }
+  const auto others_can_write = [owner](const struct stat& st) {
+    // As root, Cyclone gives a volume that root left to the owner.
+    const bool other_owner = owner.has_value() && st.st_uid != *owner &&
+                             !(st.st_uid == 0 && geteuid() == 0);
+    return (st.st_mode & S_IWOTH) != 0 || st.st_nlink != 1 || other_owner;
+  };
+  struct stat st;
+  if (errno != EEXIST || lstat(path.c_str(), &st) != 0 ||
+      !S_ISREG(st.st_mode) || !others_can_write(st)) {
+    return true;
+  }
+  std::string fresh = path + ".XXXXXX";
+  fd = mkstemp(fresh.data());
+  if (fd < 0) {
+    *error = std::string("cannot replace it: ") + strerror(errno);
+    return false;
+  }
+  struct stat made;
+  const bool ready = fchmod(fd, kMode) == 0 && fstat(fd, &made) == 0;
+  const int not_ready = errno;
+  close(fd);
+  if (ready && others_can_write(made)) {
+    // A new file is no better: the filesystem shows the same mode or owner
+    // for every file, or this process cannot make one for that owner.
+    unlink(fresh.c_str());
+    return true;
+  }
+  if (!ready || rename(fresh.c_str(), path.c_str()) != 0) {
+    *error = std::string("cannot replace it: ") +
+             strerror(ready ? errno : not_ready);
+    unlink(fresh.c_str());
+    return false;
+  }
+  return true;
+}
+#endif  // !_WIN32
+
 extern "C" {
 
 CycloneCacheHandle* cyclone_cache_create(const CycloneCacheConfig* config) {
@@ -261,6 +329,9 @@ CycloneCacheHandle* cyclone_cache_create(const CycloneCacheConfig* config) {
 
     auto handle = std::make_unique<CycloneCacheHandle>();
     handle->cache_path = config->cache_path;
+    if (config->has_owner != 0) {
+      handle->owner_uid = config->owner_uid;
+    }
 
     // Configure the cache
     cyclone::CacheConfig cc;
@@ -338,6 +409,17 @@ CycloneError cyclone_cache_start(CycloneCacheHandle* cache) {
       return CYCLONE_OK;  // Already running
     }
 
+#ifndef _WIN32
+    for (const auto& file : cache->impl->volume_files()) {
+      std::string error;
+      if (!PrepareVolumeFile(file.file_path, cache->owner_uid, &error)) {
+        SetLastError("Not using cache file '" + file.file_path +
+                     "': someone else can write it; " + error);
+        return CYCLONE_INTERNAL_ERROR;
+      }
+    }
+#endif
+
     auto result = cache->impl->start();
     if (!result) {
       SetLastError("Failed to start cache at '" + cache->cache_path +
@@ -361,6 +443,52 @@ void cyclone_cache_stop(CycloneCacheHandle* cache) {
 
 int cyclone_cache_is_running(const CycloneCacheHandle* cache) {
   return (cache && cache->impl && cache->running) ? 1 : 0;
+}
+
+size_t cyclone_remove_old_cache_files(const char* directory,
+                                      CycloneCacheHandle* const* caches,
+                                      size_t num_caches, int remove_unused,
+                                      int exclusive,
+                                      CycloneRemovedFileCallback callback,
+                                      void* context) {
+  return Guarded(size_t{0}, [&]() -> size_t {
+    ClearLastError();
+    if (!directory || !caches || num_caches == 0) {
+      SetLastError("Invalid arguments");
+      return 0;
+    }
+    cyclone::LiveSet live;
+    live.complete = exclusive != 0;
+    for (size_t i = 0; i < num_caches; ++i) {
+      if (!cyclone_cache_is_running(caches[i])) {
+        SetLastError("Cache not initialized or not running");
+        return 0;
+      }
+      live.caches.push_back(caches[i]->impl.get());
+    }
+    cyclone::ReclaimOptions options;
+    options.include_orphans = remove_unused != 0;
+    const std::vector<cyclone::ReclaimedFile> removed =
+        cyclone::reclaim_cache_files(directory, live, options);
+    for (const cyclone::ReclaimedFile& file : removed) {
+      if (callback == nullptr) {
+        break;
+      }
+      CycloneOldFileReason reason = CYCLONE_OLD_FILE_OTHER_FORMAT;
+      switch (file.cls) {
+        case cyclone::ReclaimClass::kSupersededFormat:
+          break;
+        case cyclone::ReclaimClass::kLegacy:
+          reason = CYCLONE_OLD_FILE_LEGACY;
+          break;
+        case cyclone::ReclaimClass::kOrphan:
+          reason = CYCLONE_OLD_FILE_UNUSED;
+          break;
+      }
+      callback(context, file.path.c_str(), file.bytes, reason);
+    }
+    return removed.size();
+  });
 }
 
 static CycloneError CycloneCacheReadInternal(CycloneCacheHandle* cache,
@@ -899,6 +1027,18 @@ void cyclone_cache_get_stats(const CycloneCacheHandle* cache,
     stats->bucket_full_evictions = s.bucket_full_evictions;
     stats->resets_under_degraded_gate = s.resets_under_degraded_gate;
     stats->resets_gate_verified = s.resets_gate_verified;
+    stats->default_tier_entries = s.default_tier.entries;
+    stats->default_tier_bucket_full_evictions =
+        s.default_tier.bucket_full_evictions;
+    stats->default_tier_tag_collision_evictions =
+        s.default_tier.tag_collision_evictions;
+    stats->small_tier_entries = s.small_tier.entries;
+    stats->small_tier_bucket_full_evictions =
+        s.small_tier.bucket_full_evictions;
+    stats->small_tier_tag_collision_evictions =
+        s.small_tier.tag_collision_evictions;
+    stats->reclaimed_bytes = s.reclaimed_bytes;
+    stats->lock_degraded_opens = s.lock_degraded_opens;
   });
 }
 

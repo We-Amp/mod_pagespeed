@@ -135,12 +135,14 @@ IisModuleBaseFetch::~IisModuleBaseFetch()
 }
 
 //WEAMPKS: 1.9 now need this local
-const char* kPassThroughRequestAttributes[10] = {
+const char* kPassThroughRequestAttributes[] = {
 	HttpAttributes::kIfModifiedSince,
 	HttpAttributes::kReferer,
 	HttpAttributes::kUserAgent,
 	HttpAttributes::kAccept,
 	HttpAttributes::kCookie,
+	// no-transform and no-store (IgnoreClientDirectives, RequestHeaders::GetProperties).
+	HttpAttributes::kCacheControl,
 	// Content-Type is forwarded so JSON-API POSTs reach the admin handlers
 	// with the type the browser sent.
 	HttpAttributes::kContentType,
@@ -182,7 +184,8 @@ void IisModuleBaseFetch::PopulateRequestHeaders(IHttpContext* http_context, Requ
 	for (USHORT i = 0; i < reqHeaders.UnknownHeaderCount; i++) {
 		HTTP_UNKNOWN_HEADER& hdr = reqHeaders.pUnknownHeaders[i];
 		StringPiece name(hdr.pName, hdr.NameLength);
-		if (name.starts_with("PageSpeed") || name.starts_with("ModPagespeed") ||
+		if (StringCaseStartsWith(name, RewriteQuery::kPageSpeed) ||
+		    StringCaseStartsWith(name, RewriteQuery::kModPagespeed) ||
 		    StringCaseEqual(name, HttpAttributes::kXRequestedWith)) {
 			request_headers->Add(name, StringPiece(hdr.pRawValue, hdr.RawValueLength));
 		}

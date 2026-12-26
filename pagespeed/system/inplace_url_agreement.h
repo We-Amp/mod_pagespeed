@@ -58,6 +58,14 @@ StringPiece InPlaceRequestTargetPath(StringPiece request_target);
 bool InPlaceRawPathIsCanonical(StringPiece request_target,
                                StringPiece module_path);
 
+// True when a server and the module read the same path in `request_target`, the
+// target as the client sent it.  The two do not parse every spelling of a path
+// alike.  `module_path` is as for InPlaceUrlAgrees.  Runs of
+// slashes count as one.  For answers that depend on access rules of the server
+// but not on the spelling of the path; it takes no part of the server's state,
+// so it also holds where the server has rewritten the request.
+bool RequestPathReadsAlike(StringPiece request_target, StringPiece module_path);
+
 // For a server that routes on and forwards the request target exactly as
 // sent, path and query: true when `request_target`, in origin form, is byte
 // for byte the path and query of `module_url`, the URL the module parsed

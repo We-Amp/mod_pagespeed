@@ -20,19 +20,23 @@
 #include "pagespeed/system/daemon_ipro_recorder.h"
 
 #include <algorithm>
+#include <memory>
+#include <mutex>
+#include <utility>
 #include <vector>
 
 #include "net/instaweb/rewriter/public/rewrite_stats.h"
 #include "pagespeed/kernel/base/atomic_int32.h"
 #include "pagespeed/kernel/base/basictypes.h"
+#include "pagespeed/kernel/base/message_handler.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/timer.h"
+#include "pagespeed/kernel/http/compressed_body.h"
 #include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/kernel/http/http_options.h"
 #include "pagespeed/kernel/http/request_headers.h"
 #include "pagespeed/kernel/http/response_headers.h"
-#include "pagespeed/kernel/util/gzip_inflater.h"
 #include "pagespeed/system/daemon_abi.h"
 #include "pagespeed/system/daemon_adapter.h"
 #include "pagespeed/system/daemon_health.h"
@@ -69,8 +73,7 @@ GoogleString JoinHeader(const ResponseHeaders& headers, StringPiece name) {
 // Whether the headers state no content coding other than identity, read over
 // EVERY value of the field.  Lookup1 answers null for a repeated header, so a
 // coding stated on a second line used to read as "no coding" and let a body
-// in that coding be captured as the origin's own bytes -- a coding the body
-// sniff below cannot catch, since only gzip has magic bytes.  A single value
+// in that coding be captured as the origin's own bytes.  A single value
 // is judged as before: anything but identity refuses.
 bool StatesIdentityCodingOnly(const ResponseHeaders& headers) {
   ConstStringStarVector values;
@@ -84,6 +87,11 @@ bool StatesIdentityCodingOnly(const ResponseHeaders& headers) {
   }
   return true;
 }
+
+// The header names ReportBlockingHeader has reported in this process, in lower
+// case.
+std::mutex g_reported_headers_mutex;
+StringSet* g_reported_headers = nullptr;
 
 }  // namespace
 
@@ -101,6 +109,7 @@ DaemonIproRecorder::DaemonIproRecorder(const DaemonAbi* abi, void* cache,
       timer_(timer),
       handler_(handler),
       stats_(stats),
+      names_compressed_file_(UrlNamesCompressedFile(request.url)),
       constructed_ms_(timer == nullptr ? 0 : timer->NowMs()) {
   num_constructed_.BarrierIncrement(1);
 }
@@ -151,6 +160,15 @@ void DaemonIproRecorder::ConsiderResponseHeaders(
       GoogleString().swap(body_);
     }
   }
+  // A response that states a length over the cap is refused when its body
+  // crosses it (Write).  Decided here instead, for either kind of headers, so
+  // a seam that reads the body in order to offer it does not start.  Sticky.
+  int64 stated_length = 0;
+  if (response_headers->FindContentLength(&stated_length) &&
+      stated_length > kDaemonOriginalContentCapBytes) {
+    over_cap_ = true;
+    GoogleString().swap(body_);
+  }
   if (headers_kind != kPreliminaryHeaders) {
     return;
   }
@@ -171,6 +189,45 @@ void DaemonIproRecorder::ConsiderResponseHeaders(
 void DaemonIproRecorder::SaveCacheControl(const char* cache_control) {
   cache_control_saved_ = true;
   saved_cache_control_ = cache_control == nullptr ? "" : cache_control;
+}
+
+void DaemonIproRecorder::SetOriginHeaders(
+    std::unique_ptr<ResponseHeaders> origin) {
+  origin_headers_ = std::move(origin);
+}
+
+void DaemonIproRecorder::ClearReportedHeadersForTesting() {
+  std::lock_guard<std::mutex> lock(g_reported_headers_mutex);
+  delete g_reported_headers;
+  g_reported_headers = nullptr;
+}
+
+void DaemonIproRecorder::ReportBlockingHeader(StringPiece name) const {
+  if (handler_ == nullptr) {
+    return;
+  }
+  GoogleString key(name.data(), name.size());
+  LowerString(&key);
+  {
+    std::lock_guard<std::mutex> lock(g_reported_headers_mutex);
+    if (g_reported_headers == nullptr) {
+      g_reported_headers = new StringSet;
+    }
+    if (g_reported_headers->size() >= kMaxReportedHeaders ||
+        !g_reported_headers->insert(key).second) {
+      return;
+    }
+  }
+  // These two count whoever added them, so do not blame the origin.
+  const bool from_origin =
+      key != "vary" && key != "set-cookie" && key != "set-cookie2";
+  handler_->Message(
+      kWarning,
+      "%s://%s%s is not optimized in place: an answer from the cache cannot "
+      "reproduce its response header %s%s. Reported once per header name.",
+      request_.scheme.c_str(), request_.hostname.c_str(), request_.url.c_str(),
+      name.as_string().c_str(),
+      from_origin ? ", which comes from the origin" : "");
 }
 
 void DaemonIproRecorder::BuildInput(const ResponseHeaders& response_headers,
@@ -194,8 +251,8 @@ void DaemonIproRecorder::BuildInput(const ResponseHeaders& response_headers,
   // the one field this class exists to keep truthful with a lie.  It is
   // dropped rather than trusted, decided from the headers the seam stated
   // at capture time; the classic recorder reaches its verdict on the same
-  // question from the other end, sniffing the captured body for gzip magic
-  // bytes, and DoneAndSetHeaders keeps that sniff here as the backstop.  A
+  // question from the other end, sniffing the captured body, and
+  // DoneAndSetHeaders keeps such a check here as the backstop.  A
   // seam that never showed preliminary headers keeps the finalized value
   // and the gate's refusal decides it -- the WHOLE list, as with Vary below:
   // a coding stated one per header line must reach the gate, not read as
@@ -276,16 +333,26 @@ void DaemonIproRecorder::BuildInput(const ResponseHeaders& response_headers,
   // the serving path rewrote (the case SaveCacheControl exists for) is a third
   // and costs nothing: the field is reproducible whatever its value.
   //
-  // What this seam CANNOT do is tell a header a site-wide directive added from
-  // one the origin sent for this URL alone; see the note on
-  // OriginHeadersAreReproducible.  Filtering here would not help -- it would
-  // move the same undecidable question to a list that then drifts from the
-  // predicate's.
+  // This list alone does not tell a header a site-wide directive added from
+  // one the origin sent; the origin's own list below does, where the seam
+  // supplies it (SetOriginHeaders).
   input->response_headers.clear();
   input->response_headers.reserve(response_headers.NumAttributes());
   for (int i = 0, n = response_headers.NumAttributes(); i < n; ++i) {
     input->response_headers.push_back(DaemonOriginHeader{
         response_headers.Name(i), response_headers.Value(i)});
+  }
+
+  // Incomplete is the same as unknown: every header is then judged as the
+  // origin's.
+  input->has_origin_headers =
+      origin_headers_ != nullptr && !origin_headers_->HeadersOverflowed();
+  input->origin_headers.clear();
+  if (input->has_origin_headers) {
+    for (int i = 0, n = origin_headers_->NumAttributes(); i < n; ++i) {
+      input->origin_headers.push_back(DaemonOriginHeader{
+          origin_headers_->Name(i), origin_headers_->Value(i)});
+    }
   }
 
   input->accept = request_.accept;
@@ -295,6 +362,7 @@ void DaemonIproRecorder::BuildInput(const ResponseHeaders& response_headers,
   input->sec_ch_dpr = request_.sec_ch_dpr;
   input->option_context = request_.option_context;
   input->option_signature = request_.option_signature;
+  input->ignore_origin_no_transform = request_.ignore_origin_no_transform;
 }
 
 void DaemonIproRecorder::DoneAndSetHeaders(ResponseHeaders* response_headers,
@@ -363,18 +431,14 @@ void DaemonIproRecorder::DoneAndSetHeaders(ResponseHeaders* response_headers,
       break;
     }
 
-    // ---- a body that IS gzip is not the original either ---------------
-    // The backstop for a capture-time view that could not see the origin's
-    // own coding: the seams state it where they can (ConsiderResponseHeaders
-    // and the Apache snapshot that feeds it), but a view that misses it
-    // captures gzip bytes as if they were the origin's uncompressed form,
-    // and the serve arm would later hand them out as plain CSS or JS.
-    // Decided from the body with the same sniff the classic recorder makes
-    // of it.  Brotli has no magic bytes to sniff, so an origin's brotli is
-    // refused only by the capture-time headers -- which is why the seams are
-    // fixed to state the origin's coding rather than this check trusted
-    // alone.
-    if (captured_identity_ && GzipInflater::HasGzipMagicBytes(body_)) {
+    // ---- a body that IS compressed is not the original either ---------
+    // The backstop for headers that did not state the origin's own coding.
+    // The seams state it where they can (ConsiderResponseHeaders and the
+    // Apache snapshot that feeds it), but a header rule can add it later: on
+    // Apache after the capture, on IIS after the last headers this recorder
+    // sees.  The serve arm would later hand the compressed bytes out as plain
+    // CSS or JS.
+    if (names_compressed_file_ || BodyIsCompressed(body_, *response_headers)) {
       outcome.verdict = DaemonRecordVerdict::kRefuse;
       outcome.reason = daemon_record_reason::kContentEncoded;
       break;
@@ -475,6 +539,9 @@ void DaemonIproRecorder::DoneAndSetHeaders(ResponseHeaders* response_headers,
     if (decision.verdict == DaemonRecordVerdict::kRefuse) {
       break;
     }
+    if (input.has_origin_headers && !decision.blocking_header.empty()) {
+      ReportBlockingHeader(decision.blocking_header);
+    }
     if (decision.params.content_type == kPsContentHtml) {
       // The daemon serves no HTML on these ports, so nothing is stored or
       // sent to the worker for it.  Normally decided at the headers
@@ -554,7 +621,9 @@ IproRecorder* MakeDaemonIproRecorderWithHandle(
     const HttpOptions& http_options, Timer* timer, MessageHandler* handler,
     RewriteStats* stats, DaemonPurgeCheck* fence, void* cache) {
   // Both callers have already checked `adapter` and its health.
-  if (cache == nullptr || adapter->abi() == nullptr) {
+  // The response to a request that said no-store is not stored.
+  if (cache == nullptr || adapter->abi() == nullptr ||
+      request.request_properties.has_no_store) {
     return nullptr;
   }
   DaemonIproRecorder* recorder =

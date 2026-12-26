@@ -62,12 +62,16 @@ class TestRequestOptionsDefault:
         assert_contains(response.text, _COMMENT)
 
     def test_non_core_filter_in_header_is_ignored(self, client, server_config):
-        if server_config.server_type == "envoy":
-            pytest.skip("Envoy does not read PageSpeed options from request "
-                        "headers")
         response = _get(client, server_config, _DEFAULT_PAGE,
                         headers={"PageSpeedFilters": "+remove_comments"})
         assert_contains(response.text, _COMMENT)
+
+    def test_disabling_a_filter_in_header_still_works(self, client,
+                                                      server_config):
+        # The header of the test above is read, not overlooked.
+        response = _get(client, server_config, _DEFAULT_PAGE,
+                        headers={"PageSpeedFilters": "-add_head"})
+        assert_not_contains(response.text, r"<head")
 
     def test_disabling_a_filter_still_works(self, client, server_config):
         # add_head is a core filter, on in every rig.

@@ -246,6 +246,14 @@ TEST_F(RequestHeadersTest, HeadersAtTheCapAreNotOverflowed) {
   EXPECT_FALSE(properties.has_cookie2);
   EXPECT_FALSE(properties.has_authorization);
   EXPECT_FALSE(properties.headers_overflowed);
+  EXPECT_FALSE(properties.has_no_store);
+}
+
+TEST_F(RequestHeadersTest, PropertiesTellWhetherTheRequestSaidNoStore) {
+  request_headers_.Add(HttpAttributes::kCacheControl, "no-cache, max-age=0");
+  EXPECT_FALSE(request_headers_.GetProperties().has_no_store);
+  request_headers_.Add(HttpAttributes::kCacheControl, "No-Store");
+  EXPECT_TRUE(request_headers_.GetProperties().has_no_store);
 }
 
 // Lines past the cap are dropped, and with them perhaps a Cookie, Cookie2 or

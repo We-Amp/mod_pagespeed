@@ -45,6 +45,9 @@ class FallbackPropertyPage : public AbstractPropertyPage {
                        PropertyPage* property_page_with_fallback_values);
   ~FallbackPropertyPage() override;
 
+  // Both pages are read with the same cohorts.
+  bool HasCohort(const PropertyCache::Cohort* cohort) override;
+
   // Gets a property given the property name. It returns the property
   // from fallback property cache if actual property page has no value.
   PropertyValue* GetProperty(const PropertyCache::Cohort* cohort,

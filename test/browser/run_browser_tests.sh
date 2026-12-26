@@ -19,8 +19,8 @@ fi
 # Fetch the chromium binary if this machine doesn't have it yet. Skip
 # playwright's browser GC so this never deletes cached browsers that
 # other projects on a shared machine still use. WebKit and Firefox are
-# fetched only on request: the deferred-stylesheet loader test also runs in
-# them then.
+# fetched only on request: the deferred-stylesheet loader test and the CSP
+# nonce test also run in them then.
 PLAYWRIGHT_SKIP_BROWSER_GC=1 npx playwright install chromium
 if [ "${PAGESPEED_BROWSER_TESTS_WEBKIT:-0}" = "1" ]; then
   PLAYWRIGHT_SKIP_BROWSER_GC=1 npx playwright install webkit
@@ -34,6 +34,7 @@ node critical_css_loader_test.mjs
 node add_instrumentation_test.mjs
 node critical_images_beacon_test.mjs
 node critical_images_beacon_modes_test.mjs
+node csp_nonce_test.mjs
 node lazyload_images_test.mjs
 node missing_support_script_test.mjs
 node responsive_js_test.mjs

@@ -132,6 +132,7 @@ struct Page {
   bool no_pack_file = false;         // RulePackFile is not set
   std::string log_date;              // UTC day of the log shown
   Tail tail;
+  bool query_values_hidden = false;  // the lines of `tail` are masked
   size_t limit = kDefaultLimit;
   Filter filter;
 };

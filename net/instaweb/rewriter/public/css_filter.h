@@ -123,6 +123,7 @@ class CssFilter : public RewriteFilter {
   static const char kBlocksRewritten[];
   static const char kParseFailures[];
   static const char kParseMaxBytesExceeded[];
+  static const char kLargePutOff[];
   static const char kFallbackRewrites[];
   static const char kFallbackFailures[];
   static const char kRewritesDropped[];
@@ -136,6 +137,31 @@ class CssFilter : public RewriteFilter {
   static const char kRecursion[];
   static const char kComplexQueries[];
   static const char kUnparseableImport[];
+
+  // A share in the memory that this process uses for large stylesheets. Parsing
+  // one and rewriting its images takes much more memory than its size, so only
+  // so many bytes of them are rewritten at the same time, whatever the number of
+  // requests. The others are passed on as they are, and are rewritten for a
+  // later request.
+  class LargeStylesheetShare {
+   public:
+    // Smaller ones are not counted.
+    static constexpr int64 kMinBytes = 100 * 1024;
+    // Larger ones have to be alone.
+    static constexpr int64 kMaxBytesAtOnce = 2 * 1024 * 1024;
+
+    LargeStylesheetShare() = default;
+    ~LargeStylesheetShare();
+    LargeStylesheetShare(const LargeStylesheetShare&) = delete;
+    LargeStylesheetShare& operator=(const LargeStylesheetShare&) = delete;
+
+    // Whether a stylesheet of this size may be rewritten now. If so, its share
+    // is taken until this object is destroyed. Call it once.
+    bool Take(int64 bytes);
+
+   private:
+    int64 taken_ = 0;
+  };
 
   RewriteContext* MakeNestedFlatteningContextInNewSlot(
       const ResourcePtr& resource, const GoogleString& location,
@@ -195,11 +221,6 @@ class CssFilter : public RewriteFilter {
   bool GetApplicableCharset(const HtmlElement* element, GoogleString* charset,
                             GoogleString* failure_reason) const;
 
-  // Get the media specified in the given element, if any. Returns true if
-  // media were found false if not.
-  bool GetApplicableMedia(const HtmlElement* element,
-                          StringVector* media) const;
-
   bool in_style_element_;  // Are we in a style element?
   // This is meaningless if in_style_element_ is false:
   HtmlElement* style_element_;  // The element we are in.
@@ -224,6 +245,9 @@ class CssFilter : public RewriteFilter {
   // # of CSS blocks left unmodified because they are larger than
   // CssParseMaxBytes.
   Variable* num_parse_max_bytes_exceeded_;
+  // # of times that a CSS block was left as it is for one request, because of
+  // the other large ones that were being rewritten.
+  Variable* num_large_put_off_;
   // # of CSS blocks that failed to be parsed, but were rewritten in the
   // fallback path.
   Variable* num_fallback_rewrites_;
@@ -279,6 +303,13 @@ class CssFilter : public RewriteFilter {
 class CssFilter::Context : public SingleRewriteContext {
  public:
   bool base_unknown() const { return base_unknown_; }
+
+  // What the cache key of an external stylesheet, or of one that is imported,
+  // needs of the page. URLs in it on the page's own origin may be rewritten
+  // without a Domain line, so pages on other origins must not share the
+  // result. Empty if the page has the origin of the stylesheet, as in a fetch.
+  GoogleString PageOriginKey(StringPiece input_url) const;
+
   Context(CssFilter* filter, RewriteDriver* driver, RewriteContext* parent,
           CacheExtender* cache_extender, ImageRewriteFilter* image_rewriter,
           ImageCombineFilter* image_combiner, ResourceContext* context);
@@ -291,6 +322,12 @@ class CssFilter::Context : public SingleRewriteContext {
                              InlineCssKind inline_css_kind);
   void SetupExternalRewrite(HtmlElement* element, const GoogleUrl& base_gurl,
                             const GoogleUrl& trim_gurl);
+  // Sets the base URL that inline CSS is resolved against. The result of the
+  // rewrite is cached and used for other documents and visitors, and it can
+  // hold the base URL, so the base has only as much of the document's URL as
+  // the CSS needs and CacheKeySuffix() covers: the directory, or the document
+  // if css may need its name, but never the query.
+  void SetInlineBase(StringPiece css);
 
   // Starts nested rewrite jobs for any imports or images contained in the CSS.
   // Marked public, so that it's accessible from CssHierarchy.
@@ -368,6 +405,13 @@ class CssFilter::Context : public SingleRewriteContext {
                     const StringVector& license_comments,
                     GoogleString* out_text, MessageHandler* handler);
 
+  // What a debug message stored with the result calls the CSS. The key of a
+  // style attribute does not have the base, so the message cannot either.
+  StringPiece NameForMessage(const GoogleUrl& css_base_gurl) const {
+    return IsInlineAttribute() ? StringPiece("a style attribute")
+                               : css_base_gurl.Spec();
+  }
+
   // Used by the asynchronous rewrite callbacks (RewriteSingle + Harvest) to
   // determine if what is being rewritten is a style attribute or a stylesheet,
   // since an attribute comprises only declarations, unlike a stlyesheet.
@@ -436,9 +480,14 @@ class CssFilter::Context : public SingleRewriteContext {
   InlineStyleMode inline_style_mode_;
 
   // Information needed for nested rewrites or finishing up serialization.
+  LargeStylesheetShare large_stylesheet_share_;
   int64 in_text_size_;
   GoogleUrl initial_css_base_gurl_;
   GoogleUrl initial_css_trim_gurl_;
+  GoogleString page_origin_;  // Of the page, or of the URL of a fetch.
+  // Whether the cache key of a style attribute must have the base URL, because
+  // the URLs that CssTagScanner finds in it do not say enough.
+  bool attribute_key_needs_base_ = false;
   // Whether the page's base URL was unknown (see
   // RewriteDriver::other_base_problem) when this rewrite was set up, on the
   // HTML thread; read by the image slots of the stylesheet.

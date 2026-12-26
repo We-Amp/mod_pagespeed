@@ -69,6 +69,7 @@ extern "C" {
 #include "pagespeed/kernel/base/mapped_shared_string.h"
 #include "pagespeed/kernel/base/shared_string.h"
 #include "pagespeed/kernel/base/string.h"
+#include "pagespeed/kernel/base/timer.h"
 #include "pagespeed/kernel/http/headers.h"
 
 namespace net_instaweb {
@@ -95,10 +96,10 @@ class NgxBaseFetch : public AsyncFetch {
   static bool Initialize(ngx_cycle_t* cycle);
 
   // Attempts to finish up request processing queued up in the named pipe and
-  // PSOL for a fixed amount of time. If time is up, a fast and rough shutdown
+  // PSOL for at most timeout_ms. If time is up, a fast and rough shutdown
   // is attempted.
   // Statically terminates and NULLS event_connection.
-  static void Terminate();
+  static void Terminate(int64 timeout_ms = 30 * Timer::kSecondMs);
 
   static void ReadCallback(const ps_event_data& data);
 
@@ -114,14 +115,19 @@ class NgxBaseFetch : public AsyncFetch {
   static bool PostServeRead(void* sender);
 
   // Puts a chain in link_ptr if we have any output data buffered.  Returns
-  // NGX_OK on success, NGX_ERROR on errors.  If there's no data to send, sends
-  // data only if Done() has been called.  Indicates the end of output by
-  // setting last_buf on the last buffer in the chain.
+  // NGX_OK on success, NGX_ERROR on errors and for a CutShort() response.  If
+  // there's no data to send, sends data only if Done() has been called.
+  // Indicates the end of output by setting last_buf on the last buffer in the
+  // chain.
   //
   // Sets link_ptr to a chain of as many buffers are needed for the output.
   //
   // Called by nginx in response to seeing a byte on the pipe.
   ngx_int_t CollectAccumulatedWrites(ngx_chain_t** link_ptr);
+
+  // True once a proxied response (MapProxyDomain) failed: the origin broke
+  // off or took too long, so what was fetched is not the whole response.
+  bool CutShort();
 
   // Copies response headers into headers_out.
   //
@@ -141,10 +147,17 @@ class NgxBaseFetch : public AsyncFetch {
   // released while the event was in-flight.
   void Detach() {
     detached_ = true;
+    Abandon();
     DecrementRefCount();
   }
 
-  bool detached() { return detached_; }
+  bool detached() const { return detached_; }
+
+  // nginx is releasing the request: there is no client to write to. Call this
+  // before anything that ends the page, so that what is still queued for it is
+  // dropped rather than processed.
+  void Abandon() { abandoned_ = true; }
+  bool IsAbandoned() const override { return abandoned_; }
 
   ngx_http_request_t* request() { return request_; }
   NgxBaseFetchType base_fetch_type() { return base_fetch_type_; }
@@ -216,6 +229,7 @@ class NgxBaseFetch : public AsyncFetch {
   const RewriteOptions* options_;
   bool need_flush_;
   bool done_called_;
+  bool cut_short_;
   bool last_buf_sent_;
   // How many active references there are to this fetch. Starts at two,
   // decremented once when Done() is called and once when Detach() is called.
@@ -227,6 +241,8 @@ class NgxBaseFetch : public AsyncFetch {
   PreserveCachingHeaders preserve_caching_headers_;
   // Set to true just before the nginx side releases its reference
   bool detached_;
+  // See Abandon(). Rewrite threads read it.
+  std::atomic<bool> abandoned_{false};
   bool suppress_;
 
   // Zero-copy ALIASED serve (CycloneZeroCopyServe).  One borrowed blob +

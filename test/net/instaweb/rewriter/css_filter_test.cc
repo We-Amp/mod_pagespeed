@@ -690,6 +690,54 @@ TEST_F(CssFilterGzipConsistencyTest, FailedRewriteServesAConsistentOriginal) {
   EXPECT_EQ(1, ParseMaxBytesExceeded());
 }
 
+TEST(LargeStylesheetShareTest, OnlySoManyBytesAtOnce) {
+  using Share = CssFilter::LargeStylesheetShare;
+  {
+    Share huge, large, small;
+    EXPECT_TRUE(huge.Take(3 * Share::kMaxBytesAtOnce));  // It is alone.
+    EXPECT_FALSE(large.Take(Share::kMinBytes));
+    EXPECT_TRUE(small.Take(Share::kMinBytes - 1));
+  }
+  Share half, other_half, one_more;
+  EXPECT_TRUE(half.Take(Share::kMaxBytesAtOnce / 2));
+  EXPECT_TRUE(other_half.Take(Share::kMaxBytesAtOnce / 2));
+  EXPECT_FALSE(one_more.Take(Share::kMinBytes));
+}
+
+// While other requests rewrite as many large stylesheets as may be in memory,
+// one more is served complete as it is. That is not remembered.
+TEST_F(CssFilterTest, LargeStylesheetWaitsForOthers) {
+  GoogleString css;
+  for (int i = 0; css.size() < CssFilter::LargeStylesheetShare::kMinBytes;
+       ++i) {
+    StrAppend(&css, ".rule", IntegerToString(i), "  { color: red; }\n");
+  }
+  SetResponseWithDefaultHeaders("large.css", kContentTypeCss, css, 100);
+  SetResponseWithDefaultHeaders("small.css", kContentTypeCss,
+                                "a  { color: red; }", 100);
+  const GoogleString large = Encode(kTestDomain, "cf", "0", "large.css", "css");
+  const GoogleString small = Encode(kTestDomain, "cf", "0", "small.css", "css");
+  GoogleString content;
+  {
+    CssFilter::LargeStylesheetShare others;
+    ASSERT_TRUE(others.Take(CssFilter::LargeStylesheetShare::kMaxBytesAtOnce));
+    for (int i = 0; i < 2; ++i) {
+      EXPECT_TRUE(FetchResourceUrl(large, &content));
+      EXPECT_TRUE(css == content) << content.size();
+    }
+    EXPECT_TRUE(FetchResourceUrl(small, &content));
+    EXPECT_EQ("a{color:red}", content);
+  }
+  Variable* put_off = statistics()->GetVariable(CssFilter::kLargePutOff);
+  EXPECT_EQ(2, put_off->Get());
+  // Each request gives its share back.
+  for (int i = 0; i < 2; ++i) {
+    EXPECT_TRUE(FetchResourceUrl(large, &content));
+    EXPECT_TRUE(content.starts_with(".rule0{color:red}.rule1{color:red}"));
+  }
+  EXPECT_EQ(2, put_off->Get());
+}
+
 // As above, but the stylesheet's resources are mapped to another domain, so
 // its relative URLs are corrected on the way out and the body is longer than
 // the stored original. Gzip and plain clients get the same stylesheet.
@@ -1338,8 +1386,15 @@ TEST_F(CssFilterTest, DoesNotBreakOutOfInlineStyleViaEscapedClosingTag) {
 TEST_F(CssFilterTest, InlineStyleDoesNotGainLiteralMarkup) {
   ValidateNoChanges("selector",
                     "<style>li[title=\"1\\3C 2\\3E 0\"]{color:blue}</style>");
-  ValidateNoChanges("charset", "<style>@charset \"\\3Cpre\";</style>");
+  ValidateExpected("charset", "<style>@charset \"\\3Cpre\";</style>",
+                   "<style></style>");
   ValidateNoChanges("id_start_escape", "<style>#\\3Cnav{margin:2px}</style>");
+}
+
+// Browsers ignore an @charset that is not written exactly as it should be.
+TEST_F(CssFilterTest, CharsetWithoutEffectIsDropped) {
+  ValidateRewrite("no_quotes", "@charset utf-8;", "", kExpectSuccess);
+  ValidateRewrite("single_quotes", "@charset 'utf-8'", "", kExpectSuccess);
 }
 
 // An inline <style> without markup characters is still minified.
@@ -1532,8 +1587,6 @@ TEST_F(CssFilterTest, RewriteVariousCss) {
       "@import url(http://www.example.com);",
       "@media a,b{a{color:red}}",
       "@charset \"foobar\";",
-      // Invalid charset (string should be quoted).
-      "@charset utf-8;",
       "@font-face{font-family:'Ubuntu';font-style:normal}",
       // Unescaped string: Odd chars: \(\)\,\"\'
       "a{content:\"Odd chars: \\(\\)\\,\\\"\\\'\"}",
@@ -1737,7 +1790,6 @@ TEST_F(CssFilterTest, RewriteVariousCss) {
       // because combining is invalid for them.
       "@import url(styles.css)",
       "@import url(styles.css) screen",
-      "@charset 'utf-8'",
       "@media print",
       "@media print ",
       "@media print {",
@@ -2776,6 +2828,14 @@ TEST_F(CssFilterTest, MediaStraySemicolonMinified) {
                   "@media screen{.a{color:red}}", kExpectSuccess);
 }
 
+TEST_F(CssFilterTest, StraySemicolonWithoutBlockFallsBack) {
+  // What follows the ';' has no block of its own, so there is nothing that
+  // can be kept on its own: the original bytes must be served unchanged.
+  DebugWithMessage("<!--CSS rewrite failed: Parse error in %url%-->");
+  ValidateFailParse("stray_semicolon_without_block",
+                    "@media screen { .a { color: red }; .b } .c { top: 0px }");
+}
+
 TEST_F(CssFilterTest, BrokenGroupRuleFallsBack) {
   // EOF inside a group body preserves the parse error; with no fallback
   // configured the original bytes must be served unchanged.
@@ -2982,6 +3042,33 @@ TEST_F(CssFilterTest, RewriteStyleAttributeDifferentDirsRelUrl) {
 
   ValidateExpected("subdir/file", StrCat("<div style='", kCss, "'/>"),
                    StrCat("<div style='", kMinCss, "'/>"));
+
+  EXPECT_EQ(2, statistics()->GetVariable(CssFilter::kBlocksRewritten)->Get());
+}
+
+TEST_F(CssFilterTest, RewriteStyleAttributeDifferentDirsManyUrls) {
+  // The cache key of attribute CSS resolves its URLs against the base up to a
+  // bound. Past it the base is part of the key instead: the same
+  // absolute URLs as in RewriteStyleAttributeDifferentDirsAbsUrl then give 2
+  // separate rewrites.
+  options()->ClearSignatureForTesting();
+  options()->EnableFilter(RewriteOptions::kRewriteStyleAttributes);
+  server_context()->ComputeSignature(options());
+
+  const char kCss[] = "background : url(http://example.com/artful.png); ";
+  const char kMinCss[] = "background:url(http://example.com/artful.png)";
+  const int kNumUrls = 4096;  // Times the length of either base: over 64k.
+  GoogleString css, min_css;
+  for (int i = 0; i < kNumUrls; ++i) {
+    StrAppend(&css, kCss);
+    StrAppend(&min_css, i == 0 ? "" : ";", kMinCss);
+  }
+
+  ValidateExpected("main_page", StrCat("<div style='", css, "'/>"),
+                   StrCat("<div style='", min_css, "'/>"));
+
+  ValidateExpected("subdir/file", StrCat("<div style='", css, "'/>"),
+                   StrCat("<div style='", min_css, "'/>"));
 
   EXPECT_EQ(2, statistics()->GetVariable(CssFilter::kBlocksRewritten)->Get());
 }
@@ -3379,19 +3466,16 @@ TEST_F(CssFilterTest, AbsolutifyGroupRulePreludeUrlWithDomainMapping) {
 }
 
 TEST_F(CssFilterTest, AbsolutifyMediaStraySemicolonUrlWithDomainMapping) {
-  // Case B of the @media stray-';' recovery: the rule AFTER the ';' used to
-  // be demoted to a dummy-selector verbatim region, which set the
-  // unparseable-section mask and routed its url()s through the textual
-  // absolutify pass. It is now a real parsed ruleset and the sheet is clean,
-  // so the parsed-declaration walk must pick the url() up instead. Either way
-  // the url has to come out absolutified -- this pins that the
-  // unparseable_detected() flip loses no url handling.
+  // The rule after a stray ';' in a block is kept verbatim together with the
+  // ';', as an unparseable section. Its url()s must still be absolutified, by
+  // the textual pass.
   const char css_input[] =
       "@media screen { .x { color: red }; .y { background: url(a.png) } }";
   const char css_output[] =
-      "@media screen{.x{color:red}.y{background:url(http://cdn2.com/a.png)}}";
+      "@media screen{.x{color:red}; "
+      ".y { background: url(http://cdn2.com/a.png) }}";
   TestUrlAbsolutification("absolutify_media_stray_semicolon_url", css_input,
-                          css_output, false /* expect_unparseable_section */,
+                          css_output, true /* expect_unparseable_section */,
                           false /* enable_image_rewriting */,
                           false /* enable_proxy_mode */,
                           true /* enable_mapping_and_sharding */);
@@ -4119,6 +4203,71 @@ TEST_F(CssFilterLessThanTest, TailwindV4InlineStyleIsRewritten) {
   EXPECT_NE(GoogleString::npos, text.find("\\3c percentage>")) << text;
 }
 
+// All var() references in css, in order and without white space. A nested one
+// is also a part of the one around it.
+StringVector VarReferences(StringPiece css) {
+  StringVector references;
+  for (size_t pos = css.find("var("); pos != StringPiece::npos;
+       pos = css.find("var(", pos + 1)) {
+    GoogleString reference;
+    int depth = 0;
+    for (size_t i = pos; i < css.size(); ++i) {
+      if (!IsHtmlSpace(css[i])) {
+        reference.push_back(css[i]);
+      }
+      if (css[i] == '(') {
+        ++depth;
+      } else if (css[i] == ')' && --depth == 0) {
+        break;
+      }
+    }
+    references.push_back(reference);
+  }
+  return references;
+}
+
+// Every var() reference in the output of Tailwind CSS 4 is served with the
+// fallback it has in the source, also when that is empty.
+TEST_F(CssFilterLessThanTest, TailwindV4VarFallbacksAreKept) {
+  StdioFileSystem stdio_file_system;
+  GoogleString css;
+  ASSERT_TRUE(stdio_file_system.ReadFile(
+      StrCat(GTestSrcDir(), kTestData, "tailwind_v4.css").c_str(), &css,
+      message_handler()));
+  ASSERT_NE(GoogleString::npos, css.find("filter: var(--tw-blur, ) var("));
+  SetPageType("text/html; charset=utf-8");
+  const GoogleString text =
+      StyleText("tailwind_var", StrCat("<style>", css, "</style>"));
+  EXPECT_NE(css, text);
+  EXPECT_EQ(VarReferences(css), VarReferences(text));
+  EXPECT_NE(GoogleString::npos,
+            text.find("{--tw-blur:blur(var(--blur-sm));"
+                      "filter:var(--tw-blur,) var(--tw-brightness,) "))
+      << text;
+}
+
+TEST_F(CssFilterTest, EmptyVarFallbackInStyleAttribute) {
+  options()->ClearSignatureForTesting();
+  options()->EnableFilter(RewriteOptions::kRewriteStyleAttributes);
+  options()->ComputeSignature();
+  ValidateExpected("style_attribute",
+                   "<div style=\"filter: var(--a, ) var(--b,)\"></div>",
+                   "<div style=\"filter:var(--a,) var(--b,)\"></div>");
+}
+
+// The url() next to an empty fallback is still found and rewritten.
+TEST_F(CssFilterTest, EmptyVarFallbackNextToUrl) {
+  options()->ClearSignatureForTesting();
+  options()->EnableFilter(RewriteOptions::kExtendCacheImages);
+  options()->ComputeSignature();
+  SetResponseWithDefaultHeaders("a.png", kContentTypePng, "image", 100);
+  const GoogleString image = Encode("", "ce", "0", "a.png", "png");
+  ValidateExpected(
+      "url",
+      "<style>.a { background: var(--a, ) url( a.png ) }</style>",
+      StrCat("<style>.a{background:var(--a,) url(", image, ")}</style>"));
+}
+
 // The text a slot writes into a style element must pass the check for the
 // document; otherwise the element keeps its text.
 TEST_F(CssFilterLessThanTest, SlotWritesOnlyTextThatPassesTheCheck) {
@@ -4149,6 +4298,80 @@ TEST_F(CssFilterLessThanTest, SlotWritesOnlyTextThatPassesTheCheck) {
               node->contents())
         << c.css;
   }
+}
+
+// Which URLs in a stylesheet may be rewritten depends on the origin of the
+// page, so pages on other origins do not share the result.
+class CssFilterPageOriginTest : public CssFilterTestCustomOptions {
+ protected:
+  void SetUp() override {
+    ASSERT_TRUE(options()->WriteableDomainLawyer()->AddDomain(
+        "http://cdn.com/", message_handler()));
+    options()->EnableFilter(RewriteOptions::kExtendCacheImages);
+    options()->EnableFilter(RewriteOptions::kFlattenCssImports);
+    options()->EnableFilter(RewriteOptions::kRewriteStyleAttributes);
+    CssFilterTest::SetUp();
+    SetResponseWithDefaultHeaders("http://test.com/i.png", kContentTypePng,
+                                  "image", 100);
+    SetResponseWithDefaultHeaders("http://third.com/i.png", kContentTypePng,
+                                  "image", 100);
+    SetResponseWithDefaultHeaders(
+        "http://cdn.com/a.css", kContentTypeCss,
+        "a  {  background: url(http://third.com/i.png)  }", 100);
+    SetResponseWithDefaultHeaders("http://cdn.com/b.css", kContentTypeCss,
+                                  "@import url(a.css) ;", 100);
+  }
+
+  // Rewrites html on the origin of the image, and then on another one. Returns
+  // what the second page got, with the stylesheet it links to, if any.
+  GoogleString RewriteOnOtherOriginFirst(StringPiece html) {
+    ParseUrl("http://third.com/page.html", html);
+    EXPECT_NE(GoogleString::npos, WithLinkedCss().find("i.png.pagespeed."))
+        << output_buffer_;
+    ParseUrl("http://test.com/page.html", html);
+    return WithLinkedCss();
+  }
+
+  GoogleString WithLinkedCss() {
+    GoogleString all = output_buffer_;
+    StringVector css_urls;
+    CollectCssLinks("links", output_buffer_, &css_urls);
+    for (const GoogleString& url : css_urls) {
+      GoogleString content;
+      EXPECT_TRUE(FetchResourceUrl(url, &content)) << url;
+      StrAppend(&all, content);
+    }
+    return all;
+  }
+};
+
+TEST_F(CssFilterPageOriginTest, StyleAttribute) {
+  const GoogleString out = RewriteOnOtherOriginFirst(
+      "<div style=\"background :  url(http://third.com/i.png)\"></div>");
+  EXPECT_EQ(GoogleString::npos, out.find("i.png.pagespeed.")) << out;
+}
+
+TEST_F(CssFilterPageOriginTest, ExternalStylesheet) {
+  const GoogleString out =
+      RewriteOnOtherOriginFirst(CssLinkHref("http://cdn.com/a.css"));
+  EXPECT_EQ(GoogleString::npos, out.find("i.png.pagespeed.")) << out;
+}
+
+TEST_F(CssFilterPageOriginTest, ImportedStylesheet) {
+  const GoogleString out =
+      RewriteOnOtherOriginFirst(CssLinkHref("http://cdn.com/b.css"));
+  EXPECT_EQ(GoogleString::npos, out.find("i.png.pagespeed.")) << out;
+}
+
+TEST_F(CssFilterPageOriginTest, PagesOfOneOriginShareTheResult) {
+  const GoogleString html =
+      StrCat(CssLinkHref("http://cdn.com/a.css"),
+             "<div style=\"background :  url(/i.png)\"></div>");
+  ParseUrl("http://test.com/one/page.html", html);
+  const int64 rewritten = num_blocks_rewritten_->Get();
+  EXPECT_EQ(2, rewritten);
+  ParseUrl("http://test.com/two/page.html", html);
+  EXPECT_EQ(rewritten, num_blocks_rewritten_->Get());
 }
 
 }  // namespace

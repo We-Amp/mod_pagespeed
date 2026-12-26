@@ -12,6 +12,7 @@ import type {
   HtmlCacheBreakerResponse,
   HtmlCacheRearmResponse,
   RawPurgeSetResponse,
+  SavingsByHostResponse,
   PurgeSetResponse,
   ConsoleResponse,
   MessagesResponse,
@@ -27,8 +28,8 @@ import type {
   RulePacksResponse,
 } from "./types";
 
-import { noteServer } from "$lib/utils/dialect";
 import { parsePurgeSet } from "$lib/utils/purge";
+import type { SignerBreakdownResponse } from "$lib/utils/web-bot-auth-signers";
 import { MESSAGE_WINDOW_SECONDS } from "$lib/utils/message-groups";
 import { NetworkError, connection } from "./connection";
 import { UNAVAILABLE_STATUSES, leafKey, rememberable, unavailable } from "./unavailable";
@@ -59,6 +60,17 @@ const REUSED_LEAVES = new Set([
  */
 const answered = new Map<string, { at: number; data?: unknown; error?: ApiError }>();
 
+/**
+ * A statistics answer with its timed counters among its `variables`. The
+ * whole-server answer has them in both places; a per-host one has them only
+ * in `timed_variables`, and every reader looks in `variables`.
+ */
+function withTimedVariables<T>(answer: T): T {
+  const isMap = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+  if (!isMap(answer) || !isMap(answer.variables) || !isMap(answer.timed_variables)) return answer;
+  return { ...answer, variables: { ...answer.timed_variables, ...answer.variables } };
+}
+
 /** The latest statistics-history answer, one slot per admin path. */
 const latestHistory = new Map<string, unknown>();
 
@@ -83,9 +95,14 @@ export const REQUEST_TIMEOUT_MS = 15_000;
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, statusText: string) {
+  /** What refused a purge, where the answer says (its JSON `kind` field: "whole"). */
+  kind: string | null = null;
+  /** The module's code for the refusal (its JSON `reason` field), when it gave one. */
+  readonly reason: string | undefined;
+  constructor(status: number, statusText: string, reason?: string) {
     super(`HTTP ${status}: ${statusText}`);
     this.status = status;
+    this.reason = reason;
     Object.setPrototypeOf(this, ApiError.prototype);
   }
 }
@@ -153,7 +170,8 @@ export class AdminApiClient {
     if (shared !== undefined) return shared as Promise<T>;
     const request = this.send<T>(path, url)
       .then(
-        (data) => {
+        (answer) => {
+          const data = path === "/stats_json" ? withTimedVariables(answer) : answer;
           if (REUSED_LEAVES.has(path)) answered.set(url, { at: Date.now(), data });
           else if (path.startsWith("/graphs?")) latestHistory.set(this.basePath, data);
           return data;
@@ -202,9 +220,6 @@ export class AdminApiClient {
       connection.record(path, null, Date.now());
       throw new NetworkError();
     }
-    // Which web server answered, as a hint for the configuration snippets.
-    // A gateway error is usually written by a proxy in front, not by it.
-    if (response.status < 502 || response.status > 504) noteServer(response.headers.get("Server"));
     let text: string;
     try {
       // Always try JSON first — the backend may serve JSON with a wrong
@@ -253,14 +268,20 @@ export class AdminApiClient {
    */
   private errorFromBody(status: number, statusText: string, text: string): ApiError {
     let detail = statusText;
+    let reason: string | undefined;
+    let kind: string | null = null;
     try {
       const stripped = text.replace(/^\)\]\}'?\s*\n/, "");
-      const body = JSON.parse(stripped) as { error?: unknown };
+      const body = JSON.parse(stripped) as { error?: unknown; reason?: unknown; kind?: unknown };
       if (typeof body.error === "string" && body.error) detail = body.error;
+      if (typeof body.reason === "string" && body.reason) reason = body.reason;
+      if (typeof body.kind === "string") kind = body.kind;
     } catch {
       // Non-JSON or unreadable body: keep the status text.
     }
-    return new ApiError(status, detail);
+    const error = new ApiError(status, detail, reason);
+    error.kind = kind;
+    return error;
   }
 
   /**
@@ -330,9 +351,21 @@ export class AdminApiClient {
     );
   }
 
+  /** The Web Bot Auth counter by signer (web-bot-auth-signers.ts); 404 on a module without the page. */
+  async getWebBotAuthSigners(): Promise<SignerBreakdownResponse> {
+    return this.get<SignerBreakdownResponse>("/web_bot_auth_signers");
+  }
+
+  /** The module's saving by virtual host (module-host-savings.ts); 404 on a module without the page. */
+  async getSavingsByHost(): Promise<SavingsByHostResponse> {
+    return this.get<SavingsByHostResponse>("/savings_by_host");
+  }
+
   async getPurgeSet(): Promise<PurgeSetResponse> {
-    const raw = await this.get<RawPurgeSetResponse>("/cache?new_set=");
-    return parsePurgeSet(raw);
+    const raw = await this.get<RawPurgeSetResponse>("/cache?purge_set");
+    if (typeof raw.purge_set === "string") return parsePurgeSet(raw);
+    // A module that predates the name answers with its cache listing: ask by the old name, which every module answers.
+    return parsePurgeSet(await this.get<RawPurgeSetResponse>("/cache?new_set="));
   }
 
   // ── Console ────────────────────────────────────────────────

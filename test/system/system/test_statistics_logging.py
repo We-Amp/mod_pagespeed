@@ -20,6 +20,9 @@ from pagespeed_test_framework import PageSpeedClient, require_status_ok
 
 pytestmark = pytest.mark.requires_stats
 
+# kMinGraphGranularityMs in pagespeed/system/admin_site.h.
+MIN_GRANULARITY_MS = 1000
+
 
 def _lines_containing(text: str, needle: str) -> int:
     """grep NEEDLE | wc -l"""
@@ -69,6 +72,20 @@ def _read_stats_log(
         time.sleep(0.5)
 
 
+def _at_granularity(stamps: List[int]) -> List[int]:
+    """The samples the JSON handler returns for these logged ones.
+
+    It leaves out a sample less than `granularity` after the last one it
+    returned, and raises a granularity below 1000 ms to that. Samples can be
+    closer together than that: a server logs one right after every restart.
+    """
+    kept: List[int] = []
+    for stamp in stamps:
+        if not kept or stamp >= kept[-1] + MIN_GRANULARITY_MS:
+            kept.append(stamp)
+    return kept
+
+
 @pytest.mark.requires_fixture("stats_log")
 class TestStatisticsLogging:
     """Statistics logging works."""
@@ -105,9 +122,9 @@ class TestConsoleJsonHandler:
         assert _lines_containing(text, '"image_ongoing_rewrites": ') == 1
         assert _lines_containing(text, '"timestamps": ') == 1
         json_stamps = json.loads(text)["timestamps"]
+        expected = _at_granularity(stamps)
         # The handler may have logged more since; only compare what the log had.
-        assert len(json_stamps) >= len(stamps)
-        assert json_stamps[: len(stamps)] == stamps
+        assert json_stamps[: len(expected)] == expected
 
     def test_json_handler_does_not_mirror_html(self, client: PageSpeedClient, server_config):
         response = client.get(

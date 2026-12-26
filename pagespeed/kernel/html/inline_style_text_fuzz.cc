@@ -83,6 +83,7 @@ const char* const kSeeds[] = {
 }
 
 bool IndependentlySafe(std::string_view text, bool html) {
+  if (text.find('\x1b') != std::string_view::npos) return false;
   for (size_t i = 0; i < text.size(); ++i) {
     if (text[i] != '<') continue;
     if (!html || i + 1 >= text.size()) return false;
@@ -137,7 +138,8 @@ void CheckOne(const uint8_t* data, size_t size) {
   if (strict_ok && strict.text() != css) {
     Fail("strict changed the text", css);  // 2
   }
-  if (strict_ok != (css.find('<') == std::string_view::npos)) {
+  if (strict_ok != (css.find_first_of(std::string_view("<\x1b")) ==
+                    std::string_view::npos)) {
     Fail("strict decision", css);  // 2
   }
   if (!ok) {

@@ -59,10 +59,24 @@
 
 #include "pagespeed/iis/asyncwinhttp.h"
 
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <dbghelp.h>
+#pragma comment(lib, "dbghelp.lib")
+
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+#include <functional>
+#include <iostream>
+#include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "net/instaweb/http/public/async_fetch.h"
+#include "pagespeed/kernel/http/http_names.h"
+#include "pagespeed/kernel/http/request_headers.h"
 #include "pagespeed/kernel/base/message_handler.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/thread/win_thread_system.h"
@@ -138,6 +152,141 @@ TEST(IisAsyncUrlFetcherDeriveHostTest,
 // header keeps naming the original authority. These tests pin the mapping.
 
 using WinHttpClient = ::ASyncWinHTTP::WinHTTP;
+
+// WinHTTP reports to these tests on threads of the system, and gtest reports
+// only the exceptions of the thread it runs on. For a fault on any other
+// thread this writes the code, the address and the stack to the test log.
+class CrashStackPrinter {
+ public:
+  CrashStackPrinter() {
+#if defined(__SANITIZE_ADDRESS__)
+    // AddressSanitizer keeps the unhandled exception filter for itself. A
+    // vectored handler that runs last sees the faults its own handlers leave.
+    // It runs before any __except, so it never decides about the exception,
+    // and what it prints can be a fault that is handled later.
+    AddVectoredExceptionHandler(0 /* last */, PrintFault);
+#else
+    previous_ = SetUnhandledExceptionFilter(PrintUnhandled);
+#endif
+  }
+
+ private:
+  static LONG WINAPI PrintFault(EXCEPTION_POINTERS* exception) {
+    switch (exception->ExceptionRecord->ExceptionCode) {
+      case EXCEPTION_ACCESS_VIOLATION:
+      case EXCEPTION_IN_PAGE_ERROR:
+      case EXCEPTION_ILLEGAL_INSTRUCTION:
+      case EXCEPTION_PRIV_INSTRUCTION:
+      case EXCEPTION_INT_DIVIDE_BY_ZERO:
+        Print(exception);
+        break;
+      default:  // C++ exceptions, debug output, thread names
+        break;
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+  }
+
+  static LONG WINAPI PrintUnhandled(EXCEPTION_POINTERS* exception) {
+    Print(exception);
+    return previous_ != nullptr ? previous_(exception)
+                                : EXCEPTION_CONTINUE_SEARCH;
+  }
+
+  static void Print(EXCEPTION_POINTERS* exception) {
+    // One at a time, which also covers a fault in here, and only a few: a
+    // fault that is handled may come again.
+    static LONG printing = 0;
+    static LONG printed = 0;
+    if (InterlockedExchange(&printing, 1) != 0) {
+      return;
+    }
+    if (InterlockedIncrement(&printed) <= 4) {
+      PrintRecord(*exception->ExceptionRecord);
+      PrintStack(*exception->ContextRecord);
+      fprintf(stderr, "fault: end\n");
+      fflush(stderr);
+    }
+    InterlockedExchange(&printing, 0);
+  }
+
+  // What is known without the debug help library, each line as soon as it is
+  // there: the rest may not get done in a damaged process.
+  static void PrintRecord(const EXCEPTION_RECORD& record) {
+    fprintf(stderr, "fault: exception 0x%08lx at %p on thread %lu\n",
+            record.ExceptionCode, record.ExceptionAddress,
+            GetCurrentThreadId());
+    fflush(stderr);
+    for (DWORD i = 0; i < record.NumberParameters && i < 2; ++i) {
+      fprintf(stderr, "fault: parameter %lu = 0x%llx\n", i,
+              static_cast<unsigned long long>(record.ExceptionInformation[i]));
+    }
+    fflush(stderr);
+    PrintModule("at", record.ExceptionAddress);
+    fprintf(stderr, "\n");
+    fflush(stderr);
+  }
+
+  // The file name of the module, without its directory, and the offset.
+  static void PrintModule(const char* what, void* address) {
+    HMODULE module = nullptr;
+    char path[MAX_PATH] = "";
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            static_cast<LPCSTR>(address), &module) ||
+        module == nullptr) {
+      fprintf(stderr, "fault: %s %p in no module", what, address);
+      return;
+    }
+    GetModuleFileNameA(module, path, sizeof(path) - 1);
+    const char* slash = strrchr(path, '\\');
+    fprintf(stderr, "fault: %s %p %s+0x%llx", what, address,
+            slash != nullptr ? slash + 1 : path,
+            static_cast<unsigned long long>(static_cast<char*>(address) -
+                                            reinterpret_cast<char*>(module)));
+  }
+
+  static void PrintStack(CONTEXT context) {
+#if defined(_M_X64)
+    const HANDLE process = GetCurrentProcess();
+    SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
+    // Fails when the process has done it before. The list of modules is then
+    // the one of that moment, so it is read again.
+    SymInitialize(process, nullptr, TRUE);
+    SymRefreshModuleList(process);
+    STACKFRAME64 frame = {};
+    frame.AddrPC.Offset = context.Rip;
+    frame.AddrPC.Mode = AddrModeFlat;
+    frame.AddrFrame.Offset = context.Rbp;
+    frame.AddrFrame.Mode = AddrModeFlat;
+    frame.AddrStack.Offset = context.Rsp;
+    frame.AddrStack.Mode = AddrModeFlat;
+    for (int i = 0; i < 64; ++i) {
+      if (!StackWalk64(IMAGE_FILE_MACHINE_AMD64, process, GetCurrentThread(),
+                       &frame, &context, nullptr, SymFunctionTableAccess64,
+                       SymGetModuleBase64, nullptr) ||
+          frame.AddrPC.Offset == 0) {
+        break;
+      }
+      PrintModule("frame", reinterpret_cast<void*>(frame.AddrPC.Offset));
+      char buffer[sizeof(SYMBOL_INFO) + 512] = {};
+      SYMBOL_INFO* symbol = reinterpret_cast<SYMBOL_INFO*>(buffer);
+      symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
+      symbol->MaxNameLen = 500;
+      DWORD64 displacement = 0;
+      if (SymFromAddr(process, frame.AddrPC.Offset, &displacement, symbol)) {
+        fprintf(stderr, " %s+0x%llx", symbol->Name,
+                static_cast<unsigned long long>(displacement));
+      }
+      fprintf(stderr, "\n");
+      fflush(stderr);
+    }
+#endif
+  }
+
+  static LPTOP_LEVEL_EXCEPTION_FILTER previous_;
+};
+LPTOP_LEVEL_EXCEPTION_FILTER CrashStackPrinter::previous_ = nullptr;
+CrashStackPrinter crash_stack_printer;
 
 TEST(WinHttpLoopbackConnectHostTest, LocalhostPinsIpv4ThenIpv6) {
   // First attempt connects to the IPv4 loopback; the single retry attempt
@@ -344,6 +493,577 @@ TEST(IisAsyncUrlFetcherHttpsOptionsTest, DisabledFetcherRefusesHttpsUrls) {
     EXPECT_FALSE(fetch.success()) << url;
   }
   EXPECT_EQ(2, handler.count(kWarning));
+}
+
+// The end of a request. Its last WinHTTP callback first reports the outcome
+// to the event handler and only then lets Wait() and the destructor go on, so
+// that a client, and what its handler points at, is never taken away while
+// that callback still uses it. Every fetch is answered exactly once, also one
+// that is still open when the fetcher shuts down, and never under the
+// fetcher's lock.
+
+// A loopback HTTP server for one test. kSilent accepts connections and never
+// answers; kStallInBody answers with headers and half a body and then goes
+// quiet; kAnswer sends a complete small response.
+class LoopbackServer {
+ public:
+  enum Mode { kSilent, kStallInBody, kAnswer };
+
+  explicit LoopbackServer(Mode mode) : mode_(mode) {
+    WSADATA data;
+    WSAStartup(MAKEWORD(2, 2), &data);
+    accepted_ = CreateEventA(nullptr, TRUE, FALSE, nullptr);
+    listener_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in addr = {};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    bind(listener_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+    int len = sizeof(addr);
+    getsockname(listener_, reinterpret_cast<sockaddr*>(&addr), &len);
+    port_ = ntohs(addr.sin_port);
+    listen(listener_, SOMAXCONN);
+    thread_ = std::thread([this]() { Serve(); });
+  }
+
+  ~LoopbackServer() {
+    closesocket(listener_);  // ends accept()
+    thread_.join();
+    for (SOCKET s : held_) {
+      closesocket(s);
+    }
+    CloseHandle(accepted_);
+    WSACleanup();
+  }
+
+  GoogleString Url(const char* path) const {
+    return "http://127.0.0.1:" + std::to_string(port_) + path;
+  }
+
+  // True once the server has read the request of a first connection. False
+  // after the timeout, or as soon as `ended` is set: the request is over and
+  // will not reach the server any more.
+  bool WaitForRequest(DWORD timeout_ms, HANDLE ended = nullptr) {
+    const HANDLE handles[] = {accepted_, ended};
+    return WaitForMultipleObjects(ended != nullptr ? 2 : 1, handles, FALSE,
+                                  timeout_ms) == WAIT_OBJECT_0;
+  }
+
+  int connections() const { return connections_.load(); }
+
+ private:
+  void Serve() {
+    for (;;) {
+      SOCKET s = accept(listener_, nullptr, nullptr);
+      if (s == INVALID_SOCKET) {
+        return;
+      }
+      ++connections_;
+      // Read the request up to the end of its headers.
+      std::string request;
+      char buffer[1024];
+      while (request.find("\r\n\r\n") == std::string::npos) {
+        int n = recv(s, buffer, sizeof(buffer), 0);
+        if (n <= 0) {
+          break;
+        }
+        request.append(buffer, n);
+      }
+      if (mode_ == kAnswer) {
+        const char kResponse[] =
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+            "Content-Length: 2\r\nConnection: close\r\n\r\nok";
+        send(s, kResponse, sizeof(kResponse) - 1, 0);
+        shutdown(s, SD_SEND);
+      } else if (mode_ == kStallInBody) {
+        const char kResponse[] =
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+            "Content-Length: 4\r\nConnection: close\r\n\r\nok";
+        send(s, kResponse, sizeof(kResponse) - 1, 0);
+      }
+      held_.push_back(s);  // kept open until the server goes away
+      SetEvent(accepted_);
+    }
+  }
+
+  const Mode mode_;
+  SOCKET listener_;
+  int port_ = 0;
+  HANDLE accepted_;
+  std::atomic<int> connections_{0};
+  std::vector<SOCKET> held_;  // used by the serving thread, then by ~
+  std::thread thread_;
+};
+
+// A manual-reset event that starts unsignalled.
+class TestEvent {
+ public:
+  TestEvent() : handle_(CreateEventA(nullptr, TRUE, FALSE, nullptr)) {}
+  ~TestEvent() { CloseHandle(handle_); }
+  void Set() { SetEvent(handle_); }
+  bool Wait(DWORD timeout_ms) {
+    return WaitForSingleObject(handle_, timeout_ms) == WAIT_OBJECT_0;
+  }
+  HANDLE handle() const { return handle_; }
+
+ private:
+  HANDLE handle_;
+};
+
+// Records its completion and can hold the completing thread inside it.
+class HoldingCompletionHandler : public ::ASyncWinHTTP::WinHTTPEvents {
+ public:
+  explicit HoldingCompletionHandler(bool hold) : hold_(hold) {}
+  void OnData(const char*, int, ::ASyncWinHTTP::WinHTTPContentType) override {
+  }
+  void OnCompleted(::ASyncWinHTTP::WinHTTPStatus status) override {
+    last_status = status;
+    ++completions;
+    entered.Set();
+    if (hold_) {
+      release.Wait(60000);
+    }
+    returned = true;
+  }
+  TestEvent entered;
+  TestEvent release;
+  std::atomic<int> completions{0};
+  std::atomic<bool> returned{false};
+  std::atomic<int> last_status{::ASyncWinHTTP::WinHTTPStatus::NotStarted};
+
+ private:
+  const bool hold_;
+};
+
+// Success once the server has the request. Otherwise the request, and what
+// reports on it, may still be busy on another thread: take_down() ends it
+// before the caller returns and the objects of the test go away. What it
+// returns goes with the failure.
+::testing::AssertionResult RequestArrives(
+    LoopbackServer* server, const TestEvent& ended,
+    std::function<std::string()> take_down) {
+  if (server->WaitForRequest(30000, ended.handle())) {
+    return ::testing::AssertionSuccess();
+  }
+  const bool early = WaitForSingleObject(ended.handle(), 0) == WAIT_OBJECT_0;
+  auto details = std::make_shared<std::string>();
+  const bool down = ReturnsWithin(
+      60000, [take_down, details]() { *details = take_down(); });
+  return ::testing::AssertionFailure()
+         << (early ? "the request ended without reaching the server"
+                   : "the request did not reach the server in time")
+         << (down ? *details : "; it could not be ended");
+}
+
+// Ends the client's request, deletes the client and returns its diagnostics,
+// which may only be read when the request has ended.
+std::string TakeDown(WinHttpClient* client) {
+  client->Cancel();
+  client->Wait();
+  const std::string diag = client->Diag();
+  delete client;
+  return ": " + diag;
+}
+
+TEST(WinHttpTeardownTest, DestructorWaitsUntilTheHandlerHasTheOutcome) {
+  LoopbackServer server(LoopbackServer::kAnswer);
+  HoldingCompletionHandler handler(true /* hold */);
+  WinHttpClient* client = new WinHttpClient();
+  client->SetEventHandler(&handler);
+  ASSERT_TRUE(client->GetUrl(server.Url("/a.txt"), ""));
+  ASSERT_TRUE(handler.entered.Wait(30000));
+
+  // The request's last callback is inside the handler: the client must not
+  // go away under it.
+  TestEvent deleted;
+  std::thread deleter([client, &deleted]() {
+    delete client;
+    deleted.Set();
+  });
+  EXPECT_FALSE(deleted.Wait(500))
+      << "the client was destroyed while its last callback was still in the "
+         "event handler";
+  EXPECT_FALSE(handler.returned.load());
+  handler.release.Set();
+  EXPECT_TRUE(deleted.Wait(30000));
+  deleter.join();
+  EXPECT_TRUE(handler.returned.load());
+  EXPECT_EQ(1, handler.completions.load());
+  EXPECT_EQ(::ASyncWinHTTP::WinHTTPStatus::Ok, handler.last_status.load());
+}
+
+TEST(WinHttpTeardownTest, WaitReturnsOnlyAfterTheHandlerHasTheOutcome) {
+  LoopbackServer server(LoopbackServer::kAnswer);
+  HoldingCompletionHandler handler(false /* hold */);
+  WinHttpClient client;
+  client.SetEventHandler(&handler);
+  ASSERT_TRUE(client.GetUrl(server.Url("/a.txt"), ""));
+  ASSERT_TRUE(ReturnsWithin(30000, [&client]() { client.Wait(); }));
+  EXPECT_TRUE(handler.returned.load());
+  EXPECT_EQ(1, handler.completions.load());
+}
+
+TEST(WinHttpTeardownTest, CancelledTwiceCompletesOnceAsCancelled) {
+  const LoopbackServer::Mode kModes[] = {LoopbackServer::kSilent,
+                                         LoopbackServer::kStallInBody};
+  for (LoopbackServer::Mode mode : kModes) {
+    LoopbackServer server(mode);
+    HoldingCompletionHandler handler(false /* hold */);
+    WinHttpClient* client = new WinHttpClient();
+    client->SetEventHandler(&handler);
+    ASSERT_TRUE(client->GetUrl(server.Url("/a.txt"), ""));
+    ASSERT_TRUE(RequestArrives(&server, handler.entered, [client]() {
+      return TakeDown(client);
+    })) << mode;
+    client->Cancel();
+    client->Cancel();
+    ASSERT_TRUE(ReturnsWithin(60000, [client]() { client->Wait(); })) << mode;
+    client->Cancel();
+    ASSERT_TRUE(ReturnsWithin(10000, [client]() { delete client; })) << mode;
+    EXPECT_EQ(1, handler.completions.load()) << mode;
+    EXPECT_EQ(::ASyncWinHTTP::WinHTTPStatus::Cancelled,
+              handler.last_status.load())
+        << mode;
+  }
+}
+
+TEST(WinHttpTeardownTest, CancelBeforeTheStartStopsTheRequest) {
+  LoopbackServer server(LoopbackServer::kSilent);
+  HoldingCompletionHandler handler(false /* hold */);
+  WinHttpClient* client = new WinHttpClient();
+  client->SetEventHandler(&handler);
+  client->Cancel();
+  client->GetUrl(server.Url("/a.txt"), "");
+  ASSERT_TRUE(ReturnsWithin(60000, [client]() { client->Wait(); }));
+  ASSERT_TRUE(ReturnsWithin(10000, [client]() { delete client; }));
+  EXPECT_EQ(1, handler.completions.load());
+  EXPECT_EQ(::ASyncWinHTTP::WinHTTPStatus::Cancelled,
+            handler.last_status.load());
+}
+
+// A loopback port on which nothing listens.
+int UnusedLoopbackPort() {
+  WSADATA data;
+  WSAStartup(MAKEWORD(2, 2), &data);
+  SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  sockaddr_in addr = {};
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+  int len = sizeof(addr);
+  getsockname(s, reinterpret_cast<sockaddr*>(&addr), &len);
+  closesocket(s);
+  WSACleanup();
+  return ntohs(addr.sin_port);
+}
+
+TEST(WinHttpTeardownTest, RequestRetriedOnTheOtherLoopbackCompletesOnce) {
+  // "localhost" is tried on the IPv4 loopback and then once on the IPv6
+  // one. With nothing listening both attempts fail: one completion.
+  const std::string url =
+      "http://localhost:" + std::to_string(UnusedLoopbackPort()) + "/a.txt";
+  HoldingCompletionHandler handler(false /* hold */);
+  WinHttpClient* client = new WinHttpClient();
+  client->SetEventHandler(&handler);
+  client->GetUrl(url, "");
+  ASSERT_TRUE(ReturnsWithin(120000, [client]() { client->Wait(); }));
+  EXPECT_EQ(1, handler.completions.load());
+  EXPECT_EQ(::ASyncWinHTTP::WinHTTPStatus::Error, handler.last_status.load());
+  ASSERT_TRUE(ReturnsWithin(10000, [client]() { delete client; }));
+  EXPECT_EQ(1, handler.completions.load());
+}
+
+TEST(WinHttpTeardownTest, CancelAtAnyPointOfARetriedRequestCompletesItOnce) {
+  // The same request, cancelled at different moments: during the first
+  // attempt, around the switch to the second, during the second. It
+  // completes once, as cancelled, and is not started again.
+  const std::string url =
+      "http://localhost:" + std::to_string(UnusedLoopbackPort()) + "/a.txt";
+  const DWORD kDelaysMs[] = {0, 1, 500, 1500, 2000, 2100, 2500, 3500};
+  for (DWORD delay_ms : kDelaysMs) {
+    HoldingCompletionHandler handler(false /* hold */);
+    WinHttpClient* client = new WinHttpClient();
+    client->SetEventHandler(&handler);
+    client->GetUrl(url, "");
+    Sleep(delay_ms);
+    bool completed_before_cancel = handler.completions.load() > 0;
+    client->Cancel();
+    ASSERT_TRUE(ReturnsWithin(120000, [client]() { client->Wait(); }))
+        << delay_ms;
+    ASSERT_TRUE(ReturnsWithin(10000, [client]() { delete client; }))
+        << delay_ms;
+    EXPECT_EQ(1, handler.completions.load()) << delay_ms;
+    if (!completed_before_cancel) {
+      EXPECT_NE(::ASyncWinHTTP::WinHTTPStatus::Ok, handler.last_status.load())
+          << delay_ms;
+    }
+  }
+}
+
+TEST(WinHttpTeardownTest, DestroyingAnOpenRequestCompletesItOnce) {
+  LoopbackServer server(LoopbackServer::kSilent);
+  HoldingCompletionHandler handler(false /* hold */);
+  WinHttpClient* client = new WinHttpClient();
+  client->SetEventHandler(&handler);
+  ASSERT_TRUE(client->GetUrl(server.Url("/a.txt"), ""));
+  ASSERT_TRUE(RequestArrives(&server, handler.entered,
+                             [client]() { return TakeDown(client); }));
+  ASSERT_TRUE(ReturnsWithin(60000, [client]() { delete client; }));
+  EXPECT_EQ(1, handler.completions.load());
+  EXPECT_TRUE(handler.returned.load());
+}
+
+// A fetch that counts its answers and can hold the answering thread.
+class HoldingFetch : public StringAsyncFetch {
+ public:
+  HoldingFetch(const RequestContextPtr& context, bool hold)
+      : StringAsyncFetch(context), hold_(hold) {}
+  void HandleDone(bool success) override {
+    StringAsyncFetch::HandleDone(success);
+    ++answers;
+    entered.Set();
+    if (in_done) {
+      in_done();
+    }
+    if (hold_) {
+      release.Wait(60000);
+    }
+    returned = true;
+  }
+  TestEvent entered;
+  TestEvent release;
+  std::atomic<int> answers{0};
+  std::atomic<bool> returned{false};
+  // Run on the answering thread, inside Done().
+  std::function<void()> in_done;
+
+ private:
+  const bool hold_;
+};
+
+// Shuts the fetcher down, which answers its open fetches.
+std::string TakeDown(IisAsyncUrlFetcher* fetcher) {
+  fetcher->ShutDown();
+  return "";
+}
+
+class IisAsyncUrlFetcherShutDownTest : public ::testing::Test {
+ protected:
+  RequestContextPtr NewContext() {
+    return RequestContext::NewTestRequestContext(&thread_system_);
+  }
+  WinThreadSystem thread_system_;
+  CountingMessageHandler handler_;
+};
+
+TEST_F(IisAsyncUrlFetcherShutDownTest, OpenFetchIsAnsweredOnceAtShutDown) {
+  const LoopbackServer::Mode kModes[] = {LoopbackServer::kSilent,
+                                         LoopbackServer::kStallInBody};
+  for (LoopbackServer::Mode mode : kModes) {
+    LoopbackServer server(mode);
+    IisAsyncUrlFetcher* fetcher = new IisAsyncUrlFetcher();
+    HoldingFetch fetch(NewContext(), false /* hold */);
+    fetcher->Fetch(server.Url("/a.css"), &handler_, &fetch);
+    ASSERT_TRUE(RequestArrives(&server, fetch.entered, [fetcher]() {
+      return TakeDown(fetcher);
+    })) << mode;
+    EXPECT_EQ(0, fetch.answers.load()) << mode;
+
+    DWORD start = GetTickCount();
+    ASSERT_TRUE(ReturnsWithin(60000, [fetcher]() { fetcher->ShutDown(); }))
+        << mode;
+    DWORD elapsed_ms = GetTickCount() - start;
+    std::cout << "ShutDown with an open fetch (mode " << mode << ") took "
+              << elapsed_ms << " ms" << std::endl;
+    // Answered before ShutDown() returned, once, as a failure.
+    EXPECT_EQ(1, fetch.answers.load()) << mode;
+    EXPECT_TRUE(fetch.returned.load()) << mode;
+    EXPECT_FALSE(fetch.success()) << mode;
+    EXPECT_EQ(0, fetcher->Poll(0)) << mode;
+
+    // Shutting down again and deleting change nothing.
+    ASSERT_TRUE(ReturnsWithin(10000, [fetcher]() { fetcher->ShutDown(); }));
+    ASSERT_TRUE(ReturnsWithin(10000, [fetcher]() { delete fetcher; }));
+    EXPECT_EQ(1, fetch.answers.load()) << mode;
+  }
+}
+
+TEST_F(IisAsyncUrlFetcherShutDownTest, ShutDownWaitsForAFetchBeingAnswered) {
+  LoopbackServer server(LoopbackServer::kAnswer);
+  IisAsyncUrlFetcher* fetcher = new IisAsyncUrlFetcher();
+  HoldingFetch fetch(NewContext(), true /* hold */);
+  fetcher->Fetch(server.Url("/a.css"), &handler_, &fetch);
+  ASSERT_TRUE(fetch.entered.Wait(30000));
+
+  // The fetch is being answered on a WinHTTP thread right now. ShutDown()
+  // may not return, and so let the fetcher be deleted, before that thread
+  // is done with the fetch and the fetcher.
+  TestEvent shut_down;
+  std::thread stopper([fetcher, &shut_down]() {
+    fetcher->ShutDown();
+    delete fetcher;
+    shut_down.Set();
+  });
+  EXPECT_FALSE(shut_down.Wait(500))
+      << "the fetcher shut down while a fetch was still being answered";
+  EXPECT_FALSE(fetch.returned.load());
+  fetch.release.Set();
+  EXPECT_TRUE(shut_down.Wait(30000));
+  stopper.join();
+  EXPECT_TRUE(fetch.returned.load());
+  EXPECT_EQ(1, fetch.answers.load());
+  EXPECT_TRUE(fetch.success());
+  EXPECT_EQ("ok", fetch.buffer());
+}
+
+TEST_F(IisAsyncUrlFetcherShutDownTest, FetchAfterShutDownIsRefusedAtOnce) {
+  LoopbackServer server(LoopbackServer::kSilent);
+  IisAsyncUrlFetcher fetcher;
+  fetcher.ShutDown();
+  HoldingFetch fetch(NewContext(), false /* hold */);
+  fetcher.Fetch(server.Url("/a.css"), &handler_, &fetch);
+  EXPECT_EQ(1, fetch.answers.load());
+  EXPECT_FALSE(fetch.success());
+  // No request was made.
+  EXPECT_FALSE(server.WaitForRequest(300));
+  EXPECT_EQ(0, server.connections());
+}
+
+TEST_F(IisAsyncUrlFetcherShutDownTest, FetchIsNotAnsweredUnderTheFetchersLock) {
+  LoopbackServer server(LoopbackServer::kSilent);
+  IisAsyncUrlFetcher fetcher;
+  // A fetch that cannot start is answered on the calling thread; one that is
+  // cancelled, on the thread that closes its request. Neither may hold the
+  // fetcher's lock while it answers: another thread can still use the
+  // fetcher (Poll() takes the lock).
+  std::atomic<bool> usable_in_failed_start{false};
+  HoldingFetch cannot_start(NewContext(), false /* hold */);
+  cannot_start.in_done = [&fetcher, &usable_in_failed_start]() {
+    usable_in_failed_start =
+        ReturnsWithin(5000, [&fetcher]() { fetcher.Poll(0); });
+  };
+  // With a Host header the fetcher does not parse the URL itself; WinHTTP
+  // then refuses it before it opens anything.
+  cannot_start.request_headers()->Add(HttpAttributes::kHost, "example.com");
+  fetcher.Fetch("not a url", &handler_, &cannot_start);
+  ASSERT_TRUE(cannot_start.entered.Wait(30000));
+  EXPECT_TRUE(usable_in_failed_start.load());
+  EXPECT_EQ(1, cannot_start.answers.load());
+  EXPECT_FALSE(cannot_start.success());
+
+  std::atomic<bool> usable_in_cancel{false};
+  HoldingFetch cancelled(NewContext(), false /* hold */);
+  cancelled.in_done = [&fetcher, &usable_in_cancel]() {
+    usable_in_cancel = ReturnsWithin(5000, [&fetcher]() { fetcher.Poll(0); });
+  };
+  fetcher.Fetch(server.Url("/a.css"), &handler_, &cancelled);
+  ASSERT_TRUE(RequestArrives(&server, cancelled.entered,
+                             [&fetcher]() { return TakeDown(&fetcher); }));
+  ASSERT_TRUE(ReturnsWithin(60000, [&fetcher]() { fetcher.ShutDown(); }));
+  EXPECT_TRUE(usable_in_cancel.load());
+  EXPECT_EQ(1, cancelled.answers.load());
+}
+
+TEST_F(IisAsyncUrlFetcherShutDownTest, AnAnswerCanStartTheNextFetch) {
+  // The answer to one fetch starts another on the same thread, as a queue of
+  // waiting fetches does: while the fetcher runs the new fetch is made, and
+  // during a shutdown it is refused at once.
+  LoopbackServer server(LoopbackServer::kAnswer);
+  LoopbackServer silent(LoopbackServer::kSilent);
+  IisAsyncUrlFetcher* fetcher = new IisAsyncUrlFetcher();
+  HoldingFetch second(NewContext(), false /* hold */);
+  HoldingFetch first(NewContext(), false /* hold */);
+  first.in_done = [&]() {
+    fetcher->Fetch(server.Url("/b.css"), &handler_, &second);
+  };
+  fetcher->Fetch(server.Url("/a.css"), &handler_, &first);
+  ASSERT_TRUE(second.entered.Wait(30000));
+  EXPECT_TRUE(second.success());
+  EXPECT_EQ(1, first.answers.load());
+
+  HoldingFetch refused(NewContext(), false /* hold */);
+  HoldingFetch open(NewContext(), false /* hold */);
+  open.in_done = [&]() {
+    fetcher->Fetch(server.Url("/c.css"), &handler_, &refused);
+  };
+  fetcher->Fetch(silent.Url("/open.css"), &handler_, &open);
+  ASSERT_TRUE(RequestArrives(&silent, open.entered,
+                             [fetcher]() { return TakeDown(fetcher); }));
+  ASSERT_TRUE(ReturnsWithin(60000, [fetcher]() {
+    fetcher->ShutDown();
+    delete fetcher;
+  }));
+  EXPECT_EQ(1, open.answers.load());
+  EXPECT_EQ(1, refused.answers.load());
+  EXPECT_FALSE(refused.success());
+  EXPECT_EQ(1, second.answers.load());
+}
+
+TEST_F(IisAsyncUrlFetcherShutDownTest, FinishedFetchesAreCleanedUpAtTheEnd) {
+  LoopbackServer server(LoopbackServer::kAnswer);
+  IisAsyncUrlFetcher* fetcher = new IisAsyncUrlFetcher();
+  HoldingFetch fetch(NewContext(), false /* hold */);
+  fetcher->Fetch(server.Url("/a.css"), &handler_, &fetch);
+  ASSERT_TRUE(fetch.entered.Wait(30000));
+  // No further fetch follows; the fetcher is deleted without ShutDown().
+  ASSERT_TRUE(ReturnsWithin(30000, [fetcher]() { delete fetcher; }));
+  EXPECT_EQ(1, fetch.answers.load());
+  EXPECT_TRUE(fetch.success());
+}
+
+TEST_F(IisAsyncUrlFetcherShutDownTest, ManyFetchesFinishingAroundShutDown) {
+  // Fetches that have completed, are under way or are being answered when
+  // the fetcher shuts down: each is answered once and the fetcher goes away
+  // cleanly, round after round.
+  LoopbackServer answering(LoopbackServer::kAnswer);
+  LoopbackServer silent(LoopbackServer::kSilent);
+  for (int round = 0; round < 20; ++round) {
+    IisAsyncUrlFetcher* fetcher = new IisAsyncUrlFetcher();
+    std::vector<std::unique_ptr<HoldingFetch>> fetches;
+    for (int i = 0; i < 12; ++i) {
+      fetches.emplace_back(new HoldingFetch(NewContext(), false /* hold */));
+      const LoopbackServer& server = (i % 3 == 2) ? silent : answering;
+      fetcher->Fetch(server.Url("/a.css"), &handler_, fetches.back().get());
+    }
+    if (round % 2 == 1) {
+      Sleep(round);  // let a varying number of them complete first
+    }
+    ASSERT_TRUE(ReturnsWithin(60000, [fetcher]() {
+      fetcher->ShutDown();
+      delete fetcher;
+    })) << round;
+    for (const auto& fetch : fetches) {
+      EXPECT_EQ(1, fetch->answers.load()) << round;
+      EXPECT_TRUE(fetch->returned.load()) << round;
+    }
+  }
+}
+
+TEST_F(IisAsyncUrlFetcherShutDownTest, TwoFetchersShutDownIndependently) {
+  LoopbackServer first_server(LoopbackServer::kSilent);
+  LoopbackServer second_server(LoopbackServer::kSilent);
+  IisAsyncUrlFetcher first;
+  IisAsyncUrlFetcher second;
+  HoldingFetch first_fetch(NewContext(), false /* hold */);
+  HoldingFetch second_fetch(NewContext(), false /* hold */);
+  first.Fetch(first_server.Url("/a.css"), &handler_, &first_fetch);
+  second.Fetch(second_server.Url("/b.css"), &handler_, &second_fetch);
+  auto take_both_down = [&first, &second]() {
+    TakeDown(&first);
+    return TakeDown(&second);
+  };
+  ASSERT_TRUE(
+      RequestArrives(&first_server, first_fetch.entered, take_both_down));
+  ASSERT_TRUE(
+      RequestArrives(&second_server, second_fetch.entered, take_both_down));
+
+  ASSERT_TRUE(ReturnsWithin(60000, [&first]() { first.ShutDown(); }));
+  EXPECT_EQ(1, first_fetch.answers.load());
+  // The other fetcher's fetch is left alone.
+  EXPECT_EQ(0, second_fetch.answers.load());
+  EXPECT_EQ(1, second.Poll(0));
+  ASSERT_TRUE(ReturnsWithin(60000, [&second]() { second.ShutDown(); }));
+  EXPECT_EQ(1, second_fetch.answers.load());
 }
 
 }  // namespace

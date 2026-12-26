@@ -106,6 +106,17 @@ class RedisCache : public CacheInterface {
 
   // CacheInterface implementations.
   void Get(const GoogleString& key, Callback* callback) override;
+  // The most keys that MultiGet looks up at once.
+  static constexpr size_t kMaxKeysPerRoundTrip = 16;
+
+  // Sends the GETs for one server together and then reads the replies: one
+  // round trip, or one per server with Redis Cluster. (MGET would be refused
+  // by a cluster when the keys are in different hash slots.)
+  // The callbacks run in the order of the request, in the calling thread, after
+  // all results are in.
+  // A request with more than kMaxKeysPerRoundTrip keys is handled in groups of
+  // that size, one after the other.
+  void MultiGet(MultiGetRequest* request) override;
   void Put(const GoogleString& key, const SharedString& value) override;
   void Delete(const GoogleString& key) override;
 
@@ -170,6 +181,15 @@ class RedisCache : public CacheInterface {
     bool ValidateRedisReply(const RedisReply& reply,
                             std::initializer_list<int> valid_types,
                             const char* command_executed)
+        EXCLUSIVE_LOCKS_REQUIRED(redis_mutex_) LOCKS_EXCLUDED(state_mutex_);
+
+    // Sends a GET for each key and reads the replies, which are returned in
+    // the order of the keys. A reply is a string, nil, or an error that names
+    // another server (see IsRedirection); any other is logged and returned as
+    // nullptr, as are all replies from the first failure to read on. The state
+    // is up to date afterwards: do not call ValidateRedisReply().
+    std::vector<RedisReply> GetBatch(
+        const std::vector<const GoogleString*>& keys)
         EXCLUSIVE_LOCKS_REQUIRED(redis_mutex_) LOCKS_EXCLUDED(state_mutex_);
 
    private:
@@ -260,6 +280,12 @@ class RedisCache : public CacheInterface {
   ThreadSynchronizer* GetThreadSynchronizerForTesting() const {
     return thread_synchronizer_.get();
   }
+
+  // Looks up at most kMaxKeysPerRoundTrip keys and runs their callbacks.
+  void MultiGetGroup(const KeyCallback* group, size_t size);
+
+  // Whether the reply is a MOVED or ASK error of Redis Cluster.
+  static bool IsRedirection(const redisReply& reply);
 
   ExternalServerSpec ParseRedirectionError(StringPiece error);
 

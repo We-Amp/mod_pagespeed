@@ -41,6 +41,7 @@
 #include "net/instaweb/rewriter/public/rewrite_stats.h"
 #include "net/instaweb/rewriter/public/static_asset_manager.h"
 #include "pagespeed/apache/apache_admin_local_request.h"
+#include "pagespeed/apache/apache_child_exit.h"
 #include "pagespeed/apache/apache_config.h"
 #include "pagespeed/apache/apache_daemon_html.h"
 #include "pagespeed/apache/apache_fetch.h"
@@ -80,6 +81,7 @@
 #include "pagespeed/system/in_place_resource_recorder.h"
 #include "pagespeed/system/ipro_record_gate.h"
 #include "pagespeed/system/ipro_recorder.h"
+#include "pagespeed/system/operator_policy.h"
 #include "pagespeed/system/serve_host_names.h"
 #include "pagespeed/system/site_cache_fragment.h"
 #include "pagespeed/system/webbotauth_service.h"
@@ -386,7 +388,7 @@ void InstawebHandler::ComputeCustomOptions() {
     // Don't run any experiments if we're handling a customized request, unless
     // EnrollExperiment is on.
     if (!custom_options_->enroll_experiment()) {
-      custom_options_->set_running_experiment(false);
+      custom_options_->LeaveRunningExperiment();
     }
   }
 
@@ -543,6 +545,7 @@ void InstawebHandler::HandleAsPagespeedResource() {
 }
 
 static apr_status_t DeleteInPlaceRecorder(void* object) {
+  if (ApacheChildEndsInRequest()) return APR_SUCCESS;
   IproRecorder* recorded = static_cast<IproRecorder*>(object);
   delete recorded;
   return APR_SUCCESS;
@@ -650,6 +653,8 @@ void InstawebHandler::BuildDaemonRecordRequest(
   accept_encoding.CopyToString(&request->accept_encoding);
   sec_ch_dpr.CopyToString(&request->sec_ch_dpr);
 
+  request->ignore_origin_no_transform =
+      options_ != nullptr && !options_->disable_rewrite_on_no_transform();
   // The resolved configuration for THIS request, stated as a value.
   //
   // Both halves or neither: a payload with no signature has no name.  A
@@ -688,14 +693,16 @@ void InstawebHandler::BuildDaemonServeRequest(DaemonServeRequest* request) {
 
   // The reload directives, handed over raw: whether they mean a forced
   // reload, and whether that bypasses the cache at all, is the arm's call
-  // (ServeRequestForcesRevalidation and the host's
-  // ModPagespeedDaemonServeHonorRequestFreshness), so the three ports cannot
-  // drift.
+  // (DecideClientDirectives and the directory's
+  // ModPagespeedIgnoreClientDirectives), so the three ports cannot drift.
   request->cache_control = RequestHeader(HttpAttributes::kCacheControl);
   request->pragma = RequestHeader(HttpAttributes::kPragma);
   // A request carrying Origin is a CORS request, which the arm leaves to the
-  // plain path (daemon_serve_reason::kCorsRequest).
+  // plain path (daemon_serve_reason::kCorsRequest) unless it is one to the
+  // page's own origin (RequestIsSameOrigin).  httpd has joined repeated lines
+  // of either header.
   request->origin = RequestHeader(HttpAttributes::kOrigin);
+  request->sec_fetch_site = RequestHeader(HttpAttributes::kSecFetchSite);
 }
 
 GoogleString InstawebHandler::DaemonSiteId() const {
@@ -845,10 +852,12 @@ bool InstawebHandler::ServeFromDaemonSubstrate() {
   // Off, the arm selects and labels exactly as it always has.
   reader->set_serve_stored_encodings(options_ != nullptr &&
                                      options_->daemon_serve_stored_encodings());
-  // And its switch for letting a client's reload headers bypass that copy
-  // (ModPagespeedDaemonServeHonorRequestFreshness), off by default.
-  reader->set_honor_request_freshness(
-      options_ != nullptr && options_->daemon_serve_honor_request_freshness());
+  // The client directives that change nothing
+  // (ModPagespeedIgnoreClientDirectives), as the request's directory has them.
+  if (options_ != nullptr) {
+    reader->set_ignored_client_directives(
+        options_->ignored_client_directives());
+  }
   // InPlaceCorsGuard: a CORS request is not answered from the volume.
   reader->set_cors_guard(options_ == nullptr ||
                          options_->in_place_cors_guard());
@@ -863,6 +872,12 @@ bool InstawebHandler::ServeFromDaemonSubstrate() {
 
   DaemonServeRequest serve_request;
   BuildDaemonServeRequest(&serve_request);
+  // A file that a page names with an integrity hash is not changed.
+  bool vary_on_origin;
+  reader->set_original_only(server_context_->MustServeOriginal(
+      stripped_gurl_, serve_request.origin, serve_request.sec_fetch_site,
+      &vary_on_origin));
+  reader->set_vary_on_origin(vary_on_origin);
   const DaemonServeDecision decision =
       reader->Serve(serve_request, server_context_->timer()->NowMs() / 1000);
 
@@ -870,6 +885,9 @@ bool InstawebHandler::ServeFromDaemonSubstrate() {
   // place that knows the whole outcome -- including a fall-through, which is
   // a classified serve of origin bytes and not an absence of one.
   RecordDaemonServeClass(decision.serve_class);
+  if (decision.client_reload_ignored) {
+    server_context_->rewrite_stats()->client_directives_ignored()->Add(1);
+  }
 
   if (decision.verdict == DaemonServeVerdict::kFallThrough) {
     server_context_->rewrite_stats()->ipro_daemon_fallthrough()->Add(1);
@@ -1317,6 +1335,15 @@ bool InstawebHandler::HandleAsInPlace() {
   return handled;
 }
 
+bool InstawebHandler::IsProxyMapped() {
+  bool is_proxy = false;
+  GoogleString mapped_url;
+  GoogleString host_header;
+  options_->domain_lawyer()->MapOriginUrl(stripped_gurl_, &mapped_url,
+                                          &host_header, &is_proxy);
+  return is_proxy;
+}
+
 bool InstawebHandler::HandleAsProxy() {
   // Consider Issue 609: proxying an external CSS file via MapProxyDomain, and
   // the CSS file makes reference to a font file, which mod_pagespeed does not
@@ -1340,6 +1367,7 @@ bool InstawebHandler::HandleAsProxy() {
     // (experiment assignment) ride the same fetch and are dropped with
     // them; every other ApacheFetch serves module-generated responses.
     fetch_->set_strip_cookies(true);
+    fetch_->set_whole_or_error(true);
     DisownDriver();
     server_context_->proxy_fetch_factory()->StartNewProxyFetch(
         mapped_url, fetch_, driver, nullptr, nullptr, is_proxy);
@@ -1400,7 +1428,11 @@ bool InstawebHandler::handle_as_resource(ApacheServerContext* server_context,
 
   // Finally, do the actual handling.
   bool handled = false;
-  if (server_context->IsPagespeedResource(*gurl)) {
+  if (!InstawebContext::PathReadAlike(request) &&
+      (server_context->IsPagespeedResource(*gurl) ||
+       instaweb_handler.IsProxyMapped())) {
+    // httpd read the path differently, so it answers.
+  } else if (server_context->IsPagespeedResource(*gurl)) {
     handled = true;
     instaweb_handler.HandleAsPagespeedResource();
   } else if (instaweb_handler.HandleAsProxy() ||
@@ -1949,19 +1981,19 @@ apr_status_t InstawebHandler::instaweb_handler_impl(request_rec* request) {
         admin_fetch, request_body, StringPiece() /* own_serve_host */,
         ApacheAdminRequestIsLocal(request));
     ret = APACHE_OK;
-  } else if (global_config->enable_cache_purge() &&
-             !global_config->purge_method().empty() &&
-             (global_config->purge_method() == request->method)) {
+  } else if (IsPurgeRequest(request->method,
+                            global_config->enable_cache_purge(),
+                            global_config->purge_method())) {
     InstawebHandler instaweb_handler(request);
-    AdminSite* admin_site = server_context->admin_site();
     // I'm not convinced that the purge handler must complete synchronously.  It
     // schedules work on the rewrite driver factory's scheduler, and while in my
     // testing it processes everything on the calling thread I'm not sure this
     // is part of the contract.  The response is just headers and a few bytes of
     // body, so buffering is basically free.  To be on the safe side let's
     // buffer this one too.
-    admin_site->PurgeHandler(
-        instaweb_handler.original_url_, server_context->cache_path(),
+    // The handler's options hold this directory's BlockPurges.
+    server_context->PurgeMethodRequest(
+        instaweb_handler.original_url_, instaweb_handler.options(),
         instaweb_handler.MakeFetch(true /* buffered */, "purge"));
     ret = APACHE_OK;
   } else if (request_handler_str == kConsoleHandler &&

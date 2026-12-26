@@ -272,13 +272,14 @@ DAEMON_UNIT=pagespeed-optimizer
 DAEMON_BIN=/usr/bin/pagespeed-optimizer
 DAEMON_RUN=/run/pagespeed-optimizer
 # The optimizer's cache directory carries the cache directory generation in
-# its name (v1 up to 1.16.x, v2 from 1.17.0, v3 from 2.5.0; rehearse the 2.5.0
-# line with module-v2.5.0-pre.N, never 1.19.1-pre.N); DAEMON_CACHE is
+# its name (v1 up to 1.16.x, v2 from 1.17.0, v3 from 2.5.0, v4 from
+# 2.14.0); DAEMON_CACHE is
 # derived from --rc below, once semver_ge is defined, the same way
 # install/upgrade_test/run_upgrade_test.sh derives it.
 DAEMON_CACHE_ROOT=/var/cache/pagespeed-optimizer
 CACHE_GEN2_SINCE="1.17.0"
 CACHE_GEN3_SINCE="2.5.0"
+CACHE_GEN4_SINCE="2.14.0"
 MODULE_CACHE=/var/cache/mod_pagespeed
 MODULE_LOG=/var/log/pagespeed
 FIXTURE_URL_DIR=/upgrade-fixture
@@ -335,10 +336,11 @@ semver_ge() {
 }
 
 # cache_gen_for_version <X.Y.Z[-pre]>: the optimizer cache directory name for
-# that upstream version (v1, v2 or v3). Compared on the X.Y.Z core so every
+# that upstream version (v1 to v4). Compared on the X.Y.Z core so every
 # prerelease of a release takes that release's layout.
 cache_gen_for_version() {
-  if semver_ge "${1%%-*}" "$CACHE_GEN3_SINCE"; then printf 'v3'
+  if semver_ge "${1%%-*}" "$CACHE_GEN4_SINCE"; then printf 'v4'
+  elif semver_ge "${1%%-*}" "$CACHE_GEN3_SINCE"; then printf 'v3'
   elif semver_ge "${1%%-*}" "$CACHE_GEN2_SINCE"; then printf 'v2'
   else printf 'v1'; fi
 }
@@ -670,8 +672,9 @@ elif semver_ge "$(upstream_of "$BASELINE_VERSION")" "$RC"; then
 else
   pass "baseline package installed: mod-pagespeed ${BASELINE_VERSION} (older than ${RC})"
 fi
-# The documented EL prerequisite (docs/install-apache.md, "The module's
-# fetcher needs the httpd_can_network_connect boolean"; RELEASE_NOTES.md,
+# The documented EL prerequisite
+# (https://modpagespeed.com/docs/installation-module/, "Native Apache module",
+# the httpd_can_network_connect boolean; RELEASE_NOTES.md,
 # "Action required when upgrading"): the module fetches subresources over
 # HTTP, including from this server over loopback, and the stock EL9 policy
 # denies httpd_t outbound TCP (name_connect to http_port_t, comm=curl_poll)

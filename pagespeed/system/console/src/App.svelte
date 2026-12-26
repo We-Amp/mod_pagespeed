@@ -7,7 +7,7 @@
   import { checkWholeServerReach, wholeServerReach } from "$lib/whole-server-reach.svelte";
   import { onMount, tick, untrack, type Component } from "svelte";
   import { AdminApiClient } from "$lib/api/client";
-  import { connection, optimizerPresence, type ConnectionView } from "$lib/api/connection";
+  import { connection, optimizerPresence, partlyConnectedText, type ConnectionView } from "$lib/api/connection";
   import { unavailable } from "$lib/api/unavailable";
   import { provideConsole } from "$lib/api/context";
   import { pollers } from "$lib/api/poller";
@@ -23,16 +23,19 @@
   import { findingsCountText } from "$lib/utils/findings";
   import LoadError from "$lib/LoadError.svelte";
   import { NAV_GROUPS, router, routes } from "$lib/router.svelte";
-  import { SERVER_PAGE_LINKS } from "$lib/routes";
+  import { SERVER_PAGE_LINKS, type Route } from "$lib/routes";
+  import { configAnswered } from "$lib/utils/config-scope";
+  import { SHOWCASE_PATH, landedBare } from "$lib/utils/showcase";
   import ShortcutHelp from "$lib/ShortcutHelp.svelte";
   import { ShortcutReader, goKeysFor, setShortcutsOn, shortcutsOn, takesTyping } from "$lib/shortcuts";
   import { isNavActive, navKeyHint, serverPageHref } from "$lib/utils/nav";
   import { detectBasePath } from "$lib/utils/base-path";
+  import { noteServerType } from "$lib/utils/dialect";
   import { DEFAULT_PATH, LatestGate, pageTitle } from "$lib/utils/hash-route";
   import { LensFollower, lensAddressRewrite, lensFromParams, lensStorageKey, loadLens, withLens } from "$lib/utils/host-lens";
   import { markProgrammaticFocus } from "$lib/utils/programmatic-focus";
   import { moduleTag } from "$lib/utils/versions";
-  import { SCOPE_CHIP_LINK_SUFFIX, SCOPE_CHIP_LINK_TITLE, scopeChipHref } from "$lib/utils/scope-chip";
+  import { SCOPE_CHIP_LINK_SUFFIX, SCOPE_CHIP_LINK_TITLE, scopeChipHref, scopeExplanation } from "$lib/utils/scope-chip";
   import { globalConsoleHref } from "$lib/utils/urls-api";
   import { CONSOLE_TITLE, PRODUCT_DISPLAY_NAME, PRODUCT_NAME, WEBSITE, WEBSITE_HOST } from "$lib/data/product-facts-console";
 
@@ -76,7 +79,7 @@
       .daemonStats()
       .then(
         (stats) => {
-          lens.observe(hostSavingsView(stats?.serve_savings_by_host)?.hosts.map((r) => r.host) ?? [], 0);
+          lens.observe(hostSavingsView(stats?.serve_savings_by_host)?.hosts.map((r) => r.host) ?? []);
           lens.markListRead();
         },
         () => {
@@ -127,7 +130,11 @@
   // compares with the last visit; no other read is made for it.
   function loadConfig(): void {
     api.getConfig().then(
-      (r) => scope.apply({ scope: r.scope, host: r.host, perHostStatistics: r.per_host_statistics }, r.config, r.effective_config),
+      (r) => {
+        scope.apply({ scope: r.scope, host: r.host, perHostStatistics: r.per_host_statistics }, r.config, r.effective_config);
+        // The web server the module runs in, for the configuration snippets; older modules do not say.
+        noteServerType(r.server_type);
+      },
       () => {},
     );
   }
@@ -195,13 +202,28 @@
     }),
   );
   let neutral = $derived(!autoOn || checking);
-  let stateWord = $derived(!autoOn ? "Paused" : checking ? "Checking…" : connected ? "Connected" : TERMS.notConnected);
+  // Answering, but not the statistics every data page reads: partly connected, in the warning colour.
+  let partly = $derived(connected && connectionView.notAnswering.length > 0);
+  let stateWord = $derived(
+    !autoOn
+      ? "Paused"
+      : checking
+        ? "Checking…"
+        : partly
+          ? partlyConnectedText(connectionView.notAnswering)
+          : connected
+            ? "Connected"
+            : TERMS.notConnected,
+  );
   // The console's scope, in the top bar and at the head of the drawer.
   let scopeLabel = $derived(scope.isGlobal ? "Whole server" : scope.host || "This host");
   // On a per-host console the chip leads to the whole-server console, unless that refuses visitors here.
   let scopeHref = $derived(scopeChipHref(scope.isGlobal, globalConsoleHref(api.basePath, ""), wholeServerReach.state));
   // A long host name is cut short in the chip: its title keeps the whole name.
   let scopeLinkTitle = $derived(`${scopeLabel}\n${SCOPE_CHIP_LINK_TITLE}`);
+  // What the scope means, in one sentence, in the chip that names it (and as its title for a pointer).
+  let scopeMeaning = $derived(scopeExplanation(scope.isGlobal));
+  let scopeTitle = $derived(`${scopeLabel}: ${scopeMeaning}`);
   // A server without an optimizer: its pages stay listed, under a muted heading.
   let noOptimizer = $state(false);
   onMount(() =>
@@ -228,10 +250,31 @@
   // moves to the new page's heading.
   const loads = new LatestGate();
   let firstLoad = true;
+  // A public whole-server console opens on the visitor view: an address
+  // that names no page waits for the configuration (at most SCOPE_WAIT_MS)
+  // before its first page loads, and goes there when the console is public
+  // and covers the whole server. A public per-host console opens on its
+  // Overview, which leads with the figure that fits the host. Any page named
+  // in the address opens as asked.
+  let landing: Promise<void> | null = landedBare(window.location.hash) ? configAnswered(scope) : null;
   $effect(() => {
     void router.navigations;
     const route = router.currentRoute;
     const ticket = loads.begin();
+    if (landing !== null) {
+      const waiting = landing;
+      landing = null;
+      void waiting.then(() => {
+        if (!loads.isCurrent(ticket)) return;
+        if (scope.publicByConfig && scope.isGlobal) window.location.replace(SHOWCASE_PATH);
+        else loadPage(route, ticket);
+      });
+      return;
+    }
+    loadPage(route, ticket);
+  });
+
+  function loadPage(route: Route, ticket: number): void {
     // Every navigation closes the phone's drawer, however it was made
     // (link tap, keyboard shortcut, back/forward).
     sidebarOpen = false;
@@ -253,7 +296,7 @@
         if (loads.isCurrent(ticket)) loadError = err?.message ?? String(err);
       },
     );
-  });
+  }
 
   function pageHeading(): HTMLElement | null {
     // A page may name a heading further down (a section= link): it takes the
@@ -407,17 +450,18 @@
       <span class="topbar-tools">
         <!-- Whether the server answers: a dot and a word; announced when it
              changes. On a phone the word is hidden and names the dot. -->
-        <span class="topbar-status" role="status" data-testid="connection-pill">
-          <span class="status-dot" class:status-dot-bar-ok={!neutral && connected} class:status-dot-bar-warning={!neutral && !connected} class:status-dot-bar-paused={neutral} class:status-dot-square={neutral}></span>
+        <span class="topbar-status" class:status-partly={partly && autoOn && !checking} role="status" data-testid="connection-pill">
+          <span class="status-dot" class:status-dot-bar-ok={!neutral && connected && !partly} class:status-dot-bar-warning={!neutral && (!connected || partly)} class:status-dot-bar-paused={neutral} class:status-dot-square={neutral}></span>
           <span class="topbar-status-word" data-testid="connection-state">{stateWord}</span>
+          <!-- On a phone a partial connection is one short word; a screen reader still hears the sentence above. -->
+          {#if partly}<span class="topbar-status-short" aria-hidden="true" data-testid="connection-state-short">Partial</span>{/if}
         </span>
         <!-- Whose figures this console shows: the whole server, or one host. -->
         {#if scopeHref !== null}
           <a class="topbar-chip topbar-chip-link" data-testid="console-scope" href={scopeHref} title={scopeLinkTitle}><span class="visually-hidden">{"Scope: "}</span>{scopeLabel}<span class="visually-hidden">{SCOPE_CHIP_LINK_SUFFIX}</span></a>
         {:else}
-          <span class="topbar-chip" data-testid="console-scope" title={scopeLabel}><span class="visually-hidden">{"Scope: "}</span>{scopeLabel}</span>
+          <span class="topbar-chip" data-testid="console-scope" title={scopeTitle}><span class="visually-hidden">{"Scope: "}</span>{scopeLabel}<span class="visually-hidden">{`. ${scopeMeaning}`}</span></span>
         {/if}
-        <button type="button" class="shortcuts-button" onclick={() => (helpOpen = true)} aria-label="Keyboard shortcuts" title={keysOn ? "Keyboard shortcuts (?)" : "Keyboard shortcuts (off)"}>?</button>
       </span>
     </span>
     {#if scope.isGlobal}
@@ -425,6 +469,8 @@
         <HostLensSelect id="host-lens-top" testid="host-lens" host={lens.host} options={lens.options} listRead={lens.listRead} applied={router.currentRoute.hostAware === true} onselect={selectLens} />
       </span>
     {/if}
+    <!-- At the right edge, apart from the scope chip: it is about the keyboard, not the scope. -->
+    <button type="button" class="shortcuts-button" onclick={() => (helpOpen = true)} aria-label="Keyboard shortcuts" title={keysOn ? "Keyboard shortcuts (?)" : "Keyboard shortcuts (off)"}>?</button>
   </header>
 
   <!-- Sidebar -->
@@ -440,19 +486,20 @@
       {#if scopeHref !== null}
         <a class="drawer-chip drawer-chip-link" href={scopeHref} title={scopeLinkTitle}>{scopeLabel}<span class="visually-hidden">{SCOPE_CHIP_LINK_SUFFIX}</span></a>
       {:else}
-        <span class="drawer-chip">{scopeLabel}</span>
+        <span class="drawer-chip" title={scopeTitle}>{scopeLabel}</span>
       {/if}
-      <span class="drawer-status" data-testid="drawer-connection"><span class="status-dot" class:status-dot-ok={!neutral && connected} class:status-dot-warning={!neutral && !connected} class:status-dot-square={neutral}></span>{stateWord}</span>
+      {#if scopeHref === null}
+        <!-- A phone has no pointer to rest on the chip: the scope's meaning is said under it. -->
+        <span class="drawer-scope-note" data-testid="drawer-scope-note">{scopeMeaning}</span>
+      {/if}
+      <span class="drawer-status" data-testid="drawer-connection"><span class="status-dot" class:status-dot-ok={!neutral && connected && !partly} class:status-dot-warning={!neutral && (!connected || partly)} class:status-dot-square={neutral}></span>{stateWord}</span>
       {#if scope.isGlobal}
         <HostLensSelect id="host-lens-drawer" testid="host-lens-drawer" host={lens.host} options={lens.options} listRead={lens.listRead} applied={router.currentRoute.hostAware === true} onselect={selectLens} />
       {/if}
     </div>
     {#each NAV_GROUPS as group (group.id)}
       {#if group.label}
-        {@const muted = group.id === "optimizer" && noOptimizer}
-        <p class="nav-group-label" class:nav-group-label-muted={muted} id="nav-group-{group.id}">
-          {group.label}{#if muted}{" "}<span class="nav-group-off" data-testid="nav-optimizer-off">not configured</span>{/if}
-        </p>
+        <p class="nav-group-label" id="nav-group-{group.id}">{group.label}</p>
       {/if}
       <ul class="nav-list" aria-labelledby={group.label ? `nav-group-${group.id}` : undefined}>
         {#each routes.filter((r) => r.group === group.id && r.hidden !== true && (r.globalOnly !== true || scope.isGlobal)) as route (route.path)}
@@ -473,7 +520,10 @@
                   data-testid="nav-findings-count"
                   aria-hidden="true">{findings.actionCount}</span><span class="visually-hidden">, {findingsCountText(findings.actionCount)}</span>{/if}</a>
             <!-- The hint sits beside the link, not in it: the link's name stays the page's name. -->
-            {#if off}
+            {#if route.path === "#/optimizer" && noOptimizer}
+              <!-- A server without an optimizer: its page stays listed, marked. -->
+              <span class="nav-off" data-testid="nav-optimizer-off">not configured</span>
+            {:else if off}
               <span class="nav-off" aria-hidden="true">off</span>
               <span class="visually-hidden" id="nav-off-{route.path.slice(2).replace(/\W+/g, '-')}">Turned off on this console</span>
             {:else if hint}<span class="nav-key" aria-hidden="true">{hint}</span>{/if}
@@ -559,6 +609,8 @@
   .topbar-logo-link {
     display: flex;
     align-items: center;
+    /* The logo is 20 px tall; the link is a 24 px target (WCAG 2.5.8). */
+    min-height: 24px;
     text-decoration: none;
     color: inherit;
     border-radius: var(--ps-border-radius);
@@ -629,6 +681,10 @@
     white-space: nowrap;
   }
 
+  .topbar-status-short {
+    display: none;
+  }
+
   .shortcuts-button {
     flex-shrink: 0;
     width: 1.75rem;
@@ -645,6 +701,15 @@
     margin-left: auto;
     flex-shrink: 1;
     min-width: 0;
+  }
+
+  /* The right edge: after the host filter, or alone where there is none. */
+  .topbar > .shortcuts-button {
+    margin-left: auto;
+  }
+
+  .topbar-lens + .shortcuts-button {
+    margin-left: 0;
   }
 
   .lens-note {
@@ -780,10 +845,12 @@
     outline-offset: -2px;
   }
 
+  /* The current page keeps the weight of the others: a bolder name would
+     be wider, wrap, and move the rows below it. Colour, fill and the bar
+     mark it. */
   .nav-item.active {
     color: var(--ps-primary);
     background: var(--ps-primary-light);
-    font-weight: 500;
   }
 
   /* The current page is marked by a shape as well as a colour: a bar at
@@ -823,19 +890,6 @@
     letter-spacing: 0.05em;
     text-transform: uppercase;
     color: var(--ps-text-secondary);
-  }
-
-  /* A group whose pages have nothing to show here (no optimizer on this
-     server): the heading is quieter and says why, in the "off" tag's style. */
-  .nav-group-label-muted {
-    font-weight: 500;
-  }
-
-  .nav-group-off {
-    margin-inline-start: var(--ps-space-sm);
-    font-style: italic;
-    text-transform: none;
-    letter-spacing: normal;
   }
 
   .content {
@@ -914,19 +968,34 @@
       display: none;
     }
 
-    /* The bar keeps the dot; its word still names it to assistive
-       technology, and the drawer's head says it in full. */
+    /* The bar keeps the dot and a short word beside it, cut with an
+       ellipsis when long; the drawer's head says it in full. */
     .topbar-status-word {
+      max-width: 6.5rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: var(--ps-font-size-xs);
+    }
+
+    .topbar-status .status-dot {
+      margin: 0 0.3em 0 var(--ps-space-xs);
+    }
+    /* The pill gives way before the help button, never runs under it. */
+    .topbar-status {
+      flex-shrink: 1;
+      min-width: 0;
+    }
+    .topbar-status.status-partly .topbar-status-word {
       position: absolute;
       width: 1px;
       height: 1px;
       overflow: hidden;
-      clip-path: inset(50%);
-      white-space: nowrap;
+      clip: rect(0 0 0 0);
     }
-
-    .topbar-status .status-dot {
-      margin: 0;
+    .topbar-status.status-partly .topbar-status-short {
+      display: inline;
+      font-size: var(--ps-font-size-xs);
     }
 
     /* The drawer: everything below the top bar, from top to bottom. */
@@ -953,6 +1022,12 @@
       gap: var(--ps-space-sm);
       padding: var(--ps-space-sm) var(--ps-space-lg);
       border-bottom: 1px solid var(--ps-border-light);
+    }
+
+    .drawer-scope-note {
+      flex-basis: 100%;
+      font-size: var(--ps-font-size-xs);
+      color: var(--ps-text-secondary);
     }
 
     .drawer-status {
@@ -989,6 +1064,19 @@
 
   /* In dark mode the page behind an open drawer is dimmed further and the
      drawer casts a shadow, so its edge reads against the dark page. */
+  /* Too narrow for the word: the dot stays, and the word still names it
+     to assistive technology. */
+  @media (max-width: 359px) {
+    .topbar-status-word {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+  }
+
   @media (max-width: 768px) and (prefers-color-scheme: dark) {
     .backdrop {
       background: rgba(0, 0, 0, 0.6);

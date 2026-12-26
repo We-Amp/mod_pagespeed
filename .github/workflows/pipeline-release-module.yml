@@ -1272,9 +1272,9 @@ jobs:
           case "$OPTIMIZER_COMMIT" in
             PLACEHOLDER*|"") echo "::error::optimizer-pin.json has no optimizer_commit"; exit 1 ;;
           esac
-          curl -fsSL --retry 5 --retry-all-errors \
+          bash lane-tools/tools/ci/fetch_retry.sh \
             "https://raw.githubusercontent.com/We-Amp/pagespeed-optimizer/$OPTIMIZER_COMMIT/MODULE.bazel" \
-            -o optimizer-MODULE.bazel
+            optimizer-MODULE.bazel
           python3 tools/ci/check_optimizer_pin_pair.py "$PIN" optimizer-MODULE.bazel bazel/repositories.bzl
           # From 2.5.0 on the module version equals the pinned optimizer's
           # VERSION.txt; in a module-only release the pinned version does.
@@ -1282,9 +1282,9 @@ jobs:
           # above) does a mismatch warn instead of fail.
           GUARD=lane-tools/tools/ci/check_module_optimizer_version.py
           if python3 "$GUARD" --enforced --module-version "$RELEASE_VERSION"; then
-            curl -fsSL --retry 5 --retry-all-errors \
+            bash lane-tools/tools/ci/fetch_retry.sh \
               "https://raw.githubusercontent.com/We-Amp/pagespeed-optimizer/$OPTIMIZER_COMMIT/VERSION.txt" \
-              -o optimizer-VERSION.txt
+              optimizer-VERSION.txt
           fi
           VERSION_ARGS=(--module-version "$RELEASE_VERSION" --optimizer-version-file optimizer-VERSION.txt)
           if [ "$PAIR_UNPAIRED" = true ]; then
@@ -3610,37 +3610,7 @@ jobs:
 
       - name: Set up the MSVC environment
         run: |
-          $ErrorActionPreference = 'Continue'
-          # Source vcvars64 and export INCLUDE/LIB/PATH for the later steps.
-          # Build Tools installs are products too: without -products * vswhere
-          # reports nothing on a host that has only them.
-          $vsDir = $null
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-          if (Test-Path -LiteralPath $vswhere) {
-            $vsDir = & $vswhere -products * -latest -property installationPath 2>$null
-          }
-          if (-not $vsDir -or -not (Test-Path -LiteralPath "$vsDir\VC\Auxiliary\Build\vcvars64.bat")) {
-            $vsDir = @(
-              (Join-Path $env:ProgramFiles 'Microsoft Visual Studio\2022\Community'),
-              (Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\2022\BuildTools'),
-              (Join-Path $env:ProgramFiles 'Microsoft Visual Studio\2022\BuildTools'),
-              (Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\2022\Community')
-            ) | Where-Object { Test-Path -LiteralPath "$_\VC\Auxiliary\Build\vcvars64.bat" } | Select-Object -First 1
-          }
-          if (-not $vsDir) { Write-Host "::error::no Visual Studio installation found"; exit 1 }
-          $vcvars = "$vsDir\VC\Auxiliary\Build\vcvars64.bat"
-          # Full path through ComSpec: an MSYS2 cmd on PATH would shadow
-          # System32\cmd.exe.
-          & "$env:ComSpec" /c "`"$vcvars`" >nul 2>&1 && set" | ForEach-Object {
-            if ($_ -match '^(INCLUDE|LIB|PATH)=(.*)$') {
-              "$($Matches[1])=$($Matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            }
-          }
-          # MSYS2 coreutils and Ninja go on PATH for the genrule cmake builds.
-          $extra = Join-Path $env:SystemDrive 'msys64\usr\bin'
-          $ninja = Get-Command ninja -ErrorAction SilentlyContinue
-          if ($ninja) { $extra = "$extra;" + (Split-Path $ninja.Source) }
-          "PATH=$extra;$($env:PATH)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools\ci\Set-MsvcEnvironment.ps1')
 
       - name: Build the IIS module (optimized, with debug symbols)
         run: |
@@ -3671,7 +3641,8 @@ jobs:
           # Build-tool runfiles trees with junctions that an earlier job left in this
           # output base break rules_foreign_cc's tool copy; drop them first.
           $outputBase = "$(& $bazel @startup info output_base 2>$null)".Trim()
-          if ($outputBase) { & (Join-Path $env:GITHUB_WORKSPACE 'tools\ci\Remove-StaleToolRunfiles.ps1') -OutputBase $outputBase }
+          if (-not $outputBase) { Write-Host "::error::bazel info output_base returned nothing; stale runfiles trees cannot be removed"; exit 1 }
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools\ci\Remove-StaleToolRunfiles.ps1') -OutputBase $outputBase
           & $bazel @startup build @common -- //pagespeed/iis:pagespeed_iis.dll
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # bazel-bin is a convenience link that a runner without link

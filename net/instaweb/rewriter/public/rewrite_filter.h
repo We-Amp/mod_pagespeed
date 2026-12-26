@@ -82,6 +82,13 @@ class RewriteFilter : public CommonFilter {
   virtual void EncodeUserAgentIntoResourceContext(
       ResourceContext* context) const {}
 
+  // Whether browsers may use the resource as a script or as a stylesheet when
+  // it is loaded from its own URL: its content type says so.  One without a
+  // content type counts as neither.  Its text is put into something else only
+  // when this is true.
+  static bool IsServedAsScript(const Resource& resource);
+  static bool IsServedAsCss(const Resource& resource);
+
   // Determine the charset of a script. Logic taken from:
   //   http://www.whatwg.org/specs/web-apps/current-work/multipage/
   //   scripting-1.html#establish-script-block-source
@@ -98,18 +105,14 @@ class RewriteFilter : public CommonFilter {
                                          const StringPiece attribute_charset,
                                          const StringPiece enclosing_charset);
 
-  // Determine the charset of a stylesheet. Logic taken from:
-  //   http://www.opentag.com/xfaq_enc.htm#enc_howspecifyforcss
-  // with the BOM rule below added somewhat arbitrarily. In essence, we take
-  // the -last- charset we see, if you pretend that headers come last.
-  // 1. If the stylesheet has a Content-Type with a charset, use that, else
-  // 2. If the stylesheet has an initial @charset, use that, else
-  // 3. If the stylesheet has a BOM, use that, else
+  // Determine the charset of a stylesheet, in the order of the standard
+  // (https://www.w3.org/TR/css-syntax-3/#input-byte-stream):
+  // 1. If the stylesheet has a BOM, use that, else
+  // 2. If the stylesheet has a Content-Type with a charset, use that, else
+  // 3. If the stylesheet has an initial @charset, use that, else
   // 4. If the style element has a charset attribute, use that, else
   // 5. Use the charset of the enclosing page.
-  // If none of these are specified we return StringPiece(NULL).
-  // Note that I do not know which browsers implement this, but I know they
-  // aren't consistent, so some definitely don't.
+  // If none of these are specified we return an empty string.
   static GoogleString GetCharsetForStylesheet(
       const Resource* stylesheet, const StringPiece attribute_charset,
       const StringPiece enclosing_charset);

@@ -41,6 +41,13 @@
   // Findings need action (warning, error); notes (info) do not, and wait in a closed list.
   let actionable = $derived(findings.filter(needsAction));
   let notes = $derived(findings.filter((f) => !needsAction(f)));
+  // What a screen reader hears when findings come or go: their labels, never
+  // their messages, whose counts move on every refresh.
+  let announced = $derived(
+    actionable.length === 0
+      ? ""
+      : `${actionable.length} ${actionable.length === 1 ? "finding needs" : "findings need"} action: ${actionable.map((f) => f.label).join("; ")}.`,
+  );
 </script>
 
 {#snippet fixLine(finding: ActiveAlert)}
@@ -76,8 +83,10 @@
   >Acknowledge</button>
 {/snippet}
 
+<!-- The live region holds the labels only, so a refresh that changes a figure is not read out again. -->
+<p class="visually-hidden" role="status" aria-live="polite" data-testid="findings-announce">{announced}</p>
 {#if actionable.length > 0}
-  <section class="findings" aria-label="Findings" role="status" aria-live="polite" data-testid="alerts">
+  <section class="findings" aria-label="Findings" data-testid="alerts">
     <ul class="finding-list">
       {#each actionable as finding (finding.id)}
         <li class="finding finding-{finding.severity}" data-testid="alert-{finding.id}">

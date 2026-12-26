@@ -22,6 +22,7 @@
 
 #include "net/instaweb/rewriter/public/option_context.h"
 #include "net/instaweb/rewriter/public/rewrite_options.h"
+#include "pagespeed/kernel/http/client_directives.h"
 #include "pagespeed/kernel/http/google_url.h"
 #include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/system/daemon_ipro_recorder.h"
@@ -160,6 +161,17 @@ void BuildDaemonRecordRequest(IHttpContext* http_context, const GoogleUrl& url,
       HasHeader(http_context, HttpAttributes::kCookie2),
       HasHeader(http_context, HttpAttributes::kAuthorization));
   request->has_origin = HasHeader(http_context, HttpAttributes::kOrigin);
+  request->ignore_origin_no_transform =
+      options != nullptr && !options->disable_rewrite_on_no_transform();
+  ClientDirectiveFacts client;
+  USHORT cache_control_length = 0;
+  PCSTR cache_control = http_context->GetRequest()->GetHeader(
+      HttpAttributes::kCacheControl, &cache_control_length);
+  if (cache_control != nullptr) {
+    client.cache_control = StringPiece(cache_control, cache_control_length);
+  }
+  request->request_properties.has_no_store =
+      DecideClientDirectives(client, kDefaultIgnoredClientDirectives).no_store;
   url.PathAndLeaf().CopyToString(&request->url);
   url.HostAndPort().CopyToString(&request->hostname);
   url.Scheme().CopyToString(&request->scheme);

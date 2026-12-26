@@ -300,7 +300,7 @@ std::vector<Directive> ReadCorpus(const GoogleString& file, bool nginx) {
       const GoogleString block = w.empty() ? "" : Lower(w[0]);
       scopes.push_back(block == "http"     ? RewriteOptions::kProcessScopeStrict
                        : block == "server" ? RewriteOptions::kServerScope
-                                           : RewriteOptions::kDirectoryScope);
+                                           : RewriteOptions::kConfigFileScope);
       continue;
     }
     if (nginx && line == "}") {
@@ -444,6 +444,7 @@ struct NgxTables {
 RewriteOptions::OptionScope ScopeFromToken(StringPiece token) {
   if (token == "kQueryScope") return RewriteOptions::kQueryScope;
   if (token == "kDirectoryScope") return RewriteOptions::kDirectoryScope;
+  if (token == "kConfigFileScope") return RewriteOptions::kConfigFileScope;
   if (token == "kServerScope") return RewriteOptions::kServerScope;
   if (token == "kLegacyProcessScope") {
     return RewriteOptions::kLegacyProcessScope;
@@ -722,12 +723,42 @@ std::map<GoogleString, bool> ReadHandWrittenCommands() {
   return out;
 }
 
+TEST(ApacheDirectiveTableTest, IgnoredInHtaccess) {
+  using namespace apache_directive;  // NOLINT(build/namespaces)
+  for (const char* name :
+       {"ModPagespeedCacheFragment", "modpagespeedremoteconfigurationurl",
+        "ModPagespeedProxySuffix",
+        "ModPagespeedDownstreamCachePurgeLocationPrefix"}) {
+    EXPECT_TRUE(IsIgnoredInHtaccess(name)) << name;
+  }
+  for (const char* name : {"ModPagespeed", "ModPagespeedEnableFilters",
+                           "ModPagespeedMapOriginDomain", "CacheFragment"}) {
+    EXPECT_FALSE(IsIgnoredInHtaccess(name)) << name;
+  }
+}
+
+TEST(ApacheDirectiveTableTest, IgnoredIsLoggedOnceForEachFile) {
+  using namespace apache_directive;  // NOLINT(build/namespaces)
+  EXPECT_TRUE(ShouldLogIgnored("A", "/a/.htaccess"));
+  EXPECT_FALSE(ShouldLogIgnored("a", "/a/.htaccess"));
+  EXPECT_TRUE(ShouldLogIgnored("B", "/a/.htaccess"));
+  EXPECT_TRUE(ShouldLogIgnored("A", "/b/.htaccess"));
+  EXPECT_FALSE(ShouldLogIgnored("A", "/a/.htaccess"));
+  size_t logged = 3;
+  for (size_t i = 0; i < 2 * kMaxIgnoredLogged; ++i) {
+    logged += ShouldLogIgnored("A", IntegerToString(i));
+  }
+  EXPECT_EQ(kMaxIgnoredLogged, logged);
+}
+
 const char* ScopeLabel(RewriteOptions::OptionScope scope) {
   switch (scope) {
     case RewriteOptions::kDirectoryScope:
       return "kDirectoryScope";
     case RewriteOptions::kQueryScope:
       return "kQueryScope";
+    case RewriteOptions::kConfigFileScope:
+      return "kConfigFileScope";
     case RewriteOptions::kServerScope:
       return "kServerScope";
     case RewriteOptions::kProcessScopeStrict:

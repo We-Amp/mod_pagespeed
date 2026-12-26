@@ -92,6 +92,7 @@
 #include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/kernel/http/client_directives.h"
 #include "pagespeed/system/daemon_html_agent_class.h"
 #include "pagespeed/system/daemon_html_breaker.h"
 #include "pagespeed/system/daemon_html_latency.h"
@@ -221,6 +222,10 @@ struct DaemonHtmlRequestFacts {
   // the serve point and at the store; a port that does not leaves the
   // server's value to decide alone.
   bool agent_optimize = true;
+  // IgnoreClientDirectives, a mask of ClientDirectiveBit, from the same
+  // options.  It decides only whether a stored page answers a reload; what
+  // the request says about storing is always read.
+  int ignored_client_directives = kDefaultIgnoredClientDirectives;
   // The request's agent class (daemon_html_agent_class.h): 0 unknown, 1 a
   // signed agent, 3 a known agent's User-Agent token; 2 is never produced.
   // The port computes it once per client request.  Sent in the
@@ -539,6 +544,10 @@ struct DaemonHtmlSubstrate {
   // removed or served (DaemonAdapter::RecordCacheForRequest).  Each store,
   // serve, removal and tick asks once and keeps that handle to its end.
   std::function<void*()> cache_source;
+  // When set: the time at which the optimizer last emptied its whole cache,
+  // as this process knows it, in milliseconds since the epoch; 0 for never
+  // (DaemonAdapter::VolumeReplacedAtMs).  Must not wait.
+  std::function<int64()> volume_replaced_ms;
   // The directory the worker publishes its shared configuration under.
   GoogleString cache_path;
   // The worker's notification socket.
@@ -585,6 +594,8 @@ class DaemonHtmlPurgeOracle {
   // stays fenced.
   void NoteUrlPurge(const GoogleString& url, int64 purge_ms);
   static constexpr size_t kLocalUrlPurgesMax = 1024;
+  // Everything stored at or before `ms` (never later than now) is purged.
+  void RaiseFloor(int64 ms);
 
   // An unsafe request (a POST, PUT, DELETE, ...) this process saw answered
   // with a non-error status, for the cache key `url`, at `fence_ms` (never
@@ -617,12 +628,26 @@ class DaemonHtmlPurgeOracle {
   // normalised) is covered by a purge.  Refreshes the global first.
   bool Purged(const GoogleString& url, uint32 stored_at_s);
 
+  // Where the time comes from at which the optimizer last emptied its whole
+  // cache, as this process knows it (DaemonAdapter::VolumeReplacedAtMs); 0
+  // or less for never.  Asked at every Purged and VolumeReplacedSince, so it
+  // must be cheap and must not wait.  Everything inserted at or before that
+  // time counts as purged: a response that was on its way while the cache
+  // was emptied is not stored into the new one.  Set once, before use.
+  void set_volume_replaced_source(std::function<int64()> source);
+  // Whether an entry inserted at `stored_at_s` is from before the optimizer
+  // last emptied its whole cache (also part of Purged).
+  bool VolumeReplacedSince(uint32 stored_at_s);
+
   // For a re-check that must not see more than this process observed.
   void set_recheck_disabled_for_testing(bool v) { recheck_disabled_ = v; }
   bool recheck_disabled() const { return recheck_disabled_; }
 
  private:
   int64 ObserveLocked();
+  // The time the optimizer last emptied its whole cache, never later than
+  // now; negative for never.
+  int64 VolumeReplacedMsLocked();
   bool UnsafeFencedLocked(const GoogleString& url, int64 stored_ms);
   int64 UnsafeRetentionMsLocked() const;
   // The digest an unsafe fence is kept under: the volume entry `url` names.
@@ -645,6 +670,7 @@ class DaemonHtmlPurgeOracle {
   std::map<GoogleString, std::list<std::pair<GoogleString, int64>>::iterator>
       unsafe_fences_;
   uint32 unsafe_cap_s_ = 3600;
+  std::function<int64()> volume_replaced_source_;
   std::atomic<bool> recheck_disabled_{false};
 };
 
@@ -657,6 +683,8 @@ class DaemonHtmlByteBudget {
   explicit DaemonHtmlByteBudget(int64 capacity = kDefaultBytes)
       : capacity_(capacity) {}
   bool TryReserve(int64 bytes);
+  // Only while no more than half of the budget is in use with it.
+  bool TryReserveHalf(int64 bytes);
   void Release(int64 bytes);
   int64 in_use() const { return in_use_.load(std::memory_order_relaxed); }
   void set_capacity(int64 bytes) {
@@ -664,6 +692,8 @@ class DaemonHtmlByteBudget {
   }
 
  private:
+  bool TryReserveWithin(int64 bytes, int64 capacity);
+
   std::atomic<int64> capacity_;
   std::atomic<int64> in_use_{0};
 };
@@ -824,7 +854,7 @@ class DaemonHtmlRecording {
 
   // Bounded by the engine's max bytes and the process-wide budget.  A
   // recording that cannot store keeps only the prefix the body scan reads,
-  // outside the budget.
+  // the first 64 KiB of it outside the budget.
   void AddBody(const char* data, size_t size);
   // The server's word that the body ended: a report of a body that never
   // ended reads as incomplete.
@@ -1032,6 +1062,10 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
     DaemonHtmlGraceLeak* grace_leak = nullptr;
     // The compress demands sent; the process's own when null.
     DaemonMarkdownCompressDemands* compress_demands = nullptr;
+    // Pages stored at or before this time are not used: they may name files
+    // with an integrity hash that the server no longer knows about
+    // (IntegrityPins::created_ms).
+    int64 integrity_pins_created_ms = 0;
     // The decision log goes to <log_dir>/daemon-html/; none when empty.
     GoogleString log_dir;
     // Tests only: the store of the breaker's record, given its path (empty
@@ -1567,10 +1601,13 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
                       const GoogleString& url, const GoogleString& hostname);
   // A Markdown request's fall-through: counted under
   // daemon_markdown_fallthrough_<reason> and, for an unconditional request,
-  // in its bucket (CountUnconditional).  `page` says what was read.
+  // in its bucket (CountUnconditional).  `page` says what was read.  `busy`:
+  // a read that failed as busy is the cause, counted under
+  // daemon_markdown_fallthrough_busy instead.
   void CountFallThrough(
       const DaemonHtmlRequestFacts& facts, const GoogleString& reason,
-      const DaemonMarkdownBucketFacts& page = DaemonMarkdownBucketFacts());
+      const DaemonMarkdownBucketFacts& page = DaemonMarkdownBucketFacts(),
+      bool busy = false);
   // An unconditional Markdown request (a GET with neither If-None-Match nor
   // If-Modified-Since) counted in the bucket daemon_markdown_reasons.h gives
   // `reason`; one without a row in daemon_markdown_unconditional_unmapped,
@@ -1595,6 +1632,8 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // Whether the credentialed policy forbids answering `facts` from an entry
   // with these stored facts, whatever the library said.  A filled entry
   // (MatchEntry) never answers a request with a blocking cookie.
+  // A served answer to a reload that the setting says to ignore.
+  void CountIgnoredReload(const DaemonHtmlRequestFacts& facts);
   bool CredentialedForbids(const RequestPolicy& policy,
                            const PsHtmlStoredFacts& stored,
                            const EntryMatch& match) const;
@@ -1718,13 +1757,13 @@ void FillDaemonHtmlPathRules(const RewriteOptions& options,
 GoogleString DaemonHtmlRuleLogValue(int index, uint32_t id);
 
 // A RewriteOptions::DaemonHtmlIgnoreCookieCheck backed by the optimizer
-// library under its default name, loaded for each check and released after
-// it: ps_html_ignore_cookie_guard refuses an addition that is `*` alone,
-// has fewer than 3 characters before its `*`, or would cover a session
-// cookie name.  With no library, or one below C API 1.15, the setting has
-// no effect and every addition the syntax check passed is accepted.  A port
-// installs it with RewriteOptions::SetDaemonHtmlIgnoreCookieCheck before it
-// reads a configuration, so a refused addition fails the configuration and
+// library under its default name, loaded for each check and released after it:
+// ps_html_ignore_cookie_guard refuses an addition that is `*` alone, has fewer
+// than 3 characters before its `*`, or matches or would cover a well-known
+// session cookie name.  With no library, or one below C API 1.15, the setting
+// has no effect and every addition the syntax check passed is accepted.  A
+// port installs it with RewriteOptions::SetDaemonHtmlIgnoreCookieCheck before
+// it reads a configuration, so a refused addition fails the configuration and
 // its test.
 bool DaemonHtmlCheckIgnoreCookieWithLibrary(StringPiece addition,
                                             GoogleString* error);

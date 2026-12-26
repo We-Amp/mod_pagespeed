@@ -200,3 +200,67 @@ export const GLOBAL_VHOST_ONLY: Responder = ok(
 export const GLOBAL_NONE: Responder = ok(
   status({ scope: "global", files: [], packs: [], status: "no_pack_file", enabled: false, counters: null, vhosts: [] }),
 );
+
+/** The full counter set as the module sends it, most of them 0. */
+export const REAL_COUNTERS: Record<string, number> = {
+  rule_pack_decision_log_dropped: 0,
+  rule_pack_decision_log_lines: 127,
+  rule_pack_decisions_applied: 0,
+  rule_pack_decisions_claimed: 0,
+  rule_pack_decisions_would_apply: 141,
+  rule_pack_headers_flushed: 0,
+  rule_pack_headers_set: 0,
+  rule_pack_late_removed: 0,
+  rule_pack_late_unremovable: 0,
+  rule_pack_load_errors: 0,
+  rule_pack_loads: 17,
+  rule_pack_loads_signed: 0,
+  rule_pack_pages_evaluated: 99,
+  rule_pack_pages_modified: 0,
+  rule_pack_pages_skipped_error: 0,
+  rule_pack_pages_skipped_host_not_listed: 0,
+  rule_pack_pages_skipped_malformed_head: 0,
+  rule_pack_pages_skipped_no_head: 0,
+  rule_pack_pages_skipped_not_rewritable: 0,
+  rule_pack_pages_skipped_size_limit: 0,
+  rule_pack_pages_would_modify: 13,
+  rule_pack_refused_bad_signature: 0,
+  rule_pack_refused_duplicate_id: 0,
+  rule_pack_refused_publisher_mismatch: 0,
+  rule_pack_refused_signature_unreadable: 0,
+  rule_pack_refused_unknown_key: 0,
+  rule_pack_refused_unsigned: 0,
+};
+
+/**
+ * The whole-server console of a server where one virtual host (named with
+ * the port 0 the module gives a host with no port) configures one pack, the
+ * whole-server filter is off, and the process that answered has not read
+ * the host's pack while the shared decision log shows it deciding.
+ */
+export const GLOBAL_VHOST_UNREAD: Responder = ok(
+  status({
+    scope: "global",
+    files: [],
+    packs: [],
+    enabled: false,
+    pack: "edge-seo",
+    counters: REAL_COUNTERS,
+    rows: [
+      row({ at: "2026-10-11T12:00:04Z", ts_ms: 1791720004000, host: "demo.example.test", path: "/gallery.html" }),
+      row({ at: "2026-10-11T12:00:03Z", ts_ms: 1791720003000, host: "demo.example.test", path: "/", action: "none", reason: "equal" }),
+    ],
+    vhosts: [
+      {
+        ...VHOST_DEMO,
+        host: "demo.example.test:0",
+        packs: [{ ...PACK_EDGE, state: "none", id: null, version: null, publisher: null, sha256: null, last_event_at: null }],
+      },
+    ],
+  }),
+);
+
+/** A per-host console of a host with no pack: its own counters, all 0. */
+export const VHOST_NONE_ZERO: Responder = ok(
+  status({ files: [], packs: [], status: "no_pack_file", enabled: false, counters: Object.fromEntries(Object.keys(REAL_COUNTERS).map((k) => [k, 0])) }),
+);

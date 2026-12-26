@@ -1,0 +1,33 @@
+# Skipped cases of a full nginx system-test run, by reason: run_nginx_tests.sh
+# with PAGESPEED_SECONDARY_LANE=require, no daemon lane and no test arguments.
+# A run fails when it skips cases for a reason that is not here, or clearly more
+# than listed (pagespeed_test_framework/skip_counts.py). Digits read as N.
+532 lane fixture daemon_html_conformance not provided
+325 Lane does not provide fixture(s): daemon_html_report
+102 Lane does not provide fixture(s): debug_conf_dirs
+87 Test only runs on Apache
+86 Lane does not provide fixture(s): daemon_arm
+46 Lane does not provide fixture(s): admin_handlers
+31 Lane does not provide fixture(s): flush_origin
+26 Lane does not provide fixture(s): external_origin
+13 Test only runs on IIS
+11 Lane does not provide fixture(s): remote_config
+10 needs the optimizer (PAGESPEED_DAEMON_LANE)
+9 no optimizer library: the ignore-cookie settings have no effect
+9 Test not supported on nginx
+6 Lane does not provide fixture(s): daemon_arm, daemon_html_report
+5 Lane does not provide fixture(s): aspnet_stream
+5 MPMs are Apache's
+5 this nginx is built without the realip module
+4 Lane does not provide fixture(s): console_etag
+4 needs root: the start under test is a start as root
+3 Test only runs on Envoy
+3 the row holds for apache
+2 Lane does not provide fixture(s): flush_origin, debug_conf_dirs
+2 nginx gives a configured folder to its workers or does not start
+1 Lane does not provide fixture(s): compressed_metadata_cache
+1 Lane does not provide fixture(s): daemon_html_conformance
+1 Lane does not provide fixture(s): flush_origin, rule_pack_no_link_header
+1 nginx has no gzip_static
+1 this nginx has no brotli module
+1 zero-copy aliased-serve opt-in is exercised on the Apache and (MN-gated) IIS rigs only

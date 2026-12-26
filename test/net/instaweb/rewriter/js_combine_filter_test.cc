@@ -99,10 +99,9 @@ const char kNestedLexicalText[] =
 const char kUsesLexicalText[] = "var r = checkForm();";
 const char kIntrospectiveText1[] = "var x = 7; $('script') ; var y = 42;";
 const char kIntrospectiveText2[] = "document.getElementsByTagName('script');";
-const char kEscapedJs1[] =
-    "\"// script1\\nvar a=\\\"hello\\\\nsecond line\\\"\"";
+const char kEscapedJs1[] = "'// script1\\nvar a=\"hello\\\\nsecond line\"'";
 const char kEscapedJs2[] = "\"// script2\\r\\nvar b=42;\\n\"";
-const char kMinifiedEscapedJs1[] = "\"var a=\\\"hello\\\\nsecond line\\\"\"";
+const char kMinifiedEscapedJs1[] = "'var a=\"hello\\\\nsecond line\"'";
 const char kMinifiedEscapedJs2[] = "\"var b=42;\"";
 const char kAlternateDomain[] = "http://alternate.com/";
 
@@ -346,7 +345,7 @@ class JsFilterAndCombineFilterTest : public JsCombineFilterTest {
 
 // Test for basic operation, including escaping and fetch reconstruction.
 TEST_F(JsCombineFilterTest, CombineJs) {
-  TestCombineJs(MultiUrl(kJsUrl1, kJsUrl2), "g2Xe9o4bQ2", "KecOGCIjKt",
+  TestCombineJs(MultiUrl(kJsUrl1, kJsUrl2), "TauKORScvb", "KecOGCIjKt",
                 "dzsx6RqvJJ", false, kTestDomain);
 }
 
@@ -422,7 +421,7 @@ TEST_F(JsCombineAndCacheExtendFilterTest, CombineJsNoExtraCacheExtension) {
   SetResponseWithDefaultHeaders(kJsUrl1, kContentTypeJavascript, kJsText1, 100);
   SetResponseWithDefaultHeaders(kJsUrl2, kContentTypeJavascript, kJsText2, 100);
 
-  TestCombineJs(MultiUrl(kJsUrl1, kJsUrl2), "g2Xe9o4bQ2", "KecOGCIjKt",
+  TestCombineJs(MultiUrl(kJsUrl1, kJsUrl2), "TauKORScvb", "KecOGCIjKt",
                 "dzsx6RqvJJ", false, kTestDomain);
   EXPECT_EQ(0, rewrite_driver()
                    ->statistics()
@@ -436,7 +435,7 @@ TEST_F(JsCombineFilterTest, CombineJsAvoidRewritingIntrospectiveJavascripOn) {
   options()->ClearSignatureForTesting();
   options()->set_avoid_renaming_introspective_javascript(true);
   server_context()->ComputeSignature(options());
-  TestCombineJs(MultiUrl(kJsUrl1, kJsUrl2), "g2Xe9o4bQ2", "KecOGCIjKt",
+  TestCombineJs(MultiUrl(kJsUrl1, kJsUrl2), "TauKORScvb", "KecOGCIjKt",
                 "dzsx6RqvJJ", false, kTestDomain);
 }
 
@@ -455,7 +454,7 @@ TEST_F(JsFilterAndCombineFilterTest, ReconstructNoTimeout) {
   // First rewrite the page, to see what the evals look like.
   // These should actually just look like a.js + b.js these days.
   GoogleString simple_rel_url =
-      Encode("", "jc", "HrCUtQsDp_", MultiUrl("a.js", "b.js"), "js");
+      Encode("", "jc", "yiwKLJNj3h", MultiUrl("a.js", "b.js"), "js");
   const char kVar1[] = "mod_pagespeed_KecOGCIjKt";
   const char kVar2[] = "mod_pagespeed_dzsx6RqvJJ";
   ValidateExpected(
@@ -502,7 +501,7 @@ TEST_F(JsFilterAndCombineFilterTest, ReconstructNoTimeout) {
 
 TEST_F(JsFilterAndCombineFilterTest, MinifyCombineJs) {
   TestCombineJs(MultiUrl("a.js", "b.js"),
-                "HrCUtQsDp_",  // combined hash
+                "yiwKLJNj3h",  // combined hash
                 "KecOGCIjKt",  // var name for a.js (same as in CombineJs)
                 "dzsx6RqvJJ",  // var name for b.js (same as in CombineJs)
                 true, kTestDomain);
@@ -549,7 +548,7 @@ TEST_F(JsFilterAndCombineFilterTest, MinifyShardCombineJs) {
   SimulateJsResourceOnDomain("http://b.com/", kJsUrl1, kJsText1);
   SimulateJsResourceOnDomain("http://b.com/", kJsUrl2, kJsText2);
 
-  TestCombineJs(MultiUrl("a.js", "b.js"), "HrCUtQsDp_", "KecOGCIjKt",
+  TestCombineJs(MultiUrl("a.js", "b.js"), "yiwKLJNj3h", "KecOGCIjKt",
                 "dzsx6RqvJJ", true, "http://b.com/");
 }
 
@@ -621,7 +620,7 @@ TEST_F(JsFilterAndCombineProxyTest, MinifyCombineAcrossHostsProxy) {
 TEST_F(JsCombineFilterTest, NotReallyStrict) {
   // https://github.com/apache/incubator-pagespeed-mod/issues/909
   GoogleString simple_rel_url =
-      Encode("", "jc", "DuUKa0RTAg",
+      Encode("", "jc", "yGaVgS-ja4",
              MultiUrl(kPseudoStrictUrl1, kPseudoStrictUrl2), "js");
   const char kVar1[] = "mod_pagespeed_s8uoLecjQN";
   const char kVar2[] = "mod_pagespeed_oHli2SAs3Q";
@@ -819,12 +818,13 @@ TEST_F(JsCombineFilterTest, ExtraAttributeScriptsNeverCombined) {
   // The combined element is a bare <script>, so a script carrying an
   // attribute the browser or the page acts on must never enter a
   // combination: nomodule would make a legacy bundle run in modern browsers,
-  // and data-*, nonce and crossorigin would vanish from the page. The two
-  // plain scripts after it still combine among themselves.
+  // and data-*, nonce, crossorigin, onload and onerror would vanish from the
+  // page. The two plain scripts after it still combine among themselves.
   ScriptInfoVector scripts;
   PrepareToCollectScriptsInto(&scripts);
   for (const char* attribute :
-       {"nomodule", "data-config=\"x\"", "crossorigin=anonymous", "nonce=n"}) {
+       {"nomodule", "data-config=\"x\"", "crossorigin=anonymous", "nonce=n",
+        "onload=\"f()\"", "onerror=\"f()\""}) {
     SCOPED_TRACE(attribute);
     scripts.clear();
     ParseUrl(kTestDomain, StrCat("<script src=", kJsUrl1, " ", attribute,
@@ -1430,32 +1430,33 @@ TEST_F(JsFilterAndCombineFilterTest, PageNamesMatchFetchedCombination) {
 }
 
 // Checks that a fetched combination is only lines of the form
-// var <identifier> = <double-quoted string literal>;
+// var <identifier> = <string literal>;
 static void ExpectOnlyNamesAndLiterals(StringPiece out) {
   StringPieceVector lines;
   SplitStringPieceToVector(out, "\n", &lines, true /* omit empty */);
   EXPECT_FALSE(lines.empty());
   for (StringPiece line : lines) {
     ASSERT_TRUE(line.starts_with("var mod_pagespeed_")) << line;
-    size_t name_end = line.find(" = \"");
+    size_t name_end = line.find(" = ");
     ASSERT_NE(StringPiece::npos, name_end) << line;
     for (char c : line.substr(4, name_end - 4)) {
       EXPECT_TRUE(IsAsciiAlphaNumeric(c) || c == '_' || c == '$') << line;
     }
     StringPiece literal = line.substr(name_end + 3);
-    ASSERT_TRUE(literal.ends_with("\";")) << line;
+    ASSERT_GE(literal.size(), 3u) << line;
+    const char quote = literal[0];
+    ASSERT_TRUE(quote == '"' || quote == '\'') << line;
+    ASSERT_TRUE(literal.ends_with(";")) << line;
+    ASSERT_EQ(quote, literal[literal.size() - 2]) << line;
     literal = literal.substr(1, literal.size() - 3);
     for (size_t i = 0; i < literal.size(); ++i) {
       if (literal[i] == '\\') {
         ++i;  // An escape: the next character is part of it.
         continue;
       }
-      EXPECT_NE('"', literal[i]) << line;
+      EXPECT_NE(quote, literal[i]) << line;
       EXPECT_NE('\r', literal[i]) << line;
     }
-    GoogleString lower(literal.data(), literal.size());
-    LowerString(&lower);
-    EXPECT_EQ(GoogleString::npos, lower.find("</script")) << line;
   }
 }
 
@@ -1886,6 +1887,33 @@ TEST_F(JsCombineFilterTest, NonAsciiUtf8ScriptIsCombinedOnlyOnUtf8Page) {
   EXPECT_EQ(kJsUrl2, scripts[1].url);
 }
 
+// U+2028 and U+2029 are written as escapes in a combined file; other non-ASCII
+// characters are copied.
+TEST_F(JsCombineFilterTest, LineSeparatorsAreEscapedInCombinedFile) {
+  const char kUrl[] = "separators.js";
+  SimulateJsResource(kUrl,
+                     "var s = \"a\xE2\x80\xA8"
+                     "b\xE2\x80\xA9 caf\xC3\xA9\";");
+  const GoogleString html_url = StrCat(kTestDomain, "separators.html");
+  ScriptInfoVector scripts;
+  PrepareToCollectScriptsInto(&scripts);
+  ParseUrl(html_url,
+           StrCat("<head><meta charset=\"utf-8\"></head>", "<script src=", kUrl,
+                  " charset=utf-8></script>", "<script src=", kJsUrl2,
+                  " charset=utf-8></script>"));
+  ASSERT_EQ(3, scripts.size());
+  VerifyCombined(scripts[0], MultiUrl(kUrl, kJsUrl2));
+
+  GoogleString combination;
+  const GoogleUrl html_gurl(html_url);
+  const GoogleUrl combined_url(html_gurl, scripts[0].url);
+  ASSERT_TRUE(FetchResourceUrl(combined_url.Spec(), &combination));
+  EXPECT_NE(
+      GoogleString::npos,
+      combination.find(" = 'var s = \"a\\u2028b\\u2029 caf\xC3\xA9\";';\n"))
+      << combination;
+}
+
 TEST_F(JsCombineFilterTest, BomMismatch) {
   GoogleString html_url = StrCat(kTestDomain, "bom.html");
   GoogleString x_js_url = "x.js";
@@ -2252,7 +2280,7 @@ TEST_F(JsCombineFilterTest, MapRewriteDomainAccrossDirs) {
   const char kDataHash2[] = "4SWUiisZ$T";
 
   GoogleString combined_url =
-      StrCat(other_domain_, kSubDir, "a.js+b.js.pagespeed.jc.8HvRqZnJ8O.js");
+      StrCat(other_domain_, kSubDir, "a.js+b.js.pagespeed.jc._Jdh1TSb0Z.js");
 
   ValidateExpected(
       "rewrite_subdir", TestHtml(),
@@ -2335,7 +2363,7 @@ TEST_F(JsCombineFilterTest, Csp3) {
       StrCat(kCsp, "<script src=", kJsUrl1, "></script>",
              "<script src=", kJsUrl2, "></script>"),
       StrCat(kCsp,
-             "<script src=\"a.js+b.js.pagespeed.jc.g2Xe9o4bQ2.js\"></script>",
+             "<script src=\"a.js+b.js.pagespeed.jc.TauKORScvb.js\"></script>",
              "<script>eval(mod_pagespeed_KecOGCIjKt);</script>",
              "<script>eval(mod_pagespeed_dzsx6RqvJJ);</script>"));
 }

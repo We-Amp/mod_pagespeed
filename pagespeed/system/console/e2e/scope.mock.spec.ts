@@ -28,7 +28,7 @@ test.describe("Console scope", () => {
     await mockAdmin(page, "renamed_admin", { config: F.CONFIG_GLOBAL, stats_json: F.STATS_GLOBAL, ...daemon });
     await openConsole(page, "renamed_admin", "#/statistics");
     await expect(page.getByText("Whole-server statistics")).toBeVisible();
-    await expect(page.getByTestId("console-scope")).toHaveText("Scope: Whole server");
+    await expect(page.getByTestId("console-scope")).toHaveText("Scope: Whole server. The figures cover every site this web server serves.");
   });
 
   test("the configuration is read once for the whole console", async ({ page }) => {
@@ -67,15 +67,21 @@ test.describe("Scope chips and the console label", () => {
   });
 
   test("under a host lens, the cards that do not follow it say whole server", async ({ page }) => {
-    await mockAdmin(page, "pagespeed_global_admin", wholeServer());
+    // Past the warm-up, so the card of what holds savings back is shown.
+    const { variables } = F.STATS_GLOBAL.body as { variables: Record<string, number> };
+    const stats_json = () => F.ok({ variables: { ...variables, process_start_ms: Date.now() - 26 * 3_600_000 }, timestamp_ms: Date.now() });
+    await mockAdmin(page, "pagespeed_global_admin", { ...wholeServer(), stats_json });
     await openConsole(page, "pagespeed_global_admin", "#/overview?lens=www.example.com");
     await expect(page.getByTestId("module-card").locator(".scope-chip")).toHaveText("whole server");
     await expect(page.getByTestId("optimizer-card").locator(".scope-chip")).toHaveText("whole server");
+    // A heading with a chip reads as its title and, in brackets, its scope.
+    await expect(page.locator("#module-heading")).toHaveAccessibleName(/^By type \( ?whole server ?\)$/);
     await openConsole(page, "pagespeed_global_admin", "#/savings?lens=www.example.com");
     await expect(page.getByTestId("savings-lens-host")).toBeVisible();
     await expect(page.getByTestId("savings-module-card").locator(".scope-chip")).toHaveText("whole server");
     await expect(page.locator("#savings-optimizer-heading .scope-chip")).toHaveText("whole server");
     await expect(page.getByTestId("savings-lens-host").locator(".scope-chip")).toHaveText("this host");
+    await expect(page.locator("#savings-holding-back-heading .scope-chip")).toHaveText("whole server");
   });
 
   test("a per-host console marks only the whole-server cards", async ({ page }) => {
@@ -90,7 +96,7 @@ test.describe("Scope chips and the console label", () => {
     await expect(page.getByTestId("savings-module-card")).toBeVisible();
     await expect(page.getByTestId("savings-module-card").locator(".scope-chip")).toHaveCount(0);
     await expect(page.getByTestId("savings-module-card")).toHaveAccessibleName(/this host/);
-    await expect(page.getByTestId("savings-optimizer-card").locator(".scope-chip")).toHaveText("whole server");
+    await expect(page.locator("#savings-optimizer-heading .scope-chip")).toHaveText("whole server");
   });
 
   for (const on of [true, false]) {
@@ -110,6 +116,22 @@ test.describe("Scope chips and the console label", () => {
       const statistics = page.getByText(/^Statistics of this host/);
       await expect(statistics).toHaveText(on ? "Statistics of this host (www.example.test:80)" : `Statistics of this host (www.example.test:80). ${off}`);
       await expect(page.getByText(off)).toHaveCount(on ? 0 : 1);
+
+      // The module's cards say whose counts they are, and so does a URL's page.
+      const stats_json = () => {
+        const s = F.STATS_VHOST.body as { variables: Record<string, number> };
+        return F.ok({ ...s, variables: { ...s.variables, process_start_ms: Date.now() - 26 * 3_600_000, css_filter_parse_failures: 4 }, timestamp_ms: Date.now() });
+      };
+      await mockAdmin(page, "pagespeed_admin", { ...perHost(), config, stats_json });
+      await openConsole(page, "pagespeed_admin", "#/overview");
+      await expect(page.locator("#module-heading .scope-chip")).toHaveText(on ? [] : ["whole server"]);
+      await openConsole(page, "pagespeed_admin", "#/savings");
+      await expect(page.getByTestId("reason-css-parse")).toBeVisible();
+      await expect(page.locator("#savings-holding-back-heading .scope-chip")).toHaveText(on ? [] : ["whole server"]);
+      await openConsole(page, "pagespeed_admin", "#/urls/detail?scheme=https&host=www.example.test&url=%2Fhero.png");
+      await expect(page.getByTestId("url-counters-note")).toHaveText(
+        `These are ${on ? "this host's counts" : "whole-server counts"}, not a verdict on this URL.`,
+      );
     });
   }
 
@@ -133,9 +155,19 @@ test.describe("Scope chips and the console label", () => {
   test("the whole-server console is labelled as such, also under a host filter", async ({ page }) => {
     await mockAdmin(page, "pagespeed_global_admin", wholeServer());
     await openConsole(page, "pagespeed_global_admin", "#/overview");
-    await expect(page.getByTestId("console-scope")).toHaveText("Scope: Whole server");
+    await expect(page.getByTestId("console-scope")).toHaveText("Scope: Whole server. The figures cover every site this web server serves.");
     await openConsole(page, "pagespeed_global_admin", "#/savings?lens=www.example.com");
-    await expect(page.getByTestId("console-scope")).toHaveText("Scope: Whole server");
+    await expect(page.getByTestId("console-scope")).toHaveText("Scope: Whole server. The figures cover every site this web server serves.");
+  });
+
+  test("the scope's meaning is in the chip's text, not only in its title", async ({ page }) => {
+    await mockAdmin(page, "pagespeed_global_admin", wholeServer());
+    await openConsole(page, "pagespeed_global_admin", "#/overview");
+    const chip = page.getByTestId("console-scope");
+    // Seen: the name only; read: the name and what it means.
+    await expect(chip).toHaveText("Scope: Whole server. The figures cover every site this web server serves.");
+    await expect(chip.locator(".visually-hidden").last()).toHaveText(". The figures cover every site this web server serves.");
+    await expect(chip).toHaveAttribute("title", "Whole server: The figures cover every site this web server serves.");
   });
 
   for (const width of [1440, 768, 390, 320]) {
@@ -152,6 +184,9 @@ test.describe("Scope chips and the console label", () => {
         await expect(chip).toBeHidden();
         await page.getByRole("button", { name: "Toggle menu" }).click();
         await expect(page.locator(".drawer-chip")).toHaveText("Whole server");
+        // No pointer to rest on the chip: the scope's meaning is said under it.
+        await expect(page.getByTestId("drawer-scope-note")).toHaveText("The figures cover every site this web server serves.");
+        await expect(page.getByTestId("drawer-scope-note")).toBeVisible();
       }
     });
   }

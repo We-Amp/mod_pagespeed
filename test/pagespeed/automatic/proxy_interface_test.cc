@@ -28,6 +28,7 @@
 #include "net/instaweb/http/public/logging_proto_impl.h"
 #include "net/instaweb/http/public/request_context.h"
 #include "net/instaweb/http/public/request_timing_info.h"
+#include "net/instaweb/http/public/url_async_fetcher.h"
 #include "net/instaweb/rewriter/public/domain_lawyer.h"
 #include "net/instaweb/rewriter/public/experiment_util.h"
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
@@ -90,6 +91,30 @@ const char kCssContent[] = "* { display: none; }";
 const char kMinimizedCssContent[] = "*{display:none}";
 
 }  // namespace
+
+// A host that serves its files on https only and learns from a header what the
+// client used.  All of its answers can be stored.
+class RedirectToHttpsFetcher : public UrlAsyncFetcher {
+ public:
+  void Fetch(const GoogleString& url, MessageHandler* message_handler,
+             AsyncFetch* fetch) override {
+    ResponseHeaders* out = fetch->response_headers();
+    const char* proto =
+        fetch->request_headers()->Lookup1(HttpAttributes::kXForwardedProto);
+    out->Add(HttpAttributes::kCacheControl, "max-age=600");
+    if (proto != nullptr && StringPiece(proto) == "https") {
+      out->SetStatusAndReason(HttpStatus::kOK);
+      out->Add(HttpAttributes::kContentType, "text/css");
+      fetch->Write("a{color:red}", message_handler);
+    } else {
+      out->SetStatusAndReason(HttpStatus::kMovedPermanently);
+      out->Add(HttpAttributes::kContentType, "text/html");
+      out->Add(HttpAttributes::kLocation, "https://test.com/ext/file.css");
+      fetch->Write("moved", message_handler);
+    }
+    fetch->Done(true);
+  }
+};
 
 class ProxyInterfaceTest : public ProxyInterfaceTestBase {
  protected:
@@ -3052,7 +3077,7 @@ TEST_F(ProxyInterfaceTest, CrossDomainAuthorization) {
   server_context()->set_url_namer(&url_namer);
 
   RequestHeaders request_headers;
-  request_headers.Add("Was", "Here");
+  request_headers.Add("Accept-Language", "nl");
   request_headers.Add(HttpAttributes::kAuthorization, "Secret");
   request_headers.Add(HttpAttributes::kProxyAuthorization, "OurSecret");
 
@@ -3062,7 +3087,7 @@ TEST_F(ProxyInterfaceTest, CrossDomainAuthorization) {
   FetchFromProxy(StrCat("http://", ProxyUrlNamer::kProxyHost,
                         "/test.com/test.com/file.txt"),
                  request_headers, true, &out_text, &out_headers);
-  EXPECT_STREQ("Here", out_headers.Lookup1("Was"));
+  EXPECT_STREQ("nl", out_headers.Lookup1("Accept-Language"));
   EXPECT_FALSE(out_headers.Has(HttpAttributes::kAuthorization));
   EXPECT_FALSE(out_headers.Has(HttpAttributes::kProxyAuthorization));
   mock_scheduler()->AwaitQuiescence();
@@ -3114,7 +3139,7 @@ TEST_F(ProxyInterfaceTest, MapProxyDomainDropsClientCredentials) {
   MapProxyDomainExtToOrigin();
 
   RequestHeaders request_headers;
-  request_headers.Add("Was", "Here");
+  request_headers.Add("Accept-Language", "nl");
   request_headers.Add(HttpAttributes::kCookie, "session=one");
   request_headers.Add(HttpAttributes::kCookie2, "session=two");
   request_headers.Add(HttpAttributes::kAuthorization, "Secret");
@@ -3126,7 +3151,7 @@ TEST_F(ProxyInterfaceTest, MapProxyDomainDropsClientCredentials) {
   FetchFromProxy("ext/file.txt", request_headers, true, &out_text,
                  &out_headers);
   EXPECT_STREQ("http://origin.com/file.txt", out_text);
-  EXPECT_STREQ("Here", out_headers.Lookup1("Was"));
+  EXPECT_STREQ("nl", out_headers.Lookup1("Accept-Language"));
   EXPECT_FALSE(out_headers.Has(HttpAttributes::kCookie));
   EXPECT_FALSE(out_headers.Has(HttpAttributes::kCookie2));
   EXPECT_FALSE(out_headers.Has(HttpAttributes::kAuthorization));
@@ -3170,7 +3195,7 @@ TEST_F(ProxyInterfaceTest, MapProxyDomainMappedUrlDropsCredentials) {
   ASSERT_TRUE(is_proxy);
 
   ExpectStringAsyncFetch fetch(true, CreateRequestContext());
-  fetch.request_headers()->Add("Was", "Here");
+  fetch.request_headers()->Add("Accept-Language", "nl");
   fetch.request_headers()->Add(HttpAttributes::kCookie, "session=one");
   fetch.request_headers()->Add(HttpAttributes::kAuthorization, "Secret");
   // The reflecting fetcher turns this into a cookie set by origin.com.
@@ -3186,70 +3211,185 @@ TEST_F(ProxyInterfaceTest, MapProxyDomainMappedUrlDropsCredentials) {
 
   ASSERT_TRUE(fetch.done());
   EXPECT_STREQ("http://origin.com/file.txt", fetch.buffer());
-  EXPECT_STREQ("Here", fetch.response_headers()->Lookup1("Was"));
+  EXPECT_STREQ("nl", fetch.response_headers()->Lookup1("Accept-Language"));
   EXPECT_FALSE(fetch.response_headers()->Has(HttpAttributes::kCookie));
   EXPECT_FALSE(fetch.response_headers()->Has(HttpAttributes::kAuthorization));
   EXPECT_FALSE(fetch.response_headers()->Has(HttpAttributes::kSetCookie));
 }
 
-TEST_F(ProxyInterfaceTest, MapProxyDomainDropsClientForwardingHeaders) {
-  // The client's forwarding headers describe its own hop to this server and
-  // are not passed on to the mapped origin.
+// What a fetch from a mapped domain carries of the client's request.
+TEST_F(ProxyInterfaceTest, MapProxyDomainPassesOnlyKnownHeaders) {
   ReflectingTestFetcher reflect;
   server_context()->set_default_system_fetcher(&reflect);
   MapProxyDomainExtToOrigin();
-
-  GoogleUrl gurl(StrCat(kTestDomain, "ext/file.txt"));
+  GoogleUrl gurl(StrCat(kTestDomain, "ext/file.txt?a=b"));
   GoogleString mapped_url, host_header;
   bool is_proxy = false;
   ASSERT_TRUE(server_context()->global_options()->domain_lawyer()->MapOriginUrl(
       gurl, &mapped_url, &host_header, &is_proxy));
   ASSERT_TRUE(is_proxy);
 
-  ExpectStringAsyncFetch fetch(true, CreateRequestContext());
-  fetch.request_headers()->Add("Was", "Here");
-  const char* const kAddressHeaders[] = {
-      "X-Forwarded-For",
-      "X-Real-IP",
-      "X-Client-IP",
-      "True-Client-IP",
-      "CF-Connecting-IP",
-      "Fastly-Client-IP",
-      "X-Cluster-Client-IP",
-      "X-ARR-ClientIP",
-      "X-Azure-ClientIP",
-      "X-Azure-SocketIP",
-      "X-Envoy-External-Address",
+  static const char* const kPassedOn[] = {"Accept",
+                                          "Accept-Encoding",
+                                          "Accept-Language",
+                                          "Cache-Control",
+                                          "If-Match",
+                                          "If-Modified-Since",
+                                          "If-None-Match",
+                                          "If-Range",
+                                          "If-Unmodified-Since",
+                                          "Pragma",
+                                          "Range",
+                                          "Save-Data",
+                                          "User-Agent",
+                                          "Via"};
+  static const char* const kLeftOut[] = {"X-Forwarded-For",
+                                         "X-Real-IP",
+                                         "X-Client-IP",
+                                         "True-Client-IP",
+                                         "CF-Connecting-IP",
+                                         "Fastly-Client-IP",
+                                         "X-Cluster-Client-IP",
+                                         "X-ARR-ClientIP",
+                                         "X-Azure-ClientIP",
+                                         "X-Azure-SocketIP",
+                                         "X-Envoy-External-Address",
+                                         "Forwarded",
+                                         "Referer",
+                                         "Origin",
+                                         "X-Forwarded-Host",
+                                         "X-Forwarded-Port",
+                                         "X-Forwarded-Prefix",
+                                         "X-Forwarded-Scheme",
+                                         "X-Forwarded-Server",
+                                         "X-Host",
+                                         "X-HTTP-Method-Override",
+                                         "X-Original-Host",
+                                         "X-Original-URL",
+                                         "X-Rewrite-URL",
+                                         "X-Not-Known",
+                                         "Content-Type",
+                                         "PageSpeedRequestOptionOverride",
+                                         "ModPagespeedRequestOptionOverride"};
+  static const struct {
+    bool respect_proto;
+    const char* proto;
+    bool passed_on;
+  } kProtoCases[] = {{false, "https", true},
+                     {false, "http", true},
+                     {false, "https, http", false},
+                     {false, "x", false},
+                     {true, "https", true}};
+  for (const auto& test : kProtoCases) {
+    ExpectStringAsyncFetch fetch(true, CreateRequestContext());
+    RequestHeaders* headers = fetch.request_headers();
+    for (const char* name : kPassedOn) {
+      // The cache asks origins for gzip or for nothing.
+      const bool encoding =
+          StringPiece(name) == HttpAttributes::kAcceptEncoding;
+      headers->Add(name, encoding ? HttpAttributes::kGzip : "x");
+    }
+    for (const char* name : kLeftOut) {
+      headers->Add(name, "x");
+    }
+    headers->Add(HttpAttributes::kXForwardedProto, test.proto);
+    RewriteOptions* options = options_->Clone();
+    options->set_respect_x_forwarded_proto(test.respect_proto);
+    server_context()->ComputeSignature(options);
+    ProxyFetchFactory factory(server_context());
+    RewriteDriver* driver = server_context()->NewCustomRewriteDriver(
+        options, fetch.request_context());
+    driver->SetRequestHeaders(*headers);
+    factory.StartNewProxyFetch(mapped_url, &fetch, driver, nullptr, nullptr,
+                               is_proxy);
+    mock_scheduler()->AwaitQuiescence();
+
+    ASSERT_TRUE(fetch.done());
+    EXPECT_STREQ("http://origin.com/file.txt?a=b", fetch.buffer());
+    for (const char* name : kPassedOn) {
+      EXPECT_TRUE(fetch.response_headers()->Has(name)) << name;
+    }
+    for (const char* name : kLeftOut) {
+      EXPECT_FALSE(fetch.response_headers()->Has(name)) << name;
+    }
+    EXPECT_EQ(test.passed_on,
+              fetch.response_headers()->Has(HttpAttributes::kXForwardedProto))
+        << test.proto;
+  }
+}
+
+// A mapped domain may redirect to https if the client did not use that.  Such a
+// redirect does not take the place of the file for other clients.
+TEST_F(ProxyInterfaceTest, MapProxyDomainDoesNotStoreRedirects) {
+  RedirectToHttpsFetcher origin;
+  server_context()->set_default_system_fetcher(&origin);
+  MapProxyDomainExtToOrigin();
+  int n = 0;
+  for (bool in_place : {false, true}) {
+    for (bool respect_proto : {false, true}) {
+      for (const char* first : {"http", ""}) {
+        SCOPED_TRACE(StrCat(in_place ? "in place " : "",
+                            respect_proto ? "respect " : "", first));
+        const GoogleString url =
+            StrCat("http://origin.com/", IntegerToString(++n), ".css");
+        for (const char* proto : {first, "https"}) {
+          ExpectStringAsyncFetch fetch(true, CreateRequestContext());
+          if (*proto != '\0') {
+            fetch.request_headers()->Add(HttpAttributes::kXForwardedProto,
+                                         proto);
+          }
+          RewriteOptions* options = options_->Clone();
+          options->set_respect_x_forwarded_proto(respect_proto);
+          options->set_in_place_rewriting_enabled(in_place);
+          server_context()->ComputeSignature(options);
+          ProxyFetchFactory factory(server_context());
+          RewriteDriver* driver = server_context()->NewCustomRewriteDriver(
+              options, fetch.request_context());
+          driver->SetRequestHeaders(*fetch.request_headers());
+          factory.StartNewProxyFetch(url, &fetch, driver, nullptr, nullptr,
+                                     true);
+          mock_scheduler()->AwaitQuiescence();
+          ASSERT_TRUE(fetch.done());
+          EXPECT_EQ(StringPiece(proto) == "https"
+                        ? HttpStatus::kOK
+                        : HttpStatus::kMovedPermanently,
+                    fetch.response_headers()->status_code());
+        }
+      }
+    }
+  }
+}
+
+// This server's token for request options does not go to a mapped domain in
+// the address either.
+TEST_F(ProxyInterfaceTest, MapProxyDomainDropsOptionToken) {
+  ReflectingTestFetcher reflect;
+  server_context()->set_default_system_fetcher(&reflect);
+  MapProxyDomainExtToOrigin();
+  static const struct {
+    const char* query;
+    const char* expected;
+  } kCases[] = {
+      {"?PageSpeedRequestOptionOverride=abc", ""},
+      {"?a=%20b&ModPagespeedRequestOptionOverride=abc&c&d=", "?a=%20b&c&d="},
+      {"?pagespeedrequestoptionoverride=abc&a=1&a=2", "?a=1&a=2"},
+      {"?PageSpeed%52equestOptionOverride=abc", ""},
+      {"?a=PageSpeedRequestOptionOverride",
+       "?a=PageSpeedRequestOptionOverride"},
   };
-  for (const char* name : kAddressHeaders) {
-    fetch.request_headers()->Add(name, "198.51.100.7");
+  for (const auto& test : kCases) {
+    ExpectStringAsyncFetch fetch(true, CreateRequestContext());
+    ProxyFetchFactory factory(server_context());
+    RewriteDriver* driver =
+        server_context()->NewRewriteDriver(fetch.request_context());
+    driver->SetRequestHeaders(*fetch.request_headers());
+    factory.StartNewProxyFetch(StrCat("http://origin.com/file.txt", test.query),
+                               &fetch, driver, nullptr, nullptr, true);
+    mock_scheduler()->AwaitQuiescence();
+    ASSERT_TRUE(fetch.done());
+    EXPECT_EQ(StrCat("http://origin.com/file.txt", test.expected),
+              fetch.buffer());
   }
-  fetch.request_headers()->Add(HttpAttributes::kForwarded, "for=198.51.100.7");
-  // Headers without an address are passed on.
-  fetch.request_headers()->Add("X-Forwarded-Proto", "https");
-  fetch.request_headers()->Add("X-Forwarded-Host", "www.example.com");
-  fetch.request_headers()->Add(HttpAttributes::kVia, "1.1 front");
-
-  ProxyFetchFactory factory(server_context());
-  RewriteDriver* driver =
-      server_context()->NewRewriteDriver(fetch.request_context());
-  driver->SetRequestHeaders(*fetch.request_headers());
-  factory.StartNewProxyFetch(mapped_url, &fetch, driver, nullptr, nullptr,
-                             is_proxy);
-  mock_scheduler()->AwaitQuiescence();
-
-  ASSERT_TRUE(fetch.done());
-  EXPECT_STREQ("http://origin.com/file.txt", fetch.buffer());
-  EXPECT_STREQ("Here", fetch.response_headers()->Lookup1("Was"));
-  for (const char* name : kAddressHeaders) {
-    EXPECT_FALSE(fetch.response_headers()->Has(name)) << name;
-  }
-  EXPECT_FALSE(fetch.response_headers()->Has(HttpAttributes::kForwarded));
-  EXPECT_STREQ("https", fetch.response_headers()->Lookup1("X-Forwarded-Proto"));
-  EXPECT_STREQ("www.example.com",
-               fetch.response_headers()->Lookup1("X-Forwarded-Host"));
-  EXPECT_STREQ("1.1 front",
-               fetch.response_headers()->Lookup1(HttpAttributes::kVia));
 }
 
 TEST_F(ProxyInterfaceTest, CrossDomainHeadersWithUncacheableResourceOnProxy) {

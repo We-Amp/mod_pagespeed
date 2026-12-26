@@ -22,12 +22,14 @@
 
 #include "net/instaweb/rewriter/public/scan_filter.h"
 
+#include "net/instaweb/rewriter/public/common_filter.h"
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
 #include "pagespeed/kernel/base/charset_util.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/html/html_lexer.h"
 #include "pagespeed/kernel/html/html_page_limit.h"
 #include "pagespeed/kernel/http/google_url.h"
+#include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/kernel/http/response_headers.h"
 #include "test/net/instaweb/rewriter/rewrite_test_base.h"
 #include "test/pagespeed/kernel/base/gtest.h"
@@ -233,6 +235,76 @@ TEST_F(ScanFilterTest, CharsetFromMetaTagMissingQuotes) {
   EXPECT_STREQ("us-ascii", rewrite_driver()->containing_charset());
 }
 
+TEST_F(ScanFilterTest, LongestCharsetFromMetaTag) {
+  // A charset of 64 bytes, longer than any real label, is still adopted.
+  const char kTestName[] = "longest_charset_from_meta_tag";
+  const GoogleString charset(64, 'a');
+  ValidateNoChanges(kTestName, StrCat("<head>"
+                                      "<meta charset=\"",
+                                      charset,
+                                      "\">"
+                                      "<meta charset=\"UTF-8\">"
+                                      "</head>"));
+  EXPECT_STREQ(charset, rewrite_driver()->containing_charset());
+}
+
+TEST_F(ScanFilterTest, TooLongCharsetFromMetaTag) {
+  // A longer one is not: every rewrite started from the page takes a copy of
+  // the page's charset. The tag counts as declaring none, as it does for a
+  // browser, so the next one is used.
+  const char kTestName[] = "too_long_charset_from_meta_tag";
+  const GoogleString charset(65, 'a');
+  ValidateNoChanges(kTestName, StrCat("<head>"
+                                      "<meta charset=\"",
+                                      charset,
+                                      "\">"
+                                      "</head>"));
+  EXPECT_TRUE(rewrite_driver()->containing_charset().empty());
+  ValidateNoChanges(kTestName, StrCat("<head>"
+                                      "<meta charset=\"",
+                                      charset,
+                                      "\">"
+                                      "<meta charset=\"UTF-8\">"
+                                      "</head>"));
+  EXPECT_STREQ("UTF-8", rewrite_driver()->containing_charset());
+}
+
+TEST_F(ScanFilterTest, LongCharsetFromHeaders) {
+  for (size_t size :
+       {CommonFilter::kMaxCharsetSize, CommonFilter::kMaxCharsetSize + 1}) {
+    const GoogleString charset(size, 'x');
+    ResponseHeaders headers;
+    headers.Add(HttpAttributes::kContentType,
+                StrCat("text/html; charset=", charset));
+    headers.ComputeCaching();
+    rewrite_driver()->set_response_headers_ptr(&headers);
+    ValidateNoChanges(StrCat("size_", IntegerToString(size)), "<p>text</p>");
+    EXPECT_EQ(size <= CommonFilter::kMaxCharsetSize ? charset : "",
+              rewrite_driver()->containing_charset());
+  }
+}
+
+TEST_F(ScanFilterTest, TooLongCharsetFromHttpEquivMetaTag) {
+  // The same for the http-equiv form.
+  const char kTestName[] = "too_long_charset_from_http_equiv_meta_tag";
+  const GoogleString charset(65, 'a');
+  ValidateNoChanges(kTestName, StrCat("<head>"
+                                      "<meta http-equiv=\"Content-Type\" "
+                                      "content=\"text/html; charset=",
+                                      charset,
+                                      "\">"
+                                      "</head>"));
+  EXPECT_TRUE(rewrite_driver()->containing_charset().empty());
+  ValidateNoChanges(kTestName, StrCat("<head>"
+                                      "<meta http-equiv=\"Content-Type\" "
+                                      "content=\"text/html; charset=",
+                                      charset,
+                                      "\">"
+                                      "<meta charset=\"UTF-8\">"
+                                      "</head>"));
+  EXPECT_STREQ("UTF-8", rewrite_driver()->containing_charset());
+}
+
 TEST_F(ScanFilterTest, CspParse) {
   ResponseHeaders headers;
   headers.Add("Content-Security-Policy", "img-src https:");
@@ -267,6 +339,33 @@ TEST_F(ScanFilterTest, CspParseCommaCoalesced) {
   EXPECT_FALSE(rewrite_driver()->IsLoadPermittedByCsp(
       GoogleUrl("https://www.example.com/foo.js"),
       CspDirective::kScriptSrc));
+}
+
+TEST_F(ScanFilterTest, CspFromServerHeaders) {
+  // Policies that the server keeps apart from the response headers count too,
+  // for one document, and don't end up in the response headers.
+  ResponseHeaders headers;
+  headers.Add("Content-Security-Policy", "img-src https:");
+  rewrite_driver()->set_response_headers_ptr(&headers);
+  rewrite_driver()->AddServerCspHeader("script-src 'none', style-src 'none'");
+  rewrite_driver()->AddServerCspHeader("img-src www.example.com");
+  ValidateNoChanges("csp_server", "<head></head>");
+  EXPECT_EQ(4, rewrite_driver()->content_security_policy().policies_size());
+  EXPECT_FALSE(
+      rewrite_driver()->content_security_policy().PermitsInlineScript());
+  EXPECT_FALSE(
+      rewrite_driver()->content_security_policy().PermitsInlineStyle());
+  EXPECT_EQ(1, headers.NumAttributes());
+
+  rewrite_driver()->Clear();
+  EXPECT_TRUE(rewrite_driver()->server_csp_headers().empty());
+}
+
+TEST_F(ScanFilterTest, CspFromServerHeadersOff) {
+  options()->set_honor_csp(false);
+  rewrite_driver()->AddServerCspHeader("script-src 'none'");
+  ValidateNoChanges("csp_server_off", "<head></head>");
+  EXPECT_EQ(0, rewrite_driver()->content_security_policy().policies_size());
 }
 
 TEST_F(ScanFilterTest, CspParseOff) {
@@ -341,6 +440,76 @@ TEST_F(ScanFilterTest, CspTooManyPoliciesManyTags) {
             rewrite_driver()->content_security_policy().policies_size());
   EXPECT_FALSE(rewrite_driver()->IsLoadPermittedByCsp(
       GoogleUrl("https://www.example.com/foo.png"), CspDirective::kImgSrc));
+  EXPECT_TRUE(rewrite_driver()->other_base_problem());
+}
+
+// Only so many source expressions are kept, as each URL on the page may be
+// matched against every one of them. Past the limit nothing is permitted.
+TEST_F(ScanFilterTest, CspTooManySourceExpressions) {
+  const GoogleUrl image("https://www.example.com/foo.png");
+  GoogleString policy = "img-src *";
+  for (size_t i = 1; i < RewriteDriver::kMaxCspSourceExpressions; ++i) {
+    StrAppend(&policy, " a.example.org");
+  }
+  ValidateNoChanges(
+      "csp_sources_at_limit",
+      StrCat("<meta http-equiv=\"Content-Security-Policy\" content=\"", policy,
+             "\">"));
+  EXPECT_EQ(1, rewrite_driver()->content_security_policy().policies_size());
+  EXPECT_EQ(RewriteDriver::kMaxCspSourceExpressions,
+            rewrite_driver()->content_security_policy().NumSourceExpressions());
+  EXPECT_TRUE(
+      rewrite_driver()->IsLoadPermittedByCsp(image, CspDirective::kImgSrc));
+  EXPECT_TRUE(
+      rewrite_driver()->content_security_policy().PermitsInlineScript());
+
+  StrAppend(&policy, " a.example.org");
+  ValidateNoChanges(
+      "csp_sources_past_limit",
+      StrCat("<meta http-equiv=\"Content-Security-Policy\" content=\"", policy,
+             "\">"));
+  EXPECT_EQ(1, rewrite_driver()->content_security_policy().policies_size());
+  EXPECT_FALSE(
+      rewrite_driver()->IsLoadPermittedByCsp(image, CspDirective::kImgSrc));
+  EXPECT_FALSE(
+      rewrite_driver()->content_security_policy().PermitsInlineScript());
+}
+
+// The limit is per document, however the source expressions are spread over
+// directives, headers and <meta> tags. The policy we dropped might have had a
+// base-uri.
+TEST_F(ScanFilterTest, CspTooManySourceExpressionsManyPolicies) {
+  const GoogleUrl image("https://www.example.com/foo.png");
+  // Half of the limit in each policy, over two directives.
+  GoogleString sources;
+  for (size_t i = 0; i < RewriteDriver::kMaxCspSourceExpressions / 4; ++i) {
+    StrAppend(&sources, " *");
+  }
+  const GoogleString policy =
+      StrCat("img-src", sources, "; script-src", sources);
+  const GoogleString html =
+      StrCat("<meta http-equiv=\"Content-Security-Policy\" content=\"", policy,
+             "\"><base href=\"http://example.com/index.html\">");
+
+  ResponseHeaders headers;
+  headers.Add("Content-Security-Policy", policy);
+  rewrite_driver()->set_response_headers_ptr(&headers);
+  ValidateNoChanges("csp_sources_at_limit", html);
+  EXPECT_EQ(2, rewrite_driver()->content_security_policy().policies_size());
+  EXPECT_EQ(RewriteDriver::kMaxCspSourceExpressions,
+            rewrite_driver()->content_security_policy().NumSourceExpressions());
+  EXPECT_TRUE(
+      rewrite_driver()->IsLoadPermittedByCsp(image, CspDirective::kImgSrc));
+  EXPECT_FALSE(rewrite_driver()->other_base_problem());
+
+  rewrite_driver()->set_response_headers_ptr(&headers);
+  ValidateNoChanges("csp_sources_past_limit",
+                    StrCat("<meta http-equiv=\"Content-Security-Policy\" "
+                           "content=\"img-src *\">",
+                           html));
+  EXPECT_EQ(3, rewrite_driver()->content_security_policy().policies_size());
+  EXPECT_FALSE(
+      rewrite_driver()->IsLoadPermittedByCsp(image, CspDirective::kImgSrc));
   EXPECT_TRUE(rewrite_driver()->other_base_problem());
 }
 

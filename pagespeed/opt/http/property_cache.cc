@@ -323,6 +323,11 @@ PropertyPage::~PropertyPage() {
   }
 }
 
+bool PropertyPage::HasCohort(const PropertyCache::Cohort* cohort) {
+  ScopedMutex lock(mutex_.get());
+  return cohort_data_map_.find(cohort) != cohort_data_map_.end();
+}
+
 PropertyValue* PropertyPage::GetProperty(const PropertyCache::Cohort* cohort,
                                          const StringPiece& property_name) {
   ScopedMutex lock(mutex_.get());

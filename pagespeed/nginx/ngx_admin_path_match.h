@@ -69,10 +69,14 @@ struct NgxAdminRoute {
 // the path of the URL the module parsed for the request; it has to select
 // the same handler, or the request is left to the server.  A request the
 // server redirected internally, and a subrequest, is left to the server too
-// (`server_redirected`).
+// (`server_redirected`).  So is a request for which `server_host`, the host the
+// server matched it to, is not `module_host`, the host of the module's URL:
+// the server selected its rules for another site than the module would check.
 NgxAdminRoute NgxDecideAdminRoute(StringPiece server_uri,
                                   StringPiece module_path,
                                   bool server_redirected,
+                                  StringPiece server_host,
+                                  StringPiece module_host,
                                   const NgxAdminHandlerPaths& paths);
 
 }  // namespace net_instaweb

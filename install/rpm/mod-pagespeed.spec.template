@@ -157,8 +157,22 @@ if [ -f /usr/share/selinux/targeted/pagespeed-optimizer.pp ] && \
   # A daemon already running under the old unconfined label only enters
   # pagespeed_t through a fresh exec. try-restart is a no-op when the daemon
   # is not running (fresh installs where it has not started yet transition
-  # on its first start).
-  systemctl try-restart pagespeed-optimizer.service >/dev/null 2>&1 || true
+  # on its first start). An enabled daemon that failed, or is between two
+  # failing starts, is started again: the wrong labels may be why (on EL10
+  # they were), and the daemon package restarts it before this policy is in
+  # place. reset-failed clears the start limit, which would refuse that
+  # restart after a series of failed starts. A disabled daemon that failed
+  # stays off.
+  optimizer_restart=try-restart
+  if systemctl is-enabled --quiet pagespeed-optimizer.service 2>/dev/null; then
+    case "$(systemctl is-active pagespeed-optimizer.service 2>/dev/null)" in
+      failed|activating)
+        systemctl reset-failed pagespeed-optimizer.service >/dev/null 2>&1 || true
+        optimizer_restart=restart
+        ;;
+    esac
+  fi
+  systemctl "$optimizer_restart" pagespeed-optimizer.service >/dev/null 2>&1 || true
 fi
 
 # Offer pagespeed-doctor (a read-only health check) as /usr/sbin/pagespeed-doctor.

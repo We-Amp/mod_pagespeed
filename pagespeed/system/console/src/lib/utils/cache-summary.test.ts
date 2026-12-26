@@ -9,7 +9,7 @@ const HTTP = "HTTPCache(Stats(prefix=file_cache,cache=CycloneCache))";
 const METADATA =
   "Compressed(WriteThroughCache(l1=Stats(prefix=shm_cache,cache=SharedMemCache<64>),l2=Stats(prefix=file_cache_small,cache=CycloneCache(small_tier))))";
 const PROPERTY =
-  `beacon_cohort:Stats(prefix=pcache-cohorts-beacon_cohort,cache=${METADATA})\n` +
+  `beacon_css:Stats(prefix=pcache-cohorts-beacon_css,cache=${METADATA})\n` +
   `dom:Stats(prefix=pcache-cohorts-dom,cache=${METADATA})`;
 
 const layers = (s: string) => flattenTree(parseCacheSummary(s));
@@ -25,7 +25,7 @@ describe("cache summaries", () => {
     const l = layers(METADATA);
     expect(l.map((x) => x.label)).toEqual([
       "Compression",
-      "Write-through (L1, then L2)",
+      "Two levels, written to both",
       "Shared memory (64-byte blocks)",
       "Cyclone disk cache (Small tier)",
     ]);
@@ -34,8 +34,8 @@ describe("cache summaries", () => {
 
   it("the property cache: one pipeline per cohort", () => {
     const cohorts = parseCacheCohorts(PROPERTY)!;
-    expect(cohorts.map((c) => c.name)).toEqual(["beacon_cohort", "dom"]);
-    expect(cohorts[0].layers.map((x) => x.label)).toContain("Write-through (L1, then L2)");
+    expect(cohorts.map((c) => c.name)).toEqual(["beacon_css", "dom"]);
+    expect(cohorts[0].layers.map((x) => x.label)).toContain("Two levels, written to both");
   });
 
   it("labels: known types in words, unknown types as themselves, arguments in parentheses", () => {
@@ -51,7 +51,7 @@ describe("cache summaries", () => {
     expect(nodeKindLabel("SomethingNew")).toBe("Cache");
     // METADATA is Compressed(WriteThroughCache(SharedMemCache<64>, CycloneCache)):
     // WriteThroughCache is not in the kinds map, so it takes the generic
-    // "Cache" — its full label ("Write-through (L1, then L2)") says what it is.
+    // "Cache" — its full label ("Two levels, written to both") says what it is.
     expect(layers(METADATA).map((x) => x.kind)).toEqual(["Compressed", "Cache", "Memory", "Disk"]);
   });
 

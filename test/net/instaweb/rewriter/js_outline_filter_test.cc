@@ -27,6 +27,8 @@
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/http/content_type.h"
+#include "pagespeed/kernel/http/http_names.h"
+#include "pagespeed/kernel/http/request_headers.h"
 #include "pagespeed/kernel/http/response_headers.h"
 #include "test/net/instaweb/rewriter/rewrite_test_base.h"
 #include "test/pagespeed/kernel/base/gtest.h"
@@ -133,6 +135,84 @@ class JsOutlineFilterTest : public RewriteTestBase {
 };
 
 // Tests for outlining scripts.
+TEST_F(JsOutlineFilterTest, PrivatePageIsNotOutlined) {
+  SetupOutliner();
+  ResponseHeaders headers;
+  rewrite_driver()->set_response_headers_ptr(&headers);
+  const struct {
+    int status;
+    const char* name;
+    const char* value;
+    bool outlined;
+  } kCases[] = {
+      {200, "Cache-Control", "max-age=0, no-cache", true},
+      {200, "Cache-Control", "public, max-age=600", true},
+      {200, "Cache-Control", "max-age=0, Private", false},
+      {200, "Cache-Control", "private=\"x\"", false},
+      {200, "Cache-Control", "no-store", false},
+      {200, "Set-Cookie", "a=b", false},
+      {404, "Server", "x", false},
+      {200, "Server", "x", true},
+  };
+  int i = 0;
+  for (const auto& test : kCases) {
+    headers.Clear();
+    headers.SetStatusAndReason(static_cast<HttpStatus::Code>(test.status));
+    headers.Add(test.name, test.value);
+    rewrite_driver()->Clear();
+    rewrite_driver()->set_request_context(
+        RequestContext::NewTestRequestContext(factory()->thread_system()));
+    rewrite_driver()->set_response_headers_ptr(&headers);
+    SetupWriter();
+    ParseUrl(StrCat(kTestDomain, IntegerToString(i++)),
+             "<script>var a;</script>");
+    EXPECT_EQ(test.outlined, output_buffer_.find("src=") != GoogleString::npos)
+        << test.name << ": " << test.value << " " << output_buffer_;
+  }
+
+  // "Vary" counts when the request has what it names.
+  const struct {
+    const char* vary;
+    const char* request_header;
+    bool outlined;
+  } kVaryCases[] = {
+      {"Cookie", "Cookie", false},
+      {"Accept-Encoding, cookie", "Cookie", false},
+      {"Cookie", "Accept-Language", true},
+      {"Accept-Encoding", "Cookie", true},
+      {"Authorization", "Cookie", true},
+      {"*", "Accept-Language", false},
+  };
+  for (const auto& test : kVaryCases) {
+    headers.Clear();
+    headers.SetStatusAndReason(HttpStatus::kOK);
+    headers.Add(HttpAttributes::kVary, test.vary);
+    RequestHeaders vary_request;
+    vary_request.Add(test.request_header, "a=b");
+    rewrite_driver()->Clear();
+    rewrite_driver()->set_request_context(
+        RequestContext::NewTestRequestContext(factory()->thread_system()));
+    rewrite_driver()->SetRequestHeaders(vary_request);
+    rewrite_driver()->set_response_headers_ptr(&headers);
+    SetupWriter();
+    ParseUrl(StrCat(kTestDomain, IntegerToString(i++)),
+             "<script>var a;</script>");
+    EXPECT_EQ(test.outlined, output_buffer_.find("src=") != GoogleString::npos)
+        << test.vary << ", " << test.request_header << " " << output_buffer_;
+  }
+
+  // The same for a request with credentials.
+  RequestHeaders request_headers;
+  request_headers.Add(HttpAttributes::kAuthorization, "Basic eDp5");
+  rewrite_driver()->Clear();
+  rewrite_driver()->set_request_context(
+      RequestContext::NewTestRequestContext(factory()->thread_system()));
+  rewrite_driver()->SetRequestHeaders(request_headers);
+  SetupWriter();
+  ParseUrl(StrCat(kTestDomain, "auth"), "<script>var a;</script>");
+  EXPECT_EQ(GoogleString::npos, output_buffer_.find("src="));
+}
+
 TEST_F(JsOutlineFilterTest, OutlineScript) {
   SetupOutliner();
   OutlineScript("outline_scripts_no_hash", true);

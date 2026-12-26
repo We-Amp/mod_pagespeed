@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>Files that a page names with an integrity hash</title>
+<script type="importmap">
+{"imports": {"pins": "./module.js"},
+ "integrity": {"./module.js": "sha384-QmQnOjNt/fh25nZZwvgVYs3e7G+EqTIrj2/6nhyTlxg7HY8rTipu4TvkblRa2koH"}}
+</script>
+<link rel="stylesheet" href="style.css" integrity="sha384-+VzYfPlTkZ4+YEzFgjkargSyHx539DdOXzhxuTjfRO0uFUO7IvVyQKtQj3Rw1ZlM">
+<link rel="stylesheet" href="plain.css">
+<link rel="modulepreload" href="preload.js" integrity="sha384-HhFBlFaXm0d/ZQStCkjCDLRZFShZDcp0ngAadUnbjHShhhZagYt3bcO68ZhgTa27">
+<script src="script.js" integrity="sha384-q4QaQraNo6X09ZnsFKmHXKyHcU6y3aeHAF35wNtaLHOufKotiUb734vv5n9vkk/9"></script>
+<script type="module">import "pins";</script>
+</head>
+<body><p class="pins">text</p></body>
+</html>

@@ -14,7 +14,8 @@
 # come from that directory instead, nothing is installed from the package
 # repository, and the module comes from its package (no module.so argument).
 # A nginx module must be built for Ubuntu 24.04's packaged nginx. Needs docker
-# and python3. Every container and the network carry a prefix unique to this run and
+# and python3. KEEP_IMAGE=<name:tag> keeps the server image under that name, for
+# ../integrity/run_module_check.sh. Every container and the network carry a prefix unique to this run and
 # are removed on exit.
 set -u
 # shellcheck source=tools/ci/docker_pull_retry.sh
@@ -87,6 +88,7 @@ if [ -n "${PACKAGE_DIR:-}" ]; then
 fi
 docker build -q -t "$IMAGE" --build-arg "PAIR_VERSION=$PAIR" --build-arg "PACKAGES=$PACKAGES" \
   -f "$CTX/Dockerfile.$SERVER" "$CTX" >/dev/null || exit 2
+[ -z "${KEEP_IMAGE:-}" ] || docker tag "$IMAGE" "$KEEP_IMAGE" || exit 2
 docker network create "$NET" >/dev/null || exit 2
 
 MODULE_ARGS=()

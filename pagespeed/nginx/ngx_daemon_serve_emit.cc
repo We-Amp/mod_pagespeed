@@ -20,6 +20,8 @@
 #include "pagespeed/nginx/ngx_daemon_serve_emit.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <cstring>
 #include <vector>
 
 #include "pagespeed/kernel/base/timer.h"
@@ -133,20 +135,64 @@ void SplitCacheControlDirectives(StringPiece value,
 
 }  // namespace
 
-GoogleString PsFallbackCacheControl(StringPiece existing, bool has_expires,
-                                    int64 expires_seconds, int64 now_seconds) {
-  if (has_expires && (expires_seconds < 0 || expires_seconds <= now_seconds)) {
-    return GoogleString();
+namespace {
+
+// What MergeCacheControl does with private, no-store and no-cache.
+enum class CacheControlLimits : std::uint8_t {
+  kRefuse,  // No merged line at all.
+  kKeep,    // They are directives like any other.
+};
+
+// Whether `directive` is a token, alone or with a token or a closed quoted
+// string as its argument (RFC 9110 5.6).
+bool IsReadableDirective(StringPiece directive) {
+  static constexpr char kTokenPunctuation[] = "!#$%&'*+-.^_`|~";
+  auto is_token = [](StringPiece s) {
+    for (char c : s) {
+      if (!IsAsciiAlphaNumeric(c) &&
+          (c == '\0' || strchr(kTokenPunctuation, c) == nullptr)) {
+        return false;
+      }
+    }
+    return !s.empty();
+  };
+  for (char c : directive) {
+    if (static_cast<unsigned char>(c) < ' ' && c != '\t') {
+      return false;
+    }
   }
-  const int64 cap = static_cast<int64>(kServeDeviceFallbackMaxAgeSeconds);
+  const size_t eq = directive.find('=');
+  if (eq == StringPiece::npos) {
+    return is_token(directive);
+  }
+  if (!is_token(directive.substr(0, eq))) {
+    return false;
+  }
+  const StringPiece value = directive.substr(eq + 1);
+  if (value.empty() || value[0] != '"') {
+    return is_token(value);
+  }
+  for (size_t i = 1; i < value.size(); ++i) {
+    if (value[i] == '\\') {
+      ++i;
+    } else if (value[i] == '"') {
+      return i + 1 == value.size();
+    }
+  }
+  return false;
+}
+
+// Builds one line from `existing`: every directive once, in first-appearance
+// order, and for `max-age` and `s-maxage` the smallest value stated, at most
+// `cap` when that is not negative.  False when a lifetime cannot be read, and
+// under kRefuse for a limit.  `*max_age_stated` says whether there was a
+// `max-age`.
+bool MergeCacheControl(StringPiece existing, int64 cap,
+                       CacheControlLimits limits,
+                       std::vector<GoogleString>* kept, bool* max_age_stated) {
   std::vector<StringPiece> directives;
   SplitCacheControlDirectives(existing, &directives);
-  if (directives.empty()) {
-    return GoogleString();
-  }
-  // The output, in first-appearance order.  A lifetime directive holds its
-  // place and gets its value at the end, the smallest one stated.
-  std::vector<GoogleString> kept;
+  // A lifetime directive holds its place and gets its value at the end.
   int64 max_age = -1;
   int64 s_maxage = -1;
   int max_age_at = -1;
@@ -162,9 +208,11 @@ GoogleString PsFallbackCacheControl(StringPiece existing, bool has_expires,
       value = raw.substr(eq + 1);
       TrimWhitespace(&name);
     }
-    if (StringCaseEqual(name, "private") || StringCaseEqual(name, "no-store") ||
-        StringCaseEqual(name, "no-cache")) {
-      return GoogleString();
+    if (limits == CacheControlLimits::kRefuse &&
+        (StringCaseEqual(name, "private") ||
+         StringCaseEqual(name, "no-store") ||
+         StringCaseEqual(name, "no-cache"))) {
+      return false;
     }
     const bool is_max_age = StringCaseEqual(name, "max-age");
     if (is_max_age || StringCaseEqual(name, "s-maxage")) {
@@ -176,14 +224,16 @@ GoogleString PsFallbackCacheControl(StringPiece existing, bool has_expires,
       }
       int64 seconds = 0;
       if (!digits || !StringToInt64(value, &seconds)) {
-        return GoogleString();
+        return false;
       }
-      seconds = std::min(seconds, cap);
+      if (cap >= 0) {
+        seconds = std::min(seconds, cap);
+      }
       int64* slot = is_max_age ? &max_age : &s_maxage;
       int* at = is_max_age ? &max_age_at : &s_maxage_at;
       if (*at < 0) {
-        *at = static_cast<int>(kept.size());
-        kept.push_back(GoogleString());
+        *at = static_cast<int>(kept->size());
+        kept->push_back(GoogleString());
         *slot = seconds;
       } else {
         *slot = std::min(*slot, seconds);
@@ -191,33 +241,89 @@ GoogleString PsFallbackCacheControl(StringPiece existing, bool has_expires,
       continue;
     }
     bool duplicate = false;
-    for (const GoogleString& k : kept) {
+    for (const GoogleString& k : *kept) {
       if (StringCaseEqual(k, directive)) {
         duplicate = true;
         break;
       }
     }
     if (!duplicate) {
-      kept.push_back(directive.as_string());
+      kept->push_back(directive.as_string());
     }
   }
-  if (max_age_at < 0) {
-    max_age_at = static_cast<int>(kept.size());
-    kept.push_back(GoogleString());
-    max_age = cap;
+  if (max_age_at >= 0) {
+    (*kept)[max_age_at] = StrCat("max-age=", Integer64ToString(max_age));
   }
-  kept[max_age_at] = StrCat("max-age=", Integer64ToString(max_age));
   if (s_maxage_at >= 0) {
-    kept[s_maxage_at] = StrCat("s-maxage=", Integer64ToString(s_maxage));
+    (*kept)[s_maxage_at] = StrCat("s-maxage=", Integer64ToString(s_maxage));
   }
-  GoogleString line;
-  for (const GoogleString& k : kept) {
-    if (!line.empty()) {
-      StrAppend(&line, ", ");
+  *max_age_stated = max_age_at >= 0;
+  return !kept->empty();
+}
+
+}  // namespace
+
+GoogleString PsFallbackCacheControl(StringPiece existing, bool has_expires,
+                                    int64 expires_seconds, int64 now_seconds) {
+  if (has_expires && (expires_seconds < 0 || expires_seconds <= now_seconds)) {
+    return GoogleString();
+  }
+  const int64 cap = static_cast<int64>(kServeDeviceFallbackMaxAgeSeconds);
+  std::vector<GoogleString> kept;
+  bool max_age_stated = false;
+  if (!MergeCacheControl(existing, cap, CacheControlLimits::kRefuse, &kept,
+                         &max_age_stated)) {
+    return GoogleString();
+  }
+  if (!max_age_stated) {
+    kept.push_back(StrCat("max-age=", Integer64ToString(cap)));
+  }
+  return JoinCollection(kept, ", ");
+}
+
+GoogleString PsOneCacheControlLine(const StringPieceVector& lines) {
+  GoogleString existing;
+  for (StringPiece line : lines) {
+    // Each line on its own first: a quote left open on one line must not be
+    // closed by the next.
+    std::vector<StringPiece> directives;
+    SplitCacheControlDirectives(line, &directives);
+    for (StringPiece directive : directives) {
+      TrimWhitespace(&directive);
+      if (!IsReadableDirective(directive)) {
+        return GoogleString();
+      }
     }
-    StrAppend(&line, k);
+    StrAppend(&existing, existing.empty() ? "" : ", ", line);
   }
-  return line;
+  std::vector<GoogleString> kept;
+  bool max_age_stated = false;
+  if (!MergeCacheControl(existing, -1 /* no cap */, CacheControlLimits::kKeep,
+                         &kept, &max_age_stated)) {
+    return GoogleString();
+  }
+  return JoinCollection(kept, ", ");
+}
+
+bool PsVaryLineRepeats(StringPiece line, StringSet* listed) {
+  StringPieceVector tokens;
+  SplitStringPieceToVector(line, ",", &tokens, true /* omit_empty_strings */);
+  bool repeats = false;
+  bool adds = false;
+  for (StringPiece token : tokens) {
+    TrimWhitespace(&token);
+    if (token.empty()) {
+      continue;
+    }
+    GoogleString name(token.data(), token.size());
+    LowerString(&name);
+    if (listed->insert(name).second) {
+      adds = true;
+    } else {
+      repeats = true;
+    }
+  }
+  return repeats && !adds;
 }
 
 }  // namespace net_instaweb

@@ -167,6 +167,11 @@ class AsyncFetch : public Writer {
   // differently by the fetcher.
   virtual bool IsBackgroundFetch() const { return false; }
 
+  // Returns true once nothing that is written to this fetch can reach a client
+  // any more, for example because the connection is gone. It never becomes
+  // false again. May be called from any thread until Done() is called.
+  virtual bool IsAbandoned() const { return false; }
+
   // Resets the 'headers_complete_' flag.
   // TODO(jmarantz): should this also clear the response headers?
   virtual void Reset() { headers_complete_ = false; }
@@ -376,6 +381,8 @@ class SharedAsyncFetch : public AsyncFetch {
   bool IsBackgroundFetch() const override {
     return base_fetch_->IsBackgroundFetch();
   }
+
+  bool IsAbandoned() const override { return base_fetch_->IsAbandoned(); }
 
   // Propagates any set_content_length from this to the base fetch.
   void PropagateContentLength();

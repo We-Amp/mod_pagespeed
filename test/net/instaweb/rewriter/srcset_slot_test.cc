@@ -85,6 +85,28 @@ TEST(SrcSetSlotParseTest, ParseAndSerialize) {
             SrcSetSlotCollection::Serialize(out2));
 }
 
+TEST(SrcSetSlotParseTest, IsValidSrcSet) {
+  const auto valid = [](StringPiece input) {
+    std::vector<SrcSetSlotCollection::ImageCandidate> candidates;
+    SrcSetSlotCollection::ParseSrcSet(input, &candidates);
+    return SrcSetSlotCollection::IsValidSrcSet(candidates);
+  };
+  for (const char* input :
+       {"a.jpg", "a.jpg 1x, b.jpg 2x", "a.jpg 1.5x", "a.jpg .5x",
+        "a.jpg 100w, b.jpg 200w,", "a.jpg 100w 50h", "a,b.jpg 1x",
+        "data:image/png;base64,AA== 1x, b.jpg 2x", " a.jpg\n 1x "}) {
+    EXPECT_TRUE(valid(input)) << input;
+  }
+  for (const char* input :
+       {"", " , ", "a.jpg 1x 2x", "a.jpg foo", "a.jpg 0w", "a.jpg -1x",
+        "a.jpg 1.x", "a.jpg w", "a.jpg 1.5w", "a.jpg 50h", "a.jpg 100w 2x",
+        "a.jpg 1X", "a.jpg 1x (b, c.jpg 2x", "img-{width}.jpg",
+        "a.jpg 1x, img-{width}.jpg 2x", "{\"640\":\"a.jpg\"}",
+        "[\"a.jpg\"]"}) {
+    EXPECT_FALSE(valid(input)) << input;
+  }
+}
+
 class SrcSetSlotTest : public RewriteTestBase {
  protected:
   bool AddBody() const override { return false; }
@@ -209,6 +231,32 @@ TEST_F(SrcSetSlotTest, CommitOnce) {
   EXPECT_EQ(
       "<img srcset=\"a.pagespeed.webp, b.jpg 100w, c.pagespeed.png 1000w\"/>",
       GetHtmlDomAsString());
+  collection->Detach();
+}
+
+// A URL that would start with a comma once made relative stays absolute: a
+// browser would skip the comma.
+TEST_F(SrcSetSlotTest, LeadingCommaStaysAbsolute) {
+  SetupWriter();
+  RefCountedPtr<SrcSetSlotCollection> collection(
+      new SrcSetSlotCollection(rewrite_driver(), element_, attribute_));
+  collection->Initialize(rewrite_driver()->FindFilter("ic"));
+  ASSERT_EQ(3, collection->num_image_candidates());
+  bool unused;
+  GoogleUrl optimized("http://www.example.com/dir/,b.pagespeed.webp");
+  ResourceSlotPtr slot(collection->slot(1));
+  slot->SetResource(rewrite_driver()->CreateInputResource(
+      optimized, RewriteDriver::InputRole::kImg, &unused));
+  slot->Render();
+  collection->Commit();
+  EXPECT_EQ(
+      "<img srcset=\"a.jpg, http://www.example.com/dir/,b.pagespeed.webp "
+      "100w, c.png 1000w\"/>",
+      GetHtmlDomAsString());
+  std::vector<SrcSetSlotCollection::ImageCandidate> out;
+  SrcSetSlotCollection::ParseSrcSet(attribute_->DecodedValueOrNull(), &out);
+  ASSERT_EQ(3, out.size());
+  EXPECT_EQ("http://www.example.com/dir/,b.pagespeed.webp", out[1].url);
   collection->Detach();
 }
 

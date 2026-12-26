@@ -258,6 +258,9 @@ class _OriginState:
         # waiting).
         self.holding: List[Tuple[str, str]] = []
         self.requests: List[HeaderLines] = []
+        # path -> (content type, body): what a page refers to. Requests for
+        # these are not recorded.
+        self.files: Dict[str, Tuple[str, bytes]] = {}
 
     def reset(self, status: int, headers: HeaderLines, body: bytes) -> None:
         with self.lock:
@@ -266,6 +269,7 @@ class _OriginState:
             self.body = body
             self.hold_next = False
             self.requests = []
+            self.files = {}
             for e in self.held:
                 e.set()
             self.held = []
@@ -278,10 +282,15 @@ class _OriginHandler(BaseHTTPRequestHandler):
     def _answer(self, send_body: bool) -> None:
         st = self.state
         with st.lock:
-            st.requests.append([(n, v) for n, v in self.headers.items()])
-            status, headers, body = st.status, list(st.headers), st.body
+            file = st.files.get(self.path)
+            if file is not None:
+                status, body = 200, file[1]
+                headers = [("Content-Type", file[0]), ("Cache-Control", "max-age=300")]
+            else:
+                st.requests.append([(n, v) for n, v in self.headers.items()])
+                status, headers, body = st.status, list(st.headers), st.body
             gate = None
-            if st.hold_next:
+            if file is None and st.hold_next:
                 st.hold_next = False
                 gate = threading.Event()
                 st.held.append(gate)
@@ -896,6 +905,10 @@ class NginxProvider(conf.Provider):
         self._write_configs(None)
         for inst in self.instances.values():
             self._start_nginx(inst)
+        # This start made the cache directory's table of integrity hashes, and
+        # a page stored in that second is not used (see setup): the first row
+        # starts in the next second.
+        time.sleep(int(time.time()) + 1.05 - time.time())
 
     # ---- process management
 
@@ -1365,6 +1378,16 @@ class NginxProvider(conf.Provider):
             {proxy}
         }}""")
             applied.add("agent_optimize_off_location")
+        ignore = vhost.get("ignore_client_directives")
+        if ignore:
+            path, value = ignore["location"]
+            lines.append(f"pagespeed IgnoreClientDirectives {ignore['server']};")
+            locations.append(f"""
+        location {path} {{
+            pagespeed IgnoreClientDirectives {value};
+            {proxy}
+        }}""")
+            applied.add("ignore_client_directives")
         body = "\n        ".join(lines)
         front = ""
         tls_listen = f"listen 127.0.0.1:{p['tls']} ssl{default};"
@@ -1646,6 +1669,12 @@ class NginxProvider(conf.Provider):
         """The serve-cached-html knobs, the server's own body filters and
         compression, and the rewriter the adversarial origin's rows run."""
         lines: List[str] = []
+        if "filters" in vhost:
+            lines.append(f"pagespeed EnableFilters {','.join(vhost['filters'])};")
+            # The host has no address; what the page refers to comes from the origin.
+            lines.append(f'pagespeed MapOriginDomain "http://127.0.0.1:{self.origin_port}" '
+                         f'"https://{ROW_HOST}";')
+            applied.add("filters")
         if "policy_rules" in vhost:
             lines += [f"pagespeed DaemonHtmlCachePolicy {line};"
                       for line in vhost["policy_rules"]]
@@ -1884,7 +1913,14 @@ http {{
                               [tuple(h) for h in origin.get("headers", [])],
                               bodies[origin["body_ref"]].encode("utf-8"))
         applied = self._write_configs(live)
+        # A page stored in the second in which the cache directory got its
+        # table of integrity hashes, or earlier, is not used: a row whose
+        # reload makes that table starts in the next second.
+        cache_dir = self.flush_cache_dir if self._uses_flush_file(live) else self.cache_dir
+        makes_table = not os.path.exists(os.path.join(cache_dir, "integrity-pins.v2"))
         self._reload_instances()
+        if makes_table:
+            time.sleep(int(time.time()) + 1.05 - time.time())
         for inst in self.instances.values():
             inst.sent = 0
             inst.purges = 0
@@ -2275,7 +2311,7 @@ http {{
         total: Dict[str, int] = {}
         for inst in self.instances.values():
             for name, value in self._stats(inst).items():
-                if name.startswith("daemon_"):
+                if name.startswith(("daemon_", "integrity_")):
                     total[name] = total.get(name, 0) + value
         return total
 

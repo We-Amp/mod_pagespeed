@@ -89,9 +89,11 @@ class FallbackPropertyPage;
 class FileSystem;
 class FlushEarlyInfo;
 class HtmlWriterFilter;
+class ImageHintsFirstFilter;
 class MessageHandler;
 class RequestProperties;
 class RequestTrace;
+class RewriteDriverFactory;
 class RewriteDriverPool;
 class RewriteFilter;
 class Statistics;
@@ -141,8 +143,13 @@ class RewriteDriver : public HtmlParse {
   // that are computed from the DOM, and thus can, if desired, be rewritten
   // on every HTML request.
   static const char kDomCohort[];
-  // The cohort for properties that are written by the beacon handler.
-  static const char kBeaconCohort[];
+  // For critical CSS and for critical images: what browsers were asked, written
+  // by page views, and what they reported, written by the beacon handler (see
+  // BeaconCohorts).
+  static const char kBeaconAskedCssCohort[];
+  static const char kBeaconCssCohort[];
+  static const char kBeaconAskedImagesCohort[];
+  static const char kBeaconImagesCohort[];
   // Cohort for dependency information. This is written at different time than
   // kDomCohort, and might not be in use for some requests, depending on
   // settings.
@@ -219,6 +226,14 @@ class RewriteDriver : public HtmlParse {
     write_property_cache_dom_cohort_ = x;
   }
 
+  // Whether pages with these options use what browsers report about critical
+  // CSS or critical images. The cohorts for it are only read if they do, and
+  // cannot be used otherwise.
+  static bool UsesCssReports(const RewriteOptions& options,
+                             const RewriteDriverFactory& factory);
+  static bool UsesImageReports(const RewriteOptions& options,
+                               const RewriteDriverFactory& factory);
+
   // Returns the list of cohorts that should be read in based on
   // our options.
   static PropertyCache::CohortVector GetCohortList(
@@ -260,9 +275,26 @@ class RewriteDriver : public HtmlParse {
   // we can guarantee this is non-null.
   const ResponseHeaders* response_headers() { return response_headers_; }
 
+  // Whether the page may be meant for one visitor only, so that nothing of it
+  // may be stored where others can get it: the request has credentials, or the
+  // response is an error, sets a cookie, has "private" or "no-store", or
+  // depends on a cookie or credentials (Vary) that the request has. "no-cache"
+  // alone does not count. Known from StartParse on.
+  bool page_may_be_private() const { return page_may_be_private_; }
+
+  // For a server that has response headers which it does not give to
+  // set_response_headers_ptr().  Call it before StartParse.
+  void set_page_may_be_private() { page_may_be_private_ = true; }
+
+  // Whether these headers make a page one that may be private. request_headers
+  // may be null.
+  static bool HeadersMayBePrivate(const ResponseHeaders& headers,
+                                  const RequestHeaders* request_headers);
+
   // Set the pointer to the response headers that filters can update
   // before the first flush.  RewriteDriver does NOT take ownership
   // of this memory.
+  // It must have the origin's headers by the time of StartParse.
   void set_response_headers_ptr(ResponseHeaders* headers) {
     response_headers_ = headers;
   }
@@ -802,6 +834,25 @@ class RewriteDriver : public HtmlParse {
                                                   HtmlElement* element,
                                                   HtmlElement::Attribute* attr);
 
+  // As GetSrcSetSlotCollection, for a srcset-like attribute that is optimized
+  // only when that is known to be safe and cheap. Returns nullptr, and the
+  // attribute has to be left as written, when the element opted out, when the
+  // value is not a valid srcset, or when it does not fit in what is left of
+  // the document's PageWorkBudget. Every filter gets the same answer for one
+  // attribute, and it is counted once.
+  SrcSetSlotCollectionPtr GetCheckedSrcSetSlotCollection(
+      CommonFilter* filter, HtmlElement* element, HtmlElement::Attribute* attr);
+
+  // Records, for the current flush window, that the author asked for this
+  // element's images to be left alone. The image filter removes the attribute
+  // that says so, and filters after it still have to know.
+  void set_images_opted_out(const HtmlElement* element) {
+    images_opted_out_.insert(element);
+  }
+  bool images_opted_out(const HtmlElement* element) const {
+    return images_opted_out_.count(element) > 0;
+  }
+
   // Method to start a resource rewrite.  This is called by a filter during
   // parsing, although the Rewrite might continue after deadlines expire
   // and the rewritten HTML must be flushed.  Returns InitiateRewrite returns
@@ -1143,7 +1194,8 @@ class RewriteDriver : public HtmlParse {
   // inlined only when this returns true. Safe to call from any thread.
   bool ReserveInlinedImageBytes(int64 num_bytes);
 
-  // The rewrite work this document may still cause; see PageWorkBudget.
+  // The rewrite work this document or fetch may still cause; see
+  // PageWorkBudget.
   PageWorkBudget* page_work_budget() { return &page_work_budget_; }
 
   // Increment reference count for misc. async ops that need the RewriteDriver
@@ -1243,6 +1295,11 @@ class RewriteDriver : public HtmlParse {
   void set_nested_fetch_may_fall_back(bool x) {
     nested_fetch_may_fall_back_ = x;
   }
+
+  // Whether this nested driver rebuilds an input for a request for a rewritten
+  // (.pagespeed.) URL, rather than for the rewriting of a page.
+  bool nested_for_requested_url() const { return nested_for_requested_url_; }
+  void set_nested_for_requested_url(bool x) { nested_for_requested_url_ = x; }
 
   // Writes the specified contents into the output resource, and marks it
   // as optimized. 'inputs' described the input resources that were used
@@ -1362,11 +1419,24 @@ class RewriteDriver : public HtmlParse {
   }
   // The most CSP policies kept for one document.
   static constexpr size_t kMaxCspPolicies = 32;
+  // The most source expressions kept for one document, over all its policies,
+  // in the directives that URLs on the page are matched against.
+  static constexpr size_t kMaxCspSourceExpressions = 2000;
   // Publishes a new CSP context version consisting of the current
   // policies plus 'policy' (copy-on-write; null is ignored). Must only
   // be called from the HTML-parse thread. A document with more than
-  // kMaxCspPolicies policies is treated as one that permits nothing.
+  // kMaxCspPolicies policies, or with more than kMaxCspSourceExpressions
+  // source expressions in them, is treated as one that permits nothing.
   void AddCspPolicy(std::unique_ptr<CspPolicy> policy);
+  // Records a Content-Security-Policy header value that the server will send
+  // with this response and that response_headers() does not hold, because the
+  // server keeps it elsewhere and adds it itself. It counts like one that
+  // response_headers() holds, and is never written to the response from here.
+  // Call before StartParse().
+  void AddServerCspHeader(StringPiece value) {
+    server_csp_headers_.push_back(value.as_string());
+  }
+  const StringVector& server_csp_headers() const { return server_csp_headers_; }
   // Resets the CSP context to empty. Must only be called from the
   // HTML-parse thread, and not while rewrites are in flight.
   void ClearCspPolicies();
@@ -1714,6 +1784,7 @@ class RewriteDriver : public HtmlParse {
   std::unique_ptr<const RequestHeaders> request_headers_;
 
   int status_code_;  // Status code of response for this request.
+  bool page_may_be_private_ = false;
 
   // This group of rewrite-context-related variables is accessed
   // only in the main thread of RewriteDriver (aka the HTML thread).
@@ -1777,6 +1848,10 @@ class RewriteDriver : public HtmlParse {
   std::vector<UrlAsyncFetcher*> owned_url_async_fetchers_;
 
   DomStatsFilter* dom_stats_filter_;
+
+  // Set while the pre-render filters are added, for its post-render partner.
+  // Owned by the filter list. nullptr if hints are left alone.
+  ImageHintsFirstFilter* image_hints_first_ = nullptr;
   std::unique_ptr<HtmlWriterFilter> html_writer_filter_;
 
   ScanFilter scan_filter_;
@@ -1792,6 +1867,9 @@ class RewriteDriver : public HtmlParse {
   InlineResourceSlotSet inline_slots_;
   InlineAttributeSlotSet inline_attribute_slots_;
   SrcSetSlotCollectionSet srcset_collections_;
+
+  // See set_images_opted_out(). Cleared with srcset_collections_.
+  std::set<const HtmlElement*> images_opted_out_;
 
   std::unique_ptr<RewriteOptions> options_;
 
@@ -1891,6 +1969,7 @@ class RewriteDriver : public HtmlParse {
   bool can_rewrite_resources_;
   bool is_nested_;
   bool nested_fetch_may_fall_back_ = false;
+  bool nested_for_requested_url_ = false;
 
   // Additional request context that may outlive this RewriteDriver. (Thus,
   // the context is reference counted.)
@@ -1943,6 +2022,8 @@ class RewriteDriver : public HtmlParse {
   // on the HTML-parse thread; readers go through the atomic snapshot.
   std::vector<std::unique_ptr<CspContext>> csp_context_versions_;
   std::atomic<const CspContext*> csp_context_snapshot_{nullptr};
+  // See AddServerCspHeader().
+  StringVector server_csp_headers_;
 
   RewriteDriver(const RewriteDriver&) = delete;
   RewriteDriver& operator=(const RewriteDriver&) = delete;

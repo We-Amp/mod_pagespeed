@@ -12,18 +12,20 @@ import { ApiError } from "$lib/api/client";
 import type { DaemonHealthResponse, DaemonStatsResponse, StatsResponse } from "$lib/api/types";
 import type { AlertSnapshot, DaemonAvailability, HealthSummary } from "$lib/alerts";
 import { DOCS } from "$lib/data/product-facts-console";
-import { TERMS, capitalize } from "$lib/data/terms";
+import { FAILED_FETCHES, TERMS, capitalize } from "$lib/data/terms";
 import { perHostLine, type ConfigScope } from "$lib/utils/config-scope";
 import { errorCode, NO_OPTIMIZER_CONFIGURED, OPTIMIZER_NOT_ANSWERING } from "$lib/utils/daemon";
 import { MESSAGE_WINDOW_MS, MESSAGE_WINDOW_SECONDS, toMessageDigest, type MessageDigest } from "$lib/utils/message-groups";
-import { formatBytes, formatClock, formatCount, formatRelative, formatShare, formatSignedBytes } from "$lib/utils/format";
+import { formatBytes, formatClock, formatCount, formatShare, formatSignedBytes } from "$lib/utils/format";
 import { ratioOf, type Ratio } from "$lib/utils/figure";
 import { servedOptimizedText, type OptimizedCopyHitRate } from "$lib/utils/savings";
 import { leadSavings, serveSavingsView, type ServeSavingsTotal } from "$lib/utils/serve-savings";
-import { deliveredFamily, smallerText, type DeliveredFigure } from "$lib/utils/delivered";
-import { sinceLabel } from "$lib/utils/since";
+import { deliveredFamily, figure, smallerText, type DeliveredFigure } from "$lib/utils/delivered";
+import { agoPhrase, sinceLabel, type ServeClockEvent, type StartedWord } from "$lib/utils/since";
 import { htmlCacheAnswered, htmlRow, MIN_PAGES_FOR_RATE, SUMMARY_TEXT, type OptimizerState } from "$lib/utils/cache-answered";
 import type { HtmlCacheBreakerView, HtmlCacheMode } from "$lib/utils/html-cache";
+import { LAST_DAY_WINDOW, READING_LOG_TEXT, type HeadlineWindow } from "$lib/utils/headline-window";
+import type { MostlyHost } from "$lib/utils/module-host-savings";
 
 export type Fetched<T> = { ok: true; data: T } | { ok: false; error: Error };
 
@@ -226,8 +228,16 @@ export interface ModuleSummary {
   fetchFailures: number | null;
   /** Of those, the answers remembered as uncacheable (url_input_resource_recent_uncacheable_failure). */
   rememberedUncacheable: number | null;
-  /** Fetches with no usable outcome at the transport (curl_fetch_ultimate_failure); null where that fetcher is not used. */
+  /**
+   * Fetches that failed or were answered with a status outside 200 to 399
+   * (curl_fetch_ultimate_failure; the module counts both); null where that
+   * fetcher is not used.
+   */
   failedFetches: number | null;
+  /** That fetcher's fetches in all (curl_fetch_ultimate_success + _failure); null when it does not report its successes. */
+  fetcherFetches: number | null;
+  /** Not-found answers to requests for optimized (.pagespeed.) URLs (resource_404_count); null when not reported. */
+  optimizedNotFound: number | null;
   /**
    * Resource fetches for optimization in all, usable or not
    * (num_resource_fetch_successes + num_resource_fetch_failures); null when
@@ -302,6 +312,11 @@ export function moduleSummary(vars: Record<string, number>): ModuleSummary {
     fetchFailures: sumOf(vars, ["num_resource_fetch_failures"]),
     rememberedUncacheable: sumOf(vars, ["url_input_resource_recent_uncacheable_failure"]),
     failedFetches: sumOf(vars, ["curl_fetch_ultimate_failure"]),
+    fetcherFetches:
+      sumOf(vars, ["curl_fetch_ultimate_success"]) === null
+        ? null
+        : sumOf(vars, ["curl_fetch_ultimate_success", "curl_fetch_ultimate_failure"]),
+    optimizedNotFound: sumOf(vars, ["resource_404_count"]),
     resourceFetches:
       sumOf(vars, ["num_resource_fetch_successes"]) === null
         ? null
@@ -310,43 +325,62 @@ export function moduleSummary(vars: Record<string, number>): ModuleSummary {
 }
 
 export interface UnusableResourcesText {
-  /** "of 1,204 fetched": the scale of the tile's number; null when the fetch count is not reported. */
+  /** Not-found answers to visitors' requests for optimized URLs; null at 0 or unreported. */
+  notFound: string | null;
+  /** "of 1,204 resource fetches": the scale of the tile's number; null when the fetch count is not reported. */
   scale: string | null;
   /**
-   * "Remembered as not cacheable, counted separately: 24.": a counter of
-   * its own (a remembered answer never reaches the tile's counter); null
+   * "Not fetched again, remembered as not cacheable: 24 times.": a counter
+   * of its own (a remembered answer never reaches the tile's counter); null
    * when it is absent or 0.
    */
   remembered: string | null;
   /**
-   * "Fetches that failed at the network level: 5.": a counter of its own,
-   * never said to be part of the tile's number; null where it is absent,
-   * and when both it and the tile are 0.
+   * "Fetches that failed or returned an error, by the fetcher: 5 of its 20
+   * fetches.": the fetcher's own counter on its own base, never said to be
+   * part of the tile's number; null where it is absent, and when both it
+   * and the tile are 0. At 0 beside a tile above 0 it is said only where
+   * the fetcher counted fetches: a fetcher the module does not use (a
+   * native fetcher in its place) leaves the counter at 0 without counting.
    */
   network: string | null;
 }
 
 /**
  * The tile's context lines. The two sentences are independent: the
- * remembered answers and the network failures are each a counter of their
- * own, neither a part of the tile's number, and no sentence adds them up.
+ * remembered answers and the fetches that failed or returned an error are
+ * each a counter of their own, neither a part of the tile's number, and no
+ * sentence adds them up.
  */
 export function unusableResourcesText(
-  summary: Pick<ModuleSummary, "fetchFailures" | "rememberedUncacheable" | "failedFetches" | "resourceFetches">,
+  summary: Pick<ModuleSummary, "fetchFailures" | "rememberedUncacheable" | "failedFetches" | "resourceFetches"> &
+    Partial<Pick<ModuleSummary, "fetcherFetches" | "optimizedNotFound">>,
 ): UnusableResourcesText {
   const total = summary.fetchFailures;
   // A zero stays a plain zero.
   const scale =
     total === null || total <= 0 || summary.resourceFetches === null || summary.resourceFetches <= 0
       ? null
-      : `of ${formatCount(summary.resourceFetches)} fetched`;
+      : `of ${formatCount(summary.resourceFetches)} resource fetches`;
   const r = summary.rememberedUncacheable;
-  const remembered = r === null || r <= 0 ? null : `Remembered as not cacheable, counted separately: ${formatCount(r)}.`;
+  const remembered = r === null || r <= 0 ? null : `Not fetched again, remembered as not cacheable: ${r === 1 ? "1 time" : `${formatCount(r)} times`}.`;
   const f = summary.failedFetches;
   // A healthy tile (nothing unusable, no network failure) carries no line about failures.
+  // The counter also counts fetches answered with an error status, not network failures alone.
+  const of = summary.fetcherFetches ?? null;
   const network =
-    f === null || (f <= 0 && (total === null || total <= 0)) ? null : `Fetches that failed at the network level: ${formatCount(f)}.`;
-  return { scale, remembered, network };
+    f === null || (f <= 0 && (total === null || total <= 0))
+      ? null
+      : f <= 0
+        ? // Beside a figure above 0, a bare "0" reads as a contradiction: say in words what the
+          // fetcher counted, and nothing where it counted no fetch at all.
+          of !== null && of > 0
+          ? `The fetcher counted no fetch that failed or returned an error among its ${formatCount(of)} fetches.`
+          : null
+        : `${capitalize(FAILED_FETCHES)}, by the fetcher: ${formatCount(f)}${of !== null && of > 0 ? ` of its ${formatCount(of)} fetches` : ""}.`;
+  const nf = summary.optimizedNotFound ?? null;
+  const notFound = nf === null || nf <= 0 ? null : `Requests for optimized URLs answered "not found": ${formatCount(nf)}.`;
+  return { scale, remembered, network, notFound };
 }
 
 export type ServeSavings = ServeSavingsTotal;
@@ -394,7 +428,7 @@ export interface OverviewHealth {
  */
 export function unknownHealth(
   lastAnsweredAt: number | null,
-  timeText: (ms: number) => string = (ms) => new Date(ms).toLocaleTimeString(),
+  timeText: (ms: number) => string = (ms) => formatClock(ms),
 ): OverviewHealth {
   return {
     text:
@@ -430,7 +464,7 @@ export function optimizerStateText(
 
 /** Grouped count, or an em dash for a counter this scope does not report. */
 export function countText(n: number | null): string {
-  return n === null ? "—" : n.toLocaleString();
+  return n === null ? "—" : n.toLocaleString("en-US");
 }
 
 /**
@@ -481,9 +515,10 @@ export interface VerdictFinding {
 /**
  * The figure the page leads with: what visitors received ("delivered"), or,
  * where the module does not count it, the optimizer's own figure or the
- * module's rewrite-time savings.
+ * module's rewrite-time savings. On a per-host console whose module figures
+ * are minor, the optimizer's figure for the site ("site").
  */
-export type LeadFigure = "delivered" | "optimizer" | "module";
+export type LeadFigure = "delivered" | "optimizer" | "module" | "site";
 
 /** What the optimizer's statistics say it served: responses from its cache and the transfer bytes saved on them. */
 export interface OptimizerServes {
@@ -504,6 +539,15 @@ export function optimizerServes(stats: DaemonStatsResponse | null): OptimizerSer
   return { responses: view.served.reduce((n, row) => n + row.hits, 0), saved: view.total.saved, ...parts };
 }
 
+/** The optimizer's serves for one site, from its per-host figures (compression not split out). */
+export interface SiteServes {
+  host: string;
+  saved: number;
+  hits: number;
+  /** The originals' bytes; absent from an older caller, and then no percentage is stated. */
+  original?: number;
+}
+
 export interface VerdictInput {
   /** The whole-server console (false: one virtual host's console). */
   wholeServer: boolean;
@@ -513,8 +557,24 @@ export interface VerdictInput {
   down: boolean;
   /** Epoch ms of the server's last answer, for the sentence while it is down. */
   lastAnswerAt: number | null;
-  /** The module figures of this sample; null when that read failed. */
-  module: { summary: ModuleSummary; startMs: number | null } | null;
+  /**
+   * The module figures of this sample; null when that read failed. `window`:
+   * the window the module's saving leads with (headline-window.ts); since
+   * the start when absent. `mostly`: the host behind most of the module's
+   * figure since the start (module-host-savings.ts), said only in that window.
+   * `cacheWindow`: the window the optimizer's cache's figure is stated over
+   * (cacheHeadlineWindow), the one its tile uses; absent, the module's day
+   * or since the start.
+   */
+  module: {
+    summary: ModuleSummary;
+    startMs: number | null;
+    /** What the web server did at `startMs` (startedWord); absent is "started". */
+    started?: StartedWord;
+    window?: HeadlineWindow;
+    cacheWindow?: HeadlineWindow;
+    mostly?: MostlyHost | null;
+  } | null;
   /**
    * Epoch ms of the figures still on the page when this sample's module
    * read failed (the last good read); null or absent when there are none.
@@ -524,14 +584,16 @@ export interface VerdictInput {
     availability: DaemonAvailability;
     /** The optimizer's own figure; stated only on the whole-server console. */
     serves: OptimizerServes | null;
+    /** Since when its serve counters count, and from what (serveClock); `event` absent is the optimizer's start. */
     startMs: number | null;
+    event?: ServeClockEvent;
     /**
      * A per-host console: the optimizer's serves for this site, from its
      * per-host figures (which do not split compression from optimization).
      * Null or absent when it reports none for the site. Stated only where
      * the module does not count delivered sizes.
      */
-    site?: { host: string; saved: number; hits: number } | null;
+    site?: SiteServes | null;
   };
   /** Active findings that need action, worst first; absent or empty when none. */
   findings?: readonly VerdictFinding[];
@@ -552,15 +614,14 @@ export interface OverviewVerdict {
   lead: LeadFigure | null;
 }
 
-/** "3 h ago" for a start time; "less than a minute ago" under a minute. */
-function agoText(startMs: number, at: number): string {
-  return at - startMs < 60_000 ? "less than a minute ago" : formatRelative(startMs, at);
-}
-
 /** The two sources of the overview's figures, as the page names them. */
-export type FigureSource = "module" | "optimizer";
+export type FigureSource = "module" | ServeClockEvent;
 
-const SOURCE_NAME: Record<FigureSource, string> = { module: "the web server", optimizer: "the optimizer" };
+const SOURCE_NAME: Record<FigureSource, string> = {
+  module: "the web server",
+  optimizer: "the optimizer",
+  "optimizer's counters": "the optimizer's counters",
+};
 
 export interface TimeBase {
   /**
@@ -579,16 +640,18 @@ export interface TimeBase {
 
 /**
  * A source's time base. The module's counters start over when the web
- * server starts (a restart or a reload); the optimizer's when the optimizer
- * starts. An absent or unbelievable start (see sinceLabel) has no age and is
+ * server starts (a restart or a reload; `started` says which, see
+ * startedWord); the optimizer's serve counters as
+ * serveClock (since.ts) says. An absent or unbelievable start (see sinceLabel) has no age and is
  * never warming.
  */
-export function timeBase(source: FigureSource, startMs: number | null, at: number): TimeBase {
+export function timeBase(source: FigureSource, startMs: number | null, at: number, started: StartedWord = "started"): TimeBase {
   const label = sinceLabel(startMs, at);
   const name = SOURCE_NAME[source];
   if (label.iso === null || startMs === null) return { text: `since ${name} started`, ago: null, iso: null, warming: false };
-  const ago = agoText(startMs, at);
-  return { text: `since ${name} started ${ago}`, ago, iso: label.iso, warming: label.warming };
+  // The one "ago" every page states a counter's window with (never floored to the hour).
+  const ago = agoPhrase(startMs, at);
+  return { text: `since ${name} ${started} ${ago}`, ago, iso: label.iso, warming: label.warming };
 }
 
 /**
@@ -597,7 +660,7 @@ export function timeBase(source: FigureSource, startMs: number | null, at: numbe
  */
 export function overviewVerdict(
   input: VerdictInput,
-  timeText: (ms: number) => string = (ms) => new Date(ms).toLocaleTimeString(),
+  timeText: (ms: number) => string = (ms) => formatClock(ms),
 ): OverviewVerdict {
   const base = sampleVerdict(input, timeText);
   const findings = input.findings ?? [];
@@ -623,7 +686,7 @@ const OPTIMIZER_NOT_ANSWERING_ALONE = "The optimizer is not answering.";
 /** "The module keeps rewriting on its own: 503 KB saved since the web server started 5 h ago." */
 function moduleAlone(input: VerdictInput): string {
   const summary = input.module?.summary;
-  const since = timeBase("module", input.module?.startMs ?? null, input.at).text;
+  const since = timeBase("module", input.module?.startMs ?? null, input.at, input.module?.started).text;
   const sent = summary?.delivered;
   const saved = sent !== null && sent !== undefined && sent.counted ? sent.saved : (summary?.bytesSaved ?? null);
   return saved !== null && saved > 0
@@ -650,24 +713,62 @@ function sampleVerdict(
 
   const { summary } = input.module;
   const { availability, serves } = input.optimizer;
-  const module = timeBase("module", input.module.startMs, input.at);
-  const optimizer = timeBase("optimizer", input.optimizer.startMs, input.at);
+  const module = timeBase("module", input.module.startMs, input.at, input.module.started);
+  const optimizer = timeBase(input.optimizer.event ?? "optimizer", input.optimizer.startMs, input.at);
   const answers = availability === "ok";
   // An optimizer that does not answer is said in every state but unknown.
   const optimizerNote = availability === "unreachable" ? " The optimizer is not answering." : "";
 
   // The optimizer's own figure waits for its own warm-up; until then the next fallback leads.
-  const head = headlineOf(summary, input.wholeServer && answers && !optimizer.warming ? serves : null);
+  const head = headlineOf(
+    summary,
+    input.wholeServer && answers && !optimizer.warming ? serves : null,
+    !input.wholeServer && answers && !optimizer.warming ? (input.optimizer.site ?? null) : null,
+  );
+  // The optimizer's figures run on its own clock: a web server restart neither idles nor warms them.
+  const optimizerLed = head.lead === "optimizer" || head.lead === "site";
   // On the whole-server console an optimizer that served is traffic, also
   // right after a web server restart zeroed the module's counters.
-  if (!summary.active && head.lead !== "optimizer") {
+  if (!summary.active && !optimizerLed) {
     return { state: "idle", word: "Running", text: `Running. No traffic seen yet.${optimizerNote}`, lead: null };
+  }
+  const started = module.ago === null ? "The web server just started." : `The web server ${input.module.started ?? "started"} ${module.ago}.`;
+  const working = (rest: string): OverviewVerdict => ({ state: "working", word: "Working", text: `Working. ${rest}`, lead: head.lead });
+  // A young figure since the start (headline-window.ts) gives way to the
+  // statistics log's last 24 hours, named as such, also while warming up;
+  // a young one near zero without a log is too early, an older one over too
+  // few bytes not enough traffic yet, and while the log has not answered a
+  // near-zero one waits for it: none of them states the near-zero figure.
+  const window = input.module.window ?? { kind: "since-start" };
+  // The optimizer's cache's clause follows its tile's window: its day, named; since the start; or, too early, not
+  // enough traffic yet or while the log is read, no clause (and where it would lead alone, the state's words).
+  const cacheWindow = input.module.cacheWindow ?? (window.kind === "day" ? window : { kind: "since-start" });
+  if (head.lead === "delivered" && window.kind === "day") {
+    // The cache's day is in the sentence where its tile states it too; a near-zero one has its own window.
+    const cache =
+      cacheWindow.kind === "day" && cacheWindow.day.cache !== null && !minorCacheFigure(cacheWindow.day.cache, cacheWindow.day.module)
+        ? cacheWindow.day.cache
+        : null;
+    const rest = cacheWindow.kind === "since-start" ? cacheClause(head.cache, cacheWindow, "since then") : "";
+    return working(`${deliveredSentence(window.day.module, cache, LAST_DAY_WINDOW)} ${started}${rest}${optimizerNote}`);
+  }
+  if (head.lead === "delivered" && head.module !== null && !module.warming) {
+    const unstated = unstatedWords(window);
+    // The module's figure is not stated; the optimizer's cache's, where it is not minor, still is, in its own window.
+    if (unstated !== null) return working(`${started} ${unstated}${cacheClause(head.cache, cacheWindow, "since then")}${optimizerNote}`);
+  }
+  if (head.lead === "delivered" && head.module === null && head.cache !== null && !module.warming) {
+    // The optimizer's cache's figure leads alone: over its day, or the state's words in place of a near-zero figure.
+    if (cacheWindow.kind === "day" && cacheWindow.day.cache !== null) {
+      return working(`${deliveredSentence(null, cacheWindow.day.cache, LAST_DAY_WINDOW)} ${started}${optimizerNote}`);
+    }
+    const unstated = unstatedWords(cacheWindow);
+    if (unstated !== null) return working(`${started} ${unstated}${optimizerNote}`);
   }
   // Too early for percentages: the web server started less than WARMUP_MS
   // ago. The optimizer's own figure has its own time base, so a web server
   // restart does not make it early.
-  if (head.lead !== "optimizer" && module.warming) {
-    const started = module.ago === null ? "The web server just started." : `The web server started ${module.ago}.`;
+  if (!optimizerLed && module.warming) {
     return {
       state: "warming",
       word: "Running",
@@ -675,13 +776,18 @@ function sampleVerdict(
       lead: head.lead,
     };
   }
-  const working = (rest: string): OverviewVerdict => ({ state: "working", word: "Working", text: `Working. ${rest}`, lead: head.lead });
 
   switch (head.lead) {
-    case "delivered":
-      return working(`${deliveredSentence(head.module, head.cache, module.text)}${optimizerNote}`);
+    case "delivered": {
+      const mostly = input.module.mostly ?? null;
+      if (cacheWindow.kind === "since-start") return working(`${deliveredSentence(head.module, head.cache, module.text, mostly)}${optimizerNote}`);
+      // The optimizer's cache's figure is in another window than the module's: its own clause, or none.
+      return working(`${deliveredSentence(head.module, null, module.text, mostly)}${cacheClause(head.cache, cacheWindow, module.text)}${optimizerNote}`);
+    }
     case "optimizer":
       return working(optimizerSentence(head.serves, optimizer.text));
+    case "site":
+      return working(`${siteLeadSentence(head.site, optimizer.text)}${optimizerNote}`);
     case "module":
     case null:
       return working(`${rewriteTimeSentence(summary, module.text)}${siteSentence(input, optimizer)}${optimizerNote}`);
@@ -692,6 +798,7 @@ function sampleVerdict(
 type Headline =
   | { lead: "delivered"; module: DeliveredFigure | null; cache: DeliveredFigure | null }
   | { lead: "optimizer"; serves: OptimizerServes }
+  | { lead: "site"; site: SiteServes; module: DeliveredFigure | null }
   | { lead: "module" | null };
 
 /**
@@ -701,10 +808,22 @@ type Headline =
  * sent), the optimizer's own figure (`serves`, passed only where it may be
  * stated: on the whole-server console, from an optimizer that answers), then
  * the rewrite-time figure.
+ *
+ * A per-host console (`site`, passed only there, from an optimizer that
+ * answers and is past its warm-up) leads with the optimizer's figure for
+ * the site when the module's own figures for it are minor (under 1%
+ * smaller, or nothing) and the site's is larger: "Working" then stands
+ * beside the figure that is large, and the module's stays in the sentence.
  */
-export function headlineOf(summary: ModuleSummary, serves: OptimizerServes | null): Headline {
+export function headlineOf(summary: ModuleSummary, serves: OptimizerServes | null, site: SiteServes | null = null): Headline {
   const sent = summary.delivered !== null && summary.delivered.counted ? summary.delivered : null;
-  const fromCache = summary.cacheDelivered !== null && summary.cacheDelivered.counted ? summary.cacheDelivered : null;
+  const counted = summary.cacheDelivered !== null && summary.cacheDelivered.counted ? summary.cacheDelivered : null;
+  // A minor figure from the optimizer's cache is left to Savings, not given equal billing.
+  const fromCache = counted !== null && minorCacheFigure(counted, sent) ? null : counted;
+  if (site !== null && site.hits > 0 && site.saved > 0 && minorDelivered(sent) && minorDelivered(fromCache)) {
+    const own = Math.max(0, sent?.saved ?? 0) + Math.max(0, fromCache?.saved ?? 0);
+    if (site.saved > own) return { lead: "site", site, module: sent };
+  }
   if (sent !== null || fromCache !== null) return { lead: "delivered", module: sent, cache: fromCache };
   if (serves !== null && serves.responses > 0) return { lead: "optimizer", serves };
   return { lead: summary.active && summary.bytesSaved !== null ? "module" : null };
@@ -713,18 +832,74 @@ export function headlineOf(summary: ModuleSummary, serves: OptimizerServes | nul
 /**
  * "The module sent optimized responses 96% smaller (21.5 MB saved) and the
  * optimizer's cache saved 4.3 MB, since the web server started 5 h ago." The
- * sentence carries one percentage, the module's; the tiles carry both.
+ * sentence carries one share of the bytes, the module's; the tiles carry
+ * both. `mostly`: the host behind most of the module's figure, in the same
+ * window ("21.5 MB saved, 99% of it for www.example.test").
  */
-function deliveredSentence(module: DeliveredFigure | null, cache: DeliveredFigure | null, since: string): string {
-  const cachePart = cache === null ? null : cache.saved < 0 ? `responses from ${TERMS.optimizerCache} were sent ${formatBytes(-cache.saved)} larger` : `${TERMS.optimizerCache} saved ${formatBytes(cache.saved)}`;
+/** The words in place of a figure that is not stated: too early, not enough traffic yet, little left to save, savings held back, or reading the log; else null. */
+function unstatedWords(w: HeadlineWindow): string | null {
+  if (w.kind === "too-early") return `${capitalize(TERMS.tooEarly)} since then.`;
+  if (w.kind === "little-traffic") return `${capitalize(TERMS.littleTraffic)}.`;
+  if (w.kind === "little-left") return `${capitalize(TERMS.littleLeft)}: the files the module sent were already almost as small as it can make them.`;
+  if (w.kind === "held-back") return `${capitalize(TERMS.heldBack)}. Optional tuning may save more: ${w.by}.`;
+  if (w.kind === "reading") return READING_LOG_TEXT;
+  return null;
+}
+
+/**
+ * The optimizer's cache's clause in its window (cacheHeadlineWindow): " The
+ * optimizer's cache saved 2.10 MB since then." since the start (`since`
+ * names it), its day's figure over the last 24 hours, or "" without a figure
+ * to state (none, minor, too early, not enough traffic yet, being read).
+ */
+function cacheClause(cache: DeliveredFigure | null, w: HeadlineWindow, since: string): string {
+  if (w.kind === "day") {
+    const day = w.day.cache;
+    return day === null || minorCacheFigure(day, w.day.module) ? "" : ` ${capitalize(cachePartOf(day))} ${LAST_DAY_WINDOW}.`;
+  }
+  if (w.kind !== "since-start" || cache === null) return "";
+  return ` ${capitalize(cachePartOf(cache))} ${since}.`;
+}
+
+/** What the optimizer's cache saved, or how much larger its responses were, as a clause. */
+function cachePartOf(cache: DeliveredFigure): string {
+  return cache.saved < 0 ? `responses from ${TERMS.optimizerCache} were sent ${formatBytes(-cache.saved)} larger` : `${TERMS.optimizerCache} saved ${formatBytes(cache.saved)}`;
+}
+
+function deliveredSentence(module: DeliveredFigure | null, cache: DeliveredFigure | null, since: string, mostly: MostlyHost | null = null): string {
+  const cachePart = cache === null ? null : cachePartOf(cache);
   if (module === null) return `${capitalize(cachePart ?? "")} ${since}.`;
   const modulePart =
     module.direction === "larger"
       ? `The module sent optimized responses ${formatBytes(-module.saved)} larger than their originals`
       : module.direction === "same"
         ? "The module sent optimized responses the same size as their originals"
-        : `The module sent optimized responses ${smallerText(module)} (${formatBytes(module.saved)} saved)`;
+        : `The module sent optimized responses ${smallerText(module)} (${formatBytes(module.saved)} saved${mostly === null ? "" : `, ${mostly.share} of it for ${mostly.host}`})`;
   return cachePart === null ? `${modulePart} ${since}.` : `${modulePart} and ${cachePart}, ${since}.`;
+}
+
+/**
+ * A delivered figure that says little: nothing counted, the same size, or
+ * under 1% smaller. A larger-than-original figure is never minor.
+ */
+function minorDelivered(f: DeliveredFigure | null): boolean {
+  if (f === null || !f.counted) return true;
+  if (f.direction === "same") return true;
+  return f.direction === "smaller" && f.percent !== null && f.percent < 1;
+}
+
+/**
+ * A per-host console led by the optimizer's figure for the site, named as
+ * the Savings ledger names it: "The optimizer's own count: 600 KB saved on
+ * 40 responses for www.example.test (transfer bytes, compression included)
+ * since the optimizer started 8 h ago." Its per-host figure does not split
+ * compression out, so no "% smaller" is made of it: that share would credit
+ * gzip or brotli as optimization. The module's figure, minor here by the
+ * headline's rule, is left to its tile.
+ */
+function siteLeadSentence(site: SiteServes, optimizerSince: string): string {
+  const responses = site.hits === 1 ? "1 response" : `${formatCount(site.hits)} responses`;
+  return `${TERMS.countedByOptimizer}: ${formatBytes(site.saved)} saved on ${responses} for ${site.host} (transfer bytes, compression included) ${optimizerSince}.`;
 }
 
 /** The optimizer's own count: full answers whose saving it could measure, on its own time base. */
@@ -752,7 +927,7 @@ function siteSentence(input: VerdictInput, optimizer: TimeBase): string {
   if (input.wholeServer || input.optimizer.availability !== "ok" || optimizer.warming) return "";
   if (s === null || s === undefined || s.hits <= 0 || s.saved <= 0) return "";
   const responses = s.hits === 1 ? "response" : "responses";
-  return ` The optimizer's cache saved ${formatBytes(s.saved)} more on ${formatCount(s.hits)} ${responses} for ${s.host} ${optimizer.text} (transfer bytes, compression included).`;
+  return ` ${TERMS.countedByOptimizer} for ${s.host}: ${formatBytes(s.saved)} saved on ${formatCount(s.hits)} ${responses} ${optimizer.text} (transfer bytes, compression included).`;
 }
 
 /** The module's rewrite-time figure, named as such. */
@@ -967,6 +1142,21 @@ export function setupChecklist(input: SetupInput): SetupCheck[] {
 export interface HtmlCacheLine {
   name: string;
   text: string;
+  /** The same figure as a tile: the share of HTML pages served from the cache, or their count. */
+  tile: { value: string; context: string; base?: string };
+}
+
+/**
+ * The optimizer's cache's delivered figure is minor beside the module's: it
+ * saved less than 1% of what the module's own responses saved, or reads
+ * "under 1% smaller" itself. The Overview then leaves it to Savings instead of
+ * a tile and a clause of the headline. A larger-than-original figure is never
+ * minor: it is a problem to show.
+ */
+export function minorCacheFigure(cache: DeliveredFigure, module: DeliveredFigure | null): boolean {
+  if (cache.saved < 0) return false;
+  if (module !== null && module.counted && module.saved > 0 && cache.saved < module.saved * 0.01) return true;
+  return module !== null && module.counted && cache.percent !== null && cache.percent < 1;
 }
 
 export interface HtmlCacheLineInput {
@@ -1022,7 +1212,11 @@ export function htmlCacheLine(input: HtmlCacheLineInput): HtmlCacheLine | null {
       : `; ${TERMS.htmlCacheHitRate} ${formatShare(a.lookups.percent)} of ${formatCount(a.lookups.total)} pages looked up`;
   if (a.base === 0 || a.overBase) {
     if (a.served < MIN_PAGES_FOR_RATE) return null;
-    return { name: SUMMARY_TEXT.htmlName, text: `${formatCount(a.served)} pages served from the cache ${input.since}${lookups}.` };
+    return {
+      name: SUMMARY_TEXT.htmlName,
+      text: `${formatCount(a.served)} pages served from the cache ${input.since}${lookups}.`,
+      tile: { value: formatCount(a.served), context: `pages served from the cache ${input.since}` },
+    };
   }
   if (a.base < MIN_PAGES_FOR_RATE) return null;
   return {
@@ -1030,5 +1224,11 @@ export function htmlCacheLine(input: HtmlCacheLineInput): HtmlCacheLine | null {
     text:
       `${formatShare(a.percent)} of ${TERMS.htmlPagesAnswered} were served from the cache ` +
       `(${formatCount(a.served)} of ${formatCount(a.base)} ${input.since})${lookups}.`,
+    // On a tile the share and its base are two short lines, not one long clause.
+    tile: {
+      value: formatShare(a.percent),
+      context: "of HTML pages served from the cache",
+      base: `${formatCount(a.served)} of ${formatCount(a.base)} pages answered ${input.since}`,
+    },
   };
 }

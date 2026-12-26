@@ -180,7 +180,7 @@ test("the timing table: the stored copy, then the three origin rows, never one m
   await expect(page.getByTestId("html-cache-markdown-note")).toHaveText(
     "Not in these figures: 1 Markdown answer sent from the cache. It is sent as stored and is not rewritten.",
   );
-  await expect(page.getByTestId("flow-population")).toHaveText("Complete HTML responses with status 200.");
+  await expect(page.getByTestId("flow-population")).toHaveText("Complete HTML responses with status 200. Markdown answers are not counted.");
   // Nothing on the card claims a speed-up.
   await expect(page.getByTestId("html-cache-outcomes")).not.toContainText(/faster|speed-up/i);
 });
@@ -191,11 +191,11 @@ test("the flow as text: one line per part, then the timing rows", async ({ page 
   // The image's description is the same text, also while "Read as text" is closed.
   await expect(page.getByTestId("flow-text")).not.toHaveAttribute("open");
   await expect(page.getByTestId("html-cache-flow")).toHaveAccessibleDescription(
-    /^69,209 HTML pages answered since 2026-09-21 \d\d:\d\d \(.+\)\. Served from the cache: 26,552 pages \(38%\)\. .+ Not looked up: 44% under 10 ms, 64% under 100 ms\.$/,
+    /^69,209 HTML pages answered since 2026-09-21 \d\d:\d\d UTC[+−]\d\d:\d\d \(.+\)\. Served from the cache: 26,552 pages \(38%\)\. .+ Not looked up: 44% under 10 ms, 64% under 100 ms\.$/,
   );
   await page.getByTestId("flow-text").getByText("Read as text").click();
   await expect(page.getByTestId("flow-text-lines").locator("li")).toHaveText([
-    /^69,209 HTML pages answered since 2026-09-21 \d\d:\d\d \(.+\)\.$/,
+    /^69,209 HTML pages answered since 2026-09-21 \d\d:\d\d UTC[+−]\d\d:\d\d \(.+\)\.$/,
     "Served from the cache: 26,552 pages (38%). The stored copy of the origin's page, rewritten by the module.",
     "Looked up, not served: 18,558 pages (27%). No usable stored copy, or the lookup could not run. The origin answered.",
     "Not eligible: 22,525 pages (33%). The request was not eligible for the HTML cache: a cookie, a sign-in, a conditional or range request, or a URL or scope outside what the HTML cache handles.",

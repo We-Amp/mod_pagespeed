@@ -157,6 +157,16 @@ void CacheStats::MultiGet(MultiGetRequest* request) {
   }
 }
 
+void CacheStats::AppendGet(const GoogleString& key, Callback* callback,
+                           MultiGetRequest* request) {
+  if (shutdown_.value()) {
+    ValidateAndReportResult(key, CacheInterface::kNotFound, callback);
+  } else {
+    get_count_histogram_->Add(1);
+    request->emplace_back(key, new StatsCallback(this, timer_, callback));
+  }
+}
+
 void CacheStats::Put(const GoogleString& key, const SharedString& value) {
   if (!shutdown_.value()) {
     int64 start_time_us = timer_->NowMonotonicUs();

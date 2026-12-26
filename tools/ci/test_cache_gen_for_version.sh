@@ -10,11 +10,12 @@
 #
 # The rehearsals install a published baseline, upgrade to the version under
 # test and look for the optimizer's cache under /var/cache/pagespeed-optimizer/
-# v1, v2 or v3, so a wrong mapping fails a release rehearsal (or, worse, checks
+# v1 to v4, so a wrong mapping fails a release rehearsal (or, worse, checks
 # the wrong directory). The module line moved from 1.19.0 to 2.5.0, so the
 # comparison has to be numeric across the major: 2.5.0 is the first release
 # with generation 3, the published 1.15 to 1.19.0 keep theirs, and the
-# 1.19.1-pre.N dry-run tags do not move to 3.
+# 1.19.1-pre.N dry-run tags do not move to 3. 2.14.0 is the first release with
+# generation 4.
 #
 # Hermetic: the functions and thresholds are lifted out of the two scripts
 # (both start containers when run, so they are not sourced whole), the table
@@ -49,8 +50,11 @@ TABLE='
 2.5.0           v3
 2.5.1           v3
 2.10.0          v3
-3.0.0           v3
-10.0.0          v3
+2.13.0          v3
+2.14.0-rc.1     v4
+2.14.0          v4
+3.0.0           v4
+10.0.0          v4
 '
 
 # extract FILE: the threshold assignments and the two functions, verbatim.
@@ -69,7 +73,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 for s in "${SCRIPTS[@]}"; do
   extract "$s" > "$WORK/$(basename "$s").fns"
-  for need in CACHE_GEN2_SINCE= CACHE_GEN3_SINCE= 'semver_ge()' 'cache_gen_for_version()'; do
+  for need in CACHE_GEN2_SINCE= CACHE_GEN3_SINCE= CACHE_GEN4_SINCE= 'semver_ge()' 'cache_gen_for_version()'; do
     grep -qF "$need" "$WORK/$(basename "$s").fns" \
       || { echo "FAIL  $s: could not find $need"; FAILS=$((FAILS + 1)); }
   done

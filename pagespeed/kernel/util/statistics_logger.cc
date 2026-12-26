@@ -121,12 +121,24 @@ const char* const kGraphsVars[] = {
     // Variables used in /pagespeed_admin/graphs.
     // Note: It's fine that some variables here are already listed above.
     "pcache-cohorts-dom_deletes",
-    "pcache-cohorts-beacon_cohort_misses",
+    "pcache-cohorts-beacon_asked_css_misses",
+    "pcache-cohorts-beacon_asked_images_misses",
+    "pcache-cohorts-beacon_css_misses",
+    "pcache-cohorts-beacon_images_misses",
     "pcache-cohorts-dom_inserts",
     "pcache-cohorts-dom_misses",
-    "pcache-cohorts-beacon_cohort_deletes",
-    "pcache-cohorts-beacon_cohort_hits",
-    "pcache-cohorts-beacon_cohort_inserts",
+    "pcache-cohorts-beacon_asked_css_deletes",
+    "pcache-cohorts-beacon_asked_images_deletes",
+    "pcache-cohorts-beacon_css_deletes",
+    "pcache-cohorts-beacon_images_deletes",
+    "pcache-cohorts-beacon_asked_css_hits",
+    "pcache-cohorts-beacon_asked_images_hits",
+    "pcache-cohorts-beacon_css_hits",
+    "pcache-cohorts-beacon_images_hits",
+    "pcache-cohorts-beacon_asked_css_inserts",
+    "pcache-cohorts-beacon_asked_images_inserts",
+    "pcache-cohorts-beacon_css_inserts",
+    "pcache-cohorts-beacon_images_inserts",
     "pcache-cohorts-dom_hits",
     "rewrite_cached_output_missed_deadline",
     "rewrite_cached_output_hits",
@@ -235,6 +247,23 @@ const char* const kGraphsVars[] = {
     "ipro_daemon_served_css_optimized_bytes",
     "ipro_daemon_served_js_original_bytes",
     "ipro_daemon_served_js_optimized_bytes",
+    // History after a restart for the admin console's Graphs page: its key
+    // graphs read resources that could not be fetched and the stored
+    // originals served per type (part of the "served optimized" share).
+    // The requests from AI agents and the HTML cache lookups by agents and
+    // browsers are read from the log only when a graph of them is pinned or
+    // all counters are shown; Overview reads them live.
+    "num_resource_fetch_failures",
+    "ipro_daemon_served_original_css",
+    "ipro_daemon_served_original_js",
+    "ipro_daemon_served_original_image",
+    "daemon_html_agent_class_c1",
+    "daemon_html_agent_class_c3",
+    "daemon_html_agent_class_c4",
+    "daemon_html_lookup_served_agent",
+    "daemon_html_lookup_miss_agent",
+    "daemon_html_lookup_served_browser",
+    "daemon_html_lookup_miss_browser",
 };
 
 }  // namespace
@@ -271,6 +300,11 @@ void StatisticsLogger::Init() {
   for (int i = 0, n = std::size(kGraphsVars); i < n; ++i) {
     AddVariable(kGraphsVars[i]);
   }
+}
+
+void StatisticsLogger::set_statistics(Statistics* stats) {
+  statistics_ = stats;
+  Init();
 }
 
 void StatisticsLogger::InitStatsForTest() {
@@ -655,7 +689,7 @@ void StatisticsLogger::PrintVarDataAsJSON(const VarMap& parsed_var_data,
 
     GoogleString json_name;
     HtmlKeywords::Escape(var_name, &html_name);
-    EscapeToJsStringLiteral(html_name, true /* add_quotes*/, &json_name);
+    EscapeToJsonStringLiteral(html_name, true /* add_quotes*/, &json_name);
 
     writer->Write(json_name, message_handler);
     writer->Write(": [", message_handler);

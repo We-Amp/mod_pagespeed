@@ -6,6 +6,8 @@
 #include <chrono>
 #include <system_error>
 
+#include "pagespeed/kernel/base/scoped_signal_block.h"
+
 namespace net_instaweb {
 
 DaemonFilePurgeRefresher* DaemonFilePurgeRefresher::ForProcess() {
@@ -67,6 +69,21 @@ void DaemonFilePurgeRefresher::Cancel(const void* key) {
   CancelLocked(key, &lock, -1);
 }
 
+bool DaemonFilePurgeRefresher::DrainFor(int64 timeout_ms) {
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  std::deque<Item> dropped;
+  std::unique_lock<std::timed_mutex> lock(mutex_, std::defer_lock);
+  if (!lock.try_lock_until(deadline)) return false;
+  for (const Item& item : queue_) pending_.erase(item.key);
+  dropped.swap(queue_);
+  if (running_ != nullptr && std::this_thread::get_id() == thread_.get_id()) {
+    return false;
+  }
+  return idle_.wait_until(lock, deadline,
+                          [this] { return running_ == nullptr; });
+}
+
 void DaemonFilePurgeRefresher::ShutDown() {
   std::thread thread;
   {
@@ -84,14 +101,6 @@ void DaemonFilePurgeRefresher::ShutDown() {
 }
 
 void DaemonFilePurgeRefresher::Run() {
-#ifndef _WIN32
-  // No signal is delivered here: the server uses them (Apache's SIGTERM
-  // runs a prefork child's exit), as on every other thread this module
-  // starts (SystemThreadSystem::BeforeThreadRunHook).
-  sigset_t all;
-  sigfillset(&all);
-  pthread_sigmask(SIG_BLOCK, &all, nullptr);
-#endif
   std::unique_lock<std::timed_mutex> lock(mutex_);
   while (true) {
     wake_.wait(lock, [this] { return stopping_ || !queue_.empty(); });

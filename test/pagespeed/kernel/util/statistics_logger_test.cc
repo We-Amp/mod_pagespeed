@@ -179,6 +179,33 @@ class StatisticsLoggerTest : public ::testing::Test {
   StatisticsLogger logger_;
 };
 
+// The counters the admin console charts and shows on its Overview are
+// logged, so those graphs and figures have a history after a restart.
+TEST_F(StatisticsLoggerTest, LogsTheCountersTheConsoleCharts) {
+  GoogleString logged;
+  StringWriter writer(&logged);
+  DumpConsoleVarsToWriter(MockTimer::kApr_5_2010_ms, &writer);
+  for (const char* name : {
+           "num_resource_fetch_failures",
+           "ipro_daemon_served",
+           "ipro_daemon_served_original",
+           "ipro_daemon_served_original_css",
+           "ipro_daemon_served_original_js",
+           "ipro_daemon_served_original_image",
+           "ipro_daemon_fallthrough",
+           "daemon_html_agent_class_c1",
+           "daemon_html_agent_class_c3",
+           "daemon_html_agent_class_c4",
+           "daemon_html_lookup_served_agent",
+           "daemon_html_lookup_miss_agent",
+           "daemon_html_lookup_served_browser",
+           "daemon_html_lookup_miss_browser",
+       }) {
+    EXPECT_NE(GoogleString::npos, logged.find(StrCat("\n", name, ": 0\n")))
+        << name;
+  }
+}
+
 TEST_F(StatisticsLoggerTest, TestParseDataFromReader) {
   std::set<GoogleString> var_titles;
   int64 start_time;
@@ -230,10 +257,9 @@ TEST_F(StatisticsLoggerTest, TestParseDataForGraphs) {
   // is file-local to the implementation; when it changes, this is the line
   // that says so, which is the intent -- a counter reaching the graphs page is
   // a user-visible surface change and should not slip in silently. Last moved
-  // when the six variables for the sizes of optimized responses answered
-  // from the optimizer's cache were added (three pairs of
-  // ipro_daemon_served_*_bytes).
-  EXPECT_EQ(112, parsed_var_data.size());
+  // when the four counters of the beacon cohort became four for each of the
+  // four records that replaced it.
+  EXPECT_EQ(135, parsed_var_data.size());
   EXPECT_EQ(4, list_of_timestamps.size());
   file_system_.Close(log_file, &handler_);
 }
@@ -632,8 +658,17 @@ TEST_F(StatisticsLoggerTest, Escaping) {
   StringWriter writer(&json_dump);
   logger_.DumpJSON(false, var_titles, start_time, end_time, granularity_ms,
                    &writer, &handler_);
-  EXPECT_NE(GoogleString::npos, json_dump.find("&lt;bo_o&gt;\\\\"))
+  EXPECT_NE(GoogleString::npos, json_dump.find("&lt;bo_o&gt;\\u005c"))
       << json_dump;
+
+  // The dump is valid JSON and the name decodes to the HTML-escaped one.
+  std::stringstream stream(json_dump);
+  Json::Value parsed;
+  Json::CharReaderBuilder reader;
+  std::string errors;
+  ASSERT_TRUE(Json::parseFromStream(reader, stream, &parsed, &errors))
+      << json_dump;
+  EXPECT_TRUE(parsed["variables"].isMember("&lt;bo_o&gt;\\")) << json_dump;
 }
 
 // Make sure we return sensible results when there is data missing from log.

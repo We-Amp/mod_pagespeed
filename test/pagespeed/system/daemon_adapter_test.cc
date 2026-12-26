@@ -32,6 +32,7 @@
 #include "pagespeed/system/daemon_adapter.h"
 
 #ifndef _WIN32
+#include <fcntl.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -63,6 +64,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -76,11 +78,16 @@
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/string_writer.h"
+#include "pagespeed/kernel/base/statistics.h"
+#include "pagespeed/kernel/base/thread_system.h"
 #include "pagespeed/kernel/http/http_options.h"
+#include "pagespeed/kernel/util/platform.h"
+#include "pagespeed/kernel/util/simple_stats.h"
 #include "pagespeed/system/daemon_abi.h"
 #include "pagespeed/system/daemon_ipro_recorder.h"
 #include "pagespeed/system/daemon_record_arm.h"
 #include "pagespeed/system/daemon_serve_arm.h"
+#include "pagespeed/system/optimizer_volume_state.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/kernel/base/mock_message_handler.h"
 #include "test/pagespeed/kernel/base/mock_timer.h"
@@ -247,13 +254,12 @@ const char kHintFragment[] = "not in the `pagespeed` group";
 const char kOpenLockFileName[] = ".pagespeed-module-open.lock";
 
 // A daemon that reports whatever the test tells it to, and — crucially —
-// MODELS the one behaviour the mirror is written against: the volume's
-// filename is a function of the size it is opened with, and opening creates
-// the file if it is not there.  Without that, every assertion about "did we
-// attach or did we author a second volume" would be asserting against a mock
-// that cannot express the failure.  The geohash itself is not reproduced (that
-// would be a second implementation of the peer's naming); a distinguishable
-// function of the size is enough and is what the test needs.
+// MODELS the behaviour of the attach that the adapter is written against: the
+// volume's filename is a function of the size, and an attach opens the file of
+// exactly that size or finds none.  It never creates one.  The geohash itself
+// is not reproduced (that would be a second implementation of the peer's
+// naming); a distinguishable function of the size is enough and is what the
+// test needs.
 class FakeDaemonAbi : public DaemonAbi {
  public:
   FakeDaemonAbi(GoogleString volume_path, uint64_t published_size,
@@ -307,7 +313,11 @@ class FakeDaemonAbi : public DaemonAbi {
 
   bool PublishesGeneration() const override { return publishes_generation; }
 
-  int CacheOpen(const PsCacheConfig* config, void** out_cache) const override {
+  bool HasCacheAttach() const override { return has_attach; }
+
+  int CacheAttach(const PsCacheConfig* config, uint32_t wait_limit_ms,
+                  void** out_cache) const override {
+    observed_wait_limit_ms = wait_limit_ms;
     // A test can hold the open here until it says go: the witness flips as
     // the open is reached, so another thread can measure against a known
     // state, and the gate releases when it stores non-zero.
@@ -320,17 +330,21 @@ class FakeDaemonAbi : public DaemonAbi {
     observed_ram_cache_size = config->ram_cache_size;
     observed_volume_size = config->volume_size;
     ++opens;
+    if (before_open != nullptr) {
+      before_open();
+    }
     if (open_error != kPsOk) {
       return open_error;
     }
-    // Name the file from the size, and create it if absent — exactly the
-    // behaviour that turns a size disagreement into a second, cold cache.
+    // The file of exactly this size, or nothing: attaching never creates one.
     const GoogleString name = VolumeFileFor(volume_path_, config->volume_size);
-    FILE* f = fopen(name.c_str(), "a");
-    if (f != nullptr) fclose(f);
-    // Fires after the file exists and before anything else runs, so a test
-    // can make this exact name undeletable and watch the refusal's own
-    // removal fail against it.
+    FILE* f = fopen(name.c_str(), "r");
+    if (f == nullptr) {
+      return kPsErrNotFound;
+    }
+    fclose(f);
+    // Fires while the caller is still inside the attach, so a test can change
+    // the directory before the caller looks at it again.
     if (after_open != nullptr) {
       after_open(name);
     }
@@ -525,9 +539,9 @@ class FakeDaemonAbi : public DaemonAbi {
 
   size_t grown_struct_bytes = sizeof(PsCacheConfig);
   int open_error = kPsOk;
-  // Called after every open, attaching ones included, with the volume-file
-  // name the open used, once the file exists.  Set by a test that needs the
-  // name to be undeletable.
+  // Called at the start of every open, before the file is looked for.
+  std::function<void()> before_open;
+  // Called after every open that found its file, with that file's name.
   std::function<void(const GoogleString& name)> after_open;
   // The reason the peer keeps beside the code, and whether it publishes one.
   // The default text is the field failure this seam was added for: the class
@@ -541,10 +555,13 @@ class FakeDaemonAbi : public DaemonAbi {
   // skewed one.
   bool publishes_generation = true;
   uint32_t published_generation = DaemonAdapter::kCacheDirGeneration;
+  // False for an optimizer package from before ps_cache_attach.
+  bool has_attach = true;
 
   // Written by every open, and opens can overlap on several threads.
   mutable std::atomic<size_t> observed_ram_cache_size{0};
   mutable std::atomic<uint64_t> observed_volume_size{0};
+  mutable std::atomic<uint32_t> observed_wait_limit_ms{0};
   mutable size_t observed_write_bytes = 0;
   // Times the shared config's generation was read: once per start-up check
   // and once per serving-recheck probe, so a test can count probes across
@@ -1045,15 +1062,6 @@ struct ReleaseAndJoin {
   std::thread* thread;
 };
 
-// The uid the owner guard sees during the seam test, and the plain
-// function handing it back (a capturing lambda cannot become a function
-// pointer).  POSIX-only, like the guard itself; the Windows lane exercises
-// the held-open form instead.
-#ifndef _WIN32
-uid_t g_seamed_uid = 0;
-uid_t SeamedUid() { return g_seamed_uid; }
-#endif
-
 class DaemonAdapterTest : public testing::Test {
  protected:
   DaemonAdapterTest() : handler_(new NullMutex) {
@@ -1081,9 +1089,6 @@ class DaemonAdapterTest : public testing::Test {
 
   ~DaemonAdapterTest() override {
 #ifndef _WIN32
-    // A test that died between setting the uid seam and resetting it must
-    // not leave the seam set for the tests that follow.
-    DaemonAdapter::SetEffectiveUidForTesting(nullptr);
     for (const GoogleString& name : DaemonAdapter::VolumeFiles(volume_)) {
       unlink(StrCat(dir_, "/", name).c_str());
     }
@@ -1109,9 +1114,13 @@ class DaemonAdapterTest : public testing::Test {
 
   // Stand in for the daemon having already created its volume at `size`.
   void DaemonCreatedItsVolume(uint64_t size) {
-    FILE* f = fopen(FakeDaemonAbi::VolumeFileFor(volume_, size).c_str(), "a");
+    const GoogleString path = FakeDaemonAbi::VolumeFileFor(volume_, size);
+    FILE* f = fopen(path.c_str(), "a");
     ASSERT_TRUE(f != nullptr);
     fclose(f);
+#ifndef _WIN32
+    ASSERT_EQ(0, chmod(path.c_str(), 0660));  // as the daemon does
+#endif
   }
 
   // Stand in for the daemon having replaced its volume: a full cache purge
@@ -1147,8 +1156,10 @@ class DaemonAdapterTest : public testing::Test {
           abi->grown_struct_bytes = grown_struct_bytes_;
           abi->publishes_generation = publishes_generation_;
           abi->published_generation = published_generation_;
+          abi->has_attach = has_attach_;
           abi->publishes_last_error = publishes_last_error_;
           abi->last_error_message = last_error_message_;
+          abi->before_open = fake_before_open_;
           abi->after_open = fake_after_open_;
           last_abi_ = abi;
           return abi;
@@ -1272,12 +1283,13 @@ class DaemonAdapterTest : public testing::Test {
   size_t grown_struct_bytes_ = sizeof(PsCacheConfig);
   int fake_open_error_ = kPsOk;
   bool publishes_generation_ = true;
+  bool has_attach_ = true;
   bool publishes_last_error_ = true;
   const char* last_error_message_ =
       "could not set its mode to 0660 (Operation not permitted)";
   uint32_t published_generation_ = DaemonAdapter::kCacheDirGeneration;
-  // Wired onto every fake this fixture makes; a case sets it to make the
-  // volume file the open creates undeletable.
+  // Wired onto every fake this fixture makes.
+  std::function<void()> fake_before_open_;
   std::function<void(const GoogleString& name)> fake_after_open_;
   // The retry schedule's clock.  Advanced by a case, never by time passing.
   int64_t now_ms_ = 0;
@@ -1291,124 +1303,6 @@ class DaemonAdapterTest : public testing::Test {
     return dumped;
   }
 
-  // The #226 scenario, in the shape the field produces it: two server
-  // processes on one volume, a split state, and a first serving open that
-  // creates a stray.  Adapter A parks between its open and its removal;
-  // adapter B tries to open exactly there.  `disable_lock` replays the
-  // pre-fix behaviour, which is the red proof the green case pins: with
-  // the lock off, B attaches to A's stray (and keeps the handle across
-  // A's removal); with it on, B opens nothing until A is done, then makes
-  // and removes a stray of its own.
-  void RunSiblingStrayScenario(bool disable_lock) {
-    DaemonAdapter::SetVolumeOpenLockDisabledForTesting(disable_lock);
-    // The server starts while the optimizer is down: no size is
-    // published, so neither process runs the start-up mirror (the check
-    // that would otherwise own the cleanup), and each process's first
-    // serving open is one that must clean up after itself.
-    published_size_ = 0;
-    const GoogleString socket_path = SocketPath("sibling-stray.sock");
-    std::unique_ptr<DaemonAdapter> adapter_a(MakeAdapter(socket_path));
-    EXPECT_EQ(DaemonStartupStatus::kOk, adapter_a->StartupCheck());
-    ASSERT_EQ(DaemonHealth::kUnavailable, adapter_a->health());
-    FakeDaemonAbi* abi_a = last_abi_;
-    ASSERT_TRUE(abi_a != nullptr);
-    ASSERT_EQ(0, abi_a->opens);
-    std::unique_ptr<DaemonAdapter> adapter_b(MakeAdapter(socket_path));
-    EXPECT_EQ(DaemonStartupStatus::kOk, adapter_b->StartupCheck());
-    ASSERT_EQ(DaemonHealth::kUnavailable, adapter_b->health());
-    FakeDaemonAbi* abi_b = last_abi_;
-    ASSERT_TRUE(abi_b != nullptr);
-    ASSERT_TRUE(abi_b != abi_a);
-    ASSERT_EQ(0, abi_b->opens);
-    ASSERT_TRUE(DaemonAdapter::VolumeFiles(volume_).empty());
-
-    // The optimizer comes up publishing a size its own volume file does
-    // not match, and both processes' rechecks recover the arm without
-    // opening anything.
-    DaemonCreatedItsVolume(64ULL << 20);
-    ListeningSocket listener(socket_path);
-    ASSERT_TRUE(listener.bound());
-    abi_a->republished_size = kDaemonSize;
-    abi_b->republished_size = kDaemonSize;
-    now_ms_ += DaemonAdapter::kUnavailableRetryIntervalMs;
-    EXPECT_EQ(DaemonHealth::kReady, adapter_a->ServingHealth());
-    EXPECT_EQ(DaemonHealth::kReady, adapter_b->ServingHealth());
-    ASSERT_EQ(0, abi_a->opens);
-    ASSERT_EQ(0, abi_b->opens);
-
-    // A opens on its own thread and parks the moment its stray exists:
-    // from here to A's removal is exactly the window a sibling could
-    // scan, open and attach inside.
-    std::atomic<bool> parked(false);
-    std::atomic<bool> release(false);
-    abi_a->after_open = [&parked, &release](const GoogleString&) {
-      parked.store(true);
-      while (!release.load()) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-      }
-    };
-    std::thread opener_a(
-        [&]() { EXPECT_TRUE(adapter_a->RecordCache() == nullptr); });
-    ReleaseAndJoin join_a{&release, &opener_a};
-    ASSERT_TRUE(WaitFor(&parked, 5000)) << "A's open never ran";
-    ASSERT_EQ(1, abi_a->opens);
-    const GoogleString daemon_file =
-        FakeDaemonAbi::VolumeFileFor(volume_, 64ULL << 20);
-    const size_t daemon_slash = daemon_file.find_last_of('/');
-    const GoogleString daemon_name = daemon_slash == GoogleString::npos
-                                         ? daemon_file
-                                         : daemon_file.substr(daemon_slash + 1);
-
-    // B's open, exactly inside A's window.
-    if (disable_lock) {
-      // No lock: B's scan sees the stray as an ordinary candidate, its
-      // open ATTACHES to it, and the handle is published.
-      EXPECT_TRUE(adapter_b->RecordCache() != nullptr);
-      EXPECT_EQ(1, abi_b->opens);
-      EXPECT_TRUE(adapter_b->RecordCacheIfOpen() != nullptr);
-      // The "answers again" line plus the once-per-process note that the
-      // open cannot be coordinated (the lock is off).
-      EXPECT_EQ(2, handler_.MessagesOfType(kInfo)) << Messages();
-      EXPECT_NE(GoogleString::npos, Messages().find("cannot coordinate"))
-          << Messages();
-    } else {
-      const GoogleString dump_before = DumpedMessages();
-      EXPECT_TRUE(adapter_b->RecordCache() == nullptr);
-      EXPECT_EQ(0, abi_b->opens) << "B opened while A's stray was on disk";
-      EXPECT_EQ(dump_before.size(), DumpedMessages().size())
-          << "the busy try printed a line";
-      EXPECT_TRUE(adapter_b->RecordCacheIfOpen() == nullptr);
-      // The quiet window, and no attempt spent: an attempt would back off
-      // kRecordCacheFirstBackoffMs (a second of virtual time), a busy lock
-      // only kVolumeOpenLockBusyRetryMs, so an open at +350 ms proves the
-      // attempt counter never moved.
-      now_ms_ += 100;
-      EXPECT_TRUE(adapter_b->RecordCache() == nullptr);
-      EXPECT_EQ(0, abi_b->opens);
-    }
-
-    release.store(true);
-    opener_a.join();
-    // A detected the split, removed its own stray and stopped for good.
-    EXPECT_TRUE(adapter_a->RecordCacheIfOpen() == nullptr);
-
-    if (disable_lock) {
-      // The split this lock exists to prevent: B still holds a published
-      // handle onto the file A removed.
-      EXPECT_TRUE(adapter_b->RecordCacheIfOpen() != nullptr);
-    } else {
-      now_ms_ += 100 + DaemonAdapter::kVolumeOpenLockBusyRetryMs;
-      EXPECT_TRUE(adapter_b->RecordCache() == nullptr);
-      EXPECT_EQ(1, abi_b->opens) << "B's own open never ran";
-      EXPECT_TRUE(adapter_b->RecordCacheIfOpen() == nullptr);
-    }
-
-    // Only the optimizer's own file is left, whatever happened above.
-    const std::vector<GoogleString> files = DaemonAdapter::VolumeFiles(volume_);
-    ASSERT_EQ(1u, files.size()) << JoinCollection(files, ", ");
-    EXPECT_EQ(daemon_name, files[0]);
-    EXPECT_GE(handler_.MessagesOfType(kError), 1) << Messages();
-  }
 };
 
 // --- unconfigured -----------------------------------------------------------
@@ -1928,33 +1822,170 @@ TEST_F(DaemonAdapterTest,
   EXPECT_GE(second_ms, 1900) << second_ms;
 }
 
-TEST_F(DaemonAdapterTest, TheVolumeSplitIsNeverRechecked) {
-  // The refusal is final by design: the split is a setup fault an operator
-  // must fix, not a race that time heals.  The recheck leaves it alone even
-  // though the socket answers and the daemon publishes a size, because a
-  // verdict that flipped back here would attach this module to a volume it
-  // must not touch.
-  DaemonCreatedItsVolume(64ULL << 20);  // the daemon's file, at a size it
-                                        // does not publish
-  const GoogleString socket_path = SocketPath("split-retry.sock");
+TEST_F(DaemonAdapterTest, AVolumeOfAnotherSizeIsNotOpenedAndLookedAtAgain) {
+  // The size the daemon publishes and the file on disk do not match, as after
+  // a change of the cache size that the daemon has not finished.  The server
+  // starts, nothing is opened or created, and in-place optimization comes on
+  // by itself once the daemon has its volume.
+  DaemonCreatedItsVolume(64ULL << 20);
+  const GoogleString old_file =
+      FakeDaemonAbi::VolumeFileFor(volume_, 64ULL << 20);
+  FILE* f = fopen(old_file.c_str(), "a");
+  ASSERT_TRUE(f != nullptr);
+  ASSERT_NE(EOF, fputs("the worker's volume, with content", f));
+  fclose(f);
+  const std::vector<GoogleString> before = DaemonAdapter::VolumeFiles(volume_);
+  struct stat stat_before;
+  ASSERT_EQ(0, stat(old_file.c_str(), &stat_before));
+  const GoogleString socket_path = SocketPath("othersize.sock");
   ListeningSocket listener(socket_path);
   ASSERT_TRUE(listener.bound());
 
   std::unique_ptr<DaemonAdapter> adapter(MakeAdapter(socket_path));
-  EXPECT_EQ(DaemonStartupStatus::kRefuseToStart, adapter->StartupCheck());
-  ASSERT_EQ(DaemonHealth::kUnavailable, adapter->health());
-  ASSERT_EQ(1u, DaemonAdapter::VolumeFiles(volume_).size());
-  ASSERT_TRUE(last_abi_ != nullptr);
-  ASSERT_EQ(1, last_abi_->opens);
-
-  now_ms_ += 10 * DaemonAdapter::kUnavailableRetryIntervalMs;
-  EXPECT_EQ(DaemonHealth::kUnavailable, adapter->ServingHealth());
+  EXPECT_EQ(DaemonStartupStatus::kOk, adapter->StartupCheck());
   EXPECT_EQ(DaemonHealth::kUnavailable, adapter->health());
-  // Nothing was probed, opened or created, and nothing new was said.
-  EXPECT_EQ(1, last_abi_->opens);
-  EXPECT_EQ(1u, DaemonAdapter::VolumeFiles(volume_).size());
-  EXPECT_EQ(1, handler_.MessagesOfType(kError)) << Messages();
-  EXPECT_EQ(0, handler_.MessagesOfType(kInfo)) << Messages();
+  EXPECT_TRUE(adapter->unavailable_is_retryable());
+  EXPECT_EQ(1, handler_.MessagesOfType(kError));
+  EXPECT_NE(GoogleString::npos,
+            Messages().find("no volume of the size the worker publishes"))
+      << Messages();
+  EXPECT_NE(GoogleString::npos, Messages().find("again every 30 seconds"))
+      << Messages();
+
+  // Still no file of that size when the server looks again, for longer than
+  // any other error would be tried.
+  now_ms_ += DaemonAdapter::kUnavailableRetryIntervalMs;
+  EXPECT_EQ(DaemonHealth::kReady, adapter->ServingHealth());
+  EXPECT_EQ(0, CountSubstring(Messages(), "in-place optimization is on"));
+  for (int i = 0; i < DaemonAdapter::kRecordCacheMaxAttempts + 3; ++i) {
+    EXPECT_TRUE(adapter->RecordCacheForRequest() == nullptr);
+    now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs;
+  }
+  EXPECT_EQ(1, CountSubstring(Messages(), "tries again every 60 seconds"));
+  EXPECT_EQ(before, DaemonAdapter::VolumeFiles(volume_));
+  struct stat stat_after;
+  ASSERT_EQ(0, stat(old_file.c_str(), &stat_after));
+  EXPECT_EQ(stat_before.st_size, stat_after.st_size);
+  EXPECT_EQ(stat_before.st_ino, stat_after.st_ino);
+
+  DaemonCreatedItsVolume(kDaemonSize);
+  EXPECT_TRUE(adapter->RecordCacheForRequest() != nullptr);
+  EXPECT_EQ(kDaemonSize, last_abi_->observed_volume_size);
+  EXPECT_EQ(2u, DaemonAdapter::VolumeFiles(volume_).size());
+}
+
+TEST_F(DaemonAdapterTest, AResizeDuringTheStartUpCheckIsHarmless) {
+  // The daemon publishes its new size first and creates the new file after
+  // that.  This start sees only the old file, and the new one appears during
+  // the attach.  The new file is the daemon's, whichever user owns it: it is
+  // used and never removed.  (Only root can give it to another user.)
+  std::vector<bool> owners = {false};
+#ifndef _WIN32
+  if (geteuid() == 0) owners.push_back(true);
+#endif
+  int round = 0;
+  for (const bool other_user : owners) {
+    SCOPED_TRACE(other_user);
+    DaemonCreatedItsVolume(64ULL << 20);
+    const GoogleString created =
+        FakeDaemonAbi::VolumeFileFor(volume_, kDaemonSize);
+    remove(created.c_str());
+    fake_before_open_ = [&]() {
+      DaemonCreatedItsVolume(kDaemonSize);
+#ifndef _WIN32
+      if (other_user) {
+        EXPECT_EQ(0, chown(created.c_str(), 1, 1));
+      }
+#endif
+    };
+    const GoogleString socket_path =
+        SocketPath(StrCat("resize", IntegerToString(round++), ".sock"));
+    ListeningSocket listener(socket_path);
+    ASSERT_TRUE(listener.bound());
+    std::unique_ptr<DaemonAdapter> adapter(MakeAdapter(socket_path));
+    EXPECT_EQ(DaemonStartupStatus::kOk, adapter->StartupCheck());
+    EXPECT_EQ(DaemonHealth::kReady, adapter->health());
+    EXPECT_EQ(0, handler_.MessagesOfType(kError)) << Messages();
+    EXPECT_TRUE(adapter->RecordCache() != nullptr);
+    EXPECT_EQ(2u, DaemonAdapter::VolumeFiles(volume_).size());
+  }
+}
+
+TEST_F(DaemonAdapterTest, ValuesThatChangeDuringTheStartUpCheckAreReadAgain) {
+  // The daemon restarts with another size while this start attaches to the
+  // volume of the earlier one.
+  const uint64_t kResized = 64ULL << 20;
+  DaemonCreatedItsVolume(kDaemonSize);
+  fake_after_open_ = [&](const GoogleString&) {
+    last_abi_->republished_size = kResized;
+    DaemonCreatedItsVolume(kResized);
+  };
+  const GoogleString socket_path = SocketPath("changed.sock");
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  std::unique_ptr<DaemonAdapter> adapter(MakeAdapter(socket_path));
+  EXPECT_EQ(DaemonStartupStatus::kOk, adapter->StartupCheck());
+  EXPECT_EQ(DaemonHealth::kUnavailable, adapter->health());
+  EXPECT_TRUE(adapter->unavailable_is_retryable());
+  EXPECT_EQ(last_abi_->opens, last_abi_->closes);
+  last_abi_->after_open = nullptr;
+  now_ms_ += DaemonAdapter::kUnavailableRetryIntervalMs;
+  EXPECT_EQ(DaemonHealth::kReady, adapter->ServingHealth());
+  EXPECT_TRUE(adapter->RecordCache() != nullptr);
+  EXPECT_EQ(kResized, last_abi_->observed_volume_size);
+  EXPECT_EQ(2u, DaemonAdapter::VolumeFiles(volume_).size());
+}
+
+TEST_F(DaemonAdapterTest, AVolumeWithoutItsModeYetIsTriedAgain) {
+  // For a moment after the daemon has created the file, other users have
+  // access to it, and the library refuses it.
+  fake_open_error_ = kPsErrIo;
+  last_error_message_ = "the volume has mode 0644, other users can access it";
+  DaemonCreatedItsVolume(kDaemonSize);
+  const GoogleString socket_path = SocketPath("mode.sock");
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  std::unique_ptr<DaemonAdapter> adapter(MakeAdapter(socket_path));
+  EXPECT_EQ(DaemonStartupStatus::kOk, adapter->StartupCheck());
+  EXPECT_EQ(DaemonHealth::kUnavailable, adapter->health());
+  EXPECT_TRUE(adapter->unavailable_is_retryable());
+  EXPECT_EQ(1, CountSubstring(Messages(), "has mode 0644")) << Messages();
+  EXPECT_NE(GoogleString::npos, Messages().find("again every 30 seconds"));
+
+  // While serving, the ordinary schedule applies.
+  now_ms_ += DaemonAdapter::kUnavailableRetryIntervalMs;
+  EXPECT_EQ(DaemonHealth::kReady, adapter->ServingHealth());
+  EXPECT_TRUE(adapter->RecordCacheForRequest() == nullptr);
+  EXPECT_EQ(1, CountSubstring(Messages(), "(attempt 1 of 12)")) << Messages();
+  EXPECT_EQ(2, CountSubstring(Messages(), "has mode 0644")) << Messages();
+  last_abi_->open_error = kPsOk;
+  now_ms_ += DaemonAdapter::kRecordCacheFirstBackoffMs;
+  EXPECT_TRUE(adapter->RecordCacheForRequest() != nullptr);
+}
+
+TEST_F(DaemonAdapterTest, ADamagedVolumeIsTriedAgain) {
+  // The daemon repairs its own volume when it restarts, however long that
+  // takes.
+  fake_open_error_ = kPsErrCorrupted;
+  DaemonCreatedItsVolume(kDaemonSize);
+  const GoogleString socket_path = SocketPath("damaged.sock");
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  std::unique_ptr<DaemonAdapter> adapter(MakeAdapter(socket_path));
+  EXPECT_EQ(DaemonStartupStatus::kOk, adapter->StartupCheck());
+  EXPECT_EQ(DaemonHealth::kUnavailable, adapter->health());
+  EXPECT_TRUE(adapter->unavailable_is_retryable());
+  EXPECT_NE(GoogleString::npos, Messages().find("restart the optimizer worker"))
+      << Messages();
+  now_ms_ += DaemonAdapter::kUnavailableRetryIntervalMs;
+  EXPECT_EQ(DaemonHealth::kReady, adapter->ServingHealth());
+  for (int i = 0; i < DaemonAdapter::kRecordCacheMaxAttempts + 3; ++i) {
+    EXPECT_TRUE(adapter->RecordCacheForRequest() == nullptr);
+    now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs;
+  }
+  EXPECT_EQ(1, CountSubstring(Messages(), "tries again every 60 seconds"));
+  last_abi_->open_error = kPsOk;
+  EXPECT_TRUE(adapter->RecordCacheForRequest() != nullptr);
 }
 
 TEST_F(DaemonAdapterTest, AnUnpublishedVolumeIsPickedUpWhenTheDaemonCreatesIt) {
@@ -2046,9 +2077,8 @@ TEST_F(DaemonAdapterTest, OnlyDaemonNotRunningVerdictsAreRetried) {
   // The design's test 4: every start-up verdict except the three
   // "not running" ones is final for the process's life, and the recheck
   // must leave each of them alone even when the socket answers and a size
-  // is published.  The volume split's finality is pinned above
-  // (TheVolumeSplitIsNeverRechecked); these are the other exits a later
-  // edit might wrongly mark retryable.  The open failure is the
+  // is published: these are the exits a later edit might wrongly mark
+  // retryable.  The open failure is the
   // load-bearing one: its recheck gates would all pass, so only
   // unavailable_is_retryable_ keeps the verdict down.
   const std::vector<std::pair<const char*, std::function<void()>>> faults = {
@@ -2098,7 +2128,7 @@ TEST_F(DaemonAdapterTest, TwoThreadsRecheckingAfterTheIntervalMakeOneProbe) {
   // however many request threads reach ServingHealth() together, exactly
   // one of them probes -- the compare-and-swap claim is the same idiom the
   // generation check uses.  Two threads start behind a barrier and the fake
-  // counts generation reads, one per probe: the start-up check's read plus
+  // counts generation reads, one per probe: the start-up check's reads plus
   // exactly one more.  This also puts the recheck's concurrent path under
   // the sanitizer lanes, which nothing else exercises.
   DaemonCreatedItsVolume(kDaemonSize);
@@ -2107,7 +2137,7 @@ TEST_F(DaemonAdapterTest, TwoThreadsRecheckingAfterTheIntervalMakeOneProbe) {
   EXPECT_EQ(DaemonStartupStatus::kOk, adapter->StartupCheck());
   ASSERT_EQ(DaemonHealth::kUnavailable, adapter->health());
   ASSERT_TRUE(last_abi_ != nullptr);
-  ASSERT_EQ(1, last_abi_->generation_reads.load());
+  const int start_reads = last_abi_->generation_reads.load();
 
   ListeningSocket listener(socket_path);
   ASSERT_TRUE(listener.bound());
@@ -2133,7 +2163,7 @@ TEST_F(DaemonAdapterTest, TwoThreadsRecheckingAfterTheIntervalMakeOneProbe) {
     thread.join();
   }
 
-  EXPECT_EQ(2, last_abi_->generation_reads.load())
+  EXPECT_EQ(start_reads + 1, last_abi_->generation_reads.load())
       << "two threads behind a barrier made more than one probe";
   EXPECT_EQ(DaemonHealth::kReady, adapter->health());
   EXPECT_EQ(1, handler_.MessagesOfType(kInfo)) << Messages();
@@ -2215,55 +2245,6 @@ TEST_F(DaemonAdapterTest, ServingRecheckDueOnlyWhenTheRetryIntervalHasPassed) {
   DaemonAdapter unconfigured("", "", &handler_);
   EXPECT_EQ(DaemonStartupStatus::kOk, unconfigured.StartupCheck());
   EXPECT_FALSE(unconfigured.ServingRecheckDue());
-}
-
-TEST_F(DaemonAdapterTest, ARecoveredSplitsFirstOpenRemovesTheFileItCreated) {
-  // The web server started while the optimizer was down, so no size was
-  // published and the start-up mirror -- the check that normally removes
-  // the file its own test open creates -- never ran.  The daemon then came
-  // up publishing a size its volume file does not match (a mismatched
-  // module/daemon package pair).  The recheck reattaches, and the first
-  // real open in this process detects the split: it must not only refuse
-  // the volume, it must remove the file it just created, exactly the way a
-  // refusing start does -- left on disk, that file is one a later pool
-  // recycle or restart would attach to quietly.
-  published_size_ = 0;
-  const GoogleString socket_path = SocketPath("recovered-split.sock");
-  std::unique_ptr<DaemonAdapter> adapter(MakeAdapter(socket_path));
-  EXPECT_EQ(DaemonStartupStatus::kOk, adapter->StartupCheck());
-  ASSERT_EQ(DaemonHealth::kUnavailable, adapter->health());
-  ASSERT_TRUE(DaemonAdapter::VolumeFiles(volume_).empty());
-  ASSERT_TRUE(last_abi_ != nullptr);
-  ASSERT_EQ(0, last_abi_->opens);
-
-  // The daemon starts: it answers, publishes a size, and has a volume on
-  // disk at a size it does not publish.
-  last_abi_->republished_size = kDaemonSize;
-  DaemonCreatedItsVolume(64ULL << 20);
-  ListeningSocket listener(socket_path);
-  ASSERT_TRUE(listener.bound());
-
-  now_ms_ += DaemonAdapter::kUnavailableRetryIntervalMs;
-  EXPECT_EQ(DaemonHealth::kReady, adapter->ServingHealth());
-  EXPECT_EQ(0, last_abi_->opens) << "the recheck opened nothing";
-
-  // The first open lands on the split: one error, and the file the open
-  // created is gone, so only the daemon's own volume remains.
-  EXPECT_TRUE(adapter->RecordCache() == nullptr);
-  EXPECT_EQ(1, last_abi_->opens);
-  const std::vector<GoogleString> files = DaemonAdapter::VolumeFiles(volume_);
-  ASSERT_EQ(1u, files.size());
-  const GoogleString created =
-      FakeDaemonAbi::VolumeFileFor(volume_, kDaemonSize);
-  const size_t created_slash = created.find_last_of('/');
-  const GoogleString created_name = created_slash == GoogleString::npos
-                                        ? created
-                                        : created.substr(created_slash + 1);
-  EXPECT_NE(created_name, files[0]) << "the file the open created is on disk";
-  EXPECT_EQ(2, handler_.MessagesOfType(kError)) << Messages();
-  EXPECT_NE(GoogleString::npos,
-            Messages().find("This process removed the file it created"))
-      << Messages();
 }
 
 // --- permission denied vs absent (H2/H3) -----------------------------------
@@ -2502,12 +2483,12 @@ TEST_F(DaemonAdapterTest, APermissionDeniedSocketNamesTheGroup) {
 // cache_dir_generation.  A skew is a loud handshake failure; an absent field
 // is the legacy layout, tolerated and announced once.
 
-TEST_F(DaemonAdapterTest, TheCompiledGenerationIsThree) {
-  EXPECT_EQ(3u, DaemonAdapter::kCacheDirGeneration);
+TEST_F(DaemonAdapterTest, TheCompiledGenerationIsFour) {
+  EXPECT_EQ(4u, DaemonAdapter::kCacheDirGeneration);
 }
 
 TEST_F(DaemonAdapterTest, AGenerationMismatchIsALoudHandshakeFailure) {
-  // A v1 daemon vs a v3 module: the two layouts share nothing, so the
+  // A v1 daemon vs a v4 module: the two layouts share nothing, so the
   // substrate goes down loudly -- and the volume is NEVER opened at the
   // other generation's geometry.
   published_generation_ = 1;
@@ -2551,7 +2532,7 @@ TEST_F(DaemonAdapterTest, APreH1DaemonIsToleratedWithOneLoudLine) {
 TEST_F(DaemonAdapterTest, AGenerationOfZeroIsUnknownNotAMismatch) {
   // The reader exists but the field is absent from the shared config: the
   // same tolerance as a pre-H1 daemon, and definitely not read as
-  // "generation 0" refusing against a build for generation 3.
+  // "generation 0" refusing against a build for generation 4.
   published_generation_ = 0;
   DaemonCreatedItsVolume(kDaemonSize);
   const GoogleString socket_path = SocketPath("genzero.sock");
@@ -2563,6 +2544,182 @@ TEST_F(DaemonAdapterTest, AGenerationOfZeroIsUnknownNotAMismatch) {
   EXPECT_EQ(DaemonHealth::kReady, adapter->health());
   EXPECT_EQ(1, handler_.MessagesOfType(kError));
   EXPECT_NE(GoogleString::npos, Messages().find("legacy")) << Messages();
+}
+
+TEST_F(DaemonAdapterTest, ALowerGenerationIsLookedAtAgain) {
+  // The optimizer package is upgraded, its worker has not restarted yet.
+  published_generation_ = DaemonAdapter::kCacheDirGeneration - 1;
+  const GoogleString socket_path = SocketPath("upgrade.sock");
+  std::unique_ptr<DaemonAdapter> adapter(MakeAdapter(socket_path));
+  EXPECT_EQ(DaemonStartupStatus::kOk, adapter->StartupCheck());
+  EXPECT_EQ(DaemonHealth::kUnavailable, adapter->health());
+  ASSERT_TRUE(last_abi_ != nullptr);
+
+  DaemonCreatedItsVolume(kDaemonSize);
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  now_ms_ += DaemonAdapter::kUnavailableRetryIntervalMs;
+  EXPECT_EQ(DaemonHealth::kUnavailable, adapter->ServingHealth());
+  last_abi_->published_generation = DaemonAdapter::kCacheDirGeneration;
+  now_ms_ += DaemonAdapter::kUnavailableRetryIntervalMs;
+  EXPECT_EQ(DaemonHealth::kReady, adapter->ServingHealth());
+  EXPECT_EQ(0, last_abi_->opens);
+  EXPECT_TRUE(adapter->RecordCache() != nullptr);
+}
+
+TEST_F(DaemonAdapterTest, ALowerGenerationIsFinalForAnOlderLibrary) {
+  // The library stays loaded, and would open a volume of the old format.
+  published_generation_ = DaemonAdapter::kCacheDirGeneration - 1;
+  has_attach_ = false;
+  DaemonCreatedItsVolume(kDaemonSize);
+  const GoogleString socket_path = SocketPath("oldlib.sock");
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  std::unique_ptr<DaemonAdapter> adapter(MakeAdapter(socket_path));
+  EXPECT_EQ(DaemonStartupStatus::kOk, adapter->StartupCheck());
+  ASSERT_TRUE(last_abi_ != nullptr);
+  last_abi_->published_generation = DaemonAdapter::kCacheDirGeneration;
+  now_ms_ += 10 * DaemonAdapter::kUnavailableRetryIntervalMs;
+  EXPECT_EQ(DaemonHealth::kUnavailable, adapter->ServingHealth());
+  EXPECT_EQ(0, last_abi_->opens);
+}
+
+TEST_F(DaemonAdapterTest, ALibraryThatCannotAttachOpensNothing) {
+  // No generation is published, so the generation check does not stop it.
+  publishes_generation_ = false;
+  has_attach_ = false;
+  DaemonCreatedItsVolume(kDaemonSize);
+  const GoogleString socket_path = SocketPath("nolimit.sock");
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  std::unique_ptr<DaemonAdapter> adapter(MakeAdapter(socket_path));
+  EXPECT_EQ(DaemonStartupStatus::kOk, adapter->StartupCheck());
+  EXPECT_EQ(DaemonHealth::kUnavailable, adapter->health());
+  EXPECT_NE(GoogleString::npos, Messages().find("older than this module"))
+      << Messages();
+  now_ms_ += 10 * DaemonAdapter::kUnavailableRetryIntervalMs;
+  EXPECT_EQ(DaemonHealth::kUnavailable, adapter->ServingHealth());
+  EXPECT_TRUE(adapter->RecordCache() == nullptr);
+  ASSERT_TRUE(last_abi_ != nullptr);
+  EXPECT_EQ(0, last_abi_->opens);
+}
+
+TEST_F(DaemonAdapterTest, ADirectoryTheDaemonLeftNamesTheNewPath) {
+  // The daemon marks an older directory with its own generation and no size.
+  published_size_ = 0;
+  const GoogleString dir = dir_;
+  const GoogleString configured = volume_;
+  const struct {
+    const char* path;
+    const char* replacement;  // nullptr: not an older directory
+  } cases[] = {
+      {"/v3/cache", "/v4/cache"},
+      {"/v1//cache.vol", "/v4//cache.vol"},
+      {"/v4/cache", nullptr},
+      {"/v5/cache", nullptr},
+      {"/v0/cache", nullptr},
+      {"/v03/cache", nullptr},
+      {"/v/cache", nullptr},
+      {"/v3x/cache", nullptr},
+      {"/v3/sub/cache", nullptr},
+      {"/cache", nullptr},
+  };
+  int moved = 0;
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.path);
+    volume_ = StrCat(dir, c.path);
+    std::unique_ptr<DaemonAdapter> adapter(MakeAdapter(SocketPath("m.sock")));
+    EXPECT_EQ(DaemonStartupStatus::kOk, adapter->StartupCheck());
+    EXPECT_EQ(DaemonHealth::kUnavailable, adapter->health());
+    ASSERT_TRUE(last_abi_ != nullptr);
+    EXPECT_EQ(0, last_abi_->opens);
+    EXPECT_EQ(c.replacement == nullptr, adapter->unavailable_is_retryable());
+    if (c.replacement != nullptr) {
+      ++moved;
+      EXPECT_NE(GoogleString::npos,
+                Messages().find(StrCat("Set DaemonVolumePath to ", dir,
+                                       c.replacement, " and restart")))
+          << Messages();
+    }
+  }
+  EXPECT_EQ(moved, CountSubstring(Messages(), "has moved"));
+  volume_ = configured;
+}
+
+TEST_F(DaemonAdapterTest, AnUpgradeWhileServingNamesTheNewPathOnce) {
+  published_generation_ = DaemonAdapter::kCacheDirGeneration - 1;
+  published_size_ = 0;
+  const GoogleString configured = volume_;
+  volume_ = StrCat(dir_, "/v3/cache");
+  std::unique_ptr<DaemonAdapter> adapter(MakeAdapter(SocketPath("u.sock")));
+  EXPECT_EQ(DaemonStartupStatus::kOk, adapter->StartupCheck());
+  ASSERT_TRUE(last_abi_ != nullptr);
+  EXPECT_EQ(0, CountSubstring(Messages(), "has moved"));
+  last_abi_->published_generation = DaemonAdapter::kCacheDirGeneration;
+  for (int i = 0; i < 3; ++i) {
+    now_ms_ += DaemonAdapter::kUnavailableRetryIntervalMs;
+    EXPECT_EQ(DaemonHealth::kUnavailable, adapter->ServingHealth());
+  }
+  EXPECT_EQ(1, CountSubstring(Messages(), "has moved")) << Messages();
+  volume_ = configured;
+}
+
+TEST_F(DaemonAdapterTest, EveryOpenHasAWaitLimit) {
+  const GoogleString socket_path = SocketPath("limit.sock");
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  std::unique_ptr<DaemonAdapter> serving(ReadyAdapter(socket_path));
+  EXPECT_EQ(DaemonAdapter::kVolumeOpenStartupWaitMs,
+            last_abi_->observed_wait_limit_ms);
+  EXPECT_TRUE(serving->RecordCacheForRequest() != nullptr);
+  EXPECT_EQ(DaemonAdapter::kVolumeOpenServingWaitMs,
+            last_abi_->observed_wait_limit_ms);
+
+  std::unique_ptr<DaemonAdapter> worker(ReadyAdapter(socket_path));
+  last_abi_->observed_wait_limit_ms = 0;
+  EXPECT_TRUE(worker->RecordCacheAtWorkerStart() != nullptr);
+  EXPECT_EQ(DaemonAdapter::kVolumeOpenStartupWaitMs,
+            last_abi_->observed_wait_limit_ms);
+}
+
+TEST_F(DaemonAdapterTest, ABusyVolumeIsTriedAgain) {
+  // The worker is still creating a large volume, at the start of the server
+  // and at the first request.
+  fake_open_error_ = kPsErrBusy;
+  DaemonCreatedItsVolume(kDaemonSize);
+  const GoogleString socket_path = SocketPath("busy.sock");
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  std::unique_ptr<DaemonAdapter> adapter(MakeAdapter(socket_path));
+  EXPECT_EQ(DaemonStartupStatus::kOk, adapter->StartupCheck());
+  EXPECT_EQ(DaemonHealth::kUnavailable, adapter->health());
+  now_ms_ += DaemonAdapter::kUnavailableRetryIntervalMs;
+  EXPECT_EQ(DaemonHealth::kReady, adapter->ServingHealth());
+
+  ASSERT_TRUE(last_abi_ != nullptr);
+  EXPECT_EQ(1, last_abi_->opens);
+  // More often than another error would be tried.
+  const int rounds = DaemonAdapter::kRecordCacheMaxAttempts + 3;
+  for (int i = 1; i <= rounds; ++i) {
+    SCOPED_TRACE(i);
+    EXPECT_TRUE(adapter->RecordCacheForRequest() == nullptr);
+    EXPECT_EQ(1 + i, last_abi_->opens);
+    // Not again before the pause is over.
+    now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs - 1;
+    EXPECT_TRUE(adapter->RecordCacheForRequest() == nullptr);
+    EXPECT_EQ(1 + i, last_abi_->opens);
+    ++now_ms_;
+  }
+  EXPECT_EQ(1, CountSubstring(Messages(), "tries again every 60 seconds"));
+  EXPECT_EQ(0, CountSubstring(Messages(), "(attempt "));
+
+  // Another error starts the ordinary schedule at its first attempt.
+  last_abi_->open_error = kPsErrNoSpace;
+  EXPECT_TRUE(adapter->RecordCacheForRequest() == nullptr);
+  EXPECT_EQ(1, CountSubstring(Messages(), "(attempt 1 of 12)")) << Messages();
+  last_abi_->open_error = kPsOk;
+  now_ms_ += DaemonAdapter::kRecordCacheFirstBackoffMs;
+  EXPECT_TRUE(adapter->RecordCacheForRequest() != nullptr);
 }
 
 // --- the start-up refusal, repeated once the message history exists -------
@@ -2634,10 +2791,10 @@ TEST_F(DaemonAdapterTest, AHealthyOrUnconfiguredStartRepeatsNothing) {
   EXPECT_EQ(1, handler_.TotalMessages()) << Messages();
 }
 
-// --- the mirror cannot be evaluated ⇒ degrade, and NEVER open --------------
+// --- the size is not known ⇒ degrade, and NEVER open ------------------------
 
 TEST_F(DaemonAdapterTest, AnOlderDaemonThatPublishesNoSizeDegrades) {
-  // The mandatory mirror needs the daemon's real size.  A daemon package that
+  // The attach needs the daemon's real size.  A daemon package that
   // predates the publishing entry point cannot supply it — that is a degrade,
   // not a refusal, because an out-of-step pair is not a corrupt one.
   publishes_size_ = false;
@@ -2727,7 +2884,7 @@ TEST_F(DaemonAdapterTest, NoVolumeOnDiskDegradesAndCreatesNothing) {
   EXPECT_EQ(0, last_abi_->opens);
 }
 
-// --- the mirror ------------------------------------------------------------
+// --- the inherited size -----------------------------------------------------
 
 TEST_F(DaemonAdapterTest, InheritingTheDaemonsSizeAttachesToItsVolume) {
   DaemonCreatedItsVolume(kDaemonSize);
@@ -2744,46 +2901,6 @@ TEST_F(DaemonAdapterTest, InheritingTheDaemonsSizeAttachesToItsVolume) {
   ASSERT_TRUE(last_abi_ != nullptr);
   EXPECT_EQ(kDaemonSize, last_abi_->observed_volume_size);
   EXPECT_EQ(1u, DaemonAdapter::VolumeFiles(volume_).size());
-}
-
-TEST_F(DaemonAdapterTest, AuthoringASecondVolumeRefusesToStart) {
-  // The daemon's volume on disk was made at one size; the daemon now publishes
-  // another.  Opening lands on a new file — a split cache — and that is the
-  // one condition worth refusing a start over, because it is silent.  The
-  // refused start removes the file its own open created, so the directory
-  // holds exactly what it held before the check.
-  DaemonCreatedItsVolume(64ULL << 20);
-  // Real content, so "untouched" is a claim about bytes and the inode,
-  // not just about a name and a zero length.
-  const GoogleString daemon_file_name =
-      FakeDaemonAbi::VolumeFileFor(volume_, 64ULL << 20);
-  FILE* daemon_bytes = fopen(daemon_file_name.c_str(), "a");
-  ASSERT_TRUE(daemon_bytes != nullptr);
-  ASSERT_NE(EOF, fputs("the worker's volume, with content", daemon_bytes));
-  fclose(daemon_bytes);
-  const std::vector<GoogleString> before = DaemonAdapter::VolumeFiles(volume_);
-  struct stat daemon_file;
-  ASSERT_EQ(0, stat(daemon_file_name.c_str(), &daemon_file));
-  ASSERT_GT(daemon_file.st_size, 0);
-  const GoogleString socket_path = SocketPath("split.sock");
-  ListeningSocket listener(socket_path);
-  ASSERT_TRUE(listener.bound());
-  std::unique_ptr<DaemonAdapter> adapter(MakeAdapter(socket_path));
-  EXPECT_EQ(DaemonStartupStatus::kRefuseToStart, adapter->StartupCheck());
-  EXPECT_EQ(1, handler_.MessagesOfType(kError));
-  // ONE volume file remains — the daemon's — and it is the same file,
-  // the same inode with the same bytes, as before the refused check.
-  EXPECT_EQ(before, DaemonAdapter::VolumeFiles(volume_));
-  struct stat after_file;
-  ASSERT_EQ(0, stat(daemon_file_name.c_str(), &after_file));
-  EXPECT_EQ(daemon_file.st_size, after_file.st_size);
-  EXPECT_EQ(daemon_file.st_ino, after_file.st_ino);
-  // And the refusal says so.
-  EXPECT_NE(GoogleString::npos,
-            DumpedMessages().find("This start removed the file it created"));
-  EXPECT_NE(GoogleString::npos,
-            DumpedMessages().find(
-                "so the directory holds only what it held before this start"));
 }
 
 TEST_F(DaemonAdapterTest, LeftoverVolumesFromAResizeWarnButStillStart) {
@@ -2880,241 +2997,19 @@ TEST_F(DaemonAdapterTest, ExtensionedVolumePathAttachesToTheDaemonsVolume) {
   EXPECT_EQ(1u, DaemonAdapter::VolumeFiles(volume_).size());
 }
 
-TEST_F(DaemonAdapterTest, ExtensionedStemStillRefusesASecondVolume) {
-  // The mirror has to keep working on the extensioned form: the daemon's
-  // volume on disk was made at one size and the daemon now publishes another,
-  // so opening lands on a NEW "cache-6-<size>.vol" — a split cache, and the
-  // one condition worth refusing a start over.  The refused start removes
-  // the file it created here too.
+TEST_F(DaemonAdapterTest, ExtensionedStemDoesNotUseAVolumeOfAnotherSize) {
   volume_ = StrCat(dir_, "/cache.vol");
   DaemonCreatedItsVolume(64ULL << 20);
   const std::vector<GoogleString> before = DaemonAdapter::VolumeFiles(volume_);
-  const GoogleString socket_path = SocketPath("extsplit.sock");
+  const GoogleString socket_path = SocketPath("extsize.sock");
   ListeningSocket listener(socket_path);
   ASSERT_TRUE(listener.bound());
   std::unique_ptr<DaemonAdapter> adapter(MakeAdapter(socket_path));
-  EXPECT_EQ(DaemonStartupStatus::kRefuseToStart, adapter->StartupCheck());
+  EXPECT_EQ(DaemonStartupStatus::kOk, adapter->StartupCheck());
+  EXPECT_TRUE(adapter->unavailable_is_retryable());
   EXPECT_EQ(1, handler_.MessagesOfType(kError));
   EXPECT_EQ(before, DaemonAdapter::VolumeFiles(volume_));
 }
-
-TEST_F(DaemonAdapterTest, EveryConsecutiveStartRefusesUntilSizesAgree) {
-  // The file a refusal leaves behind is the next start's silent split: the next
-  // start over the same directory finds two files, calls them left-overs,
-  // and attaches to the file the refusal created.  With the refusal
-  // removing its own file, the second check — a fresh adapter, what a
-  // restart or a new worker process is — refuses the same way, and the
-  // daemon's file is the only one left.
-  DaemonCreatedItsVolume(64ULL << 20);
-  const GoogleString socket_path = SocketPath("twice.sock");
-  ListeningSocket listener(socket_path);
-  ASSERT_TRUE(listener.bound());
-  std::unique_ptr<DaemonAdapter> first(MakeAdapter(socket_path));
-  EXPECT_EQ(DaemonStartupStatus::kRefuseToStart, first->StartupCheck());
-  first.reset();
-  std::unique_ptr<DaemonAdapter> second(MakeAdapter(socket_path));
-  EXPECT_EQ(DaemonStartupStatus::kRefuseToStart, second->StartupCheck());
-  EXPECT_EQ(1u, DaemonAdapter::VolumeFiles(volume_).size());
-  // And the recovery the message points at: the daemon's volume for the
-  // published size appears (the daemon restarted onto it), and a third
-  // start attaches -- the left-over-files branch, then ready.
-  DaemonCreatedItsVolume(kDaemonSize);
-  std::unique_ptr<DaemonAdapter> third(MakeAdapter(socket_path));
-  EXPECT_EQ(DaemonStartupStatus::kOk, third->StartupCheck());
-  EXPECT_EQ(DaemonHealth::kReady, third->health());
-  EXPECT_EQ(2u, DaemonAdapter::VolumeFiles(volume_).size());
-}
-
-TEST_F(DaemonAdapterTest, ARefusalRemovesOnlyTheFileItCreated) {
-  // Present BEFORE the check: the daemon's own volume, a COUNTED
-  // left-over volume from an earlier cache size (the refusal fires with a
-  // left-over already in the directory, because the published size's file
-  // is still absent), and a small-tier companion under the very name the
-  // refusal's open is about to create.  The companion is not a volume the
-  // scan counts and everything here predates the open, so the refusal's
-  // removal must leave all of it exactly where it was, while still taking
-  // away what the open created.
-  DaemonCreatedItsVolume(64ULL << 20);
-  DaemonCreatedItsVolume(32ULL << 20);  // left over from an earlier size
-  const GoogleString leftover =
-      FakeDaemonAbi::VolumeFileFor(volume_, 32ULL << 20);
-  const GoogleString companion =
-      FakeDaemonAbi::VolumeFileFor(StrCat(volume_, ".small"), kDaemonSize);
-  FILE* companion_file = fopen(companion.c_str(), "a");
-  ASSERT_TRUE(companion_file != nullptr);
-  fclose(companion_file);
-  const std::vector<GoogleString> before = DaemonAdapter::VolumeFiles(volume_);
-  ASSERT_EQ(2u, before.size());
-  const GoogleString created =
-      FakeDaemonAbi::VolumeFileFor(volume_, kDaemonSize);
-  const GoogleString socket_path = SocketPath("family.sock");
-  ListeningSocket listener(socket_path);
-  ASSERT_TRUE(listener.bound());
-  std::unique_ptr<DaemonAdapter> adapter(MakeAdapter(socket_path));
-  EXPECT_EQ(DaemonStartupStatus::kRefuseToStart, adapter->StartupCheck());
-  // The created volume file is gone; both pre-existing volumes remain...
-  EXPECT_EQ(before, DaemonAdapter::VolumeFiles(volume_));
-  struct stat leftover_stat;
-  ASSERT_EQ(0, stat(leftover.c_str(), &leftover_stat))
-      << "the refusal removed a COUNTED left-over that existed before it";
-  // ...the message's removal clause names only the created file (by its
-  // name as the scan lists it, not its full path)...
-  const GoogleString dumped = DumpedMessages();
-  const size_t created_slash = created.find_last_of('/');
-  const GoogleString created_name = created_slash == GoogleString::npos
-                                        ? created
-                                        : created.substr(created_slash + 1);
-  EXPECT_NE(GoogleString::npos,
-            dumped.find(StrCat("This start removed the file it created (",
-                               created_name, ")")))
-      << dumped;
-  // ...and the pre-existing companion survived the refusal untouched.
-  struct stat companion_stat;
-  EXPECT_EQ(0, stat(companion.c_str(), &companion_stat))
-      << "the refusal removed a file that existed before the check";
-  EXPECT_EQ(0, remove(companion.c_str()));
-}
-
-TEST_F(DaemonAdapterTest, ARefusalWhoseRemovalFailsStillRefuses) {
-  // The delete can fail in two ways that need OPPOSITE advice.  POSIX,
-  // staged here by making the directory non-writable the moment the open
-  // has created the file: our own failure, safe to remove by hand.  A
-  // live holder on Windows (staged by holding the file open WITH
-  // delete sharing, as the cache library does) almost certainly means
-  // the OPTIMIZER holds it: its live volume, which an operator must
-  // leave in place.  The verdict stays refused on both.
-  DaemonCreatedItsVolume(64ULL << 20);
-  const GoogleString created =
-      FakeDaemonAbi::VolumeFileFor(volume_, kDaemonSize);
-  const GoogleString socket_path = SocketPath("stuck.sock");
-  ListeningSocket listener(socket_path);
-  ASSERT_TRUE(listener.bound());
-#ifndef _WIN32
-  if (geteuid() == 0) {
-    GTEST_SKIP() << "permission bits do not bind root";
-  }
-#endif
-#ifdef _WIN32
-  HANDLE held = INVALID_HANDLE_VALUE;
-  fake_after_open_ = [&](const GoogleString&) {
-    std::wstring wide;
-    if (Utf8ToWidePath(created, &wide)) {
-      // Held the way the cache library holds a volume: delete sharing
-      // allowed, so a plain delete would succeed; only the share-mode
-      // probe in the removal can see this holder.
-      held = CreateFileW(wide.c_str(), GENERIC_READ,
-                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                         nullptr, OPEN_EXISTING, 0, nullptr);
-    }
-  };
-#else
-  fake_after_open_ = [&](const GoogleString&) { chmod(dir_.c_str(), 0500); };
-#endif
-  std::unique_ptr<DaemonAdapter> adapter(MakeAdapter(socket_path));
-  EXPECT_EQ(DaemonStartupStatus::kRefuseToStart, adapter->StartupCheck());
-  // The file this start created is still there...
-  struct stat created_stat;
-  EXPECT_EQ(0, stat(created.c_str(), &created_stat))
-      << "the undeletable file vanished although its removal failed";
-  // ...and the refusal names what to do about it: by hand on POSIX, in
-  // place on Windows.
-  const GoogleString dumped = DumpedMessages();
-#ifdef _WIN32
-  EXPECT_NE(GoogleString::npos, dumped.find("was left in place")) << dumped;
-  EXPECT_NE(GoogleString::npos, dumped.find("another process holds it open"))
-      << dumped;
-  EXPECT_NE(GoogleString::npos, dumped.find("Do not remove it")) << dumped;
-  EXPECT_EQ(GoogleString::npos, dumped.find("Remove what remains by hand"))
-      << dumped;
-#else
-  EXPECT_NE(GoogleString::npos,
-            dumped.find("could not remove the file it created"))
-      << dumped;
-  EXPECT_NE(GoogleString::npos,
-            dumped.find("Remove what is still there by hand"))
-      << dumped;
-#endif
-  EXPECT_NE(GoogleString::npos,
-            dumped.find("Start or restart the optimizer worker"))
-      << dumped;
-#ifdef _WIN32
-  if (held != INVALID_HANDLE_VALUE) {
-    CloseHandle(held);
-  }
-#else
-  chmod(dir_.c_str(), 0700);
-#endif
-}
-
-#ifndef _WIN32
-TEST_F(DaemonAdapterTest, ARefusalLeavesAnotherUsersVolumeInPlace) {
-  // The guard for the daemon-made direction of the race: what appeared
-  // during the check can be the optimizer daemon's own new volume, and a
-  // start must not unlink it.  Staged through the uid seam -- an
-  // ordinary-user run cannot chown a file to another user, and this case
-  // must run in CI, which never runs as root: the seam makes the guard
-  // see the test's own file as another user's.  The advice for this case
-  // is the opposite of the manual step: the file is most likely the
-  // optimizer's live volume, and the next start SHOULD attach to it.
-  DaemonCreatedItsVolume(64ULL << 20);
-  g_seamed_uid = geteuid() + 1;  // "another user": not us, whoever we are
-  DaemonAdapter::SetEffectiveUidForTesting(&SeamedUid);
-  const GoogleString socket_path = SocketPath("foreign.sock");
-  ListeningSocket listener(socket_path);
-  ASSERT_TRUE(listener.bound());
-  std::unique_ptr<DaemonAdapter> adapter(MakeAdapter(socket_path));
-  EXPECT_EQ(DaemonStartupStatus::kRefuseToStart, adapter->StartupCheck());
-  DaemonAdapter::SetEffectiveUidForTesting(nullptr);
-  // The refusal stands and the "other user's" file is still there...
-  const GoogleString created =
-      FakeDaemonAbi::VolumeFileFor(volume_, kDaemonSize);
-  struct stat foreign_stat;
-  ASSERT_EQ(0, stat(created.c_str(), &foreign_stat));
-  // ...the message says what it is, tells the operator to LEAVE it, and
-  // never advises removing it by hand.
-  const GoogleString dumped = DumpedMessages();
-  EXPECT_NE(GoogleString::npos, dumped.find("owned by another user")) << dumped;
-  EXPECT_NE(GoogleString::npos,
-            dumped.find("most likely the optimizer worker's new volume"))
-      << dumped;
-  EXPECT_NE(GoogleString::npos, dumped.find("was left in place")) << dumped;
-  EXPECT_NE(GoogleString::npos, dumped.find("Do not remove it")) << dumped;
-  EXPECT_EQ(GoogleString::npos, dumped.find("Remove what remains by hand"))
-      << dumped;
-  EXPECT_EQ(GoogleString::npos,
-            dumped.find("This start removed the file it created"))
-      << dumped;
-}
-
-TEST_F(DaemonAdapterTest, ARefusalNeverUnlinksARealForeignOwnedVolume) {
-  // The same guard with a file whose REAL owner is another user: only
-  // root can stage that (chown), and under a user-namespace sandbox even
-  // root cannot (chown fails) -- so the staging is asserted, not assumed.
-  if (geteuid() != 0) {
-    GTEST_SKIP() << "a really foreign owner can only be staged as root";
-  }
-  DaemonCreatedItsVolume(64ULL << 20);
-  const GoogleString created =
-      FakeDaemonAbi::VolumeFileFor(volume_, kDaemonSize);
-  fake_after_open_ = [&created](const GoogleString&) {
-    ASSERT_EQ(0, chown(created.c_str(), 1, 1))
-        << "chown failed (user-namespace sandbox); the staging did not "
-           "happen";
-  };
-  const GoogleString socket_path = SocketPath("foreign2.sock");
-  ListeningSocket listener(socket_path);
-  ASSERT_TRUE(listener.bound());
-  std::unique_ptr<DaemonAdapter> adapter(MakeAdapter(socket_path));
-  EXPECT_EQ(DaemonStartupStatus::kRefuseToStart, adapter->StartupCheck());
-  struct stat foreign_stat;
-  ASSERT_EQ(0, stat(created.c_str(), &foreign_stat));
-  EXPECT_EQ(1u, foreign_stat.st_uid);
-  const GoogleString dumped = DumpedMessages();
-  EXPECT_NE(GoogleString::npos, dumped.find("owned by another user")) << dumped;
-  EXPECT_EQ(GoogleString::npos, dumped.find("Remove what remains by hand"))
-      << dumped;
-}
-#endif  // _WIN32
 
 void MakeDirLike(const GoogleString& path) {
 #ifdef _WIN32
@@ -3130,94 +3025,6 @@ void RemoveDirLike(const GoogleString& path) {
 #else
   rmdir(path.c_str());
 #endif
-}
-
-TEST_F(DaemonAdapterTest, ADirectoryShapedVolumePathTakesTheManualBranch) {
-  // A configured path that IS a directory makes the scan count every
-  // regular file inside, so a name that appeared during the check can be
-  // anything at all and the removal must not touch it: the manual branch,
-  // with the file named by its full path.  Staged by creating a regular
-  // file inside the directory at the moment the open has created the
-  // (beside-the-directory) split file.
-  volume_ = StrCat(dir_, "/dirvol");
-  MakeDirLike(volume_);
-  DaemonCreatedItsVolume(64ULL << 20);
-  // The separator the production message joins with (the platform's own),
-  // so the full-path assertion compares like with like.
-#ifdef _WIN32
-  const GoogleString inside = StrCat(volume_, "\\rogue-6-1073741824");
-#else
-  const GoogleString inside = StrCat(volume_, "/rogue-6-1073741824");
-#endif
-  fake_after_open_ = [&](const GoogleString&) {
-    FILE* f = fopen(inside.c_str(), "a");
-    if (f != nullptr) {
-      fclose(f);
-    }
-  };
-  const GoogleString socket_path = SocketPath("dirshape.sock");
-  ListeningSocket listener(socket_path);
-  ASSERT_TRUE(listener.bound());
-  std::unique_ptr<DaemonAdapter> adapter(MakeAdapter(socket_path));
-  EXPECT_EQ(DaemonStartupStatus::kRefuseToStart, adapter->StartupCheck());
-  // The file inside is untouched...
-  struct stat inside_stat;
-  ASSERT_EQ(0, stat(inside.c_str(), &inside_stat))
-      << "the removal touched a file inside the directory-shaped path";
-  // ...and the message names it by its full path and says why.
-  const GoogleString dumped = DumpedMessages();
-  EXPECT_NE(GoogleString::npos, dumped.find(inside)) << dumped;
-  EXPECT_NE(GoogleString::npos,
-            dumped.find("does not remove files inside a directory-shaped "
-                        "volume path"))
-      << dumped;
-  EXPECT_NE(GoogleString::npos, dumped.find("remove it by hand")) << dumped;
-  EXPECT_EQ(0, remove(inside.c_str()));
-}
-
-TEST_F(DaemonAdapterTest,
-       AStemMatchingNameInsideADirectoryShapedPathIsUnverified) {
-  // The plain-case D1 route: a file that appears INSIDE a directory-shaped
-  // configured path under a name that DOES match the stem.  The removal
-  // looks for it beside the directory, does not find it there, and reports
-  // the removal call as gone -- but the re-scan still lists it from
-  // inside.  The message must say the removal could not be CONFIRMED
-  // (naming the file), never claim an empty removal, and the file must
-  // still be on disk.
-  volume_ = StrCat(dir_, "/dirvol");
-  MakeDirLike(volume_);
-  DaemonCreatedItsVolume(64ULL << 20);
-  const GoogleString stem_like = StrCat(volume_, "/dirvol-6-1073741824");
-  fake_after_open_ = [&](const GoogleString&) {
-    FILE* f = fopen(stem_like.c_str(), "a");
-    if (f != nullptr) {
-      fclose(f);
-    }
-  };
-  const GoogleString socket_path = SocketPath("dirshape2.sock");
-  ListeningSocket listener(socket_path);
-  ASSERT_TRUE(listener.bound());
-  std::unique_ptr<DaemonAdapter> adapter(MakeAdapter(socket_path));
-  EXPECT_EQ(DaemonStartupStatus::kRefuseToStart, adapter->StartupCheck());
-  // The file inside is untouched...
-  struct stat inside_stat;
-  ASSERT_EQ(0, stat(stem_like.c_str(), &inside_stat))
-      << "the removal touched a file inside the directory-shaped path";
-  // ...the message says its removal could not be confirmed, by name...
-  const GoogleString dumped = DumpedMessages();
-  EXPECT_NE(GoogleString::npos,
-            dumped.find("could not confirm that the file it created"))
-      << dumped;
-  EXPECT_NE(GoogleString::npos,
-            dumped.find(StrCat("(", "dirvol-6-1073741824", ")")))
-      << dumped;
-  // ...and it never claims an empty removal or a clean directory.
-  EXPECT_EQ(GoogleString::npos, dumped.find("removed the file it created ()"))
-      << dumped;
-  EXPECT_EQ(GoogleString::npos,
-            dumped.find("holds only what it held before this start"))
-      << dumped;
-  EXPECT_EQ(0, remove(stem_like.c_str()));
 }
 
 TEST_F(DaemonAdapterTest, ExtensionedSmallTierCompanionIsNotASecondVolume) {
@@ -3330,7 +3137,7 @@ TEST_F(DaemonAdapterTest, LeadingDotStemFindsTheDaemonsVolume) {
 }
 
 TEST_F(DaemonAdapterTest, UnopenableVolumeTurnsIproOff) {
-  fake_open_error_ = 2;
+  fake_open_error_ = kPsErrIo;
   DaemonCreatedItsVolume(kDaemonSize);
   const GoogleString socket_path = SocketPath("brk.sock");
   ListeningSocket listener(socket_path);
@@ -3451,7 +3258,7 @@ TEST_F(DaemonAdapterTest, DoesNotCountADirectoryNamedLikeAVolume) {
 // the peer's own reason wherever the installed library publishes one.
 
 TEST_F(DaemonAdapterTest, TheStartupProbeNamesThePeersReason) {
-  fake_open_error_ = 2;
+  fake_open_error_ = kPsErrIo;
   DaemonCreatedItsVolume(kDaemonSize);
   const GoogleString socket_path = SocketPath("why.sock");
   ListeningSocket listener(socket_path);
@@ -3471,7 +3278,7 @@ TEST_F(DaemonAdapterTest, AnOlderPeerWithoutAReasonStillNamesTheErrorClass) {
   // was published must still produce the line it always produced -- not an
   // empty reason, and not a refusal to start.
   publishes_last_error_ = false;
-  fake_open_error_ = 2;
+  fake_open_error_ = kPsErrIo;
   DaemonCreatedItsVolume(kDaemonSize);
   const GoogleString socket_path = SocketPath("old.sock");
   ListeningSocket listener(socket_path);
@@ -3508,7 +3315,7 @@ TEST_F(DaemonAdapterTest, AnIdlePeerReportingAnEmptyReasonAddsNothing) {
   // nullptr.  Checking only for nullptr would print a bare "()" -- worse than
   // the line this change set out to improve.
   last_error_message_ = "";
-  fake_open_error_ = 2;
+  fake_open_error_ = kPsErrIo;
   DaemonCreatedItsVolume(kDaemonSize);
   const GoogleString socket_path = SocketPath("idle.sock");
   ListeningSocket listener(socket_path);
@@ -3527,7 +3334,7 @@ TEST_F(DaemonAdapterTest, AReasonThatRepeatsTheErrorClassIsNotPrintedTwice) {
   // sentence StrError returns.  Joining them blindly would print the words
   // twice and read like two different facts.
   last_error_message_ = "fake error";
-  fake_open_error_ = 2;
+  fake_open_error_ = kPsErrIo;
   DaemonCreatedItsVolume(kDaemonSize);
   const GoogleString socket_path = SocketPath("dup.sock");
   ListeningSocket listener(socket_path);
@@ -3912,6 +3719,39 @@ TEST_F(DaemonAdapterTest, AReplacedVolumeIsReopened) {
   EXPECT_EQ(opens + 1, last_abi_->opens);
 }
 
+// The time of the replacement that made the volume in use is known from the
+// moment its handle is handed out: 0 while the daemon never replaced its
+// volume, and the time the generation was published after that.
+TEST_F(DaemonAdapterTest, TheTimeOfTheReplacementComesWithTheNewHandle) {
+  const GoogleString socket_path = SocketPath("gen1t.sock");
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  std::unique_ptr<DaemonAdapter> adapter(ReadyAdapter(socket_path));
+  ASSERT_TRUE(last_abi_ != nullptr);
+  EXPECT_EQ(0, adapter->VolumeReplacedAtMs());
+  ASSERT_TRUE(adapter->RecordCache() != nullptr);
+  EXPECT_EQ(0, adapter->VolumeReplacedAtMs()) << "no generation file yet";
+
+  const int64_t before_ms =
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::system_clock::now().time_since_epoch())
+          .count();
+  DaemonPublishedGeneration(1);
+  // Seen only at the next look, and known once the new volume is open.
+  EXPECT_EQ(0, adapter->VolumeReplacedAtMs());
+  now_ms_ += DaemonAdapter::kVolumeGenerationCheckIntervalMs;
+  ASSERT_TRUE(adapter->RecordCache() != nullptr);
+  const int64_t replaced_ms = adapter->VolumeReplacedAtMs();
+  // The file's time in whole seconds, on a file system that may round down.
+  EXPECT_GE(replaced_ms, before_ms - 2000);
+  EXPECT_LE(replaced_ms, before_ms + 60000);
+
+  // It never goes back.
+  now_ms_ += 10 * DaemonAdapter::kVolumeGenerationCheckIntervalMs;
+  ASSERT_TRUE(adapter->RecordCache() != nullptr);
+  EXPECT_EQ(replaced_ms, adapter->VolumeReplacedAtMs());
+}
+
 TEST_F(DaemonAdapterTest, TheStaleHandleIsNotHandedOutBeforeTheReopen) {
   // Between the moment the replacement is seen and the reopen, the accessor
   // that never opens must hand out nothing: a request answered by the origin
@@ -4138,10 +3978,187 @@ TEST_F(DaemonAdapterTest, AReopenWaitsUntilTheDaemonPublishesASize) {
   EXPECT_EQ(opens, last_abi_->opens) << "it opened without knowing the size";
 
   last_abi_->republishes_nothing = false;
-  now_ms_ += DaemonAdapter::kRecordCacheFirstBackoffMs;
+  now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs;
   EXPECT_TRUE(adapter->RecordCache() != nullptr);
   EXPECT_EQ(opens + 1, last_abi_->opens);
 }
+
+TEST_F(DaemonAdapterTest, WhatTheWorkerDoesNotPublishYetIsWaitedForWithoutLimit) {
+  // No published size, then no readable generation: both pass when the
+  // worker is back, however long that takes, so neither uses up the attempts.
+  const GoogleString socket_path = SocketPath("gen28.sock");
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  std::unique_ptr<DaemonAdapter> adapter(ReadyAdapter(socket_path));
+  ASSERT_TRUE(last_abi_ != nullptr);
+  const int opens = last_abi_->opens;
+  const int errors = handler_.MessagesOfType(kError);
+  const int warnings = handler_.MessagesOfType(kWarning);
+  const int rounds = DaemonAdapter::kRecordCacheMaxAttempts + 3;
+
+  last_abi_->republishes_nothing = true;
+  for (int i = 0; i < rounds; ++i) {
+    EXPECT_TRUE(adapter->RecordCache() == nullptr);
+    now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs;
+  }
+  EXPECT_EQ(warnings + 1, handler_.MessagesOfType(kWarning)) << Messages();
+
+  last_abi_->republishes_nothing = false;
+  WriteGenerationFile("not a number\n");
+  for (int i = 0; i < rounds; ++i) {
+    EXPECT_TRUE(adapter->RecordCache() == nullptr);
+    now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs;
+  }
+  EXPECT_EQ(warnings + 2, handler_.MessagesOfType(kWarning)) << Messages();
+  EXPECT_EQ(errors, handler_.MessagesOfType(kError)) << Messages();
+  EXPECT_EQ(opens, last_abi_->opens);
+
+  DaemonPublishedGeneration(1);
+  EXPECT_TRUE(adapter->RecordCache() != nullptr);
+  EXPECT_EQ(opens + 1, last_abi_->opens);
+}
+
+#ifndef _WIN32
+TEST_F(DaemonAdapterTest, AVolumeFileThatCannotBeLookedAtIsWaitedFor) {
+  // A dangling link has the volume's name and no file behind it.
+  const GoogleString socket_path = SocketPath("gen29.sock");
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  std::unique_ptr<DaemonAdapter> adapter(ReadyAdapter(socket_path));
+  ASSERT_TRUE(last_abi_ != nullptr);
+  const int opens = last_abi_->opens;
+  const GoogleString file = FakeDaemonAbi::VolumeFileFor(volume_, kDaemonSize);
+  ASSERT_EQ(0, remove(file.c_str()));
+  ASSERT_EQ(0, symlink(StrCat(dir_, "/gone").c_str(), file.c_str()));
+
+  for (int i = 0; i < DaemonAdapter::kRecordCacheMaxAttempts + 3; ++i) {
+    EXPECT_TRUE(adapter->RecordCache() == nullptr);
+    now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs;
+  }
+  EXPECT_EQ(opens, last_abi_->opens);
+  EXPECT_EQ(1, CountSubstring(Messages(), "tries again every 60 seconds"))
+      << Messages();
+
+  ASSERT_EQ(0, remove(file.c_str()));
+  DaemonCreatedItsVolume(kDaemonSize);
+  EXPECT_TRUE(adapter->RecordCache() != nullptr);
+}
+
+TEST_F(DaemonAdapterTest, ASharedConfigThatMayNotBeReadIsNamedInTheLog) {
+  // The optimizer was started by hand as another user: its directory can be
+  // listed, its shared config cannot be read.  The library then answers as
+  // if there were none, at start-up and in a serving process.
+  if (geteuid() == 0) {
+    GTEST_SKIP() << "permission bits do not bind root";
+  }
+  const char kDenied[] =
+      "permission denied reading the optimizer's pagespeed-shared.conf";
+  const GoogleString conf = StrCat(dir_, "/pagespeed-shared.conf");
+  std::ofstream(conf) << "version=1\n";
+  const GoogleString socket_path = SocketPath("conf1.sock");
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  std::unique_ptr<DaemonAdapter> adapter(ReadyAdapter(socket_path));
+  ASSERT_TRUE(last_abi_ != nullptr);
+  EXPECT_EQ("", DaemonAdapter::SharedConfigDenied(volume_));
+
+  ASSERT_EQ(0, chmod(conf.c_str(), 0000));
+  last_abi_->republishes_nothing = true;
+  const int errors = handler_.MessagesOfType(kError);
+  EXPECT_TRUE(adapter->RecordCache() == nullptr);
+  EXPECT_NE(GoogleString::npos, Messages().find(kDenied)) << Messages();
+  // An error: nginx does not show warnings by default.
+  EXPECT_EQ(errors + 1, handler_.MessagesOfType(kError)) << Messages();
+  // Readable again: used without a restart of the web server.
+  ASSERT_EQ(0, chmod(conf.c_str(), 0600));
+  last_abi_->republishes_nothing = false;
+  now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs;
+  EXPECT_TRUE(adapter->RecordCache() != nullptr);
+
+  // The same at start-up, instead of "it may not be running yet".
+  DaemonAdapter::ResetAnnouncementsForTesting();
+  published_size_ = 0;
+  ASSERT_EQ(0, chmod(conf.c_str(), 0000));
+  std::unique_ptr<DaemonAdapter> starting(MakeAdapter(socket_path));
+  EXPECT_EQ(DaemonStartupStatus::kOk, starting->StartupCheck());
+  EXPECT_EQ(DaemonHealth::kUnavailable, starting->health());
+  EXPECT_NE(GoogleString::npos,
+            Messages().find(StrCat("is not used: ", kDenied)))
+      << Messages();
+  EXPECT_EQ(GoogleString::npos, Messages().find("may not be running yet"))
+      << Messages();
+  // No file at all is not a permission problem.
+  ASSERT_EQ(0, remove(conf.c_str()));
+  EXPECT_EQ("", DaemonAdapter::SharedConfigDenied(volume_));
+
+  // The web server started first, and the file came later: named once, at
+  // the next look.
+  DaemonAdapter::ResetAnnouncementsForTesting();
+  std::unique_ptr<DaemonAdapter> first(MakeAdapter(socket_path));
+  EXPECT_EQ(DaemonStartupStatus::kOk, first->StartupCheck());
+  EXPECT_NE(GoogleString::npos, Messages().find("may not be running yet"))
+      << Messages();
+  const int before = handler_.MessagesOfType(kError);
+  now_ms_ += DaemonAdapter::kUnavailableRetryIntervalMs;
+  EXPECT_EQ(DaemonHealth::kUnavailable, first->ServingHealth());
+  EXPECT_EQ(before, handler_.MessagesOfType(kError)) << Messages();
+  std::ofstream(conf) << "version=1\n";
+  ASSERT_EQ(0, chmod(conf.c_str(), 0000));
+  for (int i = 0; i < 3; ++i) {
+    now_ms_ += DaemonAdapter::kUnavailableRetryIntervalMs;
+    EXPECT_EQ(DaemonHealth::kUnavailable, first->ServingHealth());
+  }
+  EXPECT_EQ(before + 1, handler_.MessagesOfType(kError)) << Messages();
+  ASSERT_EQ(0, remove(conf.c_str()));
+}
+
+TEST_F(DaemonAdapterTest, MissingPermissionStillUsesUpTheAttempts) {
+  // Waiting does not give this process a permission: the retries are bounded,
+  // the last line is an error, and every line names the likely fix.
+  if (geteuid() == 0) {
+    GTEST_SKIP() << "permission bits do not bind root";
+  }
+  const GoogleString gen = StrCat(volume_, ".gen");
+  // The generation file, then the whole directory.  Without the search bit
+  // the names can be listed and no file can be looked at.
+  const struct {
+    const char* socket;
+    const GoogleString path;
+    mode_t denied;
+    mode_t restored;
+  } kCases[] = {{"gen30.sock", gen, 0000, 0600},
+                {"gen31.sock", dir_, 0000, 0700},
+                {"gen32.sock", dir_, 0400, 0700}};
+  for (const auto& test : kCases) {
+    SCOPED_TRACE(test.socket);
+    const GoogleString socket_path = SocketPath(test.socket);
+    ListeningSocket listener(socket_path);
+    ASSERT_TRUE(listener.bound());
+    DaemonPublishedGeneration(1);
+    std::unique_ptr<DaemonAdapter> adapter(ReadyAdapter(socket_path));
+    ASSERT_TRUE(last_abi_ != nullptr);
+    DaemonAdapter::ResetAnnouncementsForTesting();
+    const int opens = last_abi_->opens;
+    const int errors = handler_.MessagesOfType(kError);
+    const int warnings = handler_.MessagesOfType(kWarning);
+
+    ASSERT_EQ(0, chmod(test.path.c_str(), test.denied));
+    for (int i = 0; i < DaemonAdapter::kRecordCacheMaxAttempts + 3; ++i) {
+      EXPECT_TRUE(adapter->RecordCache() == nullptr);
+      now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs;
+    }
+    EXPECT_EQ(0, chmod(test.path.c_str(), test.restored));
+
+    EXPECT_EQ(opens, last_abi_->opens);
+    EXPECT_EQ(errors + 1, handler_.MessagesOfType(kError)) << Messages();
+    EXPECT_LE(warnings + DaemonAdapter::kRecordCacheMaxAttempts - 1,
+              handler_.MessagesOfType(kWarning))
+        << Messages();
+    EXPECT_NE(GoogleString::npos, Messages().find(kHintFragment)) << Messages();
+    EXPECT_TRUE(adapter->RecordCache() == nullptr) << "tried after giving up";
+  }
+}
+#endif  // !_WIN32
 
 TEST_F(DaemonAdapterTest,
        AnUnreadableGenerationNeverClearsADetectedReplacement) {
@@ -4226,7 +4243,7 @@ TEST_F(DaemonAdapterTest, AVolumeIsNotOpenedWhileItsGenerationIsUnknown) {
   EXPECT_EQ(warnings + 1, handler_.MessagesOfType(kWarning));
 
   DaemonPublishedGeneration(5);
-  now_ms_ += DaemonAdapter::kRecordCacheFirstBackoffMs;
+  now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs;
   EXPECT_TRUE(adapter->RecordCache() != nullptr);
   EXPECT_EQ(opens + 1, last_abi_->opens);
   EXPECT_TRUE(adapter->RecordCacheIfOpen() != nullptr);
@@ -4303,8 +4320,7 @@ TEST_F(DaemonAdapterTest, AReopenUsesTheSizeTheDaemonPublishesNow) {
 }
 
 TEST_F(DaemonAdapterTest, AReopenWithNoVolumeFileOpensNothing) {
-  // The daemon has not created its new volume (yet).  An open would create
-  // one -- a volume of this module's making -- so there is no open at all.
+  // The daemon has not created its new volume (yet).
   const GoogleString socket_path = SocketPath("gen11.sock");
   ListeningSocket listener(socket_path);
   ASSERT_TRUE(listener.bound());
@@ -4343,10 +4359,8 @@ TEST_F(DaemonAdapterTest, AReopenWithNoVolumeFileOpensNothing) {
   EXPECT_EQ(1u, DaemonAdapter::VolumeFiles(volume_).size());
 }
 
-TEST_F(DaemonAdapterTest, AReopenBesideASecondVolumeFileOpensNothing) {
-  // Two volume files: this module cannot tell which one the daemon uses, and
-  // one of them may be a file another process created by mistake.  Nothing
-  // is opened until exactly one is left.
+TEST_F(DaemonAdapterTest, AReopenBesideASecondVolumeFileUsesThePublishedSize) {
+  // A change of the cache size leaves the old file beside the new one.
   const uint64_t kResized = 64ULL << 20;
   const GoogleString socket_path = SocketPath("gen17.sock");
   ListeningSocket listener(socket_path);
@@ -4354,22 +4368,14 @@ TEST_F(DaemonAdapterTest, AReopenBesideASecondVolumeFileOpensNothing) {
   std::unique_ptr<DaemonAdapter> adapter(ReadyAdapter(socket_path));
   ASSERT_TRUE(last_abi_ != nullptr);
   ASSERT_TRUE(adapter->RecordCache() != nullptr);
-  const int opens = last_abi_->opens;
 
   last_abi_->republished_size = kResized;
   DaemonCreatedItsVolume(kResized);
   DaemonPublishedGeneration(1);
   now_ms_ += DaemonAdapter::kVolumeGenerationCheckIntervalMs;
-  EXPECT_TRUE(adapter->RecordCache() == nullptr);
-  EXPECT_TRUE(adapter->RecordCacheIfOpen() == nullptr);
-  EXPECT_EQ(opens, last_abi_->opens);
-
-  ASSERT_EQ(0,
-            remove(FakeDaemonAbi::VolumeFileFor(volume_, kDaemonSize).c_str()));
-  now_ms_ += DaemonAdapter::kRecordCacheFirstBackoffMs;
   EXPECT_TRUE(adapter->RecordCache() != nullptr);
   EXPECT_EQ(kResized, last_abi_->observed_volume_size);
-  EXPECT_EQ(opens + 1, last_abi_->opens);
+  EXPECT_EQ(2u, DaemonAdapter::VolumeFiles(volume_).size());
 }
 
 TEST_F(DaemonAdapterTest, AnEarlierFormatVolumeFileDoesNotBlockAReopen) {
@@ -4426,36 +4432,256 @@ TEST_F(DaemonAdapterTest,
       << "the first open created a volume file";
 }
 
-TEST_F(DaemonAdapterTest, AFirstOpenThatCreatedAVolumeFileStopsTheProcess) {
-  // The same look before and after as a reopen: a first open that turns out
-  // to have made a volume file is not used, the process stops using the
-  // cache with one error line, and -- because this start ran its own mirror
-  // (ReadyAdapter), which is this adapter's cleanup -- the file is left
-  // where it is.  The start that never ran the mirror is the case above,
-  // ARecoveredSplitsFirstOpenRemovesTheFileItCreated.
+TEST_F(DaemonAdapterTest, AResizeDuringAFirstOpenIsHarmless) {
+  // The daemon has published its new size and not created the file yet: the
+  // process waits, without creating it and without giving up.  Then the file
+  // appears during the attach, and is used.
   const uint64_t kResized = 64ULL << 20;
   const GoogleString socket_path = SocketPath("gen24.sock");
   ListeningSocket listener(socket_path);
   ASSERT_TRUE(listener.bound());
   std::unique_ptr<DaemonAdapter> adapter(ReadyAdapter(socket_path));
   ASSERT_TRUE(last_abi_ != nullptr);
-  const int opens = last_abi_->opens;
-  const int closes = last_abi_->closes;
   const int errors = handler_.MessagesOfType(kError);
 
-  last_abi_->republished_size = kResized;  // and no file for it
-  EXPECT_TRUE(adapter->RecordCache() == nullptr);
-  EXPECT_TRUE(adapter->RecordCacheIfOpen() == nullptr);
-  EXPECT_EQ(opens + 1, last_abi_->opens);
-  EXPECT_EQ(closes + 1, last_abi_->closes);
-  EXPECT_EQ(errors + 1, handler_.MessagesOfType(kError));
-  EXPECT_EQ(2u, DaemonAdapter::VolumeFiles(volume_).size())
-      << "a volume file was deleted";
-  now_ms_ += 1000 * 1000;
-  EXPECT_TRUE(adapter->RecordCache() == nullptr);
-  EXPECT_EQ(opens + 1, last_abi_->opens);
-  EXPECT_EQ(errors + 1, handler_.MessagesOfType(kError));
+  last_abi_->republished_size = kResized;
+  for (int i = 0; i < DaemonAdapter::kRecordCacheMaxAttempts + 3; ++i) {
+    EXPECT_TRUE(adapter->RecordCache() == nullptr);
+    now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs;
+  }
+  EXPECT_EQ(1u, DaemonAdapter::VolumeFiles(volume_).size());
+  EXPECT_EQ(1, CountSubstring(Messages(), "tries again every 60 seconds"));
+
+  last_abi_->before_open = [this]() { DaemonCreatedItsVolume(kResized); };
+  EXPECT_TRUE(adapter->RecordCache() != nullptr);
+  EXPECT_EQ(kResized, last_abi_->observed_volume_size);
+  EXPECT_EQ(2u, DaemonAdapter::VolumeFiles(volume_).size());
+  EXPECT_EQ(errors, handler_.MessagesOfType(kError)) << Messages();
 }
+
+// --- the state the admin console reads ---------------------------------------
+
+TEST_F(DaemonAdapterTest, TheVolumeStateFollowsThisProcess) {
+  std::unique_ptr<ThreadSystem> threads(Platform::CreateThreadSystem());
+  SimpleStats stats(threads.get());
+  OptimizerVolumeState::InitStats(&stats);
+  const auto get = [&stats](const char* name) {
+    return stats.GetUpDownCounter(name)->Get();
+  };
+  const GoogleString socket_path = SocketPath("state1.sock");
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  std::unique_ptr<DaemonAdapter> adapter(ReadyAdapter(socket_path));
+  ASSERT_TRUE(last_abi_ != nullptr);
+  adapter->volume_state_for_testing()->set_wall_clock_for_testing(
+      [this] { return now_ms_ + 1790000000000; });
+  adapter->PublishVolumeState(&stats, true);
+  EXPECT_EQ(0, get(OptimizerVolumeState::kFailedMs));
+
+  // Waiting: said for as long as it lasts, also between the attempts.
+  last_abi_->republishes_nothing = true;
+  EXPECT_TRUE(adapter->RecordCache() == nullptr);
+  const int64_t since = get(OptimizerVolumeState::kFailingSinceMs);
+  EXPECT_LT(0, since);
+  EXPECT_EQ(static_cast<int64_t>(OptimizerVolumeProblem::kNotPublished),
+            get(OptimizerVolumeState::kReason));
+  EXPECT_FALSE(adapter->VolumeUnavailable());
+  for (int i = 0; i < 3; ++i) {
+    now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs;
+    EXPECT_TRUE(adapter->RecordCache() == nullptr);
+  }
+  EXPECT_EQ(since, get(OptimizerVolumeState::kFailingSinceMs));
+  EXPECT_LE(since + OptimizerVolumeState::kGraceMs,
+            get(OptimizerVolumeState::kFailedMs));
+  EXPECT_EQ(0, get(OptimizerVolumeState::kGaveUpMs));
+  EXPECT_TRUE(adapter->VolumeUnavailable());
+
+  // In use, and renewed by requests that only read the handle.
+  last_abi_->republishes_nothing = false;
+  now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs;
+  ASSERT_TRUE(adapter->RecordCache() != nullptr);
+  EXPECT_EQ(0, get(OptimizerVolumeState::kFailingSinceMs));
+  EXPECT_FALSE(adapter->VolumeUnavailable());
+  const int64_t attached = get(OptimizerVolumeState::kAttachedMs);
+  EXPECT_LT(0, attached);
+  now_ms_ += OptimizerVolumeState::kRenewMs;
+  EXPECT_TRUE(adapter->RecordCacheIfOpen() != nullptr);
+  EXPECT_EQ(attached + OptimizerVolumeState::kRenewMs,
+            get(OptimizerVolumeState::kAttachedMs));
+
+  adapter->CloseRecordCache();
+  now_ms_ += OptimizerVolumeState::kRenewMs;
+  EXPECT_TRUE(adapter->RecordCache() == nullptr);
+  EXPECT_LE(get(OptimizerVolumeState::kFailedMs),
+            get(OptimizerVolumeState::kAttachedMs))
+      << "a clean end is no failure";
+}
+
+TEST_F(DaemonAdapterTest, AProcessThatGaveUpKeepsSayingSo) {
+  std::unique_ptr<ThreadSystem> threads(Platform::CreateThreadSystem());
+  SimpleStats stats(threads.get());
+  OptimizerVolumeState::InitStats(&stats);
+  const GoogleString socket_path = SocketPath("state2.sock");
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  std::unique_ptr<DaemonAdapter> adapter(ReadyAdapter(socket_path));
+  ASSERT_TRUE(last_abi_ != nullptr);
+  adapter->PublishVolumeState(&stats, true);
+  UpDownCounter* gave_up =
+      stats.GetUpDownCounter(OptimizerVolumeState::kGaveUpMs);
+
+  last_abi_->open_error = kPsErrIo;
+  for (int i = 0; i < DaemonAdapter::kRecordCacheMaxAttempts; ++i) {
+    EXPECT_EQ(0, gave_up->Get()) << i;
+    EXPECT_TRUE(adapter->RecordCache() == nullptr);
+    now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs;
+  }
+  EXPECT_LT(0, gave_up->Get());
+  EXPECT_EQ(static_cast<int64_t>(OptimizerVolumeProblem::kCannotOpen),
+            stats.GetUpDownCounter(OptimizerVolumeState::kReason)->Get());
+  gave_up->Set(0);
+  now_ms_ += OptimizerVolumeState::kRenewMs;
+  EXPECT_TRUE(adapter->RecordCache() == nullptr);
+  EXPECT_LT(0, gave_up->Get()) << "not renewed";
+}
+
+TEST_F(DaemonAdapterTest, TwoOptimizerDirectoriesOneFailing) {
+  // Two virtual hosts of one server: the one that works does not hide the
+  // one that does not.
+  std::unique_ptr<ThreadSystem> threads(Platform::CreateThreadSystem());
+  SimpleStats stats(threads.get());
+  OptimizerVolumeState::InitStats(&stats);
+  const auto clock = [this] { return now_ms_ + 1790000000000; };
+  const GoogleString socket_path = SocketPath("state3.sock");
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  std::unique_ptr<DaemonAdapter> works(ReadyAdapter(socket_path));
+  std::unique_ptr<DaemonAdapter> fails(ReadyAdapter(socket_path));
+  ASSERT_TRUE(last_abi_ != nullptr);
+  last_abi_->open_error = kPsErrNotFound;
+  for (DaemonAdapter* adapter : {works.get(), fails.get()}) {
+    adapter->volume_state_for_testing()->set_wall_clock_for_testing(clock);
+    adapter->PublishVolumeState(&stats, true);
+  }
+  for (int i = 0; i < 5; ++i) {
+    EXPECT_TRUE(fails->RecordCache() == nullptr);
+    EXPECT_TRUE(works->RecordCache() != nullptr);
+    now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs;
+  }
+  const int64_t failed =
+      stats.GetUpDownCounter(OptimizerVolumeState::kFailedMs)->Get();
+  EXPECT_LT(stats.GetUpDownCounter(OptimizerVolumeState::kAttachedMs)->Get(),
+            failed + OptimizerVolumeState::kStaleMs);
+  EXPECT_LE(
+      stats.GetUpDownCounter(OptimizerVolumeState::kFailingSinceMs)->Get() +
+          OptimizerVolumeState::kGraceMs,
+      failed);
+}
+
+TEST_F(DaemonAdapterTest, OnlyAConfiguredUnavailableOptimizerIsAFailure) {
+  std::unique_ptr<ThreadSystem> threads(Platform::CreateThreadSystem());
+  SimpleStats stats(threads.get());
+  OptimizerVolumeState::InitStats(&stats);
+  UpDownCounter* failed =
+      stats.GetUpDownCounter(OptimizerVolumeState::kFailedMs);
+  UpDownCounter* gave_up =
+      stats.GetUpDownCounter(OptimizerVolumeState::kGaveUpMs);
+
+  DaemonAdapter none("", "", &handler_);
+  EXPECT_EQ(DaemonStartupStatus::kOk, none.StartupCheck());
+  none.PublishVolumeState(&stats, true);
+  EXPECT_EQ(DaemonHealth::kNotConfigured, none.ServingHealth());
+  EXPECT_TRUE(none.RecordCache() == nullptr);
+  EXPECT_EQ(0, failed->Get());
+
+  // Not running yet: a failure that is retried.  With in-place optimization
+  // off nothing is published, whatever the requests find.
+  std::unique_ptr<DaemonAdapter> absent(MakeAdapter(SocketPath("none.sock")));
+  EXPECT_EQ(DaemonStartupStatus::kOk, absent->StartupCheck());
+  absent->PublishVolumeState(&stats, false);
+  EXPECT_EQ(DaemonHealth::kUnavailable, absent->ServingHealth());
+  EXPECT_EQ(0, failed->Get());
+  absent->PublishVolumeState(&stats, true);
+  EXPECT_EQ(DaemonHealth::kUnavailable, absent->ServingHealth());
+  EXPECT_LT(0, failed->Get());
+  EXPECT_EQ(0, gave_up->Get());
+
+  // Half a configuration is final for the process.
+  DaemonAdapter half(SocketPath("half.sock"), "", &handler_);
+  EXPECT_EQ(DaemonStartupStatus::kOk, half.StartupCheck());
+  half.PublishVolumeState(&stats, false);
+  EXPECT_EQ(DaemonHealth::kUnavailable, half.ServingHealth());
+  EXPECT_EQ(0, gave_up->Get()) << "in-place optimization is off";
+  half.PublishVolumeState(&stats, true);
+  EXPECT_LT(0, gave_up->Get());
+  EXPECT_EQ(static_cast<int64_t>(OptimizerVolumeProblem::kHalfConfigured),
+            stats.GetUpDownCounter(OptimizerVolumeState::kReason)->Get());
+}
+
+TEST_F(DaemonAdapterTest, ARecheckThatFindsTheDaemonIsNotAFailure) {
+  // Started before the daemon, then idle: the first request finds it
+  // answering, and reports no failure that has lasted since the start.
+  std::unique_ptr<ThreadSystem> threads(Platform::CreateThreadSystem());
+  SimpleStats stats(threads.get());
+  OptimizerVolumeState::InitStats(&stats);
+  UpDownCounter* failed =
+      stats.GetUpDownCounter(OptimizerVolumeState::kFailedMs);
+  const GoogleString socket_path = SocketPath("state5.sock");
+  std::unique_ptr<DaemonAdapter> adapter(MakeAdapter(socket_path));
+  EXPECT_EQ(DaemonStartupStatus::kOk, adapter->StartupCheck());
+  ASSERT_EQ(DaemonHealth::kUnavailable, adapter->health());
+  adapter->volume_state_for_testing()->set_wall_clock_for_testing(
+      [this] { return now_ms_ + 1790000000000; });
+  adapter->PublishVolumeState(&stats, true);
+  const int64_t at_start = failed->Get();
+  EXPECT_LT(0, at_start);
+
+  now_ms_ += int64_t{60} * 60 * 1000;
+  DaemonCreatedItsVolume(kDaemonSize);
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  EXPECT_EQ(DaemonHealth::kReady, adapter->ServingHealth());
+  EXPECT_EQ(at_start, failed->Get());
+  EXPECT_TRUE(adapter->RecordCache() != nullptr);
+  EXPECT_EQ(
+      0, stats.GetUpDownCounter(OptimizerVolumeState::kFailingSinceMs)->Get());
+}
+
+#ifndef _WIN32
+TEST_F(DaemonAdapterTest, AnOpenThatFailsSaysWhichPermissionIsWrong) {
+  // The library reports one I/O error for all three.
+  if (geteuid() == 0) {
+    GTEST_SKIP() << "permission bits do not bind root";
+  }
+  const GoogleString file = FakeDaemonAbi::VolumeFileFor(volume_, kDaemonSize);
+  const struct {
+    const char* socket;
+    mode_t mode;
+    OptimizerVolumeProblem problem;
+  } kCases[] = {
+      {"state6.sock", 0000, OptimizerVolumeProblem::kNoPermission},
+      {"state7.sock", 0664, OptimizerVolumeProblem::kOpenToOthers},
+      {"state8.sock", 0660, OptimizerVolumeProblem::kCannotOpen}};
+  for (const auto& test : kCases) {
+    SCOPED_TRACE(test.socket);
+    std::unique_ptr<ThreadSystem> threads(Platform::CreateThreadSystem());
+    SimpleStats stats(threads.get());
+    OptimizerVolumeState::InitStats(&stats);
+    const GoogleString socket_path = SocketPath(test.socket);
+    ListeningSocket listener(socket_path);
+    ASSERT_TRUE(listener.bound());
+    std::unique_ptr<DaemonAdapter> adapter(ReadyAdapter(socket_path));
+    ASSERT_TRUE(last_abi_ != nullptr);
+    adapter->PublishVolumeState(&stats, true);
+    last_abi_->open_error = kPsErrIo;
+    ASSERT_EQ(0, chmod(file.c_str(), test.mode));
+    EXPECT_TRUE(adapter->RecordCache() == nullptr);
+    EXPECT_EQ(static_cast<int64_t>(test.problem),
+              stats.GetUpDownCounter(OptimizerVolumeState::kReason)->Get());
+    EXPECT_EQ(0, chmod(file.c_str(), 0660));
+  }
+}
+#endif  // !_WIN32
 
 TEST_F(DaemonAdapterTest, AFirstOpenWithNoVolumeFileOpensNothing) {
   const GoogleString socket_path = SocketPath("gen25.sock");
@@ -4472,7 +4698,7 @@ TEST_F(DaemonAdapterTest, AFirstOpenWithNoVolumeFileOpensNothing) {
   EXPECT_TRUE(DaemonAdapter::VolumeFiles(volume_).empty());
 
   DaemonCreatedItsVolume(kDaemonSize);
-  now_ms_ += DaemonAdapter::kRecordCacheFirstBackoffMs;
+  now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs;
   EXPECT_TRUE(adapter->RecordCache() != nullptr);
   EXPECT_EQ(opens + 1, last_abi_->opens);
 }
@@ -4481,8 +4707,7 @@ TEST_F(DaemonAdapterTest,
        AFirstOpenBesideALeftOverVolumeOfAnotherSizeStillOpens) {
   // After a resize without a purge the file of the earlier size is still
   // there, and the server starts beside it with a warning.  A worker's
-  // first open must work there too: the look after the open is what guards
-  // it, not the number of files.
+  // first open must work there too: the published size names the file.
   const GoogleString socket_path = SocketPath("gen26.sock");
   ListeningSocket listener(socket_path);
   ASSERT_TRUE(listener.bound());
@@ -4494,56 +4719,45 @@ TEST_F(DaemonAdapterTest,
   EXPECT_EQ(2u, DaemonAdapter::VolumeFiles(volume_).size());
 }
 
-TEST_F(DaemonAdapterTest, AReopenThatCreatedAVolumeFileStopsTheProcess) {
-  // The one volume file on disk is not the one an open at the published
-  // size lands on, so the open creates a second file: a volume the daemon
-  // never reads.  The handle is never handed out, the process stops using
-  // the cache until it ends, one error line says so -- and, this start
-  // having run its own mirror, the file is left exactly where it is.
+TEST_F(DaemonAdapterTest, ValuesThatChangeDuringAnOpenAreReadAgain) {
+  // The daemon publishes another size, or another directory generation, while
+  // this process attaches to the volume of the earlier one.
   const uint64_t kResized = 64ULL << 20;
   const GoogleString socket_path = SocketPath("gen18.sock");
   ListeningSocket listener(socket_path);
   ASSERT_TRUE(listener.bound());
   std::unique_ptr<DaemonAdapter> adapter(ReadyAdapter(socket_path));
   ASSERT_TRUE(last_abi_ != nullptr);
-  ASSERT_TRUE(adapter->RecordCache() != nullptr);
-  const int opens = last_abi_->opens;
-  const int closes = last_abi_->closes;
-  const int errors = handler_.MessagesOfType(kError);
 
-  last_abi_->republished_size = kResized;  // and no file for it
-  DaemonPublishedGeneration(1);
-  now_ms_ += DaemonAdapter::kVolumeGenerationCheckIntervalMs;
+  last_abi_->after_open = [this](const GoogleString&) {
+    last_abi_->published_generation = DaemonAdapter::kCacheDirGeneration + 1;
+  };
+  EXPECT_TRUE(adapter->RecordCache() == nullptr);
+  EXPECT_EQ(last_abi_->opens, last_abi_->closes);
+
+  last_abi_->after_open = [this](const GoogleString&) {
+    last_abi_->republished_size = kResized;
+    DaemonCreatedItsVolume(kResized);
+  };
+  now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs;
   EXPECT_TRUE(adapter->RecordCache() == nullptr);
   EXPECT_TRUE(adapter->RecordCacheIfOpen() == nullptr);
-  EXPECT_EQ(opens + 1, last_abi_->opens);
-  EXPECT_EQ(closes + 1, last_abi_->closes)
-      << "only the handle that was never handed out is closed";
-  EXPECT_EQ(2u, DaemonAdapter::VolumeFiles(volume_).size())
-      << "a volume file was deleted";
-  EXPECT_EQ(errors + 1, handler_.MessagesOfType(kError));
+  EXPECT_EQ(last_abi_->opens, last_abi_->closes);
 
-  // And it stays stopped, silently.
-  last_abi_->republished_size = 0;
-  now_ms_ += 1000 * 1000;
-  EXPECT_TRUE(adapter->RecordCache() == nullptr);
-  EXPECT_TRUE(adapter->RecordCacheIfOpen() == nullptr);
-  EXPECT_EQ(opens + 1, last_abi_->opens);
-  EXPECT_EQ(errors + 1, handler_.MessagesOfType(kError));
+  last_abi_->after_open = nullptr;
+  now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs;
+  EXPECT_TRUE(adapter->RecordCache() != nullptr);
+  EXPECT_EQ(kResized, last_abi_->observed_volume_size);
   EXPECT_EQ(2u, DaemonAdapter::VolumeFiles(volume_).size());
 }
 
-TEST_F(DaemonAdapterTest, AVolumeFileThatAppearsDuringAReopenStopsTheProcess) {
-  // The volume file was there when it was checked, and a second one came to
-  // exist before the open returned -- whoever made it.  This module cannot
-  // tell which file the handle is on, so the handle is not used.
+TEST_F(DaemonAdapterTest, AVolumeFileThatAppearsDuringAReopenDoesNotMatter) {
   const GoogleString socket_path = SocketPath("gen19.sock");
   ListeningSocket listener(socket_path);
   ASSERT_TRUE(listener.bound());
   std::unique_ptr<DaemonAdapter> adapter(ReadyAdapter(socket_path));
   ASSERT_TRUE(last_abi_ != nullptr);
   ASSERT_TRUE(adapter->RecordCache() != nullptr);
-  const int opens = last_abi_->opens;
   const int errors = handler_.MessagesOfType(kError);
 
   last_abi_->after_open = [this](const GoogleString&) {
@@ -4551,22 +4765,17 @@ TEST_F(DaemonAdapterTest, AVolumeFileThatAppearsDuringAReopenStopsTheProcess) {
   };
   DaemonPublishedGeneration(1);
   now_ms_ += DaemonAdapter::kVolumeGenerationCheckIntervalMs;
-  EXPECT_TRUE(adapter->RecordCache() == nullptr);
-  EXPECT_TRUE(adapter->RecordCacheIfOpen() == nullptr);
-  EXPECT_EQ(opens + 1, last_abi_->opens);
-  EXPECT_EQ(errors + 1, handler_.MessagesOfType(kError));
+  EXPECT_TRUE(adapter->RecordCache() != nullptr);
+  EXPECT_TRUE(adapter->RecordCacheIfOpen() != nullptr);
+  EXPECT_EQ(kDaemonSize, last_abi_->observed_volume_size);
+  EXPECT_EQ(errors, handler_.MessagesOfType(kError));
   EXPECT_EQ(2u, DaemonAdapter::VolumeFiles(volume_).size());
-
-  last_abi_->after_open = nullptr;
-  now_ms_ += 1000 * 1000;
-  EXPECT_TRUE(adapter->RecordCache() == nullptr);
-  EXPECT_EQ(opens + 1, last_abi_->opens);
 }
 
 #ifndef _WIN32
-TEST_F(DaemonAdapterTest, AVolumeFileReplacedDuringAReopenStopsTheProcess) {
-  // Same name before and after the open, but not the same file: it was
-  // deleted and made again in between, and the open may be what made it.
+TEST_F(DaemonAdapterTest, AVolumeFileReplacedDuringAReopenIsOpenedAgain) {
+  // Same name before and after the open, but not the same file: the handle
+  // may be on the deleted one.
   const GoogleString socket_path = SocketPath("gen20.sock");
   ListeningSocket listener(socket_path);
   ASSERT_TRUE(listener.bound());
@@ -4590,8 +4799,13 @@ TEST_F(DaemonAdapterTest, AVolumeFileReplacedDuringAReopenStopsTheProcess) {
   EXPECT_TRUE(adapter->RecordCache() == nullptr);
   EXPECT_TRUE(adapter->RecordCacheIfOpen() == nullptr);
   EXPECT_EQ(opens + 1, last_abi_->opens);
-  EXPECT_EQ(errors + 1, handler_.MessagesOfType(kError));
+  EXPECT_EQ(errors, handler_.MessagesOfType(kError));
   EXPECT_EQ(1u, DaemonAdapter::VolumeFiles(volume_).size());
+
+  last_abi_->after_open = nullptr;
+  now_ms_ += DaemonAdapter::kRecordCacheMaxBackoffMs;
+  EXPECT_TRUE(adapter->RecordCache() != nullptr);
+  EXPECT_EQ(opens + 2, last_abi_->opens);
 }
 
 TEST_F(DaemonAdapterTest, ADirectoryShapedVolumePathIsNotReopened) {
@@ -4881,6 +5095,92 @@ TEST_F(DaemonAdapterTest, ARequestPathHandleFollowsAVolumeReplacement) {
   EXPECT_TRUE(adapter->RecordCacheIfOpen() != nullptr);
 }
 
+#ifndef _WIN32
+// A caller that asks while another thread's look at the generation is in
+// flight is not answered from that unfinished look.  The generation file is
+// a FIFO here, so the first thread's read waits until the test lets it go:
+// the second caller must then find out for itself, and it is never handed
+// the handle on the volume the daemon has replaced.  Each thread reads a FIFO
+// of its own, because of two readers of one FIFO only one gets the number.
+TEST_F(DaemonAdapterTest, ACallerDuringAnotherThreadsLookIsNotHandedAReplacedVolume) {
+  const GoogleString socket_path = SocketPath("reqpath9.sock");
+  ListeningSocket listener(socket_path);
+  ASSERT_TRUE(listener.bound());
+  std::unique_ptr<DaemonAdapter> adapter(ReadyAdapter(socket_path));
+  ASSERT_TRUE(last_abi_ != nullptr);
+  void* const before = adapter->RecordCacheForRequest();
+  ASSERT_TRUE(before != nullptr);
+  const int opens = last_abi_->opens;
+
+  // The daemon replaced its volume, and this process has been idle since:
+  // the next look at the generation is due.
+  const GoogleString gen = StrCat(volume_, ".gen");
+  unlink(gen.c_str());
+  ASSERT_EQ(0, mkfifo(gen.c_str(), 0644));
+  now_ms_ += 10 * DaemonAdapter::kVolumeGenerationCheckIntervalMs;
+
+  // Waits until a thread has opened the FIFO, and returns the other end: that
+  // thread's read ends when a number is written and the end is closed.  -1
+  // when the thread has its answer without a read.
+  auto wait_for_reader = [&gen](const std::atomic<bool>& done) {
+    int fd = -1;
+    while (fd < 0 && !done.load()) {
+      fd = open(gen.c_str(), O_WRONLY | O_NONBLOCK);  // Fails without a reader.
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return fd;
+  };
+  auto answer = [](int fd) {
+    if (fd >= 0) {
+      EXPECT_EQ(2, write(fd, "1\n", 2));
+      close(fd);
+    }
+  };
+
+  // The first thread starts the look that is due and waits in its read.
+  std::atomic<bool> first_done{false};
+  void* first_result = before;
+  std::thread first([&] {
+    first_result = adapter->RecordCacheIfOpen();
+    first_done.store(true);
+  });
+  const int first_read = wait_for_reader(first_done);
+  EXPECT_GE(first_read, 0) << "the first look did not wait";
+  EXPECT_EQ(0, unlink(gen.c_str()));
+  EXPECT_EQ(0, mkfifo(gen.c_str(), 0644));
+
+  // The second caller, while that read is still in flight.  It reads for
+  // itself, so it waits too: it does not answer from the first thread's
+  // unfinished look.
+  std::atomic<bool> second_done{false};
+  void* second_result = before;
+  std::thread second([&] {
+    second_result = adapter->RecordCacheIfOpen();
+    second_done.store(true);
+  });
+  const int second_read = wait_for_reader(second_done);
+  EXPECT_GE(second_read, 0)
+      << "a caller answered while another thread's look was in flight";
+
+  // Every later read finds an ordinary file.
+  EXPECT_EQ(0, unlink(gen.c_str()));
+  DaemonPublishedGeneration(1);
+  answer(first_read);
+  answer(second_read);
+  first.join();
+  second.join();
+  EXPECT_TRUE(first_result == nullptr);
+  EXPECT_TRUE(second_result == nullptr)
+      << "a caller was handed the handle on the replaced volume while "
+         "another thread's look at the generation was in flight";
+  // Nothing was opened by the accessor that only reports; the next request
+  // opens the new volume.
+  EXPECT_EQ(opens, last_abi_->opens);
+  EXPECT_TRUE(adapter->RecordCacheForRequest() != nullptr);
+  EXPECT_EQ(opens + 1, last_abi_->opens);
+}
+#endif  // !_WIN32
+
 TEST_F(DaemonAdapterTest, ARequestPathHandleIsNullOutsideReady) {
   DaemonAdapter unconfigured("", "", &handler_);
   EXPECT_TRUE(unconfigured.RecordCacheForRequest() == nullptr);
@@ -4937,6 +5237,16 @@ TEST_F(DaemonAdapterTest, TheIfOpenFactoryNeverOpensAndTheIfReadyOneOpens) {
       adapter.get(), request, http_options, &timer, &handler_));
   EXPECT_TRUE(ready_recorder2 != nullptr);
   EXPECT_EQ(opens_after_startup + 1, last_abi_->opens);
+
+  // A response to a request that said no-store is not recorded.
+  DaemonRecordRequest no_store = request;
+  no_store.request_properties.has_no_store = true;
+  EXPECT_TRUE(MakeDaemonIproRecorderIfOpen(adapter.get(), no_store,
+                                           http_options, &timer,
+                                           &handler_) == nullptr);
+  EXPECT_TRUE(MakeDaemonIproRecorderIfReady(adapter.get(), no_store,
+                                            http_options, &timer,
+                                            &handler_) == nullptr);
 }
 
 TEST_F(DaemonAdapterTest, TheIfOpenServeFactoryNeverOpensAndNeedsAHandle) {
@@ -5141,45 +5451,19 @@ TEST_F(DaemonAdapterTest, AGrownPeerStructDoesNotEscapeTheBuffer) {
 
 // --- the volume-open lock (#226) ---------------------------------------------
 //
-// Between one process's checked open and its removal of the stray (split)
-// file that open created, a sibling process of the same web server can
-// scan, list the stray as an ordinary candidate, open it and attach, and
-// then serve from a file nothing else will ever read until it restarts.
-// The lock the adapter now takes around every checked open closes that
-// window; the cases here pin the race itself (green and red), the waiting
-// policy of each caller, the degrades, the cross-process claim, and the
-// lock's side file staying out of every volume scan.
-
-TEST_F(DaemonAdapterTest, ASiblingCannotAttachToAStrayBeingRemoved) {
-  // The green half of the pair; RunSiblingStrayScenario documents the
-  // staging.  With the lock on, B opens nothing while A's stray exists,
-  // spends no attempt of its schedule on the contention, and once A has
-  // removed its stray, B's own open detects the split on a clean
-  // directory, removes its own stray and stops: neither process ever
-  // hands out a handle.
-  RunSiblingStrayScenario(false);
-}
-
-TEST_F(DaemonAdapterTest, WithoutTheOpenLockASiblingAttachesToTheStray) {
-  // The red proof that the case above pins the race: the same scenario
-  // with the lock disabled replays today's behaviour, and B attaches to
-  // the file A is about to remove -- the exact split of #226, down to the
-  // handle that stays published after A's unlink.
-  RunSiblingStrayScenario(true);
-}
+// The processes of one web server open the volume one after another.  The
+// cases here pin the waiting policy of each caller, the degrades, the
+// cross-process claim, and the lock's side file staying out of every volume
+// scan.
 
 TEST_F(DaemonAdapterTest, AConcurrentStartupMirrorWaitsForTheOther) {
   // The IIS shape: every w3wp runs its own start-up check, so two of them
-  // can run their mirrors at once (web gardens, overlapped recycles).  A's
-  // mirror is parked inside the open that created its stray, holding the
-  // lock from before its first scan; B's mirror on a second thread cannot
-  // reach its own open until A has refused and removed.  B then makes and
-  // removes a stray of its own and refuses as well: the two mirrors never
-  // interleave, and neither process is ever kReady.
-  // The published size (kDaemonSize) disagrees with the file on disk:
-  // the split.
-  DaemonCreatedItsVolume(64ULL << 20);
-  const GoogleString socket_path = SocketPath("twomirrors.sock");
+  // can run at once (web gardens, overlapped recycles).  A's
+  // check is parked inside its open, holding the lock from before its first
+  // scan; B's check on a second thread cannot reach its own open until A is
+  // done.  Nothing listens on the socket, so neither is ever kReady.
+  DaemonCreatedItsVolume(kDaemonSize);
+  const GoogleString socket_path = SocketPath("twochecks.sock");
   std::atomic<bool> parked(false);
   std::atomic<bool> release(false);
   fake_after_open_ = [&parked, &release](const GoogleString&) {
@@ -5190,10 +5474,10 @@ TEST_F(DaemonAdapterTest, AConcurrentStartupMirrorWaitsForTheOther) {
   };
   std::unique_ptr<DaemonAdapter> adapter_a(MakeAdapter(socket_path));
   std::thread starter_a([&]() {
-    EXPECT_EQ(DaemonStartupStatus::kRefuseToStart, adapter_a->StartupCheck());
+    EXPECT_EQ(DaemonStartupStatus::kOk, adapter_a->StartupCheck());
   });
   ReleaseAndJoin join_a{&release, &starter_a};
-  ASSERT_TRUE(WaitFor(&parked, 5000)) << "A's mirror never reached its open";
+  ASSERT_TRUE(WaitFor(&parked, 5000)) << "A's check never reached its open";
   FakeDaemonAbi* abi_a = nullptr;
   {
     std::lock_guard<std::mutex> lock(abi_loader_mutex_);
@@ -5222,25 +5506,16 @@ TEST_F(DaemonAdapterTest, AConcurrentStartupMirrorWaitsForTheOther) {
     abi_b = last_abi_;
   }
   ASSERT_TRUE(abi_b != nullptr);
-  EXPECT_EQ(0, abi_b->opens) << "B's mirror ran beside A's";
+  EXPECT_EQ(0, abi_b->opens) << "B's check ran beside A's";
   EXPECT_FALSE(b_finished.load());
 
   release.store(true);
   starter_a.join();
   starter_b.join();
-  EXPECT_EQ(DaemonStartupStatus::kRefuseToStart, b_status);
+  EXPECT_EQ(DaemonStartupStatus::kOk, b_status);
   EXPECT_NE(DaemonHealth::kReady, adapter_b->health());
-  EXPECT_EQ(1, abi_b->opens) << "B's own mirror never ran";
-  // Only the optimizer's own file is left: each mirror removed its stray.
-  const GoogleString daemon_file =
-      FakeDaemonAbi::VolumeFileFor(volume_, 64ULL << 20);
-  const size_t daemon_slash = daemon_file.find_last_of('/');
-  const std::vector<GoogleString> files = DaemonAdapter::VolumeFiles(volume_);
-  ASSERT_EQ(1u, files.size()) << JoinCollection(files, ", ");
-  EXPECT_EQ(daemon_slash == GoogleString::npos
-                ? daemon_file
-                : daemon_file.substr(daemon_slash + 1),
-            files[0]);
+  EXPECT_EQ(1, abi_b->opens) << "B's own check never ran";
+  EXPECT_EQ(1u, DaemonAdapter::VolumeFiles(volume_).size());
 }
 
 TEST_F(DaemonAdapterTest, AStartupMirrorThatCannotTakeTheLockIsRetryable) {
@@ -5249,7 +5524,7 @@ TEST_F(DaemonAdapterTest, AStartupMirrorThatCannotTakeTheLockIsRetryable) {
   // seconds.  The verdict is the retryable "not running yet" one, nothing
   // is opened, and the serving recheck recovers the arm once the holder is
   // gone.
-  DaemonCreatedItsVolume(64ULL << 20);
+  DaemonCreatedItsVolume(kDaemonSize);
   const GoogleString socket_path = SocketPath("lockwait.sock");
   std::atomic<bool> parked(false);
   std::atomic<bool> release(false);
@@ -5261,10 +5536,10 @@ TEST_F(DaemonAdapterTest, AStartupMirrorThatCannotTakeTheLockIsRetryable) {
   };
   std::unique_ptr<DaemonAdapter> adapter_a(MakeAdapter(socket_path));
   std::thread starter_a([&]() {
-    EXPECT_EQ(DaemonStartupStatus::kRefuseToStart, adapter_a->StartupCheck());
+    EXPECT_EQ(DaemonStartupStatus::kOk, adapter_a->StartupCheck());
   });
   ReleaseAndJoin join_a{&release, &starter_a};
-  ASSERT_TRUE(WaitFor(&parked, 5000)) << "A's mirror never reached its open";
+  ASSERT_TRUE(WaitFor(&parked, 5000)) << "A's check never reached its open";
 
   fake_after_open_ = nullptr;
   std::unique_ptr<DaemonAdapter> adapter_b(MakeAdapter(socket_path));
@@ -5433,7 +5708,7 @@ TEST_F(DaemonAdapterTest, TheLockFileIsNeverAVolumeFile) {
   // file is staged by hand to exercise the same skip.  Two shapes: a
   // directory-shaped configured path, where every regular file inside
   // counts and an unskipped lock file would read as a second cache; and
-  // the stem shape, where a refusal's removal must leave it alone.
+  // the stem shape.
   const GoogleString shaped = StrCat(dir_, "/dirvol");
   MakeDirLike(shaped);
   const GoogleString shaped_volume =
@@ -5460,9 +5735,8 @@ TEST_F(DaemonAdapterTest, TheLockFileIsNeverAVolumeFile) {
   shaped_slot.reset();
 #endif
 
-  // The stem shape: the refusal below removes the file its open created
-  // and never the lock file beside the stem (on Windows the adapter's own
-  // start-up mirror creates the real one; on POSIX it is staged).
+  // The stem shape (on Windows the adapter's own start-up check creates the
+  // real lock file; on POSIX it is staged).
 #ifndef _WIN32
   f = fopen(StrCat(dir_, "/", kOpenLockFileName).c_str(), "a");
   ASSERT_TRUE(f != nullptr);
@@ -5473,12 +5747,12 @@ TEST_F(DaemonAdapterTest, TheLockFileIsNeverAVolumeFile) {
   ListeningSocket listener(socket_path);
   ASSERT_TRUE(listener.bound());
   std::unique_ptr<DaemonAdapter> adapter(MakeAdapter(socket_path));
-  EXPECT_EQ(DaemonStartupStatus::kRefuseToStart, adapter->StartupCheck());
+  EXPECT_EQ(DaemonStartupStatus::kOk, adapter->StartupCheck());
   const std::vector<GoogleString> files = DaemonAdapter::VolumeFiles(volume_);
   EXPECT_EQ(1u, files.size()) << JoinCollection(files, ", ");
   const GoogleString lock_beside = StrCat(dir_, "/", kOpenLockFileName);
   FILE* lock_file = fopen(lock_beside.c_str(), "r");
-  ASSERT_TRUE(lock_file != nullptr) << "the refusal removed the lock file";
+  ASSERT_TRUE(lock_file != nullptr) << "the lock file was removed";
   fclose(lock_file);
 
   // Cleanup the fixture's skips do not know about: the lock file beside
@@ -5547,7 +5821,7 @@ TEST_F(DaemonAdapterTest, TheOpenLockHoldsAcrossProcesses) {
   EXPECT_EQ(DaemonStartupStatus::kOk, adapter->StartupCheck());
   ASSERT_EQ(DaemonHealth::kReady, adapter->health());
   ASSERT_TRUE(last_abi_ != nullptr);
-  const int opens = last_abi_->opens;  // the start-up mirror's
+  const int opens = last_abi_->opens;  // the start-up check's
 
   ASSERT_EQ(1, write(go[1], "g", 1));
   char signal = 0;
@@ -5674,9 +5948,44 @@ TEST_F(LoadDaemonAbiTest, BindsTheGenerationReaderWhenPresent) {
   EXPECT_TRUE(abi->PublishesGeneration());
   EXPECT_EQ(DaemonAdapter::kCacheDirGeneration,
             abi->SharedConfigGeneration("/unused"));
+  EXPECT_TRUE(abi->HasCacheAttach());
   setenv("PS_STUB_GENERATION", "1", 1);
   EXPECT_EQ(1u, abi->SharedConfigGeneration("/unused"));
 }
+
+#ifndef _WIN32
+// The library starts threads in this call, which must take no signal of the
+// server. One that arrives during the call is handled after it, whether the
+// attach succeeds or not.
+TEST_F(LoadDaemonAbiTest, ASignalDuringAnAttachIsHandledAfterIt) {
+  std::unique_ptr<DaemonAbi> abi(
+      LoadDaemonAbi(StubPath("libdaemon_stub.so"), &error_));
+  ASSERT_TRUE(abi != nullptr) << error_;
+  static volatile sig_atomic_t handled = 0;
+  struct sigaction action = {};
+  action.sa_handler = [](int) { handled = handled + 1; };
+  struct sigaction saved;
+  ASSERT_EQ(0, sigaction(SIGTERM, &action, &saved));
+  setenv("PS_STUB_ATTACH_RAISE", IntegerToString(SIGTERM).c_str(), 1);
+  void* cache = nullptr;
+  const int attached = abi->CacheAttach(nullptr, 1, &cache);
+  const int handled_after_one = handled;
+  const GoogleString pending_one = getenv("PS_STUB_ATTACH_PENDING");
+  // Without a place for the handle the attach fails.
+  const int refused = abi->CacheAttach(nullptr, 1, nullptr);
+  const int handled_after_two = handled;
+  const GoogleString pending_two = getenv("PS_STUB_ATTACH_PENDING");
+  unsetenv("PS_STUB_ATTACH_RAISE");
+  unsetenv("PS_STUB_ATTACH_PENDING");
+  sigaction(SIGTERM, &saved, nullptr);
+  EXPECT_EQ(kPsOk, attached);
+  EXPECT_EQ("1", pending_one);
+  EXPECT_EQ(1, handled_after_one);
+  EXPECT_NE(kPsOk, refused);
+  EXPECT_EQ("1", pending_two);
+  EXPECT_EQ(2, handled_after_two);
+}
+#endif  // _WIN32
 
 TEST_F(LoadDaemonAbiTest, LoadsALibraryWithoutTheGenerationReader) {
   // A pre-H1 daemon package exports no cache_dir_generation reader. It must
@@ -5686,6 +5995,9 @@ TEST_F(LoadDaemonAbiTest, LoadsALibraryWithoutTheGenerationReader) {
       LoadDaemonAbi(StubPath("libdaemon_stub_no_generation.so"), &error_));
   ASSERT_TRUE(abi != nullptr) << error_;
   EXPECT_FALSE(abi->PublishesGeneration());
+  EXPECT_FALSE(abi->HasCacheAttach());
+  void* cache = nullptr;
+  EXPECT_EQ(kPsErrInvalidArg, abi->CacheAttach(nullptr, 1, &cache));
   EXPECT_EQ(0u, abi->SharedConfigGeneration("/unused"));
 }
 

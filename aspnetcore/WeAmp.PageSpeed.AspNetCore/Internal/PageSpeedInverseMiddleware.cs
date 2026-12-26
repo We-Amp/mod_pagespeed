@@ -62,6 +62,9 @@ internal sealed class PageSpeedInverseMiddleware
     // Set by the framework's forwarded-headers middleware when it rewrites the peer.
     private const string OriginalForHeader = "X-Original-For";
 
+    /// <summary>The client address of a request the optimizer makes itself (224.0.0.0, as the module labels it).</summary>
+    internal static readonly System.Net.IPAddress OwnFetchAddress = new(new byte[] { 224, 0, 0, 0 });
+
     private const string PagespeedStaticPrefix = "/pagespeed_static/";
     private const string BeaconPath = "/ngx_pagespeed_beacon";
 
@@ -153,7 +156,9 @@ internal sealed class PageSpeedInverseMiddleware
 
             // Constant-time verify + strip the nonce (defense-in-depth only — the
             // bypass decision was already made by the marker/port, NOT the nonce).
-            VerifyAndStripNonce(context);
+            // Only a request this process forwarded itself carries the nonce, and
+            // only for such a request is the client's view restored.
+            RestoreClientView(context, VerifyAndStripNonce(context));
             // X-PageSpeed-Hop is intentionally NOT stripped here (read-first backstop).
 
             await _next(context);
@@ -180,7 +185,10 @@ internal sealed class PageSpeedInverseMiddleware
         }
 
         // (5) WebSocket upgrade → pass through (the loopback hop cannot carry it).
-        if (context.WebSockets.IsWebSocketRequest)
+        // Read from the request itself: the WebSocket feature exists only after
+        // UseWebSockets(), which an app or an endpoint (SignalR, Blazor Server)
+        // usually adds after this middleware.
+        if (context.WebSockets.IsWebSocketRequest || IsWebSocketUpgrade(context.Request))
         {
             await _next(context);
             return;
@@ -392,6 +400,16 @@ internal sealed class PageSpeedInverseMiddleware
         return false;
     }
 
+    private static bool IsWebSocketUpgrade(HttpRequest request)
+    {
+        if (!HttpMethods.IsGet(request.Method)) return false;
+        foreach (var value in request.Headers.Upgrade)
+        {
+            if (value is not null && value.Contains("websocket", StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
     private static bool HasModPagespeedUserAgent(HttpContext context)
     {
         var ua = context.Request.Headers.UserAgent.ToString();
@@ -408,7 +426,44 @@ internal sealed class PageSpeedInverseMiddleware
             : 0;
     }
 
-    private void VerifyAndStripNonce(HttpContext context)
+    /// <summary>
+    /// Makes a forwarded request look to the app as it arrived on the public port:
+    /// the transport peer, the scheme and the received X-Forwarded-Proto, so that
+    /// forwarded-header processing and rules by address behave as they do for a
+    /// request that is not optimized. The two internal headers are always removed.
+    /// </summary>
+    private static void RestoreClientView(HttpContext context, bool forwardedByThisProcess)
+    {
+        var headers = context.Request.Headers;
+        var peer = headers[InverseForwardTransformer.PeerHeader];
+        var receivedProto = headers[InverseForwardTransformer.ReceivedProtoHeader];
+        headers.Remove(InverseForwardTransformer.PeerHeader);
+        headers.Remove(InverseForwardTransformer.ReceivedProtoHeader);
+        var parts = forwardedByThisProcess && peer.Count == 1 ? peer[0]!.Split(' ') : Array.Empty<string>();
+        System.Net.IPAddress? address = null;
+        if (parts.Length != 3
+            || !int.TryParse(parts[1], System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var port)
+            || (parts[0] != "-" && !System.Net.IPAddress.TryParse(parts[0], out address)))
+        {
+            // Not a forward of this process: the optimizer's own request for a file
+            // it rewrites. The app sees it from the address the module uses for
+            // such requests, never as a local request.
+            context.Connection.RemoteIpAddress = OwnFetchAddress;
+            context.Connection.RemotePort = 0;
+            return;
+        }
+        context.Connection.RemoteIpAddress = address;
+        context.Connection.RemotePort = port;
+        context.Request.Scheme = parts[2];
+        headers.Remove(InverseForwardTransformer.ForwardedProtoHeader);
+        if (receivedProto.Count > 0)
+        {
+            headers[InverseForwardTransformer.ForwardedProtoHeader] = receivedProto;
+        }
+    }
+
+    private bool VerifyAndStripNonce(HttpContext context)
     {
         var header = context.Request.Headers[InverseForwardTransformer.InternalHeader];
         var presented = header.Count > 0 ? header[0] : null;
@@ -419,7 +474,7 @@ internal sealed class PageSpeedInverseMiddleware
             // No nonce on a marker/port-identified raw-origin request: tolerated
             // (the marker/port is authoritative). Log at debug only.
             _logger.LogDebug("PageSpeed Inverse: raw-origin request carried no internal nonce (marker/port authoritative).");
-            return;
+            return false;
         }
 
         var expected = InverseForwardTransformer.EncodeNonce(_endpoint.InternalNonce);
@@ -432,6 +487,7 @@ internal sealed class PageSpeedInverseMiddleware
             // bypass gate (the marker already proved raw-origin). Log a warning.
             _logger.LogWarning("PageSpeed Inverse: raw-origin request carried a non-matching internal nonce (ignored; marker/port authoritative).");
         }
+        return match;
     }
 
     /// <summary>

@@ -39,22 +39,7 @@ The IIS unit tests need Windows. Everything else in the two wildcards is expecte
 
 ## Envoy Skips
 
-Most streaming architecture limitations (X-PSA-Blocking-Rewrite) were resolved by converting tests
-to use `fetch_until_contains`/`fetch_until_count` polling instead of blocking rewrite headers.
-
-### Remaining Envoy Skips
-
-| Category | Tests | Marker | Reason |
-|----------|-------|--------|--------|
-| Combine CSS (test_example.py) | ~3 | `not_envoy` | CSS combination times out |
-| Blocking Rewrite Stats | 1 | `not_envoy` | Tests blocking rewrite concept itself |
-| CssFlattenMaxBytes limit (test_flatten_css_imports.py) | 3 | `not_envoy`, `not_iis` | The limit is configuration only; the Envoy and IIS test setups have no per-directory option configuration |
-| Query Params Header Disable | 1 | `not_envoy` | `PageSpeedFilters` header not respected for IPRO |
-| IPRO Short Cache Lifetime | 1 | `not_envoy` | Different cache timing behavior |
-| Resource 404 Count | 1 | `not_envoy` | Envoy doesn't track `resource_404_count` statistic |
-| IPRO ETag Format | ~2 | `not_envoy` | Doesn't produce `PSA-aj` ETag pattern like Apache |
-| Rel Canonical IPRO | ~2 | `not_envoy` | IPRO doesn't produce `PSA-aj` ETag pattern |
-| HTTPS CSS Combination | 3 | `not_envoy` | `test_https.py` — CSS combination times out over HTTPS |
+Tests of a feature that Envoy, or its test setup, does not have are marked `not_envoy`; the reason is in the marker and in the pytest skip report (`-rs`). The largest group is the tests of filters that learn from browser reports (`test_critical_css_beacon.py`, `test_prioritize_critical_images.py`, `test_beacons.py`): Envoy has no handler for those reports.
 
 ---
 
@@ -87,8 +72,8 @@ All tests in `test/system/automatic/test_https.py` require `PAGESPEED_HTTPS_HOST
 | Test | Envoy Status | Apache Status |
 |------|-------------|---------------|
 | `test_https_basic_rewriting` | Pass | Pass |
-| `test_https_css_combination` | Skip (timeout) | Pass |
-| `test_https_combined_css_with_filters` | Skip (timeout) | Pass |
+| `test_https_css_combination` | Pass | Pass |
+| `test_https_combined_css_with_filters` | Pass | Pass |
 
 ---
 

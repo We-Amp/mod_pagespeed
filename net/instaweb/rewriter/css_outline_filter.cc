@@ -132,6 +132,13 @@ bool CssOutlineFilter::WriteResource(const StringPiece& content,
 void CssOutlineFilter::OutlineStyle(HtmlElement* style_element,
                                     const GoogleString& content_str) {
   StringPiece content(content_str);
+  if (driver()->page_may_be_private()) {
+    // Anyone could fetch the outlined file.
+    driver()->InsertDebugComment(
+        "Avoiding outlining inline style of a page that may be private",
+        style_element);
+    return;
+  }
   // Leave the style inline wherever a policy governs styles.
   if (driver()->content_security_policy().HasDirectiveOrDefaultSrc(
           CspDirective::kStyleSrc)) {

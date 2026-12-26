@@ -50,7 +50,7 @@ describe("workView on a live answer", () => {
 
   it("lists copies written and time spent per type, in a fixed order", () => {
     expect(view.byType.map((r) => [r.label, r.written, r.timeUs])).toEqual([
-      ["HTML", 0, 0],
+      ["HTML pages rewritten", 0, 0],
       ["CSS", 12, 36218],
       ["JavaScript", 10, 20431],
       ["Images", 54, 32316070],

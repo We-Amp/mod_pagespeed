@@ -42,7 +42,8 @@
 
 namespace net_instaweb {
 
-ScanFilter::ScanFilter(RewriteDriver* driver) : driver_(driver) {}
+ScanFilter::ScanFilter(RewriteDriver* driver)
+    : driver_(driver), integrity_scanner_(driver) {}
 
 ScanFilter::~ScanFilter() {}
 
@@ -61,10 +62,12 @@ void ScanFilter::StartDocument() {
   // Set the driver's containing charset to whatever the headers set it to; if
   // they don't set it to anything, blank the driver's so we know it's not set.
   const ResponseHeaders* headers = driver_->response_headers();
-  driver_->set_containing_charset(
-      headers == nullptr ? "" : headers->DetermineCharset());
+  driver_->set_containing_charset(CommonFilter::CharsetFromHeaders(headers));
   driver_->set_document_bom_charset("");
+  integrity_scanner_.StartDocument();
 
+  picture_opted_out_ = false;
+  picture_sources_.clear();
   detect_hydration_ = driver_->options()->detect_hydrated_pages();
   if (detect_hydration_ && headers != nullptr &&
       HydrationSignalInHeaders(*headers)) {
@@ -78,6 +81,11 @@ void ScanFilter::StartDocument() {
       for (const GoogleString* policy : values) {
         AddCspPolicies(*policy);
       }
+    }
+  }
+  if (driver_->options()->honor_csp()) {
+    for (const GoogleString& policy : driver_->server_csp_headers()) {
+      AddCspPolicies(policy);
     }
   }
 }
@@ -149,6 +157,7 @@ void ScanFilter::Characters(HtmlCharactersNode* characters) {
     }
   }
   seen_any_nodes_ = true;  // ignore any subsequent BOMs.
+  integrity_scanner_.Characters(*characters);
   // Text the parser passes through may hold a <frameset> start tag, which
   // may drop the page's <base> in browsers (see BaseOrderTracker); without a
   // <base>, NoteHiddenEndTag() already leaves the base URL not known. The
@@ -169,8 +178,46 @@ void ScanFilter::Characters(HtmlCharactersNode* characters) {
   }
 }
 
+void ScanFilter::NotePictureOptOut(HtmlElement* element) {
+  const HtmlName::Keyword keyword = element->keyword();
+  if (keyword == HtmlName::kPicture) {
+    picture_opted_out_ = false;
+    picture_sources_.clear();
+  } else if ((keyword != HtmlName::kImg && keyword != HtmlName::kSource) ||
+             element->parent() == nullptr ||
+             element->parent()->keyword() != HtmlName::kPicture) {
+    // Only an <img> or a <source> names images of a picture, and only as a
+    // direct child of the <picture>: a <source> can also be in <video>.
+    return;
+  }
+  const bool marked =
+      element->HasAttribute(HtmlName::kDataPagespeedNoTransform) ||
+      element->HasAttribute(HtmlName::kPagespeedNoTransform);
+  if (keyword == HtmlName::kSource) {
+    picture_sources_.push_back(element);
+    if (marked || picture_opted_out_) {
+      driver_->set_images_opted_out(element);
+    }
+    return;
+  }
+  if (marked) {
+    picture_opted_out_ = true;
+    // The <img> comes after its sources.
+    for (const HtmlElement* source : picture_sources_) {
+      driver_->set_images_opted_out(source);
+    }
+  }
+  if (picture_opted_out_ && keyword == HtmlName::kImg) {
+    driver_->set_images_opted_out(element);
+  }
+}
+
 void ScanFilter::StartElement(HtmlElement* element) {
   seen_any_nodes_ = true;
+  if (driver_->options()->rewrite_picture_sources()) {
+    NotePictureOptOut(element);
+  }
+  integrity_scanner_.StartElement(element);
   if (detect_hydration_ && HydrationSignalInElement(*element)) {
     LatchHydratedDocument();
   }
@@ -367,6 +414,7 @@ void ScanFilter::StartElement(HtmlElement* element) {
 }
 
 void ScanFilter::EndElement(HtmlElement* element) {
+  integrity_scanner_.EndElement(element);
   if (element->keyword() == HtmlName::kBase && base_is_candidate_ &&
       !driver_->options()->domain_lawyer()->proxy_suffix().empty()) {
     HtmlElement::Attribute* href = element->FindAttribute(HtmlName::kHref);
@@ -377,6 +425,8 @@ void ScanFilter::EndElement(HtmlElement* element) {
 }
 
 void ScanFilter::Flush() {
+  // The elements do not outlive the window.
+  picture_sources_.clear();
   NoteHiddenEndTag();
   driver_->server_context()->rewrite_stats()->num_flushes()->Add(1);
 }

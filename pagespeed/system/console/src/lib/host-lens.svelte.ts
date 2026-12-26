@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2024-2026 We-Amp B.V.
 
-import { HostSet, LENS_STORAGE_KEY, normalizeLensHost, saveLens, type HostRank } from "$lib/utils/host-lens";
+import { HostSet, LENS_STORAGE_KEY, normalizeLensHost, saveLens } from "$lib/utils/host-lens";
 
 /**
  * The console's host lens: the host the whole-server console narrows its
@@ -34,9 +34,13 @@ export class HostLens {
     for (const fn of this.#listeners) fn(host);
   }
 
-  /** Hosts a page has read (see HostRank). */
-  observe(hosts: Iterable<unknown>, rank: HostRank): void {
-    if (this.#hosts.add(hosts, rank)) this.known = this.#hosts.list();
+  /**
+   * The hosts the optimizer served, as a page read them. The control offers
+   * this one list on every page; a host only an index or a log line named
+   * is not offered, though a link can still select one.
+   */
+  observe(hosts: Iterable<unknown>): void {
+    if (this.#hosts.add(hosts)) this.known = this.#hosts.list();
   }
 
   /** The shell's read of the host list answered; its hosts were passed to observe. */

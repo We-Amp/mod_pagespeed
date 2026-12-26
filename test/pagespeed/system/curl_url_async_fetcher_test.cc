@@ -19,12 +19,16 @@
 
 #include "pagespeed/system/curl_url_async_fetcher.h"
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <poll.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include <atomic>
 #include <cstddef>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -1770,6 +1774,62 @@ TEST_F(CurlIdleConnectionTest, FetchesWorkAfterIdleClose) {
   EXPECT_FALSE(fetches_[kCgiSlowJs]->success());
 }
 
+// The origin closes a kept connection at the moment the next request goes out
+// on it: the fetcher asks again on a new connection, and the fetch succeeds.
+TEST_F(CurlUrlAsyncFetcherTest, KeptConnectionClosedUnderARequest) {
+  const int listener = socket(AF_INET, SOCK_STREAM, 0);
+  ASSERT_LE(0, listener);
+  struct sockaddr_in addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  socklen_t length = sizeof(addr);
+  ASSERT_EQ(0, bind(listener, reinterpret_cast<struct sockaddr*>(&addr),
+                    sizeof(addr)));
+  ASSERT_EQ(0, listen(listener, 5));
+  ASSERT_EQ(0, getsockname(listener, reinterpret_cast<struct sockaddr*>(&addr),
+                           &length));
+  std::atomic<int> requests{0};
+  std::thread server([listener, &requests] {
+    static const char kResponse[] =
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+        "Content-Length: 2\r\n\r\nok";
+    char buffer[kStackBufferSize];
+    // Answers the first request of each connection, and closes at the second.
+    for (int i = 0; i < 2; ++i) {
+      struct pollfd waiting = {listener, POLLIN, 0};
+      if (poll(&waiting, 1, 10 * 1000) <= 0) return;
+      const int client = accept(listener, nullptr, nullptr);
+      if (client < 0) return;
+      if (read(client, buffer, sizeof(buffer)) > 0) {
+        ++requests;
+        EXPECT_LT(0, write(client, kResponse, strlen(kResponse)));
+        struct pollfd next = {client, POLLIN, 0};
+        if (poll(&next, 1, 10 * 1000) > 0 &&
+            read(client, buffer, sizeof(buffer)) > 0) {
+          ++requests;
+        }
+      }
+      close(client);
+    }
+  });
+  const GoogleString url =
+      StrCat("http://127.0.0.1:", IntegerToString(ntohs(addr.sin_port)), "/");
+  for (int i = 0; i < 2; ++i) {
+    const int index = AddTestUrl(url, "ok");
+    StartFetch(index);
+    EXPECT_EQ(1, WaitTillDone(index, index));
+    EXPECT_TRUE(fetches_[index]->success());
+    EXPECT_STREQ("ok", contents(index));
+  }
+  // The second fetch was sent twice: on the kept connection, then on its own.
+  EXPECT_EQ(3, requests);
+  curl_fetcher_->ShutDown();
+  curl_fetcher_.reset();
+  server.join();
+  close(listener);
+}
+
 // ---- What the fetcher records as the original content length ----
 //
 // With length tracking on, the fetcher adds X-Original-Content-Length when
@@ -1827,6 +1887,7 @@ class CurlOriginalContentLengthTest : public CurlUrlAsyncFetcherTest {
     bool fetch_with_gzip;  // The fetcher's own gzip handling.
     bool request_gzip;     // The caller asks for gzip itself.
     const char* origin_original_length;  // Header sent by the origin, or null.
+    bool wrong_length = false;           // With chunked: a Content-Length too.
   };
 
   static GoogleString PlainBody() {
@@ -1883,6 +1944,9 @@ class CurlOriginalContentLengthTest : public CurlUrlAsyncFetcherTest {
     if (c.chunked) {
       // Two chunks and the terminator.
       const size_t half = body.size() / 2;
+      if (c.wrong_length) {
+        StrAppend(&response, "Content-Length: 5\r\n");
+      }
       StrAppend(&response, "Transfer-Encoding: chunked\r\n\r\n");
       StrAppend(&response, absl::StrFormat("%zx\r\n", half));
       response.append(body, 0, half);
@@ -2178,6 +2242,18 @@ TEST_F(CurlOriginalContentLengthTest, OriginSuppliedLengthIsKept) {
   ASSERT_NO_FATAL_FAILURE(FetchCase(c, &index));
   ASSERT_TRUE(fetches_[index]->success());
   EXPECT_EQ(12345, RecordedOriginalLength(index));
+}
+
+// Transfer-Encoding overrides a Content-Length, which is not kept then: the
+// body that is passed on has another length.
+TEST_F(CurlOriginalContentLengthTest, ChunkedBodyDropsContentLength) {
+  Case c = {"chunked", false, true, false, false, nullptr};
+  c.wrong_length = true;
+  int index = -1;
+  ASSERT_NO_FATAL_FAILURE(FetchCase(c, &index));
+  ASSERT_TRUE(fetches_[index]->success());
+  EXPECT_EQ(PlainBody(), fetches_[index]->buffer());
+  EXPECT_FALSE(response_headers(index)->Has(HttpAttributes::kContentLength));
 }
 
 // Every request the fetcher sends carries the module's marker in its

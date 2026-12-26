@@ -43,43 +43,57 @@
 #include "net/instaweb/http/public/http_cache.h"
 #include "net/instaweb/rewriter/public/rewrite_driver_factory.h"
 #include "net/instaweb/rewriter/public/rewrite_options.h"
+#include "net/instaweb/rewriter/public/rewrite_stats.h"
 #include "net/instaweb/rewriter/public/rule_pack_provider.h"
 #include "net/instaweb/rewriter/public/server_context.h"
 #include "net/instaweb/util/public/property_cache.h"
 #include "net/instaweb/util/public/property_store.h"
 #include "pagespeed/kernel/base/cache_interface.h"
 #include "pagespeed/kernel/base/callback.h"
+#include "pagespeed/kernel/base/keyword_mask.h"
 #include "pagespeed/kernel/base/md5_hasher.h"
 #include "pagespeed/kernel/base/message_handler.h"
+#include "pagespeed/kernel/base/null_statistics.h"
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/string_writer.h"
 #include "pagespeed/kernel/base/time_util.h"
 #include "pagespeed/kernel/base/timer.h"
+#include "pagespeed/kernel/base/wildcard.h"
 #include "pagespeed/kernel/cache/purge_context.h"
 #include "pagespeed/kernel/cache/purge_set.h"
+#include "pagespeed/kernel/http/client_directives.h"
 #include "pagespeed/kernel/http/content_type.h"
 #include "pagespeed/kernel/http/google_url.h"
 #include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/kernel/http/query_params.h"
 #include "pagespeed/kernel/http/request_headers.h"
 #include "pagespeed/kernel/http/response_headers.h"
+#include "pagespeed/kernel/packs/engine_version.h"
 #include "pagespeed/kernel/packs/matcher.h"
 #include "pagespeed/kernel/packs/pack.h"
 #include "pagespeed/kernel/packs/pack_host.h"
 #include "pagespeed/kernel/packs/pack_overlap.h"
 #include "pagespeed/kernel/util/statistics_logger.h"
 #include "pagespeed/system/admin_daemon_handler.h"
+#include "pagespeed/system/admin_path_shortener.h"
 #include "pagespeed/system/daemon_html_breaker.h"
 #include "pagespeed/system/daemon_html_purge_observer.h"
 #include "pagespeed/system/daemon_reader.h"
+#include "pagespeed/system/loopback_ip.h"
+#include "pagespeed/system/operator_policy.h"
+#include "pagespeed/system/prometheus_metrics.h"
+#include "pagespeed/system/query_mask.h"
 #include "pagespeed/system/rule_pack_admin_view.h"
 #include "pagespeed/system/rule_pack_decision_log.h"
+#include "pagespeed/system/serve_host_names.h"
 #include "pagespeed/system/system_cache_path.h"
 #include "pagespeed/system/system_caches.h"
+#include "pagespeed/system/system_rewrite_driver_factory.h"
 #include "pagespeed/system/system_rewrite_options.h"
 #include "pagespeed/system/system_server_context.h"
+#include "pagespeed/system/webbotauth_service.h"
 
 namespace net_instaweb {
 
@@ -89,9 +103,10 @@ extern const char* HTML_admin_console;
 namespace {
 
 void WriteJsonResponse(AsyncFetch* fetch, StringPiece json_body, Timer* timer,
-                       MessageHandler* handler) {
+                       MessageHandler* handler,
+                       HttpStatus::Code status = HttpStatus::kOK) {
   ResponseHeaders* headers = fetch->response_headers();
-  headers->SetStatusAndReason(HttpStatus::kOK);
+  headers->SetStatusAndReason(status);
   headers->Add(HttpAttributes::kContentType, kContentTypeJson.mime_type());
   headers->Add(HttpAttributes::kCacheControl, "no-store, private");
   headers->Add("X-Content-Type-Options", "nosniff");
@@ -109,6 +124,20 @@ void WriteJsonError(AsyncFetch* fetch, HttpStatus::Code status,
   fetch->Write(
       StrCat("{\"success\":false,\"error\":\"", JsonEscape(error), "\"}"),
       handler);
+  fetch->Done(true);
+}
+
+// A cache entry lookup that was not done, because of the URL's host.
+void WriteLookupRefusal(AsyncFetch* fetch, StringPiece error,
+                        StringPiece reason, MessageHandler* handler) {
+  ResponseHeaders* headers = fetch->response_headers();
+  headers->SetStatusAndReason(HttpStatus::kNotFound);
+  headers->Add(HttpAttributes::kContentType, kContentTypeJson.mime_type());
+  headers->Add(HttpAttributes::kCacheControl, "no-store, private");
+  headers->Add("X-Content-Type-Options", "nosniff");
+  fetch->Write(StrCat("{\"success\":false,\"error\":\"", JsonEscape(error),
+                      "\",\"reason\":\"", reason, "\"}"),
+               handler);
   fetch->Done(true);
 }
 
@@ -130,6 +159,31 @@ bool GateCacheAction(AsyncFetch* fetch, MessageHandler* handler) {
     return false;
   }
   return true;
+}
+
+// Whether a statistics request asks for the Prometheus text format.
+bool WantsPrometheus(const QueryParams& query_params) {
+  GoogleString format;
+  return query_params.Lookup1Unescaped("format", &format) &&
+         format == "prometheus";
+}
+
+// The answer to a purge or delete that BlockPurges or the public console rule
+// refused.
+void RefusePurge(SystemServerContext* server_context, PurgeVerdict verdict,
+                 AsyncFetch* fetch, MessageHandler* handler) {
+  server_context->NoteBlockedPurge(verdict);
+  ResponseHeaders* headers = fetch->response_headers();
+  headers->SetStatusAndReason(HttpStatus::kForbidden);
+  headers->Add(HttpAttributes::kContentType, kContentTypeJson.mime_type());
+  headers->Add(HttpAttributes::kCacheControl, "no-store, private");
+  headers->Add("X-Content-Type-Options", "nosniff");
+  fetch->Write(StrCat("{\"success\":false,\"error\":\"purge_blocked\","
+                      "\"kind\":\"",
+                      PurgeVerdictName(verdict), "\",\"setting\":\"",
+                      SystemRewriteOptions::kBlockPurges, "\"}"),
+               handler);
+  fetch->Done(true);
 }
 
 const char kRearmRefusedReason[] =
@@ -295,10 +349,12 @@ bool TargetBelongsToRequestHost(const GoogleUrl& request_url,
 
 // The purge set of a cache path holds the records of every site on that path.
 // A per-vhost console lists only the records of its own host and port, in
-// the PurgeSet::ToString() format.  The first line, the whole-cache flush
-// time, names no URL and applies to this site too, so it stays.
-GoogleString PurgeSetStringForRequestHost(const PurgeSet& purge_set,
-                                          const GoogleUrl& request_url) {
+// the PurgeSet::ToString() format; a null `request_url` lists all of them.  The
+// first line, the whole-cache flush time, names no URL and applies to this site
+// too, so it stays.  `mask_queries`: without the query values of the URLs.
+GoogleString PurgeSetStringForConsole(const PurgeSet& purge_set,
+                                      const GoogleUrl* request_url,
+                                      bool mask_queries) {
   GoogleString str("Global@");
   GoogleString buf;
   int64 global_ms = purge_set.global_invalidation_timestamp_ms();
@@ -307,19 +363,24 @@ GoogleString PurgeSetStringForRequestHost(const PurgeSet& purge_set,
                       : Integer64ToString(global_ms));
   for (PurgeSet::Iterator it = purge_set.Begin(), end = purge_set.End();
        it != end; ++it) {
-    GoogleUrl target(it.Key());
-    if (!target.IsWebValid() ||
-        !TargetBelongsToRequestHost(request_url, target)) {
-      continue;
+    if (request_url != nullptr) {
+      GoogleUrl target(it.Key());
+      if (!target.IsWebValid() ||
+          !TargetBelongsToRequestHost(*request_url, target)) {
+        continue;
+      }
     }
     buf.clear();
-    StrAppend(&str, "\n", it.Key(), "@",
-              ConvertTimeToString(it.Value(), &buf)
-                  ? buf
-                  : Integer64ToString(it.Value()));
+    StrAppend(
+        &str, "\n", mask_queries ? MaskQueryValues(it.Key()) : it.Key(), "@",
+        ConvertTimeToString(it.Value(), &buf) ? buf
+                                              : Integer64ToString(it.Value()));
   }
   return str;
 }
+
+// The member that tells the console that an answer has its query values masked.
+const char kQueryValuesHidden[] = "\"query_values_hidden\":true";
 
 // Renders a double as a bare JSON number, or the JSON literal null for a
 // non-finite value (an empty histogram's percentiles are nan).
@@ -375,6 +436,302 @@ class SlotReleasingFetch : public SharedAsyncFetch {
   ExpensiveLeaf leaf_;
 };
 
+// A public console's cache entry lookup: holds the answer (")]}" and a line
+// break, then a JSON object) until it is complete, then writes it with
+// every server path in its strings shortened (ShortenServerPathsInJson).  An
+// answer it cannot read is written as an empty value.
+class PathShorteningFetch : public SharedAsyncFetch {
+ public:
+  explicit PathShorteningFetch(AsyncFetch* base_fetch)
+      : SharedAsyncFetch(base_fetch) {}
+
+ protected:
+  bool HandleWrite(const StringPiece& content,
+                   MessageHandler* handler) override {
+    content.AppendToString(&buffer_);
+    handler_ = handler;
+    return true;
+  }
+  bool HandleWriteShared(const StringPiece& content, const SharedString&,
+                         MessageHandler* handler) override {
+    return HandleWrite(content, handler);
+  }
+  bool HandleFlush(MessageHandler*) override { return true; }
+  void HandleDone(bool success) override {
+    static const char kPrefix[] = ")]}\n";
+    StringPiece body(buffer_);
+    GoogleString out;
+    if (body.starts_with(kPrefix)) {
+      out = kPrefix;
+      body.remove_prefix(sizeof(kPrefix) - 1);
+    }
+    GoogleString shortened;
+    if (!body.empty()) {
+      out += ShortenServerPathsInJson(body, &shortened) ? shortened
+                                                        : "{\"value\":\"\"}";
+    }
+    if (!out.empty()) SharedAsyncFetch::HandleWrite(out, handler_);
+    SharedAsyncFetch::HandleDone(success);
+    delete this;
+  }
+
+ private:
+  ~PathShorteningFetch() override {}
+
+  GoogleString buffer_;
+  MessageHandler* handler_ = nullptr;
+};
+
+// The whole-server console's cache entry lookup: adds the site whose settings
+// were used to the answer (")]}" and a line break, then a JSON object), as
+// the first member of the object.
+class SiteNamingFetch : public SharedAsyncFetch {
+ public:
+  SiteNamingFetch(AsyncFetch* base_fetch, StringPiece site)
+      : SharedAsyncFetch(base_fetch),
+        member_(StrCat("\"site\":\"", JsonEscape(site), "\",")) {}
+
+ protected:
+  bool HandleWrite(const StringPiece& content,
+                   MessageHandler* handler) override {
+    const size_t brace = named_ ? StringPiece::npos : content.find('{');
+    if (brace == StringPiece::npos) {
+      return SharedAsyncFetch::HandleWrite(content, handler);
+    }
+    named_ = true;
+    return SharedAsyncFetch::HandleWrite(
+        StrCat(content.substr(0, brace + 1), member_,
+               content.substr(brace + 1)),
+        handler);
+  }
+  bool HandleWriteShared(const StringPiece& content, const SharedString&,
+                         MessageHandler* handler) override {
+    return HandleWrite(content, handler);
+  }
+  void HandleDone(bool success) override {
+    SharedAsyncFetch::HandleDone(success);
+    delete this;
+  }
+
+ private:
+  ~SiteNamingFetch() override {}
+
+  const GoogleString member_;
+  bool named_ = false;
+};
+
+using ConfiguredSite = SystemServerContext::ConfiguredSite;
+
+// The first exact host name of a site, or "" when it states none.
+GoogleString ExactNameOf(const ConfiguredSite& site) {
+  if (HostExactlyConfigured(site.names.primary, site.names)) {
+    return site.names.primary;
+  }
+  for (const GoogleString& alias : site.names.aliases) {
+    if (HostExactlyConfigured(alias, site.names)) return alias;
+  }
+  return GoogleString();
+}
+
+// The site of this server that a URL belongs to.
+struct SiteOfUrl {
+  ServerContext* context = nullptr;      // Null: no such site.
+  const ConfiguredSite* site = nullptr;  // Null: a site without any name.
+};
+
+// How well a site with the URL's host name fits the URL's port.
+enum class PortMatch { kNone, kMainServer, kEveryPort, kExact };
+
+PortMatch MatchPort(const ConfiguredSite& site, int url_port) {
+  if (std::find(site.ports.begin(), site.ports.end(), url_port) !=
+      site.ports.end()) {
+    return PortMatch::kExact;
+  }
+  if (site.is_main_server) return PortMatch::kMainServer;
+  return std::find(site.ports.begin(), site.ports.end(), 0) != site.ports.end()
+             ? PortMatch::kEveryPort
+             : PortMatch::kNone;
+}
+
+// The site of `serving` itself that is configured with exactly this host name.
+SiteOfUrl FindOwnSite(StringPiece host, ServerContext* serving) {
+  auto* system = dynamic_cast<SystemServerContext*>(serving);
+  if (system != nullptr) {
+    for (const ConfiguredSite& site : system->configured_sites()) {
+      if (HostExactlyConfigured(host, site.names)) return {serving, &site};
+    }
+  }
+  return {};
+}
+
+// Every site of this server, in the order of the configuration.
+std::vector<SystemServerContext*> SitesInOrder(ServerContext* serving) {
+  std::vector<SystemServerContext*> contexts;
+  auto add_context = [&contexts](ServerContext* context) {
+    SystemServerContext* system = dynamic_cast<SystemServerContext*>(context);
+    if (system != nullptr && !system->is_decoding_stub() &&
+        std::find(contexts.begin(), contexts.end(), system) == contexts.end()) {
+      contexts.push_back(system);
+    }
+  };
+  add_context(serving);
+  serving->factory()->ForEachServerContext(add_context);
+  // Their names are the server's too, though nothing is looked up there.
+  const SystemRewriteDriverFactory* factory =
+      dynamic_cast<const SystemRewriteDriverFactory*>(serving->factory());
+  if (factory != nullptr) {
+    for (SystemServerContext* context : factory->unplugged_server_contexts()) {
+      add_context(context);
+    }
+  }
+  std::sort(contexts.begin(), contexts.end(),
+            [](const SystemServerContext* x, const SystemServerContext* y) {
+              return x->creation_index() < y->creation_index();
+            });
+  return contexts;
+}
+
+// Finds the site configured with exactly the URL's host name.  Of several, one
+// that states the URL's port goes before one on every port, that before the
+// main server, and that before the others; then the first in the configuration.
+// A name that only a wildcard, a pattern or a default site would serve is not
+// found.  A server whose only site states no exact name has no other site the
+// URL could belong to, so that site is the answer for every host.
+SiteOfUrl FindSiteOfUrl(const GoogleUrl& url, ServerContext* serving) {
+  const std::vector<SystemServerContext*> contexts = SitesInOrder(serving);
+  SiteOfUrl best;
+  PortMatch best_match = PortMatch::kNone;
+  bool any_name = false;
+  for (SystemServerContext* context : contexts) {
+    for (const ConfiguredSite& site : context->configured_sites()) {
+      any_name = any_name || !ExactNameOf(site).empty();
+      if (!HostExactlyConfigured(url.Host(), site.names)) continue;
+      const PortMatch match = MatchPort(site, url.EffectiveIntPort());
+      if (best.context == nullptr || match > best_match) {
+        best = {context, &site};
+        best_match = match;
+      }
+    }
+  }
+  if (best.context == nullptr && !any_name && contexts.size() <= 1) {
+    best.context = serving;
+  }
+  return best;
+}
+
+// The site that a request of the whole-server console means with a URL.  The web
+// server chose the site of the request itself by more than the name and the
+// port of a URL: by its address, or behind a TLS proxy.  So a URL of the
+// request's own host stays with that site, if it states the name.
+SiteOfUrl FindSiteForConsole(const GoogleUrl& request_url, const GoogleUrl& url,
+                             ServerContext* serving) {
+  SiteOfUrl found;
+  if (TargetBelongsToRequestHost(request_url, url)) {
+    found = FindOwnSite(url.Host(), serving);
+  }
+  return found.context != nullptr ? found : FindSiteOfUrl(url, serving);
+}
+
+// The sites with a wildcard name that takes the URL's host, for a host that no
+// site states exactly: those that fit the URL's port best.  A pattern and a
+// default site cannot be told from here, so for those there is none.
+std::vector<SystemServerContext*> FindWildcardSitesOfUrl(
+    const GoogleUrl& url, ServerContext* serving) {
+  std::vector<SystemServerContext*> best;
+  PortMatch best_match = PortMatch::kNone;
+  GoogleString host = GoogleString(url.Host());
+  LowerString(&host);
+  for (SystemServerContext* context : SitesInOrder(serving)) {
+    for (const ConfiguredSite& site : context->configured_sites()) {
+      const bool takes_host =
+          std::any_of(site.names.aliases.begin(), site.names.aliases.end(),
+                      [&host](GoogleString name) {
+                        LowerString(&name);
+                        // nginx's ".example.com" takes example.com and
+                        // every subdomain.
+                        if (strings::StartsWith(name, ".")) {
+                          if (name.compare(1, GoogleString::npos, host) == 0) {
+                            return true;
+                          }
+                          name.insert(0, "*");
+                        }
+                        return name.find_first_of("*?") != GoogleString::npos &&
+                               Wildcard(name).Match(host);
+                      });
+      if (!takes_host) continue;
+      const PortMatch match = MatchPort(site, url.EffectiveIntPort());
+      if (match > best_match) {
+        best.clear();
+        best_match = match;
+      }
+      if (match == best_match) best.push_back(context);
+    }
+  }
+  return best;
+}
+
+// The hosts the configuration names as cache servers (redis, memcached).
+StringVector CacheServerHosts(const SystemRewriteOptions* options) {
+  StringVector hosts;
+  if (options == nullptr) return hosts;
+  if (!options->redis_server().empty() &&
+      !options->redis_server().is_unix_socket()) {
+    hosts.push_back(options->redis_server().host);
+  }
+  for (const ExternalServerSpec& server :
+       options->memcached_servers().servers) {
+    if (!server.is_unix_socket()) hosts.push_back(server.host);
+  }
+  return hosts;
+}
+
+// A public console's rule pack page: the pack files, load errors and
+// warnings keep only the last component of each server path, and the hosts
+// the page names the server by are masked when internal.  The decision log
+// rows (request paths and URLs) stay; MaskRulePackQueries masks their queries.
+void ShortenRulePackPage(rule_pack_view::Page* page) {
+  auto shorten = [](std::string* text) { *text = ShortenServerPaths(*text); };
+  auto whole = [](std::string* path) { *path = ShortenWholePath(*path); };
+  auto shorten_entry = [&shorten, &whole](rule_pack_view::PackEntry* entry) {
+    whole(&entry->file);
+    shorten(&entry->last_error);
+    for (std::string& warning : entry->pack.warnings) shorten(&warning);
+  };
+  page->host = MaskInternalHostPort(page->host);
+  whole(&page->pack_file);
+  shorten(&page->last_error);
+  for (std::string& warning : page->pack.warnings) shorten(&warning);
+  for (rule_pack_view::PackEntry& entry : page->packs) shorten_entry(&entry);
+  for (std::string& warning : page->overlap_warnings) shorten(&warning);
+  for (rule_pack_view::VhostEntry& vhost : page->vhosts) {
+    vhost.host = MaskInternalHostPort(vhost.host);
+    for (rule_pack_view::PackEntry& entry : vhost.packs) shorten_entry(&entry);
+  }
+  shorten(&page->tail.error);
+}
+
+// The decision log rows without the query values of their URLs.
+void MaskRulePackQueries(rule_pack_view::Page* page) {
+  page->query_values_hidden = true;
+  for (std::string& line : page->tail.lines) {
+    GoogleString masked;
+    if (MaskQueryValuesInJson(line, &masked)) {
+      line = masked;
+    } else if (const size_t query = line.find('?');
+               query != std::string::npos) {
+      // Not a row this module wrote: nothing after the first query is shown.
+      line.resize(query + 1);
+      line += "***";
+    }
+  }
+}
+
+// The host an admin answer names the server by, as a console may see it.
+GoogleString ShownHost(StringPiece host, bool public_admin_access) {
+  return public_admin_access ? MaskInternalHostPort(host)
+                             : GoogleString(host.data(), host.size());
+}
+
 // If `body` ends with the annotation the message history adds to an info line
 // it kept after skipping identical ones (" (repeated N times)", or " (repeated
 // 1 time)"), removes it and returns the number of lines it stands for besides
@@ -428,11 +785,15 @@ struct MessageGroup {
 // The grouped answer over messages[first..]: one row per (level, template),
 // newest first, at most kMaxGroupedMessageBytes in all.  A continuation line
 // (no header) takes the time of the header line before it.  window_s <= 0
-// means no window: no "window_s" and no "recent".
+// means no window: no "window_s" and no "recent".  `shorten_paths`: every
+// server path keeps only its last component and internal addresses are
+// masked (ShortenServerMessage), before the lines are grouped.  `mask_queries`:
+// the query values of URLs are masked before that too.
 GoogleString GroupedMessagesJson(MessageHandler* handler,
                                  const StringPieceVector& messages,
                                  size_t first, int64 lines_written,
-                                 int64 now_ms, int64 window_s) {
+                                 int64 now_ms, int64 window_s,
+                                 bool shorten_paths, bool mask_queries) {
   std::map<std::pair<GoogleString, GoogleString>, MessageGroup> by_key;
   const int64 window_start_ms = now_ms - window_s * 1000;
   int64 current_ms = -1;
@@ -454,7 +815,10 @@ GoogleString GroupedMessagesJson(MessageHandler* handler,
     // own.
     const int64 weight =
         1 + (strcmp(level, "info") == 0 ? TakeRepeatedSuffix(&body) : 0);
-    GoogleString text = MessageTemplate(body);
+    GoogleString shown =
+        mask_queries ? MaskQueryValuesInText(body) : body.as_string();
+    if (shorten_paths) shown = ShortenServerMessage(shown);
+    GoogleString text = MessageTemplate(shown);
     MessageGroup& group = by_key[std::make_pair(GoogleString(level), text)];
     if (group.count == 0) {
       group.level = level;
@@ -508,6 +872,7 @@ GoogleString GroupedMessagesJson(MessageHandler* handler,
   if (window_s > 0) {
     StrAppend(&json, ",\"window_s\":", Integer64ToString(window_s));
   }
+  if (mask_queries) StrAppend(&json, ",", kQueryValuesHidden);
   StrAppend(&json, ",\"truncated\":", truncated ? "true" : "false",
             ",\"groups\":[", groups, "]}");
   return json;
@@ -519,12 +884,15 @@ GoogleString GroupedMessagesJson(MessageHandler* handler,
 class PurgeFetchCallbackGasket {
  public:
   PurgeFetchCallbackGasket(AsyncFetch* fetch, Timer* timer,
-                           MessageHandler* handler, const char* cache_path)
+                           MessageHandler* handler, const char* cache_path,
+                           HttpStatus::Code full_status)
       : fetch_(fetch),
         timer_(timer),
         message_handler_(handler),
-        cache_path_(cache_path) {}
-  void Done(bool success, StringPiece reason, bool rewrite_cleared,
+        cache_path_(cache_path),
+        full_status_(full_status) {}
+  // `full`: a record found no room in the purge set.
+  void Done(bool success, StringPiece reason, bool rewrite_cleared, bool full,
             DaemonHtmlPurgeOutcome optimizer_cache) {
     GoogleString json;
     if (success) {
@@ -542,7 +910,8 @@ class PurgeFetchCallbackGasket {
               "\",\"optimizer_cache\":\"",
               DaemonHtmlPurgeOutcomeName(optimizer_cache),
               "\",\"cache_path\":\"", cache_path_, "\"}");
-    WriteJsonResponse(fetch_, json, timer_, message_handler_);
+    WriteJsonResponse(fetch_, json, timer_, message_handler_,
+                      full ? full_status_ : HttpStatus::kOK);
     delete this;
   }
 
@@ -553,6 +922,7 @@ class PurgeFetchCallbackGasket {
   Timer* timer_;
   MessageHandler* message_handler_;
   const char* cache_path_;
+  HttpStatus::Code full_status_;
   GoogleString error_;
 
   PurgeFetchCallbackGasket(const PurgeFetchCallbackGasket&) = delete;
@@ -591,13 +961,15 @@ class PurgeBarrier {
       }
       if (purge_set && !success) {
         rewrite_cleared_ = false;
+        full_ = full_ || reason == PurgeContext::kPurgeSetFull;
       }
       optimizer_cache_ =
           CombineDaemonHtmlPurgeOutcomes(optimizer_cache_, outcome);
       last = --pending_ == 0;
     }
     if (last) {
-      gasket_->Done(success_, reason_, rewrite_cleared_, optimizer_cache_);
+      gasket_->Done(success_, reason_, rewrite_cleared_, full_,
+                    optimizer_cache_);
       delete this;
     }
   }
@@ -608,6 +980,7 @@ class PurgeBarrier {
   bool success_ = true;
   GoogleString reason_;
   bool rewrite_cleared_ = true;
+  bool full_ = false;
   DaemonHtmlPurgeOutcome optimizer_cache_ = DaemonHtmlPurgeOutcome::kNotCleared;
 
   PurgeBarrier(const PurgeBarrier&) = delete;
@@ -651,6 +1024,31 @@ GraphQuery ParseGraphQuery(const QueryParams& params, int64 now_ms) {
   return query;
 }
 
+bool ConsoleEntityTagMatches(StringPiece if_none_match, StringPiece etag) {
+  if (etag.size() < 2 || etag[0] != '"' || etag[etag.size() - 1] != '"') {
+    return false;
+  }
+  const StringPiece opaque = etag.substr(1, etag.size() - 2);
+  StringPieceVector members;
+  SplitStringPieceToVector(if_none_match, ",", &members, true);
+  for (StringPiece member : members) {
+    TrimWhitespace(&member);
+    if (member == "*") return true;
+    if (member.starts_with("W/")) member.remove_prefix(2);
+    if (member.size() < 2 || member[0] != '"' ||
+        member[member.size() - 1] != '"') {
+      continue;
+    }
+    StringPiece candidate = member.substr(1, member.size() - 2);
+    if (candidate == opaque) return true;
+    if (candidate.starts_with(opaque)) {
+      const StringPiece suffix = candidate.substr(opaque.size());
+      if (suffix == "-gzip" || suffix == "-br") return true;
+    }
+  }
+  return false;
+}
+
 bool AdminSite::AcquireExpensiveSlot(ExpensiveLeaf leaf, int wait_ms) {
   constexpr int kPollMs = 5;
   std::atomic<bool>& slot = expensive_in_flight_[static_cast<size_t>(leaf)];
@@ -678,13 +1076,15 @@ void AdminSite::ServeSpaConsole(AsyncFetch* fetch) {
   }();
   ResponseHeaders* headers = fetch->response_headers();
   const RequestHeaders* req = fetch->request_headers();
-  const char* inm =
-      req != nullptr ? req->Lookup1(HttpAttributes::kIfNoneMatch) : nullptr;
+  // Every If-None-Match line: a client may send a list, and a compressor on
+  // the way out (mod_deflate, nginx gzip) changes the tag the client saw.
+  const GoogleString inm =
+      req != nullptr ? req->LookupJoined(HttpAttributes::kIfNoneMatch) : "";
   headers->Add(HttpAttributes::kEtag, *kBundleEtag);
   headers->Add(HttpAttributes::kCacheControl, "no-cache, private");
   // Prevent PageSpeed from rewriting the admin console itself.
   headers->Add("PageSpeed", "off");
-  if (inm != nullptr && *kBundleEtag == inm) {
+  if (ConsoleEntityTagMatches(inm, *kBundleEtag)) {
     headers->SetStatusAndReason(HttpStatus::kNotModified);
     fetch->Done(true);
     return;
@@ -798,7 +1198,8 @@ void AdminSite::PrintHistograms(AdminSource source,
     if (filter && wanted.count(name) == 0) continue;
     Histogram* hist = stats->FindHistogram(name);
     if (hist == nullptr || hist->Count() == 0) continue;
-    StrAppend(&json, separator, "{\"name\":\"", JsonEscape(name), "\"");
+    StrAppend(&json, separator, "{\"name\":\"", JsonEscape(name), "\"",
+              stats->ReadsWholeServer(name) ? ",\"server_wide\":true" : "");
     StrAppend(&json, ",\"count\":",
               Integer64ToString(static_cast<int64>(hist->Count())),
               ",\"avg\":", Num(hist->Average()),
@@ -845,7 +1246,9 @@ void AppendCacheFilesJson(const std::vector<CycloneCacheFileStats>& files,
               ",\"reported_size_bytes\":",
               Integer64ToString(file.stats.reported_size_bytes),
               ",\"write_buffer_wraps\":",
-              Integer64ToString(file.stats.write_buffer_wraps), "}");
+              Integer64ToString(file.stats.write_buffer_wraps),
+              ",\"current_entries\":",
+              Integer64ToString(file.stats.current_entries), "}");
     separator = ",";
   }
   StrAppend(json, "]");
@@ -857,9 +1260,18 @@ void AdminSite::PrintCaches(
     SystemCachePath* cache_path, AsyncFetch* fetch, SystemCaches* system_caches,
     CacheInterface* filesystem_metadata_cache, HTTPCache* http_cache,
     CacheInterface* metadata_cache, PropertyCache* page_property_cache,
-    ServerContext* server_context, bool public_admin_access,
+    SystemServerContext* server_context, bool public_admin_access,
     bool request_is_local) {
+  const bool hide_queries = public_admin_access && !request_is_local;
   GoogleString url;
+  // Purging and deleting are judged by the site's configuration, never by the
+  // options of the directory the admin page is in.
+  auto judge_purge =
+      [&](bool whole, const std::vector<SystemServerContext*>& url_sites = {}) {
+        return server_context->JudgePurge(PurgeWay::kConsole, whole, is_global,
+                                          nullptr /* request_options */,
+                                          request_is_local, url_sites);
+      };
   if ((source == kPageSpeedAdmin) &&
       query_params.Lookup1Unescaped("url", &url)) {
     if (query_params.Has("Delete") &&
@@ -887,6 +1299,64 @@ void AdminSite::PrintCaches(
           message_handler_);
       return;
     }
+    // The whole-server console reads a URL of any configured host, with the
+    // context and the options of that host: its cache keys hold both.  An
+    // unusable URL is left to ShowCacheHandler to report.
+    ServerContext* lookup_context = server_context;
+    std::unique_ptr<RewriteOptions> lookup_options;
+    std::optional<GoogleString> site_name;
+    const GoogleUrl lookup_url(url);
+    if (is_global && lookup_url.IsWebValid()) {
+      const SiteOfUrl found =
+          FindSiteForConsole(stripped_gurl, lookup_url, server_context);
+      if (found.context == nullptr) {
+        WriteLookupRefusal(fetch,
+                           "No site of this server is configured with exactly "
+                           "this host name; use that host's own console",
+                           "host_not_configured", message_handler_);
+        return;
+      }
+      site_name = found.site == nullptr ? GoogleString()
+                                        : ShownHost(ExactNameOf(*found.site),
+                                                    public_admin_access);
+      // This request's own site keeps the options of this request.
+      if (found.context != server_context ||
+          (found.site != nullptr &&
+           !TargetBelongsToRequestHost(stripped_gurl, lookup_url))) {
+        const RewriteOptions* site_options = found.context->global_options();
+        if (site_options->unplugged() ||
+            found.context->http_cache() == nullptr) {
+          WriteLookupRefusal(fetch, "mod_pagespeed is unplugged for this host",
+                             "site_not_active", message_handler_);
+          return;
+        }
+        if (query_params.Has("Delete") && !site_options->enable_cache_purge()) {
+          WriteJsonError(fetch, HttpStatus::kForbidden,
+                         "Cache delete not enabled for the host of this URL",
+                         message_handler_);
+          return;
+        }
+        lookup_context = found.context;
+        // The keys hold the time of the last flush.  A process reads that for
+        // a site when the site gets a request, and this may be the first.
+        static_cast<SystemServerContext*>(found.context)
+            ->FlushCacheIfNecessary();
+        lookup_options.reset(site_options->Clone());
+        if (!found.site->cache_fragment.empty()) {
+          lookup_options->set_cache_fragment(found.site->cache_fragment);
+        }
+      }
+    }
+    if (lookup_options == nullptr) lookup_options.reset(options->Clone());
+    if (query_params.Has("Delete")) {
+      const PurgeVerdict verdict =
+          judge_purge(false /* whole */,
+                      {static_cast<SystemServerContext*>(lookup_context)});
+      if (verdict != PurgeVerdict::kAllowed) {
+        RefusePurge(server_context, verdict, fetch, message_handler_);
+        return;
+      }
+    }
     // Delegate to ShowCacheHandler to get the cached value for that URL.
     // Always use JSON format now.
     GoogleString ua;
@@ -902,18 +1372,23 @@ void AdminSite::PrintCaches(
       return;
     }
     slot.Detach();
-    server_context->ShowCacheHandler(
-        ServerContext::kFormatAsJson, url, ua, query_params.Has("Delete"),
-        new SlotReleasingFetch(fetch, this, ExpensiveLeaf::kCacheLookup),
-        options->Clone());
+    AsyncFetch* answer =
+        new SlotReleasingFetch(fetch, this, ExpensiveLeaf::kCacheLookup);
+    if (site_name.has_value()) answer = new SiteNamingFetch(answer, *site_name);
+    if (public_admin_access) answer = new PathShorteningFetch(answer);
+    lookup_context->ShowCacheHandler(ServerContext::kFormatAsJson, url, ua,
+                                     query_params.Has("Delete"), answer,
+                                     lookup_options.release(), !hide_queries);
   } else if ((source == kPageSpeedAdmin) &&
-             query_params.Lookup1Unescaped("new_set", &url)) {
-    GoogleString purge_set = is_global
-                                 ? options->PurgeSetString()
-                                 : PurgeSetStringForRequestHost(
-                                       *options->purge_set(), stripped_gurl);
+             (query_params.Has("purge_set") ||
+              query_params.Lookup1Unescaped("new_set", &url))) {
+    // A read of the purge set; "new_set" is its older name.
+    GoogleString purge_set = PurgeSetStringForConsole(
+        *options->purge_set(), is_global ? nullptr : &stripped_gurl,
+        hide_queries);
     GoogleString json =
-        StrCat("{\"purge_set\":\"", JsonEscape(purge_set), "\"}");
+        StrCat("{\"purge_set\":\"", JsonEscape(purge_set), "\"",
+               hide_queries ? StrCat(",", kQueryValuesHidden) : "", "}");
     WriteJsonResponse(fetch, json, timer_, message_handler_);
   } else if ((source == kPageSpeedAdmin) &&
              query_params.Lookup1Unescaped("purge", &url)) {
@@ -972,11 +1447,59 @@ void AdminSite::PrintCaches(
       WriteJsonResponse(fetch, json, timer_, message_handler_);
       return;
     }
+    // Before the re-arm below: a combined request is refused as a whole.
+    // Judged in the resolved form, the exact string the purge acts on:
+    // resolving drops white space after a final '*'.
+    const GoogleUrl judged_origin(stripped_gurl.Origin());
+    const GoogleUrl judged(judged_origin, url);
+    const bool whole =
+        url == "*" || strings::EndsWith(judged.UncheckedSpec(), "*");
+    // The whole-server console takes a URL of any host, so the site the URL
+    // belongs to is asked as well.  Where that site is not known, only the
+    // server-wide value and the site that answers count: another site's value
+    // says nothing about a host that is not its own.
+    std::vector<SystemServerContext*> url_sites;
+    if (is_global && !whole && judged.IsWebValid()) {
+      auto* url_owner = static_cast<SystemServerContext*>(
+          FindSiteForConsole(stripped_gurl, judged, server_context).context);
+      // For the site that answers, the options of this request were asked above.
+      if (url_owner != nullptr && url_owner != server_context &&
+          !url_owner->global_options()->enable_cache_purge()) {
+        WriteJsonError(fetch, HttpStatus::kForbidden,
+                       "Purging not enabled for the host of this URL",
+                       message_handler_);
+        return;
+      }
+      if (url_owner != nullptr) {
+        url_sites.push_back(url_owner);
+      } else {
+        url_sites = FindWildcardSitesOfUrl(judged, server_context);
+        // On a public console a request from elsewhere needs every site.
+        if (url_sites.empty() && public_admin_access && !request_is_local) {
+          server_context->factory()->ForEachServerContext(
+              [&url_sites](ServerContext* context) {
+                auto* site = dynamic_cast<SystemServerContext*>(context);
+                if (site != nullptr && !site->is_decoding_stub()) {
+                  url_sites.push_back(site);
+                }
+              });
+        }
+      }
+    }
+    const PurgeVerdict verdict = judge_purge(whole, url_sites);
+    if (verdict != PurgeVerdict::kAllowed) {
+      RefusePurge(server_context, verdict, fetch, message_handler_);
+      return;
+    }
+    // One URL's record may evict others only where the whole cache may be
+    // purged: an eviction can flush every site on the cache path.
+    const bool may_evict =
+        is_global && judge_purge(true /* whole */) == PurgeVerdict::kAllowed;
     const GoogleString origin_spec = stripped_gurl.Origin().as_string();
     // Only the whole-server console's answer may say whether a host is on
     // another cache path; a per-host console learns nothing of other hosts.
     SystemCaches* answer_caches = is_global ? system_caches : nullptr;
-    auto dispatch_purge = [this, url, origin_spec, cache_path, fetch, is_global,
+    auto dispatch_purge = [this, url, origin_spec, cache_path, fetch, may_evict,
                            answer_caches]() {
       if (url == "*") {
         PurgeHandler(url, cache_path, fetch, answer_caches);
@@ -993,8 +1516,8 @@ void AdminSite::PrintCaches(
               "\"}");
           WriteJsonResponse(fetch, json, timer_, message_handler_);
         } else {
-          Purge(resolved.Spec(), cache_path, fetch,
-                is_global /* allow_eviction */, answer_caches);
+          Purge(resolved.Spec(), cache_path, fetch, may_evict, HttpStatus::kOK,
+                answer_caches);
         }
       }
     };
@@ -1006,8 +1529,7 @@ void AdminSite::PrintCaches(
       uint64 generation = 0;
       int64 trip_time_s = 0;
       DaemonHtmlBreakerControl* control =
-          static_cast<SystemServerContext*>(server_context)
-              ->daemon_html_breaker_control();
+          server_context->daemon_html_breaker_control();
       if (!ParseBreakerRearm(rearm, &generation, &trip_time_s)) {
         WriteJsonError(fetch, HttpStatus::kBadRequest,
                        "rearm must be <generation>:<trip time>",
@@ -1046,21 +1568,26 @@ void AdminSite::PrintCaches(
         return;
       }
     }
+    // A public console sees no server paths or cache server addresses.
+    auto shown = [public_admin_access](const GoogleString& text) {
+      return public_admin_access ? ShortenServerPaths(text) : text;
+    };
     GoogleString json = "{\"caches\":[";
     const char* separator = "";
 
     // HTTP Cache
     StrAppend(&json, separator, "{\"name\":\"HTTP Cache\",\"summary\":\"",
-              JsonEscape(http_cache->Name()), "\"}");
+              JsonEscape(shown(http_cache->Name())), "\"}");
     separator = ",";
 
     // Metadata Cache
     StrAppend(&json, separator, "{\"name\":\"Metadata Cache\",\"summary\":\"",
-              JsonEscape(metadata_cache->Name()), "\"}");
+              JsonEscape(shown(metadata_cache->Name())), "\"}");
 
     // Property Cache
     StrAppend(&json, separator, "{\"name\":\"Property Cache\",\"summary\":\"",
-              JsonEscape(page_property_cache->property_store()->Name()), "\"}");
+              JsonEscape(shown(page_property_cache->property_store()->Name())),
+              "\"}");
 
     // FileSystem Metadata Cache
     GoogleString fsmdc_name = (filesystem_metadata_cache == nullptr)
@@ -1068,7 +1595,7 @@ void AdminSite::PrintCaches(
                                   : filesystem_metadata_cache->Name();
     StrAppend(&json, separator,
               "{\"name\":\"FileSystem Metadata Cache\",\"summary\":\"",
-              JsonEscape(fsmdc_name), "\"}");
+              JsonEscape(shown(fsmdc_name)), "\"}");
 
     json += "]";
 
@@ -1092,36 +1619,144 @@ void AdminSite::PrintCaches(
         system_caches->CollectCachePathCycloneFileStats(cache_path,
                                                         &cache_files);
       }
+      if (public_admin_access) {
+        backend_stats = ShortenCacheBackendStatus(
+            backend_stats,
+            CacheServerHosts(server_context->global_system_rewrite_options()));
+        for (CycloneCacheFileStats& file : cache_files) {
+          file.path = ShortenWholePath(file.path);
+        }
+      }
       StrAppend(&json, ",\"backend_stats\":\"", JsonEscape(backend_stats),
                 "\"");
       AppendCacheFilesJson(cache_files, &json);
     }
 
-    // Purge enabled
+    // Whether a purge asked for by this request's sender would be carried
+    // out, and what refuses it when purging itself is on.  The whole-cache
+    // answer is for the server-wide console, the only one that offers it.
     StrAppend(&json, ",\"purge_enabled\":",
               options->enable_cache_purge() ? "true" : "false");
+    // Whether touching a file in the cache directory empties the cache.
+    if (cache_path != nullptr) {
+      StrAppend(&json, ",\"flush_file\":",
+                cache_path->flush_file().empty() ? "false" : "true");
+    }
+    if (options->enable_cache_purge()) {
+      const PurgeVerdict one = judge_purge(false /* whole */);
+      if (one != PurgeVerdict::kAllowed) {
+        StrAppend(&json, ",\"purge_blocked\":\"", PurgeVerdictName(one), "\"");
+      }
+      const PurgeVerdict all = judge_purge(true /* whole */);
+      if (is_global && all != PurgeVerdict::kAllowed) {
+        StrAppend(&json, ",\"purge_all_blocked\":\"", PurgeVerdictName(all),
+                  "\"");
+      }
+    }
 
     json += "}";
     WriteJsonResponse(fetch, json, timer_, message_handler_);
   }
 }
 
+namespace {
+
+// The settings with which an operator overrides what the module does by
+// default for purges, clients and origins, as an array of the ones that
+// differ from that default.  A public console sees them as in the
+// configuration text, without internal addresses.
+GoogleString ChangedDefaultsJson(const RewriteOptions& config,
+                                 bool public_admin_access, bool hide_queries) {
+  static const char* const kNames[] = {
+      SystemRewriteOptions::kBlockPurges,
+      RewriteOptions::kIgnoreClientDirectives,
+      "PublicAdminAccess",
+      RewriteOptions::kDaemonHtmlCachePolicy,
+      RewriteOptions::kDaemonHtmlCacheIgnoreCookie,
+      RewriteOptions::kDaemonHtmlCacheCredentialed,
+      RewriteOptions::kImplicitCacheTtlMs,
+      RewriteOptions::kDisableRewriteOnNoTransform,
+      RewriteOptions::kHonorCsp,
+  };
+  GoogleString json("[");
+  for (const char* name : kNames) {
+    const char* id;
+    bool was_set;
+    GoogleString value, default_value;
+    if (!config.OptionValue(name, &id, &was_set, &value) ||
+        !config.OptionDefault(name, &default_value)) {
+      continue;
+    }
+    if (name == RewriteOptions::kIgnoreClientDirectives) {
+      // With the older DaemonServeHonorRequestFreshness worked in.
+      value = KeywordMaskToString(config.ignored_client_directives(),
+                                  ClientDirectiveKeywords());
+    } else if (name == SystemRewriteOptions::kBlockPurges) {
+      // Its default is not "none": see the public console rule.
+      if (!was_set) {
+        continue;
+      }
+      default_value = "not set";
+    }
+    if (value == default_value) {
+      continue;
+    }
+    if (hide_queries) value = MaskUrlSecretsInConfig(value);
+    if (public_admin_access) {
+      const GoogleString label = StrCat("  ", name, " (", id, ") ");
+      value = ShortenServerPathsInConfig(StrCat(label, value));
+      value.erase(0, label.size());
+    }
+    for (GoogleString* text : {&value, &default_value}) {
+      if (*text == "True") {
+        *text = "on";
+      } else if (*text == "False") {
+        *text = "off";
+      }
+    }
+    StrAppend(&json, json.size() > 1 ? "," : "", "{\"name\":\"", name,
+              "\",\"value\":\"", JsonEscape(value), "\",\"default\":\"",
+              JsonEscape(default_value), "\"}");
+  }
+  json += "]";
+  return json;
+}
+
+}  // namespace
+
 void AdminSite::PrintConfig(AdminSource source, AsyncFetch* fetch,
                             const RewriteOptions& server_config,
                             const RewriteOptions& effective_options,
                             bool is_global, StringPiece host,
-                            bool per_host_statistics) {
+                            bool per_host_statistics, StringPiece server_type,
+                            bool public_admin_access, bool request_is_local) {
+  const bool hide_queries = public_admin_access && !request_is_local;
   ExpensiveSlot slot(this, ExpensiveLeaf::kConfig);
   if (!slot.held()) {
     WriteJsonBusy(fetch, message_handler_);
     return;
   }
+  // A public console sees no server paths or internal addresses.
+  GoogleString config = server_config.OptionsToString();
+  GoogleString effective_config = effective_options.OptionsToString();
+  if (hide_queries) {
+    config = MaskUrlSecretsInConfig(config);
+    effective_config = MaskUrlSecretsInConfig(effective_config);
+  }
+  if (public_admin_access) {
+    config = ShortenServerPathsInConfig(config);
+    effective_config = ShortenServerPathsInConfig(effective_config);
+  }
   GoogleString json = StrCat(
-      "{\"config\":\"", JsonEscape(server_config.OptionsToString()),
-      "\",\"effective_config\":\"",
-      JsonEscape(effective_options.OptionsToString()), "\",\"scope\":\"",
-      is_global ? "global" : "vhost", "\",\"host\":\"", JsonEscape(host),
+      "{\"config\":\"", JsonEscape(config), "\",\"effective_config\":\"",
+      JsonEscape(effective_config), "\",\"scope\":\"",
+      is_global ? "global" : "vhost", "\",\"host\":\"",
+      JsonEscape(ShownHost(host, public_admin_access)),
       "\",\"per_host_statistics\":", per_host_statistics ? "true" : "false",
+      ",\"server_type\":\"", JsonEscape(server_type), "\"",
+      hide_queries ? StrCat(",", kQueryValuesHidden) : "",
+      ",\"changed_defaults\":",
+      ChangedDefaultsJson(server_config, public_admin_access, hide_queries),
       "}");
   WriteJsonResponse(fetch, json, timer_, message_handler_);
 }
@@ -1129,8 +1764,10 @@ void AdminSite::PrintConfig(AdminSource source, AsyncFetch* fetch,
 void AdminSite::RulePacksPage(bool is_global, StringPiece request_host,
                               const RewriteOptions& options,
                               const QueryParams& query_params,
-                              AsyncFetch* fetch, ServerContext* server_context,
-                              Statistics* stats) {
+                              AsyncFetch* fetch,
+                              SystemServerContext* server_context,
+                              Statistics* stats, bool public_admin_access,
+                              bool request_is_local) {
   const RequestHeaders* request = fetch->request_headers();
   const RequestHeaders::Method method =
       request != nullptr ? request->method() : RequestHeaders::kGet;
@@ -1148,7 +1785,7 @@ void AdminSite::RulePacksPage(bool is_global, StringPiece request_host,
 
   rule_pack_view::Page page;
   page.scope = is_global ? "global" : "vhost";
-  page.host = static_cast<SystemServerContext*>(server_context)->display_host();
+  page.host = server_context->display_host();
   page.filter_enabled = options.Enabled(RewriteOptions::kRulePacks);
   // The first pack file (the legacy single-pack fields describe it).
   page.pack_file = options.rule_pack_files().empty()
@@ -1345,6 +1982,8 @@ void AdminSite::RulePacksPage(bool is_global, StringPiece request_host,
                  "default-src 'none'; style-src 'unsafe-inline'; "
                  "frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
   }
+  if (public_admin_access) ShortenRulePackPage(&page);
+  if (public_admin_access && !request_is_local) MaskRulePackQueries(&page);
   fetch->Write(raw    ? rule_pack_view::RenderRaw(page)
                : json ? rule_pack_view::RenderJson(page)
                       : rule_pack_view::RenderHtml(page),
@@ -1355,7 +1994,10 @@ void AdminSite::RulePacksPage(bool is_global, StringPiece request_host,
 void AdminSite::MessageHistoryHandler(const RewriteOptions& options,
                                       AdminSource source,
                                       const QueryParams& query_params,
-                                      AsyncFetch* fetch) {
+                                      AsyncFetch* fetch,
+                                      bool public_admin_access,
+                                      bool request_is_local) {
+  const bool hide_queries = public_admin_access && !request_is_local;
   // grouped=1: the same lines folded into one row per message template (see
   // GroupedMessagesJson).  Read-only and one at a time: it walks the whole
   // retained buffer.
@@ -1431,14 +2073,15 @@ void AdminSite::MessageHistoryHandler(const RewriteOptions& options,
     WriteJsonResponse(
         fetch,
         GroupedMessagesJson(message_handler_, messages, first, lines_written,
-                            timer_->NowMs(), window_s),
+                            timer_->NowMs(), window_s, public_admin_access,
+                            hide_queries),
         timer_, message_handler_);
     grouped_in_flight_.store(false, std::memory_order_release);
     return;
   }
   GoogleString json = StrCat(
       "{\"scope\":\"process\",\"next\":", Integer64ToString(lines_written),
-      ",\"messages\":[");
+      hide_queries ? StrCat(",", kQueryValuesHidden) : "", ",\"messages\":[");
   const char* separator = "";
   for (size_t i = first, size = messages.size(); i < size; ++i) {
     if (messages[i].empty()) continue;
@@ -1459,6 +2102,8 @@ void AdminSite::MessageHistoryHandler(const RewriteOptions& options,
     }
     GoogleString reformatted =
         message_handler_->ReformatMessage(messages[i]).as_string();
+    if (hide_queries) reformatted = MaskQueryValuesInText(reformatted);
+    if (public_admin_access) reformatted = ShortenServerMessage(reformatted);
     StrAppend(&json, separator, "{\"severity\":\"", severity,
               "\",\"message\":\"", JsonEscape(reformatted), "\"}");
     separator = ",";
@@ -1473,8 +2118,8 @@ void AdminSite::AdminPage(
     SystemCachePath* cache_path, AsyncFetch* fetch, SystemCaches* system_caches,
     CacheInterface* filesystem_metadata_cache, HTTPCache* http_cache,
     CacheInterface* metadata_cache, PropertyCache* page_property_cache,
-    ServerContext* server_context, Statistics* statistics, Statistics* stats,
-    SystemRewriteOptions* global_system_rewrite_options,
+    SystemServerContext* server_context, Statistics* statistics,
+    Statistics* stats, SystemRewriteOptions* global_system_rewrite_options,
     StringPiece request_body, StringPiece own_serve_host,
     bool request_is_local) {
   // The handler is "pagespeed_admin", so we must dispatch off of
@@ -1535,8 +2180,10 @@ void AdminSite::AdminPage(
       is_daemon_request = true;
     }
     if (is_daemon_request) {
-      if (!daemon_handler_->HandleRequest(daemon_leaf, query_params, is_global,
-                                          own_serve_host, fetch)) {
+      if (!daemon_handler_->HandleRequest(
+              daemon_leaf, query_params, is_global, own_serve_host,
+              global_system_rewrite_options->public_admin_access(),
+              request_is_local, fetch)) {
         // HandleRequest() never touched fetch, so this 404 -- the one
         // daemon-proxy response written here rather than by
         // AdminDaemonHandler -- is composed directly instead of through
@@ -1561,33 +2208,45 @@ void AdminSite::AdminPage(
       return;
     }
     if (leaf == "statistics") {
-      if (query_params.Has("json")) {
+      if (WantsPrometheus(query_params)) {
+        PrometheusHandler(is_global, server_context, stats,
+                          *global_system_rewrite_options, fetch);
+      } else if (query_params.Has("json")) {
         ConsoleJsonHandler(query_params, fetch, statistics);
       } else {
         StatisticsHandler(
             *options, kPageSpeedAdmin, fetch, stats, is_global,
-            static_cast<SystemServerContext*>(server_context)->display_host());
+            ShownHost(server_context->display_host(),
+                      global_system_rewrite_options->public_admin_access()));
       }
     } else if (leaf == "stats_json") {
       StatisticsJsonHandler(
           fetch, stats, is_global,
-          static_cast<SystemServerContext*>(server_context)->display_host());
+          ShownHost(server_context->display_host(),
+                    global_system_rewrite_options->public_admin_access()));
     } else if (leaf == "graphs") {
       GraphsHandler(*options, kPageSpeedAdmin, query_params, fetch, statistics);
     } else if (leaf == "config") {
-      SystemServerContext* system_server_context =
-          static_cast<SystemServerContext*>(server_context);
+      SystemServerContext* system_server_context = server_context;
       PrintConfig(kPageSpeedAdmin, fetch, *global_system_rewrite_options,
                   *options, is_global, system_server_context->display_host(),
-                  system_server_context->use_per_vhost_statistics());
+                  system_server_context->use_per_vhost_statistics(),
+                  system_server_context->server_type(),
+                  global_system_rewrite_options->public_admin_access(),
+                  request_is_local);
     } else if (leaf == "rule_packs") {
       RulePacksPage(is_global, stripped_gurl.Host(), *options, query_params,
-                    fetch, server_context, stats);
+                    fetch, server_context, stats,
+                    global_system_rewrite_options->public_admin_access(),
+                    request_is_local);
     } else if (leaf == "console") {
       ConsoleHandler(*global_system_rewrite_options, *options, kPageSpeedAdmin,
                      query_params, fetch, statistics);
     } else if (leaf == "message_history") {
-      MessageHistoryHandler(*options, kPageSpeedAdmin, query_params, fetch);
+      MessageHistoryHandler(
+          *options, kPageSpeedAdmin, query_params, fetch,
+          global_system_rewrite_options->public_admin_access(),
+          request_is_local);
     } else if (leaf == "cache") {
       PrintCaches(is_global, kPageSpeedAdmin, stripped_gurl, query_params,
                   options, cache_path, fetch, system_caches,
@@ -1597,11 +2256,25 @@ void AdminSite::AdminPage(
                   request_is_local);
     } else if (leaf == "histograms") {
       PrintHistograms(kPageSpeedAdmin, query_params, fetch, stats);
+    } else if (leaf == "web_bot_auth_signers") {
+      // The counter is the whole server's. Exact counts, keys and claimed
+      // hosts only on the whole-server console, and only where admin access
+      // is restricted; a per-host or public console gets the coarse
+      // breakdown.
+      WriteJsonResponse(
+          fetch,
+          WebBotAuthService::SignerBreakdownJson(
+              is_global &&
+                  !global_system_rewrite_options->public_admin_access(),
+              server_context->web_bot_auth_service()),
+          timer_, message_handler_);
+    } else if (leaf == "savings_by_host") {
+      SavingsByHostHandler(is_global, server_context,
+                           global_system_rewrite_options->public_admin_access(),
+                           fetch);
     } else if (leaf == "html_cache_breaker") {
       HtmlCacheBreakerPage(query_params,
-                           static_cast<SystemServerContext*>(server_context)
-                               ->daemon_html_breaker_control(),
-                           fetch,
+                           server_context->daemon_html_breaker_control(), fetch,
                            global_system_rewrite_options->public_admin_access(),
                            request_is_local);
     } else {
@@ -1616,17 +2289,21 @@ void AdminSite::StatisticsPage(
     const RewriteOptions* options, AsyncFetch* fetch,
     SystemCaches* system_caches, CacheInterface* filesystem_metadata_cache,
     HTTPCache* http_cache, CacheInterface* metadata_cache,
-    PropertyCache* page_property_cache, ServerContext* server_context,
+    PropertyCache* page_property_cache, SystemServerContext* server_context,
     Statistics* statistics, Statistics* stats,
     SystemRewriteOptions* global_system_rewrite_options) {
-  if (query_params.Has("json")) {
+  if (WantsPrometheus(query_params)) {
+    PrometheusHandler(is_global, server_context, stats,
+                      *global_system_rewrite_options, fetch);
+  } else if (query_params.Has("json")) {
     ConsoleJsonHandler(query_params, fetch, statistics);
   } else if (query_params.Has("config")) {
-    SystemServerContext* system_server_context =
-        static_cast<SystemServerContext*>(server_context);
+    SystemServerContext* system_server_context = server_context;
     PrintConfig(kStatistics, fetch, *global_system_rewrite_options, *options,
                 is_global, system_server_context->display_host(),
-                system_server_context->use_per_vhost_statistics());
+                system_server_context->use_per_vhost_statistics(),
+                system_server_context->server_type(),
+                global_system_rewrite_options->public_admin_access());
   } else if (query_params.Has("histograms")) {
     PrintHistograms(kStatistics, query_params, fetch, stats);
   } else if (query_params.Has("graphs")) {
@@ -1642,7 +2319,241 @@ void AdminSite::StatisticsPage(
   } else {
     StatisticsHandler(
         *options, kStatistics, fetch, stats, is_global,
-        static_cast<SystemServerContext*>(server_context)->display_host());
+        ShownHost(server_context->display_host(),
+                  global_system_rewrite_options->public_admin_access()));
+  }
+}
+
+namespace {
+
+// The counters of a savings_by_host row, in the order of the answer.
+const char* const kSavingsByHostVariables[] = {
+    RewriteStats::kImageServedOriginalBytes,
+    RewriteStats::kImageServedOptimizedBytes,
+    RewriteStats::kCssServedOriginalBytes,
+    RewriteStats::kCssServedOptimizedBytes,
+    RewriteStats::kJavascriptServedOriginalBytes,
+    RewriteStats::kJavascriptServedOptimizedBytes,
+};
+constexpr int kSavingsByHostVariableCount =
+    sizeof(kSavingsByHostVariables) / sizeof(kSavingsByHostVariables[0]);
+
+struct HostSavings {
+  int64 counts[kSavingsByHostVariableCount] = {};
+
+  // The bytes of the originals, all types: what the rows are ordered by.
+  int64 OriginalBytes() const { return counts[0] + counts[2] + counts[4]; }
+  bool AllZero() const {
+    for (int64 count : counts) {
+      if (count != 0) return false;
+    }
+    return true;
+  }
+  void Add(const HostSavings& other) {
+    for (int i = 0; i < kSavingsByHostVariableCount; ++i) {
+      counts[i] += other.counts[i];
+    }
+  }
+};
+
+void AppendSavingsCounters(const HostSavings& row, GoogleString* json) {
+  for (int i = 0; i < kSavingsByHostVariableCount; ++i) {
+    StrAppend(json, ",\"", kSavingsByHostVariables[i],
+              "\":", Integer64ToString(row.counts[i]));
+  }
+}
+
+}  // namespace
+
+void AdminSite::SavingsByHostHandler(bool is_global,
+                                     SystemServerContext* server_context,
+                                     bool public_admin_access,
+                                     AsyncFetch* fetch) {
+  SystemServerContext* serving = server_context;
+  if (!serving->use_per_vhost_statistics() || !serving->NamesHosts()) {
+    WriteJsonResponse(fetch, "{\"per_host\":false}", timer_, message_handler_);
+    return;
+  }
+  // A host without statistics of its own reads the whole server's; it is
+  // left out rather than shown as the total.  Contexts that share a
+  // "host:port" share one statistics segment, so each is read once.
+  Statistics* whole_server = server_context->factory()->statistics();
+  std::map<GoogleString, HostSavings> by_host;
+  std::set<GoogleString> read_identifiers;
+  auto read_host = [&](ServerContext* context) {
+    SystemServerContext* vhost = dynamic_cast<SystemServerContext*>(context);
+    if (vhost == nullptr) return;
+    Statistics* stats = vhost->statistics();
+    if (stats == nullptr || stats == whole_server) return;
+    if (!read_identifiers.insert(vhost->hostname_identifier()).second) return;
+    HostSavings& row =
+        by_host[ShownHost(vhost->display_host(), public_admin_access)];
+    for (int i = 0; i < kSavingsByHostVariableCount; ++i) {
+      Variable* variable = stats->FindVariable(kSavingsByHostVariables[i]);
+      if (variable != nullptr) row.counts[i] += variable->Get();
+    }
+  };
+  read_host(server_context);
+  if (is_global) server_context->factory()->ForEachServerContext(read_host);
+
+  // A host that sent nothing the counters count is not listed: the answer
+  // names hosts by their traffic, not every host the server configures.
+  std::vector<std::pair<GoogleString, HostSavings>> rows;
+  for (const auto& host : by_host) {
+    if (!host.second.AllZero()) rows.push_back(host);
+  }
+  std::stable_sort(rows.begin(), rows.end(),
+                   [](const std::pair<GoogleString, HostSavings>& x,
+                      const std::pair<GoogleString, HostSavings>& y) {
+                     return x.second.OriginalBytes() > y.second.OriginalBytes();
+                   });
+  GoogleString json = StrCat(
+      "{\"per_host\":true,\"scope\":\"", is_global ? "global" : "vhost",
+      "\",\"limit\":", IntegerToString(kSavingsByHostLimit), ",\"hosts\":[");
+  HostSavings other;
+  int other_hosts = 0;
+  for (size_t i = 0; i < rows.size(); ++i) {
+    if (i >= static_cast<size_t>(kSavingsByHostLimit)) {
+      other.Add(rows[i].second);
+      ++other_hosts;
+      continue;
+    }
+    StrAppend(&json, i == 0 ? "" : ",", "{\"host\":\"",
+              JsonEscape(rows[i].first), "\"");
+    AppendSavingsCounters(rows[i].second, &json);
+    json += "}";
+  }
+  StrAppend(&json, "],\"other\":{\"hosts\":", IntegerToString(other_hosts));
+  AppendSavingsCounters(other, &json);
+  json += "}}";
+  WriteJsonResponse(fetch, json, timer_, message_handler_);
+}
+
+void AdminSite::PrometheusHandler(bool is_global,
+                                  SystemServerContext* server_context,
+                                  Statistics* stats,
+                                  const SystemRewriteOptions& options,
+                                  AsyncFetch* fetch) {
+  ResponseHeaders* headers = fetch->response_headers();
+  headers->Add(HttpAttributes::kCacheControl, "no-store, private");
+  headers->Add("X-Content-Type-Options", "nosniff");
+  SystemServerContext* serving = server_context;
+  Statistics* whole_server = server_context->factory()->statistics();
+  // The whole server's statistics exist once any site has them on, so a page
+  // that shows those does not ask the option of the site that answers it.
+  const bool shows_whole_server =
+      is_global || !serving->use_per_vhost_statistics();
+  if (dynamic_cast<NullStatistics*>(whole_server) != nullptr ||
+      (!shows_whole_server && !options.statistics_enabled())) {
+    // Not an answer full of zeros: the monitoring sees a target that is down.
+    headers->SetStatusAndReason(HttpStatus::kNotFound);
+    headers->Add(HttpAttributes::kContentType, "text/plain; charset=utf-8");
+    fetch->Write("Statistics are off.\n", message_handler_);
+    fetch->Done(true);
+    return;
+  }
+  PrometheusMetricsInput input;
+  input.statistics = stats;
+  const GoogleString version(pagespeed::packs::EngineVersion());
+  input.version = version;
+  input.server = serving->server_type();
+  input.whole_server = stats == whole_server;
+  if (serving->use_per_vhost_statistics() && serving->NamesHosts()) {
+    AppendPrometheusHosts(is_global, serving, options.public_admin_access(),
+                          &input.hosts);
+  }
+  headers->SetStatusAndReason(HttpStatus::kOK);
+  headers->Add(HttpAttributes::kContentType, kPrometheusContentType);
+  fetch->Write(PrometheusMetricsText(input), message_handler_);
+  fetch->Done(true);
+}
+
+void AdminSite::AppendPrometheusHosts(bool is_global,
+                                      SystemServerContext* serving,
+                                      bool public_admin_access,
+                                      std::vector<PrometheusHostRow>* hosts) {
+  struct Vhost {
+    int64 creation_index;
+    GoogleString identifier;
+    PrometheusHostRow row;
+  };
+  // As in SavingsByHostHandler: everything is read inside the visit, and a
+  // host without statistics of its own is left out.
+  Statistics* whole_server = serving->factory()->statistics();
+  std::vector<Vhost> vhosts;
+  auto read_host = [&](ServerContext* context) {
+    SystemServerContext* vhost = dynamic_cast<SystemServerContext*>(context);
+    if (vhost == nullptr) return;
+    Statistics* stats = vhost->statistics();
+    if (stats == nullptr || stats == whole_server) return;
+    Vhost read;
+    read.creation_index = vhost->creation_index();
+    read.identifier = vhost->hostname_identifier();
+    const GoogleString shown =
+        ShownHost(vhost->display_host(), public_admin_access);
+    // Lowercase and without the port, as the optimizer names a host.
+    if (shown == kInternalAddress) {
+      read.row.host = shown;
+    } else {
+      NormalizeServeHostName(shown, &read.row.host);
+    }
+    auto add = [stats](const char* statistic, int64* sum) {
+      Variable* variable = stats->FindVariable(statistic);
+      if (variable != nullptr) *sum += std::max<int64>(0, variable->Get());
+    };
+    add(RewriteStats::kImageServedOriginalBytes, &read.row.original_bytes);
+    add(RewriteStats::kCssServedOriginalBytes, &read.row.original_bytes);
+    add(RewriteStats::kJavascriptServedOriginalBytes, &read.row.original_bytes);
+    add(RewriteStats::kImageServedOptimizedBytes, &read.row.optimized_bytes);
+    add(RewriteStats::kCssServedOptimizedBytes, &read.row.optimized_bytes);
+    add(RewriteStats::kJavascriptServedOptimizedBytes,
+        &read.row.optimized_bytes);
+    vhosts.push_back(std::move(read));
+  };
+  read_host(serving);
+  if (is_global) {
+    serving->factory()->ForEachServerContext([&](ServerContext* context) {
+      if (context != serving) read_host(context);
+    });
+  }
+
+  // In the order of the configuration, not by traffic: which hosts have a
+  // series of their own must not change while the counters run, because a
+  // series that goes down reads as a restart.
+  std::sort(vhosts.begin(), vhosts.end(), [](const Vhost& x, const Vhost& y) {
+    return x.creation_index < y.creation_index;
+  });
+
+  std::map<GoogleString, size_t> row_of;
+  std::vector<PrometheusHostRow> rows;
+  PrometheusHostRow other;
+  other.host = kPrometheusOtherHosts;
+  std::set<GoogleString> counted;
+  for (const Vhost& vhost : vhosts) {
+    // A segment shared by several contexts counts once, under the name of the
+    // first of them.
+    if (!counted.insert(vhost.identifier).second) continue;
+    const GoogleString& name = vhost.row.host;
+    PrometheusHostRow* row = &other;
+    const auto found = row_of.find(name);
+    if (found != row_of.end()) {
+      row = &rows[found->second];
+    } else if (!name.empty() &&
+               rows.size() < static_cast<size_t>(kPrometheusHostLimit)) {
+      row_of[name] = rows.size();
+      rows.emplace_back();
+      row = &rows.back();
+      row->host = name;
+    }
+    row->original_bytes += vhost.row.original_bytes;
+    row->optimized_bytes += vhost.row.optimized_bytes;
+  }
+  // A host that sent nothing the counters count is not named.
+  rows.push_back(other);
+  for (PrometheusHostRow& row : rows) {
+    if (row.original_bytes != 0 || row.optimized_bytes != 0) {
+      hosts->push_back(std::move(row));
+    }
   }
 }
 
@@ -1725,12 +2636,13 @@ const char* PurgeCachePathName(StringPiece url,
 
 void AdminSite::Purge(StringPiece url, SystemCachePath* cache_path,
                       AsyncFetch* fetch, bool allow_eviction,
+                      HttpStatus::Code full_status,
                       SystemCaches* system_caches) {
   PurgeContext* purge_context = cache_path->purge_context();
   int64 now_ms = timer_->NowMs();
   PurgeFetchCallbackGasket* gasket = new PurgeFetchCallbackGasket(
       fetch, timer_, message_handler_,
-      PurgeCachePathName(url, cache_path, system_caches));
+      PurgeCachePathName(url, cache_path, system_caches), full_status);
   const bool global = strings::EndsWith(url, "*");
   // A URL purge goes into the purge set as given and, when it differs, in
   // the normalised form the HTML cache checks a stored entry under.
@@ -1784,48 +2696,9 @@ std::atomic<bool> g_admin_exposure_warned[static_cast<size_t>(
 }  // namespace
 
 bool IsLoopbackClientIp(StringPiece client_ip) {
-  if (client_ip.empty()) {
-    // Caller couldn't determine — treat as non-loopback so the warning fires.
-    return false;
-  }
-  if (client_ip == "localhost") {
-    return true;
-  }
-  if (client_ip == "::1") {
-    return true;
-  }
-  // IPv4-mapped or IPv4-compatible IPv6 loopback: ::ffff:127.x.y.z or
-  // ::127.x.y.z.  Just check the textual suffix after the last colon — if the
-  // resulting prefix is in the IPv4 loopback block (127.0.0.0/8) and the
-  // earlier parts contain only "0"s, "ffff", or colons, accept.
-  StringPiece::size_type last_colon = client_ip.rfind(':');
-  StringPiece v4_part = client_ip;
-  if (last_colon != StringPiece::npos) {
-    StringPiece prefix = client_ip.substr(0, last_colon);
-    // Normalise: only allow IPv4-mapped/compatible IPv6 — prefix must be one
-    // of "::ffff", "::ffff:0:0", "::", "0:0:0:0:0:0", "0:0:0:0:0:ffff", etc.
-    // Conservative check: prefix matches /^[0:f]+$/ (only zeros, colons, 'f').
-    for (char c : prefix) {
-      if (c != '0' && c != ':' && c != 'f' && c != 'F') {
-        return false;
-      }
-    }
-    v4_part = client_ip.substr(last_colon + 1);
-  }
-  // v4_part must be a dotted-quad starting with "127.".  We do a string
-  // check rather than full IPv4 parse — first octet "127" is enough for
-  // 127.0.0.0/8 loopback recognition, matching the LoopbackRouteFetcher
-  // semantics.
-  if (v4_part.starts_with("127.")) {
-    // Sanity: ensure the rest is digits+dots, no embedded whitespace etc.
-    for (char c : v4_part) {
-      if (c != '.' && (c < '0' || c > '9')) {
-        return false;
-      }
-    }
-    return true;
-  }
-  return false;
+  // An empty address (the caller couldn't determine it) is not loopback, so
+  // the warning fires.
+  return client_ip == "localhost" || IsLoopbackIpText(client_ip);
 }
 
 void WarnIfNonLoopbackAdminAccess(StringPiece client_ip,

@@ -105,10 +105,17 @@ test.describe("Polling", () => {
     const stats = mock.calls("stats_json");
     const log = mock.calls("message_history");
     await runFor(page, 60_000);
-    // One read per leaf per 5 s sample, and no other reader.
+    // One read per leaf per 5 s sample, and no other reader but the
+    // statistics log's one read for the last-day and last-week line.
     expect(mock.calls("stats_json") - stats).toBeLessThanOrEqual(13);
     expect(mock.calls("message_history") - log).toBe(mock.calls("stats_json") - stats);
-    expect(mock.calls("graphs")).toBe(0);
+    expect(mock.calls("graphs")).toBe(1);
+    // That read comes again after 15 minutes, not sooner.
+    await page.clock.runFor(13 * 60_000);
+    await settle(page);
+    expect(mock.calls("graphs")).toBe(1);
+    await page.clock.runFor(2 * 60_000);
+    await expect.poll(() => mock.calls("graphs")).toBe(2);
   });
 
   test("off the Overview the findings cost at most one read per leaf every 30 s", async ({ page }) => {
@@ -171,11 +178,113 @@ test.describe("Polling", () => {
     await settle(page);
     const stats = mock.calls("stats_json");
     await runFor(page, 60_000);
-    // The page polls every 10 s; the findings share its read.
-    expect(mock.calls("stats_json") - stats).toBeLessThanOrEqual(7);
-    expect(mock.calls("stats_json") - stats).toBeGreaterThanOrEqual(5);
+    // The page polls every 30 s; the findings share its read.
+    expect(mock.calls("stats_json") - stats).toBeLessThanOrEqual(3);
+    expect(mock.calls("stats_json") - stats).toBeGreaterThanOrEqual(2);
     // The module's lookup answers only for rewritten URLs: an original URL is asked once.
     expect(lookups).toHaveLength(1);
+  });
+
+  test("a URL with no record asks the optimizer once, not on every poll, until Refresh", async ({ page }) => {
+    await page.clock.install();
+    const mock = await mockAdmin(page, "pagespeed_global_admin", {
+      ...F.allReplies(),
+      config: F.CONFIG_GLOBAL,
+      "v1/daemon/cache/alternates": F.ALTERNATES_NOT_IN_INDEX,
+      "v1/daemon/cache/urls": F.urlsByHost([]),
+    });
+    await openConsole(page, "pagespeed_global_admin", "#/urls/detail?url=%2Fnever.png&host=www.example.test&scheme=https");
+    await expect(page.getByTestId("url-verdict")).toHaveText(/^No record found\./);
+    await settle(page);
+    expect(mock.calls("v1/daemon/cache/alternates")).toBe(1);
+    await expect(page.getByTestId("url-miss-kept")).toHaveCount(0);
+    const stats = mock.calls("stats_json");
+    await runFor(page, 30_000);
+    // The rest of the page keeps refreshing; the miss is kept for one poll, and the page says so.
+    expect(mock.calls("stats_json")).toBeGreaterThan(stats);
+    expect(mock.calls("v1/daemon/cache/alternates")).toBe(1);
+    await expect(page.getByTestId("url-miss-kept")).toContainText("The optimizer was last asked for this record at");
+    await expect(page.getByTestId("url-miss-kept")).toContainText("Refresh asks now");
+    // The poll after that asks again, so a kept miss is never more than a minute old.
+    await runFor(page, 30_000);
+    expect(mock.calls("v1/daemon/cache/alternates")).toBe(2);
+    await expect(page.getByTestId("url-miss-kept")).toHaveCount(0);
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await expect.poll(() => mock.calls("v1/daemon/cache/alternates")).toBe(3);
+  });
+
+  test("a kept miss is dropped as soon as the cooldown list shows the optimizer at work on the URL", async ({ page }) => {
+    await page.clock.install();
+    let cooldownPolls = 0;
+    const mock = await mockAdmin(page, "pagespeed_global_admin", {
+      ...F.allReplies(),
+      config: F.CONFIG_GLOBAL,
+      "v1/daemon/cache/alternates": (call) => (call === 0 ? F.ALTERNATES_NOT_IN_INDEX : F.ALTERNATES_HERO),
+      "v1/daemon/cooldowns": () => {
+        cooldownPolls += 1;
+        return F.ok({
+          cooldowns:
+            cooldownPolls === 2
+              ? [{ url: "/hero.png", hostname: "www.example.test", scheme: "https", reason: "processing", remaining_seconds: 5 }]
+              : [],
+        });
+      },
+      "v1/daemon/cache/urls": F.urlsByHost([]),
+    });
+    await openConsole(page, "pagespeed_global_admin", "#/urls/detail?url=%2Fhero.png&host=www.example.test&scheme=https");
+    await expect(page.getByTestId("url-verdict")).toHaveText(/^No record found\./);
+    await settle(page);
+    // The next poll sees the URL in the cooldown list: the record is asked for in that poll, not kept as "no record".
+    await runFor(page, 30_000);
+    await expect.poll(() => mock.calls("v1/daemon/cache/alternates")).toBe(2);
+    await expect(page.getByTestId("url-verdict")).not.toHaveText(/^No record/);
+    await runFor(page, 30_000);
+    await expect(page.getByTestId("url-verdict")).not.toHaveText(/^No record/);
+    await expect(page.getByTestId("url-miss-kept")).toHaveCount(0);
+  });
+
+  test("a kept miss is dropped as soon as the module's lookup holds a current result for the URL", async ({ page }) => {
+    await page.clock.install();
+    let lookups = 0;
+    // Looked up with the settings of the URL's own host, so the answer counts.
+    const site = "www.example.test";
+    const notCurrent = F.ok({ site, value: "Metadata cache key:rname/ic_QJ3kP/https://www.example.test/hero.png@x@_\ncache_ok:false\n" });
+    const mock = await mockAdmin(page, "pagespeed_global_admin", {
+      ...F.allReplies(),
+      config: F.CONFIG_GLOBAL,
+      cache: (_call, request) => {
+        if (!request.url.searchParams.has("url")) return F.CACHE_STRUCTURE;
+        lookups += 1;
+        return lookups === 1 ? notCurrent : F.ok({ ...(F.LOOKUP_CURRENT.body as object), site });
+      },
+      "v1/daemon/cache/alternates": (call) => (call === 0 ? F.ALTERNATES_NOT_IN_INDEX : F.ALTERNATES_HERO),
+      "v1/daemon/cooldowns": F.ok({ cooldowns: [] }),
+      "v1/daemon/cache/urls": F.urlsByHost([]),
+    });
+    await openConsole(page, "pagespeed_global_admin", "#/urls/detail?url=%2Fhero.png&host=www.example.test&scheme=https");
+    await expect(page.getByTestId("url-verdict")).toHaveText(/^No record found\./);
+    await settle(page);
+    // The next poll's lookup holds a current result: the record is asked for in that poll, not kept as "no record".
+    await runFor(page, 30_000);
+    await expect.poll(() => mock.calls("v1/daemon/cache/alternates")).toBe(2);
+    await expect(page.getByTestId("url-verdict")).not.toHaveText(/^No record/);
+    await expect(page.getByTestId("url-miss-kept")).toHaveCount(0);
+  });
+
+  test("a URL the index listed is asked for on every poll after a miss", async ({ page }) => {
+    await page.clock.install();
+    const mock = await mockAdmin(page, "pagespeed_global_admin", {
+      ...F.allReplies(),
+      config: F.CONFIG_GLOBAL,
+      "v1/daemon/cache/alternates": F.ALTERNATES_NOT_IN_INDEX,
+      "v1/daemon/cache/urls": F.urlsByHost([]),
+    });
+    await openConsole(page, "pagespeed_global_admin", "#/urls/detail?url=%2Fnever.png&host=www.example.test&scheme=https&from=index");
+    await expect(page.getByTestId("url-verdict")).toHaveText(/^No record returned\./);
+    await settle(page);
+    await runFor(page, 30_000);
+    expect(mock.calls("v1/daemon/cache/alternates")).toBe(2);
+    await expect(page.getByTestId("url-miss-kept")).toHaveCount(0);
   });
 
   test("a hidden tab makes no requests and refreshes at once when shown", async ({ page }) => {
@@ -256,7 +365,7 @@ test.describe("Polling", () => {
     );
     await openConsole(page, "pagespeed_admin");
     await expect.poll(() => mock.calls("v1/daemon/stats")).toBe(1);
-    await page.locator(".nav-item", { hasText: "Status" }).click();
+    await page.locator(".nav-item", { hasText: /^Optimizer$/ }).click();
     await page.getByRole("tab", { name: "Optimizer's cache" }).click();
     await expect(page.getByText("Cache entries")).toBeVisible();
     expect(mock.busyReplies("v1/daemon/stats")).toBe(0);
@@ -344,8 +453,10 @@ test.describe("Polling", () => {
     // graph; the chart's text summary repeats it.)
     await expect(page.getByRole("heading", { name: "range_0" })).toBeVisible();
     await page.getByLabel("Time range").selectOption("360");
-    // The 360-minute read is still in flight (800 ms delay) when the range
-    // changes again; its answer is dropped when it lands.
+    // The history is asked for after the statistics answer, so wait for that
+    // request: a second choice before it leaves would replace the first one.
+    // The 360-minute answer is held for 800 ms while the range changes again.
+    await expect.poll(() => mock.calls("graphs")).toBe(2);
     await page.getByLabel("Time range").selectOption("1440");
     await expect(page.getByRole("heading", { name: "range_2" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "range_1" })).toHaveCount(0);
@@ -360,8 +471,10 @@ test.describe("Polling", () => {
       cache: (n) => (n === 0 ? F.CACHE_STRUCTURE : F.MODULE_FAILURE),
     });
     await openConsole(page, "pagespeed_admin", "#/caches?view=storage");
+    await page.getByTestId("cache-structure").locator("summary").click();
     await expect(page.getByRole("heading", { name: "HTTP cache" })).toBeVisible();
     await runFor(page, 30_000);
+    // An open disclosure stays open across a failed refresh.
     await expect(page.getByTestId("refresh-notice")).toBeVisible();
     await expect(page.getByRole("heading", { name: "HTTP cache" })).toBeVisible();
   });
@@ -376,7 +489,7 @@ test.describe("Cache reads", () => {
       cache: F.CACHE_STRUCTURE_PURGE_ON,
       histograms: F.ok({ histograms: [] }),
     });
-    // The cache listing is /cache with no query (a purge-set read is /cache?new_set=).
+    // The cache listing is /cache with no query (a purge-set read is /cache?purge_set).
     let listings = 0;
     page.on("request", (r) => {
       const u = new URL(r.url());

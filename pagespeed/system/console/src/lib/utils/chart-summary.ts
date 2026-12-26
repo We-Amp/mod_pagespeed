@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2024-2026 We-Amp B.V.
 
+import { ySplits } from "$lib/utils/chart-style";
+import { formatSignedBytesRate } from "$lib/utils/format";
+import { formatRate } from "$lib/utils/graph-series";
+
 /** One plottable series: a label and values aligned with the timestamps. */
 export interface ChartSeries {
   label: string;
@@ -30,7 +34,7 @@ export interface SummaryExtras {
   latest?: string;
   /** The average over the range, drawn as the dashed reference line. */
   average?: number | null;
-  /** Web server restarts in the drawn span (epoch seconds), drawn as dotted lines. */
+  /** Web server restarts or reloads in the drawn span (epoch seconds), drawn as dotted lines. */
   restarts?: readonly number[];
   /** The span the time axis covers, in seconds: past a day, a restart's time carries its date. */
   spanSec?: number;
@@ -76,7 +80,7 @@ export function seriesSummary(
   let restartText = "";
   if (restarts.length > 0) {
     const withDate = (extras.spanSec ?? 0) > DAY_SECONDS;
-    const noun = restarts.length === 1 ? "web server restart" : "web server restarts";
+    const noun = restarts.length === 1 ? "web server restart or reload" : "web server restarts or reloads";
     const times = restarts.map((t) => timeTickLabel(t, 60, extras.timeZone, withDate));
     restartText = restarts.length > MAX_RESTART_TIMES ? `, ${restarts.length} ${noun}` : `, ${restarts.length} ${noun} at ${listText(times)}`;
   }
@@ -161,6 +165,79 @@ function spanText(seconds: number): string {
   return `${Math.round(seconds / 3600)} h`;
 }
 
+/**
+ * An average is stated only where the intervals with a value cover at least
+ * this share of the drawn range; less says "too few samples". A count of
+ * points would not do: four 5 s live polls are four points, and 15 s of a
+ * two-day chart.
+ */
+export const MIN_AVERAGE_COVERAGE = 0.25;
+
+/** The words where a series has values but too few for an average. */
+export const TOO_FEW_SAMPLES = "too few samples";
+
+/** Below this many bytes a second an average reads "under 0.01 B/s", not six decimals. */
+export const MIN_SHOWN_BYTES_RATE = 0.01;
+
+/** An average byte rate for a legend: "1.50 KB/s", "under 0.01 B/s", "−under 0.01 B/s" never. */
+export function averageBytesRateText(v: number): string {
+  if (v !== 0 && Math.abs(v) < MIN_SHOWN_BYTES_RATE) return v > 0 ? `under ${MIN_SHOWN_BYTES_RATE} B/s` : `a loss under ${MIN_SHOWN_BYTES_RATE} B/s`;
+  return formatSignedBytesRate(v);
+}
+
+/** Below this many a second an average count rate reads "under 0.01/s", as a byte rate does. */
+export const MIN_SHOWN_RATE = 0.01;
+
+/** An average count rate for a chart's head: "1.29/s", "under 0.01/s", never "0.002/s". */
+export function averageRateText(v: number): string {
+  return v > 0 && v < MIN_SHOWN_RATE ? `under ${MIN_SHOWN_RATE}/s` : formatRate(v);
+}
+
+/** The points of a series with a value (the first, which has no interval before it, excluded). */
+export function valuedPoints(rates: ReadonlyArray<number | null>): number {
+  let n = 0;
+  for (let i = 1; i < rates.length; ++i) if (rates[i] !== null && Number.isFinite(rates[i])) n++;
+  return n;
+}
+
+/**
+ * The share of the drawn range (first to last timestamp) that the intervals
+ * with a value cover, 0 to 1; 0 for a range without length.
+ */
+export function valuedCoverage(timestampsSec: ReadonlyArray<number>, rates: ReadonlyArray<number | null>): number {
+  if (timestampsSec.length < 2) return 0;
+  const range = timestampsSec[timestampsSec.length - 1] - timestampsSec[0];
+  if (!(range > 0)) return 0;
+  let covered = 0;
+  for (let i = 1; i < Math.min(timestampsSec.length, rates.length); ++i) {
+    const v = rates[i];
+    const dt = timestampsSec[i] - timestampsSec[i - 1];
+    if (v !== null && Number.isFinite(v) && dt > 0) covered += dt;
+  }
+  return covered / range;
+}
+
+/**
+ * The average of a per-interval rate over the drawn range, each interval
+ * weighed by its length (a 5 s live poll weighs as little as it covers
+ * beside 10 min logged samples); null when the intervals with a value cover
+ * less than MIN_AVERAGE_COVERAGE of the range: a few seconds of readings on
+ * a long chart are not the range's average.
+ */
+export function rangeAverageRate(timestampsSec: ReadonlyArray<number>, rates: ReadonlyArray<number | null>): number | null {
+  if (valuedCoverage(timestampsSec, rates) < MIN_AVERAGE_COVERAGE) return null;
+  let sum = 0;
+  let span = 0;
+  for (let i = 1; i < Math.min(timestampsSec.length, rates.length); ++i) {
+    const v = rates[i];
+    const dt = timestampsSec[i] - timestampsSec[i - 1];
+    if (v === null || !Number.isFinite(v) || !(dt > 0)) continue;
+    sum += v * dt;
+    span += dt;
+  }
+  return span > 0 ? sum / span : null;
+}
+
 /** The window a live chart actually covers, from its own timestamps:
  *  "Last 6 min · 10 s samples" — never a title the data does not support.
  *  The interval is the median gap, so one long pause does not rename it.
@@ -188,7 +265,7 @@ const RATE_UNITS: ReadonlyArray<readonly [string, number]> = [
  * steps), and the labels take the fewest decimals (up to 6) that keep
  * every tick distinct, so a small range never reads "0 KB/s" on every line.
  */
-export function bytesRateTicks(splits: ReadonlyArray<number | null>): string[] {
+function bytesRateLabels(splits: ReadonlyArray<number | null>): string[] {
   const finite = splits.filter((v): v is number => v !== null && Number.isFinite(v));
   const max = finite.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
   let unit = 0;
@@ -202,6 +279,30 @@ export function bytesRateTicks(splits: ReadonlyArray<number | null>): string[] {
   const signed = (t: string) => (t.startsWith("-") ? (Number(t) === 0 ? t.slice(1) : `−${t.slice(1)}`) : t);
   return splits.map((v) => (v === null || !Number.isFinite(v) ? "" : `${signed((v / scale).toFixed(decimals))} ${label}`));
 }
+
+/**
+ * The values to label on a byte-rate axis: round steps (1, 2 or 5 times a
+ * power of ten) in the unit the labels use, so a KB/s axis reads 0, 10, 20,
+ * 30 KB/s and never 0, 10, 20, 29, 39.
+ */
+export function bytesRateSplits(min: number, max: number): number[] {
+  const top = Math.max(Math.abs(min), Math.abs(max));
+  let unit = 0;
+  while (unit < RATE_UNITS.length - 1 && top >= RATE_UNITS[unit + 1][1]) unit++;
+  const scale = RATE_UNITS[unit][1];
+  const splits = ySplits(min / scale, max / scale).map((v) => v * scale);
+  // No fraction of a byte: a B/s axis labels whole bytes only.
+  const whole = splits.filter((v) => Number.isInteger(v));
+  return scale === 1 && whole.length >= 2 ? whole : splits;
+}
+
+/** A value axis's labels, with the splits that suit them (TimeSeriesChart uses both). */
+export interface TickFormatter {
+  (splits: ReadonlyArray<number | null>): string[];
+  splits?: (min: number, max: number) => number[];
+}
+
+export const bytesRateTicks: TickFormatter = Object.assign(bytesRateLabels, { splits: bytesRateSplits });
 
 /**
  * The width a value axis reserves (CSS px): its widest label as measured in

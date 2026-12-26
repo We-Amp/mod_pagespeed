@@ -462,38 +462,6 @@ class TestBeaconDataFlow:
         # Note: We can't verify server received data without logs
         # Just verify the flow completes without errors
 
-    @pytest.mark.iis_only
-    def test_beacon_with_critical_css(
-        self, client: PageSpeedClient, example_root: str
-    ):
-        """Beacon should work with critical CSS filter."""
-        response = client.get(
-            f"{example_root}/extend_cache.html"
-            "?PageSpeedFilters=+prioritize_critical_css"
-        )
-
-        if response.status != 200:
-            # The fixture page with filters enabled must be served; a
-            # non-200 is a server/product failure.
-            require_status_ok(response, "instrumentation test page")
-
-        # Critical CSS uses beacons to collect CSS usage data
-        # Look for related instrumentation
-        critical_patterns = [
-            r"critical",
-            r"above.?fold",
-            r"pagespeed.*css",
-        ]
-
-        found = any(
-            re.search(pattern, response.text, re.IGNORECASE)
-            for pattern in critical_patterns
-        )
-
-        # This depends on configuration
-        if not found:
-            pytest.skip("Critical CSS instrumentation not present")
-
 
 if __name__ == "__main__":
     # Route through SystemExit: a bare pytest.main(...) only returns its

@@ -59,6 +59,7 @@ void DependencyTracker::ClearLockHeld() {
   next_id_ = 0;
   outstanding_candidates_ = 0;
   saw_end_ = false;
+  page_is_private_ = false;
 }
 
 void DependencyTracker::Start() {
@@ -77,6 +78,7 @@ void DependencyTracker::Start() {
 void DependencyTracker::FinishedParsing() {
   ScopedMutex hold(mutex_.get());
   saw_end_ = true;
+  page_is_private_ = driver_->page_may_be_private();
   WriteToPropertyCacheIfDone();
 }
 
@@ -101,7 +103,7 @@ void DependencyTracker::WriteToPropertyCacheIfDone() {
     return;
   }
 
-  if (driver_->options()->NeedsDependenciesCohort()) {
+  if (driver_->options()->NeedsDependenciesCohort() && !page_is_private_) {
     // Make a proto, and write it out to the pcache. Font and module
     // dependencies go into their own fields: binaries that predate DEP_FONT /
     // DEP_MODULE skip those as unknown fields, while such a value in

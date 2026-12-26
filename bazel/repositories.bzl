@@ -237,8 +237,8 @@ APRUTIL_SHA = "804b8b276b346a69ca91bc704198de9ff4956a9a60a2f1212f350c230ee3dd03"
 # apachectl graceful, IIS overlapped recycle) can no longer corrupt a live
 # peer's cache, regardless of release order; and adds opt-in startup GC of
 # superseded fingerprint files (CacheConfig::gc_superseded_on_start,
-# default OFF; we do not enable it, and a legacy cyclone.dat is never
-# auto-deleted).
+# default OFF; not used here, old files are removed with
+# reclaim_cache_files() since cyclone be693a4, see below).
 # OPERATIONAL: v6 is a format bump, but with fingerprinted filenames the
 # new binary opens a NEW cache file rather than resetting the old one --
 # still a cold cache on upgrade (one-time origin-fetch spike; prefer an
@@ -520,8 +520,8 @@ APRUTIL_SHA = "804b8b276b346a69ca91bc704198de9ff4956a9a60a2f1212f350c230ee3dd03"
 # a miss instead of being served).  The format major is part of the
 # fingerprinted cache filename, so the new binary opens a NEW file: a cold
 # cache on upgrade (one-time origin-fetch spike; prefer an off-peak window),
-# and the previous file stays on disk until it is reclaimed manually (we do
-# not enable gc_superseded_on_start).  During a rolling restart (nginx
+# and the previous file stayed on disk (since cyclone be693a4 the module
+# removes such files, see below).  During a rolling restart (nginx
 # binary upgrade, apachectl graceful, IIS overlapped recycle) old and new
 # processes use separate files, so disk use temporarily doubles, and in
 # multi-process mode each file is written only by the processes on its
@@ -603,7 +603,28 @@ APRUTIL_SHA = "804b8b276b346a69ca91bc704198de9ff4956a9a60a2f1212f350c230ee3dd03"
 # this build.  No on-disk format change, no new source file, define or link
 # flag; //bazel:cyclone.bzl needs no change.  The other 5 commits are
 # documentation and CI only.
-CYCLONE_COMMIT = "ff8102c16de696d140118d460a05139d11e4bc9a"
+# Bumped to cyclone be693a4 (4 commits past ff8102c).  OPERATIONAL: the
+# on-disk format moves to v10 (the entry directory is sized from the volume, so
+# small entries can use the whole small-object tier).  The new binary opens a
+# NEW file: a cold cache on upgrade, and a cold cache on rollback once the old
+# file is gone.  LOCKSTEP with the optimizer: its cache-directory generation
+# goes from 3 to 4 (/var/cache/pagespeed-optimizer/v4), so
+# DaemonAdapter::kCacheDirGeneration and the packaged pagespeed_daemon.conf
+# move with it, and the two ship as a pair.
+# What else is new: reclaim_cache_files() removes old cache files that no
+# process has open; waiting for another process that is opening the same volume
+# has a time limit (CacheConfig::open_wait_limit); an open without a size never
+# creates or resets a file (the module always gives the size).  CacheStats and
+# CacheConfig grow, which this build recompiles anyway.  One new header
+# (include/cyclone/reclaim.hpp) is picked up by the existing globs, no new
+# source file or define.  Windows links advapi32 (file owner checks), see
+# //bazel:cyclone.bzl.
+# Bumped to cyclone f6d704f (3 commits past be693a4).  Format and file names
+# are unchanged.  VolumeConfig::attach_only opens another process's volume by
+# its size and never creates or resets one; only the optimizer library uses it.
+# A cache with the optimization engine (off here) no longer hangs when it is
+# stopped.  No new header, source file or define.
+CYCLONE_COMMIT = "f6d704f3a34acc1ad5cededd153e60976b92b2d7"
 
 # Libevent - cross-platform event notification library
 # Used by LibeventDispatcher for standalone event loop (Apache deployments)

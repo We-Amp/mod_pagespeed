@@ -67,6 +67,15 @@ test("the rows to start from come first, each named in words over its raw name",
   await expect(page.getByTestId("histogram-group-writes").locator("tr.group-row")).toHaveText("Cache writesTime of the write call.");
 });
 
+test("a histogram with the whole server's values says so on a host's console", async ({ page }) => {
+  const all = (F.HISTOGRAMS.body as { histograms: { name: string }[] }).histograms;
+  const marked = all.map((h) => (h.name === "Rewrite Latency Histogram" ? { ...h, server_wide: true } : h));
+  await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), histograms: F.ok({ histograms: marked }), stats_json: F.statsDelivered(6 * HOUR) });
+  await openConsole(page, "pagespeed_admin", "#/histograms");
+  await expect(row(page, "Rewrite Latency Histogram").getByTestId("scope-chip-server")).toBeVisible();
+  await expect(page.getByTestId("scope-chip-server")).toHaveCount(await page.getByTestId("histogram-row-Rewrite Latency Histogram").count());
+});
+
 test("a histogram recorded in whole milliseconds shows no decimals and draws nothing left of 100 µs", async ({ page }) => {
   await open(page);
   const rewrite = row(page, "Rewrite Latency Histogram");
@@ -119,6 +128,17 @@ test("each row's strip is described by its own row, not the whole table", async 
   expect(refs.length).toBeGreaterThanOrEqual(10);
   expect(new Set(refs.map((r) => r.id)).size).toBe(refs.length);
   expect(refs.every((r) => r.row)).toBe(true);
+});
+
+test("at desk width the timings are not kept in a frame either, and a row's detail comes into view", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 500 });
+  await open(page);
+  const frame = page.getByRole("region", { name: "Histogram summary" });
+  const [frameHeight, tableHeight] = await frame.evaluate((el) => [el.clientHeight, el.querySelector("table")!.getBoundingClientRect().height]);
+  expect(Math.abs(frameHeight - tableHeight)).toBeLessThanOrEqual(2);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await row(page, "Rewrite Latency Histogram").getByRole("button").click();
+  await expect(page.getByTestId("histogram-detail")).toBeInViewport();
 });
 
 test("on a phone the timings are not kept in a frame: the page scrolls them", async ({ page }) => {
@@ -174,6 +194,56 @@ test("a row is chosen with the keyboard, and the head says how far back the figu
 test("without a start time the head says 'last started'", async ({ page }) => {
   await open(page, { status: 500, body: "Internal Server Error" });
   await expect(page.getByTestId("histograms-since")).toHaveText("Since the web server last started · select a row to see its buckets");
+});
+
+test("without a sample the page says since when: after a reload, that the web server reloaded", async ({ page }) => {
+  const empty = async (stats: Parameters<typeof mockAdmin>[2]["stats_json"], text: string) => {
+    await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), histograms: F.ok({ histograms: [] }), stats_json: stats });
+    await openConsole(page, "pagespeed_admin", "#/histograms");
+    await expect(page.getByTestId("histograms-empty")).toHaveText(`${text} They come with the pages and files the module handles.`);
+  };
+  const reloaded = { server_start_ms: Date.now() - 9 * 24 * HOUR, server_reload_generation: 1 };
+  await empty(F.statsDelivered(2 * HOUR, reloaded), "No histogram samples since the web server reloaded 2 h ago.");
+  await page.goto("about:blank");
+  await empty(F.statsDelivered(6 * HOUR), "No histogram samples since the web server started 6 h ago.");
+  await page.goto("about:blank");
+  await empty({ status: 500, body: "Internal Server Error" }, "No histogram samples since the web server last started.");
+});
+
+test("without a sample the start is read afresh, not taken from another page's earlier answer", async ({ page }) => {
+  let reloaded = false;
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    histograms: F.ok({ histograms: [] }),
+    stats_json: F.statsDelivered(6 * HOUR, (): Record<string, number> => {
+      const now = Date.now();
+      return reloaded ? { process_start_ms: now - 2 * 60_000, server_start_ms: now - 6 * HOUR, server_reload_generation: 1 } : {};
+    }),
+  });
+  await openConsole(page, "pagespeed_admin", "#/statistics");
+  await expect(page.getByRole("heading", { level: 1, name: "Statistics" })).toBeVisible();
+  await expect(page.getByTestId("page-updated")).toBeVisible();
+  reloaded = true;
+  await page.evaluate(() => (location.hash = "#/histograms"));
+  await expect(page.getByTestId("histograms-empty")).toContainText("since the web server reloaded 2 min ago");
+});
+
+test("the first start time is read afresh with samples too: the page opened just after a reload", async ({ page }) => {
+  let reloaded = false;
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    histograms: F.HISTOGRAMS,
+    stats_json: F.statsDelivered(6 * HOUR, (): Record<string, number> => {
+      const now = Date.now();
+      return reloaded ? { process_start_ms: now - 2 * 60_000, server_start_ms: now - 6 * HOUR, server_reload_generation: 1 } : {};
+    }),
+  });
+  await openConsole(page, "pagespeed_admin", "#/statistics");
+  await expect(page.getByRole("heading", { level: 1, name: "Statistics" })).toBeVisible();
+  await expect(page.getByTestId("page-updated")).toBeVisible();
+  reloaded = true;
+  await page.evaluate(() => (location.hash = "#/histograms"));
+  await expect(page.getByTestId("histograms-since")).toContainText("Since the web server reloaded 2 min ago", { timeout: 3_000 });
 });
 
 test("the search finds a row by its name in words", async ({ page }) => {

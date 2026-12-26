@@ -291,6 +291,11 @@ class PropertyCache {
 class AbstractPropertyPage {
  public:
   virtual ~AbstractPropertyPage();
+
+  // True if the cohort was among those this page was read with. The other
+  // functions must not be called for a cohort that was not.
+  virtual bool HasCohort(const PropertyCache::Cohort* cohort) = 0;
+
   // Gets a property given the property name.  The property can then be
   // mutated, prior to the PropertyPage being written back to the cache.
   virtual PropertyValue* GetProperty(const PropertyCache::Cohort* cohort,
@@ -328,6 +333,8 @@ class PropertyPage : public AbstractPropertyPage {
   };
 
   ~PropertyPage() override;
+
+  bool HasCohort(const PropertyCache::Cohort* cohort) override;
 
   // Gets a property given the property name.  The property can then be
   // mutated, prior to the PropertyPage being written back to the cache.

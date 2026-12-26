@@ -6,6 +6,9 @@
 #include "pagespeed/iis/iis_deferred_release.h"
 
 #include <sddl.h>      // ConvertSidToStringSidW
+#include <atomic>
+#include <chrono>
+#include <map>
 #include <mutex>       // std::once_flag, std::call_once
 #include <vector>
 
@@ -141,6 +144,29 @@ GoogleString ResolveWorkerIdentity(std::vector<BYTE>* sid_out) {
 }  // namespace
 
 
+// When this worker process started, in epoch milliseconds; 0 if Windows does
+// not tell.
+static int64 WorkerProcessStartMs() {
+	FILETIME created, exited, kernel, user;
+	if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) {
+		return 0;
+	}
+	ULARGE_INTEGER ticks;
+	ticks.LowPart = created.dwLowDateTime;
+	ticks.HighPart = created.dwHighDateTime;
+	// From 100 ns since 1601 to ms since 1970.
+	return static_cast<int64>((ticks.QuadPart - 116444736000000000ULL) / 10000);
+}
+
+// How often this process built the state of a site before: an edit of the
+// site's configuration builds it again in the same process.
+static int64 NextSiteGeneration(const GoogleString& site_app_id) {
+	static std::mutex mutex;
+	static std::map<GoogleString, int64> generations;
+	std::lock_guard<std::mutex> lock(mutex);
+	return generations[site_app_id]++;
+}
+
 // Gate the "AutoCreateCachePath: on|off" INFO line so it
 // fires once per process, not once per site. IisProcessContext is
 // per-site (constructed in iis_module_factory.cpp per site_app_id), but
@@ -247,11 +273,22 @@ IisServerContext* IisProcessContext::GetServerContext(const GoogleString& site_a
 		server_context = driver_factory_->MakeIisServerContext(site_app_id, port);
 		IisRewriteOptions* server_options = root_options_->Clone();
 		
+		// A cache directory named by the site's own file can be another site's
+		// too, in another worker process.
+		server_context->set_server_wide_block_purges(root_options_->block_purges());
+		server_context->set_cache_path_may_be_shared(
+			!options->file_cache_path().empty());
+
 		// If we have not file cache path, we postfix it with site-id here to make it unique accross sites
 		// to ensure we don't overwrite shmem snapshats as different sites/processes dump them.
 		if (options->file_cache_path().empty() && !root_options_->file_cache_path().empty()) {
 			GoogleString server_cache_path = StrCat(root_options_->file_cache_path(), "/", site_app_id);
 			options->set_file_cache_path(server_cache_path);
+			// Only this site uses that directory, so its cache files of
+			// another format or size are of no use to anyone.  A path set in
+			// the site's own configuration can be shared; nothing is removed
+			// there.
+			driver_factory_->caches()->AddPrivateCacheDirectory(server_cache_path);
 		}
 
 		// A site file that sets any DaemonHtmlCachePolicy rule replaces the
@@ -290,6 +327,22 @@ IisServerContext* IisProcessContext::GetServerContext(const GoogleString& site_a
 		GoogleString error_message;
 		int error_index = -1;
 		Statistics* global_statistics = nullptr;
+		driver_factory_->set_server_lifetime(
+			WorkerProcessStartMs(), NextSiteGeneration(site_app_id));
+		// PostConfig starts the file cache, which does not make its own
+		// directory: without this, the first worker process of a new site
+		// runs without a disk cache.  The outcome is used below, after the
+		// checks that come first.
+		const GoogleString new_cache_path =
+			server_context->global_system_rewrite_options()->file_cache_path();
+		const IisRewriteOptions* site_options =
+			dynamic_cast<IisRewriteOptions*>(server_context->global_options());
+		const bool auto_create_cache_dir =
+			(site_options == nullptr || site_options->auto_create_cache_path()) &&
+			driver_factory_->IsPathInAutoCreatePrefix(new_cache_path);
+		GoogleString cache_dir_error;
+		const bool cache_dir_ready = auto_create_cache_dir &&
+			driver_factory_->EnsureDirectoryWritable(new_cache_path, &cache_dir_error);
 		driver_factory_->PostConfig(
 			server_contexts, &error_message, &error_index, &global_statistics);
 		if (error_index != -1) {
@@ -341,6 +394,14 @@ IisServerContext* IisProcessContext::GetServerContext(const GoogleString& site_a
 					driver_factory_->message_handler());
 				daemon_handler_registered_ = (daemon.adapter != nullptr);
 				server_context->set_daemon_adapter(daemon.adapter);
+				if (daemon.adapter != nullptr) {
+					// Removed again in Shutdown: the adapter outlives the
+					// factory that owns the statistics.
+					volume_state_adapter_ = daemon.adapter;
+					daemon.adapter->PublishVolumeState(
+						driver_factory_->statistics(),
+						daemon_options->in_place_rewriting_enabled());
+				}
 				if (daemon.split) {
 					init_failure_kind_ = InitFailureKind::kDaemonVolumeSplit;
 					failed_init_path_ =
@@ -396,8 +457,8 @@ IisServerContext* IisProcessContext::GetServerContext(const GoogleString& site_a
 
 		// When AutoCreateCachePath is on
 		// (default) AND the path passes the hardcoded prefix guardrail
-		// (PageSpeed\cache\ OR IISWebSpeed\cache\), delegate to the
-		// factory's mkdir+probe+conditional-ACL sequence. On success,
+		// (PageSpeed\cache\ OR IISWebSpeed\cache\), the factory's
+		// mkdir+probe+conditional-ACL sequence ran before PostConfig. On success,
 		// the directory exists and is writable — skip the legacy
 		// existence check and proceed to the post-create write probe.
 		// On failure, surface kCachePathCreateFailed with the
@@ -410,34 +471,24 @@ IisServerContext* IisProcessContext::GetServerContext(const GoogleString& site_a
 		// inside EnsureDirectoryWritable — so the dispatch can no
 		// longer be silently re-routed by a future edit to a
 		// stringly-typed error message.
-		const bool auto_create_on = effective_options != nullptr
-			? effective_options->auto_create_cache_path()
-			: true;
-		bool autocreate_handled_existence = false;
-		if (auto_create_on &&
-		    driver_factory_->IsPathInAutoCreatePrefix(cache_path)) {
-			GoogleString ec_error;
-			if (driver_factory_->EnsureDirectoryWritable(cache_path, &ec_error)) {
-				autocreate_handled_existence = true;
-			} else {
-				init_failure_kind_ = InitFailureKind::kCachePathCreateFailed;
-				init_error_message_ = ec_error;
-				failed_init_path_ = cache_path;
-				driver_factory_->message_handler()->Message(kError,
-					"Auto-create of FileCachePath failed: %s (identity: %s) - %s",
-					cache_path.c_str(), app_pool_identity_.c_str(),
-					ec_error.c_str());
-				ok_ = false;
-				driver_factory_->ShutDown();
-				return nullptr;
-			}
+		if (auto_create_cache_dir && !cache_dir_ready) {
+			init_failure_kind_ = InitFailureKind::kCachePathCreateFailed;
+			init_error_message_ = cache_dir_error;
+			failed_init_path_ = cache_path;
+			driver_factory_->message_handler()->Message(kError,
+				"Auto-create of FileCachePath failed: %s (identity: %s) - %s",
+				cache_path.c_str(), app_pool_identity_.c_str(),
+				cache_dir_error.c_str());
+			ok_ = false;
+			driver_factory_->ShutDown();
+			return nullptr;
 		}
 
 		// Case 2: path is set but does not resolve to a directory. Distinct
 		// from "not writable" because the operator remedy differs: create
 		// the directory (and grant ACLs) rather than just grant ACLs.
 		// Skipped when auto-create above already created+probed the dir.
-		if (!autocreate_handled_existence) {
+		if (!cache_dir_ready) {
 			DWORD attrs = GetFileAttributesA(cache_path.c_str());
 			if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
 				init_failure_kind_ = InitFailureKind::kCachePathMissing;
@@ -578,11 +629,42 @@ DeferredReleaseQueue* ReleaseQueue() {
 
 }  // namespace
 
+// Stops the background threads of every site of `factory`, which use its timer,
+// message handlers and statistics.  False when one is still at work after about
+// two seconds, shared by all sites: a thread that hangs in a file operation
+// must not hold up the release queue for ever.
+static bool StopBackgroundWork(IisRewriteDriverFactory* factory)
+{
+	// Collected first: the visit holds a factory lock.
+	std::vector<IisServerContext*> sites;
+	factory->ForEachServerContext([&sites](ServerContext* server_context) {
+		// Every server context of this factory is one
+		// (MakeIisServerContext).
+		sites.push_back(static_cast<IisServerContext*>(server_context));
+	});
+	const auto deadline =
+		std::chrono::steady_clock::now() + std::chrono::seconds(2);
+	bool stopped = true;
+	for (IisServerContext* site : sites) {
+		// Every site is asked, also after one that did not stop.
+		if (!site->StopBackgroundWork(deadline)) stopped = false;
+	}
+	return stopped;
+}
+
 // Threading rule (issue 313): the final shutdown of a site state runs on a
 // thread that is not one of its own pool threads and holds no request or
 // factory lock, as the other ports do at process exit.
+// Set when the module stops, just before the release thread is drained and
+// joined.  A site state whose last reference goes after that is left as it
+// is: nothing is shut down any more.
+static std::atomic<bool> module_stopped(false);
+
 void IisProcessContext::ReleaseLast(IisProcessContext* context)
 {
+	if (module_stopped.load()) {
+		return;
+	}
 	ReleaseQueue()->Post([context] {
 		context->Shutdown();
 		delete context;
@@ -591,6 +673,7 @@ void IisProcessContext::ReleaseLast(IisProcessContext* context)
 
 void IisProcessContext::DrainDeferredReleases()
 {
+	module_stopped.store(true);
 	ReleaseQueue()->StopAndDrain();
 }
 
@@ -618,7 +701,32 @@ void IisProcessContext::Shutdown()
 					driver_factory_->message_handler());
 				daemon_handler_registered_ = false;
 			}
-			delete driver_factory_;
+			if (volume_state_adapter_ != nullptr)
+			{
+				volume_state_adapter_->RemoveVolumeStateStatistics(
+					driver_factory_->statistics());
+				volume_state_adapter_ = nullptr;
+			}
+			// The factory frees its statistics before its server contexts, so
+			// their background threads stop first.
+			if (StopBackgroundWork(driver_factory_))
+			{
+				delete driver_factory_;
+			}
+			else
+			{
+				// A thread is still at work and may use anything the factory
+				// or its server contexts own.  All of it is shut down and
+				// then left in memory until the worker process ends: one
+				// site's configuration, statistics and in-memory caches, and
+				// only for a configuration change that meets a thread that
+				// hangs.
+				message_handler_->Message(net_instaweb::kWarning,
+					"A background thread of a replaced site configuration did "
+					"not stop in time; its memory is kept until the worker "
+					"process ends.");
+				driver_factory_->ShutDown();
+			}
 			driver_factory_ = nullptr;
 		}
 		if ( fetch_factory_ != nullptr ) {

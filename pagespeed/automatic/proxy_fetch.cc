@@ -85,24 +85,97 @@ const char ProxyFetch::kHeadersSetupRaceWait[] = "HeadersSetupRace:Wait";
 
 namespace {
 
-// Request headers that carry a client's address to the next hop.  A proxied
-// fetch is a new hop, from this server, and does not carry the client's.
-// Headers without an address (X-Forwarded-Proto, X-Forwarded-Host, Via) are
-// kept.
-const char* const kClientAddressHeaders[] = {
-    HttpAttributes::kXForwardedFor,
-    HttpAttributes::kForwarded,
-    HttpAttributes::kXRealIp,
-    "X-Client-IP",
-    "True-Client-IP",
-    "CF-Connecting-IP",
-    "Fastly-Client-IP",
-    "X-Cluster-Client-IP",
-    "X-ARR-ClientIP",
-    "X-Azure-ClientIP",
-    "X-Azure-SocketIP",
-    "X-Envoy-External-Address",
+// The headers of the client's request that a fetch from another host carries.
+// Its answer is stored for all visitors, and the host is not the one that the
+// client meant them for, so that is only what the client can handle and which
+// version or part of the file it asks for.  What it says about itself, the site
+// or the page is left out, and so is every header that we do not know.
+const char* const kProxiedHeaders[] = {
+    HttpAttributes::kAccept,
+    HttpAttributes::kAcceptEncoding,
+    "Accept-Language",
+    HttpAttributes::kCacheControl,
+    // A mapping only applies to the host that it names.
+    HttpAttributes::kHost,
+    "If-Match",
+    HttpAttributes::kIfModifiedSince,
+    HttpAttributes::kIfNoneMatch,
+    "If-Range",
+    "If-Unmodified-Since",
+    HttpAttributes::kPragma,
+    "Range",
+    HttpAttributes::kSaveData,
+    HttpAttributes::kUserAgent,
+    // Against loops.
+    HttpAttributes::kVia,
+    HttpAttributes::kXPageSpeedLoop,
 };
+
+// These describe the body of a request that has one.  The answer to such a
+// request is not stored.
+const char* const kProxiedBodyHeaders[] = {
+    HttpAttributes::kContentEncoding,
+    HttpAttributes::kContentLanguage,
+    HttpAttributes::kContentLength,
+    HttpAttributes::kContentType,
+};
+
+void RemoveHeadersNotForOtherHosts(const RewriteOptions& options,
+                                   RequestHeaders* headers) {
+  RequestHeaders keep;
+  for (const char* name : kProxiedHeaders) {
+    keep.Add(name, "");
+  }
+  // Without this header a host that redirects http to https would never serve
+  // the file.  Unless RespectXForwardedProto is on, only the two values that
+  // make sense are passed on.
+  const char* proto = headers->Lookup1(HttpAttributes::kXForwardedProto);
+  if (options.respect_x_forwarded_proto() ||
+      (proto != nullptr &&
+       (StringPiece(proto) == "http" || StringPiece(proto) == "https"))) {
+    keep.Add(HttpAttributes::kXForwardedProto, "");
+  }
+  if (headers->method() != RequestHeaders::kGet &&
+      headers->method() != RequestHeaders::kHead) {
+    for (const char* name : kProxiedBodyHeaders) {
+      keep.Add(name, "");
+    }
+  }
+  StringVector remove;
+  for (int i = 0, n = headers->NumAttributes(); i < n; ++i) {
+    if (!keep.Has(headers->Name(i))) {
+      remove.push_back(headers->Name(i));
+    }
+  }
+  for (const GoogleString& name : remove) {
+    headers->RemoveAll(name);
+  }
+}
+
+// Removes this server's token for request options from the query.  The options
+// themselves are removed where they are read.
+void RemoveOptionTokenFromUrl(GoogleString* url) {
+  GoogleUrl gurl(*url);
+  if (!gurl.IsWebValid() || !gurl.has_query()) {
+    return;
+  }
+  QueryParams params;
+  params.ParseFromUrl(gurl);
+  QueryParams kept;
+  for (int i = 0; i < params.size(); ++i) {
+    GoogleString name = GoogleUrl::UnescapeQueryParam(params.name(i));
+    if (!RewriteQuery::IsRequestOptionOverrideName(name)) {
+      const GoogleString* value = params.EscapedValue(i);
+      kept.AddEscaped(params.name(i),
+                      value == nullptr ? StringPiece() : StringPiece(*value));
+    }
+  }
+  if (kept.size() != params.size()) {
+    *url = StrCat(gurl.AllExceptQuery(),
+                  kept.empty() ? "" : StrCat("?", kept.ToEscapedString()),
+                  gurl.AllAfterQuery());
+  }
+}
 
 }  // namespace
 
@@ -169,6 +242,13 @@ ProxyFetch* ProxyFetchFactory::CreateNewProxyFetch(
     }
   }
 
+  GoogleString url_without_token;
+  if (cross_domain || is_proxy_mapped) {
+    url_without_token = *url_to_fetch;
+    RemoveOptionTokenFromUrl(&url_without_token);
+    url_to_fetch = &url_without_token;
+  }
+
   ProxyFetch* fetch =
       new ProxyFetch(*url_to_fetch, cross_domain, is_proxy_mapped,
                      property_callback, async_fetch, original_content_fetch,
@@ -181,26 +261,12 @@ ProxyFetch* ProxyFetchFactory::CreateNewProxyFetch(
     fetch->request_headers()->RemoveAll(HttpAttributes::kHost);
   }
   if (cross_domain || is_proxy_mapped) {
-    // The browser attached this site's cookies and credentials to the
-    // request, but the content comes from another host.
-    //
-    // The domain is also supposed to be cookieless, so enforce not
-    // sending any cookies to origin, as a precaution against contamination.
-    fetch->request_headers()->RemoveAll(HttpAttributes::kCookie);
-    fetch->request_headers()->RemoveAll(HttpAttributes::kCookie2);
-
-    // Similarly we don't want to forward authorization, since we may end up
-    // forwarding it to wrong host. For proxy-authorization, we remove it here
-    // since if our own server implements it, it should do so before touching
-    // ProxyInterface, and this prevents it from accidentally leaking.
+    // The browser meant its request for this site: its cookies, its
+    // credentials and other headers are not for the host that the content
+    // comes from.
     // TODO(morlovich): Should we also change 401 and 407 into a 403 on
     // response?
-    fetch->request_headers()->RemoveAll(HttpAttributes::kAuthorization);
-    fetch->request_headers()->RemoveAll(HttpAttributes::kProxyAuthorization);
-
-    for (const char* name : kClientAddressHeaders) {
-      fetch->request_headers()->RemoveAll(name);
-    }
+    RemoveHeadersNotForOtherHosts(*driver->options(), fetch->request_headers());
   } else {
     // If we didn't already remove all the cookies, remove the experiment
     // ones so we don't confuse the origin.
@@ -970,6 +1036,7 @@ void ProxyFetch::DoFetch(bool prepare_success) {
   // Since we are proxying resources to user, we want to fetch it even if
   // there is a kRecentFetchNotCacheable message in the cache.
   cache_fetcher_->set_ignore_recent_fetch_failed(true);
+  cache_fetcher_->set_store_redirects(false);
   cache_fetcher_->Fetch(url_, factory_->handler_, this);
 }
 
@@ -1254,6 +1321,9 @@ void ProxyFetch::ExecuteQueued() {
   bool do_finish = false;
   bool done_result = false;
   bool force_flush = false;
+  // Without a client the rest of the page is not worth parsing. Rewrites that
+  // are in progress do complete, for the next visitor.
+  const bool abandoned = IsAbandoned();
 
   size_t buffer_limit = Options()->flush_buffer_limit_bytes();
   StringStarVector v;
@@ -1261,6 +1331,10 @@ void ProxyFetch::ExecuteQueued() {
     ScopedMutex lock(mutex_.get());
     DCHECK(!waiting_for_flush_to_finish_);
     DCHECK(!html_worker_held_) << "HTML worker ran while held";
+    if (abandoned) {
+      STLDeleteElements(&text_queue_);
+      network_flush_outstanding_ = false;
+    }
 
     size_t total = 0;
     size_t force_flush_chunk_count = 0;  // set only if force_flush is true.

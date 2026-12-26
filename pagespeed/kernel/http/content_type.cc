@@ -19,6 +19,7 @@
 
 #include "pagespeed/kernel/http/content_type.h"
 
+#include <algorithm>
 #include <cstring>
 #include <vector>
 
@@ -252,6 +253,58 @@ const ContentType* MimeTypeToContentType(const StringPiece& mime_type) {
   return nullptr;
 }
 
+namespace {
+
+// Removes the text up to the first ';' that is not in a quoted string from
+// *str and returns it, without the ';'.
+StringPiece NextParameter(StringPiece* str) {
+  bool quoted = false;
+  size_t end = 0;
+  for (; end < str->size(); ++end) {
+    const char c = (*str)[end];
+    if (quoted && c == '\\') {
+      ++end;  // The next character is escaped.
+    } else if (c == '"') {
+      quoted = !quoted;
+    } else if (c == ';' && !quoted) {
+      break;
+    }
+  }
+  end = std::min(end, str->size());
+  const StringPiece parameter = str->substr(0, end);
+  str->remove_prefix(std::min(end + 1, str->size()));
+  return parameter;
+}
+
+}  // namespace
+
+bool IsValidCharsetValue(StringPiece charset) {
+  bool quoted = false;
+  if (charset.size() >= 2 && charset[0] == '"' &&
+      charset[charset.size() - 1] == '"') {
+    quoted = true;
+    charset = charset.substr(1, charset.size() - 2);
+  }
+  if (charset.empty()) {
+    return false;
+  }
+  for (size_t i = 0; i < charset.size(); ++i) {
+    if (quoted && charset[i] == '\\') {
+      ++i;
+      if (i == charset.size()) {
+        return false;  // Escapes the closing quote.
+      }
+    }
+    const char c = charset[i];
+    // The characters of a token (RFC 9110, 5.6.2).
+    if (!IsAsciiAlphaNumeric(c) &&
+        StringPiece("!#$%&'*+-.^_`|~").find(c) == StringPiece::npos) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // TODO(nforman): Have some further indication of whether
 // content_type_str was just empty or invalid.
 bool ParseContentType(const StringPiece& content_type_str,
@@ -266,15 +319,13 @@ bool ParseContentType(const StringPiece& content_type_str,
   }
 
   // Mime type is in the form: "\w+/\w+ *;(.*;)* *charset *= *\w+"
-  StringPieceVector semi_split;
-  SplitStringPieceToVector(content_type, ";", &semi_split, false);
-  if (semi_split.size() == 0) {
-    return false;
-  }
-  mime_type->assign(semi_split[0].data(), semi_split[0].size());
-  for (int i = 1, n = semi_split.size(); i < n; ++i) {
+  // A quoted value of another parameter can hold a ';' or a "charset=".
+  const StringPiece mime_type_piece = NextParameter(&content_type);
+  mime_type->assign(mime_type_piece.data(), mime_type_piece.size());
+  while (!content_type.empty()) {
     StringPieceVector eq_split;
-    SplitStringPieceToVector(semi_split[i], "=", &eq_split, false);
+    SplitStringPieceToVector(NextParameter(&content_type), "=", &eq_split,
+                             false);
     if (eq_split.size() == 2) {
       TrimWhitespace(&eq_split[0]);
       if (StringCaseEqual(eq_split[0], "charset")) {

@@ -19,9 +19,16 @@
 
 #include "pagespeed/system/system_caches.h"
 
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
+#include <sys/stat.h>
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdlib>
+#include <map>
 #include <memory>
 #include <tuple>
 #include <utility>
@@ -44,6 +51,7 @@
 #include "pagespeed/kernel/cache/async_cache.h"
 #include "pagespeed/kernel/cache/async_write_behind_cache.h"
 #include "pagespeed/kernel/cache/cache_batcher.h"
+#include "pagespeed/kernel/cache/cache_key_prepender.h"
 #include "pagespeed/kernel/cache/cache_stats.h"
 #include "pagespeed/kernel/cache/compressed_cache.h"
 #include "pagespeed/kernel/cache/cyclone_cache.h"
@@ -51,10 +59,13 @@
 #include "pagespeed/kernel/cache/purge_context.h"
 #include "pagespeed/kernel/cache/write_through_cache.h"
 #include "pagespeed/kernel/thread/queued_worker_pool.h"
+#include "pagespeed/kernel/util/integrity_pin_table.h"
 #if PAGESPEED_ENABLE_MEMCACHED
+#include "pagespeed/system/cache_flush_file.h"
 #include "pagespeed/system/memcached_cache.h"
 #endif
 #include "pagespeed/system/external_server_spec.h"
+#include "pagespeed/system/file_owner.h"
 #include "pagespeed/system/redis_cache.h"
 #include "pagespeed/system/system_cache_path.h"
 #include "pagespeed/system/system_rewrite_options.h"
@@ -62,11 +73,44 @@
 
 namespace net_instaweb {
 
+namespace {
+
+// See SystemCaches::DirectoryKey.
+GoogleString ComputeDirectoryKey(const GoogleString& path) {
+  GoogleString key = path;
+#ifdef _WIN32
+  LowerString(&key);
+  std::replace(key.begin(), key.end(), '/', '\\');
+  const char kSeparator = '\\';
+#else
+  struct stat info;
+  if (stat(path.c_str(), &info) == 0) {
+    return StrCat("inode ", info.st_dev, ":", info.st_ino);
+  }
+  const char kSeparator = '/';
+#endif
+  while (key.size() > 1 && key.back() == kSeparator) {
+    key.pop_back();
+  }
+  return key;
+}
+
+}  // namespace
+
+const GoogleString& SystemCaches::DirectoryKey(const GoogleString& path) {
+  auto found = directory_keys_.find(path);
+  if (found == directory_keys_.end()) {
+    found = directory_keys_.emplace(path, ComputeDirectoryKey(path)).first;
+  }
+  return found->second;
+}
+
 const char SystemCaches::kMemcachedAsync[] = "memcached_async";
 const char SystemCaches::kMemcachedBlocking[] = "memcached_blocking";
 const char SystemCaches::kRedisAsync[] = "redis_async";
 const char SystemCaches::kRedisBlocking[] = "redis_blocking";
 const char SystemCaches::kShmCache[] = "shm_cache";
+const char SystemCaches::kExternalCacheKeyPrefix[] = "v10/";
 const char SystemCaches::kDefaultSharedMemoryPath[] = "pagespeed_default_shm";
 
 SystemCaches::SystemCaches(RewriteDriverFactory* factory,
@@ -76,6 +120,7 @@ SystemCaches::SystemCaches(RewriteDriverFactory* factory,
       thread_limit_(thread_limit),
       is_root_process_(true),
       was_shut_down_(false),
+      caches_created_(false),
       cache_hasher_(20),
       default_shm_metadata_cache_creation_failed_(false) {}
 
@@ -164,8 +209,20 @@ SystemCachePath* SystemCaches::GetCache(SystemRewriteOptions* config) {
       path_cache_map_.insert(PathCacheMap::value_type(path, system_cache_path));
   PathCacheMap::iterator iter = result.first;
   if (result.second) {
+    auto size = file_cache_sizes_.find(DirectoryKey(config->file_cache_path()));
+    if (caches_created_) {
+      factory_->message_handler()->Message(
+          kWarning,
+          "The file cache at FileCachePath %s was not set up at server start "
+          "and is created now. This is a bug; please report it.",
+          config->file_cache_path().c_str());
+    }
     iter->second = system_cache_path = new SystemCachePath(
-        path, config, factory_, shared_mem_runtime_, cache_file_owner_);
+        path, config,
+        size != file_cache_sizes_.end()
+            ? size->second
+            : SystemCachePath::FileCacheSize::FromConfig(*config),
+        factory_, shared_mem_runtime_, VolumeOwner(config->file_cache_path()));
     factory_->TakeOwnership(system_cache_path);
   } else {
     system_cache_path = iter->second;
@@ -207,6 +264,14 @@ SystemCaches::ConstructExternalCacheInterfacesFromBlocking(
   // statistics wrapper.
   result.blocking = new CacheStats(blocking_stats_name, backend,
                                    factory_->timer(), factory_->statistics());
+  factory_->TakeOwnership(result.blocking);
+
+  // On top of the wrappers above, because AsyncCache can store the key in the
+  // value, and that has to be the key with the prefix.
+  result.async = new CacheKeyPrepender(kExternalCacheKeyPrefix, result.async);
+  factory_->TakeOwnership(result.async);
+  result.blocking =
+      new CacheKeyPrepender(kExternalCacheKeyPrefix, result.blocking);
   factory_->TakeOwnership(result.blocking);
   return result;
 }
@@ -476,8 +541,7 @@ void SystemCaches::SetupPcacheCohorts(ServerContext* server_context,
                                       bool enable_property_cache) {
   server_context->set_enable_property_cache(enable_property_cache);
   PropertyCache* pcache = server_context->page_property_cache();
-  server_context->set_beacon_cohort(
-      server_context->AddCohort(RewriteDriver::kBeaconCohort, pcache));
+  server_context->AddBeaconCohorts(pcache);
   server_context->set_dom_cohort(
       server_context->AddCohort(RewriteDriver::kDomCohort, pcache));
   server_context->set_dependencies_cohort(
@@ -703,21 +767,208 @@ void SystemCaches::SetupCaches(ServerContext* server_context,
   SystemServerContext* system_server_context =
       dynamic_cast<SystemServerContext*>(server_context);
   system_server_context->SetCachePath(caches_for_path);
+  if (caches_for_path->integrity_pin_table() != nullptr) {
+    // The ports set a cache fragment that follows from the configuration of
+    // the site, so it is the same in every process and after a reload. nginx
+    // makes up the host name, anew at each reload.
+    const GoogleString& site =
+        system_server_context->global_system_rewrite_options()
+            ->cache_fragment();
+    const auto& configured = system_server_context->configured_sites();
+    const GoogleString& name = configured.empty()
+                                   ? system_server_context->display_host()
+                                   : configured[0].names.primary;
+    server_context->set_integrity_pins(std::make_unique<IntegrityPins>(
+        site.empty() ? system_server_context->hostname_identifier() : site,
+        site.empty() ? name : StrCat(name, " (cache fragment ", site, ")"),
+        caches_for_path->integrity_pin_table(), &integrity_pin_tables_,
+        server_context->timer(), server_context->statistics(),
+        factory_->statistics(), factory_->message_handler()));
+  }
 }
 
-void SystemCaches::RegisterConfig(SystemRewriteOptions* config) {
-  // Should fill in path_cache_map_.
-  GetCache(config);
-  // Should fill in external_caches_map_, memcache_servers_, and
-  // redis_servers_.
-  NewExternalCache(config);
+void SystemCaches::RegisterConfig(SystemRewriteOptions* config,
+                                  StringPiece server_name) {
+  registered_configs_.push_back({config, GoogleString(server_name)});
+}
 
-  // GetShmMetadataCacheOrDefault will create a default cache if one is needed
-  // and doesn't exist yet.
-  GetShmMetadataCacheOrDefault(config);
+std::optional<CycloneCache::Config::Owner> SystemCaches::VolumeOwner(
+    const GoogleString& directory) const {
+#ifndef _WIN32
+  uid_t uid;
+  gid_t gid;
+  if (!cache_file_owner_.has_value() &&
+      OwnerOfNewFiles(directory, &uid, &gid)) {
+    return CycloneCache::Config::Owner{uid, gid};
+  }
+#endif
+  return cache_file_owner_;
+}
+
+void SystemCaches::SecureFolders() {
+#ifndef _WIN32
+  struct Folder {
+    StringSet paths;  // the spellings in the configuration
+    std::vector<FolderEntry> entries;
+  };
+  std::map<GoogleString, Folder> folders;  // by DirectoryKey
+  for (const RegisteredConfig& registered : registered_configs_) {
+    const SystemRewriteOptions& config = *registered.config;
+    if (!config.file_cache_path().empty()) {
+      Folder& folder = folders[DirectoryKey(config.file_cache_path())];
+      folder.paths.insert(config.file_cache_path());
+      std::vector<FolderEntry>& entries = folder.entries;
+      entries.push_back({"cyclone.dat", true, FolderEntry::kCache});
+      entries.push_back({"cyclone-", true, FolderEntry::kCache});
+      for (const GoogleString& name :
+           {GoogleString("cache.flush"), GoogleString("cache.purge"),
+            GoogleString(config.cache_flush_filename()),
+            GoogleString(IntegrityPinTable::kFileName),
+            GoogleString(".pagespeed-webbotauth-counter")}) {
+        entries.push_back({name, false, FolderEntry::kRecord});
+      }
+    }
+    if (!config.log_dir().empty()) {
+      Folder& folder = folders[DirectoryKey(config.log_dir())];
+      folder.paths.insert(config.log_dir());
+      std::vector<FolderEntry>& entries = folder.entries;
+      entries.push_back({"stats_log_", true, FolderEntry::kLog});
+      // The decision logs are in these two.
+      entries.push_back({"packs", false, FolderEntry::kRecord});
+      entries.push_back({"daemon-html", false, FolderEntry::kRecord});
+    }
+  }
+  const uid_t worker =
+      cache_file_owner_.has_value() ? cache_file_owner_->uid : geteuid();
+  StringSet configured;
+  for (const auto& [key, folder] : folders) {
+    configured.insert(folder.paths.begin(), folder.paths.end());
+  }
+  for (const auto& [key, folder] : folders) {
+    for (const GoogleString& path : folder.paths) {
+      SecureFolder(path, worker, folder.entries, configured,
+                   factory_->message_handler());
+    }
+  }
+#endif
+}
+
+void SystemCaches::CreateRegisteredCaches() {
+  SecureFolders();
+
+  // The volume files are opened when a SystemCachePath is created, and their
+  // size is fixed from then on, so all sizes have to be known first.
+  //
+  // An unplugged server never uses its cache.  It does not count towards the
+  // size of a directory that another server uses.
+  std::map<GoogleString, SystemCachePath::FileCacheSize> unplugged_sizes;
+  for (const RegisteredConfig& registered : registered_configs_) {
+    const SystemRewriteOptions& config = *registered.config;
+    const SystemCachePath::FileCacheSize own =
+        SystemCachePath::FileCacheSize::FromConfig(config);
+    auto& sizes = config.unplugged() ? unplugged_sizes : file_cache_sizes_;
+    auto result = sizes.emplace(DirectoryKey(config.file_cache_path()), own);
+    if (!result.second) {
+      result.first->second.Merge(own);
+    }
+  }
+  // Keeps the entries that are already there.
+  file_cache_sizes_.insert(unplugged_sizes.begin(), unplugged_sizes.end());
+
+  WarnAboutRaisedFileCacheSizes();
+
+  for (const RegisteredConfig& registered : registered_configs_) {
+    // Should fill in path_cache_map_.
+    GetCache(registered.config);
+  }
+
+  for (const RegisteredConfig& registered : registered_configs_) {
+    // Should fill in external_caches_map_, memcache_servers_, and
+    // redis_servers_.
+    NewExternalCache(registered.config);
+
+    // GetShmMetadataCacheOrDefault will create a default cache if one is needed
+    // and doesn't exist yet.
+    GetShmMetadataCacheOrDefault(registered.config);
+  }
+
+  registered_configs_.clear();
+  caches_created_ = true;
+}
+
+void SystemCaches::WarnAboutRaisedFileCacheSizes() {
+  static const char kRemedy[] =
+      "Set the size once at the top level of the configuration, or give a "
+      "server its own FileCachePath to size its cache separately.";
+
+  // The servers without a name, by directory.
+  struct Unnamed {
+    GoogleString path;
+    int servers = 0;
+  };
+  std::map<GoogleString, Unnamed> unnamed_by_directory;
+
+  for (const RegisteredConfig& registered : registered_configs_) {
+    const SystemRewriteOptions& config = *registered.config;
+    if (config.unplugged()) {
+      continue;
+    }
+    const GoogleString& directory = DirectoryKey(config.file_cache_path());
+    const auto found = file_cache_sizes_.find(directory);
+    if (found == file_cache_sizes_.end()) {
+      continue;
+    }
+    const SystemCachePath::FileCacheSize& used = found->second;
+    const SystemCachePath::FileCacheSize own =
+        SystemCachePath::FileCacheSize::FromConfig(config);
+    GoogleString own_settings, used_settings;
+    if (own.size_kb_was_set && own.size_kb < used.size_kb) {
+      StrAppend(&own_settings, "FileCacheSizeKb ", own.size_kb);
+      StrAppend(&used_settings, "FileCacheSizeKb ", used.size_kb);
+    }
+    if (own.small_tier_percent_was_set &&
+        own.small_tier_percent < used.small_tier_percent) {
+      const char* separator = own_settings.empty() ? "" : " and ";
+      StrAppend(&own_settings, separator, "FileCacheSmallTierPercent ",
+                own.small_tier_percent);
+      StrAppend(&used_settings, separator, "FileCacheSmallTierPercent ",
+                used.small_tier_percent);
+    }
+    if (own_settings.empty()) {
+      continue;
+    }
+    if (registered.server_name.empty()) {
+      Unnamed& unnamed = unnamed_by_directory[directory];
+      if (unnamed.servers++ == 0) {
+        unnamed.path = config.file_cache_path();
+      }
+      continue;
+    }
+    factory_->message_handler()->Message(
+        kWarning,
+        "FileCachePath %s: %s sets %s, but the cache it shares with other "
+        "servers uses the largest value set, %s. %s",
+        config.file_cache_path().c_str(), registered.server_name.c_str(),
+        own_settings.c_str(), used_settings.c_str(), kRemedy);
+  }
+
+  for (const auto& entry : unnamed_by_directory) {
+    const SystemCachePath::FileCacheSize& used =
+        file_cache_sizes_.find(entry.first)->second;
+    factory_->message_handler()->Message(
+        kWarning,
+        "FileCachePath %s: number of servers that set a smaller size than the "
+        "cache they share uses: %d. It uses the largest values set, "
+        "FileCacheSizeKb %s and FileCacheSmallTierPercent %d. %s",
+        entry.second.path.c_str(), entry.second.servers,
+        Integer64ToString(used.size_kb).c_str(), used.small_tier_percent,
+        kRemedy);
+  }
 }
 
 void SystemCaches::RootInit() {
+  CreateRegisteredCaches();
+
   for (auto& metadata_shm_cache : metadata_shm_caches_) {
     MetadataShmCacheInfo* cache_info = metadata_shm_cache.second;
 
@@ -739,6 +990,44 @@ void SystemCaches::RootInit() {
   for (auto& p : path_cache_map_) {
     SystemCachePath* cache = p.second;
     cache->RootInit();
+    if (cache->integrity_pin_table() != nullptr) {
+      integrity_pin_tables_.Add(cache->integrity_pin_table());
+    }
+  }
+
+  RemoveOldCacheFiles();
+}
+
+void SystemCaches::RemoveOldCacheFiles() {
+  struct Directory {
+    std::vector<CycloneCache*> caches;
+    bool cache_missing = false;
+  };
+  std::map<GoogleString, Directory> directories;
+  for (const auto& p : path_cache_map_) {
+    const SystemCachePath& path = *p.second;
+    Directory& directory = directories[DirectoryKey(path.file_cache_path())];
+    if (path.cyclone_cache() != nullptr) {
+      directory.caches.push_back(path.cyclone_cache());
+    } else {
+      directory.cache_missing = true;
+    }
+  }
+  for (const auto& d : directories) {
+    const bool is_private = private_cache_directories_.contains(d.first);
+    if ((!remove_old_cache_files_ && !is_private) || d.second.caches.empty() ||
+        !cleaned_cache_directories_.insert(d.first).second) {
+      continue;
+    }
+    CycloneCache::UnusedFiles unused =
+        is_private ? CycloneCache::UnusedFiles::kRemoveAll
+                   : CycloneCache::UnusedFiles::kRemoveAged;
+    if (d.second.cache_missing) {
+      // The file of the cache that did not start would look unused.
+      unused = CycloneCache::UnusedFiles::kKeep;
+    }
+    CycloneCache::RemoveOldFiles(d.second.caches, unused,
+                                 factory_->message_handler());
   }
 }
 
@@ -758,8 +1047,18 @@ void SystemCaches::ChildInit() {
     }
   }
 
+  StringSet purge_records;
+  for (const auto& p : path_cache_map_) {
+    if (p.second->enable_cache_purge()) {
+      purge_records.insert(CacheFileKey(p.second->purge_file()));
+    }
+  }
   for (auto& p : path_cache_map_) {
     SystemCachePath* cache = p.second;
+    if (cache->enable_cache_purge() &&
+        purge_records.contains(CacheFileKey(cache->flush_file()))) {
+      cache->DisableFlushFile();
+    }
     cache->ChildInit();
   }
 
@@ -838,6 +1137,8 @@ void SystemCaches::InitStats(Statistics* statistics) {
 void SystemCaches::MarkSharedStats(SplitStatistics* split) {
   split->AddGlobalReadVariablePrefix("cyclone_cache_");
   split->AddGlobalReadVariablePrefix(StrCat(SystemCachePath::kFileCache, "_"));
+  // Starts and shutdowns of the serving processes.
+  split->AddGlobalReadVariablePrefix("child_");
 }
 
 void SystemCaches::PrintCacheStats(StatFlags flags, GoogleString* out) {

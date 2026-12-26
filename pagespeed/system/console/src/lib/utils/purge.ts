@@ -12,6 +12,7 @@
 
 import type { PurgeResponse, PurgeSetResponse, RawPurgeSetResponse } from "$lib/api/types";
 import { formatClock } from "$lib/utils/format";
+import { queryValuesHidden } from "$lib/utils/public-reader";
 
 /** A purged URL and when it was purged; null when the time does not parse. */
 export interface PurgedUrl {
@@ -25,7 +26,7 @@ export interface PurgedUrl {
  * its own time. The URLs are listed newest first (an unparsed time last).
  */
 export function parsePurgeSet(raw: RawPurgeSetResponse): PurgeSetResponse {
-  const result: PurgeSetResponse = {};
+  const result: PurgeSetResponse = queryValuesHidden(raw) ? { query_values_hidden: true } : {};
   const rawStr = raw.purge_set;
   if (typeof rawStr !== "string" || rawStr.length === 0) return result;
 
@@ -36,7 +37,8 @@ export function parsePurgeSet(raw: RawPurgeSetResponse): PurgeSetResponse {
     const key = line.substring(0, atIdx);
     const ts = Date.parse(line.substring(atIdx + 1));
     if (key === "Global") {
-      if (!Number.isNaN(ts)) result.global_invalidation_timestamp_ms = ts;
+      // The module writes 1 January 1970 for "never".
+      if (!Number.isNaN(ts) && ts > 0) result.global_invalidation_timestamp_ms = ts;
     } else {
       purged.push({ url: key, atMs: Number.isNaN(ts) ? null : ts });
     }
@@ -47,6 +49,34 @@ export function parsePurgeSet(raw: RawPurgeSetResponse): PurgeSetResponse {
     result.purge_set = purged.map((p) => p.url);
   }
   return result;
+}
+
+/** The "last purged" line: what it names, and when (null: never, if known). */
+export interface LastPurge {
+  label: string;
+  atMs: number | null;
+  /** Whether "never" is known: both the purge set and the statistics were read. */
+  known: boolean;
+  /** Said after the time: how the purge was made, when not from this console. */
+  how: string;
+}
+
+/**
+ * The last whole-cache purge, from the purge set's whole-cache time and the
+ * module's `cache_flush_timestamp_ms`: the flush file's modification time,
+ * read while purging is off (a purge from this console does not change it).
+ * The later of the two is shown. A flush purges the entire cache: the rewrite
+ * cache, and the HTML cache's stored pages, which follow the flush file's
+ * time too. `statsRead`: the statistics answered; until they do, a purge set
+ * without a whole-cache time does not mean "never".
+ */
+export function lastPurge(globalMs: number | null | undefined, flushMs: unknown, statsRead = true): LastPurge {
+  const g = typeof globalMs === "number" && globalMs > 0 ? globalMs : null;
+  const f = typeof flushMs === "number" && Number.isFinite(flushMs) && flushMs > 0 ? flushMs : null;
+  if (f !== null && (g === null || f > g)) {
+    return { label: "Entire cache last purged:", atMs: f, how: " (by the flush file)", known: true };
+  }
+  return { label: "Entire cache last purged:", atMs: g, how: "", known: g !== null || statsRead };
 }
 
 /** A purge of this text purges the entire cache: it ends in "*" ("*" alone included). */
@@ -70,6 +100,8 @@ export interface PurgeContext {
    * serve-cached-html (true), another mode (false), or not known (null).
    */
   hostServes: boolean | null;
+  /** Purging the entire cache is blocked: nothing is said of a URL ending in *. */
+  entireBlocked?: boolean;
 }
 
 export const PURGE_TEXT = {
@@ -121,13 +153,13 @@ export function purgeReach(c: PurgeContext): string[] {
   }
   if (c.wholeServer) out.push(PURGE_TEXT.cachePath);
   out.push(PURGE_TEXT.resultSays);
-  out.push(c.wholeServer ? `${PURGE_TEXT.reach} ${PURGE_TEXT.reachWildcard}` : PURGE_TEXT.reach);
+  out.push(c.wholeServer && !c.entireBlocked ? `${PURGE_TEXT.reach} ${PURGE_TEXT.reachWildcard}` : PURGE_TEXT.reach);
   return out;
 }
 
 /** The hint under "URL to purge". */
-export function purgeFieldHint(wholeServer: boolean): string {
-  return wholeServer ? `${PURGE_TEXT.fieldHint} ${PURGE_TEXT.reachWildcard}` : PURGE_TEXT.fieldHint;
+export function purgeFieldHint(wholeServer: boolean, entireBlocked = false): string {
+  return wholeServer && !entireBlocked ? `${PURGE_TEXT.fieldHint} ${PURGE_TEXT.reachWildcard}` : PURGE_TEXT.fieldHint;
 }
 
 /** The per-host console's line above the field. */

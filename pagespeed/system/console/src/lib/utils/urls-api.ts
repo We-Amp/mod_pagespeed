@@ -7,6 +7,7 @@ import type {
   DaemonCooldownEntry,
 } from "$lib/api/types";
 import { normalizeLensHost } from "./host-lens";
+import { isBusyAnswer } from "$lib/api/poller";
 
 /**
  * "traffic": the hosts the optimizer served most first (its serves per
@@ -21,7 +22,9 @@ export interface UrlSortState {
 export const DEFAULT_URL_SORT: UrlSortState = { key: "traffic", asc: true };
 
 export interface UrlRow {
-  key: CacheEntryKey | null; // null: the entry cannot be opened (bad host/scheme/path)
+  key: CacheEntryKey | null; // null: the entry cannot be opened (bad host/scheme/path, hidden query)
+  /** The optimizer hid the query values: this is a public console. */
+  queryHidden: boolean;
   /** Unique within one built page (position + display): duplicate entries key safe. */
   rowKey: string;
   display: string; // "https://www.example.test/hero.png"
@@ -35,7 +38,7 @@ export interface UrlRow {
 export interface PageWindow {
   from: number; // 1-based first row of the page; 0 when empty
   to: number; // 1-based last row shown
-  total: number | null; // null when the daemon's total is missing/garbage
+  total: number; // the rows of the list (after the filter)
   hasMore: boolean;
 }
 
@@ -45,8 +48,87 @@ export interface PageWindow {
  */
 export const URL_LIST_SUMMARY = "URLs the optimizer holds copies for.";
 
-/** One page of the index is 50 rows; the module caps `limit` at 500. */
+/** The list shows 50 rows a page. */
 export const URLS_PAGE_SIZE = 50;
+
+/** The index is read whole, in reads of the module's largest page (500 rows)... */
+export const URLS_READ_SIZE = 500;
+/** ...up to this many rows; filter and sort then cover the rows read. */
+export const URLS_INDEX_CAP = 2000;
+
+/** The index as read for the list: every row up to the cap, and whether that is all of it. */
+export interface WholeIndex extends DaemonCacheUrlsResponse {
+  /** False when the cap stopped the read before the index's end. */
+  complete: boolean;
+  /** True when a busy optimizer stopped the read before the index's end (complete is then false). */
+  busy?: boolean;
+}
+
+/** How long a later read waits before it asks again after a busy answer. */
+export const BUSY_RETRY_MS = 500;
+
+/**
+ * Reads the index page after page until it ends or `cap` rows are read,
+ * so the list's filter and sort cover the whole index, not one page.
+ * The next read starts where the optimizer says (next_offset), or after
+ * the rows read when it says nothing; a read that adds no rows ends it,
+ * and a next offset that does not move on ends it as not complete. A first answer that is not a list is passed on as it is.
+ * The optimizer admits one index read at a time: a later read that is
+ * answered busy is asked once more after `retryMs`, and when it is busy
+ * again what was read is the answer, marked not complete and busy. A busy
+ * first read is passed on, as any failure is.
+ */
+export async function readWholeIndex(
+  read: (offset: number, limit: number) => Promise<DaemonCacheUrlsResponse>,
+  cap: number = URLS_INDEX_CAP,
+  size: number = URLS_READ_SIZE,
+  retryMs: number = BUSY_RETRY_MS,
+): Promise<WholeIndex> {
+  const urls: NonNullable<DaemonCacheUrlsResponse["urls"]> = [];
+  // Entries of earlier reads: an index that changes while it is read can
+  // shift a row into the next read, and it is listed once.
+  const seen = new Set<string>();
+  const keyOf = (e: unknown) =>
+    e !== null && typeof e === "object" ? JSON.stringify([(e as Record<string, unknown>).scheme, (e as Record<string, unknown>).hostname, (e as Record<string, unknown>).url, (e as Record<string, unknown>).site]) : "";
+  let offset = 0;
+  let first = true;
+  let last: DaemonCacheUrlsResponse = {};
+  const busyOnce = (e: unknown) => e instanceof Error && isBusyAnswer(e);
+  for (;;) {
+    let body: DaemonCacheUrlsResponse;
+    try {
+      body = await read(offset, size);
+    } catch (e) {
+      if (first || !busyOnce(e)) throw e;
+      await new Promise((resolve) => setTimeout(resolve, retryMs));
+      try {
+        body = await read(offset, size);
+      } catch (again) {
+        if (!busyOnce(again)) throw again;
+        return { ...last, urls, offset: 0, has_more: true, complete: false, busy: true };
+      }
+    }
+    last = body;
+    if (first && (body === null || typeof body !== "object" || !Array.isArray(body.urls))) {
+      return { ...(body ?? {}), complete: true };
+    }
+    const page = Array.isArray(body?.urls) ? body.urls : [];
+    // Rows with a hidden query can look the same and be different entries.
+    const fresh = first ? page : page.filter((e) => e?.query_masked === true || !seen.has(keyOf(e)));
+    first = false;
+    for (const e of page) seen.add(keyOf(e));
+    urls.push(...fresh);
+    if (body?.has_more !== true || page.length === 0) return { ...body, urls, offset: 0, has_more: false, complete: true };
+    // A read with nothing new does not move on: what was read is all there is.
+    if (fresh.length === 0) return { ...body, urls, offset: 0, has_more: true, complete: false };
+    if (urls.length >= cap) return { ...body, urls, offset: 0, has_more: true, complete: false };
+    const raw = body.next_offset;
+    const said = typeof raw === "number" && Number.isInteger(raw) && raw >= 0;
+    // A next offset that does not move on cannot be followed: what was read is all there is.
+    if (said && raw <= offset) return { ...body, urls, offset: 0, has_more: true, complete: false };
+    offset = said ? raw : offset + page.length;
+  }
+}
 
 /**
  * The module's `url` rule: the origin-form path + query the module
@@ -175,10 +257,9 @@ const cooldownKey = (url: unknown, host: unknown, scheme: unknown): string =>
   }`;
 
 /**
- * The rows of one page of the index, joined with the cooldown list on the
- * full entry key (scheme + host + path), then filtered and sorted
- * CLIENT-SIDE on this page only (server-side filter/sort does not exist
- * upstream; the page says so). `lensHost`: only that host's rows, compared
+ * The rows of the index as read (readWholeIndex), joined with the cooldown
+ * list on the full entry key (scheme + host + path), then filtered and
+ * sorted here (the index has no filter or order of its own). `lensHost`: only that host's rows, compared
  * exactly after the lens's own normalization -- the index is asked for that
  * host alone, and this keeps a previous host's page or an answer that
  * ignored the request from showing other hosts.
@@ -208,14 +289,16 @@ export function buildUrlRows(
     const scheme = entry.scheme === "http" || entry.scheme === "https" ? entry.scheme : "";
     const origin = `${scheme}://${host}`;
     const display = `${origin}${entry.url}`;
+    const queryHidden = entry.query_masked === true;
     rows.push({
-      key: entryKey(entry.url, host, scheme, entry.site),
+      key: queryHidden ? null : entryKey(entry.url, host, scheme, entry.site),
+      queryHidden,
       rowKey: `${rows.length}:${display}`,
       display,
       origin,
       host,
       variants: asCount(entry.alternate_count),
-      cooldown: cooldownByKey.get(cooldownKey(entry.url, host, scheme)) ?? null,
+      cooldown: queryHidden ? null : (cooldownByKey.get(cooldownKey(entry.url, host, scheme)) ?? null),
     });
   }
   const query = search.trim().toLowerCase();
@@ -247,25 +330,58 @@ export function buildUrlRows(
   return rows;
 }
 
+/**
+ * The phone's "Sort by" choices: each order the header buttons and the
+ * page's state can give, named in words. The host orders are offered with
+ * the Host column, and also while one is in force after the column went
+ * (a host filter set), so the control never shows a blank choice.
+ */
+export function urlSortChoices(showHost: boolean, sort: UrlSortState): Array<{ value: string; label: string }> {
+  return [
+    { value: "traffic:asc", label: "Host (busiest first), then URL" },
+    { value: "url:asc", label: "URL, A to Z" },
+    { value: "url:desc", label: "URL, Z to A" },
+    ...(showHost || sort.key === "host"
+      ? [
+          { value: "host:asc", label: "Host, A to Z" },
+          { value: "host:desc", label: "Host, Z to A" },
+        ]
+      : []),
+    { value: "variants:desc", label: "Stored entries, most first" },
+    { value: "variants:asc", label: "Stored entries, fewest first" },
+  ];
+}
+
+/** The choice that names `sort`: the traffic order has one direction, whatever the state says. */
+export function urlSortChoiceValue(sort: UrlSortState): string {
+  return sort.key === "traffic" ? "traffic:asc" : `${sort.key}:${sort.asc ? "asc" : "desc"}`;
+}
+
 export function nextUrlSortState(current: UrlSortState, key: UrlSortKey): UrlSortState {
   if (current.key === key) return { key, asc: !current.asc };
   return { key, asc: key !== "variants" };
 }
 
-export function pageWindow(
-  body: DaemonCacheUrlsResponse | undefined,
-  requestedOffset: number,
-  rowsOnPage: number,
-): PageWindow {
-  const total =
-    typeof body?.total === "number" && Number.isInteger(body.total) && body.total >= 0
-      ? body.total
-      : null;
+/** The index's own total, when it is a count. */
+export function indexTotal(body: DaemonCacheUrlsResponse | undefined): number | null {
+  return typeof body?.total === "number" && Number.isInteger(body.total) && body.total >= 0 ? body.total : null;
+}
+
+/** The first row of the page that holds `offset`, kept inside the list (the last page when past its end). */
+export function pageStart(offset: number, rows: number, size: number = URLS_PAGE_SIZE): number {
+  if (rows <= 0) return 0;
+  const clamped = Math.min(Math.max(0, Math.floor(offset)), rows - 1);
+  return clamped - (clamped % size);
+}
+
+/** The window of a list of `rows` rows from `start`, a page at a time. */
+export function pageWindow(start: number, rows: number, size: number = URLS_PAGE_SIZE): PageWindow {
+  const shown = Math.max(0, Math.min(size, rows - start));
   return {
-    from: rowsOnPage === 0 ? 0 : requestedOffset + 1,
-    to: requestedOffset + rowsOnPage,
-    total,
-    hasMore: body?.has_more === true,
+    from: shown === 0 ? 0 : start + 1,
+    to: start + shown,
+    total: rows,
+    hasMore: start + size < rows,
   };
 }
 

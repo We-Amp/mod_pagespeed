@@ -44,6 +44,8 @@ class EnvoyServerContext : public SystemServerContext {
   // set_trusted_input() on any ProxyFetches we use to transform internal HTML.
   bool ProxiesHtml() const override { return false; }
 
+  StringPiece server_type() const override { return "envoy"; }
+
   // Creates the UDS-backed DaemonReader for the /v1/daemon/* admin
   // endpoints, from the configured DaemonApiSocketPath, or
   // nullptr when that path is empty (daemon API disabled).  See
@@ -58,8 +60,15 @@ class EnvoyServerContext : public SystemServerContext {
   EnvoyRewriteDriverFactory* envoy_rewrite_driver_factory() {
     return envoy_factory_;
   }
+  // A context for work that belongs to no connection: this server is reached
+  // at 127.0.0.1.
   SystemRequestContext* NewRequestContext();
-  SystemRequestContext* NewRequestContext(StringPiece hostname, int port);
+  // `hostname` is the host the client asked for, without a port.  `local_ip`,
+  // `local_port` and `local_scheme` say how this server reaches itself, and
+  // come from the client's connection, never from the request.
+  SystemRequestContext* NewRequestContext(StringPiece hostname,
+                                          StringPiece local_ip, int local_port,
+                                          StringPiece local_scheme);
 
   EnvoyMessageHandler* envoy_message_handler() {
     return dynamic_cast<EnvoyMessageHandler*>(message_handler());

@@ -2,6 +2,7 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 import { describe, expect, it } from "vitest";
+import { ApiError } from "$lib/api/client";
 import type { DaemonCooldownEntry } from "$lib/api/types";
 import {
   DEFAULT_URL_SORT,
@@ -15,8 +16,13 @@ import {
   isFromIndex,
   isValidEntryPath,
   nextUrlSortState,
+  urlSortChoices,
+  urlSortChoiceValue,
+  indexTotal,
+  pageStart,
   pageWindow,
   parseDetailKey,
+  readWholeIndex,
   urlsViewFromParams,
   urlsViewParams,
 } from "./urls-api";
@@ -261,9 +267,7 @@ describe("buildUrlRows", () => {
     }
     // A row without a usable host cannot be opened.
     expect(rows.find((r) => r.display.includes("nohost"))?.key).toBeNull();
-    const win = pageWindow(garbage as never, 0, rows.length);
-    expect(win.total).toBeNull(); // -3 is not a sane total
-    expect(win.hasMore).toBe(false); // "yes" is not true
+    expect(indexTotal(garbage as never)).toBeNull(); // -3 is not a sane total
   });
   it("keys duplicate entries distinctly: the each-block keys can never collide", () => {
     const dup = { url: "/dup.png", hostname: "a.test", scheme: "https", alternate_count: 1 };
@@ -305,18 +309,126 @@ describe("nextUrlSortState", () => {
   });
 });
 
-describe("pageWindow", () => {
-  it("describes a full first page", () => {
-    expect(pageWindow(URLS_BODY, 0, 3)).toEqual({ from: 1, to: 3, total: 3, hasMore: false });
+describe("pageWindow and pageStart", () => {
+  it("describes a page of the list, and an empty list", () => {
+    expect(pageWindow(0, 3)).toEqual({ from: 1, to: 3, total: 3, hasMore: false });
+    expect(pageWindow(50, 120)).toEqual({ from: 51, to: 100, total: 120, hasMore: true });
+    expect(pageWindow(100, 120)).toEqual({ from: 101, to: 120, total: 120, hasMore: false });
+    expect(pageWindow(0, 0)).toEqual({ from: 0, to: 0, total: 0, hasMore: false });
   });
-  it("describes an empty index and a missing body", () => {
-    expect(pageWindow({ urls: [], total: 0, has_more: false }, 0, 0)).toEqual({
-      from: 0,
-      to: 0,
-      total: 0,
-      hasMore: false,
-    });
-    expect(pageWindow(undefined, 0, 0).total).toBeNull();
+  it("starts a page on a page boundary, inside the list", () => {
+    expect(pageStart(0, 120)).toBe(0);
+    expect(pageStart(2, 120)).toBe(0);
+    expect(pageStart(75, 120)).toBe(50);
+    // Past the end (a shorter list after a filter or a refresh): the last page.
+    expect(pageStart(500, 120)).toBe(100);
+    expect(pageStart(500, 0)).toBe(0);
+    expect(pageStart(-5, 10)).toBe(0);
+  });
+});
+
+describe("readWholeIndex", () => {
+  const entry = (i: number) => ({ url: `/${i}`, hostname: "a.test", scheme: "https" });
+  /** An index of `n` rows that answers `pageSize` rows a read at most. */
+  const index = (n: number, pageSize = 500) => {
+    const calls: Array<[number, number]> = [];
+    const read = async (offset: number, limit: number) => {
+      calls.push([offset, limit]);
+      const take = Math.min(limit, pageSize);
+      const urls = Array.from({ length: Math.max(0, Math.min(take, n - offset)) }, (_, k) => entry(offset + k));
+      return { urls, offset, limit, next_offset: offset + urls.length, has_more: offset + urls.length < n, total: n };
+    };
+    return { read, calls };
+  };
+  it("reads every page of the index, in the module's largest reads", async () => {
+    const { read, calls } = index(1234);
+    const whole = await readWholeIndex(read);
+    expect(whole.urls).toHaveLength(1234);
+    expect(whole.complete).toBe(true);
+    expect(whole.has_more).toBe(false);
+    expect(whole.total).toBe(1234);
+    expect(calls).toEqual([[0, 500], [500, 500], [1000, 500]]);
+  });
+  it("follows next_offset when the optimizer answers fewer rows than asked", async () => {
+    const { read, calls } = index(250, 100);
+    const whole = await readWholeIndex(read);
+    expect(whole.urls).toHaveLength(250);
+    expect(calls.map((c) => c[0])).toEqual([0, 100, 200]);
+  });
+  it("stops at the cap and says the read is not complete", async () => {
+    const { read, calls } = index(5000);
+    const whole = await readWholeIndex(read);
+    expect(whole.urls).toHaveLength(2000);
+    expect(whole.complete).toBe(false);
+    expect(whole.total).toBe(5000);
+    expect(calls).toHaveLength(4);
+  });
+  it("ends on a read that adds nothing, or an offset that does not move", async () => {
+    let n = 0;
+    const stuck = async () => {
+      n += 1;
+      return { urls: n === 1 ? [entry(0)] : [], next_offset: 0, has_more: true, total: 9 };
+    };
+    const whole = await readWholeIndex(stuck);
+    expect(whole.urls).toHaveLength(1);
+    expect(n).toBe(1);
+    expect(whole.complete).toBe(false);
+    let m = 0;
+    const empty = async () => {
+      m += 1;
+      return { urls: m === 1 ? [entry(0)] : [], has_more: true, total: 9 };
+    };
+    expect((await readWholeIndex(empty)).urls).toHaveLength(1);
+    expect(m).toBe(2);
+  });
+  it("lists a row that shifted into the next read once, and stops on a read with nothing new", async () => {
+    const pages = [
+      { urls: [entry(0), entry(1)], next_offset: 2, has_more: true, total: 4 },
+      { urls: [entry(1), entry(2)], next_offset: 4, has_more: true, total: 4 },
+      { urls: [entry(2)], next_offset: 5, has_more: true, total: 4 },
+    ];
+    let i = 0;
+    const whole = await readWholeIndex(async () => pages[i++]);
+    expect(whole.urls!.map((u) => u.url)).toEqual(["/0", "/1", "/2"]);
+    expect(whole.complete).toBe(false);
+    expect(i).toBe(3);
+  });
+  it("a busy later read is asked once more; busy again, what was read is the answer, marked not complete", async () => {
+    const busy = new ApiError(429, '{"error":"busy"}');
+    const { read } = index(1500);
+    let n = 0;
+    const flaky = async (offset: number, limit: number) => {
+      n += 1;
+      if (n === 2) throw busy;
+      return read(offset, limit);
+    };
+    const retried = await readWholeIndex(flaky, 2000, 500, 0);
+    expect(retried.urls).toHaveLength(1500);
+    expect(retried.complete).toBe(true);
+    expect(n).toBe(4);
+    let m = 0;
+    const stuck = async (offset: number, limit: number) => {
+      m += 1;
+      if (m >= 2) throw busy;
+      return read(offset, limit);
+    };
+    const partial = await readWholeIndex(stuck, 2000, 500, 0);
+    expect(partial.urls).toHaveLength(500);
+    expect(partial.complete).toBe(false);
+    expect(partial.busy).toBe(true);
+    expect(partial.total).toBe(1500);
+    expect(m).toBe(3);
+    // A busy first read is passed on, for the page's own retry.
+    await expect(readWholeIndex(async () => { throw busy; }, 2000, 500, 0)).rejects.toBe(busy);
+  });
+  it("keeps duplicates within one read as they are", async () => {
+    const whole = await readWholeIndex(async () => ({ urls: [entry(0), entry(0)], has_more: false }));
+    expect(whole.urls).toHaveLength(2);
+  });
+  it("passes a first answer that is not a list on as it is", async () => {
+    const whole = await readWholeIndex(async () => ({ urls: "nope", total: -3 }) as never);
+    expect(whole.urls).toBe("nope");
+    expect(whole.complete).toBe(true);
   });
 });
 
@@ -357,5 +469,30 @@ describe("the default order: the hosts the optimizer served most first", () => {
   it("without serves per host: by host, then URL", () => {
     const rows = buildUrlRows(body, [], "", DEFAULT_URL_SORT);
     expect(rows[0].host).toBe("lab.example.test");
+  });
+});
+
+describe("the phone's Sort by control", () => {
+  it("names every order the page can be in with one of its choices", () => {
+    const states = [
+      { key: "traffic", asc: true },
+      { key: "traffic", asc: false },
+      { key: "url", asc: true },
+      { key: "url", asc: false },
+      { key: "host", asc: true },
+      { key: "host", asc: false },
+      { key: "variants", asc: true },
+      { key: "variants", asc: false },
+    ] as const;
+    for (const showHost of [true, false]) {
+      for (const sort of states) {
+        const values = urlSortChoices(showHost, sort).map((c) => c.value);
+        expect(values, `${showHost} ${sort.key}:${sort.asc}`).toContain(urlSortChoiceValue(sort));
+      }
+    }
+  });
+  it("offers the host orders with the Host column only", () => {
+    expect(urlSortChoices(false, { key: "url", asc: true }).map((c) => c.value)).not.toContain("host:asc");
+    expect(urlSortChoices(true, { key: "url", asc: true }).map((c) => c.value)).toContain("host:desc");
   });
 });

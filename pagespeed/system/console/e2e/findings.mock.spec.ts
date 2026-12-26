@@ -32,11 +32,26 @@ function replies(extra: Partial<Record<Leaf, Responder>> = {}): Partial<Record<L
   };
 }
 
+/**
+ * Counts the findings' seed reads of the statistics log. The Overview also
+ * reads the log for its last-day and last-week line, for other counters
+ * (the served sizes): those reads are not counted here.
+ */
+function seedReads(page: Page): () => number {
+  let n = 0;
+  page.on("request", (r) => {
+    const u = new URL(r.url());
+    if (u.pathname.endsWith("/graphs") && !(u.searchParams.get("var_titles") ?? "").includes("_served_original_bytes")) n += 1;
+  });
+  return () => n;
+}
+
 async function open(page: Page, extra: Partial<Record<Leaf, Responder>> = {}, options: MockOptions = {}) {
   const mock = await mockAdmin(page, ADMIN, replies(extra), options);
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  await openConsole(page, ADMIN);
+  // Named: a public console opened at a bare address goes to the visitor view.
+  await openConsole(page, ADMIN, "#/overview");
   await expect(page.getByTestId("module-card")).toBeVisible();
   return { mock, errors };
 }
@@ -66,6 +81,7 @@ test.describe("Overview findings", () => {
       "Fix: Restrict the admin paths to trusted addresses at the web server, or acknowledge this if the console is " +
         "public on purpose.",
     );
+    await finding.getByRole("tab", { name: "Apache" }).click();
     await expect(finding.getByTestId("snippet-code")).toContainText("Require local");
     await expect(finding.locator(".level-badge-warning")).toHaveText(/warning/i);
     await expect(finding.getByRole("link", { name: "Documentation" })).toHaveAttribute(
@@ -94,6 +110,37 @@ test.describe("Overview findings", () => {
     await expect(findings.first().getByTestId("snippet")).toHaveCount(0);
     await expect(findings.nth(1).getByTestId("snippet")).toBeVisible();
     await expect(page.getByTestId("findings-summary")).toHaveText("2 findings need action");
+  });
+
+  test("a process that cannot use the optimizer's cache is a finding until it recovers", async ({ page }) => {
+    const since = Date.UTC(2026, 11, 20, 8, 19, 9);
+    const now = since + 10 * 60_000;
+    await page.clock.install({ time: now });
+    let failing = true;
+    const body = F.STATS_GLOBAL.body as { variables: Record<string, number> };
+    await open(page, {
+      stats_json: () =>
+        withBody(F.STATS_GLOBAL, {
+          variables: {
+            ...body.variables,
+            optimizer_volume_attached_ms: now,
+            optimizer_volume_failed_ms: now - 10_000,
+            optimizer_volume_failing_since_ms: failing ? since : 0,
+            optimizer_volume_reason: 5,
+            optimizer_volume_gave_up_ms: 0,
+          },
+        }),
+    });
+    const finding = page.getByTestId("alert-volume-not-opened");
+    await expect(finding).toContainText(
+      "At least one web server process has not been able to use the optimizer's cache since 2026-12-20 08:19:09: " +
+        "the web server has no permission to read it. Pages are served normally,",
+    );
+    await expect(finding.getByTestId("finding-fix")).toContainText("Give the web server's user access");
+    failing = false;
+    // A finding of this rule stays up for a minute after its last sample.
+    for (let i = 0; i < 14; i++) await page.clock.runFor(5_000);
+    await expect(finding).toHaveCount(0);
   });
 
   test("one cause is one finding, and the log's own line is folded behind the written sentence", async ({ page }) => {
@@ -158,6 +205,24 @@ test.describe("Overview findings", () => {
     await expect(page.getByTestId("alert-volume-not-opened")).toHaveCount(0);
     await expect(page.getByTestId("findings-summary")).toHaveText("Nothing needs action · 1 note · 1 warning in the last 15 min");
   });
+
+  for (const width of [390, 320]) {
+    test(`at ${width} px a count with notes wraps inside the page instead of widening it`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 844 });
+      await open(page, {
+        // An old refusal (a note) and one recent warning, as in the start-up race above.
+        message_history: F.messageGroups([
+          { level: "error", template: F.VOLUME_TEMPLATE, count: 1, recent: 0, last_ms: Date.now() - 3_600_000 },
+          { level: "warning", template: "a warning of no finding of its own", count: 1, recent: 1, last_ms: Date.now() - 30_000 },
+        ]),
+      });
+      await expect(page.getByTestId("findings-summary")).toHaveText("Nothing needs action · 1 note · 1 warning in the last 15 min");
+      expect(await page.evaluate(() => document.scrollingElement!.scrollWidth <= document.scrollingElement!.clientWidth)).toBe(true);
+      const strip = (await page.getByTestId("health-strip").boundingBox())!;
+      const count = (await page.getByTestId("findings-summary").boundingBox())!;
+      expect(count.x + count.width).toBeLessThanOrEqual(strip.x + strip.width);
+    });
+  }
 
   test("a log that cannot be read is never \"Nothing needs action\"", async ({ page }) => {
     await open(page, { message_history: { status: 500, body: { success: false, error: "internal" } } });
@@ -225,6 +290,54 @@ test.describe("Overview findings", () => {
     await expect(finding.getByTestId("finding-fix")).toHaveText("Note: See Logs, grouped by kind. Kinds that need action get their own finding.");
     await finding.getByRole("link", { name: "Details" }).click();
     await expect(page).toHaveURL(/#\/logs\?source=module&level=warning$/);
+  });
+
+  test("most resource fetches failing is a finding with its base, not \"Nothing needs action\"", async ({ page }) => {
+    const at = Date.now();
+    await open(page, {
+      stats_json: F.ok({
+        variables: {
+          process_start_ms: at - 3_600_000,
+          curl_fetch_ultimate_failure: 28,
+          curl_fetch_ultimate_success: 17,
+          curl_fetch_failure_count: 11,
+        },
+        timestamp_ms: at,
+        gauges: [],
+      }),
+    });
+    const finding = page.getByTestId("alert-fetch-failure-share");
+    await expect(finding).toContainText(
+      "Fetches that failed or returned an error since the web server started or reloaded: 28 of 45 (62%). 11 could not connect or timed out, 17 were answered with an error status such as 404.",
+    );
+    await expect(finding.getByTestId("finding-fix")).toContainText(
+      "Logs names the URLs that could not connect or timed out: let the web server reach the origin. Logs names, at level info, the old optimized URLs whose original is gone (\"serving 404\"): those need nothing. Logs names other error answers only for optimized URLs (\"origin answered 403\", or \"cannot access the original\" after a 5xx). After a 401, 403 or 429, let the origin accept this web server's own requests; after a 404, check the pages' links to files that are gone; after a 5xx, check the origin.",
+    );
+    await expect(page.getByTestId("findings-summary")).not.toHaveText(/^Nothing needs action/);
+  });
+
+  test("a per-host console counts the whole server's log and says so", async ({ page }) => {
+    const now = Date.now();
+    // Templates as the module sends them: every URL is "URL", digit runs "N".
+    await open(page, {
+      config: F.CONFIG_VHOST,
+      message_history: F.messageGroups([
+        { level: "warning", template: "rule pack loaded unsigned: demo-pack@N.N.N sha256=ID path=/etc/pagespeed/packs/other.test.json", count: 1, recent: 1, last_ms: now - 60_000 },
+        { level: "error", template: "Fetch failed (Couldn't connect to server): URL", count: 40, recent: 40, last_ms: now - 30_000 },
+        { level: "warning", template: "Fetch timed out: URL", count: 12, recent: 12, last_ms: now - 30_000 },
+      ]),
+    });
+    await expect(page.getByTestId("findings-summary")).toHaveText(
+      "Nothing needs action · 1 note · 53 warnings and errors in the server's log in the last 15 min",
+    );
+    await page.getByTestId("notes-list").locator(":scope > summary").click();
+    const finding = page.getByTestId("alert-recent-warnings");
+    await expect(finding).toContainText("53 warnings and errors in the whole server's log in the last 15 minutes, of 3 kinds.");
+    await expect(finding.getByTestId("finding-details").locator("li")).toHaveText([
+      "×40 Fetch failed (Couldn't connect to server): URL",
+      "×12 Fetch timed out: URL",
+      "×1 rule pack loaded unsigned: demo-pack@N.N.N sha256=ID path=/etc/pagespeed/packs/other.test.json",
+    ]);
   });
 
   test("a finding's details render log text as text", async ({ page }) => {
@@ -377,15 +490,18 @@ test.describe("Overview findings: a setting to paste", () => {
     "location = /pagespeed_global_admin { allow 127.0.0.1; allow ::1; deny all; }\n" +
     "location ^~ /pagespeed_global_admin/ { allow 127.0.0.1; allow ::1; deny all; }";
   const IIS = "pagespeed InfoUrlsLocalOnly on";
-  const APACHE_VOLUME = "ModPagespeedDaemonVolumePath /var/cache/pagespeed-optimizer/v3/cache";
-  const NGINX_VOLUME = "pagespeed DaemonVolumePath /var/cache/pagespeed-optimizer/v3/cache;";
+  const APACHE_VOLUME = "ModPagespeedDaemonVolumePath /var/cache/pagespeed-optimizer/v4/cache";
+  /** The /config answer of a module that reports the web server it runs in. */
+  const reports = (serverType: string) => ({ config: F.ok({ ...(F.CONFIG_GLOBAL.body as object), server_type: serverType }) });
+  const NGINX_VOLUME = "pagespeed DaemonVolumePath /var/cache/pagespeed-optimizer/v4/cache;";
+  const IIS_VOLUME = 'pagespeed DaemonVolumePath "C:\\ProgramData\\We-Amp\\PageSpeed\\optimizer\\cache"';
 
   /**
    * The access finding and the cache finding in its path form (found from
    * the counters: 60 requests fell through in 15 minutes, none served), which
-   * offers Apache and nginx only. The page clock is driven by hand.
+   * offers Apache, nginx and IIS. The page clock is driven by hand.
    */
-  async function openBoth(page: Page, options: MockOptions = {}) {
+  async function openBoth(page: Page, options: MockOptions = {}, extra: Partial<Record<Leaf, Responder>> = {}) {
     const start = Date.parse("2026-09-26T10:00:00Z");
     await page.clock.install({ time: start });
     const stats: Responder = (call) => ({
@@ -406,7 +522,7 @@ test.describe("Overview findings: a setting to paste", () => {
     await mockAdmin(
       page,
       ADMIN,
-      replies({ stats_json: stats, "v1/daemon/health": health, "v1/daemon/stats": daemonStats, ...access() }),
+      replies({ stats_json: stats, "v1/daemon/health": health, "v1/daemon/stats": daemonStats, ...access(), ...extra }),
       options,
     );
     await openConsole(page, ADMIN);
@@ -432,14 +548,22 @@ test.describe("Overview findings: a setting to paste", () => {
   }
   const copied = (page: Page) => page.evaluate(() => (window as unknown as { __copied?: string }).__copied);
 
-  test("no Server header and nothing remembered: the first tab, one tab per server", async ({ page }) => {
+  test("nothing reported, chosen or remembered: no tab selected, one tab per server, and a pick asked for", async ({ page }) => {
     const { errors } = await open(page, access());
     const finding = page.getByTestId("alert-admin-exposed");
     await expect(finding.getByRole("tab")).toHaveText(["Apache", "nginx", "IIS"]);
-    await expect(finding.getByRole("tab", { name: "Apache" })).toHaveAttribute("aria-selected", "true");
-    await expect(finding.getByTestId("snippet-code")).toHaveText(APACHE);
+    await expect(finding.locator('[role="tab"][aria-selected="true"]')).toHaveCount(0);
+    // The first tab is the tab stop, so the tablist is still reached with the keyboard.
+    await expect(finding.locator('[role="tab"][tabindex="0"]')).toHaveText("Apache");
+    await expect(finding.getByTestId("snippet-code")).toHaveCount(0);
+    await expect(finding.getByTestId("snippet-copy")).toHaveCount(0);
+    // A server's own directives have no syntax-neutral form: only the request to pick.
+    await expect(finding.getByTestId("snippet-neutral")).toHaveCount(0);
+    await expect(finding.getByTestId("snippet-pick")).toHaveText("Pick your web server to see the setting.");
     await expect(page.getByTestId("snippet-detected")).toHaveCount(0);
-    // The panel is named by its selected tab.
+    // Picked: the panel is named by its selected tab.
+    await finding.getByRole("tab", { name: "Apache" }).click();
+    await expect(finding.getByTestId("snippet-code")).toHaveText(APACHE);
     await expect(finding.getByRole("tabpanel", { name: "Apache" })).toBeVisible();
     // The findings list is a polite live region; a snippet inside it is not read out when a tab changes.
     await expect(finding.getByTestId("snippet")).toHaveAttribute("aria-live", "off");
@@ -447,6 +571,17 @@ test.describe("Overview findings: a setting to paste", () => {
       await finding.getByTestId("snippet-code").evaluate((el) => el.closest("[aria-live]")?.getAttribute("aria-live")),
     ).toBe("off");
     expect(errors).toEqual([]);
+  });
+
+  test("a setting with nothing selected shows its syntax-neutral form until a server is picked", async ({ page }) => {
+    await openBoth(page);
+    const volume = page.getByTestId("alert-volume-not-opened");
+    await expect(volume.locator('[role="tab"][aria-selected="true"]')).toHaveCount(0);
+    await expect(volume.getByTestId("snippet-neutral")).toHaveText("DaemonVolumePath /var/cache/pagespeed-optimizer/v4/cache");
+    await expect(volume.getByTestId("snippet-pick")).toContainText("Pick your web server for the line to paste.");
+    await volume.getByRole("tab", { name: "nginx" }).click();
+    await expect(volume.getByTestId("snippet-code")).toHaveText(NGINX_VOLUME);
+    await expect(volume.getByTestId("snippet-neutral")).toHaveCount(0);
   });
 
   test("the optimizer not answering names a directive to check, with nothing to paste", async ({ page }) => {
@@ -460,6 +595,13 @@ test.describe("Overview findings: a setting to paste", () => {
   test("tabs by mouse and by keyboard", async ({ page }) => {
     await open(page, access());
     const finding = page.getByTestId("alert-admin-exposed");
+    // With nothing selected, the arrow keys select from the focused tab.
+    await finding.getByRole("tab", { name: "Apache" }).focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(finding.getByRole("tab", { name: "nginx" })).toBeFocused();
+    await expect(finding.getByTestId("snippet-code")).toHaveText(NGINX);
+    await finding.getByRole("tab", { name: "Apache" }).click();
+    await expect(finding.getByTestId("snippet-code")).toHaveText(APACHE);
     await finding.getByRole("tab", { name: "nginx" }).click();
     await expect(finding.getByTestId("snippet-code")).toHaveText(NGINX);
     // Arrow keys move and select, and focus follows; only the selected tab is a tab stop.
@@ -479,16 +621,18 @@ test.describe("Overview findings: a setting to paste", () => {
     await expect(volume.getByTestId("finding-fix")).toHaveText(
       "Fix: Point the web server's DaemonVolumePath at the optimizer's cache directory (--cache-dir) followed by /cache.",
     );
-    await expect(volume.getByRole("tab")).toHaveText(["Apache", "nginx"]);
+    await expect(volume.getByRole("tab")).toHaveText(["Apache", "nginx", "IIS"]);
+    await volume.getByRole("tab", { name: "Apache" }).click();
     await expect(volume.getByTestId("snippet-code")).toHaveText(APACHE_VOLUME);
     await volume.getByRole("tab", { name: "nginx" }).click();
     await expect(volume.getByTestId("snippet-code")).toHaveText(NGINX_VOLUME);
     await expect(finding.getByRole("tab", { name: "nginx" })).toHaveAttribute("aria-selected", "true");
     await expect(finding.getByTestId("snippet-code")).toHaveText(NGINX);
-    // A server the other finding does not have: that one falls back to its first tab.
+    // IIS in one finding moves the other to its IIS line too.
     await finding.getByRole("tab", { name: "IIS" }).click();
     await expect(finding.getByTestId("snippet-code")).toHaveText(IIS);
-    await expect(volume.getByRole("tab", { name: "Apache" })).toHaveAttribute("aria-selected", "true");
+    await expect(volume.getByRole("tab", { name: "IIS" })).toHaveAttribute("aria-selected", "true");
+    await expect(volume.getByTestId("snippet-code")).toHaveText(IIS_VOLUME);
     // The tab and its focus survive the refreshes that follow.
     await finding.getByRole("tab", { name: "IIS" }).focus();
     await page.clock.runFor(10_000);
@@ -496,35 +640,45 @@ test.describe("Overview findings: a setting to paste", () => {
     await expect(finding.getByTestId("snippet-code")).toHaveText(IIS);
   });
 
-  test("the Server header preselects its server and says where the choice came from", async ({ page }) => {
-    await open(page, access(), { server: "nginx/1.26.2" });
+  test("the server the module reports preselects its tab and says so; another tab can still be chosen", async ({ page }) => {
+    await open(page, { ...access(), ...reports("nginx") });
     const finding = page.getByTestId("alert-admin-exposed");
     await expect(finding.getByRole("tab", { name: "nginx" })).toHaveAttribute("aria-selected", "true");
-    await expect(finding.getByTestId("snippet-detected")).toHaveText("From the Server header: nginx");
+    await expect(finding.getByTestId("snippet-detected")).toHaveText("Reported by the server: nginx");
     await expect(finding.getByTestId("snippet-code")).toHaveText(NGINX);
-    // The header is a hint: another tab can still be chosen, and the hint stays in view.
     await finding.getByRole("tab", { name: "Apache" }).click();
     await expect(finding.getByTestId("snippet-code")).toHaveText(APACHE);
-    await expect(finding.getByTestId("snippet-detected")).toHaveText("From the Server header: nginx");
-  });
-
-  test("a header that names a proxy, not one of the three servers, preselects nothing", async ({ page }) => {
-    await open(page, access(), { server: "envoy" });
-    const finding = page.getByTestId("alert-admin-exposed");
-    await expect(finding.getByRole("tab", { name: "Apache" })).toHaveAttribute("aria-selected", "true");
+    // The note belongs to the reported server's tab only.
     await expect(finding.getByTestId("snippet-detected")).toHaveCount(0);
   });
 
-  test("per finding: a detected server it lacks yields to the remembered one it has", async ({ page }) => {
+  test("a Server header never preselects a tab: a proxy in front writes its own", async ({ page }) => {
+    await open(page, access(), { server: "nginx/1.26.2" });
+    const finding = page.getByTestId("alert-admin-exposed");
+    await expect(finding.locator('[role="tab"][aria-selected="true"]')).toHaveCount(0);
+    await expect(finding.getByTestId("snippet-detected")).toHaveCount(0);
+  });
+
+  test("a module that reports Envoy, which has no tab, preselects nothing and says why", async ({ page }) => {
+    await open(page, { ...access(), ...reports("envoy") });
+    const finding = page.getByTestId("alert-admin-exposed");
+    await expect(finding.locator('[role="tab"][aria-selected="true"]')).toHaveCount(0);
+    await expect(finding.getByTestId("snippet-detected")).toHaveCount(0);
+    await expect(finding.getByTestId("snippet-pick")).toHaveText(
+      "This server runs in Envoy; the tabs above are for the other web servers. Pick your web server to see the setting.",
+    );
+  });
+
+  test("per finding: a reported IIS is preselected in each finding, over the remembered server", async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem("pagespeed.snippet.dialect", "nginx"));
-    await openBoth(page, { server: "Microsoft-IIS/10.0" });
+    await openBoth(page, {}, reports("iis"));
     const finding = page.getByTestId("alert-admin-exposed");
     await expect(finding.getByRole("tab", { name: "IIS" })).toHaveAttribute("aria-selected", "true");
-    await expect(finding.getByTestId("snippet-detected")).toHaveText("From the Server header: IIS");
+    await expect(finding.getByTestId("snippet-detected")).toHaveText("Reported by the server: IIS");
     const volume = page.getByTestId("alert-volume-not-opened");
-    await expect(volume.getByRole("tab", { name: "nginx" })).toHaveAttribute("aria-selected", "true");
-    await expect(volume.getByTestId("snippet-code")).toHaveText(NGINX_VOLUME);
-    await expect(volume.getByTestId("snippet-detected")).toHaveCount(0);
+    await expect(volume.getByRole("tab", { name: "IIS" })).toHaveAttribute("aria-selected", "true");
+    await expect(volume.getByTestId("snippet-code")).toHaveText(IIS_VOLUME);
+    await expect(volume.getByTestId("snippet-detected")).toHaveText("Reported by the server: IIS");
   });
 
   test("the chosen tab is remembered across a reload", async ({ page }) => {
@@ -539,9 +693,9 @@ test.describe("Overview findings: a setting to paste", () => {
     await expect(page.getByTestId("snippet-detected")).toHaveCount(0);
   });
 
-  test("a remembered tab yields to the server the header names", async ({ page }) => {
+  test("a remembered tab yields to the server the module reports", async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem("pagespeed.snippet.dialect", "iis"));
-    await open(page, access(), { server: "Apache/2.4.62 (Debian)" });
+    await open(page, { ...access(), ...reports("apache") });
     await expect(page.getByTestId("alert-admin-exposed").getByRole("tab", { name: "Apache" })).toHaveAttribute(
       "aria-selected",
       "true",
@@ -558,7 +712,7 @@ test.describe("Overview findings: a setting to paste", () => {
     });
     const { errors } = await open(page, access());
     const finding = page.getByTestId("alert-admin-exposed");
-    await expect(finding.getByTestId("snippet-code")).toHaveText(APACHE);
+    await expect(finding.getByTestId("snippet-code")).toHaveCount(0);
     await finding.getByRole("tab", { name: "nginx" }).click();
     await expect(finding.getByTestId("snippet-code")).toHaveText(NGINX);
     expect(errors).toEqual([]);
@@ -568,6 +722,7 @@ test.describe("Overview findings: a setting to paste", () => {
     await grantClipboard(page);
     await open(page, access());
     const finding = page.getByTestId("alert-admin-exposed");
+    await finding.getByRole("tab", { name: "Apache" }).click();
     // Named apart from the snippet's own Copy in the same finding.
     await expect(finding.getByTestId("finding-copy-admin-exposed")).toHaveText("Copy finding");
     await expect(finding.getByRole("button", { name: "Copy", exact: true })).toHaveCount(1);
@@ -590,9 +745,9 @@ test.describe("Overview findings: a setting to paste", () => {
     const { errors } = await open(page, access());
     const finding = page.getByTestId("alert-admin-exposed");
     const status = finding.getByTestId("snippet-status");
+    await finding.getByRole("tab", { name: "nginx" }).click();
     await expect(status).toHaveAttribute("role", "status");
     await expect(status).toHaveText("");
-    await finding.getByRole("tab", { name: "nginx" }).click();
     await finding.getByTestId("snippet").getByRole("button", { name: "Copy" }).click();
     await expect(status).toHaveText("Copied");
     // Exactly the lines shown, line breaks included.
@@ -641,7 +796,7 @@ test.describe("Overview findings: a setting to paste", () => {
 
   test("phone: a snippet wraps inside its finding, with no sideways scrolling", async ({ page }) => {
     await page.setViewportSize(PHONE);
-    await open(page, access(), { server: "nginx" });
+    await open(page, { ...access(), ...reports("nginx") });
     const code = page.getByTestId("alert-admin-exposed").getByTestId("snippet-code");
     await expect(code).toBeVisible();
     expect(await code.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
@@ -710,38 +865,37 @@ test.describe("Findings on every page", () => {
           { name: "image_rewrites_dropped_due_to_load", data: times.map(() => 0) },
         ],
       });
-    const mock = await mockAdmin(
-      page,
-      ADMIN,
-      replies({ stats_json: falling(0), "v1/daemon/health": health, "v1/daemon/stats": daemonStats, graphs }),
-    );
+    const seeds = seedReads(page);
+    await mockAdmin(page, ADMIN, replies({ stats_json: falling(0), "v1/daemon/health": health, "v1/daemon/stats": daemonStats, graphs }));
     await openConsole(page, ADMIN);
     await expect(page.getByTestId("module-card")).toBeVisible();
     await page.clock.runFor(5_000);
     await expect(page.getByTestId("alert-volume-not-opened")).toContainText("in the last 15 minutes");
     await expect(page.getByTestId("findings-cover")).toHaveCount(0);
-    expect(mock.calls("graphs")).toBe(1);
+    expect(seeds()).toBe(1);
     await page.reload();
     await expect(page.getByTestId("module-card")).toBeVisible();
     await page.clock.runFor(5_000);
     // Once per browser session.
-    expect(mock.calls("graphs")).toBe(1);
+    expect(seeds()).toBe(1);
   });
 
   test("a console public by configuration reads no history for its findings", async ({ page }) => {
-    const { mock } = await open(page, {
+    const seeds = seedReads(page);
+    await open(page, {
       config: { status: 200, body: { config: PUBLIC, effective_config: PUBLIC, scope: "global", host: "" } },
     });
     await expect(page.getByTestId("findings-cover")).toHaveText("Findings cover the time this console has been open.");
     await page.waitForTimeout(500);
-    expect(mock.calls("graphs")).toBe(0);
+    expect(seeds()).toBe(0);
   });
 
   test("a busy statistics log is no seed, without a retry or an error", async ({ page }) => {
-    const { mock, errors } = await open(page, { graphs: { status: 429, body: { error: "busy" } } });
+    const seeds = seedReads(page);
+    const { errors } = await open(page, { graphs: { status: 429, body: { error: "busy" } } });
     await expect(page.getByTestId("findings-cover")).toHaveText("Findings cover the time this console has been open.");
     await page.waitForTimeout(1_500);
-    expect(mock.calls("graphs")).toBe(1);
+    expect(seeds()).toBe(1);
     expect(errors).toEqual([]);
   });
 });
@@ -787,4 +941,19 @@ test.describe("The HTML cache breaker as a finding", () => {
     expect(mock.calls("html_cache_breaker")).toBe(0);
     await expect(page.getByTestId("alert-html-cache-tripped")).toHaveCount(0);
   });
+});
+
+test("busy optimizer threads are a note during a burst, and a finding only once they stay busy for 3 minutes", async ({ page }) => {
+  await page.clock.install();
+  const busy = { ...(F.DAEMON_STATS.body as Record<string, unknown>), thread_pool: { inflight: 30, size: 2 } };
+  // The optimizer reports itself not ready while every thread is busy.
+  const health = { ...(F.HEALTH_OK.body as Record<string, unknown>), ready: false };
+  await mockAdmin(page, "pagespeed_global_admin", { ...F.allReplies(), config: F.CONFIG_GLOBAL, "v1/daemon/health": F.ok(health), "v1/daemon/stats": F.ok(busy) });
+  await openConsole(page, "pagespeed_global_admin", "#/overview");
+  await expect(page.getByTestId("optimizer-busy")).toHaveText("All optimizer threads busy.");
+  await expect(page.getByTestId("health-strip")).not.toContainText("Optimizer threads busy");
+  await page.clock.runFor(2 * 60_000);
+  await expect(page.getByTestId("health-strip")).not.toContainText("Optimizer threads busy");
+  await page.clock.runFor(70_000);
+  await expect(page.locator("main")).toContainText("All 2 optimizer threads were busy at every check for 3 min or more (30 in progress now)");
 });

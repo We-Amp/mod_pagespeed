@@ -10,6 +10,17 @@ cc_library(
 )
 
 cc_library(
+    name = "integrity_pin_table",
+    srcs = ["integrity_pin_table.cc"],
+    hdrs = ["integrity_pin_table.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+        "@boringssl//:crypto",
+    ],
+)
+
+cc_library(
     name = "util",
     srcs = [
         "gflags.cc",

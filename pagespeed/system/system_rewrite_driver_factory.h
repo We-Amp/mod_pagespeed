@@ -46,6 +46,7 @@ class NonceGenerator;
 class ProcessContext;
 class RulePackStore;
 class ServerContext;
+class SharedAnnouncementSet;
 class SharedCircularBuffer;
 class SharedMemStatistics;
 class StaticAssetManager;
@@ -79,6 +80,11 @@ class SystemRewriteDriverFactory : public RewriteDriverFactory {
   AbstractSharedMem* shared_mem_runtime() const {
     return shared_mem_runtime_.get();
   }
+
+  // The file in log_dir with the statistics history of `name`: "global", or
+  // the "host:port" of one server.
+  static GoogleString StatisticsLogFileName(StringPiece log_dir,
+                                            StringPiece name);
 
   // Creates and ::Initializes a shared memory statistics object.
   SharedMemStatistics* AllocateAndInitSharedMemStatistics(
@@ -177,6 +183,35 @@ class SystemRewriteDriverFactory : public RewriteDriverFactory {
   void StopCacheActivity() override;
 
   SystemCaches* caches() { return caches_.get(); }
+
+  // Gauges set when the shared statistics are created. With kProcessStartMs of
+  // RewriteStats they tell a reload of the configuration, which starts the
+  // statistics over, from a restart of the server.
+  static const char kServerStartMs[];
+  static const char kServerReloadGeneration[];
+  // Counts the serving processes that started. "child_shutdown_count" has the
+  // ones that ran ShutDown(); a process can also end without it.
+  static const char kChildStartCount[];
+
+  // After ChildInit(): the contexts of the hosts that are unplugged. They serve
+  // nothing, so ForEachServerContext() does not visit them.
+  const std::vector<SystemServerContext*>& unplugged_server_contexts() const {
+    return unplugged_server_contexts_;
+  }
+
+  // Tells when the main process of the server started, in epoch milliseconds
+  // (0 if that is not known), and how many configurations it loaded after its
+  // first one. A port where one process loads several configurations calls this
+  // before PostConfig(). Otherwise the server starts with these statistics.
+  void set_server_lifetime(int64 start_ms, int64 reload_generation) {
+    server_lifetime_known_ = true;
+    server_start_ms_ = start_ms;
+    server_reload_generation_ = reload_generation;
+  }
+
+  // Set to false before ChildInit() in a process that serves no requests, so
+  // that it is not counted in kChildStartCount.
+  void set_is_serving_process(bool x) { is_serving_process_ = x; }
 
   // The rule packs of this process (a RulePackStore), created on first use.
   RulePackProvider* rule_pack_provider() override;
@@ -338,6 +373,11 @@ class SystemRewriteDriverFactory : public RewriteDriverFactory {
   // them in the Root process that does not run ChildInit.
   using SystemServerContextSet = std::set<SystemServerContext*>;
   SystemServerContextSet uninitialized_server_contexts_;
+  std::vector<SystemServerContext*> unplugged_server_contexts_;
+
+  // uninitialized_server_contexts_ in the order of the configuration.  The set
+  // itself is ordered by address, which changes between restarts.
+  std::vector<SystemServerContext*> ServerContextsInCreationOrder() const;
 
   // Allocates a fetcher for the given config.  Implementations must override
   // this method to supply an appropriate fetcher.  For example, the Apache
@@ -417,6 +457,12 @@ class SystemRewriteDriverFactory : public RewriteDriverFactory {
   StringVector local_shm_stats_segment_names_;
   std::unique_ptr<AbstractSharedMem> shared_mem_runtime_;
   std::unique_ptr<SharedCircularBuffer> shared_circular_buffer_;
+  std::unique_ptr<SharedAnnouncementSet> shared_announcements_;
+
+  bool server_lifetime_known_ = false;
+  int64 server_start_ms_ = 0;
+  int64 server_reload_generation_ = 0;
+  bool is_serving_process_ = true;
 
   bool statistics_frozen_;
   bool is_root_process_;

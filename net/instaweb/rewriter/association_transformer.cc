@@ -22,6 +22,7 @@
 #include <utility>
 
 #include "net/instaweb/rewriter/public/css_tag_scanner.h"
+#include "net/instaweb/rewriter/public/css_util.h"
 #include "net/instaweb/rewriter/public/resource_slot.h"
 #include "pagespeed/kernel/base/message_handler.h"
 #include "pagespeed/kernel/http/google_url.h"
@@ -34,8 +35,9 @@ CssTagScanner::Transformer::TransformStatus AssociationTransformer::Transform(
     GoogleString* str) {
   TransformStatus ret = kNoChange;
 
-  // Note: we do not mess with empty URLs at all.
-  if (!str->empty()) {
+  // Note: we do not mess with empty URLs at all, nor with fragment-only
+  // references.
+  if (!css_util::IsReferenceToDocument(*str)) {
     GoogleUrl url(*base_url_, *str);
     if (!url.IsWebOrDataValid()) {
       handler_->Message(kInfo, "Invalid URL in CSS %s expands to %s",

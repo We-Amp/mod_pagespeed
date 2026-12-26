@@ -199,7 +199,7 @@ test("too few pages: no lead figure, counts instead of shares, and 'n pages' und
     }),
   });
   await expect(page.getByTestId("latency-lead")).toHaveText("Too few pages for a comparison yet.");
-  await expect(cells(page, "latency-band-served-all")).toHaveText(["50", "50", "0", "50"]);
+  await expect(cells(page, "latency-band-served-all")).toHaveText(["50 of 50", "50 of 50", "0", "50"]);
   await expect(page.getByTestId("latency-band-served-all").locator(".band-bar")).toHaveCount(0);
   await expect(cells(page, "latency-band-miss-all")).toHaveText(["12 pages"]);
 });
@@ -218,7 +218,11 @@ test("the time range scopes the card: the last minutes come from two reads, and 
   await page.clock.pauseAt(SINCE_MS + 3_600_000 + 1_000);
   await openConsole(page, "pagespeed_admin", "#/html-cache");
   await ready(page);
-  await expect(page.getByTestId("html-cache-latency-since")).toContainText("Since 2026-12-17 09:12 (");
+  await expect(page.getByTestId("html-cache-latency-since")).toContainText("Since 2026-12-17 09:12 UTC+00:00 (");
+  // The timed figures carry their own read time: they are read once a minute, not on the 15 s refresh.
+  const readAt = page.getByTestId("html-cache-hist-read");
+  await expect(readAt).toHaveText(/^The HTML cache hit rate, flow and timings were read at \d\d:\d\d:\d\d, once a minute; the other figures refresh every 15 s\.$/);
+  const firstRead = await readAt.locator("time").textContent();
   await page.getByRole("button", { name: "Last 5 minutes" }).click();
   await expect(page.getByTestId("html-cache-latency-window")).toHaveText("The window starts at the next refresh: two reads are needed.");
   // The card says which range it shows, and that it is still collecting, not that there are no samples.
@@ -227,10 +231,13 @@ test("the time range scopes the card: the last minutes come from two reads, and 
 
   await nextHistogramsRead(page, mock);
   await expect(page.getByTestId("html-cache-latency-window")).toHaveText(/^Over the last (\d+ s|1 min)\.$/);
+  await expect(readAt.locator("time")).not.toHaveText(firstRead ?? "");
   // Only the ten pages added between the reads.
   await expect(cells(page, "latency-row-served-agents").first()).toHaveText("10");
   await expect(cells(page, "latency-band-served-all")).toHaveText(["10 pages"]);
-  await expect(page.getByTestId("html-cache-latency")).toHaveAttribute("data-window", "over the last few minutes");
+  // The card's own window and its text version name the same span as the line above it.
+  const span = (await page.getByTestId("html-cache-latency-window").textContent())!.replace(/^Over the last (.*)\.$/, "$1");
+  await expect(page.getByTestId("html-cache-latency")).toHaveAttribute("data-window", `over the last ${span}`);
   await page.getByRole("button", { name: "Since start" }).click();
   await expect(cells(page, "latency-row-served-agents").first()).toHaveText("810");
 

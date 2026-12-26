@@ -28,15 +28,13 @@
 
 namespace net_instaweb {
 
-// We escape backslash, double-quote, CR and LF while forming a string
-// from the code. Single quotes are escaped as well, if we don't know we're
-// explicitly double-quoting.  Appends to *escaped.
-//
-// This is /almost/ completely right: U+2028 and U+2029 are
-// line terminators as well (ECMA 262-5 --- 7.3, 7.8.4), so should really be
-// escaped, too, but we don't have the encoding here.
+// Appends to *escaped. The quotes of both kinds, <, > and & are written as \xNN,
+// so the output has no character with a meaning in HTML or in XML, and it does
+// not matter which kind of quotes the caller puts around it. Control
+// characters are written the same way. See the header for what is copied.
 void EscapeToJsStringLiteral(const StringPiece& original, bool add_quotes,
                              GoogleString* escaped) {
+  static const char kHexDigits[] = "0123456789abcdef";
   // Optimistically assume no escaping will be required and reserve enough space
   // for that result.  This assumes that either escaped is empty (or nearly so),
   // or reserve(...) behaves sanely and only vector doubles rather than
@@ -47,64 +45,61 @@ void EscapeToJsStringLiteral(const StringPiece& original, bool add_quotes,
     (*escaped) += "\"";
   }
   for (size_t c = 0; c < original.length(); ++c) {
-    switch (original[c]) {
-      case '\\':
-        (*escaped) += "\\\\";
-        break;
-      case '"':
-        (*escaped) += "\\\"";
-        break;
-      case '\r':
-        (*escaped) += "\\r";
-        break;
-      case '\n':
-        (*escaped) += "\\n";
-        break;
-      case '\'':
-        if (!add_quotes) {
-          (*escaped) += "\\'";
-        } else {
-          (*escaped) += '\'';
-        }
-        break;
-      case '<': {
-        // Surprisingly, seeing <!-- and <script can affect how parsing
-        // of scripts inside HTML works, so we need to escape the <
-        // in them.
-        // (See the "script data escaped" HTML lexer states in the HTML5 spec).
-        StringPiece rest_of_input = original.substr(c);
-        if (StringCaseStartsWith(rest_of_input, "<script") ||
-            strings::StartsWith(rest_of_input, "<!--")) {
-          *(escaped) += "\\u003c";
-        } else {
-          *(escaped) += '<';
-        }
-        break;
-      }
-      case '-': {
-        // Similarly to <!-- (see above) --> can be special.
-        if (strings::StartsWith(original.substr(c), "-->")) {
-          *(escaped) += "\\u002d";
-        } else {
-          *(escaped) += '-';
-        }
-        break;
-      }
-      case '/':
-        // Forward slashes are generally OK, but </script> is trouble
-        // if it happens inside an inline <script>. We therefore escape the
-        // forward slash if we see /script>
-        if (StringCaseStartsWith(original.substr(c), "/script")) {
-          (*escaped) += '\\';
-        }
-        FALLTHROUGH_INTENDED;
-      default:
-        (*escaped) += original[c];
+    const unsigned char code = static_cast<unsigned char>(original[c]);
+    if (code == '\\') {
+      (*escaped) += "\\\\";
+    } else if (code < 0x20 || code == 0x7F || code == '\'' || code == '"' ||
+               code == '<' || code == '>' || code == '&') {
+      (*escaped) += "\\x";
+      (*escaped) += kHexDigits[code >> 4];
+      (*escaped) += kHexDigits[code & 0xF];
+    } else {
+      (*escaped) += original[c];
     }
   }
   if (add_quotes) {
     (*escaped) += "\"";
   }
+}
+
+void EscapeToJsFileStringLiteral(const StringPiece& original,
+                                 GoogleString* escaped) {
+  static const char kHexDigits[] = "0123456789abcdef";
+  size_t double_quotes = 0;
+  size_t single_quotes = 0;
+  for (size_t c = 0; c < original.length(); ++c) {
+    if (original[c] == '"') {
+      ++double_quotes;
+    } else if (original[c] == '\'') {
+      ++single_quotes;
+    }
+  }
+  const char quote = double_quotes <= single_quotes ? '"' : '\'';
+  escaped->reserve(escaped->size() + original.size() + 2);
+  (*escaped) += quote;
+  for (size_t c = 0; c < original.length(); ++c) {
+    const unsigned char code = static_cast<unsigned char>(original[c]);
+    if (code == '\\') {
+      (*escaped) += "\\\\";
+    } else if (code == '\n') {
+      (*escaped) += "\\n";
+    } else if (code == '\r') {
+      (*escaped) += "\\r";
+    } else if (code < 0x20 || code == 0x7F || original[c] == quote) {
+      (*escaped) += "\\x";
+      (*escaped) += kHexDigits[code >> 4];
+      (*escaped) += kHexDigits[code & 0xF];
+    } else if (code == 0xE2 && original.substr(c, 3) == "\xE2\x80\xA8") {
+      (*escaped) += "\\u2028";
+      c += 2;
+    } else if (code == 0xE2 && original.substr(c, 3) == "\xE2\x80\xA9") {
+      (*escaped) += "\\u2029";
+      c += 2;
+    } else {
+      (*escaped) += original[c];
+    }
+  }
+  (*escaped) += quote;
 }
 
 namespace {

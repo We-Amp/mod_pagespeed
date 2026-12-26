@@ -28,6 +28,8 @@ test("health, load and cache on one page, every leaf read once per refresh", asy
   // A switch reads as a state: one row of the health grid; its details under their own heading.
   await expect(page.getByTestId("browser-analysis-state").locator("td")).toHaveText("on");
   await expect(page.getByRole("heading", { level: 3, name: "Browser analysis" })).toBeVisible();
+  // 27 h 23 min, rounded as every other age: Overview says the same.
+  await expect(page.getByRole("row", { name: /^Uptime/ }).locator("td")).toHaveText("about 1 d 3 h");
   // Connections are shown once, under Load.
   await expect(page.getByRole("row", { name: /Connections/ })).toHaveCount(1);
   await page.getByRole("tab", { name: "Optimizer's cache" }).click();
@@ -51,7 +53,7 @@ test("health, load and cache on one page, every leaf read once per refresh", asy
   expect(mock.calls("v1/daemon/health")).toBe(mock.calls("v1/daemon/stats"));
   expect(mock.calls("v1/daemon/cooldowns")).toBe(mock.calls("v1/daemon/stats"));
   await expect(page).toHaveTitle("Optimizer status — mod_pagespeed admin console");
-  await expect(page.getByRole("link", { name: "Status", exact: true })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("link", { name: "Optimizer", exact: true })).toHaveAttribute("aria-current", "page");
 });
 
 for (const [old, section, text] of [
@@ -258,6 +260,11 @@ test("Work says what the optimizer did, declined and failed at, one table each",
   const done = page.getByTestId("work-done");
   await expect(done.getByRole("row", { name: /^Images/ })).toContainText("42");
   await expect(done.getByRole("columnheader")).toHaveText(["Content", "Copies written", "Time spent"]);
+  // The HTML row is the pages the optimizer rewrote, not the pages the HTML cache stored.
+  await expect(done.getByRole("rowheader")).toHaveText(["HTML pages rewritten", "CSS", "JavaScript", "Images"]);
+  await expect(page.getByTestId("work-html-note")).toHaveText(
+    "HTML pages rewritten counts pages the optimizer rewrote. Pages the HTML cache stored as the origin sent them are not optimized copies; the HTML cache page counts them.",
+  );
   await expect(page.getByTestId("work-formats")).toHaveText("Images written as WebP 20, AVIF 14, JPEG 6, PNG 2.");
   // Time per image job: jobs, average, median, 90th percentile, longest; under 100 jobs the 90th percentile is a dash.
   await expect(page.getByTestId("work-image-jobs-decoded").getByRole("cell")).toHaveText(["31", "587 ms", "420 ms", "—", "2.4 s"]);

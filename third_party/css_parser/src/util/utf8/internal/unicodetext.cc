@@ -53,8 +53,8 @@ UnicodeText::const_iterator::difference_type distance(
 static int ConvertToInterchangeValid(char* start, int len) {
   // This routine is called only when we've discovered that a UTF-8 buffer
   // that was passed to CopyUTF8, TakeOwnershipOfUTF8, or PointToUTF8
-  // was not interchange valid. This indicates a bug in the caller, and
-  // a LOG(WARNING) is done in that case.
+  // was not interchange valid. Local patch: this does not log. The text
+  // comes from stylesheets, which could fill the log with it.
   // This is similar to CoerceToInterchangeValid, but it replaces each
   // structurally valid byte with a space, and each non-interchange
   // character with a space, even when that character requires more
@@ -216,7 +216,6 @@ UnicodeText& UnicodeText::Copy(const UnicodeText& src) {
 UnicodeText& UnicodeText::CopyUTF8(const char* buffer, int byte_length) {
   repr_.Copy(buffer, byte_length);
   if (!UniLib::IsInterchangeValid(buffer, byte_length)) {
-    LOG(WARNING) << "UTF-8 buffer is not interchange-valid.";
     repr_.size_ = ConvertToInterchangeValid(repr_.data_, byte_length);
   }
   return *this;
@@ -233,7 +232,6 @@ UnicodeText& UnicodeText::TakeOwnershipOfUTF8(char* buffer, int byte_length,
                                               int byte_capacity) {
   repr_.TakeOwnershipOf(buffer, byte_length, byte_capacity);
   if (!UniLib::IsInterchangeValid(buffer, byte_length)) {
-    LOG(WARNING) << "UTF-8 buffer is not interchange-valid.";
     repr_.size_ = ConvertToInterchangeValid(repr_.data_, byte_length);
   }
   return *this;
@@ -252,7 +250,6 @@ UnicodeText& UnicodeText::PointToUTF8(const char* buffer, int byte_length) {
   if (UniLib::IsInterchangeValid(buffer, byte_length)) {
     repr_.PointTo(buffer, byte_length);
   } else {
-    LOG(WARNING) << "UTF-8 buffer is not interchange-valid.";
     repr_.Copy(buffer, byte_length);
     repr_.size_ = ConvertToInterchangeValid(repr_.data_, byte_length);
   }
@@ -346,12 +343,9 @@ void UnicodeText::push_back(char32 c) {
     if (UniLib::IsInterchangeValid(buf, len)) {
       repr_.append(buf, len);
     } else {
-      LOG(WARNING) << "Unicode value 0x" << std::hex << c
-                   << " is not valid for interchange";
       repr_.append(" ", 1);
     }
   } else {
-    LOG(WARNING) << "Illegal Unicode value: 0x" << std::hex << c;
     repr_.append(" ", 1);
   }
 }

@@ -20,6 +20,7 @@
 #ifndef NET_INSTAWEB_REWRITER_PUBLIC_BEACON_CRITICAL_IMAGES_FINDER_H_
 #define NET_INSTAWEB_REWRITER_PUBLIC_BEACON_CRITICAL_IMAGES_FINDER_H_
 
+#include "net/instaweb/rewriter/public/beacon_cohorts.h"
 #include "net/instaweb/rewriter/public/critical_finder_support_util.h"
 #include "net/instaweb/rewriter/public/critical_images_finder.h"
 #include "net/instaweb/util/public/property_cache.h"
@@ -39,7 +40,7 @@ class Timer;
 class BeaconCriticalImagesFinder : public CriticalImagesFinder {
  public:
   // All constructor args are owned by the caller.
-  BeaconCriticalImagesFinder(const PropertyCache::Cohort* cohort,
+  BeaconCriticalImagesFinder(const BeaconCohorts& cohorts,
                              NonceGenerator* nonce_generator,
                              Statistics* stats);
   ~BeaconCriticalImagesFinder() override;
@@ -57,12 +58,13 @@ class BeaconCriticalImagesFinder : public CriticalImagesFinder {
 
   // Update the critical image entry in the property cache. This is meant to be
   // called in the beacon handler, where there is no RewriteDriver available.
+  // Returns false if the report was refused; otherwise the caller should write
+  // cohorts.reports.
   static bool UpdateCriticalImagesCacheEntry(
       const StringSet* html_critical_images_set,
       const StringSet* css_critical_images_set,
       const RenderedImages* rendered_images_set, const StringPiece& nonce,
-      const PropertyCache::Cohort* cohort, AbstractPropertyPage* page,
-      Timer* timer);
+      const BeaconCohorts& cohorts, AbstractPropertyPage* page, Timer* timer);
 
   bool ShouldBeacon(RewriteDriver* driver) override;
   // Check beacon interval and nonce state, and return appropriate
@@ -74,14 +76,25 @@ class BeaconCriticalImagesFinder : public CriticalImagesFinder {
                                          RewriteDriver* driver,
                                          bool beaconing) override;
 
+ protected:
+  void UpdateCriticalImagesSetInDriver(RewriteDriver* driver) override;
+  bool IsExpired(RewriteDriver* driver,
+                 const PropertyValue* property_value) override;
+
  private:
   GoogleString GetKeyForUrl(StringPiece url) override;
+
+  // Stores what this page view asked. The page with fallback values gets the
+  // reports known to this page view too: reports are only sent for actual
+  // pages.
+  void WriteRequests(RewriteDriver* driver);
 
   // 80% is a guess at a reasonable value for this param.
   static const int kBeaconPercentSeenForCritical = 80;
   // This is a guess for how many samples we need to get stable data.
   static const int kBeaconImageSupportInterval = 10;
 
+  const BeaconCohorts cohorts_;
   NonceGenerator* nonce_generator_;
 };
 

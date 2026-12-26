@@ -20,10 +20,12 @@
 #include "net/instaweb/rewriter/public/css_inline_import_to_link_filter.h"
 
 #include <algorithm>
+#include <cstring>
 #include <memory>
 #include <vector>
 
 #include "base/logging.h"
+#include "net/instaweb/rewriter/public/csp.h"
 #include "net/instaweb/rewriter/public/css_tag_scanner.h"
 #include "net/instaweb/rewriter/public/css_util.h"
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
@@ -50,7 +52,10 @@ const char kCssImportsToLinks[] = "css_imports_to_links";
 
 CssInlineImportToLinkFilter::CssInlineImportToLinkFilter(RewriteDriver* driver,
                                                          Statistics* statistics)
-    : driver_(driver), counter_(statistics->GetVariable(kCssImportsToLinks)) {
+    : driver_(driver),
+      counter_(statistics->GetVariable(kCssImportsToLinks)),
+      links_left_(kMaxLinksPerDocument),
+      attribute_bytes_left_(kMaxCopiedAttributeBytesPerDocument) {
   ResetState();
 }
 
@@ -60,7 +65,11 @@ void CssInlineImportToLinkFilter::InitStats(Statistics* statistics) {
   statistics->AddVariable(kCssImportsToLinks);
 }
 
-void CssInlineImportToLinkFilter::StartDocument() { ResetState(); }
+void CssInlineImportToLinkFilter::StartDocument() {
+  ResetState();
+  links_left_ = kMaxLinksPerDocument;
+  attribute_bytes_left_ = kMaxCopiedAttributeBytesPerDocument;
+}
 
 void CssInlineImportToLinkFilter::EndDocument() { ResetState(); }
 
@@ -108,6 +117,20 @@ namespace {
 // The check kept for the text left in an existing style: any '<'.
 bool HasLessThanSign(StringPiece text) {
   return text.find('<') != StringPiece::npos;
+}
+
+// The bytes one copy of the element's attributes takes: each attribute, its
+// name and its value.
+int64 AttributeBytes(const HtmlElement* element) {
+  int64 bytes = 0;
+  for (const auto& attr : element->attributes()) {
+    bytes += sizeof(HtmlElement::Attribute) + attr.name_str().size();
+    const char* escaped_value = attr.escaped_value();
+    if (escaped_value != nullptr) {
+      bytes += strlen(escaped_value);
+    }
+  }
+  return bytes;
 }
 
 // Extract the given style's media attribute, if any. Fail if can't decode it.
@@ -197,6 +220,16 @@ bool CheckConversionOfImportToLink(const Css::Import* import,
   return true;
 }
 
+// Attribute names are kept as written, so the comparison ignores case.
+bool HasNonceAttribute(const HtmlElement& element) {
+  for (const HtmlElement::Attribute& attr : element.attributes()) {
+    if (StringCaseEqual(attr.name_str(), "nonce")) {
+      return true;
+    }
+  }
+  return false;
+}
+
 }  // namespace
 
 // Pull out each @import from a <style> element into <link> elements.
@@ -207,16 +240,24 @@ void CssInlineImportToLinkFilter::InlineImportToLinkStyle() {
   // * It doesn't already have an href or rel attribute, since we add these.
   // * It doesn't have a scoped attribute, since scoped styles can't be
   //   done with a <link>
+  // * The page's policy lets the style apply: a <link> is checked against
+  //   other parts of the policy, and might load what the style may not.
+  // * It doesn't have a nonce attribute, since that is for this element only.
   // * It begins with one or more valid @import statement.
   // * Each @import actually imports something (the url isn't empty).
   // * Each @import's media, if any, are the same as style's, if any.
+  // * The links, and the copies of the style's attributes on them, fit in
+  //   what the document has left of kMaxLinksPerDocument and
+  //   kMaxCopiedAttributeBytesPerDocument.
   if (style_characters_ != nullptr && driver_->IsRewritable(style_element_) &&
+      driver_->content_security_policy().PermitsInlineStyle() &&
       style_element_->FindAttribute(HtmlName::kHref) == nullptr &&
       style_element_->FindAttribute(HtmlName::kRel) == nullptr &&
       style_element_->FindAttribute(HtmlName::kScoped) == nullptr &&
       // The style's attributes are copied onto each new <link>; an integrity=
       // there would be enforced against bytes it does not match.
-      !ScriptTagScanner::HasIntegrityAttribute(style_element_)) {
+      !ScriptTagScanner::HasIntegrityAttribute(style_element_) &&
+      !HasNonceAttribute(*style_element_)) {
     // Parse imports until we hit the end of them; if there's anything else
     // in the CSS we leave that in the inline style.
     Css::Parser parser(style_characters_->contents());
@@ -234,9 +275,21 @@ void CssInlineImportToLinkFilter::InlineImportToLinkStyle() {
     StringVector style_media;
     bool style_media_is_determined = false;
 
+    // Each import becomes a link with a copy of all of the style's attributes.
+    const int64 bytes_per_link = AttributeBytes(style_element_);
+    int links_left = links_left_;
+    int64 bytes_left = attribute_bytes_left_;
+
     // Check each import in turn, failing if any of them have a problem.
     while (ok && (import = parser.ParseNextImport()) != nullptr) {
       imports.push_back(import);
+      if (links_left < 1 || bytes_left < bytes_per_link) {
+        // The document has no room for this link; leave the style as it is.
+        ok = false;
+        break;
+      }
+      --links_left;
+      bytes_left -= bytes_per_link;
       // Default the media for the link to the style's media attribute;
       // CheckConversion... overrides that if the @import has its own media.
       media.push_back(media_attribute);
@@ -260,6 +313,8 @@ void CssInlineImportToLinkFilter::InlineImportToLinkStyle() {
 
     if (ok && (imports.size() > 0) &&
         (parser.errors_seen_mask() == Css::Parser::kNoError)) {
+      links_left_ = links_left;
+      attribute_bytes_left_ = bytes_left;
       for (int i = 0, n = imports.size(); i < n; ++i) {
         Css::Import* import = imports[i];
         StringPiece url(import->link().utf8_data(),

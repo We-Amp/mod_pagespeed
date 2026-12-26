@@ -30,6 +30,7 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <iterator>
 #include <memory>
 
@@ -56,6 +57,7 @@ using pagespeed::image_compression::FrameSpec;
 using pagespeed::image_compression::IMAGE_AVIF;
 using pagespeed::image_compression::IMAGE_PNG;
 using pagespeed::image_compression::ImageSpec;
+using pagespeed::image_compression::kAvifMaxEncodeFrames;
 using pagespeed::image_compression::kMessagePatternPixelFormat;
 using pagespeed::image_compression::kMessagePatternStats;
 using pagespeed::image_compression::kWebpTestDir;
@@ -65,6 +67,7 @@ using pagespeed::image_compression::ReadImage;
 using pagespeed::image_compression::ReadTestFile;
 using pagespeed::image_compression::RGB_888;
 using pagespeed::image_compression::SCANLINE_STATUS_TIMEOUT_ERROR;
+using pagespeed::image_compression::SCANLINE_STATUS_UNSUPPORTED_FEATURE;
 using pagespeed::image_compression::ScanlineStatus;
 using pagespeed::image_compression::ScanlineWriterInterface;
 
@@ -348,6 +351,39 @@ TEST_F(AvifOptimizerTest, AnimatedEncodeCompletesWhenHookAllows) {
   EXPECT_EQ(4, hook_state.calls);
 }
 
+// ANIMATION: the writer encodes at most kAvifMaxEncodeFrames frames. An
+// animation of exactly that length is written in full.
+TEST_F(AvifOptimizerTest, AnimationAtFrameLimitIsEncoded) {
+  ASSERT_EQ(36u, kAvifMaxEncodeFrames);
+  ProgressHookState hook_state;
+  hook_state.allow_calls = 1000;  // Never refuses.
+
+  GoogleString out;
+  ScanlineStatus status = WriteFrames(kAvifMaxEncodeFrames, &hook_state,
+                                      &message_handler_, &out);
+
+  EXPECT_TRUE(status.Success()) << "Status=" << status.ToString();
+  EXPECT_EQ(net_instaweb::IMAGE_AVIF_ANIMATED, ComputeImageType(out));
+  EXPECT_EQ(36, hook_state.calls);
+}
+
+// ANIMATION: one frame more is refused when the image is prepared, so before
+// any frame reaches the encoder, and nothing is written to the output.
+TEST_F(AvifOptimizerTest, AnimationOverFrameLimitIsRefused) {
+  ProgressHookState hook_state;
+  hook_state.allow_calls = 1000;  // Never refuses.
+
+  GoogleString out;
+  ScanlineStatus status = WriteFrames(kAvifMaxEncodeFrames + 1, &hook_state,
+                                      &message_handler_, &out);
+
+  EXPECT_FALSE(status.Success());
+  EXPECT_EQ(SCANLINE_STATUS_UNSUPPORTED_FEATURE, status.type())
+      << "Status=" << status.ToString();
+  EXPECT_EQ(0, hook_state.calls);
+  EXPECT_TRUE(out.empty());
+}
+
 // STILL: the hook must NOT be consulted at all.
 //
 // This is the negative control for the `&& animated` condition. The hook here
@@ -446,6 +482,18 @@ AdmissionResult TryAdmit(int width, int height, int64 budget_ms,
 // speeds do. That is what makes the step-up observable at all.
 const int kSweepWidth = 2000;
 const int kSweepHeight = 2000;
+
+// An image of 16384 pixels a side is the largest the writer prepares.
+TEST_F(AvifOptimizerTest, DimensionLimitIs16384) {
+  EXPECT_TRUE(
+      TryAdmit(16384, 1, 0, kProductionFloorSpeed, &message_handler_).admitted);
+  EXPECT_TRUE(
+      TryAdmit(1, 16384, 0, kProductionFloorSpeed, &message_handler_).admitted);
+  EXPECT_FALSE(
+      TryAdmit(16385, 1, 0, kProductionFloorSpeed, &message_handler_).admitted);
+  EXPECT_FALSE(
+      TryAdmit(1, 16385, 0, kProductionFloorSpeed, &message_handler_).admitted);
+}
 
 // 1. MONOTONE IN BUDGET. Sweeping the budget upward -- straight across the old
 // 2000 ms cliff -- admission may only ever get MORE permissive, and the

@@ -21,6 +21,7 @@
     linkTestid,
     tone,
     live = false,
+    state = false,
     children,
   }: {
     testid: string;
@@ -38,6 +39,8 @@
     tone?: "ok" | "warning" | "error";
     /** The value is a state that can change: a change is announced (role="status"). */
     live?: boolean;
+    /** The value is a state in words ("Not enough traffic yet"), not a figure: smaller type, so it does not wrap to three lines. */
+    state?: boolean;
     children?: Snippet;
   } = $props();
 </script>
@@ -52,6 +55,7 @@
   <h2 class="stat-tile-label" id="{testid}-label">{label}</h2>
   <p
     class="stat-tile-value"
+    class:stat-tile-value-state={state}
     data-testid={lead ? "overview-lead-figure" : `${testid}-value`}
     data-ratio={ratio === null ? undefined : (ratio.percent ?? "")}
     data-base={ratio?.base}
@@ -61,6 +65,7 @@
   </p>
   {@render children?.()}
   {#if href !== undefined && link !== undefined}
-    <a class="stat-tile-link" {href} data-testid={linkTestid}>{link}</a>
+    <!-- Several tiles lead to the same page: the tile's name follows the link's, so each link's name is its own. -->
+    <a class="stat-tile-link" {href} data-testid={linkTestid}>{link}{#if !label.startsWith(link)}<span class="visually-hidden">{` (${label})`}</span>{/if}</a>
   {/if}
 </section>

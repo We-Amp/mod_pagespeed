@@ -25,7 +25,8 @@ Test classes:
 - TestStatisticsConsole: Tests the statistics console UI
 
 Environment Variables:
-    PAGESPEED_STATS_LOG: Path to statistics log file (optional)
+    PAGESPEED_STATS_LOG: Path to the server-wide statistics log (optional; the
+        full IIS lane sets LogDir and exports it)
     PAGESPEED_CONSOLE_URL: URL to statistics console (default: /pagespeed_console)
 """
 
@@ -54,28 +55,35 @@ from pagespeed_test_framework import (
 
 
 @pytest.fixture(scope="session")
-def stats_log_path(server_config) -> Optional[pathlib.Path]:
-    """Return the path to the statistics log file if configured."""
-    log_path = os.environ.get("PAGESPEED_STATS_LOG")
-    if log_path:
-        return pathlib.Path(log_path)
-    # Default location for IIS (only derivable when a cache dir is configured;
-    # PAGESPEED_CACHE_DIR has no built-in default)
-    if not server_config.cache_dir:
-        return None
-    return pathlib.Path(server_config.cache_dir) / "stats.log"
+def stats_logging():
+    """Skip on a lane without a LogDir: the module then keeps no history."""
+    if not os.environ.get("PAGESPEED_STATS_LOG"):
+        pytest.skip("this lane sets no LogDir (PAGESPEED_STATS_LOG is unset)")
+
+
+@pytest.fixture
+def stats_log(stats_logging, client: PageSpeedClient, example_root: str) -> str:
+    """The statistics log's text, once it holds a sample.
+
+    The module logs from request processing, so requests go on meanwhile.
+    """
+    path = pathlib.Path(os.environ["PAGESPEED_STATS_LOG"])
+    deadline = time.monotonic() + 30.0
+    while True:
+        text = path.read_text(errors="replace") if path.is_file() else ""
+        if "timestamp: " in text:
+            return text
+        if time.monotonic() > deadline:
+            listing = sorted(os.listdir(path.parent)) if path.parent.is_dir() else "missing"
+            pytest.fail(f"no sample in {path} after 30s; {path.parent}: {listing}")
+        client.get(f"{example_root}/index.html")
+        time.sleep(0.5)
 
 
 @pytest.fixture(scope="session")
 def console_url(server_config) -> str:
     """Return the URL to the statistics console."""
     return os.environ.get("PAGESPEED_CONSOLE_URL", "/pagespeed_console")
-
-
-@pytest.fixture
-def test_start_time() -> int:
-    """Return the current timestamp for log time comparisons."""
-    return int(time.time() * 1000)  # milliseconds
 
 
 # ============================================================================
@@ -309,100 +317,31 @@ class TestStatisticsLogging:
     These tests verify that PageSpeed can log statistics to a file for
     monitoring and analysis, as tested by Apache's statistics_logging.sh.
 
-    These tests are skipped if statistics logging is not configured.
+    They need a LogDir, which the full IIS lane sets.
     """
 
     @pytest.mark.iis_only
     @pytest.mark.requires_stats
-    @pytest.mark.slow
-    def test_statistics_log_file_exists(self, stats_log_path: pathlib.Path):
-        """Statistics log file should exist when logging is enabled."""
-        if not stats_log_path:
-            pytest.skip(
-                "Statistics log file location is not configured "
-                "(neither PAGESPEED_STATS_LOG nor PAGESPEED_CACHE_DIR is set). "
-                "Set PAGESPEED_STATS_LOG to enable this test."
-            )
-        if not stats_log_path.exists():
-            pytest.skip(
-                f"Statistics log file not found at {stats_log_path}. "
-                "Set PAGESPEED_STATS_LOG to enable this test."
-            )
-
-        assert stats_log_path.is_file(), f"{stats_log_path} exists but is not a file"
+    def test_statistics_log_contains_timestamps(self, stats_log: str):
+        """Samples carry a current time stamp in milliseconds."""
+        stamps = [int(ts) for ts in re.findall(r"^timestamp: (\d+)$", stats_log, re.M)]
+        assert stamps, stats_log[:300]
+        # The lane removes the logs of earlier runs.
+        now_ms = time.time() * 1000
+        assert all(now_ms - 86400000 <= ts <= now_ms + 1000 for ts in stamps), stamps[:5]
 
     @pytest.mark.iis_only
     @pytest.mark.requires_stats
-    @pytest.mark.slow
-    def test_statistics_log_contains_timestamps(
-        self, stats_log_path: pathlib.Path, test_start_time: int
-    ):
-        """Statistics log should contain timestamp entries.
-
-        Verifies: grep "timestamp: " $MOD_PAGESPEED_STATS_LOG | wc -l >= 1
-        """
-        if not stats_log_path or not stats_log_path.exists():
-            pytest.skip("Statistics log file not configured or not found")
-
-        content = stats_log_path.read_text(encoding="utf-8", errors="replace")
-
-        # Check for timestamp entries
-        timestamp_matches = re.findall(r"timestamp:\s*(\d+)", content)
-        assert len(timestamp_matches) >= 1, (
-            f"Expected at least one 'timestamp: ' entry in {stats_log_path}"
-        )
-
-        # Verify timestamps are reasonable (not in the far past)
-        # timestamps should be within the last day at least
-        one_day_ago_ms = (time.time() - 86400) * 1000
-        for ts_str in timestamp_matches[-5:]:  # Check last 5 timestamps
-            ts = int(ts_str)
-            assert ts >= one_day_ago_ms, (
-                f"Timestamp {ts} appears to be too old (more than 1 day ago)"
-            )
+    def test_statistics_log_contains_counters(self, stats_log: str):
+        """Samples carry the logged counters."""
+        assert re.search(r"^num_flushes: \d+$", stats_log, re.M), stats_log[:300]
+        assert re.search(r"^image_ongoing_rewrites: \d+$", stats_log, re.M), stats_log[:300]
 
     @pytest.mark.iis_only
     @pytest.mark.requires_stats
-    @pytest.mark.slow
-    def test_statistics_log_contains_counters(self, stats_log_path: pathlib.Path):
-        """Statistics log should contain counter entries.
-
-        Verifies:
-        - grep "num_flushes: " $MOD_PAGESPEED_STATS_LOG | wc -l >= 1
-        - grep "image_ongoing_rewrites: " $MOD_PAGESPEED_STATS_LOG | wc -l >= 1
-        """
-        if not stats_log_path or not stats_log_path.exists():
-            pytest.skip("Statistics log file not configured or not found")
-
-        content = stats_log_path.read_text(encoding="utf-8", errors="replace")
-
-        # Check for key counters that should be logged
-        assert re.search(r"num_flushes:\s*\d+", content), (
-            f"Expected 'num_flushes: ' entries in {stats_log_path}"
-        )
-        assert re.search(r"image_ongoing_rewrites:\s*\d+", content), (
-            f"Expected 'image_ongoing_rewrites: ' entries in {stats_log_path}"
-        )
-
-    @pytest.mark.iis_only
-    @pytest.mark.requires_stats
-    @pytest.mark.slow
-    def test_statistics_log_no_histograms(self, stats_log_path: pathlib.Path):
-        """Statistics log should not contain histogram data by default.
-
-        Verifies: grep "histogram#" $MOD_PAGESPEED_STATS_LOG | wc -l == 0
-        """
-        if not stats_log_path or not stats_log_path.exists():
-            pytest.skip("Statistics log file not configured or not found")
-
-        content = stats_log_path.read_text(encoding="utf-8", errors="replace")
-
-        # By default, histograms should not be logged
-        histogram_matches = re.findall(r"histogram#", content)
-        assert len(histogram_matches) == 0, (
-            f"Expected no 'histogram#' entries in {stats_log_path}, "
-            f"but found {len(histogram_matches)}"
-        )
+    def test_statistics_log_no_histograms(self, stats_log: str):
+        """Histograms are not logged."""
+        assert "histogram#" not in stats_log
 
 
 # ============================================================================
@@ -420,16 +359,12 @@ class TestStatisticsJson:
     @pytest.mark.iis_only
     @pytest.mark.requires_stats
     def test_json_handler_returns_json(
-        self, client: PageSpeedClient, console_url: str
+        self, client: PageSpeedClient, console_url: str, stats_logging
     ):
         """JSON handler should return valid JSON."""
         # The JSON handler is at the console URL with ?json parameter
         json_url = f"{console_url}?json&granularity=0"
         response = client.get(json_url)
-
-        # If console is not configured, skip
-        if response.status == 404:
-            pytest.skip("Statistics console not available")
 
         assert_http_status(response, 200)
 
@@ -444,7 +379,7 @@ class TestStatisticsJson:
     @pytest.mark.iis_only
     @pytest.mark.requires_stats
     def test_json_handler_filters_variables(
-        self, client: PageSpeedClient, console_url: str
+        self, client: PageSpeedClient, console_url: str, stats_logging
     ):
         """JSON handler should filter variables by var_titles parameter.
 
@@ -456,9 +391,6 @@ class TestStatisticsJson:
             "&var_titles=num_flushes,image_ongoing_rewrites"
         )
         response = client.get(json_url)
-
-        if response.status == 404:
-            pytest.skip("Statistics console not available")
 
         assert_http_status(response, 200)
 
@@ -483,14 +415,11 @@ class TestStatisticsJson:
     @pytest.mark.iis_only
     @pytest.mark.requires_stats
     def test_json_handler_contains_timestamps(
-        self, client: PageSpeedClient, console_url: str
+        self, client: PageSpeedClient, console_url: str, stats_log: str
     ):
-        """JSON handler should include timestamps array."""
+        """JSON handler should list the time stamps of the logged samples."""
         json_url = f"{console_url}?json&granularity=0"
         response = client.get(json_url)
-
-        if response.status == 404:
-            pytest.skip("Statistics console not available")
 
         assert_http_status(response, 200)
 
@@ -504,11 +433,12 @@ class TestStatisticsJson:
             f"Expected 'timestamps' key in JSON response. Keys: {list(data.keys())}"
         )
         assert isinstance(data["timestamps"], list), "timestamps should be a list"
+        assert data["timestamps"], "no logged sample in the answer"
 
     @pytest.mark.iis_only
     @pytest.mark.requires_stats
     def test_json_handler_xss_protection(
-        self, client: PageSpeedClient, console_url: str
+        self, client: PageSpeedClient, console_url: str, stats_logging
     ):
         """JSON handler should escape HTML in input to prevent XSS.
 
@@ -517,9 +447,7 @@ class TestStatisticsJson:
         # Try to inject HTML via var_titles parameter
         json_url = f"{console_url}?json&granularity=0&var_titles=<boo>"
         response = client.get(json_url)
-
-        if response.status == 404:
-            pytest.skip("Statistics console not available")
+        assert_http_status(response, 200)
 
         # Should not contain unescaped HTML
         assert_not_contains(

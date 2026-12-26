@@ -130,6 +130,14 @@ class CssTagScanner {
                                                size_t memo_limit,
                                                size_t* memo_bytes);
 
+  // Does this CSS end between two rules, so that text written after it is read
+  // as if it stood on its own? False if a string, comment, url(), block or
+  // rule is still open at the end. At the top level a stray ';' or '}' (or
+  // any other text that is not a rule) starts a rule that runs through the
+  // next {} block, so "a{} ;" and "a{} // note" do not end between rules.
+  // Follows the tokenizer and the top-level grammar of CSS Syntax.
+  static bool EndsBetweenRules(StringPiece contents);
+
   // Detemines whether this CSS contains a URI value (aka URL).
   static bool HasUrl(const StringPiece& contents);
 
@@ -150,6 +158,8 @@ class CssTagScanner {
   Transformer* transformer_;
   MessageHandler* handler_;
   GoogleString reparse_;
+  // Whether the text before reparse_ ends in the middle of a name.
+  bool in_name_ = false;
 
   CssTagScanner(const CssTagScanner&) = delete;
   CssTagScanner& operator=(const CssTagScanner&) = delete;

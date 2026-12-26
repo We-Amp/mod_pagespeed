@@ -19,6 +19,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -295,8 +296,21 @@ class KeyDirectoryIndex : public KeyDirectoryProvider {
   KeyLookupResult GetKey(StringPiece host, StringPiece keyid,
                          int64_t now_unix_sec) override;
 
+  // Calls `fn` with every keyid the index holds and the source whose key
+  // GetKey() would return for it (the first source in list order that lists
+  // it), expired keys included: what names a signer counted earlier.  The
+  // source is the one listing the keyid now, so a keyid that moved between
+  // directories is named by its new one.  Reads the manifests again first
+  // when they are due, as GetKey() does.
+  void ForEachKeyid(
+      int64_t now_unix_sec,
+      const std::function<void(StringPiece keyid, StringPiece source)>& fn);
+
  private:
   struct Snapshot;
+
+  // Reads the manifests when kRereadSec have passed since the last read.
+  void RereadIfDue(int64_t now_unix_sec);
 
   std::shared_ptr<const Snapshot> Current() const;
 

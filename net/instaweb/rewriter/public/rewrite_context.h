@@ -317,12 +317,12 @@ class RewriteContext {
   RewriteDriver* Driver() const { return driver_; }
 
   // For a filter about to create a nested rewrite of this one: true if the
-  // document may start another rewrite. Otherwise false, and this rewrite is
-  // left undone (too busy, uncached) when it completes, so the filter need
-  // not create the nested rewrite at all. Takes nothing; AddNestedContext()
-  // takes the rewrite. Call it only from this rewrite's Rewrite() or
-  // Harvest(), before its RewriteDone(): a refusal is noted when the rewrite
-  // completes, in RewriteDoneImpl().
+  // document or fetch may start another rewrite. Otherwise false, and this
+  // rewrite is left undone (too busy, uncached) when it completes, so the
+  // filter need not create the nested rewrite at all. Takes nothing;
+  // AddNestedContext() takes the rewrite. Call it only from this rewrite's
+  // Rewrite() or Harvest(), before its RewriteDone(): a refusal is noted when
+  // the rewrite completes, in RewriteDoneImpl().
   bool PageAllowsNestedContext();
 
   // If called with true, forces a rewrite and re-generates the output.
@@ -667,18 +667,16 @@ class RewriteContext {
   // where such answers are otherwise public (see FixFetchFallbackHeaders).
   virtual bool FetchOutputVariesByRequest() const { return false; }
 
+  // True if a fetch must be answered with the input's own bytes. What the
+  // metadata cache holds for it is then not looked at.
+  virtual bool FetchOriginalOnly() const { return false; }
+
   // Adjust headers sent out for a stale or in-place result. We may send out
   // stale results in the fallback fetch pathway, but these results should not
   // be cached much.  By default we strip Set-Cookie* headers and Etags, and
   // convert Cache-Control headers to private, max-age=300.
   virtual void FixFetchFallbackHeaders(const CachedResult& cached_result,
                                        ResponseHeaders* headers);
-
-  // Why a fetch whose input loaded fine serves that input instead of a
-  // rewritten copy, when the rewrite declined on purpose (for example
-  // "not cache-extended: already has a long lifetime"). nullptr when the
-  // rewrite failed: the fallback is then logged as a failed rewrite.
-  virtual const char* FetchFallbackDeclineReason() const { return nullptr; }
 
   // Callback once the fetch is done. This calls Driver()->FetchComplete() if
   // notify_driver_on_fetch_done is true.
@@ -825,7 +823,7 @@ class RewriteContext {
   void ResourceFetchDone(
       bool success,
       ResourcePtr resource,  // NOLINT(performance-unnecessary-value-param)
-      int slot_index);
+      int slot_index, bool may_remember);
   void ResourceRevalidateDone(InputInfo* input_info, bool success);
 
   // Starts the revalidation loads of revalidate_inputs_ the document has
@@ -833,9 +831,9 @@ class RewriteContext {
   void RevalidateInputs();
   void FinishRevalidation();
 
-  // True if this rewrite counts against the document's PageWorkBudget: it
-  // and every rewrite it is nested in work for an HTML document, not for a
-  // fetch.
+  // True if this rewrite counts against its driver's PageWorkBudget: every
+  // rewrite does, except the one that answers a fetch, which has limits of its
+  // own. The rewrites nested in that one do count.
   bool ChargesPageBudget() const;
 
   // Waits for the document to have room for another input load, then calls
@@ -1111,7 +1109,7 @@ class RewriteContext {
   bool waiting_for_input_load_ = false;
   bool page_input_bytes_spent_ = false;
 
-  // For the document's rewrite budget: whether AddNestedContext() took this
+  // For the driver's rewrite budget: whether AddNestedContext() took this
   // nested rewrite's place in it or found none left, so that Start() does
   // not take it again; and a limit this rewrite reached from its Rewrite() or
   // Harvest() (the only places that set it), noted, and the rewrite left

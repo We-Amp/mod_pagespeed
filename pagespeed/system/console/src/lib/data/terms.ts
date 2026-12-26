@@ -9,14 +9,16 @@
  * comes back.
  */
 export const TERMS = {
-  /** The module's rewrite-time figure: bytes saved when a resource is optimized (inline scripts: on every page view; see REWRITE_TIME_NOTE). */
+  /** The module's rewrite-time figure: work done, bytes saved when a resource is optimized (inline scripts: on every page view; see REWRITE_TIME_NOTE). Not what visitors received. */
   rewriteTimeSavings: "Rewrite-time savings",
+  /** The Savings page's one table of what visitors received, by source. */
+  savingsLedger: "Savings ledger",
   /** What visitors received from the module's own rewriting: original bytes minus bytes sent, over the optimized responses sent. */
   savedByModule: "Saved by the module",
   /** What visitors received from responses the module answered from the optimizer's cache, counted by the module. */
-  savedByOptimizerCache: "Saved by the optimizer's cache",
+  savedByOptimizerCache: "From the optimizer's cache",
   /** The optimizer's own figure: transfer bytes saved on responses served from its cache, counted by the optimizer. */
-  countedByOptimizer: "Counted by the optimizer",
+  countedByOptimizer: "The optimizer's own count",
   /** The share of requests answered with an optimized copy from the optimizer's cache. */
   servedOptimized: "Served optimized",
   /** The share of HTML cache lookups that found a page to serve, and only that share. */
@@ -62,6 +64,16 @@ export const TERMS = {
   urlIndex: "URL index",
   /** The state of a figure whose window is younger than WARMUP_MS. */
   tooEarly: "too early for figures",
+  /** The state of a figure since the start that is still near zero past WARMUP_MS: too few bytes to state a share. */
+  littleTraffic: "not enough traffic yet to show a saving",
+  /** The same state as a tile's value, short enough for a narrow tile; the tile's context says the rest. */
+  littleTrafficShort: "not enough traffic yet",
+  /** The state of a figure under 1% smaller although many pages were served: more traffic will not change it. */
+  littleLeft: "little left to save",
+  /** The same figure where something the operator can act on holds savings back: the context names it. */
+  heldBack: "little saved so far",
+  /** The state of a headline figure while the statistics log has not answered yet. */
+  reading: "reading…",
   /** A URL the optimizer will not try again until a time passes. */
   onHold: "on hold",
   /** Shown while a read has not answered yet. */
@@ -93,13 +105,14 @@ export const COLUMNS = {
 /** A column's header where a phone keeps the table as a grid: the share columns ("Smaller by", "Saved %") as "%". */
 export const COLUMNS_SHORT = {
   percent: "%",
+  smallerBy: "Smaller",
 } as const;
 
 /** What each savings figure counts, in one sentence or two. */
 export const DEFINITIONS = {
   savedByModule: "Bytes not sent because the module rewrote the resource. Counted on GET requests answered with status 200, Range requests excluded.",
   savedByOptimizerCache: "Bytes saved on CSS, JavaScript and image responses that were sent as an optimized copy from the optimizer's cache.",
-  htmlPagesAnswered: "Complete HTML responses with status 200.",
+  htmlPagesAnswered: "Complete HTML responses with status 200. Markdown answers are not counted.",
 } as const;
 
 /**
@@ -131,3 +144,10 @@ export const PER_VIEW_NOTE = {
 
 /** num_resource_fetch_failures in words: fetches for optimization without usable content, not only failed fetches. */
 export const UNUSABLE_RESOURCES = "Resources the module could not use";
+
+/**
+ * The fetcher's own failures (curl_fetch_ultimate_failure over failures plus
+ * successes): a counter apart from UNUSABLE_RESOURCES, named in these words
+ * on the Overview tile and in the finding alike.
+ */
+export const FAILED_FETCHES = "fetches that failed or returned an error";

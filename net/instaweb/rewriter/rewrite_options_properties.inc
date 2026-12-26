@@ -676,6 +676,14 @@
   X(false, preserve_subresource_hints_, "psrh", \
     kPreserveSubresourceHints, kQueryScope, \
     "Keep original subresource hints in place.", true) \
+  X(true, rewrite_data_srcset_, "rwds", \
+    kRewriteDataSrcset, kDirectoryScope, \
+    "Optimize the images listed in the data-srcset of an <img>, where lazy " \
+    "loading scripts keep its srcset.", true) \
+  X(true, rewrite_picture_sources_, "rps", \
+    kRewritePictureSources, kDirectoryScope, \
+    "Optimize the images listed in the <source> elements of a <picture>.", \
+    true) \
   X(true, preserve_url_relativity_, "pur", \
     kPreserveUrlRelativity, kDirectoryScope, \
     "Keep rewritten URLs as relative as the original resource URL was.", \

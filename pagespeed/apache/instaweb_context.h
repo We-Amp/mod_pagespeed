@@ -23,6 +23,7 @@
 #include <memory>
 
 #include "net/instaweb/http/public/request_context.h"
+#include "pagespeed/apache/apache_child_exit.h"
 #include "pagespeed/apache/html_flush_window.h"
 #include "pagespeed/automatic/html_detector.h"
 #include "pagespeed/kernel/base/basictypes.h"
@@ -56,6 +57,9 @@ const char kPagespeedOriginalUrl[] = "mod_pagespeed_original_url";
 const char kPagespeedInPlaceUrlAgreement[] =
     "mod_pagespeed_in_place_url_agreement";
 
+// Saved beside it: the same for the path alone (RequestPathReadsAlike).
+const char kPagespeedPathReadAlike[] = "mod_pagespeed_path_read_alike";
+
 // Saved beside it: httpd's request->uri at the time the verdict was made
 // (see InstawebContext::InPlaceTargetKept).
 const char kPagespeedInPlaceUri[] = "mod_pagespeed_in_place_uri";
@@ -68,6 +72,10 @@ const char kPagespeedInPlaceUri[] = "mod_pagespeed_in_place_uri";
 const char kPagespeedInPlaceFilename[] = "mod_pagespeed_in_place_filename";
 const char kPagespeedInPlaceHandler[] = "mod_pagespeed_in_place_handler";
 
+// Set by the first instance of the HTML output filter that looks at a
+// response (see InstawebContext::ClaimHtmlFilterDecision).
+const char kPagespeedHtmlFilterDecided[] = "mod_pagespeed_html_filter_decided";
+
 // Saved beside it: the method of the request the client sent (see
 // InstawebContext::SaveClientMethod).
 const char kPagespeedClientMethod[] = "mod_pagespeed_client_method";
@@ -75,6 +83,7 @@ const char kPagespeedClientMethod[] = "mod_pagespeed_client_method";
 // Generic deleter meant to be used with apr_pool_cleanup_register().
 template <class T>
 apr_status_t apache_cleanup(void* object) {
+  if (ApacheChildEndsInRequest()) return APR_SUCCESS;
   T* resolved = static_cast<T*>(object);
   delete resolved;
   return APR_SUCCESS;
@@ -183,6 +192,11 @@ class InstawebContext {
   // request its URL came from.  False when none was recorded.
   static bool InPlaceUrlAgreed(request_rec* request);
 
+  // Whether httpd and the module read the same path in the target of the
+  // request that the module's URL came from (RequestPathReadsAlike), as
+  // recorded by SaveInPlaceUrlAgreement.  False when nothing was recorded.
+  static bool PathReadAlike(request_rec* request);
+
   // The verdict of the request the client sent, never one a request that
   // follows it computed for itself: for a request that starts a chain its
   // own, for any other the verdict found on the requests it follows.  False
@@ -211,6 +225,16 @@ class InstawebContext {
   // subrequests made while serving one.  The module leaves such a request to
   // httpd.
   static bool IsErrorPass(const request_rec* request);
+
+  // True the first time it is called for `request`, false after.  The HTML
+  // output filter decides once per response whether to rewrite it: a
+  // configuration that names MOD_PAGESPEED_OUTPUT_FILTER twice (the
+  // package's server-wide AddOutputFilterByType plus one in a virtual host)
+  // runs two instances, and the first strips the PageSpeed option lines from
+  // the response as it reads them, so a second instance that decided again
+  // would rewrite a response that said "PageSpeed: off" (the admin console
+  // among them).
+  static bool ClaimHtmlFilterDecision(request_rec* request);
 
   // Saves the file and handler the request is mapped to, in the fixups
   // phase before mod_rewrite (see InstawebHandler::RegisterInPlaceTargetHooks),

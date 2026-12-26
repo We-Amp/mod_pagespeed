@@ -68,12 +68,14 @@ ApacheFetch::ApacheFetch(const GoogleString& mapped_url, StringPiece debug_info,
       options_(options),
       message_handler_(handler),
       done_(false),
+      failed_(false),
       wait_called_(false),
       handle_error_(true),
       squelch_output_(false),
       headers_sent_(false),
       status_ok_(false),
       is_proxy_(false),
+      whole_or_error_(false),
       buffered_(true),
       driver_(driver),
       scheduler_(nullptr) {
@@ -186,6 +188,7 @@ void ApacheFetch::HandleDone(bool success) {
   {
     ScopedMutex lock(scheduler_->mutex());
     done_ = true;
+    failed_ = !success;
 
     if (status_ok_ && !success) {
       message_handler_->Message(
@@ -399,6 +402,7 @@ void ApacheFetch::Wait() {
   wait_called_ = true;
   Timer* timer = scheduler_->timer();
   int64 start_ms = timer->NowMs();
+  bool failed = false;
 
   {
     ScopedMutex lock(scheduler_->mutex());
@@ -433,6 +437,7 @@ void ApacheFetch::Wait() {
                                 mapped_url_.c_str(), elapsed_ms / 1000.0);
     }
     CHECK(done_);
+    failed = failed_;
 
     // A 'true' return from RunTasksUntil means done_==true, but it
     // does not mean all tasks are exhausted.  For example, an
@@ -442,6 +447,10 @@ void ApacheFetch::Wait() {
     driver_->SwitchToQueuedWorkerPool();
   }
   if (buffered_) {
+    const int status_code = response_headers()->status_code();
+    if (failed && whole_or_error_ && status_code >= 200 && status_code < 300) {
+      ReplaceWithBadGateway();
+    }
     SendOutHeaders();
     // Only write the body if headers actually went out; when handle_error_
     // is false and the response was an error, nothing may be sent.
@@ -449,6 +458,22 @@ void ApacheFetch::Wait() {
       apache_writer_->Write(output_bytes_, message_handler_);
     }
   }
+}
+
+void ApacheFetch::ReplaceWithBadGateway() {
+  message_handler_->Message(
+      kWarning,
+      "The origin did not send the whole response for %s, or not within "
+      "FetcherTimeOutMs; answering with status 502.",
+      mapped_url_.c_str());
+  ResponseHeaders* headers = response_headers();
+  headers->Clear();
+  headers->set_major_version(1);
+  headers->set_minor_version(1);
+  headers->SetStatusAndReason(HttpStatus::kBadGateway);
+  headers->Add(HttpAttributes::kContentType, "text/html");
+  set_content_length(kContentLengthUnknown);
+  output_bytes_ = "The origin server did not send the whole response";
 }
 
 bool ApacheFetch::IsCachedResultValid(const ResponseHeaders& headers) {

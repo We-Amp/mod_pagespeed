@@ -32,6 +32,7 @@
   class="sortable"
   class:right={align === "right"}
   aria-sort={active ? (ascending ? "ascending" : "descending") : "none"}
+  data-sort-label={label}
   {title}
 >
   <button type="button" class="sort-button link-target" onclick={onsort} aria-describedby={title ? `${uid}-what` : undefined}>

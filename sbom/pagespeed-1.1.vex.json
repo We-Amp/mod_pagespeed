@@ -3,8 +3,8 @@
   "@id": "https://we-amp.com/vex/pagespeed-1.1",
   "author": "We-Amp B.V.",
   "role": "vendor",
-  "timestamp": "2026-12-13T22:38:00Z",
-  "version": 14,
+  "timestamp": "2026-12-23T13:16:00Z",
+  "version": 15,
   "statements": [
     {
       "vulnerability": { "name": "OSV-2026-1068" },
@@ -254,6 +254,22 @@
       "status": "not_affected",
       "justification": "vulnerable_code_not_present",
       "impact_statement": "The defect is in libevent's WebSocket support (ws.c), which exists only on the 2.2 line (fixed in 2.2.2-alpha). The pinned libevent is 2.1.13-stable, whose source tree has no ws.c. Re-evaluate if the pin moves to the 2.2 line."
+    },
+    {
+      "vulnerability": { "name": "CVE-2025-8879" },
+      "timestamp": "2026-12-23T13:16:00Z",
+      "products": [ { "@id": "pkg:generic/aom@v3.12.0" } ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "The defect is in libaom's real-time encoding with more than one spatial layer (fixed in libaom 3.13.0). The module encodes every image and every animation as a single layer and has no setting that enables layered encoding, so the affected encoder path is never used. The pinned aom is v3.12.0. Re-evaluate if layered AVIF encoding is ever added; the statement ends when the pin moves to 3.13.0 or later."
+    },
+    {
+      "vulnerability": { "name": "CVE-2026-56208" },
+      "timestamp": "2026-12-23T13:16:00Z",
+      "products": [ { "@id": "pkg:generic/aom@v3.12.0" } ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "The defect is in libaom's one-pass look-ahead encoding of a sequence of frames (fixed in libaom 3.14.0). Still images are not encoded in that mode. The module uses it only for animated AVIF (convert_to_avif_animated, off by default) and limits the length of the animations it converts, so the condition cannot arise whatever the image contains. The pinned aom is v3.12.0. Re-evaluate if the module's AVIF encoder settings or that limit change; the statement ends when the pin moves to 3.14.0 or later."
     }
   ]
 }

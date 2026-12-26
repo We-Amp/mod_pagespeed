@@ -75,6 +75,7 @@ class CriticalImagesBeaconFilterTest : public RewriteTestBase {
     factory()->set_use_beacon_results_in_filters(true);
     options()->EnableFilter(RewriteOptions::kDelayImages);
     RewriteTestBase::SetUp();
+    AddRequestAttribute("Sec-Fetch-Dest", "document");
     https_mode_ = false;
     // Setup the property cache. The DetermineEnable logic for the
     // CriticalImagesBeaconFinder will only inject the beacon if the property
@@ -82,15 +83,14 @@ class CriticalImagesBeaconFilterTest : public RewriteTestBase {
     // pcache.
     PropertyCache* pcache = page_property_cache();
     server_context_->set_enable_property_cache(true);
-    const PropertyCache::Cohort* beacon_cohort =
-        SetupCohort(pcache, RewriteDriver::kBeaconCohort);
+    SetupBeaconCohorts(pcache);
     const PropertyCache::Cohort* dom_cohort =
         SetupCohort(pcache, RewriteDriver::kDomCohort);
-    server_context()->set_beacon_cohort(beacon_cohort);
     server_context()->set_dom_cohort(dom_cohort);
 
     server_context()->set_critical_images_finder(new BeaconCriticalImagesFinder(
-        beacon_cohort, factory()->nonce_generator(), statistics()));
+        server_context()->image_beacon_cohorts(), factory()->nonce_generator(),
+        statistics()));
 
     GoogleUrl base(GetTestUrl());
     image_gurl_.Reset(base, kChefGifFile);
@@ -110,7 +110,7 @@ class CriticalImagesBeaconFilterTest : public RewriteTestBase {
 
   void WriteToPropertyCache() {
     rewrite_driver()->property_page()->WriteCohort(
-        server_context()->beacon_cohort());
+        server_context()->image_beacon_cohorts().reports);
   }
 
   // Simulates the beacon response arriving for the nonce handed out by the
@@ -128,8 +128,8 @@ class CriticalImagesBeaconFilterTest : public RewriteTestBase {
     html_critical_images.insert(critical_key.as_string());
     EXPECT_TRUE(BeaconCriticalImagesFinder::UpdateCriticalImagesCacheEntry(
         &html_critical_images, nullptr, nullptr, nonce,
-        server_context()->beacon_cohort(), rewrite_driver()->property_page(),
-        factory()->mock_timer()));
+        server_context()->image_beacon_cohorts(),
+        rewrite_driver()->property_page(), factory()->mock_timer()));
     WriteToPropertyCache();
   }
 
@@ -461,14 +461,9 @@ TEST_F(CriticalImagesBeaconFilterTest, SrcsetCandidatesRegisteredForBeaconing) {
 
   ResetDriver();
   CriticalImagesFinder* finder = server_context()->critical_images_finder();
-  ASSERT_TRUE(finder->IsCriticalImageInfoPresent(rewrite_driver()));
-  const CriticalKeys& keys = rewrite_driver()
-                                 ->critical_images_info()
-                                 ->proto.html_critical_image_support();
-  StringSet candidate_keys;
-  for (int i = 0; i < keys.key_evidence_size(); ++i) {
-    candidate_keys.insert(keys.key_evidence(i).key());
-  }
+  finder->GetHtmlCriticalImages(rewrite_driver());
+  const StringSet candidate_keys =
+      CandidateKeys(rewrite_driver()->critical_images_info()->requests);
   EXPECT_NE(0, candidate_keys.count(small_hash));
   EXPECT_NE(0, candidate_keys.count(large_hash));
 }
@@ -621,14 +616,14 @@ TEST_F(CriticalImagesBeaconFilterTest, LazyloadJsModeAllCriticalStillBeacons) {
 
 // Regression: the beacon URL is JS-escaped (matching the page URL) before it
 // is spliced into the single-quoted argument of pagespeed.CriticalImages.Run,
-// so a single quote in the (admin-configured) beacon URL is emitted as \' and
+// so a single quote in the (admin-configured) beacon URL is emitted as \x27 and
 // cannot terminate the JS string literal early.
 TEST_F(CriticalImagesBeaconFilterTest, BeaconUrlJsEscaped) {
   options()->set_beacon_url("http://example.com/beacon'x");
   RunInjection();
   VerifyInjection(1);
-  // The single quote is backslash-escaped in the emitted Run(...) call.
-  EXPECT_THAT(output_buffer_, HasSubstr("'http://example.com/beacon\\'x','"));
+  // The single quote is written as \x27 in the emitted Run(...) call.
+  EXPECT_THAT(output_buffer_, HasSubstr("'http://example.com/beacon\\x27x','"));
   // The raw, unescaped single-quote form must not appear.
   EXPECT_THAT(output_buffer_, Not(HasSubstr("beacon'x")));
 }

@@ -147,13 +147,22 @@ def scrape_content_length(headers_text: str) -> Optional[int]:
     return None
 
 
+def decode_js_literal(text: str) -> str:
+    """Decode the escapes the server writes in JS literals: \\\\ and \\xNN."""
+    return re.sub(
+        r"\\(?:x([0-9a-f]{2})|(\\))",
+        lambda m: chr(int(m.group(1), 16)) if m.group(1) else m.group(2),
+        text,
+    )
+
+
 def extract_beacon_params(html: str) -> Optional[Dict[str, str]]:
     """Extract beacon initialization parameters from HTML.
 
     PageSpeed injects a beacon initialization call like:
         pagespeed.criticalCssBeaconInit('/beacon', 'url', 'hash', 'nonce')
 
-    This function extracts those parameters.
+    This function extracts those parameters, decoded as a browser reads them.
 
     Args:
         html: HTML content containing beacon init
@@ -172,8 +181,8 @@ def extract_beacon_params(html: str) -> Optional[Dict[str, str]]:
     match = re.search(pattern, html)
     if match:
         return {
-            "path": match.group(1),
-            "url": match.group(2),
+            "path": decode_js_literal(match.group(1)),
+            "url": decode_js_literal(match.group(2)),
             "hash": match.group(3),
             "nonce": match.group(4),
         }

@@ -21,8 +21,12 @@
 
 #include <libmemcached-1.0/memcached.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <vector>
 
 #include "base/logging.h"
@@ -43,6 +47,10 @@ const char kMemCacheTimeouts[] = "memcache_timeouts";
 const char kLastErrorCheckpointMs[] = "memcache_last_error_checkpoint_ms";
 const char kErrorBurstSize[] = "memcache_error_burst_size";
 const int kTimeoutUnset = -1;
+
+// libmemcached counts in milliseconds. Rounds up, because 0 would mean that no
+// answer is ever in time.
+int TimeoutMs(int timeout_us) { return (timeout_us + 999) / 1000; }
 
 }  // namespace
 
@@ -77,7 +85,7 @@ void MemcachedCache::InitStats(Statistics* statistics) {
 }
 
 bool MemcachedCache::Connect() {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::lock_guard<std::timed_mutex> lock(mutex_);
   if (memc_ != nullptr) {
     memcached_free(memc_);
     memc_ = nullptr;
@@ -98,13 +106,13 @@ bool MemcachedCache::Connect() {
   if (timeout_us_ != kTimeoutUnset) {
     // libmemcached uses milliseconds for timeouts.
     memcached_behavior_set(memc_, MEMCACHED_BEHAVIOR_SND_TIMEOUT,
-                           timeout_us_ / 1000);
+                           TimeoutMs(timeout_us_));
     memcached_behavior_set(memc_, MEMCACHED_BEHAVIOR_RCV_TIMEOUT,
-                           timeout_us_ / 1000);
+                           TimeoutMs(timeout_us_));
     memcached_behavior_set(memc_, MEMCACHED_BEHAVIOR_CONNECT_TIMEOUT,
-                           timeout_us_ / 1000);
+                           TimeoutMs(timeout_us_));
     memcached_behavior_set(memc_, MEMCACHED_BEHAVIOR_POLL_TIMEOUT,
-                           timeout_us_ / 1000);
+                           TimeoutMs(timeout_us_));
   }
 
   bool success = true;
@@ -125,10 +133,8 @@ bool MemcachedCache::Connect() {
 }
 
 void MemcachedCache::DecodeValueMatchingKeyAndCallCallback(
-    const GoogleString& key, const char* data, size_t data_len,
+    const GoogleString& key, SharedString key_and_value,
     const char* calling_method, Callback* callback) {
-  SharedString key_and_value;
-  key_and_value.Assign(data, data_len);
   GoogleString actual_key;
   SharedString tmp_value;
   if (key_value_codec::Decode(&key_and_value, &actual_key, &tmp_value)) {
@@ -150,10 +156,19 @@ void MemcachedCache::DecodeValueMatchingKeyAndCallCallback(
 }
 
 void MemcachedCache::Get(const GoogleString& key, Callback* callback) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (!IsHealthy()) {
+  SharedString key_and_value;
+  if (Fetch(key, &key_and_value)) {
+    DecodeValueMatchingKeyAndCallCallback(key, key_and_value, "Get", callback);
+  } else {
     ValidateAndReportResult(key, CacheInterface::kNotFound, callback);
-    return;
+  }
+}
+
+bool MemcachedCache::Fetch(const GoogleString& key,
+                           SharedString* key_and_value) {
+  std::unique_lock<std::timed_mutex> lock = LockInTime();
+  if (!lock.owns_lock() || !IsHealthy()) {
+    return false;
   }
 
   GoogleString hashed_key = hasher_->Hash(key);
@@ -162,55 +177,78 @@ void MemcachedCache::Get(const GoogleString& key, Callback* callback) {
   memcached_return_t rc;
   char* value = memcached_get(memc_, hashed_key.data(), hashed_key.size(),
                               &value_length, &flags, &rc);
-  if (rc == MEMCACHED_SUCCESS && value != nullptr) {
-    DecodeValueMatchingKeyAndCallCallback(key, value, value_length, "Get",
-                                          callback);
-    free(value);
-  } else {
-    if (rc != MEMCACHED_NOTFOUND) {
-      RecordError();
-      message_handler_->Message(kError,
-                                "MemcachedCache::Get error: %s on key %s",
-                                memcached_strerror(memc_, rc), key.c_str());
-      if (rc == MEMCACHED_TIMEOUT) {
-        timeouts_->Add(1);
-      }
+  const bool found = rc == MEMCACHED_SUCCESS && value != nullptr;
+  if (found) {
+    key_and_value->Assign(value, value_length);
+  } else if (rc != MEMCACHED_NOTFOUND) {
+    RecordError();
+    message_handler_->Message(kError, "MemcachedCache::Get error: %s on key %s",
+                              memcached_strerror(memc_, rc), key.c_str());
+    if (rc == MEMCACHED_TIMEOUT) {
+      timeouts_->Add(1);
     }
-    ValidateAndReportResult(key, CacheInterface::kNotFound, callback);
-    if (value != nullptr) {
-      free(value);
+  }
+  free(value);
+  return found;
+}
+
+void MemcachedCache::MultiGet(MultiGetRequest* request) {
+  std::unique_ptr<MultiGetRequest> owned_request(request);
+  bool go_on = true;
+  for (size_t i = 0; i < request->size(); i += kMaxKeysPerRoundTrip) {
+    const KeyCallback* group = request->data() + i;
+    const size_t size = std::min(request->size() - i, kMaxKeysPerRoundTrip);
+    // After an error, each of the other groups could take as long as this one
+    // and count as one more error, which soon marks all servers as unhealthy.
+    std::vector<SharedString> values(size);
+    std::vector<bool> found(size, false);
+    go_on = go_on && MultiFetch(group, size, &values, &found);
+    for (size_t j = 0; j < size; ++j) {
+      if (found[j]) {
+        DecodeValueMatchingKeyAndCallCallback(group[j].key, values[j],
+                                              "MultiGet", group[j].callback);
+      } else {
+        ValidateAndReportResult(group[j].key, CacheInterface::kNotFound,
+                                group[j].callback);
+      }
     }
   }
 }
 
-void MemcachedCache::MultiGet(MultiGetRequest* request) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (!IsHealthy()) {
-    ReportMultiGetNotFound(request);
-    return;
+bool MemcachedCache::MultiFetch(const KeyCallback* group, size_t size,
+                                std::vector<SharedString>* values,
+                                std::vector<bool>* found) {
+  std::unique_lock<std::timed_mutex> lock = LockInTime();
+  if (!lock.owns_lock() || !IsHealthy()) {
+    return false;
   }
 
-  int n = request->size();
+  const int n = static_cast<int>(size);
   std::vector<GoogleString> hashed_keys(n);
   std::vector<const char*> keys(n);
   std::vector<size_t> key_lengths(n);
 
   for (int i = 0; i < n; ++i) {
-    hashed_keys[i] = hasher_->Hash((*request)[i].key);
+    hashed_keys[i] = hasher_->Hash(group[i].key);
     keys[i] = hashed_keys[i].data();
     key_lengths[i] = hashed_keys[i].size();
   }
 
+  // Only the time that the servers take, not that of the callbacks.
+  int64 waited_ms = -timer_->NowMonotonicMs();
   memcached_return_t rc =
       memcached_mget(memc_, keys.data(), key_lengths.data(), n);
+  waited_ms += timer_->NowMonotonicMs();
 
   if (rc != MEMCACHED_SUCCESS) {
     RecordError();
     message_handler_->Message(
         kError, "MemcachedCache::MultiGet mget error: %s on %d keys",
         memcached_strerror(memc_, rc), n);
-    ReportMultiGetNotFound(request);
-    return;
+    if (rc == MEMCACHED_TIMEOUT) {
+      timeouts_->Add(1);
+    }
+    return false;
   }
 
   // Build a map from hashed_key -> pending indexes for result matching.
@@ -222,17 +260,17 @@ void MemcachedCache::MultiGet(MultiGetRequest* request) {
     key_index_map[hashed_keys[i]].push_back(i);
   }
 
-  // Track which keys got results.
-  std::vector<bool> found(n, false);
-
   // Fetch results one by one.
   memcached_result_st result_obj;
   memcached_result_create(memc_, &result_obj);
   bool error_recorded = false;
+  size_t num_found = 0;
 
   while (true) {
+    waited_ms -= timer_->NowMonotonicMs();
     memcached_result_st* result =
         memcached_fetch_result(memc_, &result_obj, &rc);
+    waited_ms += timer_->NowMonotonicMs();
     if (result == nullptr) {
       break;
     }
@@ -241,16 +279,16 @@ void MemcachedCache::MultiGet(MultiGetRequest* request) {
                               memcached_result_key_length(result));
       auto it = key_index_map.find(result_key);
       if (it != key_index_map.end() && !it->second.empty()) {
-        const char* data = memcached_result_value(result);
-        size_t data_len = memcached_result_length(result);
-        // Answer every pending request of this key from the one result,
-        // then clear the list: further results for the same key (servers
-        // that repeat them) must not answer anything twice.
+        SharedString value;
+        value.Assign(memcached_result_value(result),
+                     memcached_result_length(result));
+        // Use the one result for every pending request of this key, then clear
+        // the list: further results for the same key (servers that repeat
+        // them) must not replace it.
         for (int idx : it->second) {
-          found[idx] = true;
-          DecodeValueMatchingKeyAndCallCallback((*request)[idx].key, data,
-                                                data_len, "MultiGet",
-                                                (*request)[idx].callback);
+          ++num_found;
+          (*found)[idx] = true;
+          (*values)[idx] = value;
         }
         it->second.clear();
       }
@@ -266,14 +304,27 @@ void MemcachedCache::MultiGet(MultiGetRequest* request) {
   }
   memcached_result_free(&result_obj);
 
-  // Report not-found for any keys we didn't get results for.
-  for (int i = 0; i < n; ++i) {
-    if (!found[i]) {
-      ValidateAndReportResult((*request)[i].key, CacheInterface::kNotFound,
-                              (*request)[i].callback);
+  // A server that does not answer ends the loop above without a result. If none
+  // of several servers answers, rc is the same as for missing keys, and only
+  // the time tells.
+  const bool timed_out =
+      timeout_us_ != kTimeoutUnset && waited_ms >= TimeoutMs(timeout_us_);
+  if (!error_recorded) {
+    const bool failed = rc != MEMCACHED_SUCCESS && rc != MEMCACHED_END &&
+                        rc != MEMCACHED_NOTFOUND;
+    if (failed || (timed_out && num_found < size)) {
+      error_recorded = true;
+      RecordError();
+      message_handler_->Message(
+          kError, "MemcachedCache::MultiGet error: %s on %d keys",
+          failed ? memcached_strerror(memc_, rc) : "no answer in time", n);
+      if (timed_out || rc == MEMCACHED_TIMEOUT) {
+        timeouts_->Add(1);
+      }
     }
   }
-  delete request;
+
+  return !error_recorded && !timed_out;
 }
 
 void MemcachedCache::PutHelper(const GoogleString& key,
@@ -297,16 +348,16 @@ void MemcachedCache::PutHelper(const GoogleString& key,
 
 void MemcachedCache::PutWithKeyInValue(const GoogleString& key,
                                        const SharedString& key_and_value) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (!IsHealthy()) {
+  std::unique_lock<std::timed_mutex> lock = LockInTime();
+  if (!lock.owns_lock() || !IsHealthy()) {
     return;
   }
   PutHelper(key, key_and_value);
 }
 
 void MemcachedCache::Put(const GoogleString& key, const SharedString& value) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (!IsHealthy()) {
+  std::unique_lock<std::timed_mutex> lock = LockInTime();
+  if (!lock.owns_lock() || !IsHealthy()) {
     return;
   }
   SharedString key_and_value;
@@ -322,7 +373,7 @@ void MemcachedCache::Put(const GoogleString& key, const SharedString& value) {
 }
 
 void MemcachedCache::Delete(const GoogleString& key) {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::lock_guard<std::timed_mutex> lock(mutex_);
   if (!IsHealthy()) {
     return;
   }
@@ -341,7 +392,7 @@ void MemcachedCache::Delete(const GoogleString& key) {
 }
 
 bool MemcachedCache::GetStatus(GoogleString* buffer) {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::lock_guard<std::timed_mutex> lock(mutex_);
   if (memc_ == nullptr) {
     return false;
   }
@@ -401,6 +452,17 @@ bool MemcachedCache::GetStatus(GoogleString* buffer) {
   return true;
 }
 
+std::unique_lock<std::timed_mutex> MemcachedCache::LockInTime() {
+  std::unique_lock<std::timed_mutex> lock(mutex_, std::defer_lock);
+  if (timeout_us_ == kTimeoutUnset) {
+    lock.lock();
+  } else if (!lock.try_lock_for(
+                 std::chrono::milliseconds(TimeoutMs(timeout_us_)))) {
+    timeouts_->Add(1);
+  }
+  return lock;
+}
+
 void MemcachedCache::RecordError() {
   int64 time_ms = timer_->NowMs();
   int64 last_error_checkpoint_ms = last_error_checkpoint_ms_->Get();
@@ -440,13 +502,13 @@ void MemcachedCache::set_timeout_us(int timeout_us) {
   timeout_us_ = timeout_us;
   if (memc_ != nullptr && timeout_us != kTimeoutUnset) {
     memcached_behavior_set(memc_, MEMCACHED_BEHAVIOR_SND_TIMEOUT,
-                           timeout_us / 1000);
+                           TimeoutMs(timeout_us));
     memcached_behavior_set(memc_, MEMCACHED_BEHAVIOR_RCV_TIMEOUT,
-                           timeout_us / 1000);
+                           TimeoutMs(timeout_us));
     memcached_behavior_set(memc_, MEMCACHED_BEHAVIOR_CONNECT_TIMEOUT,
-                           timeout_us / 1000);
+                           TimeoutMs(timeout_us));
     memcached_behavior_set(memc_, MEMCACHED_BEHAVIOR_POLL_TIMEOUT,
-                           timeout_us / 1000);
+                           TimeoutMs(timeout_us));
   }
 }
 

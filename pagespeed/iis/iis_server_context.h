@@ -7,6 +7,7 @@
 #include "pagespeed/system/system_server_context.h"
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <mutex>
 
@@ -41,6 +42,7 @@ namespace net_instaweb {
 		IisServerContext(IisRewriteDriverFactory* factory, const GoogleString& site_app_id, unsigned int port);
 		~IisServerContext() override;
 		bool ProxiesHtml() const override { return true; }
+		StringPiece server_type() const override { return "iis"; }
 
 		const GoogleString& site_app_id() { return site_app_id_; }
 		ProxyFetchFactory* fetch_factory() { return fetch_factory_; }
@@ -120,6 +122,14 @@ namespace net_instaweb {
 		// record.  At most one purge-poll tick per poll interval and one
 		// statistics tick per DaemonHtmlTickRunner::kStatisticsTickMs.
 		void MaybeTickDaemonHtmlEngine();
+
+		// Stops this site's ticks and purge refresh for good, before the
+		// factory whose timer, message handlers and statistics they use goes.
+		// Waits for running work until `deadline`.  False when some is still
+		// at work then: neither this object nor the factory may be
+		// destroyed.  Call it when no request uses the site any more.
+		bool StopBackgroundWork(
+			std::chrono::steady_clock::time_point deadline);
 
 		// Builds the fence that keeps a purged URL from being stored or
 		// served from the optimizer's cache (DaemonFilePurgeFence) for IIS

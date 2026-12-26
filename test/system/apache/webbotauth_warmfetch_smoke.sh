@@ -41,6 +41,7 @@
 set -euo pipefail
 
 WORKSPACE="${WORKSPACE:-/workspace}"
+SERVER_GONE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/pagespeed_test_framework/server_gone.py"
 TOOL="${TOOL:-$WORKSPACE/bazel-bin/pagespeed/kernel/webbotauth/webbotauth_sign_tool}"
 MOD="${MOD:-$WORKSPACE/bazel-bin/libmod_pagespeed.so}"
 HTTPD="${HTTPD:-/usr/sbin/apache2}"
@@ -244,13 +245,8 @@ start_httpd() {
   sleep 2
 }
 stop_httpd() {
-  "$HTTPD" -f "$BASE/httpd.conf" -k stop 2>/dev/null || true
+  python3 "$SERVER_GONE" "$BASE/run/httpd.pid" -- "$HTTPD" -f "$BASE/httpd.conf" -k stop
   HTTPD_RUNNING=""
-  for _ in $(seq 1 20); do
-    [ -f "$BASE/run/httpd.pid" ] || break
-    sleep 0.25
-  done
-  sleep 1
 }
 
 verdict_of() {  # $1 = prefix of a sign_as output -> the X-Verified-Bot value

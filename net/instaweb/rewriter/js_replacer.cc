@@ -128,8 +128,7 @@ bool UnescapeJsStringLiteral(StringPiece value, GoogleString* out) {
         out->push_back('`');
         break;
       case '/':
-        // EscapeToJsStringLiteral emits "\/" to break up "</script"; accept
-        // it so decode composes with encode.
+        // Legal in a source literal, often used to break up "</script".
         out->push_back('/');
         break;
       case 'n':
@@ -151,8 +150,7 @@ bool UnescapeJsStringLiteral(StringPiece value, GoogleString* out) {
         out->push_back('\v');
         break;
       case '0':
-        // A decoded NUL cannot be re-encoded (EscapeToJsStringLiteral leaves
-        // raw NUL bare, which the HTML tokenizer mangles), so bail.
+        // Literals with a NUL are left alone.
         return false;
       case 'x': {
         std::uint32_t code;
@@ -185,8 +183,8 @@ bool UnescapeJsStringLiteral(StringPiece value, GoogleString* out) {
           return false;  // Lone low surrogate.
         }
         if (code == 0 || code == 0x2028 || code == 0x2029) {
-          // NUL (see the \0 case) and LS/PS (a syntax error when emitted raw
-          // inside a pre-ES2019 string literal) cannot be re-encoded; bail.
+          // NUL (see the \0 case); LS and PS cannot be re-encoded (a syntax
+          // error when emitted raw inside a pre-ES2019 string literal). Bail.
           return false;
         }
         AppendUtf8(code, out);

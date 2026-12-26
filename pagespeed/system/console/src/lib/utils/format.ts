@@ -20,7 +20,8 @@ export function formatSig(n: number, digits = 3): string {
 /** Bytes at 3 significant digits: 512 B, 1.50 KB, 108 KB, 2.20 MB. */
 export function formatBytes(bytes: number | null | undefined): string {
   if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 0) return "—";
-  if (bytes < 1024) return `${formatSig(bytes)} B`;
+  // A whole count of bytes is printed whole ("50 B", not "50.0 B"); a fraction (a rate, an average) keeps its figures.
+  if (bytes < 1024) return Number.isInteger(bytes) ? `${formatCount(bytes)} B` : `${formatSig(bytes)} B`;
   const units = ["KB", "MB", "GB", "TB"] as const;
   let value = bytes;
   let unit = -1;
@@ -155,10 +156,15 @@ export function formatIsoTitle(ms: number): string {
   return new Date(ms).toISOString();
 }
 
-/** The one duration format, the two largest units: "12 s" / "41 min 9 s" / "12 h 58 min" / "2 h" / "3 d 7 h". */
+/** The one duration format, the two largest units: "1.8 s" / "12 s" / "41 min 9 s" / "12 h 58 min" / "2 h" / "3 d 7 h". */
 export function formatDuration(seconds: number | null | undefined): string {
   if (seconds === null || seconds === undefined || !Number.isFinite(seconds) || seconds < 0) {
     return "—";
+  }
+  // Under ten seconds a tenth matters ("1.8 s", never "1 s"); a whole second reads without ".0".
+  if (seconds < 10) {
+    const tenths = Math.round(seconds * 10) / 10;
+    return tenths < 10 ? `${Number.isInteger(tenths) ? tenths : tenths.toFixed(1)} s` : "10 s";
   }
   const total = Math.floor(seconds);
   const d = Math.floor(total / 86400);
@@ -192,4 +198,28 @@ export function codeSegments(text: string): { text: string; code: boolean }[] {
     .split("`")
     .map((part, i) => ({ text: part, code: i % 2 === 1 }))
     .filter((part) => part.text !== "");
+}
+
+/** "UTC+01:00": the viewer's offset at `ms`, which the log times are shown in. */
+export function localZoneText(ms: number): string {
+  const offset = -new Date(ms).getTimezoneOffset();
+  const sign = offset < 0 ? "−" : "+";
+  const abs = Math.abs(offset);
+  return `UTC${sign}${String(Math.floor(abs / 60)).padStart(2, "0")}:${String(abs % 60).padStart(2, "0")}`;
+}
+
+/** A moment in the reader's time zone: "2026-12-20 08:19:09" ("—" for none); pair with formatIsoTitle for UTC on hover. */
+export function formatLocalDateTime(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "—";
+  const d = new Date(ms);
+  const pad = (n: number) => n.toString().padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+/** An image or encoding format as its own name spells it: "WebP", "AVIF", "JPEG"; an unknown one in capitals. */
+export function formatName(format: string): string {
+  const f = format.toLowerCase();
+  if (f === "webp") return "WebP";
+  if (f === "jpg") return "JPEG";
+  return format.toUpperCase();
 }

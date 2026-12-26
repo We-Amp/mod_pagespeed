@@ -52,13 +52,16 @@
     "state the lane's optimizer worker must publish for the row; checked, never",
     "applied), vhost (knobs: header_add, header_always,",
     "header_early, expires, auth, alias, default_vhost, in_place,",
-    "pagespeed_off_location, agent_optimize_off_location, compress_markdown, third_party_filter, merge_slashes, gunzip,",
+    "pagespeed_off_location, agent_optimize_off_location,",
+    "ignore_client_directives {server, location [path, value]}, compress_markdown, third_party_filter, merge_slashes, gunzip,",
     "poll_interval_s, respect_xfp, chained_module_origin, front_controller,",
     "serve_scope (agents | all), agent_default_max_age_s, max_bytes), origin",
     "{status, headers, body_ref,",
     "echo_conditionals, truncate_body (the body ends before its Content-Length)},",
     "and steps [{request {method, path, host, headers}, pre,",
-    "process, background, window, expect}]. live pre ops: purge_url {url, form PURGE |",
+    "process, background, window, again_if_busy (true: ask once more, and judge",
+    "only the second answer, when the one fall-through counted for the first is",
+    "daemon_markdown_fallthrough_busy), expect}]. live pre ops: purge_url {url, form PURGE |",
     "query}, purge_global {via admin | flush_file}, wait_markdown {timeout_s,",
     "expect_ready (default true; false = the copy must NOT become servable",
     "within the timeout)}, sleep_s,",
@@ -18404,6 +18407,7 @@
               "path": "/page",
               "headers": [["Accept", "text/markdown"], ["If-None-Match", "$markdown_etag"]]
             },
+            "again_if_busy": true,
             "expect": {
               "status": 304,
               "headers_exact": {
@@ -20192,6 +20196,154 @@
               "headers": [["Accept", "text/markdown"], ["Cache-Control", "no-cache"]]
             },
             "expect": {"status": 200, "content_type": "text/html"}
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-ignored-reload-gets-the-stored-copy",
+      "runners": ["live"],
+      "why": "operator: reload-html ignored for the server",
+      "ports": ["apache", "nginx"],
+      "live": {
+        "mode": "serve-variants",
+        "agent_optimize": true,
+        "vhost": {
+          "ignore_client_directives": {"server": "reload-html", "location": ["/local/", "none"]}
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"],
+            ["Cache-Control", "max-age=300"],
+            ["ETag", "\"v1\""]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {"method": "GET", "path": "/page", "headers": []},
+            "expect": {"status": 200, "content_type": "text/html", "stored": true}
+          },
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["Accept", "text/markdown"]]},
+            "pre": [{"wait_markdown": {"timeout_s": 30}}],
+            "expect": {"status": 200, "content_type": "text/markdown"}
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/page",
+              "headers": [["Accept", "text/markdown"], ["Cache-Control", "no-cache"]]
+            },
+            "expect": {"status": 200, "content_type": "text/markdown"}
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/page",
+              "headers": [["Accept", "text/markdown"], ["Cache-Control", "max-age=0"], ["Pragma", "no-cache"]]
+            },
+            "expect": {"status": 200, "content_type": "text/markdown"}
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-reload-honoured-in-a-location",
+      "runners": ["live"],
+      "why": "operator: the location's list wins over the server's; the pause makes the copy older than max-age=0 allows",
+      "ports": ["apache", "nginx"],
+      "live": {
+        "mode": "serve-variants",
+        "agent_optimize": true,
+        "vhost": {
+          "ignore_client_directives": {"server": "reload-html", "location": ["/local/", "none"]}
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"],
+            ["Cache-Control", "max-age=300"],
+            ["ETag", "\"v1\""]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {"method": "GET", "path": "/local/page", "headers": []},
+            "expect": {"status": 200, "content_type": "text/html", "stored": true}
+          },
+          {
+            "request": {"method": "GET", "path": "/local/page", "headers": [["Accept", "text/markdown"]]},
+            "pre": [{"wait_markdown": {"timeout_s": 30}}],
+            "expect": {"status": 200, "content_type": "text/markdown"}
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/local/page",
+              "headers": [["Accept", "text/markdown"], ["Cache-Control", "no-cache"]]
+            },
+            "expect": {"status": 200, "content_type": "text/html"}
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/local/page",
+              "headers": [["Accept", "text/markdown"], ["Cache-Control", "max-age=0"], ["Pragma", "no-cache"]]
+            },
+            "pre": [{"sleep_s": {"s": 2}}],
+            "expect": {"status": 200, "content_type": "text/html"}
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-reload-ignored-in-a-location",
+      "runners": ["live"],
+      "why": "operator: the location's list wins over the server's",
+      "ports": ["apache", "nginx"],
+      "live": {
+        "mode": "serve-variants",
+        "agent_optimize": true,
+        "vhost": {
+          "ignore_client_directives": {"server": "none", "location": ["/local/", "reload-html"]}
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"],
+            ["Cache-Control", "max-age=300"],
+            ["ETag", "\"v1\""]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {"method": "GET", "path": "/local/page", "headers": []},
+            "expect": {"status": 200, "content_type": "text/html", "stored": true}
+          },
+          {
+            "request": {"method": "GET", "path": "/local/page", "headers": [["Accept", "text/markdown"]]},
+            "pre": [{"wait_markdown": {"timeout_s": 30}}],
+            "expect": {"status": 200, "content_type": "text/markdown"}
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/local/page",
+              "headers": [["Accept", "text/markdown"], ["Cache-Control", "no-cache"]]
+            },
+            "expect": {"status": 200, "content_type": "text/markdown"}
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/local/page",
+              "headers": [["Accept", "text/markdown"], ["Cache-Control", "max-age=0"], ["Pragma", "no-cache"]]
+            },
+            "expect": {"status": 200, "content_type": "text/markdown"}
           }
         ]
       }
@@ -43396,7 +43548,7 @@
             "pre": [
               {
                 "sleep_s": {
-                  "s": 4
+                  "s": 2
                 }
               }
             ]
@@ -43422,7 +43574,7 @@
                   "count": 1
                 }
               },
-              "age_at_least": 6,
+              "age_at_least": 4,
               "counter_delta": {
                 "daemon_html_stored": 0,
                 "daemon_html_sidecar_written": 0
@@ -43453,7 +43605,7 @@
             "pre": [
               {
                 "sleep_s": {
-                  "s": 3
+                  "s": 5
                 }
               }
             ]
@@ -46907,6 +47059,63 @@
               ]
             },
             "expect": {
+              "origin_requests_delta": 1,
+              "hit": false
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-m2-gzip-by-header-rule-never-hit",
+      "runners": ["live"],
+      "ports": ["apache", "nginx"],
+      "pending": "serve-cached-html",
+      "why": "a page whose coding only a header rule states is never stored, so never a hit",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "header_always": [["Content-Encoding", "gzip"]]
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/gzip-unlabelled",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "headers_exact": {
+                "Content-Encoding": {"count": 1, "value": "gzip"}
+              },
+              "stored": false,
+              "counter_delta": {
+                "daemon_html_refused_encoding": 1,
+                "daemon_html_stored": 0
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/gzip-unlabelled",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "headers_exact": {
+                "Content-Encoding": {"count": 1, "value": "gzip"}
+              },
               "origin_requests_delta": 1,
               "hit": false
             }
@@ -61932,7 +62141,7 @@
             "pre": [
               {
                 "sleep_s": {
-                  "s": 4
+                  "s": 2
                 }
               }
             ]
@@ -61955,7 +62164,7 @@
                   "count": 1
                 }
               },
-              "age_at_least": 6,
+              "age_at_least": 4,
               "counter_delta": {
                 "daemon_html_stored": 0,
                 "daemon_html_sidecar_written": 0
@@ -61983,7 +62192,7 @@
             "pre": [
               {
                 "sleep_s": {
-                  "s": 3
+                  "s": 5
                 }
               }
             ]

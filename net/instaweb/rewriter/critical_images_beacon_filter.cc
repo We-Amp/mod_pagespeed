@@ -101,19 +101,55 @@ void CriticalImagesBeaconFilter::InitStats(Statistics* statistics) {
   statistics->AddVariable(kCriticalImagesBeaconAddedCount);
 }
 
+void CriticalImagesBeaconFilter::StartDocumentImpl() {
+  // Nothing of an earlier page's policy may reach this one, also when that
+  // page did not get to EndDocument.
+  csp_nonce_.clear();
+  has_beacon_image_ = false;
+  csp_reason_ = nullptr;
+}
+
 void CriticalImagesBeaconFilter::EndDocument() {
   // Re-checked here for pages without images, so the finder isn't told a
   // beacon was initiated when CSP or a hydrated page suppressed the beacon JS.
-  if (insert_beacon_js_ && !added_beacon_js_ &&
-      (!CspPermitsInlineScript() || !CspPermitsInlineScriptAttribute() ||
-       driver()->is_hydrated_document())) {
-    insert_beacon_js_ = false;
+  CheckBeaconPermitted();
+  if (!csp_nonce_.empty() && has_beacon_image_) {
+    MaybeAddBeaconJavascript(nullptr);
+  }
+  if (csp_reason_ != nullptr) {
+    InsertCspDebugComment(csp_reason_);
   }
   CriticalImagesFinder* finder =
       driver()->server_context()->critical_images_finder();
   finder->UpdateCandidateImagesForBeaconing(image_url_hashes_, driver(),
                                             insert_beacon_js_);
   Clear();
+}
+
+const GoogleString& CriticalImagesBeaconFilter::BeaconUrl() const {
+  const RewriteOptions::BeaconUrl& beacons = driver()->options()->beacon_url();
+  return driver()->IsHttps() ? beacons.https : beacons.http;
+}
+
+void CriticalImagesBeaconFilter::CheckBeaconPermitted() {
+  if (!insert_beacon_js_ || added_beacon_js_) {
+    return;
+  }
+  if (driver()->is_hydrated_document()) {
+    insert_beacon_js_ = false;
+    return;
+  }
+  OwnInlineScript csp = CspPermitsOwnInlineScript();
+  if (!csp.permitted) {
+    csp_reason_ = csp.reason;
+  } else if (csp.csp_nonce.empty() && !CspPermitsInlineScriptAttribute()) {
+    csp_reason_ = kCspBlocksEventHandlers;
+  } else if (!CspPermitsBeacon(BeaconUrl())) {
+    // The page would be measured again and again without any result.
+    csp_reason_ = kCspBlocksBeacon;
+  }
+  insert_beacon_js_ = (csp_reason_ == nullptr);
+  csp_nonce_ = insert_beacon_js_ ? csp.csp_nonce : GoogleString();
 }
 
 void CriticalImagesBeaconFilter::MaybeAddBeaconJavascript(
@@ -128,9 +164,6 @@ void CriticalImagesBeaconFilter::MaybeAddBeaconJavascript(
       StaticAssetEnum::CRITICAL_IMAGES_BEACON_JS, driver()->options());
 
   // Create the init string to append at the end of the static JS.
-  const RewriteOptions::BeaconUrl& beacons = driver()->options()->beacon_url();
-  const GoogleString* beacon_url =
-      driver()->IsHttps() ? &beacons.https : &beacons.http;
   GoogleString html_url;
   EscapeToJsStringLiteral(driver()->google_url().Spec(), false, /* no quotes */
                           &html_url);
@@ -138,7 +171,7 @@ void CriticalImagesBeaconFilter::MaybeAddBeaconJavascript(
   // admin-configured options rather than end-user input, but escaping keeps
   // the value a well-formed JS string literal regardless of its contents.
   GoogleString escaped_beacon_url;
-  EscapeToJsStringLiteral(*beacon_url, false, /* no quotes */
+  EscapeToJsStringLiteral(BeaconUrl(), false, /* no quotes */
                           &escaped_beacon_url);
   GoogleString options_signature_hash =
       driver()->server_context()->hasher()->Hash(
@@ -162,12 +195,17 @@ void CriticalImagesBeaconFilter::MaybeAddBeaconJavascript(
             resize_rendered_image_dimensions_enabled, ",'",
             beacon_metadata_.nonce, "');");
   HtmlElement* script = driver()->NewElement(nullptr, HtmlName::kScript);
+  AddCspNonce(csp_nonce_, script);
   driver()->AddAttribute(script, HtmlName::kDataPagespeedNoDefer,
                          StringPiece());
-  // Always add the beacon js before the current node, because the current node
-  // might be an img node that needs the beacon js for its
-  // checkImageForCriticality onload handler.
-  driver()->InsertNodeBeforeNode(element, script);
+  if (element == nullptr) {
+    InsertNodeAtBodyEnd(script);
+  } else {
+    // Add the beacon js before the current node, because the current node
+    // might be an img node that needs the beacon js for its
+    // checkImageForCriticality onload handler.
+    driver()->InsertNodeBeforeNode(element, script);
+  }
   AddJsToElement(js, script);
   critical_images_beacon_added_count_->Add(1);
 }
@@ -178,22 +216,22 @@ void CriticalImagesBeaconFilter::Clear() {
   image_url_hashes_.clear();
   insert_beacon_js_ = false;
   added_beacon_js_ = false;
+  csp_nonce_.clear();
+  has_beacon_image_ = false;
+  csp_reason_ = nullptr;
 }
 
 void CriticalImagesBeaconFilter::EndElementImpl(HtmlElement* element) {
-  // The beacon is an inline script wired to inline onload handlers; if the
-  // page's CSP forbids either, don't instrument the page. The finder then
-  // sees no beacon initiated and keeps following its usual no-data path.
-  // Once the beacon JS is committed to the page we keep annotating images
-  // so the instrumentation stays consistent. On a page a client-side framework
-  // hydrates, the script would land inside the framework's markup, which it
-  // compares with what it renders. The filter is not skipped there, because
-  // EndDocument() must still clear this document's beacon state.
-  if (insert_beacon_js_ && !added_beacon_js_ &&
-      (!CspPermitsInlineScript() || !CspPermitsInlineScriptAttribute() ||
-       driver()->is_hydrated_document())) {
-    insert_beacon_js_ = false;
-  }
+  // The beacon is an inline script, wired to inline onload handlers unless the
+  // page's CSP asks for a nonce; if the CSP forbids that, don't instrument the
+  // page. The finder then sees no beacon initiated and keeps following its
+  // usual no-data path. Once the beacon JS is committed to the page we keep
+  // annotating images so the instrumentation stays consistent. On a page a
+  // client-side framework hydrates, the script would land inside the
+  // framework's markup, which it compares with what it renders. The filter is
+  // not skipped there, because EndDocument() must still clear this document's
+  // beacon state.
+  CheckBeaconPermitted();
   if (element->keyword() != HtmlName::kImg &&
       element->keyword() != HtmlName::kInput) {
     return;
@@ -265,6 +303,10 @@ void CriticalImagesBeaconFilter::EndElementImpl(HtmlElement* element) {
     return;
   }
   driver()->AddAttribute(element, stamp_attribute, stamp_value);
+  if (!csp_nonce_.empty()) {
+    has_beacon_image_ |= !IsInsideSometimesLiteralElement(element);
+    return;
+  }
   if (CanAddPagespeedOnloadToImage(*element)) {
     // Add an onload handler only if one is not already specified on the
     // non-rewritten page.

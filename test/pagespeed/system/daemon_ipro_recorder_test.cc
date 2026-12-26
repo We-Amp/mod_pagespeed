@@ -56,6 +56,7 @@
 #include "pagespeed/system/daemon_purge_check.h"
 #include "pagespeed/system/daemon_record_arm.h"
 #include "test/pagespeed/kernel/base/gtest.h"
+#include "test/pagespeed/kernel/base/mock_message_handler.h"
 #include "test/pagespeed/kernel/base/mock_timer.h"
 #include "test/pagespeed/kernel/http/unknown_headers_field.h"
 #include "test/pagespeed/system/recording_daemon_abi.h"
@@ -155,9 +156,13 @@ class DaemonIproRecorderTest : public testing::Test {
     DaemonRecordOutcome outcome;
     DaemonIproRecorder* recorder = new DaemonIproRecorder(
         abi_.get(), &cache_token_, "/tmp/socket", request_,
-        http_options == nullptr ? defaults : *http_options, &timer_, nullptr,
+        http_options == nullptr ? defaults : *http_options, &timer_, handler_,
         stats);
     recorder->set_outcome_sink_for_testing(&outcome);
+    if (origin_headers_ != nullptr) {
+      recorder->SetOriginHeaders(
+          std::make_unique<ResponseHeaders>(*origin_headers_));
+    }
     if (preliminary != nullptr) {
       recorder->ConsiderResponseHeaders(IproRecorder::kPreliminaryHeaders,
                                         preliminary);
@@ -182,6 +187,9 @@ class DaemonIproRecorderTest : public testing::Test {
   // When set, handed to each recorder Run builds as the origin's caching
   // headers.  Borrowed.
   const ResponseHeaders* origin_caching_ = nullptr;
+  // When set, handed to each recorder as every header of the origin. Borrowed.
+  const ResponseHeaders* origin_headers_ = nullptr;
+  MessageHandler* handler_ = nullptr;
 };
 
 // --- the ordinary path ------------------------------------------------------
@@ -593,6 +601,63 @@ TEST_F(DaemonIproRecorderTest, ASiteWideConfiguredHeaderIsMarkedAtTheSeamToo) {
   EXPECT_NE(GoogleString::npos, CallLog().find(" flags=8")) << CallLog();
 }
 
+TEST_F(DaemonIproRecorderTest, AHeaderTheOriginDidNotSendIsNotMarked) {
+  ResponseHeaders origin;
+  MakeOkHeaders(&origin);
+  origin_headers_ = &origin;
+  ResponseHeaders headers;
+  MakeOkHeaders(&headers);
+  headers.Add("Strict-Transport-Security", "max-age=31536000");
+  headers.ComputeCaching();
+  ASSERT_TRUE(Run(&headers, kBody).stored);
+  EXPECT_NE(GoogleString::npos, CallLog().find(" flags=0")) << CallLog();
+}
+
+TEST_F(DaemonIproRecorderTest, AnIncompleteOriginListMarks) {
+  ResponseHeaders origin;
+  MakeOkHeaders(&origin);
+  origin.MarkHeadersOverflowed();
+  origin_headers_ = &origin;
+  ResponseHeaders headers;
+  MakeOkHeaders(&headers);
+  headers.Add("Strict-Transport-Security", "max-age=31536000");
+  headers.ComputeCaching();
+  ASSERT_TRUE(Run(&headers, kBody).stored);
+  EXPECT_NE(GoogleString::npos, CallLog().find(" flags=8")) << CallLog();
+}
+
+TEST_F(DaemonIproRecorderTest, AHeaderOfTheOriginMarksAndIsReportedOnce) {
+  DaemonIproRecorder::ClearReportedHeadersForTesting();
+  MockMessageHandler handler(new NullMutex);
+  handler_ = &handler;
+  auto run = [this](StringPiece name, bool with_origin) {
+    ResponseHeaders origin;
+    MakeOkHeaders(&origin);
+    origin.Add(name, "1");
+    origin_headers_ = with_origin ? &origin : nullptr;
+    ResponseHeaders headers;
+    MakeOkHeaders(&headers);
+    headers.Add(name, "1");
+    headers.ComputeCaching();
+    EXPECT_TRUE(Run(&headers, kBody).stored);
+    origin_headers_ = nullptr;
+  };
+  // A seam that cannot tell whose header it is reports nothing.
+  run("X-Own", false);
+  EXPECT_EQ(0, handler.MessagesOfType(kWarning));
+  run("X-Own", true);
+  run("x-own", true);
+  EXPECT_EQ(1, handler.MessagesOfType(kWarning));
+  EXPECT_NE(GoogleString::npos, CallLog().find(" flags=8")) << CallLog();
+  EXPECT_EQ(GoogleString::npos, CallLog().find(" flags=0")) << CallLog();
+  for (int i = 0; i < 2 * DaemonIproRecorder::kMaxReportedHeaders; ++i) {
+    run(StrCat("X-Own-", IntegerToString(i)), true);
+  }
+  EXPECT_EQ(DaemonIproRecorder::kMaxReportedHeaders,
+            handler.MessagesOfType(kWarning));
+  DaemonIproRecorder::ClearReportedHeadersForTesting();
+}
+
 // --- the rest of the seam ---------------------------------------------------
 
 TEST_F(DaemonIproRecorderTest, TheOriginsCacheControlIsRecordedNotOurs) {
@@ -934,6 +999,111 @@ TEST_F(DaemonIproRecorderTest, AGzipBodyCapturedAsIdentityIsRefused) {
   EXPECT_EQ(GoogleString::npos, CallLog().find("write_original"));
 }
 
+// brotli -q 11 of ".a { color: red }\n" repeated 20 times.
+const unsigned char kBrotliBody[] = {0x1f, 0x67, 0x01, 0xf8, 0x1d, 0x87, 0xb1, 0xb3, 0xa5, 0x53, 0xca, 0x5f, 0x39, 0x32, 0x52, 0x0d, 0xe2, 0xa2, 0x23, 0xb7, 0xf6, 0xfa, 0x5a, 0x21, 0x8c, 0xac, 0x4c, 0xad, 0xc2, 0x5b, 0x85, 0x30, 0x85, 0xc4, 0x20, 0xe6, 0x27, 0x00};
+// The same of ".x{color:red}", which brotli stores uncompressed.
+const unsigned char kShortBrotliBody[] = {0x0f, 0x06, 0x80, 0x2e, 0x78, 0x7b, 0x63, 0x6f, 0x6c, 0x6f, 0x72, 0x3a, 0x72, 0x65, 0x64, 0x7d, 0x03};
+// zstd -19 of the first.
+const unsigned char kZstdBody[] = {0x28, 0xb5, 0x2f, 0xfd, 0x04, 0x68, 0xcd, 0x00, 0x00, 0x90, 0x2e, 0x61, 0x20, 0x7b, 0x20, 0x63, 0x6f, 0x6c, 0x6f, 0x72, 0x3a, 0x20, 0x72, 0x65, 0x64, 0x20, 0x7d, 0x0a, 0x01, 0x00, 0xa6, 0x4a, 0x9d, 0x61, 0x83, 0x15, 0x2c, 0x82};
+
+template <size_t N>
+StringPiece Bytes(const unsigned char (&bytes)[N]) {
+  return StringPiece(reinterpret_cast<const char*>(bytes), N);
+}
+
+// A header rule can state the coding of a compressed file after the recorder
+// has seen the headers: on Apache only the final headers have it, on IIS none
+// that the recorder sees.  Neither body may be stored as the plain original.
+TEST_F(DaemonIproRecorderTest, ACompressedBodyIsRefusedWhateverTheHeadersSay) {
+  const struct {
+    const char* coding;
+    StringPiece body;
+  } kCases[] = {{"br", Bytes(kBrotliBody)},
+                {"br", Bytes(kShortBrotliBody)},
+                {"zstd", Bytes(kZstdBody)},
+                {"gzip", StringPiece(kGzipBody, sizeof(kGzipBody) - 1)}};
+  for (const auto& c : kCases) {
+    for (const char* type :
+         {"text/css", "application/javascript", "image/svg+xml", "image/png"}) {
+      for (bool preliminary_seen : {true, false}) {
+        SCOPED_TRACE(StrCat(c.coding, " ", type,
+                            preliminary_seen ? " Apache" : " IIS"));
+        ResponseHeaders preliminary;
+        MakeOkHeaders(&preliminary);
+        preliminary.Replace(HttpAttributes::kContentType, type);
+        preliminary.ComputeCaching();
+        ResponseHeaders headers;
+        headers.CopyFrom(preliminary);
+        if (preliminary_seen) {
+          headers.Add(HttpAttributes::kContentEncoding, c.coding);
+          headers.ComputeCaching();
+        }
+        const DaemonRecordOutcome outcome =
+            Run(&headers, c.body, true, nullptr,
+                preliminary_seen ? &preliminary : nullptr);
+        EXPECT_FALSE(outcome.stored);
+        EXPECT_EQ(DaemonRecordVerdict::kRefuse, outcome.verdict);
+        EXPECT_STREQ(daemon_record_reason::kContentEncoded, outcome.reason);
+      }
+    }
+  }
+  EXPECT_EQ(GoogleString::npos, CallLog().find("write_original"));
+}
+
+TEST_F(DaemonIproRecorderTest, AFileNamedAsCompressedIsNotRecorded) {
+  for (const char* url : {"/a/style.css.br", "/a/style.css.gz?v=1",
+                          "/a/STYLE.CSS.ZST"}) {
+    SCOPED_TRACE(url);
+    request_.url = url;
+    ResponseHeaders headers;
+    MakeOkHeaders(&headers);
+    const DaemonRecordOutcome outcome = Run(&headers, kBody);
+    EXPECT_FALSE(outcome.stored);
+    EXPECT_STREQ(daemon_record_reason::kContentEncoded, outcome.reason);
+  }
+  for (const char* url : {"/a.br/style.css", "/a/style.br.css"}) {
+    SCOPED_TRACE(url);
+    request_.url = url;
+    ResponseHeaders headers;
+    MakeOkHeaders(&headers);
+    EXPECT_TRUE(Run(&headers, kBody).stored);
+  }
+}
+
+// Text in another character set, a script with a raw control character, and
+// binary files, compressed by the server or not, are still recorded.
+TEST_F(DaemonIproRecorderTest, OrdinaryBodiesAreStillRecorded) {
+  const struct {
+    const char* type;
+    StringPiece body;
+  } kCases[] = {
+      {"text/css", "/* caf\xe9 */ a{b:c}"},
+      {"text/css", "/* \x93quote\x94 */ a{b:c}"},
+      {"text/css", StringPiece("\xff\xfe"
+                               "a\0{\0}\0\xe9\0",
+                               10)},
+      {"application/javascript", "var x=\"\x01\""},
+      {"image/png", "\x89PNG\r\n\x1a\n\xff\x01"},
+      {"image/x-icon", StringPiece("\0\0\1\0\xff\x02", 6)},
+      {"font/woff2", StringPiece("wOF2\0\1\0\0\xff", 9)}};
+  for (const auto& c : kCases) {
+    for (const char* coding : {"", "br"}) {
+      SCOPED_TRACE(StrCat(c.type, " ", coding));
+      ResponseHeaders preliminary;
+      MakeOkHeaders(&preliminary);
+      preliminary.Replace(HttpAttributes::kContentType, c.type);
+      preliminary.ComputeCaching();
+      ResponseHeaders headers;
+      headers.CopyFrom(preliminary);
+      if (*coding != '\0') {
+        headers.Add(HttpAttributes::kContentEncoding, coding);
+        headers.ComputeCaching();
+      }
+      EXPECT_TRUE(Run(&headers, c.body, true, nullptr, &preliminary).stored);
+    }
+  }
+}
+
 TEST_F(DaemonIproRecorderTest, ATruncatedResponseIsNotRecorded) {
   ResponseHeaders headers;
   MakeOkHeaders(&headers);
@@ -1248,6 +1418,44 @@ TEST_F(DaemonIproRecorderTest, WantsTheBodyOnlyWhileItMayStillRecord) {
     recorder->Fail();
     EXPECT_FALSE(recorder->wants_body());
     recorder->DoneAndSetHeaders(&headers, true);
+  }
+}
+
+// A stated length over the cap is refused at the headers, before a seam
+// reads any of the body; a stated length of exactly the cap is not.
+TEST_F(DaemonIproRecorderTest, AStatedLengthOverTheCapIsRefusedAtTheHeaders) {
+  for (IproRecorder::HeadersKind kind :
+       {IproRecorder::kPreliminaryHeaders, IproRecorder::kFullHeaders}) {
+    ResponseHeaders headers;
+    MakeOkHeaders(&headers);
+    headers.SetContentLength(kDaemonOriginalContentCapBytes + 1);
+    DaemonRecordOutcome outcome;
+    DaemonIproRecorder* recorder = new DaemonIproRecorder(
+        abi_.get(), &cache_token_, "/tmp/socket", request_,
+        kDefaultHttpOptionsForTests, &timer_, nullptr);
+    recorder->set_outcome_sink_for_testing(&outcome);
+    EXPECT_TRUE(recorder->wants_body()) << kind;
+    recorder->ConsiderResponseHeaders(kind, &headers);
+    EXPECT_FALSE(recorder->wants_body()) << kind;
+    EXPECT_FALSE(recorder->failed()) << kind;
+    // Nothing offered afterwards is kept.
+    recorder->Write(kBody, nullptr);
+    EXPECT_EQ(0u, recorder->buffered_bytes_for_testing()) << kind;
+    recorder->DoneAndSetHeaders(&headers, false);
+    EXPECT_TRUE(outcome.done) << kind;
+    EXPECT_FALSE(outcome.stored) << kind;
+  }
+  for (IproRecorder::HeadersKind kind :
+       {IproRecorder::kPreliminaryHeaders, IproRecorder::kFullHeaders}) {
+    ResponseHeaders headers;
+    MakeOkHeaders(&headers);
+    headers.SetContentLength(kDaemonOriginalContentCapBytes);
+    DaemonIproRecorder* recorder = new DaemonIproRecorder(
+        abi_.get(), &cache_token_, "/tmp/socket", request_,
+        kDefaultHttpOptionsForTests, &timer_, nullptr);
+    recorder->ConsiderResponseHeaders(kind, &headers);
+    EXPECT_TRUE(recorder->wants_body()) << kind;
+    recorder->DoneAndSetHeaders(&headers, false);
   }
 }
 

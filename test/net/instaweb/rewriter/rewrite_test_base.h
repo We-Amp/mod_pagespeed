@@ -619,6 +619,17 @@ class RewriteTestBase : public RewriteOptionsTestBase {
     return factory()->SetupCohort(cache, cohort);
   }
 
+  // The same for the cohorts that hold beacon data, which are also set in
+  // server_context().
+  void SetupBeaconCohorts(PropertyCache* cache) {
+    server_context()->set_css_beacon_cohorts(
+        {SetupCohort(cache, RewriteDriver::kBeaconAskedCssCohort),
+         SetupCohort(cache, RewriteDriver::kBeaconCssCohort)});
+    server_context()->set_image_beacon_cohorts(
+        {SetupCohort(cache, RewriteDriver::kBeaconAskedImagesCohort),
+         SetupCohort(cache, RewriteDriver::kBeaconImagesCohort)});
+  }
+
   // Configure the other_server_context_ to use the same LRU cache as the
   // primary server context.
   void SetupSharedCache();

@@ -8,6 +8,7 @@
 // verdict is injected; the answer the engine sends is not changed by any of
 // this, and the existing serve tests cover it.
 
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -19,6 +20,7 @@
 #include "pagespeed/kernel/util/platform.h"
 #include "pagespeed/kernel/util/simple_stats.h"
 #include "pagespeed/system/daemon_abi.h"
+#include "pagespeed/system/daemon_html_breaker.h"
 #include "pagespeed/system/daemon_html_engine.h"
 #include "pagespeed/system/daemon_markdown_reasons.h"
 #include "pagespeed/system/daemon_serve_arm.h"
@@ -40,6 +42,7 @@ const char kPlainTag[] = "W/\"psm-0123456789abcdef\"";
 
 // The fake library's reason indexes (InjectedVerdictDaemonAbi).
 constexpr int kCookieRequest = 3;
+constexpr int kSidecarMissing = 8;
 constexpr int kPurged = 9;
 constexpr int kAbsent = 10;
 constexpr int kBindingStale = 11;
@@ -75,10 +78,12 @@ class RecordingPort : public DaemonHtmlPort {
     emitted.push_back(result);
     return true;
   }
+  bool ServesAsOrigin() const override { return serves_as_origin; }
   void MarkNoCompress() override {}
   void RemoveClientConditionals() override {}
   void RunBlocking(DaemonHtmlCommit commit) override { commit.Run(); }
 
+  bool serves_as_origin = false;
   std::vector<DaemonHtmlServeResult> emitted;
 };
 
@@ -133,6 +138,11 @@ class DaemonMarkdownUnconditionalTest : public testing::Test {
     deps.substrate.abi = &abi_;
     deps.substrate.cache = &volume_;
     deps.substrate.cache_path = "/cache";
+    // Without this a trip is written beside "/cache", where the user may
+    // write on Windows, and every later test starts tripped.
+    deps.trip_store_factory = [](const GoogleString&) {
+      return NewDaemonHtmlTripMemoryStore();
+    };
     deps.purge_source = &source_;
     deps.statistics = &stats_;
     deps.timer = &timer_;
@@ -184,8 +194,26 @@ class DaemonMarkdownUnconditionalTest : public testing::Test {
     abi_.mutable_injection()->verdict = verdict;
     std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
     RecordingPort port;
+    port.serves_as_origin = config_.mode == DaemonHtmlMode::kServeCachedHtml;
     return engine->Serve(facts, &port);
   }
+
+  // The fall-through counters that are not 0, without their prefix.
+  std::map<GoogleString, int64> FellThrough(const char* prefix) {
+    std::map<GoogleString, int64> out;
+    for (const char* const* names :
+         {RewriteStats::kDaemonMarkdownFallthroughReasons,
+          RewriteStats::kDaemonHtmlFallthroughReasons}) {
+      for (; *names != nullptr; ++names) {
+        const Variable* v = stats_.FindVariable(StrCat(prefix, *names));
+        if (v != nullptr && v->Get() != 0) out[*names] = v->Get();
+      }
+    }
+    return out;
+  }
+  using Reasons = std::map<GoogleString, int64>;
+  static constexpr char kMarkdownPrefix[] = "daemon_markdown_fallthrough_";
+  static constexpr char kHtmlPrefix[] = "daemon_html_fallthrough_";
 
   Buckets Counted() {
     Buckets out;
@@ -346,6 +374,99 @@ TEST_F(DaemonMarkdownUnconditionalTest, AReasonWithNoRowIsUnmapped) {
   engine->Serve(Request(), &port);
   EXPECT_EQ(Buckets({0, 0, 0, 0, 0, 2}), Counted());
   EXPECT_EQ(warnings + 1, handler_.MessagesOfType(kWarning));
+}
+
+// A read that failed because another process held the entry: the request is
+// answered, and its result says, what they do for a missing entry.  Only the
+// counter differs; the bucket does not.
+TEST_F(DaemonMarkdownUnconditionalTest, AHeldCopyIsCountedAsBusy) {
+  volume_.held_ids().insert(kPsSentinelAgentMarkdown);
+  const DaemonHtmlServeResult held = Run(FallThrough(kAbsent));
+  EXPECT_EQ(DaemonHtmlServeResult::kFallThrough, held.kind);
+  EXPECT_EQ("absent", held.reason);
+  EXPECT_EQ(Reasons({{"busy", 1}}), FellThrough(kMarkdownPrefix));
+  EXPECT_EQ(kMissNoCopy, Counted());
+
+  // Released: served again, and nothing more is counted.
+  volume_.held_ids().clear();
+  EXPECT_EQ(200, Run(Serve()).status);
+  EXPECT_EQ(Reasons({{"busy", 1}}), FellThrough(kMarkdownPrefix));
+
+  // The copy is not there: absent, as before.
+  volume_.entries().erase(
+      {FakeDaemonVolume::Key(kSite, kUrl), kPsSentinelAgentMarkdown});
+  EXPECT_EQ("absent", Run(FallThrough(kAbsent)).reason);
+  EXPECT_EQ(Reasons({{"absent", 1}, {"busy", 1}}),
+            FellThrough(kMarkdownPrefix));
+}
+
+// Whether the copy was withheld cannot be read: it is not used for this
+// request, whatever the library answers, and is again once it can be.
+TEST_F(DaemonMarkdownUnconditionalTest, AnUnreadableMarkerKeepsTheCopyBack) {
+  volume_.held_ids().insert(kPsSentinelMarkdownWithheld);
+  const DaemonHtmlServeResult held = Run(Serve());
+  EXPECT_EQ(DaemonHtmlServeResult::kFallThrough, held.kind);
+  EXPECT_EQ("absent", held.reason);
+  EXPECT_EQ(Reasons({{"busy", 1}}), FellThrough(kMarkdownPrefix));
+
+  volume_.held_ids().clear();
+  EXPECT_EQ(200, Run(Serve()).status);
+}
+
+TEST_F(DaemonMarkdownUnconditionalTest, AHeldPageIsCountedAsBusy) {
+  volume_.held_ids().insert(kPsSentinelOriginal);
+  abi_.mutable_injection()->facts.flags = 0;
+  EXPECT_EQ("absent", Run(FallThrough(kAbsent)).reason);
+  EXPECT_EQ(Reasons({{"busy", 1}}), FellThrough(kMarkdownPrefix));
+  EXPECT_EQ(kMissNoPage, Counted());
+}
+
+TEST_F(DaemonMarkdownUnconditionalTest, AHeldHeaderBlockIsCountedAsBusy) {
+  abi_.mutable_injection()->sidecar_read_rc = kPsErrBusy;
+  EXPECT_EQ("sidecar_missing", Run(FallThrough(kSidecarMissing)).reason);
+  EXPECT_EQ(Reasons({{"busy", 1}}), FellThrough(kMarkdownPrefix));
+  EXPECT_EQ(kMissNoPage, Counted());
+}
+
+// With no page stored, a held copy changes nothing: the page is missing.
+TEST_F(DaemonMarkdownUnconditionalTest, AHeldCopyOfNoPageIsAbsent) {
+  RemovePage();
+  volume_.held_ids().insert(kPsSentinelAgentMarkdown);
+  Run(FallThrough(kAbsent));
+  EXPECT_EQ(Reasons({{"absent", 1}}), FellThrough(kMarkdownPrefix));
+}
+
+// A held entry is not the cause of any other reason.
+TEST_F(DaemonMarkdownUnconditionalTest, AnotherReasonKeepsItsCounter) {
+  volume_.held_ids().insert(kPsSentinelAgentMarkdown);
+  abi_.mutable_injection()->sidecar_read_rc = kPsErrBusy;
+  Run(FallThrough(kPurged));
+  Run(FallThrough(kParentStale));
+  Run(FallThrough(kCookieRequest));
+  EXPECT_EQ(
+      Reasons({{"purged", 1}, {"parent_stale", 1}, {"cookie_request", 1}}),
+      FellThrough(kMarkdownPrefix));
+}
+
+// serve-cached-html, a request for the page itself.
+TEST_F(DaemonMarkdownUnconditionalTest, AHeldPageIsCountedAsBusyForHtml) {
+  config_.mode = DaemonHtmlMode::kServeCachedHtml;
+  config_.serve_scope = kPsHtmlServeScopeAll;
+  abi_.mutable_injection()->wants_markdown = 0;
+  DaemonHtmlRequestFacts f = Request();
+  f.accept_lines = {"text/html"};
+
+  Run(FallThrough(kAbsent), f);
+  EXPECT_EQ(Reasons({{"absent", 1}}), FellThrough(kHtmlPrefix));
+  volume_.held_ids().insert(kPsSentinelOriginal);
+  EXPECT_EQ("absent", Run(FallThrough(kAbsent), f).reason);
+  EXPECT_EQ(Reasons({{"absent", 1}, {"busy", 1}}), FellThrough(kHtmlPrefix));
+  volume_.held_ids().clear();
+  abi_.mutable_injection()->sidecar_read_rc = kPsErrBusy;
+  EXPECT_EQ("sidecar_missing", Run(FallThrough(kSidecarMissing), f).reason);
+  EXPECT_EQ(Reasons({{"absent", 1}, {"busy", 2}}), FellThrough(kHtmlPrefix));
+  EXPECT_EQ(Reasons(), FellThrough(kMarkdownPrefix));
+  EXPECT_EQ(kNone, Counted());
 }
 
 // Each request is counted in exactly one bucket.

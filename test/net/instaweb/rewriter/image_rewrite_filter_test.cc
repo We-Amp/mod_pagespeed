@@ -74,13 +74,16 @@
 #include "pagespeed/kernel/http/http_options.h"
 #include "pagespeed/kernel/http/response_headers.h"
 #include "pagespeed/kernel/http/semantic_type.h"
+#include "pagespeed/kernel/image/avif_optimizer.h"
 #include "pagespeed/kernel/image/image_util.h"
+#include "pagespeed/kernel/image/read_image.h"
 #include "pagespeed/opt/logging/enums.pb.h"
 #include "pagespeed/opt/logging/log_record.h"
 #include "test/net/instaweb/http/log_record_test_helper.h"
 #include "test/net/instaweb/http/mock_callback.h"
 #include "test/net/instaweb/rewriter/image_testing_peer.h"
 #include "test/net/instaweb/rewriter/mock_critical_images_finder.h"
+#include "test/net/instaweb/rewriter/image_test_base.h"
 #include "test/net/instaweb/rewriter/rewrite_test_base.h"
 #include "test/net/instaweb/rewriter/test_rewrite_driver_factory.h"
 #include "test/pagespeed/kernel/base/gmock.h"
@@ -90,6 +93,7 @@
 #include "test/pagespeed/kernel/html/html_parse_test_base.h"
 #include "test/pagespeed/kernel/http/user_agent_matcher_test_base.h"
 #include "test/pagespeed/kernel/image/test_utils.h"
+#include "test/pagespeed/kernel/thread/worker_test_base.h"
 
 namespace net_instaweb {
 
@@ -1168,6 +1172,277 @@ TEST_F(ImageRewriteTest, ImgDataSrcSet) {
                    "xb.png.pagespeed.ic.0.png 2x\">");
 }
 
+TEST_F(ImageRewriteTest, ImgSrcSetWithoutSrc) {
+  AddFileToMockFetcher("a.png", kBikePngFile, kContentTypePng, 100);
+  AddFileToMockFetcher("b.png", kCuppaPngFile, kContentTypePng, 100);
+
+  options()->EnableFilter(RewriteOptions::kRecompressPng);
+  // The size on the element is not the size of any one candidate.
+  options()->EnableFilter(RewriteOptions::kResizeImages);
+  rewrite_driver()->AddFilters();
+
+  ValidateExpected(
+      "srcset_only",
+      "<img srcset=\"a.png 1x, b.png 2x\" width=10 height=10>",
+      "<img srcset=\"xa.png.pagespeed.ic.0.png 1x, "
+      "xb.png.pagespeed.ic.0.png 2x\" width=10 height=10>");
+  ValidateNoChanges("other_element", "<div srcset=\"a.png 1x\"></div>");
+  ValidateNoChanges("template", "<img srcset=\"a.png  1x,img-{w}.png 2x\">");
+}
+
+TEST_F(ImageRewriteTest, ImgSrcSetAndDataSrcSet) {
+  AddFileToMockFetcher("a.png", kBikePngFile, kContentTypePng, 100);
+  AddFileToMockFetcher("b.png", kCuppaPngFile, kContentTypePng, 100);
+
+  options()->EnableFilter(RewriteOptions::kRecompressPng);
+  rewrite_driver()->AddFilters();
+
+  ValidateExpected("both",
+                   "<img src=\"a.png\" srcset=\"a.png 1x\" "
+                   "data-srcset=\"a.png 1x, b.png 2x\">",
+                   "<img src=\"xa.png.pagespeed.ic.0.png\" "
+                   "srcset=\"xa.png.pagespeed.ic.0.png 1x\" "
+                   "data-srcset=\"xa.png.pagespeed.ic.0.png 1x, "
+                   "xb.png.pagespeed.ic.0.png 2x\">");
+  ValidateExpected("data_only", "<img data-srcset=\"a.png 1x, b.png 2x\">",
+                   "<img data-srcset=\"xa.png.pagespeed.ic.0.png 1x, "
+                   "xb.png.pagespeed.ic.0.png 2x\">");
+  ValidateNoChanges("json", "<img data-srcset='{\"1x\":  \"a.png\"}'>");
+}
+
+TEST_F(ImageRewriteTest, DataSrcSetSwitchedOff) {
+  AddFileToMockFetcher("a.png", kBikePngFile, kContentTypePng, 100);
+
+  options()->EnableFilter(RewriteOptions::kRecompressPng);
+  options()->EnableExtendCacheFilters();
+  options()->set_rewrite_data_srcset(false);
+  rewrite_driver()->AddFilters();
+
+  ValidateExpected("both",
+                   "<img src=\"a.png\" srcset=\"a.png 1x\" "
+                   "data-srcset=\"a.png 1x\">",
+                   "<img src=\"xa.png.pagespeed.ic.0.png\" "
+                   "srcset=\"xa.png.pagespeed.ic.0.png 1x\" "
+                   "data-srcset=\"a.png 1x\">");
+  ValidateNoChanges("data_only", "<img data-srcset=\"a.png 1x\">");
+  ValidateExpected("with_src", "<img src=\"a.png\" data-srcset=\"a.png 1x\">",
+                   "<img src=\"xa.png.pagespeed.ic.0.png\" "
+                   "data-srcset=\"a.png 1x\">");
+}
+
+TEST_F(ImageRewriteTest, DataSrcSetNoTransform) {
+  // The image filter removes the attribute; the cache extender, which runs
+  // later, has to leave the data-srcset alone too.
+  AddFileToMockFetcher("a.png", kBikePngFile, kContentTypePng, 100);
+
+  options()->EnableFilter(RewriteOptions::kRecompressPng);
+  options()->EnableExtendCacheFilters();
+  rewrite_driver()->AddFilters();
+
+  ValidateExpected(
+      "no_transform",
+      "<img data-srcset=\"a.png 1x\" data-pagespeed-no-transform>",
+      "<img data-srcset=\"a.png 1x\">");
+}
+
+class PictureSourceTest : public ImageRewriteTest {
+ protected:
+  void SetUp() override {
+    ImageRewriteTest::SetUp();
+    AddFileToMockFetcher("a.png", kBikePngFile, kContentTypePng, 100);
+    AddFileToMockFetcher("j.jpg", kPuzzleJpgFile, kContentTypeJpeg, 100);
+  }
+  static GoogleString Picture(StringPiece source_attributes,
+                              StringPiece list) {
+    return StrCat("<picture><source ", source_attributes,
+                  source_attributes.empty() ? "" : " ", "srcset=\"", list,
+                  "\"><img alt=\"\"></picture>");
+  }
+};
+
+TEST_F(PictureSourceTest, SourcesAreRewrittenInPicturesOnly) {
+  options()->EnableFilter(RewriteOptions::kRecompressPng);
+  options()->EnableFilter(RewriteOptions::kResizeImages);
+  rewrite_driver()->AddFilters();
+
+  const char kOut[] = "xa.png.pagespeed.ic.0.png";
+  ValidateExpected("picture",
+                   Picture("media=\"(min-width: 9px)\" sizes=\"9px\" "
+                           "width=9 height=9 type=\"IMAGE/PNG; q=1\"",
+                           "a.png 9w"),
+                   Picture("media=\"(min-width: 9px)\" sizes=\"9px\" "
+                           "width=9 height=9 type=\"IMAGE/PNG; q=1\"",
+                           StrCat(kOut, " 9w")));
+  ValidateExpected(
+      "data_srcset",
+      "<picture><source srcset=\"a.png\" data-srcset=\"a.png 2x\"></picture>",
+      StrCat("<picture><source srcset=\"", kOut, "\" data-srcset=\"", kOut,
+             " 2x\"></picture>"));
+  ValidateNoChanges("video", "<video><source srcset=\"a.png\"></video>");
+  ValidateNoChanges("alone", "<source srcset=\"a.png\">");
+  ValidateNoChanges("template", Picture("", "a.png  1x, i-{w}.png 2x"));
+  ValidateNoChanges("svg", Picture("type=\"image/svg+xml\"", "a.png"));
+  ValidateNoChanges("unknown", Picture("type=\"image/jxl\"", "a.png"));
+}
+
+TEST_F(PictureSourceTest, DeclaredTypeIsKeptForPng) {
+  // This image becomes a JPEG where nothing declares its type.
+  options()->EnableFilter(RewriteOptions::kConvertPngToJpeg);
+  options()->set_image_jpeg_recompress_quality(85);
+  options()->EnableExtendCacheFilters();
+  rewrite_driver()->AddFilters();
+
+  ValidateExpected("no_type", Picture("", "a.png"),
+                   Picture("", "xa.png.pagespeed.ic.0.jpg"));
+  ValidateNoChanges("png", Picture("type=\"image/png\"", "a.png"));
+}
+
+TEST_F(PictureSourceTest, DeclaredTypeAndWebp) {
+  options()->EnableFilter(RewriteOptions::kConvertJpegToWebp);
+  options()->EnableFilter(RewriteOptions::kRecompressJpeg);
+  rewrite_driver()->AddFilters();
+  SetupForWebp();
+
+  ValidateExpected("no_type", Picture("", "j.jpg"),
+                   Picture("", "xj.jpg.pagespeed.ic.0.webp"));
+  ValidateExpected("jpeg", Picture("type=\"image/jpeg\"", "j.jpg"),
+                   Picture("type=\"image/jpeg\"", "xj.jpg.pagespeed.ic.0.jpg"));
+  // The declared type is wrong already; a WebP makes it right.
+  ValidateExpected("webp", Picture("type=\"image/webp\"", "j.jpg"),
+                   Picture("type=\"image/webp\"", "xj.jpg.pagespeed.ic.0.webp"));
+  ValidateNoChanges("avif", Picture("type=\"image/avif\"", "j.jpg"));
+}
+
+TEST_F(PictureSourceTest, NoTransformCoversThePicture) {
+  options()->EnableFilter(RewriteOptions::kRecompressPng);
+  options()->EnableExtendCacheFilters();
+  rewrite_driver()->AddFilters();
+
+  const char kOut[] = "xa.png.pagespeed.ic.0.png";
+  for (const char* mark :
+       {"data-pagespeed-no-transform", "pagespeed_no_transform"}) {
+    SCOPED_TRACE(mark);
+    ValidateExpected(
+        StrCat("on_img_", mark),
+        StrCat("<picture><source srcset=\"a.png\"><img srcset=\"a.png 1x\" ",
+               mark, "></picture><picture><source srcset=\"a.png\"></picture>"),
+        StrCat("<picture><source srcset=\"a.png\"><img srcset=\"",
+               Encode("", "ce", "0", "a.png", "png"),
+               " 1x\"></picture><picture><source srcset=\"", kOut,
+               "\"></picture>"));
+    ValidateExpected(
+        StrCat("on_picture_", mark),
+        StrCat("<picture ", mark,
+               "><source srcset=\"a.png\"><img data-srcset=\"a.png 1x\">"
+               "</picture>"),
+        "<picture><source srcset=\"a.png\"><img data-srcset=\"a.png 1x\">"
+        "</picture>");
+    ValidateExpected(
+        StrCat("on_source_", mark),
+        StrCat("<picture><source srcset=\"a.png\" ", mark,
+               "><source srcset=\"a.png\"></picture>"),
+        StrCat("<picture><source srcset=\"a.png\"><source srcset=\"", kOut,
+               "\"></picture>"));
+  }
+}
+
+TEST_F(PictureSourceTest, NoTransformOnPictureAcrossFlush) {
+  options()->EnableFilter(RewriteOptions::kRecompressPng);
+  rewrite_driver()->AddFilters();
+  SetupWriter();
+  rewrite_driver()->StartParse(StrCat(kTestDomain, "windows.html"));
+  rewrite_driver()->ParseText(
+      "<picture data-pagespeed-no-transform><source srcset=\"a.png\">");
+  rewrite_driver()->Flush();
+  rewrite_driver()->ParseText(
+      "<source srcset=\"a.png\"><img src=\"a.png\"></picture>");
+  rewrite_driver()->FinishParse();
+  EXPECT_EQ(
+      "<picture><source srcset=\"a.png\"><source srcset=\"a.png\">"
+      "<img src=\"a.png\"></picture>",
+      output_buffer_);
+}
+
+TEST_F(PictureSourceTest, CacheExtensionOnly) {
+  options()->EnableExtendCacheFilters();
+  rewrite_driver()->AddFilters();
+  ValidateExpected(
+      "extend", Picture("type=\"image/png\"", "a.png 1x"),
+      Picture("type=\"image/png\"",
+              StrCat(Encode("", "ce", "0", "a.png", "png"), " 1x")));
+  ValidateNoChanges("video", "<video><source srcset=\"a.png\"></video>");
+  ValidateNoChanges("marked",
+                    "<picture><source srcset=\"a.png\">"
+                    "<img alt=\"\" data-pagespeed-no-transform></picture>");
+}
+
+TEST_F(PictureSourceTest, SwitchedOff) {
+  options()->EnableFilter(RewriteOptions::kRecompressPng);
+  options()->EnableExtendCacheFilters();
+  options()->set_rewrite_picture_sources(false);
+  rewrite_driver()->AddFilters();
+  ValidateNoChanges("off", Picture("", "a.png"));
+  ValidateNoChanges("off_data",
+                    "<picture><source data-srcset=\"a.png\"></picture>");
+  // The images of an <img> have an option of their own.
+  ValidateExpected("img", "<img data-srcset=\"a.png 1x\">",
+                   "<img data-srcset=\"xa.png.pagespeed.ic.0.png 1x\">");
+}
+
+TEST_F(PictureSourceTest, DataSrcSetSwitchedOff) {
+  options()->EnableFilter(RewriteOptions::kRecompressPng);
+  options()->EnableExtendCacheFilters();
+  options()->set_rewrite_data_srcset(false);
+  rewrite_driver()->AddFilters();
+  ValidateExpected(
+      "data_off",
+      "<picture><source srcset=\"a.png\" data-srcset=\"a.png 2x\"></picture>",
+      "<picture><source srcset=\"xa.png.pagespeed.ic.0.png\" "
+      "data-srcset=\"a.png 2x\"></picture>");
+}
+
+TEST_F(ImageRewriteTest, SrcSetCandidateLimit) {
+  AddFileToMockFetcher("a.png", kBikePngFile, kContentTypePng, 100);
+
+  options()->EnableFilter(RewriteOptions::kRecompressPng);
+  options()->EnableExtendCacheFilters();
+  rewrite_driver()->AddFilters();
+  PageWorkBudget::Limits limits;
+  limits.srcset_candidates = 3;
+  rewrite_driver()->page_work_budget()->set_limits_for_testing(limits);
+
+  const char kTwoIn[] = "<img data-srcset=\"a.png 1x, a.png 2x\">";
+  const char kTwoOut[] =
+      "<img data-srcset=\"xa.png.pagespeed.ic.0.png 1x, "
+      "xa.png.pagespeed.ic.0.png 2x\">";
+  const char kOneIn[] = "<img data-srcset=\"a.png 1x\">";
+  const char kOneOut[] = "<img data-srcset=\"xa.png.pagespeed.ic.0.png 1x\">";
+  // Whole attributes only: the second pair does not fit, the single one after
+  // it does, and nothing after that. The next document starts afresh.
+  ValidateExpected("limit", StrCat(kTwoIn, kTwoIn, kOneIn, kOneIn),
+                   StrCat(kTwoOut, kTwoIn, kOneOut, kOneIn));
+  ValidateExpected("next_document", kTwoIn, kTwoOut);
+}
+
+TEST_F(ImageRewriteTest, SrcSetOverLimitIsStillCacheExtended) {
+  AddFileToMockFetcher("a.png", kBikePngFile, kContentTypePng, 100);
+
+  options()->EnableFilter(RewriteOptions::kRecompressPng);
+  options()->EnableExtendCacheFilters();
+  rewrite_driver()->AddFilters();
+  PageWorkBudget::Limits limits;
+  limits.srcset_candidates = 1;
+  rewrite_driver()->page_work_budget()->set_limits_for_testing(limits);
+
+  // Without a src. The limit is on recompression only.
+  const GoogleString extended = Encode("", "ce", "0", "a.png", "png");
+  ValidateExpected(
+      "over", "<img srcset=\"a.png 1x, a.png 2x\">",
+      StrCat("<img srcset=\"", extended, " 1x, ", extended, " 2x\">"));
+  ValidateExpected("within", "<img srcset=\"a.png 1x\">",
+                   "<img srcset=\"xa.png.pagespeed.ic.0.png 1x\">");
+}
+
 TEST_F(ImageRewriteTest, ImgAmpSrcSet) {
   AddFileToMockFetcher("a.png", kBikePngFile, kContentTypePng, 100);
   AddFileToMockFetcher("b.png", kCuppaPngFile, kContentTypePng, 100);
@@ -1212,8 +1487,9 @@ TEST_F(ImageRewriteTest, ImgSrcSetRewrittenOncePerElement) {
       "<img src=\"a.png\" src=\"a.png\" data-src=\"a.png\" "
       "srcset=\"a.png 1x, b.png 2x\">");
   rewrite_driver()->Flush();
-  // Three image-valued attributes plus two srcset candidates.
-  EXPECT_EQ(5, rewrite_driver()->num_initiated_rewrites());
+  // Two image-valued attributes (the second src does not count) plus two
+  // srcset candidates.
+  EXPECT_EQ(4, rewrite_driver()->num_initiated_rewrites());
   rewrite_driver()->FinishParse();
 }
 
@@ -3565,6 +3841,43 @@ TEST_F(ImageRewriteTest, RewritesDroppedDueToMIMETypeUnknownTest) {
   EXPECT_EQ(1, rewrites_drops->Get());
 }
 
+// SVG and ICO files are sent as they are. That is not a sign of a damaged
+// file, so they are counted apart from the images of unknown format.
+TEST_F(ImageRewriteTest, SvgAndIcoAreNotCountedAsUnknown) {
+  options()->EnableFilter(RewriteOptions::kRecompressPng);
+  rewrite_driver()->AddFilters();
+  const char kIco[] =
+      "\0\0\1\0\1\0"
+      "\x10\x10\0\0\1\0\x20\0\4\0\0\0\x16\0\0\0"
+      "data";
+  ResponseHeaders svg_headers;
+  SetDefaultLongCacheHeaders(&kContentTypeXml, &svg_headers);
+  svg_headers.Replace(HttpAttributes::kContentType, "image/svg+xml");
+  svg_headers.ComputeCaching();
+  SetFetchResponse(AbsolutifyUrl("a.svg"), svg_headers,
+                   "<?xml version='1.0'?><svg></svg>");
+  SetResponseWithDefaultHeaders("b.ico", kContentTypeIco,
+                                StringPiece(kIco, sizeof(kIco) - 1), 100);
+  SetResponseWithDefaultHeaders("damaged.png", kContentTypePng,
+                                "\x89PXG\r\n\x1a\n is not a PNG", 100);
+  Variable* unsupported = statistics()->GetVariable(
+      ImageRewriteFilter::kImageRewritesDroppedUnsupportedFormat);
+  Variable* unknown = statistics()->GetVariable(
+      ImageRewriteFilter::kImageRewritesDroppedMIMETypeUnknown);
+  Variable* dropped =
+      statistics()->GetVariable("image_rewrites_dropped_intentionally");
+
+  ValidateNoChanges("supported", "<img src=\"a.svg\"><img src=\"b.ico\">");
+  EXPECT_EQ(2, unsupported->Get());
+  EXPECT_EQ(0, unknown->Get());
+  EXPECT_EQ(2, dropped->Get());
+
+  ValidateNoChanges("damaged", "<img src=\"damaged.png\">");
+  EXPECT_EQ(2, unsupported->Get());
+  EXPECT_EQ(1, unknown->Get());
+  EXPECT_EQ(3, dropped->Get());
+}
+
 TEST_F(ImageRewriteTest, JpegQualityForSmallScreens) {
   ResetUserAgent(
       "Mozilla/5.0 (Linux; U; Android 4.0.1; en-us; "
@@ -4511,6 +4824,205 @@ TEST_F(ImageRewriteTest, StillPngWebpUrlIsRebuiltAsWebp) {
 // The minting keys are derived from real requests via the production
 // SetLibWebpLevel/SetAvifLevel, never hand-assembled.
 
+// AVIF originals are served as they are: no decoder is created for them.
+class AvifOriginalTest : public ImageRewriteTest {
+ protected:
+  class WaitFetch : public StringAsyncFetch {
+   public:
+    WaitFetch(const RequestContextPtr& request, GoogleString* content,
+              ThreadSystem* threads)
+        : StringAsyncFetch(request, content), sync_(threads) {}
+    void HandleDone(bool ok) override {
+      StringAsyncFetch::HandleDone(ok);
+      sync_.Notify();
+    }
+    void Wait() { sync_.Wait(); }
+
+   private:
+    WorkerTestBase::SyncPoint sync_;
+  };
+
+  void MakeAvif() {
+    GoogleString jpeg;
+    ASSERT_TRUE(LoadFile(kPuzzleJpgFile, &jpeg));
+    Image::CompressionOptions* encode = new Image::CompressionOptions;
+    encode->recompress_jpeg = true;
+    encode->convert_jpeg_to_avif = true;
+    encode->preferred_avif = pagespeed::image_compression::LIBAVIF_LOSSY;
+    // A quality well above that of the filter, so that recompressing it would
+    // save bytes.
+    encode->avif_quality = 95;
+    std::unique_ptr<Image> image(NewImage(jpeg, "a.jpg", GTestTempDir(), encode,
+                                          timer(), message_handler()));
+    image->output_size();
+    ASSERT_EQ(IMAGE_AVIF, image->image_type());
+    avif_ = image->Contents().as_string();
+  }
+
+  // Serves the AVIF, with or without a type, and CSS that refers to it.
+  void Serve(StringPiece name, const ContentType* type) {
+    ResponseHeaders headers;
+    SetDefaultLongCacheHeaders(&kContentTypeAvif, &headers);
+    headers.RemoveAll(HttpAttributes::kContentType);
+    if (type != nullptr) {
+      headers.Add(HttpAttributes::kContentType, type->mime_type());
+    }
+    headers.ComputeCaching();
+    SetFetchResponse(StrCat(kTestDomain, name), headers, avif_);
+    SetResponseWithDefaultHeaders(StrCat(name, ".css"), kContentTypeCss,
+                                  Css(name), 100);
+  }
+
+  // Two backgrounds that could go in one sprite.
+  static GoogleString Css(StringPiece name) {
+    return StrCat("#a{background:url(", name,
+                  ") 0 0;width:10px;height:10px}"
+                  "#b{background:url(",
+                  name, ") 0 -20px;width:10px;height:10px}");
+  }
+
+  // Starts a request with empty caches.
+  void NewRequest() {
+    lru_cache()->Clear();
+    ResetForAvif();
+    before_ = pagespeed::image_compression::AvifDecodersCreatedForTesting();
+  }
+
+  // How many decoders this request created.
+  int Created() {
+    return pagespeed::image_compression::AvifDecodersCreatedForTesting() -
+           before_;
+  }
+
+  void FetchInPlace(StringPiece name, GoogleString* content) {
+    content->clear();
+    // An image without a type can finish after the driver.
+    WaitFetch fetch(rewrite_driver()->request_context(), content,
+                    server_context()->thread_system());
+    EXPECT_TRUE(
+        rewrite_driver()->FetchResource(StrCat(kTestDomain, name), &fetch));
+    fetch.Wait();
+    rewrite_driver()->WaitForShutDown();
+    ClearRewriteDriver();
+    EXPECT_TRUE(fetch.success()) << name;
+  }
+
+  // Requests the image in every way that rewrites images.
+  void RequestInEveryWay() {
+    ASSERT_NO_FATAL_FAILURE(MakeAvif());
+    const struct {
+      const char* name;
+      const ContentType* type;
+    } kImages[] = {{"a.avif", &kContentTypeAvif},
+                   {"b.jpg", &kContentTypeJpeg},
+                   {"c.png", &kContentTypePng},
+                   {"d.jpg", nullptr}};
+    for (const auto& image : kImages) {
+      const StringPiece name = image.name;
+      Serve(name, image.type);
+      const struct {
+        const char* id;
+        GoogleString html;
+      } kPages[] = {
+          {"plain", StrCat("<img src=", name, ">")},
+          {"resized", StrCat("<img src=", name, " width=100 height=75>")},
+          {"srcset", StrCat("<img src=", name, " srcset=\"", name, " 1x, ",
+                            name, " 2x\">")},
+          {"style_attribute",
+           StrCat("<div style=\"background:url(", name, ")\"></div>")},
+          {"style", StrCat("<style>", Css(name), "</style>")},
+          {"css", StrCat("<link rel=stylesheet href=", name, ".css>")},
+      };
+      for (const auto& page : kPages) {
+        NewRequest();
+        Parse(StrCat(page.id, "_", name), page.html);
+        EXPECT_EQ(GoogleString::npos, output_buffer_.find("data:image"))
+            << page.id << " " << name;
+        EXPECT_EQ(0, Created()) << page.html;
+      }
+
+      GoogleString content;
+      ResponseHeaders headers;
+      const StringPiece extension = name.substr(name.rfind('.') + 1);
+      for (const char* dimensions : {"x", "100x75x"}) {
+        NewRequest();
+        FetchResourceUrl(StrCat(kTestDomain, dimensions, name,
+                                ".pagespeed.ic.0.", extension),
+                         &content, &headers);
+        // A response without a type is not served on this kind of URL.
+        EXPECT_EQ(image.type != nullptr, avif_ == content)
+            << dimensions << name << " " << headers.ToString();
+        EXPECT_EQ(0, Created()) << dimensions << name;
+      }
+
+      NewRequest();
+      FetchInPlace(name, &content);
+      EXPECT_TRUE(avif_ == content) << name;
+      EXPECT_EQ(0, Created()) << name;
+      NewRequest();
+      FetchInPlace(StrCat(name, ".css"), &content);
+      EXPECT_EQ(0, Created()) << name;
+    }
+
+    // The count works.
+    NewRequest();
+    pagespeed::image_compression::ScanlineStatus status;
+    std::unique_ptr<pagespeed::image_compression::MultipleFrameReader> reader(
+        pagespeed::image_compression::CreateImageFrameReader(
+            pagespeed::image_compression::IMAGE_AVIF, avif_.data(),
+            avif_.size(), message_handler(), &status));
+    EXPECT_EQ(1, Created());
+  }
+
+  void InPlace() {
+    options()->set_in_place_rewriting_enabled(true);
+    options()->set_in_place_wait_for_optimized(true);
+  }
+
+  GoogleString avif_;
+  int before_ = 0;
+};
+
+TEST_F(AvifOriginalTest, NotDecodedWithTheDefaultFilters) {
+  options()->SetRewriteLevel(RewriteOptions::kCoreFilters);
+  InPlace();
+  RequestInEveryWay();
+}
+
+TEST_F(AvifOriginalTest, NotDecodedWithEveryImageFilter) {
+  options()->SetRewriteLevel(RewriteOptions::kCoreFilters);
+  for (const RewriteOptions::Filter filter :
+       {RewriteOptions::kConvertGifToPng,
+        RewriteOptions::kConvertJpegToAvif,
+        RewriteOptions::kConvertPngToJpeg,
+        RewriteOptions::kConvertToAvifAnimated,
+        RewriteOptions::kConvertToAvifLossless,
+        RewriteOptions::kConvertToWebpAnimated,
+        RewriteOptions::kConvertToWebpLossless,
+        RewriteOptions::kDelayImages,
+        RewriteOptions::kInlineCss,
+        RewriteOptions::kInlineImages,
+        RewriteOptions::kInPlaceOptimizeForBrowser,
+        RewriteOptions::kInsertImageDimensions,
+        RewriteOptions::kRecompressAvif,
+        RewriteOptions::kResizeImages,
+        RewriteOptions::kResizeMobileImages,
+        RewriteOptions::kResizeToRenderedImageDimensions,
+        RewriteOptions::kResponsiveImages,
+        RewriteOptions::kResponsiveImagesZoom,
+        RewriteOptions::kRewriteCss,
+        RewriteOptions::kSpriteImages}) {
+    options()->EnableFilter(filter);
+  }
+  options()->set_image_inline_max_bytes(1 << 30);
+  options()->set_css_image_inline_max_bytes(1 << 30);
+  options()->set_min_image_size_low_resolution_bytes(1);
+  options()->set_max_image_size_low_resolution_bytes(1 << 30);
+  options()->set_always_rewrite_css(true);
+  InPlace();
+  RequestInEveryWay();
+}
+
 TEST_F(ImageRewriteTest, AvifRecompressAloneDoesNotSelectAnimatedKey) {
   // Recompression without animated conversion must key at the lossless+alpha
   // level: the animated level would produce identical output under a second
@@ -5412,9 +5924,11 @@ TEST_F(ImageRewriteTest, RewriteMultipleAttributes) {
 
   options()->ClearSignatureForTesting();
   options()->AddUrlValuedAttribute("img", "data-src", semantic_type::kImage);
+  options()->AddUrlValuedAttribute("img", "data-alt", semantic_type::kImage);
   server_context()->ComputeSignature(options());
 
-  // A, B, and D are real image files, so they should be properly rewritten.
+  // A and B are real image files, so they should be properly rewritten. D is
+  // one too, but it is named by a repeated attribute, which browsers ignore.
   AddFileToMockFetcher("a.jpg", kPuzzleJpgFile, kContentTypeJpeg, 100);
   AddFileToMockFetcher("b.jpg", kPuzzleJpgFile, kContentTypeJpeg, 100);
   AddFileToMockFetcher("d.jpg", kPuzzleJpgFile, kContentTypeJpeg, 100);
@@ -5424,11 +5938,10 @@ TEST_F(ImageRewriteTest, RewriteMultipleAttributes) {
 
   ValidateExpected(
       "multiple_attributes",
-      "<img src=a.jpg data-src=b.jpg data-src=c.jpg data-src=d.jpg>",
+      "<img src=a.jpg data-src=b.jpg data-alt=c.jpg data-src=d.jpg>",
       StrCat("<img src=", Encode("", "ic", "0", "a.jpg", "jpg"),
-             " data-src=", Encode("", "ic", "0", "b.jpg", "jpg"),
-             " data-src=", Encode("", "ce", "0", "c.jpg", "jpg"),
-             " data-src=", Encode("", "ic", "0", "d.jpg", "jpg"), ">"));
+             " data-src=", Encode("", "ic", "0", "b.jpg", "jpg"), " data-alt=",
+             Encode("", "ce", "0", "c.jpg", "jpg"), " data-src=d.jpg>"));
 }
 
 TEST_F(ImageRewriteTest, NoTransformOptimized) {
@@ -5495,6 +6008,44 @@ TEST_F(ImageRewriteTest, ReportDimensionsToJs) {
                    "<script>",
                    js, "</script>"),
             output_buffer_);
+}
+
+// The script is inline, so it is left out where the page's policy blocks it.
+TEST_F(ImageRewriteTest, ReportDimensionsToJsFollowsCsp) {
+  options()->EnableFilter(RewriteOptions::kExperimentCollectMobImageInfo);
+  AddRecompressImageFilters();
+  rewrite_driver()->AddFilters();
+  AddFileToMockFetcher(StrCat(kTestDomain, k1x1GifFile), k1x1GifFile,
+                       kContentTypeGif, 100);
+  auto page = [](StringPiece script_src) {
+    return StrCat(
+        "<meta http-equiv=\"Content-Security-Policy\" "
+        "content=\"script-src ",
+        script_src, "\"><img src=\"", k1x1GifFile, "\">");
+  };
+  ParseUrl(StrCat(kTestDomain, "blocked.html"), page("'nonce-abc'"));
+  EXPECT_THAT(output_buffer_,
+              ::testing::Not(::testing::HasSubstr("psMobStaticImageInfo")));
+  ParseUrl(StrCat(kTestDomain, "allowed.html"), page("'unsafe-inline'"));
+  EXPECT_THAT(output_buffer_, ::testing::HasSubstr("psMobStaticImageInfo"));
+}
+
+TEST_F(ImageRewriteTest, ReportDimensionsToJsEncodesUrls) {
+  options()->EnableFilter(RewriteOptions::kExperimentCollectMobImageInfo);
+  AddRecompressImageFilters();
+  rewrite_driver()->AddFilters();
+  const GoogleString gif_url = StrCat(kTestDomain, "a.gif?b&c");
+  AddFileToMockFetcher(gif_url, k1x1GifFile, kContentTypeGif, 100);
+
+  SetupWriter();
+  rewrite_driver()->StartParse(StrCat(kTestDomain, "dims.html"));
+  rewrite_driver()->ParseText(StrCat("<img src=\"", gif_url, "\">"));
+  rewrite_driver()->FinishParse();
+
+  EXPECT_NE(GoogleString::npos, output_buffer_.find(StrCat(
+                                    "psMobStaticImageInfo = {\"", kTestDomain,
+                                    "a.gif?b\\x26c\":{w:1,h:1},}")))
+      << output_buffer_;
 }
 
 TEST_F(ImageRewriteTest, ReportDimensionsToJsPartial) {
@@ -6090,6 +6641,37 @@ TEST_F(ImageRewriteTest, AnimatedGifOverFrameCapNotConverted) {
                           0, 0, 0,  // jpg
                           0, 0, 1,  // gif animated
                           true);
+}
+
+// An animation with more frames than the AVIF writer encodes keeps its URL,
+// and the conversion is not tried again when the next page uses the image.
+TEST_F(ImageRewriteTest, AnimatedGifOverAvifFrameLimitIsTriedOnce) {
+  StdioFileSystem stdio_file_system;
+  GoogleString cradle;
+  ASSERT_TRUE(stdio_file_system.ReadFile(
+      StrCat(GTestSrcDir(), "/test/net/instaweb/rewriter/testdata/",
+             kCradleAnimation)
+          .c_str(),
+      &cradle, message_handler()));
+  const GoogleString gif = AppendCopyOfLastGifFrame(cradle);
+  ASSERT_LT(cradle.size(), gif.size());
+
+  options()->EnableFilter(RewriteOptions::kConvertToAvifAnimated);
+  ResetForAvif();
+  SetResponseWithDefaultHeaders("long.gif", kContentTypeGif, gif, 100);
+  rewrite_driver()->AddFilters();
+
+  Histogram* avif_failures = statistics()->GetHistogram(
+      ImageRewriteFilter::kImageAvifFromGifAnimatedFailureMs);
+  Histogram* avif_successes = statistics()->GetHistogram(
+      ImageRewriteFilter::kImageAvifFromGifAnimatedSuccessMs);
+  for (int i = 0; i < 2; ++i) {
+    Parse(StrCat("long_animation_", i), "<img src=\"long.gif\">");
+    EXPECT_EQ(1, CountSubstring(output_buffer_, "<img src=\"long.gif\">"))
+        << output_buffer_;
+    EXPECT_EQ(1, avif_failures->Count()) << i;
+    EXPECT_EQ(0, avif_successes->Count()) << i;
+  }
 }
 
 TEST_F(ImageRewriteTest, AnimatedGifToWebpNotEnabled) {

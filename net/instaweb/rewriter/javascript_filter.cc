@@ -19,6 +19,7 @@
 
 #include "net/instaweb/rewriter/public/javascript_filter.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <memory>
 
@@ -50,6 +51,8 @@
 #include "pagespeed/kernel/http/google_url.h"
 #include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/kernel/http/response_headers.h"
+#include "pagespeed/kernel/js/js_keywords.h"
+#include "pagespeed/kernel/js/js_tokenizer.h"
 #include "pagespeed/opt/logging/enums.pb.h"
 #include "pagespeed/opt/logging/log_record.h"
 
@@ -193,6 +196,52 @@ bool IsModuleScriptElement(const HtmlElement* element) {
 
 }  // namespace
 
+namespace {
+
+bool IsAsciiText(StringPiece text) {
+  return std::all_of(text.begin(), text.end(), [](char c) {
+    return static_cast<unsigned char>(c) < 0x80 && c != 0 && c != 0x1B;
+  });
+}
+
+// Whether a script that may be read in another charset than UTF-8 can be
+// replaced by its minified form.
+bool MayRewriteInAnyCharset(StringPiece original, StringPiece minified,
+                            JavascriptRewriteConfig* config) {
+  if (IsAsciiText(original)) {
+    return true;
+  }
+  // The minified form is checked too, as it has other neighbours.
+  if (!ScriptReadsTheSameInAnyCharset(original) ||
+      !ScriptReadsTheSameInAnyCharset(minified)) {
+    return false;
+  }
+  // Outside strings and comments, the minifier drops the white space of
+  // Unicode, which is other text in other charsets.
+  pagespeed::js::JsTokenizer tokenizer(config->js_tokenizer_patterns(),
+                                       original);
+  while (true) {
+    StringPiece token;
+    switch (tokenizer.NextToken(&token)) {
+      case pagespeed::JsKeywords::kEndOfInput:
+        return true;
+      case pagespeed::JsKeywords::kError:
+        return false;
+      case pagespeed::JsKeywords::kWhitespace:
+      case pagespeed::JsKeywords::kLineSeparator:
+      case pagespeed::JsKeywords::kSemiInsert:
+        if (!IsAsciiText(token)) {
+          return false;
+        }
+        break;
+      default:
+        break;
+    }
+  }
+}
+
+}  // namespace
+
 JavascriptFilter::JavascriptFilter(RewriteDriver* driver)
     : RewriteFilter(driver),
       script_type_(kNoScript),
@@ -208,10 +257,12 @@ void JavascriptFilter::InitStats(Statistics* statistics) {
 class JavascriptFilter::Context : public SingleRewriteContext {
  public:
   Context(RewriteDriver* driver, RewriteContext* parent,
-          JavascriptRewriteConfig* config, bool output_source_map)
+          JavascriptRewriteConfig* config, bool output_source_map,
+          StringPiece page_charset)
       : SingleRewriteContext(driver, parent, nullptr),
         config_(config),
-        output_source_map_(output_source_map) {}
+        output_source_map_(output_source_map),
+        utf8_page_(IsUtf8Name(page_charset)) {}
 
   // Rewriting JS actually produces 2 output resources. Rewritten JS and a
   // source map, but RewriteContext doesn't really know how to deal with one
@@ -290,6 +341,33 @@ class JavascriptFilter::Context : public SingleRewriteContext {
       return kRewriteFailed;
     }
 
+    const StringPiece text = input->ExtractUncompressedContents();
+    StringPiece charset = input->charset();
+    const StringPiece bom_charset = GetCharsetForBom(text);
+    const bool has_utf8_bom = bom_charset == kUtf8Charset;
+    bool may_rewrite;
+    if (!bom_charset.empty()) {
+      // This comes before any other charset.
+      may_rewrite = has_utf8_bom;
+    } else if (!charset.empty() && !IsValidCharsetValue(charset)) {
+      // Browsers may understand it, but the rewritten script is served without.
+      may_rewrite = IsAsciiText(text);
+    } else {
+      if (charset.starts_with("\"")) {
+        charset = charset.substr(1, charset.size() - 2);
+      }
+      may_rewrite =
+          (charset.empty() ? utf8_page_ : IsUtf8Name(charset)) ||
+          MayRewriteInAnyCharset(text, code_block.rewritten_code(), config_);
+    }
+    if (!may_rewrite) {
+      message_handler->Message(kInfo,
+                               "Script %s not rewritten: its charset is not "
+                               "known to be safe to minify.",
+                               code_block.message_id().c_str());
+      return kRewriteFailed;
+    }
+
     // Write out source map before rewritten JS so that we can embed the
     // source map URL into the rewritten JS.
     if (code_block.SourceMappings().empty()) {
@@ -332,9 +410,17 @@ class JavascriptFilter::Context : public SingleRewriteContext {
         code_block.AppendSourceMapUrl(source_map->url());
       }
     }
-    // Code block was optimized, so write out the new version.
-    if (!WriteExternalScriptTo(input, code_block.rewritten_code(),
-                               server_context, rewritten)) {
+    // Code block was optimized, so write out the new version. The minifier
+    // drops the byte order mark, which can be all that says it is UTF-8.
+    GoogleString with_bom;
+    StringPiece rewritten_code = code_block.rewritten_code();
+    if (has_utf8_bom && !IsAsciiText(rewritten_code) &&
+        GetCharsetForBom(rewritten_code).empty()) {
+      with_bom = StrCat(kUtf8Bom, rewritten_code);
+      rewritten_code = with_bom;
+    }
+    if (!WriteExternalScriptTo(input, rewritten_code, server_context,
+                               rewritten)) {
       config_->failed_to_write()->Add(1);
       return kRewriteFailed;
     }
@@ -413,6 +499,11 @@ class JavascriptFilter::Context : public SingleRewriteContext {
     } else {
       return true;  // Do return original JS as fallback for rewritten JS.
     }
+  }
+
+  // Never empty: results stored without a suffix did not depend on the charset.
+  GoogleString CacheKeySuffix() const override {
+    return utf8_page_ ? "_u8" : "_x";
   }
 
   const char* id() const override {
@@ -509,6 +600,9 @@ class JavascriptFilter::Context : public SingleRewriteContext {
 
   JavascriptRewriteConfig* config_;
   bool output_source_map_;
+  // Whether a script that does not say its own charset is read as UTF-8, by
+  // the page or the script element.
+  bool utf8_page_;
 };
 
 void JavascriptFilter::StartElementImpl(HtmlElement* element) {
@@ -648,6 +742,11 @@ void JavascriptFilter::RewriteInlineScript(HtmlCharactersNode* body_node) {
     config_->did_not_shrink()->Add(1);
     return;
   }
+  if (!IsUtf8Name(driver()->containing_charset()) &&
+      !MayRewriteInAnyCharset(*script, code_block.rewritten_code(),
+                              config_.get())) {
+    return;
+  }
   // In a document that may be read as XML, the script is character data,
   // CDATA sections and comments to the XML parser, and plain text to the
   // minifier. Minification drops comments, with any marker inside them, and
@@ -711,8 +810,12 @@ void JavascriptFilter::RewriteExternalScript(
   if (driver()->options()->js_preserve_urls()) {
     slot->set_preserve_urls(true);
   }
+  StringPiece charset(script_in_progress->AttributeValue(HtmlName::kCharset));
+  if (charset.empty()) {
+    charset = driver()->containing_charset();
+  }
   Context* jrc = new Context(driver(), nullptr, config_.get(),
-                             false /* output_source_map */);
+                             false /* output_source_map */, charset);
   jrc->AddSlot(slot);
   driver()->InitiateRewrite(jrc);
 }
@@ -734,7 +837,8 @@ RewriteContext* JavascriptFilter::MakeRewriteContext() {
   // disabled for this resource (eg because we've recognized it as a library).
   // This usually happens because the underlying JS content or rewrite
   // configuration changed since the client fetched a rewritten page.
-  return new Context(driver(), nullptr, config_.get(), output_source_map());
+  return new Context(driver(), nullptr, config_.get(), output_source_map(),
+                     StringPiece());
 }
 
 RewriteContext* JavascriptFilter::MakeNestedRewriteContext(
@@ -742,7 +846,7 @@ RewriteContext* JavascriptFilter::MakeNestedRewriteContext(
   InitializeConfigIfNecessary();
   // A nested rewrite, should work just like an HTML rewrite does.
   Context* context = new Context(nullptr /* driver */, parent, config_.get(),
-                                 output_source_map());
+                                 output_source_map(), StringPiece());
   context->AddSlot(slot);
   return context;
 }

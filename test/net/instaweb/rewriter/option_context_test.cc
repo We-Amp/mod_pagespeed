@@ -700,7 +700,9 @@ TEST_F(OptionContextTest, TheBaseClassIsNotTheLargestOptionsClass) {
   // worst case and the Apache case would be redundant. Today it carries
   // markedly fewer, which is exactly why that other test has to exist.
   std::unique_ptr<RewriteOptions> base(NewOptions());
-  EXPECT_LT(base->all_options().size(), 200u)
+  // The same number as in ApacheConfigOptionContextTest.ThisBinarySeesThe-
+  // FullPropertyTable, so that it lies between the two table sizes.
+  EXPECT_LT(base->all_options().size(), 225u)
       << "base RewriteOptions has grown to the size of the server-flavour "
          "classes; re-check which class the bound should be derived against";
 }

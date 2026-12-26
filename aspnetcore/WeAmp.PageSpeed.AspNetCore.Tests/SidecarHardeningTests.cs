@@ -252,6 +252,7 @@ public class SidecarHardeningTests
             psi.FileName.Should().Be(nginx, "absent the shim, nginx is launched directly");
             psi.ArgumentList.Should().ContainInOrder("-p", prefix, "-c", conf, "-g", "daemon off;");
             psi.ArgumentList.Should().NotContain(nginx, "the binary path is FileName, not an argument, in the direct path");
+            psi.Environment.Should().NotContainKey("PAGESPEED_LAUNCH_PARENT_PID", "only the shim removes the variable again");
         }
         finally { TryDeleteDir(dir); }
     }
@@ -281,6 +282,52 @@ public class SidecarHardeningTests
             psi.ArgumentList.Should().ContainInOrder(nginx, "-p", prefix, "-c", conf, "-g", "daemon off;");
         }
         finally { TryDeleteDir(dir); }
+    }
+
+    [Fact]
+    public void BuildStartInfo_LinuxWithShim_PassesTheIdOfThisProcess()
+    {
+        if (!OperatingSystem.IsLinux()) return; // no shim elsewhere
+
+        var dir = NewTempDir();
+        try
+        {
+            var nginx = Path.Combine(dir, "nginx");
+            File.WriteAllText(nginx, "x");
+            File.WriteAllText(Path.Combine(dir, "pagespeed-nginx-launch"), "x");
+            var opts = new PageSpeedOptions();
+            opts.Sidecar.EnvironmentVariables["PAGESPEED_LAUNCH_PARENT_PID"] = "7";
+
+            var psi = ProcessSidecarManager.BuildStartInfo(nginx, Path.Combine(dir, "nginx.conf"), opts);
+
+            psi.Environment["PAGESPEED_LAUNCH_PARENT_PID"].Should().Be(Environment.ProcessId.ToString(),
+                "the shim compares its parent with this process, which can be PID 1 in a container");
+        }
+        finally { TryDeleteDir(dir); }
+    }
+
+    // ---------------- nginx's default access log with LogDirectory set ----------------
+
+    [Fact]
+    public void GenerateConfig_WithLogDirectoryElsewhere_StillCreatesTheDefaultLogFolderOwnerOnly()
+    {
+        var prefix = NewTempDir();
+        var logs = NewTempDir();
+        try
+        {
+            NewGenerator().GenerateConfig(new PageSpeedOptions
+            {
+                Sidecar = new SidecarOptions { Mode = SidecarMode.Process },
+                Cache = new CacheOptions { LogDirectory = logs }
+            }, prefix);
+
+            var defaultLogs = Path.Combine(prefix, "logs");
+            Directory.Exists(defaultLogs).Should().BeTrue("nginx opens logs/access.log below its prefix and fails without it");
+            if (!OperatingSystem.IsWindows())
+                File.GetUnixFileMode(defaultLogs).Should().Be(
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        finally { TryDeleteDir(prefix); TryDeleteDir(logs); }
     }
 
     // ---------------- SPEC-2: unmapped-option warnings ----------------

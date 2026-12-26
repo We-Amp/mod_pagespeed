@@ -37,6 +37,7 @@ export const OUTCOME_TEXT = {
   happened: "What happened to HTML pages",
   wouldHappen: "What would happen",
   byClass: "HTML cache hit rate, by who asked",
+  happenedByClass: "What happened, by who asked",
   hitRate: "HTML cache hit rate",
   under100: "Cached pages ready in under 100 ms",
   stored: "Stored after a fetch",
@@ -44,6 +45,8 @@ export const OUTCOME_TEXT = {
   none: "None",
   noneLine: "No row below is something this console suggests changing.",
   tooFew: "Too few pages yet",
+  // The threshold stated, as the image-job table states its own.
+  tooFewBase: (min: string, seen: string) => `Shown from ${min} timed pages served from the cache; ${seen} so far.`,
   part: "Part",
   count: "Pages",
   share: "Share",
@@ -56,13 +59,13 @@ export const OUTCOME_TEXT = {
   signedNone: "Signed AI agents: none seen.",
   whatToChange: "What to change",
   whyNot: "Why pages were not served or stored",
-  expected: "Expected",
+  expected: "Expected, no change needed",
   fixable: "You can change these",
   reason: "Reason",
   longestScale: "Bars are scaled to the longest row.",
   bar: "Bar",
   notEligibleNote: "Counted per lookup. A request can count more than once, so no shares.",
-  sinceStart: "Since the web server started.",
+  sinceStart: "Since the web server started or reloaded.",
   notGet: (n: string, serving: boolean) =>
     `Not a GET: ${n} pages checked for storing.${
       serving ? " Methods other than GET or HEAD are not looked up; those are in 'Not looked up' above." : ""
@@ -73,8 +76,14 @@ export const OUTCOME_TEXT = {
     `Not in these figures: ${formatCount(n)} Markdown ${n === 1 ? "answer" : "answers"} sent from the cache. ${
       n === 1 ? "It is" : "They are"
     } sent as stored and ${n === 1 ? "is" : "are"} not rewritten.`,
-  freshChanged: (n: string) =>
-    `Changed while still fresh: ${n}. The origin sent a different body for a page whose stored copy had not expired.`,
+  // daemon_html_fresh_body_changed: a page stored again whose new body differs
+  // from the stored one, fetched while the stored copy was still inside the
+  // lifetime the origin declared. The maximum age is what fetches a page
+  // early, so a count equal to the capped lookups is most likely those pages.
+  freshChanged: (n: string, sameAsCapped: boolean) =>
+    sameAsCapped
+      ? `Stored again with another body inside the origin's own lifetime: ${n}, as many as the pages ${reasonWord("capped")}, so most likely those: fetched again once the maximum age expired them, the origin sent another body. Without the maximum age the older copy would have been served until the origin's lifetime ran out.`
+      : `Stored again with another body inside the origin's own lifetime: ${n}. The origin sent a different page before the lifetime it declared had run out.`,
 } as const;
 
 // ── Outcomes ─────────────────────────────────────────────────────────

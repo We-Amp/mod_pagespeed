@@ -19,6 +19,7 @@
 
 #include "pagespeed/kernel/image/png_optimizer.h"
 
+#include <chrono>
 #include <iterator>
 #include <memory>
 
@@ -148,6 +149,66 @@ void PngWarningFn(png_structp png_ptr, png_const_charp msg) {
 // no-op
 void PngFlush(png_structp write_ptr) {}
 
+int64 SteadyNowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+int64 (*now_ms)() = &SteadyNowMs;
+
+// Bounds the time spent on compressing one image.
+class CompressionDeadline {
+ public:
+  explicit CompressionDeadline(int64 max_ms)
+      : deadline_ms_(now_ms() + max_ms) {}
+
+  bool HasPassed() const { return now_ms() >= deadline_ms_; }
+
+ private:
+  const int64 deadline_ms_;
+};
+
+struct PngOutput {
+  GoogleString* buffer;
+  const CompressionDeadline* deadline;  // Null for none.
+};
+
+void WritePngOutput(png_structp write_ptr, png_bytep data, png_size_t length) {
+  PngOutput* output = static_cast<PngOutput*>(png_get_io_ptr(write_ptr));
+  output->buffer->append(reinterpret_cast<char*>(data), length);
+}
+
+// Called after each row.
+void StopWritingAtDeadline(png_structp write_ptr, png_uint_32 row, int pass) {
+  const PngOutput* output = static_cast<PngOutput*>(png_get_io_ptr(write_ptr));
+  if (output->deadline->HasPassed()) {
+    png_error(write_ptr, "out of time");
+  }
+}
+
+// Writes the image with the given settings. Returns false if that fails, or if
+// the deadline passes first; the buffer then holds a part of it.
+bool WritePng(png_structp write_ptr, png_infop info_ptr, int compression_level,
+              const pagespeed::image_compression::PngCompressParams& params,
+              const CompressionDeadline* deadline, GoogleString* buffer) {
+  PngOutput output = {buffer, deadline};
+  if (setjmp(png_jmpbuf(write_ptr))) {
+    return false;
+  }
+  png_set_compression_level(write_ptr, compression_level);
+  png_set_compression_mem_level(write_ptr, 8);
+  png_set_compression_strategy(write_ptr, params.compression_strategy);
+  png_set_filter(write_ptr, PNG_FILTER_TYPE_BASE, params.filter_level);
+  png_set_compression_window_bits(write_ptr, 15);
+  png_set_write_fn(write_ptr, &output, &WritePngOutput, &PngFlush);
+  if (deadline != nullptr) {
+    png_set_write_status_fn(write_ptr, &StopWritingAtDeadline);
+  }
+  png_write_png(write_ptr, info_ptr, PNG_TRANSFORM_IDENTITY, nullptr);
+  return true;
+}
+
 // The engine does not use these chunks, so have libpng skip them.
 void DiscardCachedChunks(png_structp read_ptr) {
   png_set_chunk_cache_max(read_ptr, 1);
@@ -160,6 +221,55 @@ inline uint32 ReadUint32FromBigEndianBytes(const unsigned char* read_head) {
          (static_cast<uint32>(*(read_head + 1)) << 16) +
          (static_cast<uint32>(*(read_head + 2)) << 8) +
          static_cast<uint32>(*(read_head + 3));
+}
+
+// The reductions to apply to an image. A gray image without a palette has one
+// color that is fully transparent, and no partly transparent pixels, so a
+// palette with a partly transparent entry stays a palette.
+png_uint_32 AllowedReductions(png_structp png_ptr, png_infop info_ptr) {
+  png_bytep alpha = nullptr;
+  int num_alpha = 0;
+  // Only a palette image has a table of alpha values.
+  if (png_get_tRNS(png_ptr, info_ptr, &alpha, &num_alpha, nullptr) != 0 &&
+      alpha != nullptr) {
+    for (int i = 0; i < num_alpha; ++i) {
+      if (alpha[i] != 0 && alpha[i] != 255) {
+        return OPNG_REDUCE_ALL & ~OPNG_REDUCE_PALETTE_TO_GRAY;
+      }
+    }
+  }
+  return OPNG_REDUCE_ALL;
+}
+
+// Drops the transparent color of an image when the reduction has left one
+// that no pixel uses:
+// * in a palette image, a tRNS entry without a table of alpha values. The
+//   reduction writes that table when the color occurs;
+// * in an image reduced from RGB to gray, a color that is not a gray.
+// Kept, the first makes the written file invalid, and the second makes a
+// gray that does occur transparent.
+// Only the low 8 bits of the color count when the samples have 8 bits; a decoder
+// ignores the others.
+void DropUnusedTransparentColor(png_structp png_ptr, png_infop info_ptr,
+                                png_uint_32 reductions) {
+  png_bytep alpha = nullptr;
+  int num_alpha = 0;
+  png_color_16p color = nullptr;
+  if (png_get_tRNS(png_ptr, info_ptr, &alpha, &num_alpha, &color) == 0) {
+    return;
+  }
+  const bool has_no_table =
+      png_get_color_type(png_ptr, info_ptr) == PNG_COLOR_TYPE_PALETTE &&
+      alpha == nullptr;
+  const int used_bits =
+      png_get_bit_depth(png_ptr, info_ptr) == 16 ? 0xffff : 0xff;
+  const bool is_not_gray = (reductions & OPNG_REDUCE_RGB_TO_GRAY) != 0 &&
+                           (((color->red ^ color->green) & used_bits) != 0 ||
+                            ((color->red ^ color->blue) & used_bits) != 0);
+  if (has_no_table || is_not_gray) {
+    png_free_data(png_ptr, info_ptr, PNG_FREE_TRNS, -1);
+    png_set_invalid(png_ptr, info_ptr, PNG_INFO_tRNS);
+  }
 }
 
 }  // namespace
@@ -181,6 +291,10 @@ PngCompressParams::PngCompressParams(bool compression, bool progressive)
       is_progressive(progressive) {}
 
 PngCompressParams::~PngCompressParams() {}
+
+void SetPngCompressionClockForTesting(int64 (*clock_ms)()) {
+  now_ms = clock_ms != nullptr ? clock_ms : &SteadyNowMs;
+}
 
 ScopedPngStruct::ScopedPngStruct(Type type, MessageHandler* handler)
     : png_ptr_(nullptr),
@@ -300,28 +414,32 @@ bool PngOptimizer::CreateOptimizedPng(const PngReaderInterface& reader,
 
   // Perform all possible lossless image reductions
   // (e.g. RGB->palette, etc).
-  opng_reduce_image(write_.png_ptr(), write_.info_ptr(), OPNG_REDUCE_ALL);
+  const png_uint_32 reductions =
+      opng_reduce_image(write_.png_ptr(), write_.info_ptr(),
+                        AllowedReductions(write_.png_ptr(), write_.info_ptr()));
+  DropUnusedTransparentColor(write_.png_ptr(), write_.info_ptr(), reductions);
 
   if (best_compression_) {
     return CreateBestOptimizedPngForParams(kPngCompressionParams, kParamCount,
                                            out);
   } else {
-    PngCompressParams params(PNG_FILTER_NONE, Z_DEFAULT_STRATEGY, false);
-    return CreateOptimizedPngWithParams(&write_, params, out);
+    return CreateDefaultOptimizedPng(&write_, out);
   }
 }
 
 bool PngOptimizer::CreateBestOptimizedPngForParams(
     const PngCompressParams* param_list, size_t param_list_size,
     GoogleString* out) {
+  const CompressionDeadline deadline(max_best_compression_ms_);
   bool success = false;
-  for (size_t idx = 0; idx < param_list_size; ++idx) {
+  for (size_t idx = 0; idx < param_list_size && !deadline.HasPassed(); ++idx) {
     ScopedPngStruct write(ScopedPngStruct::WRITE, message_handler_);
     GoogleString temp_output;
     // libpng doesn't allow for reuse of the write structs, so we must copy on
     // each iteration of the loop.
     CopyPngStructs(write_, &write);
-    if (CreateOptimizedPngWithParams(&write, param_list[idx], &temp_output)) {
+    if (WritePng(write.png_ptr(), write.info_ptr(), Z_BEST_COMPRESSION,
+                 param_list[idx], &deadline, &temp_output)) {
       // If this gives better compression update the output.
       if (out->empty() || out->size() > temp_output.size()) {
         out->swap(temp_output);
@@ -329,23 +447,17 @@ bool PngOptimizer::CreateBestOptimizedPngForParams(
       success |= true;
     }
   }
+  if (!success && deadline.HasPassed()) {
+    return CreateDefaultOptimizedPng(&write_, out);
+  }
   return success;
 }
 
-bool PngOptimizer::CreateOptimizedPngWithParams(ScopedPngStruct* write,
-                                                const PngCompressParams& params,
-                                                GoogleString* out) {
-  int compression_level =
-      best_compression_ ? Z_BEST_COMPRESSION : Z_DEFAULT_COMPRESSION;
-  png_set_compression_level(write->png_ptr(), compression_level);
-  png_set_compression_mem_level(write->png_ptr(), 8);
-  png_set_compression_strategy(write->png_ptr(), params.compression_strategy);
-  png_set_filter(write->png_ptr(), PNG_FILTER_TYPE_BASE, params.filter_level);
-  png_set_compression_window_bits(write->png_ptr(), 15);
-  if (!WritePng(write, out)) {
-    return false;
-  }
-  return true;
+bool PngOptimizer::CreateDefaultOptimizedPng(ScopedPngStruct* write,
+                                             GoogleString* out) {
+  const PngCompressParams params(PNG_FILTER_NONE, Z_DEFAULT_STRATEGY, false);
+  return WritePng(write->png_ptr(), write->info_ptr(), Z_DEFAULT_COMPRESSION,
+                  params, nullptr, out);
 }
 
 bool PngOptimizer::OptimizePng(const PngReaderInterface& reader,
@@ -358,9 +470,10 @@ bool PngOptimizer::OptimizePng(const PngReaderInterface& reader,
 bool PngOptimizer::OptimizePngBestCompression(const PngReaderInterface& reader,
                                               const GoogleString& in,
                                               GoogleString* out,
-                                              MessageHandler* handler) {
+                                              MessageHandler* handler,
+                                              int64 max_ms) {
   PngOptimizer o(handler);
-  o.EnableBestCompression();
+  o.EnableBestCompression(max_ms);
   return o.CreateOptimizedPng(reader, in, out, handler);
 }
 
@@ -482,17 +595,6 @@ bool PngReader::GetAttributes(const GoogleString& body, int* out_width,
   *out_height = ReadUint32FromBigEndianBytes(read_head + 4);
   *out_bit_depth = read_head[8];
   *out_color_type = read_head[9];
-  return true;
-}
-
-bool PngOptimizer::WritePng(ScopedPngStruct* write, GoogleString* buffer) {
-  if (setjmp(png_jmpbuf(write->png_ptr()))) {
-    return false;
-  }
-  png_set_write_fn(write->png_ptr(), buffer, &WritePngToString, &PngFlush);
-  png_write_png(write->png_ptr(), write->info_ptr(), PNG_TRANSFORM_IDENTITY,
-                nullptr);
-
   return true;
 }
 
@@ -1246,6 +1348,7 @@ ScanlineStatus PngScanlineWriter::InitializeWriteWithStatus(
 
   png_write_info(png_ptr, info_ptr);
   try_best_compression_ = png_params->try_best_compression;
+  max_best_compression_ms_ = png_params->max_best_compression_ms;
   pixel_buffer_.reset(new unsigned char[height_ * bytes_per_row_]);
   was_initialized_ = true;
   return ScanlineStatus(SCANLINE_STATUS_SUCCESS);
@@ -1317,35 +1420,22 @@ bool PngScanlineWriter::DoBestCompression() {
                nullptr);
   opng_reduce_image(png_read.png_ptr(), png_read.info_ptr(), OPNG_REDUCE_ALL);
 
-  int min_size = png_image->length();
-  for (const auto& kPngCompressionParam : kPngCompressionParams) {
+  const CompressionDeadline deadline(max_best_compression_ms_);
+  for (const auto& params : kPngCompressionParams) {
     ScopedPngStruct png_write(ScopedPngStruct::WRITE, message_handler_);
     PngOptimizer::CopyPngStructs(png_read, &png_write);
 
-    if (setjmp(png_jmpbuf(png_write.png_ptr())) != 0) {
-      // Jump to here if any error happens.
+    GoogleString recompressed_image;
+    if (!WritePng(png_write.png_ptr(), png_write.info_ptr(), Z_BEST_COMPRESSION,
+                  params, &deadline, &recompressed_image)) {
+      if (deadline.HasPassed()) {
+        break;  // Keep the smallest one so far.
+      }
       Reset();
       return false;
     }
-
-    png_set_compression_level(png_write.png_ptr(), Z_BEST_COMPRESSION);
-    png_set_compression_mem_level(png_write.png_ptr(), 8);
-    png_set_compression_window_bits(png_write.png_ptr(), 15);
-    png_set_compression_strategy(png_write.png_ptr(),
-                                 kPngCompressionParam.compression_strategy);
-    png_set_filter(png_write.png_ptr(), PNG_FILTER_TYPE_BASE,
-                   kPngCompressionParam.filter_level);
-
-    GoogleString recompressed_image;
-    png_set_write_fn(png_write.png_ptr(), &recompressed_image,
-                     &WritePngToString, &PngFlush);
-    png_write_png(png_write.png_ptr(), png_write.info_ptr(),
-                  PNG_TRANSFORM_IDENTITY, nullptr);
-
-    int recompressed_length = recompressed_image.length();
-    if (min_size > recompressed_length) {
-      min_size = recompressed_length;
-      swap(*png_image, recompressed_image);
+    if (png_image->size() > recompressed_image.size()) {
+      png_image->swap(recompressed_image);
     }
   }
 

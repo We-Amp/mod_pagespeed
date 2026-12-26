@@ -379,6 +379,10 @@ class Parser {
   // a kUtf8Error will be recorded in errors_seen_mask_.
   char32 ParseEscape();  // return the codepoint for the current escape \12a76f
 
+  // Appends a character of the input to s. One that UnicodeText cannot hold
+  // becomes a space, and a kUtf8Error is recorded in errors_seen_mask_.
+  void AppendRawChar(char32 c, UnicodeText* s);
+
   // Starting at delim, ParseString<char delim>() consumes the string,
   // including the matching end-delim, and returns its unescaped
   // representation, without the delimiters.  If we fail to find the
@@ -601,6 +605,25 @@ class Parser {
                       const MediaQueries* media_queries,
                       Stylesheet* stylesheet);
 
+  // Both start at a ';' where a statement is expected inside a block (@media
+  // or a group rule).
+  //
+  // SkipTrailingSemicolons() skips the ';' (and any more of them) if nothing
+  // but the end of the block follows, and returns true. Otherwise it consumes
+  // nothing and returns false.
+  bool SkipTrailingSemicolons();
+  // Consumes the ';' and what follows it, through the end of the next {}
+  // block. In preservation mode those bytes are saved as one UnparsedRegion;
+  // otherwise they are dropped and the error is kept. If they cannot be saved
+  // safely, moves to EOF with the error kept, so that callers fall back to the
+  // original stylesheet.
+  void ParseAfterStraySemicolon(const MediaQueries* media_queries,
+                                Stylesheet* stylesheet);
+  // Skips through the end of the next top-level {} block. Returns false,
+  // without consuming it, at a '}' that does not close a '{' opened since the
+  // start, and false at EOF.
+  bool SkipThroughNextBlock();
+
   // Recursively expand shorthand declarations (background, font, ...) in
   // stylesheet and in every group-rule body. Helper for ParseStylesheet().
   void ExpandShorthandDeclarations(Stylesheet* stylesheet);
@@ -627,6 +650,10 @@ class Parser {
   // declaration, but not the closing ;.  It returns a Import*
   // containing the imported name and the media.
   Import* ParseImport();
+
+  // Whether browsers act on the @charset rule that starts at `rule`: only when
+  // it is the first text of the stylesheet, written as @charset "name";
+  bool IsEffectiveCharset(const char* rule) const;
 
   // Parse the charset after an @charset rule.
   UnicodeText ParseCharset();

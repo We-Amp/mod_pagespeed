@@ -31,6 +31,7 @@
 #include "pagespeed/kernel/base/ref_counted_ptr.h"
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/string.h"  // for GoogleString
+#include "pagespeed/kernel/base/string_writer.h"
 #include "pagespeed/kernel/base/timer.h"
 #include "pagespeed/kernel/cache/cache_interface.h"
 #include "pagespeed/kernel/cache/lru_cache.h"
@@ -38,6 +39,7 @@
 #include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/kernel/http/request_headers.h"
 #include "pagespeed/kernel/http/response_headers.h"
+#include "pagespeed/kernel/util/gzip_inflater.h"
 #include "test/net/instaweb/http/mock_url_fetcher.h"
 #include "test/net/instaweb/rewriter/mock_resource_callback.h"
 #include "test/net/instaweb/rewriter/rewrite_test_base.h"
@@ -200,6 +202,52 @@ TEST_F(CacheableResourceBaseTest, BasicCached) {
   // Freshening resulted in an extra fetch
   EXPECT_EQ(2, counting_url_async_fetcher()->fetch_count());
   CheckStats(resource_.get(), 2, 0, 0, 0, 1);
+}
+
+// A failed load leaves the body it received in the resource. The next load of
+// the same resource starts empty.
+TEST_F(CacheableResourceBaseTest, LoadAfterFailedLoad) {
+  ResponseHeaders headers;
+  SetDefaultLongCacheHeaders(&kContentTypeText, &headers);
+  headers.SetStatusAndReason(HttpStatus::kUnavailable);
+  const GoogleString error(1000, 'e');
+  SetFetchResponse(kTestUrl, headers, error);
+  MockResourceCallback callback(ResourcePtr(resource_.get()),
+                                server_context()->thread_system());
+  resource_->LoadAsync(
+      Resource::kReportFailureIfNotCacheable,
+      RequestContext::NewTestRequestContext(server_context()->thread_system()),
+      &callback);
+  EXPECT_TRUE(callback.done());
+  EXPECT_FALSE(callback.success());
+  EXPECT_FALSE(resource_->loaded());
+  EXPECT_EQ(static_cast<int64>(error.size()),
+            resource_->RetainedContentsSize());
+
+  // While the failure is remembered, a load fetches nothing.
+  MockResourceCallback callback2(ResourcePtr(resource_.get()),
+                                 server_context()->thread_system());
+  resource_->LoadAsync(
+      Resource::kReportFailureIfNotCacheable,
+      RequestContext::NewTestRequestContext(server_context()->thread_system()),
+      &callback2);
+  EXPECT_FALSE(callback2.success());
+  EXPECT_EQ(1, counting_url_async_fetcher()->fetch_count());
+  EXPECT_EQ(0, resource_->RetainedContentsSize());
+
+  // Later the origin answers again.
+  AdvanceTimeMs(Timer::kDayMs);
+  SetResponseWithDefaultHeaders(kTestUrl, kContentTypeText, kContent, 1000);
+  MockResourceCallback callback3(ResourcePtr(resource_.get()),
+                                 server_context()->thread_system());
+  resource_->LoadAsync(
+      Resource::kReportFailureIfNotCacheable,
+      RequestContext::NewTestRequestContext(server_context()->thread_system()),
+      &callback3);
+  EXPECT_TRUE(callback3.success());
+  EXPECT_EQ(kContent, resource_->ExtractUncompressedContents());
+  EXPECT_EQ(static_cast<int64>(StringPiece(kContent).size()),
+            resource_->RetainedContentsSize());
 }
 
 TEST_F(CacheableResourceBaseTest, Fallback) {
@@ -838,6 +886,60 @@ TEST_F(CacheableResourceBaseInputTest, RefusedFetchKeepsServedEntry) {
   StoreServedResponse("served");
   EXPECT_FALSE(Load());
   EXPECT_EQ(2, counting_url_async_fetcher()->fetch_count());
+}
+
+// A body that no optimization can unpack is not an input, whether the headers
+// state its coding or not, and is not fetched again right away.
+TEST_F(CacheableResourceBaseInputTest, CompressedBodyIsNotAnInput) {
+  const struct {
+    const char* what;
+    StringPiece body;
+    const char* coding;
+  } kCases[] = {
+      {"brotli", StringPiece("\x1b\x0f\x00\xf8\x25\xa2\x94\x42", 8), "br"},
+      {"zstd", StringPiece("\x28\xb5\x2f\xfd\x04\x00\x79", 7), "zstd"},
+      {"brotli, not stated", StringPiece("\x1b\x0f\x00\xf8\x25\xa2", 6),
+       nullptr},
+      {"gzip, not stated", StringPiece("\x1f\x8b\x08\x00\x00", 5), nullptr},
+      {"gzip over brotli", StringPiece("\x1f\x8b\x08\x00\x00", 5), "br, gzip"},
+  };
+  for (const auto& c : kCases) {
+    SCOPED_TRACE(c.what);
+    lru_cache()->Clear();
+    counting_url_async_fetcher()->Clear();
+    ResponseHeaders headers;
+    SetDefaultLongCacheHeaders(&kContentTypeCss, &headers);
+    if (c.coding != nullptr) {
+      headers.Add(HttpAttributes::kContentEncoding, c.coding);
+    }
+    headers.ComputeCaching();
+    SetFetchResponse(kTestUrl, headers, c.body);
+    // The reason is the same from the fetch and from the cache.
+    for (int i = 0; i < 2; ++i) {
+      EXPECT_FALSE(Load());
+      GoogleString reason;
+      EXPECT_FALSE(resource_->IsSafeToRewrite(false, &reason));
+      EXPECT_TRUE(StringPiece(reason).starts_with(
+          "Compressed content, preventing rewriting of "))
+          << reason;
+    }
+    EXPECT_EQ(1, counting_url_async_fetcher()->fetch_count());
+  }
+}
+
+// Gzip that the headers state is unpacked, so the file is optimized.
+TEST_F(CacheableResourceBaseInputTest, StatedGzipIsAnInput) {
+  GoogleString compressed;
+  StringWriter writer(&compressed);
+  ASSERT_TRUE(GzipInflater::Deflate("a{color:red}", GzipInflater::kGzip,
+                                    &writer));
+  ResponseHeaders headers;
+  SetDefaultLongCacheHeaders(&kContentTypeCss, &headers);
+  headers.Add(HttpAttributes::kContentEncoding, HttpAttributes::kGzip);
+  headers.ComputeCaching();
+  SetFetchResponse(kTestUrl, headers, compressed);
+  EXPECT_TRUE(Load());
+  EXPECT_EQ("a{color:red}", resource_->ExtractUncompressedContents());
 }
 
 }  // namespace net_instaweb

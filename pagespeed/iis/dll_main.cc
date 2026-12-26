@@ -33,6 +33,7 @@
 #include "pagespeed/kernel/base/thread_system.h"
 #include "pagespeed/kernel/base/timer.h"
 #include "pagespeed/system/system_thread_system.h"
+#include "pagespeed/iis/asyncwinhttp.h"
 #include "pagespeed/iis/iis_message_handler.h"
 #include "pagespeed/iis/iis_rewrite_driver_factory.h"
 #include "pagespeed/iis/iis_rewrite_options.h"
@@ -244,6 +245,12 @@ BOOL APIENTRY DllMain(HMODULE hModule,
     }
 
     case DLL_PROCESS_DETACH:
+      if (lpReserved != nullptr) {
+        // The process is terminating and every other thread is gone: a fetch
+        // that is still open can no longer complete, so nothing below may
+        // wait for one.
+        ASyncWinHTTP::WinHTTP::SetProcessTerminating();
+      }
       delete net_instaweb::cf;
       net_instaweb::cf = nullptr;
 

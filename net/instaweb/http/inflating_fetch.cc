@@ -25,6 +25,7 @@
 #include "pagespeed/kernel/base/message_handler.h"
 #include "pagespeed/kernel/base/stack_buffer.h"
 #include "pagespeed/kernel/base/string.h"
+#include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/string_writer.h"
 #include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/kernel/http/request_headers.h"
@@ -33,6 +34,33 @@
 namespace net_instaweb {
 
 const int64 InflatingFetch::kMaxInflatedBytes;
+
+namespace {
+
+// Removes the last content coding equal to `coding`, the one that inflating
+// the body once undoes. An earlier one that is the same still applies.
+void RemoveLastContentCoding(StringPiece coding, ResponseHeaders* headers) {
+  ConstStringStarVector values;
+  headers->Lookup(HttpAttributes::kContentEncoding, &values);
+  StringVector kept;
+  bool removed = false;
+  for (int i = values.size() - 1; i >= 0; --i) {
+    if (values[i] == nullptr || values[i]->empty()) {
+      continue;
+    }
+    if (!removed && StringCaseEqual(*values[i], coding)) {
+      removed = true;
+    } else {
+      kept.insert(kept.begin(), *values[i]);
+    }
+  }
+  headers->RemoveAll(HttpAttributes::kContentEncoding);
+  if (!kept.empty()) {
+    headers->Add(HttpAttributes::kContentEncoding, JoinCollection(kept, ", "));
+  }
+}
+
+}  // namespace
 
 InflatingFetch::InflatingFetch(AsyncFetch* fetch)
     : SharedAsyncFetch(fetch), max_inflated_bytes_(kMaxInflatedBytes) {
@@ -141,7 +169,7 @@ bool InflatingFetch::UnGzipValueIfCompressed(const HTTPValue& src,
                      HttpAttributes::kAcceptEncoding);
       }
       headers->RemoveAll(HttpAttributes::kTransferEncoding);
-      headers->Remove(HttpAttributes::kContentEncoding, HttpAttributes::kGzip);
+      RemoveLastContentCoding(HttpAttributes::kGzip, headers);
       headers->SetContentLength(inflated.length());
       content.set(inflated.c_str(), inflated.length());
       dest->Clear();
@@ -196,19 +224,23 @@ void InflatingFetch::HandleHeadersComplete() {
   ConstStringStarVector v;
   if (!IsCompressionAllowedInRequest() &&
       response_headers()->Lookup(HttpAttributes::kContentEncoding, &v)) {
-    // Look for an encoding to strip.  We only look at the *last* encoding.
-    // See http://www.w3.org/Protocols/rfc2616/rfc2616-sec14.html
-    for (int i = v.size() - 1; i >= 0; --i) {
-      if (v[i] != nullptr) {
-        const StringPiece& value = *v[i];
-        if (!value.empty()) {
-          if (StringCaseEqual(value, HttpAttributes::kGzip)) {
-            InitInflater(GzipInflater::kGzip, value);
-          } else if (StringCaseEqual(value, HttpAttributes::kDeflate)) {
-            InitInflater(GzipInflater::kDeflate, value);
-          }
-          break;  // Stop on the last non-empty value.
-        }
+    // Only a body with a single coding is inflated. When there are more, no
+    // coding is removed: the limits on size are for one coding. "identity"
+    // stands for none, as in HasContentCodingOtherThanSingleGzip().
+    const GoogleString* coding = nullptr;
+    int num_codings = 0;
+    for (const GoogleString* value : v) {
+      if (value != nullptr && !value->empty() &&
+          !StringCaseEqual(*value, "identity")) {
+        coding = value;
+        ++num_codings;
+      }
+    }
+    if (num_codings == 1) {
+      if (StringCaseEqual(*coding, HttpAttributes::kGzip)) {
+        InitInflater(GzipInflater::kGzip, *coding);
+      } else if (StringCaseEqual(*coding, HttpAttributes::kDeflate)) {
+        InitInflater(GzipInflater::kDeflate, *coding);
       }
     }
   }
@@ -217,7 +249,7 @@ void InflatingFetch::HandleHeadersComplete() {
 
 void InflatingFetch::InitInflater(GzipInflater::InflateType type,
                                   const StringPiece& value) {
-  response_headers()->Remove(HttpAttributes::kContentEncoding, value);
+  RemoveLastContentCoding(value, response_headers());
   response_headers()->RemoveAll(HttpAttributes::kContentLength);
   response_headers()->ComputeCaching();
 

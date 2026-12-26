@@ -37,12 +37,14 @@ IproDisposition IproDispositionFor(DaemonHealth health) {
   return IproDisposition::kOff;
 }
 
-const char* DaemonInitStatusToken(DaemonHealth health) {
+const char* DaemonInitStatusToken(DaemonHealth health,
+                                  bool volume_unavailable) {
   switch (health) {
     case DaemonHealth::kUnavailable:
       return "daemon-unavailable";
-    case DaemonHealth::kNotConfigured:
     case DaemonHealth::kReady:
+      return volume_unavailable ? "daemon-volume-unavailable" : nullptr;
+    case DaemonHealth::kNotConfigured:
       return nullptr;
   }
   // Unreachable for a well-formed enum, and the safe answer if it ever
@@ -56,7 +58,8 @@ InPlaceResourceRecorder* MakeIproRecorderIfClassic(
     const RequestHeaders::Properties& request_properties,
     int max_response_bytes, int max_concurrent_recordings, HTTPCache* cache,
     Statistics* statistics, MessageHandler* handler) {
-  if (disposition != IproDisposition::kClassic) {
+  if (disposition != IproDisposition::kClassic ||
+      request_properties.has_no_store) {
     return nullptr;
   }
   return new InPlaceResourceRecorder(

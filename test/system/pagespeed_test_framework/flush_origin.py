@@ -39,6 +39,11 @@ Routes (the path after /mod_pagespeed_test/flush_origin/):
                                flushed on its own, before the first element,
                                then comes a page with an inline script of
                                more than 3000 bytes; ?gate=K as for split_head
+  csp_nonce                    a page with one inline script, allowed by a
+                               nonce that differs for each response:
+                               Content-Security-Policy: script-src
+                               'nonce-...'; with ?via=meta the policy is in a
+                               <meta> tag instead
   link_header                  one unflushed HTML response without a
                                canonical, whose Link header has a preload, a
                                stale canonical and a preconnect entry
@@ -76,9 +81,11 @@ Usage: flush_origin.py --port 8093 --image-dir <dir holding a.jpg>
 """
 
 import argparse
+import base64
 import gzip
 import http.server
 import os
+import secrets
 import socket
 import threading
 import time
@@ -335,6 +342,19 @@ class FlushOriginHandler(http.server.BaseHTTPRequestHandler):
                 ).encode()
             )
             self._end_chunks()
+        elif route == "csp_nonce":
+            nonce = base64.b64encode(secrets.token_bytes(18)).decode()
+            policy = "script-src 'nonce-%s'" % nonce
+            meta, extra = "", []
+            if query.get("via", [""])[0] == "meta":
+                meta = '<meta http-equiv="Content-Security-Policy" content="%s">' % policy
+            else:
+                extra = [("Content-Security-Policy", policy)]
+            page = (
+                "<!DOCTYPE html>\n<html><head>%s<title>CSP nonce</title></head><body>"
+                '<script nonce="%s">window.own_script=1;</script></body></html>\n'
+            ) % (meta, nonce)
+            self._whole("text/html; charset=UTF-8", page.encode(), extra)
         elif route == "release":
             self._gate(query.get("key", [""])[0]).set()
             self._whole("text/plain", b"released", [])

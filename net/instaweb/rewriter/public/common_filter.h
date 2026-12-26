@@ -50,6 +50,15 @@ class CommonFilter : public EmptyHtmlFilter {
   // Debug message to be inserted when resource creation fails.
   static const char kCreateResourceFailedDebugMsg[];
 
+  // The longest charset taken from the headers or a meta tag of a document.
+  // Every label browsers know and every registered charset name is shorter. The
+  // rewrites of a document each keep a copy of its charset.
+  static constexpr size_t kMaxCharsetSize = 64;
+
+  // The charset in the headers of a document. Empty if there is none, or if it
+  // is too long to be one.
+  static GoogleString CharsetFromHeaders(const ResponseHeaders* headers);
+
   explicit CommonFilter(RewriteDriver* driver);
   ~CommonFilter() override;
 
@@ -144,6 +153,37 @@ class CommonFilter : public EmptyHtmlFilter {
   // Like CspPermitsInlineScript(), but for inline event-handler attributes
   // (e.g. onload) that a filter would add to an element.
   bool CspPermitsInlineScriptAttribute() const;
+
+  // For a script that the filter writes itself, that is its code is ours and
+  // all it holds of the page is escaped as string literals.
+  struct OwnInlineScript {
+    bool permitted = false;
+    // Give this to AddCspNonce() for the script. Empty when none is needed.
+    GoogleString csp_nonce;
+    // When not permitted, why, for InsertCspDebugComment().
+    const char* reason = nullptr;
+  };
+
+  // Whether the page's Content-Security-Policy lets such a script run as an
+  // inline <script> inserted now. Unlike CspPermitsInlineScript() this is also
+  // the case when the policy asks for a nonce and names one. Not to be used
+  // for a script with content from anywhere else (see CspContext).
+  OwnInlineScript CspPermitsOwnInlineScript() const;
+
+  // Adds the nonce attribute to a <script> that the caller has just created
+  // for its own code. Never pass an element found in the page. Does nothing if
+  // csp_nonce is empty.
+  void AddCspNonce(StringPiece csp_nonce, HtmlElement* script);
+
+  // Whether the policy lets our own scripts send a request to beacon_url (as
+  // configured, so possibly relative to the page).
+  bool CspPermitsBeacon(StringPiece beacon_url) const;
+
+  // With debug on, says at the end of the body that a script was left out
+  // because of the policy, and why. For EndDocument().
+  void InsertCspDebugComment(StringPiece reason);
+  static const char kCspBlocksBeacon[];
+  static const char kCspBlocksEventHandlers[];
 
   // Returns whether or not the base url is valid.  This value will change
   // as a filter processes the document.  E.g. If there are url refs before

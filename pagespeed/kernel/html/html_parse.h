@@ -510,6 +510,10 @@ class HtmlParse {
   // comment or a textarea; set as soon as it is read, and the rest of the
   // document is then passed through.  See HtmlLexer.
   bool hidden_end_tag_seen() const;
+  // Whether the input ended inside a tag, a comment or the like, so that
+  // browsers read what is written after it as the rest of it.  Known from the
+  // last flush on: a filter's EndDocument() can rely on it.  See HtmlLexer.
+  bool ended_inside_markup() const;
   // Whether a single token grew past the lexer's 10 MB token ceiling, so
   // that it and the rest of the document are passed through from there;
   // passing_through() is then set too.  See HtmlLexer.

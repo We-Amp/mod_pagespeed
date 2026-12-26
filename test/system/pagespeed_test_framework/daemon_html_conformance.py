@@ -115,6 +115,8 @@ VHOST_KNOBS = frozenset(
         # AgentOptimize off for one location (Apache <Location>, nginx
         # location) under a server that has it on.
         "agent_optimize_off_location",
+        # IgnoreClientDirectives: {server: list, location: [path, list]}.
+        "ignore_client_directives",
         "compress_markdown",
         "third_party_filter",
         "merge_slashes",
@@ -226,7 +228,16 @@ STEP_KEYS = frozenset(["request", "pre", "process", "background", "expect", "win
                        # The ports the step runs on (absent: every port the
                        # row runs on); a step for another port is left out
                        # of the row there, as if it were not written.
-                       "ports"])
+                       "ports",
+                       # true: the request is sent once more, and only the
+                       # second answer is judged, when the first one missed
+                       # for no other reason than an entry held by another
+                       # process (BUSY_COUNTER; RowRunner._held_entry_only).
+                       "again_if_busy"])
+FALLTHROUGH_PREFIX = "daemon_markdown_fallthrough_"
+BUSY_COUNTER = FALLTHROUGH_PREFIX + "busy"
+# What a step that may ask again can expect: nothing that counts requests.
+AGAIN_EXPECT_KEYS = frozenset(["status", "headers_exact", "headers_only", "headers_absent"])
 # A window step (see RowRunner._run_window): after its purge, the same
 # request is sent to one named process every `every_s` seconds for
 # `observe_s` seconds. A response matching `stale` is the pre-purge entry; it
@@ -588,6 +599,12 @@ class Provider(abc.ABC):
     def teardown(self) -> None:
         """Undo setup: release a held origin, restore the configuration."""
 
+    def close(self) -> None:
+        """Give back what the provider holds in this process between rows.
+        Called once, after the last row of a test file: the next file may
+        make a provider of its own. Nothing to do for a provider that holds
+        nothing, or that is shared by every file of the process."""
+
     @abc.abstractmethod
     def request(
         self,
@@ -616,8 +633,8 @@ class Provider(abc.ABC):
 
     @abc.abstractmethod
     def counters(self) -> Dict[str, int]:
-        """The module's daemon_* counters, summed over the server's
-        processes."""
+        """The module's daemon_* and integrity_* counters, summed over the
+        server's processes."""
 
     @abc.abstractmethod
     def origin_requests(self) -> List[HeaderLines]:
@@ -876,11 +893,12 @@ def live_rows(cases: dict, port: Optional[str] = None) -> List[dict]:
 
 # The live rows that run today and the ones held back, pinned so a row cannot
 # leave the run unnoticed: marking a row pending, or adding one, changes these
-# in the same change.
-LIVE_ROWS_THAT_RUN = 168
-LIVE_ROWS_PENDING = 216
+# in the same change. They are not read from conformance_cases.json: a count
+# taken from the file it checks would never notice a row that is gone.
+LIVE_ROWS_THAT_RUN = 171
+LIVE_ROWS_PENDING = 217
 # The same on a lane that serves cached HTML (CACHED_HTML_PORTS).
-LIVE_ROWS_THAT_RUN_CACHED_HTML = 378
+LIVE_ROWS_THAT_RUN_CACHED_HTML = 382
 LIVE_ROWS_PENDING_CACHED_HTML = 6
 
 
@@ -958,7 +976,7 @@ def mode_audit_rows(rows: List[dict], port: Optional[str] = None) -> List[dict]:
 # The mode audit's size, and the copies whose counts a lane that serves
 # cached HTML adjusts (pinned, so a row cannot leave the audit, or change how
 # it is audited, unnoticed).
-MODE_AUDIT_ROWS = 143
+MODE_AUDIT_ROWS = 146
 MODE_AUDIT_ADJUSTED_CACHED_HTML = frozenset([
     "live-ajax-never-stores-never-hits-in-serve-cached-html",
 ])
@@ -976,7 +994,15 @@ MODE_AUDIT_STALE_PARENT = frozenset([
 ])
 # The audit's ids, sorted and joined with newlines, as SHA-256: a row that
 # leaves the audit while another joins it changes this, not the size.
-MODE_AUDIT_IDS_SHA256 = "46185c8914243093f981e54c98103379985a3c9b7ba6d90fc9f740ee80d2571b"
+MODE_AUDIT_IDS_SHA256 = "f429e4fb9d9ae382e570dd12193d6588579700ecee614d95379b4782cce1039f"
+
+
+# What to do when a pin does not match; the checks add it to their message.
+PIN_HELP = ("If rows were added or removed on purpose, name them with "
+            "`git log -p -- test/system/daemon_html/conformance_cases.json` and update "
+            "LIVE_ROWS_*, MODE_AUDIT_ROWS and MODE_AUDIT_IDS_SHA256 in "
+            "test/system/pagespeed_test_framework/daemon_html_conformance.py in the same change. "
+            "If not, a row was lost: restore it.")
 
 
 def pending_rows(cases: dict, port: Optional[str] = None) -> List[dict]:
@@ -1252,6 +1278,13 @@ def validate_row(row: dict, bodies: Dict[str, str]) -> List[str]:
                     )
         if not expect:
             errors.append(f"{rid}: {where} expects nothing")
+        if "again_if_busy" in step:
+            if step["again_if_busy"] is not True:
+                errors.append(f"{rid}: {where} again_if_busy is true or absent")
+            if not set(expect) <= AGAIN_EXPECT_KEYS or set(step) & {
+                    "window", "background", "abort_after_ms"}:
+                errors.append(f"{rid}: {where} again_if_busy goes with one plain request "
+                              f"and expects only {', '.join(sorted(AGAIN_EXPECT_KEYS))}")
         if "window" in step:
             errors += _validate_window(rid, where, step)
         for name, spec in expect.get("headers_exact", {}).items():
@@ -1600,6 +1633,8 @@ class RowRunner:
         self.mode = self.live["mode"]
         # When the last purge op returned (the runner's clock).
         self.purged_at: Optional[float] = None
+        # The wall-clock second it returned in.
+        self.purge_second: Optional[int] = None
         # One record per window step run: what the watched process sent.
         self.windows: List[dict] = []
         # The response of each step run, by index (decoded_equals_step,
@@ -1651,7 +1686,15 @@ class RowRunner:
             for bg in pending:
                 self._join(bg)
             self.provider.teardown()
+            # A page stored in the second of a purge counts as purged: the
+            # next row's first store must not fall in this row's purge second.
+            if self.purge_second == int(self.wall()):
+                m2.wait_past_second(self.sleep, self.wall)
         return self.failures
+
+    def _note_purge(self) -> None:
+        self.purged_at = self.clock()
+        self.purge_second = int(self.wall())
 
     # ---- steps
 
@@ -1707,10 +1750,10 @@ class RowRunner:
                 self._wait_markdown(index, request, arg)
             elif name == "purge_url":
                 self.provider.purge_url(arg["url"], arg.get("form", "PURGE"))
-                self.purged_at = self.clock()
+                self._note_purge()
             elif name == "purge_global":
                 self.provider.purge_global(arg["via"])
-                self.purged_at = self.clock()
+                self._note_purge()
             elif name == "origin_set":
                 self.provider.set_origin_body(self.bodies[arg["body_ref"]])
             elif name == "hold_origin":
@@ -1879,7 +1922,15 @@ class RowRunner:
             elif held:
                 response = self._send_with_purge_during_read(index, step, held[0][1])
             else:
+                again = step.get("again_if_busy")
+                busy_before = self.provider.counters() if again else {}
                 response = self._send(step)
+                if again and response.status != expect.get("status", response.status):
+                    self.provider.settle()
+                    if self._held_entry_only(busy_before, self.provider.counters()):
+                        print(f"{self.row['id']} step {index}: the stored entry was held "
+                              f"by another process ({BUSY_COUNTER}); asked once more")
+                        response = self._send(step)
             self.responses[index] = response
             # Before a filled queue is let go: its requests are hits of their
             # own.
@@ -1911,6 +1962,14 @@ class RowRunner:
                                                   expect["latency_once"]):
                     self._fail(index, f)
 
+    @staticmethod
+    def _held_entry_only(before: Dict[str, int], after: Dict[str, int]) -> bool:
+        """Whether the one fall-through counted between the two readings is
+        that of an entry another process held."""
+        moved = {name: value - before.get(name, 0) for name, value in after.items()
+                 if name.startswith(FALLTHROUGH_PREFIX) and value != before.get(name, 0)}
+        return moved == {BUSY_COUNTER: 1}
+
     def _wait_reads_pending(self, index: int, want: int) -> bool:
         deadline = self.clock() + READ_PENDING_TIMEOUT_S
         while True:
@@ -1940,7 +1999,7 @@ class RowRunner:
             thread.start()
             if self._wait_reads_pending(index, 1):
                 self.provider.purge_url(arg["url"], arg.get("form", "PURGE"))
-                self.purged_at = self.clock()
+                self._note_purge()
         finally:
             self.provider.hold_serve_reads(False)
         thread.join(120)

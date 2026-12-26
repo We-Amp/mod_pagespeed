@@ -14,6 +14,11 @@
 #include <thread>
 #include <vector>
 
+#ifndef _WIN32
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
 #include "absl/strings/escaping.h"
 #include "absl/strings/str_cat.h"
 #include "pagespeed/kernel/base/null_mutex.h"
@@ -23,7 +28,12 @@
 #include "pagespeed/kernel/packs/pack.h"
 #include "pagespeed/kernel/packs/signature_format.h"
 #include "pagespeed/kernel/packs/template.h"
+#include "pagespeed/kernel/sharedmem/inprocess_shared_mem.h"
+#ifndef _WIN32
+#include "pagespeed/kernel/thread/pthread_shared_mem.h"
+#endif
 #include "pagespeed/system/rule_pack_decision_log.h"
+#include "pagespeed/system/shared_announcement_set.h"
 #include "pagespeed/system/system_rewrite_options.h"
 #include "test/net/instaweb/rewriter/rewrite_options_test_base.h"
 #include <openssl/curve25519.h>
@@ -243,6 +253,127 @@ TEST_F(RulePackStoreTest, LoadsOnFirstUseAndKeepsThePack) {
   EXPECT_EQ(LoadEvent::kNone, event);
   EXPECT_EQ(first.pack, again.pack);
   EXPECT_EQ(1, handler_.MessagesOfType(kWarning));
+}
+
+// Two stores stand for two processes of one server: what a loaded version has
+// to say is logged by the first of them, and again for the next version.
+TEST_F(RulePackStoreTest, SeveralProcessesAnnounceAVersionOnce) {
+  InProcessSharedMem shm(&thread_system_);
+  SharedAnnouncementSet root_set(&shm, "announcements");
+  ASSERT_TRUE(root_set.InitSegment(true));
+  SharedAnnouncementSet set1(&shm, "announcements");
+  ASSERT_TRUE(set1.InitSegment(false));
+  SharedAnnouncementSet set2(&shm, "announcements");
+  ASSERT_TRUE(set2.InitSegment(false));
+
+  RulePackStore other(&timer_, "1.17.0");
+  MockMessageHandler other_handler(new NullMutex);
+  store_.set_shared_announcements(&set1);
+  other.set_shared_announcements(&set2);
+  LoadEvent event;
+  SignatureEvent signature_event;
+
+  WritePack(PackJsonWithLicense("0.1.0", "A"));
+  // A caller without a handler cannot log it, so the next one still does.
+  EXPECT_NE(nullptr,
+            other.Get(path_, PackTrust(), nullptr, &event, &signature_event)
+                .pack);
+  EXPECT_NE(nullptr, Get().pack);
+  EXPECT_NE(std::string::npos, Log().find("rule pack loaded unsigned"));
+  EXPECT_NE(std::string::npos, Log().find("rule pack license"));
+
+  RulePackStore third(&timer_, "1.17.0");
+  third.set_shared_announcements(&set2);
+  EXPECT_NE(nullptr, third.Get(path_, PackTrust(), &other_handler, &event,
+                               &signature_event)
+                         .pack);
+  EXPECT_EQ("", LogOf(&other_handler));
+
+  WritePack(PackJsonWithLicense("0.2.0", "B"));
+  PassRecheckInterval();
+  third.Get(path_, PackTrust(), &other_handler, &event, &signature_event);
+  EXPECT_NE(std::string::npos,
+            LogOf(&other_handler).find("rule pack loaded unsigned: "
+                                       "edge-seo@0.2.0"));
+  Get();
+  EXPECT_EQ(std::string::npos, Log().find("edge-seo@0.2.0"));
+  root_set.GlobalCleanup();
+}
+
+#ifndef _WIN32
+// The same with real processes that ask at the same time: for each key exactly
+// one of them hears that it is the first.
+TEST(SharedAnnouncementSetTest, OneOfSeveralProcessesIsTheFirst) {
+  constexpr int kProcesses = 4;
+  constexpr int kKeys = 100;
+  PthreadSharedMem shm;
+  SharedAnnouncementSet root_set(&shm, "announcements");
+  ASSERT_TRUE(root_set.InitSegment(true));
+
+  int go[2];
+  int answers[2];
+  ASSERT_EQ(0, pipe(go));
+  ASSERT_EQ(0, pipe(answers));
+  std::vector<pid_t> children;
+  for (int i = 0; i < kProcesses; ++i) {
+    const pid_t pid = fork();
+    if (pid == -1) {
+      ADD_FAILURE() << "fork failed";
+      break;  // Lets the children that did start go on.
+    }
+    if (pid == 0) {
+      close(go[1]);
+      SharedAnnouncementSet set(&shm, "announcements");
+      if (!set.InitSegment(false)) _exit(2);
+      char wait;
+      if (read(go[0], &wait, 1) != 0) _exit(3);  // Until the parent closes it.
+      for (int key = 0; key < kKeys; ++key) {
+        const char first = static_cast<char>(key);
+        if (set.FirstTime(absl::StrCat("key", key)) &&
+            write(answers[1], &first, 1) != 1) {
+          _exit(4);
+        }
+      }
+      _exit(0);
+    }
+    children.push_back(pid);
+  }
+  close(go[0]);
+  close(go[1]);
+  close(answers[1]);
+  for (const pid_t pid : children) {
+    int status = 0;
+    EXPECT_EQ(pid, waitpid(pid, &status, 0));
+    EXPECT_TRUE(WIFEXITED(status));
+    EXPECT_EQ(0, WEXITSTATUS(status));
+  }
+  std::vector<int> first(kKeys, 0);
+  char key;
+  while (read(answers[0], &key, 1) == 1) {
+    ++first[static_cast<int>(key)];
+  }
+  close(answers[0]);
+  EXPECT_EQ(std::vector<int>(kKeys, 1), first);
+  root_set.GlobalCleanup();
+}
+#endif  // !_WIN32
+
+TEST_F(RulePackStoreTest, AFullAnnouncementSetLogsRatherThanStaysSilent) {
+  InProcessSharedMem shm(&thread_system_);
+  SharedAnnouncementSet set(&shm, "announcements");
+  EXPECT_TRUE(set.FirstTime("a"));  // No shared memory yet: nothing is held.
+  EXPECT_TRUE(set.FirstTime("a"));
+  ASSERT_TRUE(set.InitSegment(true));
+  EXPECT_TRUE(set.FirstTime("a"));
+  EXPECT_FALSE(set.FirstTime("a"));
+  for (int i = 1; i < SharedAnnouncementSet::kSlots; ++i) {
+    EXPECT_TRUE(set.FirstTime(absl::StrCat("key", i)));
+  }
+  EXPECT_FALSE(set.FirstTime("a"));
+  EXPECT_FALSE(set.FirstTime("key1"));
+  EXPECT_TRUE(set.FirstTime("one too many"));
+  EXPECT_TRUE(set.FirstTime("one too many"));
+  set.GlobalCleanup();
 }
 
 TEST_F(RulePackStoreTest, AChangedFileIsReloadedAfterTheRecheckInterval) {

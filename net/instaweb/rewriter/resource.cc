@@ -118,6 +118,9 @@ bool Resource::IsSafeToRewrite(bool rewrite_uncacheable,
       case kFetchStatusUncacheableError:
         StrAppend(reason, "Uncacheable content, ");
         break;
+      case kFetchStatusCompressed:
+        StrAppend(reason, "Compressed content, ");
+        break;
       case kFetchStatusEmpty:
         // https://github.com/apache/incubator-pagespeed-mod/issues/1050
         StrAppend(reason, "Resource is empty, ");

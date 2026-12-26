@@ -24,6 +24,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <csignal>
@@ -123,6 +124,55 @@ class RedisScriptedServerThread : public TcpServerThreadForTesting {
   }
 
   const std::vector<GoogleString> replies_;
+};
+
+// A scripted server that waits for a number of requests before each reply, so
+// that it can tell requests sent together from requests that each wait for
+// their own reply. It hangs up when it gets more requests than that.
+class RedisBatchServerThread : public TcpServerThreadForTesting {
+ public:
+  struct Step {
+    int num_requests;
+    GoogleString reply;
+    int delay_ms = 0;  // Before the reply.
+  };
+
+  RedisBatchServerThread(apr_port_t listen_port, ThreadSystem* thread_system,
+                         std::vector<Step> steps)
+      : TcpServerThreadForTesting(listen_port, "redis_batch_server",
+                                  thread_system),
+        steps_(std::move(steps)) {}
+
+  ~RedisBatchServerThread() override { ShutDown(); }
+
+ private:
+  void HandleClientConnection(apr_socket_t* sock) override {
+    int num_requests = 0;
+    for (const Step& step : steps_) {
+      while (num_requests < step.num_requests) {
+        char buf[4096];
+        apr_size_t size = sizeof(buf);
+        if (apr_socket_recv(sock, buf, &size) != APR_SUCCESS) {
+          apr_socket_close(sock);
+          return;
+        }
+        // Each request is an array, and no test key has a '*' in it.
+        num_requests += std::count(buf, buf + size, '*');
+      }
+      if (num_requests > step.num_requests) {
+        break;  // More at once than expected: hang up.
+      }
+      num_requests -= step.num_requests;
+      if (step.delay_ms > 0) {
+        usleep(step.delay_ms * Timer::kMsUs);
+      }
+      apr_size_t size = step.reply.size();
+      apr_socket_send(sock, step.reply.data(), &size);
+    }
+    apr_socket_close(sock);
+  }
+
+  const std::vector<Step> steps_;
 };
 
 // TODO(yeputons): refactor this class with MemcachedCacheTest, see details in
@@ -297,6 +347,16 @@ class RedisCacheTest : public CacheTestBase {
     return custom_server_->GetListeningPort() == custom_server_port_;
   }
 
+  bool StartBatchServer(std::vector<RedisBatchServerThread::Step> steps) {
+    WaitForCustomServerShutdown();
+    custom_server_ = std::make_unique<RedisBatchServerThread>(
+        custom_server_port_, thread_system_.get(), std::move(steps));
+    if (!custom_server_->Start()) {
+      return false;
+    }
+    return custom_server_->GetListeningPort() == custom_server_port_;
+  }
+
   // Sends one GET to a scripted server that redirects it to a refusing
   // port and then answers the slot-mapping query with `cluster_slots`.
   void GetRedirectedThenMapped(const GoogleString& cluster_slots) {
@@ -405,6 +465,187 @@ TEST_F(RedisCacheTest, MultiGet) {
   }
   InitRedisWithCustomDatabaseIndex(kRealServerDatabaseIndex[0]);
   TestMultiGet();  // Test from CacheTestBase is just fine.
+}
+
+// The server answers only after it has all three requests.
+TEST_F(RedisCacheTest, MultiGetIsOneRoundTrip) {
+  InitRedisWithCustomServer();
+  ASSERT_TRUE(StartBatchServer(
+      {{1, "+OK\r\n"}, {3, "$2\r\nv0\r\n$-1\r\n$2\r\nv1\r\n"}}));
+  cache_[0]->StartUp();
+  Callback* n0 = AddCallback();
+  Callback* not_found = AddCallback();
+  Callback* n1 = AddCallback();
+  IssueMultiGet(n0, "n0", not_found, "not_found", n1, "n1");
+  WaitAndCheck(n0, "v0");
+  WaitAndCheckNotFound(not_found);
+  WaitAndCheck(n1, "v1");
+  WaitForCustomServerShutdown();
+}
+
+// The connection is lost after the first reply: that value is used, and the
+// other keys are reported as not found.
+TEST_F(RedisCacheTest, MultiGetLosesConnectionHalfway) {
+  InitRedisWithCustomServer();
+  ASSERT_TRUE(StartBatchServer({{1, "+OK\r\n"}, {3, "$2\r\nv0\r\n"}}));
+  cache_[0]->StartUp();
+  Callback* n0 = AddCallback();
+  Callback* n1 = AddCallback();
+  Callback* n2 = AddCallback();
+  IssueMultiGet(n0, "n0", n1, "n1", n2, "n2");
+  WaitAndCheck(n0, "v0");
+  WaitAndCheckNotFound(n1);
+  WaitAndCheckNotFound(n2);
+  WaitForCustomServerShutdown();
+}
+
+// An error for one key is not found for that key only, and the connection
+// stays in use.
+TEST_F(RedisCacheTest, MultiGetWithAnErrorForOneKey) {
+  InitRedisWithCustomServer();
+  ASSERT_TRUE(
+      StartBatchServer({{1, "+OK\r\n"},
+                        {3, "$2\r\nv0\r\n-ERR no such luck\r\n$2\r\nv2\r\n"},
+                        {1, "$2\r\nv3\r\n"}}));
+  cache_[0]->StartUp();
+  Callback* n0 = AddCallback();
+  Callback* n1 = AddCallback();
+  Callback* n2 = AddCallback();
+  IssueMultiGet(n0, "n0", n1, "n1", n2, "n2");
+  WaitAndCheck(n0, "v0");
+  WaitAndCheckNotFound(n1);
+  WaitAndCheck(n2, "v2");
+  CheckGet("n3", "v3");
+  WaitForCustomServerShutdown();
+}
+
+// A key that has moved to another server of a cluster is looked up again by
+// itself, which follows redirections.
+TEST_F(RedisCacheTest, MultiGetLooksUpAMovedKeyAgain) {
+  InitRedisWithCustomServer();
+  ASSERT_TRUE(
+      StartBatchServer({{1, "+OK\r\n"},
+                        {3, "$2\r\nv0\r\n-MOVED 1 127.0.0.1:1\r\n$2\r\nv2\r\n"},
+                        {1, "$2\r\nv1\r\n"}}));
+  cache_[0]->StartUp();
+  Callback* n0 = AddCallback();
+  Callback* n1 = AddCallback();
+  Callback* n2 = AddCallback();
+  IssueMultiGet(n0, "n0", n1, "n1", n2, "n2");
+  WaitAndCheck(n0, "v0");
+  WaitAndCheck(n1, "v1");
+  WaitAndCheck(n2, "v2");
+  WaitForCustomServerShutdown();
+}
+
+// The slot mappings are fetched once for a batch, however many of its keys have
+// moved. (The server that the keys moved to refuses connections.)
+TEST_F(RedisCacheTest, MultiGetFetchesTheSlotMappingsOnce) {
+  InitRedisWithCustomServer();
+  const GoogleString moved = "-MOVED 1 127.0.0.1:1\r\n";
+  ASSERT_TRUE(StartBatchServer(
+      {{1, "+OK\r\n"},
+       {3, StrCat(moved, moved, moved)},
+       {1, moved},
+       {1, "*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:1\r\n"}}));
+  cache_[0]->StartUp();
+  Callback* n0 = AddCallback();
+  Callback* n1 = AddCallback();
+  Callback* n2 = AddCallback();
+  IssueMultiGet(n0, "n0", n1, "n1", n2, "n2");
+  WaitAndCheckNotFound(n0);
+  WaitAndCheckNotFound(n1);
+  WaitAndCheckNotFound(n2);
+  EXPECT_EQ(1, cache_[0]->ClusterSlotsFetches());
+  EXPECT_EQ(1, cache_[0]->Redirections());
+  WaitForCustomServerShutdown();
+}
+
+// The callbacks run in the order of the request and after the last result is in,
+// that of a key that had to be looked up again included.
+TEST_F(RedisCacheTest, MultiGetCallsBackInOrderWhenAllResultsAreIn) {
+  struct OrderCallback : public CacheInterface::Callback {
+    OrderCallback(RedisCache* cache, std::vector<GoogleString>* calls)
+        : cache(cache), calls(calls) {}
+    void Done(CacheInterface::KeyState state) override {
+      calls->push_back(
+          StrCat(state == CacheInterface::kAvailable ? value().Value() : "none",
+                 " ", Integer64ToString(cache->ClusterSlotsFetches())));
+    }
+    RedisCache* cache;
+    std::vector<GoogleString>* calls;
+  };
+  InitRedisWithCustomServer();
+  const GoogleString moved = "-MOVED 1 127.0.0.1:1\r\n";
+  ASSERT_TRUE(StartBatchServer(
+      {{1, "+OK\r\n"},
+       {3, StrCat("$2\r\nv0\r\n", moved, "$2\r\nv2\r\n")},
+       {1, moved},
+       {1, "*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:1\r\n"}}));
+  cache_[0]->StartUp();
+  std::vector<GoogleString> calls;
+  OrderCallback n0(cache_[0].get(), &calls);
+  OrderCallback n1(cache_[0].get(), &calls);
+  OrderCallback n2(cache_[0].get(), &calls);
+  auto* request = new CacheInterface::MultiGetRequest;
+  request->push_back(CacheInterface::KeyCallback("n0", &n0));
+  request->push_back(CacheInterface::KeyCallback("n1", &n1));
+  request->push_back(CacheInterface::KeyCallback("n2", &n2));
+  cache_[0]->MultiGet(request);
+  EXPECT_EQ((std::vector<GoogleString>{"v0 1", "none 1", "v2 1"}), calls);
+  WaitForCustomServerShutdown();
+}
+
+// Many keys are looked up in groups: the server gets the next group only after
+// it has answered the one before.
+TEST_F(RedisCacheTest, MultiGetOfManyKeysIsSplitUp) {
+  const int kNumKeys = 100;
+  const int kGroup = RedisCache::kMaxKeysPerRoundTrip;
+  InitRedisWithCustomServer();
+  std::vector<RedisBatchServerThread::Step> steps = {{1, "+OK\r\n"}};
+  for (int first = 0; first < kNumKeys; first += kGroup) {
+    const int size = std::min(kGroup, kNumKeys - first);
+    GoogleString replies;
+    for (int i = first; i < first + size; ++i) {
+      const GoogleString value = StrCat("v", IntegerToString(i));
+      StrAppend(&replies, "$", IntegerToString(value.size()), "\r\n", value,
+                "\r\n");
+    }
+    steps.push_back({size, replies});
+  }
+  ASSERT_TRUE(StartBatchServer(steps));
+  cache_[0]->StartUp();
+  std::vector<Callback*> callbacks;
+  auto* request = new CacheInterface::MultiGetRequest;
+  for (int i = 0; i < kNumKeys; ++i) {
+    callbacks.push_back(AddCallback());
+    request->push_back(CacheInterface::KeyCallback(
+        StrCat("k", IntegerToString(i)), callbacks[i]));
+  }
+  cache_[0]->MultiGet(request);
+  for (int i = 0; i < kNumKeys; ++i) {
+    WaitAndCheck(callbacks[i], StrCat("v", IntegerToString(i)));
+  }
+  WaitForCustomServerShutdown();
+}
+
+// The timeout is for each reply, not for the batch: a slow server that keeps
+// answering is waited for.
+TEST_F(RedisCacheTest, MultiGetWaitsForASlowServerThatAnswers) {
+  InitRedisWithCustomServer(2 * Timer::kSecondUs);
+  ASSERT_TRUE(StartBatchServer({{1, "+OK\r\n"},
+                                {3, "$2\r\nv0\r\n", 800},
+                                {0, "$2\r\nv1\r\n", 800},
+                                {0, "$2\r\nv2\r\n", 800}}));
+  cache_[0]->StartUp();
+  Callback* n0 = AddCallback();
+  Callback* n1 = AddCallback();
+  Callback* n2 = AddCallback();
+  IssueMultiGet(n0, "n0", n1, "n1", n2, "n2");
+  WaitAndCheck(n0, "v0");
+  WaitAndCheck(n1, "v1");
+  WaitAndCheck(n2, "v2");
+  WaitForCustomServerShutdown();
 }
 
 TEST_F(RedisCacheTest, BasicInvalid) {
@@ -997,7 +1238,17 @@ TEST_F(RedisCacheOperationTimeoutTest, Get) {
   CheckOperationTimesOut([this] { CheckNotFound("Key"); });
 }
 
-// TODO(yeputons): test MultiGet when it's a single command, not sequenced GET()
+TEST_F(RedisCacheOperationTimeoutTest, MultiGet) {
+  CheckOperationTimesOut([this] {
+    Callback* n0 = AddCallback();
+    Callback* n1 = AddCallback();
+    Callback* n2 = AddCallback();
+    IssueMultiGet(n0, "n0", n1, "n1", n2, "n2");
+    WaitAndCheckNotFound(n0);
+    WaitAndCheckNotFound(n1);
+    WaitAndCheckNotFound(n2);
+  });
+}
 
 TEST_F(RedisCacheOperationTimeoutTest, Put) {
   CheckOperationTimesOut([this] { CheckPut("Key", "Value"); });

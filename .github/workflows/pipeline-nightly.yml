@@ -748,7 +748,8 @@ jobs:
     needs: [nightly-vendor, console-bundle]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]'))) && 'ubuntu-24.04' || 'fleet-heavy' }}
-    timeout-minutes: 90
+    # On a hosted runner the build takes about 45 minutes, the tests an hour.
+    timeout-minutes: 180
     steps:
       - name: Unlock a previous run's vendored toolchain files
         # bazel vendor leaves read-only toolchain directories under vendor/;
@@ -855,7 +856,8 @@ jobs:
       # tier runs the mocked project). One worker, one browser.
       - name: Run the console's live Playwright project
         run: |
-          docker exec -i -e CONSOLE_LIVE_URL=http://localhost:80 "${CTR}" bash -s <<'EOS'
+          docker exec -i -e CONSOLE_LIVE_URL=http://localhost:80 \
+            -e CONSOLE_LIVE_OPTIMIZER_URL=http://localhost:8097/plain.css "${CTR}" bash -s <<'EOS'
           set -euo pipefail
           export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
           for _ in $(seq 1 30); do
@@ -868,6 +870,35 @@ jobs:
           sudo ./node_modules/.bin/playwright install-deps chromium
           corepack pnpm exec playwright install chromium
           corepack pnpm exec playwright test --project=live --workers=1 --reporter=list,html
+          EOS
+
+      # The console's finding about the optimizer's cache, against the same
+      # server: with the cache volume taken away and the server restarted it
+      # appears, and with the volume back it goes, without another restart.
+      # A graceful reload then starts the state over in new statistics.
+      - name: Run the console's optimizer cache spec with the volume missing, back, and after a reload
+        run: |
+          docker exec -i -e CONSOLE_LIVE_URL=http://localhost:80 \
+            -e CONSOLE_LIVE_OPTIMIZER_URL=http://localhost:8097/plain.css "${CTR}" bash -s <<'EOS'
+          set -euo pipefail
+          export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+          cd /workspace/pagespeed/system/console
+          dir=/tmp/apache_pagespeed_test/daemon/cache
+          # cache-<format>-<16 hex digits>, not its lock files.
+          hex8='[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'
+          volume=$(sudo find "$dir" -maxdepth 1 -type f -name "cache-[0-9]*-${hex8}${hex8}")
+          [ "$(printf '%s\n' "$volume" | grep -c .)" = 1 ] || { echo "expected one cache volume, found: ${volume:-none}"; sudo ls -la "$dir"; exit 1; }
+          run() { CONSOLE_LIVE_VOLUME=$1 corepack pnpm exec playwright test --project=live --workers=1 --reporter=list,html optimizer-volume; }
+          sudo mv "$volume" "$volume.away"
+          sudo apache2ctl restart
+          rc=0
+          run missing || rc=$?
+          sudo mv "$volume.away" "$volume"
+          [ "$rc" = 0 ] || exit "$rc"
+          run back
+          started=$(curl -fsS "${CONSOLE_LIVE_URL}/pagespeed_admin/stats_json" | grep -oE '"process_start_ms": *[0-9]+' | grep -oE '[0-9]+$')
+          sudo apache2ctl graceful
+          CONSOLE_LIVE_STARTED=$started run reloaded
           EOS
 
       - name: Collect the logs on failure
@@ -908,7 +939,7 @@ jobs:
     needs: [nightly-vendor, console-bundle]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]'))) && 'ubuntu-24.04' || 'fleet-heavy' }}
-    timeout-minutes: 90
+    timeout-minutes: 180
     steps:
       - name: Unlock a previous run's vendored toolchain files
         # bazel vendor leaves read-only toolchain directories under vendor/;
@@ -1014,7 +1045,8 @@ jobs:
       # runs the same table only when the nginx port changes.
       - name: Run the nginx system tests with the daemon lane required
         run: |
-          docker exec -i -e BZL_FLAGS -e PAGESPEED_DAEMON_LANE=require "${CTR}" bash -s <<'EOS'
+          docker exec -i -e BZL_FLAGS -e PAGESPEED_DAEMON_LANE=require \
+            -e PAGESPEED_SECONDARY_LANE=require "${CTR}" bash -s <<'EOS'
           set -euo pipefail
           unset PAGESPEED_DHC_SHARD PAGESPEED_DHC_PARTIAL
           BAZEL_CONFIG="${BZL_FLAGS} --action_env=CC=clang --action_env=CXX=clang++" \
@@ -1255,6 +1287,16 @@ jobs:
           SHARED_CACHE_PREFIX="nightly-shared-cache-vary-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-n" \
             bash test/system/shared_cache/run.sh nginx ${so:+"$so"}
 
+      # The cases the nginx system-test lanes always skip: they need a start
+      # as root or modules the dev image's nginx does not have. A skipped case
+      # fails this step.
+      - name: System tests with the packaged nginx
+        if: ${{ !cancelled() }}
+        run: |
+          PACKAGED_NGINX_CONTAINER="nightly-shared-cache-vary-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-t" \
+            bash test/system/nginx/run_packaged_nginx_tests.sh \
+            "${RUNNER_TEMP}/shared-cache/ngx_pagespeed_module.so"
+
       - name: Remove what the checks left behind
         if: always()
         run: |
@@ -1280,7 +1322,11 @@ jobs:
   # the tree: pinned fixtures for React, Next, Vue, Nuxt and Svelte in real
   # Chromium, with detection on (must hydrate, keep stylesheet URLs and inline
   # styles, fetch no resource twice) and off (a control that must show
-  # rewrites). test/browser/hydration/run_module_check.sh is the check. The
+  # rewrites). test/browser/hydration/run_module_check.sh is the check. Then,
+  # in the same server images, pages that name their own files with an
+  # integrity hash, in Chromium, Firefox and WebKit
+  # (test/browser/integrity/run_module_check.sh), and files that two origins
+  # of one site share (test/browser/same_origin/run_module_check.sh). The
   # modules are built as in shared-cache-vary. This job needs the network
   # after the vendor step: the fixtures' pinned npm packages, the packaged
   # server install and the browser image.
@@ -1471,8 +1517,32 @@ jobs:
             export PACKAGE_DIR="${RUNNER_TEMP}/hydration/pkgs-apache"
             so=""
           fi
-          HYDRATION_PREFIX="nightly-hydration-browser-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-a" \
+          P="nightly-hydration-browser-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-a"
+          HYDRATION_PREFIX="${P}" KEEP_IMAGE="${P}-integrity:local" \
             bash test/browser/hydration/run_module_check.sh apache ${so:+"$so"}
+
+      # In the server image that the step above kept; a later step removes it.
+      - name: Integrity hash check, Apache
+        if: ${{ !cancelled() }}
+        run: |
+          so="${RUNNER_TEMP}/hydration/mod_pagespeed.so"
+          if [ "${LOCAL_PACKAGES}" = true ]; then
+            so=""
+          fi
+          P="nightly-hydration-browser-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-a"
+          INTEGRITY_PREFIX="${P}i" \
+            bash test/browser/integrity/run_module_check.sh apache "${P}-integrity:local" ${so:+"$so"}
+
+      - name: Same-origin check, Apache
+        if: ${{ !cancelled() }}
+        run: |
+          so="${RUNNER_TEMP}/hydration/mod_pagespeed.so"
+          if [ "${LOCAL_PACKAGES}" = true ]; then
+            so=""
+          fi
+          P="nightly-hydration-browser-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-a"
+          SAME_ORIGIN_PREFIX="${P}s" \
+            bash test/browser/same_origin/run_module_check.sh apache "${P}-integrity:local" ${so:+"$so"}
 
       - name: Hydration check, nginx
         if: ${{ !cancelled() }}
@@ -1482,8 +1552,32 @@ jobs:
             export PACKAGE_DIR="${RUNNER_TEMP}/hydration/pkgs-nginx"
             so=""
           fi
-          HYDRATION_PREFIX="nightly-hydration-browser-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-n" \
+          P="nightly-hydration-browser-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-n"
+          HYDRATION_PREFIX="${P}" KEEP_IMAGE="${P}-integrity:local" \
             bash test/browser/hydration/run_module_check.sh nginx ${so:+"$so"}
+
+      # In the server image that the step above kept; a later step removes it.
+      - name: Integrity hash check, nginx
+        if: ${{ !cancelled() }}
+        run: |
+          so="${RUNNER_TEMP}/hydration/ngx_pagespeed_module.so"
+          if [ "${LOCAL_PACKAGES}" = true ]; then
+            so=""
+          fi
+          P="nightly-hydration-browser-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-n"
+          INTEGRITY_PREFIX="${P}i" \
+            bash test/browser/integrity/run_module_check.sh nginx "${P}-integrity:local" ${so:+"$so"}
+
+      - name: Same-origin check, nginx
+        if: ${{ !cancelled() }}
+        run: |
+          so="${RUNNER_TEMP}/hydration/ngx_pagespeed_module.so"
+          if [ "${LOCAL_PACKAGES}" = true ]; then
+            so=""
+          fi
+          P="nightly-hydration-browser-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-n"
+          SAME_ORIGIN_PREFIX="${P}s" \
+            bash test/browser/same_origin/run_module_check.sh nginx "${P}-integrity:local" ${so:+"$so"}
 
       - name: Remove what the checks left behind
         if: always()
@@ -1795,7 +1889,7 @@ jobs:
             V6ARGS+=(--sysctl net.ipv6.conf.all.disable_ipv6=0
                      --sysctl net.ipv6.conf.lo.disable_ipv6=0)
           else
-            echo "::notice::this host cannot enable IPv6 in the container: the IPv6 fetcher smoke may skip"
+            echo "::warning title=NOT TESTED::native fetcher over IPv6: this host cannot enable IPv6 in the container"
             echo "NATIVE_IPV6_SMOKE_ALLOW_SKIP=1" >> "${GITHUB_ENV}"
           fi
           docker run -d --init --name "${CTR}" "${EXTRA[@]}" "${V6ARGS[@]}" \
@@ -1825,7 +1919,8 @@ jobs:
         run: |
           docker exec -i -e BZL_FLAGS "${CTR}" bash -s <<'EOS'
           set -euo pipefail
-          bazel build ${BZL_FLAGS} //pagespeed/nginx:ngx_pagespeed_module.so
+          bazel build ${BZL_FLAGS} //pagespeed/nginx:ngx_pagespeed_module.so \
+            //pagespeed/kernel/webbotauth:webbotauth_sign_tool
           test -f bazel-bin/pagespeed/nginx/ngx_pagespeed_module.so
           EOS
 
@@ -1870,6 +1965,28 @@ jobs:
           export D="${RUNNER_TEMP}/protocol-race-logs/native-ipv6"
           mkdir -p "${D}"
           bash test/system/nginx/native_fetcher_ipv6_smoke.sh
+          EOS
+
+      # Each script starts its own nginx on its own ports and has defaults for
+      # the paths of this container. All of them run; any exit but 0 is red,
+      # a missing prerequisite (exit 2) included. webbotauth_warmfetch_smoke.sh
+      # is not here: it needs CAP_NET_ADMIN.
+      - name: Run the Web Bot Auth, license, fetcher and zero-copy smokes
+        if: ${{ !cancelled() && env.CTR != '' }}
+        run: |
+          docker exec -i "${CTR}" bash -s <<'EOS'
+          set -uo pipefail
+          failed=""
+          for s in webbotauth webbotauth_counter rsl_cap_enforcement native_fetcher_remote_config \
+                   native_fetcher_tls_verification zerocopy_ring_stall; do
+            echo "::group::${s}"
+            rc=0
+            timeout 600 bash "test/system/nginx/${s}_smoke.sh" < /dev/null || rc=$?
+            echo "::endgroup::"
+            echo "${s}: exit ${rc}"
+            [ "${rc}" = 0 ] || failed="${failed} ${s}"
+          done
+          [ -z "${failed}" ] || { echo "::error::failed smokes:${failed}"; exit 1; }
           EOS
 
       - name: Collect the error logs

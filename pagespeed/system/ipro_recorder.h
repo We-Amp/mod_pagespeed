@@ -122,6 +122,13 @@ class IproRecorder : public Writer {
   // of Cache-Control, Expires and Pragma.  Stores a copy; a later call
   // replaces an earlier one.
   void SetOriginCachingHeaders(const ResponseHeaders& origin);
+
+  // Every header the origin sent, before any of the server's header filters
+  // ran.  It lets a recorder tell a header of the origin from one the server's
+  // configuration adds.  A seam that cannot see them does not call this, and
+  // neither does a recorder have to use them.  Takes ownership.
+  virtual void SetOriginHeaders(std::unique_ptr<ResponseHeaders> origin) {}
+
   bool has_origin_caching_headers() const {
     return origin_caching_headers_ != nullptr;
   }

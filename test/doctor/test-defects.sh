@@ -555,5 +555,148 @@ check "html-cache-path: human output: the capped default lifetime" \
 sh "$DOCTOR" --server nginx --config "$A/nginx-merge.conf" --html-cache-path pz >/dev/null 2>&1; rc=$?
 check "html-cache-path: a path without a leading / is refused (exit 3)" "[ $rc = 3 ]"
 
+# The optimizer's own directory keeps its owner. The doctor told the operator
+# to give it to the web server user, after which the optimizer did not start.
+# Every printed command is run here as printed, in the printed order.
+O=/var/cache/pagespeed-optimizer/v4
+getent group pagespeed >/dev/null || groupadd -r pagespeed
+id pagespeed >/dev/null 2>&1 || useradd -r -g pagespeed -s /usr/sbin/nologin pagespeed
+id www-data >/dev/null 2>&1 || useradd -r www-data
+cat > "$W/bin/dpkg-query" <<'STUB'
+#!/bin/sh
+for a in "$@"; do [ "$a" = pagespeed-optimizer ] && echo "install ok installed 2.14.0"; done
+STUB
+cat > "$W/bin/systemctl" <<'STUB'
+#!/bin/sh
+echo "$*" >> "$STUB_CALLS"
+case "$*" in
+  "show -p User pagespeed-optimizer") echo User=pagespeed ;;
+  "is-active --quiet pagespeed-optimizer") [ ! -e "$STUB_CALLS.down" ] ;;
+esac
+STUB
+chmod +x "$W/bin/dpkg-query" "$W/bin/systemctl"
+export STUB_CALLS="$W/calls"
+made_systemd=0; [ -d /run/systemd/system ] || { mkdir -p /run/systemd/system; made_systemd=1; }
+mkdir -p "$W/oc" "$W/run"; chown www-data: "$W/oc"; chmod 755 "$W"
+python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$W/run/notify.sock" 2>/dev/null ||
+  perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Local => $ARGV[0], Listen => 1) or die' "$W/run/notify.sock"
+chown pagespeed:pagespeed "$W/run" "$W/run/notify.sock"; chmod 750 "$W/run"; chmod 660 "$W/run/notify.sock"
+optimizer_reset() { # the state the packages leave, with www-data outside the group
+  gpasswd -d www-data pagespeed >/dev/null 2>&1; rm -f "$STUB_CALLS" "$STUB_CALLS.down"
+  rm -rf "$O"; mkdir -p "$O"; : > "$O/cache-10-abc.vol"; chmod 660 "$O/cache-10-abc.vol"
+  chown -R pagespeed:pagespeed "$O"; chmod 3770 "$O"
+}
+optimizer_conf() { # FILE_CACHE_PATH VOLUME_PATH [no-socket]
+  { printf 'user www-data;\nload_module modules/ngx_pagespeed_module.so;\npagespeed on;\npagespeed FileCachePath %s;\npagespeed DaemonVolumePath %s;\n' "$1" "$2"
+    [ -n "${3:-}" ] || printf 'pagespeed DaemonSocketPath %s/run/notify.sock;\n' "$W"; } > "$W/opt.conf"
+}
+commands() { echo "$OUT" | jq -r '.checks[] | .fix.commands[]? | select(.mutates) | .command' | grep -v '^apt install'; }
+follow() { commands > "$W/cmds"; while IFS= read -r c; do echo "    follow: $c"; bash -c "$c" </dev/null >/dev/null 2>&1; done < "$W/cmds"; }
+# shellcheck disable=SC2329 # called from the eval in check
+usable() { # by the optimizer and by the web server
+  runuser -u pagespeed -- test -w "$O" && runuser -u pagespeed -- test -w "$O/cache-10-abc.vol" &&
+    runuser -u www-data -- test -w "$O/cache-10-abc.vol" && runuser -u www-data -- test -w "$W/run/notify.sock"
+}
+# shellcheck disable=SC2329 # called from the eval in check
+owners() { find "$O" -printf '%u\n' | sort -u | tr '\n' ' '; }
+
+# shellcheck disable=SC2329 # called from the eval in check
+no_owner_finding() { # a full disk of the test host is not what is tested here
+  case "$(field D11 '.code // ""')" in ""|null|cache_disk_full) return 0 ;; esac
+  return 1
+}
+
+optimizer_reset; optimizer_conf "$W/oc" "$O/cache"; run nginx "$W/opt.conf"
+check "optimizer dir, no group: D12 names the cause" "[ \"\$(field D12 '.code')\" = user_not_in_group ]"
+check "optimizer dir, no group: D11 points to D12, without a command" \
+  "[ \"\$(field D11 '.code')\" = optimizer_dir_needs_group ] && [ \"\$(field D11 '.fix.commands | length')\" = 0 ] && field D11 .fix.hint | grep -q 'See D12'"
+follow
+check "optimizer dir, no group: all commands followed: owner kept" "[ \"\$(owners)\" = 'pagespeed ' ]"
+check "optimizer dir, no group: all commands followed: both can use it" usable
+run nginx "$W/opt.conf"
+check "optimizer dir, no group: nothing left to repair" "[ -z \"\$(commands)\" ]"
+
+optimizer_reset; optimizer_conf "$W/oc" "$O/cache" no-socket; run nginx "$W/opt.conf"; follow
+check "optimizer dir, no socket path: the group command comes from D11" "grep -q '^usermod' '$W/cmds' && [ \"\$(owners)\" = 'pagespeed ' ]"
+
+# Who followed the old advice gets a way back, whether or not the user was added to the group after it.
+for joined in no yes; do
+  optimizer_reset; optimizer_conf "$W/oc" "$O/cache"; chown -R www-data: "$O"; : > "$STUB_CALLS.down"
+  [ $joined = no ] || usermod -a -G pagespeed www-data
+  run nginx "$W/opt.conf"
+  check "owner changed, joined=$joined: D11 says so" "[ \"\$(field D11 '\"\\(.status) \\(.code)\"')\" = 'fail optimizer_dir_wrong_owner' ]"
+  follow
+  check "owner changed, joined=$joined: all commands followed: owner back" "[ \"\$(owners)\" = 'pagespeed ' ]"
+  check "owner changed, joined=$joined: all commands followed: both can use it" usable
+  check "owner changed, joined=$joined: the optimizer is restarted" "grep -q '^restart pagespeed-optimizer' '$STUB_CALLS'"
+done
+# Only the volume was given away (a restart of the machine repairs the directory itself).
+optimizer_reset; usermod -a -G pagespeed www-data; chown www-data: "$O/cache-10-abc.vol"; run nginx "$W/opt.conf"; follow
+check "volume owner changed: owner back" "[ \"\$(owners)\" = 'pagespeed ' ]"
+
+optimizer_reset; usermod -a -G pagespeed www-data; : > "$O/left-by-root"; run nginx "$W/opt.conf"; follow
+check "root-owned file in the optimizer dir: never given to the web server user" "! owners | grep -q www-data && ! grep -q www-data '$W/cmds'"
+
+# The configured paths are symbolic links: the commands name what they point to.
+optimizer_reset; usermod -a -G pagespeed www-data; ln -sfn "$O" "$W/olink"; mkdir -p "$W/oc3"; ln -sfn "$W/oc3" "$W/oc3link"
+optimizer_conf "$W/oc3link" "$W/olink/cache"; chown -R www-data: "$O"; run nginx "$W/opt.conf"
+check "symbolic link: D11 sees the wrong owner" "[ \"\$(field D11 .code)\" = optimizer_dir_wrong_owner ]"
+follow
+check "symbolic link: optimizer dir given back, both can use it" "[ \"\$(owners)\" = 'pagespeed ' ] && usable"
+check "symbolic link: the web server's own cache dir is repaired too" "[ \"\$(stat -c %U '$W/oc3')\" = www-data ]"
+optimizer_reset; usermod -a -G pagespeed www-data; chown www-data: "$O/cache-10-abc.vol"; run nginx "$W/opt.conf"; follow
+check "symbolic link: volume owner changed: owner back" "[ \"\$(owners)\" = 'pagespeed ' ]"
+rm -f "$W/olink" "$W/oc3link"
+
+# Repaired with only a chgrp: the optimizer can write the volume, and still
+# refuses to start on a volume it does not own.
+optimizer_reset; optimizer_conf "$W/oc" "$O/cache"; usermod -a -G pagespeed www-data; chown www-data:pagespeed "$O/cache-10-abc.vol"; run nginx "$W/opt.conf"
+check "volume of another owner, writable for the group: D11 says so" "[ \"\$(field D11 .code)\" = optimizer_dir_wrong_owner ]"
+follow
+check "volume of another owner, writable for the group: owner back" "[ \"\$(owners)\" = 'pagespeed ' ]"
+# Files the optimizer never touches, and the records any group member may own.
+optimizer_reset; usermod -a -G pagespeed www-data; : > "$O/notes.txt"; chmod 600 "$O/notes.txt"
+SITE=$(printf '%064d' 0); : > "$O/cache.purge-epoch.$SITE"; : > "$O/cache.html-trip.$SITE"; chown www-data:pagespeed "$O"/cache.*
+run nginx "$W/opt.conf"
+check "files that are not the optimizer's: no finding" "no_owner_finding && [ -z \"\$(commands)\" ]"
+# The module's own list of integrity hashes keeps its owner in the repair.
+optimizer_reset; optimizer_conf "$O" "$O/cache"; usermod -a -G pagespeed www-data; chown www-data: "$O/cache-10-abc.vol"
+: > "$O/integrity-pins.v2"; run nginx "$W/opt.conf"; follow
+check "shared directory: the volume is given back, the hash list is not" \
+  "[ \"\$(stat -c %U '$O/cache-10-abc.vol')\" = pagespeed ] && [ \"\$(stat -c %U '$O/integrity-pins.v2')\" = root ]"
+# The web server's own cache beside the optimizer's directory is the web server's.
+M=/var/cache/pagespeed-optimizer/module
+optimizer_reset; mkdir -p "$M"; chown www-data: "$M"; chmod 755 "$M"; usermod -a -G pagespeed www-data; optimizer_conf "$M" "$O/cache"; run nginx "$W/opt.conf"
+check "the module's cache beside the optimizer's: no finding" "no_owner_finding && [ -z \"\$(commands)\" ]"
+chown root: "$M"; run nginx "$W/opt.conf"; follow
+check "the module's cache beside the optimizer's: repaired for the web server" "[ \"\$(stat -c %U '$M')\" = www-data ] && [ \"\$(owners)\" = 'pagespeed ' ]"
+rm -rf "$M"
+# The service runs without its socket: D12 stops at the socket, so D11 has the command.
+optimizer_reset; optimizer_conf "$W/oc" "$O/cache"; mv "$W/run/notify.sock" "$W/run/away"; run nginx "$W/opt.conf"
+check "no socket, no group: the group command is printed" "[ \"\$(field D12 .code)\" = worker_unreachable ] && commands | grep -q '^usermod'"
+mv "$W/run/away" "$W/run/notify.sock"
+
+# A cache path above the optimizer's directory: no command may reach into it.
+optimizer_reset; optimizer_conf /var/cache "$O/cache"; run nginx "$W/opt.conf"; follow
+check "cache path above the optimizer dir: owner kept" "[ \"\$(owners)\" = 'pagespeed ' ] && [ \"\$(stat -c %U /var/cache)\" = root ]"
+
+# Two findings keep both commands.
+optimizer_reset; mkdir -p "$W/oc2"; optimizer_conf "$W/oc2" "$O/cache" no-socket; run nginx "$W/opt.conf"; follow
+check "two directories: both repaired" "[ \"\$(stat -c %U '$W/oc2')\" = www-data ] && usable"
+
+optimizer_reset; rm -rf "$O"; optimizer_conf "$W/oc" "$O/cache"; run nginx "$W/opt.conf"
+check "optimizer dir missing: not to be made for the web server user" \
+  "field D03 .fix.hint | grep -q 'do not create it' && field D11 .fix.hint | grep -q 'do not create it' && ! echo \"\$OUT\" | grep -q \"Create $O\""
+TF=/usr/lib/tmpfiles.d/pagespeed-optimizer.conf
+if [ ! -e "$TF" ]; then
+  mkdir -p "${TF%/*}"; printf 'd     %s 3770 pagespeed pagespeed -   -\n' "$O" > "$TF"; run nginx "$W/opt.conf"
+  check "optimizer dir missing, package rule present: D11 has the command and comes first" \
+    "[ \"\$(field D11 .status)\" = fail ] && commands | grep -q '^systemd-tmpfiles --create $TF && systemctl reset-failed'"
+  optimizer_conf "$W/oc" /var/cache/pagespeed-optimizer/v0/cache; run nginx "$W/opt.conf"
+  check "optimizer dir of an older version missing: not made again" "! commands | grep -q tmpfiles && field D11 .fix.hint | grep -q 'names the directory it uses now'"
+  rm -f "$TF"
+fi
+rm -f "$W/bin/dpkg-query" "$W/bin/systemctl"; [ $made_systemd = 0 ] || rmdir /run/systemd/system
+
 [ "$fail" = 0 ] && echo "ALL PASS (defects)" || echo "SOME FAILED (defects)"
 exit "$fail"

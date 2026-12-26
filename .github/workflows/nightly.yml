@@ -219,3 +219,31 @@ jobs:
           DRY_RUN: ${{ github.ref != 'refs/heads/master' }}
           RUNTIME_STEP_CHECKS: "full / Windows ASan=Run the unit tests under ASan"
         run: bash tools/ci/nightly_red_report.sh
+
+  # A system test may skip in one lane but must run in another: this reads
+  # the lanes' own logs of this night (tools/ci/never_run_tests.py) and fails
+  # for a test that ran in none and is not in test/system/never_run.txt.
+  never-run:
+    name: System tests no lane runs
+    needs: [guard, nightly, full]
+    if: always() && needs.guard.outputs.skip != 'true' && needs.full.result != 'skipped'
+    # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare what the lanes ran
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I tools/ci/never_run_tests.py --run "${GITHUB_RUN_ID}"
+      # A night in which a lane was skipped ends green but is not judged. Who
+      # needs a judged night (a release) looks for a success of this step.
+      - name: The night was judged
+        if: steps.compare.outputs.judged == 'true'
+        run: echo "Every lane ran, and no test is missing."

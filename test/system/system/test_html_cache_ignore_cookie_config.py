@@ -7,7 +7,7 @@ is read.
 
 With an optimizer library that publishes C API 1.15, an addition the
 library's guard refuses (`*` alone, fewer than 3 characters before a `*`, or
-a name that matches or would cover a session cookie) fails the
+a name that matches or would cover a well-known session cookie name) fails the
 configuration test with an error that names it, and a narrow addition
 passes. So do `sid` and `wordpress.logged_in*`, session-shaped entries the
 guard's frozen refusal set does not cover (accepted with a warning, logged

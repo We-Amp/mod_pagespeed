@@ -58,7 +58,7 @@ RELOAD_CYCLES = 20
 WORKER_EXIT_TIMEOUT_S = 20.0
 WORKER_EXIT_POLL_S = 0.25
 
-# Tolerance for summed-worker-RSS growth across the whole loop. A leak would
+# Tolerance for summed-worker-RSS growth after the first reload. A leak would
 # show unbounded growth (each cycle adds a stuck worker's full RSS); a healthy
 # server stays within normal heap jitter.
 RSS_GROWTH_TOLERANCE = 0.15  # 15%
@@ -181,7 +181,6 @@ class TestNginxReloadWorkerLeak:
                 except Exception:
                     pass
 
-        # Baseline.
         warm_workers()
         time.sleep(1.0)
         baseline_workers = _worker_pids(master_pid)
@@ -189,9 +188,13 @@ class TestNginxReloadWorkerLeak:
             "Expected nginx worker processes at baseline; is nginx running with "
             f"worker_processes {expected_workers}?"
         )
-        baseline_rss = _worker_rss_kb(baseline_workers)
 
-        max_rss = baseline_rss
+        # RSS is compared from the first reload on. That reload parses the
+        # configuration a second time in the master, and every later worker
+        # inherits the larger heap: one step, not growth. Whether an earlier
+        # test already reloaded nginx must not matter here.
+        baseline_rss = 0
+        max_rss = 0
         leak_failures: List[str] = []
         count_failures: List[str] = []
 
@@ -221,7 +224,10 @@ class TestNginxReloadWorkerLeak:
                     f"cycle {cycle}: {len(now_workers)} live workers, expected "
                     f"{expected_workers}"
                 )
-            max_rss = max(max_rss, _worker_rss_kb(now_workers))
+            rss = _worker_rss_kb(now_workers)
+            if cycle == 0:
+                baseline_rss = rss
+            max_rss = max(max_rss, rss)
 
         # --- Assertions ---------------------------------------------------
 
@@ -235,8 +241,8 @@ class TestNginxReloadWorkerLeak:
             count_failures
         )
 
-        # 3. Summed worker RSS stayed within the tolerance band (no monotonic
-        #    growth from accumulating stuck workers).
+        # 3. Summed worker RSS stayed within the tolerance band after the first
+        #    reload (no monotonic growth from accumulating stuck workers).
         if baseline_rss > 0:
             growth = (max_rss - baseline_rss) / baseline_rss
             assert growth <= RSS_GROWTH_TOLERANCE, (

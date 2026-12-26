@@ -166,6 +166,7 @@ NgxBaseFetch::NgxBaseFetch(StringPiece url, ngx_http_request_t* r,
       options_(options),
       need_flush_(false),
       done_called_(false),
+      cut_short_(false),
       last_buf_sent_(false),
       references_(2),
       base_fetch_type_(base_fetch_type),
@@ -188,14 +189,14 @@ bool NgxBaseFetch::Initialize(ngx_cycle_t* cycle) {
   return connection->Init(cycle);
 }
 
-void NgxBaseFetch::Terminate() {
+void NgxBaseFetch::Terminate(int64 timeout_ms) {
   // Terminate runs on the nginx main thread, the only writer of the global,
   // so a plain load suffices here.
   NgxEventConnection* connection = event_connection.load();
   if (connection != nullptr) {
     GoogleMessageHandler handler;
     PosixTimer timer;
-    int64 timeout_us = Timer::kSecondUs * 30;
+    int64 timeout_us = timeout_ms * Timer::kMsUs;
     int64 end_us = timer.NowUs() + timeout_us;
     static unsigned int sleep_microseconds = 100;
 
@@ -796,9 +797,18 @@ ngx_int_t NgxBaseFetch::CopyBufferToNginx(ngx_chain_t** link_ptr) {
 ngx_int_t NgxBaseFetch::CollectAccumulatedWrites(ngx_chain_t** link_ptr) {
   ngx_int_t rc;
   Lock();
-  rc = CopyBufferToNginx(link_ptr);
+  // No last buffer for a response that is not whole: the caller ends the
+  // connection instead, as nginx does for its own proxying.
+  rc = cut_short_ ? NGX_ERROR : CopyBufferToNginx(link_ptr);
   Unlock();
   return rc;
+}
+
+bool NgxBaseFetch::CutShort() {
+  Lock();
+  const bool cut_short = cut_short_;
+  Unlock();
+  return cut_short;
 }
 
 ngx_int_t NgxBaseFetch::CollectHeaders(ngx_http_headers_out_t* headers_out) {
@@ -912,6 +922,9 @@ void NgxBaseFetch::HandleDone(bool success) {
   CHECK(!done_called_) << "Done already called!";
   Lock();
   done_called_ = true;
+  const int status_code = response_headers()->status_code();
+  cut_short_ = !success && base_fetch_type_ == kPageSpeedProxy &&
+               status_code >= 200 && status_code < 300;
   Unlock();
   RequestCollection(kDone);
   DecrefAndDeleteIfUnreferenced();

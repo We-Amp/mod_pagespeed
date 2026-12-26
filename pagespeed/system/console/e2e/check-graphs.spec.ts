@@ -68,7 +68,12 @@ test.describe("Graphs page", () => {
     const cards = page.locator('[data-testid^="graph-card-"]');
     await expect(cards.first()).toBeVisible({ timeout: 15000 });
     await expect(cards.first().locator("h2")).not.toBeEmpty();
-    await expect(cards.first().getByRole("img")).toBeVisible();
+    // A counter with fewer samples than a chart needs (a server that has
+    // just started) shows the collecting note in place of its chart.
+    const first = cards.first();
+    await expect(
+      first.getByRole("img").or(first.getByTestId("graph-collecting")).first(),
+    ).toBeVisible();
   });
 
   test("auto-refresh toggle works", async ({ page }) => {
@@ -93,7 +98,7 @@ test.describe("Graphs page", () => {
       if (new URL(r.url()).pathname.endsWith("/stats_json")) statsAnswers++;
     });
     await navigateTo(page, "#/graphs");
-    await expect(page.getByRole("heading", { name: "Graphs" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Graphs", exact: true })).toBeVisible();
     await expect.poll(() => statsAnswers, { timeout: 15000 }).toBeGreaterThanOrEqual(2);
     expect(errors).toEqual([]);
   });

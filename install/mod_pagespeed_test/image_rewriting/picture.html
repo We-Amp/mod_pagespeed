@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 We-Amp B.V.
+-->
+<html>
+  <head>
+    <title>Test for the sources of a picture</title>
+  </head>
+  <body>
+    <picture>
+      <source id="any" media="(min-width: 600px)" srcset="../../mod_pagespeed_example/images/Puzzle.jpg 1x">
+      <source id="jpeg" type="image/jpeg" srcset="../../mod_pagespeed_example/images/Puzzle.jpg 1x">
+      <img alt="Puzzle" width="100">
+    </picture>
+    <picture data-pagespeed-no-transform>
+      <source id="marked" srcset="../../mod_pagespeed_example/images/Puzzle.jpg 1x">
+      <img alt="Puzzle" width="100">
+    </picture>
+    <video><source id="video" srcset="../../mod_pagespeed_example/images/Puzzle.jpg 1x"></video>
+  </body>
+</html>

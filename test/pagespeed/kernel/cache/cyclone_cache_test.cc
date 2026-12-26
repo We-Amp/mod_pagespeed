@@ -25,12 +25,18 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <map>
 #include <memory>
 #include <new>
+#include <string>
 #include <thread>
 #include <vector>
 
 #ifndef _WIN32
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -224,6 +230,7 @@ class CycloneCacheTest : public CacheTestBase {
   GoogleString cache_path_;
 };
 
+#ifndef _WIN32  // Windows has no numeric owner.
 // A volume owned by the configured owner is used (the current user here).
 TEST_F(CycloneCacheTest, VolumeOwnedByTheConfiguredOwnerIsUsed) {
   CycloneCache::Config config;
@@ -254,6 +261,345 @@ TEST_F(CycloneCacheTest, VolumeOwnedByAnotherUserIsNotUsed) {
   CycloneCache cache(config, stats_.get(), handler_.get());
   EXPECT_FALSE(cache.IsHealthy());
   cache.ShutDown();
+}
+
+// The volume files whose name starts with `stem`, by path, with their status.
+std::map<std::string, struct stat> VolumesOf(const GoogleString& stem) {
+  std::map<std::string, struct stat> files;
+  const std::filesystem::path path(stem);
+  for (const auto& entry :
+       std::filesystem::directory_iterator(path.parent_path())) {
+    struct stat st;
+    if (entry.path().filename().string().rfind(path.filename().string(), 0) ==
+            0 &&
+        lstat(entry.path().c_str(), &st) == 0) {
+      files[entry.path().string()] = st;
+    }
+  }
+  return files;
+}
+
+// A process that cleared its umask, as nginx does.
+class ScopedNoUmask {
+ public:
+  ScopedNoUmask() : saved_(umask(0)) {}
+  ~ScopedNoUmask() { umask(saved_); }
+
+ private:
+  const mode_t saved_;
+};
+
+// Only the owner may write a volume, whatever the umask of the process.
+TEST_F(CycloneCacheTest, VolumeModeDoesNotDependOnTheUmask) {
+  const ScopedNoUmask no_umask;
+  std::unique_ptr<CycloneCache> cache =
+      MakeTieredCache(int64{320} * 1024 * 1024, 20, "mode");
+  ASSERT_TRUE(cache->IsHealthy());
+  const auto files = VolumesOf(StrCat(cache_path_, "_mode"));
+  EXPECT_EQ(2, files.size());  // the volume and that of the small tier
+  for (const auto& [path, st] : files) {
+    EXPECT_EQ(0644, st.st_mode & 07777) << path;
+  }
+  cache->ShutDown();
+}
+
+// What others could write is not trusted: the cache starts with a new file.
+TEST_F(CycloneCacheTest, VolumeWritableByOthersIsReplaced) {
+  std::unique_ptr<ThreadSystem> thread_system(Platform::CreateThreadSystem());
+  SimpleStats stats(thread_system.get());
+  CycloneCache::InitStats(&stats);
+  const GoogleString stem = StrCat(cache_path_, "_open");
+  std::string path;
+  ino_t before = 0;
+  {
+    auto cache = MakeCountingCache(&stats, handler_.get(), "open");
+    ASSERT_TRUE(cache->IsHealthy());
+    CheckPut(cache.get(), "key", "value");
+    CheckGet(cache.get(), "key", "value");
+    cache->ShutDown();
+  }
+  {
+    // Not writable by others: the same file, with its contents.
+    const auto files = VolumesOf(stem);
+    ASSERT_EQ(1, files.size());
+    path = files.begin()->first;
+    before = files.begin()->second.st_ino;
+    auto cache = MakeCountingCache(&stats, handler_.get(), "open");
+    CheckGet(cache.get(), "key", "value");
+    cache->ShutDown();
+    EXPECT_EQ(before, VolumesOf(stem).begin()->second.st_ino);
+  }
+  // Holds the old file, so that its inode number cannot be used again.
+  std::ifstream holder(path);
+  ASSERT_EQ(0, chmod(path.c_str(), 0666));
+  auto cache = MakeCountingCache(&stats, handler_.get(), "open");
+  EXPECT_TRUE(cache->IsHealthy());
+  CheckNotFound(cache.get(), "key");
+  CheckPut(cache.get(), "key", "new value");
+  CheckGet(cache.get(), "key", "new value");
+  cache->ShutDown();
+  const auto files = VolumesOf(stem);
+  ASSERT_EQ(1, files.size());  // and no temporary file left behind
+  EXPECT_EQ(path, files.begin()->first);
+  EXPECT_NE(before, files.begin()->second.st_ino);
+  EXPECT_EQ(0644, files.begin()->second.st_mode & 07777);
+}
+
+// A volume with a second name may be open to whoever made that name: the cache
+// starts with a new file, and the other name keeps what it had.
+TEST_F(CycloneCacheTest, VolumeWithASecondNameIsReplaced) {
+  const GoogleString stem = StrCat(cache_path_, "_two");
+  MakeCountingCache(stats_.get(), handler_.get(), "two")->ShutDown();
+  const std::string path = VolumesOf(stem).begin()->first;
+  const ino_t before = VolumesOf(stem).begin()->second.st_ino;
+  const std::string other = StrCat(cache_path_, "_second_name");
+  ASSERT_EQ(0, link(path.c_str(), other.c_str()));
+  auto cache = MakeCountingCache(stats_.get(), handler_.get(), "two");
+  EXPECT_TRUE(cache->IsHealthy());
+  CheckPut(cache.get(), "key", "value");
+  CheckGet(cache.get(), "key", "value");
+  cache->ShutDown();
+  EXPECT_NE(before, VolumesOf(stem).begin()->second.st_ino);
+  struct stat st;
+  ASSERT_EQ(0, lstat(other.c_str(), &st));
+  EXPECT_EQ(before, st.st_ino);
+  EXPECT_EQ(1, st.st_nlink);
+}
+
+// A volume of another user than the configured owner is replaced, also in a
+// server that starts as root. One that root left is taken over instead.
+TEST_F(CycloneCacheTest, VolumeOfAnotherUserIsReplacedAsRoot) {
+  if (geteuid() != 0) {
+    GTEST_SKIP() << "needs root to make a file of another user";
+  }
+  CycloneCache::Config config;
+  config.cache_path = StrCat(cache_path_, "_foreign");
+  config.cache_size_bytes = 10 * 1024 * 1024;
+  config.owner = CycloneCache::Config::Owner{4321, 4321};
+  auto open_and_stat = [&] {
+    CycloneCache cache(config, stats_.get(), handler_.get());
+    EXPECT_TRUE(cache.IsHealthy());
+    cache.ShutDown();
+    return *VolumesOf(config.cache_path).begin();
+  };
+  const auto [path, first] = open_and_stat();
+  EXPECT_EQ(4321, first.st_uid);
+  EXPECT_EQ(first.st_ino, open_and_stat().second.st_ino);
+  ASSERT_EQ(0, chown(path.c_str(), 0, 0));
+  const struct stat taken = open_and_stat().second;
+  EXPECT_EQ(first.st_ino, taken.st_ino);
+  EXPECT_EQ(4321, taken.st_uid);
+  ASSERT_EQ(0, chown(path.c_str(), 5432, 5432));
+  std::ifstream holder(path);  // keeps the inode number in use
+  const struct stat replaced = open_and_stat().second;
+  EXPECT_NE(first.st_ino, replaced.st_ino);
+  EXPECT_EQ(4321, replaced.st_uid);
+  EXPECT_EQ(0644, replaced.st_mode & 07777);
+}
+
+// The same in a server that does not start as root.
+TEST_F(CycloneCacheTest, VolumeOfAnotherUserIsReplacedWithoutRoot) {
+  if (geteuid() != 0) {
+    GTEST_SKIP() << "needs root to make a file of another user";
+  }
+  constexpr uid_t kUser = 4321;
+  const GoogleString dir = StrCat(cache_path_, "_dir");
+  ASSERT_EQ(0, mkdir(dir.c_str(), 0755));
+  ASSERT_EQ(0, chown(dir.c_str(), kUser, kUser));
+  CycloneCache::Config config;
+  config.cache_path = StrCat(dir, "/volume");
+  config.cache_size_bytes = 10 * 1024 * 1024;
+  config.owner = CycloneCache::Config::Owner{kUser, kUser};
+  auto open_as_user = [&] {
+    EXPECT_EQ(0, seteuid(kUser));
+    {
+      CycloneCache cache(config, stats_.get(), handler_.get());
+      EXPECT_TRUE(cache.IsHealthy());
+      cache.ShutDown();
+    }
+    EXPECT_EQ(0, seteuid(0));
+    return *VolumesOf(config.cache_path).begin();
+  };
+  const auto [path, first] = open_as_user();
+  EXPECT_EQ(kUser, first.st_uid);
+  EXPECT_EQ(first.st_ino, open_as_user().second.st_ino);
+  ASSERT_EQ(0, chown(path.c_str(), 5432, 5432));
+  std::ifstream holder(path);  // keeps the inode number in use
+  const struct stat replaced = open_as_user().second;
+  EXPECT_NE(first.st_ino, replaced.st_ino);
+  EXPECT_EQ(kUser, replaced.st_uid);
+}
+
+// A symbolic link at the name of a volume is still refused, and what it
+// points to is left as it is.
+TEST_F(CycloneCacheTest, LinkAtTheVolumeNameIsLeftAlone) {
+  const GoogleString stem = StrCat(cache_path_, "_link");
+  MakeCountingCache(stats_.get(), handler_.get(), "link")->ShutDown();
+  const std::string path = VolumesOf(stem).begin()->first;
+  const std::string target = StrCat(cache_path_, "_target");
+  std::ofstream(target) << "not a cache";
+  ASSERT_EQ(0, chmod(target.c_str(), 0666));
+  ASSERT_EQ(0, unlink(path.c_str()));
+  ASSERT_EQ(0, symlink(target.c_str(), path.c_str()));
+  auto cache = MakeCountingCache(stats_.get(), handler_.get(), "link");
+  EXPECT_FALSE(cache->IsHealthy());
+  cache->ShutDown();
+  struct stat st;
+  ASSERT_EQ(0, lstat(target.c_str(), &st));
+  EXPECT_EQ(0666, st.st_mode & 07777);
+  EXPECT_EQ(11, st.st_size);
+  ASSERT_EQ(0, lstat(path.c_str(), &st));
+  EXPECT_TRUE(S_ISLNK(st.st_mode));
+}
+
+#endif  // _WIN32
+
+#ifdef __linux__
+// The blocked signals of every thread of this process, by thread id.
+std::map<std::string, uint64_t> BlockedSignalsByThread() {
+  std::map<std::string, uint64_t> threads;
+  for (const auto& task :
+       std::filesystem::directory_iterator("/proc/self/task")) {
+    std::ifstream status(task.path() / "status");
+    for (std::string line; std::getline(status, line);) {
+      if (line.rfind("SigBlk:", 0) == 0) {
+        threads[task.path().filename().string()] =
+            std::strtoull(line.c_str() + 7, nullptr, 16);
+      }
+    }
+  }
+  return threads;
+}
+
+// Cyclone's threads take no signal of the server the cache runs in, and the
+// thread that opens the cache takes them again afterwards, also when the cache
+// cannot be opened.
+TEST_F(CycloneCacheTest, ItsThreadsTakeNoSignal) {
+  sigset_t none;
+  sigemptyset(&none);
+  sigset_t saved;
+  ASSERT_EQ(0, pthread_sigmask(SIG_SETMASK, &none, &saved));
+  const std::map<std::string, uint64_t> before = BlockedSignalsByThread();
+  CycloneCache::Config config;
+  config.cache_path = StrCat(cache_path_, "_signals");
+  config.cache_size_bytes = 10 * 1024 * 1024;
+  config.persist_directory = true;
+  CycloneCache cache(config, stats_.get(), handler_.get());
+  sigset_t after;
+  pthread_sigmask(SIG_SETMASK, &none, &after);
+  const std::map<std::string, uint64_t> now = BlockedSignalsByThread();
+  config.cache_path = "/dev/null/no_such_directory/cache";
+  CycloneCache unopened(config, stats_.get(), handler_.get());
+  sigset_t after_failure;
+  pthread_sigmask(SIG_SETMASK, &saved, &after_failure);
+
+  EXPECT_TRUE(cache.IsHealthy());
+  EXPECT_FALSE(unopened.IsHealthy());
+  EXPECT_EQ(0, sigismember(&after, SIGTERM));
+  EXPECT_EQ(0, sigismember(&after_failure, SIGTERM));
+  int started = 0;
+  for (const auto& [thread, blocked] : now) {
+    if (before.count(thread) != 0) continue;
+    ++started;
+    for (int number : {SIGTERM, SIGHUP, SIGINT, SIGUSR1, SIGWINCH}) {
+      EXPECT_TRUE(blocked >> (number - 1) & 1) << thread << " " << number;
+    }
+    EXPECT_FALSE(blocked >> (SIGSEGV - 1) & 1) << thread;
+  }
+  EXPECT_GT(started, 0);
+}
+#endif  // __linux__
+
+// The files of caches that no longer run are removed as asked, and never the
+// running cache's own.
+TEST_F(CycloneCacheTest, RemoveOldFiles) {
+  if (!IsHealthyTest()) {
+    GTEST_SKIP() << "CycloneCache not available";
+  }
+  CheckPut("k", "v");
+  // The same name with another size is another file.
+  CycloneCache::Config config = cache_->config();
+  config.cache_size_bytes += int64{4} * 1024 * 1024;
+  CycloneCache(config, stats_.get(), handler_.get()).ShutDown();
+
+  MockMessageHandler handler(new NullMutex);
+  const auto remove = [&](CycloneCache::UnusedFiles unused) {
+    return CycloneCache::RemoveOldFiles({cache_.get()}, unused, &handler);
+  };
+  EXPECT_EQ(0, remove(CycloneCache::UnusedFiles::kKeep));
+  // It was written a moment ago.
+  EXPECT_EQ(0, remove(CycloneCache::UnusedFiles::kRemoveAged));
+  EXPECT_EQ(1, remove(CycloneCache::UnusedFiles::kRemoveAll));
+  EXPECT_EQ(1, handler.MessagesOfType(kInfo));
+  EXPECT_EQ(0, remove(CycloneCache::UnusedFiles::kRemoveAll));
+  CheckGet("k", "v");
+  GoogleString out;
+  cache_->PrintStats(&out);
+  EXPECT_NE(GoogleString::npos, out.find("\nRemoved old cache files, bytes: "));
+  EXPECT_EQ(GoogleString::npos,
+            out.find("\nRemoved old cache files, bytes: 0\n"));
+
+  // A cache that is not running could lose its file, so nothing is removed.
+  CycloneCache(config, stats_.get(), handler_.get()).ShutDown();
+  cache_->ShutDown();
+  EXPECT_EQ(0, remove(CycloneCache::UnusedFiles::kRemoveAll));
+  EXPECT_EQ(0, CycloneCache::RemoveOldFiles(
+                   {}, CycloneCache::UnusedFiles::kRemoveAll, &handler));
+}
+
+// Which files in the directory are never touched, and the file name from
+// before the format was part of it.
+TEST_F(CycloneCacheTest, RemoveOldFilesChecksNameAndOwner) {
+  if (!IsHealthyTest()) {
+    GTEST_SKIP() << "CycloneCache not available";
+  }
+  // A volume that no cache uses, to copy from.
+  CycloneCache::Config config = cache_->config();
+  config.cache_path = StrCat(cache_path_, "_other");
+  CycloneCache(config, stats_.get(), handler_.get()).ShutDown();
+  const std::filesystem::path directory =
+      std::filesystem::path(cache_path_).parent_path();
+  const std::string prefix =
+      std::filesystem::path(config.cache_path).filename().string() + "-";
+  std::filesystem::path volume;
+  for (const auto& entry : std::filesystem::directory_iterator(directory)) {
+    if (entry.path().filename().string().starts_with(prefix)) {
+      volume = entry.path();
+    }
+  }
+  ASSERT_FALSE(volume.empty());
+
+  const std::filesystem::path legacy = cache_path_;
+  const std::filesystem::path flush = directory / "cache.flush";
+  const std::filesystem::path not_a_volume =
+      StrCat(cache_path_, "-9-0123456789abcdef");
+  const std::filesystem::path foreign =
+      StrCat(cache_path_, "-9-00000000000000aa");
+  std::filesystem::copy_file(volume, legacy);
+  std::ofstream(flush).close();
+  std::ofstream(not_a_volume) << "something else";
+  bool have_foreign = false;
+#ifndef _WIN32
+  // Only root can give a file away.
+  if (geteuid() == 0) {
+    std::filesystem::copy_file(volume, foreign);
+    have_foreign = chown(foreign.c_str(), 1, 1) == 0;
+    EXPECT_TRUE(have_foreign);
+  }
+#endif
+
+  MockMessageHandler handler(new NullMutex);
+  EXPECT_EQ(1, CycloneCache::RemoveOldFiles(
+                   {cache_.get()}, CycloneCache::UnusedFiles::kRemoveAll,
+                   &handler));
+  EXPECT_FALSE(std::filesystem::exists(legacy));
+  EXPECT_TRUE(std::filesystem::exists(flush));
+  EXPECT_TRUE(std::filesystem::exists(not_a_volume));
+  EXPECT_TRUE(std::filesystem::exists(volume));
+  EXPECT_EQ(have_foreign, std::filesystem::exists(foreign));
+  for (const auto& file : {flush, not_a_volume, volume, foreign}) {
+    std::filesystem::remove(file);
+  }
 }
 
 // Basic test: verify the cache is healthy after initialization
@@ -294,6 +640,32 @@ TEST_F(CycloneCacheTest, PrintStatsLabelsWhatIsMeasured) {
   EXPECT_NE(GoogleString::npos, out.find("RAM cache misses: "));
   EXPECT_EQ(GoogleString::npos, out.find("Disk cache hits"));
   EXPECT_EQ(GoogleString::npos, out.find("Disk cache misses"));
+  EXPECT_NE(GoogleString::npos, out.find("\nMain volume entries: 1\n"));
+  EXPECT_NE(GoogleString::npos, out.find("\nMain volume full buckets: 0\n"));
+  EXPECT_NE(GoogleString::npos,
+            out.find("\nRemoved old cache files, bytes: 0\n"));
+  EXPECT_NE(GoogleString::npos, out.find("\nOpens without a file lock: 0\n"));
+  // There is no such volume in this cache.
+  EXPECT_EQ(GoogleString::npos, out.find("Small-object volume"));
+}
+
+TEST_F(CycloneCacheTest, PrintStatsCountsEachVolume) {
+  std::unique_ptr<CycloneCache> cache =
+      MakeTieredCache(int64{320} * 1024 * 1024, 20, "stats");
+  if (!cache->IsHealthy() || !cache->small_tier_active()) {
+    GTEST_SKIP() << "CycloneCache not available";
+  }
+  cache->Put("main", SharedString("v"));
+  cache->small_tier_view()->Put("small1", SharedString("v"));
+  cache->small_tier_view()->Put("small2", SharedString("v"));
+  GoogleString out;
+  cache->PrintStats(&out);
+  EXPECT_NE(GoogleString::npos, out.find("\nMain volume entries: 1\n"));
+  EXPECT_NE(GoogleString::npos,
+            out.find("\nSmall-object volume entries: 2\n"));
+  EXPECT_NE(GoogleString::npos,
+            out.find("\nSmall-object volume full buckets: 0\n"));
+  cache->ShutDown();
 }
 
 // The file's sizes and wrap count as values: the count PrintStats prints,
@@ -333,6 +705,11 @@ TEST_F(CycloneCacheTest, FileStatsKeepTheWrapCountAcrossAReopen) {
             text.find(StrCat("Current size bytes: ",
                              Integer64ToString(stats.reported_size_bytes),
                              "\n")));
+  // The entry count is the one PrintStats prints.
+  EXPECT_GT(stats.current_entries, 0);
+  EXPECT_NE(GoogleString::npos,
+            text.find(StrCat("Current entries: ",
+                             Integer64ToString(stats.current_entries), "\n")));
 
   cache_->ShutDown();
   EXPECT_FALSE(cache_->GetFileStats(&stats));
@@ -1535,6 +1912,23 @@ class HitCountCallback : public CacheInterface::Callback {
   bool found_ = false;
 };
 
+#ifndef _WIN32
+// As HitCountCallback, and keeps the contents.
+class ContentsCallback : public HitCountCallback {
+ public:
+  void Done(CacheInterface::KeyState state) override {
+    if (state == CacheInterface::kAvailable) {
+      contents_ = GoogleString(value().Value());
+    }
+    HitCountCallback::Done(state);
+  }
+  const GoogleString& contents() const { return contents_; }
+
+ private:
+  GoogleString contents_;
+};
+#endif  // _WIN32
+
 // Small-object tier (metadata L2) coverage.
 //
 // These three probes were written while chasing a production signature: small-
@@ -1622,11 +2016,14 @@ static GoogleString DescribeWaitStatus(int status) {
 // MPM-event workers share cyclone.dat/.small).  The adapter hardcodes
 // multi_process_config.total_processes = 1 for every instance, so no worker
 // knows the others exist.  All writes target the small-object tier, which the
-// volume dwarfs (~7 MB written into 128 MB, no eviction), so any loss here
-// would be cross-process incoherence and not eviction.
+// volume dwarfs (~7 MB written into 128 MB, no eviction).
 //
-// Retention is ~100%: writes from unrelated processes ARE coherent even with
-// total_processes = 1.  A RED here would mean that stopped being true.
+// A write may end in two ways here, and the test keeps them apart:
+//  - Stored: the entry must be there afterwards, with its own contents.  Not
+//    one may be missing.
+//  - Refused: the library gives a write up when other writers keep its locks
+//    busy.  Nothing is stored, and the next write of the key tries again.  A
+//    cache may do that, so only a number far above contention fails the test.
 TEST_F(CycloneCacheTest, SmallTierRetentionMultiProcess) {
   if (!IsHealthyTest()) {
     GTEST_SKIP() << "CycloneCache not available";
@@ -1670,17 +2067,33 @@ TEST_F(CycloneCacheTest, SmallTierRetentionMultiProcess) {
   }
 
   const int kProcs = 8;
-  // 8 x 1000 = 8,000 entries over 16,384 four-slot buckets: a mean of 0.49
-  // keys per bucket, so the expected count of buckets overflowing their
-  // four slots is under 4 (Poisson) -- under 0.05% of the keys, well inside
-  // the 1% tolerance below.  A larger loss points at cross-process
-  // incoherence rather than hash-bucket saturation, which is the property
-  // the old 10 GiB volume bought (#235).  One more source of loss remains:
-  // at 320 MiB all eight writers share one small-tier stripe and its
-  // cross-process write lock, and a Put that waits more than 250 ms for
-  // that lock is dropped as busy; on a starved host such drops count
-  // against the same tolerance.
+  // 8 x 1000 = 8,000 entries over 16,384 four-slot buckets.  The keys are
+  // fixed, and no bucket gets more than its four slots, so no entry has a
+  // reason to give way to another.  If the hash or the number of buckets
+  // changes, a bucket can overflow: the same few keys are then missing in
+  // every run, and the test needs other key names, not a tolerance.
   const int kPerProc = 1000;
+  const int kTotal = kProcs * kPerProc;
+  // Contention under TSan on a busy machine refused 13 to 132 of the 8,000
+  // writes in 110 runs; without a sanitizer the most was 36.  Writers that
+  // do not wait for each other's locks at all lose 860 or more.  400 (5%) is
+  // three times the worst contention and half of that.
+  const int kMaxRefused = kTotal / 20;
+
+  // What each child reports about each of its writes, in memory it shares
+  // with the parent.
+  enum WriteResult : char { kNotTried = 0, kStored, kRefused, kFailed };
+  void* const shared = mmap(nullptr, kTotal, PROT_READ | PROT_WRITE,
+                            MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  ASSERT_NE(MAP_FAILED, shared);
+  char* const results = static_cast<char*>(shared);
+  auto key_of = [](int p, int j) {
+    return StrCat("mp/", IntegerToString(p), "/", IntegerToString(j));
+  };
+  // The contents name the key, so that another entry's do not pass for them.
+  auto contents_of = [](const GoogleString& key) {
+    return StrCat(key, ":", GoogleString(200, 'x'));
+  };
 
   std::vector<pid_t> kids;
   for (int p = 0; p < kProcs; ++p) {
@@ -1706,16 +2119,26 @@ TEST_F(CycloneCacheTest, SmallTierRetentionMultiProcess) {
 #else
       alarm(120);
 #endif
-      CycloneCache child(make_cfg(), stats_.get(), handler_.get());
+      // Put() returns nothing; its counters say how a write ended.
+      std::unique_ptr<ThreadSystem> threads(Platform::CreateThreadSystem());
+      SimpleStats stats(threads.get());
+      CycloneCache::InitStats(&stats);
+      const Variable* inserts = stats.GetVariable(CycloneCache::kInserts);
+      const Variable* failures = stats.GetVariable(CycloneCache::kFailures);
+      CycloneCache child(make_cfg(), &stats, handler_.get());
       if (!child.IsHealthy()) {
         _exit(2);
       }
       CacheInterface* view = child.small_tier_view();
       for (int j = 0; j < kPerProc; ++j) {
-        GoogleString key =
-            StrCat("mp/", IntegerToString(p), "/", IntegerToString(j));
-        SharedString value(GoogleString(200, static_cast<char>('a' + (j % 26))));
-        view->Put(key, value);
+        const GoogleString key = key_of(p, j);
+        const int64 inserts_before = inserts->Get();
+        const int64 failures_before = failures->Get();
+        view->Put(key, SharedString(contents_of(key)));
+        results[p * kPerProc + j] = inserts->Get() > inserts_before ? kStored
+                                    : failures->Get() > failures_before
+                                        ? kFailed
+                                        : kRefused;
       }
       child.ShutDown();
       _exit(0);
@@ -1736,7 +2159,7 @@ TEST_F(CycloneCacheTest, SmallTierRetentionMultiProcess) {
   }
   ASSERT_EQ(0, write_failures)
       << write_failures << " of " << kProcs << " writer processes failed to "
-         "open/attach the shared cache (a distinct fault from write loss): "
+         "open the shared cache or ended early: "
       << failure_notes;
 
   // Parent reopens and reads back every key written by every worker.
@@ -1744,27 +2167,47 @@ TEST_F(CycloneCacheTest, SmallTierRetentionMultiProcess) {
   ASSERT_TRUE(reader.IsHealthy());
   CacheInterface* rview = reader.small_tier_view();
 
-  const int kTotal = kProcs * kPerProc;
-  int hits = 0;
+  int stored = 0;
+  int refused = 0;
+  int failed = 0;
+  int missing = 0;
+  int wrong = 0;
+  GoogleString examples;
   for (int p = 0; p < kProcs; ++p) {
     for (int j = 0; j < kPerProc; ++j) {
-      GoogleString key =
-          StrCat("mp/", IntegerToString(p), "/", IntegerToString(j));
-      HitCountCallback cb;
+      const char result = results[p * kPerProc + j];
+      if (result != kStored) {
+        ++(result == kRefused ? refused : failed);
+        continue;
+      }
+      ++stored;
+      const GoogleString key = key_of(p, j);
+      ContentsCallback cb;
       rview->Get(key, &cb);
-      if (cb.found()) {
-        ++hits;
+      if (cb.found() && cb.contents() == contents_of(key)) {
+        continue;
+      }
+      ++(cb.found() ? wrong : missing);
+      if (missing + wrong <= 5) {
+        StrAppend(&examples, " ", key);
       }
     }
   }
+  EXPECT_EQ(0, munmap(shared, kTotal));
 
-  EXPECT_GE(hits, static_cast<int>(0.99 * kTotal))
-      << "cross-process small-tier retention " << hits << "/" << kTotal
-      << " -- " << kProcs << " workers wrote a shared small volume only ~7 MB "
-         "/ 128 MB full (no eviction); loss here is the total_processes=1 "
-         "directory-coherence fault (cyclone_wrapper.cc hardcodes "
-         "multi_process_config.total_processes = 1 while Apache runs many "
-         "worker processes on the same volume)";
+  const GoogleString counts =
+      StrCat("Of ", IntegerToString(kTotal), " writes by ",
+             IntegerToString(kProcs), " processes: stored ",
+             IntegerToString(stored), ", refused ", IntegerToString(refused),
+             ", failed ", IntegerToString(failed), ".");
+  RecordProperty("refused_writes", refused);
+  EXPECT_EQ(0, missing) << "Stored entries that are gone. " << counts
+                        << " First keys:" << examples;
+  EXPECT_EQ(0, wrong) << "Stored entries with other contents. " << counts
+                      << " First keys:" << examples;
+  EXPECT_EQ(0, failed) << counts;
+  EXPECT_LE(refused, kMaxRefused)
+      << "Far more writes refused than contention explains. " << counts;
 
   reader.ShutDown();
 }

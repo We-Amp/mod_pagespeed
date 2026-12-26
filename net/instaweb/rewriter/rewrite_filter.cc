@@ -23,6 +23,9 @@
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
 #include "pagespeed/kernel/base/charset_util.h"
 #include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/kernel/http/content_type.h"
+#include "pagespeed/kernel/http/http_names.h"
+#include "pagespeed/kernel/http/response_headers.h"
 #include "third_party/css_parser/src/util/utf8/public/unicodetext.h"
 #include "third_party/css_parser/src/webutil/css/parser.h"
 
@@ -50,6 +53,16 @@ RewriteContext* RewriteFilter::MakeRewriteContext() { return nullptr; }
 RewriteContext* RewriteFilter::MakeNestedRewriteContext(
     RewriteContext* parent, const ResourceSlotPtr& slot) {
   return nullptr;
+}
+
+bool RewriteFilter::IsServedAsScript(const Resource& resource) {
+  const ContentType* type = resource.response_headers()->DetermineContentType();
+  return type != nullptr && type->IsJsLike();
+}
+
+bool RewriteFilter::IsServedAsCss(const Resource& resource) {
+  const ContentType* type = resource.response_headers()->DetermineContentType();
+  return type != nullptr && type->IsCss();
 }
 
 StringPiece RewriteFilter::GetCharsetForScript(
@@ -84,14 +97,19 @@ StringPiece RewriteFilter::GetCharsetForScript(
 GoogleString RewriteFilter::GetCharsetForStylesheet(
     const Resource* stylesheet, const StringPiece attribute_charset,
     const StringPiece enclosing_charset) {
-  // 1. If the stylesheet has a Content-Type with a charset, use that, else
+  // 1. If the stylesheet has a BOM, use that, else
+  StringPiece css(stylesheet->ExtractUncompressedContents());
+  StringPiece bom_charset = GetCharsetForBom(css);
+  if (!bom_charset.empty()) {
+    return bom_charset.as_string();
+  }
+
+  // 2. If the stylesheet has a Content-Type with a charset, use that, else
   if (!stylesheet->charset().empty()) {
     return stylesheet->charset().as_string();
   }
 
-  // 2. If the stylesheet has an initial @charset, use that.
-  StringPiece css(stylesheet->ExtractUncompressedContents());
-  StripUtf8Bom(&css);
+  // 3. If the stylesheet has an initial @charset, use that.
   CssStringPiece tmp(css.data(), css.size());
   Css::Parser parser(tmp);
   UnicodeText css_charset = parser.ExtractCharset();
@@ -100,13 +118,6 @@ GoogleString RewriteFilter::GetCharsetForStylesheet(
     if (!at_charset.empty()) {
       return at_charset;
     }
-  }
-
-  // 3. If the stylesheet has a BOM, use that.
-  StringPiece bom_charset =
-      GetCharsetForBom(stylesheet->ExtractUncompressedContents());
-  if (!bom_charset.empty()) {
-    return bom_charset.as_string();
   }
 
   // 4. If the element has a charset attribute, use that.

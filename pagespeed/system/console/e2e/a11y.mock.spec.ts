@@ -119,11 +119,11 @@ for (const scheme of ["light", "dark"] as const) {
         "pagespeed_admin",
         {
           ...F.allReplies(),
+          config: F.ok({ ...(F.CONFIG_VHOST.body as object), server_type: "nginx" }),
           message_history: F.messageGroups([
             { level: "warning", template: F.ACL_TEMPLATE, count: 1, last_ms: Date.now() - 60_000 },
           ]),
         },
-        { server: "nginx/1.26.2" },
       );
       await openConsole(page, "pagespeed_admin");
       await ready(page);
@@ -240,7 +240,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expectNoViolations(page);
     });
 
-    test("the savings tables with wider glyphs, on a desktop and where a table scrolls on a phone", async ({ page }) => {
+    test("the savings tables with wider glyphs, on a desktop and as cards on a phone", async ({ page }) => {
       await mockAdmin(page, "pagespeed_global_admin", {
         ...F.allReplies(),
         config: F.CONFIG_GLOBAL,
@@ -258,9 +258,9 @@ for (const scheme of ["light", "dark"] as const) {
         // Wider glyphs, like some systems' fonts.
         await page.addStyleTag({ content: "body { letter-spacing: 0.05em; }" });
         if (size.width === 390) {
-          // The by-host table does scroll here: the case the scrollable region must handle.
-          const scrolls = await page.locator(".table-scroll").first().evaluate((el) => el.scrollWidth > el.clientWidth);
-          expect(scrolls).toBe(true);
+          // On a phone the by-host table is cards: nothing scrolls sideways, even with wider glyphs.
+          const scrolls = await page.getByTestId("savings-by-host-card").locator(".table-scroll").evaluate((el) => el.scrollWidth > el.clientWidth);
+          expect(scrolls).toBe(false);
         }
         await expectNoViolations(page);
       }
@@ -460,7 +460,8 @@ for (const scheme of ["light", "dark"] as const) {
         await ready(page);
         await page.addStyleTag({ content: "body { letter-spacing: 0.05em; }" });
         const region = page.getByRole("region", { name: "Configuration of this host" });
-        expect(await region.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+        // A wide screen keeps the text in a box that scrolls; below 768 px the page scrolls it.
+        expect(await region.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(size.width >= 768);
         await expect(region).toHaveAttribute("tabindex", "0");
         expect(await noHorizontalScroll(page)).toBe(true);
         await expectNoViolations(page);
@@ -474,8 +475,8 @@ for (const scheme of ["light", "dark"] as const) {
         await page.addStyleTag({ content: "body { letter-spacing: 0.05em; }" });
         const summary = page.getByRole("region", { name: "Histogram summary" });
         await expect(summary).toHaveAttribute("tabindex", "0");
-        // A wide screen keeps the table in a box that scrolls; a phone stacks its rows and the page scrolls them.
-        expect(await summary.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(size.width >= 640);
+        // The page scrolls the rows at every width, not a box inside it.
+        expect(await summary.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(false);
         // The page itself does not scroll sideways.
         expect(await noHorizontalScroll(page)).toBe(true);
         await expectNoViolations(page);

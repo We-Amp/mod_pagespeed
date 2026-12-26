@@ -24,8 +24,10 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <vector>
 
+#include "net/instaweb/rewriter/public/integrity_pins.h"
 #include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/cache_interface.h"
 #include "pagespeed/kernel/base/md5_hasher.h"
@@ -35,6 +37,7 @@
 #include "pagespeed/kernel/cache/cyclone_cache.h"
 #include "pagespeed/kernel/sharedmem/shared_mem_cache.h"
 #include "pagespeed/system/redis_cache.h"
+#include "pagespeed/system/system_cache_path.h"
 #include "pagespeed/system/system_rewrite_options.h"
 
 // Memcached requires libmemcached which is not available on Windows.
@@ -49,7 +52,7 @@
 
 namespace net_instaweb {
 
-// One Cyclone cache file's sizes and wrap count, for the cache listing.
+// One Cyclone cache file's sizes, wraps and entries, for the cache listing.
 struct CycloneCacheFileStats {
   GoogleString path;  // CycloneCache::Config::cache_path
   CycloneCache::FileStats stats;
@@ -65,7 +68,6 @@ class RewriteDriverFactory;
 class ServerContext;
 class SplitStatistics;
 class Statistics;
-class SystemCachePath;
 
 // Helps manage setup of cache backends provided by the PSOL library
 // (LRU, File, Memcached, and shared memory metadata), as well as named lock
@@ -89,6 +91,12 @@ class SystemCaches {
   static const char kRedisBlocking[];
   static const char kShmCache[];
 
+  // Starts every key in memcached and Redis. Those servers outlive an upgrade,
+  // so the prefix has the format number of the file cache: what a version with
+  // another cache format stored is not read, and servers of both versions can
+  // share one memcached or Redis.
+  static const char kExternalCacheKeyPrefix[];
+
   static const char kDefaultSharedMemoryPath[];
 
   enum StatFlags {
@@ -102,8 +110,9 @@ class SystemCaches {
   static void InitStats(Statistics* statistics);
 
   // Tells a per-virtual-host statistics view that the disk-cache counters
-  // (Cyclone backend and file_cache*) are process-wide: they are incremented
-  // on the global statistics object only, so the view must read them there.
+  // (Cyclone backend and file_cache*) and the counters of the serving
+  // processes (child_*) are for the whole server: they are incremented on the
+  // global statistics object only, so the view must read them there.
   // Call before InitStats on the split object.
   static void MarkSharedStats(SplitStatistics* split);
 
@@ -129,15 +138,43 @@ class SystemCaches {
   // process creates the file caches for them.  Every Cyclone volume this
   // creates afterwards is created for that user and must be a plain file
   // owned by it (CycloneCache::Config::owner).
-  // Call before RegisterConfig/RootInit.  Unset by default: no owner
-  // requirement.
+  // Call before RegisterConfig/RootInit.  Unset by default: then it is the
+  // owner that a new file gets in that directory.
   void set_cache_file_owner(uint32_t uid, uint32_t gid) {
     cache_file_owner_ = CycloneCache::Config::Owner{uid, gid};
   }
 
+  // Lets RootInit() remove cache files that are no longer used from the
+  // directories of the file caches: files of another cache file format, and
+  // files of another size that were not written for 24 hours (two servers can
+  // use one FileCachePath with different sizes).  Never a file that a process
+  // still has open, such as a worker that finishes requests after a reload.
+  // Call before RootInit.  Off by default.
+  void set_remove_old_cache_files(bool on) { remove_old_cache_files_ = on; }
+
+  // The same for one directory that no other server uses, where files of
+  // another size are removed whatever their age.
+  void AddPrivateCacheDirectory(const GoogleString& path) {
+    private_cache_directories_.insert(DirectoryKey(path));
+  }
+
   // Note: RegisterConfig must be called for all relevant configurations
-  // before calling RootInit()
-  void RegisterConfig(SystemRewriteOptions* config);
+  // before calling RootInit().  It only records the configuration, which has
+  // to stay alive until RootInit() returns; RootInit() creates the caches.
+  // Call it in an order that does not change between restarts: settings of a
+  // shared cache path other than its size come from the first configuration.
+  // `server_name` names the configuration's server in log messages; leave it
+  // empty when there is no name an administrator would recognize.
+  void RegisterConfig(SystemRewriteOptions* config,
+                      StringPiece server_name = StringPiece());
+
+  // Creates and initializes the caches of all registered configurations.
+  // Configurations that use the same directory get one FileCacheSizeKb and one
+  // FileCacheSmallTierPercent, whatever the order of registration: for each of
+  // the two, the largest value among the configurations that set it, or the
+  // default if none does.  A value inherited from the top level of the
+  // configuration counts as set.  Configurations that set a smaller value than
+  // the one used are reported in a warning.
   void RootInit();
   void ChildInit();
 
@@ -194,20 +231,51 @@ class SystemCaches {
   // set_thread_limit() before calling any other methods.
   void set_thread_limit(int thread_limit) { thread_limit_ = thread_limit; }
 
-  // Finds a Cache for the file_cache_path in the config.  If none exists,
-  // creates one, using all the other parameters in the SystemRewriteOptions.
-  // If multiple calls are made to get a file-cache with the same path, but
-  // with different cleaning parameters, the parameters are merged based
-  // on these rules:
-  //   1. An explicitly configured option is selected over a default without
-  //      warning.
-  //   2. When there are two explicit settings, the higher size is picked,
-  //      but the lower time-interval is picked.  A warning is issued to
-  //      the server log, as this situation should be resolved by the server
-  //      administrator.
+  // Finds the cache for the file_cache_path in the config.  RootInit() has
+  // created it for every registered configuration.  If none exists, creates
+  // one from the SystemRewriteOptions; its size is the one RootInit() chose
+  // for the directory, or the config's own if the directory is new.  Creating
+  // a cache after RootInit() logs a warning, because its size could not be
+  // taken into account there.
   SystemCachePath* GetCache(SystemRewriteOptions* config);
 
  private:
+  // A configuration passed to RegisterConfig(), waiting for RootInit().
+  struct RegisteredConfig {
+    SystemRewriteOptions* config;
+    GoogleString server_name;
+  };
+
+  // The first part of RootInit(): settles the size of every file cache, then
+  // creates the caches of the registered configurations.
+  void CreateRegisteredCaches();
+
+  // Closes the cache and log folders to other users, before anything in them
+  // is used.
+  void SecureFolders();
+
+  // The owner of the volumes in `directory`: the workers' user, or else the
+  // one that a new file gets there.
+  std::optional<CycloneCache::Config::Owner> VolumeOwner(
+      const GoogleString& directory) const;
+
+  // Warns about the registered configurations that set a smaller file cache
+  // size than they get: one line for each with a server name, and one line per
+  // directory for all the others.
+  void WarnAboutRaisedFileCacheSizes();
+
+  // The last part of RootInit(), see set_remove_old_cache_files().  Handles
+  // every directory once in the life of this object.
+  void RemoveOldCacheFiles();
+
+  // Identifies the directory `path` names, so that two spellings of one
+  // directory compare equal.  The answer for a path never changes, even if the
+  // directory is created later.
+  const GoogleString& DirectoryKey(const GoogleString& path);
+
+  // The tables of all cache paths.
+  IntegrityPinTables integrity_pin_tables_;
+
   using MetadataShmCache = SharedMemCache<64>;
   struct MetadataShmCacheInfo {
     MetadataShmCacheInfo()
@@ -291,17 +359,27 @@ class SystemCaches {
   bool is_root_process_;
   bool was_shut_down_;
 
-  // File-Caches are expensive.  Just allocate one per distinct file-cache path.
-  // At the moment there is no consistency checking for other parameters.  Note
-  // that the LRUCache is instantiated inside the SystemCachePath, so we get a
-  // new LRUCache for each distinct file-cache path.  Also note that only the
-  // file-cache path is used as the key in this map.  Other parameters changed,
-  // such as lru cache size or file cache clean interval, are taken from the
-  // first file-cache found configured to one address.
+  // File-Caches are expensive.  Just allocate one per distinct file-cache path
+  // (SystemCachePath::CachePath(), which includes the purge settings).  The
+  // LRUCache is instantiated inside the SystemCachePath, so we get a new
+  // LRUCache for each entry.  The size of the file cache is settled per
+  // directory (file_cache_sizes_).  There is no consistency checking for other
+  // parameters, such as the lru cache size: they are taken from the first
+  // configuration with the same key.
   //
   // TODO(jmarantz): Consider instantiating one LRUCache per process.
   using PathCacheMap = std::map<GoogleString, SystemCachePath*>;
   PathCacheMap path_cache_map_;
+
+  // Emptied by RootInit().
+  std::vector<RegisteredConfig> registered_configs_;
+
+  // The size RootInit() chose for each file cache directory.  Keyed by the
+  // directory and not by the key of path_cache_map_, because several of those
+  // keys can share one directory.
+  std::map<GoogleString, SystemCachePath::FileCacheSize> file_cache_sizes_;
+  std::map<GoogleString, GoogleString> directory_keys_;  // By path.
+  bool caches_created_;
 
   // The QueuedWorkerPool for async cache-gets is shared among all memcached
   // connections. We have similar pool for Redis.
@@ -351,6 +429,11 @@ class SystemCaches {
   bool default_shm_metadata_cache_creation_failed_;
 
   std::optional<CycloneCache::Config::Owner> cache_file_owner_;
+
+  bool remove_old_cache_files_ = false;
+  // DirectoryKey()s.
+  std::set<GoogleString> private_cache_directories_;
+  std::set<GoogleString> cleaned_cache_directories_;
 
   SystemCaches(const SystemCaches&) = delete;
   SystemCaches& operator=(const SystemCaches&) = delete;

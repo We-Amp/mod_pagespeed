@@ -37,7 +37,6 @@ StripSubresourceHintsFilter::StripSubresourceHintsFilter(RewriteDriver* driver)
       delete_element_(nullptr),
       remove_script_(false),
       remove_style_(false),
-      remove_image_(false),
       remove_any_(false) {}
 
 StripSubresourceHintsFilter::~StripSubresourceHintsFilter() {}
@@ -46,8 +45,8 @@ void StripSubresourceHintsFilter::StartDocument() {
   const RewriteOptions* options = driver_->options();
   remove_script_ = driver_->can_modify_urls() && !options->js_preserve_urls();
   remove_style_ = driver_->can_modify_urls() && !options->css_preserve_urls();
-  remove_image_ = driver_->can_modify_urls() && !options->image_preserve_urls();
-  remove_any_ = remove_script_ || remove_style_ || remove_image_;
+  remove_any_ = remove_script_ || remove_style_ ||
+                (driver_->can_modify_urls() && !options->image_preserve_urls());
   delete_element_ = nullptr;
 
   // The previous request's dependency record lists the modules the JS filter
@@ -81,14 +80,15 @@ bool StripSubresourceHintsFilter::ShouldStrip(HtmlElement* element) {
   //   <link rel=modulepreload href=...>     only for a module the previous
   //                                         request recorded as rewritten
   //   <link rel=preload as=style href=...>  unless preserve styles
-  //   <link rel=preload as=image href=...>  unless preserve images
+  //
+  // Don't strip a preload or modulepreload with an onload handler, as in
+  //   <link rel=preload as=style href=... onload="this.rel='stylesheet'">
+  // The handler applies what was loaded.
   //
   // Don't strip other kinds of rel=preload hints, because we don't change
   // their urls, so existing ones are still valid. On a hydrated page script
-  // and stylesheet urls stay, so only image preloads go: images are still
-  // rewritten there, and a kept hint would fetch the original as well.
-  // Removing one leaves the framework's tree intact (React 19 renders image
-  // preloads inside its root, but does not hydrate them).
+  // and stylesheet urls stay. ImageHintsSecondFilter decides about image
+  // preloads.
   // Inside a noscript, noembed or noframes element, browsers may read the
   // content as text; the hint is left as it is there.
   if (remove_any_ && !delete_element_ &&
@@ -99,6 +99,9 @@ bool StripSubresourceHintsFilter::ShouldStrip(HtmlElement* element) {
     if (rel_value != nullptr) {
       if (StringCaseEqual(rel_value, "subresource")) {
         return !hydrated;
+      } else if (element->FindAttribute(HtmlName::kOnload) != nullptr) {
+        // More than a hint: the page loads the stylesheet or script with it.
+        return false;
       } else if (StringCaseEqual(rel_value, "modulepreload")) {
         // Only module script elements are rewritten, never import
         // specifiers, so most modulepreload hints (one per imported chunk)
@@ -124,8 +127,7 @@ bool StripSubresourceHintsFilter::ShouldStrip(HtmlElement* element) {
           return ((!hydrated && remove_script_ &&
                    StringCaseEqual(as_value, "script")) ||
                   (!hydrated && remove_style_ &&
-                   StringCaseEqual(as_value, "style")) ||
-                  (remove_image_ && StringCaseEqual(as_value, "image")));
+                   StringCaseEqual(as_value, "style")));
         }
       }
     }

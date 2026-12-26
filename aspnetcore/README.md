@@ -5,7 +5,7 @@ Kestrel server stays the public front door — it owns the listening socket, aut
 routing exactly like a normal ASP.NET Core app. A bundled, matched nginx with the
 ngx_pagespeed module runs on loopback behind your app, optimizing responses before they
 return to clients: it recompresses images (jpeg/png/webp) and, through opt-in filters,
-transcodes to and recompresses AVIF; it minifies CSS and JS, inlines and extracts critical
+transcodes to AVIF; it minifies CSS and JS, inlines and extracts critical
 CSS, and rewrites HTML for Core Web Vitals. Requests that
 can't be optimized — and any request while the optimizer isn't running — pass straight
 through your app un-optimized.
@@ -24,9 +24,9 @@ the default **Inverse** topology (see
 > use the IIS module; on macOS or in containers where bundling nginx isn't wanted, use
 > [`WeAmp.PageSpeed.AspNetCore`](https://www.nuget.org/packages/WeAmp.PageSpeed.AspNetCore)
 > (the ASP.NET Core middleware). The bundled nginx module includes the opt-in AVIF filters. Enable
-> `convert_jpeg_to_avif` for photographic JPEGs; `convert_to_avif_lossless`,
-> `convert_to_avif_animated` and `recompress_avif` cover flat-palette, animated and
-> already-AVIF sources.
+> `convert_jpeg_to_avif` for photographic JPEGs; `convert_to_avif_lossless`
+> and `convert_to_avif_animated` cover flat-palette and animated sources. AVIF images that
+> your app already serves stay as they are, also with `recompress_avif` on.
 
 ## How it works
 
@@ -48,19 +48,51 @@ Non-optimizable requests, and any request received while the sidecar isn't runni
 straight through to your app un-optimized. Optimization is always additive: if nginx is
 down, your app still serves traffic.
 
-The loopback hop to nginx is plain HTTP. The middleware forwards exactly one validated
-`X-Forwarded-Proto` header, so both the optimizer and your app (via
-`UseForwardedHeaders()`) see the scheme your client used: when the app is fronted by a
-TLS terminator on a plain-HTTP connection, the terminator's inbound
-`X-Forwarded-Proto` is passed through unchanged, and a request without one carries the
-request's own scheme. The package generates its own `nginx.conf`, runs nginx as a
-background service (start, health, auto-restart, graceful stop), and registers
-ASP.NET Core health checks.
+The loopback hop to nginx is plain HTTP. Your app sees an optimized request as it sees
+any other request: the same client address, scheme, `Host` and `X-Forwarded-*` headers.
+`UseForwardedHeaders()`, `UseHttpsRedirection()` and rules by client address therefore
+behave as they do without the package; behind a proxy or TLS terminator, list it in
+`KnownProxies` or `KnownNetworks` (named `KnownIPNetworks` from .NET 10) as for any
+ASP.NET Core app. The optimizer learns the scheme your client used from the terminator's
+`X-Forwarded-Proto` on a plain-HTTP connection, and otherwise from the request's own
+scheme. The package generates its own `nginx.conf`, runs nginx as a background service
+(start, health, auto-restart, graceful stop), and registers ASP.NET Core health checks.
 
 Middleware order matters when you use `UseForwardedHeaders()`: call `UsePageSpeed()`
 before it. In the reverse order, forwarded-header processing rewrites the remote
 address before the sidecar's loopback check reads it, and every optimized request is
-rejected with `421`.
+refused: the visitor gets a `502`, and the app's log names the rejection (`421`).
+
+Content that depends on the client address: send everything your app gives only to some
+client addresses with `Cache-Control: private` or `no-store`, also when your app refuses
+all others. The optimizer is a shared cache: it keeps the stylesheets, scripts and images
+that such a cache may keep, and serves them to every visitor. A file without a
+`Cache-Control` header is one of those, and `UseStaticFiles()` sends none by default. This
+adds it to a folder of static files. Put it in the place of your app's own
+`UseStaticFiles()` call: if that call stays in front, it answers first, without the header.
+Files that `MapStaticAssets()` serves do not get the header this way.
+
+```csharp
+app.UseStaticFiles(new StaticFileOptions
+{
+    OnPrepareResponse = context =>
+    {
+        if (context.Context.Request.Path.StartsWithSegments("/internal"))
+        {
+            context.Context.Response.Headers.CacheControl = "private";
+        }
+    },
+});
+```
+
+Adding the header does not remove copies that are already stored. If you add it later, then
+also empty the optimizer's cache folder (`Cache.FileCachePath`) while the app is stopped,
+and a CDN in front of the app.
+
+For a page you can also list its path in `ExcludePaths`. For a stylesheet, script or
+image, `ExcludePaths` is not enough. The optimizer also fetches files from your app
+itself. Your app sees those requests from the address `224.0.0.0`, never as local
+requests; do not admit that address to a file that is not for everyone.
 
 ## Install
 

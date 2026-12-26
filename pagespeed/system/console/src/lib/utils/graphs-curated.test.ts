@@ -12,9 +12,11 @@ import {
   CuratedFocus,
   countersHref,
   curatedCharts,
+  MIN_SHARE_BASE,
   curatedFromLog,
   curatedSample,
   intervalPercent,
+  pooledPercent,
   keepFocus,
   liveSavingsFamilies,
   lastIntervalIdle,
@@ -86,6 +88,23 @@ describe("curatedSample", () => {
   });
 });
 
+describe("pooledPercent", () => {
+  it("draws a share only over at least the minimum base, joining earlier intervals within the hour", () => {
+    const ts = [0, 60, 120, 180, 240];
+    // 5, 5, 30, 0 and then 3 requests per interval.
+    const total = [0, 5, 10, 40, 43];
+    const hits = [0, 5, 5, 35, 36];
+    expect(pooledPercent(ts, hits, total, 20)).toEqual([null, null, null, 100, (31 / 33) * 100]);
+    // A point never joins across a reset or a skipped interval.
+    expect(pooledPercent([0, 60, 120], [0, 15, 2], [0, 15, 3], 10)).toEqual([null, 100, null]);
+    expect(pooledPercent([0, 60, 120], [0, 15, 17], [0, 15, 18], 10, new Set([1]))).toEqual([null, null, null]);
+    // Nor reaches back more than an hour.
+    expect(pooledPercent([0, 3000, 7200], [0, 15, 17], [0, 15, 18], 10)).toEqual([null, 100, null]);
+    // A gap, never 0% or 100%, where a handful of requests is all there is.
+    expect(pooledPercent([0, 60], [0, 0], [0, 3], 20)).toEqual([null, null]);
+  });
+});
+
 describe("intervalPercent", () => {
   it("the share served in each interval; a reset or an idle interval is a gap", () => {
     expect(intervalPercent([0, 9, 18, 5, 5], [0, 10, 20, 8, 8])).toEqual([null, 90, 90, null, null]);
@@ -103,6 +122,33 @@ describe("curatedCharts", () => {
     expect(charts.find((c) => c.id === "requests")?.series).toEqual([null, 2]);
     expect(charts.find((c) => c.id === "queue")?.series).toEqual([3, 1]);
     expect(charts.filter((c) => c.hasData).map((c) => c.id)).toEqual(["requests", "queue"]);
+  });
+
+  it("names the newest interval's span, and a share's requests in it", () => {
+    // Two logged 10 min samples, then a live poll 5 s later with 2 more requests, both served.
+    const raw = Object.fromEntries(CURATED_SERIES.map((n) => [n, [null, null, null]])) as Record<(typeof CURATED_SERIES)[number], (number | null)[]>;
+    raw.hit_served = [100, 160, 162];
+    raw.hit_total = [200, 300, 302];
+    raw.requests = [0, 600, 610];
+    const charts = curatedCharts([0, 600, 605], raw);
+    const share = charts.find((c) => c.id === "hit_rate")!;
+    // The 2 live requests are too few alone: the point joins the interval before it.
+    expect(share.series).toEqual([null, 60, (62 / 102) * 100]);
+    expect(share).toMatchObject({ latestSpanS: 5, latestBase: 2, average: (62 / 102) * 100 });
+    expect(share.latestBase).toBeLessThan(MIN_SHARE_BASE);
+    const rate = charts.find((c) => c.id === "requests")!;
+    expect(rate).toMatchObject({ latestSpanS: 5, latestBase: null });
+    expect(charts.find((c) => c.id === "http_fresh")).toMatchObject({ latestSpanS: null, latestBase: null });
+  });
+
+  it("an idle final interval of a share is named with its own span, not the last interval that had requests", () => {
+    // Ten minutes from the log, then a live poll 5 s later in which nothing was asked.
+    const raw = Object.fromEntries(CURATED_SERIES.map((n) => [n, [null, null, null]])) as Record<(typeof CURATED_SERIES)[number], (number | null)[]>;
+    raw.hit_served = [100, 160, 160];
+    raw.hit_total = [200, 300, 300];
+    const share = curatedCharts([0, 600, 605], raw).find((c) => c.id === "hit_rate")!;
+    expect(share).toMatchObject({ latestSpanS: 5, latestBase: 0, noRequests: true });
+    expect(share.series[2]).toBeNull();
   });
 });
 
@@ -293,6 +339,57 @@ describe("curatedFromLog", () => {
     expect(live[5]).toBe(log.series.hit_total[0]);
     expect(live[5]).toBe(130); // 90 served + 30 originals + 5+3+2 classes
   });
+
+  it("with the per-type serves logged, a logged row is the live \"served optimized\" figure", () => {
+    // A module that counts serves per type: the live share is CSS, JavaScript
+    // and images only (an HTML serve in ipro_daemon_served is left out). The
+    // log carries the same per-type counters, so a row reads the same.
+    const vars = {
+      ipro_daemon_served: 100,
+      ipro_daemon_served_original: 40,
+      ipro_daemon_fallthrough: 30,
+      ipro_daemon_served_css: 20,
+      ipro_daemon_served_js: 10,
+      ipro_daemon_served_image: 50,
+      ipro_daemon_served_original_css: 5,
+      ipro_daemon_served_original_js: 5,
+      ipro_daemon_served_original_image: 20,
+      ipro_daemon_fallthrough_css: 5,
+      ipro_daemon_fallthrough_js: 3,
+      ipro_daemon_fallthrough_image: 2,
+    };
+    for (const name of Object.keys(vars)) expect(CURATED_LOG_VARIABLES).toContain(name);
+    const live = curatedSample(vars, null, null);
+    const log = curatedFromLog({
+      kind: "data",
+      timestamps: [1_000_000],
+      graphs: Object.entries(vars).map(([name, value]) => ({ name, data: [value] })),
+    });
+    expect(live[4]).toBe(80);
+    expect(live[5]).toBe(120); // 80 optimized + 30 stored originals + 10 from the origin
+    expect(log.series.hit_served[0]).toBe(live[4]);
+    expect(log.series.hit_total[0]).toBe(live[5]);
+  });
+
+  it("a logged sample without the per-type originals counts every serve, as the live figure does then", () => {
+    const h = curatedFromLog({
+      kind: "data",
+      timestamps: [1_000_000],
+      graphs: [
+        { name: "ipro_daemon_served", data: [100] },
+        { name: "ipro_daemon_served_original", data: [40] },
+        { name: "ipro_daemon_fallthrough", data: [30] },
+        { name: "ipro_daemon_served_css", data: [20] },
+        { name: "ipro_daemon_served_js", data: [10] },
+        { name: "ipro_daemon_served_image", data: [50] },
+        { name: "ipro_daemon_fallthrough_css", data: [5] },
+        { name: "ipro_daemon_fallthrough_js", data: [3] },
+        { name: "ipro_daemon_fallthrough_image", data: [2] },
+      ],
+    });
+    expect(h.series.hit_served).toEqual([100]);
+    expect(h.series.hit_total).toEqual([150]);
+  });
 });
 
 describe("mergeCurated", () => {
@@ -393,7 +490,8 @@ describe("the average over the range", () => {
       http_total: total,
     } as never).find((c) => c.id === "http_fresh");
     expect(chart?.average).toBeCloseTo((59 / 110) * 100);
-    expect(chart?.series).toEqual([null, 90, 50]);
+    // 10 lookups are too few for a point of their own, and nothing came before them.
+    expect(chart?.series).toEqual([null, null, 50]);
   });
 
   it("leaves out an interval with a restart on both sides", () => {
@@ -402,11 +500,23 @@ describe("the average over the range", () => {
   });
 
   it("is a rate for a counter: its rise over the time it took", () => {
-    const chart = curatedCharts([0, 10, 70], {
+    const chart = curatedCharts([0, 10, 70, 100], {
+      ...Object.fromEntries(CURATED_SERIES.map((n) => [n, [null, null, null, null]])),
+      requests: [0, 100, 160, 190],
+    } as never).find((c) => c.id === "requests");
+    expect(chart?.average).toBeCloseTo(190 / 100);
+    // Four 5 s intervals at the end of a long range: four points, but too little of the range for its average.
+    const short = curatedCharts([0, 10_000, 10_005, 10_010, 10_015, 10_020], {
+      ...Object.fromEntries(CURATED_SERIES.map((n) => [n, [null, null, null, null, null, null]])),
+      requests: [null, 0, 100, 110, 120, 130],
+    } as never).find((c) => c.id === "requests");
+    expect(short?.average).toBeNull();
+    // Two intervals that span the whole range are its average.
+    const whole = curatedCharts([0, 10, 70], {
       ...Object.fromEntries(CURATED_SERIES.map((n) => [n, [null, null, null]])),
       requests: [0, 100, 160],
     } as never).find((c) => c.id === "requests");
-    expect(chart?.average).toBeCloseTo(160 / 70);
+    expect(whole?.average).toBeCloseTo(160 / 70);
   });
 
   it("is the bytes saved per second for the delivered sizes", () => {
@@ -435,7 +545,9 @@ describe("each key graph's own samples, restarts and quiet intervals", () => {
     raw.http_total = [9, 9, 9, 10, 10, 10];
     const chart = curatedCharts([0, 600, 1200, 1800, 2400, 3000], raw).find((c) => c.id === "http_fresh");
     expect(chart?.samples).toBe(6);
-    expect(chart?.series.filter((v) => v !== null)).toEqual([100]);
+    // One lookup in the range: too few for a point, so a gap, not 100%.
+    expect(chart?.series.filter((v) => v !== null)).toEqual([]);
+    expect(chart?.thinIntervals).toBe(1);
     // Every share says when its newest interval had no requests.
     expect(chart?.noRequests).toBe(true);
   });
@@ -455,15 +567,15 @@ describe("each key graph's own samples, restarts and quiet intervals", () => {
   it("breaks every module line where the current process started, even one that stayed at 0, and leaves that interval out of the average", () => {
     const raw = blank(4);
     raw.fetch_failures = [0, 0, 0, 0];
-    raw.http_hits = [0, 9, 30, 39];
-    raw.http_total = [0, 10, 40, 50];
+    raw.http_hits = [0, 90, 300, 390];
+    raw.http_total = [0, 100, 400, 500];
     const charts = curatedCharts([0, 60, 120, 180], raw, 90);
     const failures = charts.find((c) => c.id === "fetch_failures");
     expect(failures?.markers).toEqual([90]);
     expect(failures?.series).toEqual([null, 0, null, 0]);
     const fresh = charts.find((c) => c.id === "http_fresh");
     expect(fresh?.series).toEqual([null, 90, null, 90]);
-    // 9 of 10 and 9 of 10, without the interval that holds the start (21 of 30).
+    // 90 of 100 and 90 of 100, without the interval that holds the start (210 of 300).
     expect(fresh?.average).toBeCloseTo(90);
   });
 
@@ -492,7 +604,7 @@ describe("each key graph's own samples, restarts and quiet intervals", () => {
       spanSec: ts[ts.length - 1] - ts[0],
       timeZone: "UTC",
     });
-    expect(text).toMatch(/, 1 web server restart at 00:10$/);
+    expect(text).toMatch(/, 1 web server restart or reload at 00:10$/);
   });
 
   it("finds the interval that holds a restart", () => {

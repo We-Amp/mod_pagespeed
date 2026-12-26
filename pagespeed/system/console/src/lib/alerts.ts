@@ -30,16 +30,17 @@
 
 import type { DaemonHealthResponse, DaemonStatsResponse } from "$lib/api/types";
 import { DOCS } from "$lib/data/product-facts-console";
-import { UNUSABLE_RESOURCES } from "$lib/data/terms";
+import { capitalize, FAILED_FETCHES, UNUSABLE_RESOURCES } from "$lib/data/terms";
 import { checkLabel, OPTIMIZER_NOT_ANSWERING, OPTIMIZER_NOT_ANSWERING_FIX } from "$lib/utils/daemon";
 import { memoryAckStore, type AckStore } from "$lib/utils/finding-acks";
 import type { Dialect } from "$lib/utils/dialect";
-import { formatClock } from "$lib/utils/format";
+import { formatClock, formatShare } from "$lib/utils/format";
+import { VOLUME_PROBLEM, volumeTrouble, volumeTroubleFix, volumeTroubleText, type VolumeTrouble } from "$lib/utils/optimizer-volume";
 import { coveredWindowText, EMPTY_MESSAGE_TEXT, type MessageDigest, type MessageGroup } from "$lib/utils/message-groups";
-import { WARMUP_MS } from "$lib/utils/since";
+import { serveClock, WARMUP_MS } from "$lib/utils/since";
 import { isDirtyBuild } from "$lib/utils/versions";
 import type { HtmlCacheBreakerView } from "$lib/utils/html-cache";
-import { DUE_TO_LOAD, pastWarmup } from "$lib/utils/not-optimized";
+import { DUE_TO_LOAD, LOAD_MIN_COUNT, loadSkips, pastWarmup } from "$lib/utils/not-optimized";
 
 /** What the daemon proxy said about the optimizer in one sample. */
 export type DaemonAvailability =
@@ -80,6 +81,14 @@ export interface AlertSnapshot {
   publicByConfig?: boolean;
   /** daemon_html_serve_unavailable when this console was opened; null when not known. */
   serveUnavailableAtOpen?: number | null;
+  /**
+   * The host a per-host console shows; null or absent on the whole-server
+   * console. The module log covers every host, so a per-host console says
+   * its warning count is the whole server's.
+   */
+  scopeHost?: string | null;
+  /** Whether the shown host's configuration loads a rule pack; undefined while that is not known. */
+  hostLoadsRulePack?: boolean;
 }
 
 /**
@@ -126,6 +135,8 @@ export interface AlertRule {
   snippets?: Snippets;
   /** A console route with the detail, when one exists. */
   link?: string;
+  /** The link for this sample, where the cause the message names is found elsewhere; undefined keeps `link`, null shows none. */
+  linkFor?: (cur: AlertSnapshot) => string | null | undefined;
   /** A documentation page about it, when one exists. */
   doc?: string;
   /**
@@ -133,6 +144,13 @@ export interface AlertRule {
    * the overview's first word is "Needs attention" instead of "Working".
    */
   degraded?: boolean;
+  /**
+   * A state that is shown only once it has held at every sample for this
+   * long (a passing burst is no finding); undefined shows it at once. Only
+   * samples that confirm it count, and none may be further apart than
+   * SUSTAIN_GAP_SAMPLES of the slower cadence's intervals (plus SUSTAIN_GAP_SLACK_MS).
+   */
+  sustainMs?: number;
   /** At most three lines of log text behind the written message (render as text; the page keeps them folded). */
   details?: (cur: AlertSnapshot, prev: AlertSnapshot | null) => string[];
   /** A count the overview's summary line states (recent-warnings only). */
@@ -174,8 +192,30 @@ export interface ActiveAlert {
 /** How long a rate finding stays up after the last time it fired. */
 export const RATE_ALERT_HOLD_MS = 60_000;
 
+/** How long all optimizer threads must stay busy before that is a finding. */
+export const THREADS_BUSY_SUSTAIN_MS = 3 * 60_000;
+
 /** The hold off the Overview, where samples are 30 s apart instead of 5 s. */
 export const RATE_ALERT_HOLD_SLOW_MS = 90_000;
+
+/** The Overview's sample interval (the shell's off the Overview is FINDINGS_INTERVAL_MS). */
+export const OVERVIEW_SAMPLE_MS = 5_000;
+
+/** The shell's sample interval off the Overview (utils/findings.ts samples at it). */
+export const SHELL_SAMPLE_MS = 30_000;
+
+/**
+ * A state with `sustainMs` holds only over confirmed samples no further
+ * apart than this many sample intervals, plus SUSTAIN_GAP_SLACK_MS for the
+ * reads' own time: a gap (a hidden tab, samples without the figures) starts
+ * the hold over. The interval is the slower cadence's (SHELL_SAMPLE_MS)
+ * whatever the page: the shell's and the Overview's samples feed one
+ * tracker, so opening the Overview (its first sample up to 30 s after the
+ * shell's last) or an Overview read that takes long never drops a state
+ * that is shown.
+ */
+export const SUSTAIN_GAP_SAMPLES = 2;
+export const SUSTAIN_GAP_SLACK_MS = 5_000;
 
 /** How far back the statistics log seeds a rise of `image-work-dropped`. */
 export const SEED_WINDOW_MS = 60 * 60_000;
@@ -214,6 +254,13 @@ export const VOLUME_GENERATION_TEMPLATE =
   "in-place optimization is OFF: the optimizer worker publishes cache directory generation N (cache_dir_generation) " +
   "and this module is built for generation N. The two cache layouts share nothing; nothing was opened and nothing " +
   "was created. Install a module and optimizer package pair that agree.";
+
+/**
+ * How the module's line starts when the configured path is in a cache
+ * directory the optimizer has left (pagespeed/system/daemon_adapter.cc). The
+ * old and the new path follow.
+ */
+export const VOLUME_MOVED_PREFIX = "in-place optimization is OFF: the optimizer worker's cache has moved and ";
 
 const DOC_ACCESS = DOCS.access;
 const DOC_MESSAGES = DOCS.messages;
@@ -256,7 +303,7 @@ export function failedChecks(health: DaemonHealthResponse | null): string[] {
 }
 
 function fmt(n: number): string {
-  return n.toLocaleString();
+  return n.toLocaleString("en-US");
 }
 
 function plural(n: number, one: string, many: string): string {
@@ -288,6 +335,94 @@ function rise(cur: AlertSnapshot, prev: AlertSnapshot | null, pick: Source, path
 function rose(cur: AlertSnapshot, prev: AlertSnapshot | null, pick: Source, path: string): boolean | undefined {
   const d = rise(cur, prev, pick, path);
   return d === undefined ? undefined : d > 0;
+}
+
+/** A share of failed resource fetches is a finding from this many failures ... */
+export const FETCH_FAIL_MIN_COUNT = 10;
+/** ... and this share of all fetches (a few failures in a long run are normal). */
+export const FETCH_FAIL_MIN_SHARE = 0.2;
+
+/**
+ * The module's resource fetches with no usable outcome, of all it finished
+ * (curl_fetch_ultimate_failure of it plus curl_fetch_ultimate_success);
+ * undefined without both counters, while the web server warms up, or before
+ * there are enough fetches to judge. `noAnswer` is the part that got no
+ * answer at all (curl_fetch_failure_count: a fetch that could not start, a
+ * failed connection, a timeout), which the module logs with its URL; the rest
+ * was answered with an error status, which it logs only for the original of an
+ * optimized URL.
+ * `noAnswer` is undefined without that counter. `gone` is the part made for
+ * an old rewritten address whose original no longer exists
+ * (num_resource_fetches_original_gone): it is in curl_fetch_ultimate_failure
+ * and asks for nothing, so it is taken out of `failed` and `total`; 0 on a
+ * module that does not count it.
+ */
+function fetchFailureShare(s: AlertSnapshot): { failed: number; total: number; gone: number; noAnswer?: number } | undefined {
+  if (!pastWarmup(s.module, s.at)) return undefined;
+  const counted = num(s.module, "curl_fetch_ultimate_failure");
+  const ok = num(s.module, "curl_fetch_ultimate_success");
+  if (counted === undefined || ok === undefined) return undefined;
+  const gone = Math.min(num(s.module, ORIGINAL_GONE) ?? 0, counted);
+  const failed = counted - gone;
+  const transport = num(s.module, "curl_fetch_failure_count");
+  return { failed, total: failed + ok, gone, noAnswer: transport === undefined ? undefined : Math.min(transport, failed) };
+}
+
+/** Fetches for an old rewritten address whose original is gone; a module without it does not tell them apart. */
+const ORIGINAL_GONE = "num_resource_fetches_original_gone";
+
+const FETCH_FAIL_REPEAT = "A file that keeps failing is counted each time it is tried.";
+const FETCH_FAIL_CAUSES = "Pages that link to files that are gone, or an origin this web server cannot reach, are the usual causes.";
+
+/** The module's log line for a request whose original the origin answered with 404 or 410, at level info. */
+export const GONE_LOG_HREF = "#/logs?source=module&level=info&q=serving%20404";
+const GONE_IN_LOG =
+  "Logs names, at level info, the old optimized URLs whose original is gone (\"serving 404\"): those need nothing.";
+/** The module's warning for a request for an optimized URL whose original the origin refused (any other 4xx). */
+const REFUSED_LOG = /^origin answered\b/;
+const REFUSED_LOG_HREF = "#/logs?source=module&level=warning&q=origin%20answered";
+/**
+ * Its warning where the original could not be had for another reason: a 5xx,
+ * or no answer. The rewritten file's name stands before it.
+ */
+const UNAVAILABLE_LOG = /\bResource based on .* but cannot access the original\b/;
+/** `other`: said after the lines about gone originals. */
+const errorAnswers = (other: boolean): string =>
+  `Logs names ${other ? "other " : ""}error answers only for optimized URLs ("origin answered 403", or "cannot access the original" after a 5xx). ` +
+  "After a 401, 403 or 429, let the origin accept this web server's own requests; after a 404, check the pages' links to files that are gone; " +
+  "after a 5xx, check the origin.";
+
+/**
+ * Where the finding's evidence is: the log's warnings, or, when every fetch
+ * got an answer, the lines that name such answers: "serving 404" (not a
+ * warning) where the module does not count the gone originals apart, else
+ * "origin answered". All warnings when the log has a line about an original
+ * that could not be had, or was not read to its end. Null, no link, when the
+ * whole log was read and names no such answer.
+ */
+function fetchFailureLink(s: AlertSnapshot): string | null | undefined {
+  if (fetchFailureShare(s)?.noAnswer !== 0) return undefined;
+  const log = s.messages;
+  const has = (line: RegExp) => log?.groups.some((g) => line.test(g.template)) === true;
+  if (has(UNAVAILABLE_LOG)) return undefined;
+  if (num(s.module, ORIGINAL_GONE) === undefined) return GONE_LOG_HREF;
+  if (has(REFUSED_LOG)) return REFUSED_LOG_HREF;
+  return log != null && !log.truncated ? null : undefined;
+}
+
+/**
+ * The fetch-failure finding's fix with the split known: which of the
+ * failures Logs names, and what to check for the rest. Undefined without the
+ * split (the rule's own fix then says it in general).
+ */
+function fetchFailureFix(s: AlertSnapshot): string | undefined {
+  const share = fetchFailureShare(s);
+  if (share?.noAnswer === undefined) return undefined;
+  const logsPart = "Logs names the URLs that could not connect or timed out: let the web server reach the origin.";
+  // Where the gone originals are counted apart, none of these failures is one of them.
+  const statusPart = num(s.module, ORIGINAL_GONE) === undefined ? `${GONE_IN_LOG} ${errorAnswers(true)}` : errorAnswers(false);
+  if (share.noAnswer === 0) return statusPart;
+  return share.noAnswer >= share.failed ? logsPart : `${logsPart} ${statusPart}`;
 }
 
 /** Active/max connections from the stats block, else from health. */
@@ -353,15 +488,52 @@ const isAdminPublic = (g: MessageGroup): boolean => g.level === "info" && g.temp
 const isGenerationRefusal = (g: MessageGroup): boolean =>
   (g.level === "warning" || g.level === "error") && g.template === VOLUME_GENERATION_TEMPLATE;
 
+/** The configured cache path is one the optimizer has left. */
+const isVolumeMoved = (g: MessageGroup): boolean =>
+  (g.level === "warning" || g.level === "error") && g.template.startsWith(VOLUME_MOVED_PREFIX);
+
+const isVolumeRefusal = (g: MessageGroup): boolean => isGenerationRefusal(g) || isVolumeMoved(g);
+
+/**
+ * The refusal that holds now: the last one logged. An upgrade can log both,
+ * first the different layouts and then the move.
+ */
+function currentVolumeRefusal(s: AlertSnapshot): MessageGroup | undefined {
+  return (loggedGroups(s, isVolumeRefusal) ?? []).reduce<MessageGroup | undefined>(
+    (last, g) => (last === undefined || g.lastMs > last.lastMs ? g : last),
+    undefined,
+  );
+}
+
+/** Every line the module logs while a process cannot use the optimizer's cache; it names the path. */
+const isVolumeLine = (g: MessageGroup): boolean =>
+  (g.level === "warning" || g.level === "error") &&
+  ["in-place optimization waits for ", "nothing will be recorded for in-place optimization: ", "in-place optimization is OFF: "].some(
+    (start) => g.template.startsWith(start),
+  );
+
+/**
+ * What the module's statistics say about the optimizer's cache; null when
+ * nothing is wrong with it. Also null when neither the console nor the module
+ * gets an answer from the optimizer: that is the finding `daemon-unreachable`.
+ * The console uses another socket than the module, so its own failure alone
+ * says nothing about the cache.
+ */
+function currentVolumeTrouble(s: AlertSnapshot): VolumeTrouble | null {
+  const trouble = volumeTrouble(s.module);
+  return s.daemon === "unreachable" && trouble?.reason === VOLUME_PROBLEM.notAnswering ? null : trouble;
+}
+
 /**
  * Whether a log group is the evidence of a finding of its own (the
- * cache-generation refusal, the admin-exposure warning): that finding states
+ * refusals to use the optimizer's cache, the admin-exposure warning): that finding states
  * the cause, so the group is not listed again under "Warnings in the log".
  * The admin warning stays an ordinary warning on a console that is public by
  * configuration, where its finding is off.
  */
 function hasOwnFinding(s: AlertSnapshot, g: MessageGroup): boolean {
-  if (isGenerationRefusal(g)) return true;
+  if (isVolumeRefusal(g)) return true;
+  if (isVolumeLine(g) && currentVolumeTrouble(s) !== null) return true;
   return isAdminExposure(g) && !s.messages?.groups.some(isAdminPublic);
 }
 
@@ -376,12 +548,37 @@ function allRecentWarnings(s: AlertSnapshot): MessageGroup[] | undefined {
 
 /**
  * Warning-or-worse groups seen within the window that no other finding
- * reports, most frequent first: one cause is one finding.
+ * reports, most frequent first: one cause is one finding. The module log
+ * covers the whole server, and the module groups a message with its URLs
+ * replaced by "URL", so most kinds cannot be put down to one host and are
+ * counted on every console. The few that can (aboutAnotherHost) are left
+ * out on the console of a host they are not about.
  */
 function recentWarnings(s: AlertSnapshot): MessageGroup[] | undefined {
   return allRecentWarnings(s)
-    ?.filter((g) => !hasOwnFinding(s, g))
+    ?.filter((g) => !hasOwnFinding(s, g) && !aboutAnotherHost(s, g))
     .sort((a, b) => b.recent - a.recent);
+}
+
+/** A host's own statistics log, by the name the module gives its file; the whole server's is named "global". */
+const STATS_LOG_OF = /\/stats_log_([^\s;,]+?):?(?=[\s;,]|$)/;
+
+/**
+ * Whether a kind is certainly about another host than the per-host console's:
+ * a rule pack, where this host's configuration loads none, or another host's
+ * statistics log. Digit runs are "N" in a kind, so the hosts are compared
+ * that way, and two that differ only in digits are not told apart. The log's
+ * name ends in the port: "host:80", or "host_80" on Windows, where a file name
+ * has no colon.
+ */
+function aboutAnotherHost(s: AlertSnapshot, g: MessageGroup): boolean {
+  if (!s.scopeHost) return false;
+  if (/^rule pack\b/.test(g.template)) return s.hostLoadsRulePack === false;
+  const log = STATS_LOG_OF.exec(g.template)?.[1];
+  if (log === undefined || log === "global") return false;
+  const hostOnly = (name: string) => name.replace(/:(?:\d+|N)?$/, "").replace(/\d+/g, "N").toLowerCase();
+  const logHost = log.includes(":") ? log : log.replace(/_(?:\d+|N)$/, "");
+  return hostOnly(logHost) !== hostOnly(s.scopeHost);
 }
 
 /** What the recent groups count: "warnings and errors" when errors are among them, else "warnings". */
@@ -391,9 +588,16 @@ function recentNoun(groups: readonly MessageGroup[]): CountNoun {
     : { one: "warning", many: "warnings" };
 }
 
-/** The window the recent-warning count covers: 15 minutes, or less when the retained log is younger. */
+/**
+ * The window the recent-warning count covers (15 minutes, or less when the
+ * retained log is younger) and, on a per-host console, whose log it is, in
+ * one phrase: "in the server's log in the last 15 min", "in the whole
+ * server's log kept since 09:30".
+ */
 function recentWindow(s: AlertSnapshot, longUnit = false): string {
-  return coveredWindowText(s.messages?.firstMs ?? null, s.at ?? Date.now(), VOLUME_WINDOW_MS, undefined, longUnit);
+  const log = !s.scopeHost ? "the log" : longUnit ? "the whole server's log" : "the server's log";
+  const w = coveredWindowText(s.messages?.firstMs ?? null, s.at ?? Date.now(), VOLUME_WINDOW_MS, undefined, longUnit, log);
+  return !s.scopeHost || w.includes(log) ? w : `in ${log} ${w}`;
 }
 
 const OPTIMIZABLE_FALLTHROUGH = [
@@ -520,16 +724,26 @@ export const ALERT_RULES: readonly AlertRule[] = [
     link: "#/logs?source=module&level=warning",
     doc: DOC_DIAGNOSE,
     check: (cur, _prev, history) => {
+      if (currentVolumeTrouble(cur) !== null) return true;
       const fallthrough = fallthroughWithoutServes(cur, history);
       const counter = fallthrough === undefined ? undefined : fallthrough >= VOLUME_MIN_REQUESTS;
       if (counter === true) return true;
-      const logged = loggedGroups(cur, isGenerationRefusal);
+      const logged = loggedGroups(cur, isVolumeRefusal);
       if (logged !== undefined && logged.some((g) => g.recent > 0)) return true;
       if (logged === undefined && counter === undefined) return undefined;
       return false;
     },
     message: (cur, _prev, history) => {
-      if ((loggedGroups(cur, isGenerationRefusal) ?? []).length > 0) {
+      const trouble = currentVolumeTrouble(cur);
+      if (trouble !== null) return volumeTroubleText(trouble);
+      const refusal = currentVolumeRefusal(cur);
+      if (refusal !== undefined && isVolumeMoved(refusal)) {
+        return (
+          "The web server is not using the optimizer's cache: the optimizer moved to a new cache directory, and " +
+          "DaemonVolumePath still names the old one."
+        );
+      }
+      if (refusal !== undefined) {
         return (
           "The web server is not using the optimizer's cache: the module logged that the module and optimizer " +
           "packages use different cache layouts, so it opened nothing."
@@ -541,19 +755,32 @@ export const ALERT_RULES: readonly AlertRule[] = [
       );
     },
     // The module's own line, as logged, behind the written sentence.
-    details: (cur) => (loggedGroups(cur, isGenerationRefusal) ?? []).slice(0, 1).map((g) => capText(g.template, 400)),
-    // The path fix fits the counters; a logged refusal names the packages, and so does its fix.
-    fix: "Point the web server's DaemonVolumePath at the optimizer's cache directory (--cache-dir) followed by /cache.",
-    // The packaged default. Apache and nginx only: this cause is found while the
-    // optimizer answers through the module, which the IIS module does not offer.
-    snippets: {
-      apache: "ModPagespeedDaemonVolumePath /var/cache/pagespeed-optimizer/v3/cache",
-      nginx: "pagespeed DaemonVolumePath /var/cache/pagespeed-optimizer/v3/cache;",
+    details: (cur) => {
+      if (currentVolumeTrouble(cur) !== null) {
+        return (loggedGroups(cur, isVolumeLine) ?? [])
+          .sort((a, b) => b.lastMs - a.lastMs)
+          .slice(0, 3)
+          .map((g) => capText(g.template, 400));
+      }
+      const refusal = currentVolumeRefusal(cur);
+      return refusal === undefined ? [] : [capText(refusal.template, 400)];
     },
-    fixFor: (cur) =>
-      (loggedGroups(cur, isGenerationRefusal) ?? []).length > 0
+    // The path fix fits the counters and a moved cache; different layouts need other packages.
+    fix: "Point the web server's DaemonVolumePath at the optimizer's cache directory (--cache-dir) followed by /cache.",
+    // The packaged default of each install: the IIS line is the one its install guide gives.
+    snippets: {
+      apache: "ModPagespeedDaemonVolumePath /var/cache/pagespeed-optimizer/v4/cache",
+      nginx: "pagespeed DaemonVolumePath /var/cache/pagespeed-optimizer/v4/cache;",
+      iis: 'pagespeed DaemonVolumePath "C:\\ProgramData\\We-Amp\\PageSpeed\\optimizer\\cache"',
+    },
+    fixFor: (cur) => {
+      const trouble = currentVolumeTrouble(cur);
+      if (trouble !== null) return volumeTroubleFix(trouble);
+      const refusal = currentVolumeRefusal(cur);
+      return refusal !== undefined && isGenerationRefusal(refusal)
         ? "Install module and optimizer packages from the same release, then restart the web server and the optimizer."
-        : undefined,
+        : undefined;
+    },
   },
   {
     id: "daemon-unreachable",
@@ -677,9 +904,38 @@ export const ALERT_RULES: readonly AlertRule[] = [
         "resource",
         "resources",
       )} for optimization: a failed fetch, or an answer that could not be cached ` +
-      `(${fmt(num(cur.module, "num_resource_fetch_failures") ?? 0)} since the web server started); ` +
+      `(${fmt(num(cur.module, "num_resource_fetch_failures") ?? 0)} since the web server started or reloaded); ` +
       "those are served as the origin sent them.",
     fix: "Check that the web server itself can reach the origin for these URLs, and that they are sent with caching headers that allow storing them; Logs lists them.",
+  },
+  {
+    id: "fetch-failure-share",
+    label: "Many resource fetches fail",
+    severity: "warning",
+    kind: "state",
+    link: "#/logs?source=module&level=warning",
+    check: (cur) => {
+      const share = fetchFailureShare(cur);
+      if (share === undefined) return undefined;
+      return share.failed >= FETCH_FAIL_MIN_COUNT && share.failed / share.total >= FETCH_FAIL_MIN_SHARE;
+    },
+    message: (cur) => {
+      const { failed, total, gone, noAnswer } = fetchFailureShare(cur) ?? { failed: 0, total: 0, gone: 0 };
+      const head =
+        `${capitalize(FAILED_FETCHES)} since the web server started or reloaded: ${fmt(failed)} of ${fmt(total)} ` +
+        `(${formatShare((failed / Math.max(1, total)) * 100)})`;
+      const split =
+        noAnswer === undefined
+          ? ". Each is a failed connection, a timeout, or an error status such as 404"
+          : `. ${fmt(noAnswer)} could not connect or timed out, ${fmt(failed - noAnswer)} ${
+              failed - noAnswer === 1 ? "was" : "were"
+            } answered with an error status such as 404`;
+      const old = gone === 0 ? "" : ` Not counted here: ${fmt(gone)} for an old optimized URL whose original is gone; those need nothing.`;
+      return `${head}${split}. Those resources are served as they are. ${FETCH_FAIL_REPEAT}${old}`;
+    },
+    fix: `Logs names the URLs that could not be fetched at all. ${GONE_IN_LOG} ${FETCH_FAIL_CAUSES}`,
+    fixFor: fetchFailureFix,
+    linkFor: fetchFailureLink,
   },
   {
     id: "browser-stopped",
@@ -701,6 +957,10 @@ export const ALERT_RULES: readonly AlertRule[] = [
     label: "Optimizer threads busy",
     severity: "warning",
     kind: "state",
+    // A burst of image work fills the threads for a moment: that is the
+    // optimizer at work, said as a note on the optimizer's card. Only
+    // threads that stay busy at every sample for a while are a finding.
+    sustainMs: THREADS_BUSY_SUSTAIN_MS,
     check: (cur) => {
       const size = num(cur.daemonStats, "thread_pool.size");
       const inflight = num(cur.daemonStats, "thread_pool.inflight");
@@ -708,8 +968,9 @@ export const ALERT_RULES: readonly AlertRule[] = [
       return size > 0 && inflight >= size;
     },
     message: (cur) =>
-      `All ${fmt(num(cur.daemonStats, "thread_pool.size") ?? 0)} optimizer threads are busy ` +
-      `(${fmt(num(cur.daemonStats, "thread_pool.inflight") ?? 0)} in progress); new work waits until current jobs finish.`,
+      `All ${fmt(num(cur.daemonStats, "thread_pool.size") ?? 0)} optimizer threads were busy at every check for ` +
+      `${THREADS_BUSY_SUSTAIN_MS / 60_000} min or more (${fmt(num(cur.daemonStats, "thread_pool.inflight") ?? 0)} in progress now); ` +
+      "new work waits until current jobs finish.",
     fix: "If this persists, give the optimizer more threads or a machine with more cores.",
   },
   {
@@ -748,7 +1009,9 @@ export const ALERT_RULES: readonly AlertRule[] = [
       const age = (cur.at ?? 0) - (optimizerStartMs(cur) ?? 0);
       const minutes = Math.floor(Math.max(0, age) / 60_000);
       const when = minutes < 1 ? "less than a minute ago" : `${minutes} min ago`;
-      return `The optimizer started ${when}; its statistics cover only the time since then.`;
+      // Serve counters with a start of their own survive the restart.
+      const what = serveClock(cur.daemonStats).event === "optimizer" ? "its statistics cover" : "the counts of its own work cover";
+      return `The optimizer started ${when}; ${what} only the time since then.`;
     },
     fix: "Expected after an update or a planned restart. If it restarts on its own, the optimizer log says why.",
   },
@@ -796,7 +1059,17 @@ export const ALERT_RULES: readonly AlertRule[] = [
       const total = groups.reduce((n, g) => n + g.recent, 0);
       const noun = recentNoun(groups);
       // Said when the log holds more than this finding counts, so the two numbers can differ in the open.
-      const elsewhere = (allRecentWarnings(cur) ?? []).length > groups.length ? ", besides those with a finding of their own" : "";
+      const all = allRecentWarnings(cur) ?? [];
+      const others = all.some((g) => aboutAnotherHost(cur, g));
+      const own = all.some((g) => hasOwnFinding(cur, g));
+      const elsewhere =
+        own && others
+          ? ", besides those with a finding of their own and those about another host"
+          : own
+            ? ", besides those with a finding of their own"
+            : others
+              ? ", besides those about another host"
+              : "";
       return `${plural(total, noun.one, noun.many)} ${recentWindow(cur, true)}, of ${plural(groups.length, "kind", "kinds")}${elsewhere}.`;
     },
     // A kind whose message is empty reads as the Logs page shows it, never as a bare count.
@@ -850,10 +1123,17 @@ export const ALERT_RULES: readonly AlertRule[] = [
     kind: "rate",
     link: "#/savings",
     // Silent while the web server warms up: a cold start sheds work on purpose.
-    check: (cur, prev) => (pastWarmup(cur.module, cur.at) ? rose(cur, prev, moduleOf, DUE_TO_LOAD) : undefined),
+    // Silent too while the skips are too few, or too small a share, to be
+    // worth a change (loadSkips, the same test Savings applies).
+    check: (cur, prev) => {
+      if (!pastWarmup(cur.module, cur.at)) return undefined;
+      const skips = loadSkips(cur.module);
+      if (skips !== null && !skips.worthChanging) return false;
+      return rose(cur, prev, moduleOf, DUE_TO_LOAD);
+    },
     message: (cur, prev) =>
       `The server was too busy to optimize ${plural(rise(cur, prev, moduleOf, DUE_TO_LOAD) ?? 0, "image", "images")} ` +
-      `since the last refresh (${fmt(num(cur.module, DUE_TO_LOAD) ?? 0)} since the web server started); those are served as they are.`,
+      `since the last refresh (${fmt(num(cur.module, DUE_TO_LOAD) ?? 0)} since the web server started or reloaded); those are served as they are.`,
     fix: "Raise ImageMaxRewritesAtOnce (default 8) if the server has spare CPU, or add capacity; Savings shows the current value.",
   },
 ];
@@ -892,7 +1172,7 @@ export function healthSummary(
   const n = recent?.count;
   const noun = recent?.countNoun ?? { one: "warning", many: "warnings" };
   const window = recent?.countWindow ?? "in the last 15 min";
-  const warnings = n === undefined ? "" : ` · ${n.toLocaleString()} ${n === 1 ? noun.one : noun.many} ${window}`;
+  const warnings = n === undefined ? "" : ` · ${fmt(n)} ${n === 1 ? noun.one : noun.many} ${window}`;
   const acked = acknowledged.length > 0 ? ` · ${acknowledged.length} acknowledged` : "";
   const action = alerts.filter(needsAction).length;
   const notes = alerts.length - action;
@@ -913,6 +1193,7 @@ interface RuleState {
   lastFired: number;
   message: string;
   fix: string;
+  link?: string;
   snippets?: Snippets;
   details: string[];
   count?: number;
@@ -927,7 +1208,6 @@ export class AlertTracker {
   private history: CounterSample[] = [];
   private readonly state = new Map<string, RuleState>();
   private readonly earlierById = new Map<string, EarlierFinding>();
-
   constructor(
     private readonly rules: readonly AlertRule[] = ALERT_RULES,
     private readonly holdMs: number = RATE_ALERT_HOLD_MS,
@@ -936,21 +1216,27 @@ export class AlertTracker {
 
   /**
    * Evaluate one sample; returns the findings that are not acknowledged,
-   * ranked. `holdMs` is the hold for this sample's cadence (the Overview's
-   * 5 s samples, or the shell's 30 s ones).
+   * ranked. `holdMs` is the hold for this sample's cadence and `sampleMs`
+   * the cadence itself (the Overview's 5 s samples, or the shell's 30 s
+   * ones).
    */
-  evaluate(cur: AlertSnapshot, nowMs: number, holdMs: number = this.holdMs): ActiveAlert[] {
+  evaluate(cur: AlertSnapshot, nowMs: number, holdMs: number = this.holdMs, sampleMs: number = OVERVIEW_SAMPLE_MS): ActiveAlert[] {
+    const maxGapMs = SUSTAIN_GAP_SAMPLES * Math.max(sampleMs, SHELL_SAMPLE_MS) + SUSTAIN_GAP_SLACK_MS;
     for (const rule of this.rules) {
       const result = rule.check(cur, this.prev, this.history);
       const st = this.state.get(rule.id);
       if (result === true) {
         this.earlierById.delete(rule.id);
         const fixFor = rule.fixFor?.(cur, this.prev, this.history);
+        const linkFor = rule.linkFor?.(cur);
+        // A sustained state counts from its first confirmed sample, and starts over after a gap.
+        const continues = st !== undefined && (rule.sustainMs === undefined || nowMs - st.lastFired <= maxGapMs);
         this.state.set(rule.id, {
-          since: st ? st.since : nowMs,
+          since: continues ? st.since : nowMs,
           lastFired: nowMs,
           message: rule.message(cur, this.prev, this.history),
           fix: fixFor ?? rule.fix,
+          link: linkFor === undefined ? rule.link : (linkFor ?? undefined),
           snippets: fixFor === undefined ? rule.snippets : undefined,
           details: rule.details ? rule.details(cur, this.prev) : [],
           count: rule.count ? rule.count(cur, this.prev) : undefined,
@@ -1021,7 +1307,8 @@ export class AlertTracker {
     for (let i = 1; i < usable.length; i++) {
       const c = usable[i].counters[DUE_TO_LOAD];
       const p = usable[i - 1].counters[DUE_TO_LOAD];
-      if (c !== undefined && p !== undefined && c > p && usable[i].at_ms >= nowMs - SEED_WINDOW_MS) lastRise = usable[i].at_ms;
+      // The log has no rewritten count: the skips' count alone must be worth a change.
+      if (c !== undefined && p !== undefined && c > p && c >= LOAD_MIN_COUNT && usable[i].at_ms >= nowMs - SEED_WINDOW_MS) lastRise = usable[i].at_ms;
     }
     const rule = this.rules.find((r) => r.id === "image-work-dropped");
     if (lastRise !== undefined && rule !== undefined && !this.state.has(rule.id)) {
@@ -1061,6 +1348,8 @@ export class AlertTracker {
     for (const rule of this.rules) {
       const st = this.state.get(rule.id);
       if (st === undefined) continue;
+      // Judged on confirmed samples only: a sample without the figures adds no time.
+      if (rule.sustainMs !== undefined && st.lastFired - st.since < rule.sustainMs) continue;
       out.push({
         id: rule.id,
         label: rule.label,
@@ -1068,7 +1357,7 @@ export class AlertTracker {
         message: st.message,
         fix: st.fix,
         snippets: st.snippets,
-        link: rule.link,
+        link: st.link,
         doc: rule.doc,
         details: st.details,
         count: st.count,

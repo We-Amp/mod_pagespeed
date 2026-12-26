@@ -60,6 +60,49 @@ TEST_F(RewriterTest, AddHeadEmpty) {
   ValidateExpected("add_head_empty", "", "<head/>");
 }
 
+// Scripts insert such a fragment through a <template> element. A head there
+// makes browsers drop the rows and cells after it.
+TEST_F(RewriterTest, NoHeadInTableFragment) {
+  AddFilter(RewriteOptions::kCombineHeads);
+  for (const char* tag :
+       {"tr", "td", "th", "tbody", "thead", "tfoot", "caption", "colgroup"}) {
+    SCOPED_TRACE(tag);
+    const GoogleString html = StrCat("<", tag, ">x</", tag, ">");
+    ValidateNoChanges(StrCat("fragment_", tag), html);
+    ValidateNoChanges(StrCat("fragment_after_text_", tag),
+                      StrCat(" \n<!-- rows -->text", html));
+  }
+  ValidateNoChanges("fragment_col", "<col span=2><col>");
+  ValidateNoChanges("fragment_flush_later", "<tr><td>1</td></tr><p>2</p>");
+
+  // A page, also one with a table part in the wrong place.
+  ValidateExpected("doctype", "<!DOCTYPE html><tr><td>1</td></tr>",
+                   "<!DOCTYPE html><head/><tr><td>1</td></tr>");
+  ValidateExpected("html", "<html><tr><td>1</td></tr></html>",
+                   "<html><head/><tr><td>1</td></tr></html>");
+  ValidateExpected("body", "<body><tr><td>1</td></tr></body>",
+                   "<head/><body><tr><td>1</td></tr></body>");
+  ValidateExpected("table", "<table><tr><td>1</td></tr></table>",
+                   "<head/><table><tr><td>1</td></tr></table>");
+  EXPECT_EQ(0, message_handler_.SeriousMessages());
+}
+
+// The filters that use the head do without one in a fragment.
+TEST_F(RewriterTest, FiltersWithoutHeadInTableFragment) {
+  for (RewriteOptions::Filter filter :
+       {RewriteOptions::kAddBaseTag, RewriteOptions::kAddInstrumentation,
+        RewriteOptions::kCombineHeads, RewriteOptions::kDeterministicJs,
+        RewriteOptions::kHandleNoscriptRedirect,
+        RewriteOptions::kInsertDnsPrefetch,
+        RewriteOptions::kMoveCssAboveScripts, RewriteOptions::kMoveCssToHead}) {
+    options()->EnableFilter(filter);
+  }
+  rewrite_driver()->AddFilters();
+  ValidateNoChanges("fragment",
+                    "<tr><td>1<style>a{color:red}</style>"
+                    "<img src=\"http://other.example/a.png\"></td></tr>");
+}
+
 TEST_F(RewriterTest, DontAddExtraHead) {
   AddFilter(RewriteOptions::kAddHead);
   // Add head even if there are no elements.

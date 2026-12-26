@@ -131,6 +131,7 @@ TEST(IisResponseCachePinTest, EveryRequestLeftBeforeItsContextIsNotCached) {
         "log(pHttpContext,\"Pagespeeduseragentdetected,bailingout\");",
         "log(pHttpContext,\"OnBeginRequest:Failedtocreatearequestcontext,"
         "bail\");",
+        "log(pHttpContext,\"PageSpeedisunpluggedforthissite.Bail\");",
         "log(pHttpContext,\"POSTtonon-beaconurl-bail\");"}) {
     const size_t at = before.find(bail);
     ASSERT_NE(GoogleString::npos, at) << bail;
@@ -139,6 +140,21 @@ TEST(IisResponseCachePinTest, EveryRequestLeftBeforeItsContextIsNotCached) {
     EXPECT_EQ(ret, before.find("returnLeaveToIisUncached(pHttpContext);", at))
         << bail;
   }
+}
+
+// A request the module leaves at its first check is IIS's to answer, and
+// HTTP.sys can keep that answer.
+TEST(IisResponseCachePinTest, ARequestLeftAtTheFirstCheckIsNotCached) {
+  const GoogleString cc = ReadStrippedSource("iis_http_module.cpp");
+  const size_t begin = cc.find("IisHttpModule::OnResolveRequestCache(");
+  ASSERT_NE(GoogleString::npos, begin);
+  const size_t bail = cc.find(
+      "log(pHttpContext,\"Connectionnotconnected-bail\");", begin);
+  ASSERT_NE(GoogleString::npos, bail)
+      << "the first check is no longer here; this pin needs updating";
+  const size_t ret = cc.find("return", bail);
+  ASSERT_NE(GoogleString::npos, ret);
+  EXPECT_EQ(ret, cc.find("returnLeaveToIisUncached(pHttpContext);", bail));
 }
 
 TEST(IisResponseCachePinTest, OnlyOptimizableTypesLoseIisCaching) {

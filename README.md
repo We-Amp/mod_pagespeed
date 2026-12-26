@@ -50,13 +50,12 @@ A separate package, `nginx-module-pagespeed-nginxorg`, is built for
 nginx.org's stable nginx (as in the official nginx Docker image) on Debian 13,
 Ubuntu 24.04 and Enterprise Linux 9 (amd64/x86_64), one build per nginx
 version; see the
-[Nginx guide](docs/install-nginx.md).
+[installation guide](https://modpagespeed.com/docs/installation-module/).
 Then see the per-platform installation guides:
 
-- [Apache](docs/install-apache.md)
-- [Nginx](docs/install-nginx.md)
-- [IIS](docs/install-iis.md)
-- [Envoy](docs/install-envoy.md) — experimental
+- [Apache and nginx](https://modpagespeed.com/docs/installation-module/)
+- [IIS](https://modpagespeed.com/docs/install-iis/)
+- [Envoy](https://modpagespeed.com/docs/install-envoy/) — experimental
 
 ### Configuration and operations
 
@@ -136,7 +135,7 @@ Apache License 2.0. See [LICENSE](LICENSE) for details.
 | Issues | https://github.com/we-amp/mod_pagespeed/issues |
 | Downloads | https://modpagespeed.com/download/ |
 | Upgrade from open-source | https://modpagespeed.com/docs/migrating-to-2-1/ |
-| Support | https://modpagespeed.com/contact/ |
+| Support | https://modpagespeed.com/support/ |
 
 ## Background
 

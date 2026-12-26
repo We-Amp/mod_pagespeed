@@ -19,6 +19,9 @@
 
 #include "pagespeed/kernel/base/escaping.h"
 
+#include "pagespeed/kernel/base/basictypes.h"
+#include "pagespeed/kernel/base/string.h"
+#include "pagespeed/kernel/base/string_util.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 
 namespace net_instaweb {
@@ -36,65 +39,183 @@ class EscapingTest : public testing::Test {
   }
 };
 
+// Decodes the escapes EscapeToJsStringLiteral writes: \\ and \xNN.
+GoogleString DecodeJsLiteral(StringPiece literal) {
+  GoogleString out;
+  for (size_t i = 0; i < literal.size(); ++i) {
+    if (literal[i] != '\\') {
+      out.push_back(literal[i]);
+    } else if (literal.substr(i, 2) == "\\\\") {
+      out.push_back('\\');
+      ++i;
+    } else {
+      EXPECT_EQ("\\x", literal.substr(i, 2)) << literal;
+      uint32 code = 0;
+      EXPECT_TRUE(AccumulateHexValue(literal[i + 2], &code)) << literal;
+      EXPECT_TRUE(AccumulateHexValue(literal[i + 3], &code)) << literal;
+      out.push_back(static_cast<char>(code));
+      i += 3;
+    }
+  }
+  return out;
+}
+
 TEST_F(EscapingTest, JsEscapeBasic) {
   ExpectEscape("normal", "abc", "abc");
-  ExpectEscape("quote", "abc\\\"d", "abc\"d");
+  ExpectEscape("single_quote", "abc\\x27d", "abc'd");
+  ExpectEscape("double_quote", "abc\\x22d", "abc\"d");
+  ExpectEscape("less_than", "abc\\x3cd", "abc<d");
+  ExpectEscape("greater_than", "abc\\x3ed", "abc>d");
+  ExpectEscape("ampersand", "abc\\x26d", "abc&d");
   ExpectEscape("backslash", "abc\\\\d", "abc\\d");
-  ExpectEscape("carriage_control", "abc\\n\\rde", "abc\n\rde");
+  ExpectEscape("line_ends", "abc\\x0a\\x0dde", "abc\n\rde");
+  ExpectEscape("tab", "abc\\x09d", "abc\td");
+  ExpectEscape("delete", "abc\\x7fd",
+               "abc\x7F"
+               "d");
 }
 
-TEST_F(EscapingTest, JsAvoidCloseScript) {
-  ExpectEscape("avoid_close_script", "Foo<\\/script>Bar", "Foo</script>Bar");
-  ExpectEscape("not_heavily_excessive_escaping", "/s", "/s");
+TEST_F(EscapingTest, JsEscapeCopiesOtherCharacters) {
+  ExpectEscape("slash", "/s", "/s");
+  ExpectEscape("dashes", "-----!", "-----!");
+  ExpectEscape("url", "http://a.com/b?c=d#e", "http://a.com/b?c=d#e");
+  ExpectEscape("utf8", "caf\xC3\xA9", "caf\xC3\xA9");
 }
 
-TEST_F(EscapingTest, JsAvoidCloseScriptSpace) {
-  ExpectEscape("avoid_close_script2", "Foo<\\/script  >Bar",
-               "Foo</script  >Bar");
+TEST_F(EscapingTest, JsEscapeMarkup) {
+  ExpectEscape("end_tag", "Foo\\x3c/script\\x3eBar", "Foo</script>Bar");
+  ExpectEscape("comment", "\\x3c!-- a --\\x3e", "<!-- a -->");
 }
 
-TEST_F(EscapingTest, JsAvoidCloseScriptCase) {
-  ExpectEscape("avoid_close_script3", "Foo<\\/scrIpt>Bar", "Foo</scrIpt>Bar");
-}
-
-TEST_F(EscapingTest, JsCloseScriptConservativeBehavior) {
-  // We don't need to escape </scripty>, but it's safe to do so.
-  ExpectEscape("close_script_conservative", "Foo<\\/scripty>Bar",
-               "Foo</scripty>Bar");
-}
-
-TEST_F(EscapingTest, JsSingleQuotes) {
-  GoogleString out_unquoted, out_quoted;
-  const char kIn[] = "foo'";
-  EscapeToJsStringLiteral(kIn, false, &out_unquoted);
-  EscapeToJsStringLiteral(kIn, true, &out_quoted);
-  EXPECT_STREQ("foo\\'", out_unquoted);
-  EXPECT_STREQ("\"foo'\"", out_quoted);
-}
-
-TEST_F(EscapingTest, JsAvoidWeirdParsingSequence) {
-  // Some sequences have an effect on HTML parsing, so we want to avoid them.
+// The exact output for every byte, and it decodes to the same byte.
+TEST_F(EscapingTest, JsEscapeEveryByte) {
+  GoogleString all_bytes;
+  for (int i = 0; i < 256; ++i) {
+    const char byte = static_cast<char>(i);
+    const StringPiece in(&byte, 1);
+    all_bytes.push_back(byte);
+    GoogleString expected(1, byte);
+    if (byte == '\\') {
+      expected = "\\\\";
+    } else if (i < 0x20 || i == 0x7F ||
+               StringPiece("'\"<>&").find(byte) != StringPiece::npos) {
+      expected = absl::StrFormat("\\x%02x", i);
+    }
+    GoogleString out;
+    EscapeToJsStringLiteral(in, false, &out);
+    EXPECT_EQ(expected, out) << i;
+    EXPECT_EQ(in, DecodeJsLiteral(out)) << i;
+  }
   GoogleString out;
-  EscapeToJsStringLiteral("a <ScrIpt", false, &out);
-  EXPECT_EQ("a \\u003cScrIpt", out);
-
-  out.clear();
-  EscapeToJsStringLiteral("Foo <!-- ", false, &out);
-  EXPECT_EQ("Foo \\u003c!-- ", out);
-
-  out.clear();
-  EscapeToJsStringLiteral("Bar ---> ", false, &out);
-  EXPECT_EQ("Bar -\\u002d-> ", out);
+  EscapeToJsStringLiteral(all_bytes, false, &out);
+  EXPECT_EQ(all_bytes, DecodeJsLiteral(out));
 }
 
-TEST_F(EscapingTest, JsDontEscapeWayTooMuch) {
+TEST_F(EscapingTest, JsEscapeEmptyAndQuoted) {
+  ExpectEscape("empty", "", "");
+  // With quotes asked for, a quote inside is still encoded.
   GoogleString out;
-  EscapeToJsStringLiteral("<div", false, &out);
-  EXPECT_EQ("<div", out);
+  EscapeToJsStringLiteral("a\"b'c", true, &out);
+  EXPECT_EQ("\"a\\x22b\\x27c\"", out);
+}
 
-  out.clear();
-  EscapeToJsStringLiteral("-----!", false, &out);
-  EXPECT_EQ("-----!", out);
+// Text that already looks escaped decodes to itself.
+TEST_F(EscapingTest, JsEscapeOfEscapedText) {
+  const char kIn[] = "\\x27 \\\\ \\u003c \\";
+  GoogleString out;
+  EscapeToJsStringLiteral(kIn, false, &out);
+  EXPECT_EQ("\\\\x27 \\\\\\\\ \\\\u003c \\\\", out);
+  EXPECT_EQ(kIn, DecodeJsLiteral(out));
+}
+
+GoogleString JsFileLiteral(StringPiece in) {
+  GoogleString out;
+  EscapeToJsFileStringLiteral(in, &out);
+  return out;
+}
+
+// Decodes a whole literal of EscapeToJsFileStringLiteral, with its quotes.
+GoogleString DecodeJsFileLiteral(StringPiece literal) {
+  EXPECT_GE(literal.size(), 2u);
+  const char quote = literal[0];
+  EXPECT_TRUE(quote == '"' || quote == '\'') << literal;
+  EXPECT_EQ(quote, literal[literal.size() - 1]) << literal;
+  const StringPiece body = literal.substr(1, literal.size() - 2);
+  EXPECT_EQ(StringPiece::npos, body.find(quote)) << literal;
+  // Rewrite the escapes DecodeJsLiteral does not know, keeping pairs of
+  // backslashes together.
+  GoogleString simple;
+  for (size_t i = 0; i < body.size(); ++i) {
+    const StringPiece two = body.substr(i, 2);
+    if (two == "\\\\" || two == "\\x") {
+      two.AppendToString(&simple);
+      ++i;
+    } else if (two == "\\n") {
+      simple.append("\\x0a");
+      ++i;
+    } else if (two == "\\r") {
+      simple.append("\\x0d");
+      ++i;
+    } else if (body.substr(i, 6) == "\\u2028") {
+      simple.append("\xE2\x80\xA8");
+      i += 5;
+    } else if (body.substr(i, 6) == "\\u2029") {
+      simple.append("\xE2\x80\xA9");
+      i += 5;
+    } else {
+      simple.push_back(body[i]);
+    }
+  }
+  return DecodeJsLiteral(simple);
+}
+
+// Every byte decodes to itself, in a literal with either kind of quotes.
+TEST_F(EscapingTest, JsFileLiteralEveryByte) {
+  GoogleString all_bytes;
+  for (int i = 0; i < 256; ++i) {
+    all_bytes.push_back(static_cast<char>(i));
+  }
+  all_bytes.append("\xE2\x80\xA8 \xE2\x80\xA9");
+  // One more of a kind makes the literal use the other kind.
+  for (const char* extra : {"'", "\""}) {
+    const GoogleString in = StrCat(all_bytes, extra);
+    const GoogleString out = JsFileLiteral(in);
+    EXPECT_EQ(*extra == '"' ? '\'' : '"', out[0]);
+    EXPECT_EQ(in, DecodeJsFileLiteral(out));
+    for (char c : out) {
+      const unsigned char code = static_cast<unsigned char>(c);
+      EXPECT_TRUE(code >= 0x20 && code != 0x7F) << static_cast<int>(code);
+    }
+  }
+}
+
+TEST_F(EscapingTest, JsFileLiteralPicksTheRarerQuote) {
+  EXPECT_EQ("\"\"", JsFileLiteral(""));
+  EXPECT_EQ("\"abc\"", JsFileLiteral("abc"));
+  EXPECT_EQ("'a=\"b\"'", JsFileLiteral("a=\"b\""));
+  EXPECT_EQ("\"a='b'\"", JsFileLiteral("a='b'"));
+  EXPECT_EQ("'\"a\"+\\x27'", JsFileLiteral("\"a\"+'"));
+  EXPECT_EQ("\"'a'+\\x22\"", JsFileLiteral("'a'+\""));
+  // A tie takes double quotes.
+  EXPECT_EQ("\"\\x22'\"", JsFileLiteral("\"'"));
+}
+
+TEST_F(EscapingTest, JsFileLiteralOtherCharacters) {
+  EXPECT_EQ("\"a<b>c&d/e\"", JsFileLiteral("a<b>c&d/e"));
+  EXPECT_EQ("\"a\\\\b\"", JsFileLiteral("a\\b"));
+  EXPECT_EQ("\"a\\r\\nb\\x09\\x7f\"", JsFileLiteral("a\r\nb\t\x7F"));
+  EXPECT_EQ(StringPiece("\"\\x00\""), JsFileLiteral(StringPiece("\0", 1)));
+  EXPECT_EQ("\"a\\u2028b\\u2029\"", JsFileLiteral("a\xE2\x80\xA8"
+                                                  "b\xE2\x80\xA9"));
+  // Other characters with the same first bytes, and a cut-off one.
+  EXPECT_EQ("\"\xE2\x80\xA6\xE2\x80\"", JsFileLiteral("\xE2\x80\xA6\xE2\x80"));
+}
+
+// Appends to what is there.
+TEST_F(EscapingTest, JsFileLiteralAppends) {
+  GoogleString out = "var a = ";
+  EscapeToJsFileStringLiteral("x", &out);
+  EXPECT_EQ("var a = \"x\"", out);
 }
 
 TEST_F(EscapingTest, JsonEscapeBasic) {

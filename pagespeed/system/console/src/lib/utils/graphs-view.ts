@@ -107,3 +107,29 @@ export function perVhostConsoleHref(basePath: string): string | null {
   const path = `${basePath.replace(/pagespeed_global_admin$/, "pagespeed_admin")}/`;
   return path.startsWith("/") && sameHostPath(path) ? `${path}#/graphs` : null;
 }
+
+/**
+ * The counters with logged history first, each group in the order given.
+ * The module logs history for a fixed list of counters only; every other
+ * counter shows only what the page sampled while open.
+ */
+export function historyFirst(names: readonly string[], hasHistory: (name: string) => boolean): { names: string[]; logged: number } {
+  const logged: string[] = [];
+  const live: string[] = [];
+  for (const name of names) (hasHistory(name) ? logged : live).push(name);
+  return { names: [...logged, ...live], logged: logged.length };
+}
+
+/** What a live-only card's tag means, read after its visible "Live only". */
+export const LIVE_ONLY_SUFFIX = " — no logged history; samples since this page opened";
+
+/**
+ * The one note above a list of counter graphs when some have no logged
+ * history: how many do. Null when every counter has history (or the list is
+ * empty).
+ */
+export function historyNoteText(logged: number, total: number): string | null {
+  if (total <= 0 || logged >= total) return null;
+  if (logged === 0) return "No history is logged for these counters. They show only the samples taken while this page is open.";
+  return `History is logged for ${logged} of these counters. The others show only the samples taken while this page is open.`;
+}

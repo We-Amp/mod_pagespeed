@@ -19,6 +19,7 @@
 #include "pagespeed/kernel/util/platform.h"
 #include "pagespeed/kernel/util/simple_stats.h"
 #include "pagespeed/system/daemon_abi.h"
+#include "pagespeed/system/daemon_html_breaker.h"
 #include "pagespeed/system/daemon_html_engine.h"
 #include "pagespeed/system/daemon_serve_arm.h"
 #include "test/pagespeed/kernel/base/gtest.h"
@@ -129,6 +130,11 @@ class DaemonHtmlMarkdownCodingTest : public testing::Test {
     deps.substrate.abi = &abi_;
     deps.substrate.cache = &volume_;
     deps.substrate.cache_path = "/cache";
+    // Without this a trip is written beside "/cache", where the user may
+    // write on Windows, and every later test starts tripped.
+    deps.trip_store_factory = [](const GoogleString&) {
+      return NewDaemonHtmlTripMemoryStore();
+    };
     deps.purge_source = &source_;
     deps.statistics = &stats_;
     deps.timer = &timer_;
@@ -272,6 +278,7 @@ TEST_F(DaemonHtmlMarkdownCodingTest, BrSelected) {
   EXPECT_NE(0u, abi_.serve_facts()[0].flags & kPsHtmlFactsBrCopyBound);
   EXPECT_EQ(1, Counter("daemon_markdown_served_br"));
   EXPECT_EQ(1, Counter("daemon_markdown_served"));
+  EXPECT_EQ(0, Counter("client_directives_ignored"));
   EXPECT_EQ(0, CompressDemands());
 }
 

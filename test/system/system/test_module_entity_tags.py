@@ -29,11 +29,13 @@ import os
 import socket
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from typing import Dict, List, Sequence, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+
+from pagespeed_test_framework.closing_origin import ClosingOrigin
 
 pytestmark = pytest.mark.requires_fixture("strip_echo")
 
@@ -78,8 +80,7 @@ class _EchoHandler(BaseHTTPRequestHandler):
 @pytest.fixture(scope="module", autouse=True)
 def echo_origin():
     port = int(os.environ["PAGESPEED_STRIP_ECHO_PORT"])
-    server = ThreadingHTTPServer(("127.0.0.1", port), _EchoHandler)
-    server.daemon_threads = True
+    server = ClosingOrigin(("127.0.0.1", port), _EchoHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:

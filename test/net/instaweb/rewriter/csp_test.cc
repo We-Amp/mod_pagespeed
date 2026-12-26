@@ -1280,6 +1280,131 @@ TEST(CspContext, CanLoadUrl) {
   }
 }
 
+// What a script of our own needs under the given policies: "" when it runs as
+// it is, the nonce to add, or why it can't run.
+GoogleString OwnScriptNeeds(const StringVector& policies) {
+  CspContext ctx;
+  for (const GoogleString& policy : policies) {
+    ctx.AddPolicy(CspPolicy::Parse(policy));
+  }
+  GoogleString csp_nonce = "left from before";
+  const CspContext::OwnInlineScript result =
+      ctx.PermitsOwnInlineScript(&csp_nonce);
+  if (result != CspContext::OwnInlineScript::kPermittedWithNonce) {
+    EXPECT_EQ("", csp_nonce);
+  }
+  switch (result) {
+    case CspContext::OwnInlineScript::kPermitted:
+      EXPECT_TRUE(ctx.PermitsInlineScript());
+      return "";
+    case CspContext::OwnInlineScript::kPermittedWithNonce:
+      EXPECT_FALSE(ctx.PermitsInlineScript());
+      return csp_nonce;
+    case CspContext::OwnInlineScript::kNoNonce:
+      return "(no nonce)";
+    case CspContext::OwnInlineScript::kNoNonceForAllPolicies:
+      return "(no common nonce)";
+  }
+  return "(unexpected)";
+}
+
+TEST(CspContext, OwnInlineScriptOnePolicy) {
+  EXPECT_EQ("", OwnScriptNeeds({}));
+  EXPECT_EQ("", OwnScriptNeeds({"img-src 'none'"}));
+  EXPECT_EQ("", OwnScriptNeeds({"script-src 'unsafe-inline'"}));
+  EXPECT_EQ("aB+/-_9==", OwnScriptNeeds({"script-src 'nonce-aB+/-_9=='"}));
+  EXPECT_EQ("aB", OwnScriptNeeds({"script-src 'NONCE-aB'"}));
+  EXPECT_EQ("a", OwnScriptNeeds({"script-src 'nonce-a' 'nonce-b'"}));
+  // Browsers ignore 'unsafe-inline' next to a nonce or a hash.
+  EXPECT_EQ("a", OwnScriptNeeds({"script-src 'unsafe-inline' 'nonce-a'"}));
+  EXPECT_EQ("a", OwnScriptNeeds({"script-src 'nonce-a' 'sha256-abc='"}));
+  EXPECT_EQ("a", OwnScriptNeeds({"script-src 'nonce-a' 'strict-dynamic'"}));
+  EXPECT_EQ("(no nonce)", OwnScriptNeeds({"script-src 'self'"}));
+  EXPECT_EQ("(no nonce)", OwnScriptNeeds({"script-src 'none'"}));
+  EXPECT_EQ("(no nonce)", OwnScriptNeeds({"script-src 'sha256-abc='"}));
+  EXPECT_EQ("(no nonce)",
+            OwnScriptNeeds({"script-src 'unsafe-inline' 'strict-dynamic'"}));
+  // Not a nonce by the grammar.
+  EXPECT_EQ("(no nonce)", OwnScriptNeeds({"script-src 'nonce-'"}));
+  EXPECT_EQ("(no nonce)", OwnScriptNeeds({"script-src 'nonce-a\"b'"}));
+  EXPECT_EQ("(no nonce)", OwnScriptNeeds({"script-src 'nonce-a>b'"}));
+  EXPECT_EQ("(no nonce)", OwnScriptNeeds({"script-src nonce-a"}));
+}
+
+TEST(CspContext, OwnInlineScriptDirectives) {
+  EXPECT_EQ("a", OwnScriptNeeds({"default-src 'nonce-a'"}));
+  EXPECT_EQ("a", OwnScriptNeeds({"default-src 'none'; script-src 'nonce-a'"}));
+  EXPECT_EQ("a", OwnScriptNeeds(
+                     {"script-src 'nonce-b'; script-src-elem 'nonce-a'"}));
+  EXPECT_EQ("(no nonce)",
+            OwnScriptNeeds({"script-src 'nonce-b'; script-src-elem 'self'"}));
+  // Neither of these is about <script> elements.
+  EXPECT_EQ("(no nonce)",
+            OwnScriptNeeds({"script-src 'self'; script-src-attr 'nonce-a'"}));
+  EXPECT_EQ("(no nonce)",
+            OwnScriptNeeds({"script-src 'self'; style-src 'nonce-a'"}));
+  // The first of a repeated directive counts.
+  EXPECT_EQ("a", OwnScriptNeeds({"script-src 'nonce-a'; script-src 'none'"}));
+}
+
+TEST(CspContext, OwnInlineScriptSeveralPolicies) {
+  EXPECT_EQ("a", OwnScriptNeeds({"script-src 'nonce-a'", "img-src 'none'"}));
+  EXPECT_EQ("a",
+            OwnScriptNeeds({"script-src 'unsafe-inline'", "script-src "
+                                                          "'nonce-a'"}));
+  EXPECT_EQ("b", OwnScriptNeeds({"script-src 'nonce-a' 'nonce-b'",
+                                 "script-src 'nonce-b' 'nonce-c'"}));
+  EXPECT_EQ("(no common nonce)",
+            OwnScriptNeeds({"script-src 'nonce-a'", "script-src 'nonce-b'"}));
+  // Compared byte for byte.
+  EXPECT_EQ("(no common nonce)",
+            OwnScriptNeeds({"script-src 'nonce-a'", "script-src 'nonce-A'"}));
+  EXPECT_EQ("(no nonce)",
+            OwnScriptNeeds({"script-src 'nonce-a'", "script-src 'self'"}));
+  EXPECT_EQ("(no nonce)",
+            OwnScriptNeeds({"default-src 'none'", "script-src 'nonce-a'"}));
+}
+
+TEST(CspContext, OwnInlineScriptNonceLimits) {
+  GoogleString policy = "script-src";
+  for (size_t i = 0; i < CspSourceList::kMaxNonces; ++i) {
+    StrAppend(&policy, " 'nonce-n", IntegerToString(i), "'");
+  }
+  EXPECT_EQ("n0", OwnScriptNeeds({policy}));
+  // Repeating one does not count.
+  EXPECT_EQ("n0", OwnScriptNeeds({StrCat(policy, " 'nonce-n0'")}));
+  // One too many: none of them is used, whatever follows.
+  EXPECT_EQ("(no nonce)", OwnScriptNeeds({StrCat(policy, " 'nonce-x'")}));
+  EXPECT_EQ("(no nonce)",
+            OwnScriptNeeds({StrCat(policy, " 'nonce-x' 'nonce-n0'")}));
+
+  const GoogleString longest(CspSourceList::kMaxNonceBytes, 'x');
+  EXPECT_EQ(longest,
+            OwnScriptNeeds({StrCat("script-src 'nonce-", longest, "'")}));
+  EXPECT_EQ("(no nonce)",
+            OwnScriptNeeds({StrCat("script-src 'nonce-", longest, "x'")}));
+  EXPECT_EQ("(no nonce)", OwnScriptNeeds({StrCat("script-src 'nonce-a' 'nonce-",
+                                                 longest, "x'")}));
+}
+
+TEST(CspContext, ConnectSrc) {
+  const GoogleUrl page("https://www.example.com/a/");
+  const GoogleUrl same("https://www.example.com/beacon");
+  const GoogleUrl other("https://other.example.net/beacon");
+  auto allows = [&page](StringPiece policy, const GoogleUrl& url) {
+    CspContext ctx;
+    ctx.AddPolicy(CspPolicy::Parse(policy));
+    return ctx.CanLoadUrl(CspDirective::kConnectSrc, page, url);
+  };
+  EXPECT_TRUE(allows("script-src 'none'", other));
+  EXPECT_TRUE(allows("connect-src 'self'", same));
+  EXPECT_FALSE(allows("connect-src 'self'", other));
+  EXPECT_TRUE(allows("connect-src *.example.net", other));
+  EXPECT_FALSE(allows("default-src 'none'", same));
+  EXPECT_TRUE(allows("default-src 'none'; connect-src 'self'", same));
+  EXPECT_FALSE(allows("default-src 'self'; connect-src 'none'", same));
+}
+
 TEST(CspContext, BaseUri) {
   {
     // Base case.
@@ -1303,6 +1428,43 @@ TEST(CspContext, BaseUri) {
     EXPECT_FALSE(ctx.IsBasePermitted(GoogleUrl("http://example.com"),
                                      GoogleUrl("https://sub.example.org")));
   }
+}
+
+TEST(CspContext, NumSourceExpressions) {
+  CspContext ctx;
+  EXPECT_EQ(0, ctx.NumSourceExpressions());
+
+  // Keywords, nonces and hashes are flags, not expressions to match against.
+  ctx.AddPolicy(CspPolicy::Parse("script-src 'unsafe-inline' 'nonce-qwertyu'"));
+  EXPECT_EQ(0, ctx.NumSourceExpressions());
+
+  // Nor are the directives that no URL is matched against.
+  ctx.AddPolicy(CspPolicy::Parse(
+      "frame-src *; child-src https:; script-src-attr b.example.com; "
+      "style-src-attr b.example.com"));
+  EXPECT_EQ(0, ctx.NumSourceExpressions());
+
+  // Repeats count; frame-ancestors isn't parsed.
+  std::unique_ptr<CspPolicy> policy(CspPolicy::Parse(
+      "img-src 'self' https: a.example.com a.example.com; default-src 'none'; "
+      "base-uri *; frame-ancestors b.example.com"));
+  EXPECT_EQ(5, policy->NumSourceExpressions());
+  ctx.AddPolicy(std::move(policy));
+  ctx.AddPolicy(CspPolicy::Parse("style-src *.example.com"));
+  EXPECT_EQ(6, ctx.NumSourceExpressions());
+
+  // A copy shares the policies and counts the same.
+  CspContext copy(ctx);
+  copy.AddPolicy(CspPolicy::Parse("img-src data:"));
+  EXPECT_EQ(7, copy.NumSourceExpressions());
+  EXPECT_EQ(6, ctx.NumSourceExpressions());
+
+  // CanLoadUrl() is asked about the requests of scripts too.
+  copy.AddPolicy(CspPolicy::Parse("connect-src 'self' a.example.com"));
+  EXPECT_EQ(9, copy.NumSourceExpressions());
+
+  ctx.Clear();
+  EXPECT_EQ(0, ctx.NumSourceExpressions());
 }
 
 }  // namespace

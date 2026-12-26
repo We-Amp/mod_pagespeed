@@ -20,6 +20,7 @@ Example:
 import http.server
 import mimetypes
 import os
+import secrets
 import sys
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -125,13 +126,50 @@ class StaticFileHandler(http.server.SimpleHTTPRequestHandler):
         # install/debug.conf.template
         if '/no_cache/' in self.path:
             headers['Cache-Control'] = 'no-cache'
+        elif '/ipro/cc200p/' in self.path:
+            headers['Cache-Control'] = 'private, max-age=200'
+        elif '/ipro/cc200ns/' in self.path:
+            headers['Cache-Control'] = 'no-store, max-age=200'
+        elif '/mod_pagespeed_test/integrity/' in self.path:
+            # Files that are fresh for a year (automatic/test_extend_cache.py).
+            headers['Cache-Control'] = 'max-age=31536000'
         # No default Cache-Control for other paths — matches Apache behavior.
         # PSOL will use implicit_cache_ttl_ms (300s) for IPRO resources.
 
         return headers
 
+    def _send_csp_nonce_page(self, in_header):
+        """For system/test_csp_nonce.py: stands in for an application whose
+        Content-Security-Policy, in a header or a <meta> tag, has a new nonce
+        in each response."""
+        nonce = secrets.token_hex(16)
+        policy = f"script-src 'nonce-{nonce}'"
+        meta = (
+            ''
+            if in_header
+            else f'<meta http-equiv="Content-Security-Policy" content="{policy}">'
+        )
+        content = (
+            f'<!DOCTYPE html><html><head>{meta}<title>t</title></head><body>'
+            f'<script nonce="{nonce}">window.own_script=1;</script>'
+            '<img src="/mod_pagespeed_example/images/Puzzle.jpg"></body></html>'
+        ).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/html')
+        self.send_header('Content-Length', len(content))
+        if in_header:
+            self.send_header('Content-Security-Policy', policy)
+        self.end_headers()
+        self.wfile.write(content)
+
     def do_GET(self):
         """Handle GET requests."""
+        # Any path below these gets the page.
+        for policy_in in ('header', 'meta'):
+            if self.path.startswith(f'/mod_pagespeed_test/csp_nonce_origin/{policy_in}/'):
+                self._send_csp_nonce_page(policy_in == 'header')
+                return
+
         # Translate the path
         path = self.translate_path(self.path)
 

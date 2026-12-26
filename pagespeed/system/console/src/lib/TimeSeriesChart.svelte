@@ -22,8 +22,9 @@
     timeTickLabels,
     valueAxisWidth,
     type ChartSeries,
+    type TickFormatter,
   } from "./utils/chart-summary";
-  import { opaque, SERIES_TOKENS, seriesStyle, yRange, ySplits, type ChartColours, type YScale } from "./utils/chart-style";
+  import { markerLabels, opaque, SERIES_TOKENS, seriesStyle, yRange, ySplits, type ChartColours, type YScale } from "./utils/chart-style";
 
   interface Props {
     title: string;
@@ -41,13 +42,17 @@
     /** The value axis's unit, printed once above the axis (e.g. "per second"). */
     unit?: string;
     /** The y-axis labels for the axis's splits (e.g. bytesRateTicks); a unit they share is printed once instead. */
-    tickValues?: (splits: ReadonlyArray<number | null>) => string[];
+    tickValues?: TickFormatter;
     /** "zero": the value axis starts at 0; "percent": 0 to 100, or a floor that shows at least 10 points. */
     scale?: YScale;
-    /** Web server restarts inside the drawn span (epoch seconds): a dotted vertical line each, named "restart". */
+    /** Web server restarts inside the drawn span (epoch seconds): a dotted vertical line each, named "restart or reload": the counters do not tell the two apart. */
     markers?: readonly number[];
-    /** A dashed horizontal reference line, named on the line (e.g. "average 91.7%"). */
-    reference?: { value: number; label: string } | null;
+    /**
+     * A dashed horizontal reference line, named on the line (e.g. "average
+     * 91.7%"); with `inHead`, the card's head names it and the line carries
+     * no text, so no label sits on the data.
+     */
+    reference?: { value: number; label: string; inHead?: boolean } | null;
     /** Mark the newest value with a dot and its figure (formatted with `formatValue`). */
     latestDot?: boolean;
     /** The newest figure as the card's head words it, for the text alternative (default: the newest value). */
@@ -126,6 +131,11 @@
     return String(Math.round(v * 100) / 100);
   }
 
+  /** Restart markers closer than this (CSS px) are drawn as one, with a count. */
+  const MARKER_GAP_PX = 48;
+  /** The room above the plot the restart labels take, when there are restarts in the data's span (CSS px). */
+  const MARKER_LABEL_ROOM_PX = 16;
+
   // uPlot's default value-axis width; an axis never gets narrower than this.
   const MIN_VALUE_AXIS = 50;
 
@@ -159,9 +169,14 @@
     container.dataset.dashRatio = String(ratio);
     // Axis labels in the body face, as the rest of the card's text.
     const font = axisFont(cssVar("--ps-font-family", "sans-serif"));
+    // Room above the plot for the restart labels, only where a restart falls in the data's span.
+    const first = timestamps[0] ?? 0;
+    const last = timestamps[timestamps.length - 1] ?? 0;
+    const labelRoom = markers.some((t) => t >= first && t <= last) ? MARKER_LABEL_ROOM_PX : null;
     return {
       width,
       height: plot,
+      ...(labelRoom === null ? {} : { padding: [labelRoom, null, null, null] as uPlot.Padding }),
       legend: { show: showLegend ?? series.length > 1 },
       cursor: { show: true },
       scales: {
@@ -192,7 +207,7 @@
           ticks,
           border,
           size: valueAxisSize,
-          splits: (self) => ySplits(self.scales.y.min ?? 0, self.scales.y.max ?? 1),
+          splits: (self) => (tickValues?.splits ?? ySplits)(self.scales.y.min ?? 0, self.scales.y.max ?? 1),
           values: (self, splits) => {
             const formatted = tickValues ? tickValues(splits) : splits.map((v) => (v === null ? "" : axisValue(v)));
             const split = splitUnit(formatted);
@@ -259,20 +274,44 @@
     const { left, top, width: w, height: h } = self.bbox;
     ctx.save();
     ctx.font = axisFont(cssVar("--ps-font-family", "sans-serif"), 11 * ratio);
+    const labels: string[] = [];
+    const sides: string[] = [];
+    // Each label's extent along the time axis (CSS px), in the same order.
+    const boxes: Array<[number, number]> = [];
     if (min !== undefined && max !== undefined) {
-      for (const t of markers) {
-        if (t < min || t > max) continue;
+      const inSpan = markers.filter((t) => t >= min && t <= max).sort((a, b) => a - b);
+      ctx.strokeStyle = colours.text;
+      ctx.lineWidth = ratio;
+      ctx.setLineDash([2 * ratio, 3 * ratio]);
+      for (const t of inSpan) {
         const x = Math.round(self.valToPos(t, "x", true));
-        ctx.strokeStyle = colours.text;
-        ctx.lineWidth = ratio;
-        ctx.setLineDash([2 * ratio, 3 * ratio]);
         ctx.beginPath();
         ctx.moveTo(x, top);
         ctx.lineTo(x, top + h);
         ctx.stroke();
-        ctx.textAlign = "left";
-        ctx.textBaseline = "top";
-        haloText(ctx, "restart", x + 3 * ratio, top + 2 * ratio, colours.text, halo);
+      }
+      // The labels go above the plot, in the room the chart keeps there
+      // (MARKER_LABEL_ROOM_PX), so none is drawn over a line. Restarts
+      // close together, or whose labels would touch, are one label with a
+      // count, so labels never print over each other.
+      const label = (count: number) => (count === 1 ? "restart or reload" : `${count} restarts or reloads`);
+      const placed = markerLabels(
+        inSpan.map((t) => self.valToPos(t, "x", true) / ratio),
+        MARKER_GAP_PX,
+        (count) => ctx.measureText(label(count)).width / ratio,
+        (left + w) / ratio,
+        3,
+      );
+      ctx.textBaseline = "bottom";
+      for (const g of placed) {
+        labels.push(label(g.count));
+        sides.push(g.side);
+        boxes.push([Math.round(g.from), Math.round(g.to)]);
+        ctx.textAlign = g.side === "right" ? "left" : "right";
+        const x = Math.round(g.x * ratio);
+        haloText(ctx, label(g.count), g.side === "right" ? x + 3 * ratio : x - 3 * ratio, top - 2 * ratio, colours.text, halo);
+      }
+      for (const t of inSpan) {
         // The line breaks at a restart: the first sample at or after it has no value.
         const i = timestamps.findIndex((ts) => ts >= t);
         if (i >= 0) {
@@ -283,6 +322,10 @@
         drawn++;
       }
     }
+    container.dataset.markerLabels = JSON.stringify(labels);
+    // The side of its line each label is drawn on, in the same order.
+    container.dataset.markerSides = JSON.stringify(sides);
+    container.dataset.markerBoxes = JSON.stringify(boxes);
     if (reference !== null && Number.isFinite(reference.value)) {
       const y = Math.round(self.valToPos(reference.value, "y", true));
       const refColour = colours.forced ? colours.text : cssVar("--ps-chart-ref", colours.text);
@@ -293,11 +336,14 @@
       ctx.moveTo(left, y);
       ctx.lineTo(left + w, y);
       ctx.stroke();
-      ctx.textAlign = "left";
-      ctx.textBaseline = "bottom";
-      haloText(ctx, reference.label, left + 4 * ratio, y - 2 * ratio, refColour, halo);
+      if (reference.inHead !== true) {
+        ctx.textAlign = "left";
+        ctx.textBaseline = "bottom";
+        haloText(ctx, reference.label, left + 4 * ratio, y - 2 * ratio, refColour, halo);
+      }
     }
     container.dataset.reference = reference === null ? "" : reference.label;
+    container.dataset.referenceOnLine = String(reference !== null && reference.inHead !== true);
     // Set again below only when a dot is drawn: a figure from an earlier draw never stays.
     delete container.dataset.latestDot;
     if (latestDot && series.length > 0) {

@@ -13,13 +13,8 @@
 #include <string_view>
 #include <thread>
 
-#ifndef _WIN32
-#include <pthread.h>
-
-#include <csignal>
-#endif
-
 #include "pagespeed/kernel/base/message_handler.h"
+#include "pagespeed/kernel/base/scoped_signal_block.h"
 #include "pagespeed/system/daemon_abi.h"
 
 namespace net_instaweb {
@@ -153,6 +148,7 @@ class DaemonHtmlDecisionLogWriter {
       return false;
     }
     try {
+      ScopedSignalBlock no_signals;
       std::thread([this] { Run(); }).detach();
     } catch (const std::exception&) {
       return false;
@@ -161,14 +157,6 @@ class DaemonHtmlDecisionLogWriter {
   }
 
   void Run() {
-#ifndef _WIN32
-    // No signal is delivered here: the server uses them (Apache's SIGTERM
-    // runs a prefork child's exit), as on every other thread this module
-    // starts (SystemThreadSystem::BeforeThreadRunHook).
-    sigset_t all;
-    sigfillset(&all);
-    pthread_sigmask(SIG_BLOCK, &all, nullptr);
-#endif
     std::unique_lock<std::mutex> lock(mutex_);
     while (true) {
       wake_.wait(lock, [this] { return !queue_.empty(); });

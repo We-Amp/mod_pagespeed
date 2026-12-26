@@ -21,6 +21,9 @@
 #define PAGESPEED_SYSTEM_ADMIN_DAEMON_HANDLER_H_
 
 #include <atomic>
+#include <cstdint>
+#include <mutex>
+#include <vector>
 
 #include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/string.h"
@@ -33,6 +36,19 @@ class DaemonReader;
 class MessageHandler;
 class QueryParams;
 class ResponseHeaders;
+
+// One caller of a /v1/daemon/* endpoint, and what its answer depends on
+// besides the optimizer's answer.
+struct DaemonClient {
+  AsyncFetch* fetch = nullptr;
+  bool head_request = false;
+  GoogleString content_filename_stem;
+  uint8_t site_filter = 0;      // 0: whole-server console, not narrowed
+  GoogleString own_serve_host;  // the per-virtual-host console's own host
+  bool shorten_paths = false;   // a public console on a leaf that names
+                                // server paths (ShortenServerPathsInJson)
+  bool public_reader = false;   // the read carries kPublicReaderHeader
+};
 
 // Handles the admin console's /v1/daemon/* endpoints: a read-only proxy to
 // the optimizer daemon's management API.
@@ -78,7 +94,17 @@ class ResponseHeaders;
 //    served bytes.
 //  - Each endpoint admits a fixed number of concurrent upstream reads --
 //    one, and two on cache/content for parallel image loads -- beyond
-//    that, 429.  cache/content's two are counted across every handler
+//    that, 429.  The three status leaves (health, stats, cooldowns) share
+//    their one read instead: a caller that arrives while it is in flight
+//    waits for it and gets its answer (which may come from a read that
+//    started before the caller's request; fine for status polling).  At
+//    most kMaxSharedReadClients callers wait, counted across every handler
+//    in the server worker process; past that, 429.  Worst case with a hung
+//    optimizer: each waiting caller holds its request (a worker thread on
+//    Apache) until the 5s upstream timeout, so a worker process holds at
+//    most kMaxSharedReadClients waiters plus one read per status leaf per
+//    server context -- the reads it held before sharing.  cache/content's
+//    two are counted across every handler
 //    in the server worker process (there is one handler per server
 //    context), so its buffered bytes stay within 2 x the content cap
 //    (32 MiB) per server worker process.  The transport enforces a 5s
@@ -116,21 +142,45 @@ class AdminDaemonHandler {
   // `own_serve_host` is the host this request's own site records its
   // serves under (VouchedServeHost; "" when it has none) -- on a
   // per-virtual-host console the leaves whose answers name other sites
-  // are narrowed to it.
+  // are narrowed to it.  With `public_admin_access` (PublicAdminAccess on)
+  // the optimizer's log page has every server path in it shortened to its
+  // last component (ShortenServerPathsInJson); a page the module cannot
+  // read is 502 "daemon_unreachable", an upstream error status is sent with
+  // {"error":"daemon_error"}.
+  // Unless the request is also local (`request_is_local`,
+  // AdminRequestIsLocal), its reader is a public one: the read carries
+  // kPublicReaderHeader, for which the optimizer hides the query values of
+  // URLs, and what the optimizer refuses such a reader is 403
+  // "hidden_from_public_reader".  An optimizer that predates the header
+  // ignores it.
   // Returns false if `leaf` is not in the endpoint table (the caller
   // responds 404 and must complete `fetch`); otherwise the response has
   // been completed or started asynchronously and the caller must NOT
   // touch `fetch` again.
   bool HandleRequest(StringPiece leaf, const QueryParams& query_params,
                      bool is_global, StringPiece own_serve_host,
+                     bool public_admin_access, bool request_is_local,
                      AsyncFetch* fetch);
+
+  // Tells the optimizer that the answer goes to a reader of a public
+  // console.  It only takes rights away.  Set by the module alone: no header
+  // of the client's request is copied to the read.
+  static constexpr char kPublicReaderHeader[] = "X-PageSpeed-Public-Reader";
 
   // Number of entries in the endpoint table.
   static constexpr int kNumEndpoints = 7;
 
+  // The most callers that wait on shared reads at once, across every
+  // handler in this process (see the class comment).
+  static constexpr int kMaxSharedReadClients = 8;
+
   // The number of cache/content reads admitted across every handler in
   // this process (for tests: the process-wide slot must drain to 0).
   static int ContentReadsInFlightForTesting();
+
+  // The number of callers waiting on shared reads in this process (for
+  // tests: it must drain to 0).
+  static int SharedReadWaitersForTesting();
 
   // Adds the three headers every daemon-proxy response carries (see the
   // class comment above): Cache-Control: no-store, private;
@@ -143,6 +193,12 @@ class AdminDaemonHandler {
 
  private:
   friend class DaemonProxyFetch;
+
+  // Hands the callers waiting on the endpoint's shared read to the read
+  // that just completed, and marks no read in flight, so the next caller
+  // starts a read of its own.
+  void TakeSharedReadClients(int index, bool public_reader,
+                             std::vector<DaemonClient>* clients);
 
   // Releases one of the endpoint's in-flight slots (and, for the
   // byte-serving leaf, its process-wide slot).  Called by the proxy
@@ -164,6 +220,16 @@ class AdminDaemonHandler {
   DaemonReader* reader_;
   MessageHandler* message_handler_;
   std::atomic<int> in_flight_[kNumEndpoints]{};
+
+  // The read in flight on each endpoint that shares its reads, and the
+  // callers waiting on it.  Public readers share reads among themselves only
+  // (second index), as their answers differ.
+  struct SharedRead {
+    bool in_flight = false;
+    std::vector<DaemonClient> clients;
+  };
+  std::mutex shared_mutex_;
+  SharedRead shared_reads_[kNumEndpoints][2];
 
   AdminDaemonHandler(const AdminDaemonHandler&) = delete;
   AdminDaemonHandler& operator=(const AdminDaemonHandler&) = delete;

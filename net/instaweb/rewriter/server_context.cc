@@ -37,6 +37,7 @@
 #include "net/instaweb/rewriter/public/critical_images_finder.h"
 #include "net/instaweb/rewriter/public/critical_selector_finder.h"
 #include "net/instaweb/rewriter/public/experiment_matcher.h"
+#include "net/instaweb/rewriter/public/integrity_pins.h"
 #include "net/instaweb/rewriter/public/output_resource_kind.h"
 #include "net/instaweb/rewriter/public/request_properties.h"
 #include "net/instaweb/rewriter/public/resource.h"
@@ -163,9 +164,18 @@ class BeaconPropertyCallback : public PropertyPage {
   }
 
   const PropertyCache::CohortVector CohortList() {
+    // Only those for the kinds of data in the report.
     PropertyCache::CohortVector cohort_list;
-    cohort_list.push_back(server_context_->page_property_cache()->GetCohort(
-        RewriteDriver::kBeaconCohort));
+    if (HasImageData()) {
+      const BeaconCohorts& cohorts = server_context_->image_beacon_cohorts();
+      cohort_list.push_back(cohorts.requests);
+      cohort_list.push_back(cohorts.reports);
+    }
+    if (critical_css_selector_set_ != nullptr) {
+      const BeaconCohorts& cohorts = server_context_->css_beacon_cohorts();
+      cohort_list.push_back(cohorts.requests);
+      cohort_list.push_back(cohorts.reports);
+    }
     return cohort_list;
   }
 
@@ -174,25 +184,37 @@ class BeaconPropertyCallback : public PropertyPage {
   void Done(bool success) override {
     // TODO(jud): Clean up the call to UpdateCriticalImagesCacheEntry with a
     // struct to nicely package up all of the pcache arguments.
-    BeaconCriticalImagesFinder::UpdateCriticalImagesCacheEntry(
-        html_critical_images_set_.get(), css_critical_images_set_.get(),
-        rendered_images_set_.get(), nonce_, server_context_->beacon_cohort(),
-        this, server_context_->timer());
-    if (critical_css_selector_set_ != nullptr) {
-      BeaconCriticalSelectorFinder::
-          WriteCriticalSelectorsToPropertyCacheFromBeacon(
-              *critical_css_selector_set_, nonce_,
-              critical_css_selectors_truncated_,
-              server_context_->page_property_cache(),
-              server_context_->beacon_cohort(), this,
-              server_context_->message_handler(), server_context_->timer());
+    // Reports are only stored when they match an open request.
+    if (HasImageData()) {
+      const BeaconCohorts& cohorts = server_context_->image_beacon_cohorts();
+      if (BeaconCriticalImagesFinder::UpdateCriticalImagesCacheEntry(
+              html_critical_images_set_.get(), css_critical_images_set_.get(),
+              rendered_images_set_.get(), nonce_, cohorts, this,
+              server_context_->timer())) {
+        WriteCohort(cohorts.reports);
+      }
     }
-
-    WriteCohort(server_context_->beacon_cohort());
+    if (critical_css_selector_set_ != nullptr) {
+      const BeaconCohorts& cohorts = server_context_->css_beacon_cohorts();
+      if (BeaconCriticalSelectorFinder::
+              WriteCriticalSelectorsToPropertyCacheFromBeacon(
+                  *critical_css_selector_set_, nonce_,
+                  critical_css_selectors_truncated_,
+                  server_context_->page_property_cache(), cohorts, this,
+                  server_context_->timer())) {
+        WriteCohort(cohorts.reports);
+      }
+    }
     delete this;
   }
 
  private:
+  bool HasImageData() const {
+    return html_critical_images_set_ != nullptr ||
+           css_critical_images_set_ != nullptr ||
+           rendered_images_set_ != nullptr;
+  }
+
   ServerContext* server_context_;
   std::unique_ptr<StringSet> html_critical_images_set_;
   std::unique_ptr<StringSet> css_critical_images_set_;
@@ -274,7 +296,6 @@ ServerContext::ServerContext(RewriteDriverFactory* factory)
       lock_manager_(nullptr),
       message_handler_(nullptr),
       dom_cohort_(nullptr),
-      beacon_cohort_(nullptr),
       dependencies_cohort_(nullptr),
       fix_reflow_cohort_(nullptr),
       available_rewrite_drivers_(new GlobalOptionsRewriteDriverPool(this)),
@@ -300,6 +321,19 @@ ServerContext::ServerContext(RewriteDriverFactory* factory)
                                         kExcludedAttributes[i]));
   }
 #endif
+}
+
+void ServerContext::set_integrity_pins(std::unique_ptr<IntegrityPins> pins) {
+  integrity_pins_ = std::move(pins);
+}
+
+bool ServerContext::MustServeOriginal(const GoogleUrl& url, StringPiece origin,
+                                      StringPiece sec_fetch_site,
+                                      bool* vary_on_origin) const {
+  *vary_on_origin = false;
+  return integrity_pins_ != nullptr &&
+         integrity_pins_->MustServeOriginal(url, origin, sec_fetch_site,
+                                            vary_on_origin);
 }
 
 ServerContext::~ServerContext() {
@@ -366,7 +400,9 @@ void ServerContext::SetDefaultLongCacheHeaders(const ContentType* content_type,
   header->RemoveAll(HttpAttributes::kContentType);
   if (content_type != nullptr) {
     GoogleString header_val = content_type->mime_type();
-    if (!charset.empty()) {
+    // The charset is the origin's; anything else than a plain value could
+    // change how a browser reads the header.
+    if (IsValidCharsetValue(charset)) {
       // Note: if charset was quoted, content_type's parsing would not unquote
       // it, so here we just append it back in instead of quoting it again.
       StrAppend(&header_val, "; charset=", charset);
@@ -722,7 +758,7 @@ bool ServerContext::HandleBeacon(StringPiece params, StringPiece user_agent,
   // selectors once it overflows its POST budget) so the data loss is
   // observable here instead of silent. For critical CSS it also means the
   // report must not be taken for a complete one (see
-  // CriticalSelectorFinder::RecordTruncatedReport).
+  // CriticalSelectorFinder::AddReport).
   bool beacon_truncated = false;
   if (query_params.Lookup1Unescaped(kBeaconOverflowQueryParam,
                                     &query_param_str) &&
@@ -1044,6 +1080,14 @@ bool ServerContext::GetQueryOptions(const RequestContextPtr& request_context,
   if (domain_options == nullptr) {
     domain_options = global_options();
   }
+  rewrite_query->set_ignored_client_directives(
+      domain_options->ignored_client_directives());
+  if ((domain_options->ignored_client_directives() & kIgnoreNoTransform) != 0 &&
+      domain_options->enabled() && request_headers != nullptr &&
+      request_headers->HasCacheControlDirective("no-transform") &&
+      rewrite_stats() != nullptr) {
+    rewrite_stats()->client_directives_ignored()->Add(1);
+  }
   // Note: success==false is treated as an error (we return 405 in
   // proxy_interface.cc).
   const bool ok = RewriteQuery::IsOK(rewrite_query->Scan(
@@ -1087,7 +1131,7 @@ RewriteOptions* ServerContext::GetCustomOptions(RequestHeaders* request_headers,
     // Don't run any experiments if this is a special query-params request,
     // unless EnrollExperiment is on.
     if (!custom_options->enroll_experiment()) {
-      custom_options->set_running_experiment(false);
+      custom_options->LeaveRunningExperiment();
     }
   }
 
@@ -1157,6 +1201,26 @@ RequestProperties* ServerContext::NewRequestProperties() {
 
 void ServerContext::DeleteCacheOnDestruction(CacheInterface* cache) {
   factory_->TakeOwnership(cache);
+}
+
+void ServerContext::AddBeaconCohorts(PropertyCache* pcache) {
+  css_beacon_cohorts_.requests =
+      AddCohort(RewriteDriver::kBeaconAskedCssCohort, pcache);
+  css_beacon_cohorts_.reports =
+      AddCohort(RewriteDriver::kBeaconCssCohort, pcache);
+  image_beacon_cohorts_.requests =
+      AddCohort(RewriteDriver::kBeaconAskedImagesCohort, pcache);
+  image_beacon_cohorts_.reports =
+      AddCohort(RewriteDriver::kBeaconImagesCohort, pcache);
+}
+
+void ServerContext::InitBeaconCohortStats(Statistics* statistics) {
+  for (const char* cohort :
+       {RewriteDriver::kBeaconAskedCssCohort, RewriteDriver::kBeaconCssCohort,
+        RewriteDriver::kBeaconAskedImagesCohort,
+        RewriteDriver::kBeaconImagesCohort}) {
+    PropertyCache::InitCohortStats(cohort, statistics);
+  }
 }
 
 const PropertyCache::Cohort* ServerContext::AddCohort(
@@ -1231,6 +1295,22 @@ void FormatResponse(ServerContext::Format format, const GoogleString& html,
   fetch->Done(true);
 }
 
+// Puts the size of the stored file content in place of the content.
+void ReplaceContentBySize(OutputPartitions* partitions) {
+  const auto size_of = [](const GoogleString& content) {
+    return StrCat(Integer64ToString(content.size()), " bytes");
+  };
+  for (CachedResult& result : *partitions->mutable_partition()) {
+    if (result.has_inlined_data()) {
+      result.set_inlined_data(size_of(result.inlined_data()));
+    }
+    if (result.has_low_resolution_inlined_data()) {
+      result.set_low_resolution_inlined_data(
+          size_of(result.low_resolution_inlined_data()));
+    }
+  }
+}
+
 class MetadataCacheResultCallback
     : public RewriteContext::CacheLookupResultCallback {
  public:
@@ -1239,9 +1319,10 @@ class MetadataCacheResultCallback
                               StringPiece url, StringPiece ua,
                               ServerContext* server_context,
                               RewriteDriver* driver, AsyncFetch* fetch,
-                              MessageHandler* handler)
+                              MessageHandler* handler, bool show_inputs)
       : format_(format),
         should_delete_(should_delete),
+        show_inputs_(show_inputs),
         url_(url.as_string()),
         ua_(ua.as_string()),
         server_context_(server_context),
@@ -1292,7 +1373,13 @@ class MetadataCacheResultCallback
         StrCat("can_revalidate:", (result->can_revalidate ? "true" : "false"),
                "\n"),
         handler_);
+    if (!show_inputs_) {
+      FormatResponse(format_, html, cache_dump, fetch_, handler_);
+      delete this;
+      return;
+    }
     if (result->partitions.get() != nullptr) {
+      ReplaceContentBySize(result->partitions.get());
       // Display the input info which has the minimum expiration time of all
       // the inputs.
       cache_writer.Write(
@@ -1313,6 +1400,7 @@ class MetadataCacheResultCallback
  private:
   ServerContext::Format format_;
   bool should_delete_;
+  const bool show_inputs_;
   GoogleString url_;
   GoogleString ua_;
   ServerContext* server_context_;
@@ -1326,7 +1414,8 @@ class MetadataCacheResultCallback
 void ServerContext::ShowCacheHandler(Format format, StringPiece url,
                                      StringPiece ua, bool should_delete,
                                      AsyncFetch* fetch,
-                                     RewriteOptions* options_arg) {
+                                     RewriteOptions* options_arg,
+                                     bool show_inputs) {
   std::unique_ptr<RewriteOptions> options(options_arg);
   if (url.empty()) {
     FormatResponse(format, "", "Empty URL", fetch, message_handler_);
@@ -1340,7 +1429,8 @@ void ServerContext::ShowCacheHandler(Format format, StringPiece url,
 
     GoogleString error_out;
     MetadataCacheResultCallback* callback = new MetadataCacheResultCallback(
-        format, should_delete, url, ua, this, driver, fetch, message_handler_);
+        format, should_delete, url, ua, this, driver, fetch, message_handler_,
+        show_inputs);
     if (!driver->LookupMetadataForOutputResource(url, &error_out, callback)) {
       driver->Cleanup();
       delete callback;
@@ -1613,6 +1703,9 @@ void ServerContext::ApplyConfigLine(StringPiece linesp,
       message_handler_->Message(
           kWarning, "Setting option %s with value %s failed: %s",
           name.as_string().c_str(), value.as_string().c_str(), msg.c_str());
+    } else if (!msg.empty()) {
+      message_handler_->Message(kWarning, "%s in the remote configuration: %s",
+                                name.as_string().c_str(), msg.c_str());
     }
   }
 }

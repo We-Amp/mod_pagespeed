@@ -19,6 +19,10 @@
 
 #include "net/instaweb/rewriter/public/domain_lawyer.h"
 
+#include <algorithm>
+#include <functional>
+#include <vector>
+
 #include "pagespeed/kernel/base/null_mutex.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
@@ -471,6 +475,118 @@ TEST_F(DomainLawyerTest, AddTwoProtocolDomainMappingWithHostHeader) {
                                &host_header));
   EXPECT_STREQ("https://ref.nytimes.com/index.html", mapped);
   EXPECT_STREQ("host.nytimes.com", host_header);
+}
+
+// Each mapping keeps its own header, also when the origin is the same.
+TEST_F(DomainLawyerTest, HostHeadersOfOneOrigin) {
+  ASSERT_TRUE(domain_lawyer_.AddOriginDomainMapping("origin", "a.com", "host-a",
+                                                    &message_handler_));
+  ASSERT_TRUE(domain_lawyer_.AddOriginDomainMapping("origin", "b.com", "host-b",
+                                                    &message_handler_));
+  ASSERT_TRUE(domain_lawyer_.AddOriginDomainMapping("origin", "c.com", "",
+                                                    &message_handler_));
+  // Domains that take over the origin of one of these take its header too.
+  ASSERT_TRUE(domain_lawyer_.AddRewriteDomainMapping("cdn.com", "a.com",
+                                                     &message_handler_));
+  ASSERT_TRUE(
+      domain_lawyer_.AddShard("cdn.com", "s1.com,s2.com", &message_handler_));
+  DomainLawyer merged, copy;
+  merged.Merge(domain_lawyer_);
+  copy.Merge(merged);
+  EXPECT_EQ(domain_lawyer_.Signature(), merged.Signature());
+  const struct {
+    const char* url;
+    const char* host;
+  } kCases[] = {{"http://a.com/x", "host-a"},  {"http://b.com/x", "host-b"},
+                {"http://c.com/x", "c.com"},   {"http://cdn.com/x", "host-a"},
+                {"http://s1.com/x", "host-a"}, {"http://s2.com/x", "host-a"},
+                {"http://origin/x", "origin"}};
+  for (const DomainLawyer* lawyer : {&domain_lawyer_, &merged, &copy}) {
+    for (const auto& test : kCases) {
+      GoogleString out, host;
+      bool is_proxy;
+      ASSERT_TRUE(lawyer->MapOrigin(test.url, &out, &host, &is_proxy));
+      EXPECT_STREQ("http://origin/x", out) << test.url;
+      EXPECT_STREQ(test.host, host) << test.url;
+    }
+  }
+
+  // The last mapping of one domain counts.
+  ASSERT_TRUE(domain_lawyer_.AddOriginDomainMapping("origin", "a.com", "other",
+                                                    &message_handler_));
+  GoogleString out, host;
+  bool is_proxy;
+  ASSERT_TRUE(
+      domain_lawyer_.MapOrigin("http://a.com/x", &out, &host, &is_proxy));
+  EXPECT_STREQ("other", host);
+  ASSERT_TRUE(
+      domain_lawyer_.MapOrigin("http://b.com/x", &out, &host, &is_proxy));
+  EXPECT_STREQ("host-b", host);
+}
+
+// A domain keeps the header of its own mapping when another one is rewritten to
+// it, whatever the order of the directives and where the server's part ends.
+TEST_F(DomainLawyerTest, OwnHostHeaderInEveryOrder) {
+  using Step = std::function<void(DomainLawyer*)>;
+  const auto origin = [this](const char* from, const char* host) -> Step {
+    return [this, from, host](DomainLawyer* lawyer) {
+      EXPECT_TRUE(lawyer->AddOriginDomainMapping("origin", from, host,
+                                                 &message_handler_));
+    };
+  };
+  const auto rewrite = [this](const char* from) -> Step {
+    return [this, from](DomainLawyer* lawyer) {
+      EXPECT_TRUE(
+          lawyer->AddRewriteDomainMapping("cdn.com", from, &message_handler_));
+    };
+  };
+  const Step shard = [this](DomainLawyer* lawyer) {
+    EXPECT_TRUE(lawyer->AddShard("cdn.com", "s1.com", &message_handler_));
+  };
+  const auto host_of = [](const DomainLawyer& lawyer, StringPiece domain) {
+    GoogleString out, host;
+    bool is_proxy;
+    EXPECT_TRUE(lawyer.MapOrigin(StrCat("http://", domain, "/x"), &out, &host,
+                                 &is_proxy));
+    return host;
+  };
+  for (const char* other : {"", "host-a"}) {
+    const std::vector<Step> steps = {origin("cdn.com", "host-cdn"),
+                                     origin("a.com", other), rewrite("a.com"),
+                                     shard};
+    std::vector<int> order = {0, 1, 2, 3};
+    do {
+      SCOPED_TRACE(StrCat(other, " ", IntegerToString(order[0]),
+                          IntegerToString(order[1]), IntegerToString(order[2]),
+                          IntegerToString(order[3])));
+      for (size_t split = 0; split <= steps.size(); ++split) {
+        DomainLawyer server, site, merged;
+        for (size_t i = 0; i < steps.size(); ++i) {
+          steps[order[i]](i < split ? &server : &site);
+        }
+        merged.Merge(server);
+        merged.Merge(site);
+        EXPECT_STREQ("host-cdn", host_of(merged, "cdn.com")) << split;
+        EXPECT_STREQ("host-cdn", host_of(merged, "s1.com")) << split;
+        EXPECT_STREQ(*other == '\0' ? "a.com" : other, host_of(merged, "a.com"))
+            << split;
+      }
+    } while (std::next_permutation(order.begin(), order.end()));
+  }
+  // Without one of its own it takes the only one there is.
+  for (const char* from : {"a.com,b.com", "b.com,a.com"}) {
+    DomainLawyer lawyer;
+    origin("a.com", "host-a")(&lawyer);
+    origin("b.com", "")(&lawyer);
+    rewrite(from)(&lawyer);
+    EXPECT_STREQ("host-a", host_of(lawyer, "cdn.com")) << from;
+  }
+  // The last mapping of the domain itself counts.
+  DomainLawyer lawyer;
+  origin("cdn.com", "host-cdn")(&lawyer);
+  rewrite("a.com")(&lawyer);
+  origin("cdn.com", "")(&lawyer);
+  EXPECT_STREQ("cdn.com", host_of(lawyer, "cdn.com"));
 }
 
 TEST_F(DomainLawyerTest, MapOriginExplicitHost) {
@@ -1380,6 +1496,47 @@ TEST_F(DomainLawyerTest, ProxyExternalResourceFromHttps) {
                           &mapped_domain_name, &resolved_request));
 }
 
+TEST_F(DomainLawyerTest, MappingStaysInItsDirectory) {
+  ASSERT_TRUE(domain_lawyer_.AddProxyDomainMapping("http://proxy.com/dir",
+                                                   "http://origin.com/public",
+                                                   "", &message_handler_));
+  ASSERT_TRUE(domain_lawyer_.AddProxyDomainMapping(
+      "http://proxy.com/all", "http://other.com", "", &message_handler_));
+  GoogleString out;
+  EXPECT_TRUE(MapProxy("http://proxy.com/dir/a%2Fb..c/x%20y?q=%2F..%2F", &out));
+  EXPECT_STREQ("http://origin.com/public/a%2Fb..c/x%20y?q=%2F..%2F", out);
+  EXPECT_TRUE(MapProxy("http://proxy.com/dir/../dir/x", &out));
+  EXPECT_STREQ("http://origin.com/public/x", out);
+
+  // The origin may see a parent directory here.
+  for (const char* rest : {"..%2Fx", "a/..%2f..%2fx", "..%5Cx", "%2E%2E%2Fx",
+                           "a%2F..", "..%2Fx?q"}) {
+    EXPECT_FALSE(MapProxy(StrCat("http://proxy.com/dir/", rest), &out)) << rest;
+    EXPECT_STREQ("", out) << rest;
+  }
+  // There is nothing outside of what is mapped here.
+  EXPECT_TRUE(MapProxy("http://proxy.com/all/a%2F..%2Fx", &out));
+}
+
+// The same for a mapping that is not a proxy mapping.
+TEST_F(DomainLawyerTest, OriginMappingStaysInItsDirectory) {
+  ASSERT_TRUE(
+      AddOriginDomainMapping("http://origin.com/public", "http://www.com/dir"));
+  ASSERT_TRUE(AddOriginDomainMapping("http://other.com", "http://www.com/all"));
+  GoogleString out;
+  EXPECT_TRUE(MapOrigin("http://www.com/dir/a%2Fb..c/x%20y?q=%2F..%2F", &out));
+  EXPECT_STREQ("http://origin.com/public/a%2Fb..c/x%20y?q=%2F..%2F", out);
+  EXPECT_TRUE(MapOrigin("http://www.com/dir/../dir/x", &out));
+  EXPECT_STREQ("http://origin.com/public/x", out);
+
+  for (const char* rest : {"..%2Fx", "a/..%2f..%2fx", "..%5Cx", "%2E%2E%2Fx",
+                           "a%2F..", "..%2Fx?q"}) {
+    EXPECT_FALSE(MapOrigin(StrCat("http://www.com/dir/", rest), &out)) << rest;
+    EXPECT_STREQ("", out) << rest;
+  }
+  EXPECT_TRUE(MapOrigin("http://www.com/all/a%2F..%2Fx", &out));
+}
+
 TEST_F(DomainLawyerTest, ProxyAmbiguous) {
   GoogleUrl context_gurl("http://origin.com/index.html");
   ASSERT_TRUE(domain_lawyer_.AddProxyDomainMapping(
@@ -1932,12 +2089,12 @@ TEST_F(DomainLawyerTest, ComputeSignatureTest) {
       "O:http://host1/_"
       "-"
       "D:http://*def*.com/__a_"
+      "H:h2|"
       "O:http://host2/_"
       "-"
       "D:http://host1/__n_"
       "-"
       "D:http://host2/__n_"
-      "H:h2|"
       "-",
       first_lawyer.Signature());
   EXPECT_STREQ(
@@ -1957,6 +2114,7 @@ TEST_F(DomainLawyerTest, ComputeSignatureTest) {
       "O:http://host1/_"
       "-"
       "D:http://*def*.com/__a_"
+      "H:h2|"
       "O:http://host2/_"
       "-"
       "D:http://domain1/__a_"
@@ -1965,7 +2123,6 @@ TEST_F(DomainLawyerTest, ComputeSignatureTest) {
       "D:http://host1/__n_"
       "-"
       "D:http://host2/__n_"
-      "H:h2|"
       "-"
       "D:http://shard/__a_"
       "R:http://domain1/_"

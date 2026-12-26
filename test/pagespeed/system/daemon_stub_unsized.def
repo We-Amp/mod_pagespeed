@@ -29,6 +29,7 @@
 EXPORTS
   ps_age_adjusted_insert_time
   ps_build_cache_control
+  ps_cache_attach
   ps_cache_close
   ps_cache_config_init
   ps_cache_open

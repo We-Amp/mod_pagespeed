@@ -226,6 +226,98 @@ bool StartsWithWord(const StringPiece& word, StringPiece* data) {
 
 }  // namespace
 
+bool IsReferenceToDocument(StringPiece url) {
+  // URL parsing drops spaces and control characters at the start.
+  while (!url.empty() && static_cast<unsigned char>(url[0]) <= ' ') {
+    url.remove_prefix(1);
+  }
+  return url.empty() || url[0] == '#';
+}
+
+namespace {
+
+// The CSS parser skips comments after a parenthesis. Returns true if css has a
+// '(' that is followed by one or more comments and then a '?' or an escape,
+// with or without spaces. The '(' and what follows could also be part of a
+// string, so each '(' counts, those in comments too. Comments that are open at
+// a "*/" all end there, which is why one pass is enough.
+bool HasQueryAfterComments(StringPiece css, size_t* steps) {
+  bool at_start = false;       // Only spaces since a '('.
+  bool after_comment = false;  // Only spaces since the end of a comment.
+  bool in_comment = false;
+  size_t body = StringPiece::npos;   // Where the text of a new comment starts.
+  size_t after = StringPiece::npos;  // The first character after a comment.
+  for (size_t i = 0; i < css.size(); ++i) {
+    ++*steps;
+    const char c = css[i];
+    const char next = i + 1 < css.size() ? css[i + 1] : '\0';
+    if (i == body) {
+      in_comment = true;
+    }
+    if (i == after) {
+      after_comment = true;
+    }
+    if (after_comment && (c == '?' || c == '\\')) {
+      return true;
+    }
+    if (c == '/' && next == '*' && (at_start || after_comment)) {
+      body = i + 2;
+    } else if (c == '*' && next == '/' && in_comment) {
+      in_comment = false;
+      after = i + 2;
+    }
+    if (static_cast<unsigned char>(c) > ' ') {
+      at_start = c == '(';
+      after_comment = false;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+bool MayHaveQueryOnlyReference(StringPiece css, size_t* steps) {
+  size_t unused_steps = 0;
+  if (steps == nullptr) {
+    steps = &unused_steps;
+  }
+  if (HasQueryAfterComments(css, steps)) {
+    return true;
+  }
+  // Looks at what precedes each '?': the start of a string or of a url(, with
+  // or without spaces.
+  bool at_start = false;
+  for (size_t i = 0; i < css.size(); ++i) {
+    ++*steps;
+    uint32 c = static_cast<unsigned char>(css[i]);
+    if (c == '(' || c == '"' || c == '\'') {
+      at_start = true;
+      continue;
+    }
+    if (c == '\\' && at_start && i + 1 < css.size()) {
+      // An escape: up to six hex digits, or the next character itself (which
+      // for a newline in a string means nothing at all).
+      size_t end = i + 1;
+      uint32 value = 0;
+      while (end < css.size() && end < i + 7 && IsHexDigit(css[end])) {
+        const char digit = LowerChar(css[end]);
+        value = value * 16 + (digit <= '9' ? digit - '0' : digit - 'a' + 10);
+        ++end;
+        ++*steps;
+      }
+      c = end > i + 1 ? value : static_cast<unsigned char>(css[end++]);
+      i = end - 1;
+    }
+    if (c == '?' && at_start) {
+      return true;
+    }
+    if (c > ' ') {
+      at_start = false;
+    }
+  }
+  return false;
+}
+
 bool CanMediaAffectScreen(const StringPiece& media) {
   // TODO(jmaessen): re-implement via CSS parser once it has an entry point for
   // media parsing.
@@ -358,7 +450,8 @@ void ExtractLicenseComments(const StringPiece& css, StringVector* comments) {
   }
 }
 
-void InsertLicenseComments(const StringVector& comments, GoogleString* css) {
+void InsertLicenseComments(const StringVector& comments, GoogleString* css,
+                           size_t* bytes_searched) {
   if (comments.empty()) {
     return;
   }
@@ -387,10 +480,20 @@ void InsertLicenseComments(const StringVector& comments, GoogleString* css) {
     }
     pos = (i < css->size()) ? i + 1 : pos;
   }
+  // Skip the comments the output already holds and those added before. The
+  // set keeps this near linear in the number of comments.
+  StringVector present;
+  ExtractLicenseComments(*css, &present);
+  StringSet seen(present.begin(), present.end());
+  if (bytes_searched != nullptr) {
+    *bytes_searched += css->size();
+  }
   GoogleString insertion;
   for (const GoogleString& comment : comments) {
-    if (css->find(comment) != GoogleString::npos ||
-        insertion.find(comment) != GoogleString::npos) {
+    if (bytes_searched != nullptr) {
+      *bytes_searched += comment.size();
+    }
+    if (!seen.insert(comment).second) {
       continue;
     }
     StrAppend(&insertion, comment, "\n");

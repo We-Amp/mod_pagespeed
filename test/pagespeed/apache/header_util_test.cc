@@ -42,10 +42,11 @@ class HeaderUtilTest : public testing::Test {
     MockApache::PrepareRequest(&request_);
     // request_ starts as an uninitialized C struct: PrepareRequest fills the
     // pool and the tables it needs, and the two AddOriginContentEncoding
-    // reads and the ApplyInPlaceSMaxAge read of user would otherwise be reads
+    // reads and the reads of content_type and user would otherwise be reads
     // of whatever was in the struct.
     request_.err_headers_out = apr_table_make(request_.pool, 10);
     request_.content_encoding = nullptr;
+    request_.content_type = nullptr;
     request_.method = "GET";
     request_.user = nullptr;
   }
@@ -169,6 +170,23 @@ TEST_F(HeaderUtilTest, OriginEncodingFromModMime) {
   ResponseHeaders headers;
   AddOriginContentEncoding(request_, &headers);
   EXPECT_STREQ("br", headers.Lookup1(HttpAttributes::kContentEncoding));
+}
+
+TEST_F(HeaderUtilTest, ErrHeaderValues) {
+  StringVector values;
+  ErrHeaderValues(request_, "Content-Security-Policy", &values);
+  EXPECT_TRUE(values.empty());
+  apr_table_add(request_.headers_out, "Content-Security-Policy", "img-src *");
+  apr_table_add(request_.err_headers_out, "Content-Security-Policy",
+                "script-src 'nonce-a'");
+  apr_table_add(request_.err_headers_out, "content-security-policy",
+                "style-src *");
+  apr_table_add(request_.err_headers_out,
+                "Content-Security-Policy-Report-Only", "script-src 'none'");
+  ErrHeaderValues(request_, "Content-Security-Policy", &values);
+  ASSERT_EQ(2, values.size());
+  EXPECT_EQ("script-src 'nonce-a'", values[0]);
+  EXPECT_EQ("style-src *", values[1]);
 }
 
 TEST_F(HeaderUtilTest, AnEncodingInHeadersOutStands) {
@@ -512,6 +530,27 @@ TEST_F(InPlaceSMaxAgeTest, ACookieRequestIsStampedOnlyWhenMarkedShareable) {
   request_.content_type = "application/json";
   EXPECT_FALSE(Stamps("max-age=600"));
   EXPECT_TRUE(Stamps("public, max-age=600"));
+}
+
+// The type that httpd will send is request->content_type; the one in
+// headers_out may be from before the body was converted.
+TEST_F(HeaderUtilTest, ResponseContentTypeIsTheOneSent) {
+  apr_table_set(request_.headers_out, HttpAttributes::kContentType,
+                "text/html; charset=gbk");
+  request_.content_type = "text/html;charset=utf-8";
+  ResponseHeaders headers;
+  ApacheRequestToResponseHeaders(request_, &headers, nullptr);
+  ConstStringStarVector types;
+  ASSERT_TRUE(headers.Lookup(HttpAttributes::kContentType, &types));
+  ASSERT_EQ(1, types.size());
+  EXPECT_STREQ("text/html;charset=utf-8", *types[0]);
+
+  // Without a content_type, headers_out counts.
+  request_.content_type = nullptr;
+  ResponseHeaders unset;
+  ApacheRequestToResponseHeaders(request_, &unset, nullptr);
+  EXPECT_STREQ("text/html; charset=gbk",
+               unset.Lookup1(HttpAttributes::kContentType));
 }
 
 TEST_F(HeaderUtilTest, SelectiveRequestHeaders) {

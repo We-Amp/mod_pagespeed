@@ -1164,6 +1164,74 @@ TEST_F(RewriteQueryTest, OverrideTokenNameIgnoresCase) {
   EXPECT_FALSE(RewriteQuery::IsRequestOptionOverrideName("PageSpeed"));
 }
 
+TEST_F(RewriteQueryTest, OptionHeaderNamesIgnoreCase) {
+  // HTTP/2 and HTTP/3 carry header names in lower case.
+  for (const char* prefix : {"pagespeed", "modpagespeed", "PAGESPEED"}) {
+    GoogleString out_query, out_req;
+    const RewriteOptions* options =
+        ParseAndScan(kHtmlUrl, "", StrCat(prefix, ":off"), &out_query,
+                     &out_req);
+    ASSERT_TRUE(options != nullptr) << prefix;
+    EXPECT_FALSE(options->enabled()) << prefix;
+    EXPECT_EQ(GoogleString::npos, out_req.find(prefix)) << out_req;
+
+    options = ParseAndScan(
+        kHtmlUrl, "",
+        StrCat(prefix, "filters:remove_quotes,inline_images;", prefix,
+               "imageinlinemaxbytes:1234;x-other:1"),
+        &out_query, &out_req);
+    ASSERT_TRUE(options != nullptr) << prefix;
+    EXPECT_TRUE(options->Enabled(RewriteOptions::kRemoveQuotes)) << prefix;
+    EXPECT_EQ(1234, options->ImageInlineMaxBytes()) << prefix;
+    EXPECT_EQ(GoogleString::npos, out_req.find(prefix)) << out_req;
+    EXPECT_NE(GoogleString::npos, out_req.find("x-other")) << out_req;
+  }
+}
+
+TEST_F(RewriteQueryTest, OptionResponseHeaderNamesIgnoreCase) {
+  RequestHeaders request_headers;
+  ResponseHeaders response_headers;
+  GoogleString out_query, out_req_string, out_resp_string;
+  response_headers.Add("pagespeedfilters", "remove_quotes");
+  EXPECT_EQ(
+      RewriteQuery::kSuccess,
+      Parse(kHtmlUrl, "", StringPiece(), &request_headers, &response_headers,
+            &out_query, &out_req_string, &out_resp_string));
+  EXPECT_TRUE(
+      rewrite_query_.options()->Enabled(RewriteOptions::kRemoveQuotes));
+  EXPECT_EQ(0, response_headers.NumAttributes());
+}
+
+TEST_F(RewriteQueryTest, RequestOptionOverrideHeaderNameIgnoresCase) {
+  // The token in a header with a lower-case name counts like any other: the
+  // right value allows every option, a wrong one makes them all ignored.
+  allow_all_request_options_ = false;
+  request_option_override_ = "abc";
+  GoogleString out_query, out_req;
+  const RewriteOptions* options = ParseAndScan(
+      kHtmlUrl, "",
+      "pagespeedfilters:remove_quotes;pagespeedrequestoptionoverride:abc",
+      &out_query, &out_req);
+  ASSERT_TRUE(options != nullptr);
+  EXPECT_TRUE(options->Enabled(RewriteOptions::kRemoveQuotes));
+  EXPECT_TRUE(
+      ParseAndScan(
+          kHtmlUrl, "",
+          "pagespeedfilters:remove_quotes;pagespeedrequestoptionoverride:no",
+          &out_query, &out_req) == nullptr);
+}
+
+TEST_F(RewriteQueryTest, QueryAndCookieOptionNamesKeepTheirCase) {
+  // A site may use such a parameter itself.
+  allow_options_to_be_set_by_cookies_ = true;
+  GoogleString out_query, out_req;
+  EXPECT_TRUE(ParseAndScan(kHtmlUrl, "pagespeed=off", "", &out_query,
+                           &out_req) == nullptr);
+  EXPECT_STREQ("pagespeed=off", out_query);
+  EXPECT_TRUE(ParseAndScan(kHtmlUrl, "", "Cookie:pagespeed=off", &out_query,
+                           &out_req) == nullptr);
+}
+
 TEST_F(RewriteQueryTest, LoggedQueryValuesAreEscaped) {
   // A rejected value from the query is quoted in a warning.  Control
   // characters in it are escaped, so the warning stays one message line.
@@ -1699,6 +1767,72 @@ TEST_F(RewriteQueryTest, CacheControlNoTransformInAnySpelling) {
         &out_query, &out_req_string, &out_resp_string);
     ASSERT_TRUE(options != nullptr) << cache_control;
     EXPECT_FALSE(options->enabled()) << cache_control;
+  }
+}
+
+TEST_F(RewriteQueryTest, IgnoredNoTransformLeavesNoTrace) {
+  rewrite_query_.set_ignored_client_directives(kIgnoreNoTransform);
+  RequestHeaders request_headers;
+  request_headers.Replace(HttpAttributes::kCacheControl,
+                          "no-cache, no-transform");
+  ResponseHeaders response_headers;
+  GoogleString out_query, out_req_string, out_resp_string;
+  // No options of its own: the request has the cache key of any other.
+  EXPECT_TRUE(ParseAndScan(kHtmlUrl, "Cache-Control=no-transform",
+                           StringPiece(), &request_headers, &response_headers,
+                           &out_query, &out_req_string,
+                           &out_resp_string) == nullptr);
+  EXPECT_STREQ("no-cache, no-transform",
+               request_headers.LookupJoined(HttpAttributes::kCacheControl));
+
+  // Next to an option of the client, that option is all that applies.
+  const RewriteOptions* options = ParseAndScan(
+      kHtmlUrl, "Cache-Control=no-transform&PageSpeedFilters=-rewrite_css",
+      StringPiece(), &request_headers, &response_headers, &out_query,
+      &out_req_string, &out_resp_string);
+  ASSERT_TRUE(options != nullptr);
+  EXPECT_TRUE(options->enabled());
+  EXPECT_STREQ("Cache-Control=no-transform", out_query);
+
+  // It is about the client: the site's own no-transform still counts.
+  response_headers.Replace(HttpAttributes::kCacheControl, "no-transform");
+  options = ParseAndScan(kHtmlUrl, "", StringPiece(), &request_headers,
+                         &response_headers, &out_query, &out_req_string,
+                         &out_resp_string);
+  ASSERT_TRUE(options != nullptr);
+  EXPECT_FALSE(options->enabled());
+}
+
+TEST_F(RewriteQueryTest, IgnoringReloadsHonoursNoTransform) {
+  rewrite_query_.set_ignored_client_directives(kIgnoreReloadHtml |
+                                               kIgnoreReloadFiles);
+  RequestHeaders request_headers;
+  request_headers.Replace(HttpAttributes::kCacheControl, "no-transform");
+  GoogleString out_query, out_req_string, out_resp_string;
+  const RewriteOptions* options =
+      ParseAndScan(kHtmlUrl, "", StringPiece(), &request_headers, nullptr,
+                   &out_query, &out_req_string, &out_resp_string);
+  ASSERT_TRUE(options != nullptr);
+  EXPECT_FALSE(options->enabled());
+}
+
+TEST_F(RewriteQueryTest, TheDomainsValueDecidesAboutNoTransform) {
+  std::unique_ptr<RewriteOptions> directory(options()->Clone());
+  directory->set_ignored_client_directives(kIgnoreNoTransform);
+  for (const RewriteOptions* domain_options :
+       {static_cast<const RewriteOptions*>(nullptr),
+        static_cast<const RewriteOptions*>(directory.get())}) {
+    RequestHeaders request_headers;
+    request_headers.Replace(HttpAttributes::kCacheControl, "no-transform");
+    GoogleUrl url(kHtmlUrl);
+    RewriteQuery query;
+    ASSERT_TRUE(server_context()->GetQueryOptions(
+        RequestContextPtr(), domain_options, &url, &request_headers, nullptr,
+        &query));
+    EXPECT_EQ(domain_options != nullptr, query.options() == nullptr);
+    // Counted where ignoring it changed the answer.
+    EXPECT_EQ(domain_options != nullptr ? 1 : 0,
+              statistics()->GetVariable("client_directives_ignored")->Get());
   }
 }
 

@@ -73,6 +73,7 @@ extern "C" {
 #include "pagespeed/kernel/base/thread_system.h"
 #include "pagespeed/kernel/base/timer.h"
 #include "pagespeed/kernel/base/writer.h"
+#include "pagespeed/kernel/http/google_url.h"
 #include "pagespeed/kernel/http/request_headers.h"
 #include "pagespeed/kernel/http/response_headers.h"
 #include "pagespeed/kernel/http/response_headers_parser.h"
@@ -733,8 +734,13 @@ int NgxFetch::InitRequest() {
     }
     const char* method = request_headers->method_string();
     size_t method_len = strlen(method);
+    // A proxy needs the whole URL (RFC 9112, 3.2.2).
+    GoogleString origin;
+    if (fetcher_->proxy_.url.len != 0) {
+      GoogleUrl(str_url_).Origin().CopyToString(&origin);
+    }
 
-    size = (method_len + 1 /* for the space */ + url_.uri.len +
+    size = (method_len + 1 /* for the space */ + origin.size() + url_.uri.len +
             sizeof(" HTTP/1.0\r\n") - 1);
 
     for (int i = 0; i < request_headers->NumAttributes(); i++) {
@@ -764,6 +770,7 @@ int NgxFetch::InitRequest() {
 
     out_->last = ngx_cpymem(out_->last, method, method_len);
     out_->last = ngx_cpymem(out_->last, " ", 1);
+    out_->last = ngx_cpymem(out_->last, origin.data(), origin.size());
     out_->last = ngx_cpymem(out_->last, url_.uri.data, url_.uri.len);
     out_->last = ngx_cpymem(out_->last, " HTTP/1.0\r\n", 11);
 

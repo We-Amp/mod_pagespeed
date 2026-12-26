@@ -26,6 +26,7 @@
 #include "net/instaweb/rewriter/public/rewrite_options.h"
 #include "net/instaweb/rewriter/public/rewrite_result.h"
 #include "net/instaweb/rewriter/public/server_context.h"
+#include "net/instaweb/rewriter/public/srcset_slot.h"
 #include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/string_util.h"
 
@@ -77,18 +78,21 @@ class CacheExtender : public RewriteFilter {
   class Context;
   friend class Context;
 
-  // `declined_long_lifetime`, when not null, is set to whether the resource
-  // was left alone because it already has a long lifetime and its domain
-  // does not change, so there is nothing to extend.
+  // `any_lifetime`: extend the resource also when it already has a long
+  // lifetime.  `has_integrity`: an element with integrity= names it, so the
+  // extended copy must be on the same origin and have the same bytes.
   RewriteResult RewriteLoadedResource(const ResourcePtr& input_resource,
                                       const OutputResourcePtr& output_resource,
-                                      CachedResult* result,
-                                      bool* declined_long_lifetime = nullptr);
+                                      bool any_lifetime, bool has_integrity,
+                                      CachedResult* result);
 
   bool ShouldRewriteResource(const ResponseHeaders* headers, int64 now_ms,
                              const ResourcePtr& input_resource,
-                             const StringPiece& url, CachedResult* result,
-                             bool* declined_long_lifetime = nullptr) const;
+                             const StringPiece& url, bool any_lifetime,
+                             CachedResult* result) const;
+
+  // Does nothing for a null collection.
+  void ExtendSrcSet(const SrcSetSlotCollectionPtr& slot_collection);
 
   Variable* extension_count_;
   Variable* not_cacheable_count_;

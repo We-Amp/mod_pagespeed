@@ -8,6 +8,7 @@
 #endif
 #include <Windows.h>
 #include <winhttp.h>
+#include <atomic>
 #include <string>
 #include <list>
 #include <vector>
@@ -20,6 +21,14 @@ enum WinHTTPStatus {NotStarted,Ok,Error,Running,Cancelled,Timeout};
 enum WinHTTPContentType {Content,Headers};
 
 
+// Receives the data and the completion of one request.
+//
+// OnCompleted is called exactly once for every request GetUrl started, from
+// the request's last WinHTTP callback, or from GetUrl itself when the request
+// could not start. The client is still in use while OnCompleted runs, so a
+// handler must not destroy the client (or itself) from inside it; whoever
+// destroys them does so afterwards, and the client's destructor waits until
+// that last callback is done with both.
 class WinHTTPEvents
 {
 public:
@@ -89,7 +98,24 @@ class WinHTTP
 	bool retry_scheduled_;		// failed pinned attempt: restart when the session closes
 	bool retry_attempted_;		// the fallback attempt is running (or finished)
 	bool response_data_seen_;	// response data reached this attempt's handler
-	bool failed_without_handles_;	// this attempt failed before opening any handle
+	// Closing a request. The three handles and the fields below are read and
+	// written under handles_lock_, which is never held across a WinHTTP call
+	// or a call to the event handler.
+	//
+	// The handles of an attempt are closed once, and never while the start
+	// of the attempt or a callback is making a WinHTTP call with them
+	// (handle_users_): a close asked for meanwhile is made by the last of
+	// those when it is done. Once the close has begun no such call is made
+	// any more. A request completes only through the closing of its
+	// handles, so it cannot complete, and this client cannot go away, while
+	// handle_users_ is not zero.
+	SRWLOCK handles_lock_;
+	int handle_users_;
+	bool close_started_;		// this attempt's handles are being closed
+	bool close_pending_;		// a close waits for handle_users_ to reach zero
+	// Set by Cancel() and by the destructor, on any thread; a cancelled
+	// request is not retried and completes as Cancelled.
+	std::atomic<bool> cancel_requested_;
 	// Loopback-fetch diagnostics: per-attempt trail (connect family, failure point,
 	// real WinHTTP error codes). Appended only on the request/callback path,
 	// read by the owner after completion; surfaces in the failure warning so
@@ -136,10 +162,25 @@ public:
 	int GetReceiveTimeout();
 
 	bool GetUrl(std::string url, std::string host);
-	void Wait();		
+	// Returns once no request of this client is in progress: its last
+	// callback has told the event handler and no longer uses this client.
+	void Wait();
+	// Starts closing the current request, if one is open and not closing
+	// yet. Does not wait; the request completes through its last callback.
 	void CleanUp();
-	virtual void Cancel() {diag_+="|ext_cancel";status=WinHTTPStatus::Cancelled;CleanUp();}
+	// Asks the request to stop. May be called from any thread, at any time
+	// and more than once. Does not wait: the request still completes through
+	// OnCompleted, with status Cancelled.
+	virtual void Cancel();
+	// Waits like Wait(), after asking a request still in progress to stop.
 	~WinHTTP();
+
+	// For the DLL's process detach when the process is terminating: every
+	// other thread is gone then, so no request completes any more. From then
+	// on Wait() and the destructor do not wait, and a request still open is
+	// left to the process.
+	static void SetProcessTerminating();
+	static bool ProcessTerminating();
 
 	static void WinHttpCallback(
 	_In_  HINTERNET hInternet,
@@ -152,10 +193,44 @@ public:
 	
 protected:
 	void SetError(DWORD result,DWORD error);
-	void EventHandlerCompleted();
+	// How one connection attempt began. After StartSent and
+	// StartFailedClosing the attempt's closing callbacks complete the
+	// request, and may already have done so: the caller must not use this
+	// client's members any more. After StartFailedWithoutHandles no callback
+	// will come and the caller completes the request.
+	enum StartResult {StartSent,StartFailedClosing,StartFailedWithoutHandles};
 	// One connection attempt for url_/host_ (factored out of GetUrl
 	// so OnHandleClosing can restart the request for the loopback fallback).
-	bool StartRequest();
+	StartResult StartRequest();
+	// Opens the handles of one attempt and sends the request. Sets
+	// *retry_scheduled when a failed send is to be retried.
+	StartResult OpenAndSend(bool *retry_scheduled);
+	HINTERNET TakeHandleToClose();
+	void CloseTaken(HINTERNET handle);
+	bool CloseUpward(HINTERNET handle);
+	static std::atomic<bool> process_terminating_;
+	// Around WinHTTP calls on the request's handles. BeginHandleUse returns
+	// false when the handles are closing: the call is then not made.
+	// EndHandleUse may close the handles and with that complete the request,
+	// so it is the last use of this client in its caller.
+	bool BeginHandleUse();
+	void EndHandleUse();
+	// Declare first in a callback that calls WinHTTP, so that it ends last.
+	class HandleUse
+	{
+		WinHTTP *client_;
+		bool ok_;
+	public:
+		explicit HandleUse(WinHTTP *client):client_(client),ok_(client->BeginHandleUse()) {}
+		~HandleUse() {if (ok_) client_->EndHandleUse();}
+		bool ok() const {return ok_;}
+	};
+	// Publishes a handle of the attempt that is starting.
+	void SetHandle(HINTERNET *slot,HINTERNET handle);
+	// Completes the request: tells the event handler, then releases whoever
+	// waits in Wait() or in the destructor. Nothing may use this client after
+	// Finish() returns.
+	void Finish();
 	// True while a failed pinned attempt may still retry the other family.
 	bool LoopbackRetryEligible();
 	virtual bool TotalTimeValid();

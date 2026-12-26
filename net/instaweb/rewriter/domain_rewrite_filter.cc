@@ -30,6 +30,7 @@
 #include "net/instaweb/rewriter/public/server_context.h"
 #include "net/instaweb/rewriter/public/static_asset_manager.h"
 #include "pagespeed/kernel/base/basictypes.h"
+#include "pagespeed/kernel/base/escaping.h"
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_hash.h"
@@ -598,7 +599,7 @@ DomainRewriteFilter::RewriteResult DomainRewriteFilter::Rewrite(
 
 void DomainRewriteFilter::EndDocument() {
   if (!driver()->options()->client_domain_rewrite() ||
-      driver()->is_amp_document()) {
+      driver()->is_amp_document() || !CspPermitsInlineScript()) {
     return;
   }
   const DomainLawyer* lawyer = driver()->options()->domain_lawyer();
@@ -611,7 +612,8 @@ void DomainRewriteFilter::EndDocument() {
 
   GoogleString comma_separated_from_domains;
   for (int i = 0, n = from_domains.size(); i < n; i++) {
-    StrAppend(&comma_separated_from_domains, "\"", *(from_domains[i]), "\"");
+    EscapeToJsStringLiteral(*(from_domains[i]), true /* add_quotes */,
+                            &comma_separated_from_domains);
     if (i != n - 1) {
       StrAppend(&comma_separated_from_domains, ",");
     }

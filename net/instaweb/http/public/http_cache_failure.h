@@ -51,7 +51,11 @@ enum FetchResponseStatus {
   // remembered only briefly. Note that a fetcher that gives up before it has
   // headers may fill in a status code of its own (the curl fetcher writes
   // 404); that code never turns an incomplete fetch into a 4xx.
-  kFetchStatusTransientError = 8
+  kFetchStatusTransientError = 8,
+  // A cacheable 200 whose body is compressed in a way that no optimization can
+  // undo.  Remembered as kFetchStatusUncacheable200 with a header that names
+  // the reason (see HTTPCache::RememberFailure).
+  kFetchStatusCompressed = 9
   // Make sure to expand ttl_sec_for_status in HttpCacheFailurePolicy below
   // if adding more values.
 };
@@ -59,9 +63,9 @@ enum FetchResponseStatus {
 struct HttpCacheFailurePolicy {
   HttpCacheFailurePolicy();
 
-  // FetchResponseStatus's range from 0 to 8, so we need 9 slots.
+  // FetchResponseStatus's range from 0 to 9, so we need 10 slots.
   // Adding a length enum would mess with switch exhaustiveness checking
-  int ttl_sec_for_status[9];
+  int ttl_sec_for_status[10];
 };
 
 class HttpCacheFailure {

@@ -1,0 +1,26 @@
+# Files stored compressed (system/test_compressed_files.py).  AddEncoding states
+# the coding of the .gz ones, a header rule that of the others.
+RemoveType .gz .br .zst
+RemoveEncoding .br .zst
+RemoveLanguage .br
+AddEncoding gzip .gz
+<FilesMatch "\.css\.(gz|br|zst)$|^unnamed-br\.css$">
+  ForceType text/css
+  SetEnv no-gzip 1
+</FilesMatch>
+<FilesMatch "\.js\.(gz|br|zst)$|^unnamed-br\.js$">
+  ForceType application/javascript
+  SetEnv no-gzip 1
+</FilesMatch>
+<FilesMatch "\.svg\.br$">
+  ForceType image/svg+xml
+  SetEnv no-gzip 1
+</FilesMatch>
+<IfModule mod_headers.c>
+  <FilesMatch "\.br$|^unnamed-br\.">
+    Header set Content-Encoding br
+  </FilesMatch>
+  <FilesMatch "\.zst$">
+    Header set Content-Encoding zstd
+  </FilesMatch>
+</IfModule>

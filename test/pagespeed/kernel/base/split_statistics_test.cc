@@ -304,6 +304,24 @@ TEST_F(SplitStatisticsTest, HistoOps) {
   EXPECT_EQ(local_render, split_render);
 }
 
+TEST_F(SplitStatisticsTest, HistogramSnapshotIsTheReadSide) {
+  split_a_->GetHistogram(kHist)->Add(1);
+  split_a_->GetHistogram(kHist)->Add(2);
+  split_b_->GetHistogram(kHist)->Add(4);
+
+  HistogramSnapshot split;
+  split_a_->GetHistogram(kHist)->GetSnapshot(&split);
+  EXPECT_EQ(2, split.count);
+  EXPECT_EQ(3, split.sum);
+  HistogramSnapshot local;
+  local_a_->GetHistogram(kHist)->GetSnapshot(&local);
+  EXPECT_EQ(local.buckets, split.buckets);
+  HistogramSnapshot global;
+  global_->GetHistogram(kHist)->GetSnapshot(&global);
+  EXPECT_EQ(3, global.count);
+  EXPECT_EQ(7, global.sum);
+}
+
 TEST_F(SplitStatisticsTest, TimedVars) {
   TimedVariable* global_tv = global_->GetTimedVariable(kTimedVar);
   ASSERT_TRUE(global_tv != nullptr);
@@ -444,6 +462,51 @@ TEST(SplitStatisticsGlobalRead, PrefixedVariablesReadTheGlobalObject) {
   EXPECT_EQ(2, global.GetVariable("own_hits")->Get());
   global.GetVariable("own_hits")->Add(5);
   EXPECT_EQ(2, split.GetVariable("own_hits")->Get());
+}
+
+// The same for histograms, and the view says which of its names these are.
+TEST(SplitStatisticsGlobalRead, NamesReadFromTheGlobalObject) {
+  std::unique_ptr<ThreadSystem> threads(Platform::CreateThreadSystem());
+  SimpleStats global(threads.get());
+  SimpleStats* local = new SimpleStats(threads.get());  // owned by split
+  SplitStatistics split(threads.get(), local, &global);
+  split.AddGlobalReadVariablePrefix("shared_");
+  for (Statistics* s :
+       {static_cast<Statistics*>(&global), static_cast<Statistics*>(local),
+        static_cast<Statistics*>(&split)}) {
+    s->AddVariable("own_hits");
+    s->AddVariable("shared_hits");
+    s->AddUpDownCounter("own_level");
+    s->AddGlobalUpDownCounter("global_level");
+    s->AddHistogram("own_us");
+    s->AddHistogram("shared_us");
+  }
+
+  global.GetHistogram("shared_us")->Add(7);
+  global.GetHistogram("own_us")->Add(7);
+  EXPECT_EQ(1, split.GetHistogram("shared_us")->Count());
+  EXPECT_EQ(0, split.GetHistogram("own_us")->Count());
+
+  EXPECT_TRUE(split.ReadsWholeServer("shared_hits"));
+  EXPECT_TRUE(split.ReadsWholeServer("shared_us"));
+  EXPECT_TRUE(split.ReadsWholeServer("global_level"));
+  EXPECT_FALSE(split.ReadsWholeServer("own_hits"));
+  EXPECT_FALSE(split.ReadsWholeServer("own_us"));
+  EXPECT_FALSE(split.ReadsWholeServer("own_level"));
+  EXPECT_FALSE(global.ReadsWholeServer("shared_hits"));
+
+  GoogleMessageHandler handler;
+  GoogleString json;
+  StringWriter writer(&json);
+  split.DumpJson("vhost", "h", 1, &writer, &handler);
+  EXPECT_NE(GoogleString::npos,
+            json.find("\"gauges\": [\"own_level\",\"global_level\"], "
+                      "\"server_wide\": [\"shared_hits\",\"global_level\"], "
+                      "\"scope\": \"vhost\""))
+      << json;
+  json.clear();
+  global.DumpJson("global", "h", 1, &writer, &handler);
+  EXPECT_EQ(GoogleString::npos, json.find("server_wide")) << json;
 }
 
 }  // namespace

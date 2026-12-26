@@ -89,6 +89,33 @@ TEST_F(InPlaceUrlAgreementNoteTest, ARequestReadDifferentlyIsLeftToApache) {
   EXPECT_FALSE(InstawebContext::InPlaceUrlAgreed(request));
 }
 
+// The path verdict does not depend on the spelling, nor on what the server
+// makes of the request afterwards.
+TEST_F(InPlaceUrlAgreementNoteTest, PathReadAlike) {
+  request_rec* request = NewRequest("/app.js");
+  EXPECT_FALSE(InstawebContext::PathReadAlike(request));
+  request->unparsed_uri = apr_pstrdup(pool_, "/x/../app.js");
+  EXPECT_FALSE(Save(request, "http://www.example.com/x/../app.js"));
+  EXPECT_TRUE(InstawebContext::PathReadAlike(request));
+  request_rec* next = NewRequest("/index.php");
+  next->unparsed_uri = apr_pstrdup(pool_, "/index.php");
+  next->prev = request;
+  Save(next, "http://www.example.com/x/../app.js");
+  EXPECT_TRUE(InstawebContext::PathReadAlike(next));
+
+  for (const char* sent : {"/x\\app.js", "/x%2F..%2Fapp.js"}) {
+    request_rec* other = NewRequest("/app.js");
+    other->unparsed_uri = apr_pstrdup(pool_, sent);
+    Save(other, StrCat("http://www.example.com", sent).c_str());
+    EXPECT_FALSE(InstawebContext::PathReadAlike(other)) << sent;
+    request_rec* after = NewRequest("/app.js");
+    after->unparsed_uri = apr_pstrdup(pool_, "/app.js");
+    after->prev = other;
+    Save(after, StrCat("http://www.example.com", sent).c_str());
+    EXPECT_FALSE(InstawebContext::PathReadAlike(after)) << sent;
+  }
+}
+
 // httpd and the module both resolve a dot segment, so such a spelling reads alike to both; but the
 // request line is what a proxied origin receives, so only the spelling the
 // module keys on is optimized in place.
@@ -589,6 +616,16 @@ GoogleString ReadStrippedSource(const GoogleString& relative_path) {
     }
   }
   return out;
+}
+
+TEST(InPlaceUrlAgreementWiringTest, ResourcesAndProxyRequireThePathVerdict) {
+  const GoogleString cc =
+      ReadStrippedSource("pagespeed/apache/instaweb_handler.cc");
+  const size_t check = cc.find(
+      "if(!InstawebContext::PathReadAlike(request)&&"
+      "(server_context->IsPagespeedResource(*gurl)||"
+      "instaweb_handler.IsProxyMapped())){");
+  EXPECT_NE(GoogleString::npos, check);
 }
 
 TEST(InPlaceUrlAgreementWiringTest, TheVerdictIsSavedAtTranslateName) {

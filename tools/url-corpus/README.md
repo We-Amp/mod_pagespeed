@@ -133,12 +133,12 @@ Run it in a throwaway container from the repository root:
 
 ```sh
 docker run --rm --name url-corpus-gen -v "$PWD:/src" -w /src ubuntu:24.04 bash -c '
-  apt-get update -qq && apt-get install -y -qq g++ python3 ca-certificates >/dev/null &&
+  apt-get update -qq && apt-get install -y -qq g++ python3 curl ca-certificates >/dev/null &&
   python3 tools/url-corpus/generate.py --work /tmp/url-corpus-work'
 ```
 
-A download that fails is tried again, up to four times in all, with a wait
-of 5, 10 and 20 seconds; a SHA-256 mismatch is never retried.
+A download that fails is tried again by `tools/ci/fetch_retry.sh`; a missing
+file (404) and a SHA-256 mismatch are never retried.
 
 `--check` regenerates into memory and fails unless every file in the tree
 matches byte for byte. In mod_pagespeed the reference file is written too

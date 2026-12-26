@@ -80,6 +80,8 @@ server {
     pagespeed FileCachePath "@@CACHE@@";
     pagespeed off;
     pagespeed EnableFilters collapse_whitespace;
+    pagespeed EnableCachePurge on;
+    pagespeed PurgeMethod PURGE;
     # The mode tests send non-core request options.
     pagespeed AllowAllRequestOptions on;
 }
@@ -115,6 +117,8 @@ server {
     pagespeed FileCachePath "@@CACHE@@";
     pagespeed standby;
     pagespeed EnableFilters collapse_whitespace;
+    pagespeed EnableCachePurge on;
+    pagespeed PurgeMethod PURGE;
     # The mode tests send non-core request options.
     pagespeed AllowAllRequestOptions on;
 }
@@ -209,6 +213,14 @@ server {
     add_header X-Test-Vhost "origin.pm.example.com" always;
     root @@DOC_ROOT@@/mod_pagespeed_example/images;
     pagespeed unplugged;
+
+    # Needs https, and learns from a header what the client used.
+    location /https_only/ {
+        alias @@DOC_ROOT@@/mod_pagespeed_example/images/;
+        if ($http_x_forwarded_proto != "https") {
+            return 301 https://proxy.pm.example.com/external$request_uri;
+        }
+    }
 }
 
 # For testing setting options by cookies.
@@ -631,6 +643,31 @@ server {
     add_header Vary User-Agent;
 }
 
+# The same server with AgentOptimize on and off.
+server {
+    listen @@PORT@@;
+    server_name agent-optimize-on.example.com;
+    include @@COMMON@@;
+    add_header X-Test-Vhost "agent-optimize-on.example.com" always;
+    root @@DOC_ROOT@@;
+    pagespeed FileCachePath "@@CACHE@@";
+    pagespeed RewriteLevel PassThrough;
+    pagespeed EnableFilters collapse_whitespace;
+    pagespeed AgentOptimize on;
+}
+
+server {
+    listen @@PORT@@;
+    server_name agent-optimize-off.example.com;
+    include @@COMMON@@;
+    add_header X-Test-Vhost "agent-optimize-off.example.com" always;
+    root @@DOC_ROOT@@;
+    pagespeed FileCachePath "@@CACHE@@";
+    pagespeed RewriteLevel PassThrough;
+    pagespeed EnableFilters collapse_whitespace;
+    pagespeed AgentOptimize off;
+}
+
 # For testing handling of redirected requests.
 server {
     listen @@PORT@@;
@@ -984,6 +1021,8 @@ server {
     add_header X-Test-Vhost "www.example.com" always;
     root @@DOC_ROOT@@;
     pagespeed FileCachePath "@@CACHE@@";
+    # One site on three servers: they share optimized resources.
+    pagespeed CacheFragment "mapped-domains";
     pagespeed LoadFromFile http://cdn.example.com @@DOC_ROOT@@;
     pagespeed MapRewriteDomain cdn.example.com origin.example.com;
     pagespeed RewriteLevel PassThrough;
@@ -998,6 +1037,8 @@ server {
     add_header X-Test-Vhost "origin.example.com" always;
     root @@DOC_ROOT@@;
     pagespeed FileCachePath "@@CACHE@@";
+    # One site on three servers: they share optimized resources.
+    pagespeed CacheFragment "mapped-domains";
     pagespeed LoadFromFile http://cdn.example.com @@DOC_ROOT@@;
     pagespeed MapRewriteDomain cdn.example.com origin.example.com;
     pagespeed RewriteLevel PassThrough;
@@ -1012,6 +1053,8 @@ server {
     add_header X-Test-Vhost "cdn.example.com" always;
     root @@DOC_ROOT@@;
     pagespeed FileCachePath "@@CACHE@@";
+    # One site on three servers: they share optimized resources.
+    pagespeed CacheFragment "mapped-domains";
     pagespeed LoadFromFile http://cdn.example.com @@DOC_ROOT@@;
     pagespeed MapRewriteDomain cdn.example.com origin.example.com;
     pagespeed RewriteLevel PassThrough;
@@ -1157,4 +1200,250 @@ server {
     root @@DOC_ROOT@@;
     pagespeed FileCachePath "@@CACHE@@";
     location = /pagespeed_statistics { allow 127.0.0.1; allow ::1; deny all; }
+}
+
+# system/test_operator_controls.py: who may purge what, per server and per
+# location (test/system/operator_controls/cases.json).
+server {
+    listen @@PORT@@;
+    server_name operator-closed.example.com;
+    include @@COMMON@@;
+    add_header X-Test-Vhost "operator-closed.example.com" always;
+    root @@DOC_ROOT@@;
+    pagespeed FileCachePath "@@CACHE@@_operator_closed";
+    pagespeed EnableCachePurge on;
+    pagespeed PurgeMethod PURGE;
+    pagespeed BlockPurges method,whole;
+    pagespeed EnableFilters collapse_whitespace;
+    pagespeed IgnoreClientDirectives none;
+    location /mod_pagespeed_test/operator_controls/directory/ {
+        pagespeed IgnoreClientDirectives no-transform;
+    }
+    location /mod_pagespeed_example/images/ {
+        pagespeed BlockPurges none;
+    }
+}
+
+server {
+    listen @@PORT@@;
+    server_name operator-open.example.com;
+    include @@COMMON@@;
+    add_header X-Test-Vhost "operator-open.example.com" always;
+    root @@DOC_ROOT@@;
+    pagespeed FileCachePath "@@CACHE@@_operator_open";
+    pagespeed EnableCachePurge on;
+    pagespeed PurgeMethod PURGE;
+    pagespeed BlockPurges none;
+    pagespeed EnableFilters collapse_whitespace;
+    pagespeed IgnoreClientDirectives no-transform;
+    location /mod_pagespeed_test/operator_controls/directory/ {
+        pagespeed IgnoreClientDirectives none;
+    }
+    location /mod_pagespeed_example/images/ {
+        pagespeed BlockPurges method;
+    }
+}
+
+server {
+    listen @@PORT@@;
+    server_name operator-shared-a.example.com;
+    include @@COMMON@@;
+    add_header X-Test-Vhost "operator-shared-a.example.com" always;
+    root @@DOC_ROOT@@;
+    pagespeed FileCachePath "@@CACHE@@_operator_shared";
+    pagespeed EnableCachePurge on;
+    pagespeed PurgeMethod PURGE;
+    pagespeed BlockPurges none;
+}
+
+server {
+    listen @@PORT@@;
+    server_name operator-shared-b.example.com *.operator-shared-b.example.com;
+    include @@COMMON@@;
+    add_header X-Test-Vhost "operator-shared-b.example.com" always;
+    root @@DOC_ROOT@@;
+    pagespeed FileCachePath "@@CACHE@@_operator_shared";
+    pagespeed EnableCachePurge on;
+    pagespeed PurgeMethod PURGE;
+    pagespeed BlockPurges console,whole;
+}
+
+server {
+    listen @@PORT@@;
+    server_name operator-other-mode.example.com;
+    include @@COMMON@@;
+    add_header X-Test-Vhost "operator-other-mode.example.com" always;
+    root @@DOC_ROOT@@;
+    pagespeed FileCachePath "@@CACHE@@_operator_modes";
+    pagespeed EnableCachePurge on;
+    pagespeed PurgeMethod PURGE;
+    pagespeed BlockPurges none;
+}
+
+server {
+    listen @@PORT@@;
+    server_name operator-other-mode-off.example.com;
+    include @@COMMON@@;
+    add_header X-Test-Vhost "operator-other-mode-off.example.com" always;
+    root @@DOC_ROOT@@;
+    pagespeed FileCachePath "@@CACHE@@_operator_modes";
+    pagespeed EnableCachePurge off;
+    pagespeed PurgeMethod PURGE;
+    pagespeed BlockPurges all;
+}
+
+# Web Bot Auth (system/test_webbotauth.py, lane fixture webbotauth). The key
+# file and the page are written by prepare_secondary_lane.
+server {
+    listen @@PORT@@;
+    # The only server on this address, so its default: a request nginx cannot
+    # parse, which names no host, gets here.
+    listen 127.0.0.2:@@PORT@@;
+    server_name webbotauth.example.com;
+    include @@COMMON@@;
+    add_header X-Test-Vhost "webbotauth.example.com" always;
+    add_header X-Verified-Bot $x_verified_bot always;
+    root @@DOC_ROOT@@;
+    pagespeed FileCachePath "@@CACHE@@";
+    pagespeed RewriteLevel PassThrough;
+    pagespeed EnableFilters add_instrumentation;
+    pagespeed WebBotAuth on;
+    pagespeed WebBotAuthTelemetry on;
+    pagespeed WebBotAuthKeyDirectoryFile "@@WEBBOTAUTH_KEYS@@";
+    pagespeed WebBotAuthVerifiedBots "test-key-1=testbot";
+    pagespeed WebBotAuthPublicCounter public;
+    error_page 404 /webbotauth/page.html;
+    rewrite ^/webbotauth/redirect\.html$ /webbotauth/page.html last;
+    rewrite ^/webbotauth/break\.html$ /webbotauth/page.html break;
+    rewrite ^/webbotauth/gone\.html$ /webbotauth/missing.html last;
+    error_page 400 403 414 /webbotauth/page.html;
+    rewrite ^/webbotauth/unshown\.html$ /webbotauth/quiet.html last;
+    location = /webbotauth/quiet.html {
+        # Instead of the server's: nothing here reads $x_verified_bot.
+        add_header X-Test-Vhost "quiet" always;
+    }
+    location = /webbotauth/loc.html {
+        rewrite ^ /webbotauth/page.html last;
+    }
+    location = /webbotauth/denied.html {
+        return 403;
+    }
+    location /webbotauth/front/ {
+        try_files $uri /webbotauth/index.php;
+    }
+    location = /webbotauth/index.php {
+        default_type text/html;
+    }
+    location /webbotauth/named/ {
+        try_files $uri @webbotauth_named;
+    }
+    location @webbotauth_named {
+        rewrite ^ /webbotauth/page.html break;
+    }
+    location = /webbotauth/ssi.html {
+        ssi on;
+    }
+    location = /webbotauth/mirrored.html {
+        mirror /webbotauth/page.html;
+    }
+}
+
+server {
+    listen @@PORT@@;
+    server_name webbotauth-bd.example.com;
+    include @@COMMON@@;
+    add_header X-Test-Vhost "webbotauth-bd.example.com" always;
+    add_header X-Verified-Bot $x_verified_bot always;
+    root @@DOC_ROOT@@;
+    pagespeed FileCachePath "@@CACHE@@";
+    pagespeed RewriteLevel PassThrough;
+    pagespeed EnableFilters add_instrumentation;
+    pagespeed WebBotAuth on;
+    pagespeed WebBotAuthTelemetry on;
+    pagespeed WebBotAuthKeyDirectoryFile "@@WEBBOTAUTH_KEYS@@";
+    pagespeed WebBotAuthVerifiedBots "test-key-1=testbot";
+    pagespeed WebBotAuthBotDetection on;
+    error_page 404 /webbotauth/page.html;
+    rewrite ^/webbotauth/redirect\.html$ /webbotauth/page.html last;
+    rewrite ^/webbotauth/break\.html$ /webbotauth/page.html break;
+    rewrite ^/webbotauth/gone\.html$ /webbotauth/missing.html last;
+    error_page 400 403 414 /webbotauth/page.html;
+    rewrite ^/webbotauth/unshown\.html$ /webbotauth/quiet.html last;
+    location = /webbotauth/quiet.html {
+        # Instead of the server's: nothing here reads $x_verified_bot.
+        add_header X-Test-Vhost "quiet" always;
+    }
+    location = /webbotauth/loc.html {
+        rewrite ^ /webbotauth/page.html last;
+    }
+    location = /webbotauth/denied.html {
+        return 403;
+    }
+    location /webbotauth/front/ {
+        try_files $uri /webbotauth/index.php;
+    }
+    location = /webbotauth/index.php {
+        default_type text/html;
+    }
+    location /webbotauth/named/ {
+        try_files $uri @webbotauth_named;
+    }
+    location @webbotauth_named {
+        rewrite ^ /webbotauth/page.html break;
+    }
+    location = /webbotauth/ssi.html {
+        ssi on;
+    }
+    location = /webbotauth/mirrored.html {
+        mirror /webbotauth/page.html;
+    }
+}
+
+server {
+    listen @@PORT@@;
+    server_name webbotauth-names.example.com;
+    include @@COMMON@@;
+    add_header X-Test-Vhost "webbotauth-names.example.com" always;
+    add_header X-Verified-Bot $x_verified_bot always;
+    root @@DOC_ROOT@@;
+    pagespeed FileCachePath "@@CACHE@@";
+    pagespeed RewriteLevel PassThrough;
+    pagespeed WebBotAuth on;
+    pagespeed WebBotAuthTelemetry on;
+    pagespeed WebBotAuthKeyDirectoryFile "@@WEBBOTAUTH_KEYS@@";
+    pagespeed WebBotAuthVerifiedBots "test-key-1=otherbot";
+    pagespeed WebBotAuthPublicCounter public;
+}
+
+server {
+    listen @@PORT@@;
+    server_name webbotauth-accept.example.com;
+    include @@COMMON@@;
+    add_header X-Test-Vhost "webbotauth-accept.example.com" always;
+    add_header X-Verified-Bot $x_verified_bot always;
+    root @@DOC_ROOT@@;
+    pagespeed FileCachePath "@@CACHE@@";
+    pagespeed RewriteLevel PassThrough;
+    pagespeed EnableFilters add_instrumentation;
+    pagespeed WebBotAuth on;
+    pagespeed WebBotAuthTelemetry on;
+    pagespeed WebBotAuthKeyDirectoryFile "@@WEBBOTAUTH_KEYS@@";
+    pagespeed WebBotAuthVerifiedBots "test-key-1=testbot";
+    pagespeed WebBotAuthAcceptUnknownSigners on;
+    error_page 404 /webbotauth/page.html;
+    rewrite ^/webbotauth/redirect\.html$ /webbotauth/page.html last;
+}
+
+server {
+    listen @@PORT@@;
+    server_name webbotauth-off.example.com;
+    include @@COMMON@@;
+    add_header X-Test-Vhost "webbotauth-off.example.com" always;
+    add_header X-Verified-Bot $x_verified_bot always;
+    root @@DOC_ROOT@@;
+    pagespeed FileCachePath "@@CACHE@@";
+    pagespeed RewriteLevel PassThrough;
+    pagespeed EnableFilters add_instrumentation;
+    error_page 404 /webbotauth/page.html;
+    rewrite ^/webbotauth/redirect\.html$ /webbotauth/page.html last;
 }

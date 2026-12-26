@@ -56,6 +56,11 @@ namespace image_compression {
 
 using net_instaweb::MessageHandler;
 
+// The longest animation, in frames, that AvifFrameWriter encodes. A longer one
+// is refused in PrepareImage(), before any frame is read, and the caller keeps
+// its other result (animated WebP, or the original image).
+const size_px kAvifMaxEncodeFrames = 36;
+
 // Sentinel meaning "let libavif/aom pick the default" for the speed/effort knob.
 const int kAvifSpeedDefault = -1;
 
@@ -143,6 +148,9 @@ struct AvifConfiguration : public ScanlineWriterConfig {
 bool AvifExtractMetadata(StringPiece avif_bytes, GoogleString* exif_out,
                          GoogleString* icc_out, GoogleString* xmp_out,
                          MessageHandler* handler);
+
+// How many AVIF decoders this process has created.
+int AvifDecodersCreatedForTesting();
 
 // AvifFrameWriter encodes still and animated AVIF, mirroring WebpFrameWriter.
 // Frames are composited onto a full-canvas RGB(A) buffer and handed to

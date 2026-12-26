@@ -2161,6 +2161,24 @@ TEST_F(CssCombineFilterTest, FetchOfInputsBeyondCacheableSizeIsRefused) {
   EXPECT_GT(10, lru_cache()->num_hits() + lru_cache()->num_misses());
 }
 
+TEST_F(CssCombineFilterTest, FetchOfFailedInputsBeyondCacheableSizeStops) {
+  // Inputs whose fetch fails part-way count with what they received: once the
+  // inputs exceed what could be cached, the rest are not loaded.
+  const int kMaxBytes = 1000;
+  http_cache()->set_max_cacheable_response_content_length(kMaxBytes);
+  StringVector names;
+  for (int i = 0; i < 20; ++i) {
+    names.push_back(absl::StrFormat("%d.css", i));
+    SetResponseWithDefaultHeaders(names.back(), kContentTypeCss,
+                                  GoogleString(kMaxBytes / 3, ' '), 100);
+    mock_url_fetcher()->SetResponseFailure(AbsolutifyUrl(names.back()));
+  }
+  EXPECT_FALSE(TryFetchResource(
+      Encode(kTestDomain, RewriteOptions::kCssCombinerId, "0", names, "css")));
+  // Four inputs, and the ones in progress with the fourth.
+  EXPECT_GT(10, counting_url_async_fetcher()->fetch_count());
+}
+
 TEST_F(CssCombineFilterTest, FetchWithOversizedNameIsRefused) {
   // No URL with a segment longer than MaxSegmentLength is ever generated, so
   // none is served either, and nothing such a URL names is looked at.
@@ -2353,6 +2371,46 @@ TEST_F(CssCombineFilterTest, CombineMediaStraySemicolon) {
   EXPECT_TRUE(FetchResourceUrl(StrCat(kTestDomain, css_out[0]->url_),
                                &actual_combination));
   EXPECT_EQ(expected_combination, actual_combination);
+}
+
+TEST_F(CssCombineFilterTest, NoCombineAfterOpenEnd) {
+  // Browsers read what follows the last complete rule of these stylesheets as
+  // the start of the next rule, which would be lost in a combination.
+  const char* const kOpenEnds[] = {
+      "a { color: red };",       "a { color: red };\n",
+      "a { color: red }; /**/",  "a { color: red } ; ;",
+      "@media print { a { color: red } };",
+  };
+  int i = 0;
+  for (const char* css : kOpenEnds) {
+    SCOPED_TRACE(css);
+    const GoogleString id = StrCat("open_end", IntegerToString(i++));
+    const GoogleString first = StrCat(id, "a.css");
+    const GoogleString middle = StrCat(id, "b.css");
+    const GoogleString last = StrCat(id, "c.css");
+    SetResponseWithDefaultHeaders(first, kContentTypeCss, "p { top: 0 }", 100);
+    SetResponseWithDefaultHeaders(middle, kContentTypeCss, css, 100);
+    SetResponseWithDefaultHeaders(last, kContentTypeCss, "h2 { top: 0 }", 100);
+    ValidateNoChanges(id, StrCat(CssLinkHref(first), CssLinkHref(middle),
+                                 CssLinkHref(last)));
+  }
+}
+
+TEST_F(CssCombineFilterTest, CombineAroundOpenEnd) {
+  // Only the stylesheet with the open end stays on its own.
+  CssLink::Vector css_in, css_out;
+  css_in.Add("1.css", "a { top: 0 }", "", true);
+  css_in.Add("2.css", "b { top: 0 } /* note */", "", true);
+  css_in.Add("3.css", "i { top: 0 };", "", true);
+  css_in.Add("4.css", "p { top: 0 }\n", "", true);
+  css_in.Add("5.css", "q { top: 0 }", "", true);
+  BarrierTestHelper("combine_around_open_end", css_in, &css_out);
+  ASSERT_EQ(3, css_out.size());
+  EXPECT_STREQ("3.css", css_out[1]->url_);
+  GoogleString combined;
+  EXPECT_TRUE(
+      FetchResourceUrl(StrCat(kTestDomain, css_out[0]->url_), &combined));
+  EXPECT_EQ("a { top: 0 }\nb { top: 0 } /* note */", combined);
 }
 
 TEST_F(CssCombineFilterTest, CombineGroupRulesWithInnerGarbage) {

@@ -32,9 +32,11 @@
 #include "pagespeed/iis/iis_daemon_check.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -62,10 +64,10 @@ namespace {
 
 // A fake peer that models the one behaviour the startup check's mirror is
 // written against (the same model the shared adapter suite uses): the
-// volume's FILENAME is a function of the size it is opened with, and opening
-// creates the file if it is not there.  Only the startup half is modelled;
+// volume's FILENAME is a function of the size, and an attach opens the file of
+// that size or finds none.  Only the startup half is modelled;
 // every other entry point is a no-op the check never reaches, except that
-// CacheOpen can be told to fail, which is how a test drives the adapter's
+// CacheAttach can be told to fail, which is how a test drives the adapter's
 // record-cache logging path after a ready verdict.
 class MirrorDaemonAbi : public DaemonAbi {
  public:
@@ -88,7 +90,9 @@ class MirrorDaemonAbi : public DaemonAbi {
   }
   bool PublishesGeneration() const override { return true; }
 
-  int CacheOpen(const PsCacheConfig* config, void** out) const override {
+  bool HasCacheAttach() const override { return true; }
+  int CacheAttach(const PsCacheConfig* config, uint32_t /*wait_limit_ms*/,
+                  void** out) const override {
     if (open_error_ != kPsOk) {
       return open_error_;
     }
@@ -100,10 +104,11 @@ class MirrorDaemonAbi : public DaemonAbi {
     const GoogleString name =
         StrCat(stem.substr(slash == GoogleString::npos ? 0 : slash + 1), "-6-",
                Integer64ToString(static_cast<int64>(config->volume_size)));
-    FILE* f = fopen(StrCat(parent, "/", name).c_str(), "a");
-    if (f != nullptr) {
-      fclose(f);
+    FILE* f = fopen(StrCat(parent, "/", name).c_str(), "r");
+    if (f == nullptr) {
+      return kPsErrNotFound;
     }
+    fclose(f);
     *out = const_cast<MirrorDaemonAbi*>(this);  // Placeholder.
     return kPsOk;
   }
@@ -111,7 +116,7 @@ class MirrorDaemonAbi : public DaemonAbi {
   const char* StrError(int) const override { return "fake error"; }
   const char* LastErrorMessage() const override { return "fake reason"; }
 
-  // Makes every later CacheOpen fail with this error.
+  // Makes every later CacheAttach fail with this error.
   void set_open_error(int error) { open_error_ = error; }
 
   // Everything below is never reached by StartupCheck.
@@ -395,7 +400,7 @@ class IisDaemonCheckTest : public testing::Test {
 
   // Creates a volume file for `stem` at `size` using the naming the fake
   // peer models, so a startup check that agrees with the size attaches and
-  // one that disagrees creates a second file (the split).
+  // one that disagrees finds no volume.
   void CreateVolume(const GoogleString& stem, uint64_t size) {
     const size_t slash = stem.find_last_of("/\\");
     const GoogleString parent =
@@ -680,63 +685,57 @@ TEST_F(IisDaemonCheckTest, AReattachedServiceWritesOneInfoEntry) {
 
 #endif  // _WIN32
 
-TEST_F(IisDaemonCheckTest, TheSplitLogsOneEventEntryHoweverOftenItIsSeen) {
-  // A volume on disk at one size, a daemon that publishes another: the
-  // mirror's open creates a second file and the check refuses.
+TEST_F(IisDaemonCheckTest, AVolumeOfAnotherSizeKeepsTheSiteServing) {
+  // A volume on disk at one size, a daemon that publishes another: the site
+  // keeps its other optimizations, nothing is created, and one warning says
+  // what is missing, however many sites and rebuilds see it.
   const uint64_t published = 1ULL << 30;
-  CreateVolume(StrCat(dir_, "/skew"), 64ULL << 20);
+  const GoogleString volume = StrCat(dir_, "/skew");
+  CreateVolume(volume, 64ULL << 20);
   CountingBinder binder(published);
   InstallBinder(&binder);
   RecordingHandler site;
-
-  const GoogleString volume = StrCat(dir_, "/skew");
   const GoogleString pipe_name = UniquePipeName();
-  IisDaemonCheckRegistry::Result first = CheckSite(pipe_name, volume, &site);
-  ASSERT_TRUE(first.split);
-  ASSERT_NE(nullptr, first.adapter);
-  EXPECT_EQ(DaemonHealth::kUnavailable, first.adapter->health());
-  EXPECT_EQ(1, log_count.load());
-  EXPECT_EQ(EventLogLevel::kError, last_level);
+
+  DaemonAdapter* result_adapter = nullptr;
+  for (int i = 0; i < 2; ++i) {
+    const IisDaemonCheckRegistry::Result result =
+        CheckSite(pipe_name, volume, &site);
+    ASSERT_NE(nullptr, result.adapter);
+    result_adapter = result.adapter;
+    EXPECT_FALSE(result.split);
+    EXPECT_EQ(DaemonHealth::kUnavailable, result.adapter->health());
+    EXPECT_TRUE(result.adapter->unavailable_is_retryable());
+    EXPECT_EQ(1, log_count.load());
+  }
+  EXPECT_EQ(EventLogLevel::kWarning, last_level);
   EXPECT_NE(GoogleString::npos,
-            last_message.find("created a second volume file"));
+            last_message.find("no volume of the size the worker publishes"))
+      << last_message;
+  EXPECT_EQ(1u, DaemonAdapter::VolumeFiles(volume).size());
+
+  // It names the volume as what is missing, not the service, and says that
+  // the module looks again.
   EXPECT_NE(GoogleString::npos,
-            last_message.find("engages no PageSpeed at all"));
-  // The entry's appended report names the file the check's own open
-  // created: on IIS the site's log is out of reach once the site has
-  // refused, so this is where an operator learns whether the check
-  // removed it, or which file must be removed by hand.
-  EXPECT_NE(GoogleString::npos, last_message.find("skew-6-1073741824"))
+            last_message.find("cannot use the cache volume of the optimizer"))
+      << last_message;
+  EXPECT_NE(GoogleString::npos, last_message.find(volume)) << last_message;
+  EXPECT_NE(GoogleString::npos,
+            last_message.find("looks at the volume again every 30 seconds"))
+      << last_message;
+  EXPECT_EQ(GoogleString::npos,
+            last_message.find("started without the optimizer service"))
       << last_message;
 
-  // Rebuilt configuration, another site with the same paths: the SAME
-  // verdict, and NO second event-log entry.
-  IisDaemonCheckRegistry::Result again = CheckSite(pipe_name, volume, &site);
-  EXPECT_TRUE(again.split);
-  EXPECT_EQ(1, log_count.load());
-}
-
-TEST_F(IisDaemonCheckTest, TheSplitIsOneEntryPerDistinctMessage) {
-  // Two DIFFERENT volume paths that both split: two entries (the messages
-  // differ), then no more.
-  const uint64_t published = 1ULL << 30;
-  CreateVolume(StrCat(dir_, "/s1"), 64ULL << 20);
-  CreateVolume(StrCat(dir_, "/s2"), 64ULL << 20);
-  CountingBinder binder(published);
-  InstallBinder(&binder);
-  RecordingHandler site;
-  const GoogleString pipe_name = UniquePipeName();
-
-  const IisDaemonCheckRegistry::Result results[] = {
-      CheckSite(pipe_name, StrCat(dir_, "/s1"), &site),
-      CheckSite(pipe_name, StrCat(dir_, "/s2"), &site),
-      CheckSite(pipe_name, StrCat(dir_, "/s1"), &site)};
-  for (const IisDaemonCheckRegistry::Result& result : results) {
-    EXPECT_TRUE(result.split);
-    ASSERT_NE(nullptr, result.adapter);
-    EXPECT_EQ(DaemonHealth::kUnavailable, result.adapter->health());
-  }
-  EXPECT_EQ(results[0].adapter, results[2].adapter);
+  // The note after the recovery does not claim more than is known: the
+  // volume is still to be opened.
+  registry_->NoteDaemonRecovered(result_adapter);
   EXPECT_EQ(2, log_count.load());
+  EXPECT_EQ(EventLogLevel::kInfo, last_level);
+  EXPECT_NE(GoogleString::npos, last_message.find("now opens its cache volume"))
+      << last_message;
+  EXPECT_EQ(GoogleString::npos, last_message.find("is on again"))
+      << last_message;
 }
 
 TEST_F(IisDaemonCheckTest, TwentyRebuildsLeaveTheHandleCountFlat) {
@@ -951,8 +950,69 @@ TEST_F(IisDaemonCheckTest, ARebuiltContextsHandlerReceivesTheAdaptersMessages) {
   binder.last()->set_open_error(kPsErrNotFound);
   EXPECT_EQ(nullptr, again.adapter->RecordCache());
   EXPECT_TRUE(rebuilt.SawContaining(
-      "nothing will be recorded for in-place optimization"))
+      "in-place optimization waits for the optimizer worker's cache "
+      "volume"))
       << rebuilt.Dump();
+}
+
+// A handler whose delivery takes a while, as a slow log file would.
+class SlowHandler : public MessageHandler {
+ public:
+  std::atomic<bool> in_delivery{false};
+  std::atomic<bool> delivered{false};
+
+ protected:
+  void MessageSImpl(MessageType /*type*/,
+                    const GoogleString& /*message*/) override {
+    in_delivery.store(true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    delivered.store(true);
+  }
+
+  void FileMessageSImpl(MessageType type, const char* /*filename*/,
+                        int /*line*/, const GoogleString& message) override {
+    MessageSImpl(type, message);
+  }
+};
+
+TEST_F(IisDaemonCheckTest, DeregisteringWaitsForAMessageBeingDelivered) {
+  // A site's handler is deregistered and then deleted while the adapter,
+  // which stays, may be logging through it on another thread at that very
+  // moment.  The deregistration returns only once that delivery is over, and
+  // no later message reaches the handler: deleting it right after is safe.
+  const uint64_t published = 1ULL << 30;
+  const GoogleString volume = StrCat(dir_, "/busy");
+  CreateVolume(volume, published);
+  const GoogleString pipe_name = UniquePipeName();
+  PipeServer server(pipe_name);
+  ASSERT_TRUE(server.valid());
+  CountingBinder binder(published);
+  InstallBinder(&binder);
+
+  SlowHandler* slow = new SlowHandler;
+  IisDaemonCheckRegistry::Result ready = CheckSite(pipe_name, volume, slow);
+  ASSERT_NE(nullptr, ready.adapter);
+  ASSERT_EQ(DaemonHealth::kReady, ready.adapter->health());
+  ASSERT_NE(nullptr, binder.last());
+  binder.last()->set_open_error(kPsErrNotFound);
+  slow->in_delivery.store(false);
+  slow->delivered.store(false);
+
+  // The adapter logs a failed record-cache open through the registry.
+  std::thread logging([&ready] { ready.adapter->RecordCache(); });
+  while (!slow->in_delivery.load()) {
+    std::this_thread::yield();
+  }
+  registry_->UnregisterSiteHandler(slow);
+  EXPECT_TRUE(slow->delivered.load())
+      << "the handler was deregistered while a message was in delivery";
+  delete slow;
+  logging.join();
+
+  // Nothing is delivered to it afterwards.
+  RecordingHandler rebuilt;
+  IisDaemonCheckRegistry::Result again = CheckSite(pipe_name, volume, &rebuilt);
+  EXPECT_EQ(ready.adapter, again.adapter);
 }
 
 #endif  // _WIN32

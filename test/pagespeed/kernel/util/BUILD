@@ -34,8 +34,20 @@ pagespeed_cc_test_library(
 
 pagespeed_cc_test(
     name = "util",
-    srcs = glob(["*_test.cc"]),
+    srcs = glob(
+        ["*_test.cc"],
+        exclude = ["integrity_pin_table_test.cc"],
+    ),
     deps = [
+        "//test/pagespeed/kernel/util:util_test_base",
+    ],
+)
+
+pagespeed_cc_test(
+    name = "integrity_pin_table_test",
+    srcs = ["integrity_pin_table_test.cc"],
+    deps = [
+        "//pagespeed/kernel/util:integrity_pin_table",
         "//test/pagespeed/kernel/util:util_test_base",
     ],
 )

@@ -38,6 +38,7 @@ Environment: runs only on nginx and skips unless run_nginx_tests.sh exports
 PAGESPEED_NGINX_PID_FILE and PAGESPEED_DOC_ROOT.
 """
 
+import json
 import os
 import re
 import signal
@@ -399,6 +400,17 @@ def test_served_sizes_are_counted_from_the_cache_across_a_reload(
     check_served_sizes_across(
         _reload_nginx, client, example_root, test_root, doc_root, stats_snapshot
     )
+
+
+@pytest.mark.nginx_only
+@pytest.mark.requires_module
+@pytest.mark.requires_stats
+def test_the_admin_reports_no_saving_by_host(client: PageSpeedClient, server_config):
+    """nginx does not name its server contexts by host: savings_by_host says so."""
+    for admin_path in (server_config.global_admin_path, server_config.admin_path):
+        response = client.get(f"{admin_path}/savings_by_host")
+        assert response.status == 200, response.text
+        assert json.loads(response.text) == {"per_host": False}, admin_path
 
 
 if __name__ == "__main__":

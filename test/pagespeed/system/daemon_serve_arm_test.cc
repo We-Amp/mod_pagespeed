@@ -66,6 +66,7 @@
 #include "pagespeed/system/daemon_purge_check.h"
 #include "pagespeed/system/daemon_record_arm.h"
 #include "pagespeed/system/siphash.h"
+#include "test/pagespeed/kernel/base/gmock.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/kernel/base/mock_timer.h"
 #include "test/pagespeed/system/fake_daemon_volume.h"
@@ -134,7 +135,7 @@ class DaemonServeArmTest : public testing::Test {
         StrCat(GTestSrcDir(), "/test/pagespeed/system/libdaemon_stub.so"),
         &error));
     ASSERT_TRUE(abi_ != nullptr) << error;
-    ASSERT_EQ(kPsOk, abi_->CacheOpen(nullptr, &cache_));
+    ASSERT_EQ(kPsOk, abi_->CacheAttach(nullptr, 0, &cache_));
 
     // The context an unmodified configuration renders, computed once by this
     // module's own producer so the re-notify cases carry a context that is
@@ -281,7 +282,7 @@ class DaemonServeArmTest : public testing::Test {
   // reload headers is ON, as a seam sets it from its port's directive.
   DaemonServeDecision ServeHonouringReloads(const DaemonServeRequest& request) {
     DaemonServeReader reader(abi_.get(), cache_);
-    reader.set_honor_request_freshness(true);
+    reader.set_ignored_client_directives(0);
     return reader.Serve(request, 1100 /* now_seconds */);
   }
 
@@ -435,6 +436,29 @@ TEST_F(DaemonServeArmTest, SelectionTokensNameEveryHeaderTheSelectionRead) {
   decision.vary_image_selection = true;
   EXPECT_EQ(kPsImageSelectionVary, ServeVarySelectionTokens(decision));
   EXPECT_EQ("Accept, Save-Data, User-Agent, Sec-CH-DPR",
+            ServeVarySelectionTokens(decision));
+}
+
+// `Origin` joins whatever the selection read, before the encoding axis, on
+// every composition and on both legs.
+TEST_F(DaemonServeArmTest, ASameOriginAnswerNamesOriginInEveryVary) {
+  DaemonServeDecision decision;
+  decision.vary_origin = true;
+  EXPECT_EQ("Origin", ServeVarySelectionTokens(decision));
+  for (bool not_modified : {false, true}) {
+    decision.not_modified = not_modified;
+    EXPECT_EQ("Origin", ServeVaryFieldValueOnBothLegs(decision, false));
+    EXPECT_EQ("Origin, Accept-Encoding",
+              ServeVaryFieldValueOnBothLegs(decision, true));
+  }
+  decision.not_modified = false;
+  EXPECT_EQ("Origin", ServeVaryFieldValue(decision, true));
+  decision.content_encoding = "br";
+  EXPECT_EQ("Origin, Accept-Encoding", ServeVaryFieldValue(decision, true));
+  decision.emit_vary_accept = true;
+  EXPECT_EQ("Accept, Origin", ServeVarySelectionTokens(decision));
+  decision.vary_image_selection = true;
+  EXPECT_EQ("Accept, Save-Data, User-Agent, Sec-CH-DPR, Origin",
             ServeVarySelectionTokens(decision));
 }
 
@@ -683,7 +707,11 @@ TEST_F(DaemonServeArmTest, RefusesAVariantTheRequestDidNotAdvertise) {
   // the case the peer's own later fix has since removed at the source; the
   // module's refusal is kept and exercised here because a scorer is not
   // published contract and a by-id read never goes through one.
-  SetAlternates("0a:00:1");
+  //
+  // The original is there for the first read and gone at the second, so the
+  // refusal is what the decision reports.
+  SetAlternates("0a:00:1,0c:00:0");
+  setenv("PS_STUB_ORIGINAL_FLAGS_SEQUENCE", "00,-", 1);
   const DaemonServeDecision decision = Serve(Request("image/webp"));
   EXPECT_EQ(DaemonServeVerdict::kFallThrough, decision.verdict);
   EXPECT_STREQ(daemon_serve_reason::kNoCompatibleVariant, decision.reason);
@@ -701,7 +729,7 @@ TEST_F(DaemonServeArmTest,
   // the incompatible AVIF variant's 200 inside the PEER's selection.  So the
   // compatible entry is returned by the first read and there is no second
   // one; a "recovery" read here would be unreachable code.
-  SetAlternates("0a:00:1,08:00:1");
+  SetAlternates("0a:00:1,08:00:1,0c:00:0");
   const DaemonServeDecision decision = Serve(Request("image/webp"));
   EXPECT_EQ(DaemonServeVerdict::kServeOptimized, decision.verdict);
   EXPECT_EQ(0x08, decision.alternate_id);
@@ -720,14 +748,18 @@ TEST_F(DaemonServeArmTest, TheCostOfTheRefusalIsAFallThroughAndIsNamed) {
   // 0x09).  0x0A is AVIF and matches every OTHER axis, so the peer scores it
   // 200 with no format penalty at all; 0x34 is ORIGINAL format but misses on
   // viewport, density and Save-Data, so it scores 160.  The peer hands back
-  // the AVIF one, this arm refuses it, and the request falls through although
-  // a servable entry existed.  Recovering it from here would need a
+  // the AVIF one, this arm refuses it, and the request gets the original (or,
+  // when that is gone at the second read, falls through) although a servable
+  // optimized entry existed.  Recovering it from here would need a
   // module-side re-selection over the whole alternate set.
   //
   // Both stored variants are IDENTITY on purpose: a pre-compressed one would
   // be refused a step earlier, by the encoding floor, and the case would then
   // prove something about that floor instead of about the format axis.
-  SetAlternates("0a:00:1,34:00:1");
+  SetAlternates("0a:00:1,34:00:1,0c:00:0");
+  EXPECT_EQ(DaemonServeVerdict::kServeOriginal,
+            Serve(Request("image/webp")).verdict);
+  setenv("PS_STUB_ORIGINAL_FLAGS_SEQUENCE", "00,-", 1);
   const DaemonServeDecision decision = Serve(Request("image/webp"));
   EXPECT_EQ(DaemonServeVerdict::kFallThrough, decision.verdict);
   EXPECT_STREQ(daemon_serve_reason::kNoCompatibleVariant, decision.reason);
@@ -737,6 +769,7 @@ TEST_F(DaemonServeArmTest, TheCostOfTheRefusalIsAFallThroughAndIsNamed) {
   // AVIF variant scores 0 instead of 200, so the ORIGINAL-format one at 160
   // is what the selection returns and the serve happens.
   setenv("PS_STUB_FORMAT_DISQUALIFY", "1", 1);
+  unsetenv("PS_STUB_ORIGINAL_FLAGS_SEQUENCE");
   const DaemonServeDecision fixed = Serve(Request("image/webp"));
   EXPECT_EQ(DaemonServeVerdict::kServeOptimized, fixed.verdict);
   EXPECT_EQ(0x34, fixed.alternate_id);
@@ -808,8 +841,8 @@ TEST_F(DaemonServeArmTest, TheSecondRetryFindsTheOriginalFormatSibling) {
 }
 
 TEST_F(DaemonServeArmTest, FallsThroughOnAPreCompressedVariant) {
-  // A family with NOTHING BUT pre-compressed variants -- no identity sibling
-  // and no original -- which is the only shape left that can reach the
+  // A family with NOTHING BUT pre-compressed variants beside its original --
+  // no identity sibling -- which is the only shape left that can reach the
   // encoding floor now that the selection mask is normalized.  The realistic
   // shape, where an identity sibling does exist, is
   // ARealBrowserGetsTheOptimizedIdentityVariant above; this case used to
@@ -818,11 +851,12 @@ TEST_F(DaemonServeArmTest, FallsThroughOnAPreCompressedVariant) {
   //
   // The peer scores 0x88 against an identity-normalized client mask as a
   // mismatched non-identity encoding, i.e. a hard disqualify, so nothing is
-  // selected at all and the arm falls through with no entry rather than with
-  // a refusal.  Either way it does not emit bytes it cannot label -- and the
-  // floor stays in the code because a by-id read bypasses the peer's scoring
-  // entirely.
-  SetAlternates("88:00:1");
+  // selected at all.  The original is gone at its second read, so the arm
+  // falls through with no entry rather than with a refusal.  Either way it
+  // does not emit bytes it cannot label -- and the floor stays in the code
+  // because a by-id read bypasses the peer's scoring entirely.
+  SetAlternates("88:00:1,0c:00:0");
+  setenv("PS_STUB_ORIGINAL_FLAGS_SEQUENCE", "00,-", 1);
   DaemonServeRequest request = Request("image/webp");
   request.accept_encoding = "br";
   const DaemonServeDecision decision = Serve(request);
@@ -1030,7 +1064,8 @@ TEST_F(DaemonServeArmTest, ColdKeyIsDistinguishedFromAnUnusableEntry) {
   EXPECT_STREQ(daemon_serve_reason::kNoEntry, cold.reason);
   EXPECT_EQ(kPsServeClassOriginalCold, cold.serve_class);
 
-  SetAlternates("0a:00:1");
+  SetAlternates("0a:00:1,0c:00:0");
+  setenv("PS_STUB_ORIGINAL_FLAGS_SEQUENCE", "00,-", 1);
   const DaemonServeDecision pending = Serve(Request("image/webp"));
   EXPECT_EQ(kPsServeClassOriginalPending, pending.serve_class);
 }
@@ -1042,7 +1077,7 @@ TEST_F(DaemonServeArmTest, ColdKeyIsDistinguishedFromAnUnusableEntry) {
 TEST_F(DaemonServeArmTest, AnHtmlVariantIsAlwaysDeclined) {
   setenv("PS_STUB_READ_CONTENT_TYPE", "0", 1);  // kPsContentHtml
   setenv("PS_STUB_ORIGIN_CT", "text/html", 1);
-  SetAlternates("08:00:1");
+  SetAlternates("08:00:1,0c:00:0");
   DaemonServeRequest request = Request("text/html,*/*");
   const DaemonServeDecision decision = Serve(request);
   EXPECT_EQ(DaemonServeVerdict::kFallThrough, decision.verdict);
@@ -1175,6 +1210,185 @@ TEST_F(DaemonServeArmTest, ACorsRequestIsServedWithTheGuardOff) {
   EXPECT_STREQ(daemon_serve_reason::kOptimizedVariant, decision.reason);
 }
 
+// ---------------------------------------------------------------------------
+// A request to the page's own origin that carries Origin: module scripts, web
+// fonts and crossorigin elements in browsers that send it there too.
+// ---------------------------------------------------------------------------
+
+TEST_F(DaemonServeArmTest, SameOriginNeedsTheBrowsersWordAndAnEqualOrigin) {
+  const struct {
+    const char* scheme;
+    const char* host;
+    const char* origin;
+    const char* sec_fetch_site;
+    bool same;
+  } kCases[] = {
+      {"https", "a.com", "https://a.com", "same-origin", true},
+      {"http", "a.com", "http://a.com", "same-origin", true},
+      {"https", "a.com:8443", "https://a.com:8443", "same-origin", true},
+      {"https", "a.com:443", "https://a.com", "same-origin", true},
+      {"https", "a.com", "https://a.com:443", "same-origin", true},
+      {"http", "a.com:80", "http://a.com", "same-origin", true},
+      {"https", "A.com", "https://a.COM", "same-origin", true},
+      {"http", "[::1]:8080", "http://[::1]:8080", "same-origin", true},
+      // Another origin, whatever the browser's field says.
+      {"https", "a.com", "https://a.com:8443", "same-origin", false},
+      {"https", "a.com:8443", "https://a.com", "same-origin", false},
+      {"https", "a.com", "https://a.com:80", "same-origin", false},
+      {"http", "a.com", "http://a.com:443", "same-origin", false},
+      {"https", "a.com", "http://a.com", "same-origin", false},
+      {"http", "a.com", "https://a.com", "same-origin", false},
+      {"https", "a.com", "https://www.a.com", "same-origin", false},
+      {"https", "a.com", "https://a.com.evil.com", "same-origin", false},
+      // Not one serialized origin.
+      {"https", "a.com", "null", "same-origin", false},
+      {"https", "a.com", "", "same-origin", false},
+      {"https", "a.com", "https://", "same-origin", false},
+      {"https", "", "https://", "same-origin", false},
+      {"https", "a.com", "a.com", "same-origin", false},
+      {"https", "a.com", "https://a.com/", "same-origin", false},
+      {"https", "a.com", "https://a.com:443/", "same-origin", false},
+      {"https", "a.com", "https://u@a.com", "same-origin", false},
+      {"https", "a.com", "https://a.com, https://a.com", "same-origin", false},
+      {"ftp", "a.com", "ftp://a.com", "same-origin", false},
+      // Equal, but the browser does not say so: a CDN that rewrites Host, a
+      // browser without the field, a repeated field.
+      {"https", "a.com", "https://a.com", "cross-site", false},
+      {"https", "a.com", "https://a.com", "same-site", false},
+      {"https", "a.com", "https://a.com", "none", false},
+      {"https", "a.com", "https://a.com", "", false},
+      {"https", "a.com", "https://a.com", "Same-Origin", false},
+      {"https", "a.com", "https://a.com", "same-origin, same-origin", false},
+      {"https", "a.com", "https://a.com", "same-origin, cross-site", false},
+  };
+  for (const auto& c : kCases) {
+    EXPECT_EQ(c.same, RequestIsSameOrigin(c.scheme, c.host, c.origin,
+                                          c.sec_fetch_site))
+        << c.scheme << " " << c.host << " | " << c.origin << " | "
+        << c.sec_fetch_site;
+  }
+}
+
+TEST_F(DaemonServeArmTest, ASameOriginRequestIsServedAndVariesOnOrigin) {
+  // A stamped source binding, so the entry has a validator.
+  setenv("PS_STUB_ORIGIN_HASH_BYTE", "01", 1);
+  SetAlternates("09:00:1,0a:00:1,0c:00:0");
+  DaemonServeRequest request = Request("image/webp,*/*");
+  const DaemonServeDecision plain = Serve(request);
+  ASSERT_EQ(DaemonServeVerdict::kServeOptimized, plain.verdict);
+  EXPECT_FALSE(plain.vary_origin);
+  ASSERT_FALSE(plain.etag.empty());
+  const GoogleString plain_vary = ServeVarySelectionTokens(plain);
+  const GoogleString plain_etag = plain.etag;
+
+  const GoogleString origin = StrCat(kScheme, "://", kHost);
+  request.origin = origin;
+  request.sec_fetch_site = "same-origin";
+  const DaemonServeDecision decision = Serve(request);
+  EXPECT_EQ(DaemonServeVerdict::kServeOptimized, decision.verdict);
+  EXPECT_STREQ(daemon_serve_reason::kOptimizedVariant, decision.reason);
+  EXPECT_EQ(StrCat(plain_vary, ", Origin"), ServeVarySelectionTokens(decision));
+  EXPECT_EQ(plain_etag, decision.etag);
+
+  // The 304 for it says the same.
+  request.if_none_match = plain_etag;
+  const DaemonServeDecision revalidated = Serve(request);
+  EXPECT_TRUE(revalidated.not_modified);
+  EXPECT_EQ(StrCat(plain_vary, ", Origin"),
+            ServeVarySelectionTokens(revalidated));
+}
+
+TEST_F(DaemonServeArmTest, ASameOriginRequestIsGivenTheDurableOriginalToo) {
+  SetAlternates("0c:00:0");
+  DaemonServeRequest request = Request("image/webp");
+  const GoogleString origin = StrCat(kScheme, "://", kHost);
+  request.origin = origin;
+  request.sec_fetch_site = "same-origin";
+  const DaemonServeDecision decision = Serve(request);
+  EXPECT_EQ(DaemonServeVerdict::kServeOriginal, decision.verdict);
+  EXPECT_TRUE(decision.vary_origin);
+}
+
+TEST_F(DaemonServeArmTest, EveryAnswerCanSayThatItVariesOnOrigin) {
+  for (bool original_only : {false, true}) {
+    SetAlternates("09:00:1,0c:00:0");
+    const DaemonServeRequest request = Request("image/webp");
+    const GoogleString plain = ServeVarySelectionTokens(Serve(request));
+    DaemonServeReader reader(abi_.get(), cache_);
+    reader.set_original_only(original_only);
+    reader.set_vary_on_origin(true);
+    const DaemonServeDecision decision = reader.Serve(request, 1100);
+    EXPECT_EQ(original_only ? DaemonServeVerdict::kServeOriginal
+                            : DaemonServeVerdict::kServeOptimized,
+              decision.verdict);
+    EXPECT_THAT(ServeVarySelectionTokens(decision),
+                ::testing::EndsWith("Origin"));
+    EXPECT_THAT(plain, ::testing::Not(::testing::HasSubstr("Origin")));
+  }
+}
+
+TEST_F(DaemonServeArmTest, AnEqualOriginAloneIsStillACorsRequest) {
+  // A CDN at its own name that fetches with the site's Host and passes the
+  // page's Origin on: equal here, two origins in the browser.
+  SetAlternates("09:00:1,0c:00:0");
+  DaemonServeRequest request = Request("image/webp");
+  const GoogleString origin = StrCat(kScheme, "://", kHost);
+  request.origin = origin;
+  for (const char* site : {"", "cross-site", "same-site"}) {
+    request.sec_fetch_site = site;
+    const DaemonServeDecision decision = Serve(request);
+    EXPECT_EQ(DaemonServeVerdict::kFallThrough, decision.verdict) << site;
+    EXPECT_STREQ(daemon_serve_reason::kCorsRequest, decision.reason) << site;
+    EXPECT_FALSE(decision.vary_origin) << site;
+  }
+}
+
+TEST_F(DaemonServeArmTest, AMarkedOriginalDeclinesASameOriginRequestFirst) {
+  // The origin sends other headers with this file; no request gets the copy.
+  SetAlternates("09:00:1,0c:08:0");
+  DaemonServeRequest request = Request("image/webp");
+  const DaemonServeDecision plain = Serve(request);
+  ASSERT_STREQ(daemon_serve_reason::kOriginHeadersNotReproducible,
+               plain.reason);
+  const GoogleString origin = StrCat(kScheme, "://", kHost);
+  request.origin = origin;
+  request.sec_fetch_site = "same-origin";
+  const DaemonServeDecision decision = Serve(request);
+  EXPECT_EQ(DaemonServeVerdict::kFallThrough, decision.verdict);
+  EXPECT_STREQ(daemon_serve_reason::kOriginHeadersNotReproducible,
+               decision.reason);
+}
+
+TEST_F(DaemonServeArmTest, WithTheGuardOffASameOriginAnswerIsAsBefore) {
+  SetAlternates("09:00:1,0c:00:0");
+  DaemonServeRequest request = Request("image/webp");
+  const GoogleString origin = StrCat(kScheme, "://", kHost);
+  request.origin = origin;
+  request.sec_fetch_site = "same-origin";
+  DaemonServeReader reader(abi_.get(), cache_);
+  reader.set_cors_guard(false);
+  const DaemonServeDecision decision = reader.Serve(request, 1100);
+  EXPECT_EQ(DaemonServeVerdict::kServeOptimized, decision.verdict);
+  EXPECT_FALSE(decision.vary_origin);
+}
+
+TEST_F(DaemonServeArmTest, ASameOriginRequestAsksForNoOriginRefresh) {
+  // The refresh drops the stored variants on the premise that this request
+  // records the file again.  A request carrying Origin is never recorded, so
+  // each one would drop and rebuild them for nothing.
+  setenv("PS_STUB_INSERTED_AT", "1", 1);  // now is 1100, max-age 600
+  SetAlternates("09:00:1,0c:00:0");
+  DaemonServeRequest request = Request("image/webp");
+  ASSERT_TRUE(Serve(request).stale_variant_expired_by_age);
+  const GoogleString origin = StrCat(kScheme, "://", kHost);
+  request.origin = origin;
+  request.sec_fetch_site = "same-origin";
+  const DaemonServeDecision decision = Serve(request);
+  EXPECT_EQ(DaemonServeVerdict::kFallThrough, decision.verdict);
+  EXPECT_STREQ(daemon_serve_reason::kNeedsRevalidation, decision.reason);
+  EXPECT_FALSE(decision.stale_variant_expired_by_age);
+}
+
 TEST_F(DaemonServeArmTest, TheFlagIsReadOffTheByIdOriginalAndNowhereElse) {
   // THE STRUCTURAL FALSE ALL-CLEAR THIS PINS.  The bit lives only on the entry
   // the writer stamped; the optimizer builds its variants with a clear flags
@@ -1292,7 +1506,7 @@ TEST_F(DaemonServeArmTest, TheRuleSixReasonIsNotTheColdOne) {
 }
 
 TEST_F(DaemonServeArmTest, RefusesUrlsNeitherArmCanNameAnEntryWith) {
-  SetAlternates("09:00:1");
+  SetAlternates("09:00:1,0c:00:0");
   DaemonServeRequest query = Request("image/webp");
   query.url = "/a/photo.png?v=2";
   EXPECT_STREQ(daemon_serve_reason::kUrlNotKeySafe, Serve(query).reason);
@@ -1310,7 +1524,7 @@ TEST_F(DaemonServeArmTest, RefusesUrlsNeitherArmCanNameAnEntryWith) {
 TEST_F(DaemonServeArmTest, VaryAccentIsEmittedForEitherReasonAndKeptDistinct) {
   // (i) THIS ARM negotiated: an image variant chosen from the client's
   //     Accept.
-  SetAlternates("09:00:1");
+  SetAlternates("09:00:1,0c:00:0");
   DaemonServeDecision negotiated = Serve(Request("image/webp"));
   EXPECT_TRUE(negotiated.emit_vary_accept);
   EXPECT_TRUE(negotiated.vary_accept_negotiated);
@@ -1468,27 +1682,162 @@ TEST_F(DaemonServeArmTest, ClauseTwoOnAnImageVariantIsNotJustClauseOne) {
   EXPECT_TRUE(decision.emit_vary_accept);
 }
 
-TEST_F(DaemonServeArmTest, AVariantWithNoDurableOriginalDeclaresNothing) {
-  // The honest limit of sourcing clause (ii) from the by-id read: a variant
-  // whose durable original is not in this cache at all.  Nothing here knows
-  // what the origin said, so the clause answers false rather than guessing.
-  //
-  // THE VARIANT CARRIES 0x04 DELIBERATELY, and that is what makes this case
-  // discriminating rather than decorative.  A variant with a clear byte
-  // answers false under the correct code AND under a regression to reading
-  // the served entry, so it would pass either way and prove nothing.  With
-  // the bit SET on the variant, the two implementations disagree: reading the
-  // durable original still answers false (there is no original to read), and
-  // reading the entry being served answers true off a byte that is not the
-  // origin's statement at all.  A variant carrying that bit is not a shape
-  // the peer produces -- which is precisely why it is safe to use here to
-  // separate the two reads.
+TEST_F(DaemonServeArmTest, ClauseTwoIsNotReadOffTheServedVariant) {
+  // The variant carries 0x04 and its original does not.  Not a shape the peer
+  // produces, which is what separates the two reads: the origin's statement is
+  // the original's byte, so the answer is false.
   setenv("PS_STUB_READ_CONTENT_TYPE", "1", 1);  // css
-  SetAlternates("08:04:1");
+  SetAlternates("08:04:1,0c:00:0");
   const DaemonServeDecision decision = Serve(Request("text/css,*/*"));
   ASSERT_EQ(DaemonServeVerdict::kServeOptimized, decision.verdict);
   EXPECT_FALSE(decision.vary_accept_origin_declared);
   EXPECT_FALSE(decision.emit_vary_accept);
+}
+
+TEST_F(DaemonServeArmTest, AVariantWithoutItsOriginalIsNotServed) {
+  // What the origin said about the URL is on the original alone, so without
+  // it nothing stored is served, whatever the class.  Cold, as for a key with
+  // nothing under it: the request goes out and records the original again.
+  struct Case {
+    const char* content_type;
+    const char* accept;
+    const char* alternates;
+  } const kCases[] = {
+      {"3", "image/webp,*/*", "09:00:1,0a:00:1"},
+      {"1", "text/css,*/*;q=0.1", "08:00:1,48:00:1,88:00:1"},
+      {"2", "*/*", "08:00:1,48:00:1,88:00:1"},
+  };
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(c.alternates);
+    setenv("PS_STUB_READ_CONTENT_TYPE", c.content_type, 1);
+    SetAlternates(c.alternates);
+    for (const bool encoded : {false, true}) {
+      DaemonServeRequest request = Request(c.accept);
+      request.accept_encoding = "gzip, deflate, br";
+      const DaemonServeDecision decision =
+          encoded ? ServeEncoded(request) : Serve(request);
+      EXPECT_EQ(DaemonServeVerdict::kFallThrough, decision.verdict);
+      EXPECT_STREQ(daemon_serve_reason::kNoEntry, decision.reason);
+      EXPECT_EQ(kPsServeClassOriginalCold, decision.serve_class);
+      EXPECT_FALSE(decision.selected);
+      EXPECT_TRUE(decision.body.empty());
+    }
+  }
+}
+
+TEST_F(DaemonServeArmTest, AnOriginalMissingForOneReadStopsThatServeOnly) {
+  // An unmarked URL: served, one ordinary answer while the original is away,
+  // then served again.
+  SetAlternates("09:00:1,0c:00:0");
+  setenv("PS_STUB_ORIGINAL_FLAGS_SEQUENCE", "00,-,00", 1);
+  const DaemonServeRequest request = Request("image/webp,*/*");
+  EXPECT_EQ(DaemonServeVerdict::kServeOptimized, Serve(request).verdict);
+  EXPECT_EQ(DaemonServeVerdict::kFallThrough, Serve(request).verdict);
+  EXPECT_EQ(DaemonServeVerdict::kServeOptimized, Serve(request).verdict);
+}
+
+// The stand-in's table with the peer's replacement order: opening a write
+// removes the stored original, and only a close that succeeds stores the new
+// one.  The optimized variant is there throughout.
+class ReplacingOriginalAbi : public RecordingDaemonAbi {
+ public:
+  explicit ReplacingOriginalAbi(const DaemonAbi* inner)
+      : RecordingDaemonAbi(inner) {
+    setenv("PS_STUB_ALTERNATES", "09:00:1", 1);
+  }
+  int CacheWriteOriginalSite(void* cache, const char* url, const char* host,
+                             const char* scheme, const char* site,
+                             const PsWriteParams* params,
+                             void** out) const override {
+    flags_ = params->flags;
+    setenv("PS_STUB_ALTERNATES", "09:00:1", 1);
+    return RecordingDaemonAbi::CacheWriteOriginalSite(cache, url, host, scheme,
+                                                      site, params, out);
+  }
+  int WriteClose(void* h) const override {
+    const int rc = RecordingDaemonAbi::WriteClose(h);
+    if (close_rc_ != kPsOk) return close_rc_;
+    if (rc == kPsOk) {
+      char table[32];
+      snprintf(table, sizeof(table), "09:00:1,0c:%02x:0", flags_);
+      setenv("PS_STUB_ALTERNATES", table, 1);
+    }
+    return rc;
+  }
+  void set_close_rc(int rc) { close_rc_ = rc; }
+
+ private:
+  mutable unsigned flags_ = 0;
+  int close_rc_ = kPsOk;
+};
+
+TEST_F(DaemonServeArmTest, NothingIsServedWhileTheOriginalIsBeingReplaced) {
+  // The writer the recorder uses, with a request at every step of the write:
+  // no thread and no wait.
+  const int kErrNoSpace = 4;
+  for (const bool origin_header : {false, true}) {
+    SCOPED_TRACE(origin_header);
+    ReplacingOriginalAbi abi(abi_.get());
+    DaemonRecordInput input;
+    input.url = kUrl;
+    input.hostname = kHost;
+    input.scheme = kScheme;
+    input.site = kSite;
+    input.content_type = "image/png";
+    input.cache_control_lines.push_back("public, max-age=600");
+    input.content_length = 11;
+    input.accept = "image/webp,*/*";
+    input.user_agent = kUaDesktop;
+    input.accept_encoding = "identity";
+    input.response_headers = {{"Content-Type", "image/png"},
+                              {"Cache-Control", "public, max-age=600"}};
+    if (origin_header) {
+      input.response_headers.push_back({"X-Origin-Header", "1"});
+    }
+    const DaemonRecordDecision record =
+        EvaluateDaemonRecordGate(abi, input, 1000);
+    ASSERT_NE(DaemonRecordVerdict::kRefuse, record.verdict) << record.reason;
+    ASSERT_EQ(origin_header,
+              (record.params.flags & kPsFlagOriginHeadersNotReproducible) != 0);
+
+    const auto serve = [&] {
+      DaemonServeReader reader(&abi, cache_);
+      return reader.Serve(Request("image/webp,*/*"), 1100).verdict;
+    };
+    // With its original stored: optimized, or declined for the origin's
+    // header.
+    const DaemonServeVerdict stored = origin_header
+                                          ? DaemonServeVerdict::kFallThrough
+                                          : DaemonServeVerdict::kServeOptimized;
+    const auto store = [&](int close_rc, bool abandon) {
+      abi.set_close_rc(close_rc);
+      DaemonRecordWriter writer(&abi, cache_);
+      ASSERT_EQ(kPsOk, writer.Begin(input, record));
+      EXPECT_EQ(DaemonServeVerdict::kFallThrough, serve());
+      ASSERT_EQ(kPsOk, writer.Append("hello world", 11));
+      EXPECT_EQ(DaemonServeVerdict::kFallThrough, serve());
+      if (abandon) {
+        writer.Abandon();
+      } else {
+        EXPECT_EQ(close_rc, writer.Commit());
+      }
+    };
+
+    store(kPsOk, false);
+    EXPECT_EQ(stored, serve());
+    store(kPsOk, false);  // again, over a stored one
+    EXPECT_EQ(stored, serve());
+
+    // A write that failed or was dropped leaves no original: the ordinary
+    // path, for as long as it takes, until the next one succeeds.
+    store(kErrNoSpace, false);
+    EXPECT_EQ(DaemonServeVerdict::kFallThrough, serve());
+    EXPECT_EQ(DaemonServeVerdict::kFallThrough, serve());
+    store(kPsOk, true);
+    EXPECT_EQ(DaemonServeVerdict::kFallThrough, serve());
+    store(kPsOk, false);
+    EXPECT_EQ(stored, serve());
+  }
 }
 
 TEST_F(DaemonServeArmTest, TheMediaTypeAndTheServedBytesAgree) {
@@ -1501,7 +1850,7 @@ TEST_F(DaemonServeArmTest, TheMediaTypeAndTheServedBytesAgree) {
   // mislabelling with it.
   setenv("PS_STUB_ORIGIN_CT", "image/png", 1);
   setenv("PS_STUB_BODY_MAGIC", "0000002066747970617669660000", 1);  // ftypavif
-  SetAlternates("0a:00:1");
+  SetAlternates("0a:00:1,0c:00:0");
   std::unique_ptr<DaemonServeReader> avif_reader;
   const DaemonServeDecision avif =
       ServeHoldingBytes(Request("image/avif,image/webp"), &avif_reader);
@@ -1510,7 +1859,7 @@ TEST_F(DaemonServeArmTest, TheMediaTypeAndTheServedBytesAgree) {
   EXPECT_EQ("image/avif", avif.content_type);
 
   setenv("PS_STUB_BODY_MAGIC", "5249464620000000574542505650382000", 1);
-  SetAlternates("09:00:1");
+  SetAlternates("09:00:1,0c:00:0");
   std::unique_ptr<DaemonServeReader> webp_reader;
   const DaemonServeDecision webp =
       ServeHoldingBytes(Request("image/webp"), &webp_reader);
@@ -1531,7 +1880,7 @@ TEST_F(DaemonServeArmTest,
   // correct before it.
   setenv("PS_STUB_ORIGIN_CT", "image/gif", 1);
   setenv("PS_STUB_BODY_MAGIC", "474946383961", 1);  // GIF89a
-  SetAlternates("0a:00:1");
+  SetAlternates("0a:00:1,0c:00:0");
   std::unique_ptr<DaemonServeReader> reader;
   const DaemonServeDecision decision =
       ServeHoldingBytes(Request("image/avif,image/webp"), &reader);
@@ -1559,7 +1908,7 @@ TEST_F(DaemonServeArmTest, AnUnconvertedServeStillCarriesTheOriginsOwnField) {
   // already agree and the rule has nothing to change.
   setenv("PS_STUB_ORIGIN_CT", "image/jpeg", 1);
   setenv("PS_STUB_BODY_MAGIC", "ffd8ffe0", 1);
-  SetAlternates("08:00:1");
+  SetAlternates("08:00:1,0c:00:0");
   const DaemonServeDecision reencode = Serve(Request("image/webp"));
   ASSERT_EQ(DaemonServeVerdict::kServeOptimized, reencode.verdict);
   EXPECT_EQ(kPsImageFormatOriginal, ServeImageFormat(reencode.stored_mask));
@@ -1574,7 +1923,7 @@ TEST_F(DaemonServeArmTest, ANonImageVariantIsNeverRelabelled) {
   setenv("PS_STUB_READ_CONTENT_TYPE", "1", 1);  // css
   setenv("PS_STUB_ORIGIN_CT", "text/css", 1);
   setenv("PS_STUB_BODY_MAGIC", "89504e470d0a1a0a", 1);
-  SetAlternates("08:00:1");
+  SetAlternates("08:00:1,0c:00:0");
   std::unique_ptr<DaemonServeReader> reader;
   const DaemonServeDecision decision =
       ServeHoldingBytes(Request("text/css,*/*"), &reader);
@@ -1729,7 +2078,7 @@ TEST_F(DaemonServeArmTest, A304StillCarriesTheRepresentationItRevalidates) {
   // A stamped source binding, so the conditional leg revalidates a real
   // tier-1 tag rather than being unable to match one at all.
   setenv("PS_STUB_ORIGIN_HASH_BYTE", "01", 1);
-  SetAlternates("09:00:1");
+  SetAlternates("09:00:1,0c:00:0");
   const DaemonServeDecision first = Serve(Request("image/webp"));
   ASSERT_FALSE(first.body.empty());
 
@@ -1741,7 +2090,7 @@ TEST_F(DaemonServeArmTest, A304StillCarriesTheRepresentationItRevalidates) {
 }
 
 TEST_F(DaemonServeArmTest, CacheControlComesFromTheStoredOriginState) {
-  SetAlternates("09:00:1");
+  SetAlternates("09:00:1,0c:00:0");
   const DaemonServeDecision decision = Serve(Request("image/webp"));
   // The directive ORDER is the real library's, which the stand-in was
   // corrected to match: pinning the stand-in's own spelling would have been a
@@ -1934,7 +2283,7 @@ TEST_F(DaemonServeArmTest, ASetCookieOnlyNoCacheIsServedOnItsLifetime) {
 
 TEST_F(DaemonServeArmTest, AStaleEntryFallsThroughInsteadOfBeingServed) {
   setenv("PS_STUB_INSERTED_AT", "1", 1);  // now is 1100, max-age 600
-  SetAlternates("09:00:1");
+  SetAlternates("09:00:1,0c:00:0");
   const DaemonServeDecision decision = Serve(Request("image/webp"));
   EXPECT_EQ(DaemonServeVerdict::kFallThrough, decision.verdict);
   EXPECT_STREQ(daemon_serve_reason::kNeedsRevalidation, decision.reason);
@@ -1974,7 +2323,7 @@ TEST_F(DaemonServeArmTest, ANonStatedLifetimeIsServedOnTheTypeDefault) {
   // which is exactly why the derivation has to happen at record time.
   setenv("PS_STUB_ORIGIN_MAXAGE", "0", 1);
   setenv("PS_STUB_ORIGIN_CCFLAGS", "0", 1);  // no lifetime was stated
-  SetAlternates("09:00:1");
+  SetAlternates("09:00:1,0c:00:0");
   const DaemonServeDecision image = Serve(Request("image/webp"));
   EXPECT_EQ(DaemonServeVerdict::kServeOptimized, image.verdict);
   EXPECT_EQ("must-revalidate, max-age=3600", image.cache_control);
@@ -1995,7 +2344,7 @@ TEST_F(DaemonServeArmTest, AnExpiresDerivedLifetimeGovernsTheServe) {
   // serving, not 3600 of it.
   setenv("PS_STUB_ORIGIN_MAXAGE", "600", 1);
   setenv("PS_STUB_ORIGIN_CCFLAGS", "512", 1);  // 0x0200: lifetime stated
-  SetAlternates("09:00:1");
+  SetAlternates("09:00:1,0c:00:0");
   const DaemonServeDecision decision = Serve(Request("image/webp"));
   EXPECT_EQ(DaemonServeVerdict::kServeOptimized, decision.verdict);
   EXPECT_EQ("must-revalidate, max-age=600", decision.cache_control);
@@ -2010,7 +2359,7 @@ TEST_F(DaemonServeArmTest, AnExpiredExpiresEntryIsNotServedFresh) {
   // be served on the image default instead; see the test above it.
   setenv("PS_STUB_ORIGIN_MAXAGE", "0", 1);
   setenv("PS_STUB_ORIGIN_CCFLAGS", "512", 1);  // 0x0200: lifetime stated
-  SetAlternates("09:00:1");
+  SetAlternates("09:00:1,0c:00:0");
   const DaemonServeDecision decision = Serve(Request("image/webp"));
   EXPECT_EQ(DaemonServeVerdict::kFallThrough, decision.verdict);
   EXPECT_STREQ(daemon_serve_reason::kNeedsRevalidation, decision.reason);
@@ -2020,7 +2369,7 @@ TEST_F(DaemonServeArmTest, AnExpiredExpiresEntryIsNotServedFresh) {
 }
 
 TEST_F(DaemonServeArmTest, AClientForcedReloadFallsThrough) {
-  SetAlternates("09:00:1");
+  SetAlternates("09:00:1,0c:00:0");
   DaemonServeRequest request = Request("image/webp");
   request.cache_control = "no-cache";
   EXPECT_EQ(DaemonServeVerdict::kFallThrough,
@@ -2029,12 +2378,15 @@ TEST_F(DaemonServeArmTest, AClientForcedReloadFallsThrough) {
 
 TEST_F(DaemonServeArmTest, AClientReloadIsServedFromTheCopyUnlessHonoured) {
   // The switch is OFF by default: a reload is a request like any other.
-  SetAlternates("09:00:1");
+  SetAlternates("09:00:1,0c:00:0");
   for (const char* cache_control : {"no-cache", "max-age=0"}) {
     DaemonServeRequest request = Request("image/webp");
     request.cache_control = cache_control;
-    EXPECT_EQ(DaemonServeVerdict::kServeOptimized, Serve(request).verdict)
+    const DaemonServeDecision served = Serve(request);
+    EXPECT_EQ(DaemonServeVerdict::kServeOptimized, served.verdict)
         << cache_control;
+    EXPECT_TRUE(served.client_reload_ignored) << cache_control;
+    EXPECT_FALSE(ServeHonouringReloads(request).client_reload_ignored);
     EXPECT_EQ(DaemonServeVerdict::kFallThrough,
               ServeHonouringReloads(request).verdict)
         << cache_control;
@@ -2044,6 +2396,7 @@ TEST_F(DaemonServeArmTest, AClientReloadIsServedFromTheCopyUnlessHonoured) {
   EXPECT_EQ(DaemonServeVerdict::kServeOptimized, Serve(pragma).verdict);
   EXPECT_EQ(DaemonServeVerdict::kFallThrough,
             ServeHonouringReloads(pragma).verdict);
+  EXPECT_FALSE(Serve(Request("image/webp")).client_reload_ignored);
   // Honoured, an ordinary request still gets the copy.
   EXPECT_EQ(DaemonServeVerdict::kServeOptimized,
             ServeHonouringReloads(Request("image/webp")).verdict);
@@ -2143,7 +2496,7 @@ TEST_F(DaemonServeArmTest, ConditionalOnTheDerivedTagYields304) {
   // discriminating -- the tag the origin itself would send must not
   // validate the plane that was derived from it.
   setenv("PS_STUB_ORIGIN_ETAG", "\"origin-tag\"", 1);
-  SetAlternates("09:00:1");
+  SetAlternates("09:00:1,0c:00:0");
   const DaemonServeDecision first = Serve(Request("image/webp"));
   ASSERT_FALSE(first.etag.empty());
 
@@ -2167,7 +2520,7 @@ TEST_F(DaemonServeArmTest, EveryHitReportsHowOldTheEntryIs) {
   // it for 700.  The value was being computed by the peer's freshness
   // evaluator and discarded.
   setenv("PS_STUB_INSERTED_AT", "1000", 1);  // now is 1100
-  SetAlternates("09:00:1");
+  SetAlternates("09:00:1,0c:00:0");
   EXPECT_EQ(100u, Serve(Request("image/webp")).age_seconds);
   setenv("PS_STUB_INSERTED_AT", "1090", 1);
   EXPECT_EQ(10u, Serve(Request("image/webp")).age_seconds);
@@ -2202,7 +2555,7 @@ TEST_F(DaemonServeArmTest, IfModifiedSinceIsHonouredOnTheOriginPlaneOnly) {
   // `Last-Modified` -- it is not the representation the origin's validator
   // describes -- so answering 304 to a conditional over it would validate
   // bytes the client has never seen.
-  SetAlternates("09:00:1");
+  SetAlternates("09:00:1,0c:00:0");
   DaemonServeRequest on_a_variant = Request("image/webp");
   on_a_variant.if_modified_since = kAtTheStamp;
   const DaemonServeDecision variant = Serve(on_a_variant);
@@ -2261,7 +2614,7 @@ TEST_F(DaemonServeArmTest,
 
   // A tier-1 variant.
   setenv("PS_STUB_ORIGIN_HASH_BYTE", "01", 1);
-  SetAlternates("09:00:1");
+  SetAlternates("09:00:1,0c:00:0");
   const DaemonServeDecision variant = Serve(star);
   EXPECT_EQ(DaemonServeVerdict::kServeOptimized, variant.verdict);
   EXPECT_TRUE(variant.not_modified);
@@ -2275,7 +2628,7 @@ TEST_F(DaemonServeArmTest,
   // A variant that carries no origin identity at all.
   unsetenv("PS_STUB_ORIGIN_HASH_BYTE");
   unsetenv("PS_STUB_ORIGIN_ETAG");
-  SetAlternates("09:00:1");
+  SetAlternates("09:00:1,0c:00:0");
   const DaemonServeDecision plain = Serve(star);
   EXPECT_EQ(DaemonServeVerdict::kServeOptimized, plain.verdict);
   EXPECT_TRUE(plain.not_modified);
@@ -2392,7 +2745,7 @@ TEST_F(DaemonServeArmTest, TheCapabilityMaskIsAFunctionOfRequestHeadersAlone) {
   // A stamped source binding, so the serves carry a validator and the
   // equality pinned at the end compares two real tags, not two empty ones.
   setenv("PS_STUB_ORIGIN_HASH_BYTE", "01", 1);
-  SetAlternates("08:00:1,09:00:1,0a:00:1");
+  SetAlternates("08:00:1,09:00:1,0a:00:1,0c:00:0");
 
   // Two requests that differ only in `Accept` must classify differently and
   // select differently.
@@ -3084,7 +3437,7 @@ TEST_F(DaemonServeArmTest, ConcurrentServeProbesStayIndependent) {
   // the seam's exact shape.  Every probe must come back the same decision a
   // single-threaded serve produces: the verdict, the variant, and the body
   // length the stand-in derives from the id.
-  SetAlternates("09:00:1");
+  SetAlternates("09:00:1,0c:00:0");
   DaemonServeStats stats(abi_.get(), "/run/parity/cache");
   constexpr int kThreads = 8;
   constexpr int kProbes = 50;
@@ -3155,7 +3508,7 @@ TEST_F(DaemonServeArmTest, ADurableOriginalServeIsNotCountedAsOptimizerServed) {
 
   // A variant answer moves the optimizer-served total and its per-class
   // split, and leaves the original counter where it was.
-  SetAlternates("09:00:1");
+  SetAlternates("09:00:1,0c:00:0");
   const DaemonServeDecision variant = Serve(Request("image/webp"));
   ASSERT_EQ(DaemonServeVerdict::kServeOptimized, variant.verdict);
   RecordDaemonServeCounters(&rewrite_stats, variant, DaemonServeSent());
@@ -4111,6 +4464,75 @@ TEST_F(DaemonServeArmTest, AStylesheetOriginalOnlyFamilyIsReNotifiedToo) {
   EXPECT_TRUE(decision.renotify_original_only);
 }
 
+TEST_F(DaemonServeArmTest, ANoTransformOriginalIsNeverAskedFor) {
+  setenv("PS_STUB_ORIGIN_CCFLAGS",
+         IntegerToString(kPsCcOriginNoTransform).c_str(), 1);
+  DaemonHealNotifyLimiter limiter(1);
+  // An image, a stylesheet with no copy at all, and one that looks as if its
+  // optimized copy went missing: each of them is asked for without the
+  // directive (the cases above).
+  SetAlternates("0c:00:0");
+  const DaemonServeDecision image =
+      ServeWithLimiter(Request("image/webp"), &limiter);
+  setenv("PS_STUB_READ_CONTENT_TYPE", "1", 1);  // css
+  setenv("PS_STUB_ORIGIN_CT", "text/css", 1);
+  const DaemonServeDecision css =
+      ServeWithLimiter(CssRequest("identity"), &limiter);
+  UseStylesheetWithoutAnIdentityCopy("4307", "3899");
+  DaemonHealNotifyLimiter second_limiter(1);
+  const DaemonServeDecision lost =
+      ServeWithLimiter(CssRequest("identity"), &second_limiter);
+  for (const DaemonServeDecision* decision : {&image, &css, &lost}) {
+    ASSERT_EQ(DaemonServeVerdict::kServeOriginal, decision->verdict);
+    EXPECT_FALSE(decision->renotify_original_only);
+    EXPECT_FALSE(decision->lost_optimized_copy);
+    EXPECT_FALSE(decision->original_only_family);
+  }
+}
+
+TEST_F(DaemonServeArmTest, ANoTransformOriginalIsServedInsteadOfItsVariants) {
+  UseStylesheetFamily();
+  ASSERT_EQ(DaemonServeVerdict::kServeOptimized,
+            Serve(CssRequest("identity")).verdict);
+  setenv("PS_STUB_ORIGIN_CCFLAGS",
+         IntegerToString(kPsCcOriginNoTransform).c_str(), 1);
+  const DaemonServeDecision plain = Serve(CssRequest("identity"));
+  EXPECT_EQ(DaemonServeVerdict::kServeOriginal, plain.verdict);
+  EXPECT_EQ(kPsSentinelOriginal, plain.alternate_id);
+  const DaemonServeDecision coded = ServeEncoded(CssRequest("gzip, br"));
+  EXPECT_EQ(DaemonServeVerdict::kServeOriginal, coded.verdict);
+  EXPECT_EQ(kPsSentinelOriginal, coded.alternate_id);
+}
+
+// A file that a page names with an integrity hash.
+TEST_F(DaemonServeArmTest, AnOriginalOnlyReaderSendsAndAsksForNoVariant) {
+  UseStylesheetFamily();
+  ASSERT_EQ(DaemonServeVerdict::kServeOptimized,
+            Serve(CssRequest("identity")).verdict);
+  DaemonServeReader reader(abi_.get(), cache_);
+  reader.set_original_only(true);
+  reader.set_serve_stored_encodings(true);
+  for (const char* encoding : {"identity", "gzip, br"}) {
+    const DaemonServeDecision decision =
+        reader.Serve(CssRequest(encoding), 1100 /* now_seconds */);
+    EXPECT_EQ(DaemonServeVerdict::kServeOriginal, decision.verdict);
+    EXPECT_EQ(kPsSentinelOriginal, decision.alternate_id);
+  }
+
+  // And a file without variants is not asked for.
+  SetAlternates("0c:00:0");
+  DaemonHealNotifyLimiter limiter(1);
+  ASSERT_TRUE(ServeWithLimiter(CssRequest("identity"), &limiter)
+                  .renotify_original_only);
+  DaemonHealNotifyLimiter second_limiter(1);
+  reader.set_heal_notify_limiter(&second_limiter);
+  const DaemonServeDecision alone =
+      reader.Serve(CssRequest("identity"), 1100 /* now_seconds */);
+  EXPECT_EQ(DaemonServeVerdict::kServeOriginal, alone.verdict);
+  EXPECT_FALSE(alone.renotify_original_only);
+  EXPECT_FALSE(alone.original_only_family);
+}
+
 TEST_F(DaemonServeArmTest, TheOriginalOnlyStateIsCounted) {
   SimpleStats stats(thread_system_.get());
   RewriteStats::InitStats(&stats);
@@ -5003,7 +5425,7 @@ TEST_F(DaemonServeArmTest, TheSizesOfARealServeAreItsOriginAndItsBody) {
   setenv("PS_STUB_ORIGIN_HASH_BYTE", "01", 1);
 
   // The client's own variant.
-  SetAlternates("09:00:1");
+  SetAlternates("09:00:1,0c:00:0");
   const DaemonServeRequest request = Request("image/webp");
   const DaemonServeDecision exact = Serve(request);
   ASSERT_EQ(DaemonServeVerdict::kServeOptimized, exact.verdict);
@@ -5165,7 +5587,11 @@ TEST_F(DaemonServePurgeFenceTest,
   SetAlternates("09:00:1,0a:00:1");
   fence_.NoteUrlPurge("http://example.com/a/photo.png",
                       1000 * Timer::kSecondMs);
-  ExpectPurged(ServeFenced(Request("image/webp,*/*"), &fence_));
+  const DaemonServeDecision decision =
+      ServeFenced(Request("image/webp,*/*"), &fence_);
+  EXPECT_EQ(DaemonServeVerdict::kFallThrough, decision.verdict);
+  EXPECT_EQ(kPsServeClassOriginalCold, decision.serve_class);
+  EXPECT_TRUE(decision.body.empty());
 }
 
 TEST_F(DaemonServePurgeFenceTest, APurgeOfEverythingCoversBothAndOnlyTheOlder) {

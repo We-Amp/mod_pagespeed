@@ -66,6 +66,12 @@ void ApacheRequestToResponseHeaders(const request_rec& request,
                                     ResponseHeaders* headers,
                                     ResponseHeaders* err_headers);
 
+// Appends the values of the header lines called name in err_headers_out, where
+// httpd keeps what a CGI script or PHP-FPM sent (and "Header always set" put)
+// until it merges them with headers_out when sending the response.
+void ErrHeaderValues(const request_rec& request, const char* name,
+                     StringVector* values);
+
 // Adds to `headers` the Content-Encoding the origin itself applied to the
 // response, which headers_out cannot show before the protocol filters merge
 // it in: a script origin's headers sit in err_headers_out, and the coding

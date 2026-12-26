@@ -28,6 +28,7 @@ mod_pagespeed is a web performance optimization middleware originally created by
 
 **Deployment modes:**
 - **Apache module** (`mod_instaweb`) - Traditional Apache HTTP Server integration
+- **Nginx module** - Native nginx integration (`pagespeed/nginx/`)
 - **Envoy filter** - Modern proxy-based deployment
 - **Windows/IIS** - Native IIS module (actively developed)
 
@@ -78,7 +79,7 @@ bazelisk test --config=vendored --config=windows --config=clang-cl --config=win-
 
 ASan in IIS context requires `halt_on_error=0` (set in `dll_main.cc`) because `w3wp.exe` handles many requests and a halt would kill the process pool. ASan logs are written to `C:\pagespeed_asan*`.
 
-**LLVM version divergence:** the Linux dev container and the maintainer CI use **clang-20** (`docker/Dockerfile`, `clang-format-20`/`clang-tidy-20`). The Windows side uses **LLVM 19**, pre-installed on the Windows build machines. The Windows CI lanes (Windows Build, Windows Unit Tests, IIS System Tests, Windows ASan — maintainer-side) prepend the `C:\Program Files\LLVM\lib\clang\19\lib\windows` ASan runtime dir, and `.bazelrc` `build:win-asan` (lines ~343 and ~356) uses that same `LLVM\lib\clang\19\lib\windows` runtime path. The lanes and `.bazelrc` agree on the clang 19 runtime, so `win-asan` resolves the correct ASan runtime both in CI and on a local Windows box with LLVM 19 installed.
+**LLVM version divergence:** the Linux dev container and the maintainer CI use **clang-20** (`docker/Dockerfile`, `clang-format-20`/`clang-tidy-20`). The Windows side uses **LLVM 19**, pre-installed on the Windows build machines. The Windows CI lanes (Windows Build, Windows Unit Tests, IIS System Tests, Windows ASan — maintainer-side) prepend the `C:\Program Files\LLVM\lib\clang\19\lib\windows` ASan runtime dir, and `.bazelrc` `build:win-asan` uses that same `LLVM\lib\clang\19\lib\windows` runtime path. The lanes and `.bazelrc` agree on the clang 19 runtime, so `win-asan` resolves the correct ASan runtime both in CI and on a local Windows box with LLVM 19 installed.
 
 **Important:** Do NOT use `--jobs` to limit parallelism. Bazel manages resources automatically. Restricting jobs causes massive slowdowns especially for sanitizer builds.
 
@@ -121,7 +122,7 @@ the most common orientation mistake in this repo.
 
 | Tree | Holds | Notes |
 |------|-------|-------|
-| `net/instaweb/` | ~57 rewriter filters (`net/instaweb/rewriter/*_filter.cc`, e.g. `cache_extender.cc`, `add_instrumentation_filter.cc`) plus their support code, `RewriteDriver`, and `RewriteOptions` (`net/instaweb/rewriter/rewrite_driver.cc`, `rewrite_options.cc`) — `net/instaweb/rewriter/` holds ~133 `.cc` in all | Legacy `net_instaweb::` namespace. To add or edit a rewriter filter, work HERE, not under `pagespeed/`. |
+| `net/instaweb/` | The rewriter filters (`net/instaweb/rewriter/`, mostly `*_filter.cc`, e.g. `add_instrumentation_filter.cc`; some are named otherwise, e.g. `cache_extender.cc`) plus their support code, `RewriteDriver`, and `RewriteOptions` (`net/instaweb/rewriter/rewrite_driver.cc`, `rewrite_options.cc`) | Legacy `net_instaweb::` namespace. To add or edit a rewriter filter, work HERE, not under `pagespeed/`. |
 | `net/instaweb/{htmlparse,http,util,spriter}/` | Legacy HTML-parse / HTTP / util / image-spriter support | — |
 | `net/instaweb/rewriter/generated/` | Generated esbuild output for the rewriter client JS (minified `*_opt` / readable `*_dbg` bundles) | **GENERATED, DO NOT EDIT BY HAND.** These files are bundler output and carry no in-file DO-NOT-EDIT marker. Edit the source `.js` and regenerate via `tools/regenerate-rewriter-js.sh`; the generated set is hash-guarded by `net/instaweb/rewriter/generated/.source-hash` (run `tools/regenerate-rewriter-js.sh --check-hash` to detect staleness; the `verify_generated_js` genrule in `net/instaweb/rewriter/BUILD` enforces it at build time). |
 | `pagespeed/` | Modern subsystems: port adapters (`apache/`, `nginx/`, `envoy/`, `iis/`), `kernel/`, `system/`, `automatic/` | See [Code Architecture](#code-architecture). |
@@ -138,6 +139,7 @@ must look under `net/instaweb/rewriter/`.
 |-----------|---------|
 | `kernel/` | Foundation: base utilities, HTML parsing, HTTP, caching, image processing, threading |
 | `apache/` | Apache module integration |
+| `nginx/` | Nginx module integration |
 | `envoy/` | Envoy filter (uses libcurl for fetching, not Envoy's HTTP client) |
 | `iis/` | IIS native module |
 | `system/` | System abstractions (admin UI, cache backends) |
@@ -149,7 +151,7 @@ The admin console is a Svelte/Vite single-page app under `pagespeed/system/conso
 
 - **RewriteDriver** - Per-request optimization coordinator
 - **RewriteDriverFactory** - Creates drivers, manages server-wide state
-- **ProxyFetch** (`pagespeed/automatic/proxy_fetch.h`) - HTML rewriting engine used by Apache, Envoy, and IIS
+- **ProxyFetch** (`pagespeed/automatic/proxy_fetch.h`) - HTML rewriting engine used by Apache, Nginx, Envoy, and IIS
 - **ProcessContext** - Global singleton for domain registry, HTML keywords (must be constructed exactly once per process)
 
 ### Logging System
@@ -334,7 +336,7 @@ Run `./test/system/run_system_tests.sh`; see `docs/test-catalog.md` for current 
 
 Run `./test/system/run_nginx_tests.sh`; see `docs/test-catalog.md` for current pass/skip counts.
 
-The nginx skips include all `not_envoy` tests, plus nginx-specific skips.
+The nginx run skips tests marked `not_nginx`. `not_envoy` is a separate marker and does not skip a test on nginx.
 
 Run tests:
 ```bash
@@ -348,7 +350,7 @@ The nginx module uses a Unix pipe (`NgxEventConnection` in `pagespeed/nginx/ngx_
 **Rules:**
 - Never call nginx C API functions (`ngx_http_*`) directly from a PSOL worker thread. Only call them from the event loop thread (inside `ReadCallback` or functions it calls).
 - New filter header modifications that need to reach nginx must be buffered and transmitted via the pipe mechanism, not via direct nginx API calls.
-- The pipe capacity matters on high-throughput systems — a full pipe causes silent dropped events.
+- A full pipe neither blocks nor drops events: they go to an in-process overflow queue that the event loop flushes (`NgxEventConnection::FlushOverflow`).
 
 ### Known Differences from Apache
 
@@ -358,7 +360,6 @@ The nginx module uses a Unix pipe (`NgxEventConnection` in `pagespeed/nginx/ngx_
 | IPRO cache lifetime | Fixed: static file server now omits explicit Cache-Control (matching Apache), so PSOL uses `implicit_cache_ttl_ms` |
 | IPRO ETag format | Fixed: PSOL core correctly sets `PSA-aj` ETag via `FixFetchFallbackHeaders` |
 | `X-PSA-Blocking-Rewrite` | Supported via `blocking_rewrite_key` config option |
-| Version shows placeholders | Missing genrule for `version.h.in` processing |
 
 **`combine_css` timeout details**: Nginx streams response chunks through `OnSendResponse` → `NgxBaseFetch::Write()` → ProxyFetch. When ProxyFetch needs to fetch sub-resources (CSS files to combine) before it can emit output, and the sub-resource fetch takes longer than nginx's `send_timeout`, nginx terminates the connection. The fix pattern is to pre-fetch all sub-resources before beginning the response, then reply with the combined output.
 
@@ -409,7 +410,7 @@ The `--config=vendored` flag uses the `vendor/repo-cache` repository cache and t
 See `pagespeed/iis/CLAUDE.md` for the authoritative file map (key files, request-pipeline notifications, state-machine flags). Two facts worth restating here:
 
 - **Config format:** `pagespeed.config` (primary) / `iiswebspeed.config` (fallback) — a flat file parsed with RE2 match rules (`iis_configuration.cpp`/`.h`). `web.config` is module registration only (`New-WebGlobalModule` + `requestFiltering`), not PageSpeed configuration.
-- **Single server context:** The IIS module uses a single `IisServerContext` for all requests within an application pool. This simplified architecture avoids lifetime management issues that can occur with per-site contexts.
+- **One server context per site application:** Each worker process keeps one `IisProcessContext`, with its own `IisServerContext`, per site application ID (`site_contexts_` in `iis_module_factory.h`). An application pool that hosts several sites therefore has several server contexts, so do not treat server-context state as pool-wide.
 
 ### Build Status
 
@@ -537,22 +538,21 @@ which is gitignored):
 
 1. **googleurl requires clang-cl** - LLVM installed automatically by provisioning
 2. **Git Bash path conversion** - When running pytest from Git Bash, paths like `/` get converted to Windows paths. Use `cmd /c` to run tests with environment variables
-3. **yq symlink on Windows** - No longer applies: Envoy 1.40's repository rules do not run yq, so `bazel/envoy_repo_yq_windows.patch` is gone
-4. **Winsock header ordering** - On Windows, `winsock2.h` must be included BEFORE `windows.h` and `httpserv.h` to avoid redefinition errors (fd_set, timeval, hostent)
-5. **clang-cl defines `_WIN32` not `WIN32`** - Use `#if defined(_WIN32) || defined(WIN32)` for Windows-specific code
-6. **IIS static files lack Cache-Control** - IIS serves static CSS/JS without Cache-Control headers by default; IPRO-processed resources get proper cache headers
-7. **Noscript insertion for old browsers** - PageSpeed adds noscript fallback tags for older user-agents (e.g., Chrome 6), which can increase HTML size
-8. **IIS `allowDoubleEscaping` required** - Combined resource URLs contain `+` characters (e.g., `a.css+b.css.pagespeed.cc.HASH.css`) which trigger IIS RequestFilteringModule 404.11 errors. Set `<requestFiltering allowDoubleEscaping="true" />` in `applicationhost.config` or `web.config`. The `Setup-IISExpress.ps1` script configures this automatically
-9. **IIS `Clear()` clears headers AND body** - `IHttpResponse::Clear()` clears both response headers and entity body, not just the body. Headers set before `Clear()` in `OnSendResponse` will not survive. Headers must be set after `Clear()` or in `HandleDone()`/`HandleHeadersComplete()`
-10. **IIS Express vs full IIS port conflict** - If full IIS (W3SVC, PID 4) is running on the same port, it handles requests instead of IIS Express. Stop W3SVC/WAS before starting IIS Express: `Stop-Service W3SVC -Force; Stop-Service WAS -Force`. Verify with `netstat -ano | grep :8080`
-11. **IIS Express `allowDefinition` must use `AppHostOnly`** - When full IIS is also installed, `allowDefinition="MachineOnly"` in IIS Express's `applicationhost.config` causes startup failure ("Configuration section can only be set in machine.config"). Use `AppHostOnly` instead
+3. **Winsock header ordering** - On Windows, `winsock2.h` must be included BEFORE `windows.h` and `httpserv.h` to avoid redefinition errors (fd_set, timeval, hostent)
+4. **clang-cl defines `_WIN32` not `WIN32`** - Use `#if defined(_WIN32) || defined(WIN32)` for Windows-specific code
+5. **IIS static files lack Cache-Control** - IIS serves static CSS/JS without Cache-Control headers by default; IPRO-processed resources get proper cache headers
+6. **Noscript insertion for old browsers** - PageSpeed adds noscript fallback tags for older user-agents (e.g., Chrome 6), which can increase HTML size
+7. **IIS `allowDoubleEscaping` required** - Combined resource URLs contain `+` characters (e.g., `a.css+b.css.pagespeed.cc.HASH.css`) which trigger IIS RequestFilteringModule 404.11 errors. Set `<requestFiltering allowDoubleEscaping="true" />` in `applicationhost.config` or `web.config`. The `Setup-IISExpress.ps1` script configures this automatically
+8. **IIS `Clear()` clears headers AND body** - `IHttpResponse::Clear()` clears both response headers and entity body, not just the body. Headers set before `Clear()` in `OnSendResponse` will not survive. Headers must be set after `Clear()` or in `HandleDone()`/`HandleHeadersComplete()`
+9. **IIS Express vs full IIS port conflict** - If full IIS (W3SVC, PID 4) is running on the same port, it handles requests instead of IIS Express. Stop W3SVC/WAS before starting IIS Express: `Stop-Service W3SVC -Force; Stop-Service WAS -Force`. Verify with `netstat -ano | grep :8080`
+10. **IIS Express `allowDefinition` must use `AppHostOnly`** - When full IIS is also installed, `allowDefinition="MachineOnly"` in IIS Express's `applicationhost.config` causes startup failure ("Configuration section can only be set in machine.config"). Use `AppHostOnly` instead
 
 ### CI-Specific Notes
 
 The Windows CI runs as a GitHub Actions runner **service** (not interactive), which has a minimal environment:
 
 - **`--config=clang-cl` is required** — googleurl `#error`s on plain MSVC. The CI workflow must use `--config=vendored --config=windows --config=clang-cl`.
-- **`--incompatible_strict_action_env`** (`.bazelrc` line 29) sanitizes the environment. Env vars like `PROGRAMFILES` must be set explicitly with a value in `--action_env=VAR=value`, not just forwarded with `--action_env=VAR`.
+- **`--incompatible_strict_action_env`** (`.bazelrc`) sanitizes the environment. Env vars like `PROGRAMFILES` must be set explicitly with a value in `--action_env=VAR=value`, not just forwarded with `--action_env=VAR`.
 - **PATH must include Python and Git tools** — the service doesn't inherit the interactive user's PATH. Python must come before Git's `usr/bin` (Git ships a broken `python3` stub). Set per-step in the CI workflow.
 - **`--workspace_status_command`** — the tarball has no `.git` directory, so the default workspace status script (`bazel/get_workspace_status`) fails. Override with `--workspace_status_command="cmd /c echo."` for Windows.
 
@@ -588,7 +588,7 @@ After `RewriteOptions` are initialized from the configuration file, they are fro
 
 Per-request option overrides (e.g., from query parameters) work through a different mechanism (`determine_options` in `iis_misc.cpp`) that creates a request-scoped copy, not by mutating the frozen global options.
 
-### Shared Memory (Correction)
+### Shared Memory
 
 The IIS module currently uses `InProcessSharedMem`, NOT `WindowsSharedMem`. Each `w3wp.exe` worker process has independent statistics — there is no cross-process statistics sharing on IIS. `WindowsSharedMem` exists in the codebase (`pagespeed/kernel/sharedmem/windows_shared_mem.h`) but is not wired in.
 
@@ -611,19 +611,19 @@ Headers prefixed with `__x_` in `PopulateResponseHeaders()` are internal IIS-spe
 - Add initialization to `DllMain` that allocates resources requiring other DLLs
 - Use static constructors in translation units linked into the IIS DLL that load DLLs
 
-Apache creates `ProcessContext` in `ap_hook_pre_config` (no loader lock). Envoy creates `ProcessContext` lazily via `EnvoyProcessContext` constructor (in `http_filter_config.cc`). The IIS path is the most constrained.
+Apache holds `ProcessContext` in the file-static `apache_process_context` (`mod_instaweb.cc`), so it is constructed when httpd loads the module. Envoy creates `ProcessContext` lazily via `EnvoyProcessContext` constructor (in `http_filter_config.cc`). The IIS path is the most constrained.
 
 ### Two IisRewriteDriverFactory Files (edit the live one)
 
 There are TWO files named `iis_rewrite_driver_factory`. Editing the wrong one
 leaves the build green while the real code is untouched.
 
-- **LIVE:** `pagespeed/iis/iis_rewrite_driver_factory.cpp` (721 lines) — the IIS-module factory. `ForbidFiltersByCommaSeparatedList` (see [Header-Before-Body Constraint](#header-before-body-constraint)) and the port-80 hardcoding below live here. Make IIS-module changes HERE.
-- **BUILD-INERT:** `pagespeed/windows/iis_rewrite_driver_factory.cc` (85 lines) — a separate experimental C-API DLL factory. Its `pagespeed/windows/BUILD` target is `tags = ["manual"]`, so it is excluded from `//pagespeed/...` builds. Do not edit it for IIS-module changes.
+- **LIVE:** `pagespeed/iis/iis_rewrite_driver_factory.cpp` — the IIS-module factory. `ForbidFiltersByCommaSeparatedList` (see [Header-Before-Body Constraint](#header-before-body-constraint)) and the port-80 constructor argument below live here. Make IIS-module changes HERE.
+- **BUILD-INERT:** `pagespeed/windows/iis_rewrite_driver_factory.cc` — a separate experimental C-API DLL factory. Its `pagespeed/windows/BUILD` target is `tags = ["manual"]`, so it is excluded from `//pagespeed/...` builds. Do not edit it for IIS-module changes.
 
-### Port 80 Hardcoding (Known Limitation)
+### Port 80 in the Factory Constructor
 
-`IisRewriteDriverFactory` is constructed with hardcoded port `80` (`pagespeed/iis/iis_rewrite_driver_factory.cpp` — the live factory, see above). For HTTPS listeners on port 443 or non-standard ports, the loopback fetch URL constructed by `LoopbackRouteFetcher` will use the wrong port for IPRO resource back-fetching. This is a known bug (see `TODO: fix port!` in `iis_server_context.cpp:32`).
+`IisRewriteDriverFactory` passes a placeholder host and port (`"foo.com"`, `80`) to its base class (`pagespeed/iis/iis_rewrite_driver_factory.cpp` — the live factory, see above). Do not read the port of a request or site from the factory: `IisServerContext` is constructed with the port of the request URL, and `LoopbackRouteFetcher` uses the request's local port (`SystemServerContext`).
 
 ## Supplementary Documentation
 
@@ -646,7 +646,7 @@ leaves the build green while the real code is untouched.
 - If the change is genuinely invisible to users, waive it with a mandatory reason in a commit message or the PR body: `Release-Note: none - <why this is invisible to users>` (`-`, `:`, en dash or em dash all work; the reason must be at least 12 characters).
 - Security fixes are not opened as public pull requests or issues; follow `SECURITY.md`.
 - Check it locally before pushing: `bash tools/ci/check_release_note.sh --base origin/master --head HEAD` (self-test: `--self-test`).
-- The GitHub release body is generated, not hand-written: `tools/ci/release_highlights.sh` takes the `## Highlights` section of the tag's `# mod_pagespeed <version> Release Notes` entry in `RELEASE_NOTES.md`, and the Create Release step fails when it is missing or empty. `tools/ci/release_sha256sums.sh` builds the release `SHA256SUMS` (one sorted row per uploaded asset, `~` written as `.` as GitHub stores it). The release stays a draft until the smokes pass.
+- The GitHub release body is generated, not hand-written: `.github/workflows/pipeline-release-module.yml` takes the whole `# mod_pagespeed <version> Release Notes` section of `RELEASE_NOTES.md` at the tag (`tools/ci/release_notes_section.py extract`) and adds the source commit and how to verify a download. A final release without that section, or with an empty one, stops before the release is created; a pre-release takes the section of its base version, or generic text when there is none. `tools/ci/release_manifest.py` builds `manifest.json` and the release `SHA256SUMS` (one sorted row per file, `~` written as `.` as GitHub stores it). The release stays a draft until its uploaded files match `SHA256SUMS`.
 
 ## Debugging Methodology
 

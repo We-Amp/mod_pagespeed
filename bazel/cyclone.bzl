@@ -67,6 +67,8 @@ cc_library(
     }),
     linkopts = select({
         "@platforms//os:linux": ["-lpthread"],
+        # File owner checks (GetSecurityInfo and friends).
+        "@platforms//os:windows": ["-DEFAULTLIB:advapi32.lib"],
         "//conditions:default": [],
     }),
     deps = [

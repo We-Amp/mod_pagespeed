@@ -6,6 +6,9 @@ import {
   MIN_Y_TICKS,
   yRange,
   ySplits,
+  markerGroups,
+  markerLabelSide,
+  markerLabels,
   AREA_OPACITY,
   dashArray,
   LINE_WIDTH,
@@ -128,5 +131,44 @@ describe("ySplits", () => {
     }
     expect(ySplits(0, 100)).toEqual([0, 20, 40, 60, 80, 100]);
     expect(ySplits(0, 1.1)).toEqual([0, 0.5, 1]);
+  });
+});
+
+describe("markerGroups", () => {
+  it("draws markers closer than the gap as one, with a count, at the first", () => {
+    expect(markerGroups([10, 20, 30, 200, 240, 300], 48)).toEqual([
+      { x: 10, count: 3 },
+      { x: 200, count: 2 },
+      { x: 300, count: 1 },
+    ]);
+    expect(markerGroups([], 48)).toEqual([]);
+  });
+});
+
+describe("markerLabelSide", () => {
+  it("draws a label right of its line when it fits before the plot's edge, else left of it", () => {
+    expect(markerLabelSide(100, 40, 400, 3)).toBe("right");
+    expect(markerLabelSide(357, 40, 400, 3)).toBe("right");
+    expect(markerLabelSide(358, 40, 400, 3)).toBe("left");
+    expect(markerLabelSide(398, 40, 400, 3)).toBe("left");
+  });
+});
+
+describe("markerLabels", () => {
+  // "restart" 40 px wide, "N restarts" 55 px.
+  const widthOf = (count: number) => (count === 1 ? 40 : 55);
+  it("groups whose labels would touch become one label with both counts, so none prints over another", () => {
+    // Two pairs 50 px apart: two groups by distance, but "2 restarts" (55 px) would run into the next label.
+    const out = markerLabels([100, 110, 150, 160], 48, widthOf, 1000, 3);
+    expect(out.map((l) => [l.x, l.count])).toEqual([[100, 4]]);
+    for (let i = 1; i < out.length; i++) expect(out[i].from).toBeGreaterThanOrEqual(out[i - 1].to);
+  });
+  it("labels with room between them stay apart; one near the right edge goes on the left of its line", () => {
+    const out = markerLabels([100, 300, 980], 48, widthOf, 1000, 3);
+    expect(out.map((l) => [l.x, l.count, l.side])).toEqual([[100, 1, "right"], [300, 1, "right"], [980, 1, "left"]]);
+  });
+  it("a label put on the left that would run into the one before is joined to it", () => {
+    const out = markerLabels([930, 980], 48, widthOf, 1000, 3);
+    expect(out.map((l) => [l.x, l.count])).toEqual([[930, 2]]);
   });
 });

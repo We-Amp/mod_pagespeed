@@ -42,6 +42,17 @@ const char CommonFilter::kCreateResourceFailedDebugMsg[] =
     "InlineUnauthorizedResources is not enabled, or it cannot be fetched "
     "(check the server logs)";
 
+GoogleString CommonFilter::CharsetFromHeaders(const ResponseHeaders* headers) {
+  GoogleString charset;
+  if (headers != nullptr) {
+    charset = headers->DetermineCharset();
+    if (charset.size() > kMaxCharsetSize) {
+      charset.clear();
+    }
+  }
+  return charset;
+}
+
 CommonFilter::CommonFilter(RewriteDriver* driver)
     : driver_(driver),
       server_context_(driver->server_context()),
@@ -202,6 +213,70 @@ bool CommonFilter::CspPermitsInlineScriptAttribute() const {
   return driver_->content_security_policy().PermitsInlineScriptAttribute();
 }
 
+const char CommonFilter::kCspBlocksBeacon[] =
+    "connect-src does not allow the beacon URL";
+const char CommonFilter::kCspBlocksEventHandlers[] =
+    "it does not allow event handler attributes";
+
+CommonFilter::OwnInlineScript CommonFilter::CspPermitsOwnInlineScript() const {
+  OwnInlineScript result;
+  switch (driver_->content_security_policy().PermitsOwnInlineScript(
+      &result.csp_nonce)) {
+    case CspContext::OwnInlineScript::kPermitted:
+      result.permitted = true;
+      return result;
+    case CspContext::OwnInlineScript::kNoNonce:
+      result.reason =
+          "it does not allow inline scripts and has no usable nonce";
+      return result;
+    case CspContext::OwnInlineScript::kNoNonceForAllPolicies:
+      result.reason = "no nonce is accepted by all of the page's policies";
+      return result;
+    case CspContext::OwnInlineScript::kPermittedWithNonce:
+      break;
+  }
+  // Only write the nonce where browsers are certain to read our start tag as
+  // one: not after a tag or comment the page left unfinished, and not when
+  // part of the page was passed through without being parsed.
+  if (driver_->passing_through() || driver_->hidden_end_tag_seen() ||
+      driver_->ended_inside_markup()) {
+    result.csp_nonce.clear();
+    result.reason = "it asks for a nonce, and part of the page was not parsed";
+    return result;
+  }
+  result.permitted = true;
+  return result;
+}
+
+void CommonFilter::AddCspNonce(StringPiece csp_nonce, HtmlElement* script) {
+  DCHECK(script->keyword() == HtmlName::kScript);
+  if (csp_nonce.empty()) {
+    return;
+  }
+  // AddAttribute writes the value in double quotes.
+  driver_->AddAttribute(script, "nonce", csp_nonce);
+}
+
+bool CommonFilter::CspPermitsBeacon(StringPiece beacon_url) const {
+  if (driver_->content_security_policy().empty()) {
+    return true;
+  }
+  // The browser resolves it against the page's base URL.
+  GoogleUrl url(driver_->base_url(), beacon_url);
+  return driver_->IsLoadPermittedByCsp(url, CspDirective::kConnectSrc);
+}
+
+void CommonFilter::InsertCspDebugComment(StringPiece reason) {
+  // A comment after unfinished markup would become part of it.
+  if (driver_->DebugMode() && !driver_->ended_inside_markup()) {
+    InsertDebugCommentAtBodyEnd(
+        StrCat(Name(),
+               ": script not added because of the page's "
+               "Content-Security-Policy: ",
+               reason));
+  }
+}
+
 ResourcePtr CommonFilter::CreateInputResource(StringPiece input_url,
                                               RewriteDriver::InputRole role,
                                               bool* is_authorized) {
@@ -314,6 +389,13 @@ bool CommonFilter::ExtractMetaTagDetails(const HtmlElement& element,
     *mime_type = "";
     *charset = cs_attr->DecodedValueOrNull();
     result = true;
+  }
+
+  // A longer one names no encoding. Browsers ignore such a declaration, and so
+  // do we.
+  if (result && charset->size() > kMaxCharsetSize) {
+    charset->clear();
+    result = false;
   }
 
   return result;

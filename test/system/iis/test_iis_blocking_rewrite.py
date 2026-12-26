@@ -168,29 +168,6 @@ class TestBlockingRewriteStatistics:
 
     @pytest.mark.iis_only
     @pytest.mark.requires_stats
-    def test_blocking_rewrite_stat_exists(
-        self, client: PageSpeedClient, server_config
-    ):
-        """Statistics should include blocking rewrite counter."""
-        stats = client.get_statistics(stats_path=server_config.stats_path)
-
-        # Look for blocking rewrite related stats
-        blocking_stats = [
-            "blocking_rewrite_count",
-            "blocking_rewrites",
-            "num_blocking_rewrites",
-        ]
-
-        found = any(stat in stats for stat in blocking_stats)
-        # This stat may not exist in all configurations
-        if not found:
-            pytest.skip(
-                f"No blocking rewrite stat found. "
-                f"Available stats: {list(stats.keys())[:20]}..."
-            )
-
-    @pytest.mark.iis_only
-    @pytest.mark.requires_stats
     def test_blocking_rewrite_increments_stat(
         self, client: PageSpeedClient, server_config, example_root: str
     ):

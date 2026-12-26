@@ -66,6 +66,12 @@ class AddInstrumentationFilter : public CommonFilter {
   // not a <title> or <meta>.
   void AddHeadScript(HtmlElement* element);
 
+  // Whether the page's policy lets the scripts run and report.
+  OwnInlineScript CspPermitsInstrumentation() const;
+
+  // The beacon URL for the page's scheme, as configured.
+  const GoogleString& BeaconUrl() const;
+
   bool found_head_;
   bool added_head_script_;
 

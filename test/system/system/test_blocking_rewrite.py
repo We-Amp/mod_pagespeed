@@ -36,8 +36,10 @@ class TestBlockingRewrite:
     """Bash: Blocking rewrite enabled (blocking_rewrite.sh:15-39)."""
 
     def test_blocking_rewrite_rewrites_in_the_request(
-        self, client: PageSpeedClient, test_root: str, stats_snapshot
+        self, client: PageSpeedClient, server_config, test_root: str, stats_snapshot
     ):
+        if server_config.is_iis:
+            pytest.skip("BlockingRewriteKey has no effect on IIS")
         url = f"{test_root}/blocking_rewrite.html?PageSpeedFilters=rewrite_images"
         old = settled_stats(stats_snapshot, COUNTERS)
         response = client.get(url, headers={"X-PSA-Blocking-Rewrite": "psatest"})
@@ -55,7 +57,11 @@ class TestBlockingRewrite:
         new = settled_stats(stats_snapshot, COUNTERS)
         assert_stat_delta(old, new, "image_rewrites", 1)
         assert_stat_delta(old, new, "cache_hits", 0)
-        assert_stat_delta(old, new, "cache_misses", 2)
+        # The image, and the page: every server but Envoy, which looks up only
+        # URLs with the extension of an image, a stylesheet or a script, asks
+        # the cache for the page as well.
+        misses = 1 if server_config.server_type == "envoy" else 2
+        assert_stat_delta(old, new, "cache_misses", misses)
         assert_stat_delta(old, new, "cache_inserts", 2)
 
 

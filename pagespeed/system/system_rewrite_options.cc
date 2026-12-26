@@ -60,6 +60,9 @@ void NotForSignature(RewriteOptions::Properties* properties) {
 }
 }  // namespace
 
+const char SystemRewriteOptions::kBlockPurges[] = "BlockPurges";
+const char SystemRewriteOptions::kDaemonServeHonorRequestFreshness[] =
+    "DaemonServeHonorRequestFreshness";
 const char SystemRewriteOptions::kCentralControllerPort[] =
     "ExperimentalCentralControllerPort";
 const char SystemRewriteOptions::kPopularityContestMaxInFlight[] =
@@ -197,7 +200,7 @@ void SystemRewriteOptions::AddProperties() {
                     &SystemRewriteOptions::statistics_logging_interval_ms_,
                     "asli", RewriteOptions::kStatisticsLoggingIntervalMs,
                     "How often to log statistics, in milliseconds.", true);
-  // A sample is roughly 5 KB and a full log keeps between half this size and
+  // A sample is about 6 KB and a full log keeps between half this size and
   // all of it (see StatisticsLogger::TrimLogfileIfNeeded), so with a sample
   // every 10 minutes 2 megabytes always cover more than a day.
   AddSystemProperty(2L * 1024 /* 2 megabytes */,
@@ -373,8 +376,12 @@ void SystemRewriteOptions::AddProperties() {
                     "loopback warning for admin handlers is replaced by one "
                     "informational line, and the console "
                     "shows an informational finding instead of the exposure "
-                    "warning. When on, HTML cache breaker re-arm requests are "
-                    "accepted from the server itself only.",
+                    "warning. Purging from the console, deleting a cache "
+                    "entry and re-arming the HTML cache breaker then work "
+                    "only for requests from the server itself, and other "
+                    "readers do not see the query values of URLs. BlockPurges "
+                    "none allows purging and deleting from everywhere again. "
+                    "PURGE requests follow BlockPurges only.",
                     false);
   AddSystemProperty(false, &SystemRewriteOptions::fetch_with_gzip_, "afg",
                     "FetchWithGzip", kLegacyProcessScope,
@@ -410,6 +417,25 @@ void SystemRewriteOptions::AddProperties() {
                     "this is set to PURGE, but you must ensure that only "
                     "authorized clients have access to this method.",
                     false);
+  AddSystemProperty(
+      0, &SystemRewriteOptions::block_purges_, "bp", kBlockPurges,
+      kConfigFileScope,
+      "Which cache purges over the network are refused: none, all, or a list "
+      "of method, console, api and whole. Below server level only the purge "
+      "method for single URLs is decided. The flush file always works.",
+      true);
+  NotForSignature(system_properties_);
+  // The older name of one word of IgnoreClientDirectives.
+  AddSystemProperty(
+      false, &SystemRewriteOptions::daemon_serve_honor_request_freshness_,
+      "dshrf", kDaemonServeHonorRequestFreshness, kServerScope,
+      "Let a client's reload headers (Cache-Control: no-cache or max-age=0, "
+      "or Pragma: no-cache without a Cache-Control) bypass the optimizer "
+      "daemon's cached copy of a resource, so the origin's own bytes are "
+      "sent. On takes reload-files out of IgnoreClientDirectives, off puts "
+      "it in; IgnoreClientDirectives at the same level wins.",
+      true);
+  NotForSignature(system_properties_);
   AddSystemProperty("", &SystemRewriteOptions::static_assets_to_cdn_, "sacdn",
                     kStaticAssetCDN, kProcessScopeStrict,
                     "Configures serving of helper scripts from external "
@@ -655,7 +681,39 @@ SystemRewriteOptions::ParseAndSetOptionFromName1(StringPiece name,
     }
     return RewriteOptions::ParseAndSetOptionFromName1(name, urls, msg, handler);
   }
-  return RewriteOptions::ParseAndSetOptionFromName1(name, arg, msg, handler);
+  const OptionSettingResult result =
+      RewriteOptions::ParseAndSetOptionFromName1(name, arg, msg, handler);
+  if (result == kOptionOk && has_ignored_client_directives() &&
+      daemon_serve_honor_request_freshness_.was_set() &&
+      (StringCaseEqual(name, kIgnoreClientDirectives) ||
+       StringCaseEqual(name, kDaemonServeHonorRequestFreshness))) {
+    handler->Message(kWarning,
+                     "%s and %s are set at the same level: %s is used and %s "
+                     "has no effect; please remove it.",
+                     kIgnoreClientDirectives, kDaemonServeHonorRequestFreshness,
+                     kIgnoreClientDirectives,
+                     kDaemonServeHonorRequestFreshness);
+  }
+  return result;
+}
+
+namespace {
+
+int WithReloadFiles(int ignored, bool honored) {
+  return honored ? (ignored & ~kIgnoreReloadFiles)
+                 : (ignored | kIgnoreReloadFiles);
+}
+
+}  // namespace
+
+int SystemRewriteOptions::ignored_client_directives() const {
+  const int ignored = RewriteOptions::ignored_client_directives();
+  if (has_ignored_client_directives() ||
+      !daemon_serve_honor_request_freshness_.was_set()) {
+    return ignored;
+  }
+  return WithReloadFiles(ignored,
+                         daemon_serve_honor_request_freshness_.value());
 }
 
 bool SystemRewriteOptions::DeprecatedOptionMessage(StringPiece name,
@@ -778,6 +836,16 @@ void SystemRewriteOptions::Merge(const RewriteOptions& src) {
 
   const SystemRewriteOptions* ssrc = DynamicCast(&src);
   CHECK(ssrc != nullptr);
+
+  // The nearer level uses the older name only: it changes its one word in the
+  // list inherited here.
+  if (has_ignored_client_directives() &&
+      !ssrc->has_ignored_client_directives() &&
+      ssrc->daemon_serve_honor_request_freshness_.was_set()) {
+    set_ignored_client_directives(
+        WithReloadFiles(RewriteOptions::ignored_client_directives(),
+                        ssrc->daemon_serve_honor_request_freshness_.value()));
+  }
 
   statistics_domains_.MergeOrShare(ssrc->statistics_domains_);
   global_statistics_domains_.MergeOrShare(ssrc->global_statistics_domains_);

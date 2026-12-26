@@ -19,9 +19,9 @@
 
 // Unit-test the javascript filter
 
-#include <memory>
-
 #include "net/instaweb/rewriter/public/javascript_filter.h"
+
+#include <memory>
 
 #include "net/instaweb/http/public/http_cache.h"
 #include "net/instaweb/http/public/logging_proto.h"
@@ -36,6 +36,7 @@
 #include "net/instaweb/rewriter/public/server_context.h"
 #include "net/instaweb/rewriter/public/support_noscript_filter.h"
 #include "pagespeed/kernel/base/basictypes.h"
+#include "pagespeed/kernel/base/charset_util.h"
 #include "pagespeed/kernel/base/hasher.h"
 #include "pagespeed/kernel/base/md5_hasher.h"
 #include "pagespeed/kernel/base/statistics.h"
@@ -2383,6 +2384,141 @@ TEST_F(JavascriptFilterTest, CspBaseUri) {
              "proceeding conservatively.-->",
              ScriptSrc("scripts/a.js"),
              ScriptSrc("http://test.com/scripts/a.js.pagespeed.jm.0.js")));
+}
+
+// Script on a page whose charset can have an ASCII byte inside a character.
+TEST_F(JavascriptFilterTest, InlineScriptInOtherCharsets) {
+  options()->EnableFilter(RewriteOptions::kRewriteJavascriptInline);
+  rewrite_driver_->AddFilters();
+  static const char kAscii[] = "<script>a  =  'e' ;</script>";
+  static const char kAsciiMin[] = "<script>a='e';</script>";
+  static const char kOther[] = "<script>a  =  '\x83\x5c' ;</script>";
+  static const char kLatin1[] = "<script>a  =  '\xe9' ;</script>";
+  static const char kLatin1Min[] = "<script>a='\xe9';</script>";
+  static const char kUtf8[] = "<script>a  =  '\xc3\xa9' ;</script>";
+  static const char kUtf8Min[] = "<script>a='\xc3\xa9';</script>";
+
+  ValidateNoChanges("sjis", StrCat("<meta charset=\"shift_jis\">", kOther));
+  ValidateExpected("sjis_ascii", StrCat("<meta charset=\"shift_jis\">", kAscii),
+                   StrCat("<meta charset=\"shift_jis\">", kAsciiMin));
+  ValidateExpected("latin1", StrCat("<meta charset=\"iso-8859-1\">", kLatin1),
+                   StrCat("<meta charset=\"iso-8859-1\">", kLatin1Min));
+  ValidateExpected("utf8", StrCat("<meta charset=\"utf-8\">", kUtf8),
+                   StrCat("<meta charset=\"utf-8\">", kUtf8Min));
+  ValidateExpected("unknown_utf8", kUtf8, kUtf8Min);
+  ValidateExpected("sjis_utf8", StrCat("<meta charset=\"shift_jis\">", kUtf8),
+                   StrCat("<meta charset=\"shift_jis\">", kUtf8Min));
+  ValidateExpected("unknown", kLatin1, kLatin1Min);
+
+  // Other text that is left alone.
+  static const char kBeforeBackslash[] =
+      "<script>a  =  '\xe2\x80\xa6\\n' ;</script>";
+  ValidateNoChanges("unknown_backslash", kBeforeBackslash);
+  ValidateExpected("utf8_backslash",
+                   StrCat("<meta charset=\"utf-8\">", kBeforeBackslash),
+                   "<meta charset=\"utf-8\">"
+                   "<script>a='\xe2\x80\xa6\\n';</script>");
+  // Other text that is left alone.
+  static const char kJoined[] =
+      "<script>a  =  [b.\xc3\xa9\xc3\xa9\xe9 ]</script>";
+  ValidateNoChanges("unknown_joined", kJoined);
+  // White space and a line end that are only that in UTF-8.
+  ValidateNoChanges("unknown_space", "<script>a  =\xc2\xa0 1 ;</script>");
+  ValidateExpected("utf8_space",
+                   "<meta charset=\"utf-8\"><script>a  =\xc2\xa0 1 ;</script>",
+                   "<meta charset=\"utf-8\"><script>a=1;</script>");
+  ValidateNoChanges("latin1_line",
+                    "<meta charset=\"iso-8859-1\">"
+                    "<script>a  =  1 // b \xe2\x80\xa8 c = 2</script>");
+  // UTF-16 and ISO-2022-JP.
+  ValidateNoChanges("unknown_escape", "<script>a  =  '\x1b$B' ;</script>");
+}
+
+TEST_F(JavascriptFilterTest, ExternalScriptInOtherCharsets) {
+  options()->EnableFilter(RewriteOptions::kRewriteJavascriptExternal);
+  rewrite_driver_->AddFilters();
+  SetResponseWithDefaultHeaders("latin1.js", kContentTypeJavascript,
+                                "a  =  '\xe9' ;", 100);
+  SetResponseWithDefaultHeaders("utf8.js", kContentTypeJavascript,
+                                "a  =  '\xe2\x80\xa6\\n' ;", 100);
+  static const char kSjis[] = "<meta charset=\"shift_jis\">";
+  static const char kLatin1[] = "<meta charset=\"iso-8859-1\">";
+  static const char kUtf8[] = "<meta charset=\"utf-8\">";
+  const GoogleString latin1 = ScriptSrc("latin1.js");
+  const GoogleString latin1_min =
+      ScriptSrc(Encode("", kFilterId, "0", "latin1.js", "js"));
+  const GoogleString utf8 = ScriptSrc("utf8.js");
+  const GoogleString utf8_min =
+      ScriptSrc(Encode("", kFilterId, "0", "utf8.js", "js"));
+
+  // The result for one kind of page is not used for another.
+  ValidateExpected("latin1", StrCat(kLatin1, latin1),
+                   StrCat(kLatin1, latin1_min));
+  ValidateExpected("unknown_latin1", latin1, latin1_min);
+  ValidateExpected("utf8", StrCat(kUtf8, utf8), StrCat(kUtf8, utf8_min));
+  ValidateNoChanges("unknown_utf8", utf8);
+  ValidateNoChanges("sjis_utf8", StrCat(kSjis, utf8));
+  ValidateNoChanges("latin1_utf8", StrCat(kLatin1, utf8));
+
+  // The script's own charset comes first.
+  ResponseHeaders headers;
+  SetDefaultLongCacheHeaders(&kContentTypeJavascript, &headers);
+  static const char kScript[] = "a  =  '\xe2\x80\xa6\\n' ;";
+  static const char kMinified[] = "a='\xe2\x80\xa6\\n';";
+  headers.Replace(HttpAttributes::kContentType,
+                  "text/javascript; charset=utf-8");
+  SetFetchResponse(AbsolutifyUrl("own.js"), headers, kScript);
+  headers.Replace(HttpAttributes::kContentType,
+                  "text/javascript; charset=\"utf-8\"");
+  SetFetchResponse(AbsolutifyUrl("quoted.js"), headers, kScript);
+  headers.Replace(HttpAttributes::kContentType,
+                  "text/javascript; charset=shift_jis");
+  SetFetchResponse(AbsolutifyUrl("sjis.js"), headers, kScript);
+  SetFetchResponse(AbsolutifyUrl("sjis_bom.js"), headers,
+                   StrCat(kUtf8Bom, kScript));
+  for (const char* name : {"own.js", "quoted.js"}) {
+    ValidateExpected(
+        name, StrCat(kSjis, ScriptSrc(name)),
+        StrCat(kSjis, ScriptSrc(Encode("", kFilterId, "0", name, "js"))));
+  }
+  ValidateNoChanges("own_sjis", StrCat(kUtf8, ScriptSrc("sjis.js")));
+
+  // A byte order mark comes before all of these, and is kept.
+  const GoogleString with_bom = Encode("", kFilterId, "0", "sjis_bom.js", "js");
+  ValidateExpected("bom", StrCat(kSjis, ScriptSrc("sjis_bom.js")),
+                   StrCat(kSjis, ScriptSrc(with_bom)));
+  GoogleString content;
+  ASSERT_TRUE(FetchResourceUrl(AbsolutifyUrl(with_bom), &content));
+  EXPECT_EQ(StrCat(kUtf8Bom, kMinified), content);
+
+  // A charset that is not a plain value is not in the header of the rewritten
+  // script, so that would be read differently.
+  headers.Replace(HttpAttributes::kContentType,
+                  "text/javascript; charset=\" utf-8 \"");
+  SetFetchResponse(AbsolutifyUrl("spaces.js"), headers, "a  =  '\xc3\xa9' ;");
+  ValidateNoChanges("spaces", StrCat(kUtf8, ScriptSrc("spaces.js")));
+}
+
+// Where there is no page, only the script itself can say that it is UTF-8.
+TEST_F(JavascriptFilterTest, RebuiltScriptInUnknownCharset) {
+  options()->EnableFilter(RewriteOptions::kRewriteJavascriptExternal);
+  rewrite_driver_->AddFilters();
+  static const char kScript[] = "a  =  '\xe2\x80\xa6\\n' ;";
+  SetResponseWithDefaultHeaders("a.js", kContentTypeJavascript, kScript, 100);
+  SetResponseWithDefaultHeaders("bom.js", kContentTypeJavascript,
+                                StrCat(kUtf8Bom, kScript), 100);
+  SetResponseWithDefaultHeaders("b.js", kContentTypeJavascript,
+                                "a  =  '\xc3\xa9' ;", 100);
+  GoogleString content;
+  ASSERT_TRUE(FetchResourceUrl(
+      AbsolutifyUrl(Encode("", kFilterId, "0", "a.js", "js")), &content));
+  EXPECT_EQ(kScript, content);
+  ASSERT_TRUE(FetchResourceUrl(
+      AbsolutifyUrl(Encode("", kFilterId, "0", "bom.js", "js")), &content));
+  EXPECT_EQ(StrCat(kUtf8Bom, "a='\xe2\x80\xa6\\n';"), content);
+  ASSERT_TRUE(FetchResourceUrl(
+      AbsolutifyUrl(Encode("", kFilterId, "0", "b.js", "js")), &content));
+  EXPECT_EQ("a='\xc3\xa9';", content);
 }
 
 }  // namespace net_instaweb

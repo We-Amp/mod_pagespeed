@@ -11,10 +11,9 @@ cache library commits.
 Why that is fatal rather than untidy. The cache volume's filename carries the
 library's on-disk format major. The daemon owns the volume; the module attaches
 to it. A module built against a different major resolves to a different
-filename, so its startup probe CREATES a second volume file beside the daemon's
--- which is exactly the condition `DaemonAdapter::Resolve` refuses to start on.
-A format-skewed pair therefore ships an Apache that does not come up at all, on
-every daemon-adapter deployment, until someone changes the pin. Nothing else in
+filename, so it finds no volume to attach to. A format-skewed pair therefore
+ships a web server without in-place optimization, on every daemon-adapter
+deployment, until someone changes the pin. Nothing else in
 the release lane looks at this.
 
 So: read the cache-library commit this module builds, read the one the

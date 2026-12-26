@@ -19,6 +19,7 @@
 
 #include "net/instaweb/rewriter/public/delay_images_filter.h"
 
+#include "net/instaweb/http/public/async_fetch.h"
 #include "net/instaweb/http/public/logging_proto.h"
 #include "net/instaweb/http/public/logging_proto_impl.h"
 #include "net/instaweb/public/global_constants.h"
@@ -280,6 +281,58 @@ TEST_F(DelayImagesFilterTest, DelayImagesPreserveURLsOn) {
       "</body></html>";
 
   MatchOutputAndCountBytes(kInputHtml, kInputHtml);
+}
+
+// The console's cache lookup shows the size of stored file content, in the text
+// and in the JSON form, not the content.
+TEST_F(DelayImagesFilterTest, CacheLookupShowsSizesNotContent) {
+  options()->EnableFilter(RewriteOptions::kInlineImages);
+  options()->set_image_inline_max_bytes(30000);
+  AddFilter(RewriteOptions::kDelayImages);
+  // Both are small enough to inline; the second also gets a low resolution
+  // version.
+  const struct {
+    const char* name;
+    const char* file;
+    const ContentType& type;
+    const char* ext;
+    const char* field;
+    const char* content;
+  } kCases[] = {
+      {"1.png", kSmallPngFile, kContentTypePng, "png",
+       "\n  inlined_data: ", "PNG"},
+      {"1.jpeg", kSampleJpgFile, kContentTypeJpeg, "jpg",
+       "\n  low_resolution_inlined_data: ", "\\377\\330"},
+  };
+  for (const auto& test : kCases) {
+    SCOPED_TRACE(test.name);
+    const GoogleString url = StrCat(kTestDomain, test.name);
+    AddFileToMockFetcher(url, test.file, test.type, 100);
+    ParseUrl(StrCat(kTestDomain, "page.html"),
+             StrCat("<head></head><body><img src=\"", url, "\"/></body>"));
+    for (ServerContext::Format format :
+         {ServerContext::kFormatAsHtml, ServerContext::kFormatAsJson}) {
+      GoogleString body;
+      StringAsyncFetch fetch(CreateRequestContext(), &body);
+      server_context()->ShowCacheHandler(
+          format, Encode(kTestDomain, "ic", "0", test.name, test.ext),
+          "" /* user agent */, false /* should_delete */, &fetch,
+          options()->Clone());
+      EXPECT_TRUE(fetch.done());
+      const bool json = format == ServerContext::kFormatAsJson;
+      EXPECT_THAT(body, ::testing::HasSubstr("cache_ok:true"));
+      GlobalReplaceSubstring("&quot;", "\"", &body);
+      GlobalReplaceSubstring("\\\"", "\"", &body);
+      GlobalReplaceSubstring("\\n", "\n", &body);
+      GlobalReplaceSubstring("\\u0022", "\"", &body);
+      GlobalReplaceSubstring("\\u000a", "\n", &body);
+      GlobalReplaceSubstring("\\u005c", "\\", &body);
+      GlobalReplaceSubstring("\\\\", "\\", &body);
+      EXPECT_THAT(body, ::testing::Not(::testing::HasSubstr(test.content)));
+      const Wildcard sizes(StrCat("*", test.field, "\"* bytes\"\n*"));
+      EXPECT_TRUE(sizes.Match(body)) << (json ? "JSON: " : "text: ") << body;
+    }
+  }
 }
 
 TEST_F(DelayImagesFilterTest, CspForbidsInlineScript) {
@@ -607,15 +660,15 @@ TEST_F(DelayImagesFilterTest, DeferredLowResUrlIsJsEscapedAgainstXss) {
   Parse("inline_preview_images",
         StrCat("<head></head><body><img src=\"", kSrcUrl, "\"/></body>"));
   // Positive: EscapeToJsStringLiteral(add_quotes=false) turns the single quote
-  // into \' and leaves the parentheses and slashes untouched (there is no
-  // "/script" sequence to trigger slash-escaping), so the whole URL stays
-  // inside the single-quoted JS argument and is terminated by the template's
+  // into \x27 and leaves the parentheses and slashes untouched, so the whole
+  // URL stays inside the single-quoted JS argument and is terminated by the template's
   // "', '" separator. Asserting on that exact call context proves both that
   // the addLowResImages(...) JS was emitted and that the breakout quote was
   // escaped.
-  EXPECT_NE(GoogleString::npos,
-            output_buffer_.find("addLowResImages('http://test.com/1.jpeg?a=\\');"
-                                "delayImagesXss()//', '"))
+  EXPECT_NE(
+      GoogleString::npos,
+      output_buffer_.find("addLowResImages('http://test.com/1.jpeg?a=\\x27);"
+                          "delayImagesXss()//', '"))
       << "Expected the src single quote to be JS-escaped inside the "
          "addLowResImages call: "
       << output_buffer_;
@@ -627,7 +680,7 @@ TEST_F(DelayImagesFilterTest, DeferredLowResUrlIsJsEscapedAgainstXss) {
   // separator, which follows the URL only inside the JS call, never the
   // attribute -- there the URL is followed by a closing double quote) and the
   // "?a='" prefix with the quote immediately after "a=" and no backslash
-  // (present only when the quote was NOT escaped; post-fix it reads "?a=\'").
+  // (present only when the quote was NOT escaped; otherwise it reads "?a=\x27").
   EXPECT_EQ(GoogleString::npos,
             output_buffer_.find("?a=');delayImagesXss()//', '"))
       << "Unescaped src broke out of the JS string literal (XSS): "

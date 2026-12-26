@@ -217,6 +217,30 @@ class RewriteOptionsTest : public RewriteOptionsTestBase<RewriteOptions> {
   MockHasher hasher_;
 };
 
+TEST_F(RewriteOptionsTest, DirectoryExperimentSetsNoServerWideChoice) {
+  // An ExperimentSpec in .htaccess stays valid, but such options have no
+  // effect. In the server configuration they do.
+  NullMessageHandler handler;
+  static const char kSpec[] =
+      "id=2;percent=100;options=CacheFragment=other,CssInlineMaxBytes=77";
+  for (bool server : {false, true}) {
+    RewriteOptions options(&thread_system_);
+    options.set_running_experiment(true);
+    GoogleString msg;
+    EXPECT_EQ(RewriteOptions::kOptionOk,
+              options.ParseAndSetOptionFromNameWithScope(
+                  RewriteOptions::kExperimentSpec, kSpec,
+                  server ? RewriteOptions::kServerScope
+                         : RewriteOptions::kDirectoryScope,
+                  &msg, &handler))
+        << msg;
+    EXPECT_EQ(server, msg.empty()) << msg;
+    ASSERT_TRUE(options.SetExperimentState(2));
+    EXPECT_EQ(server ? "other" : "", options.cache_fragment());
+    EXPECT_EQ(77, options.css_inline_max_bytes());
+  }
+}
+
 TEST_F(RewriteOptionsTest, EnabledStates) {
   options_.set_enabled(RewriteOptions::kEnabledUnplugged);
   ASSERT_FALSE(options_.enabled());
@@ -2089,6 +2113,7 @@ TEST_F(RewriteOptionsTest, LookupOptionByNameTest) {
       RewriteOptions::kIncreaseSpeedTracking,
       RewriteOptions::kInlineOnlyCriticalImages,
       RewriteOptions::kInlineResourcesWithoutExplicitAuthorization,
+      RewriteOptions::kIgnoreClientDirectives,
       RewriteOptions::kInPlaceCorsGuard,
       RewriteOptions::kInPlacePreemptiveRewriteCss,
       RewriteOptions::kInPlacePreemptiveRewriteCssImages,
@@ -2154,6 +2179,8 @@ TEST_F(RewriteOptionsTest, LookupOptionByNameTest) {
       RewriteOptions::kResponsiveImageDensities,
       RewriteOptions::kRewriteDeadlineMs,
       RewriteOptions::kRewriteLevel,
+      RewriteOptions::kRewriteDataSrcset,
+      RewriteOptions::kRewritePictureSources,
       RewriteOptions::kRewriteRandomDropPercentage,
       RewriteOptions::kRewriteUncacheableResources,
       RewriteOptions::kRulePackFile,
@@ -4561,6 +4588,8 @@ TEST_F(RewriteOptionsTest, AccessOptionByIdAndName) {
       RewriteOptions::kImageJpegRecompressionQuality, &id, &was_set, &value));
   EXPECT_FALSE(was_set);
   EXPECT_STREQ("iq", id);
+  const GoogleString unset = value;
+  EXPECT_STRNE("63", unset);
   const StringPiece kBogusOptionName("bogosity!");
   EXPECT_EQ(RewriteOptions::kOptionNameUnknown,
             options_.SetOptionFromName(kBogusOptionName, ""));
@@ -4578,6 +4607,15 @@ TEST_F(RewriteOptionsTest, AccessOptionByIdAndName) {
   EXPECT_STREQ("63", value);
 
   EXPECT_FALSE(options_.OptionValue(kBogusOptionName, &id, &was_set, &value));
+
+  // The default is that of the option, also after it was set.
+  EXPECT_TRUE(options_.OptionDefault(
+      RewriteOptions::kImageJpegRecompressionQuality, &value));
+  EXPECT_STREQ(unset, value);
+  EXPECT_TRUE(options_.OptionDefault(RewriteOptions::kIgnoreClientDirectives,
+                                     &value));
+  EXPECT_STREQ("reload-files", value);
+  EXPECT_FALSE(options_.OptionDefault(kBogusOptionName, &value));
 }
 
 TEST_F(RewriteOptionsTest, AccessAcrossThreads) {
@@ -5018,8 +5056,9 @@ TEST_F(RewriteOptionsTest, OptionsToString) {
              "Through\n"
              "\n"
              "Domain Lawyer\n"
-             "  http://from.com/ Auth OriginDomain:http://origin.com/\n"
-             "  http://origin.com/ HostHeader:host.com\n"
+             "  http://from.com/ Auth OriginDomain:http://origin.com/ "
+             "HostHeader:host.com\n"
+             "  http://origin.com/\n"
              "\n"
              "Invalidation Timestamp: Mon, 05 Apr 2010 18:51:26 GMT "
              "(1270493486000)\n"),

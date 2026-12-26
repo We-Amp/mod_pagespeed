@@ -64,7 +64,7 @@ int AddResponseAttributeCallback(void* rec, const char* key,
   return 1;
 }
 
-int CollectCacheControlCallback(void* rec, const char* key, const char* value) {
+int CollectValueCallback(void* rec, const char* key, const char* value) {
   static_cast<StringVector*>(rec)->push_back(value == nullptr ? "" : value);
   return 1;
 }
@@ -115,9 +115,24 @@ void ApacheRequestToResponseHeaders(const request_rec& request,
   }
   apr_table_do(AddResponseAttributeCallback, headers, request.headers_out,
                NULL);
+  // httpd sends request.content_type, whatever headers_out says: a filter
+  // that converts the body changes only the former, and a proxied response
+  // has both.
+  if (request.content_type != nullptr &&
+      headers->Has(HttpAttributes::kContentType)) {
+    headers->Replace(HttpAttributes::kContentType, request.content_type);
+  }
   if (err_headers != nullptr) {
     apr_table_do(AddResponseAttributeCallback, err_headers,
                  request.err_headers_out, NULL);
+  }
+}
+
+void ErrHeaderValues(const request_rec& request, const char* name,
+                     StringVector* values) {
+  if (request.err_headers_out != nullptr) {
+    apr_table_do(CollectValueCallback, values, request.err_headers_out, name,
+                 NULL);
   }
 }
 
@@ -312,10 +327,10 @@ void DisableCacheControlHeader(request_rec* request) {
   // no-store on any Cache-Control line, in either table, stays on ours.
   StringVector lines;
   if (request->err_headers_out != nullptr) {
-    apr_table_do(CollectCacheControlCallback, &lines, request->err_headers_out,
+    apr_table_do(CollectValueCallback, &lines, request->err_headers_out,
                  HttpAttributes::kCacheControl, nullptr);
   }
-  apr_table_do(CollectCacheControlCallback, &lines, request->headers_out,
+  apr_table_do(CollectValueCallback, &lines, request->headers_out,
                HttpAttributes::kCacheControl, nullptr);
   CacheControlLimits stated, kept;
   for (const GoogleString& line : lines) {
@@ -374,10 +389,10 @@ bool ApplyInPlaceSMaxAge(request_rec* request, int s_maxage_sec,
   // err_headers_out first, then headers_out: the order Apache uses when it
   // merges the two tables.
   if (request->err_headers_out != nullptr) {
-    apr_table_do(CollectCacheControlCallback, &values, request->err_headers_out,
+    apr_table_do(CollectValueCallback, &values, request->err_headers_out,
                  HttpAttributes::kCacheControl, nullptr);
   }
-  apr_table_do(CollectCacheControlCallback, &values, request->headers_out,
+  apr_table_do(CollectValueCallback, &values, request->headers_out,
                HttpAttributes::kCacheControl, nullptr);
   GoogleString existing;
   for (size_t i = 0; i < values.size(); ++i) {

@@ -331,7 +331,60 @@ class FlushLoggingStringAsyncFetch : public StringAsyncFetch {
   FlushLoggingStringAsyncFetch& operator=(const FlushLoggingStringAsyncFetch&) = delete;
 };
 
+class AbandonedStringAsyncFetch : public StringAsyncFetch {
+ public:
+  explicit AbandonedStringAsyncFetch(const RequestContextPtr& request_context)
+      : StringAsyncFetch(request_context) {}
+
+  bool IsAbandoned() const override { return abandoned_; }
+  void Abandon() { abandoned_ = true; }
+
+ private:
+  std::atomic<bool> abandoned_{false};
+};
+
 }  // namespace
+
+// Once the client is gone, the HTML that waits is dropped and not parsed.
+TEST_F(ProxyFetchTest, AbandonedFetchDropsQueuedHtml) {
+  NullMessageHandler handler;
+  RewriteOptions* options = server_context()->global_options();
+  options->ClearSignatureForTesting();
+  options->DisableFilter(RewriteOptions::kAddHead);
+  options->set_follow_flushes(true);
+  options->ComputeSignature();
+  ProxyFetchFactory factory(server_context_);
+  for (const bool abandon : {false, true}) {
+    AbandonedStringAsyncFetch fetch(RequestContext::NewTestRequestContext(
+        server_context()->thread_system()));
+    fetch.response_headers()->Add("Content-Type", "text/html");
+    MockProxyFetch* proxy_fetch =
+        new MockProxyFetch(&fetch, &factory, server_context());
+    proxy_fetch->response_headers()->ComputeCaching();
+
+    proxy_fetch->Write("<html><d>1</d>", &handler);
+    proxy_fetch->Flush(&handler);
+    mock_scheduler()->AwaitQuiescence();
+    if (abandon) {
+      fetch.Abandon();
+    }
+    for (int i = 0; i < 3; ++i) {
+      proxy_fetch->Write("<d>2</d>", &handler);
+      proxy_fetch->Flush(&handler);
+      mock_scheduler()->AwaitQuiescence();
+    }
+    proxy_fetch->Done(true);
+    mock_scheduler()->AwaitQuiescence();
+
+    EXPECT_TRUE(fetch.done());
+    EXPECT_EQ(0, server_context()->num_active_rewrite_drivers());
+    EXPECT_EQ(!abandon, StringPiece(fetch.buffer())
+                            .starts_with("<html><d>1</d><d>2</d><d>2</d><d>2"))
+        << fetch.buffer();
+    EXPECT_EQ(abandon, fetch.buffer().find("<d>2</d>") == GoogleString::npos)
+        << fetch.buffer();
+  }
+}
 
 TEST_F(ProxyFetchTest, TestFollowFlushes) {
   NullMessageHandler handler;

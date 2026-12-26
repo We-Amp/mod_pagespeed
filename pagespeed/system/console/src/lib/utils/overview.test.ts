@@ -9,6 +9,7 @@ import { htmlRow } from "./cache-answered";
 import type { HtmlCacheBreakerView } from "./html-cache";
 import {
   htmlCacheLine,
+  minorCacheFigure,
   optimizerStateOf,
   responseHeaderCheck,
   setupChecklist,
@@ -45,6 +46,7 @@ import {
   type VerdictInput,
 } from "./overview";
 import { formatBytes } from "./format";
+import { figure } from "./delivered";
 import { TERMS } from "$lib/data/terms";
 
 const STATS: StatsResponse = {
@@ -484,6 +486,146 @@ describe("overviewVerdict", () => {
     );
   });
 
+  it("names the host behind most of the module's figure in the sentence, in the split's window only", () => {
+    const mostly = { host: "demo.example.test", share: "99%" };
+    expect(overviewVerdict(input({ module: { summary: both, startMs: NOW - 5 * HOUR, mostly } })).text).toBe(
+      "Working. The module sent optimized responses 96% smaller (21.5 MB saved, 99% of it for demo.example.test) and the optimizer's cache saved 4.30 MB, " +
+        "since the web server started 5 h ago.",
+    );
+    const day = { module: figure(209_715_200, 52_428_800), cache: null };
+    expect(overviewVerdict(input({ module: { summary: both, startMs: NOW - 10 * MIN, mostly, window: { kind: "day", day } } })).text).not.toContain("demo.example.test");
+  });
+
+  describe("right after a start: the window the sentence leads with", () => {
+    // 5 B of 40.0 KB since the web server started 20 min ago; the log's last 24 hours hold 150 MB of 200 MB.
+    const tiny = delivered({ css_served_original_bytes: 40_960, css_served_optimized_bytes: 40_955 });
+    const day = { module: figure(209_715_200, 52_428_800), cache: figure(12_582_912, 11_534_336) };
+
+    it("a young figure gives way to the log's last 24 hours, named as such, never the near-zero figure", () => {
+      const v = overviewVerdict(input({ module: { summary: tiny, startMs: NOW - 20 * MIN, window: { kind: "day", day } }, optimizer: moduleOnly }));
+      expect(v.text).toBe(
+        // The optimizer's cache saved under 1% of the module's figure over the day: left to the tiles, as since a start.
+        "Working. The module sent optimized responses 75% smaller (150 MB saved) over the last 24 hours, from the statistics log. " +
+          "The web server started 20 min ago.",
+      );
+      expect(v.text).not.toMatch(/under 1%|\b3 B\b/);
+    });
+
+    it("also while warming up: the day leads, where the sentence said only when percentages show", () => {
+      const v = overviewVerdict(input({ module: { summary: tiny, startMs: NOW - 10 * MIN, window: { kind: "day", day } }, optimizer: moduleOnly }));
+      expect(v).toMatchObject({ state: "working", word: "Working" });
+      expect(v.text).toContain("over the last 24 hours, from the statistics log. The web server started 10 min ago.");
+    });
+
+    it("without a log, a young figure near zero is too early, with no figure in the sentence", () => {
+      const v = overviewVerdict(input({ module: { summary: tiny, startMs: NOW - 20 * MIN, window: { kind: "too-early" } }, optimizer: moduleOnly }));
+      expect(v.text).toBe("Working. The web server started 20 min ago. Too early for figures since then.");
+    });
+
+    it("too early for the module's figure keeps the optimizer's cache's, where it is not minor", () => {
+      const withCache = delivered({ css_served_original_bytes: 40_960, css_served_optimized_bytes: 40_955, ...CACHE_SENT });
+      const v = overviewVerdict(input({ module: { summary: withCache, startMs: NOW - 20 * MIN, window: { kind: "too-early" } }, optimizer: moduleOnly }));
+      expect(v.text).toBe("Working. The web server started 20 min ago. Too early for figures since then. The optimizer's cache saved 4.30 MB since then.");
+      const later = overviewVerdict(input({ module: { summary: withCache, startMs: NOW - 5 * HOUR, window: { kind: "little-traffic" } }, optimizer: moduleOnly }));
+      expect(later.text).toBe("Working. The web server started 5 h ago. Not enough traffic yet to show a saving. The optimizer's cache saved 4.30 MB since then.");
+    });
+
+    it("few bytes after many pages: little left to save, never a wait for traffic", () => {
+      const v = overviewVerdict(input({ module: { summary: tiny, startMs: NOW - 5 * HOUR, window: { kind: "little-left" } }, optimizer: moduleOnly }));
+      expect(v.text).toBe("Working. The web server started 5 h ago. Little left to save: the files the module sent were already almost as small as it can make them.");
+    });
+
+    it("little left is not said while something holds savings back", () => {
+      const v = overviewVerdict(input({ module: { summary: tiny, startMs: NOW - 5 * HOUR, window: { kind: "held-back", by: "Domain not authorized (12)" } }, optimizer: moduleOnly }));
+      expect(v.text).toBe("Working. The web server started 5 h ago. Little saved so far. Optional tuning may save more: Domain not authorized (12).");
+    });
+
+    it("after a configuration reload it says reloaded, in the sentence too", () => {
+      const v = overviewVerdict(input({ module: { summary: tiny, startMs: NOW - 5 * HOUR, started: "reloaded", window: { kind: "little-traffic" } }, optimizer: moduleOnly }));
+      expect(v.text).toBe("Working. The web server reloaded 5 h ago. Not enough traffic yet to show a saving.");
+    });
+
+    it("past 30 min over too few bytes it is not enough traffic yet; while the log is read, it says so", () => {
+      const v = overviewVerdict(input({ module: { summary: tiny, startMs: NOW - 5 * HOUR, window: { kind: "little-traffic" } }, optimizer: moduleOnly }));
+      expect(v.text).toBe("Working. The web server started 5 h ago. Not enough traffic yet to show a saving.");
+      const r = overviewVerdict(input({ module: { summary: tiny, startMs: NOW - 5 * HOUR, window: { kind: "reading" } }, optimizer: moduleOnly }));
+      expect(r.text).toBe("Working. The web server started 5 h ago. Reading the statistics log for the last 24 hours.");
+      expect(r.text).not.toMatch(/under 1%|\b3 B\b/);
+    });
+
+    describe("the optimizer's cache's clause follows its tile's window", () => {
+      // The module counted nothing since the start; the optimizer's cache 150 B saved of 200 KB.
+      const cacheOnly = delivered({ ipro_daemon_served_image_original_bytes: 204_800, ipro_daemon_served_image_optimized_bytes: 204_650 });
+      const cacheDay = { module: figure(0, 0), cache: figure(52_428_800, 31_457_280) };
+      const verdictOf = (summary: typeof cacheOnly, startMs: number, cacheWindow: NonNullable<VerdictInput["module"]>["cacheWindow"]) =>
+        overviewVerdict(input({ module: { summary, startMs, window: { kind: "since-start" }, cacheWindow }, optimizer: moduleOnly })).text;
+
+      it("where it leads alone, a near-zero figure gives the state's words or its own day, as the tile does", () => {
+        expect(verdictOf(cacheOnly, NOW - 20 * MIN, { kind: "too-early" })).toBe("Working. The web server started 20 min ago. Too early for figures since then.");
+        expect(verdictOf(cacheOnly, NOW - 40 * MIN, { kind: "little-traffic" })).toBe(
+          "Working. The web server started 40 min ago. Not enough traffic yet to show a saving.",
+        );
+        expect(verdictOf(cacheOnly, NOW - 40 * MIN, { kind: "day", day: cacheDay })).toBe(
+          "Working. The optimizer's cache saved 20.0 MB over the last 24 hours, from the statistics log. The web server started 40 min ago.",
+        );
+        expect(verdictOf(cacheOnly, NOW - 40 * MIN, { kind: "reading" })).toBe(
+          "Working. The web server started 40 min ago. Reading the statistics log for the last 24 hours.",
+        );
+        for (const w of [{ kind: "too-early" }, { kind: "little-traffic" }, { kind: "reading" }, { kind: "day", day: cacheDay }] as const) {
+          expect(verdictOf(cacheOnly, NOW - 40 * MIN, w)).not.toContain("150 B");
+        }
+      });
+
+      it("beside an unstated module figure, a cache figure that is not stated either gets no clause", () => {
+        const both = delivered({
+          css_served_original_bytes: 40_960,
+          css_served_optimized_bytes: 40_955,
+          // 20.0 KB saved of 200 KB: not minor beside the module's 5 B, but too few bytes for its tile.
+          ipro_daemon_served_image_original_bytes: 204_800,
+          ipro_daemon_served_image_optimized_bytes: 184_320,
+        });
+        const v = overviewVerdict(
+          input({ module: { summary: both, startMs: NOW - 40 * MIN, window: { kind: "little-traffic" }, cacheWindow: { kind: "little-traffic" } }, optimizer: moduleOnly }),
+        );
+        expect(v.text).toBe("Working. The web server started 40 min ago. Not enough traffic yet to show a saving.");
+      });
+
+      it("while the module's day leads, a cache day its tile does not state is not in the sentence", () => {
+        // The module's day 2.00 MB saved of 4.00 MB; the optimizer's cache's day 100 KB saved of 500 KB: not minor beside
+        // it, but too few bytes for its tile.
+        const moduleDay = { module: figure(4_194_304, 2_097_152), cache: figure(512_000, 409_600) };
+        const tiny = delivered({ css_served_original_bytes: 40_960, css_served_optimized_bytes: 40_955 });
+        const v = overviewVerdict(
+          input({ module: { summary: tiny, startMs: NOW - 20 * MIN, window: { kind: "day", day: moduleDay }, cacheWindow: { kind: "too-early" } }, optimizer: moduleOnly }),
+        );
+        expect(v.text).toBe(
+          "Working. The module sent optimized responses 50% smaller (2.00 MB saved) over the last 24 hours, from the statistics log. The web server started 20 min ago.",
+        );
+      });
+
+      it("a stated module figure keeps its window; the cache's clause is in the cache's", () => {
+        // The module 8.00 MB saved of 10.0 MB; the optimizer's cache 400 KB of 800 KB, both since a start 40 min ago.
+        const both = delivered({
+          image_served_original_bytes: 10_485_760,
+          image_served_optimized_bytes: 2_097_152,
+          ipro_daemon_served_image_original_bytes: 819_200,
+          ipro_daemon_served_image_optimized_bytes: 409_600,
+        });
+        const of = (cacheWindow: NonNullable<VerdictInput["module"]>["cacheWindow"]) =>
+          overviewVerdict(input({ module: { summary: both, startMs: NOW - 40 * MIN, window: { kind: "since-start" }, cacheWindow }, optimizer: moduleOnly })).text;
+        expect(of({ kind: "day", day: cacheDay })).toBe(
+          "Working. The module sent optimized responses 80% smaller (8.00 MB saved) since the web server started 40 min ago. " +
+            "The optimizer's cache saved 20.0 MB over the last 24 hours, from the statistics log.",
+        );
+        expect(of({ kind: "little-traffic" })).toBe("Working. The module sent optimized responses 80% smaller (8.00 MB saved) since the web server started 40 min ago.");
+        // In the same window, one sentence as before.
+        expect(of({ kind: "since-start" })).toBe(
+          "Working. The module sent optimized responses 80% smaller (8.00 MB saved) and the optimizer's cache saved 400 KB, since the web server started 40 min ago.",
+        );
+      });
+    });
+  });
+
   it("only the optimizer's cache sent anything: its figure alone, still on the web server's time base", () => {
     const v = overviewVerdict(input(withModule(delivered(CACHE_SENT), NOW - 5 * HOUR)));
     expect(v).toMatchObject({ lead: "delivered", text: "Working. The optimizer's cache saved 4.30 MB since the web server started 5 h ago." });
@@ -491,6 +633,32 @@ describe("overviewVerdict", () => {
 
   it("a per-host console states this host's two figures the same way", () => {
     expect(overviewVerdict(input({ wholeServer: false })).text).toBe(overviewVerdict(input()).text);
+  });
+
+  it("a per-host console whose module figures are minor leads with the optimizer's figure for the site, under the ledger's name", () => {
+    // The module's own rewriting saved 50 B of 300 KB; the optimizer's cache 600 KB of 750 KB for the site.
+    const minor = delivered({ css_served_original_bytes: 300 * 1024, css_served_optimized_bytes: 300 * 1024 - 50 });
+    const site = { host: "www.example.test", saved: 600 * 1024, hits: 40, original: 750 * 1024 };
+    const v = overviewVerdict(input({ wholeServer: false, ...withModule(minor, NOW - 8 * HOUR), optimizer: optimizer({ serves: null, site }) }));
+    expect(v.lead).toBe("site");
+    expect(v.text).toBe(
+      "Working. The optimizer's own count: 600 KB saved on 40 responses for www.example.test (transfer bytes, compression included) since the optimizer started 3 h ago.",
+    );
+    // Compression is in that figure and not split out: no "% smaller" is made of it.
+    expect(v.text).not.toMatch(/% smaller/);
+    // The minor module figure is left to its tile, and the optimizer's cache's name is not borrowed.
+    expect(v.text).not.toMatch(/under 1%|optimizer's cache/);
+    expect(v.text).not.toMatch(/^Working\. The module sent optimized responses under 1%/);
+  });
+
+  it("the site's figure does not lead where the module's is not minor, on the whole server, or while the optimizer warms up", () => {
+    const site = { host: "www.example.test", saved: 600 * 1024, hits: 40, original: 750 * 1024 };
+    expect(overviewVerdict(input({ wholeServer: false, optimizer: optimizer({ site }) })).lead).toBe("delivered");
+    const minor = delivered({ css_served_original_bytes: 300 * 1024, css_served_optimized_bytes: 300 * 1024 - 50 });
+    expect(overviewVerdict(input({ ...withModule(minor, NOW - 8 * HOUR), optimizer: optimizer({ site }) })).lead).toBe("delivered");
+    expect(
+      overviewVerdict(input({ wholeServer: false, ...withModule(minor, NOW - 8 * HOUR), optimizer: optimizer({ site, startMs: NOW - 5 * MIN }) })).lead,
+    ).toBe("delivered");
   });
 
   it("optimized responses that were larger are said so, not shown as a saving", () => {
@@ -516,6 +684,11 @@ describe("overviewVerdict", () => {
         "Working. The optimizer counted 242 optimized responses served from its cache, 673 KB saved since the optimizer started 3 h ago.",
       );
       expect(v.lead).toBe("optimizer");
+      // Counters that outlive the process: from their own start.
+      const kept = overviewVerdict(input({ ...withModule(active), optimizer: optimizer({ event: "optimizer's counters", startMs: NOW - 8 * 24 * HOUR }) }));
+      expect(kept.text).toBe(
+        "Working. The optimizer counted 242 optimized responses served from its cache, 673 KB saved since the optimizer's counters started 8 d ago.",
+      );
       expect(v.text).not.toContain("281 KB");
     });
 
@@ -530,7 +703,7 @@ describe("overviewVerdict", () => {
 
     it("whole server: one response is singular, and served responses that grew state no saving", () => {
       expect(overviewVerdict(input({ ...withModule(active), optimizer: optimizer({ serves: { responses: 1, saved: 10 } }) })).text).toContain(
-        "The optimizer counted 1 optimized response served from its cache, 10.0 B saved",
+        "The optimizer counted 1 optimized response served from its cache, 10 B saved",
       );
       expect(overviewVerdict(input({ ...withModule(active), optimizer: optimizer({ serves: { responses: 5, saved: -40 } }) })).text).toBe(
         "Working. The optimizer counted 5 optimized responses served from its cache since the optimizer started 3 h ago.",
@@ -538,7 +711,7 @@ describe("overviewVerdict", () => {
     });
 
     it("then rewrite-time savings: per host, without an optimizer, or before it served", () => {
-      const rewriting = "Working. 281 KB saved by rewriting since the web server started 1 d ago.";
+      const rewriting = "Working. 281 KB saved by rewriting since the web server started 1 d 2 h ago.";
       // The optimizer's whole-server figure is never stated as this site's.
       expect(overviewVerdict(input({ ...withModule(active), wholeServer: false }))).toMatchObject({ text: rewriting, lead: "module" });
       expect(overviewVerdict(input({ ...withModule(active), optimizer: moduleOnly }))).toMatchObject({ text: rewriting, lead: "module" });
@@ -576,14 +749,14 @@ describe("overviewVerdict", () => {
     });
     expect(v.text).not.toMatch(/KB|MB|%/);
     expect(overviewVerdict(input({ module: { summary: both, startMs: NOW - 30_000 } })).text).toBe(
-      "Running. The web server started less than a minute ago. Percentages show after 15 min.",
+      "Running. The web server started under 1 min ago. Percentages show after 15 min.",
     );
     // The optimizer's own figure (a module without delivered sizes) waits for
     // the optimizer's warm-up: until then the module's figure leads.
     expect(overviewVerdict(input({ ...withModule(active), optimizer: optimizer({ startMs: NOW - 4 * MIN }) }))).toMatchObject({
       state: "working",
       lead: "module",
-      text: "Working. 281 KB saved by rewriting since the web server started 1 d ago.",
+      text: "Working. 281 KB saved by rewriting since the web server started 1 d 2 h ago.",
     });
   });
 
@@ -609,7 +782,7 @@ describe("overviewVerdict", () => {
   it("an optimizer that does not answer is said, without a figure of its own", () => {
     const down = optimizer({ availability: "unreachable", serves: null, startMs: null });
     expect(overviewVerdict(input({ ...withModule(active), optimizer: down })).text).toBe(
-      "Working. 281 KB saved by rewriting since the web server started 1 d ago. The optimizer is not answering.",
+      "Working. 281 KB saved by rewriting since the web server started 1 d 2 h ago. The optimizer is not answering.",
     );
     expect(overviewVerdict(input({ ...withModule(idle), optimizer: down })).text).toBe(
       "Running. No traffic seen yet. The optimizer is not answering.",
@@ -617,7 +790,7 @@ describe("overviewVerdict", () => {
     // A busy refresh or an outdated optimizer adds nothing: the findings name those.
     for (const availability of ["transient", "unsupported"] as const) {
       expect(overviewVerdict(input({ ...withModule(active), optimizer: optimizer({ availability, serves: null }) })).text).toBe(
-        "Working. 281 KB saved by rewriting since the web server started 1 d ago.",
+        "Working. 281 KB saved by rewriting since the web server started 1 d 2 h ago.",
       );
     }
   });
@@ -821,13 +994,14 @@ describe("timeBase", () => {
       warming: false,
       iso: new Date(NOW - 3 * 3_600_000).toISOString(),
     });
-    expect(timeBase("optimizer", NOW - 26 * 3_600_000, NOW).text).toBe("since the optimizer started 1 d ago");
+    expect(timeBase("optimizer", NOW - 26 * 3_600_000, NOW).text).toBe("since the optimizer started 1 d 2 h ago");
     expect(timeBase("optimizer", NOW - 30_000, NOW)).toMatchObject({
-      text: "since the optimizer started less than a minute ago",
+      text: "since the optimizer started under 1 min ago",
       warming: true,
     });
     expect(timeBase("module", NOW - 14 * 60_000, NOW)).toMatchObject({ text: "since the web server started 14 min ago", warming: true });
     expect(timeBase("module", NOW - 15 * 60_000, NOW).warming).toBe(false);
+    expect(timeBase("module", NOW - 3 * 3_600_000, NOW, "reloaded").text).toBe("since the web server reloaded 3 h ago");
   });
   it("an unknown or unbelievable start has no age, no tooltip and is never warming", () => {
     for (const start of [null, 0, -5, NOW + 3_600_000]) {
@@ -875,31 +1049,52 @@ describe("unusableResourcesText", () => {
   const all = { fetchFailures: 24, rememberedUncacheable: 24, failedFetches: 5, resourceFetches: 1204 };
   it("says the two separate counters in two sentences, never a sum", () => {
     expect(unusableResourcesText(all)).toEqual({
-      scale: "of 1,204 fetched",
-      remembered: "Remembered as not cacheable, counted separately: 24.",
-      network: "Fetches that failed at the network level: 5.",
+      scale: "of 1,204 resource fetches",
+      remembered: "Not fetched again, remembered as not cacheable: 24 times.",
+      network: "Fetches that failed or returned an error, by the fetcher: 5.",
+      notFound: null,
     });
     for (const line of Object.values(unusableResourcesText(all))) {
       expect(line ?? "").not.toMatch(/includ|total|29/);
     }
   });
   it("either sentence can be absent on its own", () => {
-    expect(unusableResourcesText({ ...all, failedFetches: null })).toMatchObject({ network: null, remembered: "Remembered as not cacheable, counted separately: 24." });
+    expect(unusableResourcesText({ ...all, failedFetches: null })).toMatchObject({ network: null, remembered: "Not fetched again, remembered as not cacheable: 24 times." });
     expect(unusableResourcesText({ ...all, rememberedUncacheable: null })).toMatchObject({
       remembered: null,
-      network: "Fetches that failed at the network level: 5.",
+      network: "Fetches that failed or returned an error, by the fetcher: 5.",
     });
-    expect(unusableResourcesText({ ...all, rememberedUncacheable: 1 }).remembered).toBe("Remembered as not cacheable, counted separately: 1.");
+    expect(unusableResourcesText({ ...all, rememberedUncacheable: 1 }).remembered).toBe("Not fetched again, remembered as not cacheable: 1 time.");
     // Its own counter: said beside a 0 tile too, and absent at 0.
-    expect(unusableResourcesText({ ...all, fetchFailures: 0 }).remembered).toBe("Remembered as not cacheable, counted separately: 24.");
+    expect(unusableResourcesText({ ...all, fetchFailures: 0 }).remembered).toBe("Not fetched again, remembered as not cacheable: 24 times.");
     expect(unusableResourcesText({ ...all, rememberedUncacheable: 0 })).toMatchObject({ remembered: null });
     // The network counter is its own.
     expect(unusableResourcesText({ ...all, fetchFailures: 0, rememberedUncacheable: 0 }).network).toBe(
-      "Fetches that failed at the network level: 5.",
+      "Fetches that failed or returned an error, by the fetcher: 5.",
     );
     // A healthy tile carries no line about failures; a 0 beside unusable resources still says they were not network failures.
     expect(unusableResourcesText({ ...all, fetchFailures: 0, rememberedUncacheable: 0, failedFetches: 0 }).network).toBeNull();
-    expect(unusableResourcesText({ ...all, failedFetches: 0 }).network).toBe("Fetches that failed at the network level: 0.");
+    // Beside unusable resources, no failed fetch is said in words, never as a bare 0 under "4 of 20 resource fetches",
+    // and only as what the fetcher counted: with no fetch counted (a native fetcher feeds no such counter) nothing is said.
+    expect(unusableResourcesText({ ...all, failedFetches: 0, fetcherFetches: 12 }).network).toBe(
+      "The fetcher counted no fetch that failed or returned an error among its 12 fetches.",
+    );
+    expect(unusableResourcesText({ ...all, failedFetches: 0, fetcherFetches: 0 }).network).toBeNull();
+    expect(unusableResourcesText({ ...all, failedFetches: 0, fetcherFetches: null }).network).toBeNull();
+    expect(unusableResourcesText({ ...all, failedFetches: 0 }).network).toBeNull();
+  });
+  it("the failed fetches on the fetcher's own base, and the not-found answers for optimized URLs", () => {
+    // The live case: the tile reads 0, while 8 of 10 fetches failed or returned an error and 8 visitors got a 404.
+    const live = { fetchFailures: 0, rememberedUncacheable: 0, failedFetches: 8, resourceFetches: 10, fetcherFetches: 10, optimizedNotFound: 8 };
+    expect(unusableResourcesText(live)).toEqual({
+      scale: null,
+      remembered: null,
+      network: "Fetches that failed or returned an error, by the fetcher: 8 of its 10 fetches.",
+      notFound: 'Requests for optimized URLs answered "not found": 8.',
+    });
+    expect(unusableResourcesText({ ...live, fetcherFetches: null }).network).toBe("Fetches that failed or returned an error, by the fetcher: 8.");
+    expect(unusableResourcesText({ ...live, optimizedNotFound: 0 }).notFound).toBeNull();
+    expect(unusableResourcesText({ ...live, optimizedNotFound: null }).notFound).toBeNull();
   });
   it("the scale only where the fetch count is reported", () => {
     expect(unusableResourcesText({ ...all, resourceFetches: null }).scale).toBeNull();
@@ -983,12 +1178,36 @@ describe("soFarText", () => {
   });
 });
 
+describe("minorCacheFigure", () => {
+  const fig = (original: number, sent: number) => ({
+    original,
+    sent,
+    saved: original - sent,
+    percent: original > 0 ? (Math.abs(original - sent) / original) * 100 : null,
+    percentOver: false,
+    direction: sent < original ? ("smaller" as const) : sent > original ? ("larger" as const) : ("same" as const),
+    counted: original > 0 || sent > 0,
+  });
+  it("is minor under 1% of the module's saving, or under 1% smaller itself", () => {
+    // The live case: 4.66 KB saved of 974 KB beside the module's 35.6 MB.
+    const module = fig(37_500_000, 1_900_000);
+    expect(minorCacheFigure(fig(974_000, 969_340), module)).toBe(true);
+    expect(minorCacheFigure(fig(1_000_000, 500_000), module)).toBe(false);
+    expect(minorCacheFigure(fig(100_000, 99_500), fig(100_000, 99_000))).toBe(true);
+    // Without a module figure there is nothing to be minor beside; larger is never minor.
+    expect(minorCacheFigure(fig(974_000, 969_340), null)).toBe(false);
+    expect(minorCacheFigure(fig(974_000, 980_000), module)).toBe(false);
+  });
+});
+
 describe("htmlCacheLine", () => {
   const since = "since the web server started 6 h ago";
-  // 26,705 served (plus 300 Markdown answers, not counted as served) of 69,206 answered; 26,600 of 45,110 lookups served.
+  // 26,600 of 45,110 lookups served (the served figure everywhere); 69,206 answered by class, 300 of them as
+  // Markdown, which the base leaves out. The stored-page answers (27,005, HEAD included) are not the figure.
   const vars = {
     daemon_html_served_html: 27_005,
     daemon_html_served_html_markdown_preference: 300,
+    daemon_markdown_served: 300,
     daemon_html_agent_class_c1: 1_206,
     daemon_html_agent_class_c3: 8_000,
     daemon_html_agent_class_c4: 60_000,
@@ -1003,8 +1222,13 @@ describe("htmlCacheLine", () => {
     expect(htmlCacheLine(serving)).toEqual({
       name: "HTML cache (experimental)",
       text:
-        "39% of HTML pages answered were served from the cache (26,705 of 69,206 since the web server started 6 h ago); " +
+        "39% of HTML pages answered were served from the cache (26,600 of 68,906 since the web server started 6 h ago); " +
         "HTML cache hit rate 59% of 45,110 pages looked up.",
+      tile: {
+        value: "39%",
+        context: "of HTML pages served from the cache",
+        base: "26,600 of 68,906 pages answered since the web server started 6 h ago",
+      },
     });
   });
 
@@ -1022,7 +1246,8 @@ describe("htmlCacheLine", () => {
     expect(htmlCacheLine({ ...serving, mode: null })).toBeNull();
     // The whole-server console counts every host: a host that served from the cache is enough.
     expect(htmlCacheLine({ ...serving, mode: "off", wholeServer: true })).not.toBeNull();
-    expect(htmlCacheLine({ ...serving, mode: "off", wholeServer: true, vars: { ...vars, daemon_html_served_html: 0 } })).toBeNull();
+    const none = { ...vars, daemon_html_served_html: 0, daemon_html_lookup_served_agent: 0, daemon_html_lookup_served_browser: 0 };
+    expect(htmlCacheLine({ ...serving, mode: "off", wholeServer: true, vars: none })).toBeNull();
   });
 
   it("waits for 20 HTML pages answered", () => {
@@ -1064,7 +1289,16 @@ describe("htmlCacheLine", () => {
       { ...serving, breaker: tripped },
       { ...serving, optimizer: "not-usable" as const },
       { ...serving, optimizer: "none" as const },
-      { ...serving, vars: { ...vars, daemon_html_served_html: 0, daemon_html_served_html_markdown_preference: 0 } },
+      {
+        ...serving,
+        vars: {
+          ...vars,
+          daemon_html_served_html: 0,
+          daemon_html_served_html_markdown_preference: 0,
+          daemon_html_lookup_served_agent: 0,
+          daemon_html_lookup_served_browser: 0,
+        },
+      },
     ];
     for (const input of cases) {
       const row = htmlRow({

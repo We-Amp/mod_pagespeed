@@ -24,10 +24,17 @@ export interface CacheFileStats {
   configured_size_bytes?: number;
   reported_size_bytes?: number;
   write_buffer_wraps?: number;
+  /** The entries the file holds; absent from a module that predates it. */
+  current_entries?: number;
 }
 
 export const STORAGE_TEXT = {
   title: "Where the cache is kept",
+  structureSummary: (n: number) => `How each cache is layered (${n} ${n === 1 ? "cache" : "caches"})`,
+  // The file-system metadata cache is set up only with memcached or Redis
+  // (system_caches.cc), and remembers file checks for LoadFromFile.
+  fileChecksUnused:
+    "Set up only with memcached or Redis, to remember LoadFromFile's file checks. Nothing is missing without it.",
   columns: ["Store", "Holds", "Size the cache file reports", "Entries", "Overwrites", "Sized by"],
   optimizerStore: "The optimizer's cache file",
   optimizerHolds:
@@ -44,15 +51,22 @@ export const STORAGE_TEXT = {
   shmBlocks: (percent: string) => `${percent} of blocks in use`,
   externalHolds: "Part of the rewrite cache is kept in an external cache.",
   externalSizedBy: "Outside this server. This console shows no size for it.",
+  // The optimizer's cache.entries is its store's object count (every stored copy and record), not
+  // the URL index, so it is above the URL count.
+  optimizerEntries: (n: number) => `${formatCount(n)} stored ${n === 1 ? "object" : "objects"}`,
+  configuredSize: (reported: string, configured: string) => `${reported} of ${configured} configured`,
+  notUsable: (n: number, exact = true) =>
+    `Found in memory but not usable: ${exact ? "" : "about "}${formatCount(n)}. The raw counters below count these as hits, so their memory share is higher.`,
   wrapped: "Has wrapped",
   notWrapped: "Not wrapped yet",
   wrappedNote: "The write position has wrapped: new entries are written over the oldest ones. That is normal for a busy server.",
   footOptimizer: "The HTML cache's pages and in-place optimized files are kept in the optimizer's cache, not under FileCachePath.",
-  footSized: "The two cache files are sized separately.",
+  footSized: "Each cache file is sized by its own setting, named under Sized by.",
   lookupsTitle: "Where rewrite cache lookups were answered",
   lookupsHead: (total: number) =>
-    `${formatCount(total)} lookups for rewrite results and page properties, whole server, since the web server started`,
-  lookupColumns: ["Step", "Asked", "Lookups", "Share of all lookups", "Lookup time"],
+    `${formatCount(total)} lookups for rewrite results and page properties in the metadata cache, whole server, since the web server started or reloaded. ` +
+    "File lookups in the HTTP cache are counted apart, in the Summary's 'Rewritten files and their inputs'.",
+  lookupColumns: ["Step", "Asked", "Lookups", "Share", "Lookup time"],
   memory: "1. Memory",
   disk: "2. Disk",
   neither: "Found in neither",
@@ -75,6 +89,9 @@ export function overwritesText(wraps: number | undefined): string | null {
 export interface ShmUse {
   entries: number | null;
   blocksPercent: number | null;
+  /** The cache's own "Total get operations" and its "hits"; null when not in the text. */
+  gets: number | null;
+  hits: number | null;
 }
 
 /** The first shared-memory metadata cache's "Entries used" and "Blocks used", from the backend text. */
@@ -85,8 +102,15 @@ export function shmUse(backend: string): ShmUse | null {
   const block = backend.slice(start, next < 0 ? undefined : next);
   const entries = block.match(/^Entries used: (\d+)/m);
   const blocks = block.match(/^Blocks used: \d+ \(([\d.]+)%\)/m);
+  const gets = block.match(/^Total get operations: (\d+)/m);
+  const hits = block.match(/^ {2}hits: (\d+)/m);
   if (!entries && !blocks) return null;
-  return { entries: entries ? Number(entries[1]) : null, blocksPercent: blocks ? Number(blocks[1]) : null };
+  return {
+    entries: entries ? Number(entries[1]) : null,
+    blocksPercent: blocks ? Number(blocks[1]) : null,
+    gets: gets ? Number(gets[1]) : null,
+    hits: hits ? Number(hits[1]) : null,
+  };
 }
 
 /** "Current entries" of each Cyclone cache file in the backend text, by its path. */
@@ -158,20 +182,30 @@ export function storageRows(input: StorageInput): StorageRow[] {
       storeNote: null,
       holds: STORAGE_TEXT.optimizerHolds,
       size: cell(input.optimizer?.sizeBytes, formatBytes),
-      entries: cell(input.optimizer?.entries, formatCount),
+      // The optimizer counts the objects its store holds (copies and records), not URLs.
+      entries: cell(input.optimizer?.entries, STORAGE_TEXT.optimizerEntries),
       overwrites: "",
       sizedBy: STORAGE_TEXT.optimizerSizedBy,
     });
   }
+  // A module that gives no entry count on the row: pair with the text block by path, only when
+  // that path is the row's alone (a public console shortens every file to the same `…/cyclone.dat`).
   const entries = cycloneEntries(input.backend);
+  const pathCount = new Map<string, number>();
+  for (const f of input.files) pathCount.set(f.path, (pathCount.get(f.path) ?? 0) + 1);
+  const entriesOf = (f: CacheFileStats): number | undefined =>
+    f.current_entries !== undefined ? f.current_entries : pathCount.get(f.path) === 1 ? entries.get(f.path) : undefined;
   input.files.forEach((f, i) => {
     rows.push({
       id: "module",
       store: STORAGE_TEXT.moduleStore(i + 1),
       storeNote: input.publicByConfig ? null : f.path,
       holds: STORAGE_TEXT.moduleHolds,
-      size: cell(f.reported_size_bytes, formatBytes),
-      entries: cell(entries.get(f.path), formatCount),
+      size:
+        f.configured_size_bytes !== undefined && Number.isFinite(f.configured_size_bytes) && f.configured_size_bytes > 0 && f.reported_size_bytes !== undefined
+          ? STORAGE_TEXT.configuredSize(formatBytes(f.reported_size_bytes), formatBytes(f.configured_size_bytes))
+          : cell(f.reported_size_bytes, formatBytes),
+      entries: cell(entriesOf(f), formatCount),
       overwrites: overwritesText(f.write_buffer_wraps) ?? "",
       sizedBy: STORAGE_TEXT.moduleSizedBy,
     });
@@ -301,3 +335,33 @@ export const NO_OPTIMIZER_TEXT = {
     "In-place optimization runs in the module here: its files are kept in the rewrite cache and counted in " +
     "'Rewritten files and their inputs'.",
 } as const;
+
+/**
+ * How far off the count may be, as a share of the count itself, and still be
+ * given as "about" it: the gap between the two reads is at most a tenth of it.
+ */
+export const NOT_USABLE_TOLERANCE = 0.1;
+
+/**
+ * Lookups the shared-memory cache found but did not hand back as usable:
+ * its own "hits" less the module's shm_cache_hits, when both count the same
+ * lookups (its get operations equal the module's hits plus misses). The two
+ * come from two reads, so on a busy server they are some lookups apart, and
+ * the count is off by up to that gap. It is given as "about" only when the
+ * gap is within NOT_USABLE_TOLERANCE of the count, so the true count cannot
+ * be zero; null otherwise, and at 0.
+ */
+export function memoryNotUsable(vars: Record<string, unknown>, backend: string): { count: number; exact: boolean } | null {
+  const shm = shmUse(backend);
+  if (shm === null || shm.gets === null || shm.hits === null || shm.gets <= 0) return null;
+  const memHits = num(vars, "shm_cache_hits");
+  const gap = Math.abs(shm.gets - (memHits + num(vars, "shm_cache_misses")));
+  const n = shm.hits - memHits;
+  if (n <= 0 || gap > n * NOT_USABLE_TOLERANCE) return null;
+  return { count: n, exact: gap === 0 };
+}
+
+/** A cache the module sets up only in some configurations, so "none" is not a gap (the file-system metadata cache). */
+export function optionalCache(name: string): boolean {
+  return name === "FileSystem Metadata Cache";
+}

@@ -254,20 +254,15 @@ describe("hosts in log text", () => {
 describe("HostSet", () => {
   it("lists hosts sorted, once each, ignoring anything outside the grammar", () => {
     const set = new HostSet();
-    expect(set.add(["b.test", "A.test", "<x>", "b.test"], 1)).toBe(true);
+    expect(set.add(["b.test", "A.test", "<x>", "b.test"])).toBe(true);
     expect(set.list()).toEqual(["a.test", "b.test"]);
-    expect(set.add(["a.test"], 0)).toBe(false);
+    expect(set.add(["a.test"])).toBe(false);
   });
 
-  it("keeps at most 100 hosts, served hosts first", () => {
-    const set = new HostSet(3);
-    set.add(["l1.test", "l2.test", "l3.test"], 2);
-    expect(set.add(["served.test"], 0)).toBe(true);
-    expect(set.list()).toContain("served.test");
-    expect(set.list()).toHaveLength(3);
+  it("keeps at most 100 hosts: past the cap a new host is not added", () => {
     const full = new HostSet(2);
-    full.add(["a.test", "b.test"], 0);
-    expect(full.add(["log.test"], 2)).toBe(false);
+    full.add(["a.test", "b.test"]);
+    expect(full.add(["c.test"])).toBe(false);
     expect(full.list()).toEqual(["a.test", "b.test"]);
     expect(new HostSet().cap).toBe(100);
   });

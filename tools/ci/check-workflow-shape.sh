@@ -174,6 +174,18 @@
 
 set -euo pipefail
 
+# `grep -q` leaves at the first match. A writer in front of it can then get
+# SIGPIPE, and pipefail turns the match into a failure, now and then. Count
+# instead, which reads to the end; not into /dev/null, where GNU grep also
+# stops at the first match.
+grep() {
+  case "${1:-}" in
+    --*) command grep "$@" ;;
+    -*q*) command grep "${1/q/c}" "${@:2}" | cat >/dev/null ;;
+    *) command grep "$@" ;;
+  esac
+}
+
 ROOT="${1:-}"
 if [ -z "${ROOT}" ]; then
   ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

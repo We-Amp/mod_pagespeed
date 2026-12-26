@@ -4,13 +4,13 @@
 -->
 
 <script lang="ts">
+  import { NOT_RECORDED_COUNTERS } from "$lib/data/stat-descriptions";
   import ScopeChip from "$lib/ScopeChip.svelte";
   import { usePolling } from "$lib/api/polling.svelte";
   import LoadError from "$lib/LoadError.svelte";
   import PageHeader from "$lib/PageHeader.svelte";
   import RefreshNotice from "$lib/RefreshNotice.svelte";
   import SortableHeader from "$lib/SortableHeader.svelte";
-  import ViewSwitch from "$lib/ViewSwitch.svelte";
   import {
     DEFAULT_SORT,
     CACHE_FAMILIES,
@@ -19,6 +19,7 @@
     buildRows,
     groupStatRows,
     WHOLE_SERVER_FAMILIES,
+    serverWideNames,
     wholeServerFamilyNote,
     loadDeltaColumn,
     loadDescriptionColumn,
@@ -26,6 +27,7 @@
     nextSortState,
     saveDeltaColumn,
     saveDescriptionColumn,
+    statValueText,
     type SortKey,
     type SortState,
   } from "$lib/utils/stat-table";
@@ -49,6 +51,9 @@
       }),
     5000,
   );
+
+  // Counters outside the shared cache families that a host's answer holds for the whole server: marked in their own row.
+  let serverWide = $derived(serverWideNames(stats.data, scope.isGlobal));
 
   let search = $state("");
   let sort = $state<SortState>({ ...DEFAULT_SORT });
@@ -85,9 +90,11 @@
   let entries = $derived(buildRows(stats.data?.variables, search, sort, deltas, hideZero));
   let groups = $derived(groupStatRows(entries));
 
+  // The count leaves out the counters this release never records: they sit in their own closed group.
   let totalCount = $derived(
-    stats.data?.variables ? Object.keys(stats.data.variables).length : 0,
+    stats.data?.variables ? Object.keys(stats.data.variables).filter((n) => !NOT_RECORDED_COUNTERS.has(n)).length : 0,
   );
+  let shownCount = $derived(entries.filter((e) => !NOT_RECORDED_COUNTERS.has(e.name)).length);
 
   // The count, read out once the search box is quiet (never on a refresh).
   let countStatus = $state("");
@@ -139,7 +146,7 @@
   <PageHeader
     title="Statistics"
     sticky
-    subtitle="Every counter the module keeps. Most reset when the web server restarts."
+    subtitle="Every counter the module keeps. Most reset when the web server restarts or reloads."
     updatedAt={updatedAt}
     refresh={{
       autoRefresh: stats.autoRefresh,
@@ -158,10 +165,10 @@
         bind:value={search}
         oninput={() => {
           groupToggled = {};
-          announceCount(() => `${entries.length} of ${totalCount} counters`);
+          announceCount(() => `${shownCount} of ${totalCount} counters`);
         }}
       />
-      <span class="count field-text">{entries.length} of {totalCount} counters</span>
+      <span class="count field-text" data-testid="statistics-count">{shownCount} of {totalCount} counters</span>
       <span class="visually-hidden" role="status" data-testid="statistics-count-status">{countStatus}</span>
       </div>
       <div class="control-group">
@@ -182,13 +189,6 @@
   </PageHeader>
   <p class="note statistics-scope" data-testid="statistics-scope">{statisticsScopeLine(scope.isGlobal, scope.host, scope.config?.perHostStatistics)}</p>
 
-  <ViewSwitch
-    label="Statistics views"
-    views={[
-      { label: "Counters", href: "#/statistics", current: true },
-      { label: "Graphs", href: "#/graphs", current: false },
-    ]}
-  />
 
   {#if stats.loading}
     <p class="loading">Loading statistics…</p>
@@ -244,14 +244,15 @@
             </thead>
             <tbody>
               {#each group.rows as entry (entry.name)}
+                {@const valueText = statValueText(entry.name, entry.value)}
                 <tr>
                   <th scope="row" class="name-cell" title={entry.description}>
-                    {#each nameSegments(entry.name) as part, i (i)}{part}<wbr />{/each}
+                    {#each nameSegments(entry.name) as part, i (i)}{part}<wbr />{/each}{#if serverWide.has(entry.name) && !WHOLE_SERVER_FAMILIES.has(group.key)}<ScopeChip label="whole server" />{/if}
                     <!-- On a phone: the row header's name is the counter's name alone (a screen
                          reader repeats it on every cell); the title carries the description. -->
                     {#if descriptionsInline}<div class="stat-desc stat-desc-inline" aria-hidden="true">{entry.description}</div>{/if}
                   </th>
-                  <td class="value-cell num">{formatCount(entry.value)}</td>
+                  <td class="value-cell num" title={valueText.title ?? undefined}>{valueText.text}</td>
                   {#if showDelta}
                     <td class="value-cell num delta-cell" class:delta-pos={entry.delta !== null && entry.delta > 0} class:delta-neg={entry.delta !== null && entry.delta < 0}>
                       {entry.delta === null ? "—" : `${entry.delta > 0 ? "+" : ""}${formatCount(entry.delta)}`}

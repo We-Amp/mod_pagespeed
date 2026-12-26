@@ -12,7 +12,10 @@
     testid: string;
     host: string | null;
     options: readonly string[];
-    /** False on a page without per-host figures: the filter is then text, said not to be used here. */
+    /**
+     * False on a page without per-host figures: no control there. A host
+     * that is selected is said in one line, as not applied on this page.
+     */
     applied?: boolean;
     /** The host list has been read: only then does an empty list mean no hosts seen. */
     listRead?: boolean;
@@ -27,12 +30,14 @@
 </script>
 
 {#if !applied}
-  <!-- A page without per-host figures: the filter in words, not a control that does nothing here. -->
-  <span class="host-lens" data-testid={testid} data-list-read={listRead ? "true" : "false"}>
-    <span class="lens-text" data-testid="{testid}-text"
-      >{TERMS.hostFilter}: <span class="lens-value">{host ?? "All hosts"} (not used on this page)</span></span
-    >
-  </span>
+  <!-- A page without per-host figures offers no control. A selected host is said, as not applied here. -->
+  {#if host !== null}
+    <span class="host-lens" data-testid={testid} data-list-read={listRead ? "true" : "false"}>
+      <span class="lens-text" data-testid="{testid}-text"
+        >{TERMS.hostFilter}: <span class="lens-value">{host} (not on this page)</span></span
+      >
+    </span>
+  {/if}
 {:else}
 <span class="host-lens" data-testid={testid} data-list-read={listRead ? "true" : "false"}>
   <label for={id}>{TERMS.hostFilter}</label>

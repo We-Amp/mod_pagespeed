@@ -3,22 +3,22 @@
 
 /** The findings service's pure parts (findings.svelte.ts holds the state). */
 
-import { SEEDED_COUNTERS, type LogReading } from "$lib/alerts";
+import { SEEDED_COUNTERS, SHELL_SAMPLE_MS, type LogReading } from "$lib/alerts";
 import type { AdminApiClient } from "$lib/api/client";
 import type { ConsoleResponse } from "$lib/api/types";
 import { graphsView } from "$lib/utils/graphs-view";
 import { MESSAGE_WINDOW_SECONDS } from "$lib/utils/message-groups";
 import type { OverviewApi } from "$lib/utils/overview";
 
-/** How often the shell samples for findings off the Overview. */
-export const FINDINGS_INTERVAL_MS = 30_000;
+/** How often the shell samples for findings off the Overview: the cadence the findings' gap rule allows for. */
+export const FINDINGS_INTERVAL_MS = SHELL_SAMPLE_MS;
 
 /** Under the findings when the statistics log seeded none of them. */
 export const FINDINGS_COVER_TEXT = "Findings cover the time this console has been open.";
 
 /** The accessible count beside "Overview": "1 finding needs action", "2 findings need action". */
 export function findingsCountText(n: number): string {
-  return n === 1 ? "1 finding needs action" : `${n.toLocaleString()} findings need action`;
+  return n === 1 ? "1 finding needs action" : `${n.toLocaleString("en-US")} findings need action`;
 }
 
 /**

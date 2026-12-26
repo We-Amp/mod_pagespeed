@@ -21,6 +21,11 @@
 
 #include "pagespeed/kernel/base/stdio_file_system.h"
 
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 //#include "strings/stringpiece_utils.h"
 #include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/google_message_handler.h"
@@ -216,5 +221,61 @@ TEST(StdioFileSystemTimingTest, SlowOperationIsOneWarningLine) {
                       "configure SlowFileLatencyUs to change threshold\n"))
       << dump;
 }
+
+#ifndef _WIN32  // Windows files take the rights of their directory.
+// Files and directories are writable by their owner only, also in a process
+// that cleared its umask, as nginx does.
+TEST_F(StdioFileSystemTest, ModesDoNotDependOnTheUmask) {
+  const mode_t saved = umask(0);
+  const GoogleString dir = StrCat(test_tmpdir(), "/modes");
+  DeleteRecursively(dir);
+  const GoogleString file = StrCat(dir, "/a/b/file");
+  auto mode = [](const GoogleString& name) {
+    struct stat st;
+    return stat(name.c_str(), &st) == 0 ? st.st_mode & 07777 : 0;
+  };
+  auto write = [&](FileSystem::OutputFile* out) {
+    ASSERT_TRUE(out != nullptr);
+    EXPECT_TRUE(out->Write("x", &handler_));
+    EXPECT_TRUE(file_system()->Close(out, &handler_));
+  };
+  EXPECT_TRUE(
+      file_system()->RecursivelyMakeDir(StrCat(dir, "/a/b"), &handler_));
+  EXPECT_EQ(0755, mode(dir));
+  EXPECT_EQ(0755, mode(StrCat(dir, "/a/b")));
+
+  write(file_system()->OpenOutputFileForAppend(file.c_str(), &handler_));
+  EXPECT_EQ(0644, mode(file));
+  // An existing file that others can write is closed to them, and kept.
+  ASSERT_EQ(0, chmod(file.c_str(), 0666));
+  write(file_system()->OpenOutputFileForAppend(file.c_str(), &handler_));
+  EXPECT_EQ(0644, mode(file));
+  GoogleString contents;
+  EXPECT_TRUE(file_system()->ReadFile(file.c_str(), &contents, &handler_));
+  EXPECT_EQ("xx", contents);
+  // A mode the administrator chose for a group is left.
+  ASSERT_EQ(0, chmod(file.c_str(), 0660));
+  write(file_system()->OpenOutputFileForAppend(file.c_str(), &handler_));
+  EXPECT_EQ(0660, mode(file));
+
+  ASSERT_EQ(0, unlink(file.c_str()));
+  write(file_system()->OpenOutputFile(file.c_str(), &handler_));
+  EXPECT_EQ(0644, mode(file));
+
+  // Through a link: written as before, and the mode of its target is left.
+  const GoogleString link = StrCat(dir, "/link");
+  ASSERT_EQ(0, chmod(file.c_str(), 0666));
+  ASSERT_EQ(0, symlink(file.c_str(), link.c_str()));
+  write(file_system()->OpenOutputFile(link.c_str(), &handler_));
+  EXPECT_EQ(0666, mode(file));
+
+  // A stricter umask still counts.
+  umask(077);
+  ASSERT_EQ(0, unlink(file.c_str()));
+  write(file_system()->OpenOutputFile(file.c_str(), &handler_));
+  EXPECT_EQ(0600, mode(file));
+  umask(saved);
+}
+#endif  // !_WIN32
 
 }  // namespace net_instaweb

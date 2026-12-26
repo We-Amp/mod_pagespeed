@@ -358,6 +358,30 @@ TEST_F(HTTPCacheTest, FetchedInputHeadersComputed) {
   EXPECT_EQ(kFoundResult, Find(kUrl, kFragment, &found, &headers_out));
 }
 
+TEST_F(HTTPCacheTest, ARequestWithNoStoreIsAnsweredButNeverStored) {
+  RequestHeaders::Properties no_store(false, false, false);
+  no_store.has_no_store = true;
+  ResponseHeaders headers, found_headers;
+  HTTPValue value;
+  InitHeaders(&headers, "max-age=300");
+  http_cache_->Put(kUrl, kFragment, no_store,
+                   ResponseHeaders::kRespectVaryOnResources, &headers,
+                   "content", &message_handler_);
+  EXPECT_EQ(kNotFoundResult, Find(kUrl, kFragment, &value, &found_headers));
+
+  HTTPValue to_store;
+  headers.SetDateAndCaching(headers.date_ms(), 300 * Timer::kSecondMs);
+  headers.ComputeCaching();
+  to_store.SetHeaders(&headers);
+  to_store.Write("content", &message_handler_);
+  http_cache_->Put(kUrl, kFragment, no_store, kDefaultHttpOptionsForTests,
+                   &to_store, &message_handler_);
+  EXPECT_EQ(kNotFoundResult, Find(kUrl, kFragment, &value, &found_headers));
+
+  Put(kUrl, kFragment, &headers, "content");
+  EXPECT_EQ(kFoundResult, Find(kUrl, kFragment, &value, &found_headers));
+}
+
 TEST_F(HTTPCacheTest, PutGet) {
   simple_stats_.Clear();
 
@@ -722,6 +746,24 @@ TEST_F(HTTPCacheTest, RememberTransientFailure) {
   EXPECT_EQ(
       HTTPCache::FindResult(HTTPCache::kRecentFailure, kFetchStatus4xxError),
       Find(kUrl, kFragment, &value, &meta_data_out));
+}
+
+// A compressed response keeps its reason in the cache.  Its status code is one
+// that earlier versions sharing the cache know as a failure.
+TEST_F(HTTPCacheTest, RememberCompressed) {
+  ResponseHeaders meta_data_out;
+  http_cache_->RememberFailure(kUrl, kFragment, kFetchStatusCompressed,
+                               &message_handler_);
+  HTTPValue value;
+  EXPECT_EQ(
+      HTTPCache::FindResult(HTTPCache::kRecentFailure, kFetchStatusCompressed),
+      Find(kUrl, kFragment, &value, &meta_data_out));
+  EXPECT_EQ(HttpStatus::kRememberNotCacheableAnd200StatusCode,
+            HttpCacheFailure::EncodeFailureCachingStatus(
+                kFetchStatusCompressed));
+
+  mock_timer_.AdvanceMs(301 * 1000);
+  EXPECT_EQ(kNotFoundResult, Find(kUrl, kFragment, &value, &meta_data_out));
 }
 
 // Verifies that the cache will 'remember' 'non-cacheable' according to the

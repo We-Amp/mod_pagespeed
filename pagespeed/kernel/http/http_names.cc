@@ -80,6 +80,7 @@ const char HttpAttributes::kReferer[] = "Referer";  // sic
 const char HttpAttributes::kRefresh[] = "Refresh";
 const char HttpAttributes::kSMaxAge[] = "s-maxage";
 const char HttpAttributes::kSaveData[] = "Save-Data";
+const char HttpAttributes::kSecFetchSite[] = "Sec-Fetch-Site";
 const char HttpAttributes::kServer[] = "Server";
 const char HttpAttributes::kSetCookie2[] = "Set-Cookie2";
 const char HttpAttributes::kSetCookie[] = "Set-Cookie";

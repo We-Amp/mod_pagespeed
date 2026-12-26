@@ -237,7 +237,8 @@
     #
     # Maximum number of frames in an animated image that will be converted.
     # Animations with more frames are served unconverted. 0 or a negative
-    # value disables the limit. The default value is 200:
+    # value disables the limit. The default value is 200. An animation of
+    # more than 36 frames is never converted to AVIF, whatever this value:
     # ModPagespeedImageMaxAnimatedFrames 200
     #
     # Percent of original image size below which optimized images are retained:

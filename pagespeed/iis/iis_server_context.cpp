@@ -5,6 +5,7 @@
 
 #include "pagespeed/kernel/cache/purge_context.h"
 
+#include "net/instaweb/rewriter/public/integrity_pins.h"
 #include "net/instaweb/rewriter/public/server_context.h"
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
 #include "net/instaweb/rewriter/public/rewrite_driver_pool.h"
@@ -267,6 +268,10 @@ namespace net_instaweb {
 	DaemonHtmlEngine* IisServerContext::daemon_html_engine(uint32_t iis_site_id) {
 		std::call_once(daemon_html_engine_once_, [this, iis_site_id] {
 			const IisRewriteOptions* options = config();
+			// Nothing is built for an unplugged site.
+			if (options->unplugged()) {
+				return;
+			}
 			if (!DaemonHtmlCacheServes(options->daemon_html_cache())) {
 				daemon_html_engine_ = NewDaemonHtmlEngineForPort(
 					options->daemon_html_cache(), options->daemon_html_max_bytes(),
@@ -350,10 +355,16 @@ namespace net_instaweb {
 						? adapter->RecordCacheForRequest()
 						: nullptr;
 				};
+				deps.substrate.volume_replaced_ms = [adapter]() -> int64 {
+					return adapter->VolumeReplacedAtMs();
+				};
 				deps.substrate.cache_path = adapter->volume_path();
 				deps.substrate.notify_socket = adapter->socket_path();
 			}
 			deps.purge_source = daemon_html_purge_source_.get();
+			if (integrity_pins() != nullptr) {
+				deps.integrity_pins_created_ms = integrity_pins()->created_ms();
+			}
 			deps.statistics = statistics();
 			deps.timer = timer();
 			deps.handler = message_handler();
@@ -442,6 +453,27 @@ namespace net_instaweb {
 			"(%s; the client got an error), so no Markdown copy is served here "
 			"until the application pool restarts.",
 			why);
+	}
+
+	bool IisServerContext::StopBackgroundWork(
+		std::chrono::steady_clock::time_point deadline) {
+		const auto left_ms = [deadline]() -> int64 {
+			const auto left =
+				std::chrono::duration_cast<std::chrono::milliseconds>(
+					deadline - std::chrono::steady_clock::now()).count();
+			return left > 0 ? static_cast<int64>(left) : 0;
+		};
+		// The ticks first: a tick can post a refresh.
+		const bool ticks_stopped =
+			daemon_html_tick_runner_.ShutDownFor(left_ms());
+		if (file_purge_fence_ == nullptr) {
+			return ticks_stopped;
+		}
+		// Only this site's refresh: the refresher serves every site of the
+		// process.  Once closed, the fence posts no other.
+		file_purge_fence_->Close();
+		return DaemonFilePurgeRefresher::ForProcess()->CancelFor(
+			file_purge_fence_.get(), left_ms()) && ticks_stopped;
 	}
 
 	IisServerContext::~IisServerContext() {

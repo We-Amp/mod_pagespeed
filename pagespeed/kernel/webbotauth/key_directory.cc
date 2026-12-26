@@ -457,9 +457,7 @@ void KeyDirectoryIndex::Reread(int64_t now_unix_sec) {
   snapshot_.swap(published);
 }
 
-KeyLookupResult KeyDirectoryIndex::GetKey(StringPiece /*host*/,
-                                          StringPiece keyid,
-                                          int64_t now_unix_sec) {
+void KeyDirectoryIndex::RereadIfDue(int64_t now_unix_sec) {
   // Time decides when the manifests are read again, never the keyid. A
   // clock that went back reads them at once.
   int64_t due = next_read_sec_.load(std::memory_order_relaxed);
@@ -468,6 +466,24 @@ KeyLookupResult KeyDirectoryIndex::GetKey(StringPiece /*host*/,
                                              std::memory_order_relaxed)) {
     Reread(now_unix_sec);
   }
+}
+
+void KeyDirectoryIndex::ForEachKeyid(
+    int64_t now_unix_sec,
+    const std::function<void(StringPiece keyid, StringPiece source)>& fn) {
+  RereadIfDue(now_unix_sec);
+  const std::shared_ptr<const Snapshot> snapshot = Current();
+  if (snapshot == nullptr) return;
+  for (const auto& keyid : snapshot->by_keyid) {
+    if (keyid.second.empty()) continue;
+    fn(StringPiece(keyid.first), StringPiece(sources_[keyid.second[0].source]));
+  }
+}
+
+KeyLookupResult KeyDirectoryIndex::GetKey(StringPiece /*host*/,
+                                          StringPiece keyid,
+                                          int64_t now_unix_sec) {
+  RereadIfDue(now_unix_sec);
   if (sources_.empty()) return KeyLookupResult::Error();
   const std::shared_ptr<const Snapshot> snapshot = Current();
   if (snapshot == nullptr) return KeyLookupResult::NotFound();

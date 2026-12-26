@@ -6,12 +6,16 @@
  * from one /stats_json read. Nothing pools the rows. The HTML cache's
  * figure is also the one the Overview line uses, so the two always agree.
  *
- * Counting: `daemon_html_served_html` counts every stored page served, HEAD
- * answers included, and Markdown answers are counted apart; the base is the
- * agent-class counters (HTML 200 pages, once per request, Markdown answers
- * included, HEAD not). A rate is therefore clamped at 100%, and when the
- * pages served exceed the base (`overBase`) no rate is said at all: the
- * figure is then the pages served alone.
+ * Counting: "served from the cache" is the lookup counters' served count
+ * (`daemon_html_lookup_served_agent` + `_browser`), the same numerator the
+ * hit rate uses, so every page that says it gives one figure. Where those
+ * counters are all zero (AgentClassCounters off) it falls back to
+ * `daemon_html_served_html`, which also counts HEAD answers. The base is the
+ * agent-class counters (HTML 200 pages, once per request, HEAD not), less
+ * the Markdown answers they also count (`daemon_markdown_served`), so it is
+ * HTML pages only, as on the HTML cache page. A rate is clamped at 100%, and
+ * when the pages served exceed the base (`overBase`) no rate is said at all:
+ * the figure is then the pages served alone.
  */
 
 import { formatClock, formatCount, formatShare } from "$lib/utils/format";
@@ -41,10 +45,11 @@ export interface HtmlCacheAnswered {
 }
 
 export function htmlCacheAnswered(vars: Record<string, unknown>): HtmlCacheAnswered {
-  const served = Math.max(0, n(vars, "daemon_html_served_html") - n(vars, "daemon_html_served_html_markdown_preference"));
-  const base = sum(vars, ["daemon_html_agent_class_c1", "daemon_html_agent_class_c3", "daemon_html_agent_class_c4"]);
   const lServed = sum(vars, ["daemon_html_lookup_served_agent", "daemon_html_lookup_served_browser"]);
   const lTotal = lServed + sum(vars, ["daemon_html_lookup_miss_agent", "daemon_html_lookup_miss_browser"]);
+  const served = htmlPagesServed(vars);
+  const classes = sum(vars, ["daemon_html_agent_class_c1", "daemon_html_agent_class_c3", "daemon_html_agent_class_c4"]);
+  const base = Math.max(0, classes - n(vars, "daemon_markdown_served"));
   return {
     served,
     base,
@@ -52,6 +57,22 @@ export function htmlCacheAnswered(vars: Record<string, unknown>): HtmlCacheAnswe
     overBase: base > 0 && served > base,
     lookups: lTotal > 0 ? { served: lServed, total: lTotal, percent: (100 * lServed) / lTotal } : null,
   };
+}
+
+/**
+ * HTML pages served from the cache: the lookup counters' served count, the
+ * hit rate's numerator; without them (all zero), the stored pages answered
+ * less those answered as Markdown.
+ */
+export function htmlPagesServed(vars: Record<string, unknown>): number {
+  const lookups = sum(vars, [
+    "daemon_html_lookup_served_agent",
+    "daemon_html_lookup_served_browser",
+    "daemon_html_lookup_miss_agent",
+    "daemon_html_lookup_miss_browser",
+  ]);
+  if (lookups > 0) return sum(vars, ["daemon_html_lookup_served_agent", "daemon_html_lookup_served_browser"]);
+  return Math.max(0, n(vars, "daemon_html_served_html") - n(vars, "daemon_html_served_html_markdown_preference"));
 }
 
 /** The server reports an HTML cache at all: a daemon_html_* counter, or the breaker leaf. */
@@ -93,6 +114,19 @@ export interface FilesAnswered {
   percent: number | null;
 }
 
+/**
+ * The optimizations still unfinished when their page's buffered output had
+ * to be sent, of all that finished or missed: those resources were sent as
+ * they were on that page, and the result was kept for the next request. Null
+ * when none missed (or nothing was counted).
+ */
+export function deadlineText(vars: Record<string, unknown>): string | null {
+  const missed = n(vars, "rewrite_cached_output_missed_deadline");
+  const total = n(vars, "rewrite_cached_output_hits") + missed;
+  if (missed === 0 || total === 0) return null;
+  return `Optimizations that missed their page's deadline: ${formatCount(missed)} of ${formatCount(total)} (${formatShare((100 * missed) / total, 1)}). Those resources were sent as they were on that page, and the result was kept for the next request.`;
+}
+
 export function filesAnswered(vars: Record<string, unknown>): FilesAnswered {
   const hits = n(vars, "cache_hits");
   const base = hits + n(vars, "cache_misses");
@@ -101,7 +135,7 @@ export function filesAnswered(vars: Record<string, unknown>): FilesAnswered {
 
 export const SUMMARY_TEXT = {
   title: "What the cache answered",
-  window: "since the web server started",
+  window: "since the web server started or reloaded",
   columns: ["Feature", "From the cache", "Out of"],
   optimizerHead: "Kept in the optimizer's cache",
   moduleHead: "Kept in the module's cache (FileCachePath)",
@@ -131,7 +165,7 @@ export const SUMMARY_TEXT = {
     inPlace:
       "The in-place row counts requests by a file's original URL. Rewritten .pagespeed. URLs are answered from the " +
       "rewrite cache and are not counted in it. Requests whose type was never learned are not counted.",
-    restart: "These figures start again from zero when the web server restarts.",
+    restart: "These figures start again from zero when the web server restarts or reloads.",
     allHosts: "All hosts are counted, including those where the HTML cache is off.",
     perHostOff: "Per-host statistics are off, so these figures cover the whole server.",
   },
@@ -238,7 +272,8 @@ export function filesRow(vars: Record<string, unknown>): FilesRowState {
   return {
     kind: "rate",
     percent: formatShare(a.percent),
-    base: `${formatCount(a.hits)} of ${formatCount(a.base)} lookups; found but expired: ${formatCount(a.expired)}`,
+    // The HTTP cache's own lookups (cache_hits, cache_misses): not the rewrite results Storage counts.
+    base: `${formatCount(a.hits)} of ${formatCount(a.base)} file lookups in the HTTP cache; found but expired: ${formatCount(a.expired)}`,
   };
 }
 

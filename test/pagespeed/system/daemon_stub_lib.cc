@@ -67,7 +67,8 @@
 //                                original (id 0x0C, ps_cache_read_alternate)
 //                                reports the n-th value as its flags byte
 //                                instead of the table's, and the last value
-//                                repeats.  Models an original re-recorded
+//                                repeats.  A "-" is a read that finds no
+//                                original.  Models an original re-recorded
 //                                between the arm's two reads of it.  The
 //                                count restarts whenever the string changes
 //                                (unset it between cases that reuse a spec).
@@ -105,7 +106,8 @@
 //                                library must still load -- the adapter
 //                                tolerates the absence as the legacy layout.
 //                                It also lacks the later, equally optional
-//                                ps_serve_stats_record_hit_host.
+//                                ps_serve_stats_record_hit_host and
+//                                ps_cache_attach.
 //   PS_STUB_OMIT_LAST_ERROR      no ps_last_error_message: a daemon package
 //                                from before the per-failure explanation was
 //                                published. Bound OPTIONALLY, so it must
@@ -184,6 +186,7 @@
 #pragma clang diagnostic ignored "-Wunused-const-variable"
 #endif
 
+#include <csignal>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -802,15 +805,19 @@ StubReadResult* StubMakeResult(const StubAlternate& alternate) {
 // PS_STUB_ORIGINAL_FLAGS_SEQUENCE: the flags byte the n-th read of the
 // durable original reports.  The stub re-reads its environment on every call,
 // so the last spec seen is remembered here and the count restarts when it
-// changes.
-void StubApplyOriginalFlagsSequence(StubAlternate* alternate) {
+// changes.  Returns false for a read that finds no original ("-").
+bool StubApplyOriginalFlagsSequence(StubAlternate* alternate) {
   static char last_spec[128] = "";
   static size_t reads = 0;
   const char* spec = StubGetenv("PS_STUB_ORIGINAL_FLAGS_SEQUENCE");
   if (spec == nullptr || spec[0] == '\0') {
-    last_spec[0] = '\0';
-    reads = 0;
-    return;
+    // Without a sequence, reads may come from several threads at once: no write
+    // unless there was one before.
+    if (last_spec[0] != '\0') {
+      last_spec[0] = '\0';
+      reads = 0;
+    }
+    return true;
   }
   // No C++ runtime in this file: a fixed buffer.  A spec too long to fit is
   // truncated, which only makes it compare as new on every call.
@@ -824,12 +831,20 @@ void StubApplyOriginalFlagsSequence(StubAlternate* alternate) {
   size_t index = 0;
   const char* p = spec;
   long value = alternate->flags;
+  bool present = true;
   while (true) {
     char* end = nullptr;
-    const long parsed = strtol(p, &end, 16);
-    if (end == p) {
-      break;
+    long parsed = value;
+    const bool absent = *p == '-';
+    if (absent) {
+      end = const_cast<char*>(p) + 1;
+    } else {
+      parsed = strtol(p, &end, 16);
+      if (end == p) {
+        break;
+      }
     }
+    present = !absent;
     value = parsed;
     if (index == want) {
       break;
@@ -841,6 +856,7 @@ void StubApplyOriginalFlagsSequence(StubAlternate* alternate) {
     p = end + 1;
   }
   alternate->flags = static_cast<uint8_t>(value);
+  return present;
 }
 
 // The peer's site rule: NULL or "" is unsited; otherwise exactly
@@ -1077,7 +1093,7 @@ uint64_t ps_read_shared_config_volume_size(const char* cache_path) {
 // the current generation (DaemonAdapter::kCacheDirGeneration), so a module
 // test attaching through this stub sees a daemon it agrees with.
 uint32_t ps_read_shared_config_generation(const char* cache_path) {
-  return static_cast<uint32_t>(EnvOr("PS_STUB_GENERATION", 3));
+  return static_cast<uint32_t>(EnvOr("PS_STUB_GENERATION", 4));
 }
 #endif  // PS_STUB_OMIT_GENERATION
 
@@ -1952,6 +1968,25 @@ int ps_cache_open(const StubCacheConfig* config, void** out_cache) {
   return 0;
 }
 
+#ifndef PS_STUB_OMIT_GENERATION
+int ps_cache_attach(const StubCacheConfig* config, uint32_t /*wait_limit_ms*/,
+                    void** out_cache) {
+#ifndef _WIN32
+  // PS_STUB_ATTACH_RAISE: this signal arrives while the call runs.
+  // PS_STUB_ATTACH_PENDING then says whether it waits for the end of the call.
+  const int number = static_cast<int>(EnvOr("PS_STUB_ATTACH_RAISE", 0));
+  if (number != 0) {
+    raise(number);
+    sigset_t pending;
+    sigpending(&pending);
+    setenv("PS_STUB_ATTACH_PENDING",
+           sigismember(&pending, number) == 1 ? "1" : "0", 1);
+  }
+#endif
+  return ps_cache_open(config, out_cache);
+}
+#endif  // PS_STUB_OMIT_GENERATION
+
 void ps_cache_close(void* cache) {}
 
 const char* ps_strerror(int error) { return "stub error"; }
@@ -2658,8 +2693,8 @@ int ps_cache_read_alternate_site(void* cache, const char* url,
       continue;
     }
     StubAlternate chosen = table[i];
-    if (alternate_id == 0x0C) {
-      StubApplyOriginalFlagsSequence(&chosen);
+    if (alternate_id == 0x0C && !StubApplyOriginalFlagsSequence(&chosen)) {
+      break;
     }
     StubReadResult* result = StubMakeResult(chosen);
     if (result == nullptr) {

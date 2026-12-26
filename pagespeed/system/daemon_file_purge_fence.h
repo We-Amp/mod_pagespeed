@@ -71,6 +71,10 @@ class DaemonFilePurgeFence : public DaemonPurgeCheck,
     // The volume handle this process holds now, or null; asked at each
     // purge, never held.
     std::function<void*()> cache_source;
+    // The time at which the optimizer last emptied its whole cache, as this
+    // process knows it, or 0 (DaemonAdapter::VolumeReplacedAtMs).  May be
+    // unset.  Must not wait.
+    std::function<int64()> volume_replaced_ms;
     // The sites of the server this fence belongs to: its own first, then
     // those of the server records that share its configuration (Apache).
     std::vector<GoogleString> sites;
@@ -120,6 +124,14 @@ class DaemonFilePurgeFence : public DaemonPurgeCheck,
   // site that had a request and is due.  Nothing is read or written while
   // there is no library or no volume handle.
   void Refresh();
+
+  // Asks for the purge time of every site of this fence, as a request for
+  // each would, and posts the refresh that reads it.  A serving process
+  // calls it once at start: until a site's first good read every entry of
+  // it is covered, so without it each process refuses to store or serve the
+  // site's files until a request has come in and that read has run, which
+  // a server with many processes spreads over many requests.
+  void RequestRead();
 
   // A URL purge (the full URL), and a purge of everything, at `now_ms`.
   void NoteUrlPurge(StringPiece url, int64 now_ms);
@@ -212,7 +224,7 @@ class DaemonFilePurgeFence : public DaemonPurgeCheck,
 };
 
 // The fence of one server context, or null when the server does not use the
-// optimizer: no adapter, no bound library, or no site id in `sites`.
+// optimizer: unplugged, no adapter, no bound library, or no site id in `sites`.
 // `options` are the server's (its purge set, global purge and cache.flush
 // file); `open_on_purge` says how a purge finds the volume handle: through
 // DaemonAdapter::RecordCacheForRequest, which may open it, on a port whose

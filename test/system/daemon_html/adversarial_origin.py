@@ -15,7 +15,8 @@ Embed: server = make_server(0); threading.Thread(
 
 Body markers
 ------------
-Every body (HTML and JSON alike; for /gzip, after decompression) carries
+Every body (HTML and JSON alike; for /gzip and
+/gzip-unlabelled, after decompression) carries
 exactly one of each of these fields:
 
     origin-token:<32 uppercase hex>:origin-token
@@ -309,7 +310,8 @@ SIMPLE = {
 
 GET_PATHS = sorted(set(SIMPLE) | {
     "/fresh", "/expires", "/me", "/public-me", "/bearer", "/bearer-mr",
-    "/echo-ga", "/reflect-host", "/csrf", "/nonce", "/gzip", "/csrf-late",
+    "/echo-ga", "/reflect-host", "/csrf", "/nonce", "/gzip",
+    "/gzip-unlabelled", "/csrf-late",
     "/inline-nonce", "/ua-variant", "/auth", "/subst", "/validators",
     "/slow", "/big", "/residual", "/counter-json", "/thin", "/ssi-include",
     "/ssi-include-wait", "/ssi-include-split", "/split", "/ssi-include-set",
@@ -588,10 +590,17 @@ class AdversarialHandler(BaseHTTPRequestHandler):
                            "script-src 'nonce-%s'" % nonce)])
 
     def _get_gzip(self, query):
+        self._gzip([("Content-Encoding", "gzip")])
+
+    def _get_gzip_unlabelled(self, query):
+        """The server in front states the Content-Encoding, as with a
+        compressed file whose coding a header rule states."""
+        self._gzip([])
+
+    def _gzip(self, coding):
         body = _html("gzip", "<p>Compressed at the origin.</p>",
                      _new_token(), self._cred())
-        self._send(200, [("Cache-Control", "max-age=60"),
-                         ("Content-Encoding", "gzip")],
+        self._send(200, [("Cache-Control", "max-age=60")] + coding,
                    gzip.compress(body))
 
     def _get_csrf_late(self, query):

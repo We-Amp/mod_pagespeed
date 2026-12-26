@@ -20,6 +20,9 @@
 #ifndef NET_INSTAWEB_REWRITER_PUBLIC_SCAN_FILTER_H_
 #define NET_INSTAWEB_REWRITER_PUBLIC_SCAN_FILTER_H_
 
+#include <vector>
+
+#include "net/instaweb/rewriter/public/integrity_pins.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/html/empty_html_filter.h"
@@ -64,6 +67,8 @@ class ScanFilter : public EmptyHtmlFilter {
   // driver's CSP context.
   void AddCspPolicies(StringPiece value);
   void LatchHydratedDocument();
+  // Tells the driver which images are in a <picture> that opted out.
+  void NotePictureOptOut(HtmlElement* element);
   // Marks the page's base URL as not known once the parser passes the rest
   // of the page through (see HtmlParse::passing_through() and
   // hidden_end_tag_seen()).  Called at the end of each flush window.
@@ -82,6 +87,11 @@ class ScanFilter : public EmptyHtmlFilter {
   GoogleString pass_through_tail_;
   bool seen_meta_tag_charset_;
   bool detect_hydration_ = false;
+  // The current <picture>, or an <img> in it, asks not to be transformed.
+  bool picture_opted_out_ = false;
+  // The <source> elements of the current <picture> in this flush window.
+  std::vector<const HtmlElement*> picture_sources_;
+  IntegrityPageScanner integrity_scanner_;
 };
 
 }  // namespace net_instaweb

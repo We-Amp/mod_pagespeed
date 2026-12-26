@@ -402,6 +402,105 @@ TEST_F(JsMinifyTest, Es2015ModuleDeclarationContinuations) {
                        "export default function(){}\nfoo();");
 }
 
+TEST_F(JsMinifyTest, AsyncFunctionValueKeepsLinebreak) {
+  // An async function that is the value of a declaration or of a class field
+  // does not end the statement: the linebreak after it separates it from the
+  // next one.
+  CheckNewMinification("var f = async function () { return 1; }\nvar x = 2;",
+                       "var f=async function(){return 1;}\nvar x=2;");
+  CheckNewMinification("let f = async function () { return 1; }\nvar x = 2;",
+                       "let f=async function(){return 1;}\nvar x=2;");
+  CheckNewMinification("const f = async function () { return 1; }\nvar x = 2;",
+                       "const f=async function(){return 1;}\nvar x=2;");
+  CheckNewMinification("var f = async function g() { return 1; }\nvar x = 2;",
+                       "var f=async function g(){return 1;}\nvar x=2;");
+  CheckNewMinification("var f = async function* () { yield 1; }\nvar x = 2;",
+                       "var f=async function*(){yield 1;}\nvar x=2;");
+  CheckNewMinification("let f = async function* g() { yield 1; }\nvar x = 2;",
+                       "let f=async function*g(){yield 1;}\nvar x=2;");
+  CheckNewMinification("var a = 1, f = async function () { return 1; }\nvar x = 2;",
+                       "var a=1,f=async function(){return 1;}\nvar x=2;");
+  CheckNewMinification("var f = async function () { await g(); }\nfoo();",
+                       "var f=async function(){await g();}\nfoo();");
+  CheckNewMinification("var f = async function () {}\nasync function g() {}",
+                       "var f=async function(){}\nasync function g(){}");
+  CheckNewMinification("export const f = async function () {}\nexport const g = 2;",
+                       "export const f=async function(){}\nexport const g=2;");
+  CheckNewMinification("var f = async function () {} // c\nvar x = 2;",
+                       "var f=async function(){}\nvar x=2;");
+  CheckNewMinification("var f = async function () {} /* c */\nvar x = 2;",
+                       "var f=async function(){}\nvar x=2;");
+  CheckNewMinification("var f = async function () {} /* a\nb */ var x = 2;",
+                       "var f=async function(){}\nvar x=2;");
+  CheckNewMinification("var f = async function () {}\r\nvar x = 2;\r\n",
+                       "var f=async function(){}\nvar x=2;");
+  CheckNewMinification("class C { a = async function () {}\nb = 2 }",
+                       "class C{a=async function(){}\nb=2}");
+  CheckNewMinification("class C { static a = async function () {}\nstatic b = 2 }",
+                       "class C{static a=async function(){}\nstatic b=2}");
+  CheckNewMinification("{ let f = async function () {}\nlet x = 2; }",
+                       "{let f=async function(){}\nlet x=2;}");
+  CheckNewMinification("var s = `${(() => { var f = async function () {}\nvar x = 2; })()}`;",
+                       "var s=`${(()=>{var f=async function(){}\nvar x=2;})()}`;");
+  CheckNewMinification("export let a = 1, f = async function* () {}\nvar x = 2;",
+                       "export let a=1,f=async function*(){}\nvar x=2;");
+}
+
+TEST_F(JsMinifyTest, AsyncFunctionNeighbours) {
+  // The same value when the statement goes on or has its semicolon, the forms
+  // that are declarations or members, and `async` as an ordinary name.
+  CheckNewMinification("var {a = async function () {}, b} = o\nvar x = 2;",
+                       "var{a=async function(){},b}=o\nvar x=2;");
+  CheckNewMinification("var {a = async function () {}\n, b} = o;",
+                       "var{a=async function(){},b}=o;");
+  CheckNewMinification("var f = async function () {}, x = 2;",
+                       "var f=async function(){},x=2;");
+  CheckNewMinification("var f = async function () {}\n, x = 2;",
+                       "var f=async function(){},x=2;");
+  CheckNewMinification("var p = async function () {}\n();",
+                       "var p=async function(){}();");
+  CheckNewMinification("var p = async function () {}\n.call(o);",
+                       "var p=async function(){}.call(o);");
+  CheckNewMinification("var f = async function () {};\nvar x = 2;",
+                       "var f=async function(){};var x=2;");
+  CheckNewMinification("(function () { var f = async function () {}\n})();",
+                       "(function(){var f=async function(){}})();");
+  CheckNewMinification("export default async function () {}\nfoo();",
+                       "export default async function(){}\nfoo();");
+  CheckNewMinification("export default async function f() {}\nfoo();",
+                       "export default async function f(){}\nfoo();");
+  CheckNewMinification("async function f() {}\nvar x = 2;",
+                       "async function f(){}\nvar x=2;");
+  CheckNewMinification("var o = { a: async function () {}, async b() {},\nasync *c() {} }\nvar x = 2;",
+                       "var o={a:async function(){},async b(){},async*c(){}}\nvar x=2;");
+  CheckNewMinification("o.p = async function () {}\nvar x = 2;",
+                       "o.p=async function(){}\nvar x=2;");
+  CheckNewMinification("var f = async () => {}\nvar x = 2;",
+                       "var f=async()=>{}\nvar x=2;");
+  CheckNewMinification("var f = function () {}\nvar x = 2;",
+                       "var f=function(){}\nvar x=2;");
+  CheckNewMinification("async = 1\nvar x = 2;",
+                       "async=1\nvar x=2;");
+  CheckNewMinification("var async = 1\nvar x = async\nfunction f() {}",
+                       "var async=1\nvar x=async\nfunction f(){}");
+  CheckNewMinification("var y = x.async\nfunction f() {}\nvar z = 2;",
+                       "var y=x.async\nfunction f(){}var z=2;");
+  CheckNewMinification("var f = async function () {}\n(1);",
+                       "var f=async function(){}(1);");
+  CheckNewMinification("export default async function(){}\n/re/;",
+                       "export default async function(){}\n/re/;");
+  CheckNewMinification("export default async function(){}\n(1);",
+                       "export default async function(){}\n(1);");
+  CheckNewMinification("export default async function(){}\nfrom = 5;",
+                       "export default async function(){}\nfrom=5;");
+  CheckNewMinification("export async function f(){}\n/re/;",
+                       "export async function f(){}\n/re/;");
+  CheckNewMinification("export async function f(){}\n(1);",
+                       "export async function f(){}\n(1);");
+  CheckNewMinification("export async function f(){}\nfrom = 5;",
+                       "export async function f(){}\nfrom=5;");
+}
+
 TEST_F(JsMinifyTest, ExportDefaultFunctionAsi) {
   // A function-bodied (or class-bodied) default export is grammatically
   // complete at its closing brace: a linebreak before any following token

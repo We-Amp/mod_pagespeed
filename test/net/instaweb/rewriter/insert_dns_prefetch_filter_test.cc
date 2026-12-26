@@ -179,6 +179,18 @@ TEST_F(InsertDnsPrefetchFilterTest, IgnoreDomainsInHead) {
   CheckPrefetchInfo(0, 0, 0, "");
 }
 
+TEST_F(InsertDnsPrefetchFilterTest, PrivatePageStoresNothing) {
+  ResponseHeaders headers;
+  headers.SetStatusAndReason(HttpStatus::kOK);
+  headers.Add(HttpAttributes::kSetCookie, "session=1");
+  rewrite_driver()->set_response_headers_ptr(&headers);
+  const GoogleString html = CreateHtml(3);
+  Parse("private_page", html);
+  EXPECT_EQ(AddHtmlBody(html), output_);
+  CheckPrefetchInfo(0, 0, 0, "");
+  rewrite_driver()->set_response_headers_ptr(nullptr);
+}
+
 TEST_F(InsertDnsPrefetchFilterTest, StoreDomainsInBody) {
   GoogleString html =
       "<head></head>"

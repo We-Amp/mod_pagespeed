@@ -171,6 +171,53 @@ TEST_F(IisEntityChunkTest, ResolvesRangeToEndOfFile) {
   EXPECT_EQ(20u, length);
 }
 
+TEST_F(IisEntityChunkTest, ResponseLengthIsTheSumOfItsChunks) {
+  WriteContent(9000);
+  char memory[10];
+  HTTP_DATA_CHUNK chunks[3];
+  ZeroMemory(chunks, sizeof(chunks));
+  chunks[0].DataChunkType = HttpDataChunkFromMemory;
+  chunks[0].FromMemory.pBuffer = memory;
+  chunks[0].FromMemory.BufferLength = sizeof(memory);
+  chunks[1] = FileChunk(0, HTTP_BYTE_RANGE_TO_EOF);
+  chunks[2] = FileChunk(100, 50);
+  ULONGLONG length = 0;
+  ASSERT_TRUE(
+      ResponseLengthFromEntityChunks(true, false, false, chunks, 3, &length));
+  EXPECT_EQ(9060u, length);
+  // A length larger than one buffer can hold still counts: nothing is read.
+  HTTP_DATA_CHUNK large[1] = {FileChunk(0, 1ULL << 33)};
+  ASSERT_TRUE(ResponseLengthFromEntityChunks(true, false, false, large, 1, &length));
+  EXPECT_EQ(1ULL << 33, length);
+  ASSERT_TRUE(
+      ResponseLengthFromEntityChunks(true, false, false, nullptr, 0, &length));
+  EXPECT_EQ(0u, length);
+}
+
+TEST_F(IisEntityChunkTest, ResponseLengthIsUnknownWhenItCannotBeTrusted) {
+  WriteContent(50);
+  ULONGLONG length = 12345;
+  HTTP_DATA_CHUNK file[1] = {FileChunk(0, HTTP_BYTE_RANGE_TO_EOF)};
+  // The response states its own length, or is sent in a transfer coding.
+  EXPECT_FALSE(ResponseLengthFromEntityChunks(true, true, false, file, 1, &length));
+  EXPECT_FALSE(ResponseLengthFromEntityChunks(true, false, true, file, 1, &length));
+  // More of the body follows, or went out before.
+  EXPECT_FALSE(
+      ResponseLengthFromEntityChunks(false, false, false, file, 1, &length));
+  // A chunk whose length cannot be determined.
+  HTTP_DATA_CHUNK past_end[1] = {FileChunk(100, HTTP_BYTE_RANGE_TO_EOF)};
+  EXPECT_FALSE(
+      ResponseLengthFromEntityChunks(true, false, false, past_end, 1, &length));
+  HTTP_DATA_CHUNK fragment[2] = {FileChunk(0, 10), FileChunk(0, 10)};
+  fragment[1].DataChunkType = HttpDataChunkFromFragmentCache;
+  EXPECT_FALSE(
+      ResponseLengthFromEntityChunks(true, false, false, fragment, 2, &length));
+  // Lengths that do not add up in 64 bits.
+  HTTP_DATA_CHUNK huge[2] = {FileChunk(0, ~0ULL - 1), FileChunk(0, 10)};
+  EXPECT_FALSE(ResponseLengthFromEntityChunks(true, false, false, huge, 2, &length));
+  EXPECT_EQ(12345u, length);
+}
+
 TEST_F(IisEntityChunkTest, RefusesRangeStartingPastEndOfFile) {
   WriteContent(50);
   ULONGLONG length = 12345;
@@ -379,6 +426,34 @@ TEST(IisSendResponseSourceTest, OnSendResponseHasNoCheckFalse) {
   EXPECT_EQ(StringPiece::npos, body.find("LOG(FATAL)"));
   EXPECT_NE(StringPiece::npos, body.find("ConvertFileChunksToMemory("));
   EXPECT_NE(StringPiece::npos, body.find("ResetConnection()"));
+}
+
+// A response the in-place recorder will not keep is left to IIS before any
+// of its body is read: the recorder is offered the headers, and asked
+// whether it still wants the body, ahead of the read into memory.
+TEST(IisSendResponseSourceTest, TheRecorderIsAskedBeforeTheBodyIsRead) {
+  StdioFileSystem file_system;
+  NullMessageHandler handler;
+  GoogleString source;
+  const GoogleString path = RunfilePath("pagespeed/iis/iis_http_module.cpp");
+  ASSERT_TRUE(file_system.ReadFile(path.c_str(), &source, &handler)) << path;
+  const size_t begin = source.find("IisHttpModule::OnSendResponse(");
+  ASSERT_NE(GoogleString::npos, begin);
+  const size_t read = source.find("ConvertFileChunksToMemory(", begin);
+  ASSERT_NE(GoogleString::npos, read);
+  const size_t headers = source.find(
+      "ConsiderResponseHeaders(IproRecorder::kFullHeaders", begin);
+  ASSERT_NE(GoogleString::npos, headers);
+  const size_t length = source.find("ResponseLengthFromEntityChunks(", begin);
+  ASSERT_NE(GoogleString::npos, length);
+  const size_t asked = source.find("recorder()->wants_body()", headers);
+  ASSERT_NE(GoogleString::npos, asked);
+  const size_t leave = source.find("no recorder, no html - bail", asked);
+  ASSERT_NE(GoogleString::npos, leave);
+  EXPECT_LT(length, headers);
+  EXPECT_LT(headers, asked);
+  EXPECT_LT(asked, leave);
+  EXPECT_LT(leave, read);
 }
 
 }  // namespace

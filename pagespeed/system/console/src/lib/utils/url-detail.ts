@@ -174,6 +174,10 @@ const SENTINEL_LABELS: Record<string, string> = {
   browser_profile: "Browser profile record",
   headers_sidecar: "Response headers record",
   agent_markdown: "Agent markdown record",
+  agent_markdown_br: "Agent markdown record, Brotli-compressed",
+  agent_markdown_gzip: "Agent markdown record, gzip-compressed",
+  agent_markdown_withheld: "Marked: no agent markdown for this page",
+  route_index: "Index of this URL's rewritten requests",
   llms_txt: "llms.txt record",
   llms_txt_meta: "llms.txt metadata record",
   negative_verdict: "Marked: do not optimize",
@@ -185,8 +189,11 @@ const SENTINEL_LABELS: Record<string, string> = {
  * plain-language label for the optimizer's bookkeeping entries. An unknown
  * name is an internal record; an absent one reads as a pending entry.
  */
-export function sentinelLabel(name: string | null): string {
+export function sentinelLabel(name: string | null, storedPage = false): string {
   if (name === null || name.length === 0) return "Pending";
+  // The HTML cache keeps a page as these two records.
+  if (storedPage && name === "original_content") return "Stored page, as this server sent it";
+  if (storedPage && name === "headers_sidecar") return "Stored page's response headers";
   return SENTINEL_LABELS[name] ?? "Internal record";
 }
 

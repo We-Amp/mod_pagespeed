@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "base/logging.h"
+#include "net/instaweb/rewriter/public/css_tag_scanner.h"
 #include "pagespeed/kernel/base/message_handler.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
@@ -161,6 +162,23 @@ void CssMinify::JoinMinifyIter<Css::FontFaces::const_iterator>(
   }
 }
 
+namespace {
+
+// Whether the ruleset is an at-rule kept verbatim that only the end of its
+// block ended, as in "@media screen{@foo bar}". Text written after it in the
+// same block would become a part of it.
+bool NeedsEndOfBlock(const Css::Ruleset& ruleset) {
+  if (ruleset.type() != Css::Ruleset::UNPARSED_REGION) {
+    return false;
+  }
+  const CssStringPiece bytes =
+      ruleset.unparsed_region()->bytes_in_original_buffer();
+  return !CssTagScanner::EndsBetweenRules(
+      StringPiece(bytes.data(), bytes.size()));
+}
+
+}  // namespace
+
 template <>
 void CssMinify::JoinMinifyIter<Css::Rulesets::const_iterator>(
     const Css::Rulesets::const_iterator& begin,
@@ -169,16 +187,29 @@ void CssMinify::JoinMinifyIter<Css::Rulesets::const_iterator>(
   // same set of media (f.ex [a b b b a a] -> [a] [b b b] [a a]). For each
   // such subset, emit the start of the @media rule (if required), then emit
   // each ruleset without an @media rule, separating them by the given 'sep',
-  // then emit the end of the @media rule (if required).
+  // then emit the end of the @media rule (if required). A ruleset that needs
+  // the end of its block is the last one of its subset.
   for (Css::Rulesets::const_iterator iter = begin; iter != end;) {
     const Css::MediaQueries& first_media_queries = (*iter)->media_queries();
+    bool needs_end = NeedsEndOfBlock(**iter);
+    if (needs_end && first_media_queries.empty() && iter + 1 != end) {
+      // It came from a block that applies to all media.
+      Write("@media all{");
+      MinifyRulesetIgnoringMedia(**iter);
+      Write("}");
+      ++iter;
+      continue;
+    }
     MinifyMediaStart(first_media_queries);
     MinifyRulesetIgnoringMedia(**iter);
-    for (++iter;
-         iter != end && Equals(first_media_queries, (*iter)->media_queries());
+    for (++iter; iter != end && !needs_end &&
+                 Equals(first_media_queries, (*iter)->media_queries()) &&
+                 // The case above.
+                 !(first_media_queries.empty() && NeedsEndOfBlock(**iter));
          ++iter) {
       Write(sep);
       MinifyRulesetIgnoringMedia(**iter);
+      needs_end = NeedsEndOfBlock(**iter);
     }
     MinifyMediaEnd(first_media_queries);
   }
@@ -454,24 +485,17 @@ void CssMinify::Minify(const Css::Declaration& declaration) {
           ok_ = false;
         }
         break;
-      default:
-        // TODO(ashishk):unicode-range should get resolved to css property
-        // enum.
-        if (declaration.prop_text() == "unicode-range") {
-          // https://github.com/apache/incubator-pagespeed-mod/issues/1572
-          // space separator should not be there in unicode range value
-          JoinMinify(*declaration.values(), "");
-        } else {
-          const bool was_in_flex_declaration = in_flex_declaration_;
-          // -webkit-flex and -ms-flex are aliases with the same grammar.
-          in_flex_declaration_ =
-              StringCaseEqual(declaration.prop_text(), "flex") ||
-              StringCaseEqual(declaration.prop_text(), "-webkit-flex") ||
-              StringCaseEqual(declaration.prop_text(), "-ms-flex");
-          JoinMinify(*declaration.values(), " ");
-          in_flex_declaration_ = was_in_flex_declaration;
-        }
+      default: {
+        const bool was_in_flex_declaration = in_flex_declaration_;
+        // -webkit-flex and -ms-flex are aliases with the same grammar.
+        in_flex_declaration_ =
+            StringCaseEqual(declaration.prop_text(), "flex") ||
+            StringCaseEqual(declaration.prop_text(), "-webkit-flex") ||
+            StringCaseEqual(declaration.prop_text(), "-ms-flex");
+        JoinMinify(*declaration.values(), " ");
+        in_flex_declaration_ = was_in_flex_declaration;
         break;
+      }
     }
     if (declaration.IsImportant()) {
       Write("!important");

@@ -194,6 +194,7 @@ class StatisticsTemplate : public Statistics {
   // {"variables": {"cache_hits": 10,"cache_misses": 5,...}, "maxlength": 50,
   //  "timed_variables": {"num_rewrites_executed": 42,...},   // when any exist
   //  "gauges": ["inflight_requests",...],
+  //  "server_wide": ["file_cache_hits",...],  // when ReadsWholeServer() any
   //  "scope": "vhost", "host": "example.com:8080",
   //  "timestamp_ms": 1727197200000}
   void DumpJson(StringPiece scope, StringPiece host, int64 now_ms,
@@ -251,8 +252,23 @@ class StatisticsTemplate : public Statistics {
           StrCat(i == 0 ? "\"" : ",\"", JsonEscape(up_down_names_[i]), "\""),
           message_handler);
     }
+    writer->Write("]", message_handler);
+    // The values that are the whole server's in the view of one host.
+    const char* separator = ", \"server_wide\": [";
+    for (const StringVector* names : {&variable_names_, &up_down_names_}) {
+      for (const GoogleString& name : *names) {
+        if (ReadsWholeServer(name)) {
+          writer->Write(StrCat(separator, "\"", JsonEscape(name), "\""),
+                        message_handler);
+          separator = ",";
+        }
+      }
+    }
+    if (*separator == ',' && separator[1] == '\0') {
+      writer->Write("]", message_handler);
+    }
     writer->Write(
-        StrCat("], \"scope\": \"", JsonEscape(scope), "\", \"host\": \"",
+        StrCat(", \"scope\": \"", JsonEscape(scope), "\", \"host\": \"",
                JsonEscape(host),
                "\", \"timestamp_ms\": ", Integer64ToString(now_ms), "}"),
         message_handler);

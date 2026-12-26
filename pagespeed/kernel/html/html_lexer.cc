@@ -642,6 +642,12 @@ void HtmlLexer::StartBogusComment(char c) {
 
 void HtmlLexer::EvalBogusComment(char c) {
   if (c == '>') {
+    // In XML, "<?" starts a processing instruction, which ends at "?>".
+    const StringPiece text(literal_);
+    if (content_type_.IsXmlLike() && text.starts_with("<?") &&
+        !strings::EndsWith(text.substr(2), "?>")) {
+      return;
+    }
     EmitLiteral(false /* is_text */);
     state_ = START;
   }
@@ -699,9 +705,10 @@ void HtmlLexer::EvalCommentStart2(char c) {
 void HtmlLexer::EvalCommentBody(char c) {
   if (c == '-') {
     state_ = COMMENT_END1;
-  } else if ((c == '>') && token_.empty()) {
-    // "<!-->" is a complete, empty comment to browsers. token_ is empty only
-    // directly after "<!--": every way back into this state appends to it.
+  } else if ((c == '>') && token_.empty() && !content_type_.IsXmlLike()) {
+    // "<!-->" is a complete, empty comment to browsers in HTML. token_ is
+    // empty only directly after "<!--": every way back into this state appends
+    // to it.
     // HTML5 spec state name: Comment start state
     EmitComment();
     state_ = START;
@@ -716,8 +723,8 @@ void HtmlLexer::EvalCommentBody(char c) {
 void HtmlLexer::EvalCommentEnd1(char c) {
   if (c == '-') {
     state_ = COMMENT_END2;
-  } else if ((c == '>') && token_.empty()) {
-    // "<!--->" is a complete, empty comment to browsers.
+  } else if ((c == '>') && token_.empty() && !content_type_.IsXmlLike()) {
+    // "<!--->" is a complete, empty comment to browsers in HTML.
     // HTML5 spec state name: Comment start dash state
     EmitComment();
     state_ = START;
@@ -740,7 +747,7 @@ void HtmlLexer::EvalCommentEnd2(char c) {
     // There could be an arbitrarily long stream of dashes before
     // we see the >.  Keep looking.
     token_ += "-";
-  } else if (c == '!') {
+  } else if (c == '!' && !content_type_.IsXmlLike()) {
     state_ = COMMENT_END_BANG;
   } else {
     // thought we were ending a comment cause we saw '--', but
@@ -895,11 +902,39 @@ static bool CanEndTag(char c) {
           c == '/' || c == '>');
 }
 
+bool HtmlLexer::InLiteralSection(char c) {
+  if (!content_type_.IsXmlLike()) {
+    return false;
+  }
+  const StringPiece text(literal_);
+  if (!literal_section_end_.empty()) {
+    if (c == '>' && strings::EndsWith(text.substr(literal_section_body_),
+                                      literal_section_end_)) {
+      literal_section_end_ = StringPiece();
+    }
+    return true;
+  }
+  if (c == '-' && strings::EndsWith(text, "<!--")) {
+    literal_section_end_ = "-->";
+  } else if (c == '[' && strings::EndsWith(text, "<![CDATA[")) {
+    literal_section_end_ = "]]>";
+  } else if (c == '?' && strings::EndsWith(text, "<?")) {
+    literal_section_end_ = "?>";
+  } else {
+    return false;
+  }
+  literal_section_body_ = text.size();
+  return true;
+}
+
 // Handle the case where a literal tag (style, iframe) was started.
 // This is of lexical significance because we ignore all the special
 // characters until we see "</style" or "</iframe", or similar for
 // other tags, followed by a character that ends the tag name.
 void HtmlLexer::EvalLiteralTag(char c) {
+  if (InLiteralSection(c)) {
+    return;
+  }
   // Look explicitly for </style, etc. in the literal buffer.  As in the HTML5
   // RAWTEXT and RCDATA end tag name states, white space or '/' after the name
   // ends the tag just like '>' does, so "</style >" and "</style/>" close the
@@ -948,6 +983,9 @@ bool HtmlLexer::IsScriptHtmlCommentClosing(char c) const {
 }
 
 void HtmlLexer::EvalScriptTag(char c) {
+  if (InLiteralSection(c)) {
+    return;
+  }
   // We generally just buffer stuff into literal_ until we see </script ,
   // but there is a special case we need to worry about unlike for other
   // literal tags: a </script> wouldn't close us if we're both inside
@@ -1285,6 +1323,7 @@ void HtmlLexer::EmitTagOpen(bool allow_implicit_close) {
     state_ =
         (element_->keyword() == HtmlName::kScript) ? SCRIPT_TAG : LITERAL_TAG;
     script_escape_state_ = HtmlCommentEscapeState::kNone;
+    literal_section_end_ = StringPiece();
     literal_close_ = StrCat("</", element_->name_str(), ">");
   } else {
     state_ = START;
@@ -1389,6 +1428,7 @@ void HtmlLexer::StartParse(const StringPiece& id,
   passing_through_ = false;
   pass_through_after_token_ = false;
   script_escape_state_ = HtmlCommentEscapeState::kNone;
+  literal_section_end_ = StringPiece();
   discard_until_start_state_for_error_recovery_ = false;
   end_tag_with_attributes_ = false;
   end_tag_name_.clear();
@@ -1401,6 +1441,7 @@ void HtmlLexer::StartParse(const StringPiece& id,
   text_elements_before_end_tag_.clear();
   hidden_end_tag_seen_ = false;
   token_limit_reached_ = false;
+  ended_inside_markup_ = false;
   pending_literal_text_.clear();
   pending_literal_close_.clear();
   pending_literal_close_bytes_.clear();
@@ -1408,6 +1449,10 @@ void HtmlLexer::StartParse(const StringPiece& id,
 }
 
 void HtmlLexer::FinishParse() {
+  // Text, and the text of a script, style or other literal element (which is
+  // given an end tag when something is written after it), are not markup.
+  ended_inside_markup_ =
+      state_ != START && state_ != LITERAL_TAG && state_ != SCRIPT_TAG;
   if (!token_.empty()) {
     SyntaxError("End-of-file in mid-token: %s", token_.c_str());
     token_.clear();

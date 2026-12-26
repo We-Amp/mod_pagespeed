@@ -23,7 +23,9 @@
 
 #include "net/instaweb/rewriter/public/csp.h"
 
+#include <algorithm>
 #include <memory>
+#include <vector>
 
 #include "net/instaweb/rewriter/public/csp_directive.h"
 
@@ -389,6 +391,15 @@ CspSourceExpression CspSourceExpression::ParseQuoted(StringPiece input) {
   return CspSourceExpression(kUnknown);
 }
 
+StringPiece CspSourceExpression::NonceValue(StringPiece token) {
+  TrimCspWhitespace(&token);
+  const size_t prefix_size = STATIC_STRLEN("'nonce-");
+  if (token.size() <= prefix_size + 1) {
+    return StringPiece();
+  }
+  return token.substr(prefix_size, token.size() - prefix_size - 1);
+}
+
 bool CspSourceExpression::ParseBase64(StringPiece input) {
   // base64-value  = 1*( ALPHA / DIGIT / "+" / "/" / "-" / "_" )*2( "=" )
   if (input.empty()) {
@@ -451,7 +462,7 @@ std::unique_ptr<CspSourceList> CspSourceList::Parse(StringPiece input) {
         result->saw_hash_ = true;
         break;
       case CspSourceExpression::kNonce:
-        result->saw_nonce_ = true;
+        result->AddNonce(CspSourceExpression::NonceValue(token));
         break;
       default:
         result->expressions_.push_back(std::move(expr));
@@ -460,6 +471,24 @@ std::unique_ptr<CspSourceList> CspSourceList::Parse(StringPiece input) {
   }
 
   return result;
+}
+
+void CspSourceList::AddNonce(StringPiece csp_nonce) {
+  saw_nonce_ = true;
+  if (too_many_nonces_) {
+    return;
+  }
+  for (const GoogleString& known : csp_nonces_) {
+    if (csp_nonce == known) {
+      return;
+    }
+  }
+  if (csp_nonces_.size() == kMaxNonces || csp_nonce.size() > kMaxNonceBytes) {
+    too_many_nonces_ = true;
+    csp_nonces_.clear();
+    return;
+  }
+  csp_nonces_.push_back(csp_nonce.as_string());
 }
 
 bool CspSourceList::Matches(const GoogleUrl& origin_url,
@@ -573,6 +602,13 @@ bool CspPolicy::PermitsInlineScript() const {
   return (script_src->saw_unsafe_inline() && !script_src->saw_hash_or_nonce());
 }
 
+const StringVector& CspPolicy::InlineScriptNonces() const {
+  static const StringVector* const kNone = new StringVector;
+  const CspSourceList* script_src = EffectiveSourceList(
+      CspDirective::kScriptSrcElem, CspDirective::kScriptSrc);
+  return (script_src == nullptr) ? *kNone : script_src->csp_nonces();
+}
+
 bool CspPolicy::PermitsInlineScriptAttribute() const {
   // Inline event handlers are governed by script-src-attr, falling back
   // to script-src and then default-src (CSP3).
@@ -676,6 +712,11 @@ bool CspPolicy::CanLoadUrl(CspDirective role, const GoogleUrl& origin_url,
       source_list =
           EffectiveSourceList(CspDirective::kImgSrc, CspDirective::kImgSrc);
       break;
+    case CspDirective::kConnectSrc:
+      // Requests made by scripts: XMLHttpRequest, sendBeacon().
+      source_list = EffectiveSourceList(CspDirective::kConnectSrc,
+                                        CspDirective::kConnectSrc);
+      break;
     default:
       // Only the roles above are supported. DFATAL aborts in debug builds
       // so a caller passing a new role is caught in tests and must add
@@ -690,6 +731,21 @@ bool CspPolicy::CanLoadUrl(CspDirective role, const GoogleUrl& origin_url,
   }
 
   return source_list->Matches(origin_url, url);
+}
+
+size_t CspPolicy::NumSourceExpressions() const {
+  size_t total = 0;
+  for (CspDirective directive :
+       {CspDirective::kDefaultSrc, CspDirective::kImgSrc,
+        CspDirective::kScriptSrc, CspDirective::kScriptSrcElem,
+        CspDirective::kStyleSrc, CspDirective::kStyleSrcElem,
+        CspDirective::kConnectSrc, CspDirective::kBaseUri}) {
+    const CspSourceList* source_list = SourceListFor(directive);
+    if (source_list != nullptr) {
+      total += source_list->expressions().size();
+    }
+  }
+  return total;
 }
 
 bool CspPolicy::IsBasePermitted(const GoogleUrl& previous_origin,
@@ -711,8 +767,50 @@ bool CspPolicy::BaseUriDisablesAllBases() const {
   return source_list != nullptr && source_list->MatchesNothing();
 }
 
+CspContext::OwnInlineScript CspContext::PermitsOwnInlineScript(
+    GoogleString* csp_nonce) const {
+  csp_nonce->clear();
+  // The policies that ask for a nonce. All of them have to accept the same
+  // one, as an element has only one.
+  std::vector<const StringVector*> nonce_lists;
+  bool nonce_missing = false;
+  for (const auto& policy : policies_) {
+    if (policy->PermitsInlineScript()) {
+      continue;
+    }
+    const StringVector& nonces = policy->InlineScriptNonces();
+    if (nonces.empty()) {
+      nonce_missing = true;
+    }
+    nonce_lists.push_back(&nonces);
+  }
+  if (nonce_lists.empty()) {
+    return OwnInlineScript::kPermitted;
+  }
+  if (nonce_missing) {
+    return OwnInlineScript::kNoNonce;
+  }
+  for (const GoogleString& candidate : *nonce_lists[0]) {
+    bool in_all = true;
+    for (const StringVector* nonces : nonce_lists) {
+      // Browsers compare nonces byte for byte.
+      if (std::find(nonces->begin(), nonces->end(), candidate) ==
+          nonces->end()) {
+        in_all = false;
+        break;
+      }
+    }
+    if (in_all) {
+      *csp_nonce = candidate;
+      return OwnInlineScript::kPermittedWithNonce;
+    }
+  }
+  return OwnInlineScript::kNoNonceForAllPolicies;
+}
+
 void CspContext::AddPolicy(std::unique_ptr<CspPolicy> policy) {
   if (policy != nullptr) {
+    num_source_expressions_ += policy->NumSourceExpressions();
     policies_.push_back(std::move(policy));
   }
 }

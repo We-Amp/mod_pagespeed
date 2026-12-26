@@ -39,6 +39,7 @@
 
 namespace net_instaweb {
 
+class CacheStats;
 class PropertyCacheValues;
 class Statistics;
 class ThreadSystem;
@@ -57,8 +58,9 @@ class CachePropertyStore : public PropertyStore {
                      ThreadSystem* thread_system);
   ~CachePropertyStore() override;
 
-  // Cache lookup is initiated for the given cohort and results are populated
-  // in PropertyPage if it is valid.
+  // Cache lookup is initiated for the given cohorts and results are populated
+  // in PropertyPage if they are valid.  The cohorts that share a cache are
+  // looked up with one MultiGet.
   // callback parameter can be set to NULL if cohort_list is empty.
   void Get(const GoogleString& url, const GoogleString& options_signature_hash,
            const GoogleString& cache_key_suffix,
@@ -92,16 +94,9 @@ class CachePropertyStore : public PropertyStore {
 
   GoogleString Name() const override;
 
-  static GoogleString FormatName3(StringPiece cohort_name1,
-                                  StringPiece cohort_cache1,
-                                  StringPiece cohort_name2,
-                                  StringPiece cohort_cache2,
-                                  StringPiece cohort_name3,
-                                  StringPiece cohort_cache3);
-
  private:
   GoogleString cache_key_prefix_;
-  using CohortCacheMap = std::map<GoogleString, CacheInterface*>;
+  using CohortCacheMap = std::map<GoogleString, CacheStats*>;
   CohortCacheMap cohort_cache_map_;
   CacheInterface* default_cache_;
   Timer* timer_;

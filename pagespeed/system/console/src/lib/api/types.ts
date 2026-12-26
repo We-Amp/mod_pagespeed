@@ -18,22 +18,37 @@ export interface StatsResponse {
   scope?: "global" | "vhost";
   /** The host:port this instance identifies as. */
   host?: string;
-  /** Timed counters as totals since start. */
+  /**
+   * Timed counters as totals since start. A per-host answer has them only
+   * here, not in `variables`; the client adds them there (withTimedVariables).
+   */
   timed_variables?: Record<string, number>;
   /** Names of the up/down counters (gauges): always drawn raw, never
    *  differenced. Absent when the module predates the field. */
   gauges?: string[];
+  /**
+   * A per-host answer: the names in `variables` whose value is the whole
+   * server's all the same. Absent when the module predates the field, and
+   * where the host has no statistics of its own.
+   */
+  server_wide?: string[];
   [key: string]: unknown;
 }
 
 /** GET /config */
 export interface ConfigResponse {
   config: string;
+  /** The queries and passwords of URLs in the answer are hidden ("***"). */
+  query_values_hidden?: boolean;
   effective_config?: string;
   scope?: "global" | "vhost";
   host?: string;
   /** Whether the server keeps statistics for each host (UsePerVHostStatistics). */
   per_host_statistics: boolean;
+  /** The web server the module runs in: "apache", "nginx", "envoy" or "iis"; absent or "" when the module does not say. */
+  server_type?: string;
+  /** The settings that differ from their default, of a fixed set. Absent on an older module. */
+  changed_defaults?: Array<{ name: string; value: string; default: string }>;
   [key: string]: unknown;
 }
 
@@ -47,6 +62,8 @@ export interface HistogramBucket {
 /** One populated histogram, as served by GET /histograms. */
 export interface HistogramJson {
   name: string;
+  /** A per-host answer: true where the values are the whole server's all the same. */
+  server_wide?: boolean;
   count: number;
   avg: number | null;
   stddev: number | null;
@@ -70,6 +87,13 @@ export interface HistogramsResponse {
 export interface CacheEntryResponse {
   url: string;
   value?: string;
+  /**
+   * Whole-server console: the host whose settings the module looked the URL
+   * up with. Absent on a module that uses the settings of the console's own
+   * host for every URL; empty when the only site the module knows has no
+   * exact host name, and so answers for every host.
+   */
+  site?: string;
   error?: string;
   [key: string]: unknown;
 }
@@ -84,8 +108,18 @@ export interface CacheStructureResponse {
     configured_size_bytes?: number;
     reported_size_bytes?: number;
     write_buffer_wraps?: number;
+    current_entries?: number;
   }>;
   purge_enabled?: boolean;
+  /**
+   * What would refuse a purge of one URL by this reader; absent when nothing
+   * would, and on a module that predates the field.
+   */
+  purge_blocked?: "console" | "public_console";
+  /** Whole-server console: the same for the entire cache. */
+  purge_all_blocked?: "console" | "whole" | "public_console";
+  /** Whether touching the flush file on the server empties the cache. Absent on an older module. */
+  flush_file?: boolean;
   /** Legacy fallback: a single pre-formatted string */
   structure?: string;
   [key: string]: unknown;
@@ -154,16 +188,20 @@ export interface PurgeResponse {
   [key: string]: unknown;
 }
 
-/** Raw response from GET /cache?new_set — the backend returns a single
+/** Raw response from GET /cache?purge_set — the backend returns a single
  *  newline-delimited string: "Global@datestring\nurl1@datestring\n..." */
 export interface RawPurgeSetResponse {
   purge_set?: string;
+  /** The query values of URLs in the answer are hidden ("***"). */
+  query_values_hidden?: boolean;
   [key: string]: unknown;
 }
 
 /** Parsed purge-set data used by the UI. */
 export interface PurgeSetResponse {
   purge_set?: string[];
+  /** The query values of URLs in the answer are hidden ("***"). */
+  query_values_hidden?: boolean;
   /** The purged URLs with their times, newest first. */
   purged?: Array<{ url: string; atMs: number | null }>;
   global_invalidation_timestamp_ms?: number;
@@ -187,6 +225,8 @@ export interface MessagesResponse {
   scope?: string;
   /** Monotonic write-count cursor; pass back as `since` to poll incrementally. */
   next?: number;
+  /** The query values of URLs in the answer are hidden ("***"). */
+  query_values_hidden?: boolean;
   messages: Array<{
     timestamp: number;
     severity: string;
@@ -321,6 +361,11 @@ export interface DaemonStatsResponse {
   /** Epoch milliseconds when the optimizer process started. Absent on older
    *  optimizers; 0 is "unknown", never "the epoch". */
   started_at_ms?: number;
+  /** Epoch milliseconds since which the serve counters (`serve_savings`,
+   *  `serve_savings_by_host`, `serve_classes`) count; they survive a restart
+   *  of the optimizer. Absent on older optimizers, whose serve counters count
+   *  since `started_at_ms`. Read it through serveClock (since.ts). */
+  counters_since_ms?: number;
   /** Seconds the optimizer process has been up. Absent on older optimizers. */
   uptime_seconds?: number;
   /** Error counters; `origin_misconfiguration` counts compressed origin responses. */
@@ -376,12 +421,16 @@ export interface DaemonCacheUrlEntry {
   site?: string;
   alternate_count?: number;
   cache_key?: string;
+  /** The query values of `url` are hidden ("***"): for display only. */
+  query_masked?: boolean;
   [key: string]: unknown;
 }
 
 /** GET /v1/daemon/cache/urls — one page of the URL index. */
 export interface DaemonCacheUrlsResponse {
   urls?: DaemonCacheUrlEntry[];
+  /** The answer is one for a reader of a public console (utils/public-reader.ts). */
+  query_values_hidden?: boolean;
   offset?: number;
   limit?: number;
   next_offset?: number;
@@ -547,6 +596,8 @@ export interface RulePackVhost {
 
 export interface RulePacksResponse {
   schema?: number;
+  /** The query values of URLs in the answer are hidden ("***"). */
+  query_values_hidden?: boolean;
   generated_at?: string;
   host?: string;
   scope?: string;
@@ -570,4 +621,23 @@ export interface RulePacksResponse {
     error?: string | null;
     rows?: RulePackDecisionRow[];
   };
+}
+
+/** The module's six delivered-size counters for one host (or the hosts past the limit). */
+export interface SavingsByHostCounters {
+  image_served_original_bytes?: number;
+  image_served_optimized_bytes?: number;
+  css_served_original_bytes?: number;
+  css_served_optimized_bytes?: number;
+  javascript_served_original_bytes?: number;
+  javascript_served_optimized_bytes?: number;
+}
+
+/** GET <admin>/savings_by_host: the module's saving by virtual host; {"per_host":false} without per-host statistics. */
+export interface SavingsByHostResponse {
+  per_host: boolean;
+  scope?: "global" | "vhost";
+  limit?: number;
+  hosts?: Array<SavingsByHostCounters & { host: string }>;
+  other?: SavingsByHostCounters & { hosts: number };
 }

@@ -3,6 +3,7 @@
 
 #include "pagespeed/system/webbotauth_service.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -10,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <map>
 #include <mutex>
 #include <set>
 #include <string>
@@ -360,26 +362,45 @@ std::mutex g_counter_render_mutex;
 struct CounterRenderCache {
   std::string body;
   time_t rendered_at = 0;
-  bool valid = false;
 };
-CounterRenderCache g_counter_exact_cache;
-CounterRenderCache g_counter_coarse_cache;
+// One entry per document asked for in the last second, by CounterRenderKey.
+std::map<std::string, CounterRenderCache> g_counter_render_cache;
 
-// Render the requested doc into a short-lived per-kind cache under a lock, then
-// copy it out. Bounds render cost under load; the returned copy is what the
-// caller emits, so the served bytes outlive this lock.
+// What a document depends on besides the counter itself: its kind and the
+// registered signers, which each virtual host configures for itself.
+std::string CounterRenderKey(bool exact,
+                             const webbotauth::VerifiedBotRegistry& registry) {
+  std::string key(exact ? "exact" : "coarse");
+  registry.ForEach([&key](StringPiece key_spec, StringPiece bot_name) {
+    for (StringPiece text : {key_spec, bot_name}) {
+      key += ' ';
+      key += std::to_string(text.size());
+      key += ':';
+      key.append(text.data(), text.size());
+    }
+  });
+  return key;
+}
+
+// Render the requested doc into a short-lived cache under a lock, then copy it
+// out. Bounds render cost under load; the returned copy is what the caller
+// emits, so the served bytes outlive this lock.
 void RenderCounterDoc(bool exact,
                       const webbotauth::VerifiedBotRegistry& registry,
                       time_t now, std::string* out) {
+  const std::string key = CounterRenderKey(exact, registry);
   std::lock_guard<std::mutex> lk(g_counter_render_mutex);
-  CounterRenderCache& c =
-      exact ? g_counter_exact_cache : g_counter_coarse_cache;
-  if (!c.valid || now - c.rendered_at >= 1) {
-    c.body = BuildCounterDoc(exact, registry);
-    c.rendered_at = now;
-    c.valid = true;
+  // Drop what is due, so that the cache holds no more than was asked for in
+  // the last second.
+  std::erase_if(g_counter_render_cache, [now](const auto& entry) {
+    return now - entry.second.rendered_at >= 1;
+  });
+  const auto [it, inserted] = g_counter_render_cache.try_emplace(key);
+  if (inserted) {
+    it->second.body = BuildCounterDoc(exact, registry);
+    it->second.rendered_at = now;
   }
-  *out = c.body;
+  *out = it->second.body;
 }
 
 }  // namespace
@@ -754,6 +775,187 @@ void WebBotAuthService::ReadCounterToken() {
   if (tok != nullptr && tok[0] != '\0') {
     g_wba_counter_token = tok;
   }
+}
+
+GoogleString WebBotAuthService::SignerBreakdownJson(
+    bool exact, const WebBotAuthService* service) {
+  webbotauth::WebBotAuthCounterStats* s =
+      g_counter_store.load(std::memory_order_acquire);
+
+  // What names a counted signer. The counter keeps only the hash of each
+  // signer's counter key (the classifier's: a registry key spec, a keyid, or
+  // "<source>\n<keyid>" for a key the registry names under another source).
+  struct Signer {
+    GoogleString name;       // registered name, if any
+    GoogleString directory;  // fetched key directory the key came from
+    GoogleString keyid;
+  };
+  std::map<uint64_t, Signer> known;
+  if (service != nullptr) {
+    const int64_t now_sec = service->timer_->NowMs() / Timer::kSecondMs;
+    // Keyids in the fetched directories: the first-listed directory that
+    // holds a keyid is the one its key is taken from.
+    if (service->fetched_index_ != nullptr) {
+      service->fetched_index_->ForEachKeyid(
+          now_sec, [&known](StringPiece keyid, StringPiece source) {
+            Signer signer;
+            // Lower-cased, as a directory named by a registry entry is, so
+            // one directory never shows under two spellings.
+            source.CopyToString(&signer.directory);
+            LowerString(&signer.directory);
+            keyid.CopyToString(&signer.keyid);
+            const GoogleString bare(keyid.data(), keyid.size());
+            known.emplace(webbotauth::HashWebBotAuthKeyid(bare), signer);
+            const GoogleString apart = StrCat(source, "\n", keyid);
+            known.emplace(webbotauth::HashWebBotAuthKeyid(apart), signer);
+          });
+    }
+    // Registered names win over a bare keyid.
+    const WebBotAuthServiceConfig& config = service->config_;
+    const std::vector<GoogleString> sources = ConfiguredKeySources(
+        config.key_directory_file, config.key_directory_url,
+        config.key_directory_allowlist, config.directory_host);
+    service->registry_.ForEach([&](StringPiece spec, StringPiece name) {
+      const GoogleString spec_str(spec.data(), spec.size());
+      Signer& signer = known[webbotauth::HashWebBotAuthKeyid(spec_str)];
+      name.CopyToString(&signer.name);
+      StringPiece keyid = spec;
+      StringPiece source;
+      if (webbotauth::SplitKeySourceQualifier(spec, sources, &keyid, &source)) {
+        signer.directory.clear();
+        if (!webbotauth::SameKeySource(source, webbotauth::kKeySourceFile)) {
+          source.CopyToString(&signer.directory);
+          LowerString(&signer.directory);
+        }
+      }
+      keyid.CopyToString(&signer.keyid);
+    });
+  }
+
+  auto count = [exact](uint64_t n) -> GoogleString {
+    if (exact) return Integer64ToString(static_cast<int64>(n));
+    return StrCat("\"", CounterCoarseTier(n), "\"");
+  };
+  auto quoted = [](StringPiece text, size_t max_len) -> GoogleString {
+    return StrCat(
+        "\"",
+        CounterJsonEscape(std::string_view(text.data(), text.size()), max_len),
+        "\"");
+  };
+
+  if (s == nullptr) {
+    return StrCat("{\"counting\":false,\"exact\":", exact ? "true" : "false",
+                  ",\"scope\":\"server\"}");
+  }
+  uint64_t other_verified = CounterLoad(s->other_verified_bots);
+  // One row per counter slot (one keyid) when exact. Coarse, one row per
+  // label: a signer with several keys (rotated, or registered under one
+  // name) is one row with one tier, so the page never shows how many
+  // distinct keys were seen.
+  struct Row {
+    GoogleString label;  // escaped and cut to its final length
+    GoogleString name;
+    GoogleString directory;
+    GoogleString key;
+    uint64_t count = 0;
+  };
+  std::vector<Row> rows;
+  for (auto& slot : s->signers) {
+    const uint64_t hash = CounterLoad(slot.kid_hash);
+    if (hash == 0) continue;
+    const uint64_t n = CounterLoad(slot.count);
+    auto it = known.find(hash);
+    const Signer* signer = it == known.end() ? nullptr : &it->second;
+    const bool named = signer != nullptr &&
+                       (!signer->name.empty() || !signer->directory.empty());
+    if (!exact && !named) {
+      // The coarse breakdown names no signer the operator did not
+      // configure; its requests are counted with the overflow.
+      other_verified += n;
+      continue;
+    }
+    Row row;
+    if (signer != nullptr) {
+      row.name = signer->name;
+      row.directory = signer->directory;
+    }
+    row.key = signer != nullptr && !signer->keyid.empty()
+                  ? signer->keyid
+                  : StrCat("hash:", CounterFormatHashHex(hash));
+    // The label is cut and escaped as it is shown (a name to the length of
+    // the name field) before rows are merged on it, so two labels that read
+    // the same on the page are one row.
+    auto shown = [](const GoogleString& text, size_t max_len) {
+      return GoogleString(CounterJsonEscape(text, max_len));
+    };
+    if (!row.name.empty()) {
+      row.label = shown(row.name, 64);
+    } else if (!row.directory.empty()) {
+      row.label = shown(row.directory, 128);
+    } else {
+      row.label = shown(row.key, 128);
+    }
+    row.count = n;
+    if (!exact) {
+      auto same = std::find_if(rows.begin(), rows.end(), [&row](const Row& r) {
+        return r.label == row.label;
+      });
+      if (same != rows.end()) {
+        same->count += n;
+        // A name whose keys come from more than one directory names none.
+        if (same->directory != row.directory) same->directory.clear();
+        continue;
+      }
+    }
+    rows.push_back(std::move(row));
+  }
+  GoogleString rows_json;
+  for (const Row& row : rows) {
+    if (!rows_json.empty()) rows_json += ",";
+    StrAppend(&rows_json, "{\"signer\":\"", row.label, "\"");
+    if (!row.name.empty()) {
+      StrAppend(&rows_json, ",\"name\":", quoted(row.name, 64));
+    }
+    if (!row.directory.empty()) {
+      StrAppend(&rows_json, ",\"directory\":", quoted(row.directory, 128));
+    }
+    if (exact) StrAppend(&rows_json, ",\"key\":", quoted(row.key, 128));
+    StrAppend(&rows_json, ",\"count\":", count(row.count), "}");
+  }
+
+  // The day the counter file started counting, as the counter's exact
+  // document writes it, on the exact answer only: like that document's
+  // coarse form, the coarse answer leaves out the instance's age.
+  GoogleString json =
+      StrCat("{\"counting\":true,\"exact\":", exact ? "true" : "false",
+             ",\"scope\":\"server\"");
+  if (exact) {
+    StrAppend(&json, ",\"since\":\"",
+              CounterFormatSince(s->counting_since_unix_day), "\"");
+  }
+  StrAppend(&json,
+            ",\"verified_total\":", count(CounterLoad(s->verified_total)),
+            ",\"signers\":[", rows_json,
+            "],\"other_verified\":", count(other_verified));
+  StrAppend(&json, ",\"unknown_signer_total\":",
+            count(CounterLoad(s->unknown_signer_total)));
+  if (exact) {
+    GoogleString hosts;
+    for (const auto& claimed : webbotauth::ReadClaimedHosts(s)) {
+      if (!hosts.empty()) hosts += ",";
+      StrAppend(&hosts, "{\"claimed_host\":",
+                quoted(claimed.first,
+                       webbotauth::WebBotAuthCounterStats::kClaimedHostBytes),
+                ",\"count\":", count(claimed.second), "}");
+    }
+    StrAppend(&json, ",\"unknown_signers\":[", hosts,
+              "],\"unknown_signer_other_hosts\":",
+              count(CounterLoad(s->unknown_signer_other_hosts)),
+              ",\"unknown_signer_no_claimed_host\":",
+              count(CounterLoad(s->unknown_signer_no_claimed_host)));
+  }
+  json += "}";
+  return json;
 }
 
 bool WebBotAuthService::CounterResponse(

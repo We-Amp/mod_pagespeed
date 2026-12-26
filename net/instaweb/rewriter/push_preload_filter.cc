@@ -169,6 +169,10 @@ void PushPreloadFilter::DetermineEnabled(GoogleString* disabled_reason) {
   if (driver()->dependency_tracker()->read_in_info() == nullptr) {
     set_is_enabled(false);
     *disabled_reason = "No push/preload candidates found in pcache";
+  } else if (driver()->page_may_be_private()) {
+    // It stores nothing, so what is there would never be replaced.
+    set_is_enabled(false);
+    *disabled_reason = "The page may be private";
   } else {
     set_is_enabled(true);
   }

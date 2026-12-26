@@ -91,7 +91,8 @@ names=["SHA256SUMS","pagespeed-optimizer_2.8.1_amd64.deb","pagespeed-optimizer-2
 print(json.dumps({"tag_name":sys.argv[1],"draft":False,"prerelease":sys.argv[2]=="true",
   "assets":[{"name":n,"browser_download_url":"https://dl.test/"+n} for n in names]}))' "$1" "$2"
 }
-# curl: serves the fixture by URL; -w prints the HTTP status of a probe.
+# curl: serves the fixture by URL; -w prints the HTTP status, and with
+# -o /dev/null (a probe) that is all.
 cat > "${T}/bin/curl" <<'STUB'
 #!/usr/bin/env bash
 out="" remote=0 fmt="" url=""
@@ -115,7 +116,7 @@ case "$url" in
 esac
 if [ -n "$fmt" ]; then
   if [ -f "$f" ]; then printf 200; else printf 404; fi
-  exit 0
+  [ "$out" != /dev/null ] || exit 0
 fi
 [ -f "$f" ] || exit 22
 if [ "$remote" = 1 ]; then cp "$f" "./${url##*/}"; else cp "$f" "$out"; fi
@@ -129,7 +130,7 @@ fetch() { # lenient unpaired pin-tag VERSION.txt pinned-prerelease paired-exists
     > "$d/install/debian/optimizer-pin.json"
   printf 'CYCLONE_COMMIT = "%s"\n' "$CYC" > "$d/bazel/repositories.bzl"
   cp "${ROOT}/tools/ci/check_optimizer_pin_pair.py" "$d/tools/ci/"
-  cp "${ROOT}/tools/ci/check_module_optimizer_version.py" "$d/lane-tools/tools/ci/"
+  cp "${ROOT}/tools/ci/check_module_optimizer_version.py" "${ROOT}/tools/ci/fetch_retry.sh" "$d/lane-tools/tools/ci/"
   printf '%s\n' "$4" > "${FIX}/raw/${COMMIT}/VERSION.txt"
   rm -f "${FIX}"/api/*.json "${FIX}"/ref/*
   rm -f "${FIX}/calls"

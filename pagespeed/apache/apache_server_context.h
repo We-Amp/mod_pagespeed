@@ -21,6 +21,7 @@
 #define PAGESPEED_APACHE_APACHE_SERVER_CONTEXT_H_
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -190,6 +191,14 @@ class ApacheServerContext : public SystemServerContext {
   // It will also compute signatures when done.
   void CollapseConfigOverlaysAndComputeSignatures() override;
 
+  // Drops the queued ticks of the HTML cache, waits until `deadline` for a
+  // running one, and lets no further purge refresh start.  False when a tick
+  // is still running.  See ApacheRewriteDriverFactory::StopBackgroundThreads.
+  bool StopBackgroundWork(std::chrono::steady_clock::time_point deadline);
+  DaemonHtmlTickRunner* daemon_html_tick_runner_for_testing() {
+    return daemon_html_tick_runner_.get();
+  }
+
   // Called on notification from Apache on child exit. Returns true
   // if this is the last ServerContext that exists.
   bool PoolDestroyed();
@@ -209,6 +218,11 @@ class ApacheServerContext : public SystemServerContext {
   bool ProxiesHtml() const override {
     return global_config()->proxy_all_requests_mode();
   }
+
+  StringPiece server_type() const override { return "apache"; }
+
+  // Each virtual host's context is created with its ServerName.
+  bool NamesHosts() const override { return true; }
 
   ApacheRequestContext* NewApacheRequestContext(request_rec* request);
 

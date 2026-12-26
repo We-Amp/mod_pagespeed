@@ -995,6 +995,12 @@ ModPagespeedUsePerVHostStatistics on
   ModPagespeedPreserveUrlRelativity off
 </Directory>
 
+# The rest of this directory's settings are in its .htaccess, where this one
+# has no effect.
+<Directory "@@APACHE_DOC_ROOT@@/mod_pagespeed_test/retain_cache_control_with_downstream_caching" >
+  ModPagespeedDownstreamCachePurgeLocationPrefix "http://localhost:8020/"
+</Directory>
+
 <VirtualHost localhost:@@APACHE_SECONDARY_PORT@@>
   ServerName downstreamcacheresource.example.com
   DocumentRoot "@@APACHE_DOC_ROOT@@"

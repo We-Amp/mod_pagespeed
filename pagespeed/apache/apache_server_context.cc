@@ -20,6 +20,7 @@
 #include "pagespeed/apache/apache_server_context.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -30,6 +31,7 @@
 // After http_protocol.h, which brings in httpd.h: the directive tree.
 #include "http_config.h"  // NOLINT
 #include "net/instaweb/rewriter/config/measurement_proxy_rewrite_options_manager.h"
+#include "net/instaweb/rewriter/public/integrity_pins.h"
 #include "net/instaweb/rewriter/public/measurement_proxy_url_namer.h"
 #include "pagespeed/apache/apache_config.h"
 #include "pagespeed/apache/apache_daemon_html.h"
@@ -191,6 +193,8 @@ bool ApacheServerContext::RunDaemonStartupCheck(DaemonAdapterPool* pool) {
 DaemonHtmlEngine* ApacheServerContext::daemon_html_engine() {
   std::call_once(daemon_html_engine_once_, [this] {
     const ApacheConfig* config = global_config();
+    // Nothing is built for an unplugged server.
+    if (config->unplugged()) return;
     const DaemonAbi* abi =
         daemon_adapter_ == nullptr ? nullptr : daemon_adapter_->abi();
     if (!DaemonHtmlCacheServes(config->daemon_html_cache()) ||
@@ -250,6 +254,9 @@ DaemonHtmlEngine* ApacheServerContext::daemon_html_engine() {
                  ? adapter->RecordCacheForRequest()
                  : nullptr;
     };
+    deps.substrate.volume_replaced_ms = [adapter]() -> int64 {
+      return adapter->VolumeReplacedAtMs();
+    };
     deps.substrate.cache_path = adapter->volume_path();
     deps.substrate.notify_socket = adapter->socket_path();
     // This server's purge set and global purge as the cache path's polling
@@ -259,6 +266,9 @@ DaemonHtmlEngine* ApacheServerContext::daemon_html_engine() {
         DaemonHtmlCacheFlushPath(config->cache_flush_filename(),
                                  config->file_cache_path()));
     deps.purge_source = daemon_html_purge_source_.get();
+    if (integrity_pins() != nullptr) {
+      deps.integrity_pins_created_ms = integrity_pins()->created_ms();
+    }
     deps.statistics = statistics();
     deps.timer = timer();
     deps.handler = message_handler();
@@ -379,6 +389,18 @@ void ApacheServerContext::CollapseConfigOverlaysAndComputeSignatures() {
   non_spdy_config_overlay_.reset();
 }
 
+bool ApacheServerContext::StopBackgroundWork(
+    std::chrono::steady_clock::time_point deadline) {
+  const int64 left_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            deadline - std::chrono::steady_clock::now())
+                            .count();
+  // The ticks first: a tick can post a refresh.
+  const bool stopped =
+      daemon_html_tick_runner_->ShutDownFor(std::max<int64>(0, left_ms));
+  if (file_purge_fence_ != nullptr) file_purge_fence_->Close();
+  return stopped;
+}
+
 bool ApacheServerContext::PoolDestroyed() {
   DCHECK_EQ(num_active_rewrite_drivers(), 0u);
   return apache_factory_->PoolDestroyed(this);
@@ -428,7 +450,12 @@ void ApacheServerContext::ChildInit(SystemRewriteDriverFactory* f) {
   // The optimizer-daemon start-up check ran in the parent, before the shared
   // message buffer existed; repeat a refusal so the admin console's message
   // history shows it.
-  if (daemon_adapter_ != nullptr) daemon_adapter_->ReannounceStartupRefusal();
+  if (daemon_adapter_ != nullptr) {
+    daemon_adapter_->ReannounceStartupRefusal();
+    daemon_adapter_->PublishVolumeState(
+        apache_factory_->statistics(),
+        global_options()->in_place_rewriting_enabled());
+  }
   // The fence that keeps a purged URL from being stored or served from the
   // optimizer's cache, at child start whatever the HTML cache does: this
   // record's site first, then those of the records that share this
@@ -450,9 +477,26 @@ void ApacheServerContext::ChildInit(SystemRewriteDriverFactory* f) {
       daemon_adapter_.get(), /*open_on_purge=*/true, global_options(),
       file_system(), std::move(sites), timer(), message_handler(),
       /*runner=*/nullptr, statistics());
-  if (file_purge_fence_ != nullptr && cache_path() != nullptr) {
+  if (file_purge_fence_ == nullptr) return;
+  if (cache_path() != nullptr) {
     cache_path()->AddPurgeObserver(file_purge_fence_.get());
   }
+  // The child's volume handle is opened now, before it serves, as an nginx
+  // worker does at start: the open waits for the volume-open lock, which the
+  // children that start together take in turn, so each ends with a handle.
+  // Opened on another thread instead, a request arriving while that thread
+  // waits finds the open under way and goes to the origin, neither served
+  // from the HTML cache nor stored in it.
+  if (daemon_adapter_->ServingHealth() == DaemonHealth::kReady) {
+    daemon_adapter_->RecordCacheAtWorkerStart();
+  }
+  // The purge time is read now, on this process's refresher thread, with
+  // that handle, rather than on this child's first request: until it is
+  // read, every file of the fence's sites is neither stored nor served, and
+  // with prefork each child would otherwise fence its own first request.
+  // The HTML cache engine is built on first use, so it is not set on the
+  // fence yet.
+  file_purge_fence_->RequestRead();
 }
 
 namespace {

@@ -208,6 +208,9 @@ const char kIproDaemonPurgeEpochReadFailed[] =
 // reason "purged"): sent to the origin and stored again.  Already inside
 // `ipro_daemon_fallthrough`.
 const char kIproDaemonFallthroughPurged[] = "ipro_daemon_fallthrough_purged";
+// Requests whose reload or no-transform IgnoreClientDirectives left without
+// effect, where honouring it would have given another answer.
+const char kClientDirectivesIgnored[] = "client_directives_ignored";
 
 const char* kWaveFormCounters[RewriteDriverFactory::kNumWorkerPools] = {
     "html-worker-queue-depth", "rewrite-worker-queue-depth",
@@ -272,6 +275,8 @@ const char RewriteStats::kNumResourceFetchSuccesses[] =
     "num_resource_fetch_successes";
 const char RewriteStats::kNumResourceFetchFailures[] =
     "num_resource_fetch_failures";
+const char RewriteStats::kNumResourceFetchesOriginalGone[] =
+    "num_resource_fetches_original_gone";
 // Num of URLs we could have rewritten and were authorized to rewrite.
 const char RewriteStats::kResourceUrlDomainAcceptances[] =
     "resource_url_domain_acceptances";
@@ -566,6 +571,8 @@ const char* const RewriteStats::kDaemonMarkdownFallthroughReasons[] = {
     "request_header",
     // C API 1.15: the request guard's path rule.
     "path",
+    // The page or the copy was held by another process; it may be there.
+    "busy",
     "other",
     nullptr,
 };
@@ -593,6 +600,9 @@ const char* const RewriteStats::kDaemonHtmlFallthroughReasons[] = {
     // canonical form.  Never read.
     "rule_off",
     "rule_noncanonical",
+    // serve-cached-html: the page was held by another process; it may be
+    // there.
+    "busy",
     // serve-cached-html: the optimizer library's other fall-throughs for a
     // stored page (ps_html_serve_reason_name, in its order), and "other"
     // for a reason this module has no counter for.
@@ -770,6 +780,7 @@ void RewriteStats::InitStats(Statistics* statistics) {
   statistics->AddVariable(kDaemonRecordDeclinedNoSite);
   statistics->AddVariable(kIproDaemonPurgeEpochReadFailed);
   statistics->AddVariable(kIproDaemonFallthroughPurged);
+  statistics->AddVariable(kClientDirectivesIgnored);
   statistics->AddVariable(kDownstreamCachePurgeAttempts);
   statistics->AddVariable(kSuccessfulDownstreamCachePurges);
   statistics->AddVariable(kImageServedOriginalBytes);
@@ -790,6 +801,7 @@ void RewriteStats::InitStats(Statistics* statistics) {
   statistics->AddTimedVariable(kRewritesDropped, Statistics::kDefaultGroup);
   statistics->AddVariable(kNumResourceFetchSuccesses);
   statistics->AddVariable(kNumResourceFetchFailures);
+  statistics->AddVariable(kNumResourceFetchesOriginalGone);
 
   for (auto& counter_name : kWaveFormCounters) {
     statistics->AddUpDownCounter(counter_name);
@@ -876,6 +888,7 @@ RewriteStats::RewriteStats(bool has_waveforms, Statistics* stats,
           stats->GetVariable(kDaemonRecordDeclinedNoSite)),
       ipro_daemon_fallthrough_purged_(
           stats->GetVariable(kIproDaemonFallthroughPurged)),
+      client_directives_ignored_(stats->GetVariable(kClientDirectivesIgnored)),
       downstream_cache_purge_attempts_(
           stats->GetVariable(kDownstreamCachePurgeAttempts)),
       successful_downstream_cache_purges_(

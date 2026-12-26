@@ -403,3 +403,30 @@ class TestExtendCachePdfs:
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+class TestExtendCacheIntegrity:
+    """A stylesheet and a script with integrity= on their elements get an
+    extended URL that answers with the bytes the hash was made from, although
+    the files are fresh for a year. The plain URL can answer with a minified
+    copy, which a browser refuses for such an element."""
+
+    def test_integrity_elements_are_extended_unchanged(self, client: PageSpeedClient):
+        base = "/mod_pagespeed_test/integrity/"
+        element = re.compile(r'(?:href|src)="([^"]+)" integrity="sha384-([^"]+)"')
+        response = client.fetch_until(
+            f"{base}index.html?PageSpeedFilters=extend_cache",
+            condition=lambda r: len(element.findall(r.text)) == 2
+            and all(".pagespeed.ce." in url for url, _ in element.findall(r.text)),
+            timeout=30.0,
+        )
+        # Without integrity= there is nothing to gain from a new URL.
+        assert 'href="plain.css"' in response.text, response.text
+        assert 'src="plain.js"' in response.text, response.text
+        for url, digest in element.findall(response.text):
+            resource = client.get(base + url)
+            assert resource.status == 200, (url, resource.status)
+            served = base64.b64encode(hashlib.sha384(resource.body).digest()).decode()
+            assert served == digest, (url, resource.text)
+            tokens = cache_control_tokens(resource)
+            assert "max-age=31536000" in tokens and "private" not in tokens, (url, tokens)

@@ -129,16 +129,15 @@ void FileRewriter::SetupCaches(ServerContext* server_context) {
       server_context->CreatePropertyStore(cache));
 
   PropertyCache* pcache = server_context->page_property_cache();
-  PropertyCache::InitCohortStats(RewriteDriver::kBeaconCohort, stats);
-  server_context->set_beacon_cohort(
-      server_context->AddCohort(RewriteDriver::kBeaconCohort, pcache));
+  ServerContext::InitBeaconCohortStats(stats);
+  server_context->AddBeaconCohorts(pcache);
   PropertyCache::InitCohortStats(RewriteDriver::kDomCohort, stats);
   server_context->set_dom_cohort(
       server_context->AddCohort(RewriteDriver::kDomCohort, pcache));
 
   // Set up and register a beacon finder.
   CriticalSelectorFinder* finder = new BeaconCriticalSelectorFinder(
-      server_context->beacon_cohort(), nonce_generator(), stats);
+      server_context->css_beacon_cohorts(), nonce_generator(), stats);
   server_context->set_critical_selector_finder(finder);
 }
 

@@ -73,6 +73,9 @@ class SharedMemStatisticsTestBase : public testing::Test {
   void TestHistogramTwoDigitBucketsChildAttaches();
   void TestHistogramTwoDigitBucketsLateLayoutIgnored();
   void TestHistogramIgnoresNotANumber();
+  void TestHistogramSnapshot();
+  void TestHistogramSnapshotWhileAdding();
+  void TestHistogramSnapshotWhileAddingChild();
   void TestTimedVariableEmulation();
   void TestConsoleStatisticsLogger();
 
@@ -193,6 +196,15 @@ TYPED_TEST_P(SharedMemStatisticsTestTemplate,
   SharedMemStatisticsTestBase::TestHistogramPercentileOrderedAcrossBuckets();
 }
 
+TYPED_TEST_P(SharedMemStatisticsTestTemplate, TestHistogramSnapshot) {
+  SharedMemStatisticsTestBase::TestHistogramSnapshot();
+}
+
+TYPED_TEST_P(SharedMemStatisticsTestTemplate,
+             TestHistogramSnapshotWhileAdding) {
+  SharedMemStatisticsTestBase::TestHistogramSnapshotWhileAdding();
+}
+
 TYPED_TEST_P(SharedMemStatisticsTestTemplate, TestHistogramTwoDigitBuckets) {
   SharedMemStatisticsTestBase::TestHistogramTwoDigitBuckets();
 }
@@ -235,6 +247,7 @@ REGISTER_TYPED_TEST_SUITE_P(
     TestHistogramPercentileLargestValueInBucket,
     TestHistogramPercentileNegativeBuckets,
     TestHistogramPercentileOrderedAcrossBuckets, TestHistogramTwoDigitBuckets,
+    TestHistogramSnapshot, TestHistogramSnapshotWhileAdding,
     TestHistogramTwoDigitBucketsPercentiles,
     TestHistogramTwoDigitBucketsChildAttaches,
     TestHistogramTwoDigitBucketsLateLayoutIgnored,

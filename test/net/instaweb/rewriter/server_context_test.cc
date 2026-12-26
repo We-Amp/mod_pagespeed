@@ -21,6 +21,7 @@
 
 #include "net/instaweb/rewriter/public/server_context.h"
 
+#include <algorithm>
 #include <cstddef>  // for size_t
 #include <memory>
 
@@ -698,6 +699,45 @@ TEST_F(ServerContextTest, RequestCannotRaiseDocumentImageInlineBudget) {
   EXPECT_EQ(0, options->document_image_inline_max_bytes());
 }
 
+// A page viewed with the debug filter added by the request has the options
+// signature of the plain page, and with it the same property cache entry, so
+// the debug view reports on the data that plain views use.
+TEST_F(ServerContextTest, DebugRequestKeepsTheOptionsSignature) {
+  AllowAllRequestOptions();
+  std::unique_ptr<RewriteOptions> plain(server_context()->NewOptions());
+  plain->Merge(*server_context()->global_options());
+  server_context()->ComputeSignature(plain.get());
+  RequestHeaders request_headers;
+  std::unique_ptr<RewriteOptions> options(
+      GetCustomOptions("http://example.com/?PageSpeedFilters=+debug",
+                       &request_headers, nullptr));
+  ASSERT_TRUE(options.get() != nullptr);
+  EXPECT_TRUE(options->Enabled(RewriteOptions::kDebug));
+  server_context()->ComputeSignature(options.get());
+  EXPECT_EQ(plain->signature(), options->signature());
+}
+
+// While an experiment runs, a request with its own options is left out of it
+// and does not share the experiment's entries.
+TEST_F(ServerContextTest, DebugRequestLeavesARunningExperiment) {
+  AllowAllRequestOptions();
+  RewriteOptions* global_options = server_context()->global_options();
+  global_options->ClearSignatureForTesting();
+  global_options->set_running_experiment(true);
+  global_options->ComputeSignature();
+  RequestHeaders request_headers;
+  std::unique_ptr<RewriteOptions> options(
+      GetCustomOptions("http://example.com/?PageSpeedFilters=+debug",
+                       &request_headers, nullptr));
+  ASSERT_TRUE(options.get() != nullptr);
+  EXPECT_FALSE(options->running_experiment());
+  std::unique_ptr<RewriteOptions> plain(server_context()->NewOptions());
+  plain->Merge(*global_options);
+  server_context()->ComputeSignature(plain.get());
+  server_context()->ComputeSignature(options.get());
+  EXPECT_NE(plain->signature(), options->signature());
+}
+
 // The debug output budget is set in the server configuration only: a request
 // that turns debug on cannot change it, up or down, from a query parameter or
 // a request header.
@@ -818,6 +858,8 @@ TEST_F(ServerContextTest, RequestCannotChangePageWorkBudget) {
     EXPECT_EQ(defaults.repeated_inline_bytes, limits.repeated_inline_bytes)
         << source;
     EXPECT_EQ(16 * 1024 * 1024, limits.repeated_inline_bytes);
+    EXPECT_EQ(defaults.csp_source_matches, limits.csp_source_matches) << source;
+    EXPECT_EQ(4 * 1024 * 1024, limits.csp_source_matches);
     driver->Cleanup();
   }
 }
@@ -1588,14 +1630,16 @@ class BeaconTest : public ServerContextTest {
 
     property_cache_ = server_context()->page_property_cache();
     property_cache_->set_enabled(true);
-    const PropertyCache::Cohort* beacon_cohort =
-        SetupCohort(property_cache_, RewriteDriver::kBeaconCohort);
-    server_context()->set_beacon_cohort(beacon_cohort);
+    SetupBeaconCohorts(property_cache_);
+    SetCurrentUserAgent(UserAgentMatcherTestBase::kChromeUserAgent);
+    AddRequestAttribute("Sec-Fetch-Dest", "document");
     server_context()->set_critical_images_finder(new BeaconCriticalImagesFinder(
-        beacon_cohort, factory()->nonce_generator(), statistics()));
+        server_context()->image_beacon_cohorts(), factory()->nonce_generator(),
+        statistics()));
     server_context()->set_critical_selector_finder(
-        new BeaconCriticalSelectorFinder(
-            beacon_cohort, factory()->nonce_generator(), statistics()));
+        new BeaconCriticalSelectorFinder(server_context()->css_beacon_cohorts(),
+                                         factory()->nonce_generator(),
+                                         statistics()));
     ResetDriver();
     candidates_.insert("#foo");
     candidates_.insert(".bar");
@@ -1625,8 +1669,6 @@ class BeaconTest : public ServerContextTest {
             candidates_, rewrite_driver());
     ASSERT_EQ(kBeaconWithNonce, last_beacon_metadata_.status);
     ASSERT_FALSE(last_beacon_metadata_.nonce.empty());
-    rewrite_driver()->property_page()->WriteCohort(
-        server_context()->beacon_cohort());
   }
 
   void InsertImageBeacon(StringPiece user_agent) {
@@ -1649,8 +1691,6 @@ class BeaconTest : public ServerContextTest {
         ->critical_images_finder()
         ->UpdateCandidateImagesForBeaconing(
             candidate_image_hashes_, rewrite_driver(), true /* beaconing */);
-    rewrite_driver()->property_page()->WriteCohort(
-        server_context()->beacon_cohort());
   }
 
   // Send a beacon through ServerContext::HandleBeacon and verify that the
@@ -1720,7 +1760,7 @@ class BeaconTest : public ServerContextTest {
 
 TEST_F(BeaconTest, BasicPcacheSetup) {
   const PropertyCache::Cohort* cohort =
-      property_cache_->GetCohort(RewriteDriver::kBeaconCohort);
+      property_cache_->GetCohort(RewriteDriver::kBeaconImagesCohort);
   UserAgentMatcher::DeviceType device_type =
       server_context()->user_agent_matcher()->GetDeviceTypeForUA(
           UserAgentMatcherTestBase::kChromeUserAgent);
@@ -1884,6 +1924,205 @@ TEST_F(BeaconTest, ATruncatedCriticalCssReportIsNotCurrent) {
                JoinCollection(finder->GetCriticalSelectors(rewrite_driver()),
                               ","));
   EXPECT_FALSE(finder->HasCurrentBeaconData(rewrite_driver()));
+}
+
+// The tests below have a report arrive while a page view is under way: the
+// view has read the property cache, and writes to it later.
+class ConcurrentBeaconTest : public BeaconTest {
+ protected:
+  // Starts a view of the page that will be asked, and has it read its data.
+  void StartView() {
+    factory()->mock_timer()->AdvanceMs(
+        options()->beacon_reinstrument_time_sec() * Timer::kSecondMs);
+    Read();
+  }
+
+  void Read() {
+    ResetDriver();
+    rewrite_driver()->set_property_page(
+        MockPageForUA(UserAgentMatcherTestBase::kChromeUserAgent));
+    selectors()->GetCriticalSelectors(rewrite_driver());
+    images()->GetHtmlCriticalImages(rewrite_driver());
+  }
+
+  GoogleString AskForCss() {
+    return selectors()
+        ->PrepareForBeaconInsertion(candidates_, rewrite_driver())
+        .nonce;
+  }
+
+  void Report(const GoogleString& nonce, StringPiece params) {
+    EXPECT_TRUE(server_context()->HandleBeacon(
+        StrCat("url=http%3A%2F%2Fwww.example.com&oh=", kOptionsHash,
+               "&n=", nonce, params),
+        UserAgentMatcherTestBase::kChromeUserAgent, CreateRequestContext()));
+  }
+
+  GoogleString StoredSelectors() {
+    Read();
+    return JoinCollection(selectors()->GetCriticalSelectors(rewrite_driver()),
+                          ",");
+  }
+
+  CriticalSelectorFinder* selectors() {
+    return server_context()->critical_selector_finder();
+  }
+  CriticalImagesFinder* images() {
+    return server_context()->critical_images_finder();
+  }
+};
+
+TEST_F(ConcurrentBeaconTest, APageViewKeepsAReportThatArrivesMeanwhile) {
+  StartView();
+  const GoogleString nonce = AskForCss();
+  StartView();
+  Report(nonce, "&cs=%23foo");
+  EXPECT_FALSE(AskForCss().empty());
+  EXPECT_STREQ("#foo", StoredSelectors());
+  EXPECT_TRUE(selectors()->HasCurrentBeaconData(rewrite_driver()));
+}
+
+TEST_F(ConcurrentBeaconTest, APageViewKeepsACutShortReport) {
+  StartView();
+  Report(AskForCss(), "&cs=%23foo");
+  StartView();
+  const GoogleString nonce = AskForCss();
+  StartView();
+  Report(nonce, "&cs=img&of=1");
+  EXPECT_FALSE(AskForCss().empty());
+  EXPECT_STREQ("#foo", StoredSelectors());
+  EXPECT_FALSE(selectors()->HasCurrentBeaconData(rewrite_driver()));
+}
+
+TEST_F(ConcurrentBeaconTest, TheImagesOfAPageViewKeepACssReport) {
+  StartView();
+  const GoogleString nonce = AskForCss();
+  StartView();
+  Report(nonce, "&cs=%23foo");
+  candidate_image_hashes_.insert("1234");
+  images()->UpdateCandidateImagesForBeaconing(
+      candidate_image_hashes_, rewrite_driver(), false /* beaconing */);
+  EXPECT_STREQ("#foo", StoredSelectors());
+}
+
+// A report on selectors that a page view meanwhile replaced by a larger set is
+// not current, although it is written last.
+TEST_F(ConcurrentBeaconTest, AReportOnAnOlderSetIsNotCurrent) {
+  StartView();
+  const GoogleString nonce = AskForCss();
+  std::unique_ptr<MockPropertyPage> report(
+      MockPageForUA(UserAgentMatcherTestBase::kChromeUserAgent));
+  StartView();
+  candidates_.insert(".new");
+  AskForCss();
+  StringSet matched;
+  matched.insert("#foo");
+  const BeaconCohorts& cohorts = server_context()->css_beacon_cohorts();
+  EXPECT_TRUE(BeaconCriticalSelectorFinder::
+                  WriteCriticalSelectorsToPropertyCacheFromBeacon(
+                      matched, nonce, false /* truncated */, property_cache_,
+                      cohorts, report.get(), timer()));
+  report->WriteCohort(cohorts.reports);
+  Read();
+  EXPECT_FALSE(selectors()->HasCurrentBeaconData(rewrite_driver()));
+}
+
+// The two scripts report separately, often at the same time.
+TEST_F(ConcurrentBeaconTest, CssAndImageReportsDoNotUndoEachOther) {
+  candidate_image_hashes_.insert("1234");
+  StartView();
+  const GoogleString css_nonce = AskForCss();
+  const GoogleString image_nonce =
+      images()->PrepareForBeaconInsertion(rewrite_driver()).nonce;
+  images()->UpdateCandidateImagesForBeaconing(
+      candidate_image_hashes_, rewrite_driver(), true /* beaconing */);
+  std::unique_ptr<MockPropertyPage> css_page(
+      MockPageForUA(UserAgentMatcherTestBase::kChromeUserAgent));
+  std::unique_ptr<MockPropertyPage> image_page(
+      MockPageForUA(UserAgentMatcherTestBase::kChromeUserAgent));
+  StringSet matched;
+  matched.insert("#foo");
+  const BeaconCohorts& css = server_context()->css_beacon_cohorts();
+  EXPECT_TRUE(BeaconCriticalSelectorFinder::
+                  WriteCriticalSelectorsToPropertyCacheFromBeacon(
+                      matched, css_nonce, false /* truncated */,
+                      property_cache_, css, css_page.get(), timer()));
+  const BeaconCohorts& image = server_context()->image_beacon_cohorts();
+  EXPECT_TRUE(BeaconCriticalImagesFinder::UpdateCriticalImagesCacheEntry(
+      &candidate_image_hashes_, nullptr, nullptr, image_nonce, image,
+      image_page.get(), timer()));
+  css_page->WriteCohort(css.reports);
+  image_page->WriteCohort(image.reports);
+  EXPECT_STREQ("#foo", StoredSelectors());
+  EXPECT_STREQ(
+      "1234",
+      JoinCollection(images()->GetHtmlCriticalImages(rewrite_driver()), ","));
+}
+
+// Reports are only stored when they match an open request.
+TEST_F(ConcurrentBeaconTest, OnlyReportsThatMatchARequestAreStored) {
+  candidate_image_hashes_.insert("1234");
+  StartView();
+  const GoogleString css_nonce = AskForCss();
+  const GoogleString image_nonce =
+      images()->PrepareForBeaconInsertion(rewrite_driver()).nonce;
+  images()->UpdateCandidateImagesForBeaconing(
+      candidate_image_hashes_, rewrite_driver(), true /* beaconing */);
+  const int inserts = lru_cache()->num_inserts();
+  const int identical = lru_cache()->num_identical_reinserts();
+  Report("unknown", "&cs=%23foo");
+  Report("unknown", "&ci=1234");
+  Report("", "&cs=%23foo&ci=1234");
+  // A request for one kind of data does not allow the other.
+  Report(image_nonce, "&cs=%23foo");
+  Report(css_nonce, "&ci=1234");
+  EXPECT_EQ(inserts, lru_cache()->num_inserts());
+  EXPECT_EQ(identical, lru_cache()->num_identical_reinserts());
+  EXPECT_STREQ("", StoredSelectors());
+
+  Report(css_nonce, "&cs=%23foo");
+  EXPECT_EQ(inserts + 1, lru_cache()->num_inserts());
+  EXPECT_STREQ("#foo", StoredSelectors());
+}
+
+// A page only looks up the records that its filters use.
+TEST_F(ConcurrentBeaconTest, OnlyRecordsInUseAreRead) {
+  factory()->set_use_beacon_results_in_filters(true);
+  auto uses = [&](const BeaconCohorts& cohorts) {
+    const PropertyCache::CohortVector list = RewriteDriver::GetCohortList(
+        property_cache_, options(), server_context());
+    const int64 found = std::count(list.begin(), list.end(), cohorts.requests) +
+                        std::count(list.begin(), list.end(), cohorts.reports);
+    EXPECT_NE(1, found);
+    return found == 2;
+  };
+  const BeaconCohorts& css = server_context()->css_beacon_cohorts();
+  const BeaconCohorts& image = server_context()->image_beacon_cohorts();
+  EXPECT_FALSE(uses(css));
+  EXPECT_FALSE(uses(image));
+  options()->EnableFilter(RewriteOptions::kInlineImages);
+  EXPECT_FALSE(uses(css));
+  EXPECT_TRUE(uses(image));
+  options()->EnableFilter(RewriteOptions::kPrioritizeCriticalCss);
+  EXPECT_TRUE(uses(css));
+  factory()->set_use_beacon_results_in_filters(false);
+  EXPECT_FALSE(uses(css));
+  EXPECT_FALSE(uses(image));
+
+  // A page that was read without them has no data and stores none.
+  PropertyCache::CohortVector dom;
+  dom.push_back(SetupCohort(property_cache_, RewriteDriver::kDomCohort));
+  MockPropertyPage* page =
+      NewMockPage(kUrlPrefix, kOptionsHash, UserAgentMatcher::kDesktop);
+  property_cache_->ReadWithCohorts(dom, page);
+  ResetDriver();
+  rewrite_driver()->set_property_page(page);
+  EXPECT_FALSE(selectors()->HasCurrentBeaconData(rewrite_driver()));
+  EXPECT_FALSE(images()->IsHtmlCriticalImage("1234", rewrite_driver()));
+  const int inserts = lru_cache()->num_inserts();
+  AskForCss();
+  images()->PrepareForBeaconInsertion(rewrite_driver());
+  EXPECT_EQ(inserts, lru_cache()->num_inserts());
 }
 
 class ResourceFreshenTest : public ServerContextTest {
@@ -2504,6 +2743,21 @@ TEST_F(ServerContextTest, RewriteTestBaseDefaultResponseHeaders) {
   ASSERT_TRUE(
       headers.ParseDateHeader(HttpAttributes::kExpires, &expire_time_ms));
   EXPECT_EQ(timer()->NowMs() + 100 * Timer::kSecondMs, expire_time_ms);
+}
+
+TEST_F(ServerContextTest, CharsetOfRewrittenResourceIsPlain) {
+  ResponseHeaders headers;
+  for (const char* charset : {"utf-8", "\"utf-8\"", "Shift_JIS"}) {
+    server_context()->SetDefaultLongCacheHeaders(&kContentTypeText, charset, "",
+                                                 &headers);
+    EXPECT_STREQ(StrCat("text/plain; charset=", charset),
+                 headers.Lookup1(HttpAttributes::kContentType));
+  }
+  for (const char* charset : {"", "x, text/html", "\"x"}) {
+    server_context()->SetDefaultLongCacheHeaders(&kContentTypeText, charset, "",
+                                                 &headers);
+    EXPECT_STREQ("text/plain", headers.Lookup1(HttpAttributes::kContentType));
+  }
 }
 
 }  // namespace net_instaweb

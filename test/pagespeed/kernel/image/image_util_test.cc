@@ -72,6 +72,7 @@ using pagespeed::image_compression::kPngTestDir;
 using pagespeed::image_compression::kWebpTestDir;
 
 using pagespeed::image_compression::ComputeImageType;
+using pagespeed::image_compression::IsUnsupportedImageFormat;
 using pagespeed::image_compression::PreferredLibwebpLevel;
 using pagespeed::image_compression::ReadTestFileWithExt;
 
@@ -235,6 +236,75 @@ TEST(ImageUtilTest, ComputeImageTypeAvifSniffingHostileBuffers) {
   GoogleString with_tail = MakeFtypBox("avif", {"mif1"});
   with_tail.append(GoogleString(64, '\x5A'));
   EXPECT_EQ(net_instaweb::IMAGE_AVIF, ComputeImageType(with_tail));
+}
+
+namespace {
+
+// An icon file with one 16x16 image of 4 bytes, of the given type (1: icon,
+// 2: cursor).
+GoogleString MakeIco(char type) {
+  const char header[] = {0, 0, type, 0, 1, 0};
+  const char entry[] = {16, 16, 0, 0, 1, 0, 32, 0, 4, 0, 0, 0, 22, 0, 0, 0};
+  return GoogleString(header, sizeof(header)) +
+         GoogleString(entry, sizeof(entry)) + "data";
+}
+
+}  // namespace
+
+TEST(ImageUtilTest, IsUnsupportedImageFormatIcon) {
+  EXPECT_TRUE(IsUnsupportedImageFormat(MakeIco(1)));
+  EXPECT_TRUE(IsUnsupportedImageFormat(MakeIco(2)));
+  EXPECT_FALSE(IsUnsupportedImageFormat(MakeIco(3)));
+
+  // Cut short anywhere through the directory: not an intact icon.
+  const GoogleString ico = MakeIco(1);
+  for (size_t len = 0; len <= 22; ++len) {
+    EXPECT_FALSE(IsUnsupportedImageFormat(StringPiece(ico.data(), len)))
+        << len;
+  }
+  // No images, more images than there is room for, an offset outside the file.
+  GoogleString bad = ico;
+  bad[4] = 0;
+  EXPECT_FALSE(IsUnsupportedImageFormat(bad));
+  bad[4] = bad[5] = '\xff';
+  EXPECT_FALSE(IsUnsupportedImageFormat(bad));
+  bad = ico;
+  bad[21] = '\xff';
+  EXPECT_FALSE(IsUnsupportedImageFormat(bad));
+}
+
+TEST(ImageUtilTest, IsUnsupportedImageFormatSvg) {
+  EXPECT_TRUE(IsUnsupportedImageFormat("<svg/>"));
+  EXPECT_TRUE(IsUnsupportedImageFormat("<svg xmlns='x'><path/></svg>"));
+  EXPECT_TRUE(IsUnsupportedImageFormat("<svg:svg xmlns:svg='x'></svg:svg>"));
+  EXPECT_TRUE(IsUnsupportedImageFormat(
+      "\xEF\xBB\xBF<?xml version=\"1.0\"?>\r\n<!-- a <b> -->\n"
+      "<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"svg11.dtd\">\n"
+      "<svg\nwidth='1'></svg>"));
+  EXPECT_TRUE(IsUnsupportedImageFormat(
+      "<!DOCTYPE svg [\n<!ENTITY ns \"http://example.com/\">\n]>\n<svg>"));
+
+  EXPECT_FALSE(IsUnsupportedImageFormat("<svg"));
+  EXPECT_FALSE(IsUnsupportedImageFormat("<svgfoo>"));
+  EXPECT_FALSE(IsUnsupportedImageFormat("<!-- <svg> "));
+  EXPECT_FALSE(IsUnsupportedImageFormat("<!-->"));
+  EXPECT_FALSE(IsUnsupportedImageFormat("<?xml <svg>"));
+  EXPECT_FALSE(IsUnsupportedImageFormat("<!DOCTYPE svg [ <svg>"));
+  EXPECT_FALSE(IsUnsupportedImageFormat("<!DOCTYPE svg <svg "));
+  // An error page sent for an image, also when it has an SVG in it.
+  EXPECT_FALSE(IsUnsupportedImageFormat(
+      "<!DOCTYPE html><html><body><svg></svg></body></html>"));
+}
+
+TEST(ImageUtilTest, IsUnsupportedImageFormatOther) {
+  EXPECT_FALSE(IsUnsupportedImageFormat(""));
+  EXPECT_FALSE(IsUnsupportedImageFormat(GoogleString(64, '\0')));
+  GoogleString buffer;
+  ASSERT_TRUE(ReadTestFileWithExt(kPngTestDir, kPngImage, &buffer));
+  EXPECT_FALSE(IsUnsupportedImageFormat(buffer));
+  buffer[1] = 'X';  // Damaged: no longer recognized as a PNG.
+  EXPECT_EQ(net_instaweb::IMAGE_UNKNOWN, ComputeImageType(buffer));
+  EXPECT_FALSE(IsUnsupportedImageFormat(buffer));
 }
 
 // The ISO-BMFF C2PA carrier -- a top-level "uuid" box tagged

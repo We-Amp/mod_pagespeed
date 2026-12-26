@@ -211,6 +211,7 @@ const char RewriteOptions::kInPlacePreemptiveRewriteImages[] =
     "InPlacePreemptiveRewriteImages";
 const char RewriteOptions::kInPlacePreemptiveRewriteJavascript[] =
     "InPlacePreemptiveRewriteJavascript";
+const char RewriteOptions::kIgnoreClientDirectives[] = "IgnoreClientDirectives";
 const char RewriteOptions::kInPlaceCorsGuard[] = "InPlaceCorsGuard";
 const char RewriteOptions::kInPlaceRewriteDeadlineMs[] =
     "InPlaceRewriteDeadlineMs";
@@ -293,6 +294,8 @@ const char RewriteOptions::kResponsiveImageDensities[] =
     "ResponsiveImageDensities";
 const char RewriteOptions::kRewriteDeadlineMs[] = "RewriteDeadlinePerFlushMs";
 const char RewriteOptions::kRewriteLevel[] = "RewriteLevel";
+const char RewriteOptions::kRewriteDataSrcset[] = "RewriteDataSrcset";
+const char RewriteOptions::kRewritePictureSources[] = "RewritePictureSources";
 const char RewriteOptions::kRewriteRandomDropPercentage[] =
     "RewriteRandomDropPercentage";
 const char RewriteOptions::kRewriteUncacheableResources[] =
@@ -1477,6 +1480,16 @@ void RewriteOptions::AddProperties() {
   // another file; per-directory off is DisableFilters rule_packs. Neither
   // value is part of the signature: they change HTML only, which is never
   // cached, and the filter reads both for every document.
+  AddBaseProperty(kDefaultIgnoredClientDirectives,
+                  &RewriteOptions::ignore_client_directives_, "icd",
+                  kIgnoreClientDirectives, kConfigFileScope,
+                  "Which wishes in a client's Cache-Control and Pragma are "
+                  "ignored: none, all, or a list of reload-html, "
+                  "reload-files and no-transform. Default reload-files.",
+                  true);
+  // It decides which stored bytes a request gets, not what is produced.
+  properties_->property(properties_->size() - 1)
+      ->set_do_not_use_for_signature_computation(true);
   AddBaseProperty(GoogleString(), &RewriteOptions::rule_pack_file_, "rpkf",
                   kRulePackFile, kServerScope,
                   "Path of the rule pack file the rule_packs filter applies.",
@@ -1610,9 +1623,14 @@ void RewriteOptions::AddProperties() {
                   "DaemonHtmlCache (experimental) also ignores; one per "
                   "line, repeatable. "
                   "An addition that is * alone, too short a prefix, or a "
-                  "session cookie name is refused when the configuration "
+                  "well-known session cookie name such as PHPSESSID is "
+                  "refused when the configuration "
                   "is read (on IIS: logged as an error, and the site's "
-                  "HTML cache runs report-only). Needs optimizer C API "
+                  "HTML cache runs report-only). Some other session cookie "
+                  "names, such as sid, are accepted with a warning and have "
+                  "no effect. Any other cookie you name is ignored, so do "
+                  "not name a session cookie of your own application. "
+                  "Needs optimizer C API "
                   "1.15; with an older "
                   "library every cookie counts as a cookie.",
                   true);
@@ -2610,6 +2628,21 @@ bool RewriteOptions::IsDeprecatedOptionName(StringPiece option_name) {
   return false;
 }
 
+bool RewriteOptions::ExperimentSpec::RemoveServerWideChoices() {
+  const size_t size = filter_options_.size();
+  for (auto it = filter_options_.begin(); it != filter_options_.end();) {
+    it = IsServerWideChoice(it->first) ? filter_options_.erase(it) : ++it;
+  }
+  return filter_options_.size() != size;
+}
+
+bool RewriteOptions::IsServerWideChoice(StringPiece option_name) {
+  return StringCaseEqual(option_name, kCacheFragment) ||
+         StringCaseEqual(option_name, kDownstreamCachePurgeLocationPrefix) ||
+         StringCaseEqual(option_name, kProxySuffix) ||
+         StringCaseEqual(option_name, kRemoteConfigurationUrl);
+}
+
 bool RewriteOptions::SetOptionsFromName(const OptionSet& option_set,
                                         MessageHandler* handler) {
   bool ret = true;
@@ -3008,6 +3041,11 @@ RewriteOptions::ParseAndSetOptionFromNameWithScope(
       if (!clone->SetOptionsFromName(spec->filter_options(), handler)) {
         *msg = "experiment spec has invalid options= component";
         result = RewriteOptions::kOptionValueInvalid;
+      } else if (max_scope < kServerScope && spec->RemoveServerWideChoices()) {
+        // Accepted, so that a configuration that has it keeps working.
+        *msg =
+            "options= names an option that has no effect in an experiment at "
+            "directory scope; it belongs in the server configuration";
       }
     }
   } else if (StringCaseEqual(name, kForbidFilters)) {
@@ -3279,6 +3317,19 @@ bool RewriteOptions::OptionValue(StringPiece name, const char** id,
     }
   }
   return false;
+}
+
+bool RewriteOptions::OptionDefault(StringPiece name,
+                                   GoogleString* value) const {
+  OptionBaseVector::const_iterator it =
+      std::lower_bound(all_options_.begin(), all_options_.end(), name,
+                       RewriteOptions::OptionNameLessThanArg);
+  if (it == all_options_.end() ||
+      !StringCaseEqual(name, (*it)->option_name())) {
+    return false;
+  }
+  *value = (*it)->DefaultToString();
+  return true;
 }
 
 bool RewriteOptions::SetOptionFromNameAndLog(StringPiece name,
@@ -5546,6 +5597,8 @@ GoogleString RewriteOptions::ScopeEnumToString(OptionScope scope) {
       return "Query";
     case kDirectoryScope:
       return "Directory";
+    case kConfigFileScope:
+      return "Config file";
     case kServerScope:
       return "Server";
     case kLegacyProcessScope:

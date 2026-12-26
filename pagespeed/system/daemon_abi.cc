@@ -26,6 +26,7 @@
 #include <string>
 
 #include "pagespeed/kernel/base/basictypes.h"
+#include "pagespeed/kernel/base/scoped_signal_block.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 
@@ -260,7 +261,7 @@ struct NativeOps {
 using VersionFn = int (*)();
 using CacheConfigInitFn = void (*)(PsCacheConfig*);
 using CacheConfigInitSizedFn = void (*)(PsCacheConfig*, size_t);
-using CacheOpenFn = int (*)(const PsCacheConfig*, void**);
+using CacheAttachFn = int (*)(const PsCacheConfig*, uint32_t, void**);
 using CacheCloseFn = void (*)(void*);
 using StrErrorFn = const char* (*)(int);
 using LastErrorMessageFn = const char* (*)();
@@ -915,8 +916,16 @@ class LibraryDaemonAbi : public DaemonAbi {
     return last_error_message_ != nullptr;
   }
 
-  int CacheOpen(const PsCacheConfig* config, void** out_cache) const override {
-    return cache_open_(config, out_cache);
+  bool HasCacheAttach() const override { return cache_attach_ != nullptr; }
+
+  int CacheAttach(const PsCacheConfig* config, uint32_t wait_limit_ms,
+                  void** out_cache) const override {
+    if (cache_attach_ == nullptr) {
+      return kPsErrInvalidArg;
+    }
+    // The threads of the opened cache start in this call.
+    ScopedSignalBlock no_signals;
+    return cache_attach_(config, wait_limit_ms, out_cache);
   }
 
   void CacheClose(void* cache) const override { cache_close_(cache); }
@@ -1154,7 +1163,6 @@ class LibraryDaemonAbi : public DaemonAbi {
 
   bool BindAll(GoogleString* error) {
     return Bind("ps_cache_config_init", &cache_config_init_, error) &&
-           Bind("ps_cache_open", &cache_open_, error) &&
            Bind("ps_cache_close", &cache_close_, error) &&
            Bind("ps_strerror", &str_error_, error) &&
            Bind("ps_write_params_init_sized", &write_params_init_sized_,
@@ -1240,6 +1248,10 @@ class LibraryDaemonAbi : public DaemonAbi {
     shared_config_generation_ =
         reinterpret_cast<SharedConfigGenerationFn>(NativeOps::Sym(
             handle_, "ps_read_shared_config_generation", &unused_error));
+    // The attach that never creates a volume (1.20).  Optional so that an older library
+    // still loads, and the adapter can say what does not match.
+    cache_attach_ = reinterpret_cast<CacheAttachFn>(
+        NativeOps::Sym(handle_, "ps_cache_attach", &unused_error));
     // The host-aware serve recorder (1.11).  Optional for the same reason:
     // without it a serve is recorded exactly as before, without the host.
     serve_stats_record_hit_host_ =
@@ -1444,7 +1456,7 @@ class LibraryDaemonAbi : public DaemonAbi {
   CacheConfigInitSizedFn cache_config_init_sized_ = nullptr;
   SharedConfigVolumeSizeFn shared_config_volume_size_ = nullptr;
   SharedConfigGenerationFn shared_config_generation_ = nullptr;
-  CacheOpenFn cache_open_ = nullptr;
+  CacheAttachFn cache_attach_ = nullptr;
   CacheCloseFn cache_close_ = nullptr;
   StrErrorFn str_error_ = nullptr;
   LastErrorMessageFn last_error_message_ = nullptr;

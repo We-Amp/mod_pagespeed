@@ -20,6 +20,7 @@
 namespace net_instaweb {
 
 class RulePackDecisionLog;
+class SharedAnnouncementSet;
 class Timer;
 
 // The rule packs of one server process, and their decision logs.
@@ -59,6 +60,14 @@ class RulePackStore : public RulePackProvider {
   // is what a pack's engine_min is compared against.
   RulePackStore(Timer* timer, std::string_view engine_version);
   ~RulePackStore() override;
+
+  // Logs what is said once per loaded version of a pack (signed or unsigned,
+  // its warnings, its license) in the first process that `announcements`
+  // sees load it, instead of in every process. Not owned; may be null. Call
+  // this before the first Get().
+  void set_shared_announcements(SharedAnnouncementSet* announcements) {
+    shared_announcements_ = announcements;
+  }
 
   LoadedRulePack Get(const std::string& path,
                      const pagespeed::packs::PackTrust& trust,
@@ -142,6 +151,10 @@ class RulePackStore : public RulePackProvider {
   // Looks at the signature sidecar of the file at canonical path `path`.
   void RefreshSidecar(const std::string& path, bool force, Entry* entry) const;
 
+  // Whether to log the one-time message `key` now, and remembers that it was
+  // logged. Requires mutex_.
+  bool Announce(const std::string& key, MessageHandler* handler);
+
   // Which pack `trust` may use, given the latest `loaded` one; logs and
   // reports the signature verdict once.
   LoadedRulePack CheckSignature(
@@ -152,6 +165,7 @@ class RulePackStore : public RulePackProvider {
 
   Timer* timer_;
   const std::string engine_version_;
+  SharedAnnouncementSet* shared_announcements_ = nullptr;
 
   std::function<void()> refresh_hook_;
 
@@ -159,7 +173,7 @@ class RulePackStore : public RulePackProvider {
   mutable std::mutex mutex_;
   std::map<std::string, Alias> aliases_;  // configured path -> canonical
   std::map<std::string, Entry> entries_;  // canonical path -> pack
-  std::set<std::string> announced_;       // what was logged, once each
+  std::set<std::string> announced_;       // what was said, once each
   size_t max_announced_ = kMaxAnnounced;  // guarded by mutex_
   // Signature verdicts per (pack hash, sidecar hash, trust configuration).
   std::map<std::string, Verdict> verdicts_;

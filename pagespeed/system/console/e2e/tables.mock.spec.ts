@@ -135,7 +135,7 @@ test.describe("Table semantics", () => {
     await openConsole(page, "pagespeed_global_admin", "#/savings");
     await page.getByTestId("savings-counted").locator("summary").click();
     await expect(page.getByRole("table", { name: "Rewrite-time savings, by type" })).toBeVisible();
-    const optimizer = page.getByRole("table", { name: "Counted by the optimizer, by type" });
+    const optimizer = page.getByRole("table", { name: "The optimizer's own count, by type" });
     await expect(optimizer).toBeVisible();
     await expect(optimizer.getByRole("rowheader", { name: "CSS" })).toBeVisible();
     const byHost = page.getByTestId("savings-by-host");
@@ -186,7 +186,7 @@ test.describe("A filter's result count", () => {
       hash: "#/urls",
       box: (page: Page) => page.getByTestId("urls-search"),
       status: "urls-count-status",
-      text: /^\d+ of \d+ URLs on this page$/,
+      text: /^\d+ of \d+ URLs$/,
       admin: "pagespeed_global_admin",
     },
   ] as const;

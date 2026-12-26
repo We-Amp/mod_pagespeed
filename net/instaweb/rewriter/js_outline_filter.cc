@@ -142,6 +142,13 @@ bool JsOutlineFilter::WriteResource(const GoogleString& content,
 // Create file with script content and remove that element from DOM.
 void JsOutlineFilter::OutlineScript(HtmlElement* inline_element,
                                     const GoogleString& content) {
+  if (driver()->page_may_be_private()) {
+    // Anyone could fetch the outlined file.
+    driver()->InsertDebugComment(
+        "Avoiding outlining inline script of a page that may be private",
+        inline_element);
+    return;
+  }
   // Leave the script inline wherever a policy governs scripts.
   if (driver()->content_security_policy().HasDirectiveOrDefaultSrc(
           CspDirective::kScriptSrc)) {

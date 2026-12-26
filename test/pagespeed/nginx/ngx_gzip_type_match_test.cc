@@ -97,5 +97,22 @@ TEST(NgxGZipTypeMatchTest, AnEmptyEntryMatchesNothing) {
   EXPECT_TRUE(NgxGZipTypeListMatches(types_with_an_empty_entry, "text/css"));
 }
 
+TEST(NgxGZipTypeMatchTest, AddedToGZipOnAreStylesheetsScriptsAndSvg) {
+  for (const char* type :
+       {"text/css", "text/css; charset=utf-8", "Text/CSS", "text/javascript",
+        "application/javascript", "application/x-javascript",
+        "application/ecmascript", "image/svg+xml"}) {
+    EXPECT_TRUE(NgxGZipTypeAddedToGZipOn(type)) << type;
+  }
+  // The automatic setup covers these; `gzip on` alone does not ask for them.
+  for (const char* type :
+       {"application/json", "application/ld+json", "text/xml", "text/plain",
+        "text/csv", "application/pdf", "application/postscript", "image/png",
+        "font/woff2", ""}) {
+    EXPECT_FALSE(NgxGZipTypeAddedToGZipOn(type)) << type;
+  }
+  EXPECT_FALSE(NgxGZipTypeAddedToGZipOn(nullptr));
+}
+
 }  // namespace
 }  // namespace net_instaweb

@@ -68,6 +68,8 @@ class EnvoyBaseFetch : public AsyncFetch {
   // Must be called from the dispatcher thread before the filter is destroyed.
   void DetachDecoder() { decoder_.store(nullptr, std::memory_order_release); }
 
+  const GoogleString& url() const { return url_; }
+
  private:
   bool HandleWrite(const StringPiece& sp, MessageHandler* handler) override;
   bool HandleFlush(MessageHandler* handler) override;

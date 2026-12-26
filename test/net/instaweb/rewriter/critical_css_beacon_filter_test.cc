@@ -75,9 +75,10 @@ const char kStyleB[] =
 // from i.css, the external stylesheet with the inline block's rules.
 const char kSelectorsInline[] = "\"a\",\"p\"";
 const char kSelectorsInlineWithUnauthSelectors[] = "\"a\",\"div\",\"p\"";
-const char kSelectorsA[] = "\".sec h1#id\",\"div ul > li\"";
-const char kSelectorsB[] = "\"a\",\"div ul > li\",\"p\"";
-const char kSelectorsInlineAB[] = "\".sec h1#id\",\"a\",\"div ul > li\",\"p\"";
+const char kSelectorsA[] = "\".sec h1#id\",\"div ul \\x3e li\"";
+const char kSelectorsB[] = "\"a\",\"div ul \\x3e li\",\"p\"";
+const char kSelectorsInlineAB[] =
+    "\".sec h1#id\",\"a\",\"div ul \\x3e li\",\"p\"";
 
 // The following styles do not add selectors to the beacon initialization.
 const char kInlinePrint[] =
@@ -99,18 +100,17 @@ class CriticalCssBeaconFilterTestBase : public RewriteTestBase {
   // Set everything up except for filter configuration.
   void SetUp() override {
     RewriteTestBase::SetUp();
+    AddRequestAttribute("Sec-Fetch-Dest", "document");
     SetCurrentUserAgent(UserAgentMatcherTestBase::kChrome18UserAgent);
     SetHtmlMimetype();  // Don't wrap scripts in <![CDATA[ ]]>
     factory()->set_use_beacon_results_in_filters(true);
     rewrite_driver()->set_property_page(NewMockPage(kTestDomain));
     // Set up pcache for page.
-    const PropertyCache::Cohort* cohort =
-        SetupCohort(page_property_cache(), RewriteDriver::kBeaconCohort);
-    server_context()->set_beacon_cohort(cohort);
+    SetupBeaconCohorts(page_property_cache());
     page_property_cache()->Read(rewrite_driver()->property_page());
     // Set up and register a beacon finder.
     CriticalSelectorFinder* finder = new BeaconCriticalSelectorFinder(
-        server_context()->beacon_cohort(), factory()->nonce_generator(),
+        server_context()->css_beacon_cohorts(), factory()->nonce_generator(),
         statistics());
     server_context()->set_critical_selector_finder(finder);
     // Set up contents of CSS files.
@@ -252,7 +252,7 @@ TEST_F(CriticalCssBeaconFilterTest, SelectorsWithLessThanAreLeftOut) {
     // escaped by the CSS serializer; the one holding a '<' is left out.
     const GoogleString selectors = BeaconSelectors(output_buffer_);
     EXPECT_EQ(
-        "pagespeed.selectors=[\"*[title=\\\"\\\\]\\\\]>\\\"]\","
+        "pagespeed.selectors=[\"*[title=\\x22\\\\]\\\\]\\x3e\\x22]\","
         "\"a\",\"span\"];",
         selectors)
         << page;
@@ -381,7 +381,7 @@ TEST_F(CriticalCssBeaconFilterTest, PureGroupRuleArmsBeacon) {
 
 // Regression: the beacon URL is JS-escaped (matching page_url) before it is
 // spliced into the single-quoted criticalCssBeaconInit(...) argument, so a
-// single quote in the (admin-configured) beacon URL is emitted as \' and
+// single quote in the (admin-configured) beacon URL is emitted as \x27 and
 // cannot terminate the JS string literal early. BeaconHtml() applies the same
 // escaping, so the exact-match validation fails if the filter emits a raw
 // quote.
@@ -389,8 +389,12 @@ TEST_F(CriticalCssBeaconFilterTest, BeaconUrlJsEscaped) {
   options()->ClearSignatureForTesting();
   options()->set_beacon_url("http://test.com/beacon'x");
   options()->ComputeSignature();
-  ValidateExpectedUrl(kTestDomain, InputHtml(kLinkI),
-                      BeaconHtml(kLinkI, kSelectorsInline));
+  // Not ValidateExpectedUrl(), which empties output_buffer_.
+  ParseUrl(kTestDomain, InputHtml(kLinkI));
+  EXPECT_EQ(AddHtmlBody(BeaconHtml(kLinkI, kSelectorsInline)), output_buffer_);
+  EXPECT_NE(GoogleString::npos,
+            output_buffer_.find("BeaconInit('http://test.com/beacon\\x27x','"))
+      << output_buffer_;
   // The raw, unescaped single-quote form must not appear in the output.
   EXPECT_EQ(GoogleString::npos, output_buffer_.find("beacon'x"));
 }
@@ -630,6 +634,7 @@ TEST_F(CriticalCssBeaconOnlyTest, ExtantPCache) {
   selectors.insert("span");  // Doesn't occur in our CSS
   CriticalSelectorFinder* finder = server_context()->critical_selector_finder();
   RewriteDriver* driver = rewrite_driver();
+  SetDriverRequestHeaders();
   BeaconMetadata metadata =
       finder->PrepareForBeaconInsertion(selectors, driver);
   ASSERT_TRUE(metadata.status == kBeaconWithNonce);
@@ -638,7 +643,7 @@ TEST_F(CriticalCssBeaconOnlyTest, ExtantPCache) {
                                                 driver);
   // Force cohort to persist.
   rewrite_driver()->property_page()->WriteCohort(
-      server_context()->beacon_cohort());
+      server_context()->css_beacon_cohorts().reports);
   // Now do the test.
 
   GoogleString input_html = InputHtml(
@@ -675,7 +680,7 @@ TEST_F(CriticalCssBeaconOnlyTest, ChangingInlineBlocksDoNotMakeAReportStale) {
   finder->WriteCriticalSelectorsToPropertyCache(reported, nonce,
                                                 rewrite_driver());
   rewrite_driver()->property_page()->WriteCohort(
-      server_context()->beacon_cohort());
+      server_context()->css_beacon_cohorts().reports);
 
   NextView();
   EXPECT_TRUE(finder->HasCurrentBeaconData(rewrite_driver()));

@@ -138,6 +138,7 @@ class SharedMemHistogram : public Histogram {
   double PercentileInternal(const double perc) override;
   double StandardDeviationInternal() override;
   double CountInternal() override;
+  double SumInternal() override;
   double MaximumInternal() override;
   double MinimumInternal() override;
   double BucketStart(int index) override;

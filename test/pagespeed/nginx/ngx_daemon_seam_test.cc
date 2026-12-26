@@ -595,8 +595,9 @@ TEST_F(NgxDaemonSeamTest, TheInPlaceBlockIsEnteredForGetAndHeadOnly) {
   // sit behind this one condition, so pinning it pins both at once.  The
   // comment above the condition spells GET and HEAD in prose and carries no
   // NGX_HTTP_ token, so the spelling here is unambiguous.  The same
-  // condition leaves internally redirected requests, and requests the server
-  // and the module read differently, to the server.
+  // condition leaves internally redirected requests, requests the server and
+  // the module read differently, and those of a worker process that is
+  // stopping, to the server.
   const GoogleString cc = StripWhitespace(ReadSource(kNgxPagespeedCc));
   const size_t fn = cc.find("ps_resource_handler(ngx_http_request_t*r");
   ASSERT_NE(GoogleString::npos, fn)
@@ -607,7 +608,7 @@ TEST_F(NgxDaemonSeamTest, TheInPlaceBlockIsEnteredForGetAndHeadOnly) {
          "updating";
   const GoogleString body = cc.substr(fn, fn_end - fn);
   const GoogleString condition =
-      "if(options->in_place_rewriting_enabled()&&options->"
+      "if(!ngx_exiting&&options->in_place_rewriting_enabled()&&options->"
       "enabled()&&options->IsAllowed(url.Spec())&&(r->method&"
       "(NGX_HTTP_GET|NGX_HTTP_HEAD))&&!r->internal&&"
       "ps_in_place_url_agrees(r,url)&&ps_in_place_host_header_agrees(r)){";
@@ -689,7 +690,12 @@ TEST_F(NgxDaemonSeamTest, TheRecordKeyIsTheModulesOwnUrl) {
   // keeps every port other than 80 or 443, so two sites that share a host
   // name and differ only in port must not share entries.
   const GoogleString cc = StripWhitespace(ReadSource(kNgxPagespeedCc));
-  const size_t branch = cc.find("if(ctx->daemon_record_pending){");
+  const size_t fn = cc.find(
+      "ps_in_place_check_header_filter(ngx_http_"
+      "request_t*r");
+  ASSERT_NE(GoogleString::npos, fn)
+      << "the in-place header filter was renamed; this pin needs updating";
+  const size_t branch = cc.find("if(ctx->daemon_record_pending){", fn);
   ASSERT_NE(GoogleString::npos, branch)
       << "the daemon branch of the in-place header filter moved; this pin "
          "needs updating";
@@ -819,14 +825,27 @@ TEST_F(NgxDaemonSeamTest, AnUnusableVerdictPostsOneRecheckOffTheEventThread) {
       << "the function after ps_resource_handler moved; this pin needs "
          "updating";
   const GoogleString body = cc.substr(fn, fn_end - fn);
-  EXPECT_NE(GoogleString::npos,
-            body.find("if(adapter->health()==DaemonHealth::kUnavailable&&"
-                      "adapter->unavailable_is_retryable()&&adapter->"
-                      "ServingRecheckDue()&&g_daemon_record_sequence!=nullptr&&"
-                      "ShouldPostDaemonRecheck()){PostDaemonRecheck(g_daemon_"
-                      "record_sequence,adapter);}"))
-      << "an unusable verdict no longer posts one recheck, gated on the "
-         "verdict being retryable and on the adapter's retry window";
+  const size_t gate = body.find(
+      "if(adapter->health()==DaemonHealth::kUnavailable&&"
+      "adapter->unavailable_is_retryable()&&adapter->"
+      "ServingRecheckDue()&&g_daemon_record_sequence!=nullptr){");
+  ASSERT_NE(GoogleString::npos, gate)
+      << "an unusable verdict no longer posts a recheck gated on the verdict "
+         "being retryable and on the adapter's retry window";
+  // With no recheck due, the request only notes the state.
+  const size_t otherwise =
+      body.find("}else{adapter->NoteUnavailable();}", gate);
+  ASSERT_NE(GoogleString::npos, otherwise);
+  const size_t post = body.find(
+      "if(ShouldPostDaemonRecheck()){PostDaemonRecheck(g_daemon_record_"
+      "sequence,adapter);}",
+      gate);
+  ASSERT_NE(GoogleString::npos, post)
+      << "the recheck is posted without the time latch";
+  EXPECT_LT(post, otherwise) << "the recheck is posted outside its gate";
+  // The only post in this function.
+  EXPECT_EQ(body.find("PostDaemonRecheck(g_"),
+            body.rfind("PostDaemonRecheck(g_"));
 }
 
 TEST_F(NgxDaemonSeamTest, TheDaemonCompletionRunsOffTheEventThread) {
@@ -1220,7 +1239,7 @@ TEST_F(NgxDaemonSeamTest, TheDaemonSubstrateIsAskedFirstAndNeverBlocks) {
   const GoogleString body = cc.substr(fn, fn_end - fn);
   EXPECT_NE(GoogleString::npos,
             body.find("constngx_int_tserve_rc=PsServeFromDaemonSubstrate(r,"
-                      "cfg_s,*request_headers,url);"))
+                      "cfg_s,*request_headers,url,*options);"))
       << "the daemon branch no longer asks the substrate first, with the "
          "handler's parsed headers and URL handed over";
   EXPECT_NE(GoogleString::npos,
@@ -1279,7 +1298,7 @@ TEST_F(NgxDaemonSeamTest, TheServeKeyIsTheRecordKey) {
   // pins the wiring; comment-blind like the needles above).
   EXPECT_NE(GoogleString::npos,
             cc.find("PsServeFromDaemonSubstrate(r,cfg_s,*request_headers,"
-                    "url)"))
+                    "url,*options)"))
       << "the serve call no longer receives the handler's parsed headers "
          "and URL";
 }
@@ -1464,6 +1483,16 @@ TEST_F(NgxDaemonSeamTest, TheCapabilityHeadersAreReadJoinedNotSingle) {
                             "kPragma)"))
       << "Pragma is not read joined; a repeated Pragma line would read as "
          "absent";
+
+  // The browser's own word on whether the request is same-origin, handed
+  // over only when no request header was dropped.
+  EXPECT_NE(GoogleString::npos,
+            serve_body.find("if(!request_headers.HeadersOverflowed()){"
+                            "strings->sec_fetch_site=request_headers."
+                            "LookupJoined(HttpAttributes::kSecFetchSite);}"
+                            "out->sec_fetch_site=strings->sec_fetch_site;"))
+      << "Sec-Fetch-Site is not handed over, or also from headers that are "
+         "incomplete";
 
   // The record request builder (inline in the in-place check header
   // filter): the same class rule over the same headers.
@@ -1873,7 +1902,7 @@ TEST_F(NgxDaemonSeamTest, TheReaderTakesTheServerBlocksStoredEncodingsSwitch) {
   EXPECT_EQ(1, CountSubstring(cc, "set_serve_stored_encodings("));
 }
 
-TEST_F(NgxDaemonSeamTest, TheReaderTakesTheServerBlocksRequestFreshnessSwitch) {
+TEST_F(NgxDaemonSeamTest, TheReaderTakesTheLocationsIgnoredClientDirectives) {
   const GoogleString cc = StripWhitespace(ReadSource(kNgxPagespeedCc));
   const size_t fn = cc.find("ngx_int_tPsServeFromDaemonSubstrate(");
   ASSERT_NE(GoogleString::npos, fn)
@@ -1884,14 +1913,14 @@ TEST_F(NgxDaemonSeamTest, TheReaderTakesTheServerBlocksRequestFreshnessSwitch) {
   ASSERT_NE(GoogleString::npos, block_end);
   const GoogleString body = cc.substr(fn, block_end - fn);
   const size_t set = body.find(
-      "reader->set_honor_request_freshness(config!=nullptr&&config->daemon_"
-      "serve_honor_request_freshness());");
+      "reader->set_ignored_client_directives(options.ignored_client_"
+      "directives());");
   ASSERT_NE(GoogleString::npos, set)
       << "the directive never reaches the serve arm";
   const size_t selection = body.find("reader->Serve(");
   ASSERT_NE(GoogleString::npos, selection);
   EXPECT_LT(set, selection) << "the switch is set after the selection";
-  EXPECT_EQ(1, CountSubstring(cc, "set_honor_request_freshness("));
+  EXPECT_EQ(1, CountSubstring(cc, "set_ignored_client_directives("));
 }
 
 TEST_F(NgxDaemonSeamTest, TheServeBuilderHandsOverTheRawReloadHeaders) {

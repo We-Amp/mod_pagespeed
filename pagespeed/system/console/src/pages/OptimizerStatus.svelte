@@ -15,6 +15,7 @@
   // no section is drawn. The retired Daemon
   // Status, Daemon Back-pressure and Daemon Cache pages redirect here with a
   // section= parameter (redirects.ts).
+  import { HIDDEN_QUERY_NOTE, hasHiddenQuery, queryValuesHidden } from "$lib/utils/public-reader";
   import { tick } from "svelte";
   import { replaceViewParams } from "$lib/utils/view-address";
   import { usePolling } from "$lib/api/polling.svelte";
@@ -43,10 +44,12 @@
   } from "$lib/utils/daemon";
   import { formatBytes, formatCount, formatDuration } from "$lib/utils/format";
   import { foldStatus, optimizerSection, sampleStatus, statusView, type StatusSample } from "$lib/utils/optimizer-status";
-  import { SAVINGS_QUALIFIER, serveSavingsView } from "$lib/utils/serve-savings";
+  import { SAVINGS_QUALIFIER, notServedNote, serveSavingsView } from "$lib/utils/serve-savings";
   import { optimizerTable, optimizerTotalLine } from "$lib/utils/savings-cards";
-  import { sinceLabel, sinceSentence } from "$lib/utils/since";
+  import { serveClock, sinceLabel, sinceSentence, uptimeText } from "$lib/utils/since";
   import { TERMS } from "$lib/data/terms";
+  import { reportsHtmlCache } from "$lib/utils/cache-answered";
+  import type { StatsResponse } from "$lib/api/types";
   import { hostSavingsView } from "$lib/utils/host-savings";
   import { detailHref, displayUrl, entryKey } from "$lib/utils/urls-api";
   import {
@@ -60,6 +63,7 @@
     sandboxText,
     syscallFilterText,
     workView,
+    WORK_HTML_NOTE,
   } from "$lib/utils/optimizer-work";
 
   const { api, lens } = useConsole();
@@ -68,6 +72,8 @@
   // brings its section into view once the first answer has rendered, and
   // names its heading for the shell's focus move (data-page-focus).
   const section = optimizerSection(router.params.get("section"));
+  // A section this page does not have leaves the address: it opens Status.
+  if (router.params.get("section") !== null && section === null) replaceViewParams({ section: null });
   let scrollPending = section !== null;
   // Three views: the optimizer's health and load, its cache, and the work it
   // did, declined and failed at. section=health and section=load open Status
@@ -87,13 +93,32 @@
   }
 
   let updatedAt = $state<number | null>(null);
+  // Whether the module reports an HTML cache (a daemon_html_* counter), for the pointer to its
+  // page: from the statistics the console's findings read, or once from this page when none is
+  // recent. Unknown (no answer) keeps the pointer, as Savings does.
+  let htmlCacheReported = $state(true);
+  let htmlCacheAsked = false;
+  function noteHtmlCache(vars: unknown): void {
+    if (vars !== null && typeof vars === "object") htmlCacheReported = reportsHtmlCache(vars as Record<string, unknown>, false);
+  }
+  function readHtmlCacheReport(): void {
+    const hit = api.recentReply<StatsResponse>("/stats_json", 60_000);
+    if (hit !== undefined) {
+      if ("data" in hit) noteHtmlCache(hit.data?.variables);
+      return;
+    }
+    if (htmlCacheAsked) return;
+    htmlCacheAsked = true;
+    api.getStats().then((stats) => noteHtmlCache(stats?.variables), () => undefined);
+  }
   // The previous folded sample, so a busy read keeps its last answer. Plain
   // bookkeeping inside the fetcher, never reactive.
   let previous: StatusSample | null = null;
   const poll = usePolling(async () => {
     const folded = foldStatus(previous, await sampleStatus(api));
+    readHtmlCacheReport();
     previous = folded;
-    if (folded.stats.ok) lens.observe(hostSavingsView(folded.stats.data.serve_savings_by_host)?.hosts.map((r) => r.host) ?? [], 0);
+    if (folded.stats.ok) lens.observe(hostSavingsView(folded.stats.data.serve_savings_by_host)?.hosts.map((r) => r.host) ?? []);
     updatedAt = Date.now();
     if (scrollPending) {
       scrollPending = false;
@@ -120,10 +145,12 @@
   let checks = $derived(objectEntries(view.health?.checks));
   let browser = $derived(view.health?.browser);
   // Most time remaining first — the entries the operator is waiting on.
+  let cooldownsHidden = $derived(queryValuesHidden(view.cooldowns));
   let cooldownEntries = $derived(
     [...normalizeCooldowns(view.cooldowns)].sort((a, b) => (b.remaining_seconds ?? 0) - (a.remaining_seconds ?? 0)),
   );
   let savings = $derived(serveSavingsView(view.stats?.serve_savings));
+  let notServed = $derived(savings ? notServedNote(savings.notServed, htmlCacheReported) : null);
   let health = $derived(healthWord(view.health?.status, view.health?.ready));
   let healthTone = $derived<"ok" | "warning" | "error" | undefined>(
     health === null ? undefined : health === "Failing" ? "error" : view.health?.ready === false ? "warning" : "ok",
@@ -142,13 +169,18 @@
     return found === undefined ? null : checkResult(found[1]);
   });
   // Every figure counted over time on this page counts since the optimizer
-  // started; its cards say so and mark it (data-window).
+  // started, the serve savings excepted; its cards say so and mark it
+  // (data-window).
   let optimizerSince = $derived(updatedAt === null ? null : sinceLabel(view.stats?.started_at_ms, updatedAt));
   let optimizerWindow = $derived.by(() => {
     if (updatedAt === null || optimizerSince === null) return null;
     const sentence = sinceSentence(optimizerSince, "optimizer", updatedAt);
     return { sentence, mark: sentence.charAt(0).toLowerCase() + sentence.slice(1) };
   });
+  // The serve savings have a window of their own: their counters can outlive the process.
+  let serveCounters = $derived(serveClock(view.stats));
+  let serveSince = $derived(updatedAt === null ? null : sinceLabel(serveCounters.startMs, updatedAt));
+  let serveWindow = $derived(updatedAt === null ? null : sinceSentence(serveSince, serveCounters.event, updatedAt));
 
   function toggleAutoRefresh() {
     if (poll.autoRefresh) {
@@ -218,7 +250,7 @@
     {#if poll.loading}
       <p class="loading">Loading the optimizer's health…</p>
     {:else if view.health}
-      <div class="card status-card">
+      <div class="card status-card kv-card">
         <table class="data-inline" data-testid="optimizer-facts" aria-labelledby="optimizer-health-heading">
           <tbody>
             <tr>
@@ -227,7 +259,7 @@
             </tr>
             <tr>
               <th scope="row">Uptime</th>
-              <td class="num">{formatDuration(view.health.uptime_seconds)}</td>
+              <td class="num">{uptimeText(view.health.uptime_seconds)}</td>
             </tr>
             {#if browser}
               <tr data-testid="browser-analysis-state">
@@ -285,7 +317,7 @@
 
       {#if browser?.enabled}
         <h3 class="card-title" id="optimizer-browser-heading">Browser analysis</h3>
-        <div class="card">
+        <div class="card kv-card">
           <table class="data-inline" aria-labelledby="optimizer-browser-heading">
             <tbody>
               {#if browser.chrome_running !== undefined}
@@ -324,7 +356,7 @@
     {#if poll.loading}
       <p class="loading">Loading the optimizer's load…</p>
     {:else if view.stats}
-      <div class="card">
+      <div class="card kv-card">
         <table class="data-inline" data-testid="optimizer-load" aria-labelledby="optimizer-load-heading">
           <tbody>
             <!-- The work queued or running is the tile above; it can exceed the threads. -->
@@ -394,6 +426,9 @@
         {#if formats !== null}
           <p class="note" data-testid="work-formats">{formats}</p>
         {/if}
+        {#if work.byType.some((r) => r.key === "html")}
+          <p class="note" data-testid="work-html-note">{WORK_HTML_NOTE}</p>
+        {/if}
       {/if}
       {#if imageJobs.length > 0}
         <section
@@ -407,7 +442,7 @@
           {#if optimizerWindow}<p class="note">{optimizerWindow.sentence}</p>{/if}
           <p class="note">As the optimizer reports them. A percentile is the upper end of its bucket: exact up to 100 ms, at most 10% high above that.</p>
           <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-          <div class="table-frame" role="region" aria-label="Time per image job" tabindex="0">
+          <div class="table-frame fit-frame" role="region" aria-label="Time per image job" tabindex="0">
             <table class="data-inline" data-testid="work-image-jobs-table" aria-labelledby="work-image-jobs-heading">
               <thead>
                 <tr>
@@ -482,7 +517,7 @@
     {#if poll.loading}
       <p class="loading">Loading the statistics of the optimizer's cache…</p>
     {:else if view.stats}
-      <div class="card">
+      <div class="card kv-card">
         <table class="data-inline" data-testid="optimizer-cache-size" aria-labelledby="optimizer-cache-heading">
           <tbody>
             <tr>
@@ -500,12 +535,12 @@
       <section
         class="card reads-across-container savings-card"
         data-testid="serve-savings-card"
-        data-window={optimizerWindow?.mark}
+        data-window={serveWindow === null ? undefined : serveWindow.charAt(0).toLowerCase() + serveWindow.slice(1)}
         data-source="optimizer"
         aria-labelledby="serve-savings-heading"
       >
         <h3 class="card-title" id="serve-savings-heading">{TERMS.countedByOptimizer}</h3>
-        {#if optimizerWindow}<p class="note" data-testid="serve-savings-window">{optimizerWindow.sentence}</p>{/if}
+        {#if serveWindow}<p class="note" data-testid="serve-savings-window">{serveWindow}</p>{/if}
         <p class="note" data-testid="serve-savings-source">
           The optimizer's own tally. The module adds to it each time it serves an
           optimized response from the optimizer's cache. {SAVINGS_QUALIFIER}
@@ -515,7 +550,7 @@
         {:else}
           {#if optTable !== null}
             {#if totalLine}<p class="note" data-testid="serve-savings-total">{totalLine}</p>{/if}
-            <BytesTable table={optTable} testid="serve-savings-table" name={TERMS.countedByOptimizer} warming={optimizerSince?.warming ?? false} />
+            <BytesTable table={optTable} testid="serve-savings-table" name={TERMS.countedByOptimizer} warming={serveSince?.warming ?? false} />
             <p class="note">Bars are not on one scale: each is 100% of its own original.</p>
             {#if optTable.coverage}
               <p class="note" data-testid="serve-savings-coverage">{optTable.coverage}</p>
@@ -528,8 +563,8 @@
               No optimized responses have been served from the optimizer's cache yet.
             </p>
           {/if}
-          {#if savings.notServed.length > 0}
-            <p class="note" data-testid="serve-savings-not-served">Not served from the optimizer's cache on this server so far: {savings.notServed.join(", ")}.</p>
+          {#if notServed}
+            <p class="note" data-testid="serve-savings-not-served">{notServed.text}{#if notServed.htmlCacheLink}{" "}<a href="#/html-cache">HTML cache page</a>.{/if}</p>
           {/if}
           <details class="raw" data-testid="serve-savings-raw">
             <summary>Raw counters</summary>
@@ -553,6 +588,9 @@
       {:else if cooldownEntries.length === 0}
         <p class="muted">No URLs on hold.</p>
       {:else}
+        {#if cooldownsHidden}
+          <p class="note" data-testid="on-hold-query-hidden">{HIDDEN_QUERY_NOTE}</p>
+        {/if}
         <!-- A table that may scroll sideways is a named region that takes keyboard focus (WCAG 2.1.1). -->
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
         <div class="table-frame" role="region" aria-label="URLs on hold" tabindex="0">
@@ -569,7 +607,7 @@
               <!-- Keyed by index: entry.url is optional and untrusted, so
                    duplicate or absent URLs must not throw. -->
               {#each cooldownEntries as entry, i (i)}
-                {@const key = entryKey(entry.url, entry.hostname, entry.scheme)}
+                {@const key = cooldownsHidden && hasHiddenQuery(entry.url) ? null : entryKey(entry.url, entry.hostname, entry.scheme)}
                 <tr>
                   <th scope="row" class="url-cell">{#if key !== null}<a href={detailHref(key)}>{displayUrl(key)}</a>{:else}{entry.url ?? "—"}{/if}</th>
                   <td>{cooldownReasonLabel(entry.reason) ?? "—"}</td>
@@ -601,6 +639,15 @@
 <style>
   .status-card {
     margin-bottom: var(--ps-space-lg);
+  }
+
+  /* A card of a few labelled values, and a small table's frame, are as wide
+     as what they hold: never a short table in a long empty box. */
+  .kv-card,
+  .fit-frame {
+    width: fit-content;
+    min-width: 0;
+    max-width: 100%;
   }
 
   /* The tiles span the row above the sections. */

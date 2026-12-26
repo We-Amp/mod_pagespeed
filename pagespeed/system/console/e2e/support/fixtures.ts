@@ -283,11 +283,10 @@ export const GRAPHS_LOGGING_OFF: Reply = {
  * A statistics log of nine hours for the delivered sizes, with a restart in
  * the middle (every series drops and counts on from zero).
  */
-export const graphsDeliveredHistory = (): Reply => {
-  const now = Date.now();
+export const graphsDeliveredHistory = (now = Date.now(), spanMs = 9 * 3_600_000): Reply => {
   const hour = 3_600_000;
   return ok({
-    timestamps: [now - 9 * hour, now - 6 * hour, now - 3 * hour, now],
+    timestamps: [now - spanMs, now - 6 * hour, now - 3 * hour, now],
     variables: {
       image_served_original_bytes: [1_000_000, 3_000_000, 200_000, 1_200_000],
       image_served_optimized_bytes: [250_000, 750_000, 50_000, 300_000],
@@ -338,7 +337,7 @@ export const CACHE_STRUCTURE = ok({
     {
       name: "Property Cache",
       summary:
-        "beacon_cohort:Stats(prefix=pcache-cohorts-beacon_cohort,cache=Compressed(WriteThroughCache(l1=Stats(prefix=shm_cache,cache=SharedMemCache<64>),l2=Stats(prefix=file_cache_small,cache=CycloneCache(small_tier)))))\n" +
+        "beacon_css:Stats(prefix=pcache-cohorts-beacon_css,cache=Compressed(WriteThroughCache(l1=Stats(prefix=shm_cache,cache=SharedMemCache<64>),l2=Stats(prefix=file_cache_small,cache=CycloneCache(small_tier)))))\n" +
         "dom:Stats(prefix=pcache-cohorts-dom,cache=Compressed(WriteThroughCache(l1=Stats(prefix=shm_cache,cache=SharedMemCache<64>),l2=Stats(prefix=file_cache_small,cache=CycloneCache(small_tier)))))",
     },
     { name: "FileSystem Metadata Cache", summary: "none" },
@@ -426,6 +425,24 @@ export const URLS_TWO_PAGES: Responder = (_call, request) => {
         ],
         offset: 2, limit: 50, next_offset: 3, has_more: false, total: 3,
       });
+};
+
+/**
+ * An index of 120 URLs that the optimizer answers 50 rows a read, whatever
+ * the limit: 119 pages of www.example.test, then one script of
+ * cdn.example.test as the last row (on the index's third read).
+ */
+export const URLS_MANY: Responder = (_call, request) => {
+  const offset = Number(request.url.searchParams.get("offset") ?? "0");
+  const all = [
+    ...Array.from({ length: 119 }, (_, i) => {
+      const url = `/page-${String(i).padStart(3, "0")}.html`;
+      return { url, hostname: "www.example.test", scheme: "https", alternate_count: 1, cache_key: `https://www.example.test${url}` };
+    }),
+    { url: "/app.js?v=2", hostname: "cdn.example.test", scheme: "http", alternate_count: 4, cache_key: "http://cdn.example.test/app.js?v=2" },
+  ];
+  const urls = all.slice(offset, offset + 50);
+  return ok({ urls, offset, limit: 50, next_offset: offset + urls.length, has_more: offset + urls.length < all.length, total: all.length });
 };
 
 /**
@@ -604,8 +621,8 @@ export const CONTENT_ALWAYS_BUSY: Reply = BUSY_REPLY;
  * and for a lookup (`?url=`) a 200 whose `value` is the module's text --
  * here its answer for an original (not rewritten) URL.
  */
-export const cacheWithLookup = (lookup: Reply = ok({ value: "Unable to decode resource." })): Responder =>
-  (_call, request) => (request.url.searchParams.has("url") ? lookup : CACHE_STRUCTURE);
+export const cacheWithLookup = (lookup: Reply = ok({ value: "Unable to decode resource." }), structure: Reply = CACHE_STRUCTURE): Responder =>
+  (_call, request) => (request.url.searchParams.has("url") ? lookup : structure);
 
 /** The module's lookup answer for a rewritten URL it holds a current result for. */
 export const LOOKUP_CURRENT: Reply = ok({

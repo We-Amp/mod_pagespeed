@@ -267,8 +267,8 @@ bool FilterCooldownsForSite(StringPiece upstream_body, StringPiece own_host,
     Json::Value site(Json::objectValue);
     site["count"] = Json::Value(static_cast<Json::UInt64>(kept.size()));
     site["cooldowns"] = std::move(kept);
-    if (root["enabled"].isBool()) {
-      site["enabled"] = root["enabled"];
+    for (const char* flag : {"enabled", "query_values_hidden"}) {
+      if (root[flag].isBool()) site[flag] = root[flag];
     }
     *out = WriteCompact(site);
     return true;

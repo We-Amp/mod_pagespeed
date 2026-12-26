@@ -77,7 +77,14 @@ bool FileLoadPolicy::ShouldLoadFromFileHelper(const GoogleUrl& url,
   const StringPiece path = url.PathSansQuery();
   const bool one_spelling = EveryUrlPathSpelling(
       path, [path](StringPiece spelling) { return spelling == path; });
-  if (one_spelling && !url_string.empty()) {
+  // Nor is a file named after an escape, which the server decodes. "%20" is
+  // handled below.
+  bool has_escape = false;
+  for (stringpiece_ssize_type i = path.find('%'); i != StringPiece::npos;
+       i = path.find('%', i + 1)) {
+    has_escape |= !path.substr(i).starts_with("%20");
+  }
+  if (one_spelling && !has_escape && !url_string.empty()) {
     // TODO(sligocki): Consider layering a cache over this lookup.
     // Note: Later associations take precedence over earlier ones.
     for (auto file_load_mapping :

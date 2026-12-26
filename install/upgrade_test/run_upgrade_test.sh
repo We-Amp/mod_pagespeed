@@ -33,8 +33,8 @@
 #   3. customizes the 1.15 config file (so the package manager must keep it),
 #   4. upgrades IN PLACE to the 1.16 pair -- by default from the GitHub
 #      release assets (downloaded by version, sha256-checked against the
-#      release's SHA256SUMS and gpg-verified against the public signing key
-#      published on the download site), with `apt-get install ./a.deb ./b.deb`
+#      release's SHA256SUMS, whose signature is checked against
+#      RELEASE-SIGNING-KEY.asc in this repository), with `apt-get install ./a.deb ./b.deb`
 #      / `dnf install ./a.rpm ./b.rpm`; with --packages-dir, from locally
 #      built packages (a pre-release check of the packaging itself; anything
 #      the directory lacks is still downloaded and verified); or, with
@@ -57,9 +57,9 @@
 #      signature after the restart, the daemon active as user pagespeed, the
 #      web-server user in group pagespeed, socket + cache-dir modes as
 #      designed, exactly one cache volume file in the optimizer cache
-#      directory of the version under test (v1 before 1.17.0, v2 from it on;
-#      across that step the baseline's v1 files must be left in place for a
-#      rollback), the new version in the
+#      directory of the version under test (see CACHE_GEN2_SINCE and the
+#      following; before v4 an upgrade across directories must leave the
+#      baseline's files in place for a rollback), the new version in the
 #      response header, the 1.15 config file byte-identical and accepted by
 #      configtest, and in-place optimization PROVEN after traffic: the
 #      daemon's notification counter moved (management API over its unix
@@ -75,7 +75,7 @@
 #
 #   --rc VERSION        the 1.16 upstream version under test (SemVer spelling,
 #                       e.g. 1.16.0-rc.13 or 1.16.0). Selects the release tag
-#                       v<VERSION> and the expected package/header versions.
+#                       module-v<VERSION> and the expected package/header versions.
 #   --distro NAME       debian12 (default) | debian13 | ubuntu2204 | ubuntu2404
 #                       | alma9 | rocky9
 #   --repo-url URL      upgrade from this package repository instead of the
@@ -108,7 +108,6 @@
 #                       than --rc; this narrows the choice, it never admits a
 #                       version that is not older.
 #   --release-repo R    owner/name of the GitHub repo carrying the release
-#   --pubkey-url URL    where the public signing key is fetched from
 #   --keep              leave the container (and the work dir) in place
 #   --work DIR          scratch directory (default: mktemp)
 #
@@ -132,15 +131,6 @@ REVISION=""
 PKGS_DIR=""
 ARCH=""
 RELEASE_REPO="We-Amp/mod_pagespeed"
-# The public key that signs the release ARTIFACTS (the detached .asc next to
-# every download), from the stable location the 1.15 release manifest names.
-# Note this is a different key from the one that signs the apt/yum
-# REPOSITORY metadata (packages.modpagespeed.com/pubkey.gpg, rsa4096
-# ...F50D6054F10712A0, which install.sh imports): the artifact key is the
-# Ed25519 key ...DA8FEBD5000BC194. Both carry the same uid. Pinning the
-# artifact key here means a release signed by anything else fails loudly.
-PUBKEY_URL="https://modpagespeed.com/releases/v1.1.0/weamp-pkg-public.asc"
-PUBKEY_ID="DA8FEBD5000BC194"
 # The public bootstrap a 1.15 customer runs today.
 INSTALL_SH_URL="https://packages.modpagespeed.com/install.sh"
 # BASELINE: resolved inside the container after install.sh (step 3) as the
@@ -163,8 +153,6 @@ while [[ $# -gt 0 ]]; do
     --packages-dir) PKGS_DIR="$2"; shift 2 ;;
     --arch) ARCH="$2"; shift 2 ;;
     --release-repo) RELEASE_REPO="$2"; shift 2 ;;
-    --pubkey-url) PUBKEY_URL="$2"; shift 2 ;;
-    --pubkey-id) PUBKEY_ID="$2"; shift 2 ;;
     --install-sh-url) INSTALL_SH_URL="$2"; shift 2 ;;
     --baseline-prefix) BASELINE_PREFIX="$2"; shift 2 ;;
     --keep) KEEP=1; shift ;;
@@ -214,7 +202,7 @@ fi
 TILDE='~'
 PKGV="${RC/-/$TILDE}"            # 1.16.0~rc.13   (package Version of the pair)
 PKGV_SAN="${PKGV//$TILDE/.}"     # 1.16.0.rc.13   (GitHub's sanitized asset spelling)
-RELEASE_TAG="v${RC}"
+RELEASE_TAG="module-v${RC}"
 
 case "$DISTRO" in
   debian12)   FAMILY=deb; IMAGE_BASE="debian:12" ;;
@@ -288,7 +276,7 @@ LICENSE_SINCE="1.16.0-rc.14"
 # accompany a binary redistribution). Below it the gap is noted, not failed.
 TPN_SINCE="1.16.0"
 # First upstream core version (X.Y.Z) that knows the ExposeVersionInHeaders
-# directive. The post-upgrade step writes the opt-in drop-in only from here on:
+# directive. The opt-in drop-in is written only from here on:
 # an older release rejects the unknown directive at configtest. Compared on the
 # core version, so any 2.7.0 prerelease spelling (-pre.N, -rc.N) counts.
 EXPOSE_OPTIN_SINCE="2.7.0"
@@ -301,17 +289,17 @@ DAEMON_RUN=/run/pagespeed-optimizer
 # ModPagespeedDaemonVolumePath at v3/cache). 2.5.0 is the first release that
 # carries generation 3: the module line moved from 1.19.0 straight to 2.5.0
 # (2.N == 1.(N+15)), nothing from 1.19.1 ships, and the 1.19.1-pre.N tags are
-# old dry runs that now map to v2 while master ships the v3 drop-in: cut
-# future dry-run tags as module-v2.5.0-pre.N (docs/ci/release.md). Versions
+# old dry runs that map to v2. v4 from 2.14.0 on (format 10). Versions
 # compare numerically (semver_ge), so 1.100.0 < 2.5.0.
 # tools/ci/test_cache_gen_for_version.sh holds the version -> generation table
 # for this copy and the one in test/system/el9-selinux/. The
 # directory under test follows the --rc version; the baseline's follows the
-# baseline version once it is resolved (step 3). An upgrade across a
-# generation leaves the old directory on disk for a rollback.
+# baseline version once it is resolved (step 3). From generation 4 on, the
+# optimizer and its package remove the old directories.
 DAEMON_CACHE_ROOT=/var/cache/pagespeed-optimizer
 CACHE_GEN2_SINCE="1.17.0"
 CACHE_GEN3_SINCE="2.5.0"
+CACHE_GEN4_SINCE="2.14.0"
 FIXTURE_URL_DIR=/upgrade-fixture
 IMAGE_NAME=Puzzle.jpg
 # Same bytes under a URL the 1.15 module never saw: the post-upgrade in-place
@@ -417,10 +405,11 @@ semver_ge() {
 }
 
 # cache_gen_for_version <X.Y.Z[-pre]>: the optimizer cache directory name for
-# that upstream version (v1, v2 or v3). Compared on the X.Y.Z core so every
+# that upstream version (v1 to v4). Compared on the X.Y.Z core so every
 # prerelease of a release takes that release's layout.
 cache_gen_for_version() {
-  if semver_ge "${1%%-*}" "$CACHE_GEN3_SINCE"; then printf 'v3'
+  if semver_ge "${1%%-*}" "$CACHE_GEN4_SINCE"; then printf 'v4'
+  elif semver_ge "${1%%-*}" "$CACHE_GEN3_SINCE"; then printf 'v3'
   elif semver_ge "${1%%-*}" "$CACHE_GEN2_SINCE"; then printf 'v2'
   else printf 'v1'; fi
 }
@@ -497,29 +486,25 @@ if [[ -z "$REPO_URL" ]]; then
       command -v gh >/dev/null 2>&1 || die "missing gh (needed to download the packages ${PKGS_DIR} lacks)"
     fi
     gh_release_download_wait "release asset '$p' for ${RELEASE_TAG}" \
-      "$RELEASE_TAG" -R "$RELEASE_REPO" -D "$WORK/pkgs" --clobber -p "$p" -p "${p}.asc"
+      "$RELEASE_TAG" -R "$RELEASE_REPO" -D "$WORK/pkgs" --clobber -p "$p"
     DOWNLOADED=1
   done
   ls -la "$WORK/pkgs"
 fi
 if [[ -z "$REPO_URL" && "$DOWNLOADED" -eq 1 ]]; then
   gh_release_download_wait "SHA256SUMS for ${RELEASE_TAG}" \
-    "$RELEASE_TAG" -R "$RELEASE_REPO" -D "$WORK" --clobber -p SHA256SUMS -p weamp-pkg-public.asc
+    "$RELEASE_TAG" -R "$RELEASE_REPO" -D "$WORK" --clobber -p SHA256SUMS -p SHA256SUMS.asc
 
-  step "verifying the downloaded pair (sha256 against SHA256SUMS, gpg against the published key)"
-  curl -fsSL "$PUBKEY_URL" -o "$WORK/pubkey-site.asc" || die "cannot fetch the public signing key from $PUBKEY_URL"
-  export GNUPGHOME="$WORK/gnupg"; mkdir -p "$GNUPGHOME"; chmod 700 "$GNUPGHOME"
-  gpg --batch -q --import "$WORK/pubkey-site.asc" 2>/dev/null || die "gpg import of the published key failed"
-  IMPORTED_FPR="$(gpg --batch --with-colons --list-keys 2>/dev/null | awk -F: '$1=="fpr"{print $10; exit}')"
-  check "published signing key id" "$PUBKEY_ID" "${IMPORTED_FPR: -16}"
-  if [[ -f "$WORK/weamp-pkg-public.asc" ]]; then
-    if cmp -s "$WORK/weamp-pkg-public.asc" "$WORK/pubkey-site.asc"; then
-      pass "release-attached public key is byte-identical to the one on the download site"
-    else
-      # Different armoring is possible in principle; compare the fingerprints.
-      REL_FPR="$(gpg --batch --with-colons --show-keys "$WORK/weamp-pkg-public.asc" 2>/dev/null | awk -F: '$1=="fpr"{print $10; exit}')"
-      check "release-attached public key fingerprint matches the download site's" "$IMPORTED_FPR" "$REL_FPR"
-    fi
+  step "verifying the downloaded pair (signature on SHA256SUMS, then sha256 of each package)"
+  # A release signs its checksum list, not each file. The key and the check
+  # are the ones the package lanes use (tools/ci/nginx_org_lane.sh).
+  KEY_FPR="$(bash "$REPO_ROOT/tools/ci/nginx_org_lane.sh" pins | sed -n 's/^RELEASE_KEY_FPR=//p')"
+  [[ -n "$KEY_FPR" ]] || die "no release key fingerprint from tools/ci/nginx_org_lane.sh"
+  if SIGNER="$(bash "$REPO_ROOT/tools/ci/nginx_org_lane.sh" verify-sig "$REPO_ROOT/RELEASE-SIGNING-KEY.asc" \
+                 "$KEY_FPR" "$WORK/SHA256SUMS.asc" "$WORK/SHA256SUMS")"; then
+    pass "SHA256SUMS is signed by the release key (${SIGNER})"
+  else
+    fail "the signature on SHA256SUMS does not verify against the release key"
   fi
 
   # Map each asset back to its SHA256SUMS line. GitHub rewrites '~' to '.' in
@@ -536,19 +521,7 @@ if [[ -z "$REPO_URL" && "$DOWNLOADED" -eq 1 ]]; then
     else
       check "sha256 of $name matches SHA256SUMS" "$want" "$have"
     fi
-    if [[ -f "${f}.asc" ]]; then
-      status="$(gpg --batch --status-fd 1 --trust-model always --verify "${f}.asc" "$f" 2>/dev/null || true)"
-      sig_fpr="$(printf '%s\n' "$status" | awk '$2=="VALIDSIG"{print $3; exit}')"
-      if [[ -n "$sig_fpr" && "${sig_fpr: -16}" == "$PUBKEY_ID" ]]; then
-        pass "gpg signature on $name is valid and made by ${PUBKEY_ID}"
-      else
-        fail "gpg signature on $name: $(printf '%s\n' "$status" | grep -E 'BADSIG|ERRSIG|NO_PUBKEY|VALIDSIG' | head -1 || echo 'no VALIDSIG')"
-      fi
-    else
-      fail "no detached signature (${name}.asc) in the release for $name"
-    fi
   done
-  unset GNUPGHOME
   if [[ "$FAILS" -gt 0 ]]; then die "refusing to install an unverified pair (see FAIL lines above)"; fi
 fi
 
@@ -567,7 +540,7 @@ echo "  license files:  ${PKG_DOCDIR}/{LICENSE,NOTICE} expected from ${LICENSE_S
 TPN_STRICT=0
 if [[ "$MODULE_IS_LOCAL" -eq 1 ]] || semver_ge "$RC" "$TPN_SINCE"; then TPN_STRICT=1; fi
 echo "  notices:        ${PKG_DOCDIR}/THIRD-PARTY-NOTICES -- strict whenever the package under test ships it; an absence fails from ${TPN_SINCE} on (currently $( [[ "$TPN_STRICT" -eq 1 ]] && echo strict || echo 'advisory (older pair)'))"
-echo "  optimizer cache: ${DAEMON_CACHE} expected after the upgrade (v2 from ${CACHE_GEN2_SINCE}, v3 from ${CACHE_GEN3_SINCE} on)"
+echo "  optimizer cache: ${DAEMON_CACHE} expected after the upgrade (v2 from ${CACHE_GEN2_SINCE}, v3 from ${CACHE_GEN3_SINCE}, v4 from ${CACHE_GEN4_SINCE} on)"
 
 # ---------------------------------------------------------------------------
 # 1. Fixture: a page with an image and a stylesheet
@@ -707,6 +680,17 @@ version_header() { header_value "$1" 'X-Mod-Pagespeed|X-Page-Speed'; }
 
 configtest() { in_ctr "$WEB_CTL -t 2>&1" | grep -q 'Syntax OK'; }
 
+# The PageSpeed header reports the generic "on" unless the server-wide opt-in is
+# set; the version-header checks need it. A separate drop-in keeps the
+# customized conffile byte-identical. Its name must sort after pagespeed.conf
+# on EL, as DAEMON_DROPIN's does.
+expose_version() {
+  in_ctr "printf '<IfModule pagespeed_module>\n    ModPagespeedExposeVersionInHeaders on\n</IfModule>\n' > ${DROPIN_DIR}/pagespeed_expose-version.conf"
+  if [[ "$FAMILY" == deb ]]; then
+    in_ctr "a2enconf -q pagespeed_expose-version" >/dev/null
+  fi
+}
+
 restart_web() {
   in_ctr "systemctl restart $WEB_UNIT" || return 1
   for _ in $(seq 1 30); do
@@ -834,6 +818,9 @@ if [[ "$FAMILY" == deb ]]; then
 else
   in_ctr "systemctl enable -q httpd"
 fi
+if semver_ge "$BASELINE_UPSTREAM" "$EXPOSE_OPTIN_SINCE"; then
+  expose_version
+fi
 if configtest; then
   pass "baseline configtest: Syntax OK with the customized conffile"
 else
@@ -862,8 +849,8 @@ else
   fail "baseline in-place optimization: ${IMAGE_NAME} still ${size:-?} bytes after 120s (origin ${ORIGIN_IMAGE_BYTES})"
 fi
 # The baseline optimizer's cache volumes (a 1.16 baseline pulls the optimizer
-# in through its Depends; a 1.15 one has none). An upgrade across a cache
-# directory generation must leave them in place for a rollback (step 5).
+# in through its Depends; a 1.15 one has none). Whether an upgrade across a
+# cache directory generation keeps them depends on the version (step 5).
 BASELINE_VOLUMES="$(in_ctr "ls -1 ${BASELINE_CACHE}/cache-* 2>/dev/null" || true)"
 if [[ -n "$BASELINE_VOLUMES" ]]; then
   note "baseline optimizer cache: $(printf '%s\n' "$BASELINE_VOLUMES" | grep -c .) volume file(s) under ${BASELINE_CACHE}"
@@ -1110,14 +1097,8 @@ fi
 # silent-degrade scan only sees lines the upgraded module wrote.
 LOG_OFFSET="$(in_ctr "stat -c %s ${ERROR_LOG} 2>/dev/null || echo 0")"
 LOG_OFFSET="${LOG_OFFSET//[^0-9]/}"; LOG_OFFSET="${LOG_OFFSET:-0}"
-# The PageSpeed header reports the generic "on" unless the server-wide opt-in is
-# set; the version-header assertion below needs it. A separate drop-in keeps the
-# customized conffile byte-identical (checked below).
 if [[ "$MODULE_IS_LOCAL" -eq 1 ]] || semver_ge "${RC%%-*}" "$EXPOSE_OPTIN_SINCE"; then
-  in_ctr "printf '<IfModule pagespeed_module>\n    ModPagespeedExposeVersionInHeaders on\n</IfModule>\n' > ${DROPIN_DIR}/expose-version.conf"
-  if [[ "$FAMILY" == deb ]]; then
-    in_ctr "a2enconf -q expose-version" >/dev/null
-  fi
+  expose_version
 fi
 if configtest; then
   pass "post-upgrade configtest: Syntax OK (1.15 conffile + daemon drop-in accepted by ${RC})"
@@ -1150,12 +1131,20 @@ check "exactly one cache volume file (no split cache)" "1" "$(printf '%s\n' "$vo
 for v in $volumes; do
   check "volume $(basename "$v") mode" "660" "$(in_ctr "stat -c %a $v" || true)"
 done
-# Across a cache directory generation (1.16 v1 -> 1.17 v2) the old directory
-# is left on disk for a rollback: the baseline's volume files must survive the
-# upgrade untouched by name, and v2 alone serves (one volume, checked above).
-# Removing v1 is the operator's call, so its absence is never required.
+# Across a cache directory generation up to v3 the old directory is left on disk
+# for a rollback: the baseline's volume files must survive the upgrade untouched
+# by name, and the new directory alone serves (one volume, checked above). From
+# v4 on the optimizer and its package remove the old volumes, except one that
+# the web server still had open at that moment: the next start removes that.
 if [[ "$BASELINE_CACHE" != "$DAEMON_CACHE" ]]; then
-  if [[ -n "$BASELINE_VOLUMES" ]]; then
+  if [[ -n "$BASELINE_VOLUMES" ]] && semver_ge "${RC%%-*}" "$CACHE_GEN4_SINCE"; then
+    baseline_after="$(in_ctr "ls -1 ${BASELINE_CACHE}/cache-* 2>/dev/null" || true)"
+    if [[ -z "$baseline_after" ]]; then
+      pass "baseline cache volumes under ${BASELINE_CACHE} removed by the upgrade"
+    else
+      note "baseline cache volumes still under ${BASELINE_CACHE} (the web server had them open during the upgrade; the next optimizer start removes them): $(printf '%s' "$baseline_after" | tr '\n' ' ')"
+    fi
+  elif [[ -n "$BASELINE_VOLUMES" ]]; then
     baseline_after="$(in_ctr "ls -1 ${BASELINE_CACHE}/cache-* 2>/dev/null" || true)"
     if [[ "$baseline_after" == "$BASELINE_VOLUMES" ]]; then
       pass "baseline cache ${BASELINE_CACHE} left in place for a rollback ($(printf '%s\n' "$baseline_after" | grep -c .) volume file(s), same names)"

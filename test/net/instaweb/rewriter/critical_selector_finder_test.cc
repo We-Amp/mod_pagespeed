@@ -29,10 +29,14 @@
 #include "net/instaweb/util/public/property_cache.h"
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/timer.h"
+#include "pagespeed/kernel/cache/lru_cache.h"
+#include "pagespeed/kernel/http/http_names.h"
+#include "pagespeed/kernel/http/request_headers.h"
 #include "test/net/instaweb/rewriter/rewrite_test_base.h"
 #include "test/net/instaweb/rewriter/test_rewrite_driver_factory.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/kernel/base/mock_timer.h"
+#include "test/pagespeed/kernel/http/user_agent_matcher_test_base.h"
 
 namespace net_instaweb {
 
@@ -46,10 +50,8 @@ class CriticalSelectorFinderTest : public RewriteTestBase {
 
   void SetUp() override {
     RewriteTestBase::SetUp();
-    const PropertyCache::Cohort* beacon_cohort =
-        SetupCohort(page_property_cache(), RewriteDriver::kBeaconCohort);
-    server_context()->set_beacon_cohort(beacon_cohort);
-    finder_ = CreateFinder(beacon_cohort);
+    SetupBeaconCohorts(page_property_cache());
+    finder_ = CreateFinder(server_context()->css_beacon_cohorts());
     server_context()->set_critical_selector_finder(finder_);
     candidates_.insert("#bar");
     candidates_.insert(".a");
@@ -59,10 +61,9 @@ class CriticalSelectorFinderTest : public RewriteTestBase {
     ResetDriver();
   }
 
-  virtual CriticalSelectorFinder* CreateFinder(
-      const PropertyCache::Cohort* cohort) {
+  virtual CriticalSelectorFinder* CreateFinder(const BeaconCohorts& cohorts) {
     return new BeaconCriticalSelectorFinder(
-        cohort, factory()->nonce_generator(), statistics());
+        cohorts, factory()->nonce_generator(), statistics());
   }
 
   void ResetDriver() {
@@ -75,12 +76,19 @@ class CriticalSelectorFinderTest : public RewriteTestBase {
 
   void WriteToPropertyCache() {
     rewrite_driver()->property_page()->WriteCohort(
-        server_context()->beacon_cohort());
+        server_context()->css_beacon_cohorts().reports);
   }
 
   void WriteBackAndResetDriver() {
     WriteToPropertyCache();
+    StartBrowserView();
+  }
+
+  // Clears the driver and has it handle a page view by a browser.
+  void StartBrowserView() {
     ResetDriver();
+    SetCurrentUserAgent(UserAgentMatcherTestBase::kChromeUserAgent);
+    AddRequestAttribute("Sec-Fetch-Dest", "document");
     SetDriverRequestHeaders();
   }
 
@@ -111,7 +119,7 @@ class CriticalSelectorFinderTest : public RewriteTestBase {
   void WriteCriticalSelectorSetToPropertyCache(
       const CriticalKeys& selector_set) {
     PropertyCacheUpdateResult result = UpdateInPropertyCache(
-        selector_set, server_context()->beacon_cohort(),
+        selector_set, server_context()->css_beacon_cohorts().reports,
         CriticalSelectorFinder::kCriticalSelectorsPropertyName, true,
         rewrite_driver()->property_page());
     ASSERT_EQ(kPropertyCacheUpdateOk, result);
@@ -170,18 +178,12 @@ class CriticalSelectorFinderTest : public RewriteTestBase {
   void CheckFooBarBeaconSupport(int foo_support, int bar_support) {
     // Check for .foo and #bar support, with no support for other beaconed
     // candidates.
-    CriticalKeys* read_selectors = RawCriticalSelectorSet(5);
+    CriticalKeys* read_selectors = RawCriticalSelectorSet(2);
     ASSERT_TRUE(read_selectors != nullptr);
     EXPECT_EQ("#bar", read_selectors->key_evidence(0).key());
     EXPECT_EQ(bar_support, read_selectors->key_evidence(0).support());
-    EXPECT_EQ("#c", read_selectors->key_evidence(1).key());
-    EXPECT_EQ(0, read_selectors->key_evidence(1).support());
-    EXPECT_EQ(".a", read_selectors->key_evidence(2).key());
-    EXPECT_EQ(0, read_selectors->key_evidence(2).support());
-    EXPECT_EQ(".b", read_selectors->key_evidence(3).key());
-    EXPECT_EQ(0, read_selectors->key_evidence(3).support());
-    EXPECT_EQ(".foo", read_selectors->key_evidence(4).key());
-    EXPECT_EQ(foo_support, read_selectors->key_evidence(4).support());
+    EXPECT_EQ(".foo", read_selectors->key_evidence(1).key());
+    EXPECT_EQ(foo_support, read_selectors->key_evidence(1).support());
   }
 
   CriticalSelectorFinder* finder_;
@@ -358,9 +360,9 @@ TEST_F(CriticalSelectorFinderTest, DataCollectedUnderTheOldPropertyNameIsNotRead
   evidence->set_support(10);
   old_data.set_valid_beacons_received(3);
   ASSERT_EQ(kPropertyCacheUpdateOk,
-            UpdateInPropertyCache(old_data, server_context()->beacon_cohort(),
-                                  "critical_selectors", true,
-                                  rewrite_driver()->property_page()));
+            UpdateInPropertyCache(
+                old_data, server_context()->css_beacon_cohorts().reports,
+                "critical_selectors", true, rewrite_driver()->property_page()));
   EXPECT_STREQ("", CriticalSelectorsString());
   EXPECT_FALSE(finder_->HasCurrentBeaconData(rewrite_driver()));
 }
@@ -384,8 +386,8 @@ TEST_F(CriticalSelectorFinderTest, ATruncatedReportIsNotCurrent) {
   BeaconCriticalSelectorFinder::WriteCriticalSelectorsToPropertyCacheFromBeacon(
       partial, truncated_nonce, true /* truncated */,
       server_context()->page_property_cache(),
-      server_context()->beacon_cohort(), rewrite_driver()->property_page(),
-      message_handler(), factory()->mock_timer());
+      server_context()->css_beacon_cohorts(), rewrite_driver()->property_page(),
+      factory()->mock_timer());
   EXPECT_STREQ(".foo", CriticalSelectorsString());
   EXPECT_FALSE(finder_->HasCurrentBeaconData(rewrite_driver()));
 
@@ -395,7 +397,10 @@ TEST_F(CriticalSelectorFinderTest, ATruncatedReportIsNotCurrent) {
   EXPECT_STREQ(".foo", CriticalSelectorsString());
   EXPECT_FALSE(finder_->HasCurrentBeaconData(rewrite_driver()));
 
-  // A complete report makes the data current again.
+  // A complete report makes the data current again. The one that was cut short
+  // counts as a request that was not answered, so the next takes longer.
+  factory()->mock_timer()->AdvanceMs(options()->beacon_reinstrument_time_sec() *
+                                     Timer::kSecondMs);
   Beacon();
   WriteCriticalSelectorsToPropertyCache(selectors);
   EXPECT_STREQ(".foo", CriticalSelectorsString());
@@ -441,7 +446,6 @@ TEST_F(CriticalSelectorFinderTest,
     Beacon();
     WriteCriticalSelectorsToPropertyCache(selectors);
   }
-  Beacon();  // This view is instrumented; the following ones wait.
 
   const int64 interval_ms =
       options()->beacon_reinstrument_time_sec() * Timer::kSecondMs;
@@ -465,13 +469,298 @@ TEST_F(CriticalSelectorFinderTest,
     Beacon();
     WriteCriticalSelectorsToPropertyCache(selectors);
   }
-  Beacon();  // Steady state: the next view would be asked much later.
+  // Steady state: the next view would be asked much later.
+  factory()->mock_timer()->AdvanceMs(options()->beacon_reinstrument_time_sec() *
+                                     Timer::kSecondMs *
+                                     kCriticalSelectorLowFreqBeaconMult);
+  Beacon();
 
   selectors.insert(".a");
   WriteCriticalSelectorsToPropertyCache(selectors);
   EXPECT_STREQ(".a,.foo", CriticalSelectorsString());
   EXPECT_TRUE(finder_->HasCurrentBeaconData(rewrite_driver()));
   VerifyBeaconing();
+}
+
+// A page that alternates between two variants has current data once browsers
+// reported on both, whichever variant a view shows.
+TEST_F(CriticalSelectorFinderTest, AlternatingVariantsStayCurrent) {
+  StringSet other;
+  other.insert(".other");
+  Beacon();
+  candidates_.swap(other);
+  Beacon();
+  StringSet selectors;
+  selectors.insert(".foo");
+  WriteCriticalSelectorsToPropertyCache(selectors);
+  for (int i = 0; i < 4; ++i) {
+    WriteBackAndResetDriver();
+    factory()->mock_timer()->AdvanceMs(Timer::kMinuteMs);
+    finder_->PrepareForBeaconInsertion(candidates_, rewrite_driver());
+    EXPECT_TRUE(finder_->HasCurrentBeaconData(rewrite_driver()));
+    candidates_.swap(other);
+  }
+}
+
+// If what the reports said is lost, the page has no data, and it is asked
+// again after the short interval.
+TEST_F(CriticalSelectorFinderTest, LostReportsAreCollectedAgain) {
+  StringSet selectors;
+  selectors.insert(".foo");
+  for (int i = 0; i < kHighFreqBeaconCount; ++i) {
+    Beacon();
+    WriteCriticalSelectorsToPropertyCache(selectors);
+  }
+  WriteBackAndResetDriver();
+  rewrite_driver()->property_page()->DeleteProperty(
+      server_context()->css_beacon_cohorts().reports,
+      CriticalSelectorFinder::kCriticalSelectorsPropertyName);
+  WriteToPropertyCache();
+  EXPECT_STREQ("", CriticalSelectorsString());
+  EXPECT_FALSE(finder_->HasCurrentBeaconData(rewrite_driver()));
+  Beacon();
+  WriteCriticalSelectorsToPropertyCache(selectors);
+  EXPECT_STREQ(".foo", CriticalSelectorsString());
+  EXPECT_TRUE(finder_->HasCurrentBeaconData(rewrite_driver()));
+}
+
+// If what browsers were asked is lost, the next view registers the same
+// selectors, and the reports count again.
+TEST_F(CriticalSelectorFinderTest, LostRequestsAreMadeUpForByTheNextView) {
+  Beacon();
+  StringSet selectors;
+  selectors.insert(".foo");
+  WriteCriticalSelectorsToPropertyCache(selectors);
+  WriteBackAndResetDriver();
+  rewrite_driver()->property_page()->DeleteProperty(
+      server_context()->css_beacon_cohorts().requests,
+      kBeaconRequestsPropertyName);
+  rewrite_driver()->property_page()->WriteCohort(
+      server_context()->css_beacon_cohorts().requests);
+  StartBrowserView();
+  EXPECT_FALSE(finder_->HasCurrentBeaconData(rewrite_driver()));
+  finder_->PrepareForBeaconInsertion(candidates_, rewrite_driver());
+  EXPECT_TRUE(finder_->HasCurrentBeaconData(rewrite_driver()));
+}
+
+// A request counts as use: the data of a page that is asked regularly does not
+// expire because reports are rare.
+TEST_F(CriticalSelectorFinderTest, DataExpiresAfterTheLaterOfTheTwoWrites) {
+  Beacon();
+  StringSet selectors;
+  selectors.insert(".foo");
+  WriteCriticalSelectorsToPropertyCache(selectors);
+  WriteBackAndResetDriver();
+  const int64 ttl_ms = options()->finder_properties_cache_expiration_time_ms();
+  AdvanceTimeMs(ttl_ms * 3 / 4);
+  VerifyBeaconing();
+  WriteBackAndResetDriver();
+  AdvanceTimeMs(ttl_ms * 3 / 4);
+  EXPECT_STREQ(".foo", CriticalSelectorsString());
+  AdvanceTimeMs(ttl_ms / 2);
+  EXPECT_STREQ("", CriticalSelectorsString());
+}
+
+// After a quiet period longer than the lifetime of the data, the first view
+// writes a new request. That must not bring the old reports back.
+TEST_F(CriticalSelectorFinderTest, ExpiredReportsStayUnusedAfterTheNextView) {
+  Beacon();
+  StringSet selectors;
+  selectors.insert(".foo");
+  WriteCriticalSelectorsToPropertyCache(selectors);
+  WriteBackAndResetDriver();
+  EXPECT_TRUE(finder_->HasCurrentBeaconData(rewrite_driver()));
+
+  WriteBackAndResetDriver();
+  AdvanceTimeMs(options()->finder_properties_cache_expiration_time_ms() * 3 /
+                2);
+  VerifyBeaconing();
+  EXPECT_STREQ("", CriticalSelectorsString());
+  EXPECT_FALSE(finder_->HasCurrentBeaconData(rewrite_driver()));
+
+  // Nor may the next report be added to them. One that is cut short leaves
+  // the page without data, and its nonce is spent.
+  const BeaconCohorts& cohorts = server_context()->css_beacon_cohorts();
+  EXPECT_TRUE(BeaconCriticalSelectorFinder::
+                  WriteCriticalSelectorsToPropertyCacheFromBeacon(
+                      selectors, last_beacon_metadata_.nonce,
+                      true /* truncated */, page_property_cache(), cohorts,
+                      rewrite_driver()->property_page(), timer()));
+  EXPECT_STREQ("", CriticalSelectorsString());
+  WriteCriticalSelectorsToPropertyCache(selectors);
+  EXPECT_STREQ("", CriticalSelectorsString());
+
+  AdvanceTimeMs(options()->beacon_reinstrument_time_sec() * Timer::kSecondMs);
+  Beacon();
+  selectors.clear();
+  selectors.insert("#bar");
+  WriteCriticalSelectorsToPropertyCache(selectors);
+  EXPECT_STREQ("#bar", CriticalSelectorsString());
+  EXPECT_TRUE(finder_->HasCurrentBeaconData(rewrite_driver()));
+}
+
+// Views by a crawler or a monitor and views by visitors.
+class SelectorLanesTest : public CriticalSelectorFinderTest {
+ protected:
+  // Returns the nonce if this view is asked.
+  GoogleString View(bool browser) {
+    ResetDriver();
+    RequestHeaders headers;
+    headers.Add(HttpAttributes::kUserAgent,
+                UserAgentMatcherTestBase::kChromeUserAgent);
+    if (browser) {
+      headers.Add("Sec-Fetch-Dest", "document");
+    }
+    rewrite_driver()->SetRequestHeaders(headers);
+    return finder_->PrepareForBeaconInsertion(candidates_, rewrite_driver())
+        .nonce;
+  }
+
+  // Whether a report by a browser that got nonce is accepted.
+  bool Report(const GoogleString& nonce, bool truncated = false) {
+    StringSet selectors;
+    selectors.insert(".foo");
+    const BeaconCohorts& cohorts = server_context()->css_beacon_cohorts();
+    std::unique_ptr<MockPropertyPage> page(NewMockPage(kRequestUrl));
+    page_property_cache()->Read(page.get());
+    if (!BeaconCriticalSelectorFinder::
+            WriteCriticalSelectorsToPropertyCacheFromBeacon(
+                selectors, nonce, truncated, page_property_cache(), cohorts,
+                page.get(), timer())) {
+      return false;
+    }
+    page->WriteCohort(cohorts.reports);
+    return true;
+  }
+};
+
+TEST_F(SelectorLanesTest, OtherClientsDoNotUseUpTheChancesOfVisitors) {
+  for (int i = 0; i < 100; ++i) {
+    View(false);
+    factory()->mock_timer()->AdvanceMs(10 * Timer::kSecondMs);
+  }
+  EXPECT_STREQ("", View(false));
+  const GoogleString nonce = View(true);
+  EXPECT_FALSE(nonce.empty());
+  EXPECT_TRUE(Report(nonce));
+  View(true);
+  EXPECT_TRUE(finder_->HasCurrentBeaconData(rewrite_driver()));
+}
+
+// A report that is cut short makes the interval longer once, not a second time
+// when the request it answered times out.
+TEST_F(SelectorLanesTest, ACutShortReportIsNotAlsoUnanswered) {
+  const GoogleString first = View(true);
+  factory()->mock_timer()->AdvanceMs(options()->beacon_reinstrument_time_sec() *
+                                     Timer::kSecondMs);
+  const GoogleString second = View(true);
+  ASSERT_FALSE(second.empty());
+  factory()->mock_timer()->AdvanceMs(Timer::kSecondMs);
+  EXPECT_TRUE(Report(first, true /* truncated */));
+  // The first request has timed out by now, the second one has not.
+  factory()->mock_timer()->AdvanceMs(kBeaconTimeoutIntervalMs -
+                                     2 * Timer::kSecondMs);
+  EXPECT_TRUE(Report(second, true /* truncated */));
+  factory()->mock_timer()->AdvanceMs(1);
+  ResetDriver();
+  finder_->GetCriticalSelectors(rewrite_driver());
+  const CriticalSelectorInfo& info =
+      *rewrite_driver()->critical_selector_info();
+  EXPECT_EQ(2, info.proto.cut_short_beacons());
+  EXPECT_EQ(0, info.requests.pending_nonce_size());
+  EXPECT_EQ(0, info.requests.browser_lane().unanswered());
+}
+
+// A report puts both lanes back on the short interval.
+TEST_F(SelectorLanesTest, AReportEndsTheBackOff) {
+  for (int i = 0; i < 200; ++i) {
+    View(false);
+    View(true);
+    factory()->mock_timer()->AdvanceMs(Timer::kSecondMs);
+  }
+  EXPECT_STREQ("", View(false));
+  GoogleString nonce;
+  while (nonce.empty()) {
+    factory()->mock_timer()->AdvanceMs(Timer::kSecondMs);
+    nonce = View(true);
+  }
+  ASSERT_TRUE(Report(nonce));
+  for (bool browser : {true, false}) {
+    View(browser);
+    factory()->mock_timer()->AdvanceMs(
+        options()->beacon_reinstrument_time_sec() * Timer::kSecondMs);
+    EXPECT_FALSE(View(browser).empty());
+  }
+}
+
+// New selectors are asked about at once when a visitor sees them. A client that
+// fetches many variants of the page has to wait, and causes no writes.
+TEST_F(SelectorLanesTest, OnlyVisitorsAreAskedAtOnceAboutNewSelectors) {
+  EXPECT_FALSE(View(false).empty());
+  const int inserts = lru_cache()->num_inserts();
+  for (int i = 0; i < 20; ++i) {
+    candidates_.insert(StrCat(".variant", IntegerToString(i)));
+    EXPECT_STREQ("", View(false));
+    EXPECT_FALSE(finder_->HasCurrentBeaconData(rewrite_driver()));
+  }
+  EXPECT_EQ(inserts, lru_cache()->num_inserts());
+  EXPECT_FALSE(View(true).empty());
+  candidates_.insert(".new");
+  EXPECT_FALSE(View(true).empty());
+}
+
+// Nobody ever reports, for example because something blocks the reports. An
+// hour with a view per second in each lane asks and writes a bounded number of
+// times: until the first requests time out one per interval, and after that
+// one per minute for visitors and one per 500 seconds for others.
+TEST_F(SelectorLanesTest, WritesInAnHourWithoutReports) {
+  int asked[2] = {0, 0};
+  const int inserts = lru_cache()->num_inserts();
+  for (int second = 0; second < 3600; ++second) {
+    for (bool browser : {false, true}) {
+      asked[browser] += !View(browser).empty();
+    }
+    factory()->mock_timer()->AdvanceMs(Timer::kSecondMs);
+  }
+  RecordProperty("asked_browser_lane", asked[1]);
+  RecordProperty("asked_other_lane", asked[0]);
+  EXPECT_GE(12 + 1 + 60, asked[1]);
+  EXPECT_GE(12 + 8 + 8, asked[0]);
+  EXPECT_LE(55, asked[1]);
+  EXPECT_LE(7, asked[0]);
+  EXPECT_EQ(asked[0] + asked[1], lru_cache()->num_inserts() - inserts);
+}
+
+// Nine out of ten clients that look like browsers never report. The page
+// still gets its first report within a reasonable time.
+TEST_F(SelectorLanesTest, FirstReportWhenMostBrowsersAreSilent) {
+  const int kRuns = 200;
+  int64 total_ms = 0;
+  int64 longest_ms = 0;
+  uint32 random = 1;
+  for (int run = 0; run < kRuns; ++run) {
+    lru_cache()->Clear();
+    const int64 start_ms = timer()->NowMs();
+    for (;;) {
+      const GoogleString nonce = View(true);
+      random = random * 1103515245 + 12345;
+      if (!nonce.empty() && (random >> 16) % 10 == 0) {
+        ASSERT_TRUE(Report(nonce));
+        break;
+      }
+      factory()->mock_timer()->AdvanceMs(2 * Timer::kSecondMs);
+    }
+    const int64 waited_ms = timer()->NowMs() - start_ms;
+    total_ms += waited_ms;
+    longest_ms = std::max(longest_ms, waited_ms);
+  }
+  const int64 mean_ms = total_ms / kRuns;
+  LOG(INFO) << "First report after " << mean_ms / 1000 << " s on average, "
+            << longest_ms / 1000 << " s at most";
+  EXPECT_GT(10 * Timer::kMinuteMs, mean_ms);
+  // The data of a page lives this long.
+  EXPECT_GT(options()->finder_properties_cache_expiration_time_ms(),
+            longest_ms);
 }
 
 // Make sure that inserting a non-candidate critical selector has no effect.
@@ -501,22 +790,20 @@ TEST_F(CriticalSelectorFinderTest, DuplicateEntries) {
   WriteCriticalSelectorsToPropertyCache(beacon_result);
 
   // Now cross-check the critical selector set.
-  CriticalKeys* read_selectors = RawCriticalSelectorSet(5);
+  CriticalKeys* read_selectors = RawCriticalSelectorSet(4);
   ASSERT_TRUE(read_selectors != nullptr);
   EXPECT_EQ("#bar", read_selectors->key_evidence(0).key());
-  EXPECT_EQ("#c", read_selectors->key_evidence(1).key());
-  EXPECT_EQ(".a", read_selectors->key_evidence(2).key());
-  EXPECT_EQ(".b", read_selectors->key_evidence(3).key());
-  EXPECT_EQ(".foo", read_selectors->key_evidence(4).key());
+  EXPECT_EQ(".a", read_selectors->key_evidence(1).key());
+  EXPECT_EQ(".b", read_selectors->key_evidence(2).key());
+  EXPECT_EQ(".foo", read_selectors->key_evidence(3).key());
   EXPECT_EQ(2 * finder_->SupportInterval() - 1,
             read_selectors->key_evidence(0).support());
-  EXPECT_EQ(0, read_selectors->key_evidence(1).support());
   EXPECT_EQ(finder_->SupportInterval() - 1,
-            read_selectors->key_evidence(2).support());
+            read_selectors->key_evidence(1).support());
   EXPECT_EQ(finder_->SupportInterval(),
-            read_selectors->key_evidence(3).support());
+            read_selectors->key_evidence(2).support());
   EXPECT_EQ(2 * finder_->SupportInterval() - 1,
-            read_selectors->key_evidence(4).support());
+            read_selectors->key_evidence(3).support());
 }
 
 // Make sure overflow of evidence can't happen, otherwise an attacker can
@@ -577,6 +864,7 @@ TEST_F(CriticalSelectorFinderTest, RebeaconBeforeTimeoutWithHeader) {
   // unless the reinstrumentation time interval is exceeded, beacon injection
   // should not happen.
   ResetDriver();
+  AddRequestAttribute("Sec-Fetch-Dest", "document");
   SetDownstreamCacheDirectives("", "", kConfiguredBeaconingKey);
   SetShouldBeaconHeader(kConfiguredBeaconingKey);
   VerifyNoBeaconing();
@@ -586,12 +874,14 @@ TEST_F(CriticalSelectorFinderTest, RebeaconBeforeTimeoutWithHeader) {
   // When the reinstrumentation time interval is exceeded, beacon injection
   // should happen as usual.
   ResetDriver();
+  AddRequestAttribute("Sec-Fetch-Dest", "document");
   SetDownstreamCacheDirectives("", "", kConfiguredBeaconingKey);
   SetShouldBeaconHeader(kConfiguredBeaconingKey);
   VerifyBeaconing();
 
   // Beacon injection should not happen when rebeaconing key is not configured.
   ResetDriver();
+  AddRequestAttribute("Sec-Fetch-Dest", "document");
   SetDownstreamCacheDirectives("", "localhost:80", "");
   SetShouldBeaconHeader(kConfiguredBeaconingKey);
   VerifyNoBeaconing();
@@ -600,6 +890,7 @@ TEST_F(CriticalSelectorFinderTest, RebeaconBeforeTimeoutWithHeader) {
   // absent and both downstream caching and the associated rebeaconing key
   // are configured.
   ResetDriver();
+  AddRequestAttribute("Sec-Fetch-Dest", "document");
   SetDownstreamCacheDirectives("", "localhost:80", kConfiguredBeaconingKey);
   SetDriverRequestHeaders();
   VerifyNoBeaconing();
@@ -607,6 +898,7 @@ TEST_F(CriticalSelectorFinderTest, RebeaconBeforeTimeoutWithHeader) {
   // Beacon injection should not happen when the PS-ShouldBeacon header is
   // incorrect.
   ResetDriver();
+  AddRequestAttribute("Sec-Fetch-Dest", "document");
   SetDownstreamCacheDirectives("", "localhost:80", kConfiguredBeaconingKey);
   SetShouldBeaconHeader(kWrongBeaconingKey);
   VerifyNoBeaconing();
@@ -615,6 +907,7 @@ TEST_F(CriticalSelectorFinderTest, RebeaconBeforeTimeoutWithHeader) {
   // when the pcache value has not expired and the reinstrumentation time
   // interval has not been exceeded.
   ResetDriver();
+  AddRequestAttribute("Sec-Fetch-Dest", "document");
   SetDownstreamCacheDirectives("", "localhost:80", kConfiguredBeaconingKey);
   SetShouldBeaconHeader(kConfiguredBeaconingKey);
   VerifyBeaconing();
@@ -626,6 +919,7 @@ TEST_F(CriticalSelectorFinderTest, RebeaconBeforeTimeoutWithHeader) {
   // passed when downstream caching is enabled but rebeaconing key is not
   // configured.
   ResetDriver();
+  AddRequestAttribute("Sec-Fetch-Dest", "document");
   SetDownstreamCacheDirectives("", "localhost:80", "");
   SetShouldBeaconHeader(kConfiguredBeaconingKey);
   VerifyBeaconing();
@@ -636,6 +930,7 @@ TEST_F(CriticalSelectorFinderTest, RebeaconBeforeTimeoutWithHeader) {
   // Beacon injection should not happen when the PS-ShouldBeacon header is
   // incorrect even if the reinstrumentation time interval has been exceeded.
   ResetDriver();
+  AddRequestAttribute("Sec-Fetch-Dest", "document");
   SetDownstreamCacheDirectives("", "localhost:80", kConfiguredBeaconingKey);
   SetShouldBeaconHeader(kWrongBeaconingKey);
   VerifyNoBeaconing();
@@ -645,9 +940,9 @@ TEST_F(CriticalSelectorFinderTest, RebeaconBeforeTimeoutWithHeader) {
 // replaces any previous results.
 class UnverifiedCriticalSelectorFinder : public CriticalSelectorFinder {
  public:
-  UnverifiedCriticalSelectorFinder(const PropertyCache::Cohort* cohort,
+  UnverifiedCriticalSelectorFinder(const BeaconCohorts& cohorts,
                                    Statistics* stats)
-      : CriticalSelectorFinder(cohort, nullptr, stats) {}
+      : CriticalSelectorFinder(cohorts, nullptr, stats) {}
   ~UnverifiedCriticalSelectorFinder() override {}
 
   int SupportInterval() const override { return 10; }
@@ -664,9 +959,8 @@ class UnverifiedCriticalSelectorFinder : public CriticalSelectorFinder {
 class UnverifiedSelectorsTest : public CriticalSelectorFinderTest {
  protected:
   BeaconStatus ExpectedBeaconStatus() override { return kBeaconNoNonce; }
-  CriticalSelectorFinder* CreateFinder(
-      const PropertyCache::Cohort* cohort) override {
-    return new UnverifiedCriticalSelectorFinder(cohort, statistics());
+  CriticalSelectorFinder* CreateFinder(const BeaconCohorts& cohorts) override {
+    return new UnverifiedCriticalSelectorFinder(cohorts, statistics());
   }
 };
 

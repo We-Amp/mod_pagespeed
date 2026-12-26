@@ -129,7 +129,7 @@ describe("diagnosticsText", () => {
         "Generated: 2026-10-02T10:25:51.000Z",
         "Console: whole server",
         "Build: v1.16.0-86-g0cdb738df",
-        "Web server: Apache (from the Server response header; a proxy in front of the web server sets its own)",
+        "Web server: Apache (reported by the module)",
         "Browser: Mozilla/5.0 (X11; Linux x86_64) Test/1.0",
         "Module started: 2026-10-01T08:25:51.000Z (running for 1 d 2 h)",
         "Optimizer: 2.1.0 (affafd3)",
@@ -144,13 +144,13 @@ describe("diagnosticsText", () => {
         "  cache_open: pass",
         "  shared_config_version: FAIL",
         "",
-        "Key counters (since the web server started):",
+        "Key counters (since the web server started or reloaded):",
         ...KEY_COUNTERS.map((n) => `  ${n}: ${n === "page_load_count" ? "12" : n === "cache_hits" ? "3" : "not reported"}`),
         "",
         "Caches:",
         "  HTTP cache: Stats(http,Compressed(Fallback(File)))",
         "  Current entries: 74",
-        "Purging: on; last whole-cache purge: none; 2 URLs in the purge set",
+        "Purging: on; entire cache last purged: never; 2 URLs in the purge set",
         "",
         "The last warning or error:",
         "[warning] [Fri, 02 Oct 2026 10:25:51 GMT] [Warning] [531] slow 1",
@@ -188,7 +188,7 @@ describe("diagnosticsText", () => {
       { queryStrings: false, configText: true },
     );
     expect(text).toContain("Console: this host (www.example.test:80)\n");
-    expect(text).toContain("Web server: not detected\n");
+    expect(text).toContain("Web server: not reported\n");
     expect(text).toContain("Browser: unknown\n");
     expect(text).toContain("Module started: unknown\n");
     expect(text).toContain("Optimizer started: unknown\n");
@@ -200,6 +200,23 @@ describe("diagnosticsText", () => {
     expect(text).toContain("Purging: unknown; purge set could not be read\n");
     expect(text).toContain("\nWarnings and errors: none in the log\n");
     expect(text).toContain("\nConfiguration: could not be read\n");
+  });
+
+  it("says never for a whole-cache time of 1970, and names a flush-file purge in the same line, as the Cache page does", () => {
+    const epoch = diagnosticsText(data({ purge: { globalMs: 0, urls: 0 } }), WHOLE);
+    expect(epoch).toContain("Purging: on; entire cache last purged: never; 0 URLs in the purge set\n");
+    expect(epoch).not.toContain("1970");
+    expect(epoch).not.toContain("cache.flush");
+    const flushed = diagnosticsText(data({ counters: { cache_flush_timestamp_ms: Date.UTC(2026, 11, 9, 18, 0, 0) } }), WHOLE);
+    // One line: no "never" above a flush-file purge.
+    expect(flushed).toContain("entire cache last purged: 2026-12-09T18:00:00.000Z (by the flush file); ");
+    expect(flushed).not.toContain("purged: never");
+    // A later purge from this console is the one named.
+    const later = diagnosticsText(
+      data({ purge: { globalMs: Date.UTC(2026, 11, 10, 8, 0, 0), urls: 0 }, counters: { cache_flush_timestamp_ms: Date.UTC(2026, 11, 9, 18, 0, 0) } }),
+      WHOLE,
+    );
+    expect(later).toContain("entire cache last purged: 2026-12-10T08:00:00.000Z; 0 URLs");
   });
 
   it("says none when one reading found nothing", () => {
@@ -527,7 +544,7 @@ describe("scrubSecrets and stripQueryStrings", () => {
       "sig=[redacted] X-Amz-Signature=[redacted] session=[redacted] PHPSESSID=[redacted] JSESSIONID=[redacted] " +
         "session_id=[redacted] sid: [redacted]",
     );
-    const plain = "Key counters (since the web server started):\n  keyword: css\n  page=2 monkeys: 3 cache_hits: 4";
+    const plain = "Key counters (since the web server started or reloaded):\n  keyword: css\n  page=2 monkeys: 3 cache_hits: 4";
     expect(scrubSecrets(plain)).toBe(plain);
   });
   it("keep a cache key, and still replace a key", () => {
@@ -540,6 +557,12 @@ describe("scrubSecrets and stripQueryStrings", () => {
     expect(scrubSecrets("fetch /a.css?cache_key=token=t2&x=1 failed")).toBe("fetch /a.css?cache_key=token=[redacted]&x=1 failed");
     expect(stripQueryStrings(scrubSecrets("fetch /a.css?cache_key=token=t2 failed"))).toBe("fetch /a.css?[query removed] failed");
     expect(scrubSecrets("key: k1 api_key=k2 signing key: k3")).toBe("key: [redacted] api_key=[redacted] signing key: [redacted]");
+  });
+  it("keep the cache's count of updated keys, and nothing else after that word", () => {
+    const plain = "  updating an existing key: 12\n  inserts: 3";
+    expect(scrubSecrets(plain)).toBe(plain);
+    expect(scrubSecrets("updating an existing key: k3y")).toBe("updating an existing key: [redacted]");
+    expect(scrubSecrets("signing key: 12")).toBe("signing key: [redacted]");
   });
   it("leave ordinary text alone", () => {
     const plain = "Purging: on; 3 URLs in the purge set\n/var/cache/mod_pagespeed/ is fine? yes.";
@@ -565,7 +588,7 @@ describe("KEY_COUNTERS", () => {
     const names = new Set<string>(
       JSON.parse(readFileSync(new URL("../../../test-fixtures/stat-names.apache-2.8.1.fixture.json", import.meta.url), "utf8")),
     );
-    expect(KEY_COUNTERS.length).toBe(12);
+    expect(KEY_COUNTERS.length).toBe(13);
     for (const n of KEY_COUNTERS) expect(names.has(n), n).toBe(true);
   });
 });
@@ -638,10 +661,23 @@ describe("collectDiagnostics", () => {
     getPurgeSet: async () => ({ purge_set: ["https://a.example/x"], global_invalidation_timestamp_ms: AT - 1000 }),
     ...over,
   });
+  it("names the web server from the /config answer, over what the page was handed", async () => {
+    const getConfig = async () => ({ config: "", per_host_statistics: true, server_type: "apache" });
+    const text = diagnosticsText(await collectDiagnostics(api({ getConfig }), ctx, () => AT), WHOLE);
+    expect(text).toContain("Web server: Apache (reported by the module)\n");
+    const envoy = async () => ({ config: "", per_host_statistics: true, server_type: "envoy" });
+    expect(diagnosticsText(await collectDiagnostics(api({ getConfig: envoy }), { ...ctx, server: null }, () => AT), WHOLE)).toContain(
+      "Web server: Envoy (reported by the module)\n",
+    );
+    expect(diagnosticsText(await collectDiagnostics(api(), { ...ctx, server: null }, () => AT), WHOLE)).toContain(
+      "Web server: not reported\n",
+    );
+  });
+
   it("reads each source once and gathers the bundle's inputs", async () => {
     const d = await collectDiagnostics(api(), ctx, () => AT);
     const text = diagnosticsText(d, WHOLE);
-    expect(text).toContain("Web server: nginx (from the Server response header");
+    expect(text).toContain("Web server: nginx (reported by the module)\n");
     expect(text).toContain("Browser: UA/1\n");
     expect(text).toContain("Module started: 2026-10-02T10:24:51.000Z (running for 1 min)\n");
     expect(text).toContain("Optimizer: 2.1.0 (affafd3)\n");
@@ -650,7 +686,7 @@ describe("collectDiagnostics", () => {
     expect(text).toContain("Optimizer checks:\n  cache_open: pass\n");
     expect(text).toContain("  page_load_count: 7\n");
     expect(text).toContain("Caches:\n  HTTP: File\n");
-    expect(text).toContain("Purging: on; last whole-cache purge: 2026-10-02T10:25:50.000Z; 1 URL in the purge set\n");
+    expect(text).toContain("Purging: on; entire cache last purged: 2026-10-02T10:25:50.000Z; 1 URL in the purge set\n");
     expect(text).not.toContain("a.example");
     expect(text).toContain("[error] boom\n");
     expect(d.findings).not.toBeNull();

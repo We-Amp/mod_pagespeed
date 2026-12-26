@@ -32,6 +32,7 @@
 #include "pagespeed/kernel/base/callback.h"
 #include "pagespeed/kernel/base/message_handler.h"
 #include "pagespeed/kernel/base/thread_system.h"
+#include "pagespeed/kernel/base/timer.h"
 #include "pagespeed/kernel/cache/cache_interface.h"
 #include "pagespeed/kernel/cache/cache_stats.h"
 #include "pagespeed/kernel/cache/cyclone_cache.h"
@@ -40,6 +41,7 @@
 #include "pagespeed/kernel/cache/purge_set.h"
 #include "pagespeed/kernel/sharedmem/shared_mem_lock_manager.h"
 #include "pagespeed/kernel/util/threadsafe_lock_manager.h"
+#include "pagespeed/system/cache_flush_file.h"
 #include "pagespeed/system/system_rewrite_options.h"
 #include "pagespeed/system/system_server_context.h"
 
@@ -48,14 +50,53 @@ namespace net_instaweb {
 const char SystemCachePath::kFileCache[] = "file_cache";
 const char SystemCachePath::kFileCacheSmall[] = "file_cache_small";
 
+// static
+SystemCachePath::FileCacheSize SystemCachePath::FileCacheSize::FromConfig(
+    const SystemRewriteOptions& config) {
+  FileCacheSize result;
+  result.size_kb = config.file_cache_clean_size_kb();
+  result.size_kb_was_set = config.has_file_cache_clean_size_kb();
+  // There is no framework-level bounds validation on the directive, so clamp
+  // here.
+  result.small_tier_percent =
+      std::min(50, std::max(0, config.file_cache_small_tier_percent()));
+  result.small_tier_percent_was_set =
+      config.has_file_cache_small_tier_percent();
+  return result;
+}
+
+namespace {
+
+// See SystemCachePath::FileCacheSize::Merge.
+template <class T>
+void MergeSetting(T other, bool other_was_set, T* value, bool* was_set) {
+  if (other_was_set && !*was_set) {
+    *value = other;
+    *was_set = true;
+  } else if (other_was_set == *was_set) {
+    *value = std::max(*value, other);
+  }
+}
+
+}  // namespace
+
+void SystemCachePath::FileCacheSize::Merge(const FileCacheSize& other) {
+  MergeSetting(other.size_kb, other.size_kb_was_set, &size_kb,
+               &size_kb_was_set);
+  MergeSetting(other.small_tier_percent, other.small_tier_percent_was_set,
+               &small_tier_percent, &small_tier_percent_was_set);
+}
+
 // The SystemCachePath encapsulates a cache-sharing model where a user specifies
 // a file-cache path per virtual-host.  With each file-cache object we keep
 // a locking mechanism and an optional per-process LRUCache.
 SystemCachePath::SystemCachePath(
     const StringPiece& path, const SystemRewriteOptions* config,
-    RewriteDriverFactory* factory, AbstractSharedMem* shm_runtime,
+    const FileCacheSize& file_cache_size, RewriteDriverFactory* factory,
+    AbstractSharedMem* shm_runtime,
     const std::optional<CycloneCache::Config::Owner>& volume_owner)
     : path_(path.data(), path.size()),
+      file_cache_path_(config->file_cache_path()),
       factory_(factory),
       shm_runtime_(shm_runtime),
       lock_manager_(nullptr),
@@ -64,41 +105,14 @@ SystemCachePath::SystemCachePath(
       lru_cache_(nullptr),
       file_cache_(nullptr),
       small_tier_file_cache_(nullptr),
-      cache_flush_filename_(config->cache_flush_filename()),
+      cache_flush_filename_(
+          config->enable_cache_purge()
+              ? PurgeRecordFile(config->cache_flush_settings())
+              : FlushFile(config->cache_flush_settings())),
+      flush_file_(FlushFile(config->cache_flush_settings())),
       unplugged_(config->unplugged()),
       enable_cache_purge_(config->enable_cache_purge()),
       mutex_(factory->thread_system()->NewMutex()) {
-  if (cache_flush_filename_.empty()) {
-    if (enable_cache_purge_) {
-      cache_flush_filename_ = "cache.purge";
-    } else {
-      cache_flush_filename_ = "cache.flush";
-    }
-  }
-  if (cache_flush_filename_[0] != '/'
-#ifdef _WIN32
-      &&
-      !(cache_flush_filename_.size() >= 3 && cache_flush_filename_[1] == ':' &&
-        (cache_flush_filename_[2] == '\\' || cache_flush_filename_[2] == '/'))
-#endif
-  ) {
-    // cache_flush_filename_ is relative — prepend file_cache_path.
-    // There is at least one example where the file cache path check is
-    // violated in ngx_pagespeed (server-level pagespeed off with
-    // FileCachePath set, then pagespeed on in a location block).
-    StringPiece path(config->file_cache_path());
-    cache_flush_filename_ =
-        StrCat(path,
-               (path.size() > 0 && (strings::EndsWith(path, "/")
-#ifdef _WIN32
-                                    || strings::EndsWith(path, "\\")
-#endif
-                                        ))
-                   ? ""
-                   : "/",
-               cache_flush_filename_);
-  }
-
   if (config->use_shared_mem_locking()) {
     shared_mem_lock_manager_ = std::make_unique<SharedMemLockManager>(
         shm_runtime, LockManagerSegmentName(), factory->scheduler(),
@@ -125,7 +139,19 @@ SystemCachePath::SystemCachePath(
   // cleaning workers.
   CycloneCache::Config cyclone_config;
   cyclone_config.cache_path = StrCat(config->file_cache_path(), "/cyclone.dat");
-  cyclone_config.cache_size_bytes = config->file_cache_clean_size_kb() * 1024;
+  const int64 size_kb =
+      std::clamp<int64>(file_cache_size.size_kb, 0, FileCacheSize::kMaxSizeKb);
+  if (size_kb != file_cache_size.size_kb) {
+    factory->message_handler()->Message(
+        kWarning,
+        "FileCacheSizeKb %s for FileCachePath %s is out of range (0 to %s); "
+        "using %s.",
+        Integer64ToString(file_cache_size.size_kb).c_str(),
+        config->file_cache_path().c_str(),
+        Integer64ToString(FileCacheSize::kMaxSizeKb).c_str(),
+        Integer64ToString(size_kb).c_str());
+  }
+  cyclone_config.cache_size_bytes = size_kb * 1024;
   // Cyclone's internal RAM cache tier size.  Decoupled from the PSOL LRU
   // cache via CycloneRamCacheKb; the default (0) disables the tier -- reads
   // come straight from the memory-mapped volume, so a per-process RAM copy
@@ -139,10 +165,8 @@ SystemCachePath::SystemCachePath(
   cyclone_config.enable_checksum = true;
   cyclone_config.num_segments = 0;  // Use default
   // Carve out a separate small-object volume for metadata/property entries
-  // so payload churn in the main volume cannot evict them.  There is no
-  // framework-level bounds validation on the directive, so clamp here.
-  int small_tier_percent =
-      std::min(50, std::max(0, config->file_cache_small_tier_percent()));
+  // so payload churn in the main volume cannot evict them.
+  const int small_tier_percent = file_cache_size.small_tier_percent;
   cyclone_config.small_tier_percent = small_tier_percent;
   // A server started as root creates the volume files here for workers that
   // run as another user.  (They are not on the factory's created-paths list:
@@ -163,13 +187,13 @@ SystemCachePath::SystemCachePath(
 
     if (small_tier_percent > 0) {
       if (!cyclone_cache->small_tier_active() &&
-          config->has_file_cache_small_tier_percent()) {
+          file_cache_size.small_tier_percent_was_set) {
         // The carve-out could not give both volumes their sizing floor, so
         // Cyclone silently disabled the tier; small-tier operations fall back
         // to default routing.  Warn only when the directive was set
         // explicitly: stated intent that cannot be honored deserves a
-        // warning, while the unset default staying below the floor (e.g. the
-        // 100 MB default cache size) is normal and logs nothing.
+        // warning, while an unset percentage with a FileCacheSizeKb below the
+        // floor is normal and logs nothing.
         factory->message_handler()->Message(
             kWarning,
             "FileCacheSmallTierPercent=%d is set, but the file cache "
@@ -198,12 +222,14 @@ SystemCachePath::SystemCachePath(
     }
   } else {
     // CycloneCache failed to start - fall back to LRU-only cache.
-    // This can happen on platforms where CycloneCache isn't fully supported
-    // (e.g., Windows) or when the cache directory isn't writable.
-    factory->message_handler()->Message(kWarning,
-                                        "CycloneCache failed to start at %s. "
-                                        "Falling back to LRU-only cache.",
-                                        cyclone_config.cache_path.c_str());
+    // This can happen when the cache directory isn't writable, or when other
+    // servers kept the volume locked for longer than Cyclone waits for them.
+    factory->message_handler()->Message(
+        kWarning,
+        "CycloneCache failed to start at %s. "
+        "Falling back to LRU-only cache: the file cache is off until the "
+        "server is restarted or reloaded.",
+        cyclone_config.cache_path.c_str());
 
     // Create an LRU cache to use as the file_cache fallback.
     // This means we won't have persistent disk caching, but rewriting
@@ -250,6 +276,11 @@ void SystemCachePath::RootInit() {
         std::make_unique<ThreadSafeLockManager>(factory_->scheduler());
     lock_manager_ = fallback_lock_manager_.get();
   }
+  if (!unplugged_) {
+    integrity_pin_table_ =
+        IntegrityPinTable::Open(file_cache_path_, factory_->timer()->NowMs(),
+                                factory_->message_handler());
+  }
 }
 
 void SystemCachePath::ChildInit() {
@@ -277,6 +308,9 @@ void SystemCachePath::ChildInit() {
       lock_manager_, factory_->scheduler(), factory_->statistics(),
       factory_->message_handler());
   purge_context_->set_enable_purge(enable_cache_purge_);
+  if (enable_cache_purge_) {
+    purge_context_->set_flush_file(flush_file_);
+  }
   purge_context_->SetUpdateCallback(
       NewPermanentCallback(this, &SystemCachePath::UpdateCachePurgeSet));
 }
@@ -350,6 +384,24 @@ bool SystemCachePath::HasServerContextNamed(StringPiece host) const {
     }
   }
   return false;
+}
+
+void SystemCachePath::FindOtherSites(const SystemServerContext* self,
+                                     PurgeWay way, bool* found,
+                                     bool* refuses) const {
+  ScopedMutex lock(mutex_.get());
+  for (SystemServerContext* server_context : server_context_set_) {
+    if (server_context == self) {
+      continue;
+    }
+    *found = true;
+    if (BlocksWholePurge(server_context->global_system_rewrite_options()
+                             ->block_purges()
+                             .mask,
+                         way)) {
+      *refuses = true;
+    }
+  }
 }
 
 std::vector<DaemonHtmlPurgeObserver*> SystemCachePath::purge_observers() const {

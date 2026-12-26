@@ -72,7 +72,6 @@ class TestHttpsBasic:
           fetch_until $URL 'fgrep -c css+' 1 --no-check-certificate
     """
 
-    @pytest.mark.not_envoy(reason="Envoy HTTPS listener does not rewrite HTML (needs PageSpeed filter per-listener init)")
     # not_nginx marker removed: native-TLS test
     def test_https_css_combination(
         self, https_client: PageSpeedClient, https_example_root: str
@@ -109,7 +108,6 @@ class TestHttpsBasic:
         assert mod_pagespeed or page_speed, \
             "Expected X-Mod-Pagespeed or X-Page-Speed header over HTTPS"
 
-    @pytest.mark.not_envoy(reason="Envoy HTTPS listener does not rewrite HTML (needs PageSpeed filter per-listener init)")
     # not_nginx marker removed: native-TLS test
     def test_https_combined_css_with_filters(
         self, https_client: PageSpeedClient, https_example_root: str
@@ -144,7 +142,6 @@ class TestHttpsBasic:
             "Combined CSS URL should include all CSS files",
         )
 
-    @pytest.mark.not_envoy(reason="Envoy HTTPS listener does not rewrite HTML (needs PageSpeed filter per-listener init)")
     # not_nginx marker removed: native-TLS test
     def test_https_combined_css_preserves_relativity(
         self, https_client: PageSpeedClient, https_example_root: str

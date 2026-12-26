@@ -82,7 +82,7 @@ test("the whole-server console's scope chip is not a link", async ({ page }) => 
   await mockAdmin(page, "pagespeed_global_admin", { ...F.allReplies(), config: F.CONFIG_GLOBAL, stats_json: F.STATS_GLOBAL });
   await openConsole(page, "pagespeed_global_admin", "#/overview");
   await ready(page);
-  await expect(page.getByTestId("console-scope")).toHaveText("Scope: Whole server");
+  await expect(page.getByTestId("console-scope")).toHaveText("Scope: Whole server. The figures cover every site this web server serves.");
   await expect(page.locator("a[data-testid=console-scope]")).toHaveCount(0);
 });
 

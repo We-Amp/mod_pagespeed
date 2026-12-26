@@ -497,8 +497,13 @@ size_t CurlFetch::HeaderCallback(char* buffer, size_t size, size_t nmemb,
       fetch->async_fetch_->response_headers()->Clear();
       return total;
     }
-    fetch->async_fetch_->response_headers()->set_status_code(
-        static_cast<int>(response_code));
+    ResponseHeaders* headers = fetch->async_fetch_->response_headers();
+    headers->set_status_code(static_cast<int>(response_code));
+    if (headers->Has(HttpAttributes::kTransferEncoding)) {
+      // It overrides a Content-Length (RFC 9112, 6.3), and libcurl passes the
+      // decoded body on.
+      headers->RemoveAll(HttpAttributes::kContentLength);
+    }
     fetch->headers_complete_ = true;
     fetch->async_fetch_->HeadersComplete();
   } else if (line.starts_with("HTTP/")) {

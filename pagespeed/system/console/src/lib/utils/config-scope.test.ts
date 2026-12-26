@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2024-2026 We-Amp B.V.
 
-import { describe, it, expect } from "vitest";
-import { displayHost, knownPerVhostScope, publicByConfiguration, resolveScope, scopeLine, statisticsScopeLine } from "./config-scope";
+import { describe, it, expect, vi } from "vitest";
+import { configAnswered, displayHost, knownPerVhostScope, publicByConfiguration, resolveScope, SCOPE_WAIT_MS, scopeLine, scopeSettled, statisticsScopeLine } from "./config-scope";
 
 describe("scopeLine", () => {
   it("names the vhost for a per-vhost console", () => {
@@ -35,6 +35,9 @@ describe("displayHost", () => {
   });
   it("drops a zero port", () => {
     expect(displayHost("www.example.test:0", "console.test")).toBe("www.example.test");
+    // A public console masks an internal host name: the host the browser used names it instead.
+    expect(displayHost("[internal address]", "console.test")).toBe("console.test");
+    expect(displayHost("[internal address]:8080", "console.test")).toBe("console.test");
   });
   it("falls back to the host the browser used when the name is empty", () => {
     expect(displayHost(":0", "console.test:8080")).toBe("console.test:8080");
@@ -96,5 +99,59 @@ describe("publicByConfiguration", () => {
     expect(publicByConfiguration("Options\n  PublicAdminAccess (paa)   False")).toBe(false);
     expect(publicByConfiguration("Options\n  StatisticsLogging (sl)   True")).toBe(false);
     expect(publicByConfiguration(undefined)).toBe(false);
+  });
+});
+
+describe("scopeSettled", () => {
+  const settled = async (p: Promise<void>) => {
+    let done = false;
+    void p.then(() => (done = true));
+    await Promise.resolve();
+    await Promise.resolve();
+    return done;
+  };
+
+  it("lets a read go at once when the scope is known or the path says whole server", async () => {
+    const never = new Promise<void>(() => {});
+    expect(await settled(scopeSettled({ config: { scope: "vhost", host: "a.test" } as never, isGlobal: false, configRead: never }))).toBe(true);
+    expect(await settled(scopeSettled({ config: null, isGlobal: true, configRead: never }))).toBe(true);
+  });
+
+  it("on a per-host path waits for the configuration, never longer than the cap", async () => {
+    vi.useFakeTimers();
+    try {
+      let answer = () => {};
+      const configRead = new Promise<void>((r) => (answer = r));
+      const waiting = scopeSettled({ config: null, isGlobal: false, configRead });
+      expect(await settled(waiting)).toBe(false);
+      answer();
+      expect(await settled(waiting)).toBe(true);
+      const stuck = scopeSettled({ config: null, isGlobal: false, configRead: new Promise<void>(() => {}) });
+      vi.advanceTimersByTime(SCOPE_WAIT_MS - 1);
+      expect(await settled(stuck)).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(await settled(stuck)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("configAnswered waits for the configuration even on the whole-server path, and as long as scopeSettled at most", async () => {
+    vi.useFakeTimers();
+    try {
+      let answer = () => {};
+      const configRead = new Promise<void>((r) => (answer = r));
+      const waiting = configAnswered({ configRead });
+      expect(await settled(waiting)).toBe(false);
+      answer();
+      expect(await settled(waiting)).toBe(true);
+      const stuck = configAnswered({ configRead: new Promise<void>(() => {}) });
+      vi.advanceTimersByTime(SCOPE_WAIT_MS - 1);
+      expect(await settled(stuck)).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(await settled(stuck)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

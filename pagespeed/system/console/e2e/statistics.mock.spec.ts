@@ -154,6 +154,26 @@ test("a per-host console marks the shared cache families as whole-server, and sa
   await expect(page.getByRole("region", { name: "Cyclone cache statistics" })).toHaveAttribute("aria-describedby", "stat-group-note-cyclone");
 });
 
+test("a counter the answer marks as the whole server's says so in its row, on a host's console only", async ({ page }) => {
+  const stats = F.STATS_VHOST.body as { variables: Record<string, number> };
+  const body = { ...stats, variables: { ...stats.variables, file_cache_hits: 200, num_flushes: 22, memcache_async: 1 }, server_wide: ["file_cache_hits", "num_flushes"] };
+  await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), config: F.CONFIG_VHOST, stats_json: F.ok(body) });
+  await openConsole(page, "pagespeed_admin", "#/statistics");
+  await page.getByLabel("Search counters").fill("num_flushes");
+  const row = page.getByRole("row", { name: /num_flushes/ });
+  await expect(row.getByTestId("scope-chip-server")).toBeVisible();
+  // Its family says it for the shared caches: not again in each row.
+  await page.getByLabel("Search counters").fill("file_cache_hits");
+  await expect(page.getByRole("row", { name: /file_cache_hits/ })).toBeVisible();
+  await expect(page.getByRole("row", { name: /file_cache_hits/ }).getByTestId("scope-chip-server")).toHaveCount(0);
+  await mockAdmin(page, "pagespeed_global_admin", { ...F.allReplies(), config: F.CONFIG_GLOBAL, stats_json: F.ok({ ...body, scope: "global" }) });
+  await openConsole(page, "pagespeed_global_admin", "#/statistics");
+  await expect(page.getByTestId("statistics-scope")).toHaveText("Whole-server statistics");
+  await page.getByLabel("Search counters").fill("num_flushes");
+  await expect(row).toBeVisible();
+  await expect(row.getByTestId("scope-chip-server")).toHaveCount(0);
+});
+
 test("the whole-server console shows no whole-server notes on its cache families", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", { config: F.CONFIG_GLOBAL, stats_json: F.STATS_GLOBAL });
   await openConsole(page, "pagespeed_global_admin", "#/statistics");
@@ -171,7 +191,8 @@ test("counters read Name | Value | Description, and zero values can be hidden", 
   await page.getByTestId("statistics-hide-zero").check();
   await expect.poll(() => rows.count()).toBeLessThan(before);
   for (const cell of await page.locator("table.stat-table .value-cell").allTextContents()) expect(cell.trim()).not.toBe("0");
-  await expect(page.getByRole("navigation", { name: "Statistics views" }).getByRole("link", { name: "Counters" })).toBeVisible();
+  // Graphs is a sidebar entry of its own: no second set of tabs between the two pages.
+  await expect(page.getByRole("navigation", { name: "Statistics views" })).toHaveCount(0);
 });
 
 test("counters this release never records sit in one closed group at the end", async ({ page }) => {
@@ -190,6 +211,8 @@ test("counters this release never records sit in one closed group at the end", a
   await expect(groups.last().locator("summary")).toHaveText(/^Not recorded in this release\s*3$/);
   await expect(groups.last()).not.toHaveAttribute("open", "");
   await expect(groups.first()).toHaveAttribute("open", "");
+  // They do not count toward the page's counters.
+  await expect(page.getByTestId("statistics-count")).toHaveText("2 of 2 counters");
   // A search that finds them opens the group.
   const search = page.getByRole("searchbox", { name: "Search counters" });
   await search.fill("worker-queue");
@@ -226,4 +249,18 @@ test("a cache family links to the Cache page's Storage view", async ({ page }) =
   await page.getByLabel("Search counters").fill("num_flushes");
   await expect(page.locator("details.stat-group").first()).toBeVisible();
   await expect(page.locator("[data-testid^=stat-group-storage-]")).toHaveCount(0);
+});
+
+test("a counter that holds a moment shows a date and time, the raw value on hover", async ({ page }) => {
+  const at = Date.UTC(2026, 11, 20, 7, 10, 47);
+  const vars = (F.STATS_VHOST.body as { variables: Record<string, number> }).variables;
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    stats_json: F.ok({ ...(F.STATS_VHOST.body as object), variables: { ...vars, process_start_ms: at } }),
+  });
+  await openConsole(page, "pagespeed_admin", "#/statistics");
+  await page.getByRole("searchbox", { name: "Search counters" }).fill("process_start_ms");
+  const row = page.locator("table.stat-table tbody tr").filter({ hasText: "process_start_ms" });
+  await expect(row.locator(".value-cell").first()).toHaveText("2026-12-20 07:10:47");
+  await expect(row.locator(".value-cell").first()).toHaveAttribute("title", `UTC+00:00; 2026-12-20T07:10:47.000Z (${at})`);
 });

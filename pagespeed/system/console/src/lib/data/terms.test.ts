@@ -48,10 +48,10 @@ function sourceFiles(dir: string): string[] {
 }
 
 /**
- * The module's own log line, quoted so a finding can recognise it: the
+ * The module's own log lines, quoted so a finding can recognise them: the
  * module's words, not the console's.
  */
-const QUOTED_LOG_LINE = /export const VOLUME_GENERATION_TEMPLATE =[\s\S]*?;\n/;
+const QUOTED_LOG_LINE = /export const VOLUME_(?:GENERATION_TEMPLATE|MOVED_PREFIX) =[\s\S]*?;\n/g;
 
 /** About's map of the earlier console's page names ("Message History"): quoted to say where each went. */
 const OLD_PAGE_NAMES = /const OLD_CONSOLE_PAGES\b[\s\S]*?\];\n/;
@@ -94,6 +94,7 @@ const COPY_MODULES = [
   "lib/data/stat-descriptions.ts",
   "lib/data/terms.ts",
   "lib/shortcuts.ts",
+  "lib/utils/changed-defaults.ts",
   "lib/utils/config-scope.ts",
   "lib/utils/daemon.ts",
   "lib/utils/delivered.ts",
@@ -104,6 +105,7 @@ const COPY_MODULES = [
   "lib/utils/not-optimized.ts",
   "lib/utils/overview.ts",
   "lib/utils/page-header.ts",
+  "lib/utils/purge-block.ts",
   "lib/utils/savings.ts",
   "lib/utils/serve-savings.ts",
   "lib/utils/since.ts",
@@ -281,8 +283,9 @@ function says(pattern: RegExp, skip: readonly string[] = []): string[] {
 
 /** The names each glossary term replaced. A banned entry is a whole phrase, so ordinary words still pass. */
 const RETIRED: readonly { use: string; banned: readonly RegExp[] }[] = [
-  // The query parameter PageSpeed=off is the module's own token, not a name for it.
-  { use: "the module", banned: [/\bPageSpeed\b(?!=)/, /\bthis server's (figure|optimized)\b/] },
+  // The query parameter PageSpeed=off is the module's own token, not a name for it, and a
+  // directory in a packaged path (C:\ProgramData\We-Amp\PageSpeed\…) is the install's own name.
+  { use: "the module", banned: [/(?<!\\)\bPageSpeed\b(?![=\\])/, /\bthis server's (figure|optimized)\b/] },
   { use: "the web server", banned: [/\bthe server process\b/i] },
   { use: TERMS.optimizerCache, banned: [/\b(optimizer|module) cache\b/i] },
   { use: "No optimizer is configured", banned: [/no optimizer is connected/i] },
@@ -291,7 +294,11 @@ const RETIRED: readonly { use: string; banned: readonly RegExp[] }[] = [
     use: TERMS.savedByModule,
     banned: [/Saved by this server/i, /Saved in delivery/i, /Delivered savings/i, /Optimized by this server/i],
   },
-  { use: TERMS.savedByOptimizerCache, banned: [/Optimizer cache serves/i, /Answered from the optimizer cache/i, /Saved by the optimizer cache/i] },
+  {
+    use: TERMS.savedByOptimizerCache,
+    banned: [/Optimizer cache serves/i, /Answered from the optimizer cache/i, /Saved by the optimizer cache/i, /Saved by the optimizer's cache/i],
+  },
+  { use: TERMS.countedByOptimizer, banned: [/Counted by the optimizer\b/] },
   { use: TERMS.rewriteTimeSavings, banned: [/Saved at rewrite time/i] },
   { use: TERMS.servedOptimized, banned: [/Optimized and served/i] },
   { use: UNUSABLE_RESOURCES, banned: [/Resources not usable for optimization/i] },
@@ -362,7 +369,7 @@ describe("the console's vocabulary", () => {
   }
 
   it("lists the retired names it holds", () => {
-    expect(RETIRED.flatMap((r) => r.banned)).toHaveLength(52);
+    expect(RETIRED.flatMap((r) => r.banned)).toHaveLength(54);
   });
 
   it("calls the optimizer by one name", () => {
@@ -390,8 +397,8 @@ describe("the console's vocabulary", () => {
   it("names each savings figure one way, spelled out in the glossary only", () => {
     expect(TERMS.rewriteTimeSavings).toBe("Rewrite-time savings");
     expect(TERMS.savedByModule).toBe("Saved by the module");
-    expect(TERMS.savedByOptimizerCache).toBe("Saved by the optimizer's cache");
-    expect(TERMS.countedByOptimizer).toBe("Counted by the optimizer");
+    expect(TERMS.savedByOptimizerCache).toBe("From the optimizer's cache");
+    expect(TERMS.countedByOptimizer).toBe("The optimizer's own count");
     for (const term of [TERMS.rewriteTimeSavings, TERMS.savedByModule, TERMS.savedByOptimizerCache, TERMS.countedByOptimizer]) {
       expect(uses(new RegExp(term)), term).toEqual([`lib/data/terms.ts: ${term}`]);
     }
@@ -455,7 +462,7 @@ describe("the console's vocabulary", () => {
     ]);
     // The HTML cache's whole has one noun and one definition.
     expect(TERMS.htmlPagesAnswered).toBe("HTML pages answered");
-    expect(DEFINITIONS.htmlPagesAnswered).toBe("Complete HTML responses with status 200.");
+    expect(DEFINITIONS.htmlPagesAnswered).toBe("Complete HTML responses with status 200. Markdown answers are not counted.");
     // "The cache" names no store, so it never carries a rate.
     expect(says(/the cache('s)? (hit )?rate/i)).toEqual([]);
     // A store's cache file is named only where the file is the subject (the Storage view).

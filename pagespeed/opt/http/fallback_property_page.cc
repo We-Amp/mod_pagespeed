@@ -41,6 +41,12 @@ FallbackPropertyPage::FallbackPropertyPage(
 
 FallbackPropertyPage::~FallbackPropertyPage() {}
 
+bool FallbackPropertyPage::HasCohort(const PropertyCache::Cohort* cohort) {
+  return actual_property_page_->HasCohort(cohort) &&
+         (property_page_with_fallback_values_ == nullptr ||
+          property_page_with_fallback_values_->HasCohort(cohort));
+}
+
 PropertyValue* FallbackPropertyPage::GetProperty(
     const PropertyCache::Cohort* cohort, const StringPiece& property_name) {
   PropertyValue* value =

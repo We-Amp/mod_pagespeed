@@ -285,6 +285,76 @@ TEST_F(ParserTest, string) {
   TestSstring("'ab\naoeu", 3, "ab");
   TestDstring("\"ab\naoeu", 3, "ab");
   TestDstring("\"ab\\\naoeu\"", 10, "abaoeu");
+  // The other newlines.
+  TestDstring("\"ab\raoeu", 3, "ab");
+  TestDstring("\"ab\faoeu", 3, "ab");
+  TestDstring("\"ab\\\raoeu\"", 10, "abaoeu");
+  TestDstring("\"ab\\\faoeu\"", 10, "abaoeu");
+  TestDstring("\"ab\\\r\naoeu\"", 11, "abaoeu");
+}
+
+// Text that cannot be read as it is written is kept as it is.
+TEST_F(ParserTest, TextWithErrorsIsKept) {
+  const char* const kDeclarations[] = {
+      // A string that is ended by a newline.
+      "a:'b\nc'", "a:'b\rc'", "a:'b\fc'",
+      // Characters that our strings cannot hold: a control character, a
+      // noncharacter and one past the end of Unicode.
+      "a:'b\x01'", "a:url(b\x01)", "a:url(b\xef\xbf\xbf)", "a:'b\xef\xbf\xbf'",
+      "a:url(b\\110000)", "a:'b\\110000'", "a:b\xef\xbf\xbf"};
+  for (const char* declaration : kDeclarations) {
+    SCOPED_TRACE(declaration);
+    Parser p(declaration);
+    p.set_preservation_mode(true);
+    std::unique_ptr<Declarations> declarations(p.ParseDeclarations());
+    EXPECT_NE(Parser::kNoError, p.unparseable_sections_seen_mask());
+    ASSERT_LE(1, declarations->size());
+    EXPECT_EQ(Property::UNPARSEABLE, declarations->at(0)->prop());
+  }
+}
+
+// A quote or bracket in an address without quotes makes it invalid, up to the
+// next closing parenthesis. The declaration after it is not affected.
+TEST_F(ParserTest, InvalidUnquotedUrlIsKept) {
+  for (const char* url : {"url(a\"b)", "url(a'b)", "url(a(b)", "url(a b')",
+                          "url(a /*b)", "url(a\"\\)b)", "url(/**/\"b\")"}) {
+    SCOPED_TRACE(url);
+    const string text = string("c:") + url + ";color:red";
+    Parser p(text);
+    p.set_preservation_mode(true);
+    std::unique_ptr<Declarations> declarations(p.ParseDeclarations());
+    EXPECT_NE(Parser::kNoError, p.unparseable_sections_seen_mask());
+    ASSERT_EQ(2, declarations->size());
+    EXPECT_EQ(Property::UNPARSEABLE, declarations->at(0)->prop());
+    EXPECT_EQ(Property::COLOR, declarations->at(1)->prop());
+  }
+  for (const char* url : {"url( a\\\"b\\(c )", "url(/*a*/b)", "url('a(b')"}) {
+    SCOPED_TRACE(url);
+    const string text = string("background-image:") + url;
+    Parser p(text);
+    std::unique_ptr<Declarations> declarations(p.ParseDeclarations());
+    ASSERT_EQ(1, declarations->size());
+    ASSERT_EQ(1, declarations->at(0)->values()->size());
+    EXPECT_EQ(Value::URI,
+              declarations->at(0)->values()->at(0)->GetLexicalUnitType());
+    EXPECT_EQ(Parser::kNoError, p.errors_seen_mask());
+  }
+}
+
+TEST_F(ParserTest, ImportWithErrorInUrlIsKept) {
+  for (const char* import : {"@import 'a\\110000';", "@import url(a\\110000);",
+                             "@import 'a\x01';", "@import url(a\xff);"}) {
+    SCOPED_TRACE(import);
+    Parser p(import);
+    p.set_preservation_mode(true);
+    std::unique_ptr<Stylesheet> stylesheet(p.ParseStylesheet());
+    EXPECT_EQ(0, stylesheet->imports().size());
+    ASSERT_EQ(1, stylesheet->rulesets().size());
+    ASSERT_EQ(Ruleset::UNPARSED_REGION, stylesheet->ruleset(0).type());
+    const CssStringPiece bytes =
+        stylesheet->ruleset(0).unparsed_region()->bytes_in_original_buffer();
+    EXPECT_EQ(import, string(bytes.data(), bytes.size()));
+  }
 }
 
 TEST_F(ParserTest, anynum) {
@@ -1897,16 +1967,16 @@ TEST_F(ParserTest, CharsetError) {
   EXPECT_EQ("/* AUTHOR */\n@charset \"UTF-8\";\n\n\n\n",
             stylesheet->ToString());
 
-  // Error: Identifier instead of string.
+  // Browsers ignore it: identifier instead of string.
   Parser p2("@charset foobar;");
   stylesheet.reset(p2.ParseStylesheet());
-  EXPECT_EQ(Parser::kCharsetError, p2.errors_seen_mask());
+  EXPECT_EQ(Parser::kNoError, p2.errors_seen_mask());
   EXPECT_EQ("/* AUTHOR */\n\n\n\n\n", stylesheet->ToString());
 
-  // Error: Bad format.
+  // Browsers ignore it: text after the string.
   Parser p3("@charset \"UTF-8\" \"or 9\";");
   stylesheet.reset(p3.ParseStylesheet());
-  EXPECT_EQ(Parser::kCharsetError, p3.errors_seen_mask());
+  EXPECT_EQ(Parser::kNoError, p3.errors_seen_mask());
   EXPECT_EQ("/* AUTHOR */\n\n\n\n\n", stylesheet->ToString());
 
   // Error: No closing ;
@@ -1916,6 +1986,52 @@ TEST_F(ParserTest, CharsetError) {
   // @charset is still recorded even though it was unclosed.
   EXPECT_EQ("/* AUTHOR */\n@charset \"UTF-8\";\n\n\n\n",
             stylesheet->ToString());
+}
+
+TEST_F(ParserTest, OnlyAnEffectiveCharsetIsKept) {
+  const struct {
+    const char* css;
+    size_t charsets;
+  } kCases[] = {
+      {"@charset \"utf-8\";a{b:c}", 1},
+      {" @charset \"utf-8\";a{b:c}", 0},
+      {"/* x */@charset \"utf-8\";a{b:c}", 0},
+      {"@charset  \"utf-8\";a{b:c}", 0},
+      {"@charset 'utf-8';a{b:c}", 0},
+      {"@CHARSET \"utf-8\";a{b:c}", 0},
+      {"@charset \"utf\\2d 8\";a{b:c}", 0},
+      {"@charset \"utf-8\";@charset \"gbk\";a{b:c}", 1},
+      {"a{}@charset \"gbk\";a{b:c}", 0},
+  };
+  for (const auto& test : kCases) {
+    SCOPED_TRACE(test.css);
+    Parser p(test.css);
+    p.set_preservation_mode(true);
+    std::unique_ptr<Stylesheet> stylesheet(p.ParseStylesheet());
+    EXPECT_EQ(Parser::kNoError, p.errors_seen_mask());
+    EXPECT_EQ(test.charsets, stylesheet->charsets().size());
+    for (const Ruleset* ruleset : stylesheet->rulesets()) {
+      EXPECT_EQ(Ruleset::RULESET, ruleset->type());
+    }
+  }
+}
+
+TEST_F(ParserTest, SelectorErrorSkipsWholeTokens) {
+  // The '{' in a string, in () or in [] is not the start of the declarations.
+  for (const char* selector :
+       {"a % \"{b:c} d\" e", "a % '{' e", "a % ({b:c}) e", "a % [{b:c}] e",
+        "a[%\"{\"] e", "a % \\{ e"}) {
+    SCOPED_TRACE(selector);
+    const string css = string(selector) + "{f:g}h{i:j}";
+    Parser p(css);
+    p.set_preservation_mode(true);
+    std::unique_ptr<Stylesheet> stylesheet(p.ParseStylesheet());
+    EXPECT_EQ(Parser::kNoError, p.errors_seen_mask());
+    ASSERT_EQ(2, stylesheet->rulesets().size());
+    const Selectors& selectors = stylesheet->ruleset(0).selectors();
+    EXPECT_TRUE(selectors.is_dummy());
+    EXPECT_EQ(selector, selectors.bytes_in_original_buffer());
+  }
 }
 
 TEST_F(ParserTest, AcceptCorrectValues) {
@@ -2031,6 +2147,57 @@ TEST_F(ParserTest, ComplexFunction) {
       "-webkit-gradient(linear, left top, left bottom, "
       "from(#cccccc), to(#dddddd))",
       val->ToString());
+}
+
+// An empty function argument is kept: "var(--a,)" has an empty fallback, which
+// is not the same as "var(--a)".
+TEST_F(ParserTest, FunctionEmptyArguments) {
+  static const struct {
+    const char* input;
+    const char* expected;
+    int params;
+  } kCases[] = {
+      {"var(--a,)", "var(--a, )", 2},
+      {"var(--a, )", "var(--a, )", 2},
+      {"var( --a , /* none */ )", "var(--a, )", 2},
+      {"var(--a,,b)", "var(--a, , b)", 3},
+      {"var(--a,,)", "var(--a, , )", 3},
+      {"var(,b)", "var(, b)", 2},
+      {"f(,)", "f(, )", 2},
+      {"env(x,)", "env(x, )", 2},
+      {"var(--a, var(--b,))", "var(--a, var(--b, ))", 2},
+      {"var(--a, b c,)", "var(--a, b c, )", 4},
+      // No empty argument.
+      {"f()", "f()", 0},
+      {"f( )", "f()", 0},
+      {"f(a)", "f(a)", 1},
+      {"f(a , b c)", "f(a, b c)", 3},
+  };
+  for (bool preserve : {false, true}) {
+    for (const auto& c : kCases) {
+      SCOPED_TRACE(c.input);
+      Parser p(c.input);
+      p.set_preservation_mode(preserve);
+      std::unique_ptr<Value> val(ParseAny(&p));
+      ASSERT_TRUE(val != nullptr);
+      EXPECT_EQ(Parser::kNoError, p.errors_seen_mask());
+      ASSERT_EQ(Value::FUNCTION, val->GetLexicalUnitType());
+      EXPECT_EQ(c.params, val->GetParametersWithSeparators()->size());
+      EXPECT_EQ(c.expected, val->ToString());
+      // Copies are equal and keep the empty arguments.
+      const Value copy(*val);
+      EXPECT_TRUE(copy.Equals(*val));
+      EXPECT_EQ(c.expected, copy.ToString());
+    }
+  }
+
+  // The number of arguments counts for rect(), and rgb() takes three numbers.
+  for (const char* input : {"rect(1px,2px,3px,4px,)", "rgb(1,2,3,)"}) {
+    SCOPED_TRACE(input);
+    Parser p(input);
+    std::unique_ptr<Value> val(ParseAny(&p));
+    EXPECT_TRUE(val == nullptr);
+  }
 }
 
 TEST_F(ParserTest, MaxNestedFunctions) {
@@ -3079,51 +3246,166 @@ TEST_F(ParserTest, TopLevelAtRuleSemicolonUnaffected) {
   }
 }
 
-TEST_F(ParserTest, GroupBodyStraySemicolonRecovered) {
-  // A stray ';' at statement position inside a group body (a common
-  // hand-authoring artifact) is skipped, browser-style, keeping the sheet
-  // cleanly parsed — and therefore combinable. Before group rules were
-  // parsed, the opaque at-rule path also accepted this input; acceptance
-  // must not regress.
-  for (bool preserve : {false, true}) {
-    SCOPED_TRACE(preserve ? "preservation" : "non-preservation");
-    Parser p("@supports (a:b) { .x { width: 1px }; ; .y { width: 2px } }");
-    p.set_preservation_mode(preserve);
-    std::unique_ptr<Stylesheet> t(p.ParseStylesheet());
-    EXPECT_EQ(Parser::kNoError, p.errors_seen_mask());
-    EXPECT_EQ(Parser::kNoError, p.unparseable_sections_seen_mask());
-    EXPECT_TRUE(p.Done());
-    ASSERT_EQ(1, t->rulesets().size());
-    ASSERT_EQ(Ruleset::GROUP_RULE, t->ruleset(0).type());
-    const Stylesheet& body = t->ruleset(0).group_body();
-    ASSERT_EQ(2, body.rulesets().size());
-    EXPECT_EQ(Ruleset::RULESET, body.ruleset(0).type());
-    EXPECT_EQ(Ruleset::RULESET, body.ruleset(1).type());
+// The bytes of an unparsed region.
+string RegionBytes(const Ruleset& ruleset) {
+  CssStringPiece bytes = ruleset.unparsed_region()->bytes_in_original_buffer();
+  return string(bytes.data(), bytes.size());
+}
+
+TEST_F(ParserTest, BlockStraySemicolonKeptWithNextStatement) {
+  // A ';' in front of a statement in a block: browsers disagree on whether
+  // the statement applies, so both are kept verbatim as one region. The rules
+  // around them are parsed as usual.
+  struct Case {
+    const char* body;
+    const char* region;
+    int before;  // Parsed rules before the region.
+    int after;   // Parsed rules after it.
+  };
+  const Case kCases[] = {
+      // Leading, middle, double.
+      {";.x{b:c}", ";.x{b:c}", 0, 0},
+      {".a{b:c};.x{b:c}.d{e:f}", ";.x{b:c}", 1, 1},
+      {".a{b:c}; ; .x { b: c } .d{e:f}", "; ; .x { b: c }", 1, 1},
+      // A trailing ';' after the region is still dropped.
+      {".a{b:c};.x{b:c};", ";.x{b:c}", 1, 0},
+      {".a{b:c};/* } */.x{b:c}", ";/* } */.x{b:c}", 1, 0},
+      // Before an at-rule. A statement without a block does not end the
+      // region: some browsers read on to the next block.
+      {".a{b:c};@font-face{b:c}.d{e:f}", ";@font-face{b:c}", 1, 1},
+      {".a{b:c};@page{b:c}", ";@page{b:c}", 1, 0},
+      {".a{b:c};@supports (g:h){.x{b:c}}.d{e:f}",
+       ";@supports (g:h){.x{b:c}}", 1, 1},
+      {";@layer x;.x{b:c}.d{e:f}", ";@layer x;.x{b:c}", 0, 1},
+      {";b:c;.x{b:c}.d{e:f}", ";b:c;.x{b:c}", 0, 1},
+      // Braces that do not end the block.
+      {";.x[y=\"}\"]{b:\"}\"}.d{e:f}", ";.x[y=\"}\"]{b:\"}\"}", 0, 1},
+      {";.x\\{y{b:url({})}.d{e:f}", ";.x\\{y{b:url({})}", 0, 1},
+      {";.x{b:c)}.d{e:f}", ";.x{b:c)}", 0, 1},
+  };
+  for (const char* group :
+       {"@media screen", "@supports (a:b)", "@layer l", "@container (a:b)"}) {
+    const bool media = string(group) == "@media screen";
+    for (const Case& c : kCases) {
+      const string css = string(group) + "{" + c.body + "}.last{b:c}";
+      SCOPED_TRACE(css);
+      Parser p(css);
+      p.set_preservation_mode(true);
+      std::unique_ptr<Stylesheet> t(p.ParseStylesheet());
+      EXPECT_EQ(Parser::kNoError, p.errors_seen_mask());
+      EXPECT_TRUE(Parser::kSelectorError & p.unparseable_sections_seen_mask());
+      EXPECT_TRUE(p.Done());
+      const int in_block = c.before + 1 + c.after;
+      ASSERT_EQ(media ? in_block + 1 : 2, t->rulesets().size());
+      // The block ends where it did: the rule after it is outside.
+      const Ruleset& last = t->ruleset(t->rulesets().size() - 1);
+      ASSERT_EQ(Ruleset::RULESET, last.type());
+      EXPECT_TRUE(last.media_queries().empty());
+      const Stylesheet& body = media ? *t : t->ruleset(0).group_body();
+      if (!media) {
+        ASSERT_EQ(in_block, body.rulesets().size());
+      }
+      EXPECT_EQ(0, body.font_faces().size());
+      for (int i = 0; i < in_block; ++i) {
+        const Ruleset& r = body.ruleset(i);
+        if (i == c.before) {
+          ASSERT_EQ(Ruleset::UNPARSED_REGION, r.type());
+          EXPECT_EQ(c.region, RegionBytes(r));
+        } else {
+          EXPECT_EQ(Ruleset::RULESET, r.type());
+        }
+        EXPECT_EQ(media ? 1 : 0, r.media_queries().size());
+      }
+    }
   }
 }
 
-TEST_F(ParserTest, MediaBodyStraySemicolonRecovered) {
-  // @media parity with GroupBodyStraySemicolonRecovered above: a stray ';' at
-  // statement position inside an @media body is skipped, browser-style. The
-  // flattened model has no @media node, so both survivors land at top level
-  // carrying the "screen" annotation.
-  for (bool preserve : {false, true}) {
-    SCOPED_TRACE(preserve ? "preservation" : "non-preservation");
-    Parser p("@media screen { .x { width: 1px }; ; .y { width: 2px } }");
-    p.set_preservation_mode(preserve);
+TEST_F(ParserTest, NestedBlockStraySemicolonKept) {
+  // The innermost block holds the region, and every closing brace is found.
+  Parser p(
+      "@layer l{@supports (a:b){@media screen{.a{b:c};.x{b:c}}.d{e:f}}"
+      ".g{h:i}}.last{b:c}");
+  p.set_preservation_mode(true);
+  std::unique_ptr<Stylesheet> t(p.ParseStylesheet());
+  EXPECT_EQ(Parser::kNoError, p.errors_seen_mask());
+  ASSERT_EQ(2, t->rulesets().size());
+  const Stylesheet& layer = t->ruleset(0).group_body();
+  ASSERT_EQ(2, layer.rulesets().size());
+  const Stylesheet& supports = layer.ruleset(0).group_body();
+  ASSERT_EQ(3, supports.rulesets().size());
+  ASSERT_EQ(Ruleset::UNPARSED_REGION, supports.ruleset(1).type());
+  EXPECT_EQ(";.x{b:c}", RegionBytes(supports.ruleset(1)));
+  EXPECT_EQ(1, supports.ruleset(1).media_queries().size());
+  EXPECT_TRUE(supports.ruleset(2).media_queries().empty());
+}
+
+TEST_F(ParserTest, BlockStraySemicolonWithoutSafeRegionFails) {
+  // No verbatim form that is safe on its own: the error is kept, so that the
+  // whole sheet is left as it is.
+  const char* kCases[] = {
+      // No block between the ';' and the end of the enclosing block.
+      "@media screen{.a{b:c};.x}.d{e:f}",
+      "@supports (a:b){.a{b:c};.x}.d{e:f}",
+      "@layer l{.a{b:c};@layer x;}.d{e:f}",
+      // Unbalanced.
+      "@media screen{;.x:is(.y{b:c}}.d{e:f}",
+      "@container (a:b){;.x[y{b:c}}.d{e:f}",
+      // EOF.
+      "@media screen{.a{b:c};.x{b:c",
+      "@supports (a:b){.a{b:c};.x",
+      // Written without an @media block.
+      "@media{.a{b:c};.x{b:c}}",
+      "@supports (a:b){@media{;.x{b:c}}}",
+  };
+  for (const char* css : kCases) {
+    SCOPED_TRACE(css);
+    Parser p(css);
+    p.set_preservation_mode(true);
     std::unique_ptr<Stylesheet> t(p.ParseStylesheet());
-    EXPECT_EQ(Parser::kNoError, p.errors_seen_mask());
-    EXPECT_EQ(Parser::kNoError, p.unparseable_sections_seen_mask());
+    EXPECT_NE(Parser::kNoError, p.errors_seen_mask());
     EXPECT_TRUE(p.Done());
-    ASSERT_EQ(2, t->rulesets().size());
-    EXPECT_EQ(Ruleset::RULESET, t->ruleset(0).type());
-    EXPECT_EQ(Ruleset::RULESET, t->ruleset(1).type());
-    ASSERT_EQ(1, t->ruleset(0).media_queries().size());
-    EXPECT_EQ("screen",
-              UnicodeTextToUTF8(t->ruleset(0).media_query(0).media_type()));
-    ASSERT_EQ(1, t->ruleset(1).media_queries().size());
-    EXPECT_EQ("screen",
-              UnicodeTextToUTF8(t->ruleset(1).media_query(0).media_type()));
+  }
+}
+
+TEST_F(ParserTest, BlockStraySemicolonWithoutPreservationMode) {
+  // Nothing can be kept verbatim: the statement is left out and the error
+  // says so. The rest of the sheet is still parsed.
+  for (const char* css :
+       {"@media screen{.a{b:c};.x{b:c}.d{e:f}}.last{b:c}",
+        "@supports (a:b){.a{b:c};;.x{b:c}.d{e:f}}.last{b:c}"}) {
+    SCOPED_TRACE(css);
+    Parser p(css);
+    std::unique_ptr<Stylesheet> t(p.ParseStylesheet());
+    EXPECT_TRUE(Parser::kSelectorError & p.errors_seen_mask());
+    EXPECT_TRUE(p.Done());
+    const string text = t->ToString();
+    EXPECT_NE(string::npos, text.find("a {")) << text;
+    EXPECT_EQ(string::npos, text.find("x {")) << text;
+    EXPECT_NE(string::npos, text.find("d {")) << text;
+    EXPECT_NE(string::npos, text.find("last {")) << text;
+  }
+}
+
+TEST_F(ParserTest, GroupBodyTailStraySemicolonRecovered) {
+  // With nothing after it in the block, a ';' means the same everywhere and
+  // is dropped.
+  for (const char* css :
+       {"@supports (a:b){.x{c:d};}", "@layer l{.x{c:d};}",
+        "@container (a:b){.x{c:d} ; ; /* e */ }"}) {
+    for (bool preserve : {false, true}) {
+      SCOPED_TRACE(string(preserve ? "preservation " : "plain ") + css);
+      Parser p(css);
+      p.set_preservation_mode(preserve);
+      std::unique_ptr<Stylesheet> t(p.ParseStylesheet());
+      EXPECT_EQ(Parser::kNoError, p.errors_seen_mask());
+      EXPECT_EQ(Parser::kNoError, p.unparseable_sections_seen_mask());
+      EXPECT_TRUE(p.Done());
+      ASSERT_EQ(1, t->rulesets().size());
+      ASSERT_EQ(Ruleset::GROUP_RULE, t->ruleset(0).type());
+      const Stylesheet& body = t->ruleset(0).group_body();
+      ASSERT_EQ(1, body.rulesets().size());
+      EXPECT_EQ(Ruleset::RULESET, body.ruleset(0).type());
+    }
   }
 }
 
@@ -3148,27 +3430,12 @@ TEST_F(ParserTest, MediaBodyTailStraySemicolonRecovered) {
   }
 }
 
-TEST_F(ParserTest, MediaBodyLeadingAndOnlyStraySemicolon) {
-  // The loop-head placement covers a ';' in leading position too, not only
-  // the trailing one, and a body holding nothing but a ';' is accepted as an
-  // empty block. @media has no AST node of its own, so the empty block simply
-  // stops being emitted rather than falling back to original bytes.
+TEST_F(ParserTest, MediaBodyOnlyStraySemicolon) {
+  // A body holding nothing but a ';' is accepted as an empty block. @media has
+  // no AST node of its own, so the empty block simply stops being emitted
+  // rather than falling back to original bytes.
   for (bool preserve : {false, true}) {
     SCOPED_TRACE(preserve ? "preservation" : "non-preservation");
-    {
-      // Leading position: the rule after the ';' still parses.
-      Parser p("@media screen{;.a{b:c}}");
-      p.set_preservation_mode(preserve);
-      std::unique_ptr<Stylesheet> t(p.ParseStylesheet());
-      EXPECT_EQ(Parser::kNoError, p.errors_seen_mask());
-      EXPECT_EQ(Parser::kNoError, p.unparseable_sections_seen_mask());
-      EXPECT_TRUE(p.Done());
-      ASSERT_EQ(1, t->rulesets().size());
-      EXPECT_EQ(Ruleset::RULESET, t->ruleset(0).type());
-      ASSERT_EQ(1, t->ruleset(0).media_queries().size());
-      EXPECT_EQ("screen",
-                UnicodeTextToUTF8(t->ruleset(0).media_query(0).media_type()));
-    }
     {
       // Only a ';': zero rulesets, clean masks.
       Parser p("@media screen{;}");

@@ -559,6 +559,14 @@ build:win-asan --linkopt=clang_rt.asan_dynamic_runtime_thunk-x86_64.lib
 build:win-asan --linkopt=/NODEFAULTLIB:stl_asan.lib
 build:win-asan --linkopt=/INCREMENTAL:NO
 build:win-asan --linkopt=/DEBUG
+# Commit 64 KiB of each thread's stack at the start (1 MiB stays reserved). The
+# ASan runtime prepares the shadow memory of the stack only for threads made
+# through CreateThread. On another stack, such as that of one of the system's
+# pool threads, the first access to it is a fault that the runtime repairs. To
+# report that fault, Windows puts the register state on the same stack: 11 KiB
+# or more on processors with large register state. If the committed part of the
+# stack has no room for it, the process ends without a report.
+build:win-asan --linkopt=/STACK:1048576,65536
 build:win-asan --strip=never
 build:win-asan --build_tag_filters=-no_san
 build:win-asan --test_tag_filters=-no_san

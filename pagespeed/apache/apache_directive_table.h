@@ -210,6 +210,7 @@ struct OptionCommand {
 constexpr OptionCommand CommandForOptionScope(
     RewriteOptions::OptionScope scope) {
   switch (scope) {
+    case RewriteOptions::kConfigFileScope:
     case RewriteOptions::kDirectoryScope:
     case RewriteOptions::kQueryScope:
       return {kOrAll, VHostHandling::kNotProcessScope};
@@ -237,6 +238,17 @@ void ForEachOptionCommand(
 // Old spellings the module accepts under a new name.  Returns the name to
 // parse `directive` as (`directive` itself when it is not an old spelling).
 StringPiece CanonicalDirectiveName(StringPiece directive);
+
+// Whether the directive has no effect in .htaccess: it is accepted there, so
+// that the pages of the directory keep working, but it is not applied.
+// `directive` is the name as written.
+bool IsIgnoredInHtaccess(StringPiece directive);
+
+// Whether to log that `directive` is ignored in `file`: true once for each
+// pair in the life of the process, and never again after kMaxIgnoredLogged
+// pairs. Apache reads .htaccess on every request.
+bool ShouldLogIgnored(StringPiece directive, StringPiece file);
+inline constexpr size_t kMaxIgnoredLogged = 1000;
 
 // mod_pagespeed's own rule for a process-scope option used below the main
 // server config: inside a <VirtualHost> it is an error (strict) or a warning

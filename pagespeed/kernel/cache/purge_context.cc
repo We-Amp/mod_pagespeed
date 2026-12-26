@@ -23,7 +23,6 @@
 
 #include "base/logging.h"
 #include "pagespeed/kernel/base/abstract_mutex.h"
-#include "pagespeed/kernel/base/atomic_bool.h"
 #include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/file_system.h"
 #include "pagespeed/kernel/base/function.h"
@@ -58,59 +57,14 @@ const char PurgeContext::kFileWriteFailures[] = "purge_file_write_failures";
 const char PurgeContext::kFileWrites[] = "purge_file_writes";
 const char PurgeContext::kPurgeIndex[] = "purge_index";
 const char PurgeContext::kPurgeSetFull[] =
-    "purge set is full: purge this URL from the global admin console";
+    "The purge record is full, so this URL was not purged. To make room, purge "
+    "the whole cache, or touch cache.flush on the server unless "
+    "CacheFlushFilename names that file.";
 
 // TODO(jmarantz): make it possible to avoid showing this implementation detail
 // in the statistics page.
 const char PurgeContext::kPurgePollTimestampMs[] = "_purge_poll_timestamp_ms";
-
-namespace {
-
-// Wrapper class around an UpDownCounter which makes it guaranteed to be
-// locally consistent, even if the backing UpDownCounter is non-functional
-// due to a shared-memory failure or statistics being turned off.
-class BackupUpDownCounter : public UpDownCounter {
- public:
-  // Takes ownership of mutex.
-  BackupUpDownCounter(UpDownCounter* counter, AbstractMutex* mutex)
-      : counter_(counter), mutex_(mutex), local_counter_(0) {}
-
-  int64 Get() const override {
-    // Don't take the lock for local_counter unless we have actually set some
-    // value in the past, yet we can't retrieve it from the real UpDownCounter.
-    bool was_set = was_set_.value();
-    int64 val = counter_->Get();
-    if (was_set && (val == 0)) {
-      ScopedMutex lock(mutex_.get());
-      val = local_counter_;
-    }
-    return val;
-  }
-
-  StringPiece GetName() const override { return counter_->GetName(); }
-
-  void Set(int64 value) override {
-    counter_->Set(value);
-    {
-      ScopedMutex lock(mutex_.get());
-      local_counter_ = value;
-      was_set_.set_value(true);
-    }
-  }
-
-  int64 AddHelper(int64 delta) override {
-    LOG(DFATAL) << "AddHelper is not used in PurgeContext";
-    return 0;
-  }
-
- private:
-  UpDownCounter* counter_;
-  std::unique_ptr<AbstractMutex> mutex_;
-  int64 local_counter_ GUARDED_BY(mutex_);
-  AtomicBool was_set_;
-};
-
-}  // namespace
+const char PurgeContext::kPurgeFlushTimestampMs[] = "_purge_flush_timestamp_ms";
 
 PurgeContext::PurgeContext(StringPiece filename, FileSystem* file_system,
                            Timer* timer, int max_bytes_in_cache,
@@ -125,9 +79,11 @@ PurgeContext::PurgeContext(StringPiece filename, FileSystem* file_system,
       mutex_(thread_system->NewMutex()),
       pending_purges_(max_bytes_in_cache),
       local_purge_index_(0),
+      last_poll_ms_(0),
       num_consecutive_failures_(0),
       waiting_for_interprocess_lock_(false),
       reading_(false),
+      has_read_(false),
       enable_purge_(true),
       max_bytes_in_cache_(max_bytes_in_cache),
       request_batching_delay_ms_(0),
@@ -138,9 +94,10 @@ PurgeContext::PurgeContext(StringPiece filename, FileSystem* file_system,
       file_write_failures_(statistics->GetVariable(kFileWriteFailures)),
       file_writes_(statistics->GetVariable(kFileWrites)),
       purge_index_(statistics->GetVariable(kPurgeIndex)),
-      purge_poll_timestamp_ms_(new BackupUpDownCounter(
-          statistics->GetUpDownCounter(kPurgePollTimestampMs),
-          thread_system->NewMutex())),
+      purge_poll_timestamp_ms_(
+          statistics->GetUpDownCounter(kPurgePollTimestampMs)),
+      purge_flush_timestamp_ms_(
+          statistics->GetUpDownCounter(kPurgeFlushTimestampMs)),
       scheduler_(scheduler),
       message_handler_(handler) {
   purge_set_.MakeWriteable()->set_max_size(max_bytes_in_cache_);
@@ -157,6 +114,7 @@ void PurgeContext::InitStats(Statistics* statistics) {
   statistics->AddVariable(kFileWriteFailures);
   statistics->AddVariable(kPurgeIndex);
   statistics->AddUpDownCounter(kPurgePollTimestampMs);
+  statistics->AddUpDownCounter(kPurgeFlushTimestampMs);
 }
 
 bool PurgeContext::ParseAndValidateTimestamp(StringPiece time_string,
@@ -397,7 +355,9 @@ void PurgeContext::ModifyPurgeSet(PurgeSet* purges_from_file,
   // Merged last, against the set as it now stands in the file: a record
   // that does not fit is refused rather than evicting someone else's.
   for (NonEvictingPurge& purge : pending_non_evicting_purges_) {
-    if (purges_from_file->PutWithoutEviction(purge.url, purge.timestamp_ms)) {
+    if (purges_from_file->PutWithoutEviction(purge.url, purge.timestamp_ms) ||
+        (DropFlushedPurges(purges_from_file) &&
+         purges_from_file->PutWithoutEviction(purge.url, purge.timestamp_ms))) {
       return_non_evicting->push_back(purge);
     } else {
       refused_callbacks->push_back(purge.callback);
@@ -433,6 +393,19 @@ void PurgeContext::ModifyPurgeSet(PurgeSet* purges_from_file,
   // another failure ensues.
   *failures = num_consecutive_failures_;
   num_consecutive_failures_ = 0;
+}
+
+bool PurgeContext::DropFlushedPurges(PurgeSet* purges) {
+  const int64 flush_time_ms = applied_flush_time_ms_;
+  if (flush_time_ms <= purges->global_invalidation_timestamp_ms()) {
+    return false;
+  }
+  // Merging leaves out what the global timestamp covers.
+  PurgeSet kept(max_bytes_in_cache_);
+  kept.UpdateGlobalInvalidationTimestampMs(flush_time_ms);
+  kept.Merge(*purges);
+  purges->Swap(&kept);
+  return true;
 }
 
 bool PurgeContext::WritePurgeFile(const GoogleString& buffer) {
@@ -550,22 +523,64 @@ void PurgeContext::AddPurgeUrlWithoutEviction(StringPiece url,
 
 void PurgeContext::PollFileSystem() {
   int64 now_ms = timer_->NowMs();
-  int64 delta_ms = now_ms - purge_poll_timestamp_ms_->Get();
   int64 global_purge_index = purge_index_->Get();
   mutex_->Lock();
   bool needs_update = (local_purge_index_ < global_purge_index);
-  if (!reading_ && (needs_update || (delta_ms >= kCheckCacheIntervalMs))) {
+  // Every process keeps the time for each of its files.  The statistics are
+  // shared by all files, so a time in there would let the polls of one file
+  // put off those of another.
+  if (!reading_ && (needs_update || !has_read_ ||
+                    now_ms - last_poll_ms_ >= kCheckCacheIntervalMs)) {
+    // What a first read finds is not news to the other processes.
+    const bool is_first = !has_read_;
     if (needs_update) {
       local_purge_index_ = global_purge_index;
     }
     reading_ = true;
+    has_read_ = true;
+    last_poll_ms_ = now_ms;
     mutex_->Unlock();
     purge_poll_timestamp_ms_->Set(now_ms);
-    ReadFileAndCallCallbackIfChanged(needs_update);
+    ReadFileAndCallCallbackIfChanged(needs_update || is_first);
     mutex_->Lock();
     reading_ = false;
   }
   mutex_->Unlock();
+}
+
+bool PurgeContext::ApplyFlushFile(PurgeSet* purges) {
+  if (!enable_purge_ || flush_file_.empty()) {
+    return false;
+  }
+  bool is_news = false;
+  NullMessageHandler null_handler;
+  int64 flush_time_sec = 0;
+  if (!file_system_->Mtime(flush_file_, &flush_time_sec, &null_handler)) {
+    flush_time_sec = 0;
+  }
+  const int64 flush_time_ms = flush_time_sec * Timer::kSecondMs;
+  const int64 now_ms = timer_->NowMs();
+  if (flush_time_ms <= now_ms) {
+    if (flush_time_ms > applied_flush_time_ms_) {
+      applied_flush_time_ms_ = flush_time_ms;
+      is_news = purge_flush_timestamp_ms_->SetReturningPreviousValue(
+                    flush_time_ms) != flush_time_ms;
+    }
+  } else if (flush_time_ms != warned_flush_time_ms_) {
+    warned_flush_time_ms_ = flush_time_ms;
+    GoogleString flush_time, now;
+    ConvertTimeToString(flush_time_ms, &flush_time);
+    ConvertTimeToString(now_ms, &now);
+    message_handler_->Message(
+        kWarning,
+        "The time of %s is in the future: %s, and it is now %s. The cache is "
+        "flushed when that time comes; touch the file again to flush it now.",
+        flush_file_.c_str(), flush_time.c_str(), now.c_str());
+  }
+  if (applied_flush_time_ms_ > 0) {
+    purges->UpdateGlobalInvalidationTimestampMs(applied_flush_time_ms_);
+  }
+  return is_news;
 }
 
 void PurgeContext::ReadFileAndCallCallbackIfChanged(bool needs_update) {
@@ -578,17 +593,21 @@ void PurgeContext::ReadFileAndCallCallbackIfChanged(bool needs_update) {
   // But under mutex we have set reading_ so another thread doesn't
   // try a concurrent read.
   DCHECK(reading_);
+  // First, so that the set takes the older times in the purge file as
+  // covered; a set refuses a time far before the last one it was given.
+  const bool new_flush = ApplyFlushFile(mutable_purges_from_file);
   ReadPurgeFile(mutable_purges_from_file);
 
   {
     ScopedMutex lock(mutex_.get());
     if (!purge_set_->Equals(*purges_from_file)) {
-      if (!needs_update) {
+      if (!needs_update || new_flush) {
         // This update was induced by a timeout in this process, rather
         // than by a signal from another process or an UpdateCachePurgeFile
         // in this process.  This signals to other child processes that their
         // local_purge_index_ state is now stale and they must re-read.  We
-        // only do this if the purge-set from disk actually changed.
+        // only do this if the purge-set from disk actually changed.  A touch
+        // of the flush file signals nobody, so whoever sees it first does.
         purge_index_->Add(1);
       }
       purge_set_ = purges_from_file;

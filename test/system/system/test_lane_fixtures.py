@@ -197,6 +197,8 @@ SECONDARY_VHOSTS = [
     "broken-fetch.example.com",
     "image-rewrite-with-flush.example.com",
     "respectvary.example.com",
+    "agent-optimize-on.example.com",
+    "agent-optimize-off.example.com",
     "redirect.example.com",
     "issue809.example.com",
     "content-encoding.example.com",
@@ -226,6 +228,12 @@ SECONDARY_VHOSTS = [
     "shmcache.example.com",
     "ipro-proxy.example.com",
     "stats-local-only.example.com",
+    "operator-closed.example.com",
+    "operator-open.example.com",
+    "operator-shared-a.example.com",
+    "operator-shared-b.example.com",
+    "operator-other-mode.example.com",
+    "operator-other-mode-off.example.com",
 ]
 
 # (alias, ServerName) pairs handler_access_messages.sh addresses by alias.
