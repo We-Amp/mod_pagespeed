@@ -47,7 +47,7 @@ bool IsSource(const GoogleString& path) {
          StringCaseEndsWith(path, ".h");
 }
 
-GoogleString BaseName(const GoogleString& path) {
+[[maybe_unused]] GoogleString BaseName(const GoogleString& path) {
   const GoogleString::size_type slash = path.rfind('/');
   return slash == GoogleString::npos ? path : path.substr(slash + 1);
 }
