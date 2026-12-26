@@ -10,6 +10,10 @@ root-owned volume from an earlier run is already there, and `nginx -t` must
 leave no cache file and no directory the workers cannot use, wherever the
 `user` directive stands. With the Web Bot Auth counter on, its file in the
 cache directory is the worker user's too, and `nginx -t` does not create it.
+
+One file is not the worker user's: the list of files with an integrity hash.
+The master opens it before it starts the workers, which share it from then on,
+and accepts it only from the user it runs as itself.
 Needs root; skipped otherwise.
 """
 
@@ -19,12 +23,14 @@ import pwd
 import re
 import signal
 import socket
+import stat
 import subprocess
 import time
 
 import pytest
 
 WORKER = "nobody"
+PINS = "integrity-pins.v2"
 
 
 def _free_port():
@@ -134,6 +140,13 @@ http {{
     return run, start_and_stop, cache, worker.pw_uid, counter
 
 
+def _check_pins(cache):
+    """The file is root's, who started the server, and nobody else's to read."""
+    info = os.lstat(cache / PINS)
+    assert stat.S_ISREG(info.st_mode)
+    assert (info.st_uid, oct(stat.S_IMODE(info.st_mode))) == (0, oct(0o600))
+
+
 def test_root_start_creates_cache_for_worker_user(root_nginx):
     run, start_and_stop, cache, worker_uid, counter = root_nginx
 
@@ -150,8 +163,10 @@ def test_root_start_creates_cache_for_worker_user(root_nginx):
     assert os.stat(cache).st_uid == worker_uid
     if counter:
         assert ".pagespeed-webbotauth-counter" in owners, sorted(owners)
-    # Every file the start created in the cache directory is the worker's.
-    assert owners == {p: worker_uid for p in owners}
+    # Every file the start created in the cache directory is the worker's,
+    # except the list of files with an integrity hash.
+    _check_pins(cache)
+    assert owners == {p: 0 if p == PINS else worker_uid for p in owners}
 
     # A root-owned volume (or counter file) left by an earlier run is given
     # to the worker user.
@@ -162,6 +177,7 @@ def test_root_start_creates_cache_for_worker_user(root_nginx):
     assert {p: os.stat(cache / p).st_uid for p in left} == {
         p: worker_uid for p in left
     }
+    _check_pins(cache)
 
 
 if __name__ == "__main__":

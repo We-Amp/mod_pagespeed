@@ -245,6 +245,8 @@ jobs:
         run: tools/ci/test_failing_targets.sh
       - name: Nightly red report
         run: tools/ci/test_nightly_red_report.sh
+      - name: System tests no lane runs
+        run: python3 -I tools/ci/never_run_tests.py --self-test
       - name: Findings issue body size cap
         run: tools/ci/test_post_findings_issue.sh
       - name: Rehearsal full-tier gate

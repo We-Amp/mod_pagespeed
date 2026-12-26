@@ -12,6 +12,8 @@ The tests run on the server itself: they read `netsh http show cachestate`
 and, for the sites the module leaves alone, add a site with appcmd.
 """
 
+from __future__ import annotations
+
 import ctypes
 import html
 import os
@@ -144,6 +146,7 @@ def _assert_ok(url_client: PageSpeedClient, path: str, response: Response) -> No
     raise AssertionError(
         f"Expected HTTP 200, got {response.status} for {path}; "
         f"{_free_commit_mb()} MB can still be committed\n"
+        f"Headers: {response.headers}\n"
         f"Page: {_page(response)[:4000]}\n"
         "Log:\n" + "\n".join(_iis_log(url_client.port, path))
     )
@@ -250,12 +253,16 @@ def _add_site(configuration: str | None, port: int) -> Path:
 
 
 def _iis_not_ready(response: Response) -> bool:
-    """Whether this is IIS's own error page, for an error outside the module."""
+    """Whether this looks like IIS's own error, for an error outside the
+    module: its error page, or no body at all, and no header of the module.
+    Without a body that is no proof, so the warning of _wait_until_iis_serves
+    has the lines of IIS's log, whose substatus tells more."""
     page = _page(response)
     return (
         response.status == 500
-        and "Detailed Error Information" in page
+        and (not response.body or "Detailed Error Information" in page)
         and not any(module in page for module in ("PageSpeedModule", "PageSpeedFinalView"))
+        and not any("page" in name.lower() and "speed" in name.lower() for name in response.headers)
     )
 
 
@@ -263,7 +270,10 @@ def _left_out_by_iis(response: Response, port: int) -> bool:
     """Whether the worker process does not know the site, because IIS left it
     out of the configuration file it writes for the application pool."""
     signature = r"IIS Web Core\b.*Error Code 0x80070002\b.*Physical Path Logon Method"
-    if not _iis_not_ready(response) or not re.search(signature, _page(response), re.DOTALL):
+    if not _iis_not_ready(response):
+        return False
+    # Without a page only the pool's file can tell.
+    if response.body and not re.search(signature, _page(response), re.DOTALL):
         return False
     try:
         written = POOL_CONFIG.read_text(encoding="utf-8", errors="replace")
@@ -305,7 +315,7 @@ def _wait_until_iis_serves(url_client: PageSpeedClient, path: str) -> None:
             in_a_row = 0
             if not _iis_not_ready(response) or time.monotonic() - begin > SITE_SECONDS:
                 _assert_ok(url_client, path, response)
-            skipped.append((time.monotonic() - begin, _page(response)))
+            skipped.append((time.monotonic() - begin, response))
             if (
                 changes < CONFIGURATION_CHANGES
                 and time.monotonic() - failing_since > LEFT_OUT_SECONDS
@@ -316,7 +326,11 @@ def _wait_until_iis_serves(url_client: PageSpeedClient, path: str) -> None:
                 failing_since = time.monotonic()
         time.sleep(0.2)
     if skipped:
-        seconds, page = skipped[-1]
+        seconds, last = skipped[-1]
+        page = _page(last)
+        if not last.body:
+            log = _iis_log(url_client.port, path)
+            page = "\n".join([f"no body; {last.headers}", *log])
         # A warning, because pytest shows it for a test that passes as well.
         warnings.warn(
             (
@@ -326,7 +340,7 @@ def _wait_until_iis_serves(url_client: PageSpeedClient, path: str) -> None:
                 else ""
             )
             + f"IIS answered 500 to {len(skipped)} requests, the last after {seconds:.1f} s: "
-            + page[page.index("Detailed Error Information") :][:400],
+            + page[max(page.find("Detailed Error Information"), 0) :][:2500],
             stacklevel=2,
         )
 

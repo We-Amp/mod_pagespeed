@@ -6,9 +6,10 @@
 
 The host strip-off.example.com (lane fixture strip_echo) maps /cut_off/ to the
 origin this module starts, with MapProxyDomain. That origin sends a file in
-full, stops halfway, or takes longer than FetcherTimeOutMs (5 s by default)
-over it. A visitor gets the whole file or an error, never part of the file as
-if it were all of it, and never a connection that stays open without the rest.
+full, stops after a few bytes or halfway, or takes longer than
+FetcherTimeOutMs (5 s by default) over it. A visitor gets the whole file or an
+error, never part of the file as if it were all of it, and never a connection
+that stays open without the rest.
 """
 
 import os
@@ -16,7 +17,7 @@ import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler
-from typing import Dict, NamedTuple
+from typing import Dict, NamedTuple, Optional
 from urllib.parse import urlsplit
 
 import pytest
@@ -35,7 +36,7 @@ SILENCE_S = 20.0
 
 
 class _Origin(BaseHTTPRequestHandler):
-    """/cut_off/<whole|broken|slow>/<length|chunked>/<name>"""
+    """/cut_off/<whole|begun|broken|slow>/<length|chunked>/<name>"""
 
     protocol_version = "HTTP/1.1"
 
@@ -54,6 +55,8 @@ class _Origin(BaseHTTPRequestHandler):
         pieces = [BODY[i:i + size] for i in range(0, len(BODY), size)]
         if how == "broken":
             pieces = pieces[:PIECES // 2]
+        elif how == "begun":
+            pieces = [BODY[:100]]
         try:
             for piece in pieces:
                 if chunked:
@@ -62,7 +65,7 @@ class _Origin(BaseHTTPRequestHandler):
                 self.wfile.flush()
                 if how == "slow":
                     time.sleep(PAUSE_S)
-            if how == "broken":
+            if how in ("begun", "broken"):
                 time.sleep(0.2)  # what was sent arrives before the end does
                 self.close_connection = True
             elif chunked:
@@ -87,7 +90,7 @@ def origin():
 
 
 class _Answer(NamedTuple):
-    status: int
+    status: Optional[int]  # None: the connection was closed without an answer
     headers: Dict[str, str]
     body: bytes
     whole: bool  # the answer ended the way its headers said it would
@@ -109,7 +112,10 @@ def _get(path: str) -> _Answer:
 
 
 def _read_answer(stream) -> _Answer:
-    status = int(stream.readline().split(b" ", 2)[1])
+    status_line = stream.readline()
+    if not status_line:
+        return _Answer(None, {}, b"", False)
+    status = int(status_line.split(b" ", 2)[1])
     headers: Dict[str, str] = {}
     for line in iter(stream.readline, b"\r\n"):
         name, _, value = line.decode("latin-1").partition(":")
@@ -143,6 +149,13 @@ def _read_answer(stream) -> _Answer:
     return _Answer(status, headers, body, whole)
 
 
+def _cut_short_reports(path: str) -> int:
+    """How often nginx's error log says the origin did not send all of path."""
+    with open(os.environ["PAGESPEED_NGINX_ERROR_LOG"], errors="replace") as log:
+        return log.read().count(
+            f'the origin did not send the whole response for "{path}"')
+
+
 @pytest.mark.parametrize("framing", ["length", "chunked"])
 def test_a_whole_file_is_passed_on(framing):
     answer = _get(f"/cut_off/whole/{framing}/file.bin")
@@ -152,11 +165,20 @@ def test_a_whole_file_is_passed_on(framing):
 
 
 @pytest.mark.parametrize("framing", ["length", "chunked"])
-@pytest.mark.parametrize("how", ["broken", "slow"])
+@pytest.mark.parametrize("how", ["begun", "broken", "slow"])
 def test_a_file_cut_short_is_an_error_for_the_visitor(how, framing, server_config):
-    answer = _get(f"/cut_off/{how}/{framing}/file.bin")
+    path = f"/cut_off/{how}/{framing}/file.bin"
+    reports = _cut_short_reports(path) if server_config.is_nginx else 0
+    answer = _get(path)
     assert answer.body != BODY, "the origin was meant to stop early"
-    if answer.status == 200:
+    if answer.status is None:
+        # nginx still held the headers when the origin failed: it sends nothing
+        # until it has postpone_output (1460) bytes. Closing the connection drops
+        # them. Always so for "begun"; for the others when the headers reach
+        # nginx before the first part of the file does.
+        assert server_config.is_nginx, "Apache answers with an error page"
+        assert _cut_short_reports(path) == reports + 1, "closed for another reason"
+    elif answer.status == 200:
         # The headers were on their way before the origin failed: the
         # connection ends before the answer does.
         assert not answer.whole, (

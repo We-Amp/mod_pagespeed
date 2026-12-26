@@ -1757,13 +1757,13 @@ void FillDaemonHtmlPathRules(const RewriteOptions& options,
 GoogleString DaemonHtmlRuleLogValue(int index, uint32_t id);
 
 // A RewriteOptions::DaemonHtmlIgnoreCookieCheck backed by the optimizer
-// library under its default name, loaded for each check and released after
-// it: ps_html_ignore_cookie_guard refuses an addition that is `*` alone,
-// has fewer than 3 characters before its `*`, or would cover a session
-// cookie name.  With no library, or one below C API 1.15, the setting has
-// no effect and every addition the syntax check passed is accepted.  A port
-// installs it with RewriteOptions::SetDaemonHtmlIgnoreCookieCheck before it
-// reads a configuration, so a refused addition fails the configuration and
+// library under its default name, loaded for each check and released after it:
+// ps_html_ignore_cookie_guard refuses an addition that is `*` alone, has fewer
+// than 3 characters before its `*`, or matches or would cover a well-known
+// session cookie name.  With no library, or one below C API 1.15, the setting
+// has no effect and every addition the syntax check passed is accepted.  A
+// port installs it with RewriteOptions::SetDaemonHtmlIgnoreCookieCheck before
+// it reads a configuration, so a refused addition fails the configuration and
 // its test.
 bool DaemonHtmlCheckIgnoreCookieWithLibrary(StringPiece addition,
                                             GoogleString* error);
