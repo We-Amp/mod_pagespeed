@@ -147,7 +147,10 @@ case "${sub}" in
   network)
     case "${1:-}" in
       rm) owned "${2:-}" || refuse "network $*"; exit 0 ;;
-      create) owned "${!#}" || refuse "network $*"; exit 0 ;;
+      create)
+        [ "$#" = 4 ] && [ "$2" = --subnet ] && [[ "$3" =~ ^10\.215\.[0-9]+\.0/24$ ]] && owned "$4" \
+          || refuse "network $*"
+        exit 0 ;;
       *) refuse "network $*" ;;
     esac ;;
   exec)
@@ -432,7 +435,7 @@ elif [ -n "${BISECT_LINUX_ASAN_SERVICES}" ]; then
   if grep -q -- "docker run -d --init --name ${CID}-redis --network ${CID}-net --network-alias redis --cpus 1 --memory 1g --memory-swap 1g --cpu-shares 128 redis:7-alpine" "${FAKE_STATE}/docker.log" \
     && grep -q -- " --test_env=REDIS_HOST=redis " <<<"${step_line}" \
     && grep -q -- " --test_env=MEMCACHED_HOST=memcached " <<<"${step_line}" \
-    && grep -qE -- "docker network create --subnet [0-9./]+ ${CID}-net$" "${FAKE_STATE}/docker.log" \
+    && grep -qE -- "docker network create --subnet 10\.215\.[0-9]+\.0/24 ${CID}-net$" "${FAKE_STATE}/docker.log" \
     && grep -q -- "docker network rm ${CID}-net" "${FAKE_STATE}/docker.log" \
     && grep -q -- "docker rm -f ${CID}-memcached" "${FAKE_STATE}/docker.log"; then
     pass "${CASE}"
