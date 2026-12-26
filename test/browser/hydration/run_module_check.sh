@@ -89,7 +89,7 @@ fi
 docker build -q -t "$IMAGE" --build-arg "PAIR_VERSION=$PAIR" --build-arg "PACKAGES=$PACKAGES" \
   -f "$CTX/Dockerfile.$SERVER" "$CTX" >/dev/null || exit 2
 [ -z "${KEEP_IMAGE:-}" ] || docker tag "$IMAGE" "$KEEP_IMAGE" || exit 2
-docker network create "$NET" >/dev/null || exit 2
+CI_NET_REAP=0 bash "$ROOT/tools/ci/docker-net.sh" create "$NET" || exit 2
 
 MODULE_ARGS=()
 [ -z "$SO" ] || MODULE_ARGS=(-e MODULE_SO=/module.so -v "$SO:/module.so:ro")

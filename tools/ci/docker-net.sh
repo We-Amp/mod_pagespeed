@@ -16,7 +16,8 @@
 # the same conditions, is keep-selftest-<number>-old with the self-test's own
 # label: earlier self-tests left it behind when they were killed. Nothing else
 # is removed and nothing is pruned. Set CI_NET_REUSE=1 to let create accept an existing
-# network of that name.
+# network of that name, and CI_NET_REAP=0 to let create reap nothing (for
+# scripts that promise to touch only their own networks).
 #
 # Networks get a /24 of their own from 10.215.0.0/16. Docker's default pools
 # hold only about 30 networks for a whole host; once they are used up, every
@@ -79,7 +80,7 @@ create_net() {
 
 create() {
   local name=${1:?usage: docker-net.sh create <name>} out
-  reap_stale
+  [ "${CI_NET_REAP:-1}" = 0 ] || reap_stale
   if out=$(create_net "$name"); then
     return 0
   fi
