@@ -1869,6 +1869,17 @@ TEST_F(JavascriptFilterTest, Aris) {
   EXPECT_THAT(output_buffer_, ::testing::HasSubstr(kInsertComment));
 }
 
+// Only combining and inlining take away the address that such a script reads.
+TEST_F(JavascriptFilterTest, RewriteScriptThatReadsItsAddress) {
+  InitFilters();
+  SetResponseWithDefaultHeaders("own_address.js", kContentTypeJavascript,
+                                "var u = document.currentScript.src;", 100);
+  const GoogleString rewritten =
+      Encode("", kFilterId, "0", "own_address.js", "js");
+  ValidateExpected("own_address", GenerateHtml("own_address.js"),
+                   GenerateHtml(rewritten.c_str()));
+}
+
 TEST_F(JavascriptFilterTest, ArisSourceMaps) {
   options()->EnableFilter(RewriteOptions::kIncludeJsSourceMaps);
   options()->EnableFilter(RewriteOptions::kDebug);

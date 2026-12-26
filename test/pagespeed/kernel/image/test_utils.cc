@@ -41,6 +41,28 @@ namespace pagespeed {
 
 namespace {
 
+void AppendBigEndian(uint32_t value, int num_bytes, GoogleString* out) {
+  for (int shift = 8 * (num_bytes - 1); shift >= 0; shift -= 8) {
+    out->push_back(static_cast<char>((value >> shift) & 0xFF));
+  }
+}
+
+GoogleString PngChunk(StringPiece type, StringPiece data) {
+  const GoogleString type_and_data = StrCat(type, data);
+  uint32_t crc = 0xFFFFFFFFu;
+  for (const char c : type_and_data) {
+    crc ^= static_cast<uint8_t>(c);
+    for (int bit = 0; bit < 8; ++bit) {
+      crc = (crc >> 1) ^ ((crc & 1) != 0 ? 0xEDB88320u : 0);
+    }
+  }
+  GoogleString chunk;
+  AppendBigEndian(data.size(), 4, &chunk);
+  chunk.append(type_and_data);
+  AppendBigEndian(~crc, 4, &chunk);
+  return chunk;
+}
+
 const double kMaxPSNR = 99.0;
 const int kIndexAlpha = 3;
 
@@ -76,6 +98,43 @@ double ComputePSNR(const uint8_t* pixels1, const uint8_t* pixels2, int width,
 }  // namespace
 
 namespace image_compression {
+
+GoogleString MakeAnimatedPng(StringPiece png) {
+  const size_t kIhdrEnd = 8 + 25;
+  GoogleString frame_control[2];
+  for (int i = 0; i < 2; ++i) {
+    // Sequence number, size, offset, delay of 1/10 s, dispose and blend.
+    GoogleString data;
+    AppendBigEndian(i, 4, &data);
+    data.append(png.data() + 16, 8);
+    data.append(8, '\0');
+    AppendBigEndian(1, 2, &data);
+    AppendBigEndian(10, 2, &data);
+    data.append(2, '\0');
+    frame_control[i] = PngChunk("fcTL", data);
+  }
+  GoogleString frame_data;
+  AppendBigEndian(2, 4, &frame_data);
+  size_t pos = kIhdrEnd;
+  while (png.substr(pos + 4, 4) != "IEND") {
+    uint32_t size = 0;
+    for (int i = 0; i < 4; ++i) {
+      size = (size << 8) | static_cast<uint8_t>(png[pos + i]);
+    }
+    if (png.substr(pos + 4, 4) == "IDAT") {
+      frame_data.append(png.data() + pos + 8, size);
+    }
+    pos += 12 + size;
+  }
+  // Two frames, repeated for ever.
+  GoogleString control;
+  AppendBigEndian(2, 4, &control);
+  AppendBigEndian(0, 4, &control);
+  return StrCat(
+      png.substr(0, kIhdrEnd), PngChunk("acTL", control), frame_control[0],
+      png.substr(kIhdrEnd, pos - kIhdrEnd),
+      StrCat(frame_control[1], PngChunk("fdAT", frame_data), png.substr(pos)));
+}
 
 using net_instaweb::MessageHandler;
 
@@ -316,6 +375,60 @@ bool CompareAnimatedImages(const GoogleString& expected_image_filename,
                            MessageHandler* message_handler) {
   // TODO(vchudnov): Fill this in.
   return true;
+}
+
+GoogleString MakeAnimatedGif(const std::vector<GifTestFrame>& frames) {
+  // 8 x 8 pixels, a global color table of 4 entries, played for ever.
+  GoogleString out("GIF89a\x08\x00\x08\x00\x81\x00\x00", 13);
+  out.append("\x00\x00\x00\xff\x00\x00\x00\xff\x00\x00\x00\xff", 12);
+  out.append("\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00", 19);
+  for (const GifTestFrame& frame : frames) {
+    // Graphic control extension; the delay is in units of 10 ms.
+    const int delay = frame.duration_ms / 10;
+    out.append("\x21\xf9\x04\x04", 4);
+    out.push_back(static_cast<char>(delay & 0xff));
+    out.push_back(static_cast<char>(delay >> 8));
+    out.append("\x00\x00", 2);
+    // Image descriptor: the whole canvas, no local color table.
+    out.append("\x2c\x00\x00\x00\x00\x08\x00\x08\x00\x00", 10);
+    // LZW data in codes of 3 bits.  A clear code before every second pixel
+    // keeps the code size at 3.
+    const int kClear = 4;
+    const int kEnd = 5;
+    GoogleString data;
+    int bits = 0;
+    int bit_count = 0;
+    auto append_code = [&](int code) {
+      bits |= code << bit_count;
+      bit_count += 3;
+      if (bit_count >= 8) {
+        data.push_back(static_cast<char>(bits & 0xff));
+        bits >>= 8;
+        bit_count -= 8;
+      }
+    };
+    for (int i = 0; i < 8 * 8 / 2; ++i) {
+      append_code(kClear);
+      append_code(frame.color);
+      append_code(frame.color);
+    }
+    append_code(kEnd);
+    data.push_back(static_cast<char>(bits));
+    out.push_back(2);  // LZW minimum code size.
+    out.push_back(static_cast<char>(data.size()));
+    out.append(data);
+    out.push_back(0);
+  }
+  out.push_back(0x3b);  // Trailer.
+  return out;
+}
+
+int ShownMs(const std::vector<int>& durations_ms) {
+  int shown_ms = 0;
+  for (const int duration_ms : durations_ms) {
+    shown_ms += duration_ms <= 10 ? 100 : duration_ms;
+  }
+  return shown_ms;
 }
 
 }  // namespace image_compression

@@ -589,6 +589,44 @@ TEST_F(DomainLawyerTest, OwnHostHeaderInEveryOrder) {
   EXPECT_STREQ("cdn.com", host_of(lawyer, "cdn.com"));
 }
 
+// A shard that only the server's part has follows the domain it belongs to: it
+// has that domain's header after the merge, and not one that the merge itself
+// passed on in between.
+TEST_F(DomainLawyerTest, ShardOfServerPartFollowsItsDomain) {
+  const auto host_of = [](const DomainLawyer& lawyer, StringPiece domain) {
+    GoogleString out, host;
+    bool is_proxy;
+    EXPECT_TRUE(lawyer.MapOrigin(StrCat("http://", domain, "/x"), &out, &host,
+                                 &is_proxy));
+    EXPECT_STREQ("http://origin/x", out) << domain;
+    return host;
+  };
+  // z.com, rewritten to cdn.com, sorts after it, so its header reaches
+  // cdn.com and the shards after cdn.com's own mapping is there.
+  DomainLawyer site;
+  ASSERT_TRUE(site.AddOriginDomainMapping("origin", "z.com", "host-z",
+                                          &message_handler_));
+  ASSERT_TRUE(
+      site.AddRewriteDomainMapping("cdn.com", "z.com", &message_handler_));
+  ASSERT_TRUE(
+      site.AddOriginDomainMapping("origin", "cdn.com", "", &message_handler_));
+  for (const char* server_host : {"", "host-cdn"}) {
+    DomainLawyer server, merged;
+    ASSERT_TRUE(server.AddOriginDomainMapping("origin", "cdn.com", server_host,
+                                              &message_handler_));
+    ASSERT_TRUE(server.AddShard("cdn.com", "m1.com,m2.com", &message_handler_));
+    // A shard with a header of its own keeps that.
+    ASSERT_TRUE(server.AddOriginDomainMapping("origin", "m2.com", "host-m2",
+                                              &message_handler_));
+    merged.Merge(server);
+    merged.Merge(site);
+    EXPECT_STREQ("cdn.com", host_of(merged, "cdn.com"));
+    EXPECT_STREQ("m1.com", host_of(merged, "m1.com"));
+    EXPECT_STREQ("host-m2", host_of(merged, "m2.com"));
+    EXPECT_STREQ("host-z", host_of(merged, "z.com"));
+  }
+}
+
 TEST_F(DomainLawyerTest, MapOriginExplicitHost) {
   ASSERT_TRUE(domain_lawyer_.AddOriginDomainMapping("origin", "*domain", "host",
                                                     &message_handler_));
@@ -1932,8 +1970,9 @@ TEST_F(DomainLawyerTest, NoShardConflict) {
   EXPECT_EQ(0, message_handler_.SeriousMessages());
   ASSERT_TRUE(AddRewriteDomainMapping("cdn.com", "myhost1.com,myhost2.com"));
   EXPECT_EQ(0, message_handler_.SeriousMessages());
-  ASSERT_TRUE(AddShard("cdn.com", "s1.com,s2.com"));
-  // +1: shard deprecation warning.
+  ASSERT_TRUE(AddShard("cdn.com", "ns1.com,ns2.com"));
+  // +1: shard deprecation warning, once per process for a mapping, so no other
+  // test declares this one.
   EXPECT_EQ(1, message_handler_.SeriousMessages());
 
   // Unambiguous mappings from either shard or rewrite domain.
@@ -1941,10 +1980,10 @@ TEST_F(DomainLawyerTest, NoShardConflict) {
   ASSERT_TRUE(MapOrigin("http://cdn.com/x", &mapped));
   EXPECT_STREQ("http://localhost/x", mapped);
   mapped.clear();
-  ASSERT_TRUE(MapOrigin("http://s1.com/x", &mapped));
+  ASSERT_TRUE(MapOrigin("http://ns1.com/x", &mapped));
   EXPECT_STREQ("http://localhost/x", mapped);
   mapped.clear();
-  ASSERT_TRUE(MapOrigin("http://s2.com/x", &mapped));
+  ASSERT_TRUE(MapOrigin("http://ns2.com/x", &mapped));
   EXPECT_STREQ("http://localhost/x", mapped);
 }
 

@@ -446,6 +446,41 @@ TEST_F(JsMinifyTest, AsyncFunctionValueKeepsLinebreak) {
                        "export let a=1,f=async function*(){}\nvar x=2;");
 }
 
+TEST_F(JsMinifyTest, RegexAfterAsyncFunctionDeclaration) {
+  // An async function declaration is a whole statement, like a plain one: the
+  // slash after it starts a regex, whose spaces are part of it.
+  CheckNewMinification("async function f() {}\n/a  b/.test(x);",
+                       "async function f(){}/a  b/.test(x);");
+  CheckNewMinification("function f() {}\n/a  b/.test(x);",
+                       "function f(){}/a  b/.test(x);");
+  CheckNewMinification("async function f() {} /a  b/.test(x);",
+                       "async function f(){}/a  b/.test(x);");
+  CheckNewMinification("async function* f() {}\n/a  b/.test(x);",
+                       "async function*f(){}/a  b/.test(x);");
+  CheckNewMinification("async /* c */ function f() {}\n/a  b/.test(x);",
+                       "async function f(){}/a  b/.test(x);");
+  CheckNewMinification("a();\nasync function f() {}\n/a  b/.test(x);",
+                       "a();async function f(){}/a  b/.test(x);");
+  CheckNewMinification(
+      "function g() { async function f() {}\n/a  b/.test(x); }",
+      "function g(){async function f(){}/a  b/.test(x);}");
+  CheckNewMinification("async function f() {}\n{ g(); }",
+                       "async function f(){}{g();}");
+  // With a linebreak after it `async` is a name, and a statement.
+  CheckNewMinification("async\nfunction f() {}\n/a  b/.test(x);",
+                       "async\nfunction f(){}/a  b/.test(x);");
+  CheckNewMinification("async /*\n*/ function f() {}\n/a  b/.test(x);",
+                       "async\nfunction f(){}/a  b/.test(x);");
+  // Elsewhere the function is a value, and a slash after it divides it.
+  CheckNewMinification("x = async function () {}\n/a / b;",
+                       "x=async function(){}/a/b;");
+  CheckNewMinification("(async function () {}\n/a / b);",
+                       "(async function(){}/a/b);");
+  // A method with the name `function`.
+  CheckNewMinification("x = { async function() {}, b: 1 } / a / b;",
+                       "x={async function(){},b:1}/a/b;");
+}
+
 TEST_F(JsMinifyTest, AsyncFunctionNeighbours) {
   // The same value when the statement goes on or has its semicolon, the forms
   // that are declarations or members, and `async` as an ordinary name.
@@ -470,7 +505,7 @@ TEST_F(JsMinifyTest, AsyncFunctionNeighbours) {
   CheckNewMinification("export default async function f() {}\nfoo();",
                        "export default async function f(){}\nfoo();");
   CheckNewMinification("async function f() {}\nvar x = 2;",
-                       "async function f(){}\nvar x=2;");
+                       "async function f(){}var x=2;");
   CheckNewMinification("var o = { a: async function () {}, async b() {},\nasync *c() {} }\nvar x = 2;",
                        "var o={a:async function(){},async b(){},async*c(){}}\nvar x=2;");
   CheckNewMinification("o.p = async function () {}\nvar x = 2;",
@@ -529,7 +564,7 @@ TEST_F(JsMinifyTest, ForLetDestructuring) {
       "export{f as default};",
       "import{C as e,S as t}from\"./psi.js\";"
       "async function f(a){for(let{chip:e,ok:t}of a){if(!t)continue;"
-      "g(`lead_${e.id}`)}}\n"
+      "g(`lead_${e.id}`)}}"
       "export{f as default};");
   CheckNewMinification("for (let { a, b } of xs) { f(a, b); }",
                        "for(let{a,b}of xs){f(a,b);}");

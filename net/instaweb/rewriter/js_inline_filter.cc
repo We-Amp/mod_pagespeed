@@ -129,7 +129,7 @@ class JsInlineFilter::Context : public InlineRewriteContext {
   // the key as a hash.
   GoogleString CacheKeySuffix() const override {
     // The last part is changed when ShouldInline() refuses more.
-    GoogleString charsets = StrCat(htmls_charset_, "/", attrs_charset_, "/2");
+    GoogleString charsets = StrCat(htmls_charset_, "/", attrs_charset_, "/3");
     LowerString(&charsets);
     return FindServerContext()->lock_hasher()->Hash(charsets);
   }
@@ -283,6 +283,11 @@ bool JsInlineFilter::ShouldInline(const ResourcePtr& resource,
   if (driver()->options()->avoid_renaming_introspective_javascript() &&
       JavascriptCodeBlock::UnsafeToRename(contents)) {
     *reason = "JS not inlined since it may be looking for its source";
+    return false;
+  }
+  if (driver()->options()->avoid_renaming_introspective_javascript() &&
+      JavascriptCodeBlock::DependsOnOwnUrl(contents)) {
+    *reason = "JS not inlined since it may use its own URL";
     return false;
   }
 

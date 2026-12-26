@@ -3457,20 +3457,20 @@ TEST_F(JsTokenizerTest, GeneratorExpression) {
 }
 
 TEST_F(JsTokenizerTest, AsyncGeneratorDeclaration) {
-  // `async` interposes an identifier; the generator marker then works the
-  // same way.
+  // `async` leaves the parse state of a declaration alone; the generator
+  // marker then works the same way.
   BeginTokenizing("async function* n() {}");
-  ExpectToken(JsKeywords::kIdentifier, "async", "Start Expr");
+  ExpectToken(JsKeywords::kIdentifier, "async", "Start");
   ExpectToken(JsKeywords::kWhitespace, " ");
-  ExpectToken(JsKeywords::kFunction, "function", "Start Expr BkKwd");
-  ExpectToken(JsKeywords::kOperator, "*", "Start Expr BkKwd");
+  ExpectToken(JsKeywords::kFunction, "function", "Start BkKwd");
+  ExpectToken(JsKeywords::kOperator, "*", "Start BkKwd");
   ExpectToken(JsKeywords::kWhitespace, " ");
-  ExpectToken(JsKeywords::kIdentifier, "n", "Start Expr BkKwd");
-  ExpectToken(JsKeywords::kOperator, "(", "Start Expr BkKwd (");
-  ExpectToken(JsKeywords::kOperator, ")", "Start Expr BkHdr");
+  ExpectToken(JsKeywords::kIdentifier, "n", "Start BkKwd");
+  ExpectToken(JsKeywords::kOperator, "(", "Start BkKwd (");
+  ExpectToken(JsKeywords::kOperator, ")", "Start BkHdr");
   ExpectToken(JsKeywords::kWhitespace, " ");
-  ExpectToken(JsKeywords::kOperator, "{", "Start Expr BkHdr {");
-  ExpectToken(JsKeywords::kOperator, "}", "Start Expr");
+  ExpectToken(JsKeywords::kOperator, "{", "Start BkHdr {");
+  ExpectToken(JsKeywords::kOperator, "}", "Start");
   ExpectEndOfInput();
 }
 

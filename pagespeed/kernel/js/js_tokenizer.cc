@@ -1433,6 +1433,10 @@ bool JsTokenizer::TryConsumeIdentifierOrKeyword(JsKeywords::Type* type_out,
                    parse_stack_[parse_stack_.size() - 3] == kModuleDecl)) &&
                  input_.substr(0, index) == "as") {
         parse_stack_.push_back(kPeriod);
+      } else if (AtAsyncFunctionDeclaration(index)) {
+        // `async` in front of a function declaration changes nothing about
+        // it: leave the parse state alone, so that the declaration is a whole
+        // statement and a slash after it starts a regex.
       } else if (parse_stack_.back() != kBlockKeyword &&
                  parse_stack_.back() != kClassKeyword) {
         // An identifier just after a kBlockKeyword is the name of a function
@@ -1696,10 +1700,8 @@ bool JsTokenizer::TryConsumeIdentifierOrKeyword(JsKeywords::Type* type_out,
     // than mis-tokenizing it.  That error-preservation holds only for the
     // plain form: in `export default async function(){}` the `async`
     // identifier interposes a kExpression, so the closing brace leaves an
-    // Expr on top and a following slash is classified as division.  That is
-    // the pre-existing async-function misclassification family
-    // (`async function f(){}/re/` behaves identically), newly reachable now
-    // that `export` tokenizes; pinned in tests as-is.
+    // Expr on top and a following slash is classified as division; pinned in
+    // tests as-is.
     case JsKeywords::kImport:
     case JsKeywords::kExport:
       if (parse_stack_.back() == kStartOfInput ||
@@ -2770,6 +2772,22 @@ bool JsTokenizer::AtMemberNameAfterModifier() const {
   const size_t size = parse_stack_.size();
   return size >= 2 && parse_stack_[size - 1] == kExpression &&
          IsMemberNameBrace(size - 2);
+}
+
+bool JsTokenizer::AtAsyncFunctionDeclaration(size_t word_size) const {
+  if (input_.substr(0, word_size) != "async") {
+    return false;
+  }
+  const size_t top = parse_stack_.size() - 1;
+  if (parse_stack_[top] != kStartOfInput &&
+      (parse_stack_[top] != kOpenBrace || IsMemberNameBrace(top))) {
+    return false;
+  }
+  // With a linebreak in between, `async` is a statement of its own.
+  const size_t next = SkipWhitespaceAndComments(input_, word_size);
+  return !CommentHasLineTerminator(
+             input_.substr(word_size, next - word_size)) &&
+         strings::StartsWith(input_.substr(next), "function");
 }
 
 bool JsTokenizer::NextCharStartsIdentifier() const {
