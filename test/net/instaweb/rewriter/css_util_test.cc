@@ -34,6 +34,7 @@
 #include "pagespeed/kernel/html/html_element.h"
 #include "pagespeed/kernel/html/html_name.h"
 #include "pagespeed/kernel/html/html_parse.h"
+#include "test/pagespeed/kernel/base/gmock.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "third_party/css_parser/src/util/utf8/public/unicodetext.h"
 #include "third_party/css_parser/src/webutil/css/media.h"
@@ -443,6 +444,37 @@ TEST(CssUtilLicenseCommentsTest, Extract) {
   EXPECT_EQ("/*! a */", comments[0]);
   EXPECT_EQ("/* @license b */", comments[1]);
   EXPECT_EQ("/*! c */", comments[2]);
+}
+
+TEST(CssUtilLicenseCommentsTest, ExtractAfterUnusualText) {
+  const char* const kBefore[] = {
+      // Not a URL: a function whose name only ends in "url".
+      "a{b:myurl(/*! x */)}",
+      "a{b:my-url( /*! x */)}",
+      "a{b:\xC3\xA9url(/*! x */)}",
+      // A URL that is never closed.
+      "a{b:url(c.png}/*! x */",
+      "a{b:url(c.png}url(d.png /*! x */",
+      // A string that ends at a line end.
+      "a{b:'c\r}/*! x */",
+      "a{b:'c\f}/*! x */",
+      "a{b:'c\r\n}/*! x */",
+      // An escaped line end does not end it.
+      "a{b:'/*! no */\\\r\n/*! no */'}/*! x */",
+      "a{b:'/*! no */\\\r/*! no */'}/*! x */",
+  };
+  for (const char* css : kBefore) {
+    StringVector comments;
+    ExtractLicenseComments(css, &comments);
+    EXPECT_THAT(comments, ::testing::ElementsAre("/*! x */")) << css;
+  }
+  const char* const kUrls[] = {"a{b:url(/*! x */)}", "a{b:c,URL(/*! x */)}",
+                               "a{b:\\url(/*! x */)}", "url(/*! x */)"};
+  for (const char* css : kUrls) {
+    StringVector comments;
+    ExtractLicenseComments(css, &comments);
+    EXPECT_THAT(comments, ::testing::IsEmpty()) << css;
+  }
 }
 
 TEST(CssUtilLicenseCommentsTest, Insert) {

@@ -406,9 +406,22 @@ bool IsLicenseComment(const StringPiece& comment) {
          comment.find("@preserve") != StringPiece::npos;
 }
 
+namespace {
+
+// Whether `c` can be part of a CSS name, such as that of a function.
+bool IsCssNameChar(char c) {
+  return IsAsciiAlphaNumeric(c) || c == '-' || c == '_' ||
+         static_cast<unsigned char>(c) >= 0x80;
+}
+
+}  // namespace
+
 void ExtractLicenseComments(const StringPiece& css, StringVector* comments) {
   const size_t n = css.size();
   size_t i = 0;
+  // Set when the text ends inside an unquoted url(): no later one is closed
+  // either, so none is looked at again.
+  bool unclosed_url = false;
   while (i < n) {
     const char c = css[i];
     if (c == '/' && i + 1 < n && css[i + 1] == '*') {
@@ -423,26 +436,39 @@ void ExtractLicenseComments(const StringPiece& css, StringVector* comments) {
       }
       i = end;
     } else if (c == '"' || c == '\'') {
-      // String literal: skip to the closing quote (an unescaped newline also
+      // String literal: skip to the closing quote (an unescaped line end also
       // ends it, as in the CSS tokenizer).
       ++i;
-      while (i < n && css[i] != c && css[i] != '\n') {
-        i += (css[i] == '\\') ? 2 : 1;
+      while (i < n && css[i] != c && css[i] != '\n' && css[i] != '\r' &&
+             css[i] != '\f') {
+        if (css[i] == '\\') {
+          // An escaped CR LF is one line end.
+          i += css.substr(i + 1).starts_with("\r\n") ? 3 : 2;
+        } else {
+          ++i;
+        }
       }
       ++i;
     } else if ((c == 'u' || c == 'U') && i + 3 < n &&
-               StringCaseEqual(css.substr(i, 4), "url(")) {
+               StringCaseEqual(css.substr(i, 4), "url(") &&
+               (i == 0 || !IsCssNameChar(css[i - 1]))) {
       i += 4;
       while (i < n && (css[i] == ' ' || css[i] == '\t' || css[i] == '\n' ||
                        css[i] == '\r' || css[i] == '\f')) {
         ++i;
       }
-      if (i < n && css[i] != '"' && css[i] != '\'') {
-        // Unquoted url(): no comments inside; skip to the closing paren.
-        while (i < n && css[i] != ')') {
-          i += (css[i] == '\\') ? 2 : 1;
+      if (i < n && css[i] != '"' && css[i] != '\'' && !unclosed_url) {
+        // Unquoted url(): no comments inside; skip to the closing paren. If
+        // there is none, read on as if this were no URL.
+        size_t end = i;
+        while (end < n && css[end] != ')') {
+          end += (css[end] == '\\') ? 2 : 1;
         }
-        ++i;
+        if (end < n) {
+          i = end + 1;
+        } else {
+          unclosed_url = true;
+        }
       }
     } else {
       ++i;
