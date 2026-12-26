@@ -78,6 +78,7 @@ const char kNestedLexicalUrl[] = "nested_lexical.js";
 const char kUsesLexicalUrl[] = "uses_lexical.js";
 const char kIntrospectiveUrl1[] = "introspective1.js";
 const char kIntrospectiveUrl2[] = "introspective2.js";
+const char kIntrospectiveUrl3[] = "introspective3.js";
 const char kJsText1[] = "// script1\nvar a=\"hello\\nsecond line\"";
 const char kMinifiedJs1[] = "var a=\"hello\\nsecond line\"";
 const char kJsText2[] = "// script2\r\nvar b=42;\n";
@@ -99,6 +100,7 @@ const char kNestedLexicalText[] =
 const char kUsesLexicalText[] = "var r = checkForm();";
 const char kIntrospectiveText1[] = "var x = 7; $('script') ; var y = 42;";
 const char kIntrospectiveText2[] = "document.getElementsByTagName('script');";
+const char kIntrospectiveText3[] = "var u = document.currentScript.src;";
 const char kEscapedJs1[] = "'// script1\\nvar a=\"hello\\\\nsecond line\"'";
 const char kEscapedJs2[] = "\"// script2\\r\\nvar b=42;\\n\"";
 const char kMinifiedEscapedJs1[] = "'var a=\"hello\\\\nsecond line\"'";
@@ -189,6 +191,7 @@ class JsCombineFilterTest : public RewriteTestBase {
     SimulateJsResource(kUsesLexicalUrl, kUsesLexicalText);
     SimulateJsResource(kIntrospectiveUrl1, kIntrospectiveText1);
     SimulateJsResource(kIntrospectiveUrl2, kIntrospectiveText2);
+    SimulateJsResource(kIntrospectiveUrl3, kIntrospectiveText3);
 
     options()->SoftEnableFilterForTesting(RewriteOptions::kCombineJavascript);
     SetUpExtraFilters();
@@ -728,6 +731,10 @@ TEST_F(JsCombineFilterTest, TestBarriers) {
   ValidateNoChanges("introspective2",
                     StrCat("<script src=", kJsUrl1, "></script>",
                            "<script src=", kIntrospectiveUrl2, "></script>"));
+
+  ValidateNoChanges("introspective3",
+                    StrCat("<script src=", kJsUrl1, "></script>",
+                           "<script src=", kIntrospectiveUrl3, "></script>"));
 }
 
 // Module scripts act as a deliberate combination barrier: their isolated

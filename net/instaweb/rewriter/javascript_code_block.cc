@@ -164,6 +164,50 @@ StringPiece JavascriptCodeBlock::ComputeJavascriptLibrary() const {
   return result;
 }
 
+namespace {
+
+// Removes prefix, and any whitespace before it, from the start of *text.
+bool ConsumeToken(StringPiece prefix, StringPiece* text) {
+  StringPiece rest = *text;
+  TrimLeadingWhitespace(&rest);
+  if (!strings::StartsWith(rest, prefix)) {
+    return false;
+  }
+  rest.remove_prefix(prefix.size());
+  *text = rest;
+  return true;
+}
+
+// Whether the script reads its own address: "currentScript" followed by
+// ".src" or ".getAttribute('src')", also with "?.".  Other uses, such as
+// .dataset or .parentNode, don't depend on the address.
+bool ReadsCurrentScriptAddress(StringPiece script) {
+  static const char kCurrentScript[] = "currentScript";
+  for (stringpiece_ssize_type pos = script.find(kCurrentScript);
+       pos != StringPiece::npos; pos = script.find(kCurrentScript, pos)) {
+    pos += STATIC_STRLEN(kCurrentScript);
+    StringPiece rest = script.substr(pos);
+    if (!ConsumeToken("?.", &rest) && !ConsumeToken(".", &rest)) {
+      continue;
+    }
+    if (ConsumeToken("src", &rest)) {
+      // Not a longer name, such as srcset.
+      if (rest.empty() ||
+          !(IsAsciiAlphaNumeric(rest[0]) || rest[0] == '_' || rest[0] == '$')) {
+        return true;
+      }
+    } else if (ConsumeToken("getAttribute", &rest) &&
+               ConsumeToken("(", &rest) &&
+               (ConsumeToken("'src'", &rest) ||
+                ConsumeToken("\"src\"", &rest))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
 bool JavascriptCodeBlock::UnsafeToRename(const StringPiece& script) {
   // If you're pulling out script elements it's probably because
   // you're trying to do a kind of reflection that would break if we
@@ -174,7 +218,8 @@ bool JavascriptCodeBlock::UnsafeToRename(const StringPiece& script) {
              StringPiece::npos ||
          script.find("$('script')")  // jquery version
              != StringPiece::npos ||
-         script.find("$(\"script\")") != StringPiece::npos;
+         script.find("$(\"script\")") != StringPiece::npos ||
+         ReadsCurrentScriptAddress(script);
 }
 
 bool JavascriptCodeBlock::Rewrite() {

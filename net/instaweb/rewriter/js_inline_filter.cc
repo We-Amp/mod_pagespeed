@@ -129,7 +129,7 @@ class JsInlineFilter::Context : public InlineRewriteContext {
   // the key as a hash.
   GoogleString CacheKeySuffix() const override {
     // The last part is changed when ShouldInline() refuses more.
-    GoogleString charsets = StrCat(htmls_charset_, "/", attrs_charset_, "/2");
+    GoogleString charsets = StrCat(htmls_charset_, "/", attrs_charset_, "/3");
     LowerString(&charsets);
     return FindServerContext()->lock_hasher()->Hash(charsets);
   }

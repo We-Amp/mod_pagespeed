@@ -493,6 +493,15 @@ TEST_F(JsInlineFilterTest, DoNotInlineIntrospectiveJavascriptByDefault) {
                          "its source");
 }
 
+TEST_F(JsInlineFilterTest, DoNotInlineScriptThatReadsItsAddress) {
+  // An inline script has no address: document.currentScript.src is empty.
+  TestNoInlineJavascript("http://www.example.com/index.html",
+                         "http://www.example.com/script.js", "",
+                         "var base = document.currentScript.src;\n",
+                         "JS not inlined since it may be looking for "
+                         "its source");
+}
+
 TEST_F(JsInlineFilterTest, DoInlineIntrospectiveJavascript) {
   options()->set_avoid_renaming_introspective_javascript(false);
   SetHtmlMimetype();

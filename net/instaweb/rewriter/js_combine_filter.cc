@@ -487,7 +487,7 @@ class JsCombineFilter::Context : public RewriteContext {
     LowerString(&charsets);
     // The version is updated to make sure certain bugfixes actually deploy,
     // and we don't end up using old broken cached version.
-    return StrCat("v8_", FindServerContext()->lock_hasher()->Hash(charsets));
+    return StrCat("v9_", FindServerContext()->lock_hasher()->Hash(charsets));
   }
 
  private:

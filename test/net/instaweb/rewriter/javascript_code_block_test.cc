@@ -264,6 +264,35 @@ TEST_F(JsCodeBlockTest, UnsafeToRename) {
   EXPECT_FALSE(JavascriptCodeBlock::UnsafeToRename(kBeforeCompilation));
 }
 
+// A script that reads its own address through document.currentScript finds
+// another one, or none, once it is renamed, combined or inlined.
+TEST_F(JsCodeBlockTest, UnsafeToRenameReadsItsOwnAddress) {
+  for (const char* script :
+       {"var u = document.currentScript.src;",
+        "(function(d){var p=d.currentScript.src;})(document);",
+        "var u=document.currentScript&&document.currentScript.src",
+        "var u = document.currentScript?.src;",
+        "var u = document.currentScript\n    .src.replace(/x/, '');",
+        "var u = document.currentScript.getAttribute('src');",
+        "var u = document.currentScript?.getAttribute(\"src\");",
+        "var u = document.currentScript . getAttribute ( \"src\" );",
+        "f(document.currentScript); g(document.currentScript.src)"}) {
+    EXPECT_TRUE(JavascriptCodeBlock::UnsafeToRename(script)) << script;
+  }
+  for (const char* script :
+       {"var s = document.currentScript;", "document.currentScript",
+        "document.currentScript.",
+        "document.currentScript.parentNode.removeChild(s);",
+        "var p = document.currentScript.dataset;",
+        "var p = document.currentScript.srcset;",
+        "var p = document.currentScript.getAttribute('data-src');",
+        "var p = document.currentScript.getAttribute('src-x');",
+        "var p = document.currentScript.getAttribute(",
+        "q.push([document.currentScript, 1]); img.src = 'x';"}) {
+    EXPECT_FALSE(JavascriptCodeBlock::UnsafeToRename(script)) << script;
+  }
+}
+
 TEST_F(JsCodeBlockTest, NoRewrite) {
   std::unique_ptr<JavascriptCodeBlock> block(TestBlock(after_compilation_));
   EXPECT_FALSE(block->Rewrite());
