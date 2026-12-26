@@ -556,7 +556,7 @@ Fuzz crash reproducers and corpora are uploaded as workflow artifacts of a publi
 | `apache-asan-stress` | fleet-heavy-fast, fleet only | ASan module under graceful reload and restart load in the Apache rig; the sweep step is the gate |
 | `apache-daemon-lane` | fleet-heavy | the Apache system tests with the daemon lane required (the module embeds this run's `nightly-console-bundle`), then the admin console's live Playwright project (one worker) against the test server left running, and its optimizer cache spec again with the cache volume taken away, put back, and after a graceful reload; the report is kept on failure |
 | `nginx-daemon-lane` | fleet-heavy | the nginx system tests with the daemon lane required, including the HTML cache conformance table in one unsharded run: a row that skips for a reason the lane does not allow, or fewer rows than the nginx lane keeps, fails the job (`test/system/conftest.py`); the logs are kept on failure |
-| `shared-cache-vary` | fleet-heavy, fleet only | the Apache and nginx modules built from the tree, in the packaged install of the pinned optimizer pair, behind nginx `proxy_cache` and Varnish (stock and device-class keyed): fails when a cache hands one client another's image variant (`test/system/shared_cache/run.sh`). By default the packaged install comes from the public package repository, with the fresh library swapped in; the `shared_cache_packages=local` dispatch input installs the module packages built from the tree and the pinned optimizer release (verified against the pin) instead, so the check can run before the pair is published; such a dispatch is titled `Nightly (local packages)` and its job summary names the mode. It does not show repository contents, signatures or the `install.sh` path |
+| `shared-cache-vary` | fleet-heavy, fleet only | the Apache and nginx modules built from the tree, in the packaged install of the pinned optimizer pair, behind nginx `proxy_cache` and Varnish (stock and device-class keyed): fails when a cache hands one client another's image variant (`test/system/shared_cache/run.sh`). By default the packaged install comes from the public package repository, with the fresh library swapped in; the `shared_cache_packages=local` dispatch input installs the module packages built from the tree and the pinned optimizer release (verified against the pin) instead, so the check can run before the pair is published; such a dispatch is titled `Nightly (local packages)` and its job summary names the mode. It does not show repository contents, signatures or the `install.sh` path. Then the nginx system tests that the nginx lanes always skip, in a container with the distribution's nginx and its Brotli module: a start as root, a Brotli copy, stored gzip copies, client addresses behind a proxy (`test/system/nginx/run_packaged_nginx_tests.sh`; a skipped case fails it) |
 | `hydration-browser` | fleet-heavy, fleet only | the Apache and nginx modules built from the tree, in the packaged install of the pinned optimizer pair, serving pinned React, Next, Vue, Nuxt and Svelte fixtures to real Chromium with detection on and off (`test/browser/hydration/run_module_check.sh`); in the same images, pages that name their own files with an `integrity` hash in Chromium, Firefox and WebKit, without and with the optimizer and after a restart (`test/browser/integrity/run_module_check.sh`), and files that two origins of one site share, over HTTPS (`test/browser/same_origin/run_module_check.sh`) |
 | `nginx-asan-stress` | fleet-heavy-fast, fleet only | the same for the nginx module |
 | `nginx-protocol-matrix` | fleet-heavy, fleet only | the proxy-cache race smoke over HTTP/1.1 and HTTP/2 (`protocols` input to change the list), and the nginx smokes for failed reloads, the native fetcher (IPv6, remote configuration, TLS verification), Web Bot Auth, license enforcement and a stalled zero-copy stream |
@@ -629,9 +629,21 @@ guard job itself fails the jobs still run. A skipped run has no `full` job,
 so `nightly-red` stays silent for it and still reports a real red.
 One edge remains: a queued full-tier dispatch that the guard counted and a non-full hand dispatch then replaces in the group is a lost night, so avoid hand dispatches during the nightly window.
 
+### System tests that no lane runs
+
+A system test may skip in a lane that lacks what it needs, but must run in
+another one. The hosted job `never-run` in `nightly.yml` (`System tests no
+lane runs`; `actions: read`, `contents: read`, no secret) reads the logs of
+the night's system-test jobs after both tiers and fails when a test skipped in
+all of them, or when no lane started a test file
+(`tools/ci/never_run_tests.py`; its `LANES` name the jobs). Known cases are in
+`test/system/never_run.txt` with their reason; an entry that runs again fails
+too. When one of those jobs did not succeed the night is not judged, and the
+job says so in a notice.
+
 ### The nightly-red issue
 
-`nightly.yml` ends with the hosted job `nightly-red` (`Nightly full-tier
+`nightly.yml` has the hosted job `nightly-red` (`Nightly full-tier
 report`): `needs: [full]`, runs whenever `full` was not skipped,
 `actions: read`, `contents: read` and `issues: write`, no secret. It runs
 `tools/ci/nightly_red_report.sh` from `master`. The caller sees one result
