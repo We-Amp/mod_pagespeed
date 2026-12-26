@@ -101,7 +101,7 @@ def sessions(log: str) -> Iterable[Tuple[List[Tuple[str, str]], Optional[Dict[st
             found = None
             continue
         # Failures, warnings: sections that name tests as well.
-        cases_over = cases_over or line.startswith("====")
+        cases_over = cases_over or bool(re.match(r"=+ [A-Za-z ]+ =+$", line))
         if cases_over:
             continue
         case, started, outcome = CASE.match(line), OPEN_CASE.match(line), OUTCOME.match(line)
@@ -238,7 +238,13 @@ def release(commit: str) -> str:
                     f' | select(.name == "{STEP}") | .conclusion',
                     f"{path}/runs/{run['id']}/jobs?per_page=100").split()
         head = run["head_sha"]
-        if steps != ["success"] or _git("merge-base", "--is-ancestor", head, commit).returncode:
+        if steps != ["success"]:
+            continue
+        ancestor = _git("merge-base", "--is-ancestor", head, commit)
+        if ancestor.returncode > 1:
+            raise SystemExit(f"::error::git merge-base (is the history fetched?): "
+                             f"{ancestor.stderr[:300]}")
+        if ancestor.returncode:
             continue
         changed = _git("diff", "--name-only", head, commit, "--", *LANE_FILES)
         if changed.returncode:
@@ -284,7 +290,7 @@ def self_test() -> None:
             f"{two}[c] SKIPPEDn) [  6%]\n", "1 passed, 2 skipped, 3 deselected")
     b = log("test\\system\\system\\test_a.py::T::test_one SKIPPED (y)\n"
             "test\\system\\iis\\test_b.py::test_three some output\n"
-            "ERROR ( message: printed )\nPASSED\n", "1 passed, 1 skipped, 1 warning")
+            "ERROR ( message: printed )\n==========\nPASSED\n", "1 passed, 1 skipped, 1 warning")
     tests = [one, two, three]
     assert check({"a": a, "b": b}, tests, {}) == [f"{two}: skips in every lane"]
     assert check({"a": a, "b": b}, tests, {two: "why"}) == []
