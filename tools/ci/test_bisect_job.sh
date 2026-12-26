@@ -40,7 +40,8 @@ skip() { echo "skip $1: $2"; }
 # --- The driver under test, next to its table and target parser ---------
 TOOLS="${WORK}/tools/ci"
 mkdir -p "${TOOLS}"
-cp "${HERE}/bisect-job.sh" "${HERE}/bisect-job-table.sh" "${TOOLS}/"
+cp "${HERE}/bisect-job.sh" "${HERE}/bisect-job-table.sh" \
+  "${HERE}/docker-net.sh" "${HERE}/docker_pull_retry.sh" "${TOOLS}/"
 if [ -f "${HERE}/failing_targets.sh" ]; then
   cp "${HERE}/failing_targets.sh" "${TOOLS}/"
 else
@@ -145,7 +146,11 @@ case "${sub}" in
     done; exit 0 ;;
   network)
     case "${1:-}" in
-      create|rm) owned "${2:-}" || refuse "network $*"; exit 0 ;;
+      rm) owned "${2:-}" || refuse "network $*"; exit 0 ;;
+      create)
+        [ "$#" = 4 ] && [ "$2" = --subnet ] && [[ "$3" =~ ^10\.215\.[0-9]+\.0/24$ ]] && owned "$4" \
+          || refuse "network $*"
+        exit 0 ;;
       *) refuse "network $*" ;;
     esac ;;
   exec)
@@ -430,6 +435,7 @@ elif [ -n "${BISECT_LINUX_ASAN_SERVICES}" ]; then
   if grep -q -- "docker run -d --init --name ${CID}-redis --network ${CID}-net --network-alias redis --cpus 1 --memory 1g --memory-swap 1g --cpu-shares 128 redis:7-alpine" "${FAKE_STATE}/docker.log" \
     && grep -q -- " --test_env=REDIS_HOST=redis " <<<"${step_line}" \
     && grep -q -- " --test_env=MEMCACHED_HOST=memcached " <<<"${step_line}" \
+    && grep -qE -- "docker network create --subnet 10\.215\.[0-9]+\.0/24 ${CID}-net$" "${FAKE_STATE}/docker.log" \
     && grep -q -- "docker network rm ${CID}-net" "${FAKE_STATE}/docker.log" \
     && grep -q -- "docker rm -f ${CID}-memcached" "${FAKE_STATE}/docker.log"; then
     pass "${CASE}"
