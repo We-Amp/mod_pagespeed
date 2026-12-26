@@ -678,15 +678,6 @@ TEST_F(ImageTest, PngToWebpLaTest) {
                               true);
 }
 
-// ---- PNG lossy fallback (PngLossyFallbackMaxSizePercent) ----
-//
-// smooth_noisy_blobs.png is a smooth, noisy picture the photo detector calls
-// graphics (PhotoMetric 5): 9.4 bits per pixel as lossless WebP, a few percent
-// of that as lossy. chroma_text_over_noise.png passes the same size and ratio
-// gates but carries saturated text a lossy encode smears (worst 32x32 tile near
-// 20 dB), so only the local quality guard stops it. Margins below are wide
-// against any encoder drift.
-
 // Every output has one frame, so an animated PNG is served as it is.
 TEST_F(ImageTest, AnimatedPngIsNotRewritten) {
   GoogleString still;
@@ -756,6 +747,15 @@ TEST_F(ImageTest, AnimatedPngIsNotRewritten) {
     }
   }
 }
+
+// ---- PNG lossy fallback (PngLossyFallbackMaxSizePercent) ----
+//
+// smooth_noisy_blobs.png is a smooth, noisy picture the photo detector calls
+// graphics (PhotoMetric 5): 9.4 bits per pixel as lossless WebP, a few percent
+// of that as lossy. chroma_text_over_noise.png passes the same size and ratio
+// gates but carries saturated text a lossy encode smears (worst 32x32 tile near
+// 20 dB), so only the local quality guard stops it. Margins below are wide
+// against any encoder drift.
 
 TEST_F(ImageTest, PngLossyFallbackAdoptsSmoothPhoto) {
   const GoogleString png = ReadLossyFallbackFixture(kSmoothNoisyBlobs);

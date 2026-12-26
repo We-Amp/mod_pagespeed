@@ -461,8 +461,9 @@ TEST_F(JsMinifyTest, RegexAfterAsyncFunctionDeclaration) {
                        "async function f(){}/a  b/.test(x);");
   CheckNewMinification("a();\nasync function f() {}\n/a  b/.test(x);",
                        "a();async function f(){}/a  b/.test(x);");
-  CheckNewMinification("function g() { async function f() {}\n/a  b/.test(x); }",
-                       "function g(){async function f(){}/a  b/.test(x);}");
+  CheckNewMinification(
+      "function g() { async function f() {}\n/a  b/.test(x); }",
+      "function g(){async function f(){}/a  b/.test(x);}");
   CheckNewMinification("async function f() {}\n{ g(); }",
                        "async function f(){}{g();}");
   // With a linebreak after it `async` is a name, and a statement.

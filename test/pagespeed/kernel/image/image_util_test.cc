@@ -384,7 +384,12 @@ TEST(ImageUtilTest, IsAnimatedPng) {
   const GoogleString sig("\x89PNG\r\n\x1a\n", 8);
   const GoogleString ihdr("\0\0\0\x0dIHDR0123456789abcCRC.", 25);
   const GoogleString text("\0\0\0\x04tEXtacTLCRC.", 16);
-  const GoogleString actl("\0\0\0\x08" "acTL" "\0\0\0\x02\0\0\0\0" "CRC.", 20);
+  const GoogleString actl(
+      "\0\0\0\x08"
+      "acTL"
+      "\0\0\0\x02\0\0\0\0"
+      "CRC.",
+      20);
   const GoogleString idat("\0\0\0\x01IDATxCRC.", 13);
   EXPECT_TRUE(IsAnimatedPng(sig + ihdr + actl + idat));
   EXPECT_TRUE(IsAnimatedPng(sig + ihdr + text + actl + idat));
@@ -402,8 +407,8 @@ TEST(ImageUtilTest, IsAnimatedPng) {
   for (size_t size = 0; size < whole.size(); ++size) {
     EXPECT_FALSE(IsAnimatedPng(StringPiece(whole).substr(0, size))) << size;
   }
-  for (const char* length : {"\xff\xff\xff\xff", "\xff\xff\xff\xf4",
-                             "\x7f\xff\xff\xff"}) {
+  for (const char* length :
+       {"\xff\xff\xff\xff", "\xff\xff\xff\xf4", "\x7f\xff\xff\xff"}) {
     const GoogleString broken = GoogleString(length, 4) + "tEXtabcdCRC.";
     EXPECT_FALSE(IsAnimatedPng(sig + ihdr + broken + actl + idat));
   }

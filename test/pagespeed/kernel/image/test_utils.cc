@@ -133,8 +133,7 @@ GoogleString MakeAnimatedPng(StringPiece png) {
   return StrCat(
       png.substr(0, kIhdrEnd), PngChunk("acTL", control), frame_control[0],
       png.substr(kIhdrEnd, pos - kIhdrEnd),
-      StrCat(frame_control[1], PngChunk("fdAT", frame_data),
-                           png.substr(pos)));
+      StrCat(frame_control[1], PngChunk("fdAT", frame_data), png.substr(pos)));
 }
 
 using net_instaweb::MessageHandler;

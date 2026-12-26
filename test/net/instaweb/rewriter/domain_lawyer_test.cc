@@ -614,8 +614,7 @@ TEST_F(DomainLawyerTest, ShardOfServerPartFollowsItsDomain) {
     DomainLawyer server, merged;
     ASSERT_TRUE(server.AddOriginDomainMapping("origin", "cdn.com", server_host,
                                               &message_handler_));
-    ASSERT_TRUE(
-        server.AddShard("cdn.com", "m1.com,m2.com", &message_handler_));
+    ASSERT_TRUE(server.AddShard("cdn.com", "m1.com,m2.com", &message_handler_));
     // A shard with a header of its own keeps that.
     ASSERT_TRUE(server.AddOriginDomainMapping("origin", "m2.com", "host-m2",
                                               &message_handler_));
