@@ -150,6 +150,7 @@ pagespeed_cc_test(
     deps = [
         "//net/instaweb/http",
         "//pagespeed/system:curl_fetcher",
+        "//pagespeed/system:system_ca_file",
         "//pagespeed/kernel/http",
         "//pagespeed/kernel/util",
         "//test/pagespeed/kernel/base:kernel_test_util",

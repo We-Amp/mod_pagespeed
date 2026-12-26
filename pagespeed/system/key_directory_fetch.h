@@ -13,7 +13,7 @@
 // weaken this for key-directory fetches is refused at startup: key-directory
 // fetches are then disabled for that server (one log line), and a local key
 // file still works. SslCertFile and SslCertDirectory choose the trust
-// anchors; without them libcurl's default store is used.
+// anchors; without them the system's are used (system_ca_file.h).
 
 #ifndef PAGESPEED_SYSTEM_KEY_DIRECTORY_FETCH_H_
 #define PAGESPEED_SYSTEM_KEY_DIRECTORY_FETCH_H_
@@ -26,6 +26,7 @@
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/webbotauth/net_fetch_key_directory.h"
+#include "pagespeed/system/system_ca_file.h"
 
 namespace net_instaweb {
 
@@ -73,8 +74,8 @@ struct KeyDirectoryFetchCheck {
   // FetcherProxy or a proxy from the environment is set: key-directory
   // fetches go direct anyway.
   bool proxy_set = false;
-  // The trust anchors (SslCertFile / SslCertDirectory, else libcurl's
-  // default store) can be read.
+  // The trust anchors (SslCertFile / SslCertDirectory, else the system's
+  // CA file) can be read.
   bool ca_store_found = true;
 
   bool allowed() const { return refusing_token.empty(); }
@@ -82,10 +83,10 @@ struct KeyDirectoryFetchCheck {
   std::vector<GoogleString> StartupLines() const;
 };
 
-KeyDirectoryFetchCheck CheckKeyDirectoryFetch(StringPiece fetch_https,
-                                              StringPiece fetcher_proxy,
-                                              StringPiece ssl_cert_file,
-                                              StringPiece ssl_cert_dir);
+KeyDirectoryFetchCheck CheckKeyDirectoryFetch(
+    StringPiece fetch_https, StringPiece fetcher_proxy,
+    StringPiece ssl_cert_file, StringPiece ssl_cert_dir,
+    const StringVector& system_ca_files = SystemCaFiles());
 
 // The statistic that is 1 while key-directory fetches are off for at least
 // one server because of the check above, and 0 otherwise. Each
