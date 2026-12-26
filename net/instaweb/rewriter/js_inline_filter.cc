@@ -281,9 +281,13 @@ bool JsInlineFilter::ShouldInline(const ResourcePtr& resource,
   }
   // Or if it looks like it's trying to get at its own url.
   if (driver()->options()->avoid_renaming_introspective_javascript() &&
-      (JavascriptCodeBlock::UnsafeToRename(contents) ||
-       JavascriptCodeBlock::ReadsCurrentScriptAddress(contents))) {
+      JavascriptCodeBlock::UnsafeToRename(contents)) {
     *reason = "JS not inlined since it may be looking for its source";
+    return false;
+  }
+  if (driver()->options()->avoid_renaming_introspective_javascript() &&
+      JavascriptCodeBlock::DependsOnOwnUrl(contents)) {
+    *reason = "JS not inlined since it may use its own URL";
     return false;
   }
 

@@ -78,7 +78,6 @@ const char kNestedLexicalUrl[] = "nested_lexical.js";
 const char kUsesLexicalUrl[] = "uses_lexical.js";
 const char kIntrospectiveUrl1[] = "introspective1.js";
 const char kIntrospectiveUrl2[] = "introspective2.js";
-const char kIntrospectiveUrl3[] = "introspective3.js";
 const char kJsText1[] = "// script1\nvar a=\"hello\\nsecond line\"";
 const char kMinifiedJs1[] = "var a=\"hello\\nsecond line\"";
 const char kJsText2[] = "// script2\r\nvar b=42;\n";
@@ -100,7 +99,6 @@ const char kNestedLexicalText[] =
 const char kUsesLexicalText[] = "var r = checkForm();";
 const char kIntrospectiveText1[] = "var x = 7; $('script') ; var y = 42;";
 const char kIntrospectiveText2[] = "document.getElementsByTagName('script');";
-const char kIntrospectiveText3[] = "var u = document.currentScript.src;";
 const char kEscapedJs1[] = "'// script1\\nvar a=\"hello\\\\nsecond line\"'";
 const char kEscapedJs2[] = "\"// script2\\r\\nvar b=42;\\n\"";
 const char kMinifiedEscapedJs1[] = "'var a=\"hello\\\\nsecond line\"'";
@@ -191,7 +189,6 @@ class JsCombineFilterTest : public RewriteTestBase {
     SimulateJsResource(kUsesLexicalUrl, kUsesLexicalText);
     SimulateJsResource(kIntrospectiveUrl1, kIntrospectiveText1);
     SimulateJsResource(kIntrospectiveUrl2, kIntrospectiveText2);
-    SimulateJsResource(kIntrospectiveUrl3, kIntrospectiveText3);
 
     options()->SoftEnableFilterForTesting(RewriteOptions::kCombineJavascript);
     SetUpExtraFilters();
@@ -732,9 +729,53 @@ TEST_F(JsCombineFilterTest, TestBarriers) {
                     StrCat("<script src=", kJsUrl1, "></script>",
                            "<script src=", kIntrospectiveUrl2, "></script>"));
 
-  ValidateNoChanges("introspective3",
-                    StrCat("<script src=", kJsUrl1, "></script>",
-                           "<script src=", kIntrospectiveUrl3, "></script>"));
+}
+
+// A combined script runs from an eval in an element without its attributes, so
+// its own URL is lost.
+TEST_F(JsCombineFilterTest, ScriptThatMayUseItsAddressNotCombined) {
+  options()->ClearSignatureForTesting();
+  options()->set_avoid_renaming_introspective_javascript(true);
+  server_context()->ComputeSignature(options());
+  int i = 0;
+  for (const char* script :
+       {"var u = document.currentScript.src;",
+        "var s = document.currentScript; var u = s.src;",
+        "var u = (document.currentScript || last).src;",
+        "var {src} = document.currentScript;",
+        "var u = document.currentScript['src'];",
+        "var i = document.currentScript.id;",
+        "document.currentScript.parentNode.querySelector('script').src;",
+        "import('./chunk.js');"}) {
+    SCOPED_TRACE(script);
+    const GoogleString url = StrCat("own", IntegerToString(++i), ".js");
+    SimulateJsResource(url, script);
+    ValidateNoChanges(url, StrCat("<script src=", kJsUrl1, "></script>",
+                                  "<script src=", url, "></script>"));
+  }
+}
+
+TEST_F(JsCombineFilterTest, HarmlessUseOfCurrentScriptCombined) {
+  options()->ClearSignatureForTesting();
+  options()->set_avoid_renaming_introspective_javascript(true);
+  server_context()->ComputeSignature(options());
+  ScriptInfoVector scripts;
+  PrepareToCollectScriptsInto(&scripts);
+  int i = 0;
+  for (const char* script :
+       {"f(document.currentScript.dataset.key);",
+        "f(document.currentScript.getAttribute('data-key'));",
+        "document.currentScript.parentNode.insertBefore(a, b);"}) {
+    SCOPED_TRACE(script);
+    const GoogleString url = StrCat("harmless", IntegerToString(++i), ".js");
+    SimulateJsResource(url, script);
+    scripts.clear();
+    ParseUrl(StrCat(kTestDomain, "page", IntegerToString(i), ".html"),
+             StrCat("<script src=", kJsUrl1, "></script>", "<script src=", url,
+                    "></script>"));
+    ASSERT_EQ(3, scripts.size());
+    VerifyCombined(scripts[0], MultiUrl(kJsUrl1, url));
+  }
 }
 
 // Module scripts act as a deliberate combination barrier: their isolated

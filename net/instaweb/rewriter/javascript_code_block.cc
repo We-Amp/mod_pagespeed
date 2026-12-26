@@ -178,27 +178,67 @@ bool ConsumeToken(StringPiece prefix, StringPiece* text) {
   return true;
 }
 
+// Like ConsumeToken(), but not when a longer name starts with this one.
+bool ConsumeName(StringPiece name, StringPiece* text) {
+  StringPiece rest = *text;
+  if (!ConsumeToken(name, &rest) ||
+      (!rest.empty() &&
+       (IsAsciiAlphaNumeric(rest[0]) || rest[0] == '_' || rest[0] == '$'))) {
+    return false;
+  }
+  *text = rest;
+  return true;
+}
+
+bool ConsumeDot(StringPiece* text) {
+  return ConsumeToken("?.", text) || ConsumeToken(".", text);
+}
+
+// Whether the text after "currentScript" is a use that still works when the
+// script is inlined or combined: its data- attributes (a script that has any
+// that matter is not combined), and adding or removing nodes at its place.
+bool IsHarmlessUseOfCurrentScript(StringPiece rest) {
+  if (!ConsumeDot(&rest)) {
+    return false;
+  }
+  if (ConsumeName("dataset", &rest)) {
+    return true;
+  }
+  if (ConsumeName("getAttribute", &rest)) {
+    return ConsumeToken("(", &rest) &&
+           (ConsumeToken("'data-", &rest) || ConsumeToken("\"data-", &rest));
+  }
+  if (ConsumeName("parentNode", &rest) || ConsumeName("parentElement", &rest)) {
+    return ConsumeDot(&rest) && (ConsumeName("insertBefore", &rest) ||
+                                 ConsumeName("appendChild", &rest) ||
+                                 ConsumeName("removeChild", &rest));
+  }
+  return false;
+}
+
 }  // namespace
 
-bool JavascriptCodeBlock::ReadsCurrentScriptAddress(StringPiece script) {
+bool JavascriptCodeBlock::DependsOnOwnUrl(StringPiece script) {
   static const char kCurrentScript[] = "currentScript";
-  for (stringpiece_ssize_type pos = script.find(kCurrentScript);
-       pos != StringPiece::npos; pos = script.find(kCurrentScript, pos)) {
+  for (size_t pos = script.find(kCurrentScript); pos != StringPiece::npos;
+       pos = script.find(kCurrentScript, pos)) {
     pos += STATIC_STRLEN(kCurrentScript);
-    StringPiece rest = script.substr(pos);
-    if (!ConsumeToken("?.", &rest) && !ConsumeToken(".", &rest)) {
-      continue;
+    if (!IsHarmlessUseOfCurrentScript(script.substr(pos))) {
+      return true;
     }
-    if (ConsumeToken("src", &rest)) {
-      // Not a longer name, such as srcset.
-      if (rest.empty() ||
-          !(IsAsciiAlphaNumeric(rest[0]) || rest[0] == '_' || rest[0] == '$')) {
-        return true;
-      }
-    } else if (ConsumeToken("getAttribute", &rest) &&
-               ConsumeToken("(", &rest) &&
-               (ConsumeToken("'src'", &rest) ||
-                ConsumeToken("\"src\"", &rest))) {
+  }
+  static const char kImport[] = "import";
+  for (size_t pos = script.find(kImport); pos != StringPiece::npos;
+       pos = script.find(kImport, pos + 1)) {
+    const char before = pos == 0 ? ' ' : script[pos - 1];
+    if (IsAsciiAlphaNumeric(before) || before == '_' || before == '$') {
+      continue;  // The end of a longer name.
+    }
+    StringPiece rest = script.substr(pos + STATIC_STRLEN(kImport));
+    TrimLeadingWhitespace(&rest);
+    if (strings::StartsWith(rest, "(") || strings::StartsWith(rest, ".defer") ||
+        strings::StartsWith(rest, ".source") ||
+        strings::StartsWith(rest, "/*") || strings::StartsWith(rest, "//")) {
       return true;
     }
   }

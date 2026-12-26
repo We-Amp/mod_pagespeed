@@ -219,11 +219,13 @@ class JavascriptCodeBlock {
   // break if we alter its URL.
   static bool UnsafeToRename(const StringPiece& script);
 
-  // Whether the script reads its own address: "currentScript" followed by
-  // ".src" or ".getAttribute('src')", also with "?.".  Other uses, such as
-  // .dataset or .parentNode, don't depend on the address.  Such a script breaks
-  // when it is inlined or combined; UnsafeToRename() does not count it.
-  static bool ReadsCurrentScriptAddress(StringPiece script);
+  // Determines whether the javascript may use its own URL or element, through
+  // a dynamic import() or document.currentScript, so that it breaks when it
+  // runs from within the page. Under another name in the same directory it
+  // still works. Uses of document.currentScript that are known to keep working
+  // do not count: its data- attributes, and adding or removing nodes next to
+  // it. This only looks at the text, so it can also say yes for a comment.
+  static bool DependsOnOwnUrl(StringPiece script);
 
   // Converts a regular string to a string literal, with its quotes, for a
   // JavaScript file. Not for text that is written into a page.

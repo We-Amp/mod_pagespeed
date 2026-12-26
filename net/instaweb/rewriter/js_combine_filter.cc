@@ -154,7 +154,7 @@ class JsCombineFilter::JsCombiner : public ResourceCombiner {
     const StringPiece contents = resource->ExtractUncompressedContents();
     if (options->avoid_renaming_introspective_javascript() &&
         (JavascriptCodeBlock::UnsafeToRename(contents) ||
-         JavascriptCodeBlock::ReadsCurrentScriptAddress(contents))) {
+         JavascriptCodeBlock::DependsOnOwnUrl(contents))) {
       *failure_reason = "File seems to look for its URL";
       return false;
     }

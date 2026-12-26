@@ -264,9 +264,9 @@ TEST_F(JsCodeBlockTest, UnsafeToRename) {
   EXPECT_FALSE(JavascriptCodeBlock::UnsafeToRename(kBeforeCompilation));
 }
 
-// A script that reads its own address through document.currentScript finds
-// another one, or none, once it is combined or inlined.
-TEST_F(JsCodeBlockTest, ReadsCurrentScriptAddress) {
+// A script that uses its own address or element finds another one, or none,
+// once it is combined or inlined.
+TEST_F(JsCodeBlockTest, DependsOnOwnUrl) {
   for (const char* script :
        {"var u = document.currentScript.src;",
         "(function(d){var p=d.currentScript.src;})(document);",
@@ -274,26 +274,49 @@ TEST_F(JsCodeBlockTest, ReadsCurrentScriptAddress) {
         "var u = document.currentScript?.src;",
         "var u = document.currentScript\n    .src.replace(/x/, '');",
         "var u = document.currentScript.getAttribute('src');",
-        "var u = document.currentScript?.getAttribute(\"src\");",
-        "var u = document.currentScript . getAttribute ( \"src\" );",
-        "f(document.currentScript); g(document.currentScript.src)"}) {
-    EXPECT_TRUE(JavascriptCodeBlock::ReadsCurrentScriptAddress(script))
-        << script;
+        "var u = (document.currentScript || last).src;",
+        "var u = document.currentScript['src'];",
+        "var u = document.currentScript?.['src'];",
+        "var u = document['currentScript'].src;",
+        "var {src} = document.currentScript;",
+        "var {currentScript: s} = document;",
+        "var s = document.currentScript; f(s.src);",
+        "document.currentScript",
+        "document.currentScript.",
+        "f(document.currentScript);",
+        "var i = document.currentScript.id;",
+        "var i = document.currentScript.getAttribute('id');",
+        "var i = document.currentScript.getAttribute(name);",
+        "var i = document.currentScript.getAttribute(",
+        "var i = document.currentScript.datasets;",
+        "var p = document.currentScript.parentNode;",
+        "document.currentScript.parentNode.querySelector('script').src;",
+        "document.currentScript.parentElement.lastChild.src;",
+        "document.currentScript.parentNode.insertBefores(a);",
+        "document.currentScript.parentNode.insertBefore(a, "
+        "document.currentScript);",
+        "f(document.currentScript.dataset.a); g(document.currentScript.src)",
+        "import('./chunk.js');",
+        "p = import ( './chunk.js' );",
+        "import/* a */('./chunk.js');",
+        "import.defer('./chunk.js');",
+        "import.source('./chunk.wasm');"}) {
+    EXPECT_TRUE(JavascriptCodeBlock::DependsOnOwnUrl(script)) << script;
     // Its address may change, see UnsafeToRename().
     EXPECT_FALSE(JavascriptCodeBlock::UnsafeToRename(script)) << script;
   }
   for (const char* script :
-       {"var s = document.currentScript;", "document.currentScript",
-        "document.currentScript.",
-        "document.currentScript.parentNode.removeChild(s);",
+       {"", "var x = document.scripts;",
         "var p = document.currentScript.dataset;",
-        "var p = document.currentScript.srcset;",
+        "var p = document.currentScript.dataset.src;",
+        "var p = document.currentScript?.dataset?.src;",
         "var p = document.currentScript.getAttribute('data-src');",
-        "var p = document.currentScript.getAttribute('src-x');",
-        "var p = document.currentScript.getAttribute(",
-        "q.push([document.currentScript, 1]); img.src = 'x';"}) {
-    EXPECT_FALSE(JavascriptCodeBlock::ReadsCurrentScriptAddress(script))
-        << script;
+        "var p = document.currentScript . getAttribute ( \"data-src\" );",
+        "document.currentScript.parentNode.insertBefore(a, b);",
+        "document.currentScript.parentElement?.appendChild(a);",
+        "document.currentScript\n  .parentNode\n  .removeChild(a);",
+        "var s = 'import x'; reimport(s); $import(s); important(s);"}) {
+    EXPECT_FALSE(JavascriptCodeBlock::DependsOnOwnUrl(script)) << script;
   }
 }
 
