@@ -107,6 +107,13 @@
 #                       mod-pagespeed in the public repository strictly older
 #                       than --rc; this narrows the choice, it never admits a
 #                       version that is not older.
+#   --baseline google-1.13
+#                       start from the archived Google release 1.13.35.2 instead
+#                       and follow the migration guide: its steps, its rollback
+#                       and its steps again (google_1_13.sh; amd64 only)
+#   --server NAME       apache (default) | nginx. nginx only with --baseline
+#                       google-1.13, and only on ubuntu2204, whose nginx the old
+#                       module is built for
 #   --release-repo R    owner/name of the GitHub repo carrying the release
 #   --keep              leave the container (and the work dir) in place
 #   --work DIR          scratch directory (default: mktemp)
@@ -139,6 +146,8 @@ INSTALL_SH_URL="https://packages.modpagespeed.com/install.sh"
 # --baseline-prefix. Derived rather than hard-coded, so publishing the
 # version under test (or the next one) never turns the baseline stale.
 BASELINE_PREFIX=""
+BASELINE=""
+SERVER=apache
 KEEP=0
 WORK=""
 
@@ -155,6 +164,8 @@ while [[ $# -gt 0 ]]; do
     --release-repo) RELEASE_REPO="$2"; shift 2 ;;
     --install-sh-url) INSTALL_SH_URL="$2"; shift 2 ;;
     --baseline-prefix) BASELINE_PREFIX="$2"; shift 2 ;;
+    --baseline) BASELINE="$2"; shift 2 ;;
+    --server) SERVER="$2"; shift 2 ;;
     --keep) KEEP=1; shift ;;
     --work) WORK="$2"; shift 2 ;;
     -h|--help) usage ;;
@@ -227,10 +238,21 @@ case "$ARCH" in
   *) echo "error: --arch must be amd64 or arm64" >&2; exit 2 ;;
 esac
 
+case "${BASELINE}/${SERVER}" in
+  /apache) ;;
+  google-1.13/apache|google-1.13/nginx)
+    [[ "$ARCH" == amd64 ]] || { echo "error: the archived 1.13 release exists for amd64 only" >&2; exit 2; }
+    [[ -z "${BASELINE_PREFIX}${REPO_URL}" ]] || { echo "error: --baseline goes with neither --baseline-prefix nor --repo-url" >&2; exit 2; }
+    if [[ "$SERVER" == nginx && "$DISTRO" != ubuntu2204 ]]; then
+      echo "error: --server nginx runs on ubuntu2204 only" >&2; exit 2
+    fi ;;
+  *) echo "error: --baseline takes google-1.13, and --server apache or (with that baseline) nginx" >&2; exit 2 ;;
+esac
+
 if [[ -z "$WORK" ]]; then
   WORK="$(mktemp -d -t upgrade-rehearsal.XXXXXX)"
 fi
-mkdir -p "$WORK/pkgs" "$WORK/fixture" "$WORK/logs"
+mkdir -p "$WORK/pkgs" "$WORK/fixture" "$WORK/logs" "$WORK/old"
 WORK="$(cd "$WORK" && pwd)"
 
 RUN_ID="$$-$(date +%s)"
@@ -254,6 +276,16 @@ else
   LOADER_CONF=/etc/httpd/conf.d/pagespeed.conf
   DROPIN_DIR=/etc/httpd/conf.d
   DROPIN_ENABLED_DIR=/etc/httpd/conf.d
+fi
+WEB_PKG="$WEB_UNIT"
+EXTRA_PKGS=""
+if [[ -n "$BASELINE" ]]; then
+  # What the guide's commands and google_1_13.sh use.
+  if [[ "$FAMILY" == deb ]]; then EXTRA_PKGS=" sudo cron dpkg-dev"; else EXTRA_PKGS=" sudo cronie createrepo_c"; fi
+fi
+if [[ "$SERVER" == nginx ]]; then
+  WEB_PKG="nginx libuuid1"; WEB_UNIT=nginx; WEB_CTL=nginx
+  ERROR_LOG=/var/log/nginx/error.log
 fi
 # The daemon drop-in the module package ships (install/common/pagespeed_daemon.conf).
 # httpd includes conf.d/*.conf in sort order and on EL the LoadModule line
@@ -427,7 +459,9 @@ in_ctr_env() { # in_ctr_env VAR=VAL... -- CMD
   docker exec -e DEBIAN_FRONTEND=noninteractive "${envs[@]}" "$CTR" bash -c "$1" </dev/null
 }
 
-echo "upgrade rehearsal: newest published GA${BASELINE_PREFIX:+ ${BASELINE_PREFIX}.x} older than ${RC} -> ${RC} (package ${PKGV}) on ${DISTRO} (${IMAGE_BASE}, ${ARCH})"
+FROM_TEXT="newest published GA${BASELINE_PREFIX:+ ${BASELINE_PREFIX}.x} older than ${RC}"
+if [[ -n "$BASELINE" ]]; then FROM_TEXT="${BASELINE} (${SERVER})"; fi
+echo "upgrade rehearsal: ${FROM_TEXT} -> ${RC} (package ${PKGV}) on ${DISTRO} (${IMAGE_BASE}, ${ARCH})"
 if [[ -n "$REPO_URL" ]]; then
   echo "  upgrade source: ${REPO_URL}"
 elif [[ -n "$PKGS_DIR" ]]; then
@@ -462,7 +496,9 @@ MODULE_IS_LOCAL=0
 DOWNLOADED=0
 declare -A LOCAL_PKG=()
 if [[ -z "$REPO_URL" ]]; then
-  if [[ "$FAMILY" == deb ]]; then
+  if [[ "$SERVER" == nginx ]]; then
+    PATTERNS=("pagespeed-optimizer_${RC}_${DEB_ARCH}.deb" "nginx-module-pagespeed_${PKGV_SAN}-r*jammy_${DEB_ARCH}.deb")
+  elif [[ "$FAMILY" == deb ]]; then
     PATTERNS=("pagespeed-optimizer_${RC}_${DEB_ARCH}.deb" "mod-pagespeed_${PKGV_SAN}-r*_${DEB_ARCH}.deb")
   else
     PATTERNS=("pagespeed-optimizer-${RC}-1.${RPM_ARCH}.rpm" "mod-pagespeed-${PKGV_SAN}-*.${RPM_ARCH}.rpm")
@@ -585,7 +621,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN rm -f /etc/dpkg/dpkg.cfg.d/excludes
 RUN apt-get -qq update \\
     && apt-get -qq -y install --no-install-recommends \\
-        systemd systemd-sysv procps apache2 curl ca-certificates gnupg python3 file \\
+        systemd systemd-sysv procps ${WEB_PKG} curl ca-certificates gnupg python3 file${EXTRA_PKGS} \\
     && rm -rf /var/lib/apt/lists/*
 # A booted systemd in a privileged container shares the HOST kernel's binfmt_misc
 # table; stock systemd-binfmt.service registers the image's binfmt.d entries into
@@ -603,7 +639,7 @@ FROM ${IMAGE_BASE}
 # dpkg-exclude removal so the module package's documentation lands on disk.
 RUN [ ! -f /etc/dnf/dnf.conf ] || sed -i '/^tsflags=/d' /etc/dnf/dnf.conf
 RUN dnf -y install --setopt=install_weak_deps=False \\
-        systemd procps-ng httpd python3 shadow-utils util-linux file diffutils \\
+        systemd procps-ng ${WEB_PKG} python3 shadow-utils util-linux file diffutils${EXTRA_PKGS} \\
     && dnf clean all
 # Same host-table protection as the deb image (EL9's minimal systemd may lack the
 # unit; masking a missing unit is harmless).
@@ -627,7 +663,7 @@ step "booting systemd in container ${CTR}"
 docker run -d --name "$CTR" --platform "$PLATFORM" --privileged --cgroupns=host \
   -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock --tmpfs /tmp \
   -e container=docker \
-  -v "$WORK/pkgs:/pkgs:ro" -v "$WORK/fixture:/fixture:ro" \
+  -v "$WORK/pkgs:/pkgs:ro" -v "$WORK/fixture:/fixture:ro" -v "$WORK/old:/old:ro" \
   "$IMAGE" /sbin/init >"$WORK/logs/docker-run.log" 2>&1 \
   || { cat "$WORK/logs/docker-run.log"; die "container refused to start"; }
 CONTAINER_STARTED=1
@@ -708,6 +744,16 @@ pkg_version() { # pkg_version <name>
     in_ctr "rpm -q --qf '%{VERSION}-%{RELEASE}' $1 2>/dev/null" || true
   fi
 }
+
+# ---------------------------------------------------------------------------
+# The other baseline: the archived Google release, with the migration guide
+# ---------------------------------------------------------------------------
+if [[ "$BASELINE" == google-1.13 ]]; then
+  # shellcheck source=install/upgrade_test/google_1_13.sh
+  source "$HERE/google_1_13.sh"
+  google_1_13_run
+  exit 0
+fi
 
 # ---------------------------------------------------------------------------
 # 3. Baseline: install 1.15 like a customer, serve the fixture, prove it optimizes
