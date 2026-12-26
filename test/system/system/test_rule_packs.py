@@ -139,6 +139,24 @@ def _fetch(site: VhostClient, path: str, query: str = "") -> str:
     return response.text
 
 
+def _get_on_one_connection(site: VhostClient, urls: List[str]) -> list:
+    """The answers of `site` to `urls`, asked for one after the other on one
+    connection. Each has its text in `body`."""
+    conn = http.client.HTTPConnection(site.proxy_host, site.proxy_port, timeout=30)
+    answers = []
+    try:
+        for url in urls:
+            conn.request("GET", url, headers={"Host": site.vhost, "User-Agent": site.user_agent})
+            answer = conn.getresponse()
+            answer.body = answer.read().decode("utf-8")
+            answers.append(answer)
+            if url != urls[-1]:
+                assert not answer.will_close, dict(answer.headers)
+    finally:
+        conn.close()
+    return answers
+
+
 def _serve_css_until_daemon_served(site, pack_stats, host, counter="ipro_daemon_served"):
     """Fetch the lane's stylesheet on `host` until the daemon has served it.
 
@@ -1256,16 +1274,18 @@ class TestSeveralPacksOnOneHost:
         path = f"{PACK_DIR}/missing.html"
 
         # The configuration block is the same in every process; a pack is
-        # listed with its id once the process that answers has loaded it, so
-        # drive pages through the host until the answering process has.
+        # listed with its id once the process that answers has loaded it for a
+        # page. Ask for a page and the status on one connection, which one
+        # process answers: idle Apache processes take connections in turn, so
+        # with one each, a page and the status may never meet.
         deadline = time.time() + 15.0
         status = {}
         while time.time() < deadline:
-            _fetch(site, path, f"run={_run_id()}")
-            response = site.get(url)
-            require_status_ok(response, "rule_packs json")
-            assert response.headers.get("Content-Type", "").startswith("application/json"), response.headers
-            status = json.loads(response.text)
+            page, response = _get_on_one_connection(site, [f"{path}?run={_run_id()}", url])
+            assert page.status == 200, page.headers
+            assert response.status == 200, response.headers
+            assert response.getheader("Content-Type", "").startswith("application/json"), response.headers
+            status = json.loads(response.body)
             if [p["id"] for p in status["packs"]] == ["edge-seo", "fixture-second"]:
                 break
             time.sleep(0.5)
