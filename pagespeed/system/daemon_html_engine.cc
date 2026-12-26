@@ -649,6 +649,13 @@ class ServeReads {
   const DaemonAbi* abi_;
 };
 
+// The alternate under which the Markdown copy in `coding` (br or gzip) is
+// stored.
+uint8_t MarkdownCodedSentinel(int coding) {
+  return coding == kPsMarkdownEncodingBr ? kPsSentinelMarkdownBr
+                                         : kPsSentinelMarkdownGzip;
+}
+
 }  // namespace
 
 size_t DaemonHtmlCookieEchoScan::NeedleBytes(
@@ -4449,6 +4456,22 @@ struct DaemonHtmlPendingServe::State {
   bool sidecar_present = false;
   bool sidecar_unpaired = false;
   const uint8_t* stamp = nullptr;  // the original's body hash, in `reads`
+
+  // The codings the request accepts for the Markdown copy
+  // (SelectMarkdownCodings): the coded copies to read, most preferred first.
+  bool coded_set = false;
+  bool identity_ok = true;
+  bool encoding_none = false;
+  std::vector<int> coded_order;
+  // Set by Serve alone, which reads and answers in one call: there each
+  // coded copy is read when the classification comes to it, the second only
+  // when the first cannot be sent.  Everywhere else Read reads them all,
+  // also when FinishServe has to call Read itself because the port did not
+  // (those reads then run inline in FinishServe).
+  bool coded_on_demand = false;
+  // How many of `coded_order` have been read, and which reads were busy.
+  size_t coded_read = 0;
+  bool coded_busy[2] = {false, false};
 };
 
 DaemonHtmlPendingServe::DaemonHtmlPendingServe() = default;
@@ -4472,6 +4495,7 @@ void DaemonHtmlPendingServe::Read() {
 DaemonHtmlServeResult DaemonHtmlEngine::Serve(
     const DaemonHtmlRequestFacts& facts, DaemonHtmlPort* port) {
   PendingServe pending = PrepareServe(facts, port);
+  if (pending.state_ != nullptr) pending.state_->coded_on_demand = true;
   pending.Read();
   return FinishServe(std::move(pending));
 }
@@ -4635,6 +4659,59 @@ DaemonHtmlPendingServe DaemonHtmlEngine::PrepareServe(
   return pending;
 }
 
+void DaemonHtmlEngine::SelectMarkdownCodings(DaemonHtmlPendingServe::State* s) {
+  const DaemonAbi* abi = deps_.substrate.abi;
+  // The codings the request accepts for the copy, most preferred first
+  // (C API 1.16): the coded copies read are those it prefers to the plain
+  // one.  Without the 1.16 set it is the plain copy alone, as before.
+  s->coded_set = abi->HasHtmlServe16Set();
+  if (!s->coded_set) return;
+  bool& identity_ok = s->identity_ok;
+  bool& encoding_none = s->encoding_none;
+  std::vector<int>& coded_order = s->coded_order;
+  std::vector<const char*> lines;
+  lines.reserve(s->facts.accept_encoding_lines.size());
+  for (const GoogleString& line : s->facts.accept_encoding_lines) {
+    lines.push_back(line.c_str());
+  }
+  int order[3] = {kPsMarkdownEncodingIdentity, kPsMarkdownEncodingIdentity,
+                  kPsMarkdownEncodingIdentity};
+  const int n = abi->MarkdownSelectEncoding(
+      lines.empty() ? nullptr : lines.data(), lines.size(), order);
+  if (n == 0) {
+    identity_ok = false;
+    encoding_none = true;
+  } else if (n > 0 && n <= 3) {
+    identity_ok = false;
+    for (int i = 0; i < n && !identity_ok; ++i) {
+      if (order[i] == kPsMarkdownEncodingIdentity) {
+        identity_ok = true;
+      } else if ((order[i] == kPsMarkdownEncodingGzip ||
+                  order[i] == kPsMarkdownEncodingBr) &&
+                 coded_order.size() < 2) {
+        coded_order.push_back(order[i]);
+      }
+    }
+    // The scan stops at identity: no coded copy the request ranks below
+    // the plain one is read.
+  }
+  // A malformed call (-1) reads as the plain copy alone.
+  int codings = -1;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    codings = markdown_codings_;
+  }
+  // A worker that publishes no codings writes no coded copy: none is read.
+  if (codings < 0) coded_order.clear();
+  // Identity refused and no coding this module reads left: the request
+  // falls through rather than get the plain copy.  (Identity stays
+  // acceptable for, say, `Accept-Encoding: zstd`.)  The plain copy may
+  // still be sent after identity;q=0 when a port must replace a coded
+  // answer for a body filter; RFC 9110 12.5.3 permits an answer in no
+  // acceptable coding.
+  if (!identity_ok && coded_order.empty()) encoding_none = true;
+}
+
 void DaemonHtmlEngine::ReadForServe(DaemonHtmlPendingServe::State* s) {
   if (serve_read_observer_) serve_read_observer_();
   const DaemonAbi* abi = deps_.substrate.abi;
@@ -4663,6 +4740,15 @@ void DaemonHtmlEngine::ReadForServe(DaemonHtmlPendingServe::State* s) {
       if (s->reads.markdown != nullptr) abi->ReadFree(s->reads.markdown);
       s->reads.markdown = nullptr;
       s->busy.markdown = s->busy.markdown || withheld_rc == kPsErrBusy;
+    }
+    // The coded copies are volume reads like the others, so a split serve
+    // reads them here, not in FinishServe, which runs on the thread that
+    // must not block.
+    SelectMarkdownCodings(s);
+    while (!s->coded_on_demand && s->coded_read < s->coded_order.size()) {
+      const size_t i = s->coded_read++;
+      s->coded_busy[i] = read(MarkdownCodedSentinel(s->coded_order[i]),
+                              &s->reads.coded[i]) == kPsErrBusy;
     }
   }
   s->stamp = s->reads.original == nullptr
@@ -4970,56 +5056,12 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
   auto busy = [&](const GoogleString& reason) {
     return s->busy.CausedForMarkdown(reason, reads.original != nullptr);
   };
-  // The codings the request accepts for the copy, most preferred first
-  // (C API 1.16): the coded copies read are those it prefers to the plain
-  // one.  Without the 1.16 set it is the plain copy alone, as before.
-  const bool coded_set = abi->HasHtmlServe16Set();
-  bool identity_ok = true;
-  bool encoding_none = false;
-  std::vector<int> coded_order;
-  if (coded_set) {
-    std::vector<const char*> lines;
-    lines.reserve(facts.accept_encoding_lines.size());
-    for (const GoogleString& line : facts.accept_encoding_lines) {
-      lines.push_back(line.c_str());
-    }
-    int order[3] = {kPsMarkdownEncodingIdentity, kPsMarkdownEncodingIdentity,
-                    kPsMarkdownEncodingIdentity};
-    const int n = abi->MarkdownSelectEncoding(
-        lines.empty() ? nullptr : lines.data(), lines.size(), order);
-    if (n == 0) {
-      identity_ok = false;
-      encoding_none = true;
-    } else if (n > 0 && n <= 3) {
-      identity_ok = false;
-      for (int i = 0; i < n && !identity_ok; ++i) {
-        if (order[i] == kPsMarkdownEncodingIdentity) {
-          identity_ok = true;
-        } else if ((order[i] == kPsMarkdownEncodingGzip ||
-                    order[i] == kPsMarkdownEncodingBr) &&
-                   coded_order.size() < 2) {
-          coded_order.push_back(order[i]);
-        }
-      }
-      // The scan stops at identity: no coded copy the request ranks below
-      // the plain one is read.
-    }
-    // A malformed call (-1) reads as the plain copy alone.
-    int codings = -1;
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      codings = markdown_codings_;
-    }
-    // A worker that publishes no codings writes no coded copy: none is read.
-    if (codings < 0) coded_order.clear();
-    // Identity refused and no coding this module reads left: the request
-    // falls through rather than get the plain copy.  (Identity stays
-    // acceptable for, say, `Accept-Encoding: zstd`.)  The plain copy may
-    // still be sent after identity;q=0 when a port must replace a coded
-    // answer for a body filter; RFC 9110 12.5.3 permits an answer in no
-    // acceptable coding.
-    if (!identity_ok && coded_order.empty()) encoding_none = true;
-  }
+  // The codings the request accepts for the copy, selected before the reads
+  // (SelectMarkdownCodings).
+  const bool coded_set = s->coded_set;
+  const bool identity_ok = s->identity_ok;
+  const bool encoding_none = s->encoding_none;
+  const std::vector<int>& coded_order = s->coded_order;
 
   // Fence and freshness are judged now, at the time this runs.
   const int64 now_s = deps_.timer->NowMs() / Timer::kSecondMs;
@@ -5050,11 +5092,15 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
                               : kPsMarkdownEncodingIdentity;
     coded_read = nullptr;
     if (requested != kPsMarkdownEncodingIdentity) {
-      if (read(requested == kPsMarkdownEncodingBr ? kPsSentinelMarkdownBr
-                                                  : kPsSentinelMarkdownGzip,
-               &reads.coded[attempt]) == kPsErrBusy) {
-        s->busy.coded = true;
+      // Read here only when Read left it (Serve, in one call).
+      if (attempt >= s->coded_read) {
+        s->coded_read = attempt + 1;
+        s->coded_busy[attempt] = read(MarkdownCodedSentinel(requested),
+                                      &reads.coded[attempt]) == kPsErrBusy;
       }
+      // Busy counts for the copies this classification came to, never for
+      // one read ahead and not used.
+      if (s->coded_busy[attempt]) s->busy.coded = true;
       coded_read = reads.coded[attempt];
     }
     stored = PsHtmlStoredFacts();
