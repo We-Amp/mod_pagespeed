@@ -157,21 +157,20 @@ function Resolve-ProgramDataConfigPath {
     return $null
 }
 
-# Look for the config-drift warning in the Windows Application event
-# log. IisMessageHandler writes kWarning to event source "IISpeed", so the
-# factory's drift warning lands here. Returns:
-#   $true  - a matching drift event was found at/after $since
-#   $false - the log was queried but no matching event exists
-#   $null  - the log could not be queried (permissions / provider not present)
+# Look for the config-drift warning in the Windows Application event log. With
+# "UseEventLog on" the module writes its warnings there, as event source
+# "PageSpeed", which the installer registers. Returns $true when a matching
+# event was written at or after $since, $false when there is none. A log that
+# cannot be read is an error, not a pass.
 function Test-DriftWarningLogged {
     param([datetime]$since)
     try {
         $events = Get-WinEvent -FilterHashtable @{
-            LogName = 'Application'; ProviderName = 'IISpeed'; StartTime = $since
+            LogName = 'Application'; ProviderName = 'PageSpeed'; StartTime = $since
         } -ErrorAction Stop
     } catch {
-        if ($_.Exception.Message -match 'No events were found') { return $false }
-        return $null
+        if ($_.FullyQualifiedErrorId -match 'NoMatchingEventsFound') { return $false }
+        throw "Could not read the events of source PageSpeed: $($_.Exception.Message)"
     }
     foreach ($e in $events) {
         if ($e.Message -match 'differing content' -and $e.Message -match 'machine-global') {
@@ -339,13 +338,16 @@ try {
         # path. The per-site file (authoritative) still sets a valid
         # FileCachePath, so if resolution is correct the module stays HEALTHY
         # (proving the twin is non-authoritative); and because the two files now
-        # differ, the factory's drift warning must fire.
+        # differ, the factory's drift warning must fire. The twin also turns
+        # UseEventLog on (it is off by default), or that warning only goes to
+        # the message history.
         $pdBogusLine = 'pagespeed FileCachePath "' + $BogusCachePath + '"'
         $pdPatched = $script:pdOriginalContent -replace `
             '(?m)^\s*(?:ModPagespeed|pagespeed\s+)FileCachePath\s+.*$', $pdBogusLine
         if ($pdPatched -eq $script:pdOriginalContent) {
             $pdPatched = $script:pdOriginalContent.TrimEnd() + "`n" + $pdBogusLine + "`n"
         }
+        $pdPatched = $pdPatched.TrimEnd() + "`npagespeed UseEventLog on`n"
         Set-Content -LiteralPath $script:pdConfigPath -Value $pdPatched -NoNewline
         $recycleTime = Get-Date
         Recycle-AppPool -pool $AppPool
@@ -360,14 +362,16 @@ try {
         Write-Host "PASS (b): twin edit had no effect; per-site config is authoritative."
 
         Write-Host "--- (c) drift warning must fire (two configs present, differing content) ---"
-        $drift = Test-DriftWarningLogged -since $recycleTime
-        if ($drift -eq $true) {
-            Write-Host "PASS (c): config-drift warning present in Application event log (source IISpeed)."
-        } elseif ($drift -eq $false) {
-            throw "Regression: expected a config-drift warning in the Application event log after the twin diverged from the per-site file; none found."
-        } else {
-            Write-Host "::warning::Could not query the Application event log for the IISpeed drift warning (permissions / provider). Drift-warning assertion (c) INCONCLUSIVE."
+        $drift = $false
+        for ($waited = 0; -not $drift -and $waited -lt $PollSeconds; $waited += 2) {
+            $null = Get-PsHeaders -u $Url
+            $drift = Test-DriftWarningLogged -since $recycleTime
+            if (-not $drift) { Start-Sleep -Seconds 2 }
         }
+        if (-not $drift) {
+            throw "Regression: expected a config-drift warning in the Application event log after the twin diverged from the per-site file; none found."
+        }
+        Write-Host "PASS (c): config-drift warning present in Application event log (source PageSpeed)."
 
         Restore-PdConfig
         if (Test-Path -LiteralPath $pdBackupPath) {
