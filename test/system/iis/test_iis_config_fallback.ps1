@@ -232,16 +232,27 @@ function New-ProbeSite {
     return @{ Name = $Name; Port = $Port; Dir = $dir; ConfigPath = (Join-Path $dir "pagespeed.config") }
 }
 
+# Whether the folder is there. While IIS still holds a deleted folder open,
+# Windows refuses the question with "Access is denied": it is still there then.
+function Test-FolderPresent {
+    param([string]$Path)
+    try {
+        return (Test-Path -LiteralPath $Path -ErrorAction Stop)
+    } catch [System.UnauthorizedAccessException] {
+        return $true
+    }
+}
+
 function Remove-ProbeSite {
     param([string]$Name)
     Invoke-AppCmdQuiet delete site $Name
     $dir = Join-Path $SiteRoot $Name
-    if (Test-Path -LiteralPath $dir) {
+    for ($try = 1; $try -le 10 -and (Test-FolderPresent $dir); $try++) {
         Start-Sleep -Seconds 1
         Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
-        if (Test-Path -LiteralPath $dir) {
-            Write-Host "::warning::could not fully remove $dir (locked handles); leftover will be overwritten by the next run"
-        }
+    }
+    if (Test-FolderPresent $dir) {
+        Write-Host "::warning::could not fully remove $dir (locked handles); leftover will be overwritten by the next run"
     }
     Write-Host "[config-fallback] removed site $Name"
 }
