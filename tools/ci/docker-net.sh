@@ -12,8 +12,10 @@
 # A network is reaped only when ALL hold: its name starts with the prefix
 # (default ci-net-), it has no connected containers, and it was created more
 # than CI_NET_MAX_AGE_SECS ago (default 7200), so a concurrent job's fresh,
-# not-yet-attached network is never touched. Nothing else is removed and
-# nothing is pruned. Set CI_NET_REUSE=1 to let create accept an existing
+# not-yet-attached network is never touched. The one other name reaped, under
+# the same conditions, is keep-selftest-<number>-old with the self-test's own
+# label: earlier self-tests left it behind when they were killed. Nothing else
+# is removed and nothing is pruned. Set CI_NET_REUSE=1 to let create accept an existing
 # network of that name.
 set -u
 
@@ -22,6 +24,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/docker_pull_retry.sh"
 
 PREFIX="${CI_NET_PREFIX:-ci-net-}"
 MAX_AGE="${CI_NET_MAX_AGE_SECS:-7200}"
+LEFT_PREFIX="keep-selftest-"
 
 reap_stale() {
   local now id name n created ts age
@@ -31,9 +34,10 @@ reap_stale() {
   now=${1:-$(date +%s)}
   case "$now" in ''|*[!0-9]*) echo "reap_stale: bad reference time '$now'" >&2; return 1 ;; esac
   # --filter name= is a substring match; the prefix is re-checked below.
-  for id in $(docker network ls -q --filter "name=${PREFIX}" 2>/dev/null); do
+  for id in $(docker network ls -q --filter "name=${PREFIX}" 2>/dev/null
+              docker network ls -q --filter "name=${LEFT_PREFIX}" --filter label=ci-net-selftest=1 2>/dev/null); do
     name=$(docker network inspect -f '{{.Name}}' "$id" 2>/dev/null) || continue
-    case "$name" in "${PREFIX}"*) ;; *) continue ;; esac
+    case "$name" in "${PREFIX}"*|"${LEFT_PREFIX}"[0-9]*-old) ;; *) continue ;; esac
     n=$(docker network inspect -f '{{len .Containers}}' "$id" 2>/dev/null) || continue
     [ "$n" = 0 ] || continue
     # json gives RFC3339 (the plain value prints Go's "+0000 UTC" form).
@@ -69,8 +73,12 @@ create() {
 selftest() {
   local p="ci-net-selftest-$$-" fail=0 img=${SELFTEST_IMAGE:-}
   SELFTEST_CID=""
-  local old="${p}old" busy="${p}busy" fresh="${p}fresh" other="keep-selftest-$$-old"
+  local old="${p}old" busy="${p}busy" fresh="${p}fresh"
+  # Every name here starts with ci-net-, so what a killed self-test leaves is
+  # reaped later. This one must not match the prefixes set below.
+  local other="ci-net-selftest-keep-$$-old"
   PREFIX="$p"
+  LEFT_PREFIX="ci-net-selftest-left-$$-"
   # Ages are judged against a pinned clock (the fresh network's creation time
   # plus one second), not the wall clock: on a loaded host the daemon can
   # take a minute to answer, which aged the fresh network past any
