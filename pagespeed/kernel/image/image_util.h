@@ -212,6 +212,11 @@ struct ScanlineWriterConfig {
   virtual ~ScanlineWriterConfig();
 };
 
+// Whether buf is an animated PNG: a PNG with an "acTL" chunk before the image
+// data. The PNG reader sees only its default image, which need not even be part
+// of the animation. False if the chunks before it are broken.
+bool IsAnimatedPng(StringPiece buf);
+
 // Conservative, signature-only detection of a C2PA / Content-Credentials
 // provenance manifest in raw image bytes (JPEG, PNG, WebP, GIF). This NEVER parses,
 // validates, or re-emits the manifest -- it only scans for well-known marker/box

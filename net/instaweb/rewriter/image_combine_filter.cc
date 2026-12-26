@@ -58,6 +58,7 @@
 #include "pagespeed/kernel/http/content_type.h"
 #include "pagespeed/kernel/http/google_url.h"
 #include "pagespeed/kernel/http/image_types.pb.h"
+#include "pagespeed/kernel/image/image_util.h"
 #include "third_party/css_parser/src/util/utf8/public/unicodetext.h"
 #include "third_party/css_parser/src/webutil/css/identifier.h"
 #include "third_party/css_parser/src/webutil/css/parser.h"
@@ -608,6 +609,12 @@ class Library : public spriter::ImageLibraryInterface {
     if ((image_type != net_instaweb::IMAGE_PNG) &&
         (image_type != net_instaweb::IMAGE_GIF)) {
       handler->Message(kInfo, "Cannot sprite: not PNG or GIF, %s",
+                       resource->url().c_str());
+      return false;
+    }
+    if (pagespeed::image_compression::IsAnimatedPng(
+            resource->ExtractUncompressedContents())) {
+      handler->Message(kInfo, "Cannot sprite: animated PNG, %s",
                        resource->url().c_str());
       return false;
     }

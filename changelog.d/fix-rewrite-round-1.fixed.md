@@ -10,3 +10,7 @@
   configuration, and a virtual host that maps the sharded domain to its origin without a host header and rewrites
   another domain, mapped to the same origin with a host header, to it. Files on the shards were then fetched with the
   header of that other domain. They now get the header of the domain they are shards of.
+- **Animated PNGs stay animated.** An animated PNG was converted, resized or put in a sprite as if it were a still
+  image, so visitors saw one picture, sometimes one that is not part of the animation. Such files are now served as
+  they are. A still copy made by an earlier version can stay in the cache after the upgrade: purge the cache if the
+  site has animated PNGs.

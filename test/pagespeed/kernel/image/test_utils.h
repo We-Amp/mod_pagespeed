@@ -40,6 +40,9 @@ class ScanlineReaderInterface;
 
 using net_instaweb::MessageHandler;
 
+// Makes an animated PNG with two frames, which both look like png.
+GoogleString MakeAnimatedPng(StringPiece png);
+
 const char kTestRootDir[] = "/test/pagespeed/kernel/image/testdata/";
 
 // Directory for test data.

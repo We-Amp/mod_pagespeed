@@ -41,6 +41,28 @@ namespace pagespeed {
 
 namespace {
 
+void AppendBigEndian(uint32_t value, int num_bytes, GoogleString* out) {
+  for (int shift = 8 * (num_bytes - 1); shift >= 0; shift -= 8) {
+    out->push_back(static_cast<char>((value >> shift) & 0xFF));
+  }
+}
+
+GoogleString PngChunk(StringPiece type, StringPiece data) {
+  const GoogleString type_and_data = StrCat(type, data);
+  uint32_t crc = 0xFFFFFFFFu;
+  for (const char c : type_and_data) {
+    crc ^= static_cast<uint8_t>(c);
+    for (int bit = 0; bit < 8; ++bit) {
+      crc = (crc >> 1) ^ ((crc & 1) != 0 ? 0xEDB88320u : 0);
+    }
+  }
+  GoogleString chunk;
+  AppendBigEndian(data.size(), 4, &chunk);
+  chunk.append(type_and_data);
+  AppendBigEndian(~crc, 4, &chunk);
+  return chunk;
+}
+
 const double kMaxPSNR = 99.0;
 const int kIndexAlpha = 3;
 
@@ -76,6 +98,44 @@ double ComputePSNR(const uint8_t* pixels1, const uint8_t* pixels2, int width,
 }  // namespace
 
 namespace image_compression {
+
+GoogleString MakeAnimatedPng(StringPiece png) {
+  const size_t kIhdrEnd = 8 + 25;
+  GoogleString frame_control[2];
+  for (int i = 0; i < 2; ++i) {
+    // Sequence number, size, offset, delay of 1/10 s, dispose and blend.
+    GoogleString data;
+    AppendBigEndian(i, 4, &data);
+    data.append(png.data() + 16, 8);
+    data.append(8, '\0');
+    AppendBigEndian(1, 2, &data);
+    AppendBigEndian(10, 2, &data);
+    data.append(2, '\0');
+    frame_control[i] = PngChunk("fcTL", data);
+  }
+  GoogleString frame_data;
+  AppendBigEndian(2, 4, &frame_data);
+  size_t pos = kIhdrEnd;
+  while (png.substr(pos + 4, 4) != "IEND") {
+    uint32_t size = 0;
+    for (int i = 0; i < 4; ++i) {
+      size = (size << 8) | static_cast<uint8_t>(png[pos + i]);
+    }
+    if (png.substr(pos + 4, 4) == "IDAT") {
+      frame_data.append(png.data() + pos + 8, size);
+    }
+    pos += 12 + size;
+  }
+  // Two frames, repeated for ever.
+  GoogleString control;
+  AppendBigEndian(2, 4, &control);
+  AppendBigEndian(0, 4, &control);
+  return StrCat(
+      png.substr(0, kIhdrEnd), PngChunk("acTL", control), frame_control[0],
+      png.substr(kIhdrEnd, pos - kIhdrEnd),
+      StrCat(frame_control[1], PngChunk("fdAT", frame_data),
+                           png.substr(pos)));
+}
 
 using net_instaweb::MessageHandler;
 

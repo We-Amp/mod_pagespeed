@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -685,6 +686,76 @@ TEST_F(ImageTest, PngToWebpLaTest) {
 // gates but carries saturated text a lossy encode smears (worst 32x32 tile near
 // 20 dB), so only the local quality guard stops it. Margins below are wide
 // against any encoder drift.
+
+// Every output has one frame, so an animated PNG is served as it is.
+TEST_F(ImageTest, AnimatedPngIsNotRewritten) {
+  GoogleString still;
+  ASSERT_TRUE(file_system_.ReadFile(
+      StrCat(GTestSrcDir(), kTestData, kBikeCrash).c_str(), &still,
+      &message_handler_));
+  const GoogleString animated =
+      pagespeed::image_compression::MakeAnimatedPng(still);
+
+  struct {
+    const char* name;
+    std::function<void(Image::CompressionOptions*)> set;
+  } const kOutputs[] = {
+      {"png", [](Image::CompressionOptions* o) { o->recompress_png = true; }},
+      {"jpeg",
+       [](Image::CompressionOptions* o) { o->convert_png_to_jpeg = true; }},
+      {"webp",
+       [](Image::CompressionOptions* o) {
+         o->preferred_webp = WEBP_LOSSY;
+         o->convert_png_to_jpeg = true;
+         o->convert_jpeg_to_webp = true;
+       }},
+      {"lossless webp",
+       [](Image::CompressionOptions* o) { o->preferred_webp = WEBP_LOSSLESS; }},
+      {"animated webp",
+       [](Image::CompressionOptions* o) {
+         o->preferred_webp = WEBP_ANIMATED;
+         o->allow_webp_animated = true;
+       }},
+      {"avif",
+       [](Image::CompressionOptions* o) {
+         o->preferred_avif = LIBAVIF_LOSSLESS;
+         o->convert_png_to_jpeg = true;
+         o->convert_jpeg_to_avif = true;
+       }},
+  };
+  for (const auto& output : kOutputs) {
+    for (const bool resize : {false, true}) {
+      for (const bool preview : {false, true}) {
+        SCOPED_TRACE(StrCat(output.name, resize ? " resized" : "",
+                            preview ? " preview" : ""));
+        for (const bool is_animated : {false, true}) {
+          const GoogleString& png = is_animated ? animated : still;
+          Image::CompressionOptions* options = new Image::CompressionOptions;
+          output.set(options);
+          if (resize || preview) {
+            options->recompress_png = true;
+          }
+          ImagePtr image(NewImage(png, "animated", GTestTempDir(), options,
+                                  &timer_, &message_handler_));
+          if (preview) {
+            image->SetTransformToLowRes();
+          }
+          if (resize) {
+            ImageDim dim;
+            dim.set_width(20);
+            dim.set_height(20);
+            EXPECT_EQ(!is_animated, image->ResizeTo(dim));
+          }
+          // The still PNG shows that these options do make something.
+          EXPECT_EQ(is_animated, image->Contents() == png);
+          if (is_animated) {
+            EXPECT_EQ(IMAGE_PNG, image->image_type());
+          }
+        }
+      }
+    }
+  }
+}
 
 TEST_F(ImageTest, PngLossyFallbackAdoptsSmoothPhoto) {
   const GoogleString png = ReadLossyFallbackFixture(kSmoothNoisyBlobs);
