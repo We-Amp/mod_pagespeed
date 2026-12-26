@@ -854,7 +854,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # A download host that refuses or fails is no finding: the job goes on
+      # without the scan, with a warning on the run. A checksum mismatch and an
+      # unreadable pin still fail it.
       - name: Ensure pinned syft + grype
+        id: tools
         run: |
           set -euo pipefail
           # The pins in the checked-out dep-scan.sh win over the static job env:
@@ -872,14 +876,22 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           export PATH="$RUNNER_TEMP/bin:$PATH"
           have() { command -v "$1" >/dev/null 2>&1 && "$1" version 2>/dev/null | awk '/^Version:/{print "v"$2}'; }
-          [ "$(have syft)" = "$SYFT_VERSION" ] || \
-            bash tools/sbom/install-pinned-tool.sh syft "$SYFT_VERSION" "$RUNNER_TEMP/bin"
-          [ "$(have grype)" = "$GRYPE_VERSION" ] || \
-            bash tools/sbom/install-pinned-tool.sh grype "$GRYPE_VERSION" "$RUNNER_TEMP/bin"
+          install_tool() {
+            local rc=0
+            bash tools/sbom/install-pinned-tool.sh "$1" "$2" "$RUNNER_TEMP/bin" || rc=$?
+            [ "$rc" -eq 4 ] || return "$rc"
+            echo "::warning title=Dependency scan did not run::could not download $1 $2; see the log of this step"
+            echo "Dependency scan did not run: could not download $1 $2." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          }
+          [ "$(have syft)" = "$SYFT_VERSION" ] || install_tool syft "$SYFT_VERSION"
+          [ "$(have grype)" = "$GRYPE_VERSION" ] || install_tool grype "$GRYPE_VERSION"
           syft version | awk '/^Version:/{print "syft "$2}'
           grype version | awk '/^Version:/{print "grype "$2}'
+          echo "ready=true" >> "$GITHUB_OUTPUT"
 
       - name: Run dependency scan (report-only)
+        if: steps.tools.outputs.ready == 'true'
         run: |
           set -uo pipefail
           bash tools/sbom/dep-scan.sh
@@ -889,7 +901,7 @@ jobs:
       # A new report is produced on every run, so each is kept briefly. A
       # refused upload (artifact storage full) must not turn the scan red.
       - name: Upload SBOMs and grype reports
-        if: always()
+        if: always() && steps.tools.outputs.ready == 'true'
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
