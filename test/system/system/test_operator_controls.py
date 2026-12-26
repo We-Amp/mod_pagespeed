@@ -7,7 +7,7 @@
 test/system/operator_controls/cases.json says which host, directory and way
 of purging gets which status, and where a client's no-transform counts; the
 hosts are the lane fixture operator_vhosts, reached by name on
-PAGESPEED_MODE_VHOSTS_PORT.
+PAGESPEED_MODE_VHOSTS_PORT. One of them has EnableCachePurge off.
 """
 
 import json
@@ -70,6 +70,19 @@ def test_purge(server_config, case: Dict[str, Any]):
         return
     assert "no-store" in response.header("Cache-Control"), response.raw_headers
     assert "BlockPurges" in response.text, response.text
+    assert _purge_record(client) == before
+
+
+def test_console_purge_where_purging_is_off(server_config):
+    """The console names the directive that is missing, and purges nothing."""
+    path = "/pagespeed_admin/cache?purge=/mod_pagespeed_example/images/Puzzle.jpg"
+    client = _client(server_config, "operator-other-mode-off.example.com")
+    before = _purge_record(client)
+    response = client.post(path, headers=_CONSOLE_HEADERS)
+    assert response.status == 200, response.raw_headers
+    answer = json.loads(response.text)
+    assert answer["success"] is False, answer
+    assert "EnableCachePurge on" in answer["error"], answer
     assert _purge_record(client) == before
 
 

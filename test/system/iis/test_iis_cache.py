@@ -506,45 +506,6 @@ class TestCachePurge:
         json.loads(response.text)
 
     @pytest.mark.iis_only
-    def test_cache_purge_disabled_message(
-        self, client: PageSpeedClient, server_config
-    ):
-        """When EnableCachePurge is off, PrintCaches returns a JSON error.
-
-        Ported from: pagespeed/apache/system_tests/purging_disabled.sh.
-        admin_site.cc:267-272 returns
-        {"success":false,"error":"Purging not enabled: please add '<directive>' to your configuration file."}
-        with HTTP 200.
-        """
-        # example.com is not the request's host, so the global admin.
-        purge_url = (
-            f"{server_config.global_admin_path}/cache"
-            f"?purge=http://example.com/test.css"
-        )
-        response = client.post(purge_url, headers=_SAME_ORIGIN)
-
-        # The lane runs the admin endpoint without auth; a 403 from the
-        # admin handler is a plausible regression, not an environment
-        # condition.
-        require_no_auth_gate(response, "Admin endpoint /pagespeed_global_admin")
-
-        assert_http_status(response, 200)
-        data = json.loads(response.text)
-
-        # If purge is enabled, body is the PurgeHandler response (no
-        # success:false field). Otherwise the disabled-error shape applies.
-        # The error string itself can be empty in some test rigs (depends
-        # on how FormatOption renders the directive) -- the success:false
-        # signal is the canonical disabled indicator.
-        if data.get("success") is False:
-            assert "error" in data, (
-                f"Disabled-purge response should carry an 'error' field, "
-                f"got: {data!r}"
-            )
-        else:
-            pytest.skip("Cache purge appears to be enabled")
-
-    @pytest.mark.iis_only
     def test_cache_purge_url_format(
         self, client: PageSpeedClient, server_config
     ):

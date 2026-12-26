@@ -1,7 +1,6 @@
 # System tests that no lane of a night runs, each with the reason
 # (tools/ci/never_run_tests.py, which fails for one that is not here).
 # One per line: the test without its parameters, or the file.
-iis/test_iis_cache.py::TestCachePurge::test_cache_purge_disabled_message needs a server with EnableCachePurge off; the IIS lane has it on
 iis/test_iis_zerocopy_gate.py has a nightly step of its own (tools/ci/Invoke-ZeroCopyGate.ps1)
 system/test_csp_nonce.py::TestNonceFromApplicationBehindEnvoy::test_same_page_twice Envoy only; the night does not run the Envoy system tests
 system/test_no_critical_unauthorized.py::TestUnauthorizedStylesheetsWithoutTheScript::test_unauthorized_stylesheets_are_left_alone Envoy only; the night does not run the Envoy system tests
