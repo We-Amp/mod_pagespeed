@@ -292,7 +292,7 @@
    "input": "findings/repros/n4-yield-object-literal.js",
    "input_sha256": "276ae455b9c9092e6c5eecc42939a722e855e0d3c43bb0b4e9d5eabcf1107c26",
    "status": "ok",
-   "output_sha256": "0d9a0ee55d52e726f04448df0fbe7a0f26849dc1bd2531b9542addb8594a479e"
+   "output_sha256": "30dee353011c313f83a710f740fd61b568334d08c4917c583a8f0c28a6f56e90"
   },
   {
    "input": "findings/repros/n5-class-await-name.js",
@@ -868,7 +868,7 @@
    "input": "synthetic/mix_019.js",
    "input_sha256": "dc6fe7e459b68e06628ab9c71f235549987d01eb3f6ea7dda13417c08a290c06",
    "status": "ok",
-   "output_sha256": "e9b2ccfa22041b71ba380c288d555d258b39243ed205f2ba84594ed408a2938b"
+   "output_sha256": "367b101772241f9eeb7f183c94b6142027a9abbf455bd36f18b89983f4013709"
   },
   {
    "input": "synthetic/mix_020.js",
@@ -940,7 +940,7 @@
    "input": "synthetic/mix_031.js",
    "input_sha256": "8551a9fd5847ecb7ece4fe613d4cffa64817c207e73c5147e67da08f0d414a32",
    "status": "ok",
-   "output_sha256": "73e67adab23a06ea4ea7d97c5304c0dc4137dfab45bd2d6045d42f83b7875f54"
+   "output_sha256": "dc8868e6db03fc1f090fc32b8f4a7cb82f3b96fac464730375ba2bf823f0d8a5"
   },
   {
    "input": "synthetic/mix_032.js",
@@ -1444,7 +1444,7 @@
    "input": "synthetic/shape_s015.js",
    "input_sha256": "5b0f2047d57bb88485df8a7afdae5628fc3cdac1ea696a95c2b02ca14e1f1dc7",
    "status": "ok",
-   "output_sha256": "7fd5ed55fff81e573c413c14c4c5317993139364237d8082455c40912af090b7"
+   "output_sha256": "6faaaf159ee7d3f0b4930c570b45f495ffd60ed3b0def1a5a3a831118ad45e5a"
   },
   {
    "input": "synthetic/shape_s016.js",
@@ -1624,7 +1624,7 @@
    "input": "synthetic/shape_s045.js",
    "input_sha256": "eb29f8cc3aba1284e20b93a368e9ec89247510f168b69de13ed5040c99ddda44",
    "status": "ok",
-   "output_sha256": "cf16f0de5c67959f170c25b1ad969c42480409a856cde376967d74b277bf66fc"
+   "output_sha256": "97069d4ccf648c23df0eafe744d6c55e2daf19c31dca3f43597f5f886fc33c6e"
   },
   {
    "input": "synthetic/shape_s046.js",
@@ -1804,7 +1804,7 @@
    "input": "synthetic/shape_s075.js",
    "input_sha256": "260e429cdc58375c9f34b2419ad51b2957d492041f02c145dbe631d90c806ffe",
    "status": "ok",
-   "output_sha256": "e7a7a95ee7e969743754d3c2a47553111affb9fbd758325de6a65db6bf236774"
+   "output_sha256": "9207cd98e662ba713de1b79e98f44c5d3903f684e1b7bec8e8ce5169b2797260"
   },
   {
    "input": "synthetic/shape_s076.js",
