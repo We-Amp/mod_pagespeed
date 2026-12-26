@@ -24,6 +24,7 @@ from typing import Dict, List, Optional
 
 import pytest
 
+from pagespeed_test_framework import daemon_html_adversarial as adversarial
 from pagespeed_test_framework import daemon_html_conformance as conf
 from pagespeed_test_framework.daemon_html_conformance import (
     ORIGIN_KEYS,
@@ -573,6 +574,29 @@ class TestTheFile:
         # lifetime, so its parent is past its lifetime when the copy is asked.
         steps = ROWS["live-expires-not-lifetime-nginx"]["live"]["steps"]
         assert steps[0]["expect"]["stored_lifetime_s"] == 0
+
+    def test_a_page_outlives_the_wait_for_its_markdown_copy(self):
+        # On a busy host the copy can take seconds, and it is servable only
+        # while its page is fresh. The rows only some ports run count too.
+        waits, short = 0, []
+        for row in CASES["rows"]:
+            if "live" not in row:
+                continue
+            origin = row["live"].get("origin", {})
+            for step in row["live"]["steps"]:
+                if not any(op.get("wait_markdown", {}).get("expect_ready", True)
+                           for op in step.get("pre") or [] if "wait_markdown" in op):
+                    continue
+                if origin.get("app"):
+                    lines = [adversarial.app().SIMPLE.get(step["request"]["path"], ("",))[0]]
+                else:
+                    lines = [value for name, value in origin.get("headers", [])
+                             if name.lower() == "cache-control"]
+                ages = re.findall(r"(?:^|[ ,])max-age=(\d+)", ", ".join(lines))
+                waits += bool(ages)
+                short += [row["id"]] if ages and int(ages[0]) < 15 else []
+        assert waits > 100
+        assert short == []
 
     def test_every_live_row_uses_only_keys_the_runner_acts_on(self):
         errors = []
