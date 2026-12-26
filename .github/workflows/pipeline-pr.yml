@@ -4525,7 +4525,9 @@ jobs:
         baseline: [previous]
         # The archived 1.13 release, with the steps and the rollback of the
         # migration guide. nginx on Ubuntu 22.04: the old module builds for
-        # nginx 1.18.
+        # nginx 1.18. When the archived files cannot be fetched, these legs
+        # say NOT RUN; only a dispatch (the run before a release) and the
+        # nightly (pipeline-nightly.yml) fail on it.
         include:
           - { distro: ubuntu2404, baseline: google-1.13, server: apache }
           - { distro: alma9, baseline: google-1.13, server: apache }
@@ -4542,10 +4544,12 @@ jobs:
           DISTRO: ${{ matrix.distro }}
           BASELINE: ${{ matrix.baseline }}
           SERVER: ${{ matrix.server }}
+          DOWNLOAD_REQUIRED: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
           set -euo pipefail
           args=()
           if [ "$BASELINE" != previous ]; then args=(--baseline "$BASELINE" --server "$SERVER"); fi
+          if [ "$BASELINE" != previous ] && [ "$DOWNLOAD_REQUIRED" != true ]; then args+=(--allow-missing-download); fi
           bash install/upgrade_test/run_upgrade_test.sh \
             --rc "${RC}" --distro "${DISTRO}" "${args[@]}" \
             --work "${RUNNER_TEMP}/upgrade-rehearsal-${DISTRO}"

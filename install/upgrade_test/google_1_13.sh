@@ -24,6 +24,7 @@
 #     by sha256, against the distribution's nginx source.
 
 GOOGLE_VERSION="1.13.35.2"
+GOOGLE_DL="${GOOGLE_DL:-https://dl-ssl.google.com}"   # another address: to test a failing download
 GOOGLE_DEB_SHA256="14de0b868f4da98bdfdf9cd8e2c12e3abc2a93029168ea27bfb3eb5ea158e3a5"
 GOOGLE_RPM_SHA256="2d0f0c38ee4b1fa91714d39b7bca2bb03ed3e581fef271cb062ef10ce2b27aa3"
 GOOGLE_PSOL_SHA256="df3ba3c8fc54e13845d0a1daa7a6e3d983126c23912851bbf8ba35be646a434f"
@@ -192,15 +193,25 @@ google_candidate_repo() {
 # The old software
 # ---------------------------------------------------------------------------
 # google_download <url> <sha256> <file on the host>
+# A file that cannot be fetched is not a fault of the change under test: with
+# --allow-missing-download the run then ends here, says NOT RUN and is green.
+# A file with another checksum is always an error.
 google_download() {
-  curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$3" "$1" \
-    || die "cannot download $1 (the guide's rollback needs this download too)"
+  local msg
+  if ! curl -fsSL --connect-timeout 20 --max-time 300 --retry 5 --retry-all-errors --retry-delay 5 -o "$3" "$1"; then
+    msg="cannot download $1 (the guide's rollback needs this download too)"
+    [[ "$ALLOW_MISSING_DOWNLOAD" -eq 1 ]] || die "$msg"
+    msg="NOT RUN: the upgrade from ${GOOGLE_VERSION} on ${DISTRO} (${SERVER}): ${msg}"
+    echo "::warning title=NOT RUN::${msg}"
+    if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then echo "${msg}" >>"$GITHUB_STEP_SUMMARY"; fi
+    exit 0
+  fi
   [[ "$(sha256sum "$3" | cut -d' ' -f1)" == "$2" ]] || die "$1 is not the ${GOOGLE_VERSION} file this test knows (sha256)"
 }
 
 google_build_nginx_module() {
   step "building ngx_pagespeed ${GOOGLE_VERSION} on ${GOOGLE_NGX_BUILD_IMAGE}"
-  google_download "https://dl-ssl.google.com/dl/page-speed/psol/${GOOGLE_VERSION}-x64.tar.gz" "$GOOGLE_PSOL_SHA256" "$WORK/old/psol.tar.gz"
+  google_download "${GOOGLE_DL}/dl/page-speed/psol/${GOOGLE_VERSION}-x64.tar.gz" "$GOOGLE_PSOL_SHA256" "$WORK/old/psol.tar.gz"
   docker run --rm --platform "$PLATFORM" -v "$WORK/old:/old" -e NGX_REPO="$GOOGLE_NGX_REPO" -e NGX_COMMIT="$GOOGLE_NGX_COMMIT" \
     "$GOOGLE_NGX_BUILD_IMAGE" bash -c '
       set -e
@@ -280,7 +291,7 @@ google_install_apache() {
   else
     file="mod-pagespeed-stable_current_x86_64.rpm" sha="$GOOGLE_RPM_SHA256"
   fi
-  google_download "https://dl-ssl.google.com/linux/direct/${file}" "$sha" "$WORK/old/${file}"
+  google_download "${GOOGLE_DL}/linux/direct/${file}" "$sha" "$WORK/old/${file}"
   if [[ "$FAMILY" == deb ]]; then
     in_ctr "cp /old/${file} /root/ && apt-get update -qq && apt-get install -y /root/${file}"
   else

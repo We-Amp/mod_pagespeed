@@ -114,6 +114,9 @@
 #   --server NAME       apache (default) | nginx. nginx only with --baseline
 #                       google-1.13, and only on ubuntu2204, whose nginx the old
 #                       module is built for
+#   --allow-missing-download
+#                       with --baseline google-1.13: when the archived files
+#                       cannot be fetched, say NOT RUN and exit 0 (default: fail)
 #   --release-repo R    owner/name of the GitHub repo carrying the release
 #   --keep              leave the container (and the work dir) in place
 #   --work DIR          scratch directory (default: mktemp)
@@ -148,6 +151,7 @@ INSTALL_SH_URL="https://packages.modpagespeed.com/install.sh"
 BASELINE_PREFIX=""
 BASELINE=""
 SERVER=apache
+ALLOW_MISSING_DOWNLOAD=0
 KEEP=0
 WORK=""
 
@@ -166,6 +170,7 @@ while [[ $# -gt 0 ]]; do
     --baseline-prefix) BASELINE_PREFIX="$2"; shift 2 ;;
     --baseline) BASELINE="$2"; shift 2 ;;
     --server) SERVER="$2"; shift 2 ;;
+    --allow-missing-download) ALLOW_MISSING_DOWNLOAD=1; shift ;;
     --keep) KEEP=1; shift ;;
     --work) WORK="$2"; shift 2 ;;
     -h|--help) usage ;;
