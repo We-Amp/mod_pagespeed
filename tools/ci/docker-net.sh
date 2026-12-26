@@ -19,7 +19,7 @@
 # network of that name, and CI_NET_REAP=0 to let create reap nothing (for
 # scripts that promise to touch only their own networks).
 #
-# Networks get a /24 of their own from 10.215.0.0/16. Docker's default pools
+# Networks get a /24 of their own from the block NET_BLOCK. Docker's default pools
 # hold only about 30 networks for a whole host; once they are used up, every
 # later create on that host fails.
 set -u
