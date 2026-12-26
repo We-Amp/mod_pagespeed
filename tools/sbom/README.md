@@ -46,7 +46,8 @@ deliberately do **not** scan the `pagespeed1.1-dev` build image or the bare
 `ubuntu:22.04` / `rockylinux:9` base layers — a base/build image is false
 confidence. The images are scanned from the local docker cache, so `--images`
 only produces results on the build machine where they exist (after a release
-build); absent images show an explicit **not built** row.
+build); an absent image shows a **not built** row, and `--images` fails when none
+of the images exists.
 
 ### npm scope and its two silent-hole guards
 
@@ -119,8 +120,7 @@ fails on it, and a pull request gets a warning ("Dependency scan did not run").
 Two workflows, mirroring pagespeed-optimizer:
 
 The scheduled dependency-scan lane — the **report-only** live-DB sweep. Runs the
-npm surface on every push/PR to `master` (fast) and the heavier image scan on
-the daily schedule + `workflow_dispatch`. Runs on a dedicated
+npm surface on every push/PR to `master` and on the nightly schedule. Runs on a dedicated
 Linux x64 CI runner, self-installs the pinned
 syft/grype (no third-party scanner action — same supply-chain-conservative
 choice as the optimizer's source), writes the severity table to the Summary tab,
@@ -133,11 +133,12 @@ the pinned DB. Box-independent (any Linux x64 CI runner), no vendor tarball
 or Docker.
 
 > **Image-surface caveat.** The package-test images are scanned from the local
-> docker cache and only exist there *after a release build*. The scheduled scan
-> does not build them, so on a typical run every image row reads
-> **not built** — that surface silently covers nothing. The rows are honest
-> (never a `0/0/0/0`), but "no image findings" on a scheduled run means "no
-> images", not "no CVEs". This is why images are **not** in the blocking set.
+> docker cache and only exist there *after a release build*. No scheduled job
+> builds them, so none scans them: run `--images` by hand where they were
+> built. With no image at all it exits 4 instead of reporting a clean scan.
+> This is why images are **not** in the blocking set. Scanning the packages
+> instead adds nothing: syft finds one entry in a `.deb` or `.rpm`, the package
+> itself, because its libraries are linked in. Those are the CVE matcher's job.
 
 ## Why report-only (the ratchet)
 

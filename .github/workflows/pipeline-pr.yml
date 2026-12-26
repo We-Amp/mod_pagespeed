@@ -40,7 +40,7 @@
 # it compared against is not part of this repository.
 
 # Deferred to the nightly tier: the scheduled grype database pin-age
-# enforcement and the image scan mode of the dependency scan.
+# enforcement.
 name: pipeline-pr
 
 on:
@@ -792,6 +792,9 @@ jobs:
 
       - name: Test that a dependency scan that scanned nothing is not a clean one
         run: bash tools/ci/test_dep_scan_not_run.sh
+
+      - name: Test that an image scan without images is not a clean one
+        run: bash tools/ci/test_dep_scan_images.sh
 
       - name: Download retry helper - self-test
         run: bash tools/ci/test_fetch_retry.sh

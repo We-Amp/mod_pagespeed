@@ -72,6 +72,9 @@
 #     available, and always at High/Critical. Restrict the scanned set with
 #     --surfaces to keep still-report-only surfaces out of the gate.
 #
+# In both modes, --images exits 4 when none of the images exists locally: a scan
+# that looked at no image must not pass for a clean one.
+#
 # RATCHET STATE: the npm surface is BLOCKING as of this change — all
 # four committed lockfiles are clean at medium+ with NO VEX suppressions, so
 # the gate is honest rather than a filter over a triaged backlog. Images remain
@@ -101,6 +104,7 @@ FAIL_ON=""
 SURFACES=""
 GATE_HITS=0   # total over-threshold findings across all scanned surfaces
 SCANS_DONE=0 SCANS_FAILED=0   # surfaces with a report, and those without one
+IMAGES_SCANNED=0   # images found in the local cache and handed to the scan
 
 # bash 3.2 (macOS) safe: no associative arrays, no ${var,,} — lower via tr.
 lc() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
@@ -438,18 +442,16 @@ EOF
   fi
 
   # --- built package-test images (local docker cache; the real shipped surface) ---
-  # KNOWN BLIND SPOT: these images only exist in the local docker cache AFTER a
-  # release build, so on the daily scheduled run they are typically all
-  # "**not built**" and this surface covers nothing. The rows are honest about
-  # it (never a 0/0/0/0), but the schedule does not itself produce the images,
-  # so "no image findings" here means "no images", not "no CVEs". Making the
-  # scheduled run build or pull them is out of scope for this change.
+  # These images exist in the local docker cache only where they were built, so
+  # no scheduled job asks for them. Asking for them where none exists is an
+  # error (see the end of main), never a green run that scanned nothing.
   if [ "$SCAN_IMAGES" = "1" ] && want_surface image; then
     if command -v docker >/dev/null 2>&1; then
       local img slug
       for img in $PRODUCT_IMAGES; do
         if docker image inspect "$img" >/dev/null 2>&1; then
           slug="$(printf '%s' "$img" | tr '/:' '--')"
+          IMAGES_SCANNED=$((IMAGES_SCANNED + 1))
           run_scan image "$slug" "docker:${img}"
         else
           warn "image not in local cache (build it first): ${img}"
@@ -484,6 +486,10 @@ EOF
   fi
   if [ -z "$FAIL_ON" ] && [ "$SCANS_DONE" -eq 0 ]; then
     not_run "no surface gave a report (${SCANS_FAILED} scan(s) failed)"
+  fi
+  if [ "$SCAN_IMAGES" = "1" ] && want_surface image && [ "$IMAGES_SCANNED" -eq 0 ]; then
+    echo "::error::--images was given, but none of the images exists here; no image was scanned. Build them first (test/package-test/), or leave --images out." >&2
+    exit 4
   fi
   exit 0
 }

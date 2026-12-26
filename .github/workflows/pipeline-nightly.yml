@@ -20,7 +20,7 @@
 #                 IIS; no hosted twin, so they are skipped without the fleet)
 #   hosted arm64  fuzz-url-arm64
 #   hosted        nvd-scan, dep-scan-nightly (the home of the grype database
-#                 pin staleness check and of the image scan mode),
+#                 pin staleness check),
 #                 url-corpus-check (regenerates the shared URL corpus),
 #                 msi-build-ps51 (builds the IIS installer under Windows
 #                 PowerShell 5.1 on windows-2022)
@@ -4728,13 +4728,13 @@ jobs:
           retention-days: 3
 
   # The live-database dependency scan of the nightly tier, and the home of
-  # two checks the pull request tier leaves out: the staleness ratchet for
-  # the pinned grype database, and the image scan mode. Scan findings never
-  # fail the job; the pin staleness check does, on purpose.
+  # the staleness ratchet for the pinned grype database, which the pull
+  # request tier leaves out. Scan findings never fail the job; the pin
+  # staleness check does, on purpose. No images: see tools/sbom/README.md.
   dep-scan-nightly:
     permissions:
       contents: read
-    name: Dependency scan (nightly, pin age and images)
+    name: Dependency scan (nightly, npm lockfiles and pin age)
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -4780,19 +4780,16 @@ jobs:
           GRYPE_DB_CACHE_DIR: ${{ github.workspace }}/.grype-db-pinned
         run: bash tools/sbom/provision-grype-db.sh --enforce-age
 
-      # The live database, every surface, and the image scan mode. The image
-      # surface scans the package-test images from the local container cache;
-      # a hosted runner has none, so those rows read "not built" (an honest
-      # row, never a clean one). The report never fails on findings. Without
-      # the live database it uses the pinned one of the step above and says
-      # so; a run that scanned nothing fails.
-      - name: Run the dependency scan (report only, with images)
+      # The live database, every committed npm lockfile. The report never fails
+      # on findings. Without the live database it uses the pinned one of the
+      # step above and says so; a run that scanned nothing fails.
+      - name: Run the dependency scan (report only)
         env:
           DEP_SCAN_FALLBACK_DB_DIR: ${{ github.workspace }}/.grype-db-pinned
         run: |
           set -uo pipefail
           rc=0
-          bash tools/sbom/dep-scan.sh --images || rc=$?
+          bash tools/sbom/dep-scan.sh || rc=$?
           # Surface the severity table on the run's Summary tab.
           if [ -f sbom/scan/SUMMARY.md ]; then cat sbom/scan/SUMMARY.md >> "$GITHUB_STEP_SUMMARY"; fi
           [ "$rc" -ne 4 ] || echo "::error title=Dependency scan did not run::nothing was scanned; see the summary and the log of this step"
