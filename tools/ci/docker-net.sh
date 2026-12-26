@@ -17,6 +17,10 @@
 # label: earlier self-tests left it behind when they were killed. Nothing else
 # is removed and nothing is pruned. Set CI_NET_REUSE=1 to let create accept an existing
 # network of that name.
+#
+# Networks get a /24 of their own from 10.215.0.0/16. Docker's default pools
+# hold only about 30 networks for a whole host; once they are used up, every
+# later create on that host fails.
 set -u
 
 # shellcheck source=tools/ci/docker_pull_retry.sh
@@ -25,6 +29,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/docker_pull_retry.sh"
 PREFIX="${CI_NET_PREFIX:-ci-net-}"
 MAX_AGE="${CI_NET_MAX_AGE_SECS:-7200}"
 LEFT_PREFIX="keep-selftest-"
+NET_BLOCK=10.215
+NET_TRY=""   # third octets to try, in order; empty means all. Set by the self-test only.
 
 reap_stale() {
   local now id name n created ts age
@@ -56,17 +62,32 @@ reap_stale() {
   return 0
 }
 
+# create_net <name> [docker network create options]: the first free /24 of the
+# block, from a random start. The daemon refuses a range that is in use, so two
+# jobs never get the same one. On failure the reason is on stdout.
+create_net() {
+  local name=$1 out i try=$NET_TRY start=$((RANDOM % 256))
+  shift
+  [ -n "$try" ] || for ((i = 0; i < 256; i++)); do try+=" $(((start + i) % 256))"; done
+  for i in $try; do
+    out=$(docker network create --subnet "${NET_BLOCK}.${i}.0/24" "$@" "$name" 2>&1) && return 0
+    case "$out" in *[Pp]"ool overlaps"*) ;; *) echo "$out"; return 1 ;; esac
+  done
+  echo "no free /24 left in ${NET_BLOCK}.0.0/16"
+  return 1
+}
+
 create() {
   local name=${1:?usage: docker-net.sh create <name>} out
   reap_stale
-  if out=$(docker network create "$name" 2>&1); then
+  if out=$(create_net "$name"); then
     return 0
   fi
   if [ "${CI_NET_REUSE:-0}" = 1 ] && docker network inspect "$name" >/dev/null 2>&1; then
     echo "network ${name} already exists; reusing it"
     return 0
   fi
-  echo "::error::docker network create ${name} failed: ${out}. Likely cause: the docker address pools are exhausted by leaked ci-net-* networks on this host (see 'docker network ls'); stale ones are reaped automatically after ${MAX_AGE}s."
+  echo "::error::docker network create ${name} failed: ${out}. If no range is free, leaked ci-net-* networks hold them all on this host (see 'docker network ls'); stale ones are reaped automatically after ${MAX_AGE}s."
   return 1
 }
 
@@ -93,14 +114,14 @@ selftest() {
   SELFTEST_NETS=("$old" "$busy" "$fresh" "$other")
   trap cleanup EXIT
   for nw in "$old" "$busy" "$other"; do
-    docker network create --label ci-net-selftest=1 "$nw" >/dev/null || return 1
+    create_net "$nw" --label ci-net-selftest=1 || return 1
   done
   if [ -n "$img" ]; then
     docker_pull_retry "$img" || return 1
     SELFTEST_CID=$(docker run -d --network "$busy" "$img" sleep 120) || return 1
   fi
   sleep 20
-  docker network create --label ci-net-selftest=1 "$fresh" >/dev/null || return 1
+  create_net "$fresh" --label ci-net-selftest=1 || return 1
   local fts
   fts=$(docker network inspect -f '{{json .Created}}' "$fresh") || return 1
   fts=$(date -d "${fts//\"/}" +%s) || return 1
