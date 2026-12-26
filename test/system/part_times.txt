@@ -1,0 +1,87 @@
+# The time in seconds that the slow test files take on Apache and on nginx, for
+# dividing the system tests over parts that run side by side
+# (pagespeed_test_framework/system_test_parts.py). `-`: does not run there. A
+# file that is not listed is run all the same, and counts as one second. The
+# times come from a CI run and only decide how even the parts are: each part
+# prints the seconds of its tests, so correct them when one takes far longer
+# than the others.
+#
+# The fourth word puts a file in part 1, where nothing of the kind runs beside
+# it:
+#   quiet  the test fails when the machine is too slow: it has a limit of a few
+#          seconds or less for something that takes much of that
+#   busy   the test keeps several CPUs busy
+#
+# Apache nginx file
+  316     1 automatic/test_apache_child_exit.py quiet
+  192     1 system/test_image_quality_and_response.py
+  139    66 system/test_unplugged_site.py
+    -   104 nginx/test_nginx_reload_requests.py quiet
+    -    99 nginx/test_nginx_zz_daemon_volume_missing.py
+    -    94 nginx/test_nginx_add_header.py
+    -    90 nginx/test_nginx_daemon_stored_encodings.py
+   90     1 automatic/test_graceful_restart_leak.py quiet
+    -    68 nginx/test_nginx_daemon_origin_caching.py
+   61     1 system/test_ipro_request_reading.py
+    -    48 nginx/test_nginx_gzip_types.py busy
+    -    44 nginx/test_nginx_daemon_origin_headers.py
+   44    33 system/test_rule_packs.py quiet
+   42     1 system/test_cache_purge.py
+   41    40 system/test_daemon_site.py
+    -    41 nginx/test_nginx_redirected_requests.py
+   24    38 system/test_daemon_html_measuring_script.py
+    -    37 nginx/test_nginx_reload_leak.py quiet
+   32    33 system/test_repeated_cache_control.py
+   31    13 system/test_ipro.py
+    -    30 nginx/test_nginx_ipro.py
+    -    30 nginx/test_nginx_module_unload.py busy
+   28    29 system/test_compressed_files.py
+    -    25 nginx/test_nginx_daemon_purge_reach.py
+    -    23 nginx/test_nginx_file_modes.py
+    1    20 system/test_daemon_html_nginx_load.py quiet
+   19     1 system/test_remote_config.py
+   16    11 automatic/test_avif.py
+   14     1 system/test_smaxage.py
+   14     8 system/test_existing_open_folders.py
+   14     1 system/test_console_statistics.py
+    -    14 nginx/test_nginx_cache.py
+   13     8 system/test_critical_css_beacon.py
+   13     1 system/test_experiments.py
+   12    10 system/test_integrity_budget.py
+   12     1 system/test_map_proxy_domain.py
+   11    11 system/test_proxied_answer_cut_off.py
+   10     7 system/test_self_fetch_access.py
+    -    10 nginx/test_nginx_daemon_image_variants.py
+    9     9 system/test_headers.py
+    8     9 system/test_ipro_work_limits.py
+    9     1 system/test_ipro_aborted_origin.py
+    9     1 system/test_lane_fixtures.py quiet
+    8     1 system/test_ipro_vary_cookie.py
+    8     1 system/test_broken_fetch_ipro_record.py
+    4     8 system/test_daemon_html_report.py
+    8     1 system/test_apache_static_asset_route.py
+    7     1 system/test_operator_controls.py
+    -     7 nginx/test_nginx_served_savings.py
+    -     7 nginx/test_nginx_zz_served_savings_restart.py
+    7     4 system/test_flush_file_is_purge_record.py
+    7     1 system/test_memcached_report.py
+    7     1 system/test_cache_flush.py
+    6     1 system/test_apache_missing_original_404.py
+    6     1 system/test_flush_handling.py
+    6     1 system/test_integrity_pins_reset.py
+    5     5 system/test_prioritize_critical_images.py
+    5     5 automatic/test_integrity_pins.py
+    5     2 system/test_admin_public_reader.py
+    5     1 automatic/test_hint_preload.py
+    5     4 automatic/test_responsive_images.py
+    -     5 nginx/test_nginx_site_cache_identity.py
+    5     4 system/test_blocking_rewrite.py
+    5     1 system/test_map_proxy_domain_for_cdn.py
+    -     5 nginx/test_nginx_cache_methods.py
+    5     4 system/test_image_rewrite_locking.py
+    4     1 system/test_proxying.py
+    4     2 system/test_site_cache_identity.py
+    4     2 automatic/test_ipro.py
+    4     1 system/test_apache_old_cache_files.py
+    4     4 system/test_html_cache_ignore_cookie_config.py
+    -     3 nginx/test_nginx_keepalive.py

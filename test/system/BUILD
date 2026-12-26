@@ -49,6 +49,18 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# The files that part_times.txt lists, for the test of that list.
+filegroup(
+    name = "test_files",
+    srcs = glob(["nginx/test_*.py"]) + [
+        "//test/system/automatic:all_test_files",
+        "//test/system/system:all_test_files",
+    ],
+    visibility = ["//test/system/pagespeed_test_framework:__pkg__"],
+)
+
+exports_files(["part_times.txt"])
+
 # Filegroup for individual test scripts that can be run
 filegroup(
     name = "system_test_scripts",

@@ -981,56 +981,38 @@ jobs:
       - name: Run Apache system tests
         id: systest
         run: |
-          NAME="ci-systest-apache-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          docker rm -f "${NAME}" 2>/dev/null || true
-          docker run --rm --init \
-            --name "${NAME}" \
-            --user "${CI_UID}:${CI_GID}" \
-            -v "${RUNNER_TEMP}/ci-passwd:/etc/passwd:ro" \
-            --cap-add NET_BIND_SERVICE \
-            --sysctl net.ipv4.ip_unprivileged_port_start=0 \
-            -e HOME=/workspace -e USER=dev \
-            -e SYSTEST_DIAG_TAG \
-            -e PATH=/opt/llvm/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-            -v "${GITHUB_WORKSPACE}:/workspace" \
-            -w /workspace \
-            "${DOCKER_IMAGE}" \
-            bash -c '
-              # Do not let a failing test run end this script before the
-              # diagnostics: capture the exit status, run the collector (crash
-              # lines into the job log; on failure one tarball of an allow-list
-              # of logs, see tools/ci/collect-systest-diagnostics.sh), then exit
-              # with the saved status. The collector always exits 0.
-              rc=0
-              ./test/system/run_system_tests.sh --skip-build || rc=$?
-              bash tools/ci/collect-systest-diagnostics.sh apache "$rc" /workspace/_systest-logs || true
-              exit "$rc"
-            '
+          # A branch that predates a tool takes it from master (docs/ci/pipelines.md;
+          # canonical copy of this block: the changelog self-tests step).
+          h=tools/ci/with-default-branch-tool.sh
+          if [ ! -f "$h" ]; then
+            git fetch --quiet --depth=1 origin master
+            h="${RUNNER_TEMP}/with-default-branch-tool.sh"
+            git show "FETCH_HEAD:tools/ci/with-default-branch-tool.sh" > "$h"
+          fi
+          parts="$(bash "$h" tools/ci/systest_parts.sh)"
+          echo "SYSTEST_PARTS=${parts}" >> "$GITHUB_ENV"
+          bash "${parts}" run apache
 
-      # Only when the test step itself failed: take this job's own tarball
-      # into the job's scratch directory and upload it from there. Neither
-      # step can change the job's result; a refused upload (artifact storage
-      # full) must not add a failure of its own.
-      - name: Collect system-test diagnostics
-        if: failure() && steps.systest.outcome == 'failure'
-        continue-on-error: true
-        run: |
-          mkdir -p "${RUNNER_TEMP}/systest-diag"
-          cp "${GITHUB_WORKSPACE}/_systest-logs/systest-diagnostics-${SYSTEST_DIAG_TAG}.tar.gz" \
-            "${RUNNER_TEMP}/systest-diag/" \
-            || echo "No diagnostics tarball for ${SYSTEST_DIAG_TAG}"
+      # Also after a red or timed-out run, but not when a step before it failed.
+      - name: Print the logs and check that every test ran once
+        if: ${{ always() && steps.systest.conclusion != 'skipped' }}
+        run: bash "${SYSTEST_PARTS}" report apache
 
+      # The logs, results and diagnostics of the parts. A refused upload
+      # (artifact storage full) must not add a failure of its own.
       - name: Upload system-test diagnostics
-        if: failure() && steps.systest.outcome == 'failure'
+        if: failure() && steps.systest.conclusion != 'skipped'
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: full-apache-systest-logs-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/systest-diag/
+          path: ${{ runner.temp }}/systest-parts/
           if-no-files-found: warn
           retention-days: 3
-          # Already gzip-compressed.
-          compression-level: 0
+
+      - name: Remove the test containers
+        if: always()
+        run: '[ -z "${SYSTEST_PARTS:-}" ] || bash "${SYSTEST_PARTS}" clean'
 
   nginx-sys-tests:
     permissions:
@@ -1042,6 +1024,7 @@ jobs:
     timeout-minutes: 90
     env:
       SYSTEST_DIAG_TAG: nginx-${{ github.run_id }}-${{ github.run_attempt }}
+      PAGESPEED_SECONDARY_LANE: require
     steps:
       - name: Unlock a previous run's vendored toolchain files
         run: |
@@ -1103,47 +1086,38 @@ jobs:
       - name: Run Nginx system tests
         id: systest
         run: |
-          NAME="ci-systest-nginx-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          docker rm -f "${NAME}" 2>/dev/null || true
-          docker run --rm --init \
-            --name "${NAME}" \
-            --user "${CI_UID}:${CI_GID}" \
-            -v "${RUNNER_TEMP}/ci-passwd:/etc/passwd:ro" \
-            --cap-add NET_BIND_SERVICE \
-            --sysctl net.ipv4.ip_unprivileged_port_start=0 \
-            -e HOME=/workspace -e USER=dev \
-            -e SYSTEST_DIAG_TAG \
-            -e PAGESPEED_SECONDARY_LANE=require \
-            -e PATH=/opt/llvm/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-            -v "${GITHUB_WORKSPACE}:/workspace" \
-            -w /workspace \
-            "${DOCKER_IMAGE}" \
-            bash -c '
-              rc=0
-              ./test/system/run_nginx_tests.sh --skip-build || rc=$?
-              bash tools/ci/collect-systest-diagnostics.sh nginx "$rc" /workspace/_systest-logs || true
-              exit "$rc"
-            '
+          # A branch that predates a tool takes it from master (docs/ci/pipelines.md;
+          # canonical copy of this block: the changelog self-tests step).
+          h=tools/ci/with-default-branch-tool.sh
+          if [ ! -f "$h" ]; then
+            git fetch --quiet --depth=1 origin master
+            h="${RUNNER_TEMP}/with-default-branch-tool.sh"
+            git show "FETCH_HEAD:tools/ci/with-default-branch-tool.sh" > "$h"
+          fi
+          parts="$(bash "$h" tools/ci/systest_parts.sh)"
+          echo "SYSTEST_PARTS=${parts}" >> "$GITHUB_ENV"
+          bash "${parts}" run nginx
 
-      - name: Collect system-test diagnostics
-        if: failure() && steps.systest.outcome == 'failure'
-        continue-on-error: true
-        run: |
-          mkdir -p "${RUNNER_TEMP}/systest-diag"
-          cp "${GITHUB_WORKSPACE}/_systest-logs/systest-diagnostics-${SYSTEST_DIAG_TAG}.tar.gz" \
-            "${RUNNER_TEMP}/systest-diag/" \
-            || echo "No diagnostics tarball for ${SYSTEST_DIAG_TAG}"
+      # Also after a red or timed-out run, but not when a step before it failed.
+      - name: Print the logs and check that every test ran once
+        if: ${{ always() && steps.systest.conclusion != 'skipped' }}
+        run: bash "${SYSTEST_PARTS}" report nginx
 
+      # The logs, results and diagnostics of the parts. A refused upload
+      # (artifact storage full) must not add a failure of its own.
       - name: Upload system-test diagnostics
-        if: failure() && steps.systest.outcome == 'failure'
+        if: failure() && steps.systest.conclusion != 'skipped'
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: full-nginx-systest-logs-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/systest-diag/
+          path: ${{ runner.temp }}/systest-parts/
           if-no-files-found: warn
           retention-days: 3
-          compression-level: 0
+
+      - name: Remove the test containers
+        if: always()
+        run: '[ -z "${SYSTEST_PARTS:-}" ] || bash "${SYSTEST_PARTS}" clean'
 
   # ---------------------------------------------------------------------
   # Windows. Tool locations come from PATH, or from the runner environment
@@ -2394,46 +2368,38 @@ jobs:
       - name: Run Apache system tests
         id: systest
         run: |
-          NAME="ci-systest-arm64-apache-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          docker rm -f "${NAME}" 2>/dev/null || true
-          docker run --rm --init \
-            --name "${NAME}" \
-            --user "$(id -u):$(id -g)" \
-            -v "${RUNNER_TEMP}/ci-passwd:/etc/passwd:ro" \
-            --cap-add NET_BIND_SERVICE \
-            --sysctl net.ipv4.ip_unprivileged_port_start=0 \
-            -e HOME=/workspace -e USER=dev \
-            -e SYSTEST_DIAG_TAG \
-            -e PATH=/opt/llvm/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-            -v "${GITHUB_WORKSPACE}:/workspace" \
-            -w /workspace \
-            "${DOCKER_IMAGE}" \
-            bash -c '
-              rc=0
-              ./test/system/run_system_tests.sh --skip-build || rc=$?
-              bash tools/ci/collect-systest-diagnostics.sh apache "$rc" /workspace/_systest-logs || true
-              exit "$rc"
-            '
+          # A branch that predates a tool takes it from master (docs/ci/pipelines.md;
+          # canonical copy of this block: the changelog self-tests step).
+          h=tools/ci/with-default-branch-tool.sh
+          if [ ! -f "$h" ]; then
+            git fetch --quiet --depth=1 origin master
+            h="${RUNNER_TEMP}/with-default-branch-tool.sh"
+            git show "FETCH_HEAD:tools/ci/with-default-branch-tool.sh" > "$h"
+          fi
+          parts="$(bash "$h" tools/ci/systest_parts.sh)"
+          echo "SYSTEST_PARTS=${parts}" >> "$GITHUB_ENV"
+          bash "${parts}" run apache
 
-      - name: Collect system-test diagnostics
-        if: failure() && steps.systest.outcome == 'failure'
-        continue-on-error: true
-        run: |
-          mkdir -p "${RUNNER_TEMP}/systest-diag"
-          cp "${GITHUB_WORKSPACE}/_systest-logs/systest-diagnostics-${SYSTEST_DIAG_TAG}.tar.gz" \
-            "${RUNNER_TEMP}/systest-diag/" \
-            || echo "No diagnostics tarball for ${SYSTEST_DIAG_TAG}"
+      # Also after a red or timed-out run, but not when a step before it failed.
+      - name: Print the logs and check that every test ran once
+        if: ${{ always() && steps.systest.conclusion != 'skipped' }}
+        run: bash "${SYSTEST_PARTS}" report apache
 
+      # The logs, results and diagnostics of the parts. A refused upload
+      # (artifact storage full) must not add a failure of its own.
       - name: Upload system-test diagnostics
-        if: failure() && steps.systest.outcome == 'failure'
+        if: failure() && steps.systest.conclusion != 'skipped'
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: full-arm64-apache-systest-logs-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/systest-diag/
+          path: ${{ runner.temp }}/systest-parts/
           if-no-files-found: warn
           retention-days: 3
-          compression-level: 0
+
+      - name: Remove the test containers
+        if: always()
+        run: '[ -z "${SYSTEST_PARTS:-}" ] || bash "${SYSTEST_PARTS}" clean'
 
   linux-arm64-nginx-sys-tests:
     permissions:
@@ -2444,6 +2410,7 @@ jobs:
     timeout-minutes: 90
     env:
       SYSTEST_DIAG_TAG: arm64-nginx-${{ github.run_id }}-${{ github.run_attempt }}
+      PAGESPEED_SECONDARY_LANE: require
     steps:
       - name: Unlock a previous run's vendored toolchain files
         run: |
@@ -2479,47 +2446,38 @@ jobs:
       - name: Run Nginx system tests
         id: systest
         run: |
-          NAME="ci-systest-arm64-nginx-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          docker rm -f "${NAME}" 2>/dev/null || true
-          docker run --rm --init \
-            --name "${NAME}" \
-            --user "$(id -u):$(id -g)" \
-            -v "${RUNNER_TEMP}/ci-passwd:/etc/passwd:ro" \
-            --cap-add NET_BIND_SERVICE \
-            --sysctl net.ipv4.ip_unprivileged_port_start=0 \
-            -e HOME=/workspace -e USER=dev \
-            -e SYSTEST_DIAG_TAG \
-            -e PAGESPEED_SECONDARY_LANE=require \
-            -e PATH=/opt/llvm/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-            -v "${GITHUB_WORKSPACE}:/workspace" \
-            -w /workspace \
-            "${DOCKER_IMAGE}" \
-            bash -c '
-              rc=0
-              ./test/system/run_nginx_tests.sh --skip-build || rc=$?
-              bash tools/ci/collect-systest-diagnostics.sh nginx "$rc" /workspace/_systest-logs || true
-              exit "$rc"
-            '
+          # A branch that predates a tool takes it from master (docs/ci/pipelines.md;
+          # canonical copy of this block: the changelog self-tests step).
+          h=tools/ci/with-default-branch-tool.sh
+          if [ ! -f "$h" ]; then
+            git fetch --quiet --depth=1 origin master
+            h="${RUNNER_TEMP}/with-default-branch-tool.sh"
+            git show "FETCH_HEAD:tools/ci/with-default-branch-tool.sh" > "$h"
+          fi
+          parts="$(bash "$h" tools/ci/systest_parts.sh)"
+          echo "SYSTEST_PARTS=${parts}" >> "$GITHUB_ENV"
+          bash "${parts}" run nginx
 
-      - name: Collect system-test diagnostics
-        if: failure() && steps.systest.outcome == 'failure'
-        continue-on-error: true
-        run: |
-          mkdir -p "${RUNNER_TEMP}/systest-diag"
-          cp "${GITHUB_WORKSPACE}/_systest-logs/systest-diagnostics-${SYSTEST_DIAG_TAG}.tar.gz" \
-            "${RUNNER_TEMP}/systest-diag/" \
-            || echo "No diagnostics tarball for ${SYSTEST_DIAG_TAG}"
+      # Also after a red or timed-out run, but not when a step before it failed.
+      - name: Print the logs and check that every test ran once
+        if: ${{ always() && steps.systest.conclusion != 'skipped' }}
+        run: bash "${SYSTEST_PARTS}" report nginx
 
+      # The logs, results and diagnostics of the parts. A refused upload
+      # (artifact storage full) must not add a failure of its own.
       - name: Upload system-test diagnostics
-        if: failure() && steps.systest.outcome == 'failure'
+        if: failure() && steps.systest.conclusion != 'skipped'
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: full-arm64-nginx-systest-logs-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/systest-diag/
+          path: ${{ runner.temp }}/systest-parts/
           if-no-files-found: warn
           retention-days: 3
-          compression-level: 0
+
+      - name: Remove the test containers
+        if: always()
+        run: '[ -z "${SYSTEST_PARTS:-}" ] || bash "${SYSTEST_PARTS}" clean'
 
 
   # ---------------------------------------------------------------------

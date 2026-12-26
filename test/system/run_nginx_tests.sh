@@ -2583,9 +2583,11 @@ main() {
     trap cleanup EXIT
 
     # A lane-on run must leave the source tree as it found it (run_tests).
-    if [ "$SECONDARY_LANE" != "0" ]; then
-        SOURCE_TREE_BEFORE=$(source_tree_entries)
-    fi
+    # Parts that run side by side share the tree: tools/ci/systest_parts.sh
+    # checks it once, after all of them.
+    case "${PAGESPEED_SYSTEST_PART:-1/1}" in
+        */1) [ "$SECONDARY_LANE" = "0" ] || SOURCE_TREE_BEFORE=$(source_tree_entries) ;;
+    esac
 
     # Setup NGINX
     setup_nginx

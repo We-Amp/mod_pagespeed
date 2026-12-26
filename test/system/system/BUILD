@@ -134,3 +134,9 @@ pagespeed_py_test_suite(
     ],
     deps = ["//test/system:conftest"],
 )
+
+filegroup(
+    name = "all_test_files",
+    srcs = glob(["test_*.py"]),
+    visibility = ["//test/system:__pkg__"],
+)
