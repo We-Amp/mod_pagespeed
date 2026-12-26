@@ -15,3 +15,6 @@
   image, so visitors saw one picture, sometimes one that is not part of the animation. Such files are now served as
   they are. A still copy made by an earlier version can stay in the cache after the upgrade: purge the cache if the
   site has animated PNGs.
+- **An animated GIF with very short frames that look the same no longer plays too fast as WebP.** Such frames, of
+  10 ms or less, now take as long in the WebP file as browsers show them in the GIF. A WebP file that is already in
+  the cache changes when it is made again.
