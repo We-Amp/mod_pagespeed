@@ -100,6 +100,8 @@ selftest() {
   local other="ci-net-selftest-keep-$$-old"
   PREFIX="$p"
   LEFT_PREFIX="ci-net-selftest-left-$$-"
+  local left="${LEFT_PREFIX}1-old" leftbusy="${LEFT_PREFIX}2-old" nolabel="${LEFT_PREFIX}3-old"
+  local second="${p}second" none="${p}none" taken out
   # Ages are judged against a pinned clock (the fresh network's creation time
   # plus one second), not the wall clock: on a loaded host the daemon can
   # take a minute to answer, which aged the fresh network past any
@@ -107,19 +109,40 @@ selftest() {
   # sleep below, so with MAX_AGE=10 both sides keep about ten seconds of slack.
   MAX_AGE=10
   cleanup() {
-    [ -n "${SELFTEST_CID:-}" ] && docker rm -f "$SELFTEST_CID" >/dev/null 2>&1
+    # shellcheck disable=SC2086
+    [ -n "${SELFTEST_CID:-}" ] && docker rm -f $SELFTEST_CID >/dev/null 2>&1
     docker network rm "${SELFTEST_NETS[@]}" >/dev/null 2>&1
     return 0
   }
-  SELFTEST_NETS=("$old" "$busy" "$fresh" "$other")
+  SELFTEST_NETS=("$old" "$busy" "$fresh" "$other" "$left" "$leftbusy" "$nolabel" "$second" "$none")
   trap cleanup EXIT
-  for nw in "$old" "$busy" "$other"; do
+  create_net "$nolabel" || return 1
+  for nw in "$old" "$busy" "$other" "$left" "$leftbusy"; do
     create_net "$nw" --label ci-net-selftest=1 || return 1
   done
   if [ -n "$img" ]; then
     docker_pull_retry "$img" || return 1
     SELFTEST_CID=$(docker run -d --network "$busy" "$img" sleep 120) || return 1
+    SELFTEST_CID+=" $(docker run -d --network "$leftbusy" "$img" sleep 120)" || return 1
   fi
+  # A range that is in use: the next one is taken, and without a next one the
+  # create fails with the reason.
+  subnet() { docker network inspect -f '{{(index .IPAM.Config 0).Subnet}}' "$1" 2>/dev/null; }
+  taken=$(subnet "$old")
+  case "$taken" in
+    "${NET_BLOCK}".*.0/24) ;;
+    *) echo "selftest FAIL: ${old} has range '${taken}', not a /24 of ${NET_BLOCK}.0.0/16"; return 1 ;;
+  esac
+  taken=${taken#"${NET_BLOCK}".}; taken=${taken%%.*}
+  NET_TRY=$taken
+  if out=$(create_net "$none" --label ci-net-selftest=1); then
+    echo "selftest FAIL: a range in use was given out again"; fail=1
+  elif [[ "$out" != "no free /24 left"* ]]; then
+    echo "selftest FAIL: unclear message without a free range: ${out}"; fail=1
+  fi
+  NET_TRY="$taken $(seq -s ' ' 0 255)"
+  out=$(create_net "$second" --label ci-net-selftest=1) || { echo "selftest FAIL: no other range taken: ${out}"; fail=1; }
+  NET_TRY=""
   sleep 20
   create_net "$fresh" --label ci-net-selftest=1 || return 1
   local fts
@@ -130,8 +153,11 @@ selftest() {
   has "$old" && { echo "selftest FAIL: old empty network survived"; fail=1; }
   has "$fresh" || { echo "selftest FAIL: fresh network was reaped"; fail=1; }
   has "$other" || { echo "selftest FAIL: non-matching name was reaped"; fail=1; }
+  has "$left" && { echo "selftest FAIL: leftover of an earlier self-test survived"; fail=1; }
+  has "$nolabel" || { echo "selftest FAIL: leftover name without the label was reaped"; fail=1; }
   if [ -n "$img" ]; then
     has "$busy" || { echo "selftest FAIL: network with an endpoint was reaped"; fail=1; }
+    has "$leftbusy" || { echo "selftest FAIL: leftover with an endpoint was reaped"; fail=1; }
   fi
   [ "$fail" = 0 ] && echo "selftest ok"
   return "$fail"
