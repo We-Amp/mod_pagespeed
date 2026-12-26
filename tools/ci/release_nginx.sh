@@ -696,7 +696,10 @@ load_check() {
     docker run --rm --init -v "$SRC":/src:ro -v "$PKGDIR":/pkgs:ro -e DISTRO=el10 almalinux:10 bash -c '
       set -e
       cp /pkgs/'"$(basename "$rpm")"' /tmp/pkg.rpm
-      /src/test/package-test/check-nginx-packaged-load.sh el10 /tmp/pkg.rpm'
+      /src/test/package-test/check-nginx-packaged-load.sh el10 /tmp/pkg.rpm
+      '"$(declare -f dnf_retry)"'
+      dnf_retry install -y -q openssl python3 >/dev/null
+      /src/test/package-test/check-system-ca.sh nginx'
     return 0
   fi
   for row in "${DEB_SUITES[@]}"; do
@@ -715,7 +718,10 @@ load_check() {
   docker run --rm --init -v "$SRC":/src:ro -v "$PKGDIR":/pkgs:ro -e DISTRO=el9 almalinux:9 bash -c '
     set -e
     cp /pkgs/'"$(basename "$rpm")"' /tmp/pkg.rpm
-    /src/test/package-test/check-nginx-packaged-load.sh el9 /tmp/pkg.rpm'
+    /src/test/package-test/check-nginx-packaged-load.sh el9 /tmp/pkg.rpm
+    '"$(declare -f dnf_retry)"'
+    dnf_retry install -y -q openssl python3 >/dev/null
+    /src/test/package-test/check-system-ca.sh nginx'
 }
 
 # Install each package into its stock nginx and run the nginx test suite.

@@ -97,8 +97,8 @@ class CurlUrlAsyncFetcher : public UrlAsyncFetcher {
   // or IPv6 address, without brackets) instead of an address looked up for
   // the URL's host.  The host name in the URL is still the TLS server name,
   // and the server certificate and host name are always verified against
-  // the configured trust anchors (SetSslCertificatesDir/File, else libcurl's
-  // default store), whatever SetHttpsOptions() says.  The fetch never goes
+  // the configured trust anchors (SetSslCertificatesDir/File, else the
+  // system's), whatever SetHttpsOptions() says.  The fetch never goes
   // through a proxy, configured or from the environment, uses only https,
   // does not follow redirects and opens a new connection that is not reused.
   // `timeout_ms` and `max_response_body_bytes` (> 0) override the fetcher's
@@ -119,6 +119,15 @@ class CurlUrlAsyncFetcher : public UrlAsyncFetcher {
   const GoogleString& ssl_certificates_file() const {
     return ssl_certificates_file_;
   }
+
+  // Where to look for the CA certificates when neither of the two is set:
+  // SystemCaFiles(), unless a test names other files.
+  const StringVector& system_ca_files() const { return system_ca_files_; }
+  void set_system_ca_files_for_testing(const StringVector& files) {
+    system_ca_files_ = files;
+  }
+  // Says once per fetcher that there is none, and which setting helps.
+  void ReportNoCaFile(MessageHandler* handler);
 
   bool SetHttpsOptions(StringPiece directive);
   static bool ValidateHttpsOptions(StringPiece directive,
@@ -287,6 +296,8 @@ class CurlUrlAsyncFetcher : public UrlAsyncFetcher {
   // SSL/TLS configuration
   GoogleString ssl_certificates_dir_;
   GoogleString ssl_certificates_file_;
+  StringVector system_ca_files_;
+  std::atomic<bool> no_ca_file_reported_{false};
   uint32 https_options_;
 
   // Statistics variables

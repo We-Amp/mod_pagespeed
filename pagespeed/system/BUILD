@@ -840,6 +840,14 @@ cc_library(
 )
 
 cc_library(
+    name = "system_ca_file",
+    srcs = ["system_ca_file.cc"],
+    hdrs = ["system_ca_file.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//pagespeed/kernel/base:pagespeed_base"],
+)
+
+cc_library(
     name = "curl_fetcher",
     srcs = [
         "curl_fetch.cc",
@@ -855,6 +863,7 @@ cc_library(
     deps = [
         ":daemon_reader",
         ":https_fetch_options",
+        ":system_ca_file",
         "//net/instaweb/http",
         "//net/instaweb:net_instaweb_lib",
         "//pagespeed/kernel/base:pagespeed_base",
@@ -877,6 +886,7 @@ cc_library(
     visibility = ["//visibility:public"],
     deps = [
         ":curl_fetcher",
+        ":system_ca_file",
         "//pagespeed/kernel/base:pagespeed_base",
         "//pagespeed/kernel/webbotauth:webbotauth_netfetch",
         "//bazel:curl",

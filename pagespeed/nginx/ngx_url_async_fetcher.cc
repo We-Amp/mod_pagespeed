@@ -187,7 +187,7 @@ bool NgxUrlAsyncFetcher::CreateSslContext() {
 
   // CA trust anchors for certificate verification: the configured
   // SslCertFile/SslCertDirectory when present, the OpenSSL defaults
-  // otherwise (mirrors the curl fetcher's CAINFO/CAPATH handling).
+  // otherwise.
   int rc;
   if (!ssl_certificates_file_.empty() || !ssl_certificates_dir_.empty()) {
     rc = shim->SslCtxLoadVerifyLocations(

@@ -25,6 +25,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdlib>
@@ -58,6 +59,7 @@
 #include "pagespeed/kernel/util/gzip_inflater.h"
 #include "pagespeed/kernel/util/platform.h"
 #include "pagespeed/kernel/util/simple_stats.h"
+#include "pagespeed/system/system_ca_file.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/kernel/base/mock_message_handler.h"
 #include "test/pagespeed/system/curl_test_certs.h"
@@ -896,6 +898,93 @@ TEST_F(CurlUrlAsyncFetcherTest, TestHttpsSucceedsWithCertDirOnly) {
   TestHttpsSucceeds(StrCat("https://", https_host_, "/html"),
                     "<!DOCTYPE html>");
   ValidateMonitoringStats(1, 0);
+}
+
+TEST(SystemCaFileTest, TakesTheFirstReadableFile) {
+  StdioFileSystem file_system;
+  NullMessageHandler handler;
+  GoogleString missing = StrCat(GTestTempDir(), "/system_ca_missing.pem");
+  GoogleString first = StrCat(GTestTempDir(), "/system_ca_first.pem");
+  GoogleString second = StrCat(GTestTempDir(), "/system_ca_second.pem");
+  ASSERT_TRUE(file_system.WriteFile(first.c_str(), "1", &handler));
+  ASSERT_TRUE(file_system.WriteFile(second.c_str(), "2", &handler));
+  EXPECT_EQ(first, FirstReadableFile({first, second}));
+  EXPECT_EQ(second, FirstReadableFile({missing, second, first}));
+  // A directory is no CA file.
+  EXPECT_EQ(second, FirstReadableFile({GTestTempDir(), second}));
+  EXPECT_EQ("", FirstReadableFile({missing, GTestTempDir()}));
+  EXPECT_EQ("", FirstReadableFile({}));
+}
+
+TEST(SystemCaFileTest, UsualPlaces) {
+  // libcurl's built-in file stays the first choice, so nothing changes where
+  // it exists.
+  const StringVector& files = SystemCaFiles();
+  ASSERT_FALSE(files.empty());
+  EXPECT_EQ("/etc/ssl/certs/ca-certificates.crt", files[0]);
+  // Enterprise Linux does not have that one.
+  EXPECT_NE(files.end(),
+            std::find(files.begin(), files.end(), "/etc/pki/tls/cert.pem"));
+}
+
+TEST_F(CurlUrlAsyncFetcherTest, NothingSetUsesTheSystemCaFile) {
+  curl_fetcher_->SetHttpsOptions("enable");
+  curl_fetcher_->SetSslCertificatesFile("");
+  curl_fetcher_->set_system_ca_files_for_testing(
+      {StrCat(GTestTempDir(), "/no_such_system_ca.pem"), TestCaFile()});
+  TestHttpsSucceeds(StrCat("https://", https_host_, "/html"),
+                    "<!DOCTYPE html>");
+  ValidateMonitoringStats(1, 0);
+}
+
+TEST_F(CurlUrlAsyncFetcherTest, SystemCaFileStillVerifies) {
+  // The file is found, but it did not sign this server's certificate.
+  curl_fetcher_->SetHttpsOptions("enable");
+  curl_fetcher_->SetSslCertificatesFile("");
+  curl_fetcher_->set_system_ca_files_for_testing({TestCaFile()});
+  TestHttpsFails(
+      StrCat("https://", https_self_signed_server_->host_port(), "/html"));
+  EXPECT_EQ(1,
+            statistics_->GetVariable(CurlStats::kCurlFetchCertErrors)->Get());
+}
+
+TEST_F(CurlUrlAsyncFetcherTest, SslCertFileWinsOverTheSystemCaFile) {
+  // The setting names a file that is not there: the fetch fails, although the
+  // system's file would do.
+  curl_fetcher_->SetHttpsOptions("enable");
+  curl_fetcher_->SetSslCertificatesFile(
+      StrCat(GTestTempDir(), "/no_such_ssl_cert_file.pem"));
+  curl_fetcher_->set_system_ca_files_for_testing({TestCaFile()});
+  TestHttpsFails(StrCat("https://", https_host_, "/html"));
+}
+
+TEST_F(CurlUrlAsyncFetcherTest, SslCertDirectoryWinsOverTheSystemCaFile) {
+  // The directory has no certificates.
+  curl_fetcher_->SetHttpsOptions("enable");
+  curl_fetcher_->SetSslCertificatesFile("");
+  curl_fetcher_->SetSslCertificatesDir(GTestTempDir());
+  curl_fetcher_->set_system_ca_files_for_testing({TestCaFile()});
+  TestHttpsFails(StrCat("https://", https_host_, "/html"));
+}
+
+TEST_F(CurlUrlAsyncFetcherTest, NoSystemCaFileFailsAndIsSaidOnce) {
+  // The self-signed server: no system store of the test machine trusts it.
+  curl_fetcher_->SetHttpsOptions("enable");
+  curl_fetcher_->SetSslCertificatesFile("");
+  curl_fetcher_->set_system_ca_files_for_testing({});
+  const GoogleString url =
+      StrCat("https://", https_self_signed_server_->host_port(), "/html");
+  TestHttpsFails(url);
+  TestHttpsFails(url);
+  GoogleString text;
+  StringWriter text_writer(&text);
+  message_handler_.Dump(&text_writer);
+  const size_t at = text.find("No CA certificate file was found");
+  ASSERT_NE(GoogleString::npos, at) << text;
+  EXPECT_NE(GoogleString::npos, text.find("set SslCertFile", at)) << text;
+  EXPECT_EQ(GoogleString::npos,
+            text.find("No CA certificate file was found", at + 1))
+      << text;
 }
 
 TEST_F(CurlUrlAsyncFetcherTest, TestHttpsFailsWhenProxyRefusesConnect) {
