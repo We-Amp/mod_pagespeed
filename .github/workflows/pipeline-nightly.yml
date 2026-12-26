@@ -1287,6 +1287,16 @@ jobs:
           SHARED_CACHE_PREFIX="nightly-shared-cache-vary-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-n" \
             bash test/system/shared_cache/run.sh nginx ${so:+"$so"}
 
+      # The cases the nginx system-test lanes always skip: they need a start
+      # as root or modules the dev image's nginx does not have. A skipped case
+      # fails this step.
+      - name: System tests with the packaged nginx
+        if: ${{ !cancelled() }}
+        run: |
+          PACKAGED_NGINX_CONTAINER="nightly-shared-cache-vary-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-t" \
+            bash test/system/nginx/run_packaged_nginx_tests.sh \
+            "${RUNNER_TEMP}/shared-cache/ngx_pagespeed_module.so"
+
       - name: Remove what the checks left behind
         if: always()
         run: |
