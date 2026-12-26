@@ -643,6 +643,31 @@ server {
     add_header Vary User-Agent;
 }
 
+# The same server with AgentOptimize on and off.
+server {
+    listen @@PORT@@;
+    server_name agent-optimize-on.example.com;
+    include @@COMMON@@;
+    add_header X-Test-Vhost "agent-optimize-on.example.com" always;
+    root @@DOC_ROOT@@;
+    pagespeed FileCachePath "@@CACHE@@";
+    pagespeed RewriteLevel PassThrough;
+    pagespeed EnableFilters collapse_whitespace;
+    pagespeed AgentOptimize on;
+}
+
+server {
+    listen @@PORT@@;
+    server_name agent-optimize-off.example.com;
+    include @@COMMON@@;
+    add_header X-Test-Vhost "agent-optimize-off.example.com" always;
+    root @@DOC_ROOT@@;
+    pagespeed FileCachePath "@@CACHE@@";
+    pagespeed RewriteLevel PassThrough;
+    pagespeed EnableFilters collapse_whitespace;
+    pagespeed AgentOptimize off;
+}
+
 # For testing handling of redirected requests.
 server {
     listen @@PORT@@;

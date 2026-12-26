@@ -10,24 +10,20 @@ decline. That "never mis-serve, never cloak" invariant is the load-bearing
 safety property, and because this file runs under EVERY port's system-test job
 (Apache / nginx / Envoy / IIS), a pass on all of them IS the port-parity proof.
 
-The positive negotiation assertion (an ``Accept: text/markdown`` HTML response
-advertises ``Vary: Accept``) requires a server configured with
-``AgentOptimize on`` — the operator flag is the only gate, with no
-server-side entitlement of any kind. It is gated behind
-PAGESPEED_AGENT_OPTIMIZE_ENABLED=1 and skips otherwise.
+With ``AgentOptimize on`` (the operator flag is the only gate, with no
+server-side entitlement of any kind) an ``Accept: text/markdown`` HTML response
+also names ``Accept`` in ``Vary``. Two servers of the secondary port that
+differ in that option alone show it (lane fixture secondary_vhosts).
 
 Ported intent: port-parity for negotiation and safety; the render-fidelity
 rows do not apply on 1.1, which has no headless browser.
 """
-
-import os
 
 import pytest
 
 from pagespeed_test_framework import (
     PageSpeedClient,
     assert_http_status,
-    assert_header_contains,
 )
 
 # A plain HTML page present in the example site on every port.
@@ -80,43 +76,45 @@ class TestAgentNegotiationSafety:
         assert "markdown" not in content_type
 
 
-@pytest.mark.skipif(
-    os.environ.get("PAGESPEED_AGENT_OPTIMIZE_ENABLED") != "1",
-    reason=(
-        "needs a server with 'AgentOptimize on' -- that flag is the only "
-        "gate; set PAGESPEED_AGENT_OPTIMIZE_ENABLED=1 on such a rig."
-    ),
-)
-class TestAgentNegotiationEnabled:
-    """The positive negotiation path on an agent_optimize-on server.
+@pytest.mark.requires_secondary
+@pytest.mark.requires_fixture("secondary_vhosts")
+class TestAgentNegotiationOption:
+    """What ``AgentOptimize on`` changes: ``Vary: Accept``, nothing else.
 
-    Same URL, no body change: an Accept: text/markdown request gets the normal
-    optimized HTML plus ``Vary: Accept``; a browser request is untouched.
+    Neither server rewrites images, which would name Accept as well.
     """
 
-    def test_markdown_request_adds_vary_accept(
-        self, client: PageSpeedClient, example_root: str
-    ):
-        response = client.get(
-            f"{example_root}/{_HTML_PAGE}",
-            headers={"Accept": "text/markdown"},
+    @staticmethod
+    def _get(vhost_client, option: str, accept: str):
+        response = vhost_client(f"agent-optimize-{option}.example.com").get(
+            f"/mod_pagespeed_example/{_HTML_PAGE}", headers={"Accept": accept}
         )
         assert_http_status(response, 200)
-        assert_header_contains(response, "Vary", "Accept")
-        # Still HTML — 1.1 never serves markdown.
-        content_type = response.header("Content-Type").lower()
-        assert "markdown" not in content_type
+        assert response.header("Content-Type").lower().startswith("text/html")
+        # The module handled the page: only then does its Vary say anything.
+        assert response.header("X-Mod-Pagespeed") or response.header("X-Page-Speed")
+        names = [
+            name.strip().lower()
+            for key, value in response.raw_headers
+            if key.lower() == "vary"
+            for name in value.split(",")
+        ]
+        return names, response.text
 
-    def test_browser_request_unaffected(
-        self, client: PageSpeedClient, example_root: str
-    ):
-        response = client.get(
-            f"{example_root}/{_HTML_PAGE}",
-            headers={"Accept": "text/html"},
-        )
-        assert_http_status(response, 200)
-        content_type = response.header("Content-Type").lower()
-        assert "markdown" not in content_type
+    def test_markdown_request_varies_on_accept_with_the_option(self, vhost_client):
+        names_on, body_on = self._get(vhost_client, "on", "text/markdown")
+        names_off, body_off = self._get(vhost_client, "off", "text/markdown")
+        # Whole names: Accept-Encoding is not Accept.
+        assert names_on.count("accept") == 1, names_on
+        assert "accept" not in names_off, names_off
+        assert body_on == body_off
+
+    @pytest.mark.parametrize("accept", ["text/html", "*/*"])
+    def test_browser_request_is_the_same_with_the_option(self, vhost_client, accept):
+        names_on, body_on = self._get(vhost_client, "on", accept)
+        names_off, body_off = self._get(vhost_client, "off", accept)
+        assert "accept" not in names_on, names_on
+        assert (names_on, body_on) == (names_off, body_off)
 
 
 if __name__ == "__main__":

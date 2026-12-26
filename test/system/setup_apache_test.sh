@@ -1425,6 +1425,27 @@ configure_fixture_vhosts() {
   Header append Vary User-Agent
 </VirtualHost>
 
+# The same server with AgentOptimize on and off.
+<VirtualHost *:@@APACHE_SECONDARY_PORT@@>
+  ServerName agent-optimize-on.example.com
+  Header always set X-Test-Vhost "agent-optimize-on.example.com"
+  DocumentRoot "/var/www/html"
+  ModPagespeedFileCachePath "/var/cache/mod_pagespeed"
+  ModPagespeedRewriteLevel PassThrough
+  ModPagespeedEnableFilters collapse_whitespace
+  ModPagespeedAgentOptimize on
+</VirtualHost>
+
+<VirtualHost *:@@APACHE_SECONDARY_PORT@@>
+  ServerName agent-optimize-off.example.com
+  Header always set X-Test-Vhost "agent-optimize-off.example.com"
+  DocumentRoot "/var/www/html"
+  ModPagespeedFileCachePath "/var/cache/mod_pagespeed"
+  ModPagespeedRewriteLevel PassThrough
+  ModPagespeedEnableFilters collapse_whitespace
+  ModPagespeedAgentOptimize off
+</VirtualHost>
+
 # debug.conf.template:1083-1091
 # For testing handling of redirected requests.
 <VirtualHost *:@@APACHE_SECONDARY_PORT@@>

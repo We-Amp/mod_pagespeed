@@ -197,6 +197,8 @@ SECONDARY_VHOSTS = [
     "broken-fetch.example.com",
     "image-rewrite-with-flush.example.com",
     "respectvary.example.com",
+    "agent-optimize-on.example.com",
+    "agent-optimize-off.example.com",
     "redirect.example.com",
     "issue809.example.com",
     "content-encoding.example.com",
