@@ -78,8 +78,9 @@ class FakeFetcher : public KeyDirectoryTransport {
   void set_success(bool success) { success_ = success; }
   void set_body(GoogleString body) { body_ = std::move(body); }
   void FetchPinned(const GoogleString& url, const GoogleString& address,
-                   int64_t timeout_ms, size_t max_response_bytes,
-                   MessageHandler* handler, AsyncFetch* fetch) override {
+                   int64_t connect_timeout_ms, int64_t timeout_ms,
+                   size_t max_response_bytes, MessageHandler* handler,
+                   AsyncFetch* fetch) override {
     ++calls_;
     fetch->response_headers()->SetStatusAndReason(
         static_cast<HttpStatus::Code>(status_));
@@ -110,8 +111,9 @@ class DeferredFetcher : public KeyDirectoryTransport {
     }
   }
   void FetchPinned(const GoogleString& url, const GoogleString& address,
-                   int64_t timeout_ms, size_t max_response_bytes,
-                   MessageHandler* handler, AsyncFetch* fetch) override {
+                   int64_t connect_timeout_ms, int64_t timeout_ms,
+                   size_t max_response_bytes, MessageHandler* handler,
+                   AsyncFetch* fetch) override {
     ++calls_;
     Completer* c = new Completer(thread_system_, fetch, handler, body_);
     completers_.push_back(c);
@@ -167,8 +169,9 @@ class HungFetcher : public KeyDirectoryTransport {
     }
   }
   void FetchPinned(const GoogleString& url, const GoogleString& address,
-                   int64_t timeout_ms, size_t max_response_bytes,
-                   MessageHandler* handler, AsyncFetch* fetch) override {
+                   int64_t connect_timeout_ms, int64_t timeout_ms,
+                   size_t max_response_bytes, MessageHandler* handler,
+                   AsyncFetch* fetch) override {
     pending_.push_back(fetch);
   }
 
