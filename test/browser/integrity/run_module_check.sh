@@ -50,7 +50,7 @@ browser() { # [docker options --] command...
 [ -d "$BROWSER_DIR/node_modules/playwright" ] ||
   browser -- npm ci --no-fund --no-audit || exit 2
 browser -- node integrity/build_fixtures.mjs /fixtures || exit 2
-docker network create "$NET" >/dev/null || exit 2
+CI_NET_REAP=0 bash "$BROWSER_DIR/../../tools/ci/docker-net.sh" create "$NET" || exit 2
 
 wait_ready() { # alias
   browser --network "$NET" -- bash -c "for i in \$(seq 1 60); do

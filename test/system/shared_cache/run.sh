@@ -114,7 +114,7 @@ if [ -n "${PACKAGE_DIR:-}" ]; then
 fi
 docker build -q -t "$IMAGE" --build-arg "PAIR_VERSION=$PAIR" --build-arg "PACKAGES=$PACKAGES" \
   -f "$CTX/Dockerfile.$SERVER" "$CTX" >/dev/null || exit 2
-docker network create "$NET" >/dev/null || exit 2
+CI_NET_REAP=0 bash "$ROOT/tools/ci/docker-net.sh" create "$NET" || exit 2
 EXTRA=()
 if [ -n "$SO" ]; then
   EXTRA=(-v "$(cd "$(dirname "$SO")" && pwd)/$(basename "$SO"):/module.so:ro" -e MODULE_SO=/module.so)

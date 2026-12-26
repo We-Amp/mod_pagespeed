@@ -619,7 +619,7 @@ start_services() {
   NET="${RUN_ID}-net"
   record network "${NET}"
   dk network rm "${NET}" >/dev/null 2>&1
-  dk network create "${NET}" >/dev/null || { verdict 125 "cannot create network ${NET}"; return 1; }
+  CI_NET_REAP=0 lowprio bash "${SELF_DIR}/docker-net.sh" create "${NET}" || { verdict 125 "cannot create network ${NET}"; return 1; }
   for s in ${SERVICES}; do
     img="$(service_image "${s}")"
     c="${RUN_ID}-${s}"
