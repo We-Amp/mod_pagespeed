@@ -6,3 +6,7 @@
 - **JavaScript: a regular expression after an `async function` declaration keeps its spaces.** The minifier read
   the slash after the declaration as a division, so two spaces inside the expression became one and it matched
   something else. It now treats the declaration as a whole statement, as it does for one without `async`.
+- **Shards declared for the whole server get the right `Host` header.** This needed `ShardDomain` in the server
+  configuration, and a virtual host that maps the sharded domain to its origin without a host header and rewrites
+  another domain, mapped to the same origin with a host header, to it. Files on the shards were then fetched with the
+  header of that other domain. They now get the header of the domain they are shards of.

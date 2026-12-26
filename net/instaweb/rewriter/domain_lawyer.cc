@@ -1206,12 +1206,19 @@ void DomainLawyer::Merge(const DomainLawyer& src) {
     }
   }
   // The links above were not made in the order of the directives in src, and so
-  // may have passed on other headers.
-  for (const auto& p : src.domain_map_) {
-    Domain* dst_domain = domain_map_[p.first];
-    if ((p.second->origin_domain() != nullptr) &&
-        (keep_host.count(dst_domain) == 0)) {
-      dst_domain->CopyHost(*p.second);
+  // may have passed on other headers, also to shards that src does not have.
+  // Those get the header of the domain they belong to; what src has is as it
+  // is there.
+  for (const bool pass_to_shards : {true, false}) {
+    for (const auto& p : src.domain_map_) {
+      Domain* dst_domain = domain_map_[p.first];
+      if ((p.second->origin_domain() != nullptr) &&
+          (keep_host.count(dst_domain) == 0)) {
+        dst_domain->CopyHost(*p.second);
+        if (pass_to_shards) {
+          dst_domain->PassHostToShards();
+        }
+      }
     }
   }
   for (const auto& [domain, own_origin] : keep_host) {
