@@ -641,21 +641,22 @@ when what it read from a log differs from pytest's own totals. Known cases are
 in `test/system/never_run.txt` with their reason; an entry that runs again
 fails too.
 
-When one of those jobs was skipped (the build runners are switched off, for
-example) or failed, the night is not judged: the job stays green, with a
+When one of those jobs was skipped (no runner was available, for example) or
+failed, the night is not judged: the job stays green, with a
 warning and a line in its summary, and its step `The night was judged` is
 skipped.
 
 A release needs a judged night, no older than the last change to a test or a
 lane: `never_run_tests.py --release <commit>` finds it, or says that there is
-none and fails. For a repair that cannot wait there are two ways:
+none and fails. For a change that cannot wait there are two ways:
 
 - Dispatch `nightly.yml` on `master` with `full_tier` set, with the release
   commit at its tip. It counts like a scheduled night, once every lane in it
   succeeded.
 - `never_run_tests.py --release <commit> --exception "<reason>"` passes
   without one. The reason is printed as a warning and goes into the job
-  summary; without a reason the check still fails.
+  summary; without a reason the check still fails. The reason is public: do
+  not name an unpublished fix in it.
 
 ### The nightly-red issue
 

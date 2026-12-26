@@ -29,7 +29,8 @@ change to a test or a lane (LANE_FILES) in between, and otherwise says what is
 missing and exits 1. A night dispatched by hand with full_tier counts like a
 scheduled one, so a commit that cannot wait gets its own. --exception lets a
 commit without a judged night pass; the reason is required, and is in the
-output and in the job summary. --release needs a checkout with the history.
+output and in the job summary. The reason is public: do not name an
+unpublished fix in it. --release needs a checkout with the history.
 
 --run and --release need the gh command and a token that may read Actions;
 GITHUB_REPOSITORY names the repository.
