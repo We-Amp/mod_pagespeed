@@ -50,6 +50,7 @@
 #include "pagespeed/kernel/base/md5_hasher.h"
 #include "pagespeed/kernel/base/message_handler.h"
 #include "pagespeed/kernel/base/named_lock_manager.h"
+#include "pagespeed/kernel/base/null_message_handler.h"
 #include "pagespeed/kernel/base/null_mutex.h"
 #include "pagespeed/kernel/base/null_shared_mem.h"
 #include "pagespeed/kernel/base/shared_string.h"
@@ -2962,6 +2963,65 @@ TEST_F(SystemCachesTest, PurgeAnswerSaysTheRewriteCacheFailed) {
   EXPECT_THAT(fetch.buffer(), ::testing::HasSubstr("\"rewrite\":\"failed\""));
   EXPECT_THAT(fetch.buffer(),
               ::testing::HasSubstr("\"optimizer_cache\":\"cleared\""));
+  cache_path->RemovePurgeObserver(&observer);
+}
+
+// A sender of the PURGE method looks at the status, the console at the answer.
+TEST_F(SystemCachesTest, APurgeThatIsNotRecordedIsNoSuccess) {
+  // Changes what is written before it is read back, every time.
+  class SpoilWrites {
+   public:
+    explicit SpoilWrites(MemFileSystem* files) : files_(files) { Arm(); }
+    ~SpoilWrites() { files_->set_write_callback(nullptr); }
+    void Spoil(const GoogleString& name) {
+      NullMessageHandler handler;
+      EXPECT_TRUE(files_->WriteFile(name.c_str(), "spoiled", &handler));
+      Arm();
+    }
+
+   private:
+    void Arm() {
+      files_->set_write_callback(NewCallback(this, &SpoilWrites::Spoil));
+    }
+    MemFileSystem* files_;
+  };
+
+  options_->set_enable_cache_purge(true);
+  SystemServerContext* server_context = PopulateCacheForPurgeTest();
+  server_context->PostInitHook();
+  SystemCachePath* cache_path = server_context->cache_path();
+  RequestContextPtr request_context(
+      RequestContext::NewTestRequestContext(thread_system_.get()));
+  for (const char* target : {kUrl1, "http://example.com/*"}) {
+    SCOPED_TRACE(target);
+    StringAsyncFetch good(request_context);
+    server_context->PurgeMethodRequest(target, nullptr, &good);
+    ASSERT_TRUE(good.done());
+    EXPECT_EQ(HttpStatus::kOK, good.response_headers()->status_code());
+
+    SpoilWrites spoil(file_system());
+    StringAsyncFetch method(request_context);
+    server_context->PurgeMethodRequest(target, nullptr, &method);
+    ASSERT_TRUE(method.done());
+    EXPECT_EQ(HttpStatus::kUnavailable,
+              method.response_headers()->status_code());
+    EXPECT_THAT(method.buffer(), ::testing::HasSubstr("\"success\":false"));
+    EXPECT_THAT(method.buffer(), ::testing::HasSubstr("could not be written"));
+
+    StringAsyncFetch console(request_context);
+    server_context->admin_site()->PurgeHandler(target, cache_path, &console);
+    ASSERT_TRUE(console.done());
+    EXPECT_EQ(HttpStatus::kOK, console.response_headers()->status_code());
+    EXPECT_THAT(console.buffer(), ::testing::HasSubstr("\"success\":false"));
+  }
+
+  // The same when the HTML cache could not do it.
+  RecordingPurgeObserver observer(DaemonHtmlPurgeOutcome::kFailed);
+  cache_path->AddPurgeObserver(&observer);
+  StringAsyncFetch fetch(request_context);
+  server_context->PurgeMethodRequest(kUrl1, nullptr, &fetch);
+  ASSERT_TRUE(fetch.done());
+  EXPECT_EQ(HttpStatus::kUnavailable, fetch.response_headers()->status_code());
   cache_path->RemovePurgeObserver(&observer);
 }
 

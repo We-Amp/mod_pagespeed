@@ -418,12 +418,12 @@ class AdminSite {
   // As PurgeHandler.  With allow_eviction = false the record of this URL may
   // not evict another one, which would flush every site on the cache path: a
   // purge from a per-vhost console, and any other of a sender who may not
-  // purge the whole cache.  When there is no room for it then, the answer has
-  // the status `full_status`, and says "success":false and why.  Virtual for
-  // tests.
+  // purge the whole cache.  An answer that says "success":false, with the
+  // reason, has the status `failed_status`.  Virtual for tests.
   virtual void Purge(StringPiece url, SystemCachePath* cache_path,
                      AsyncFetch* fetch, bool allow_eviction,
-                     HttpStatus::Code full_status, SystemCaches* system_caches);
+                     HttpStatus::Code failed_status,
+                     SystemCaches* system_caches);
 
   // Return the daemon proxy handler (for the /v1/daemon/* endpoints).
   AdminDaemonHandler* daemon_handler() { return daemon_handler_.get(); }

@@ -79,6 +79,9 @@ class PurgeContext {
   // Reason passed to the callback of a refused AddPurgeUrlWithoutEviction.
   static const char kPurgeSetFull[];
 
+  // Reason passed to the callbacks of purges that could not be written.
+  static const char kPurgeNotWritten[];
+
   PurgeContext(StringPiece filename, FileSystem* file_system, Timer* timer,
                int max_bytes_in_cache, ThreadSystem* thread_system,
                NamedLockManager* lock_manager, Scheduler* scheduler,

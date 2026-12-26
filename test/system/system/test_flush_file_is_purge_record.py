@@ -296,5 +296,21 @@ def test_a_reload_with_blocked_purges_keeps_the_server_running(server):
     assert _alive(server.master)
 
 
+@pytest.mark.requires_module
+def test_a_purge_that_cannot_be_recorded_is_no_success(server):
+    """Scripts that send PURGE look at the status."""
+    server.configure(None, None)
+    server.start()
+    record = server.cache / "cache.flush"
+    if record.exists():
+        record.unlink()
+    record.mkdir()  # so that no file can take this name
+    for target in ("/a.txt", "/*"):
+        assert server.status("PURGE", target) == 503, server.log_text()[-3000:]
+    record.rmdir()
+    for target in ("/a.txt", "/*"):
+        assert server.status("PURGE", target) == 200, server.log_text()[-3000:]
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

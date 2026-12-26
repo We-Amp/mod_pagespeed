@@ -3941,7 +3941,8 @@ void RewriteOptions::Merge(const RewriteOptions& src) {
       src.javascript_library_identification_);
   {
     ScopedMutex this_lock(cache_purge_mutex_.get());
-    ScopedMutex src_lock(src.cache_purge_mutex_.get());
+    // Only read, also by other threads that merge from the same options.
+    ThreadSystem::ScopedReader src_lock(src.cache_purge_mutex_.get());
     purge_set_.MergeOrShare(src.purge_set_);
   }
 

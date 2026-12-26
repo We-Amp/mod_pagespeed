@@ -75,7 +75,8 @@ bool IsLicenseComment(const StringPiece& comment);
 
 // Appends to 'comments' every licence comment (see IsLicenseComment) found in
 // 'css', verbatim and in order. Comments inside string literals and unquoted
-// url() values are not comments and are ignored.
+// url() values are not comments and are ignored. After an unquoted url() that
+// is never closed, comments count again.
 void ExtractLicenseComments(const StringPiece& css, StringVector* comments);
 
 // Inserts the given licence comments, each followed by a newline, at the top

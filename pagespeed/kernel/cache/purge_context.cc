@@ -60,6 +60,9 @@ const char PurgeContext::kPurgeSetFull[] =
     "The purge record is full, so this URL was not purged. To make room, purge "
     "the whole cache, or touch cache.flush on the server unless "
     "CacheFlushFilename names that file.";
+const char PurgeContext::kPurgeNotWritten[] =
+    "The purge record could not be written; the error log of the server may "
+    "say why.";
 
 // TODO(jmarantz): make it possible to avoid showing this implementation detail
 // in the statistics page.
@@ -265,7 +268,7 @@ void PurgeContext::UpdateCachePurgeFile() {
       purge_index_->Add(1);
     }
     for (auto& callback : callbacks) {
-      callback->Run(success, "");
+      callback->Run(success, success ? "" : kPurgeNotWritten);
     }
   } else if (lock_and_update) {
     GrabLockAndUpdate();
