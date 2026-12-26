@@ -644,9 +644,18 @@ fails too.
 When one of those jobs was skipped (the build runners are switched off, for
 example) or failed, the night is not judged: the job stays green, with a
 warning and a line in its summary, and its step `The night was judged` is
-skipped. A release needs a night in which that step succeeded, no older than
-the last change to a test or a lane: `never_run_tests.py --release <commit>`
-finds it, or says that there is none.
+skipped.
+
+A release needs a judged night, no older than the last change to a test or a
+lane: `never_run_tests.py --release <commit>` finds it, or says that there is
+none and fails. For a repair that cannot wait there are two ways:
+
+- Dispatch `nightly.yml` on `master` with `full_tier` set, with the release
+  commit at its tip. It counts like a scheduled night, once every lane in it
+  succeeded.
+- `never_run_tests.py --release <commit> --exception "<reason>"` passes
+  without one. The reason is printed as a warning and goes into the job
+  summary; without a reason the check still fails.
 
 ### The nightly-red issue
 

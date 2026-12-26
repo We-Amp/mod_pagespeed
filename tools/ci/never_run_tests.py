@@ -5,7 +5,8 @@
 
     never_run_tests.py --run <run id>     read the logs of that nightly run
     never_run_tests.py <log> ...          read these job logs instead
-    never_run_tests.py --release <commit>  is there a judged night for it?
+    never_run_tests.py --release <commit> [--exception <reason>]
+                                          is there a judged night for it?
     never_run_tests.py --self-test
 
 A test may skip in a lane that lacks what it needs, but must run in another
@@ -25,7 +26,10 @@ summary, and without the output judged=true (GITHUB_OUTPUT), on which
 nightly.yml runs its step "The night was judged". --release looks for that
 step: it wants a judged night on master at the commit or before it, with no
 change to a test or a lane (LANE_FILES) in between, and otherwise says what is
-missing and exits 1. It needs a checkout with the history.
+missing and exits 1. A night dispatched by hand with full_tier counts like a
+scheduled one, so a commit that cannot wait gets its own. --exception lets a
+commit without a judged night pass; the reason is required, and is in the
+output and in the job summary. --release needs a checkout with the history.
 
 --run and --release need the gh command and a token that may read Actions;
 GITHUB_REPOSITORY names the repository.
@@ -33,6 +37,8 @@ GITHUB_REPOSITORY names the repository.
 
 import ast
 import collections
+import contextlib
+import io
 import json
 import os
 import re
@@ -259,6 +265,21 @@ def release(commit: str) -> str:
     return f"none of the last {len(runs['workflow_runs'])} nightly runs was judged"
 
 
+def release_verdict(commit: str, why: str, exception: List[str]) -> int:
+    """Says whether the commit may be released; exception: the option's words."""
+    if not why:
+        return 0
+    text = f"no judged night for {commit}: {why}"
+    reason = " ".join(" ".join(exception[1:]).split())
+    if not reason:
+        print(f"::error::{text}{'; an exception needs a reason' if exception else ''}")
+        return 1
+    print(f"::warning::EXCEPTION, {text}. Reason: {reason}")
+    _append("GITHUB_STEP_SUMMARY",
+            f"### Released without a judged night\n\n{text}.\n\nReason: {reason}")
+    return 0
+
+
 def _append(variable: str, text: str) -> None:
     if os.environ.get(variable):
         with open(os.environ[variable], "a", encoding="utf-8") as f:
@@ -315,6 +336,12 @@ def self_test() -> None:
                     "class _Base:\n def test_no(self): pass\n") == ["test_x", "TestY::test_z"]
     assert parse_known(f"# c\n\n{two} the reason\n") == {two: "the reason"}
 
+    # An exception without a reason is none.
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert [release_verdict("c", "none", words) for words in
+                ([], ["--exception"], ["--exception", "  "])] == [1, 1, 1]
+        assert release_verdict("c", "", []) == 0
+
     for entry in parse_known(_read(SYSTEM, "never_run.txt")):
         path, *test = entry.split("::")
         text = _read(SYSTEM, path)
@@ -332,11 +359,8 @@ def main(args: List[str]) -> int:
     if args == ["--self-test"]:
         self_test()
         return 0
-    if len(args) == 2 and args[0] == "--release":
-        why = release(args[1])
-        if why:
-            print(f"::error::no judged night for {args[1]}: {why}")
-        return 1 if why else 0
+    if len(args) in (2, 3, 4) and args[0] == "--release" and args[2:3] in ([], ["--exception"]):
+        return release_verdict(args[1], release(args[1]), args[2:])
     if len(args) == 2 and args[0] == "--run":
         logs = night(args[1])
         if not logs:
