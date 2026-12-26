@@ -1458,13 +1458,17 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 	// response the module has just handed to the rewriter
 	// (iis_daemon_html_capture.h).  `origin` is the response's header table
 	// at entry to this send, before the module changed it; `inflated` says
-	// the body the rewriter reads is the decoded one.  Nothing of the
-	// request or the response is changed.
+	// the body the rewriter reads is the decoded one.  `unreadable_coding`
+	// says the module cannot decode the response and lets it pass: the engine
+	// refuses such a page for its coding, whatever its body, so it is finished
+	// here and only counted.  Nothing of the request or the response is
+	// changed.
 	static void StartDaemonHtmlCapture(IHttpContext* http_context,
 	                                   IisInnerRequestContext* inner,
 	                                   const RewriteOptions* options,
 	                                   const DaemonHtmlHeaderLines& origin,
-	                                   bool inflated)
+	                                   bool inflated,
+	                                   bool unreadable_coding)
 	{
 		DaemonHtmlEngine* engine = inner->server_context()->daemon_html_engine(
 			inner->process_context()->site_id());
@@ -1487,6 +1491,11 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 		std::unique_ptr<IisDaemonHtmlCapture> capture(
 			new IisDaemonHtmlCapture(std::move(recording)));
 		capture->SetOrigin(200, origin, inflated);
+		if (unreadable_coding) {
+			capture->NoteBodyEnd(/*decoded_whole=*/true);
+			capture->Finish();
+			return;
+		}
 		if (IisServerContext::daemon_html_trace_on()) {
 			inner->set_daemon_html_trace_url(StrCat(facts.scheme, "://", facts.host, facts.path));
 		}
@@ -2929,6 +2938,11 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 							if (inflater == nullptr)
 							{
 								log(pHttpContext, "OnSendResponse ---  unknown encoding %s", encoding.c_str());
+								if (daemon_html_wanted) {
+									StartDaemonHtmlCapture(pHttpContext, innerContext, options,
+										daemon_html_origin, /*inflated=*/false,
+										/*unreadable_coding=*/true);
+								}
 								DropUnstartedBaseFetch(innerContext);
 								
 								innerContext->set_leave(true);
@@ -3003,7 +3017,8 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 				if (daemon_html_wanted && pProvider->GetHeadersBeingSent() &&
 					pResponseStruct->StatusCode == 200) {
 					StartDaemonHtmlCapture(pHttpContext, innerContext, options,
-						daemon_html_origin, request_context->inflater() != nullptr);
+						daemon_html_origin, request_context->inflater() != nullptr,
+						/*unreadable_coding=*/false);
 				}
 				log(pHttpContext, "OnSendResponse ---  proxy fetch set - [%p]", innerContext->proxy_fetch());
 				} // if (innerContext->proxy_fetch() == NULL && innerContext->base_fetch() != NULL) 

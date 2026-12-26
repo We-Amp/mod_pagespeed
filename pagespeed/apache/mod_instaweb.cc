@@ -585,9 +585,13 @@ apr_status_t instaweb_daemon_html_report_filter(ap_filter_t* filter,
 //
 // When `daemon_html_facts` is given and the request is accepted, it is
 // filled with the request's facts for the HTML cache engine, from the
-// options and URL decided here.
+// options and URL decided here.  `unreadable_coding` is set when only the
+// response's Content-Encoding stands in the way; the facts are filled then
+// too.
 InstawebContext* build_context_for_request(
-    request_rec* request, DaemonHtmlRequestFacts* daemon_html_facts) {
+    request_rec* request, DaemonHtmlRequestFacts* daemon_html_facts,
+    bool* unreadable_coding) {
+  *unreadable_coding = false;
   ApacheServerContext* server_context =
       InstawebContext::ServerContextFromServerRec(request->server);
   // Escape ASAP if we're in unplugged mode or proxy_all_requests_mode.
@@ -736,6 +740,7 @@ InstawebContext* build_context_for_request(
     // We need to cleanup the rewrite driver; the pool will clean up the
     // context object.
     context->Finish();
+    *unreadable_coding = true;
     return nullptr;
   }
 
@@ -893,8 +898,23 @@ apr_status_t instaweb_out_filter(ap_filter_t* filter, apr_bucket_brigade* bb) {
                                       nullptr, request, request->connection)
                : nullptr;
     DaemonHtmlRequestFacts facts;
-    context = build_context_for_request(request, report ? &facts : nullptr);
+    bool unreadable_coding = false;
+    context = build_context_for_request(request, report ? &facts : nullptr,
+                                        &unreadable_coding);
     if (context == nullptr) {
+      if (report && unreadable_coding) {
+        // The page passes as it is.  The engine refuses it for its coding,
+        // whatever its body, and counts that, as on nginx.
+        bool unavailable = false;
+        DaemonHtmlRecording* recording = start_daemon_html_recording(
+            request, report_context, facts, std::move(origin), &unavailable);
+        if (recording != nullptr) {
+          recording->set_body_ended();
+          recording->Finish(false);
+        } else if (unavailable) {
+          report_context->daemon_html_engine()->CountUnavailable();
+        }
+      }
       if (report_filter != nullptr) ap_remove_output_filter(report_filter);
       ap_remove_output_filter(filter);
       return ap_pass_brigade(filter->next, bb);

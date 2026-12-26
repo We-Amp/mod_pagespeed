@@ -311,7 +311,7 @@ SIMPLE = {
 GET_PATHS = sorted(set(SIMPLE) | {
     "/fresh", "/expires", "/me", "/public-me", "/bearer", "/bearer-mr",
     "/echo-ga", "/reflect-host", "/csrf", "/nonce", "/gzip",
-    "/gzip-unlabelled", "/csrf-late",
+    "/gzip-unlabelled", "/unreadable-coding", "/csrf-late",
     "/inline-nonce", "/ua-variant", "/auth", "/subst", "/validators",
     "/slow", "/big", "/residual", "/counter-json", "/thin", "/ssi-include",
     "/ssi-include-wait", "/ssi-include-split", "/split", "/ssi-include-set",
@@ -596,6 +596,13 @@ class AdversarialHandler(BaseHTTPRequestHandler):
         """The server in front states the Content-Encoding, as with a
         compressed file whose coding a header rule states."""
         self._gzip([])
+
+    def _get_unreadable_coding(self, query):
+        """A coding the module does not decode. Only the header line says so:
+        the bytes are plain, and nothing on the way reads them."""
+        self._page(200, "max-age=60", "unreadable-coding",
+                   "<p>Labelled with another coding.</p>",
+                   extra=[("Content-Encoding", "br")])
 
     def _gzip(self, coding):
         body = _html("gzip", "<p>Compressed at the origin.</p>",
