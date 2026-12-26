@@ -4979,6 +4979,37 @@ class AvifOriginalTest : public ImageRewriteTest {
     options()->set_in_place_wait_for_optimized(true);
   }
 
+  void EnableEveryImageFilter() {
+    for (const RewriteOptions::Filter filter :
+         {RewriteOptions::kConvertGifToPng,
+          RewriteOptions::kConvertJpegToAvif,
+          RewriteOptions::kConvertPngToJpeg,
+          RewriteOptions::kConvertToAvifAnimated,
+          RewriteOptions::kConvertToAvifLossless,
+          RewriteOptions::kConvertToWebpAnimated,
+          RewriteOptions::kConvertToWebpLossless,
+          RewriteOptions::kDelayImages,
+          RewriteOptions::kInlineCss,
+          RewriteOptions::kInlineImages,
+          RewriteOptions::kInPlaceOptimizeForBrowser,
+          RewriteOptions::kInsertImageDimensions,
+          RewriteOptions::kRecompressAvif,
+          RewriteOptions::kResizeImages,
+          RewriteOptions::kResizeMobileImages,
+          RewriteOptions::kResizeToRenderedImageDimensions,
+          RewriteOptions::kResponsiveImages,
+          RewriteOptions::kResponsiveImagesZoom,
+          RewriteOptions::kRewriteCss,
+          RewriteOptions::kSpriteImages}) {
+      options()->EnableFilter(filter);
+    }
+    options()->set_image_inline_max_bytes(1 << 30);
+    options()->set_css_image_inline_max_bytes(1 << 30);
+    options()->set_min_image_size_low_resolution_bytes(1);
+    options()->set_max_image_size_low_resolution_bytes(1 << 30);
+    options()->set_always_rewrite_css(true);
+  }
+
   GoogleString avif_;
   int before_ = 0;
 };
@@ -4991,36 +5022,104 @@ TEST_F(AvifOriginalTest, NotDecodedWithTheDefaultFilters) {
 
 TEST_F(AvifOriginalTest, NotDecodedWithEveryImageFilter) {
   options()->SetRewriteLevel(RewriteOptions::kCoreFilters);
-  for (const RewriteOptions::Filter filter :
-       {RewriteOptions::kConvertGifToPng,
-        RewriteOptions::kConvertJpegToAvif,
-        RewriteOptions::kConvertPngToJpeg,
-        RewriteOptions::kConvertToAvifAnimated,
-        RewriteOptions::kConvertToAvifLossless,
-        RewriteOptions::kConvertToWebpAnimated,
-        RewriteOptions::kConvertToWebpLossless,
-        RewriteOptions::kDelayImages,
-        RewriteOptions::kInlineCss,
-        RewriteOptions::kInlineImages,
-        RewriteOptions::kInPlaceOptimizeForBrowser,
-        RewriteOptions::kInsertImageDimensions,
-        RewriteOptions::kRecompressAvif,
-        RewriteOptions::kResizeImages,
-        RewriteOptions::kResizeMobileImages,
-        RewriteOptions::kResizeToRenderedImageDimensions,
-        RewriteOptions::kResponsiveImages,
-        RewriteOptions::kResponsiveImagesZoom,
-        RewriteOptions::kRewriteCss,
-        RewriteOptions::kSpriteImages}) {
-    options()->EnableFilter(filter);
-  }
-  options()->set_image_inline_max_bytes(1 << 30);
-  options()->set_css_image_inline_max_bytes(1 << 30);
-  options()->set_min_image_size_low_resolution_bytes(1);
-  options()->set_max_image_size_low_resolution_bytes(1 << 30);
-  options()->set_always_rewrite_css(true);
+  EnableEveryImageFilter();
   InPlace();
   RequestInEveryWay();
+}
+
+// An animated PNG is served as it is: every output would be a still image.
+class AnimatedPngTest : public AvifOriginalTest {
+ protected:
+  void SetUp() override {
+    AvifOriginalTest::SetUp();
+    ASSERT_TRUE(LoadFile(kBikePngFile, &still_));
+    animated_ = pagespeed::image_compression::MakeAnimatedPng(still_);
+  }
+
+  // The pages on which something else than 'contents' took the place of the
+  // image: a rewritten URL, or a data URL that does not hold the original.
+  GoogleString ChangedPages(StringPiece name, const GoogleString& contents) {
+    SetResponseWithDefaultHeaders(name, kContentTypePng, contents, 100);
+    GoogleString original_url;
+    DataUrl(kContentTypePng, BASE64, contents, &original_url);
+    const struct {
+      const char* id;
+      GoogleString html;
+    } kPages[] = {
+        {"plain", StrCat("<img src=", name, ">")},
+        {"resized", StrCat("<img src=", name, " width=50 height=50>")},
+        {"srcset", StrCat("<img src=", name, " srcset=\"", name, " 1x, ", name,
+                          " 2x\">")},
+        {"style_attribute",
+         StrCat("<div style=\"background:url(", name, ")\"></div>")},
+        {"style", StrCat("<style>", Css(name), "</style>")},
+    };
+    GoogleString changed;
+    for (const auto& page : kPages) {
+      NewRequest();
+      Parse(StrCat(page.id, "_", name), page.html);
+      GoogleString output = output_buffer_;
+      GlobalReplaceSubstring(original_url, "", &output);
+      if (output.find(".pagespeed.i") != GoogleString::npos ||
+          output.find("data:image") != GoogleString::npos) {
+        StrAppend(&changed, page.id, " ");
+      }
+    }
+    return changed;
+  }
+
+  void RequestInEveryWay() {
+    EXPECT_EQ("plain resized srcset style_attribute style ",
+              ChangedPages("still.png", still_));
+    EXPECT_EQ("", ChangedPages("animated.png", animated_));
+
+    for (const bool is_animated : {false, true}) {
+      const GoogleString& original = is_animated ? animated_ : still_;
+      const char* name = is_animated ? "animated.png" : "still.png";
+      GoogleString content;
+      for (const char* dimensions : {"x", "50x50x"}) {
+        NewRequest();
+        EXPECT_TRUE(FetchResourceUrl(
+            StrCat(kTestDomain, dimensions, name, ".pagespeed.ic.0.png"),
+            &content));
+        EXPECT_EQ(is_animated, original == content) << dimensions << name;
+      }
+      NewRequest();
+      FetchInPlace(name, &content);
+      EXPECT_EQ(is_animated, original == content) << name;
+    }
+  }
+
+  GoogleString still_;
+  GoogleString animated_;
+};
+
+TEST_F(AnimatedPngTest, KeptWithTheDefaultFilters) {
+  options()->SetRewriteLevel(RewriteOptions::kCoreFilters);
+  InPlace();
+  RequestInEveryWay();
+}
+
+TEST_F(AnimatedPngTest, KeptWithEveryImageFilter) {
+  options()->SetRewriteLevel(RewriteOptions::kCoreFilters);
+  EnableEveryImageFilter();
+  InPlace();
+  RequestInEveryWay();
+}
+
+// The answer is stored, so that the image is not tried again for every page.
+TEST_F(AnimatedPngTest, NotTriedAgain) {
+  options()->EnableFilter(RewriteOptions::kRecompressPng);
+  options()->EnableFilter(RewriteOptions::kConvertToWebpLossless);
+  rewrite_driver()->AddFilters();
+  SetResponseWithDefaultHeaders("animated.png", kContentTypePng, animated_,
+                                100);
+  Variable* dropped = statistics()->GetVariable(
+      ImageRewriteFilter::kImageRewritesDroppedNoSavingNoResize);
+  for (const char* page : {"first", "second"}) {
+    ValidateNoChanges(page, "<img src=animated.png>");
+    EXPECT_EQ(1, dropped->Get()) << page;
+  }
 }
 
 TEST_F(ImageRewriteTest, AvifRecompressAloneDoesNotSelectAnimatedKey) {
