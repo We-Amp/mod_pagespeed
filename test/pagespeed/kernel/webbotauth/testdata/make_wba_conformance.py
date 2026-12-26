@@ -107,6 +107,8 @@ def main():
   x_in, x_sig = sign(tool, f"--kid={KID}", *basic, created=CREATED - 7200,
                      expires=CREATED - 3600)
   n_in, n_sig = sign(tool, "--kid=absent-kid", *basic)
+  na_in, na_sig = sign(tool, f"--kid={KID}", *basic, "--alg=")
+  oa_in, oa_sig = sign(tool, f"--kid={KID}", *basic, "--alg=rsa-pss-sha512")
   r_in, r_sig = sign(tool, f"--kid={RFC_KEY_ID}", f"--seed={RFC_KEY_D}",
                      "--method=POST", "--authority=example.com",
                      "--path=/foo", "--components=@method,@path,@authority")
@@ -174,6 +176,15 @@ def main():
       vector("key-not-found", [host, ("User-Agent", "TestBot/1.0"),
                                ("Signature-Input", n_in), ("Signature", n_sig)],
              "unknown", "key-not-found"),
+      # RFC 9421 section 2.3 does not require alg. The key fixes the algorithm
+      # (every key held is an Ed25519 key), so the signature verifies.
+      vector("no-alg", [host, ("User-Agent", "TestBot/1.0"),
+                        ("Signature-Input", na_in), ("Signature", na_sig)],
+             "verified-bot", "verified", verified),
+      # A genuine signature that states another algorithm than its key's.
+      vector("other-alg", [host, ("User-Agent", "TestBot/1.0"),
+                           ("Signature-Input", oa_in), ("Signature", oa_sig)],
+             "unknown", "alg-not-ed25519"),
       # The B.2.6 request re-signed with the RFC's test key and the
       # web-bot-auth tag: a real Ed25519 verification with that key. Its key
       # has no registered name, so it is a signed agent.

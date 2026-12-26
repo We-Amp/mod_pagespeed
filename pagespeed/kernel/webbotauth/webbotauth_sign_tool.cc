@@ -19,7 +19,7 @@
 //   webbotauth_sign_tool --emit=jwks   --kid=K
 //   webbotauth_sign_tool --emit=headers --kid=K --method=GET \
 //       --authority=localhost --path=/wba-probe [--created=UNIXSEC] \
-//       [--expires=UNIXSEC] [--nonce=N] [--tag=web-bot-auth] \
+//       [--expires=UNIXSEC] [--nonce=N] [--tag=web-bot-auth] [--alg=ed25519] \
 //       [--components=@authority,signature-agent] \
 //       [--field=signature-agent="https://..."] [--tamper]
 //   --emit=all prints labeled lines for jwks + headers.
@@ -33,6 +33,10 @@
 // scanner probe's Signature-Agent sf-string. --tag defaults to
 // "web-bot-auth" (the verifier only selects tagged signatures); pass --tag=
 // to omit it, or another value to mint non-web-bot-auth material for tests.
+// --alg is the value of the alg parameter (default "ed25519"); pass --alg= to
+// leave the parameter out (RFC 9421 does not require it), or another value to mint a
+// signature that states an algorithm the verifier refuses. The signature
+// itself is always Ed25519.
 // (Upstreamed from the optimizer; its --emit=keystore has no analog here: the
 // 1.15 harness pre-seeds keys via the JWKS file that --emit=jwks prints.)
 //
@@ -156,6 +160,7 @@ int Run(int argc, char** argv) {
   GoogleString expires_str;
   GoogleString nonce;
   GoogleString tag = "web-bot-auth";  // the tag the verifier selects on
+  GoogleString alg = "ed25519";       // the alg parameter; empty omits it
   GoogleString components_spec = "@method,@authority,@path";
   std::vector<std::pair<GoogleString, GoogleString>> field_values;
   bool tamper = false;
@@ -189,6 +194,8 @@ int Run(int argc, char** argv) {
       nonce = v;
     } else if (FlagValue(argv[i], "--tag=", &v)) {
       tag = v;  // empty value omits the tag param entirely
+    } else if (FlagValue(argv[i], "--alg=", &v)) {
+      alg = v;  // empty value omits the alg param entirely
     } else if (FlagValue(argv[i], "--components=", &v)) {
       components_spec = v;
     } else if (FlagValue(argv[i], "--field=", &v)) {
@@ -288,11 +295,13 @@ int Run(int argc, char** argv) {
     keyid_p.type = SfvParam::kString;
     keyid_p.str_value = kid;
     list.params.push_back(keyid_p);
-    SfvParam alg_p;
-    alg_p.name = "alg";
-    alg_p.type = SfvParam::kString;
-    alg_p.str_value = "ed25519";
-    list.params.push_back(alg_p);
+    if (!alg.empty()) {
+      SfvParam alg_p;
+      alg_p.name = "alg";
+      alg_p.type = SfvParam::kString;
+      alg_p.str_value = alg;
+      list.params.push_back(alg_p);
+    }
     if (!nonce.empty()) {
       SfvParam nonce_p;
       nonce_p.name = "nonce";

@@ -13,7 +13,8 @@
 // typed, validated SignatureRequest. Enforces the minimal supported profile
 // on the SELECTED (first web-bot-auth-tagged) signature:
 //   * effective tag == "web-bot-auth" (last tag param wins, RFC 8941),
-//   * alg == "ed25519",
+//   * alg, when present, == "ed25519" (RFC 9421 section 2.3 does not
+//     require it: the keys this verifier holds are all Ed25519 keys),
 //   * every covered component in {@method, @authority, @path} or a valid
 //     lowercase HTTP field name (bounded count/length, no duplicates, no
 //     component parameters),
@@ -51,7 +52,7 @@ struct SignatureRequest {
   GoogleString label;                 // signature label, e.g. "sig1"
   std::vector<GoogleString> covered;  // component ids, original order
   GoogleString keyid;
-  GoogleString alg;     // must be "ed25519"
+  GoogleString alg;     // "ed25519", or empty when the signature has none
   GoogleString tag;     // must be "web-bot-auth" (selection criterion)
   int64_t created = 0;  // 0 == absent
   int64_t expires = 0;  // 0 == absent

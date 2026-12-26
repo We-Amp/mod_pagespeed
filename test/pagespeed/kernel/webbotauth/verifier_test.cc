@@ -513,6 +513,377 @@ TEST_F(VerifierTest, NonEd25519AlgIsUnknown) {
   EXPECT_EQ(Verdict::kUnknown, r.verdict) << "reason=" << r.reason;
 }
 
+// A token-typed alg (`alg=ed25519`, no quotes) is not the sf-string RFC 9421
+// defines: refused, although the signature itself is genuine.
+TEST_F(VerifierTest, TokenTypedAlgIsUnknown) {
+  RequestView req;
+  GoogleString si, s;
+  SfvParam token_alg = StrParam("alg", "ed25519");
+  token_alg.type = SfvParam::kToken;
+  BuildCustomSignedRequest({"@method", "@authority", "@path"},
+                           {IntParam("created", now_),
+                            StrParam("keyid", kTestKeyId), token_alg,
+                            StrParam("tag", "web-bot-auth")},
+                           &req, &si, &s);
+  ASSERT_NE(GoogleString::npos, si.find(";alg=ed25519;")) << si;
+
+  FakeKeyDirectoryProvider provider(kTestHost, kTestKeyId, pub_);
+  VerifiedBotRegistry registry;
+  VerifyResult r = VerifyAndClassify(req, &provider, registry, now_);
+  EXPECT_EQ(Verdict::kUnknown, r.verdict) << "reason=" << r.reason;
+  EXPECT_EQ("alg-not-string", r.reason);
+  EXPECT_EQ(0, provider.call_count());
+}
+
+// A present alg must name Ed25519, whatever else is right: a genuine
+// signature that states another algorithm, or an empty one, is refused
+// before any key lookup.
+TEST_F(VerifierTest, GenuineSignatureWithOtherAlgIsUnknown) {
+  for (const char* alg : {"rsa-pss-sha512", "", "Ed25519", "ed25519 "}) {
+    RequestView req;
+    GoogleString si, s;
+    BuildCustomSignedRequest(
+        {"@method", "@authority", "@path"},
+        {IntParam("created", now_), StrParam("keyid", kTestKeyId),
+         StrParam("alg", alg), StrParam("tag", "web-bot-auth")},
+        &req, &si, &s);
+
+    FakeKeyDirectoryProvider provider(kTestHost, kTestKeyId, pub_);
+    VerifiedBotRegistry registry;
+    VerifyResult r = VerifyAndClassify(req, &provider, registry, now_);
+    EXPECT_EQ(Verdict::kUnknown, r.verdict) << "alg=" << alg;
+    EXPECT_EQ("alg-not-ed25519", r.reason) << "alg=" << alg;
+    EXPECT_EQ(0, provider.call_count()) << "alg=" << alg;
+  }
+}
+
+// A repeated alg parameter resolves to its last occurrence (structured
+// fields: the last one wins), like tag. `alg="x";alg="ed25519"` states
+// Ed25519, and is accepted only if everything else verifies;
+// `alg="ed25519";alg="x"` states x and is refused.
+TEST_F(VerifierTest, DuplicateAlgLastOneDecides) {
+  FakeKeyDirectoryProvider provider(kTestHost, kTestKeyId, pub_);
+  VerifiedBotRegistry registry;
+  {
+    RequestView req;
+    GoogleString si, s;
+    BuildCustomSignedRequest(
+        {"@method", "@authority", "@path"},
+        {IntParam("created", now_), StrParam("keyid", kTestKeyId),
+         StrParam("alg", "x"), StrParam("alg", "ed25519"),
+         StrParam("tag", "web-bot-auth")},
+        &req, &si, &s);
+    ASSERT_NE(GoogleString::npos, si.find(";alg=\"x\";alg=\"ed25519\";"))
+        << si;
+    VerifyResult r = VerifyAndClassify(req, &provider, registry, now_);
+    EXPECT_EQ(Verdict::kSignedAgent, r.verdict) << "reason=" << r.reason;
+
+    // The same headers on another path: the signature does not verify.
+    req.path = "/other";
+    r = VerifyAndClassify(req, &provider, registry, now_);
+    EXPECT_EQ(Verdict::kUnknown, r.verdict);
+    EXPECT_EQ("signature-verify-failed", r.reason);
+  }
+  {
+    RequestView req;
+    GoogleString si, s;
+    BuildCustomSignedRequest(
+        {"@method", "@authority", "@path"},
+        {IntParam("created", now_), StrParam("keyid", kTestKeyId),
+         StrParam("alg", "ed25519"), StrParam("alg", "x"),
+         StrParam("tag", "web-bot-auth")},
+        &req, &si, &s);
+    VerifyResult r = VerifyAndClassify(req, &provider, registry, now_);
+    EXPECT_EQ(Verdict::kUnknown, r.verdict);
+    EXPECT_EQ("alg-not-ed25519", r.reason);
+  }
+}
+
+// The parser leaves no alg behind when the signature has none.
+TEST(HeaderParserTest, AbsentAlgLeavesTheFieldEmpty) {
+  SignatureRequest sig;
+  sig.alg = "left-over";
+  GoogleString reason;
+  EXPECT_EQ(ParseStatus::kOk,
+            ParseSignatureHeaders(
+                "sig1=(\"@authority\");created=1;keyid=\"k\""
+                ";tag=\"web-bot-auth\"",
+                StrCat("sig1=:", Base64Encode(GoogleString(64, 'x')), ":"),
+                &sig, &reason))
+      << reason;
+  EXPECT_TRUE(sig.alg.empty());
+}
+
+// --- A signature without the alg parameter ---
+//
+// RFC 9421 section 2.3 does not require alg, and section 3.2 step 6 lets the
+// verifier take the algorithm from the key material. Every key this verifier
+// holds is an Ed25519 key, so a signature that does not state its algorithm
+// is verified as Ed25519. Everything else is checked as before.
+
+// The profile of the tests below: fresh, tagged, no alg.
+#define NO_ALG_PARAMS(created)                                   \
+  {IntParam("created", (created)), StrParam("keyid", kTestKeyId), \
+   StrParam("tag", "web-bot-auth")}
+
+TEST_F(VerifierTest, MissingAlgVerifies) {
+  RequestView req;
+  GoogleString si, s;
+  BuildCustomSignedRequest({"@method", "@authority", "@path"},
+                           NO_ALG_PARAMS(now_), &req, &si, &s);
+  ASSERT_EQ(GoogleString::npos, si.find("alg")) << si;
+
+  FakeKeyDirectoryProvider provider(kTestHost, kTestKeyId, pub_);
+  VerifiedBotRegistry registry;
+  VerifyResult r = VerifyAndClassify(req, &provider, registry, now_);
+  EXPECT_EQ(Verdict::kSignedAgent, r.verdict) << "reason=" << r.reason;
+  EXPECT_EQ("verified", r.reason);
+
+  // And with the key registered under a name: a verified bot.
+  registry.Register(kTestKeyId, "ExampleBot");
+  r = VerifyAndClassify(req, &provider, registry, now_);
+  EXPECT_EQ(Verdict::kVerifiedBot, r.verdict) << "reason=" << r.reason;
+}
+
+TEST_F(VerifierTest, MissingAlgAlteredRequestIsUnknown) {
+  FakeKeyDirectoryProvider provider(kTestHost, kTestKeyId, pub_);
+  VerifiedBotRegistry registry;
+  registry.Register(kTestKeyId, "ExampleBot");
+  {
+    // Another path than the one signed.
+    RequestView req;
+    GoogleString si, s;
+    BuildCustomSignedRequest({"@method", "@authority", "@path"},
+                             NO_ALG_PARAMS(now_), &req, &si, &s);
+    req.path = "/other";
+    VerifyResult r = VerifyAndClassify(req, &provider, registry, now_);
+    EXPECT_EQ(Verdict::kUnknown, r.verdict);
+    EXPECT_EQ("signature-verify-failed", r.reason);
+  }
+  {
+    // Another method than the one signed.
+    RequestView req;
+    GoogleString si, s;
+    BuildCustomSignedRequest({"@method", "@authority", "@path"},
+                             NO_ALG_PARAMS(now_), &req, &si, &s);
+    req.method = "POST";
+    VerifyResult r = VerifyAndClassify(req, &provider, registry, now_);
+    EXPECT_EQ(Verdict::kUnknown, r.verdict);
+    EXPECT_EQ("signature-verify-failed", r.reason);
+  }
+  {
+    // A covered field whose value changed after signing.
+    RequestView req;
+    req.fields.push_back({"signature-agent", kSignatureAgentValue});
+    GoogleString si, s;
+    BuildCustomSignedRequest({"@authority", "signature-agent"},
+                             NO_ALG_PARAMS(now_), &req, &si, &s);
+    req.fields[0].value = "\"https://other.example/\"";
+    VerifyResult r = VerifyAndClassify(req, &provider, registry, now_);
+    EXPECT_EQ(Verdict::kUnknown, r.verdict);
+    EXPECT_EQ("signature-verify-failed", r.reason);
+  }
+  {
+    // The signature parameters changed after signing (a later `created`).
+    RequestView req;
+    GoogleString si, s;
+    BuildCustomSignedRequest({"@method", "@authority", "@path"},
+                             NO_ALG_PARAMS(now_ - 10), &req, &si, &s);
+    GoogleString altered = si;
+    GlobalReplaceSubstring(Integer64ToString(now_ - 10),
+                           Integer64ToString(now_), &altered);
+    ASSERT_NE(si, altered);
+    req.signature_input = altered;
+    VerifyResult r = VerifyAndClassify(req, &provider, registry, now_);
+    EXPECT_EQ(Verdict::kUnknown, r.verdict);
+    EXPECT_EQ("signature-verify-failed", r.reason);
+  }
+  {
+    // One bit of the signature flipped.
+    RequestView req;
+    GoogleString si, s;
+    BuildCustomSignedRequest({"@method", "@authority", "@path"},
+                             NO_ALG_PARAMS(now_), &req, &si, &s);
+    const size_t colon1 = s.find(':');
+    const size_t colon2 = s.rfind(':');
+    GoogleString raw;
+    ASSERT_TRUE(
+        Base64Decode(s.substr(colon1 + 1, colon2 - colon1 - 1), &raw));
+    raw[10] = static_cast<char>(raw[10] ^ 0x01);
+    GoogleString tampered = StrCat("sig1=:", Base64Encode(raw), ":");
+    req.signature = tampered;
+    VerifyResult r = VerifyAndClassify(req, &provider, registry, now_);
+    EXPECT_EQ(Verdict::kUnknown, r.verdict);
+    EXPECT_EQ("signature-verify-failed", r.reason);
+  }
+}
+
+TEST_F(VerifierTest, MissingAlgExpiredSignatureIsUnknown) {
+  FakeKeyDirectoryProvider provider(kTestHost, kTestKeyId, pub_);
+  VerifiedBotRegistry registry;
+  {
+    // Created ten hours ago, no expires: past the accepted age.
+    RequestView req;
+    GoogleString si, s;
+    BuildCustomSignedRequest({"@method", "@authority", "@path"},
+                             NO_ALG_PARAMS(now_ - 36000), &req, &si, &s);
+    VerifyResult r = VerifyAndClassify(req, &provider, registry, now_);
+    EXPECT_EQ(Verdict::kUnknown, r.verdict);
+    EXPECT_EQ("stale-or-future-signature", r.reason);
+  }
+  {
+    // An explicit expires in the past.
+    RequestView req;
+    GoogleString si, s;
+    BuildCustomSignedRequest(
+        {"@method", "@authority", "@path"},
+        {IntParam("created", now_ - 7200), IntParam("expires", now_ - 3600),
+         StrParam("keyid", kTestKeyId), StrParam("tag", "web-bot-auth")},
+        &req, &si, &s);
+    VerifyResult r = VerifyAndClassify(req, &provider, registry, now_);
+    EXPECT_EQ(Verdict::kUnknown, r.verdict);
+    EXPECT_EQ("stale-or-future-signature", r.reason);
+  }
+  {
+    // Created in the future.
+    RequestView req;
+    GoogleString si, s;
+    BuildCustomSignedRequest({"@method", "@authority", "@path"},
+                             NO_ALG_PARAMS(now_ + 36000), &req, &si, &s);
+    VerifyResult r = VerifyAndClassify(req, &provider, registry, now_);
+    EXPECT_EQ(Verdict::kUnknown, r.verdict);
+    EXPECT_EQ("stale-or-future-signature", r.reason);
+  }
+  {
+    // Neither created nor expires.
+    RequestView req;
+    GoogleString si, s;
+    BuildCustomSignedRequest(
+        {"@method", "@authority", "@path"},
+        {StrParam("keyid", kTestKeyId), StrParam("tag", "web-bot-auth")}, &req,
+        &si, &s);
+    VerifyResult r = VerifyAndClassify(req, &provider, registry, now_);
+    EXPECT_EQ(Verdict::kUnknown, r.verdict);
+    EXPECT_EQ("stale-or-future-signature", r.reason);
+  }
+}
+
+TEST_F(VerifierTest, MissingAlgWrongKeyIsUnknown) {
+  RequestView req;
+  GoogleString si, s;
+  BuildCustomSignedRequest({"@method", "@authority", "@path"},
+                           NO_ALG_PARAMS(now_), &req, &si, &s);
+  VerifiedBotRegistry registry;
+  {
+    // The keyid names another signer's key: the signature was not made with
+    // it.
+    unsigned char other_seed[32];
+    for (int i = 0; i < 32; ++i) {
+      other_seed[i] = static_cast<unsigned char>(0x80 + i);
+    }
+    unsigned char other_public[32];
+    unsigned char other_private[64];
+    ed25519_create_keypair(other_public, other_private, other_seed);
+    GoogleString other_pub(reinterpret_cast<const char*>(other_public), 32);
+    ASSERT_NE(pub_, other_pub);
+    FakeKeyDirectoryProvider provider(kTestHost, kTestKeyId, other_pub);
+    VerifyResult r = VerifyAndClassify(req, &provider, registry, now_);
+    EXPECT_EQ(Verdict::kUnknown, r.verdict);
+    EXPECT_EQ("signature-verify-failed", r.reason);
+  }
+  {
+    // The directory does not hold the keyid.
+    FakeKeyDirectoryProvider provider(kTestHost, "some-other-key", pub_);
+    VerifyResult r = VerifyAndClassify(req, &provider, registry, now_);
+    EXPECT_EQ(Verdict::kUnknown, r.verdict);
+    EXPECT_EQ("key-not-found", r.reason);
+  }
+  {
+    // No keyid at all.
+    RequestView no_keyid;
+    GoogleString si2, s2;
+    BuildCustomSignedRequest(
+        {"@method", "@authority", "@path"},
+        {IntParam("created", now_), StrParam("tag", "web-bot-auth")},
+        &no_keyid, &si2, &s2);
+    FakeKeyDirectoryProvider provider(kTestHost, kTestKeyId, pub_);
+    VerifyResult r = VerifyAndClassify(no_keyid, &provider, registry, now_);
+    EXPECT_EQ(Verdict::kUnknown, r.verdict);
+    EXPECT_EQ("missing-keyid", r.reason);
+    EXPECT_EQ(0, provider.call_count());
+  }
+}
+
+TEST_F(VerifierTest, MissingAlgWrongTagIsNotSelected) {
+  FakeKeyDirectoryProvider provider(kTestHost, kTestKeyId, pub_);
+  VerifiedBotRegistry registry;
+  registry.Register(kTestKeyId, "ExampleBot");
+  {
+    // Another scheme's tag.
+    RequestView req;
+    GoogleString si, s;
+    BuildCustomSignedRequest(
+        {"@method", "@authority", "@path"},
+        {IntParam("created", now_), StrParam("keyid", kTestKeyId),
+         StrParam("tag", "some-other-protocol")},
+        &req, &si, &s);
+    VerifyResult r = VerifyAndClassify(req, &provider, registry, now_);
+    EXPECT_EQ(Verdict::kHuman, r.verdict) << "reason=" << r.reason;
+  }
+  {
+    // No tag.
+    RequestView req;
+    GoogleString si, s;
+    BuildCustomSignedRequest(
+        {"@method", "@authority", "@path"},
+        {IntParam("created", now_), StrParam("keyid", kTestKeyId)}, &req, &si,
+        &s);
+    VerifyResult r = VerifyAndClassify(req, &provider, registry, now_);
+    EXPECT_EQ(Verdict::kHuman, r.verdict) << "reason=" << r.reason;
+  }
+  EXPECT_EQ(0, provider.call_count());
+}
+
+TEST_F(VerifierTest, MissingAlgWrongAuthorityIsUnknown) {
+  FakeKeyDirectoryProvider provider(kTestHost, kTestKeyId, pub_);
+  VerifiedBotRegistry registry;
+  registry.Register(kTestKeyId, "ExampleBot");
+  {
+    // Signed for example.com, sent to another host.
+    RequestView req;
+    GoogleString si, s;
+    BuildCustomSignedRequest({"@method", "@authority", "@path"},
+                             NO_ALG_PARAMS(now_), &req, &si, &s);
+    req.authority = "other.example";
+    VerifyResult r = VerifyAndClassify(req, &provider, registry, now_);
+    EXPECT_EQ(Verdict::kUnknown, r.verdict);
+    EXPECT_EQ("signature-verify-failed", r.reason);
+  }
+  {
+    // "@authority" not covered at all.
+    RequestView req;
+    GoogleString si, s;
+    BuildCustomSignedRequest({"@method", "@path"}, NO_ALG_PARAMS(now_), &req,
+                             &si, &s);
+    VerifyResult r = VerifyAndClassify(req, &provider, registry, now_);
+    EXPECT_EQ(Verdict::kUnknown, r.verdict);
+    EXPECT_EQ("authority-not-covered", r.reason);
+  }
+  {
+    // A Signature-Agent header that the signature does not cover.
+    RequestView req;
+    GoogleString si, s;
+    BuildCustomSignedRequest({"@authority"}, NO_ALG_PARAMS(now_), &req, &si,
+                             &s);
+    req.fields.push_back({"Signature-Agent", kSignatureAgentValue});
+    VerifyResult r = VerifyAndClassify(req, &provider, registry, now_);
+    EXPECT_EQ(Verdict::kUnknown, r.verdict);
+    EXPECT_EQ("signature-agent-not-covered", r.reason);
+  }
+}
+
+#undef NO_ALG_PARAMS
+
 // Signature not 64 bytes -> unknown.
 TEST_F(VerifierTest, ShortSignatureIsUnknown) {
   RequestView req;
