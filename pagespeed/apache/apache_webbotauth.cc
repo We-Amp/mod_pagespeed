@@ -345,24 +345,12 @@ size_t ApacheWebBotAuthWarmerCount() {
 
 bool ApacheWebBotAuthMapCounter(const GoogleString& path,
                                 MessageHandler* handler) {
-  // The path the current mapping is of. A configuration pass with the same
-  // path keeps it; one with another path (a graceful restart that changed
-  // it) maps the new file and unmaps the old one in this parent process.
-  // Children of the earlier generation keep their own copy of the mapping.
-  static GoogleString* const mapped_path = new GoogleString;
-  webbotauth::WebBotAuthCounterStats* old = WebBotAuthService::counter_store();
-  if (path.empty() || (old != nullptr && path == *mapped_path)) {
-    return true;
-  }
-  webbotauth::WebBotAuthCounterStats* store =
-      webbotauth::OpenOrCreateWebBotAuthCounter(
-          std::string(path.data(), path.size()));
-  WebBotAuthService::SetCounterStore(store);
-  *mapped_path = store == nullptr ? GoogleString() : path;
-  if (old != nullptr) {
-    webbotauth::CloseWebBotAuthCounter(old);
-  }
-  if (store == nullptr) {
+  // A configuration pass with another path (a graceful restart that changed
+  // it) maps the new file and unmaps the old one in this parent process,
+  // which serves no requests. Children of the earlier generation keep their
+  // own copy of the mapping.
+  if (!WebBotAuthService::MapCounterFile(
+          path, WebBotAuthService::ReplacedCounterMapping::kUnmap)) {
     handler->Message(kWarning,
                      "web-bot-auth counter file could not be mapped (\"%s\"); "
                      "the opt-in counter will not record",

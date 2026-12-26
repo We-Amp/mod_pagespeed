@@ -8781,8 +8781,7 @@ ngx_int_t ps_init_module(ngx_cycle_t* cycle) {
               std::string(cache_dir.data(), cache_dir.size()));
         }
         if (!counter_path.empty()) {
-          ps_webbotauth_counter_map(counter_path);
-          if (geteuid() == 0 &&
+          if (ps_webbotauth_counter_map(counter_path) && geteuid() == 0 &&
               ccf->user != static_cast<ngx_uid_t>(NGX_CONF_UNSET_UINT) &&
               ccf->user != 0) {
             GoogleString why;
