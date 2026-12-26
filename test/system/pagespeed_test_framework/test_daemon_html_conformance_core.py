@@ -357,7 +357,24 @@ class TestServingCachedHtml:
     def test_a_miss_is_not_a_hit(self):
         row = self._row({"request": GET_PAGE, "expect": {"hit": True}})
         assert run(row, CachedHtmlProvider()) == [
-            "synthetic step 0: no hit: daemon_html_served_html moved by 0"]
+            "synthetic step 0: no hit: daemon_html_served_html moved by 0 "
+            "(moved: daemon_html_stored +1)"]
+
+    def test_a_missed_hit_names_the_counters_that_moved(self):
+        class Refusing(CachedHtmlProvider):
+            """Finds no page, and counts why, as a port does."""
+
+            def request(self, *args, **kwargs):
+                self.pages.clear()
+                for name in ("daemon_html_fallthrough_stale", "cache_hits"):
+                    self.stats[name] = self.stats.get(name, 0) + 1
+                return super().request(*args, **kwargs)
+
+        row = self._row({"request": GET_PAGE, "expect": {"stored": True}},
+                        {"request": GET_PAGE, "expect": {"hit": True}})
+        assert run(row, Refusing()) == [
+            "synthetic step 1: no hit: daemon_html_served_html moved by 0 "
+            "(moved: daemon_html_fallthrough_stale +1, daemon_html_stored +1)"]
 
     def test_a_hit_where_none_is_expected_fails(self):
         row = self._row({"request": GET_PAGE, "expect": {"stored": True}},

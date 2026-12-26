@@ -1643,8 +1643,8 @@ class RowRunner:
         # What the hit_vs_miss and token_binding ops saw, per step index.
         self.hit_vs_miss: Dict[int, List[m2.HitVsMissRecord]] = {}
         self.token_binding: Dict[int, List[m2.BindingCell]] = {}
-        # The served-page counter read after the step's pre ops (hit).
-        self._served_before: Optional[int] = None
+        # The counters read after the step's pre ops (hit).
+        self._hit_before: Optional[Dict[str, int]] = None
 
     # ---- entry
 
@@ -1911,8 +1911,7 @@ class RowRunner:
                           if "latency_once" in expect else None)
         # The hit is read around the request alone, after the pre ops: a pre
         # op that reloads the server may restart its counters.
-        self._served_before = (self.provider.counters().get(SERVED_HTML_COUNTER, 0)
-                               if "hit" in expect else None)
+        self._hit_before = self.provider.counters() if "hit" in expect else None
         queue: List[threading.Thread] = []
         queue_answers: List[object] = []
         try:
@@ -1936,7 +1935,7 @@ class RowRunner:
             # own.
             self._check(index, step, response, counters_before, origin_before)
         finally:
-            self._served_before = None
+            self._hit_before = None
             if queue:
                 self.provider.hold_serve_reads(False)
                 for t in queue:
@@ -2314,12 +2313,18 @@ class RowRunner:
         if counters_before is not None:
             after = self.provider.counters()
             if "hit" in expect:
-                base = (self._served_before if self._served_before is not None
-                        else counters_before.get(SERVED_HTML_COUNTER, 0))
-                moved = after.get(SERVED_HTML_COUNTER, 0) - base
+                base = self._hit_before if self._hit_before is not None else counters_before
+                moved = after.get(SERVED_HTML_COUNTER, 0) - base.get(SERVED_HTML_COUNTER, 0)
                 if moved != (1 if expect["hit"] else 0):
+                    # The other counters say why the page was not served.
+                    others = ", ".join(
+                        f"{name} {after[name] - base.get(name, 0):+d}"
+                        for name in sorted(after)
+                        if name.startswith("daemon_html_") and name != SERVED_HTML_COUNTER
+                        and after[name] != base.get(name, 0))
                     fail(f"{'no hit' if expect['hit'] else 'a hit'}: "
-                         f"{SERVED_HTML_COUNTER} moved by {moved}")
+                         f"{SERVED_HTML_COUNTER} moved by {moved}"
+                         + (f" (moved: {others})" if others else ""))
             for name, delta in expect.get("counter_delta", {}).items():
                 got = after.get(name, 0) - counters_before.get(name, 0)
                 if got != delta:
