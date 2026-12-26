@@ -422,7 +422,11 @@ ScanlineStatus WebpFrameWriter::CacheCurrentFrame() {
     CHECK(webp_image_.user_data == this);
   }
   const int current_time = timestamp_;
-  timestamp_ += frame_spec_.duration_ms;
+  // Browsers show a frame of 10 ms or less for 100 ms.  WebPAnimEncoder joins
+  // equal frames and adds up their times, so write the time that is shown.
+  const size_t duration_ms =
+      frame_spec_.duration_ms <= 10 ? 100 : frame_spec_.duration_ms;
+  timestamp_ += duration_ms;
   if (!WebPAnimEncoderAdd(webp_encoder_, &webp_image_, current_time,
                           &libwebp_config_)) {
     if (webp_image_.error_code == kWebPErrorTimeout) {

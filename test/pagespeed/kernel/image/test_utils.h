@@ -22,6 +22,7 @@
 
 #include <cstddef>
 #include <iterator>
+#include <vector>
 
 #include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/string.h"
@@ -269,6 +270,19 @@ inline uint32_t RgbaToPackedRgba(const PixelRgbaChannels rgba) {
 bool CompareAnimatedImages(const GoogleString& expected_image_filename,
                            const GoogleString& actual_image_content,
                            MessageHandler* message_handler);
+
+// One frame of a GIF made by MakeAnimatedGif: a canvas filled with one color.
+struct GifTestFrame {
+  int color;        // 0 to 3.
+  int duration_ms;  // A multiple of 10.
+};
+
+// Returns an animated GIF with the given frames.
+GoogleString MakeAnimatedGif(const std::vector<GifTestFrame>& frames);
+
+// Returns how long a browser shows frames with these durations in total: 10 ms
+// or less is shown for 100 ms.
+int ShownMs(const std::vector<int>& durations_ms);
 
 }  // namespace image_compression
 

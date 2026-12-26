@@ -33,12 +33,14 @@
 #include <cstring>
 #include <iterator>
 #include <memory>
+#include <vector>
 
 #include "base/logging.h"
 #include "pagespeed/kernel/base/message_handler.h"
 #include "pagespeed/kernel/base/null_mutex.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/kernel/image/image_converter.h"
 #include "pagespeed/kernel/image/image_util.h"
 #include "pagespeed/kernel/image/png_optimizer.h"
 #include "pagespeed/kernel/image/read_image.h"
@@ -54,15 +56,22 @@ using pagespeed::image_compression::AvifConfiguration;
 using pagespeed::image_compression::AvifFrameWriter;
 using pagespeed::image_compression::ComputeImageType;
 using pagespeed::image_compression::FrameSpec;
+using pagespeed::image_compression::GifTestFrame;
 using pagespeed::image_compression::IMAGE_AVIF;
+using pagespeed::image_compression::IMAGE_GIF;
 using pagespeed::image_compression::IMAGE_PNG;
+using pagespeed::image_compression::ImageConverter;
 using pagespeed::image_compression::ImageSpec;
 using pagespeed::image_compression::kAvifMaxEncodeFrames;
 using pagespeed::image_compression::kMessagePatternPixelFormat;
 using pagespeed::image_compression::kMessagePatternStats;
 using pagespeed::image_compression::kWebpTestDir;
+using pagespeed::image_compression::MakeAnimatedGif;
+using pagespeed::image_compression::MultipleFrameReader;
+using pagespeed::image_compression::MultipleFrameWriter;
 using pagespeed::image_compression::PixelFormat;
 using pagespeed::image_compression::PngScanlineReaderRaw;
+using pagespeed::image_compression::QUIRKS_CHROME;
 using pagespeed::image_compression::ReadImage;
 using pagespeed::image_compression::ReadTestFile;
 using pagespeed::image_compression::RGB_888;
@@ -70,6 +79,7 @@ using pagespeed::image_compression::SCANLINE_STATUS_TIMEOUT_ERROR;
 using pagespeed::image_compression::SCANLINE_STATUS_UNSUPPORTED_FEATURE;
 using pagespeed::image_compression::ScanlineStatus;
 using pagespeed::image_compression::ScanlineWriterInterface;
+using pagespeed::image_compression::ShownMs;
 
 struct ImageInfo {
   const char* original_file;
@@ -349,6 +359,51 @@ TEST_F(AvifOptimizerTest, AnimatedEncodeCompletesWhenHookAllows) {
   EXPECT_EQ(net_instaweb::IMAGE_AVIF_ANIMATED, ComputeImageType(out));
   // One hook call per committed frame.
   EXPECT_EQ(4, hook_state.calls);
+}
+
+// ANIMATION: every frame of a GIF is written with a time of its own, also when
+// it equals the one before, so short frames are shown as long as in the GIF.
+TEST_F(AvifOptimizerTest, EqualShortFramesKeepTheirPlaySpeed) {
+  std::vector<GifTestFrame> frames;
+  for (int run = 0; run < 2; ++run) {
+    frames.push_back({0, 300});
+    frames.insert(frames.end(), 5, {1, 10});
+  }
+  const GoogleString gif = MakeAnimatedGif(frames);
+
+  ScanlineStatus status;
+  std::unique_ptr<MultipleFrameReader> gif_reader(
+      CreateImageFrameReader(IMAGE_GIF, gif.data(), gif.length(), QUIRKS_CHROME,
+                             &message_handler_, &status));
+  ASSERT_TRUE(status.Success()) << status.ToString();
+  AvifConfiguration avif_config;
+  avif_config.speed = 9;  // Keep the AV1 encode fast in tests.
+  GoogleString avif;
+  std::unique_ptr<MultipleFrameWriter> avif_writer(CreateImageFrameWriter(
+      IMAGE_AVIF, &avif_config, &avif, &message_handler_, &status));
+  ASSERT_TRUE(status.Success()) << status.ToString();
+  status = ImageConverter::ConvertMultipleFrameImage(gif_reader.get(),
+                                                     avif_writer.get());
+  ASSERT_TRUE(status.Success()) << status.ToString();
+
+  std::unique_ptr<MultipleFrameReader> avif_reader(
+      CreateImageFrameReader(IMAGE_AVIF, avif.data(), avif.length(),
+                             QUIRKS_CHROME, &message_handler_, &status));
+  ASSERT_TRUE(status.Success()) << status.ToString();
+  std::vector<int> durations_ms;
+  while (avif_reader->HasMoreFrames()) {
+    ASSERT_TRUE(avif_reader->PrepareNextFrame(&status)) << status.ToString();
+    FrameSpec frame_spec;
+    ASSERT_TRUE(avif_reader->GetFrameSpec(&frame_spec, &status));
+    durations_ms.push_back(static_cast<int>(frame_spec.duration_ms));
+    while (avif_reader->HasMoreScanlines()) {
+      const void* scanline = nullptr;
+      ASSERT_TRUE(avif_reader->ReadNextScanline(&scanline, &status))
+          << status.ToString();
+    }
+  }
+  EXPECT_EQ(frames.size(), durations_ms.size());
+  EXPECT_EQ(1600, ShownMs(durations_ms));
 }
 
 // ANIMATION: the writer encodes at most kAvifMaxEncodeFrames frames. An

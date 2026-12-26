@@ -377,6 +377,60 @@ bool CompareAnimatedImages(const GoogleString& expected_image_filename,
   return true;
 }
 
+GoogleString MakeAnimatedGif(const std::vector<GifTestFrame>& frames) {
+  // 8 x 8 pixels, a global color table of 4 entries, played for ever.
+  GoogleString out("GIF89a\x08\x00\x08\x00\x81\x00\x00", 13);
+  out.append("\x00\x00\x00\xff\x00\x00\x00\xff\x00\x00\x00\xff", 12);
+  out.append("\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00", 19);
+  for (const GifTestFrame& frame : frames) {
+    // Graphic control extension; the delay is in units of 10 ms.
+    const int delay = frame.duration_ms / 10;
+    out.append("\x21\xf9\x04\x04", 4);
+    out.push_back(static_cast<char>(delay & 0xff));
+    out.push_back(static_cast<char>(delay >> 8));
+    out.append("\x00\x00", 2);
+    // Image descriptor: the whole canvas, no local color table.
+    out.append("\x2c\x00\x00\x00\x00\x08\x00\x08\x00\x00", 10);
+    // LZW data in codes of 3 bits.  A clear code before every second pixel
+    // keeps the code size at 3.
+    const int kClear = 4;
+    const int kEnd = 5;
+    GoogleString data;
+    int bits = 0;
+    int bit_count = 0;
+    auto append_code = [&](int code) {
+      bits |= code << bit_count;
+      bit_count += 3;
+      if (bit_count >= 8) {
+        data.push_back(static_cast<char>(bits & 0xff));
+        bits >>= 8;
+        bit_count -= 8;
+      }
+    };
+    for (int i = 0; i < 8 * 8 / 2; ++i) {
+      append_code(kClear);
+      append_code(frame.color);
+      append_code(frame.color);
+    }
+    append_code(kEnd);
+    data.push_back(static_cast<char>(bits));
+    out.push_back(2);  // LZW minimum code size.
+    out.push_back(static_cast<char>(data.size()));
+    out.append(data);
+    out.push_back(0);
+  }
+  out.push_back(0x3b);  // Trailer.
+  return out;
+}
+
+int ShownMs(const std::vector<int>& durations_ms) {
+  int shown_ms = 0;
+  for (const int duration_ms : durations_ms) {
+    shown_ms += duration_ms <= 10 ? 100 : duration_ms;
+  }
+  return shown_ms;
+}
+
 }  // namespace image_compression
 
 }  // namespace pagespeed
