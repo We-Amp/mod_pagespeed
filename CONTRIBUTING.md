@@ -84,6 +84,13 @@ System tests: `./test/system/run_system_tests.sh` (Apache),
 ## Pull requests
 
 - Branch from `master` and keep each pull request to one change.
+- Before you push, commit and run `tools/preflight.sh`. It runs most of the
+  build-free CI guards and ends with `PREFLIGHT pass` or `PREFLIGHT fail`. In a clone
+  of your fork, pass `--base upstream/master`, where `upstream` is this
+  repository; an old `master` in the fork gives wrong results. `NOT_RUN`
+  marks a check that could not run on your machine, `NOTE` a reminder. If you
+  waive the release note in the pull request description instead of a commit
+  message, its release-note check fails locally.
 - Add or update tests for behaviour changes.
 - **Release notes are required.** A pull request that touches `pagespeed/`,
   `net/`, or a shipped `install/**/*.conf` / `*.template` file (outside tests,

@@ -264,6 +264,21 @@ behaviour go in `test/system/system/` or `test/system/automatic/` — a port mar
 - Google C++ style (`.clang-format`)
 - 80-column line limit
 
+### Before pushing: `tools/preflight.sh`
+
+Commit, then run `tools/preflight.sh`: most of the build-free CI guards (no
+Bazel, Docker or compiler), in one command. It compares the branch with
+`origin/master` (`--base REF` for another base, `--list` for the checks).
+`NOT_RUN` means a check, or part of it, could not run here and is not a pass;
+`NOTE` is a reminder to read, such as a test elsewhere that pins a count the
+branch may have changed. It builds nothing, runs no unit test of the module and
+does not cover clang-tidy; CI still decides. The unit tests of the system-test
+framework (`test/system/pagespeed_test_framework`) are part of it: they need
+pytest and take one to three minutes, and on macOS the few that read `/proc` are
+skipped, so that check shows `NOT_RUN` there. The first run may download the
+pinned clang-format. To add a check, add a line to the table at the top of the
+script, and run `tools/preflight.sh --self-test` after changing it.
+
 ### Linting & Formatting (match CI locally)
 
 These reproduce the CI `clang-format check` and clang-tidy steps exactly (both
@@ -645,7 +660,7 @@ leaves the build green while the real code is untouched.
 - **Release-note gate (a blocking check, `release-note-guard` in the maintainer CI).** A PR touching `pagespeed/`, `net/`, or `install/` (excluding tests, `BUILD` files, and `*.md`) must also add a fragment `changelog.d/<branch-slug>.<category>.md` (the bullet exactly as it should read; see `changelog.d/README.md`) **or** touch `RELEASE_NOTES.md` (in-development section at the top) or `CHANGELOG.md` (under `## [Unreleased]`, still accepted for now); any one satisfies it. Note `pagespeed/iis/` is product code here and is **not** exempt (the formatting scripts exclude it, this gate does not).
 - If the change is genuinely invisible to users, waive it with a mandatory reason in a commit message or the PR body: `Release-Note: none - <why this is invisible to users>` (`-`, `:`, en dash or em dash all work; the reason must be at least 12 characters).
 - Security fixes are not opened as public pull requests or issues; follow `SECURITY.md`.
-- Check it locally before pushing: `bash tools/ci/check_release_note.sh --base origin/master --head HEAD` (self-test: `--self-test`).
+- Before pushing, run `tools/preflight.sh`, which includes this gate; on its own: `bash tools/ci/check_release_note.sh --base origin/master --head HEAD` (self-test: `--self-test`).
 - The GitHub release body is generated, not hand-written: `.github/workflows/pipeline-release-module.yml` takes the whole `# mod_pagespeed <version> Release Notes` section of `RELEASE_NOTES.md` at the tag (`tools/ci/release_notes_section.py extract`) and adds the source commit and how to verify a download. A final release without that section, or with an empty one, stops before the release is created; a pre-release takes the section of its base version, or generic text when there is none. `tools/ci/release_manifest.py` builds `manifest.json` and the release `SHA256SUMS` (one sorted row per file, `~` written as `.` as GitHub stores it). The release stays a draft until its uploaded files match `SHA256SUMS`.
 
 ## Debugging Methodology
