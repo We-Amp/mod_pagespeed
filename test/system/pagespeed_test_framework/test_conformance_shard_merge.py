@@ -234,14 +234,26 @@ def test_a_shard_that_did_not_exit_0_fails(tmp_path, rc):
     assert problems == [f"shard 3: exit status {rc!r}"], problems
 
 
-@pytest.mark.parametrize("name,value", [("run_id", "4241"), ("run_attempt", "1"),
+@pytest.mark.parametrize("name,value", [("run_id", "4241"),
                                         ("port", "apache"), ("shard", "1"), ("shards", "4")])
 def test_a_wrong_stamp_fails(tmp_path, name, value):
     write_run(tmp_path, "nginx", 3, props={2: {name: value}})
     problems, _ = run(tmp_path, "nginx", 3)
-    want = {"run_id": RUN, "run_attempt": ATTEMPT, "port": "nginx", "shard": "2",
-            "shards": "3"}[name]
+    want = {"run_id": RUN, "port": "nginx", "shard": "2", "shards": "3"}[name]
     assert problems == [f"shard 2: stamped {name}={value!r}, want {want!r}"], problems
+
+
+def test_a_shard_of_an_earlier_attempt_counts(tmp_path):
+    write_run(tmp_path, "nginx", 3, props={2: {"run_attempt": "1"}})
+    problems, _ = run(tmp_path, "nginx", 3)
+    assert not problems, problems
+
+
+@pytest.mark.parametrize("attempt", ["3", "0", "", "x"])
+def test_a_wrong_attempt_fails(tmp_path, attempt):
+    write_run(tmp_path, "nginx", 3, props={2: {"run_attempt": attempt}})
+    problems, _ = run(tmp_path, "nginx", 3)
+    assert problems == [f"shard 2: stamped run_attempt={attempt!r}, want 1 to 2"], problems
 
 
 def test_a_missing_stamp_fails(tmp_path):

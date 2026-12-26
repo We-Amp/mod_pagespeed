@@ -4762,39 +4762,43 @@ jobs:
         run: '[ -z "${SYSTEST_PARTS:-}" ] || bash "${SYSTEST_PARTS}" clean'
 
   # The Apache HTML cache conformance table (system/test_daemon_html_conformance.py),
-  # left out of apache-sys-tests and run here in N shard containers at once.
-  # Same path filter, needs and runner route as apache-sys-tests, so the two
+  # left out of apache-sys-tests and run here in six shards: three in each of
+  # two jobs, up to three at once. apache-conformance checks them together.
+  # Same path filter, needs and runner route as apache-sys-tests, so they
   # run or skip together (conformance-ran-check). Each shard container is the
   # system-test container with PAGESPEED_DHC_SHARD=k/N: it runs its own
   # Apache, workers, volumes and origins in its own network namespace on the
-  # usual ports, and only its part of the table (conftest). The merge then
-  # checks that the shards together ran every item exactly once, with the
-  # outcomes the lane allows
-  # (pagespeed_test_framework/conformance_shard_merge.py).
-  apache-conformance:
+  # usual ports, and only its part of the table (conftest).
+  apache-conformance-halves:
     permissions:
       contents: read
-    name: Apache HTML cache conformance (changed port)
+    name: Apache HTML cache conformance, half ${{ matrix.half }}
     needs: [changes, linux-build]
     if: ${{ needs.changes.outputs.apache_sys == 'true' }}
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-light-native' }}
     # 90 minutes leaves room for the optimizer lane build.
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        half: [1, 2]
     outputs:
-      # true only when the table ran and passed; a run without the optimizer
-      # lane is false (conformance-ran-check reads it).
-      tested: ${{ steps.merge.outputs.tested }}
+      # true on a runner without the optimizer lane. Both halves have the
+      # same runner route; if they differed, the merge would fail.
+      lane_off: ${{ steps.systest.outputs.lane_off }}
     env:
+      HALF: ${{ matrix.half }}
+      SHARDS_N: 6
       # The run carries the full tier (the triggers of `full` in ci.yml).
       # There the table must really run, on a hosted runner too.
       FULL_TIER: ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.full == 'true') || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:full')) || (github.event_name == 'push' && github.ref == 'refs/heads/master' && vars.FULL_TIER_TRIGGER != 'nightly') }}
       # Each shard's diagnostics tarball is <tag>-s<k>.
       SYSTEST_DIAG_TAG: pr-apache-conf-${{ github.run_id }}-${{ github.run_attempt }}
-      # The shard directory of this port and run attempt: exactly the
+      # The shard directory of this half and run attempt: exactly its
       # shards' JUnit, exit status and log files, nothing else (the merge
       # checks that).
-      CONF_DIR: _systest-logs/conformance/apache-${{ github.run_id }}-${{ github.run_attempt }}
+      CONF_DIR: _systest-logs/conformance/apache-${{ github.run_id }}-${{ github.run_attempt }}-h${{ matrix.half }}
     steps:
       - name: Unlock a previous run's vendored toolchain files
         run: |
@@ -4874,7 +4878,7 @@ jobs:
               chmod 1777 "${p}"
             fi
           done
-          PROBE="ci-conf-pr-apache-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-probe"
+          PROBE="ci-conf-pr-apache-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-h${HALF}-probe"
           docker rm -f "${PROBE}" 2>/dev/null || true
           docker run --rm --init --name "${PROBE}" --network none \
             --user "${u}:${g}" \
@@ -4891,14 +4895,16 @@ jobs:
             exit 1
           fi
 
-      # How many shards, and each one's caps, from the runner's CPU and memory
-      # limits: N = min(N_MAX, available memory / PEAK_MB, available CPUs),
-      # at least 1; each shard gets an equal share of the CPU and memory.
+      # How many of this half's three shards run at once, and each one's caps,
+      # from the runner's CPU and memory limits: N = min(N_MAX, available
+      # memory / PEAK_MB, available CPUs), at least 1; each shard gets an
+      # equal share of the CPU and memory.
       # PEAK_MB=1600 is about twice the peak of one Apache shard container in
-      # a local run. N_MAX=3: in a local run, four shards finished only a few
-      # percent sooner than three, for more CPU time in all. Without a CPU or
-      # memory limit (a hosted runner included), one uncapped container runs.
-      - name: Shard count
+      # a local run. N_MAX=3: in a local run, four shards at once finished only
+      # a few percent sooner than three, for more CPU time in all. Without a
+      # CPU or memory limit (a hosted runner included), the shards run one
+      # after the other, uncapped.
+      - name: Shards at once
         id: shards
         run: |
           set -euo pipefail
@@ -4906,12 +4912,12 @@ jobs:
           N_MAX=3
           n=1; cpus=""; mem_mb=""
           if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
-            echo "::notice::hosted runner: one conformance container, no caps"
+            echo "::notice::hosted runner: one conformance container at a time, no caps"
           else
             source tools/ci/slot-budget.sh
             slot_budget || exit 1
             if [ -z "${SLOT_CPUS}" ] || [ -z "${SLOT_MEM_GB}" ]; then
-              echo "::notice::no slot budget (CI_SLOT_CPUS='${CI_SLOT_CPUS:-}', CI_SLOT_MEM_GB='${CI_SLOT_MEM_GB:-}'): one conformance container, no caps"
+              echo "::notice::no slot budget (CI_SLOT_CPUS='${CI_SLOT_CPUS:-}', CI_SLOT_MEM_GB='${CI_SLOT_MEM_GB:-}'): one conformance container at a time, no caps"
             else
               mem_total=$((SLOT_MEM_GB * 1024))
               n="${N_MAX}"
@@ -4922,7 +4928,7 @@ jobs:
               mem_mb=$((mem_total / n))
             fi
           fi
-          echo "shards: n=${n} cpus=${cpus:-none} mem_mb=${mem_mb:-none}"
+          echo "shards at once: n=${n} cpus=${cpus:-none} mem_mb=${mem_mb:-none}"
           { echo "n=${n}"; echo "cpus=${cpus}"; echo "mem_mb=${mem_mb}"; } >> "$GITHUB_OUTPUT"
 
       # As in apache-sys-tests, with this job's own container name.
@@ -4946,7 +4952,7 @@ jobs:
           ARGS=()
           source tools/ci/remote-cache-docker-args.sh
           remote_cache_docker_args ARGS
-          NAME="ci-optimizer-lane-pr-apache-conf-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          NAME="ci-optimizer-lane-pr-apache-conf-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-h${HALF}"
           docker rm -f "${NAME}" >/dev/null 2>&1 || true
           rc=0
           docker run --rm --init --name "${NAME}" "${ARGS[@]}" \
@@ -4979,7 +4985,8 @@ jobs:
             echo "OPTIMIZER_LANE_BUILD=${dir}/${built#/optimizer-lane/}"
             echo "OPTIMIZER_LANE_OWNER=${u}"; } >> "$GITHUB_ENV"
 
-      # N shard containers at once, each the system-test container on the
+      # The shards of this half, AT_ONCE at a time, each the system-test
+      # container on the
       # conformance file with PAGESPEED_DHC_SHARD=k/N and the run id and
       # attempt its JUnit file is stamped with. Each writes
       # shard-<k>-of-<N>.xml, and the step writes its log (shard-<k>.log) and
@@ -4990,14 +4997,15 @@ jobs:
       - name: Run the Apache HTML cache conformance shards
         id: systest
         env:
-          SHARDS_N: ${{ steps.shards.outputs.n }}
+          AT_ONCE: ${{ steps.shards.outputs.n }}
           SHARD_CPUS: ${{ steps.shards.outputs.cpus }}
           SHARD_MEM_MB: ${{ steps.shards.outputs.mem_mb }}
         run: |
           set -uo pipefail
-          case "${SHARDS_N}" in
-            ''|*[!0-9]*|0) echo "::error::shard count '${SHARDS_N}' is not a positive number"; exit 1 ;;
+          case "${AT_ONCE}" in
+            ''|*[!0-9]*|0) echo "::error::shard count '${AT_ONCE}' is not a positive number"; exit 1 ;;
           esac
+          [ "${PAGESPEED_DAEMON_LANE:-}" = 0 ] && echo "lane_off=true" >> "$GITHUB_OUTPUT"
           if [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] && [ "${PAGESPEED_DAEMON_LANE:-}" != require ]; then
             echo "::error::PAGESPEED_DAEMON_LANE='${PAGESPEED_DAEMON_LANE:-}' on a build runner; the conformance table needs the daemon lane (require)"
             exit 1
@@ -5014,7 +5022,18 @@ jobs:
           [ -n "${SHARD_MEM_MB}" ] && CAPS+=(--memory="${SHARD_MEM_MB}m" --memory-swap="${SHARD_MEM_MB}m")
           D="${GITHUB_WORKSPACE}/${CONF_DIR}"
           declare -a pids
-          for k in $(seq 1 "${SHARDS_N}"); do
+          status=0
+          finish() { # <shard>: wait for it and save its exit status
+            local rc=0
+            wait "${pids[$1]}" || rc=$?
+            echo "${rc}" > "${D}/shard-$1.rc"
+            echo "shard $1/${SHARDS_N}: rc=${rc}"
+            [ "${rc}" = 0 ] || status=1
+          }
+          first=$(((HALF - 1) * SHARDS_N / 2 + 1))
+          last=$((HALF * SHARDS_N / 2))
+          for k in $(seq "${first}" "${last}"); do
+            [ $((k - first)) -ge "${AT_ONCE}" ] && finish $((k - AT_ONCE))
             NAME="ci-conf-pr-apache-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-s${k}"
             docker rm -f "${NAME}" 2>/dev/null || true
             docker run --rm --init \
@@ -5047,17 +5066,12 @@ jobs:
               > "${D}/shard-${k}.log" 2>&1 &
             pids[k]=$!
           done
-          status=0
-          for k in $(seq 1 "${SHARDS_N}"); do
-            rc=0
-            wait "${pids[k]}" || rc=$?
-            echo "${rc}" > "${D}/shard-${k}.rc"
-            echo "shard ${k}/${SHARDS_N}: rc=${rc}"
-            [ "${rc}" = 0 ] || status=1
+          for k in $(seq "${first}" "${last}"); do
+            [ $((last - k)) -lt "${AT_ONCE}" ] && finish "${k}"
           done
           exit "${status}"
 
-      # This step and the merge run once the shard step has started, whatever
+      # This step and the upload run once the shard step has started, whatever
       # its result: success, a red shard, or the job timeout. A job timeout
       # cancels the job, so cancelled() is true afterwards and a !cancelled()
       # step would not run; always() does. Gating on the shard step not being
@@ -5069,11 +5083,9 @@ jobs:
       # (a hung or killed shard).
       - name: Print the shard logs
         if: ${{ always() && steps.systest.conclusion != 'skipped' }}
-        env:
-          SHARDS_N: ${{ steps.shards.outputs.n }}
         run: |
           D="${GITHUB_WORKSPACE}/${CONF_DIR}"
-          for k in $(seq 1 "${SHARDS_N:-0}"); do
+          for k in $(seq $(((HALF - 1) * SHARDS_N / 2 + 1)) $((HALF * SHARDS_N / 2))); do
             rc="no rc"
             [ -f "${D}/shard-${k}.rc" ] && rc="rc=$(cat "${D}/shard-${k}.rc")"
             echo "::group::shard ${k}/${SHARDS_N} log (${rc})"
@@ -5082,46 +5094,17 @@ jobs:
           done
           ls -la "${D}" 2>/dev/null || echo "no shard directory"
 
-      # Runs after a red or timed-out shard step too (see above), to name the
-      # missing or failed rows. The tree's own merge module, in the dev image,
-      # with the workspace read-only and no network. --lane-off only
-      # when the daemon lane was left out (a hosted runner outside the full
-      # tier): every item must then be skipped for exactly that reason, and
-      # the job says NOT TESTED. Anywhere else such a skip fails the merge.
-      - name: Merge the shards
-        id: merge
+      # The end job checks the shards of both halves, a red one too. A rerun of
+      # this half alone replaces its shards.
+      - name: Upload the shards
         if: ${{ always() && steps.systest.conclusion != 'skipped' }}
-        env:
-          SHARDS_N: ${{ steps.shards.outputs.n }}
-        run: |
-          set -uo pipefail
-          LANE_OFF=()
-          [ "${PAGESPEED_DAEMON_LANE:-}" = 0 ] && [ "${FULL_TIER}" != true ] && LANE_OFF=(--lane-off)
-          NAME="ci-conf-pr-apache-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-merge"
-          docker rm -f "${NAME}" 2>/dev/null || true
-          rc=0
-          docker run --rm --init \
-            --name "${NAME}" \
-            --network none \
-            --user "${CI_UID}:${CI_GID}" \
-            -v "${RUNNER_TEMP}/ci-passwd:/etc/passwd:ro" \
-            -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
-            -e GITHUB_RUN_ID -e GITHUB_RUN_ATTEMPT \
-            -v "${GITHUB_WORKSPACE}:/workspace:ro" \
-            -w /workspace/test/system \
-            "${DOCKER_IMAGE}" \
-            python3 -m pagespeed_test_framework.conformance_shard_merge \
-              --port apache --shards "${SHARDS_N}" --dir "/workspace/${CONF_DIR}" ${LANE_OFF[@]+"${LANE_OFF[@]}"} || rc=$?
-          tested=false
-          if [ "${#LANE_OFF[@]}" -gt 0 ]; then
-            msg="NOT TESTED: HTML cache conformance on Apache. No row ran, because this hosted runner has no optimizer lane."
-            echo "::warning title=NOT TESTED::${msg}"
-            echo "${msg}" >> "$GITHUB_STEP_SUMMARY"
-          elif [ "${rc}" = 0 ]; then
-            tested=true
-          fi
-          echo "tested=${tested}" >> "$GITHUB_OUTPUT"
-          exit "${rc}"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: apache-conformance-shards-${{ github.run_id }}-h${{ matrix.half }}
+          path: ${{ github.workspace }}/${{ env.CONF_DIR }}/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
 
       # On any failure: every shard's diagnostics tarball (<tag>-s<k>, written
       # outside the shard directory) and the shard directory itself.
@@ -5144,23 +5127,87 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: apache-conformance-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          name: apache-conformance-logs-${{ github.run_id }}-${{ github.run_attempt }}-h${{ matrix.half }}
           path: ${{ runner.temp }}/systest-diag/
           if-no-files-found: warn
           retention-days: 3
 
       # docker rm -f by the names this run attempt gave its own containers
-      # (shards, probe, merge); nothing else is stopped.
+      # (shards, probe); nothing else is stopped.
       - name: Remove the conformance containers
         if: always()
-        env:
-          SHARDS_N: ${{ steps.shards.outputs.n }}
         run: |
           p="ci-conf-pr-apache-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          for k in $(seq 1 "${SHARDS_N:-0}"); do
+          for k in $(seq $(((HALF - 1) * SHARDS_N / 2 + 1)) $((HALF * SHARDS_N / 2))); do
             docker rm -f "${p}-s${k}" 2>/dev/null || true
           done
-          docker rm -f "${p}-probe" "${p}-merge" 2>/dev/null || true
+          docker rm -f "${p}-h${HALF}-probe" 2>/dev/null || true
+
+  # The two halves together: every row and audit copy ran exactly once, in its
+  # shard, with the outcome the lane allows
+  # (pagespeed_test_framework/conformance_shard_merge.py of the checkout).
+  # Skipped only when the halves were skipped.
+  apache-conformance:
+    permissions:
+      contents: read
+    name: Apache HTML cache conformance (changed port)
+    needs: apache-conformance-halves
+    if: ${{ always() && needs.apache-conformance-halves.result != 'skipped' }}
+    # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      # true only when the table ran and passed; a run without the optimizer
+      # lane is false (conformance-ran-check reads it).
+      tested: ${{ steps.merge.outputs.tested }}
+    env:
+      # As in apache-conformance-halves.
+      FULL_TIER: ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.full == 'true') || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:full')) || (github.event_name == 'push' && github.ref == 'refs/heads/master' && vars.FULL_TIER_TRIGGER != 'nightly') }}
+      HALVES_RESULT: ${{ needs.apache-conformance-halves.result }}
+      HALVES_LANE_OFF: ${{ needs.apache-conformance-halves.outputs.lane_off }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: false
+          sparse-checkout: |
+            test/system
+          sparse-checkout-cone-mode: false
+
+      - name: Download the shards
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: apache-conformance-shards-${{ github.run_id }}-h*
+          path: ${{ runner.temp }}/shards
+          merge-multiple: true
+
+      # --lane-off only when the daemon lane was left out (a hosted runner
+      # outside the full tier): every item must then be skipped for exactly
+      # that reason, and the job says NOT TESTED. Anywhere else such a skip
+      # fails the merge.
+      - name: Merge the shards
+        id: merge
+        run: |
+          set -uo pipefail
+          python3 -m pip install --quiet -r test/system/requirements.txt || exit 1
+          LANE_OFF=()
+          [ "${HALVES_LANE_OFF}" = true ] && [ "${FULL_TIER}" != true ] && LANE_OFF=(--lane-off)
+          rc=0
+          (cd test/system && python3 -m pagespeed_test_framework.conformance_shard_merge \
+            --port apache --shards 6 --dir "${RUNNER_TEMP}/shards" ${LANE_OFF[@]+"${LANE_OFF[@]}"}) || rc=$?
+          if [ "${HALVES_RESULT}" != success ]; then
+            echo "::error::a half of the Apache HTML cache conformance table ended with '${HALVES_RESULT}'"
+            rc=1
+          fi
+          tested=false
+          if [ "${#LANE_OFF[@]}" -gt 0 ]; then
+            msg="NOT TESTED: HTML cache conformance on Apache. No row ran, because this hosted runner has no optimizer lane."
+            echo "::warning title=NOT TESTED::${msg}"
+            echo "${msg}" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${rc}" = 0 ]; then
+            tested=true
+          fi
+          echo "tested=${tested}" >> "$GITHUB_OUTPUT"
+          exit "${rc}"
 
   nginx-sys-tests:
     permissions:

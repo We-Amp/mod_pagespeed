@@ -189,7 +189,7 @@ closure_out="$(cd "${ROOT}" && python3 -I - "${TOOLS_CI_EXCEPT}" "${WF}" <<'PY'
 import os, re, subprocess, sys
 exc = re.compile(r"^tools/ci/(" + sys.argv[1] + ")")
 wf = open(sys.argv[2]).read().split("\n")
-JOBS = ["linux-build", "nginx-sys-tests", "nginx-conformance", "apache-sys-tests", "apache-conformance", "conformance-ran-check"]
+JOBS = ["linux-build", "nginx-sys-tests", "nginx-conformance", "apache-sys-tests", "apache-conformance-halves", "apache-conformance", "conformance-ran-check"]
 
 def job_block(name):
     out, on = [], False

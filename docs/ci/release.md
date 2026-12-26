@@ -812,7 +812,8 @@ run count, and the log line names the event of the run that passed.
 accepts only a `workflow_dispatch` run of `ci.yml` on `master` at the release
 commit, the candidate dispatch with `full=true`. Push runs are never read, and
 a scheduled nightly or a re-run of one is never evidence. In that run every
-fleet job of the PR tier and every job of the full tier (its event guard, path
+fleet job of the PR tier (the two halves of the Apache conformance table through
+the job that checks them) and every job of the full tier (its event guard, path
 filter and fleet-off notice aside) must be `success`, and no other job may be
 `failure`, `cancelled` or `timed_out`. A dispatch without `full=true` has no
 `full / ` jobs and is refused. The script's test compares its list with the
