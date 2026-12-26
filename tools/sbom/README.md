@@ -95,7 +95,10 @@ workflows install the same pins). The grype **DB posture differs by mode**:
 
 - **report-only** (`dep-scan.yml`) uses the **live** DB, refreshed each run, so
   newly disclosed CVEs surface within a day. Results are therefore not
-  byte-reproducible run-to-run — fine, because this path never fails a build.
+  byte-reproducible run-to-run — fine, because findings never fail this path.
+  When the live DB cannot be fetched after three pauses, an older copy is used
+  (grype's own, or the one in `DEP_SCAN_FALLBACK_DB_DIR`: the nightly scan gives
+  the pinned DB) and the summary prints its date.
 - **blocking** (`blocking-dep-scan`) uses the **pinned** DB in
   `tools/sbom/grype-db-pin.json`, imported by `tools/sbom/provision-grype-db.sh`
   into a job-local `GRYPE_DB_CACHE_DIR` with `GRYPE_DB_AUTO_UPDATE=false` — the
@@ -107,7 +110,9 @@ workflows install the same pins). The grype **DB posture differs by mode**:
 Any
 committed `sbom/*.vex.json` suppressions (the gate's
 `sbom/pagespeed-1.1.vex.json`) are applied here too, so the report reflects the
-same triaged reality as the blocking gate. The scan always exits 0.
+same triaged reality as the blocking gate. Findings never change the exit status
+of a report-only scan, but a scan that scanned nothing exits 4: the nightly scan
+fails on it, and a pull request gets a warning ("Dependency scan did not run").
 
 ## Workflow
 
@@ -119,8 +124,8 @@ the daily schedule + `workflow_dispatch`. Runs on a dedicated
 Linux x64 CI runner, self-installs the pinned
 syft/grype (no third-party scanner action — same supply-chain-conservative
 choice as the optimizer's source), writes the severity table to the Summary tab,
-uploads SBOMs + grype reports, and files/closes a tracking issue. It **never**
-fails the build.
+uploads SBOMs + grype reports, and files/closes a tracking issue. Findings
+**never** fail the build.
 
 CI's `blocking-dep-scan` job ("Blocking Dep Scan (npm)") —
 the **blocking** npm gate: `dep-scan.sh --fail-on medium --surfaces npm` against

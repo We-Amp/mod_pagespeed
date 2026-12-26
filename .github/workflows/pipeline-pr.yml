@@ -790,6 +790,9 @@ jobs:
       - name: Test pinned-tool installer aborts on checksum mismatch
         run: bash tools/ci/test_install_pinned_tool.sh
 
+      - name: Test that a dependency scan that scanned nothing is not a clean one
+        run: bash tools/ci/test_dep_scan_not_run.sh
+
       - name: Download retry helper - self-test
         run: bash tools/ci/test_fetch_retry.sh
 
@@ -854,9 +857,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # A download host that refuses or fails is no finding: the job goes on
-      # without the scan, with a warning on the run. A checksum mismatch and an
-      # unreadable pin still fail it.
+      # A download host that refuses or fails, retries included, is nothing a
+      # pull request can repair: the job goes on without the scan, with a
+      # warning on the run. The nightly scan and the release fail on it. A
+      # checksum mismatch and an unreadable pin fail here too.
       - name: Ensure pinned syft + grype
         id: tools
         run: |
@@ -894,9 +898,16 @@ jobs:
         if: steps.tools.outputs.ready == 'true'
         run: |
           set -uo pipefail
-          bash tools/sbom/dep-scan.sh
+          rc=0
+          bash tools/sbom/dep-scan.sh || rc=$?
           # Surface the severity table on the run's Summary tab.
           if [ -f sbom/scan/SUMMARY.md ]; then cat sbom/scan/SUMMARY.md >> "$GITHUB_STEP_SUMMARY"; fi
+          # 4: nothing was scanned (no database). The nightly scan fails on it.
+          if [ "$rc" -eq 4 ]; then
+            echo "::warning title=Dependency scan did not run::see the summary and the log of this step"
+            exit 0
+          fi
+          exit "$rc"
 
       # A new report is produced on every run, so each is kept briefly. A
       # refused upload (artifact storage full) must not turn the scan red.

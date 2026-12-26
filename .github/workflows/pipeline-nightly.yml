@@ -4783,13 +4783,20 @@ jobs:
       # The live database, every surface, and the image scan mode. The image
       # surface scans the package-test images from the local container cache;
       # a hosted runner has none, so those rows read "not built" (an honest
-      # row, never a clean one). The report never fails on findings.
+      # row, never a clean one). The report never fails on findings. Without
+      # the live database it uses the pinned one of the step above and says
+      # so; a run that scanned nothing fails.
       - name: Run the dependency scan (report only, with images)
+        env:
+          DEP_SCAN_FALLBACK_DB_DIR: ${{ github.workspace }}/.grype-db-pinned
         run: |
           set -uo pipefail
-          bash tools/sbom/dep-scan.sh --images
+          rc=0
+          bash tools/sbom/dep-scan.sh --images || rc=$?
           # Surface the severity table on the run's Summary tab.
           if [ -f sbom/scan/SUMMARY.md ]; then cat sbom/scan/SUMMARY.md >> "$GITHUB_STEP_SUMMARY"; fi
+          [ "$rc" -ne 4 ] || echo "::error title=Dependency scan did not run::nothing was scanned; see the summary and the log of this step"
+          exit "$rc"
 
       # A refused upload (artifact storage full) must not turn the scan red.
       - name: Upload SBOMs and grype reports

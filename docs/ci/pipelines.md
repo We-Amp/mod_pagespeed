@@ -587,6 +587,12 @@ the scan is honest about it, and "no image findings" there means "no
 images", not "no vulnerabilities". Findings never fail that step; the pin
 age does.
 
+**A scan that did not run.** `dep-scan-nightly` fails when it scanned nothing:
+no tools after the retries, or no vulnerability database. When only the live
+database is missing it uses the pinned one and prints its date. The pull request
+tier's `dep-scan` gives a warning instead, because a pull request cannot
+repair a download host. The release's scan fails without its tool or database.
+
 The Linux jobs run in the dev image as the host user. Each starts one named
 container (`nightly-<job>-<run id>-<attempt>`), runs its steps in it with
 `docker exec` so a test rig's processes survive from step to step, and
@@ -1448,7 +1454,7 @@ therefore never replaces, and is never replaced by, the push run of the same
 ref. A running run is cancelled only for a pull request, but a newer pending run in
 the same group still replaces an older pending one.
 
-Not listed individually: `pr / Dependency Scan (report-only)` (it never fails
+Not listed individually: `pr / Dependency Scan (report-only)` (findings and a failed download never fail
 the build), `pr / Console bundle (built from source)` (its failure fails the `pr`
 call and with it `CI gate`, and skips the console tests and the build runner
 legs that need it; the release gate requires it by name) and the path-filtered jobs (`pr / Repo signing key embedded`,

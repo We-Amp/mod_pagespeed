@@ -63,8 +63,10 @@
 #
 # TWO MODES:
 #   REPORT-ONLY (default): prints a per-source severity histogram, writes SBOMs
-#     + grype reports under $OUT_DIR, and ALWAYS exits 0. Used for the live-DB
-#     sweep, which surfaces newly disclosed CVEs without ever reddening CI.
+#     + grype reports under $OUT_DIR; findings never fail it. Used for the
+#     live-DB sweep, which surfaces newly disclosed CVEs. It exits 4 when it
+#     scanned nothing (no database, or no surface gave a report): the caller
+#     decides, and the nightly scan fails on it.
 #   BLOCKING (--fail-on <sev>): same scan, exits NON-ZERO on gate hits. npm
 #     gates UNCONDITIONALLY at <sev>+; images gate at <sev>+ when a fix is
 #     available, and always at High/Critical. Restrict the scanned set with
@@ -93,11 +95,12 @@ SCAN_IMAGES=0
 SUMMARY_MD=""
 WORK=""
 VEX_ARGS=()
-# --fail-on <sev>: blocking mode. Empty = report-only (default, always exit 0).
+# --fail-on <sev>: blocking mode. Empty = report-only (default).
 FAIL_ON=""
 # --surfaces <csv>: restrict the scanned set (e.g. "npm"). Empty = all.
 SURFACES=""
 GATE_HITS=0   # total over-threshold findings across all scanned surfaces
+SCANS_DONE=0 SCANS_FAILED=0   # surfaces with a report, and those without one
 
 # bash 3.2 (macOS) safe: no associative arrays, no ${var,,} — lower via tr.
 lc() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
@@ -245,19 +248,19 @@ run_scan() {
   if ! syft "${src}" -o "spdx-json=${sbom}" -q 2>"${OUT_DIR}/${name}.syft.err"; then
     warn "syft FAILED for ${name} (${src}) — see ${name}.syft.err"
     if [ -n "$FAIL_ON" ]; then GATE_HITS=$((GATE_HITS + 1)); fi
-    emit_row "$name" "$kind" "scan-failed" "**scan failed**"; return
+    emit_row "$name" "$kind" "scan-failed" "**scan failed**"; SCANS_FAILED=$((SCANS_FAILED + 1)); return
   fi
   local pkgs; pkgs="$(jq '.packages | length - 1' "$sbom" 2>/dev/null || echo '?')"
   if ! grype "sbom:${sbom}" ${VEX_ARGS[@]+"${VEX_ARGS[@]}"} -o json >"$rpt" 2>"${OUT_DIR}/${name}.grype.err"; then
     warn "grype FAILED for ${name} — see ${name}.grype.err"
     if [ -n "$FAIL_ON" ]; then GATE_HITS=$((GATE_HITS + 1)); fi
-    emit_row "$name" "$kind" "$pkgs" "**scan failed**"; return
+    emit_row "$name" "$kind" "$pkgs" "**scan failed**"; SCANS_FAILED=$((SCANS_FAILED + 1)); return
   fi
   # A valid grype report has a .matches array; anything else = broken scan, not "clean".
   if ! jq -e 'has("matches")' "$rpt" >/dev/null 2>&1; then
     warn "grype produced no .matches for ${name} — treating as scan failure"
     if [ -n "$FAIL_ON" ]; then GATE_HITS=$((GATE_HITS + 1)); fi
-    emit_row "$name" "$kind" "$pkgs" "**scan failed**"; return
+    emit_row "$name" "$kind" "$pkgs" "**scan failed**"; SCANS_FAILED=$((SCANS_FAILED + 1)); return
   fi
   # An empty catalog is a scan failure, not a clean surface: every registered
   # lockfile pins at least one package, so 0 packages means the cataloger
@@ -266,8 +269,9 @@ run_scan() {
   if [ "$kind" != "image" ] && [ "$pkgs" = "0" ]; then
     warn "${name}: syft catalogued 0 packages — treating as scan failure, not clean"
     if [ -n "$FAIL_ON" ]; then GATE_HITS=$((GATE_HITS + 1)); fi
-    emit_row "$name" "$kind" "0" "**scan failed (empty catalog)**"; return
+    emit_row "$name" "$kind" "0" "**scan failed (empty catalog)**"; SCANS_FAILED=$((SCANS_FAILED + 1)); return
   fi
+  SCANS_DONE=$((SCANS_DONE + 1))
   local c h m l
   c="$(jq '[.matches[]|select(.vulnerability.severity=="Critical")]|length' "$rpt")"
   h="$(jq '[.matches[]|select(.vulnerability.severity=="High")]|length'     "$rpt")"
@@ -339,6 +343,51 @@ scan_lockfiles() {
   run_scan "$kind" "$name" "dir:${d}"
 }
 
+# db_built <cache dir or empty>: when the database in that directory (grype's
+# own when empty) was built; fails when there is none.
+db_built() {
+  (
+    [ -z "$1" ] || export GRYPE_DB_CACHE_DIR="$1"
+    export GRYPE_DB_AUTO_UPDATE=false GRYPE_DB_VALIDATE_AGE=false
+    grype db status -o json 2>/dev/null | jq -er 'select(.valid) | .built'
+  )
+}
+
+# not_run <why>: nothing was scanned. Never an exit status of 0: a job that
+# scans nothing must not look like a clean one.
+not_run() {
+  warn "nothing was scanned: $1"
+  printf '\n## Dependency scan: not run\n\n%s\n' "$1" >>"$SUMMARY_MD"
+  exit 4
+}
+
+# A report-only run uses the live database. When it cannot be fetched, an older
+# copy will do: grype's own, or the one in DEP_SCAN_FALLBACK_DB_DIR; the date of
+# the database in use is always printed. With no copy at all nothing is scanned
+# (not_run). A caller that sets GRYPE_DB_AUTO_UPDATE=false brings its database.
+DB_LINE=""
+prepare_report_db() {
+  [ -z "$FAIL_ON" ] && [ "${GRYPE_DB_AUTO_UPDATE:-true}" != "false" ] || return 0
+  local pause dir built
+  for pause in ${DEP_SCAN_DB_PAUSES-5 20 60} end; do
+    if grype db update >&2; then
+      DB_LINE="Vulnerability database built $(db_built "")"
+      note "$DB_LINE"
+      return 0
+    fi
+    [ "$pause" = end ] || { note "database not fetched, again in ${pause}s"; sleep "$pause"; }
+  done
+  for dir in "" "${DEP_SCAN_FALLBACK_DB_DIR:-}"; do
+    built="$(db_built "$dir")" || continue
+    [ -z "$dir" ] || export GRYPE_DB_CACHE_DIR="$dir"
+    export GRYPE_DB_AUTO_UPDATE=false GRYPE_DB_VALIDATE_AGE=false
+    DB_LINE="Live vulnerability database not available; used an older copy, built ${built}"
+    echo "::warning title=Dependency scan with an older database::${DB_LINE}" >&2
+    return 0
+  done
+  not_run "no vulnerability database: the live one could not be fetched and there is no older copy"
+}
+
 main() {
   require_tool syft "$SYFT_PIN"
   require_tool grype "$GRYPE_PIN"
@@ -347,6 +396,8 @@ main() {
   rm -rf "$OUT_DIR"; mkdir -p "$OUT_DIR"
   WORK="$(mktemp -d)"
   SUMMARY_MD="${OUT_DIR}/SUMMARY.md"
+
+  prepare_report_db
 
   # Apply the same VEX suppressions the blocking gate uses, so the report
   # reflects post-triage reality and the ratchet ("clean at medium+") is real.
@@ -361,7 +412,7 @@ main() {
   if [ -n "$FAIL_ON" ]; then
     mode_line="enforced \`${FAIL_ON}+\` · **BLOCKING** (npm: any over-threshold finding; images: fixable at threshold, High/Critical always)"
   else
-    mode_line="reported \`${GRYPE_SEVERITY}+\` · **report-only** (always exits 0)"
+    mode_line="reported \`${GRYPE_SEVERITY}+\` · **report-only** (findings never fail it)"
   fi
   scope_line="${SURFACES:-all surfaces}"
   {
@@ -369,6 +420,7 @@ main() {
     echo ""
     echo "syft \`${SYFT_PIN}\` · grype \`${GRYPE_PIN}\` · scope \`${scope_line}\` · ${mode_line}"
     echo ""
+    [ -z "$DB_LINE" ] || printf '%s\n\n' "$DB_LINE"
     echo "| Source | Ecosystem | Pkgs | Crit / High / Med / Low |"
     echo "|---|---|--:|---|"
   } >"$SUMMARY_MD"
@@ -429,6 +481,9 @@ EOF
   if [ -n "$FAIL_ON" ] && [ "$GATE_HITS" -gt 0 ]; then
     echo "::error::dep-scan BLOCKING: ${GATE_HITS} gating finding(s) >= ${FAIL_ON} on scope '${scope_line}'. Bump/rebuild to pick up the fix, or add a justified sbom/*.vex.json entry." >&2
     exit 1
+  fi
+  if [ -z "$FAIL_ON" ] && [ "$SCANS_DONE" -eq 0 ]; then
+    not_run "no surface gave a report (${SCANS_FAILED} scan(s) failed)"
   fi
   exit 0
 }
