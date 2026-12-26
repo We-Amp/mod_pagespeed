@@ -483,6 +483,26 @@ TEST_F(AvifOptimizerTest, AnimationKeepsLoopCount) {
   }
 }
 
+// ANIMATION: more plays than GIF and WebP have room for are read as for ever.
+TEST_F(AvifOptimizerTest, AnimationWithHighLoopCountIsEndless) {
+  for (const unsigned int loop_count : {65536u, 1u << 30}) {
+    SCOPED_TRACE(loop_count);
+    ProgressHookState hook_state;
+    hook_state.allow_calls = 1000;  // Never refuses.
+    GoogleString out;
+    ScanlineStatus status =
+        WriteFrames(3, &hook_state, &message_handler_, &out, loop_count);
+    ASSERT_TRUE(status.Success()) << "Status=" << status.ToString();
+
+    std::unique_ptr<MultipleFrameReader> reader(CreateImageFrameReader(
+        IMAGE_AVIF, out.data(), out.size(), &message_handler_, &status));
+    ASSERT_TRUE(status.Success()) << "Status=" << status.ToString();
+    ImageSpec image_spec;
+    ASSERT_TRUE(reader->GetImageSpec(&image_spec, &status));
+    EXPECT_EQ(0u, image_spec.loop_count);
+  }
+}
+
 // STILL: the hook must NOT be consulted at all.
 //
 // This is the negative control for the `&& animated` condition. The hook here

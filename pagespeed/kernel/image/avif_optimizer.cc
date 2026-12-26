@@ -861,9 +861,10 @@ ScanlineStatus AvifFrameReader::Initialize() {
   image_spec_.height = decoder_->image->height;
   image_spec_.num_frames = decoder_->imageCount > 0 ? decoder_->imageCount : 1;
   // repetitionCount is how often the animation is repeated after the first play,
-  // and < 0 for ever; loop_count is how often it is played, and 0 for ever.
+  // and < 0 for ever; loop_count is how often it is played, and 0 for ever. More
+  // plays than the 65535 of GIF and WebP are for ever too.
   image_spec_.loop_count =
-      decoder_->repetitionCount < 0
+      decoder_->repetitionCount < 0 || decoder_->repetitionCount >= 65535
           ? 0
           : static_cast<unsigned int>(decoder_->repetitionCount) + 1;
 
