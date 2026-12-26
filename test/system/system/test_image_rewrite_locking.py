@@ -31,6 +31,11 @@ from pagespeed_test_framework import PageSpeedClient, require_status_ok
 from pagespeed_test_framework.stats import settled_stats
 
 
+# Requests that did not get the rewrite lock.  Zero after a burst that rewrote
+# the image too often means that no request found the lock taken.
+TURNED_AWAY = "num_rewrites_abandoned_for_lock_contention"
+
+
 @pytest.mark.requires_stats
 class TestImageRewriteLocking:
     """Bash: A burst of image requests should yield only one two rewrites."""
@@ -49,7 +54,10 @@ class TestImageRewriteLocking:
             time.sleep(0.5)
         end = settled_stats(stats_snapshot, ["image_rewrites"])
         delta = end.get("image_rewrites", 0) - start.get("image_rewrites", 0)
-        assert delta in (1, 2), f"a burst of 20 requests rewrote the image {delta} times"
+        turned_away = end.get(TURNED_AWAY, 0) - start.get(TURNED_AWAY, 0)
+        assert delta in (1, 2), (
+            f"a burst of 20 requests rewrote the image {delta} times; "
+            f"{TURNED_AWAY} moved by {turned_away}")
 
 
 if __name__ == "__main__":
