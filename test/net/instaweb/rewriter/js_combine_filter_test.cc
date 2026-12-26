@@ -728,7 +728,6 @@ TEST_F(JsCombineFilterTest, TestBarriers) {
   ValidateNoChanges("introspective2",
                     StrCat("<script src=", kJsUrl1, "></script>",
                            "<script src=", kIntrospectiveUrl2, "></script>"));
-
 }
 
 // A combined script runs from an eval in an element without its attributes, so
