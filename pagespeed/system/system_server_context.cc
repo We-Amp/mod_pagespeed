@@ -286,7 +286,7 @@ void SystemServerContext::PurgeMethodRequest(
                    false /* server_wide_console */, request_options,
                    false /* request_is_local */) == PurgeVerdict::kAllowed;
     admin_site_->Purge(url, cache_path_, fetch, may_evict,
-                       HttpStatus::kUnavailable /* full_status */,
+                       HttpStatus::kUnavailable /* failed_status */,
                        nullptr /* system_caches */);
     return;
   }
