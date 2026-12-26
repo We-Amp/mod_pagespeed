@@ -125,6 +125,26 @@ int64_t KeyDirectoryWarmer::RefreshIntervalMs() const {
   return sec * Timer::kSecondMs;
 }
 
+int64_t KeyDirectoryWarmer::NextWaitMs(int result) {
+  const int64_t interval_ms = RefreshIntervalMs();
+  if (result > 0) {
+    // Keys written: the next failure starts at the first step again.
+    retry_step_ms_ = 0;
+    return interval_ms;
+  }
+  if (result < 0) {
+    // Skipped: another process holds the lease and fetches. Says nothing
+    // about the directory, so the step this process had reached stays.
+    return interval_ms;
+  }
+  retry_step_ms_ = retry_step_ms_ == 0
+                       ? kFirstRetrySec * Timer::kSecondMs
+                       : std::min(2 * retry_step_ms_, interval_ms);
+  const int64_t spread_ms =
+      std::max<int64_t>(config_.jitter_sec, 0) * Timer::kSecondMs;
+  return std::min(retry_step_ms_ + spread_ms, interval_ms);
+}
+
 GoogleString KeyDirectoryWarmer::LeaseName() const {
   // The realm is a short fixed word; host and URL are hashed so the name
   // stays short whatever their length. "warm2": processes of a version that
@@ -205,14 +225,15 @@ int64_t KeyDirectoryWarmer::ParseRefreshSec(StringPiece spec, bool* above_max) {
 }
 
 void KeyDirectoryWarmer::Run() {
-  // Warm shortly after startup, then once per (jittered) refresh interval. Every
-  // wait is interruptible by Stop().
+  // Warm shortly after startup, then once per (jittered) refresh interval, or
+  // sooner after a refresh that fetched nothing (NextWaitMs). Every wait is
+  // interruptible by Stop().
   if (WaitMsOrQuit(InitialDelayMs())) {
     return;
   }
   while (true) {
-    MaybeRefresh();
-    if (WaitMsOrQuit(RefreshIntervalMs())) {
+    const int result = MaybeRefresh();
+    if (WaitMsOrQuit(NextWaitMs(result))) {
       return;
     }
   }

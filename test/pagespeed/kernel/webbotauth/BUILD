@@ -162,6 +162,7 @@ pagespeed_cc_test(
         "//pagespeed/kernel/cache:cache",
         "//pagespeed/kernel/http:http",
         "//pagespeed/kernel/sharedmem",
+        "//pagespeed/kernel/thread:std_thread",
         "//pagespeed/kernel/util:util",
         "//pagespeed/kernel/webbotauth:webbotauth_core",
         "//pagespeed/kernel/webbotauth:webbotauth_netfetch",
