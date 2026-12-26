@@ -15,8 +15,7 @@
   header of that other domain. They now get the header of the domain they are shards of.
 - **Animated PNGs stay animated.** An animated PNG was converted, resized or put in a sprite as if it were a still
   image, so visitors saw one picture, sometimes one that is not part of the animation. Such files are now served as
-  they are. A still copy made by an earlier version can stay in the cache after the upgrade: purge the cache if the
-  site has animated PNGs.
+  they are. The module does not use its stored still copies after the upgrade. If the optimizer service is used,
+  update it too, and then purge the URLs of the animated PNGs, or the whole cache.
 - **An animated GIF with very short frames that look the same no longer plays too fast as WebP.** Such frames, of
-  10 ms or less, now take as long in the WebP file as browsers show them in the GIF. A WebP file that is already in
-  the cache changes when it is made again.
+  10 ms or less, now take as long in the WebP file as browsers show them in the GIF.

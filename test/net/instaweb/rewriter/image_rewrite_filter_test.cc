@@ -1597,6 +1597,63 @@ TEST_F(ImageRewriteTest, AddDimTest) {
   EXPECT_EQ(1, counting_url_async_fetcher()->fetch_count());
 }
 
+// What an earlier version stored about an image is not used after an upgrade: it
+// is stored under a signature that starts with that version's kOptionsVersion.
+TEST_F(ImageRewriteTest, MetadataOfOlderOptionsVersionNotUsed) {
+  options()->EnableFilter(RewriteOptions::kInsertImageDimensions);
+  rewrite_driver()->AddFilters();
+  const GoogleString url = StrCat(kTestDomain, kBikePngFile);
+  AddFileToMockFetcher(url, kBikePngFile, kContentTypePng, 100);
+  const GoogleString html = StrCat("<img src=\"", url, "\">");
+  const GoogleString real_size =
+      StrCat("<img src=\"", url, "\" width=\"100\" height=\"100\">");
+  ValidateExpected("computed", html, real_size);
+
+  // The key of the entry for a signature.  This mirrors
+  // RewriteContext::SetPartitionKey(); the ASSERT below fails if that changes.
+  const auto key_for = [this, &url](StringPiece signature) {
+    const ResourceContext context;
+    const StringVector no_url(1, "");
+    GoogleString encoding;
+    ImageUrlEncoder().Encode(no_url, &context, &encoding);
+    return StrCat(
+        StrCat(ServerContext::kCacheKeyResourceNamePrefix, "ic_",
+               server_context()->lock_hasher()->Hash(signature), "/", url),
+        "@", encoding, "@",
+        ImageUrlEncoder::CacheKeyFromResourceContext(context), "_");
+  };
+  const GoogleString signature = rewrite_driver()->options()->signature();
+  const GoogleString key = key_for(signature);
+  CacheInterface::SynchronousCallback entry;
+  lru_cache()->Get(key, &entry);
+  ASSERT_TRUE(entry.called());
+  ASSERT_EQ(CacheInterface::kAvailable, entry.state()) << key;
+
+  // The same entry with another size, to recognize it by.
+  OutputPartitions partitions;
+  const StringPiece stored = entry.value_as_string_piece();
+  ASSERT_TRUE(partitions.ParseFromArray(stored.data(), stored.size()));
+  ASSERT_EQ(1, partitions.partition_size());
+  partitions.mutable_partition(0)->mutable_image_file_dims()->set_width(77);
+  GoogleString changed;
+  ASSERT_TRUE(partitions.SerializeToString(&changed));
+
+  // Under the key of this version it is used ...
+  lru_cache()->Put(key, SharedString(changed));
+  ValidateExpected(
+      "this_version", html,
+      StrCat("<img src=\"", url, "\" width=\"77\" height=\"100\">"));
+
+  // ... and under the key of version 20 it is not.
+  const GoogleString version =
+      IntegerToString(static_cast<int>(RewriteOptions::kOptionsVersion));
+  ASSERT_TRUE(StringPiece(signature).starts_with(version));
+  lru_cache()->Delete(key);
+  lru_cache()->Put(key_for(StrCat("20", signature.substr(version.size()))),
+                   SharedString(changed));
+  ValidateExpected("older_version", html, real_size);
+}
+
 TEST_F(ImageRewriteTest, NoDimsInNonImg) {
   // As above, only with an icon.  See:
   // https://github.com/apache/incubator-pagespeed-mod/issues/629
