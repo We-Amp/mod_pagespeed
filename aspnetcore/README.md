@@ -11,6 +11,8 @@ can't be optimized — and any request while the optimizer isn't running — pas
 through your app un-optimized.
 
 ```csharp
+using WeAmp.PageSpeed.AspNetCore.DependencyInjection;
+
 builder.Services.AddPageSpeed(builder.Configuration);
 // ...
 app.UsePageSpeed();
@@ -116,6 +118,8 @@ Register the services and add the middleware. The optimizer runs out of process 
 bundled nginx, not in-process.
 
 ```csharp
+using WeAmp.PageSpeed.AspNetCore.DependencyInjection;
+
 var builder = WebApplication.CreateBuilder(args);
 
 // Reads the "PageSpeed" configuration section. Mode defaults to Inverse. By default the package binds and serves your app's public port (Sidecar.ListenPort, 8080) and runs the optimizer behind it. See "Public binding" to own the bind yourself.

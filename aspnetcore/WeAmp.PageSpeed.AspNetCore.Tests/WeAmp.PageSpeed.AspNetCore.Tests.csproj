@@ -40,4 +40,9 @@
     <ProjectReference Include="..\WeAmp.PageSpeed.AspNetCore\WeAmp.PageSpeed.AspNetCore.csproj" />
   </ItemGroup>
 
+  <!-- ReadmeExampleTests reads the package's README. -->
+  <ItemGroup>
+    <None Include="..\README.md" Link="PackageReadme.md" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>
