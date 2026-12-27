@@ -33,9 +33,10 @@ instance runs one job at a time.
 | `RUNNER_TEMP` | tree download, packages, `tree-boot-<run>-<attempt>` on Windows (`pipeline-release-module.yml:2692`), keyrings (`mktemp -d`) | vendor temp tarball, bundles, shared-cache legs (`pipeline-nightly.yml:933`) | emptied by the runner for every job |
 | `.ci-artifacts/` (in the workspace) | not written (no reference in the release workflow) | the build bundle (`pipeline-pr.yml:1302`) | travels between CI jobs as a run artifact, not on disk |
 | `~/.cache/mps-bazel-<runner>` | not used | Bazel disk cache (`pipeline-pr.yml:1290`) | per runner instance |
-| `~/.cache/mps-release-bazel-<runner>` | Bazel disk cache (`pipeline-release-module.yml:865`) | not used | per runner instance |
+| `~/.cache/mps-release-own-<runner>` | Bazel disk cache (step `cache-settings`) | not used | per runner instance |
 | `~/.cache/mps-envoy-repo-<runner>` | not used | nightly repository cache (`pipeline-nightly.yml:3509`) | per runner instance |
-| Windows Bazel output base | under `WIN_BAZEL_OUTPUT_ROOT` (`pipeline-release-module.yml:2672`) | the same root (`pipeline-pr.yml:2526`) | Bazel derives the output base from the workspace path, so each runner instance has its own; the install base is shared and Bazel locks it |
+| Windows Bazel output base | under the directory `r` of the output root, removed at the end of the build | under the output root (`pipeline-pr.yml:2526`) | Bazel derives the output base from the workspace path, so each runner instance has its own; the install base is shared by the runner instances of one lane and Bazel locks it |
+| Windows disk cache of the release lane | `r/disk-<runner>` under the output root, capped at 12G | not used | per runner instance |
 
 ### Shared by the runner instances of one host
 
@@ -43,8 +44,8 @@ instance runs one job at a time.
 |---|---|---|---|
 | `~/.cache/mps-release-nginx`, `-nginx-el10`, `-<el>` | mounted at `/cache` into every nginx distro leg and the Apache EL builds (`pipeline-release-module.yml:1149`, `:1431`, `:1623`; `tools/ci/release_nginx.sh:284`) | not used (the nightly's local package build works in `RUNNER_TEMP`, `pipeline-nightly.yml:933`) | **shared per host user before this change.** See overlap 2. |
 | CI vendor dir and hub (`CI_VENDOR_DIR`, `CI_HUB_*`) | not written (no reference in the release workflow) | the vendor tarball, create-if-absent (`pipeline-pr.yml:1128`, `:1193`) | disjoint |
-| Windows disk cache (`CI_WIN_CACHE_DIR`) | `--disk_cache` (`pipeline-release-module.yml:2673`) | the same directory (`pipeline-pr.yml:2530`); the nightly uses `-asan` and `-appverif` suffixes | shared, content-addressed. CI jobs already share it at the same time today; the release lane adds no new kind of writer |
-| Remote Bazel cache | read and write | read and write | shared, content-addressed |
+| Windows disk cache (`CI_WIN_CACHE_DIR`) | not used | `--disk_cache` (`pipeline-pr.yml:2530`); the nightly uses `-asan` and `-appverif` suffixes | shared by the CI jobs, content-addressed |
+| Remote Bazel cache | not used (`tools/ci/check-workflow-shape.sh`, rule release-cache) | read and write | shared by the CI jobs, content-addressed |
 | Dev image tags | `ensure-dev-image.sh --tag-latest` (`pipeline-release-module.yml:843`) | the same | content-hashed tag, per-host `flock` in `CI_DEV_IMAGE_LOCK_DIR` (`tools/ci/ensure-dev-image.sh:129`). Both lanes run the content tag their call printed; `:latest` is retagged by both (the same image for one commit, a different one across commits) and is not what either lane runs |
 | `mps-smoke-deb-base`, `mps-smoke-apache-deb`, `mps-smoke-rpm-base`, `mps-smoke-apache-rpm`, `mps-smoke-nginx` | built and run by the package smokes under a run-scoped tag `<name>:<run>-<attempt>` (`pipeline-release-module.yml:1904`, `:2044`, `:2127`, `:2264`, `:2320`); `mps-smoke-nginx` is also tagged plain for the local image scan, which the lane never runs | not used | release only. The release concurrency group is per tag, so release runs of two tags (a dry run, a real tag) can share a host; the run-scoped tag keeps each run on the image it built |
 | Containers, networks, volumes | named `ci-*-<job>-<run>-<attempt>` (`pipeline-release-module.yml:1729`) or unnamed `--rm` | named with the job, run id and attempt (`pipeline-pr.yml:1493`, `pipeline-nightly.yml:993`) | disjoint across runs; every `docker rm` names its own containers. No job publishes a host port or uses the host network |

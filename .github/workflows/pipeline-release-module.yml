@@ -57,7 +57,7 @@
 # a `-hosted` twin with the same steps on a GitHub-hosted runner otherwise, so
 # the kill switch never blocks a release. A small hosted `-ready` job joins
 # each pair for the jobs that depend on it. Native arm64 builds run on hosted
-# arm64 runners. A hosted twin has no remote cache and a small machine: it is
+# arm64 runners. A hosted twin is a small machine without a disk cache: it is
 # slow (docs/ci/release.md). Only the jobs of the `release` environment hold a
 # secret or a write token, and every one of them runs on a hosted runner.
 #
@@ -1541,37 +1541,21 @@ jobs:
           CONTENT_IMAGE=$(bash tools/ci/ensure-dev-image.sh --tag "${DEV_IMAGE}" "$ARCH" docker)
           echo "DOCKER_IMAGE=${CONTENT_IMAGE}" >> "$GITHUB_ENV"
 
-      # The remote cache is used only when the runner environment names it
-      # (docs/ci/runner-environment.md). Without it the trailing empty
-      # --remote_cache= overrides the cache the ci configs chain, and nothing
-      # is uploaded.
+      # The release packages are built without the shared build cache: every
+      # Bazel command of this lane turns off the one the ci configs chain
+      # (tools/ci/check-workflow-shape.sh, rule release-cache). The disk cache
+      # below belongs to this lane alone.
       - &cache-settings
-        name: Remote cache and per-runner cache directory
+        name: Per-runner cache directory of the release lane
         run: |
-          if [ -n "${BAZEL_CACHE_HOST:-}" ]; then
-            # The cache alias plus the optional credentials mount; every flag is one
-            # word, so the joined string is expanded unquoted by the docker run steps.
-            # A tag cut before the helper existed has no such file: the cache alias alone.
-            CACHE_ARGS=()
-            if [ -f "${GITHUB_WORKSPACE}/tools/ci/remote-cache-docker-args.sh" ]; then
-              source "${GITHUB_WORKSPACE}/tools/ci/remote-cache-docker-args.sh"
-              remote_cache_docker_args CACHE_ARGS
-            else
-              CACHE_ARGS+=(--add-host="bazel-remote-cache:${BAZEL_CACHE_HOST}")  # predates remote-cache-docker-args.sh
-            fi
-            echo "DOCKER_CACHE_HOST_ARG=${CACHE_ARGS[*]}" >> "$GITHUB_ENV"
-            echo "BAZEL_CACHE_FLAGS=" >> "$GITHUB_ENV"
-            echo "using the remote Bazel cache from the runner environment"
-          else
-            echo "DOCKER_CACHE_HOST_ARG=" >> "$GITHUB_ENV"
-            echo "BAZEL_CACHE_FLAGS=--remote_cache= --remote_upload_local_results=false" >> "$GITHUB_ENV"
-            echo "::notice::BAZEL_CACHE_HOST not set: building without the remote cache (docs/ci/runner-environment.md)"
-          fi
           # A per-runner directory for the disk cache, mounted at /cache. The
           # name is suffixed per runner instance and never logged.
           RUNNER_TAG="${RUNNER_NAME//[^A-Za-z0-9_.-]/_}"
-          CACHE_ROOT="${HOME}/.cache/mps-release-bazel${RUNNER_TAG:+-${RUNNER_TAG}}"
+          CACHE_ROOT="${HOME}/.cache/mps-release-own${RUNNER_TAG:+-${RUNNER_TAG}}"
           mkdir -p "${CACHE_ROOT}"
+          # The directory this lane used before, no longer read by any job.
+          rm -rf "${HOME}/.cache/mps-release-bazel${RUNNER_TAG:+-${RUNNER_TAG}}" ||
+            echo "::warning::the old disk cache directory of this lane could not be removed"
           # Cap the cache before the job uses it (7 days, 12G; the sizing is in
           # tools/ci/prune-bazel-disk-cache.sh). It never fails the job.
           bash "${GITHUB_WORKSPACE}/tools/ci/prune-bazel-disk-cache.sh" "${CACHE_ROOT}" 7d 12G || true
@@ -1594,25 +1578,22 @@ jobs:
           set -euo pipefail
           echo "dev:x:$(id -u):$(id -g)::/workspace:/bin/bash" > "${RUNNER_TEMP}/ci-passwd"
           cat /etc/passwd >> "${RUNNER_TEMP}/ci-passwd" 2>/dev/null || true
-          # shellcheck disable=SC2086
-          docker run --rm --init ${DOCKER_CACHE_HOST_ARG} \
+          docker run --rm --init \
             --memory="${SLOT_MEM}" --memory-swap="${SLOT_MEM}" \
             --user "$(id -u):$(id -g)" \
             -v "${RUNNER_TEMP}/ci-passwd:/etc/passwd:ro" \
             -e HOME=/workspace -e USER=dev \
             -e PATH=/opt/llvm/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-            -e ARCH -e BAZEL_CI_CONFIG -e HARDEN_ISA -e BAZEL_CACHE_FLAGS \
+            -e ARCH -e BAZEL_CI_CONFIG -e HARDEN_ISA \
             -v "${GITHUB_WORKSPACE}:/workspace" \
             -v "${BAZEL_CACHE_DIR}:/cache" \
             -w /workspace \
             "${DOCKER_IMAGE}" \
             bash -c '
               set -e
-              # BAZEL_CACHE_FLAGS is an intentional flag list: word splitting.
-              # shellcheck disable=SC2086
               bazel --output_user_root=/tmp/bazel-out \
                 build --config="${BAZEL_CI_CONFIG}" --config=hardening --config="${HARDEN_ISA}" \
-                ${BAZEL_CACHE_FLAGS} --disk_cache=/cache -c opt --strip=never \
+                --remote_cache= --remote_upload_local_results=false --disk_cache=/cache -c opt --strip=never \
                 -- //:libmod_pagespeed.so
 
               bash tools/assert-binary-hardening.sh bazel-bin/libmod_pagespeed.so
@@ -1668,24 +1649,22 @@ jobs:
             SLOT_JOBS='HOST_CPUS*.75' SLOT_CPUS='' SLOT_MEM=55g
           fi
           set -euo pipefail
-          # shellcheck disable=SC2086
-          docker run --rm --init ${DOCKER_CACHE_HOST_ARG} \
+          docker run --rm --init \
             --memory="${SLOT_MEM}" --memory-swap="${SLOT_MEM}" \
             --user "$(id -u):$(id -g)" \
             -v "${RUNNER_TEMP}/ci-passwd:/etc/passwd:ro" \
             -e HOME=/workspace -e USER=dev \
             -e PATH=/opt/llvm/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-            -e BAZEL_CI_CONFIG -e HARDEN_ISA -e BAZEL_CACHE_FLAGS \
+            -e BAZEL_CI_CONFIG -e HARDEN_ISA \
             -v "${GITHUB_WORKSPACE}:/workspace" \
             -v "${BAZEL_CACHE_DIR}:/cache" \
             -w /workspace \
             "${DOCKER_IMAGE}" \
             bash -c '
               set -e
-              # shellcheck disable=SC2086
               bazel --output_user_root=/tmp/bazel-out \
                 build --config="${BAZEL_CI_CONFIG}" --config=hardening --config="${HARDEN_ISA}" \
-                ${BAZEL_CACHE_FLAGS} --disk_cache=/cache -c opt \
+                --remote_cache= --remote_upload_local_results=false --disk_cache=/cache -c opt \
                 -- //pagespeed/nginx:ngx_pagespeed_module.so
               bash tools/assert-binary-hardening.sh bazel-bin/pagespeed/nginx/ngx_pagespeed_module.so
               bash tools/ci/assert_module_symbols.sh --profile nginx \
@@ -1707,14 +1686,13 @@ jobs:
             SLOT_JOBS='HOST_CPUS*.75' SLOT_CPUS='' SLOT_MEM=55g
           fi
           set -euo pipefail
-          # shellcheck disable=SC2086
-          docker run --rm --init ${DOCKER_CACHE_HOST_ARG} \
+          docker run --rm --init \
             --memory="${SLOT_MEM}" --memory-swap="${SLOT_MEM}" \
             --user "$(id -u):$(id -g)" \
             -v "${RUNNER_TEMP}/ci-passwd:/etc/passwd:ro" \
             -e HOME=/workspace -e USER=dev \
             -e PATH=/opt/llvm/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-            -e BAZEL_CI_CONFIG -e HARDEN_ISA -e BAZEL_CACHE_FLAGS -e SO_ARCH \
+            -e BAZEL_CI_CONFIG -e HARDEN_ISA -e SO_ARCH \
             -v "${GITHUB_WORKSPACE}:/workspace" \
             -v "${BAZEL_CACHE_DIR}:/cache" \
             -w /workspace \
@@ -1722,14 +1700,12 @@ jobs:
             bash -c '
               set -euo pipefail
               flags=(--config="${BAZEL_CI_CONFIG}" --config=hardening --config="${HARDEN_ISA}" \
-                --disk_cache=/cache -c opt)
-              # shellcheck disable=SC2086
+                --remote_cache= --remote_upload_local_results=false --disk_cache=/cache -c opt)
               bazel --output_user_root=/tmp/bazel-out \
-                test "${flags[@]}" ${BAZEL_CACHE_FLAGS} --nocache_test_results --test_output=errors \
+                test "${flags[@]}" --nocache_test_results --test_output=errors \
                 -- //test/pagespeed/tools/cli:all
-              # shellcheck disable=SC2086
               bazel --output_user_root=/tmp/bazel-out \
-                build "${flags[@]}" ${BAZEL_CACHE_FLAGS} \
+                build "${flags[@]}" \
                 -- //pagespeed/tools/cli:pagespeed
               BIN=bazel-bin/pagespeed/tools/cli/pagespeed
               bash tools/assert-binary-hardening.sh "$BIN"
@@ -1913,7 +1889,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/lane-tools"
-          cp lane-tools/tools/ci/release_nginx.sh lane-tools/tools/ci/slot-budget.sh lane-tools/tools/ci/docker_pull_retry.sh lane-tools/tools/ci/remote-cache-docker-args.sh lane-tools/tools/ci/toolchain_image.sh "${RUNNER_TEMP}/lane-tools/"
+          cp lane-tools/tools/ci/release_nginx.sh lane-tools/tools/ci/slot-budget.sh lane-tools/tools/ci/docker_pull_retry.sh lane-tools/tools/ci/toolchain_image.sh "${RUNNER_TEMP}/lane-tools/"
           rm -rf lane-tools
 
       - *tree-download
@@ -2114,7 +2090,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/lane-tools"
-          cp lane-tools/tools/ci/release_nginx.sh lane-tools/tools/ci/slot-budget.sh lane-tools/tools/ci/docker_pull_retry.sh lane-tools/tools/ci/remote-cache-docker-args.sh lane-tools/tools/ci/toolchain_image.sh "${RUNNER_TEMP}/lane-tools/"
+          cp lane-tools/tools/ci/release_nginx.sh lane-tools/tools/ci/slot-budget.sh lane-tools/tools/ci/docker_pull_retry.sh lane-tools/tools/ci/toolchain_image.sh "${RUNNER_TEMP}/lane-tools/"
           rm -rf lane-tools
 
       - *tree-download
@@ -2608,15 +2584,14 @@ jobs:
           fi
           echo "dev:x:$(id -u):$(id -g)::/workspace:/bin/bash" > "${RUNNER_TEMP}/ci-passwd"
           cat /etc/passwd >> "${RUNNER_TEMP}/ci-passwd" 2>/dev/null || true
-          # shellcheck disable=SC2086
-          docker run --rm --init ${DOCKER_CACHE_HOST_ARG} \
+          docker run --rm --init \
             --memory="${SLOT_MEM}" --memory-swap="${SLOT_MEM}" \
             --network="${UNIT_NET}" \
             --user "$(id -u):$(id -g)" \
             -v "${RUNNER_TEMP}/ci-passwd:/etc/passwd:ro" \
             -e HOME=/workspace -e USER=dev \
             -e PATH=/opt/llvm/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-            -e BAZEL_CI_CONFIG -e BAZEL_CACHE_FLAGS \
+            -e BAZEL_CI_CONFIG \
             -e REDIS_HOST_NAME="${UNIT_REDIS}" -e MEMCACHED_HOST_NAME="${UNIT_MEMCACHED}" \
             -v "${GITHUB_WORKSPACE}:/workspace" \
             -v "${TSVC_SOCK}:/sock" \
@@ -2631,9 +2606,8 @@ jobs:
                 echo "::warning::bazel launcher download failed (attempt ${a}/3)"
                 sleep $((a * 5))
               done
-              # shellcheck disable=SC2086
               bazel --output_user_root=/tmp/bazel-out \
-                test --config="${BAZEL_CI_CONFIG}" ${BAZEL_CACHE_FLAGS} --disk_cache=/cache -c opt --nocache_test_results \
+                test --config="${BAZEL_CI_CONFIG}" --remote_cache= --remote_upload_local_results=false --disk_cache=/cache -c opt --nocache_test_results \
                 --deleted_packages=test/pagespeed/envoy \
                 --keep_going \
                 --test_tag_filters=-external \
@@ -3573,10 +3547,13 @@ jobs:
             exit 1
           }
           Set-JobEnv 'BAZEL_SH' $bash
-          # A short output root keeps paths under the Windows length limit.
-          Set-JobEnv 'WIN_BAZEL_OUTPUT_ROOT' ($(if ($env:CI_WIN_BAZEL_OUTPUT_ROOT) { $env:CI_WIN_BAZEL_OUTPUT_ROOT } else { Join-Path $env:SystemDrive 'b' }) -replace '\\', '/')
-          Set-JobEnv 'WIN_CACHE_DIR' $(if ($env:CI_WIN_CACHE_DIR) { $env:CI_WIN_CACHE_DIR } else { Join-Path $env:RUNNER_TEMP 'bazel-disk' })
-          if ($env:CI_WIN_CACHE_MAX_SIZE) { Set-JobEnv 'WIN_CACHE_MAX_SIZE' $env:CI_WIN_CACHE_MAX_SIZE }
+          # An output root of the release lane, a directory under the usual one
+          # (a short name keeps paths under the Windows length limit). It also
+          # holds the lane's disk cache, one directory per runner, capped
+          # below.
+          $releaseRoot = ($(if ($env:CI_WIN_BAZEL_OUTPUT_ROOT) { $env:CI_WIN_BAZEL_OUTPUT_ROOT } else { Join-Path $env:SystemDrive 'b' }) -replace '\\', '/').TrimEnd('/') + '/r'
+          Set-JobEnv 'WIN_BAZEL_OUTPUT_ROOT' $releaseRoot
+          Set-JobEnv 'WIN_CACHE_DIR' ($releaseRoot + '/disk-' + ("$env:RUNNER_NAME" -replace '[^A-Za-z0-9_.-]', '_'))
           Write-Host "build tool: $bazel"
 
       # The release tree tarball carries the CI tooling itself: a first pass
@@ -3633,23 +3610,17 @@ jobs:
           $startup = @("--output_user_root=$outRoot")
           # Forward slashes for every Bazel path (a Windows Bazel requirement).
           $diskCache = $env:WIN_CACHE_DIR -replace '\\', '/'
-          $common = @('--config=windows', '--config=clang-cl', '-c', 'opt',
+          $common = @('--config=windows', '--config=clang-cl', '--remote_cache=', '--remote_upload_local_results=false', '-c', 'opt',
                       '--copt=/Z7', '--linkopt=/DEBUG', '--nostamp',
                       "--workspace_status_command=echo.",
                       "--disk_cache=$diskCache")
-          if ($env:WIN_CACHE_MAX_SIZE) { $common += "--experimental_disk_cache_gc_max_size=$($env:WIN_CACHE_MAX_SIZE)" }
           if (Test-Path -LiteralPath 'vendor') { $common = @('--config=vendored') + $common }
-          if ($env:BAZEL_REMOTE_CACHE_URL) {
-            $common += "--remote_cache=$($env:BAZEL_REMOTE_CACHE_URL)"
-            Write-Host "using the remote cache"
-          } else {
-            Write-Host "::notice::BAZEL_REMOTE_CACHE_URL not set: building without the remote cache (docs/ci/runner-environment.md)"
-          }
           # Shut down a stale server so it picks up the vcvars-enriched PATH.
           & { $ErrorActionPreference = 'Continue'; & $bazel @startup shutdown 2>$null } *>$null
           # Bazel's own cache collection never runs here (the server is shut down
-          # before it is idle); cap the disk cache with CI_WIN_CACHE_MAX_SIZE ourselves.
-          if ($env:WIN_CACHE_DIR) { & (Join-Path $env:GITHUB_WORKSPACE 'tools\ci\Prune-WinDiskCache.ps1') -CacheDir $env:WIN_CACHE_DIR }
+          # before it is idle); cap the disk cache ourselves, at the size the
+          # Linux jobs of this lane use.
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools\ci\Prune-WinDiskCache.ps1') -CacheDir $env:WIN_CACHE_DIR -MaxSize 12G
           # Build-tool runfiles trees with junctions that an earlier job left in this
           # output base break rules_foreign_cc's tool copy; drop them first.
           $outputBase = "$(& $bazel @startup info output_base 2>$null)".Trim()
@@ -3712,6 +3683,18 @@ jobs:
           include-hidden-files: true
           retention-days: 14
           if-no-files-found: error
+
+      # The disk cache stays for the next release build; the output base does
+      # not, so a runner keeps only the capped cache between releases.
+      - name: Remove the output base of this build
+        if: ${{ always() && runner.environment != 'github-hosted' }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          if (-not $env:BAZEL_CMD -or -not $env:WIN_BAZEL_OUTPUT_ROOT) { exit 0 }
+          Set-Location $env:GITHUB_WORKSPACE
+          & $env:BAZEL_CMD "--output_user_root=$($env:WIN_BAZEL_OUTPUT_ROOT)" clean --expunge
+          if ($LASTEXITCODE -ne 0) { Write-Host "::warning::the output base of the release build could not be removed (exit $LASTEXITCODE)" }
+          exit 0
 
   windows-release-build-hosted:
     name: Windows Release Build (hosted)

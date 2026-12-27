@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2024-2026 We-Amp B.V.
+# Fixture: a release lane that vendors with a seeded repository cache, on purpose.
+name: pipeline-release-module
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Other step
+        env:
+          CI_BAZEL_REPO_CACHE: ""
+        run: true
+      - name: Vendor all dependencies
+        run: bash tools/vendor-deps.sh vendor
