@@ -77,7 +77,13 @@ def _load(provider, user_agent: str):
                 conn.request("GET", "/__probe", headers={"Host": "www.example.test"})
                 r = conn.getresponse()
                 r.read()
-                latencies.append((time.perf_counter() - start) * 1000.0)
+                # The next probes wait for this answer, so a long wait counts for
+                # each of them too: otherwise an event loop that stands still for
+                # 200 ms at a time gives one slow sample among many fast ones.
+                waited = (time.perf_counter() - start) * 1000.0
+                while waited > 0:
+                    latencies.append(waited)
+                    waited -= PROBE_INTERVAL_S * 1000.0
                 if r.status != 204:
                     errors.append(f"probe status {r.status}")
                     return
