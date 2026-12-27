@@ -56,28 +56,46 @@ def _get(port, path, timeout_s=5):
 
 
 @pytest.fixture
-def server():
+def server(tmp_path):
     if sys.platform == "win32":
         pytest.skip("needs the resource module")
-    port = _free_port()
-    proc = subprocess.Popen(
-        [sys.executable, _SERVER, str(port)],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        preexec_fn=_limit_fds)
-    try:
-        deadline = time.time() + 10
-        while True:
-            try:
-                _get(port, "/standard")
-                break
-            except OSError:
-                if proc.poll() is not None or time.time() > deadline:
-                    pytest.fail("pathological_server.py did not start")
-                time.sleep(0.05)
-        yield proc, port
-    finally:
-        proc.kill()
-        proc.wait()
+    # The helper does not set SO_REUSEADDR, so its port cannot be reserved. It
+    # ends when another program took the port first: then it gets a new one.
+    log = tmp_path / "stderr.txt"
+    for _ in range(5):
+        port = _free_port()
+        with open(log, "wb") as err:
+            proc = subprocess.Popen(
+                [sys.executable, _SERVER, str(port)],
+                stdout=subprocess.DEVNULL, stderr=err,
+                preexec_fn=_limit_fds)
+        try:
+            if not _started(proc, port, log):
+                continue
+            yield proc, port
+            return
+        finally:
+            proc.kill()
+            proc.wait()
+    pytest.fail("pathological_server.py found its port in use five times")
+
+
+def _started(proc, port, log):
+    """Whether the helper serves; False when its port was in use."""
+    deadline = time.time() + 10
+    while True:
+        if proc.poll() is not None:
+            error = log.read_text(errors="replace")
+            if "Address already in use" in error:
+                return False
+            pytest.fail("pathological_server.py did not start: " + error)
+        try:
+            _get(port, "/standard")
+            return True
+        except OSError:
+            if time.time() > deadline:
+                pytest.fail("pathological_server.py did not start")
+            time.sleep(0.05)
 
 
 def test_abandoned_slow_requests_do_not_leak_sockets(server):

@@ -42,6 +42,8 @@ from typing import Dict, Tuple
 
 import pytest
 
+from pagespeed_test_framework.ports import reserve_port
+
 HOST = "rearm.example.test"
 REARM_PATH = "/pagespeed_admin/html_cache_breaker?rearm=0:0"
 CLIENT_HEADER = "X-Rearm-Test-Client"
@@ -65,12 +67,6 @@ def _non_loopback_address() -> str:
         if "." in candidate and not candidate.startswith("127."):
             return candidate
     pytest.skip("this host has no non-loopback IPv4 address")
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def _stop_nginx(binary: str, args, pid_file: pathlib.Path) -> None:
@@ -114,7 +110,7 @@ def public_admin_server():
     base.chmod(0o755)
     (base / "cache").mkdir()
     (base / "cache").chmod(0o777)
-    port = _free_port()
+    port = reserve_port()
     log = base / "error.log"
     (base / "nginx.conf").write_text(f"""{module_line}
 worker_processes 1;

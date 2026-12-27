@@ -28,7 +28,8 @@ import time
 
 import pytest
 
-from system.test_admin_rearm_local import _free_port, _non_loopback_address, _stop_nginx
+from pagespeed_test_framework.ports import reserve_port
+from system.test_admin_rearm_local import _non_loopback_address, _stop_nginx
 from system.test_console_statistics import _reload_apache, _require_apache_control, _sudo
 
 HEADER = "X-PageSpeed-Public-Reader"
@@ -93,7 +94,7 @@ def public_console(request):
     base.chmod(0o755)
     (base / "cache").mkdir()
     (base / "cache").chmod(0o777)
-    port = _free_port()
+    port = reserve_port()
     log = base / "error.log"
     optimizer = _Optimizer(str(base / "api.sock"))
     os.chmod(base / "api.sock", 0o777)
@@ -218,7 +219,7 @@ def test_the_optimizer_is_told_of_a_public_reader_on_apache(client, server_confi
     conf = f"{sites}/zz-console-public-reader-test.conf"
     base = pathlib.Path(tempfile.mkdtemp(prefix="apache-public-reader-"))
     base.chmod(0o755)
-    port = _free_port()
+    port = reserve_port()
     optimizer = _Optimizer(str(base / "api.sock"))
     os.chmod(base / "api.sock", 0o777)
     threading.Thread(target=optimizer.serve_forever, daemon=True).start()

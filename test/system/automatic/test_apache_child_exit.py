@@ -372,8 +372,10 @@ def test_child_ends_cleanly_while_its_thread_reads(apache: None) -> None:
             _wait_until_serving()
             crashes = len(CRASH.findall(_log()))
             with _background_threads_held(files, where) as old:
+                # A request that waits on the pipe gets no answer at all while
+                # the pipes are there, so a slow answer is not taken for one.
                 try:
-                    status = _get(timeout=2.0)
+                    status = _get()
                 except NO_ANSWER as e:
                     pytest.fail(f"TEST SETUP: {where}: a request waits on the pipe: {e}")
                 assert status == 200, where

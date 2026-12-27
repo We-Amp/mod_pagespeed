@@ -21,6 +21,8 @@ import time
 
 import pytest
 
+from pagespeed_test_framework.ports import reserve_port
+
 REMOVED = "Removed old cache file "
 
 CONFIG = """
@@ -64,9 +66,7 @@ class Envoy:
         self.conf = base / "envoy.yaml"
         self.log = base / "envoy.log"
         self.process = None
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            self.port = s.getsockname()[1]
+        self.port = reserve_port()
         self.conf.write_text(CONFIG.format(port=self.port, cache=self.cache))
 
     def _answers(self):

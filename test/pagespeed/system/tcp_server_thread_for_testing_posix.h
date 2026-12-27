@@ -39,6 +39,7 @@ namespace net_instaweb {
 // this uses raw POSIX sockets and has no APR dependency.
 class PosixTcpServerThread : public ThreadSystem::Thread {
  public:
+  // With listen_port 0 the system picks a free port: see GetListeningPort().
   PosixTcpServerThread(int listen_port, StringPiece thread_name,
                        ThreadSystem* thread_system);
   ~PosixTcpServerThread() override;
@@ -47,9 +48,6 @@ class PosixTcpServerThread : public ThreadSystem::Thread {
 
   // Blocks until the server is listening and returns the port.
   int GetListeningPort();
-
-  // Pick a port for listening. port must be a pointer to a static int.
-  static void PickListenPortOnce(int* port);
 
  protected:
   // Subclasses implement this to handle a client connection.

@@ -31,6 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from nginx.reload import running_workers, wait_until_gone
+from pagespeed_test_framework.ports import reserve_port
 
 CSS = b".rule { color: #123456; margin: 0px 0px 0px 0px; }\n" * 200
 HTML = b"<html><head></head><body>" + b"<p>some text</p>\n" * 200 + b"</body></html>"
@@ -86,17 +87,11 @@ def origin():
     server.server_close()
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 class _Nginx:
     def __init__(self, root, origin_port):
         self.root = root
         self.origin = origin_port
-        self.port = _free_port()
+        self.port = reserve_port()
         self.process = None
         self.binary = os.environ.get("PAGESPEED_NGINX_BINARY", "")
         harness_conf = os.environ.get("PAGESPEED_NGINX_CONFIG_FILE", "")

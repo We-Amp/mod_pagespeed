@@ -28,6 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from nginx.reload import running_workers, wait_until_gone
+from pagespeed_test_framework.ports import reserve_port
 
 pytestmark = [
     pytest.mark.nginx_only,
@@ -164,9 +165,7 @@ class _Nginx:
         self.root, self.host = root, host
         self.http, *fastcgi = origins
         self.fastcgi = dict(zip(("fastcgi", "fastcgi-own"), fastcgi))
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            self.port = s.getsockname()[1]
+        self.port = reserve_port()
         self.process = None
         self.binary = os.environ.get("PAGESPEED_NGINX_BINARY", "")
         conf = os.environ.get("PAGESPEED_NGINX_CONFIG_FILE", "")

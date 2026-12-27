@@ -38,6 +38,21 @@ def _free_port():
         return probe.getsockname()[1]
 
 
+def _start_site(name):
+    """Starts the site and returns its port. Another program can take the port
+    between the look for a free one and the start, which then fails: it gets a
+    new port."""
+    for _ in range(5):
+        port = _free_port()
+        _run(APPCMD, "set", "site", name, f"/bindings:http/*:{port}:")
+        done = subprocess.run([APPCMD, "start", "site", name],
+                              capture_output=True, text=True, timeout=120)
+        if done.returncode == 0:
+            return port
+        time.sleep(1)
+    raise AssertionError(f"the site does not start: {done.stdout!r} {done.stderr!r}")
+
+
 def _get(port, path, headers=None):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=90)
     try:
@@ -86,7 +101,6 @@ def new_site():
     def make(cache_path):
         name = f"PageSpeedFirstCache{uuid.uuid4().hex[:8]}"
         root = rf"C:\inetpub\{name}"
-        port = _free_port()
         os.makedirs(root)
         remove.append(root)
         remove.append(cache_path)
@@ -98,8 +112,9 @@ def new_site():
         names.append(name)
         _run(APPCMD, "add", "apppool", f"/name:{name}")
         _run(APPCMD, "add", "site", f"/name:{name}", f"/physicalPath:{root}",
-             f"/bindings:http/*:{port}:")
+             f"/bindings:http/*:{_free_port()}:", "/serverAutoStart:false")
         _run(APPCMD, "set", "site", name, f"/applicationDefaults.applicationPool:{name}")
+        port = _start_site(name)
         # IIS can answer 500 until it has taken over the new site. The module
         # leaves a site alone without a configuration file, so it starts for
         # this site only after the file is written.

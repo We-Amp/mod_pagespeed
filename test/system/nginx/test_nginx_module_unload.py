@@ -18,11 +18,12 @@ import http.client
 import os
 import re
 import signal
-import socket
 import subprocess
 import time
 
 import pytest
+
+from pagespeed_test_framework.ports import reserve_port
 
 CSS = ".rule { color: #123456; margin: 0px 0px 0px 0px; }\n" * 200
 RUNS = 8
@@ -46,9 +47,7 @@ class _Nginx:
         (root / "www").mkdir()
         (root / "www" / "s.css").write_text(CSS)
         (root / "cache").mkdir()
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            self.port = s.getsockname()[1]
+        self.port = reserve_port()
 
     def write(self, module, http=""):
         self.generation += 1

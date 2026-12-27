@@ -59,6 +59,8 @@ from typing import Dict, List, Tuple
 
 import pytest
 
+from pagespeed_test_framework.ports import reserve_port
+
 HOST = "self-fetch-access.example.com"
 BASE = "/mod_pagespeed_test/self_fetch_access"
 OPEN_CSS = f"{BASE}/open/plain.css"
@@ -328,12 +330,6 @@ class TestSelfFetchMarkerFromForwardedClient:
         assert DENIED_MARKER in body, _describe(status, body)
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def _stop_nginx(binary: str, args: List[str], pid_file: pathlib.Path) -> None:
     """Stops the throwaway nginx; signals only a verified master process."""
     subprocess.run([binary, "-s", "stop"] + args, capture_output=True,
@@ -383,7 +379,7 @@ def realip_servers():
                         f".{HELD_MARKER} {{ color: red; }}\n")):
         (base / name).write_text(text)
         (base / name).chmod(0o644)
-    front, site = _free_port(), _free_port()
+    front, site = reserve_port(), reserve_port()
     log = base / "error.log"
     (base / "nginx.conf").write_text(f"""{module_line}
 worker_processes 1;
@@ -495,7 +491,7 @@ def same_host_front():
         (base / d).chmod(mode)
     (base / "www/shelf/item.css").write_text(f".{SHELF_MARKER} {{ color: red; }}\n")
     (base / "www/shelf/item.css").chmod(0o644)
-    front, site = _free_port(), _free_port()
+    front, site = reserve_port(), reserve_port()
     (base / "site.conf").write_text(f"""{m.group(0)}
 worker_processes 1;
 pid {base}/nginx.pid;

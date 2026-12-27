@@ -21,7 +21,6 @@ import pwd
 import re
 import shutil
 import signal
-import socket
 import stat
 import subprocess
 import tempfile
@@ -30,6 +29,8 @@ import time
 import urllib.request
 
 import pytest
+
+from pagespeed_test_framework.ports import reserve_port
 
 WORKER = "nobody"
 
@@ -86,9 +87,7 @@ class Nginx:
         # Not reached by a test that compares the log's beginning, also on a
         # slow machine: a log at its limit loses its oldest records.
         self.log_limit_kb = 10240
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            self.port = s.getsockname()[1]
+        self.port = reserve_port()
         self.configure("one")
 
     def configure(self, name):

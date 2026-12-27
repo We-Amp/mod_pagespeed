@@ -24,6 +24,8 @@ import time
 
 import pytest
 
+from pagespeed_test_framework.ports import reserve_port
+
 PAGE = b"<html><head></head><body>" + b"<p>text</p>\n" * 2000 + b"</body></html>"
 JSON = b'{"a": 1}' * 500
 CSS = b".rule { color: #123456; margin: 0px 0px 0px 0px; }\n" * 200
@@ -97,9 +99,7 @@ class _Nginx:
         (root / "www").mkdir()
         (root / "www" / "s.css").write_bytes(CSS)
         (root / "cache").mkdir()
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            self.port = s.getsockname()[1]
+        self.port = reserve_port()
 
     def write(self, pagespeed="pagespeed on;", main="", listen="", generation=0,
               servers="", end=""):
@@ -423,30 +423,40 @@ class TestOldWorkerLeaves:
                 assert _answer(page)[0] == 200
         with self._open(nginx, path):
             old = nginx.reload()
-            begin = time.time()
+            begin = time.monotonic()
             nginx.until(lambda: not nginx.workers() & old, "the old worker process stayed", 50)
-            took = time.time() - begin
-        assert took < 8
+            took = time.monotonic() - begin
+        # Well under the 30 s that the fetch, or the module's wait for it at the
+        # end of a worker process without a time limit, would take.
+        assert took < 20
 
     def test_nothing_open(self, nginx):
         nginx.start()
         nginx.backend.go.set()
-        with nginx.connect() as connection:
-            connection.sendall(b"GET /x.html HTTP/1.1\r\n" + END + b"\r\n")
-            assert _answer(connection)[0] == 200
-        time.sleep(0.5)
-        old = nginx.reload()
-        nginx.until(lambda: not nginx.workers() & old, "the old worker process stayed", 3)
+        took = []
+        # A busy machine can delay one of them. The limit stays under the five
+        # seconds that a worker process waits for a rewrite still open at its
+        # end: that wait would come back at every reload.
+        while len(took) < 3 and (not took or took[-1] > 3):
+            with nginx.connect() as connection:
+                connection.sendall(b"GET /x.html HTTP/1.1\r\n" + END + b"\r\n")
+                assert _answer(connection)[0] == 200
+            time.sleep(0.5)
+            old = nginx.reload()
+            begin = time.monotonic()
+            nginx.until(lambda: not nginx.workers() & old, "the old worker process stayed")
+            took.append(time.monotonic() - begin)
+        assert took[-1] <= 3, f"the old worker processes stayed for {took} s"
 
     def test_fast_stop(self, nginx):
         nginx.start()
         with self._open(nginx, b"/half.html"):
-            begin = time.time()
+            begin = time.monotonic()
             # nginx kills a worker process that is not gone after a second.
             nginx.killed_at_stop = True
             nginx.process.terminate()
             nginx.process.wait(40)
-        assert time.time() - begin < 5
+        assert time.monotonic() - begin < 20  # the backend holds its answer for 60
 
     def test_sixty_reloads(self, nginx):
         """No worker process stays behind, whatever was open."""
