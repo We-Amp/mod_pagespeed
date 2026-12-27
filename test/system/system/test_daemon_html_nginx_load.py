@@ -9,7 +9,9 @@ test seam, a slow disk), 200 concurrent requests that read the store must
 not delay a request on the same worker that never touches it: a `return
 204` location sampled at about 1 kHz for the length of the load has a p99
 latency of at most max(10 ms, 2 x its p99 under the same load with
-DaemonHtmlCache off). No read runs on the event thread
+DaemonHtmlCache off), and never more than three quarters of the 200 ms: a busy
+machine during the load with the cache off must not raise the limit above
+the delay the test looks for. No read runs on the event thread
 (daemon_html_serve_reads_inline stays 0) and reads did run off it
 (daemon_html_serve_reads_posted moved). The pair runs for agent requests
 (scope agents, a known agent's user agent) and for the shadow sample
@@ -37,6 +39,7 @@ CONCURRENT = 200
 READ_DELAY_MS = 200
 PROBE_INTERVAL_S = 0.001
 FLOOR_MS = 10.0
+CAP_MS = READ_DELAY_MS * 3 / 4
 
 
 @pytest.fixture(scope="module")
@@ -151,9 +154,11 @@ def test_slow_reads_never_delay_the_event_loop(provider, case, user_agent, moved
     # in every pair.
     for _ in range(3):
         p99_on, p99_off, deltas = _pair(provider, f"load-{case}", user_agent, moved)
-        bound = max(FLOOR_MS, 2 * p99_off)
+        uncapped = max(FLOOR_MS, 2 * p99_off)
+        bound = min(uncapped, CAP_MS)
+        noisy = f", capped from {uncapped:.2f} ms: a noisy pair" if uncapped > CAP_MS else ""
         print(f"HTML cache load ({case}): probe p99 {p99_on:.2f} ms with the cache on, "
-              f"{p99_off:.2f} ms off (bound {bound:.2f} ms); {deltas}")
+              f"{p99_off:.2f} ms off (bound {bound:.2f} ms{noisy}); {deltas}")
         assert deltas["daemon_html_serve_reads_inline"] == 0, deltas
         assert deltas[moved] > 0, deltas
         if p99_on <= bound:
