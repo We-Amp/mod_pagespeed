@@ -45,6 +45,7 @@ from pagespeed_test_framework import (
     assert_contains,
     assert_http_status,
 )
+from pagespeed_test_framework.ports import reserve_port
 from pagespeed_test_framework.stats import settled_stats
 
 # The statistics assertions below read server-wide counters and one origin
@@ -319,12 +320,6 @@ RESOURCE = "/widget.js.pagespeed.ce.0.js"
 PROXIED = "/relay/widget.js"
 
 
-def _free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 class _Instance:
     """A throwaway nginx with its own prefix, pid file, ports and error log."""
 
@@ -338,8 +333,8 @@ class _Instance:
         # World-readable, for a worker that runs as another user.
         self.dir = pathlib.Path(tempfile.mkdtemp(prefix="nginx-redirected-pass-"))
         self.dir.chmod(0o755)
-        self.port = _free_port()
-        self.files_port = _free_port()
+        self.port = reserve_port()
+        self.files_port = reserve_port()
         self.origin = f"http://127.0.0.1:{self.port}"
         self.files = self.dir / "files"
         for d in ("cache", "www", "www/dir", "files", "files/old", "files/quiet"):

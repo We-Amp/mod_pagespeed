@@ -49,13 +49,14 @@ Runs only on nginx and self-skips unless run_nginx_tests.sh exports:
 import os
 import re
 import signal
-import socket
 import subprocess
 import time
 import urllib.request
 from typing import List, Set
 
 import pytest
+
+from pagespeed_test_framework.ports import reserve_port
 
 RELOAD_CYCLES = 20
 WORKERS = 2
@@ -157,9 +158,7 @@ class _SmallNginx:
 
     def __init__(self, root, binary: str, load_module: str):
         self.log = root / "error.log"
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            self.port = s.getsockname()[1]
+        self.port = reserve_port()
         (root / "www").mkdir()
         (root / "www" / "index.html").write_text(
             "<html><head><link rel='stylesheet' href='a.css'></head>"

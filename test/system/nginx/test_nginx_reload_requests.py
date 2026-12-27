@@ -24,6 +24,8 @@ import time
 
 import pytest
 
+from pagespeed_test_framework.ports import reserve_port
+
 PAGE = b"<html><head></head><body>" + b"<p>text</p>\n" * 2000 + b"</body></html>"
 JSON = b'{"a": 1}' * 500
 CSS = b".rule { color: #123456; margin: 0px 0px 0px 0px; }\n" * 200
@@ -97,9 +99,7 @@ class _Nginx:
         (root / "www").mkdir()
         (root / "www" / "s.css").write_bytes(CSS)
         (root / "cache").mkdir()
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            self.port = s.getsockname()[1]
+        self.port = reserve_port()
 
     def write(self, pagespeed="pagespeed on;", main="", listen="", generation=0,
               servers="", end=""):
