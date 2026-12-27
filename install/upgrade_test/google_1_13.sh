@@ -157,10 +157,11 @@ google_host_profiles() {
 
 google_check_sudo() {
   local mode refused=0 seen="" log="$WORK/logs/sudo.log"
+  mkdir -p "$WORK/host"   # not in logs: a failed job uploads that directory
   step "sudo in the container"
   mode="$(in_ctr "stat -c %a /etc/shadow" || true)"
   note "mode of /etc/shadow in the image: ${mode:-unknown}"
-  google_host_kernel_log >"$WORK/logs/kernel-before.log" || true
+  google_host_kernel_log >"$WORK/host/kernel-before.log" || true
   if in_ctr "sudo -n true" >"$log" 2>&1; then
     pass "sudo works with that mode"
   else
@@ -171,8 +172,8 @@ google_check_sudo() {
 
   # Nothing here fails the run: it may not be readable, and then says so.
   note "AppArmor on the host: $(cat /sys/module/apparmor/parameters/enabled 2>/dev/null || echo "not readable")"
-  if google_host_profiles >"$WORK/logs/host-profiles.log"; then
-    if grep chkpwd "$WORK/logs/host-profiles.log" >"$log"; then
+  if google_host_profiles >"$WORK/host/host-profiles.log"; then
+    if grep chkpwd "$WORK/host/host-profiles.log" >"$log"; then
       note "the host's profile for unix_chkpwd: $(tr '\n' ' ' <"$log")"
     else
       note "the host has no profile for unix_chkpwd"
@@ -181,8 +182,8 @@ google_check_sudo() {
     note "the host's AppArmor profiles are not readable"
   fi
   [[ "$refused" -eq 1 ]] || return 0
-  if google_host_kernel_log >"$WORK/logs/kernel-after.log"; then
-    if grep -vxFf "$WORK/logs/kernel-before.log" "$WORK/logs/kernel-after.log" | grep DENIED | grep unix_chkpwd >"$log"; then
+  if google_host_kernel_log >"$WORK/host/kernel-after.log"; then
+    if grep -vxFf "$WORK/host/kernel-before.log" "$WORK/host/kernel-after.log" | grep DENIED | grep unix_chkpwd >"$log"; then
       seen=1
       note "the host denied this to unix_chkpwd during that sudo:"
       head -5 "$log" | sed 's/^/  /'
