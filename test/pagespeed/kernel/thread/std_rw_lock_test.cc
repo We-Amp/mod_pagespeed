@@ -150,6 +150,9 @@ TEST_F(StdRWLockTest, MultipleReaders) {
   std::atomic<int> max_concurrent_readers{0};
   std::atomic<int> threads_ready{0};
   std::atomic<bool> start{false};
+  // Readers that exclude each other must fail the test, not hang it.
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(10);
 
   std::vector<std::thread> threads;
   for (int i = 0; i < kNumReaders; ++i) {
@@ -167,8 +170,11 @@ TEST_F(StdRWLockTest, MultipleReaders) {
       while (current > expected &&
              !max_concurrent_readers.compare_exchange_weak(expected, current)) {
       }
-      // Hold the lock long enough for all threads to acquire it
-      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      // Hold the lock until all threads have acquired it
+      while (max_concurrent_readers < kNumReaders &&
+             std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
       --readers_holding;
       lock_.ReaderUnlock();
     });
@@ -185,9 +191,7 @@ TEST_F(StdRWLockTest, MultipleReaders) {
   }
 
   // All readers should have been able to hold the lock simultaneously.
-  // We allow for some scheduling variance - at minimum 4 out of 5 should
-  // be concurrent since threading tests can be timing-sensitive.
-  EXPECT_GE(max_concurrent_readers.load(), kNumReaders - 1);
+  EXPECT_EQ(kNumReaders, max_concurrent_readers.load());
 }
 
 // Test that TryLock works correctly under contention
