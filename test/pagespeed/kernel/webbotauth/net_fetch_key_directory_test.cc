@@ -5,7 +5,9 @@
 // the ASCII form of the URL, the allowlist, the address checks on the
 // resolver's answer, the address handed to the transport, and the response
 // rules. A fake resolver and a fake transport stand in for the network; no
-// socket is opened.
+// socket is opened. The tests of how the time budget is divided over many
+// addresses run on a mock clock, which the fake transport moves on instead
+// of waiting.
 
 #include "pagespeed/kernel/webbotauth/net_fetch_key_directory.h"
 
@@ -32,6 +34,7 @@
 #include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/kernel/http/response_headers.h"
 #include "pagespeed/kernel/util/platform.h"
+#include "test/pagespeed/kernel/base/mock_timer.h"
 #include "test/pagespeed/kernel/http/url_backend_testing.h"
 
 namespace net_instaweb {
@@ -91,6 +94,10 @@ class FakeTransport : public KeyDirectoryTransport {
   // handshake does; a fetch that was given less time than that to connect
   // fails when that time is over.
   void set_connect_delay_ms(int64_t ms) { connect_delay_ms_ = ms; }
+  // The time a fetch takes passes on `clock` instead of in real time: every
+  // fetch then completes at once, having moved that clock on by exactly the
+  // time it took. For tests whose fetch reads the same clock.
+  void set_clock(MockTimer* clock) { clock_ = clock; }
   void CompleteHeld() {
     for (AsyncFetch* fetch : held_) fetch->Done(false);
     held_.clear();
@@ -109,22 +116,22 @@ class FakeTransport : public KeyDirectoryTransport {
       return;
     }
     if (silent_.count(address) != 0) {
-      SleepMs(std::min(connect_timeout_ms, timeout_ms));
+      PassMs(std::min(connect_timeout_ms, timeout_ms));
       fetch->Done(false);
       return;
     }
     if (connect_delay_ms_ > std::min(connect_timeout_ms, timeout_ms)) {
-      SleepMs(std::min(connect_timeout_ms, timeout_ms));
+      PassMs(std::min(connect_timeout_ms, timeout_ms));
       fetch->Done(false);
       return;
     }
-    SleepMs(connect_delay_ms_);
+    PassMs(connect_delay_ms_);
     if (answer_delay_ms_ > timeout_ms) {
-      SleepMs(timeout_ms);
+      PassMs(timeout_ms);
       fetch->Done(false);
       return;
     }
-    SleepMs(answer_delay_ms_);
+    PassMs(answer_delay_ms_);
     ResponseHeaders* headers = fetch->response_headers();
     headers->SetStatusAndReason(static_cast<HttpStatus::Code>(status_));
     if (!location_.empty()) {
@@ -144,8 +151,14 @@ class FakeTransport : public KeyDirectoryTransport {
   const std::vector<int64_t>& timeouts_ms() const { return timeouts_ms_; }
 
  private:
-  static void SleepMs(int64_t ms) {
-    if (ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+  // Lets `ms` pass: on the mock clock when there is one, else by sleeping.
+  void PassMs(int64_t ms) {
+    if (ms <= 0) return;
+    if (clock_ != nullptr) {
+      clock_->AdvanceMs(ms);
+    } else {
+      std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    }
   }
 
   GoogleString body_;
@@ -156,6 +169,7 @@ class FakeTransport : public KeyDirectoryTransport {
   std::set<GoogleString> silent_;
   int64_t answer_delay_ms_ = 0;
   int64_t connect_delay_ms_ = 0;
+  MockTimer* clock_ = nullptr;
   std::vector<AsyncFetch*> held_;
   std::vector<GoogleString> urls_;
   std::vector<GoogleString> addresses_;
@@ -319,6 +333,7 @@ class KeyDirectoryFetchTest : public ::testing::Test {
  protected:
   KeyDirectoryFetchTest()
       : thread_system_(Platform::CreateThreadSystem()),
+        mock_timer_(thread_system_->NewMutex(), MockTimer::kApr_5_2010_ms),
         resolver_({"93.184.215.14"}),
         transport_(OneKeyDoc()) {
     context_.transport = &transport_;
@@ -334,8 +349,17 @@ class KeyDirectoryFetchTest : public ::testing::Test {
                              context_, body);
   }
 
+  // The fetch reads a mock clock and the fake transport moves it on instead
+  // of sleeping, so the test takes no real time and the time each attempt is
+  // given is exact. Only for fetches the fake transport completes inline.
+  void UseMockClock() {
+    context_.timer = &mock_timer_;
+    transport_.set_clock(&mock_timer_);
+  }
+
   std::unique_ptr<ThreadSystem> thread_system_;
   PosixTimer timer_;
+  MockTimer mock_timer_;
   NullMessageHandler handler_;
   FakeResolver resolver_;
   FakeTransport transport_;
@@ -505,15 +529,18 @@ std::vector<GoogleString> TwelveAddresses() {
 TEST_F(KeyDirectoryFetchTest, ManyAddressesLeaveAWorkableTimeToConnect) {
   FakeResolver twelve(TwelveAddresses());
   context_.resolver = &twelve;
+  UseMockClock();
   transport_.set_connect_delay_ms(300);  // budget / addresses is 200
   GoogleString body;
+  const int64_t start_ms = mock_timer_.NowMonotonicMs();
   EXPECT_TRUE(Fetch(&body, 4096, 2400));
   EXPECT_EQ(OneKeyDoc(), body);
   ASSERT_EQ(1, transport_.calls());
   EXPECT_EQ("93.184.215.14", transport_.addresses()[0]);
   EXPECT_EQ(500, transport_.connect_timeouts_ms()[0]);
-  EXPECT_GT(transport_.timeouts_ms()[0], 2000);
-  EXPECT_LE(transport_.timeouts_ms()[0], 2400);
+  EXPECT_EQ(2400, transport_.timeouts_ms()[0]);
+  // Only the handshake took time.
+  EXPECT_EQ(300, mock_timer_.NowMonotonicMs() - start_ms);
 }
 
 // The other side of that: when nothing answers at any of many addresses,
@@ -525,25 +552,18 @@ TEST_F(KeyDirectoryFetchTest, ManySilentAddressesFailWithinTheBudget) {
   for (const GoogleString& address : TwelveAddresses()) {
     transport_.silent_at(address);
   }
+  UseMockClock();
   GoogleString body;
-  const int64_t start_ms = timer_.NowMonotonicMs();
+  const int64_t start_ms = mock_timer_.NowMonotonicMs();
   EXPECT_FALSE(Fetch(&body, 4096, 1200));
-  EXPECT_LT(timer_.NowMonotonicMs() - start_ms, 3000);
   EXPECT_TRUE(body.empty());
-  // 500 ms, 500 ms, and what is left; a fourth only if the clock left a
-  // millisecond over.
-  EXPECT_GE(transport_.calls(), 3);
-  EXPECT_LE(transport_.calls(), 4);
-  EXPECT_EQ(500, transport_.connect_timeouts_ms()[0]);
-  EXPECT_EQ(500, transport_.connect_timeouts_ms()[1]);
-  int64_t given_ms = 0;
-  for (size_t i = 0; i < transport_.connect_timeouts_ms().size(); ++i) {
-    given_ms += transport_.connect_timeouts_ms()[i];
-    // No attempt is given more to connect than it has in all.
-    EXPECT_LE(transport_.connect_timeouts_ms()[i], transport_.timeouts_ms()[i])
-        << i;
-  }
-  EXPECT_LE(given_ms, 1200);
+  // Three of the twelve are tried: 500 ms, 500 ms, and the 200 ms that are
+  // left, which is all the third has, to connect and in all. After it the
+  // budget is used up to the millisecond.
+  EXPECT_EQ((std::vector<int64_t>{500, 500, 200}),
+            transport_.connect_timeouts_ms());
+  EXPECT_EQ((std::vector<int64_t>{1200, 700, 200}), transport_.timeouts_ms());
+  EXPECT_EQ(1200, mock_timer_.NowMonotonicMs() - start_ms);
 }
 
 // A budget shorter than half a second is not stretched: the first address
@@ -551,16 +571,15 @@ TEST_F(KeyDirectoryFetchTest, ManySilentAddressesFailWithinTheBudget) {
 TEST_F(KeyDirectoryFetchTest, ShareToConnectIsNeverMoreThanWhatIsLeft) {
   FakeResolver two({"93.184.215.14", "93.184.215.15"});
   context_.resolver = &two;
+  UseMockClock();
   transport_.fail_at("93.184.215.14");
   GoogleString body;
+  const int64_t start_ms = mock_timer_.NowMonotonicMs();
   EXPECT_TRUE(Fetch(&body, 4096, 300));
-  ASSERT_EQ(2, transport_.calls());
-  for (int i = 0; i < 2; ++i) {
-    EXPECT_GT(transport_.connect_timeouts_ms()[i], 0) << i;
-    EXPECT_LE(transport_.connect_timeouts_ms()[i], 300) << i;
-    EXPECT_EQ(transport_.timeouts_ms()[i], transport_.connect_timeouts_ms()[i])
-        << i;
-  }
+  // The first address fails at once, so the second has the same 300 ms.
+  EXPECT_EQ((std::vector<int64_t>{300, 300}), transport_.connect_timeouts_ms());
+  EXPECT_EQ((std::vector<int64_t>{300, 300}), transport_.timeouts_ms());
+  EXPECT_EQ(0, mock_timer_.NowMonotonicMs() - start_ms);
 }
 
 // Time an address did not use goes to the ones after it: one that fails at

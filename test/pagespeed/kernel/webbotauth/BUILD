@@ -140,6 +140,7 @@ pagespeed_cc_test(
         "//pagespeed/kernel/util:util",
         "//pagespeed/kernel/webbotauth:webbotauth_netfetch",
         "//pagespeed/opt/http:http",
+        "//test/pagespeed/kernel/base:kernel_test_util",
         "//test/pagespeed/kernel/http:url_backend_testing",
     ],
 )
