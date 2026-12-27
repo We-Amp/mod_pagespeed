@@ -194,7 +194,7 @@ google_check_sudo() {
     note "the host's kernel log is not readable"
   fi
   if [[ -n "$seen" ]]; then
-    note "cause: the AppArmor profile of the host"
+    note "likely cause: the AppArmor profile of the host"
   else
     note "cause NOT shown: nothing above proves that AppArmor on the host refuses sudo"
   fi
@@ -506,10 +506,11 @@ google_apache() {
   restart_web || die "Apache does not start with the archived package"
   google_check_site "before" "${GOOGLE_VERSION}-0"
 
+  # First the repository: without it the steps would stop in any case.
+  google_candidate_repo
   google_check_htaccess
   check "the archived package is still installed" "${GOOGLE_VERSION}" "$(pkg_version mod-pagespeed-stable | cut -d- -f1)"
 
-  google_candidate_repo
   google_forward "forward" forward
   google_rollback "back" back
   google_forward "forward again" forward-again
