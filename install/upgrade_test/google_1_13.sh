@@ -135,6 +135,80 @@ sudo nginx -t && sudo systemctl restart nginx
 GUIDE
 }
 
+# ---------------------------------------------------------------------------
+# sudo in the container
+# ---------------------------------------------------------------------------
+# The guide's commands go through sudo. Where that is refused, the later checks
+# say something about this container and nothing about the upgrade.
+#
+# AlmaLinux and Rocky Linux ship /etc/shadow with mode 000. sudo then depends on
+# a helper, unix_chkpwd, that may read the file whatever its mode is. When sudo
+# is refused with that mode, the test container gets mode 400. That works around
+# the machine that runs the test. It is no step for a reader of the guide, and
+# no fault of the packages. What the host says about the helper is printed, so
+# that the log shows the cause.
+
+# The host's kernel log, or a failure when it cannot be read.
+google_host_kernel_log() { dmesg 2>/dev/null || sudo -n dmesg 2>/dev/null; }
+
+google_host_profiles() {
+  cat /sys/kernel/security/apparmor/profiles 2>/dev/null || sudo -n cat /sys/kernel/security/apparmor/profiles 2>/dev/null
+}
+
+google_check_sudo() {
+  local mode refused=0 seen="" log="$WORK/logs/sudo.log"
+  step "sudo in the container"
+  mode="$(in_ctr "stat -c %a /etc/shadow" || true)"
+  note "mode of /etc/shadow in the image: ${mode:-unknown}"
+  google_host_kernel_log >"$WORK/logs/kernel-before.log" || true
+  if in_ctr "sudo -n true" >"$log" 2>&1; then
+    pass "sudo works with that mode"
+  else
+    refused=1
+    note "sudo is refused with that mode:"
+    sed 's/^/  /' "$log"
+  fi
+
+  # Nothing here fails the run: it may not be readable, and then says so.
+  note "AppArmor on the host: $(cat /sys/module/apparmor/parameters/enabled 2>/dev/null || echo "not readable")"
+  if google_host_profiles >"$WORK/logs/host-profiles.log"; then
+    if grep chkpwd "$WORK/logs/host-profiles.log" >"$log"; then
+      note "the host's profile for unix_chkpwd: $(tr '\n' ' ' <"$log")"
+    else
+      note "the host has no profile for unix_chkpwd"
+    fi
+  else
+    note "the host's AppArmor profiles are not readable"
+  fi
+  [[ "$refused" -eq 1 ]] || return 0
+  if google_host_kernel_log >"$WORK/logs/kernel-after.log"; then
+    if grep -vxFf "$WORK/logs/kernel-before.log" "$WORK/logs/kernel-after.log" | grep DENIED | grep unix_chkpwd >"$log"; then
+      seen=1
+      note "the host denied this to unix_chkpwd during that sudo:"
+      head -5 "$log" | sed 's/^/  /'
+    else
+      note "the host's kernel log has no denial for unix_chkpwd during that sudo"
+    fi
+  else
+    note "the host's kernel log is not readable"
+  fi
+  if [[ -n "$seen" ]]; then
+    note "cause: the AppArmor profile of the host"
+  else
+    note "cause NOT shown: nothing above proves that AppArmor on the host refuses sudo"
+  fi
+
+  if [[ "$mode" == 0 ]]; then
+    in_ctr "chmod 400 /etc/shadow" || true
+    if in_ctr "sudo -n true" >"$log" 2>&1; then
+      pass "sudo works with mode 400 for /etc/shadow, set in this test container only"
+      return 0
+    fi
+    sed 's/^/  /' "$log"
+  fi
+  die "sudo does not work in the test container, so the guide's steps cannot run here; this says nothing about the upgrade"
+}
+
 # run_guide <function> <log name>: runs one block of the guide in the container.
 # The answers to its questions come from google_answers.
 run_guide() {
@@ -322,7 +396,13 @@ google_check_site() {
   fi
   page="$(in_ctr "curl -s http://localhost/index.html" || true)"
   if [[ "$page" == *'href="/untouched/plain.css"'* ]]; then pass "${label}: Disallow holds"; else fail "${label}: Disallow does not hold"; fi
-  if [[ "$page" == *"a comment to remove"* ]]; then fail "${label}: remove_comments does nothing"; else pass "${label}: remove_comments works"; fi
+  if [[ "$page" != *"</html>"* ]]; then
+    fail "${label}: no whole page, so nothing to say about remove_comments"
+  elif [[ "$page" == *"a comment to remove"* ]]; then
+    fail "${label}: remove_comments does nothing"
+  else
+    pass "${label}: remove_comments works"
+  fi
   check "${label}: the admin page answers on the server" "200" \
     "$(in_ctr "curl -s -o /dev/null -w '%{http_code}' http://localhost/pagespeed_admin/" || true)"
   if [[ -z "$OLD_CACHED_URL" ]]; then
@@ -335,9 +415,9 @@ google_check_site() {
     "$(in_ctr "curl -s -o /dev/null -w '%{http_code}' '${OLD_CACHED_URL}'" || true)"
 }
 
-google_pkg_absent() { # google_pkg_absent <label> <package>
-  local v; v="$(pkg_version "$2")"
-  if [[ -z "$v" || "$v" == *"not installed"* ]]; then pass "$1: $2 is not installed"; else fail "$1: $2 ${v} is still installed"; fi
+google_pkg_installed() { # google_pkg_installed <package>
+  local v; v="$(pkg_version "$1")"
+  [[ -n "$v" && "$v" != *"not installed"* ]]
 }
 
 google_forward() { # google_forward <label> <log name>
@@ -376,15 +456,39 @@ google_server_can_start() {
 
 google_rollback() { # google_rollback <label> <log name>
   step "$1: the guide's rollback"
+  local had_optimizer=0
+  if google_pkg_installed pagespeed-optimizer; then had_optimizer=1; fi
   if run_guide "$GUIDE_ROLLBACK" "$2"; then
     pass "$1: the guide's rollback ends without an error"
   else
     fail "$1: the guide's rollback stops"
     tail -12 "$WORK/logs/$2.log" | sed 's/^/  /'
   fi
-  google_pkg_absent "$1" pagespeed-optimizer
+  if [[ "$had_optimizer" -eq 0 ]]; then
+    fail "$1: pagespeed-optimizer was not installed before the rollback"
+  elif google_pkg_installed pagespeed-optimizer; then
+    fail "$1: pagespeed-optimizer $(pkg_version pagespeed-optimizer) is still installed"
+  else
+    pass "$1: the rollback removes pagespeed-optimizer"
+  fi
   google_server_can_start "$1"
   google_check_site "$1" "${GOOGLE_VERSION}-0"
+}
+
+# The guide's first step must stop on a directive that .htaccess files no longer
+# accept, and must name it: any other failure stops the steps too.
+google_check_htaccess() {
+  step "an .htaccess file with a directive that belongs in the server configuration"
+  in_ctr "mkdir -p /var/www/html/app && echo 'ModPagespeedMapOriginDomain http://localhost http://static.example.com' > /var/www/html/app/.htaccess"
+  if run_guide "$GUIDE_STEPS" htaccess; then
+    fail "the guide's steps do not stop on it"
+  elif grep -q '^/var/www/html/app/\.htaccess:1:ModPagespeedMapOriginDomain ' "$WORK/logs/htaccess.log"; then
+    pass "the guide's steps name it and stop"
+  else
+    fail "the guide's steps stop, but not on it"
+    tail -12 "$WORK/logs/htaccess.log" | sed 's/^/  /'
+  fi
+  in_ctr "rm -r /var/www/html/app"
 }
 
 # ---------------------------------------------------------------------------
@@ -401,15 +505,8 @@ google_apache() {
   restart_web || die "Apache does not start with the archived package"
   google_check_site "before" "${GOOGLE_VERSION}-0"
 
-  step "an .htaccess file with a directive that belongs in the server configuration"
-  in_ctr "mkdir -p /var/www/html/app && echo 'ModPagespeedMapOriginDomain http://localhost http://static.example.com' > /var/www/html/app/.htaccess"
-  if run_guide "$GUIDE_STEPS" htaccess; then
-    fail "the guide's steps do not stop on it"
-  else
-    pass "the guide's steps stop on it"
-  fi
+  google_check_htaccess
   check "the archived package is still installed" "${GOOGLE_VERSION}" "$(pkg_version mod-pagespeed-stable | cut -d- -f1)"
-  in_ctr "rm -r /var/www/html/app"
 
   google_candidate_repo
   google_forward "forward" forward
@@ -452,7 +549,12 @@ google_nginx() {
     fail "the list misses the load_module line in modules-enabled"
   fi
   in_ctr "echo x > /usr/lib/nginx/modules/ngx_pagespeed_module.so"
-  if in_ctr "nginx -t" >/dev/null 2>&1; then fail "nginx accepts a broken module: the next check says nothing"; fi
+  if in_ctr "nginx -t" >"$WORK/logs/broken-module.log" 2>&1; then
+    fail "nginx accepts a broken module: the next check says nothing"
+  elif ! grep -q 'ngx_pagespeed_module\.so' "$WORK/logs/broken-module.log"; then
+    fail "nginx refuses its configuration, but not for the broken module"
+    sed 's/^/  /' "$WORK/logs/broken-module.log"
+  fi
   # "Put a # before each line that the last command shows."
   cut -d: -f1,2 "$WORK/logs/take-out.log" | sort -u | docker exec -i "$CTR" sh -c \
     'while IFS=: read -r f n; do sed -i "${n}s/^/#/" "$f"; done'
@@ -462,10 +564,12 @@ google_nginx() {
     fail "nginx does not start: something still loads the old module"
     in_ctr "nginx -t" 2>&1 | sed 's/^/  /' || true
   fi
+  check "the page answers" "200" "$(in_ctr "curl -s -o /dev/null -w '%{http_code}' http://localhost/index.html" || true)"
   check "PageSpeed is out" "" "$(version_header http://localhost/index.html)"
 }
 
 google_1_13_run() {
+  google_check_sudo
   google_answers
   google_fixture
   "google_${SERVER}"
