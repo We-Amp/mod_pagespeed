@@ -119,7 +119,7 @@ function Restore-CleanState {
     Restore-VMSnapshot -VMName $VMName -Name $Snapshot -Confirm:$false -ErrorAction SilentlyContinue
 }
 
-trap { Restore-CleanState }
+trap { Restore-CleanState; break }
 
 # --- Validate inputs ---
 if (-not (Test-Path $MsiPath)) {
@@ -626,11 +626,8 @@ $gatingFixtures    = @(
 )
 $nonGatingFixtures = @($portFixtures | Where-Object { $gatingFixtures -notcontains $_ })
 # Wrap the GATING call in its own try/catch: on a gating failure we want a clean,
-# immediate fail with a clear message - NOT a cascade. The script-scope trap has
-# no `break`, so without this the gating throw would revert the VM and then resume
-# into the non-gating fixtures + Step 6 uninstall against the just-reverted VM,
-# burying the real "GATING port fixture FAILED" message under revert/uninstall
-# noise. Catch -> Restore-CleanState -> exit 1 short-circuits that.
+# immediate fail with a clear message. The script-scope trap would revert the VM
+# and stop the script too, but without the ::error:: line that names the fixture.
 try {
     Invoke-Command -VMName $VMName -Credential $cred -ScriptBlock $portFixtureScript `
         -ArgumentList @{ fixtures = $gatingFixtures; gating = $true }
