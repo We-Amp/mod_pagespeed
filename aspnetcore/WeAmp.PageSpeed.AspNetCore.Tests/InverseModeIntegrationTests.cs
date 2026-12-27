@@ -194,7 +194,7 @@ public partial class InverseModeIntegrationTests
     {
         if (SkipUnlessLiveNginx()) return;
 
-        var port = Internal.EphemeralLoopbackPort.Allocate();
+        var port = TestPorts.Allocate();
         using var host = await StartInverseHostAsync(port);
         using var client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
 
@@ -239,7 +239,7 @@ public partial class InverseModeIntegrationTests
     {
         if (SkipUnlessLiveNginx()) return;
 
-        var port = Internal.EphemeralLoopbackPort.Allocate();
+        var port = TestPorts.Allocate();
         using var host = await StartInverseHostAsync(port);
         using var client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}"), Timeout = TimeSpan.FromSeconds(10) };
 
@@ -259,7 +259,7 @@ public partial class InverseModeIntegrationTests
     {
         if (SkipUnlessLiveNginx()) return;
 
-        var port = Internal.EphemeralLoopbackPort.Allocate();
+        var port = TestPorts.Allocate();
         using var host = await StartInverseHostAsync(port, o =>
         {
             o.EnabledFilters = "rewrite_css";
@@ -294,7 +294,7 @@ public partial class InverseModeIntegrationTests
     {
         if (SkipUnlessLiveNginx()) return;
 
-        var port = Internal.EphemeralLoopbackPort.Allocate();
+        var port = TestPorts.Allocate();
         using var host = await StartInverseHostAsync(port, o => o.ExcludePaths.Add("/api/"));
         using var client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
 
@@ -310,7 +310,7 @@ public partial class InverseModeIntegrationTests
     {
         if (SkipUnlessLiveNginx()) return;
 
-        var port = Internal.EphemeralLoopbackPort.Allocate();
+        var port = TestPorts.Allocate();
         using var host = await StartInverseHostAsync(port);
         using var client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
 
@@ -329,7 +329,7 @@ public partial class InverseModeIntegrationTests
         // Kill nginx (or never let it start) and assert fail-OPEN to _next (raw HTML,
         // not 502). Implemented as: force the sidecar to a non-Running state by
         // pointing at a bogus binary so the middleware degrades gracefully.
-        var port = Internal.EphemeralLoopbackPort.Allocate();
+        var port = TestPorts.Allocate();
         using var host = await StartInverseHostAsync(port, o => o.Sidecar.BinaryPath = "/nonexistent/nginx");
         using var client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
 
@@ -345,7 +345,7 @@ public partial class InverseModeIntegrationTests
     {
         if (SkipUnlessLiveNginx()) return;
 
-        var port = Internal.EphemeralLoopbackPort.Allocate();
+        var port = TestPorts.Allocate();
         // Clear the allowlist seed entirely: prove optimization needs NO domain config
         // (forward-all default — the module implicitly authorizes same-origin).
         using var host = await StartInverseHostAsync(port, o => o.Domains.AuthorizedDomains.Clear());
@@ -367,7 +367,7 @@ public partial class InverseModeIntegrationTests
     {
         if (SkipUnlessLiveNginx()) return;
 
-        var port = Internal.EphemeralLoopbackPort.Allocate();
+        var port = TestPorts.Allocate();
         using var host = await StartHostVaryingCssAsync(port);
         using var client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
 
@@ -395,7 +395,7 @@ public partial class InverseModeIntegrationTests
     {
         if (SkipUnlessLiveNginx()) return;
 
-        var port = Internal.EphemeralLoopbackPort.Allocate();
+        var port = TestPorts.Allocate();
         var builder = Host.CreateDefaultBuilder()
             .ConfigureWebHostDefaults(web =>
             {
@@ -449,7 +449,7 @@ public partial class InverseModeIntegrationTests
     {
         if (SkipUnlessLiveNginx()) return;
 
-        var port = Internal.EphemeralLoopbackPort.Allocate();
+        var port = TestPorts.Allocate();
         var builder = Host.CreateDefaultBuilder()
             .ConfigureWebHostDefaults(web =>
             {
@@ -511,7 +511,7 @@ public partial class InverseModeIntegrationTests
     {
         if (SkipUnlessLiveNginx()) return;
 
-        var port = Internal.EphemeralLoopbackPort.Allocate();
+        var port = TestPorts.Allocate();
         var builder = Host.CreateDefaultBuilder()
             .ConfigureWebHostDefaults(web =>
             {
