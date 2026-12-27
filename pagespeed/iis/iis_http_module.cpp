@@ -1458,13 +1458,17 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 	// response the module has just handed to the rewriter
 	// (iis_daemon_html_capture.h).  `origin` is the response's header table
 	// at entry to this send, before the module changed it; `inflated` says
-	// the body the rewriter reads is the decoded one.  Nothing of the
-	// request or the response is changed.
+	// the body the rewriter reads is the decoded one.  `unreadable_coding`
+	// says the module cannot decode the response and lets it pass: the engine
+	// refuses such a page for its coding, whatever its body, so it is finished
+	// here and only counted.  Nothing of the request or the response is
+	// changed.
 	static void StartDaemonHtmlCapture(IHttpContext* http_context,
 	                                   IisInnerRequestContext* inner,
 	                                   const RewriteOptions* options,
 	                                   const DaemonHtmlHeaderLines& origin,
-	                                   bool inflated)
+	                                   bool inflated,
+	                                   bool unreadable_coding)
 	{
 		DaemonHtmlEngine* engine = inner->server_context()->daemon_html_engine(
 			inner->process_context()->site_id());
@@ -1487,6 +1491,11 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 		std::unique_ptr<IisDaemonHtmlCapture> capture(
 			new IisDaemonHtmlCapture(std::move(recording)));
 		capture->SetOrigin(200, origin, inflated);
+		if (unreadable_coding) {
+			capture->NoteBodyEnd(/*decoded_whole=*/true);
+			capture->Finish();
+			return;
+		}
 		if (IisServerContext::daemon_html_trace_on()) {
 			inner->set_daemon_html_trace_url(StrCat(facts.scheme, "://", facts.host, facts.path));
 		}
@@ -1679,7 +1688,7 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 			if (failed_pc == nullptr) {
 				init_status = "startup-failed";
 				writer.Write(StrCat(
-					"IISpeed failed to start.\n\n",
+					"mod_pagespeed failed to start.\n\n",
 					"Site: ", site_id, "\n",
 					"(no detail captured — check the Windows Application "
 					"event log and pagespeed LogDir)\n"), &handler);
@@ -1699,7 +1708,7 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 				case IisProcessContext::InitFailureKind::kCachePathEmpty:
 					init_status = "cache-path-empty";
 					writer.Write(StrCat(
-						"IISpeed is not running: no FileCachePath is configured.\n\n",
+						"mod_pagespeed is not running: no FileCachePath is configured.\n\n",
 						"Site:        ", site_id, "\n",
 						"Config file: ", checkpath.empty() ? GoogleString("(none found)") : checkpath, "\n\n",
 						"Add to pagespeed.config:\n",
@@ -1709,7 +1718,7 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 				case IisProcessContext::InitFailureKind::kCachePathMissing:
 					init_status = "cache-path-missing";
 					writer.Write(StrCat(
-						"IISpeed is not running: the configured FileCachePath does not exist\n",
+						"mod_pagespeed is not running: the configured FileCachePath does not exist\n",
 						"and we did not auto-create it.\n\n",
 						"FileCachePath: ", cache_path, "\n",
 						"Identity:      ", identity, "\n",
@@ -1725,7 +1734,7 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 				case IisProcessContext::InitFailureKind::kCachePathUnwritable:
 					init_status = "cache-path-not-writable";
 					writer.Write(StrCat(
-						"IISpeed is not running: the FileCachePath is not writable by the worker identity.\n\n",
+						"mod_pagespeed is not running: the FileCachePath is not writable by the worker identity.\n\n",
 						"FileCachePath: ", cache_path, "\n",
 						"Identity:      ", identity, "\n",
 						"OS error:      ", os_err, "\n\n",
@@ -1736,7 +1745,7 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 				case IisProcessContext::InitFailureKind::kCachePathCreateFailed:
 					init_status = "cache-path-create-failed";
 					writer.Write(StrCat(
-						"IISpeed is not running: auto-create of the per-site cache directory failed.\n\n",
+						"mod_pagespeed is not running: auto-create of the per-site cache directory failed.\n\n",
 						"FileCachePath: ", cache_path, "\n",
 						"Identity:      ", identity, "\n",
 						"OS error:      ", os_err, "\n\n",
@@ -1752,7 +1761,7 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 				case IisProcessContext::InitFailureKind::kDaemonVolumeSplit:
 					init_status = "daemon-volume-split";
 					writer.Write(StrCat(
-						"IISpeed is not running: the module refused to engage because"
+						"mod_pagespeed is not running: the module refused to engage because"
 						" of the optimizer worker's cache volume.\n\n",
 						"Volume path: ", cache_path, "\n\n",
 						"The Application event log entry from the source PageSpeed"
@@ -1772,7 +1781,7 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 					// failure kind; aliased locally for clarity.
 					const GoogleString& log_dir = cache_path;
 					writer.Write(StrCat(
-						"IISpeed is not running: auto-create of the log directory failed.\n\n",
+						"mod_pagespeed is not running: auto-create of the log directory failed.\n\n",
 						"LogDir:    ", log_dir, "\n",
 						"Identity:  ", identity, "\n",
 						"OS error:  ", os_err, "\n\n",
@@ -1789,7 +1798,7 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 				case IisProcessContext::InitFailureKind::kPostConfigFailed:
 					init_status = "post-config-failed";
 					writer.Write(StrCat(
-						"IISpeed failed to start.\n\n",
+						"mod_pagespeed failed to start.\n\n",
 						"Site:   ", site_id, "\n",
 						"Reason: ", os_err, "\n"), &handler);
 					break;
@@ -1798,7 +1807,7 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 				default:
 					init_status = "startup-failed";
 					writer.Write(StrCat(
-						"IISpeed failed to start.\n\n",
+						"mod_pagespeed failed to start.\n\n",
 						"Site: ", site_id, "\n",
 						"(see pagespeed LogDir for details)\n"), &handler);
 					break;
@@ -2929,6 +2938,11 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 							if (inflater == nullptr)
 							{
 								log(pHttpContext, "OnSendResponse ---  unknown encoding %s", encoding.c_str());
+								if (daemon_html_wanted) {
+									StartDaemonHtmlCapture(pHttpContext, innerContext, options,
+										daemon_html_origin, /*inflated=*/false,
+										/*unreadable_coding=*/true);
+								}
 								DropUnstartedBaseFetch(innerContext);
 								
 								innerContext->set_leave(true);
@@ -3003,7 +3017,8 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 				if (daemon_html_wanted && pProvider->GetHeadersBeingSent() &&
 					pResponseStruct->StatusCode == 200) {
 					StartDaemonHtmlCapture(pHttpContext, innerContext, options,
-						daemon_html_origin, request_context->inflater() != nullptr);
+						daemon_html_origin, request_context->inflater() != nullptr,
+						/*unreadable_coding=*/false);
 				}
 				log(pHttpContext, "OnSendResponse ---  proxy fetch set - [%p]", innerContext->proxy_fetch());
 				} // if (innerContext->proxy_fetch() == NULL && innerContext->base_fetch() != NULL) 

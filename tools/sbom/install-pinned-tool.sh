@@ -15,6 +15,8 @@
 #        PINNED_TOOL_BASE  override of https://github.com/anchore (tests)
 #        FETCH_RETRY_*     see tools/ci/fetch_retry.sh (per-download retries)
 #        PINNED_TOOL_OS / PINNED_TOOL_ARCH  override platform (tests)
+# Exit:  0 ok, 2 usage, 4 the download failed (a report-only job may go on
+#        without the tool), 1 anything else, a checksum mismatch included.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 
@@ -47,10 +49,10 @@ trap 'rm -rf "$tmp"' EXIT
 attempt=1
 while :; do
   rm -f "$tmp/$tarball" "$tmp/$sums"
-  err=""
+  err="" status=1
   if ! bash "$here/../ci/fetch_retry.sh" "$url/$tarball" "$tmp/$tarball" \
      || ! bash "$here/../ci/fetch_retry.sh" "$url/$sums" "$tmp/$sums"; then
-    err="download failed"
+    err="download failed" status=4
   else
     want="$(awk -v f="$tarball" '$2==f || $2=="*"f {print $1; exit}' "$tmp/$sums")"
     got="$(sha256_of "$tmp/$tarball")"
@@ -64,7 +66,7 @@ while :; do
   echo "install-pinned-tool: $tool $version attempt $attempt/$retries: $err" >&2
   if [ "$attempt" -ge "$retries" ]; then
     echo "install-pinned-tool: ABORTING: $tool $version not installed (nothing was extracted)" >&2
-    exit 1
+    exit "$status"
   fi
   attempt=$((attempt + 1))
   sleep "${INSTALL_RETRY_SLEEP:-2}"

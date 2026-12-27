@@ -405,6 +405,13 @@ void ps_log_cut_short(ngx_http_request_t* r) {
                 &r->uri);
 }
 
+// Whether the client can tell that a response stops before its end.  Without a
+// length or framing, the end of the connection is the end of the response.
+bool ps_client_sees_missing_end(const ngx_http_request_t* r) {
+  return r->headers_out.content_length_n >= 0 || r->chunked ||
+         r->http_version >= NGX_HTTP_VERSION_20;
+}
+
 void ps_daemon_html_latency_page_end(ngx_http_request_t* r, ngx_chain_t* in);
 
 // nginx requires a content handler that does not use the request body to
@@ -952,14 +959,22 @@ ngx_int_t ps_base_fetch_handler(ngx_http_request_t* r) {
                 "CollectAccumulatedWrites, %d", rc);
 
   if (rc == NGX_ERROR) {
-    if (ctx->base_fetch->CutShort()) {
+    const bool cut_short = ctx->base_fetch->CutShort();
+    if (cut_short) {
       ps_log_cut_short(r);
     }
     ps_set_buffered(r, false);
     ps_release_base_fetch(ctx);
+    if (cut_short && r == r->main && ps_client_sees_missing_end(r)) {
+      // nginx holds back a small output (postpone_output), so the headers may
+      // still be here.  Send what there is before the connection ends, as
+      // proxy_pass does.
+      r->keepalive = 0;
+      return ngx_http_send_special(r, NGX_HTTP_FLUSH);
+    }
     // The headers went out above or in an earlier call, so there is no
     // status left to answer with: end the request and its connection.  For a
-    // subrequest that ends the main request too, as a failed proxy_pass does.
+    // subrequest that ends the main request too.
     return NGX_ERROR;
   }
 

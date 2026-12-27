@@ -354,11 +354,18 @@ TEST_F(IisFinalViewPinTest, TheBodyIsRecordedOnlyBeforeTheResponseIsCleared) {
        at = send.find("daemon_html_capture()->AddBody(", at + 1)) {
     EXPECT_LT(at, clear_at);
   }
-  // The capture starts only once the rewriter has the response.
-  const size_t start_at = send.find("StartDaemonHtmlCapture(pHttpContext,");
+  // The capture starts only once the rewriter has the response.  The one
+  // other call, ahead of it, is for a response in a coding the module cannot
+  // read, which is only counted.
+  const size_t unreadable_at = send.find("if(inflater==nullptr)");
+  const size_t counted_at = send.find("StartDaemonHtmlCapture(pHttpContext,");
+  const size_t start_at = send.rfind("StartDaemonHtmlCapture(pHttpContext,");
+  ASSERT_NE(GoogleString::npos, unreadable_at);
   ASSERT_NE(GoogleString::npos, start_at);
+  EXPECT_LT(unreadable_at, counted_at);
+  EXPECT_LT(counted_at, send.find("DropUnstartedBaseFetch(", unreadable_at));
   EXPECT_LT(send.find("innerContext->set_proxy_fetch(f);"), start_at);
-  EXPECT_EQ(2, CountOf(cc, "StartDaemonHtmlCapture("));
+  EXPECT_EQ(3, CountOf(cc, "StartDaemonHtmlCapture("));
 
   // Nothing else feeds it: not the base fetch that writes the rewritten
   // output, not the final-view registration.

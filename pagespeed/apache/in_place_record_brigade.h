@@ -28,13 +28,24 @@ namespace net_instaweb {
 
 class IproRecorder;
 
+// What the in-place filters of one response share, in the request's pool.
+struct InPlaceRecording {
+  // Null once the recorder is finished and deleted.
+  IproRecorder* recorder;
+  // Whether the recorder was offered the response's headers.
+  bool headers_offered;
+};
+
 // The body walk of the in-place recording filter: feeds the content of one
-// brigade to `recorder`, without passing the brigade on or changing which
-// buckets it holds (beyond what reading a bucket does to it).
+// brigade to `recording->recorder`, without passing the brigade on or changing
+// which buckets it holds (beyond what reading a bucket does to it).
 //
-// `offer_preliminary_headers` runs once, just before the first data bucket
-// of the brigade, so the recorder can decide from the headers before any
-// body byte is read.
+// `offer_preliminary_headers` runs once per response, at its first bucket
+// other than EOS, so the recorder can decide from the headers before any body
+// byte is read.  That bucket can be a FLUSH without any data: mod_proxy sends
+// one when the origin's headers arrive ahead of its body.  The headers must
+// not be read later than that, because once a brigade has passed mod_deflate,
+// they state a compression that the bytes seen here do not have.
 //
 // The walk stops at EOS, and as soon as the recorder no longer wants the
 // body (IproRecorder::wants_body): a response it will not record -- HTML,
@@ -45,7 +56,7 @@ class IproRecorder;
 // Returns APR_SUCCESS, or the status of a bucket read that failed, after
 // failing the recording; the caller logs it and returns it.
 apr_status_t FeedBrigadeToInPlaceRecorder(
-    apr_bucket_brigade* bb, IproRecorder* recorder,
+    apr_bucket_brigade* bb, InPlaceRecording* recording,
     const std::function<void()>& offer_preliminary_headers);
 
 }  // namespace net_instaweb

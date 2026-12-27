@@ -96,12 +96,12 @@ class _Answer(NamedTuple):
     whole: bool  # the answer ended the way its headers said it would
 
 
-def _get(path: str) -> _Answer:
-    """GET over HTTP/1.1; reads to the end of the answer, or until the server
-    closes the connection."""
+def _get(path: str, version: str = "1.1") -> _Answer:
+    """GET; reads to the end of the answer, or until the server closes the
+    connection."""
     port = int(os.environ["PAGESPEED_STRIP_TAGS_PORT"])
     with socket.create_connection(("localhost", port), timeout=SILENCE_S) as conn:
-        conn.sendall((f"GET {path} HTTP/1.1\r\nHost: {HOST}:{port}\r\n"
+        conn.sendall((f"GET {path} HTTP/{version}\r\nHost: {HOST}:{port}\r\n"
                       "Accept-Encoding: identity\r\n\r\n").encode("latin-1"))
         with conn.makefile("rb") as stream:
             try:
@@ -130,8 +130,11 @@ def _read_answer(stream) -> _Answer:
                     break
                 body += data
             whole = len(body) == length
+        elif "transfer-encoding" not in headers:
+            # Ends with the connection: whole, for all the client can tell.
+            body, whole = stream.read(), True
         else:
-            assert headers.get("transfer-encoding") == "chunked", headers
+            assert headers["transfer-encoding"] == "chunked", headers
             while True:
                 line = stream.readline()
                 if not line.endswith(b"\r\n"):
@@ -171,24 +174,29 @@ def test_a_file_cut_short_is_an_error_for_the_visitor(how, framing, server_confi
     reports = _cut_short_reports(path) if server_config.is_nginx else 0
     answer = _get(path)
     assert answer.body != BODY, "the origin was meant to stop early"
-    if answer.status is None:
-        # nginx still held the headers when the origin failed: it sends nothing
-        # until it has postpone_output (1460) bytes. Closing the connection drops
-        # them. Always so for "begun"; for the others when the headers reach
-        # nginx before the first part of the file does.
-        assert server_config.is_nginx, "Apache answers with an error page"
-        assert _cut_short_reports(path) == reports + 1, "closed for another reason"
-    elif answer.status == 200:
-        # The headers were on their way before the origin failed: the
-        # connection ends before the answer does.
+    assert answer.status is not None, "the connection was closed without an answer"
+    if answer.status == 200:
+        # nginx had the headers before the origin failed: what it has goes out,
+        # and the connection ends before the answer does. Also for "begun",
+        # which is less than nginx collects before it sends (postpone_output).
         assert not answer.whole, (
             f"{len(answer.body)} of {len(BODY)} bytes passed on as the whole file")
+        assert BODY.startswith(answer.body)
         assert server_config.is_nginx, "Apache still had the headers in hand"
+        assert _cut_short_reports(path) == reports + 1, "closed for another reason"
     else:
         assert answer.status == 502, answer.headers
         assert answer.whole
         assert BODY[:64] not in answer.body
         assert "max-age=600" not in answer.headers.get("cache-control", "")
+
+
+@pytest.mark.nginx_only  # Apache answers with an error page
+def test_a_client_that_cannot_see_the_cut_gets_no_part_of_the_file():
+    """HTTP/1.0 has no chunks: for a file of unknown length the end of the
+    connection is the end of the file."""
+    answer = _get("/cut_off/begun/chunked/file.bin", version="1.0")
+    assert not (answer.status == 200 and answer.whole), answer
 
 
 if __name__ == "__main__":

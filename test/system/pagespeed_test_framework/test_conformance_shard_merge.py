@@ -100,13 +100,13 @@ def test_the_summary_is_the_lanes_line(tmp_path):
         write_run(tmp_path / name, port, 3)
     _, apache = run(tmp_path / "a", "apache", 3)
     _, nginx = run(tmp_path / "n", "nginx", 3)
-    # The Apache lane keeps 292 rows and leaves 90 out; it skips 24 audit
-    # copies. The nginx lane runs all 382 and skips 88, and 37 audit copies.
-    assert apache[0] == ("HTML cache conformance on the apache lane: 292 rows, 292 passed, "
+    # The Apache lane keeps 293 rows and leaves 90 out; it skips 24 audit
+    # copies. The nginx lane runs all 383 and skips 88, and 37 audit copies.
+    assert apache[0] == ("HTML cache conformance on the apache lane: 293 rows, 293 passed, "
                          "0 failed, 0 skipped, 90 for other ports deselected")
     assert apache[1] == ("HTML cache conformance mode audit on the apache lane: 146 copies, "
                          "122 passed, 0 failed, 24 skipped")
-    assert nginx[0] == ("HTML cache conformance on the nginx lane: 382 rows, 294 passed, "
+    assert nginx[0] == ("HTML cache conformance on the nginx lane: 383 rows, 295 passed, "
                         "0 failed, 88 skipped, 0 for other ports deselected")
     assert nginx[1] == ("HTML cache conformance mode audit on the nginx lane: 146 copies, "
                         "109 passed, 0 failed, 37 skipped")

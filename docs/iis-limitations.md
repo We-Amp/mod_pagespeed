@@ -99,10 +99,10 @@ enforced on IIS as on the other ports.
   and a hard cap of 1000 entries per worker process; past the cap one final
   entry says so and nothing further is written (a FATAL included) until the
   application pool recycles.
-- The `PageSpeed` event source is not registered by the installer yet, so
-  entries appear with Event Viewer's "The description for Event ID … cannot
-  be found" preface above the message text; the message itself is intact.
-  Registering the source is a later installer change.
+- The installer registers the `PageSpeed` event source, so Event Viewer shows
+  an entry as its text. Where the module was put in place without the
+  installer, "The description for Event ID 1000 … cannot be found" stands above
+  the text; the text itself is intact.
 
 ## Functional Limitations
 
