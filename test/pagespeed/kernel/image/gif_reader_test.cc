@@ -983,6 +983,25 @@ TEST(ApplyQuirksModeToImage, TestLoopCount) {
       expected_firefox_spec, expected_chrome_spec);
 }
 
+// Chrome repeats an animation as often as its loop count says after showing it
+// once.  A count of 0 is for ever and stays 0, and the raised count stays
+// within the 16 bits that WebP has for it.
+TEST(ApplyQuirksModeToImage, TestLoopCountLimits) {
+  ImageSpec image_spec;
+  FrameSpec frame_spec;
+  image_spec.width = frame_spec.width = 100;
+  image_spec.height = frame_spec.height = 100;
+  const unsigned int kCases[][2] = {
+      {0, 0}, {1, 2}, {65534, 65535}, {65535, 65535}};
+  for (const auto& loop : kCases) {
+    image_spec.loop_count = loop[0];
+    ImageSpec expected_chrome_spec = image_spec;
+    expected_chrome_spec.loop_count = loop[1];
+    CheckQuirksModeChangesToImageSpec(frame_spec, image_spec, true, image_spec,
+                                      image_spec, expected_chrome_spec);
+  }
+}
+
 TEST(ApplyQuirksModeToImage, TestNoop) {
   ImageSpec image_spec;
   FrameSpec frame_spec;

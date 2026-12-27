@@ -15,6 +15,10 @@
 // full certificate and host-name verification) and writes every kid-bearing key
 // into the cache as a positive entry via WarmKeyDirectoryCache(). Between
 // cycles it waits one (jittered) refresh interval on a condvar, interruptibly.
+// After a refresh that fetched nothing it waits less (NextWaitMs): 30 seconds,
+// then twice as long after each further failure, up to the refresh interval,
+// so a directory that was briefly unreachable is back within a minute rather
+// than after a whole interval.
 // D4 strict-expiry: a failed refresh writes nothing; stale entries lapse on
 // their own TTL (no serve-stale).
 //
@@ -27,7 +31,10 @@
 // fetches; the others skip the fetch and read what it wrote to the cache. The
 // holder keeps the lease between cycles and renews it every cycle, and
 // releases it when a refresh fetched nothing, so another process tries at
-// its own next cycle; a lease whose holder stopped renewing (a process that died) can be taken over once
+// its own next cycle, and the process itself tries again after its shorter
+// retry wait; while a directory stays unreachable every process that gets
+// the lease does so, each with one bounded fetch per retry step. A lease
+// whose holder stopped renewing (a process that died) can be taken over once
 // it is older than LeaseMs(). Every attempt is a single non-waiting try at the
 // process's own jittered time, so a freed lease is taken by one process, not
 // all at once. Without a lock manager every cycle fetches.
@@ -133,6 +140,18 @@ class KeyDirectoryWarmer : public ThreadSystem::Thread {
   // process holds the lease.
   int MaybeRefresh();
 
+  // How long the run loop waits after a cycle that returned `result` (what
+  // MaybeRefresh() gave): the refresh interval after a refresh that wrote
+  // keys or a cycle another process covered; kFirstRetrySec after one that
+  // fetched nothing, then twice as long after each further one, never longer
+  // than the refresh interval. Only a refresh that wrote keys starts the
+  // steps over; a skipped cycle leaves them where they were. The
+  // per-process spread is added to every wait. Only called on the warmer
+  // thread (or directly by unit tests).
+  int64_t NextWaitMs(int result);
+  // The first wait after a refresh that fetched nothing.
+  static constexpr int64_t kFirstRetrySec = 30;
+
   // The lease's lock name: bounded in length whatever the URL.
   GoogleString LeaseName() const;
   // The lease age after which another process may take it over.
@@ -184,6 +203,11 @@ class KeyDirectoryWarmer : public ThreadSystem::Thread {
   NamedLockManager* lock_manager_ = nullptr;
   std::unique_ptr<NamedLock> lease_;
   RefCountedPtr<LeaseAttempt> unanswered_attempt_;
+
+  // The retry step after the last refresh that fetched nothing, without the
+  // spread; 0 when no refresh failed since the last one that wrote keys.
+  // Only touched on the warmer thread.
+  int64_t retry_step_ms_ = 0;
 
   std::unique_ptr<ThreadSystem::CondvarCapableMutex> mutex_;
   std::unique_ptr<ThreadSystem::Condvar> condvar_;

@@ -63,7 +63,8 @@ class TcpServerThreadForTesting : public ThreadSystem::Thread {
   apr_port_t GetListeningPort();
 
   // Helper to deal with only allocating the listening port once.
-  // port_number must be a pointer to a static apr_port_t.
+  // port_number must be a pointer to a static apr_port_t. The port stays
+  // reserved, bound by a socket that does not listen, until apr_terminate().
   static void PickListenPortOnce(apr_port_t* port_number);
 
  protected:

@@ -249,12 +249,10 @@ void CurlUrlAsyncFetcher::FetchOverUnixSocket(
              max_response_body_bytes, message_handler, async_fetch, timed_out);
 }
 
-void CurlUrlAsyncFetcher::FetchPinned(const GoogleString& url,
-                                      StringPiece pinned_address,
-                                      int64 timeout_ms,
-                                      size_t max_response_body_bytes,
-                                      MessageHandler* message_handler,
-                                      AsyncFetch* async_fetch) {
+void CurlUrlAsyncFetcher::FetchPinned(
+    const GoogleString& url, StringPiece pinned_address, int64 timeout_ms,
+    size_t max_response_body_bytes, MessageHandler* message_handler,
+    AsyncFetch* async_fetch, int64 connect_timeout_ms) {
   // The address must be a bare IP address, and an URL that names an address
   // itself must name this one.
   IpBytes pinned;
@@ -280,7 +278,7 @@ void CurlUrlAsyncFetcher::FetchPinned(const GoogleString& url,
   }
   StartFetch(url, "" /* socket_path */, pinned_address, timeout_ms,
              max_response_body_bytes, message_handler, async_fetch,
-             nullptr /* timed_out */);
+             nullptr /* timed_out */, connect_timeout_ms);
 }
 
 void CurlUrlAsyncFetcher::FailBeforeStart(AsyncFetch* async_fetch) {
@@ -295,13 +293,11 @@ void CurlUrlAsyncFetcher::FailBeforeStart(AsyncFetch* async_fetch) {
   }
 }
 
-void CurlUrlAsyncFetcher::StartFetch(const GoogleString& url,
-                                     StringPiece socket_path,
-                                     StringPiece pinned_address,
-                                     int64 timeout_ms,
-                                     size_t max_response_body_bytes,
-                                     MessageHandler* message_handler,
-                                     AsyncFetch* async_fetch, bool* timed_out) {
+void CurlUrlAsyncFetcher::StartFetch(
+    const GoogleString& url, StringPiece socket_path,
+    StringPiece pinned_address, int64 timeout_ms,
+    size_t max_response_body_bytes, MessageHandler* message_handler,
+    AsyncFetch* async_fetch, bool* timed_out, int64 connect_timeout_ms) {
   if (shutdown_) {
     message_handler->Message(
         kWarning, "CurlUrlAsyncFetcher is shut down, cannot fetch: %s",
@@ -333,6 +329,9 @@ void CurlUrlAsyncFetcher::StartFetch(const GoogleString& url,
   curl_fetch->set_timed_out_flag(timed_out);
   if (timeout_ms > 0) {
     curl_fetch->set_timeout_ms(timeout_ms);
+  }
+  if (connect_timeout_ms > 0) {
+    curl_fetch->set_connect_timeout_ms(connect_timeout_ms);
   }
   if (max_response_body_bytes > 0) {
     curl_fetch->set_max_response_body_bytes(max_response_body_bytes);

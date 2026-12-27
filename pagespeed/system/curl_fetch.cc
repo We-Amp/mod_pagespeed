@@ -138,8 +138,11 @@ bool CurlFetch::InitCurl(CurlUrlAsyncFetcher* fetcher) {
   if (timeout_ms > 0) {
     curl_easy_setopt(curl_handle_, CURLOPT_TIMEOUT_MS,
                      static_cast<long>(timeout_ms));
-    curl_easy_setopt(curl_handle_, CURLOPT_CONNECTTIMEOUT_MS,
-                     static_cast<long>(timeout_ms));
+    curl_easy_setopt(
+        curl_handle_, CURLOPT_CONNECTTIMEOUT_MS,
+        static_cast<long>(connect_timeout_ms_ > 0
+                              ? std::min(connect_timeout_ms_, timeout_ms)
+                              : timeout_ms));
   }
 
   // Idle connection cap (see set_idle_connection_timeout_ms()): libcurl

@@ -74,6 +74,11 @@ class CurlFetch : public PoolElement<CurlFetch> {
   // (0) keep the fetcher's configured timeout and the compile-time
   // response-body cap.
   void set_timeout_ms(int64 timeout_ms) { timeout_ms_ = timeout_ms; }
+  // A shorter limit for establishing the connection alone (TCP and TLS);
+  // the default (0) gives that phase the whole timeout, as before.
+  void set_connect_timeout_ms(int64 connect_timeout_ms) {
+    connect_timeout_ms_ = connect_timeout_ms;
+  }
   void set_max_response_body_bytes(size_t max) {
     max_response_body_bytes_ = max;
   }
@@ -115,6 +120,7 @@ class CurlFetch : public PoolElement<CurlFetch> {
   GoogleString pinned_address_;  // FetchPinned(); empty otherwise
   bool* timed_out_flag_ = nullptr;
   int64 timeout_ms_ = 0;                     // 0: use the fetcher's timeout
+  int64 connect_timeout_ms_ = 0;             // 0: the same as the timeout
   size_t max_response_body_bytes_ = 0;       // 0: use the compile-time cap
   char error_buffer_[CURL_ERROR_SIZE] = {};  // CURLOPT_ERRORBUFFER
 

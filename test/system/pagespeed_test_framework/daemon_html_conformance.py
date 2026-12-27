@@ -896,9 +896,9 @@ def live_rows(cases: dict, port: Optional[str] = None) -> List[dict]:
 # in the same change. They are not read from conformance_cases.json: a count
 # taken from the file it checks would never notice a row that is gone.
 LIVE_ROWS_THAT_RUN = 171
-LIVE_ROWS_PENDING = 217
+LIVE_ROWS_PENDING = 218
 # The same on a lane that serves cached HTML (CACHED_HTML_PORTS).
-LIVE_ROWS_THAT_RUN_CACHED_HTML = 382
+LIVE_ROWS_THAT_RUN_CACHED_HTML = 383
 LIVE_ROWS_PENDING_CACHED_HTML = 6
 
 

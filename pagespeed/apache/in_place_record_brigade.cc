@@ -32,9 +32,9 @@
 namespace net_instaweb {
 
 apr_status_t FeedBrigadeToInPlaceRecorder(
-    apr_bucket_brigade* bb, IproRecorder* recorder,
+    apr_bucket_brigade* bb, InPlaceRecording* recording,
     const std::function<void()>& offer_preliminary_headers) {
-  bool first = true;
+  IproRecorder* recorder = recording->recorder;
 
   // Iterate through all buckets, saving content in the recorder.  Stop early
   // at EOS, or once the recorder no longer wants the body.
@@ -42,18 +42,16 @@ apr_status_t FeedBrigadeToInPlaceRecorder(
        !(bucket == APR_BRIGADE_SENTINEL(bb) || APR_BUCKET_IS_EOS(bucket) ||
          !recorder->wants_body());
        bucket = APR_BUCKET_NEXT(bucket)) {
-    if (!APR_BUCKET_IS_METADATA(bucket)) {
-      if (first) {
-        first = false;
-        offer_preliminary_headers();
-      }
-
+    if (!recording->headers_offered) {
+      recording->headers_offered = true;
+      offer_preliminary_headers();
       // The headers may have just decided it (HTML, an encoded origin):
       // then not even this bucket is read.
       if (!recorder->wants_body()) {
         break;
       }
-
+    }
+    if (!APR_BUCKET_IS_METADATA(bucket)) {
       // Content bucket.
       const char* buf = nullptr;
       size_t bytes = 0;

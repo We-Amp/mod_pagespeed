@@ -20,6 +20,9 @@ Ported from: pagespeed/automatic/system_tests/optimize_to_webp.sh
 These tests verify WebP conversion works correctly for different browsers.
 """
 
+import re
+from urllib.parse import urljoin, urlsplit
+
 import pytest
 
 from pagespeed_test_framework import (
@@ -135,6 +138,39 @@ class TestOptimizeToWebp:
             r'xCuppa\.png\.pagespeed\.ic\.[^"]*\.webp',
             "PNG should be converted to WebP",
         )
+
+    def test_endless_gif_is_endless_as_webp(
+        self, client: PageSpeedClient, test_root: str
+    ):
+        """A GIF that repeats for ever does so as a WebP too."""
+        url = (
+            f"{test_root}/optimize_for_bandwidth/webp_urls/rewrite_webp.html"
+            "?PageSpeedFilters=convert_to_webp_lossless,convert_to_webp_animated,recompress_png"
+        )
+        headers = {"Accept": "text/html, image/webp"}
+
+        response = client.fetch_until_contains(
+            url,
+            pattern=r'xPageSpeedAnimationSmall\.gif\.pagespeed\.ic\.[^"]*\.webp',
+            timeout=60.0,
+            headers=headers,
+        )
+        assert_http_status(response, 200)
+        src = re.search(
+            r'"([^"]*xPageSpeedAnimationSmall\.gif\.pagespeed\.ic\.[^"]*\.webp)"',
+            response.text,
+        ).group(1)
+
+        image = client.get(
+            urlsplit(urljoin(f"http://host{url}", src)).path, headers=headers
+        )
+        assert_http_status(image, 200)
+        assert image.body[:4] == b"RIFF" and image.body[8:12] == b"WEBP"
+        # The ANIM chunk: name, size, background color (4 bytes each), then how
+        # often the animation plays (2 bytes, 0 means for ever).
+        anim = image.body.index(b"ANIM")
+        plays = int.from_bytes(image.body[anim + 12 : anim + 14], "little")
+        assert plays == 0, f"the animation plays {plays} time(s)"
 
     def test_animated_webp_requires_the_animated_filter(
         self, client: PageSpeedClient, test_root: str

@@ -70,10 +70,11 @@ CurlKeyDirectoryTransport::~CurlKeyDirectoryTransport() { ShutDown(); }
 void CurlKeyDirectoryTransport::ShutDown() { fetcher_->ShutDown(); }
 
 void CurlKeyDirectoryTransport::FetchPinned(
-    const GoogleString& url, const GoogleString& address, int64_t timeout_ms,
-    size_t max_response_bytes, MessageHandler* handler, AsyncFetch* fetch) {
+    const GoogleString& url, const GoogleString& address,
+    int64_t connect_timeout_ms, int64_t timeout_ms, size_t max_response_bytes,
+    MessageHandler* handler, AsyncFetch* fetch) {
   fetcher_->FetchPinned(url, address, timeout_ms, max_response_bytes, handler,
-                        fetch);
+                        fetch, connect_timeout_ms);
 }
 
 GoogleString RelaxingFetchHttpsToken(StringPiece fetch_https) {

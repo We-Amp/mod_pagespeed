@@ -3,8 +3,10 @@
 
 #include "pagespeed/kernel/webbotauth/file_key_directory_cache.h"
 
+#include <cstdarg>
 #include <memory>
 
+#include "pagespeed/kernel/base/message_handler.h"
 #include "pagespeed/kernel/base/null_message_handler.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/webbotauth/key_directory.h"
@@ -25,6 +27,62 @@ const char kKeyB[] =
     "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"b\","
     "\"x\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}]}";
 const char kPath[] = "/etc/keys.json";
+
+// The in-memory file system with two things a real one does: a reported
+// size that is the file's allocation rather than its length (set_size_extra),
+// and an open that fails and says so (set_fail_opens).
+class TestFileSystem : public MemFileSystem {
+ public:
+  TestFileSystem(ThreadSystem* threads, Timer* timer)
+      : MemFileSystem(threads, timer) {}
+
+  void set_size_extra(int64 extra) { size_extra_ = extra; }
+  void set_fail_opens(bool fail) { fail_opens_ = fail; }
+
+  bool Size(const StringPiece& path, int64* size,
+            MessageHandler* handler) const override {
+    if (!MemFileSystem::Size(path, size, handler)) return false;
+    *size += size_extra_;
+    return true;
+  }
+
+  InputFile* OpenInputFile(const char* filename,
+                           MessageHandler* handler) override {
+    if (fail_opens_) {
+      ++failed_opens_;
+      handler->Message(kError, "opening input file %s: permission denied",
+                       filename);
+      return nullptr;
+    }
+    return MemFileSystem::OpenInputFile(filename, handler);
+  }
+
+  int failed_opens() const { return failed_opens_; }
+
+ private:
+  int64 size_extra_ = 0;
+  bool fail_opens_ = false;
+  int failed_opens_ = 0;
+};
+
+// Counts the errors it is given.
+class ErrorCountingHandler : public NullMessageHandler {
+ public:
+  int errors() const { return errors_; }
+
+ protected:
+  void MessageVImpl(MessageType type, const char* /*msg*/,
+                    va_list /*args*/) override {
+    if (type == kError) ++errors_;
+  }
+  void MessageSImpl(MessageType type,
+                    const GoogleString& /*message*/) override {
+    if (type == kError) ++errors_;
+  }
+
+ private:
+  int errors_ = 0;
+};
 
 class FileKeyDirectoryCacheTest : public testing::Test {
  protected:
@@ -51,7 +109,7 @@ class FileKeyDirectoryCacheTest : public testing::Test {
 
   NullThreadSystem threads_;
   MockTimer timer_;
-  MemFileSystem fs_;
+  TestFileSystem fs_;
   NullMessageHandler handler_;
   FileKeyDirectoryCache cache_;
 };
@@ -155,6 +213,118 @@ TEST_F(FileKeyDirectoryCacheTest, OversizedFileYieldsEmptyDirectory) {
             small_cache.Get(&fs_, timer_.NowMs(), kPath, &handler_)
                 ->GetKey("", "a", 0)
                 .status);
+}
+
+TEST_F(FileKeyDirectoryCacheTest, OversizedFileIsNotReopened) {
+  // A file whose capped read fails and whose reported size is above the cap
+  // is too large: a definite answer for this modification time and size.
+  // After the one read that found out, it is not opened again at every
+  // recheck interval.
+  FileKeyDirectoryCache small_cache(16);
+  WriteKeys(kKeyA);
+  fs_.ClearStats();
+  EXPECT_EQ(KeyLookupResult::kNotFound,
+            small_cache.Get(&fs_, timer_.NowMs(), kPath, &handler_)
+                ->GetKey("", "a", 0)
+                .status);
+  EXPECT_EQ(1, fs_.num_input_file_opens());
+  fs_.ClearStats();
+  for (int i = 0; i < 3; ++i) {
+    AdvancePastRecheckInterval();
+    EXPECT_EQ(KeyLookupResult::kNotFound,
+              small_cache.Get(&fs_, timer_.NowMs(), kPath, &handler_)
+                  ->GetKey("", "a", 0)
+                  .status);
+  }
+  EXPECT_EQ(0, fs_.num_input_file_opens());
+}
+
+TEST_F(FileKeyDirectoryCacheTest, AllocatedSizeAboveTheCapStillLoadsTheKeys) {
+  // A file system may report a file's allocation as its size, which can be
+  // well above its length. The cap is on the content: a key file within it
+  // loads whatever size is reported.
+  fs_.set_size_extra(4 * 1024 * 1024);
+  WriteKeys(kKeyA);
+  EXPECT_EQ(KeyLookupResult::kFound, Lookup("a"));
+  // And a change is still picked up.
+  AdvancePastRecheckInterval();
+  WriteKeys(kKeyB);
+  EXPECT_EQ(KeyLookupResult::kNotFound, Lookup("a"));
+  EXPECT_EQ(KeyLookupResult::kFound, Lookup("b"));
+}
+
+TEST_F(FileKeyDirectoryCacheTest, UnreadableFileIsReportedOncePerFileState) {
+  // A file that stays unreadable is tried again every interval, but the
+  // failure is reported once, not at every try. A change to the file makes
+  // the next failure news again.
+  ErrorCountingHandler counting;
+  WriteKeys(kKeyA);
+  fs_.set_fail_opens(true);
+  for (int i = 0; i < 4; ++i) {
+    EXPECT_EQ(KeyLookupResult::kNotFound,
+              cache_.Get(&fs_, timer_.NowMs(), kPath, &counting)
+                  ->GetKey("", "a", 0)
+                  .status);
+    AdvancePastRecheckInterval();
+  }
+  EXPECT_EQ(4, fs_.failed_opens());
+  EXPECT_EQ(1, counting.errors());
+
+  fs_.set_fail_opens(false);
+  WriteKeys(kKeyB);
+  fs_.set_fail_opens(true);
+  EXPECT_EQ(KeyLookupResult::kNotFound,
+            cache_.Get(&fs_, timer_.NowMs(), kPath, &counting)
+                ->GetKey("", "b", 0)
+                .status);
+  EXPECT_EQ(2, counting.errors());
+
+  // Readable again: the keys load at the next try.
+  fs_.set_fail_opens(false);
+  AdvancePastRecheckInterval();
+  EXPECT_EQ(KeyLookupResult::kFound,
+            cache_.Get(&fs_, timer_.NowMs(), kPath, &counting)
+                ->GetKey("", "b", 0)
+                .status);
+  EXPECT_EQ(2, counting.errors());
+}
+
+TEST_F(FileKeyDirectoryCacheTest, FailedReadIsRetriedAfterTheInterval) {
+  // The file is there (it can be stat'ed) but cannot be opened, as during a
+  // short permission or storage problem. That yields no keys, but it is not
+  // an answer about the file's content: once the file can be read again the
+  // keys are picked up at the next recheck, although the file's modification
+  // time and size never changed.
+  WriteKeys(kKeyA);
+  fs_.Disable();
+  EXPECT_EQ(KeyLookupResult::kNotFound, Lookup("a"));
+  fs_.Enable();
+
+  // Within the interval the failure is remembered: the file is not touched.
+  fs_.ClearStats();
+  EXPECT_EQ(KeyLookupResult::kNotFound, Lookup("a"));
+  EXPECT_EQ(0, fs_.num_input_file_stats());
+  EXPECT_EQ(0, fs_.num_input_file_opens());
+
+  AdvancePastRecheckInterval();
+  EXPECT_EQ(KeyLookupResult::kFound, Lookup("a"));
+  EXPECT_EQ(1, fs_.num_input_file_opens());
+}
+
+TEST_F(FileKeyDirectoryCacheTest, FailedReadDropsThePreviousKeys) {
+  // A read that fails after a change never keeps serving the keys of the
+  // previous content: a key that was removed must stop verifying.
+  WriteKeys(kKeyA);
+  EXPECT_EQ(KeyLookupResult::kFound, Lookup("a"));
+  AdvancePastRecheckInterval();
+  WriteKeys(kKeyB);
+  fs_.Disable();
+  EXPECT_EQ(KeyLookupResult::kNotFound, Lookup("a"));
+  EXPECT_EQ(KeyLookupResult::kNotFound, Lookup("b"));
+  fs_.Enable();
+  AdvancePastRecheckInterval();
+  EXPECT_EQ(KeyLookupResult::kNotFound, Lookup("a"));
+  EXPECT_EQ(KeyLookupResult::kFound, Lookup("b"));
 }
 
 TEST_F(FileKeyDirectoryCacheTest, NoPathOrFileSystemYieldsEmptyDirectory) {

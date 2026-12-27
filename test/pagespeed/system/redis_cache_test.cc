@@ -992,6 +992,36 @@ TEST_F(RedisCacheTest, RejectedClusterSlotsOpenNoConnections) {
   EXPECT_EQ(3u, ConnectionCount());
 }
 
+// The server takes the new connection of a client that reconnects, and never
+// answers the SELECT on it. The operation gives up after its timeout, and the
+// next one connects again.
+TEST_F(RedisCacheTest, ReconnectsAfterATimeoutDuringDatabaseSelection) {
+  const std::vector<GoogleString> kSelectThenValue = {
+      "+OK\r\n", StrCat("$9\r\n", kSomeValue, "\r\n")};
+  const int kSelectTimeoutUs = Timer::kSecondUs;
+  InitRedisWithCustomServer(kSelectTimeoutUs);
+  ASSERT_TRUE(StartScriptedServer(kSelectThenValue));
+  cache_[0]->StartUp();
+  CheckGet(kSomeKey, kSomeValue);
+
+  // The server closed the connection; this request finds that out.
+  // The second server waits for a second request before it answers, and the
+  // client sends none before it has the answer to its SELECT.
+  ASSERT_TRUE(StartBatchServer({{2, "+OK\r\n"}}));
+  CheckNotFound(kSomeKey);
+  EXPECT_TRUE(Cache()->IsHealthy());
+
+  PosixTimer timer;
+  const int64 started_at_us = timer.NowUs();
+  CheckNotFound(kSomeKey);
+  EXPECT_GE(timer.NowUs() - started_at_us,
+            kSelectTimeoutUs - 20 * Timer::kMsUs);
+
+  ASSERT_TRUE(StartScriptedServer(kSelectThenValue));
+  EXPECT_TRUE(Cache()->IsHealthy());
+  CheckGet(kSomeKey, kSomeValue);
+}
+
 // This server always waits until connection is received to avoid race
 // condition between server destruction and accepting connection (like in
 // ShutDownDuringConnection). Other servers do not do that because tests

@@ -7,6 +7,12 @@
 
 #include "pagespeed/system/key_directory_fetch.h"
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <cstdint>
 #include <cstdlib>
 #include <map>
 #include <memory>
@@ -296,7 +302,8 @@ class CurlKeyDirectoryTransportTest : public ::testing::Test {
     ResultFetch fetch(
         RequestContext::NewTestRequestContext(thread_system_.get()),
         mutex.get());
-    transport.FetchPinned(url, address, 5000, 64 * 1024, &handler_, &fetch);
+    transport.FetchPinned(url, address, 5000, 5000, 64 * 1024, &handler_,
+                          &fetch);
     for (int i = 0; i < 1000 && !fetch.done(); ++i) {
       timer_.SleepMs(10);
     }
@@ -402,11 +409,12 @@ class LoopbackMappingTransport : public webbotauth::KeyDirectoryTransport {
       : real_(real), loopback_(std::move(loopback)) {}
 
   void FetchPinned(const GoogleString& url, const GoogleString& address,
-                   int64_t timeout_ms, size_t max_response_bytes,
-                   MessageHandler* handler, AsyncFetch* fetch) override {
+                   int64_t connect_timeout_ms, int64_t timeout_ms,
+                   size_t max_response_bytes, MessageHandler* handler,
+                   AsyncFetch* fetch) override {
     asked_.push_back(address);
-    real_->FetchPinned(url, loopback_[address], timeout_ms, max_response_bytes,
-                       handler, fetch);
+    real_->FetchPinned(url, loopback_[address], connect_timeout_ms, timeout_ms,
+                       max_response_bytes, handler, fetch);
   }
 
   const std::vector<GoogleString>& asked() const { return asked_; }
@@ -438,7 +446,8 @@ class KeyDirectoryAddressOrderTest : public CurlKeyDirectoryTransportTest {
   // says, trusting the host-name test certificate.
   bool FetchFlow(int port, std::vector<GoogleString> answer,
                  std::map<GoogleString, GoogleString> loopback,
-                 std::vector<GoogleString>* asked, GoogleString* body) {
+                 std::vector<GoogleString>* asked, GoogleString* body,
+                 int64_t timeout_ms = 5000) {
     GoogleString ca_file = WriteTempFile("kdf_order.pem", kTestHostNameCertPem);
     CurlKeyDirectoryTransport real(thread_system_.get(), &timer_, &handler_,
                                    ca_file, "");
@@ -454,7 +463,8 @@ class KeyDirectoryAddressOrderTest : public CurlKeyDirectoryTransportTest {
         StrCat("https://pagespeed.test:", IntegerToString(port));
     std::set<GoogleString> allow = {origin};
     bool ok = webbotauth::FetchKeyDirectory(
-        StrCat(origin, "/html"), allow, 5000, size_t{64} * 1024, context, body);
+        StrCat(origin, "/html"), allow, timeout_ms, size_t{64} * 1024, context,
+        body);
     *asked = transport.asked();
     real.ShutDown();
     return ok;
@@ -476,6 +486,53 @@ TEST_F(KeyDirectoryAddressOrderTest, RefusedAddressIsPassedOver) {
   EXPECT_TRUE(FetchFlow(server.port(), {kFirst, kSecond},
                         {{kFirst, "127.0.0.2"}, {kSecond, "127.0.0.1"}}, &asked,
                         &body));
+  EXPECT_EQ(0, body.compare(0, 15, "<!DOCTYPE html>"));
+  EXPECT_EQ(std::vector<GoogleString>({kFirst, kSecond}), asked);
+  EXPECT_EQ(1, server.connections());
+  server.ShutDown();
+}
+
+// Listens on 127.0.0.2 at `port` and never takes a connection: the TCP
+// connection is made, and the TLS handshake after it gets no answer.
+class SilentListener {
+ public:
+  explicit SilentListener(int port) : fd_(socket(AF_INET, SOCK_STREAM, 0)) {
+    struct sockaddr_in addr = {};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(static_cast<uint16_t>(port));
+    addr.sin_addr.s_addr = htonl(0x7f000002);
+    ok_ = fd_ >= 0 &&
+          bind(fd_, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) ==
+              0 &&
+          listen(fd_, 8) == 0;
+  }
+  ~SilentListener() {
+    if (fd_ >= 0) close(fd_);
+  }
+  bool ok() const { return ok_; }
+
+ private:
+  int fd_;
+  bool ok_ = false;
+};
+
+// Nothing answers at the first address: the connection attempt there ends
+// after its share of the time budget, and the second address serves within
+// what is left.
+TEST_F(KeyDirectoryAddressOrderTest, SilentAddressLeavesTimeForTheNext) {
+  NoEnvironmentProxy no_proxy;
+  CurlTestServer server(CurlTestServer::kHttps, CurlTestServer::kHostName,
+                        thread_system_.get());
+  ASSERT_TRUE(server.StartAndWait());
+  SilentListener silent(server.port());
+  ASSERT_TRUE(silent.ok());
+  std::vector<GoogleString> asked;
+  GoogleString body;
+  const int64 start_ms = timer_.NowMonotonicMs();
+  EXPECT_TRUE(FetchFlow(server.port(), {kFirst, kSecond},
+                        {{kFirst, "127.0.0.2"}, {kSecond, "127.0.0.1"}}, &asked,
+                        &body, 4000));
+  EXPECT_LT(timer_.NowMonotonicMs() - start_ms, 4000);
   EXPECT_EQ(0, body.compare(0, 15, "<!DOCTYPE html>"));
   EXPECT_EQ(std::vector<GoogleString>({kFirst, kSecond}), asked);
   EXPECT_EQ(1, server.connections());

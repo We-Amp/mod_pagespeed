@@ -153,9 +153,11 @@ ParseStatus ParseSignatureHeaders(StringPiece signature_input,
     return ParseStatus::kMalformed;
   }
 
-  // Walk params, preserving order. Required: keyid, alg==ed25519.
+  // Walk params, preserving order. Required: keyid. alg is not required
+  // (RFC 9421 section 2.3); when present it must be the string "ed25519".
   bool have_keyid = false;
   bool have_alg = false;
+  out->alg.clear();
   for (const SfvParam& p : list.params) {
     if (p.name == "keyid") {
       if (p.type != SfvParam::kString) {
@@ -196,7 +198,13 @@ ParseStatus ParseSignatureHeaders(StringPiece signature_input,
     SetReason(reason, "missing-keyid");
     return ParseStatus::kMalformed;
   }
-  if (!have_alg || out->alg != "ed25519") {
+  // RFC 9421 section 3.2 step 6: the algorithm may come from the key
+  // material, and every source that states it must agree. Each key this
+  // verifier can hold is an Ed25519 key (the key directory loads nothing
+  // else), so the key fixes the algorithm and a signature without alg is
+  // verified as Ed25519. An alg that says anything else disagrees with the
+  // key and is refused.
+  if (have_alg && out->alg != "ed25519") {
     SetReason(reason, "alg-not-ed25519");
     return ParseStatus::kMalformed;
   }

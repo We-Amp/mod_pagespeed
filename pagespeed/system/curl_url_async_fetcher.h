@@ -104,10 +104,13 @@ class CurlUrlAsyncFetcher : public UrlAsyncFetcher {
   // `timeout_ms` and `max_response_body_bytes` (> 0) override the fetcher's
   // defaults as in FetchOverUnixSocket().  Fails without connecting when the
   // URL is not https, `pinned_address` is not an IP address, or the URL
-  // names an IP address other than `pinned_address`.
+  // names an IP address other than `pinned_address`.  `connect_timeout_ms`
+  // (> 0) is a shorter limit for establishing the connection alone; by
+  // default that phase may take the whole timeout.
   void FetchPinned(const GoogleString& url, StringPiece pinned_address,
                    int64 timeout_ms, size_t max_response_body_bytes,
-                   MessageHandler* message_handler, AsyncFetch* async_fetch);
+                   MessageHandler* message_handler, AsyncFetch* async_fetch,
+                   int64 connect_timeout_ms = 0);
 
   // SSL/TLS Configuration
   void SetSslCertificatesDir(StringPiece dir);
@@ -238,12 +241,13 @@ class CurlUrlAsyncFetcher : public UrlAsyncFetcher {
   // Shared implementation of Fetch(), FetchOverUnixSocket() and
   // FetchPinned().  An empty `socket_path` means a regular TCP connection; a
   // non-empty `pinned_address` makes it a FetchPinned() fetch; `timeout_ms`
-  // and `max_response_body_bytes` <= 0 keep the fetcher's defaults.
+  // and `max_response_body_bytes` <= 0 keep the fetcher's defaults, and
+  // `connect_timeout_ms` <= 0 leaves the connection phase the whole timeout.
   void StartFetch(const GoogleString& url, StringPiece socket_path,
                   StringPiece pinned_address, int64 timeout_ms,
                   size_t max_response_body_bytes,
                   MessageHandler* message_handler, AsyncFetch* async_fetch,
-                  bool* timed_out);
+                  bool* timed_out, int64 connect_timeout_ms = 0);
 
   // Completes `async_fetch` as a failed fetch that never started.
   void FailBeforeStart(AsyncFetch* async_fetch);

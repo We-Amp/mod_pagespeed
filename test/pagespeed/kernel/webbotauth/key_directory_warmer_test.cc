@@ -8,14 +8,18 @@
 // size-cap handling and the D4 no-clobber-on-failure invariant), and a deferred
 // fake (completes from a SEPARATE thread after a brief delay, so the warmer
 // actually blocks in TimedWait and is woken cross-thread -- the production path).
-// The warmer thread itself is not started; RefreshOnce is exercised directly.
-// The lease tests drive MaybeRefresh, the run loop's cycle, against the
-// shared-memory lock manager (one manager per cache path) on a mock clock.
+// In those tests the warmer thread is not started; RefreshOnce is exercised
+// directly. The lease tests drive MaybeRefresh, the run loop's cycle, against
+// the shared-memory lock manager (one manager per cache path) on a mock clock.
+// One test starts the thread and lets the run loop wait on a mock clock.
 
 #include "pagespeed/kernel/webbotauth/key_directory_warmer.h"
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -29,6 +33,7 @@
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/thread.h"
+#include "pagespeed/kernel/base/thread_annotations.h"
 #include "pagespeed/kernel/base/thread_system.h"
 #include "pagespeed/kernel/base/timer.h"
 #include "pagespeed/kernel/cache/lru_cache.h"
@@ -36,6 +41,7 @@
 #include "pagespeed/kernel/http/response_headers.h"
 #include "pagespeed/kernel/sharedmem/inprocess_shared_mem.h"
 #include "pagespeed/kernel/sharedmem/shared_mem_lock_manager.h"
+#include "pagespeed/kernel/thread/std_thread_system.h"
 #include "pagespeed/kernel/util/platform.h"
 #include "pagespeed/kernel/util/threadsafe_lock_manager.h"
 #include "pagespeed/kernel/webbotauth/base64.h"
@@ -78,8 +84,9 @@ class FakeFetcher : public KeyDirectoryTransport {
   void set_success(bool success) { success_ = success; }
   void set_body(GoogleString body) { body_ = std::move(body); }
   void FetchPinned(const GoogleString& url, const GoogleString& address,
-                   int64_t timeout_ms, size_t max_response_bytes,
-                   MessageHandler* handler, AsyncFetch* fetch) override {
+                   int64_t connect_timeout_ms, int64_t timeout_ms,
+                   size_t max_response_bytes, MessageHandler* handler,
+                   AsyncFetch* fetch) override {
     ++calls_;
     fetch->response_headers()->SetStatusAndReason(
         static_cast<HttpStatus::Code>(status_));
@@ -110,8 +117,9 @@ class DeferredFetcher : public KeyDirectoryTransport {
     }
   }
   void FetchPinned(const GoogleString& url, const GoogleString& address,
-                   int64_t timeout_ms, size_t max_response_bytes,
-                   MessageHandler* handler, AsyncFetch* fetch) override {
+                   int64_t connect_timeout_ms, int64_t timeout_ms,
+                   size_t max_response_bytes, MessageHandler* handler,
+                   AsyncFetch* fetch) override {
     ++calls_;
     Completer* c = new Completer(thread_system_, fetch, handler, body_);
     completers_.push_back(c);
@@ -167,8 +175,9 @@ class HungFetcher : public KeyDirectoryTransport {
     }
   }
   void FetchPinned(const GoogleString& url, const GoogleString& address,
-                   int64_t timeout_ms, size_t max_response_bytes,
-                   MessageHandler* handler, AsyncFetch* fetch) override {
+                   int64_t connect_timeout_ms, int64_t timeout_ms,
+                   size_t max_response_bytes, MessageHandler* handler,
+                   AsyncFetch* fetch) override {
     pending_.push_back(fetch);
   }
 
@@ -370,6 +379,222 @@ TEST_F(KeyDirectoryWarmerTest, WithoutLockManagerEveryCycleFetches) {
   EXPECT_EQ(2, warmer.MaybeRefresh());
   EXPECT_EQ(2, warmer.MaybeRefresh());
   EXPECT_EQ(2, fetcher.calls());
+}
+
+// After a refresh that fetched nothing the run loop does not wait a whole
+// refresh interval: it tries again after 30 seconds (plus the per-process
+// spread), then waits twice as long each time, never longer than the
+// interval. A refresh that wrote keys brings the full interval back and
+// starts the steps over; a cycle another process covered waits the full
+// interval and leaves the steps where they were.
+TEST_F(KeyDirectoryWarmerTest, FailedRefreshRetriesSoonerThanTheInterval) {
+  FakeFetcher fetcher(TwoKeyDoc());
+  KeyDirectoryWarmer::Config cfg = BaseConfig();
+  cfg.refresh_sec = 3600;
+  cfg.jitter_sec = 7;
+  KeyDirectoryWarmer warmer(cfg, &fetcher, &resolver_, &cache_,
+                            thread_system_.get(), &timer_, &handler_);
+  const int64_t kIntervalMs = (3600 + 7) * Timer::kSecondMs;
+  const int64_t kSpreadMs = 7 * Timer::kSecondMs;
+
+  // With the real cycle: a fetch that fails, then one that works.
+  fetcher.set_success(false);
+  EXPECT_EQ(30 * Timer::kSecondMs + kSpreadMs,
+            warmer.NextWaitMs(warmer.MaybeRefresh()));
+  fetcher.set_success(true);
+  EXPECT_EQ(kIntervalMs, warmer.NextWaitMs(warmer.MaybeRefresh()));
+
+  // The whole sequence of an outage, up to the interval.
+  for (int64_t sec : {30, 60, 120, 240, 480, 960, 1920}) {
+    EXPECT_EQ(sec * Timer::kSecondMs + kSpreadMs, warmer.NextWaitMs(0))
+        << "step " << sec;
+  }
+  EXPECT_EQ(kIntervalMs, warmer.NextWaitMs(0));
+  EXPECT_EQ(kIntervalMs, warmer.NextWaitMs(0));
+
+  // Keys written: the next failure starts at the first step again.
+  EXPECT_EQ(kIntervalMs, warmer.NextWaitMs(2));
+  EXPECT_EQ(30 * Timer::kSecondMs + kSpreadMs, warmer.NextWaitMs(0));
+  EXPECT_EQ(60 * Timer::kSecondMs + kSpreadMs, warmer.NextWaitMs(0));
+
+  // Another process holds the lease: the full interval. That says nothing
+  // about the directory, so the next failure goes on where the steps were
+  // and does not start at 30 seconds again.
+  EXPECT_EQ(kIntervalMs,
+            warmer.NextWaitMs(KeyDirectoryWarmer::kRefreshSkipped));
+  EXPECT_EQ(120 * Timer::kSecondMs + kSpreadMs, warmer.NextWaitMs(0));
+  EXPECT_EQ(kIntervalMs,
+            warmer.NextWaitMs(KeyDirectoryWarmer::kRefreshSkipped));
+  EXPECT_EQ(kIntervalMs,
+            warmer.NextWaitMs(KeyDirectoryWarmer::kRefreshSkipped));
+  EXPECT_EQ(240 * Timer::kSecondMs + kSpreadMs, warmer.NextWaitMs(0));
+
+  // Only keys written start the steps over.
+  EXPECT_EQ(kIntervalMs, warmer.NextWaitMs(2));
+  EXPECT_EQ(kIntervalMs,
+            warmer.NextWaitMs(KeyDirectoryWarmer::kRefreshSkipped));
+  EXPECT_EQ(30 * Timer::kSecondMs + kSpreadMs, warmer.NextWaitMs(0));
+}
+
+// A retry never waits longer than the refresh interval, however short that
+// is.
+TEST_F(KeyDirectoryWarmerTest, FailedRefreshRetryStaysWithinAShortInterval) {
+  FakeFetcher fetcher(TwoKeyDoc());
+  KeyDirectoryWarmer::Config cfg = BaseConfig();
+  cfg.refresh_sec = 60;
+  cfg.jitter_sec = 29;
+  KeyDirectoryWarmer warmer(cfg, &fetcher, &resolver_, &cache_,
+                            thread_system_.get(), &timer_, &handler_);
+  const int64_t kIntervalMs = (60 + 29) * Timer::kSecondMs;
+  EXPECT_EQ(59 * Timer::kSecondMs, warmer.NextWaitMs(0));
+  EXPECT_EQ(kIntervalMs, warmer.NextWaitMs(0));
+  EXPECT_EQ(kIntervalMs, warmer.NextWaitMs(0));
+
+  cfg.refresh_sec = 20;
+  cfg.jitter_sec = 0;
+  KeyDirectoryWarmer brief(cfg, &fetcher, &resolver_, &cache_,
+                           thread_system_.get(), &timer_, &handler_);
+  EXPECT_EQ(20 * Timer::kSecondMs, brief.NextWaitMs(0));
+  EXPECT_EQ(20 * Timer::kSecondMs, brief.NextWaitMs(0));
+}
+
+// A thread system whose timed waits take no real time: a TimedWait on one of
+// its condition variables moves the mock clock on by the time asked for and
+// returns, as a wait that ran out does. After Freeze() a TimedWait waits for
+// real, until it is signalled. So a loop that waits on a condition variable
+// between its steps runs through hours of mock time at once, and stands
+// still where the test wants to look at it.
+class JumpingThreadSystem : public StdThreadSystem {
+ public:
+  explicit JumpingThreadSystem(MockTimer* clock) : clock_(clock) {}
+
+  CondvarCapableMutex* NewMutex() override {
+    return new Mutex(this, StdThreadSystem::NewMutex());
+  }
+  void Freeze() { frozen_.store(true); }
+
+ private:
+  class Mutex : public CondvarCapableMutex {
+   public:
+    Mutex(JumpingThreadSystem* system, CondvarCapableMutex* real)
+        : system_(system), real_(real) {}
+    bool TryLock() override { return real_->TryLock(); }
+    void Lock() override NO_THREAD_SAFETY_ANALYSIS { real_->Lock(); }
+    void Unlock() override NO_THREAD_SAFETY_ANALYSIS { real_->Unlock(); }
+    Condvar* NewCondvar() override;
+
+   private:
+    JumpingThreadSystem* system_;
+    std::unique_ptr<CondvarCapableMutex> real_;
+  };
+
+  class JumpingCondvar : public Condvar {
+   public:
+    JumpingCondvar(JumpingThreadSystem* system, Mutex* mutex, Condvar* real)
+        : system_(system), mutex_(mutex), real_(real) {}
+    CondvarCapableMutex* mutex() const override { return mutex_; }
+    void Signal() override { real_->Signal(); }
+    void Broadcast() override { real_->Broadcast(); }
+    void Wait() override { real_->Wait(); }
+    void TimedWait(int64 timeout_ms) override {
+      if (system_->frozen_.load()) {
+        real_->TimedWait(timeout_ms);
+      } else {
+        system_->clock_->AdvanceMs(timeout_ms);
+      }
+    }
+
+   private:
+    JumpingThreadSystem* system_;
+    Mutex* mutex_;
+    std::unique_ptr<Condvar> real_;
+  };
+
+  MockTimer* clock_;
+  std::atomic<bool> frozen_{false};
+};
+
+ThreadSystem::Condvar* JumpingThreadSystem::Mutex::NewCondvar() {
+  return new JumpingCondvar(system_, this, real_->NewCondvar());
+}
+
+// Completes each fetch inline and notes the mock time it was asked at. The
+// first fetch fails as a transfer, the later ones serve the document. At
+// the last fetch the test wants to see, it freezes the thread system, so the
+// run loop stands still in the wait that follows.
+class TimedFetcher : public KeyDirectoryTransport {
+ public:
+  TimedFetcher(MockTimer* clock, JumpingThreadSystem* thread_system,
+               GoogleString body, int fetches)
+      : clock_(clock),
+        thread_system_(thread_system),
+        body_(std::move(body)),
+        fetches_(fetches) {}
+
+  void FetchPinned(const GoogleString& url, const GoogleString& address,
+                   int64_t connect_timeout_ms, int64_t timeout_ms,
+                   size_t max_response_bytes, MessageHandler* handler,
+                   AsyncFetch* fetch) override {
+    bool first;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      first = times_ms_.empty();
+      times_ms_.push_back(clock_->NowMonotonicMs());
+      if (static_cast<int>(times_ms_.size()) >= fetches_) {
+        thread_system_->Freeze();
+      }
+    }
+    changed_.notify_all();
+    fetch->response_headers()->SetStatusAndReason(HttpStatus::kOK);
+    fetch->Write(body_, handler);
+    fetch->Done(!first);
+  }
+
+  // Waits, in real time, until all the fetches were asked for. Returns the
+  // mock time of each fetch so far.
+  std::vector<int64_t> WaitForFetches() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    changed_.wait_for(lock, std::chrono::seconds(60), [this] {
+      return static_cast<int>(times_ms_.size()) >= fetches_;
+    });
+    return times_ms_;
+  }
+
+ private:
+  MockTimer* clock_;
+  JumpingThreadSystem* thread_system_;
+  GoogleString body_;
+  const int fetches_;
+  std::mutex mutex_;
+  std::condition_variable changed_;
+  std::vector<int64_t> times_ms_;
+};
+
+// The run loop itself, on its own thread: after the fetch that fails the
+// next one comes 30 seconds (plus the per-process spread) later, not a whole
+// refresh interval later; after the fetch that works the next one comes a
+// whole interval later.
+TEST_F(KeyDirectoryWarmerTest, RunLoopRetriesAFailedFetchSooner) {
+  MockTimer clock(thread_system_->NewMutex(), MockTimer::kApr_5_2010_ms);
+  JumpingThreadSystem jumping(&clock);
+  TimedFetcher fetcher(&clock, &jumping, TwoKeyDoc(), 3);
+  KeyDirectoryWarmer::Config cfg = BaseConfig();
+  cfg.refresh_sec = 3600;
+  cfg.jitter_sec = 7;
+  const int64_t start_ms = clock.NowMonotonicMs();
+  KeyDirectoryWarmer warmer(cfg, &fetcher, &resolver_, &cache_, &jumping,
+                            &clock, &handler_);
+  ASSERT_TRUE(warmer.Start());
+  const std::vector<int64_t> times_ms = fetcher.WaitForFetches();
+  warmer.Stop();
+
+  ASSERT_EQ(3u, times_ms.size());
+  // The first fetch, after the start delay: it fails.
+  EXPECT_EQ((1 + 7) * Timer::kSecondMs, times_ms[0] - start_ms);
+  // The retry.
+  EXPECT_EQ((30 + 7) * Timer::kSecondMs, times_ms[1] - times_ms[0]);
+  // It wrote keys, so the next fetch is the regular refresh.
+  EXPECT_EQ((3600 + 7) * Timer::kSecondMs, times_ms[2] - times_ms[1]);
 }
 
 // Warmers of several serving processes on one cache path, modelled as

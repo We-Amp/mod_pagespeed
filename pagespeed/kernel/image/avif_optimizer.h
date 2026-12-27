@@ -101,8 +101,6 @@ struct AvifConfiguration : public ScanlineWriterConfig {
                           // duration in ms maps 1:1 to ticks (drift-free for
                           // millisecond delays).
   int keyframe_interval;  // max frames between keyframes (0 = codec default).
-  int repetition_count;   // AVIF loop count; AVIF_REPETITION_COUNT_INFINITE for
-                          // an infinite loop (mirrors WebP loop_count == 0).
 
   AvifProgressHook progress_hook;  // If non-NULL, called at frame boundaries.
   void* user_data;  // Passed to progress_hook. Owned by the client; must remain
@@ -212,7 +210,6 @@ class AvifFrameWriter : public MultipleFrameWriter {
   int max_threads_;
   int timescale_;
   int keyframe_interval_;
-  int repetition_count_;
   AvifConfiguration::AvifProgressHook progress_hook_;
   void* progress_hook_data_;
   int64 encode_budget_ms_;

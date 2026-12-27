@@ -47067,6 +47067,58 @@
       }
     },
     {
+      "id": "live-m2-unreadable-coding-counted",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "a page in a coding the module does not decode passes as it is, and is counted as refused for it",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/unreadable-coding",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "headers_exact": {
+                "Content-Encoding": {"count": 1, "value": "br"}
+              },
+              "stored": false,
+              "counter_delta": {
+                "daemon_html_refused_encoding": 1,
+                "daemon_html_stored": 0
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/unreadable-coding",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "origin_requests_delta": 1,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_refused_encoding": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
       "id": "live-m2-gzip-by-header-rule-never-hit",
       "runners": ["live"],
       "ports": ["apache", "nginx"],

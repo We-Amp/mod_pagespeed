@@ -120,10 +120,13 @@ class KeyDirectoryTransport {
   // IP address), with the URL's host as the TLS server name. An
   // implementation must verify the server certificate and host name, must
   // not use a proxy and must not follow redirects. Completes `fetch`, on any
-  // thread.
+  // thread. The whole exchange may take `timeout_ms`; establishing the
+  // connection (TCP and TLS) may take `connect_timeout_ms` of it, never more
+  // than `timeout_ms`.
   virtual void FetchPinned(const GoogleString& url, const GoogleString& address,
-                           int64_t timeout_ms, size_t max_response_bytes,
-                           MessageHandler* handler, AsyncFetch* fetch) = 0;
+                           int64_t connect_timeout_ms, int64_t timeout_ms,
+                           size_t max_response_bytes, MessageHandler* handler,
+                           AsyncFetch* fetch) = 0;
 };
 
 // AsciiKeyDirectoryUrl and IsAllowlistedHttpsUrl: key_directory_list.h.

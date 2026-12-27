@@ -89,7 +89,7 @@ took=$((SECONDS - start))
 [ "$took" -le 9 ] || fail "stalled transfer took ${took}s, bound is 7s"
 [ ! -e "$work/out/f6.txt" ] || fail "file left behind after stall"
 
-# 7. an answer of 503 is tried again and a 404 is not; headers from a file are
+# 7. an answer of 503 or 403 is tried again and a 404 is not; headers from a file are
 #    sent. The server gives the statuses in its list, then 200, and writes down
 #    every request.
 kill "$srv_pid" 2>/dev/null || true; wait "$srv_pid" 2>/dev/null || true; srv_pid=""
@@ -131,6 +131,10 @@ answers 503,503 "$work/out/f7.txt"
 [ "$rc" -eq 0 ] || fail "503 must be retried, got $rc"
 [ "$(cat "$work/seen")" = "$(printf '503 from-file\n503 from-file\n200 from-file')" ] \
   || fail "requests after 503: $(cat "$work/seen")"
+answers 403,403 "$work/out/f7b.txt"
+[ "$rc" -eq 0 ] || fail "403 must be retried, got $rc"
+[ "$(cat "$work/seen")" = "$(printf '403 from-file\n403 from-file\n200 from-file')" ] \
+  || fail "requests after 403: $(cat "$work/seen")"
 answers 404 "$work/out/f8.txt"
 [ "$rc" -ne 0 ] || fail "404 must fail"
 [ "$(cat "$work/seen")" = "404 from-file" ] || fail "404 was retried: $(cat "$work/seen")"

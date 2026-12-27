@@ -85,8 +85,8 @@ void TcpServerThreadForTesting::PickListenPortOnce(
   // to find an available port. The socket stays bound, without listening,
   // until apr_terminate() destroys the pool's parent: a closed one would let
   // another process, or the local end of any outgoing connection, take the
-  // port before a server thread binds it again. The servers share the port
-  // through SO_REUSEPORT.
+  // port before a server thread binds it again. How the servers can bind it
+  // all the same: see CreateAndBindSocket().
   apr_pool_t* pool = AprCreateThreadCompatiblePool(nullptr);
   apr_socket_t* sock;
   CreateAndBindSocket(pool, &sock, static_port_number, /* listen= */ false);
@@ -133,13 +133,18 @@ apr_port_t TcpServerThreadForTesting::GetListeningPort() {
   CHECK_EQ(status, APR_SUCCESS) << "CreateAndBindSocket apr_socket_create";
   status = apr_socket_opt_set(*socket, APR_SO_REUSEADDR, 1);
   CHECK_EQ(status, APR_SUCCESS) << "CreateAndBindSocket apr_socket_opt_set";
-  // Lets a server bind the port that PickListenPortOnce() keeps reserved.
+  // A server binds the port that PickListenPortOnce() keeps reserved. On Linux
+  // SO_REUSEADDR allows that, as the reserving socket does not listen, and a
+  // second listener on the port fails. On macOS it takes SO_REUSEPORT, which
+  // lets a second listener share the port silently.
+#ifdef __APPLE__
   apr_os_sock_t fd;
   status = apr_os_sock_get(&fd, *socket);
   CHECK_EQ(status, APR_SUCCESS) << "CreateAndBindSocket apr_os_sock_get";
   int one = 1;
   CHECK_EQ(0, setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one)))
       << "CreateAndBindSocket SO_REUSEPORT";
+#endif
 
   // port may be zero, in which case apr_socket_bind will pick a port for us.
   apr_sockaddr_t* sa;
@@ -155,8 +160,8 @@ apr_port_t TcpServerThreadForTesting::GetListeningPort() {
     CHECK_EQ(status, APR_SUCCESS) << "CreateAndBindSocket apr_socket_listen";
   }
 
-  // Now the socket is bound and listening, find the local port we're actually
-  // using. If requested_listen_port_ is non-zero, they really should match.
+  // Now the socket is bound, and listening if asked, find the local port we're
+  // actually using. If requested_listen_port_ is non-zero, they really should match.
   apr_sockaddr_t* bound_sa;
   status = apr_socket_addr_get(&bound_sa, APR_LOCAL, *socket);
   CHECK_EQ(status, APR_SUCCESS) << "CreateAndBindSocket apr_socket_addr_get";

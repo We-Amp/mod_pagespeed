@@ -629,26 +629,30 @@ void ps_webbotauth_check_key_sources(const NgxRewriteOptions* options,
   }
 }
 
-void ps_webbotauth_counter_map(const GoogleString& path) {
-  // Mapped once (in the master, before workers fork); the MAP_SHARED region is
-  // inherited by every worker. Idempotent: a config reload re-runs the master
-  // init but the mapping already exists, so keep it (do NOT re-open / reset).
-  if (WebBotAuthService::counter_store() != nullptr || path.empty()) {
-    return;
+bool ps_webbotauth_counter_map(const GoogleString& path) {
+  // Mapped in the master, before workers fork; the MAP_SHARED region is
+  // inherited by every worker. A config reload re-runs the master init: with
+  // the same path the mapping is kept (NOT re-opened / reset); with another
+  // path the new file is mapped, so the workers of the new configuration
+  // count in the file it names. The old region is left mapped on purpose:
+  // without a master process this is the serving process, and a request
+  // being counted at that moment may still write through it. That costs one
+  // 4 KB mapping per reload that changes the path.
+  if (path.empty()) {
+    return false;
   }
-  const std::string p(path.data(), path.size());
-  webbotauth::WebBotAuthCounterStats* store =
-      webbotauth::OpenOrCreateWebBotAuthCounter(p);
-  WebBotAuthService::SetCounterStore(store);
-  if (store == nullptr) {
+  if (!WebBotAuthService::MapCounterFile(
+          path, WebBotAuthService::ReplacedCounterMapping::kLeaveMapped)) {
     // Mapping ultimately failed -> every Record* is a silent no-op. Surface it
     // so the silent-disable is observable. Path + errno only; NEVER the token or
     // any secret (none is involved here).
     ngx_log_error(NGX_LOG_WARN, ngx_cycle->log, ngx_errno,
                   "pagespeed: web-bot-auth counter file could not be mapped "
                   "(\"%s\"); the opt-in counter will not record",
-                  p.c_str());
+                  path.c_str());
+    return false;
   }
+  return true;
 }
 
 void ps_webbotauth_counter_read_token() {
