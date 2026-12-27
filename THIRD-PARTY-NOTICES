@@ -29,7 +29,7 @@ zlib-ng 2.3.3
   License: Zlib
   Copyright (c) zlib-ng contributors
   https://github.com/zlib-ng/zlib-ng
-  License text (LICENSE.md at the pinned 2.3.2 tag):
+  License text (LICENSE.md at the pinned 2.3.3 tag):
 
     (C) 1995-2024 Jean-loup Gailly and Mark Adler
 
@@ -52,10 +52,10 @@ zlib-ng 2.3.3
     3. This notice may not be removed or altered from any source distribution.
 
 boringssl 0.20260929.0
-  License: OpenSSL
+  License: Apache-2.0
   Copyright (c) Google Inc.
   https://github.com/google/boringssl
-  License text (LICENSE at the pinned 0.20260508.0 tag (the OpenSSL/ISC/MIT combination text)):
+  License text (LICENSE at the pinned 0.20260929.0 tag: Apache License 2.0; the Go license at its end covers test code only):
 
 
                                      Apache License
@@ -406,7 +406,7 @@ protobuf 35cd01f9fe (v35.1)
   License: BSD-3-Clause
   Copyright (c) The Protocol Buffers Authors
   https://github.com/protocolbuffers/protobuf
-  License text (LICENSE at the pinned v31.1 tag):
+  License text (LICENSE at the pinned v35.1 tag):
 
     Copyright 2008 Google Inc.  All rights reserved.
 
@@ -479,7 +479,7 @@ fmt 12.2.0
   License: MIT
   Copyright (c) Victor Zverovich
   https://github.com/fmtlib/fmt
-  License text (LICENSE at the pinned 12.1.0 tag):
+  License text (LICENSE at the pinned 12.2.0 tag):
 
     Copyright (c) 2012 - present, Victor Zverovich and {fmt} contributors
 
@@ -501,13 +501,6 @@ fmt 12.2.0
     LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
     OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
     WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-    --- Optional exception to the license ---
-
-    As an exception, if, as a result of your compiling your source code, portions
-    of this Software are embedded into a machine-executable object form of such
-    source code, you may redistribute such embedded portions in such object form
-    without including the above copyright and permission notices.
 
 spdlog 1.17.0
   License: MIT

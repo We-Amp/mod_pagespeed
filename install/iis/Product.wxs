@@ -636,10 +636,10 @@
                   Impersonate="no"
                   Return="check" />
 
-    <!-- The image's second registration, PageSpeedFinalView: one send
+    <!-- The image's second registration, PageSpeedFinalView: a send
          notification that runs after IIS's header stages (customHeaders) and
          dynamic compression, where the module reads the response as it goes
-         out. Registered as a global module without a <modules> entry first
+         out, and a begin-request notification that only marks the request. Registered as a global module without a <modules> entry first
          (appcmd's /add:true appends one at the end of <modules>, the worst
          position), then added at the TOP of <modules>: at equal priority IIS
          runs the send notifications in the reverse order of that list, so

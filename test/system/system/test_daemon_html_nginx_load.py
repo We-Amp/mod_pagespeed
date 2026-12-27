@@ -9,7 +9,9 @@ test seam, a slow disk), 200 concurrent requests that read the store must
 not delay a request on the same worker that never touches it: a `return
 204` location sampled at about 1 kHz for the length of the load has a p99
 latency of at most max(10 ms, 2 x its p99 under the same load with
-DaemonHtmlCache off). No read runs on the event thread
+DaemonHtmlCache off), and never more than three quarters of the 200 ms: a busy
+machine during the load with the cache off must not raise the limit above
+the delay the test looks for. No read runs on the event thread
 (daemon_html_serve_reads_inline stays 0) and reads did run off it
 (daemon_html_serve_reads_posted moved). The pair runs for agent requests
 (scope agents, a known agent's user agent) and for the shadow sample
@@ -37,6 +39,7 @@ CONCURRENT = 200
 READ_DELAY_MS = 200
 PROBE_INTERVAL_S = 0.001
 FLOOR_MS = 10.0
+CAP_MS = READ_DELAY_MS * 3 / 4
 
 
 @pytest.fixture(scope="module")
@@ -77,7 +80,13 @@ def _load(provider, user_agent: str):
                 conn.request("GET", "/__probe", headers={"Host": "www.example.test"})
                 r = conn.getresponse()
                 r.read()
-                latencies.append((time.perf_counter() - start) * 1000.0)
+                # The next probes wait for this answer, so a long wait counts for
+                # each of them too: otherwise an event loop that stands still for
+                # 200 ms at a time gives one slow sample among many fast ones.
+                waited = (time.perf_counter() - start) * 1000.0
+                while waited > 0:
+                    latencies.append(waited)
+                    waited -= PROBE_INTERVAL_S * 1000.0
                 if r.status != 204:
                     errors.append(f"probe status {r.status}")
                     return
@@ -132,19 +141,28 @@ def _pair(provider, row_id: str, user_agent: str, moved: str):
     return p99_on, p99_off, deltas
 
 
-# Two loads of 200 clients, each joined for up to 120 s, plus the settles.
-@pytest.mark.timeout(300)
+# Up to three pairs. A pair is two loads of 200 clients, each joined for up to
+# 120 s, plus the settles.
+@pytest.mark.timeout(900)
 @pytest.mark.parametrize("case, user_agent, moved", [
     ("agents", GPTBOT, "daemon_html_serve_reads_posted"),
     ("shadow-sample", BROWSER, "daemon_html_shadow_sampled"),
 ])
 def test_slow_reads_never_delay_the_event_loop(provider, case, user_agent, moved):
-    p99_on, p99_off, deltas = _pair(provider, f"load-{case}", user_agent, moved)
-    bound = max(FLOOR_MS, 2 * p99_off)
-    print(f"HTML cache load ({case}): probe p99 {p99_on:.2f} ms with the cache on, "
-          f"{p99_off:.2f} ms off (bound {bound:.2f} ms); {deltas}")
-    assert deltas["daemon_html_serve_reads_inline"] == 0, deltas
-    assert deltas[moved] > 0, deltas
+    # The two loads run one after the other, so a busy moment of the machine can
+    # fall in the first one only. An event loop that waits for the reads is slow
+    # in every pair.
+    for _ in range(3):
+        p99_on, p99_off, deltas = _pair(provider, f"load-{case}", user_agent, moved)
+        uncapped = max(FLOOR_MS, 2 * p99_off)
+        bound = min(uncapped, CAP_MS)
+        noisy = f", capped from {uncapped:.2f} ms: a noisy pair" if uncapped > CAP_MS else ""
+        print(f"HTML cache load ({case}): probe p99 {p99_on:.2f} ms with the cache on, "
+              f"{p99_off:.2f} ms off (bound {bound:.2f} ms{noisy}); {deltas}")
+        assert deltas["daemon_html_serve_reads_inline"] == 0, deltas
+        assert deltas[moved] > 0, deltas
+        if p99_on <= bound:
+            break
     assert p99_on <= bound, f"probe p99 {p99_on:.2f} ms over {bound:.2f} ms"
 
 

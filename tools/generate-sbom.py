@@ -138,7 +138,7 @@ CPP_DEPS = [
      "holder": "Google Inc.", "repo": "abseil/abseil-cpp", "purl_version": None},
     {"name": "zlib-ng", "version": {"module": "zlib-ng"}, "license": "Zlib",
      "holder": "zlib-ng contributors", "repo": "zlib-ng/zlib-ng", "purl_version": None},
-    {"name": "boringssl", "version": {"module": "boringssl"}, "license": "OpenSSL",
+    {"name": "boringssl", "version": {"module": "boringssl"}, "license": "Apache-2.0",
      "holder": "Google Inc.", "repo": "google/boringssl", "purl_version": None},
     {"name": "libevent", "version": {"key": "LIBEVENT_VERSION"}, "license": "BSD-3-Clause",
      "holder": "Niels Provos and Nick Mathewson", "repo": "libevent/libevent", "purl_version": None},

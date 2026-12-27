@@ -73,24 +73,6 @@ int PosixTcpServerThread::GetListeningPort() {
   return actual_listening_port_;
 }
 
-void PosixTcpServerThread::PickListenPortOnce(int* port) {
-  if (*port != 0) {
-    return;
-  }
-  int fd = socket(AF_INET, SOCK_STREAM, 0);
-  CHECK_GE(fd, 0);
-  struct sockaddr_in addr;
-  memset(&addr, 0, sizeof(addr));
-  addr.sin_family = AF_INET;
-  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  addr.sin_port = 0;  // Let OS pick
-  CHECK_EQ(0, bind(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)));
-  socklen_t len = sizeof(addr);
-  CHECK_EQ(0, getsockname(fd, reinterpret_cast<struct sockaddr*>(&addr), &len));
-  *port = ntohs(addr.sin_port);
-  close(fd);
-}
-
 void PosixTcpServerThread::Run() {
   int fd = socket(AF_INET, SOCK_STREAM, 0);
   CHECK_GE(fd, 0);

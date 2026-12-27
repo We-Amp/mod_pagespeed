@@ -4,8 +4,10 @@
 #include "pagespeed/iis/iis_daemon_html_serve.h"
 
 #include <algorithm>
+#include <cwchar>
 #include <map>
 #include <memory>
+#include <string>
 
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/thread_system.h"
@@ -184,6 +186,47 @@ bool Removes(const IisMarkdownFinalPlan& plan, const char* name) {
          plan.remove.end();
 }
 
+IisMarkdownAnswer Answer304() {
+  IisMarkdownAnswer answer;
+  answer.status = 304;
+  answer.headers = {{"ETag", "W/\"psm-x\""},
+                    {"Cache-Control", "private"},
+                    {"Vary", "Accept"}};
+  return answer;
+}
+
+// The placeholder as the main registration leaves it.
+DaemonHtmlHeaderLines Placeholder() { return IisMarkdownPlaceholderLines(); }
+
+TEST(IisMarkdownFinalTest, ThePlaceholderHasTheAnswersStatusAndIsNeverAnError) {
+  // IIS takes the status for its log, its failed request tracing and the
+  // request counters before the final-view send runs: an error status here
+  // records every correct answer as a failed request.
+  EXPECT_EQ(200, IisMarkdownPlaceholderStatus(Answer200()));
+  EXPECT_EQ(304, IisMarkdownPlaceholderStatus(Answer304()));
+  // No placeholder for anything else.
+  for (int status : {0, 204, 206, 301, 302, 404, 500, 503}) {
+    IisMarkdownAnswer odd = Answer200();
+    odd.status = status;
+    EXPECT_EQ(0, IisMarkdownPlaceholderStatus(odd)) << status;
+  }
+}
+
+TEST(IisMarkdownFinalTest, ThePlaceholderIsNeverStoredOrTakenForThePage) {
+  // Should the placeholder go out as it is, no cache keeps it and none
+  // hands it to a client that asked for the page's HTML.
+  const DaemonHtmlHeaderLines lines = IisMarkdownPlaceholderLines();
+  ASSERT_EQ(2u, lines.size());
+  EXPECT_EQ("Cache-Control", lines[0].first);
+  EXPECT_EQ("no-store", lines[0].second);
+  EXPECT_EQ("Vary", lines[1].first);
+  EXPECT_EQ("Accept", lines[1].second);
+  // It has no type: a type is what tells a response another module wrote.
+  for (const auto& line : lines) {
+    EXPECT_FALSE(StringCaseEqual(line.first, "Content-Type"));
+  }
+}
+
 TEST(IisMarkdownFinalTest, ThePendingAnswerIsFinalisedWithEverythingElseRemoved) {
   const DaemonHtmlHeaderLines current = {
       {"Server", "Microsoft-IIS/10.0"},
@@ -194,17 +237,19 @@ TEST(IisMarkdownFinalTest, ThePendingAnswerIsFinalisedWithEverythingElseRemoved)
       {"Cache-Control", "no-store"},
       {"Set-Cookie", "a=1"},
       {"Set-Cookie", "b=2"},
-      {"Vary", "Accept-Encoding"},
+      {"Vary", "Accept"},
+      {"Content-Length", "0"},
       {"Connection", "keep-alive"},
   };
-  const IisMarkdownFinalPlan plan = PlanIisMarkdownFinal(
-      kIisMarkdownPendingStatus, kIisMarkdownPendingSubStatus, 0, current,
-      Answer200());
+  const IisMarkdownFinalPlan plan =
+      PlanIisMarkdownFinal(200, 0, false, current, Answer200());
   ASSERT_TRUE(plan.finalize);
+  EXPECT_FALSE(plan.fail);
   EXPECT_FALSE(plan.transport_conflict);
+  // The placeholder's own lines go too: the answer brings its own.
   for (const char* name :
        {"X-Powered-By", "Strict-Transport-Security", "X-Content-Type-Options",
-        "Cache-Control", "Set-Cookie", "Vary"}) {
+        "Cache-Control", "Set-Cookie", "Vary", "Content-Length"}) {
     EXPECT_TRUE(Removes(plan, name)) << name;
   }
   // Each name once, however many lines it has.
@@ -216,69 +261,191 @@ TEST(IisMarkdownFinalTest, ThePendingAnswerIsFinalisedWithEverythingElseRemoved)
   }
 }
 
-TEST(IisMarkdownFinalTest, AnEncodingOrRangeLineMeansNoAnswer) {
+TEST(IisMarkdownFinalTest, AnUntouchedPlaceholderIsFinalisedForBothStatuses) {
+  IisMarkdownFinalPlan plan =
+      PlanIisMarkdownFinal(200, 0, false, Placeholder(), Answer200());
+  EXPECT_TRUE(plan.finalize);
+  EXPECT_FALSE(plan.fail);
+  plan = PlanIisMarkdownFinal(304, 0, false, Placeholder(), Answer304());
+  EXPECT_TRUE(plan.finalize);
+  EXPECT_FALSE(plan.fail);
+  // A site's customHeaders may have changed the placeholder's own lines by
+  // now: they are removed with the rest, so they do not decide.
+  plan = PlanIisMarkdownFinal(
+      200, 0, false, {{"Cache-Control", "public, max-age=600"}}, Answer200());
+  EXPECT_TRUE(plan.finalize);
+  EXPECT_TRUE(Removes(plan, "Cache-Control"));
+}
+
+TEST(IisMarkdownFinalTest, AnEncodingOrRangeLineMeansAnErrorNotAnAnswer) {
   // The answer's body is written after every stage that could encode it,
   // so a line that describes an encoding or a range would not describe it:
-  // the answer is not sent, and the conflict is counted.
+  // the answer is not sent, the conflict is counted, and what goes out is
+  // an error, never the encoded empty placeholder.
   for (const char* name : {"Content-Encoding", "Content-Range"}) {
-    const IisMarkdownFinalPlan plan = PlanIisMarkdownFinal(
-        kIisMarkdownPendingStatus, kIisMarkdownPendingSubStatus, 0,
-        {{name, "gzip"}, {"X-Custom", "v"}}, Answer200());
+    DaemonHtmlHeaderLines current = Placeholder();
+    current.emplace_back(name, "gzip");
+    current.emplace_back("X-Custom", "v");
+    const IisMarkdownFinalPlan plan =
+        PlanIisMarkdownFinal(200, 0, false, current, Answer200());
     EXPECT_FALSE(plan.finalize) << name;
+    EXPECT_TRUE(plan.fail) << name;
     EXPECT_TRUE(plan.transport_conflict) << name;
   }
 }
 
 TEST(IisMarkdownFinalTest, ChunkingNeverGoesOutBesideALength) {
   IisMarkdownFinalPlan plan = PlanIisMarkdownFinal(
-      kIisMarkdownPendingStatus, kIisMarkdownPendingSubStatus, 0,
-      {{"Transfer-Encoding", "chunked"}}, Answer200());
+      200, 0, false, {{"Transfer-Encoding", "chunked"}}, Answer200());
   ASSERT_TRUE(plan.finalize);
   EXPECT_TRUE(Removes(plan, "Transfer-Encoding"));
 
-  IisMarkdownAnswer not_modified;
-  not_modified.status = 304;
-  not_modified.headers = {{"ETag", "W/\"psm-x\""},
-                          {"Cache-Control", "private"},
-                          {"Vary", "Accept"}};
-  plan = PlanIisMarkdownFinal(kIisMarkdownPendingStatus,
-                              kIisMarkdownPendingSubStatus, 0,
-                              {{"Transfer-Encoding", "chunked"}}, not_modified);
+  plan = PlanIisMarkdownFinal(304, 0, false, {{"Transfer-Encoding", "chunked"}},
+                              Answer304());
   ASSERT_TRUE(plan.finalize);
   EXPECT_FALSE(Removes(plan, "Transfer-Encoding"));
 }
 
-TEST(IisMarkdownFinalTest, AResponseAnotherModuleReplacedIsNotFinalised) {
-  // A custom error page, another module's own status, or a body: what goes
-  // out is no longer the main registration's pending answer.
-  const IisMarkdownAnswer answer = Answer200();
-  EXPECT_FALSE(PlanIisMarkdownFinal(kIisMarkdownPendingStatus,
-                                    kIisMarkdownPendingSubStatus, 0,
-                                    {{"Content-Type", "text/html"}}, answer)
-                   .finalize);
-  EXPECT_FALSE(PlanIisMarkdownFinal(kIisMarkdownPendingStatus,
-                                    kIisMarkdownPendingSubStatus, 1, {}, answer)
-                   .finalize);
-  EXPECT_FALSE(
-      PlanIisMarkdownFinal(kIisMarkdownPendingStatus, 0, 0, {}, answer)
-          .finalize);
-  EXPECT_FALSE(PlanIisMarkdownFinal(404, kIisMarkdownPendingSubStatus, 0, {},
-                                    answer)
-                   .finalize);
-  EXPECT_FALSE(PlanIisMarkdownFinal(200, kIisMarkdownPendingSubStatus, 0, {},
-                                    answer)
-                   .finalize);
-  // Never anything but a 200 or a 304.
-  IisMarkdownAnswer odd = answer;
-  odd.status = 302;
-  EXPECT_FALSE(PlanIisMarkdownFinal(kIisMarkdownPendingStatus,
-                                    kIisMarkdownPendingSubStatus, 0, {}, odd)
-                   .finalize);
+TEST(IisMarkdownFinalTest, OurStatusWithAForeignBodyOrTypeBecomesAnError) {
+  // The placeholder's status is still there, but something wrote into the
+  // response: neither that nor the empty placeholder may go out as a
+  // success under the page's address.
+  for (const IisMarkdownAnswer& answer : {Answer200(), Answer304()}) {
+    DaemonHtmlHeaderLines typed = Placeholder();
+    typed.emplace_back("Content-Type", "text/html");
+    IisMarkdownFinalPlan plan =
+        PlanIisMarkdownFinal(answer.status, 0, false, typed, answer);
+    EXPECT_FALSE(plan.finalize) << answer.status;
+    EXPECT_TRUE(plan.fail) << answer.status;
+    EXPECT_FALSE(plan.transport_conflict) << answer.status;
+
+    plan = PlanIisMarkdownFinal(answer.status, 1, false, Placeholder(), answer);
+    EXPECT_FALSE(plan.finalize) << answer.status;
+    EXPECT_TRUE(plan.fail) << answer.status;
+  }
 }
 
-TEST(IisMarkdownFinalTest, ThePendingStatusIsAnError) {
-  // What goes out when nothing finalises the answer.
-  EXPECT_EQ(500, kIisMarkdownPendingStatus);
+TEST(IisMarkdownFinalTest, ABodyThatFollowsInLaterSendsIsForeignToo) {
+  // The placeholder goes out in one send.  A send that does not end the
+  // response has a body coming that is not the answer's: the answer must
+  // not be put in front of it.
+  for (const IisMarkdownAnswer& answer : {Answer200(), Answer304()}) {
+    const IisMarkdownFinalPlan plan =
+        PlanIisMarkdownFinal(answer.status, 0, true, Placeholder(), answer);
+    EXPECT_FALSE(plan.finalize) << answer.status;
+    EXPECT_TRUE(plan.fail) << answer.status;
+    EXPECT_TRUE(plan.remove.empty()) << answer.status;
+  }
+  // Another module's own status stays its own.
+  const IisMarkdownFinalPlan other =
+      PlanIisMarkdownFinal(302, 0, true, {}, Answer200());
+  EXPECT_FALSE(other.finalize);
+  EXPECT_FALSE(other.fail);
+}
+
+TEST(IisMarkdownFinalTest, AnotherModulesOwnStatusIsLeftAlone) {
+  // A redirect, a refusal, an error page: another module answered the
+  // request itself.  Its response is neither finalised nor replaced.
+  for (int status : {301, 302, 401, 403, 404, 500, 503}) {
+    for (const IisMarkdownAnswer& answer : {Answer200(), Answer304()}) {
+      for (size_t chunks : {0u, 1u}) {
+        const IisMarkdownFinalPlan plan = PlanIisMarkdownFinal(
+            status, chunks, false, {{"Content-Type", "text/html"}}, answer);
+        EXPECT_FALSE(plan.finalize) << status;
+        EXPECT_FALSE(plan.fail) << status;
+        EXPECT_TRUE(plan.remove.empty()) << status;
+      }
+    }
+  }
+  // The other success status is another status too: a 200 is never
+  // replaced by a kept 304, nor a 304 by a kept 200.
+  EXPECT_FALSE(PlanIisMarkdownFinal(304, 0, false, Placeholder(), Answer200()).finalize);
+  EXPECT_FALSE(PlanIisMarkdownFinal(200, 0, false, Placeholder(), Answer304()).finalize);
+}
+
+TEST(IisMarkdownFinalTest, FinaliseAndFailNeverComeTogether) {
+  for (const IisMarkdownAnswer& answer : {Answer200(), Answer304()}) {
+    for (int status : {200, 304, 404, 500}) {
+      for (size_t chunks : {0u, 1u}) {
+        for (const char* extra :
+             {"X-None", "Content-Type", "Content-Encoding", "Content-Range"}) {
+          DaemonHtmlHeaderLines current = Placeholder();
+          current.emplace_back(extra, "v");
+          const IisMarkdownFinalPlan plan =
+              PlanIisMarkdownFinal(status, chunks, false, current, answer);
+          EXPECT_FALSE(plan.finalize && plan.fail);
+          // Whatever has the placeholder's status either becomes the
+          // answer or an error: it never goes out as it is.
+          if (status == answer.status) {
+            EXPECT_TRUE(plan.finalize || plan.fail);
+          }
+          if (!plan.finalize) EXPECT_TRUE(plan.remove.empty());
+        }
+      }
+    }
+  }
+}
+
+TEST(IisMarkdownFinalTest, AnAnswerThatIsNeitherA200NorA304IsNeverSent) {
+  for (int status : {0, 204, 302, 500}) {
+    IisMarkdownAnswer odd = Answer200();
+    odd.status = status;
+    for (int current : {200, 304, status}) {
+      const IisMarkdownFinalPlan plan =
+          PlanIisMarkdownFinal(current, 0, false, Placeholder(), odd);
+      EXPECT_FALSE(plan.finalize) << status;
+      EXPECT_TRUE(plan.fail) << status;
+    }
+  }
+}
+
+TEST(IisMarkdownFinalTest, AFailedAnswerIsAnError) {
+  // What the client gets, and what the log is given, when the answer could
+  // not be finalised.
+  EXPECT_EQ(500, kIisMarkdownFailedStatus);
+}
+
+// ---- the final-view registration's mark on a request
+
+TEST(IisFinalViewMarkTest, TheMarkIsTheRequestsOwn) {
+  const std::wstring mark = IisFinalViewMark(0xfa00000180000042ULL);
+  EXPECT_EQ(L"request-fa00000180000042", mark);
+  EXPECT_TRUE(IisFinalViewMarked(mark.data(), mark.size(),
+                                 0xfa00000180000042ULL));
+  EXPECT_EQ(L"request-0000000000000000", IisFinalViewMark(0));
+  // Every request has another one.
+  EXPECT_NE(IisFinalViewMark(1), IisFinalViewMark(2));
+  EXPECT_NE(IisFinalViewMark(1), IisFinalViewMark(1ULL << 32));
+}
+
+TEST(IisFinalViewMarkTest, NothingButThisRequestsMarkCounts) {
+  const unsigned long long id = 0x1122334455667788ULL;
+  const std::wstring mark = IisFinalViewMark(id);
+  // Unset, or empty.
+  EXPECT_FALSE(IisFinalViewMarked(nullptr, 0, id));
+  EXPECT_FALSE(IisFinalViewMarked(L"", 0, id));
+  // Another request's mark.
+  const std::wstring other = IisFinalViewMark(id + 1);
+  EXPECT_FALSE(IisFinalViewMarked(other.data(), other.size(), id));
+  // A value someone else could have put there.
+  for (const wchar_t* value :
+       {L"1", L"true", L"on", L"request-", L"1122334455667788",
+        L"request-1122334455667788 ", L"REQUEST-1122334455667788",
+        L"request-11223344556677880"}) {
+    EXPECT_FALSE(IisFinalViewMarked(value, wcslen(value), id)) << value;
+  }
+  // Only its whole length.
+  EXPECT_FALSE(IisFinalViewMarked(mark.data(), mark.size() - 1, id));
+}
+
+TEST(IisFinalViewMarkTest, NoRequestHeaderMapsToTheVariable) {
+  // IIS reads a server variable named HTTP_... or HEADER_... from the
+  // request's headers: a client could set such a one.
+  const GoogleString name = kIisFinalViewMarkVariable;
+  EXPECT_FALSE(StringCaseStartsWith(name, "HTTP_"));
+  EXPECT_FALSE(StringCaseStartsWith(name, "HEADER_"));
+  EXPECT_FALSE(StringCaseStartsWith(name, "ALL_"));
+  EXPECT_EQ(GoogleString::npos, name.find('-'));
 }
 
 // ---- the Vary: Accept line of an HTML response that has a Markdown copy

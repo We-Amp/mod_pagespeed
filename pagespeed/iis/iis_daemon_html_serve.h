@@ -20,14 +20,27 @@
 // Markdown header set can only be enforced from the final-view
 // registration, whose send runs after those stages.  The main registration
 // therefore never sends the Markdown answer itself: it keeps it in its own
-// module context and leaves an empty error response
-// (kIisMarkdownPendingStatus) in its place.  The final-view registration
-// replaces that response with the answer, and only while it is still that
-// untouched error response (PlanIisMarkdownFinal).  When the final-view
-// entry does not run, or another module replaced the response in between
-// (a custom error page), the client gets an error, never a Markdown answer
-// with the site's own headers on it, and the site answers later Markdown
-// requests with their HTML.
+// module context and leaves a placeholder in its place, an empty response
+// with the answer's own status (200 or 304) that no cache may store
+// (IisMarkdownPlaceholderLines).  The placeholder is never an error: IIS
+// takes the status for its log, its failed request tracing and the ASP.NET
+// request counters before the final-view registration's send runs, so an
+// error there would record every correct answer as a failed request.
+//
+// The main registration leaves a placeholder only for a request the
+// final-view registration marked when it began (IisFinalViewMark), so the
+// entry that has to replace it is known to run for this very request.  The
+// final-view registration replaces the placeholder with the answer, and
+// only while it is still that untouched placeholder (PlanIisMarkdownFinal).
+// When the response still has the placeholder's status but is not the
+// placeholder any more (a body, a type or an encoding that is not the
+// module's), or a step of the replacement fails, the client gets a plain
+// 500, which is also what the server's log shows, and never an empty
+// success or a Markdown answer with the site's own headers on it.  A
+// response another module gave a status of its own is that module's answer
+// and goes out as it is.  In each of these cases, and when the final-view
+// entry did not run after all, the site answers later Markdown requests
+// with their HTML.
 
 #ifndef PAGESPEED_IIS_IIS_DAEMON_HTML_SERVE_H_
 #define PAGESPEED_IIS_IIS_DAEMON_HTML_SERVE_H_
@@ -89,11 +102,20 @@ std::wstring IisWidenRawTarget(const char* raw, size_t length);
 // after its authority is refused.
 bool IisPristineTarget(const wchar_t* value, size_t length, GoogleString* out);
 
-// The response the main registration leaves for a Markdown answer it has
-// kept for the final-view registration: an empty 500 with this sub-status,
-// which IIS does not use.
-inline constexpr int kIisMarkdownPendingStatus = 500;
-inline constexpr int kIisMarkdownPendingSubStatus = 61;
+// The server variable the final-view registration sets on a request when it
+// begins, read by the main registration before it keeps a Markdown answer
+// for that registration's send.  Not a name a request header maps to, and
+// only the final-view registration sets it.
+inline constexpr char kIisFinalViewMarkVariable[] =
+    "PAGESPEED_FINAL_VIEW_MARKED_REQUEST";
+
+// The variable's value for the request HTTP.sys numbered `request_id`: bound
+// to that one request, so a value left from elsewhere never counts.
+std::wstring IisFinalViewMark(unsigned long long request_id);
+
+// Whether `value` is the mark of the request numbered `request_id`.
+bool IisFinalViewMarked(const wchar_t* value, size_t length,
+                        unsigned long long request_id);
 
 // The Markdown answer, as the engine composed it (DaemonHtmlServeResult).
 struct IisMarkdownAnswer {
@@ -102,9 +124,27 @@ struct IisMarkdownAnswer {
   GoogleString body;  // Empty for a HEAD and a 304.
 };
 
+// The status of the placeholder the main registration leaves for `answer`:
+// the answer's own, 200 or 304, and 0 for an answer that is neither (no
+// placeholder is left for it).  Never an error status.
+int IisMarkdownPlaceholderStatus(const IisMarkdownAnswer& answer);
+
+// The header lines of that placeholder, which has no body: it is never
+// stored, and never taken for the page's HTML.
+DaemonHtmlHeaderLines IisMarkdownPlaceholderLines();
+
+// What the client gets, and what the server's log shows, when an answer
+// could not be finalised.
+inline constexpr int kIisMarkdownFailedStatus = 500;
+
 struct IisMarkdownFinalPlan {
-  // The response is still the pending one: replace it with the answer.
+  // The response is still the placeholder: replace it with the answer.
   bool finalize = false;
+  // The response has the placeholder's status but is not the placeholder
+  // any more: it is replaced with a plain kIisMarkdownFailedStatus.  Never
+  // set together with `finalize`.  With both false the response has another
+  // status, which another module gave it: it goes out as it is.
+  bool fail = false;
   // The names to delete before the answer's own lines are set, each once.
   std::vector<GoogleString> remove;
   // A Content-Encoding or Content-Range line is present (a compressor that
@@ -114,10 +154,12 @@ struct IisMarkdownFinalPlan {
 };
 
 // What the final-view registration does with the response it holds when a
-// Markdown answer is pending: `status`, `substatus` and `entity_chunks` are
-// the response's, `current` every header line it carries.
-IisMarkdownFinalPlan PlanIisMarkdownFinal(int status, int substatus,
-                                          size_t entity_chunks,
+// Markdown answer is pending: `status` and `entity_chunks` are the
+// response's, `current` every header line it carries, and `more_data` says
+// that this send does not end the response (a body follows in later sends,
+// which the placeholder never has).
+IisMarkdownFinalPlan PlanIisMarkdownFinal(int status, size_t entity_chunks,
+                                          bool more_data,
                                           const DaemonHtmlHeaderLines& current,
                                           const IisMarkdownAnswer& answer);
 

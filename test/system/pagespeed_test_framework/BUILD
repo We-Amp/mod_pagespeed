@@ -34,12 +34,14 @@ py_library(
         "daemon_html_provider_iis.py",
         "daemon_html_provider_nginx.py",
         "flush_origin.py",
+        "ports.py",
         "pytest_main.py",
         "require.py",
         "server_gone.py",
         "skip_counts.py",
         "stats.py",
         "streaming.py",
+        "system_test_parts.py",
     ],
     # Put test/system/ on dependents' sys.path so tests can
     # `from pagespeed_test_framework import ...` (without this, only the
@@ -113,6 +115,14 @@ py_test(
     python_version = "PY3",
 )
 
+# The ports reserved for servers that tests start, against small sockets.
+py_test(
+    name = "test_ports",
+    srcs = ["test_ports.py"],
+    deps = [":pagespeed_test_framework"],
+    python_version = "PY3",
+)
+
 # Unit tests for the framework itself
 # These tests don't require a running server
 py_test(
@@ -152,6 +162,18 @@ py_test(
     name = "test_skip_counts",
     srcs = ["test_skip_counts.py"],
     main = "test_skip_counts.py",
+    deps = [":pagespeed_test_framework"],
+    python_version = "PY3",
+)
+
+py_test(
+    name = "test_system_test_parts",
+    srcs = ["test_system_test_parts.py"],
+    data = [
+        "//test/system:part_times.txt",
+        "//test/system:test_files",
+    ],
+    main = "test_system_test_parts.py",
     deps = [":pagespeed_test_framework"],
     python_version = "PY3",
 )

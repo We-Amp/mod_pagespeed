@@ -450,7 +450,7 @@ namespace net_instaweb {
 		message_handler()->Message(
 			kWarning,
 			"DaemonHtmlCache: a Markdown answer could not be sent on this site "
-			"(%s; the client got an error), so no Markdown copy is served here "
+			"(%s), so no Markdown copy is served here "
 			"until the application pool restarts.",
 			why);
 	}

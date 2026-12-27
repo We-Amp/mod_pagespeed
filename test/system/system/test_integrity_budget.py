@@ -63,8 +63,7 @@ def test_a_site_past_its_limit_does_not_change_the_others(server_config):
     for host in (MANY, FEW):
         for path in ("/style.css", "/plain.css"):
             optimize(host, path)
-    assert "limit" not in "".join(
-        line for line in _log(server_config).splitlines() if MANY in line)
+    assert f"{MANY} (cache" not in _log(server_config)
 
     for page in range(1, PAGES + 1):
         get(MANY, f"/many{page}.html")

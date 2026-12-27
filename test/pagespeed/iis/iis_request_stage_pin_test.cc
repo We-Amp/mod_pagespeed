@@ -137,8 +137,15 @@ TEST_F(IisRequestStagePinTest, BeginRequestOnlyStripsModuleEntityTags) {
             registration.find("SetPriorityForRequestNotification("
                               "RQ_BEGIN_REQUEST,PRIORITY_ALIAS_FIRST)"))
       << "the conditional strip no longer runs first";
-  EXPECT_EQ(2, CountOf(dll, "RQ_BEGIN_REQUEST"))
-      << "dll_main.cc uses RQ_BEGIN_REQUEST for more than the strip";
+  // This pin counted two uses, both the strip's.  There is a third now: the
+  // image's second registration also takes begin-request, where it only
+  // marks the request with a server variable and serves nothing
+  // (IisFinalViewPinTest.TheFinalViewMarksTheRequestWhenItBegins).
+  EXPECT_EQ(3, CountOf(dll, "RQ_BEGIN_REQUEST"))
+      << "dll_main.cc uses RQ_BEGIN_REQUEST for more than the strip and the "
+         "final-view registration's mark";
+  EXPECT_EQ(1, CountOf(dll, "IisFinalViewModuleFactory(),"
+                            "RQ_BEGIN_REQUEST|RQ_SEND_RESPONSE,0)"));
 
   const GoogleString cc = ReadStrippedSource("iis_http_module.cpp");
   const GoogleString begin = FunctionBody(cc, "IisHttpModule::OnBeginRequest(");
@@ -184,7 +191,9 @@ TEST_F(IisRequestStagePinTest, TheModuleHandlesNoStageBeforeAuthorization) {
         << "the module declares " << handler
         << " which runs before IIS has decided access";
   }
-  // The image's second registration handles its send notification only.
+  // The image's second registration handles its send notification, and a
+  // begin-request that only marks the request: no stage of the access
+  // decision, and no serving.
   const GoogleString final_view = ReadStrippedSource("iis_final_view_module.h");
   for (const char* handler : kHandlersBeforeAccessDecision) {
     EXPECT_EQ(GoogleString::npos, final_view.find(handler))

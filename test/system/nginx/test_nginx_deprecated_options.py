@@ -14,13 +14,14 @@ import pathlib
 import re
 import shutil
 import signal
-import socket
 import subprocess
 import tempfile
 import time
 import urllib.request
 
 import pytest
+
+from pagespeed_test_framework.ports import reserve_port
 
 # The deprecated names and their scopes come straight from the
 # AddDeprecatedProperty() calls in rewrite_options.cc, so this list cannot drift
@@ -52,12 +53,6 @@ def _module_line():
     return m.group(0) if m else ""
 
 
-def _free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 class _Instance:
     """A throwaway nginx with its own prefix, pid file, port and error log."""
 
@@ -69,7 +64,7 @@ class _Instance:
         tmp_path = pathlib.Path(tempfile.mkdtemp(prefix="nginx-deprecated-"))
         tmp_path.chmod(0o755)
         self.dir = tmp_path
-        self.port = _free_port()
+        self.port = reserve_port()
         (tmp_path / "cache").mkdir()
         (tmp_path / "cache").chmod(0o777)
         (tmp_path / "www").mkdir()

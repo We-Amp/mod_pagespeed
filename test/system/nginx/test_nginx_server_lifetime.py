@@ -14,13 +14,14 @@ import os
 import pwd
 import re
 import signal
-import socket
 import subprocess
 import time
 import urllib.error
 import urllib.request
 
 import pytest
+
+from pagespeed_test_framework.ports import reserve_port
 
 WORKER = "nobody"
 
@@ -49,9 +50,7 @@ class Nginx:
         self.pid_file = base / "nginx.pid"
         self.conf = base / "nginx.conf"
         self.master = None
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            self.port = s.getsockname()[1]
+        self.port = reserve_port()
         user = ""
         if os.geteuid() == 0:
             group = grp.getgrgid(pwd.getpwnam(WORKER).pw_gid).gr_name
