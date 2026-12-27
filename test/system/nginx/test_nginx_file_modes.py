@@ -83,6 +83,9 @@ class Nginx:
         self.log = base / "error.log"
         self.master = None
         self.url = "/a.css"
+        # Not reached by a test that compares the log's beginning, also on a
+        # slow machine: a log at its limit loses its oldest records.
+        self.log_limit_kb = 10240
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
@@ -119,7 +122,7 @@ http {{
   pagespeed Statistics on;
   pagespeed StatisticsLogging on;
   pagespeed StatisticsLoggingIntervalMs 100;
-  pagespeed StatisticsLoggingMaxFileSizeKb 64;
+  pagespeed StatisticsLoggingMaxFileSizeKb {self.log_limit_kb};
   server {{
     listen 127.0.0.1:{self.port};
     location / {{ proxy_pass http://127.0.0.1:{self.origin.server_port}; }}
@@ -343,6 +346,8 @@ def test_what_others_left_in_an_open_log_folder_is_not_used(nginx):
 
 
 def test_statistics_log(nginx):
+    nginx.log_limit_kb = 64
+    nginx.configure("one")
     nginx.start()
     log = nginx.wait_for_log()
 

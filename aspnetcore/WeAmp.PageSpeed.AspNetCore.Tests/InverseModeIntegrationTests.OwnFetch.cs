@@ -114,14 +114,14 @@ public partial class InverseModeIntegrationTests
         using var client = NewViewClient();
 
         // The rewritten path of the stylesheet, from an app that serves it to everyone.
-        var openPort = EphemeralLoopbackPort.Allocate();
+        var openPort = TestPorts.Allocate();
         using var open = await StartStylesheetHostAsync(openPort, false, forwardedHeaders, null, new ConcurrentQueue<string>());
         var path = await RewrittenStylesheetPathAsync(client, $"http://{own}:{openPort}", NoHeaders);
         path.Should().NotBeNull("the stylesheet of the app without a rule is rewritten");
         await open.StopAsync();
 
         // The app that serves the stylesheet to local requests only.
-        var port = EphemeralLoopbackPort.Allocate();
+        var port = TestPorts.Allocate();
         var seen = new ConcurrentQueue<string>();
         using var host = await StartStylesheetHostAsync(port, true, forwardedHeaders, null, seen);
         using var direct = await client.GetAsync($"http://{own}:{port}/local/style.css");
@@ -151,7 +151,7 @@ public partial class InverseModeIntegrationTests
         }
 
         // No rule by address: this machine's own address plays the listed front proxy.
-        var port = EphemeralLoopbackPort.Allocate();
+        var port = TestPorts.Allocate();
         var seen = new ConcurrentQueue<string>();
         using var host = await StartStylesheetHostAsync(port, false, true, own, seen);
         using var client = NewViewClient();
@@ -188,7 +188,7 @@ public partial class InverseModeIntegrationTests
 
         var root = Directory.CreateTempSubdirectory("pagespeed-static-").FullName;
         await File.WriteAllTextAsync(Path.Combine(root, "style.css"), "body  {  color : #333 ;  }\n");
-        var port = EphemeralLoopbackPort.Allocate();
+        var port = TestPorts.Allocate();
         var refused = 0;
         using var host = Host.CreateDefaultBuilder()
             .ConfigureWebHostDefaults(web =>

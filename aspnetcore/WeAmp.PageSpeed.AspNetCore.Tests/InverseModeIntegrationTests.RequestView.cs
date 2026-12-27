@@ -173,8 +173,8 @@ public partial class InverseModeIntegrationTests
         var literal = ipv6 ? $"[{address}]" : address.ToString();
         var scheme = tls ? "https" : "http";
         using var certificate = tls ? NewCertificate() : null;
-        var plainPort = EphemeralLoopbackPort.Allocate();
-        var packagePort = EphemeralLoopbackPort.Allocate();
+        var plainPort = TestPorts.Allocate();
+        var packagePort = TestPorts.Allocate();
         var knownProxy = clientIsKnownProxy ? address : null;
         using var plain = await StartViewHostAsync(
             plainPort, false, ipv6, forwardedHeaders, knownProxy, office, certificate);
@@ -340,7 +340,7 @@ public partial class InverseModeIntegrationTests
         // A process on the machine can reach the two loopback ports of the package
         // directly. Without the value only the package knows, the app sees it from
         // the address of the optimizer's own requests.
-        var port = EphemeralLoopbackPort.Allocate();
+        var port = TestPorts.Allocate();
         using var host = await StartViewHostAsync(port, true, false, false, null, null, null);
         var endpoint = host.Services.GetRequiredService<InternalSidecarEndpoint>();
         using var client = NewViewClient();
@@ -370,7 +370,7 @@ public partial class InverseModeIntegrationTests
 
         // The order the README warns against. An optimized request is refused: the
         // app would see another scheme and host name than without the package.
-        var port = EphemeralLoopbackPort.Allocate();
+        var port = TestPorts.Allocate();
         using var host = await StartViewHostAsync(port, true, false, true, null, null, null, forwardedHeadersFirst: true);
         using var client = NewViewClient();
         using var scope = new FluentAssertions.Execution.AssertionScope();

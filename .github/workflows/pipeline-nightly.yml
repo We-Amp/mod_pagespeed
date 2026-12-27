@@ -22,6 +22,7 @@
 #   hosted        nvd-scan, dep-scan-nightly (the home of the grype database
 #                 pin staleness check and of the image scan mode),
 #                 url-corpus-check (regenerates the shared URL corpus),
+#                 upgrade-rehearsal-1-13 (the upgrade from the archived 1.13),
 #                 msi-build-ps51 (builds the IIS installer under Windows
 #                 PowerShell 5.1 on windows-2022)
 #
@@ -4832,6 +4833,53 @@ jobs:
           set -euo pipefail
           "${CXX}" --version | head -n1
           python3 tools/url-corpus/generate.py --check --work "${RUNNER_TEMP}/url-corpus"
+
+  # The upgrade from the archived 1.13 release to the version under test, as
+  # in the PR tier (pipeline-pr.yml, `upgrade-rehearsal`), where a failed
+  # download of the archived files is only a warning. Here it is a red job.
+  upgrade-rehearsal-1-13:
+    permissions:
+      contents: read
+    name: Upgrade rehearsal (${{ matrix.distro }}, from 1.13, ${{ matrix.server }})
+    needs: event-guard
+    # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { distro: ubuntu2404, server: apache }
+          - { distro: alma9, server: apache }
+          - { distro: ubuntu2204, server: nginx }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rehearse the upgrade from 1.13 on ${{ matrix.distro }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISTRO: ${{ matrix.distro }}
+          SERVER: ${{ matrix.server }}
+        run: |
+          set -euo pipefail
+          pin=$(python3 -c "import json;print(json.load(open('install/debian/optimizer-pin.json'))['tag'].removeprefix('optimizer-v'))")
+          releases=$(gh release list -R "${GITHUB_REPOSITORY}" --limit 200 --json tagName,isDraft,isPrerelease)
+          rc=$(RELEASES="$releases" python3 -I tools/ci/upgrade_rehearsal_version.py "$pin")
+          bash install/upgrade_test/run_upgrade_test.sh \
+            --rc "$rc" --distro "$DISTRO" --baseline google-1.13 --server "$SERVER" \
+            --work "${RUNNER_TEMP}/upgrade-rehearsal"
+
+      - name: Upload diagnostics
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nightly-upgrade-rehearsal-1-13-${{ matrix.distro }}-logs
+          path: ${{ runner.temp }}/upgrade-rehearsal/logs
+          if-no-files-found: ignore
+          retention-days: 3
 
   # ---------------------------------------------------------------------
   # The Envoy filter (pagespeed/envoy) against Envoy 1.40, every night, and

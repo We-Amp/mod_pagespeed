@@ -23,11 +23,12 @@ nginx the way it existed on Apache.
 
 What it does
 ------------
-With ``worker_processes`` pinned to a small fixed number (run_nginx_tests.sh
-pins 2 by default), it loops ~20 times:
+It starts an nginx of its own with a small configuration and two workers. The
+master reads its configuration again at every reload; with the large one of the
+test server that alone takes seconds each time. It loops 20 times:
   1. issue a few pagespeed-enabled requests (so each worker touches the Cyclone
      cache and starts its HitTracker flush thread),
-  2. send SIGHUP to the master (graceful reload),
+  2. send SIGHUP to the master (graceful reload) and wait for new workers,
   3. assert every OLD worker PID exits within a bounded timeout,
   4. assert the live worker count returns to worker_processes,
 and finally asserts summed worker RSS stayed within a tolerance band (no
@@ -36,23 +37,33 @@ monotonic growth from accumulating stuck workers).
 A leak (old worker that never exits) is the failure signal: a survivor PID, a
 worker count above worker_processes, or RSS growth beyond the tolerance band.
 
+The second test reloads the test server itself, once.
+
 Environment
 -----------
 Runs only on nginx and self-skips unless run_nginx_tests.sh exports:
-  PAGESPEED_NGINX_PID_FILE         - master pid file
-  PAGESPEED_NGINX_WORKER_PROCESSES - fixed integer worker count (not "auto")
+  PAGESPEED_NGINX_BINARY, PAGESPEED_NGINX_CONFIG_FILE - for the first test
+  PAGESPEED_NGINX_PID_FILE                            - for the second test
 """
 
 import os
+import re
 import signal
+import socket
+import subprocess
 import time
-from typing import Dict, List, Set
+import urllib.request
+from typing import List, Set
 
 import pytest
 
 RELOAD_CYCLES = 20
+WORKERS = 2
 
-# Per-cycle budget for old workers to exit after SIGHUP. Generous so the
+# Per-cycle budget for the master to read its configuration and start workers.
+RELOAD_TIMEOUT_S = 30.0
+
+# Per-cycle budget for old workers to exit once new ones run. Generous so the
 # assertion is robust to nginx's graceful worker shutdown (old workers finish
 # in-flight requests then exit), not an instant snapshot.
 WORKER_EXIT_TIMEOUT_S = 20.0
@@ -84,8 +95,6 @@ def _worker_pids(master_pid: int) -> Set[int]:
 
 
 def _ps():
-    import subprocess
-
     res = subprocess.run(
         ["ps", "-eo", "pid=,ppid=,comm="],
         stdout=subprocess.PIPE,
@@ -134,6 +143,89 @@ def _wait_for_pids_to_exit(
     return survivors
 
 
+def _wait_until(condition, timeout_s: float) -> bool:
+    deadline = time.time() + timeout_s
+    while not condition():
+        if time.time() > deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+class _SmallNginx:
+    """An nginx of the test's own; `master` is the pid of its master process."""
+
+    def __init__(self, root, binary: str, load_module: str):
+        self.log = root / "error.log"
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            self.port = s.getsockname()[1]
+        (root / "www").mkdir()
+        (root / "www" / "index.html").write_text(
+            "<html><head><link rel='stylesheet' href='a.css'></head>"
+            "<body>  <p>text</p>  </body></html>"
+        )
+        (root / "www" / "a.css").write_text(".a  {  color : red ;  }\n")
+        conf = root / "nginx.conf"
+        user = "user root;" if os.geteuid() == 0 else ""
+        conf.write_text(f"""
+{load_module}
+{user}
+worker_processes {WORKERS};
+pid {root}/nginx.pid;
+error_log {self.log} info;
+events {{ worker_connections 64; }}
+http {{
+  access_log off;
+  types {{ text/html html; text/css css; }}
+  client_body_temp_path {root}/t1; proxy_temp_path {root}/t2;
+  fastcgi_temp_path {root}/t3; uwsgi_temp_path {root}/t4;
+  scgi_temp_path {root}/t5;
+  pagespeed on;
+  pagespeed FileCachePath {root}/cache;
+  pagespeed FileCacheSizeKb 102400;
+  pagespeed LogDir {root}/logs;
+  pagespeed Statistics on;
+  server {{
+    listen 127.0.0.1:{self.port};
+    root {root}/www;
+  }}
+}}
+""")
+        self.process = subprocess.Popen(
+            [binary, "-p", str(root), "-e", "stderr", "-c", str(conf), "-g",
+             "daemon off;"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        self.master = self.process.pid
+
+    def get(self, path: str) -> bytes:
+        url = f"http://127.0.0.1:{self.port}{path}"
+        with urllib.request.urlopen(url, timeout=30) as response:
+            return response.read()
+
+    def warm_workers(self) -> None:
+        for path in ("/index.html?PageSpeedFilters=collapse_whitespace", "/a.css") * 3:
+            assert self.get(path)
+
+    def stop(self) -> None:
+        self.process.terminate()
+        self.process.wait(timeout=60)
+
+
+@pytest.fixture
+def small_nginx(tmp_path):
+    binary = os.environ.get("PAGESPEED_NGINX_BINARY", "")
+    conf = os.environ.get("PAGESPEED_NGINX_CONFIG_FILE", "")
+    if not binary or not os.path.exists(conf):
+        pytest.skip("run via run_nginx_tests.sh (nginx binary and config)")
+    with open(conf) as f:
+        load_module = "\n".join(re.findall(r"^\s*load_module\s+[^;]+;", f.read(), re.M))
+    server = _SmallNginx(tmp_path, binary, load_module)
+    yield server
+    server.stop()
+
+
 @pytest.mark.nginx_only
 @pytest.mark.process_leak
 @pytest.mark.requires_module
@@ -141,123 +233,46 @@ def _wait_for_pids_to_exit(
 class TestNginxReloadWorkerLeak:
     """Old nginx workers must exit on SIGHUP reload (no Cyclone thread leak)."""
 
-    def test_nginx_reload_no_worker_leak(
-        self,
-        client,
-        server_config,
-        example_root: str,
-    ):
-        if not server_config.is_nginx:
-            pytest.skip("nginx reload leak test only runs on nginx")
-
-        pid_file = os.environ.get("PAGESPEED_NGINX_PID_FILE", "")
-        if not pid_file or not os.path.exists(pid_file):
-            pytest.skip(
-                "PAGESPEED_NGINX_PID_FILE not set/readable; run via "
-                "run_nginx_tests.sh"
-            )
-
-        worker_processes_env = os.environ.get(
-            "PAGESPEED_NGINX_WORKER_PROCESSES", "auto"
-        )
-        if not worker_processes_env.isdigit():
-            pytest.skip(
-                "worker_processes is not a fixed integer "
-                f"({worker_processes_env!r}); set NGINX_WORKER_PROCESSES=2"
-            )
-        expected_workers = int(worker_processes_env)
-
-        try:
-            master_pid = _master_pid()
-        except (OSError, ValueError) as e:
-            pytest.skip(f"Could not read nginx master PID: {e}")
-
-        warm_url = f"{example_root}/?PageSpeedFilters=collapse_whitespace"
-
-        def warm_workers() -> None:
-            for _ in range(6):
-                try:
-                    client.get(warm_url)
-                except Exception:
-                    pass
-
-        warm_workers()
-        time.sleep(1.0)
-        baseline_workers = _worker_pids(master_pid)
-        assert len(baseline_workers) > 0, (
-            "Expected nginx worker processes at baseline; is nginx running with "
-            f"worker_processes {expected_workers}?"
-        )
+    def test_nginx_reload_no_worker_leak(self, small_nginx):
+        nginx = small_nginx
+        assert _wait_until(
+            lambda: len(_worker_pids(nginx.master)) == WORKERS, RELOAD_TIMEOUT_S
+        ), f"nginx did not start: {nginx.log.read_text()[-2000:]}"
 
         # RSS is compared from the first reload on. That reload parses the
         # configuration a second time in the master, and every later worker
-        # inherits the larger heap: one step, not growth. Whether an earlier
-        # test already reloaded nginx must not matter here.
-        baseline_rss = 0
-        max_rss = 0
-        leak_failures: List[str] = []
-        count_failures: List[str] = []
-
+        # inherits the larger heap: one step, not growth.
+        rss: List[int] = []
         for cycle in range(RELOAD_CYCLES):
-            warm_workers()
-            pre_reload_workers = _worker_pids(master_pid)
+            nginx.warm_workers()
+            old_workers = _worker_pids(nginx.master)
 
-            _send_sighup(master_pid)
+            _send_sighup(nginx.master)
+            assert _wait_until(
+                lambda: len(_worker_pids(nginx.master) - old_workers) == WORKERS,
+                RELOAD_TIMEOUT_S,
+            ), f"cycle {cycle}: no {WORKERS} new workers after SIGHUP"
 
             survivors = _wait_for_pids_to_exit(
-                pre_reload_workers, master_pid, WORKER_EXIT_TIMEOUT_S
+                old_workers, nginx.master, WORKER_EXIT_TIMEOUT_S
             )
-            if survivors:
-                leak_failures.append(
-                    f"cycle {cycle}: old worker PID(s) {sorted(survivors)} "
-                    f"still alive {WORKER_EXIT_TIMEOUT_S}s after SIGHUP "
-                    f"(leaked background thread keeps them from exiting)"
-                )
-                break
-
-            # New generation should have spun up to exactly worker_processes.
-            warm_workers()
-            time.sleep(0.5)
-            now_workers = _worker_pids(master_pid)
-            if len(now_workers) != expected_workers:
-                count_failures.append(
-                    f"cycle {cycle}: {len(now_workers)} live workers, expected "
-                    f"{expected_workers}"
-                )
-            rss = _worker_rss_kb(now_workers)
-            if cycle == 0:
-                baseline_rss = rss
-            max_rss = max(max_rss, rss)
-
-        # --- Assertions ---------------------------------------------------
-
-        # 1. No old worker survived its reload cycle.
-        assert not leak_failures, "Workers failed to exit on reload:\n" + "\n".join(
-            leak_failures
-        )
-
-        # 2. Worker count stayed equal to worker_processes after each reload.
-        assert not count_failures, "Worker count drifted from worker_processes:\n" + "\n".join(
-            count_failures
-        )
-
-        # 3. Summed worker RSS stayed within the tolerance band after the first
-        #    reload (no monotonic growth from accumulating stuck workers).
-        if baseline_rss > 0:
-            growth = (max_rss - baseline_rss) / baseline_rss
-            assert growth <= RSS_GROWTH_TOLERANCE, (
-                f"Summed nginx worker RSS grew {growth * 100:.1f}% "
-                f"(baseline {baseline_rss} KB -> peak {max_rss} KB), exceeding "
-                f"the {RSS_GROWTH_TOLERANCE * 100:.0f}% tolerance — workers may "
-                f"be accumulating across reloads."
+            assert not survivors, (
+                f"cycle {cycle}: old worker PID(s) {sorted(survivors)} still "
+                f"alive {WORKER_EXIT_TIMEOUT_S}s after the reload (leaked "
+                f"background thread keeps them from exiting)"
             )
 
-        # 4. Final state: workers back to exactly worker_processes.
-        time.sleep(1.0)
-        final_workers = _worker_pids(master_pid)
-        assert len(final_workers) == expected_workers, (
-            f"After the reload loop, nginx has {len(final_workers)} workers, "
-            f"expected {expected_workers}; stuck workers were not reaped."
+            nginx.warm_workers()
+            workers = _worker_pids(nginx.master)
+            assert len(workers) == WORKERS, (
+                f"cycle {cycle}: {len(workers)} live workers, expected {WORKERS}"
+            )
+            rss.append(_worker_rss_kb(workers))
+
+        growth = (max(rss) - rss[0]) / rss[0]
+        assert growth <= RSS_GROWTH_TOLERANCE, (
+            f"Summed nginx worker RSS grew {growth * 100:.1f}%, more than "
+            f"{RSS_GROWTH_TOLERANCE * 100:.0f}%, after the first reload: {rss} KB"
         )
 
 
