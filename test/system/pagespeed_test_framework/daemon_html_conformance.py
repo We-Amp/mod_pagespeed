@@ -992,6 +992,26 @@ MODE_AUDIT_STALE_PARENT = frozenset([
     # No max-age: nginx stores the page with lifetime 0, so it is stale.
     "live-expires-not-lifetime-nginx",
 ])
+
+
+def stale_parent_rows_at_grace_0(rows: List[dict]) -> List[dict]:
+    """`rows` for a port that applies DaemonHtmlCacheGrace to its Markdown
+    copies under serve-variants too (IIS): the rows of
+    MODE_AUDIT_STALE_PARENT, which expect the page's HTML once it is past
+    its lifetime, as copies that run with DaemonHtmlCacheGrace 0, as the
+    mode audit runs them. Without it the default grace answers the copy.
+    A row that names a grace of its own keeps it; every other row is
+    returned as it is. The window itself is covered by rows that say so."""
+    out = []
+    for row in rows:
+        if row["id"] in MODE_AUDIT_STALE_PARENT:
+            row = copy.deepcopy(row)
+            row["live"]["vhost"] = dict(row["live"].get("vhost", {}))
+            row["live"]["vhost"].setdefault("grace_s", 0)
+        out.append(row)
+    return out
+
+
 # The audit's ids, sorted and joined with newlines, as SHA-256: a row that
 # leaves the audit while another joins it changes this, not the size.
 MODE_AUDIT_IDS_SHA256 = "f429e4fb9d9ae382e570dd12193d6588579700ecee614d95379b4782cce1039f"
