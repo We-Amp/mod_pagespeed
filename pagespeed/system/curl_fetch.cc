@@ -43,6 +43,7 @@
 #include "pagespeed/kernel/http/request_headers.h"
 #include "pagespeed/kernel/http/response_headers.h"
 #include "pagespeed/system/curl_url_async_fetcher.h"
+#include "pagespeed/system/system_ca_file.h"
 
 namespace net_instaweb {
 
@@ -179,13 +180,11 @@ bool CurlFetch::InitCurl(CurlUrlAsyncFetcher* fetcher) {
   if (fetcher->allow_https() || !pinned_address_.empty()) {
     // A pinned fetch always verifies the certificate and host name; the
     // FetchHttps relaxations apply to other fetches only.
-    if (pinned_address_.empty() &&
-        (fetcher->allow_self_signed() ||
-         fetcher->allow_unknown_certificate_authority())) {
-      curl_easy_setopt(curl_handle_, CURLOPT_SSL_VERIFYPEER, 0L);
-    } else {
-      curl_easy_setopt(curl_handle_, CURLOPT_SSL_VERIFYPEER, 1L);
-    }
+    const bool verify_peer = !pinned_address_.empty() ||
+                             !(fetcher->allow_self_signed() ||
+                               fetcher->allow_unknown_certificate_authority());
+    curl_easy_setopt(curl_handle_, CURLOPT_SSL_VERIFYPEER,
+                     verify_peer ? 1L : 0L);
     curl_easy_setopt(curl_handle_, CURLOPT_SSL_VERIFYHOST, 2L);
 
     if (!fetcher->ssl_certificates_dir().empty()) {
@@ -201,6 +200,22 @@ bool CurlFetch::InitCurl(CurlUrlAsyncFetcher* fetcher) {
       // with CURLE_SSL_CACERT_BADFILE.
       curl_easy_setopt(curl_handle_, CURLOPT_CAINFO, nullptr);
     }
+#ifdef __linux__  // elsewhere libcurl uses the system's own store
+    if (verify_peer && fetcher->ssl_certificates_file().empty() &&
+        fetcher->ssl_certificates_dir().empty() &&
+        StringCaseStartsWith(url_, "https:")) {
+      // Nothing set: libcurl's built-in file is right on some distributions
+      // only. Looked up for every fetch, so a file that appears later is
+      // used. Without any file the fetch fails; verification stays on.
+      const GoogleString ca_file =
+          FirstReadableFile(fetcher->system_ca_files());
+      if (!ca_file.empty()) {
+        curl_easy_setopt(curl_handle_, CURLOPT_CAINFO, ca_file.c_str());
+      } else {
+        fetcher->ReportNoCaFile(message_handler_);
+      }
+    }
+#endif
 
     // Like serf, take the TLS server name (SNI and certificate check) from
     // the Host header when the URL names the server by IP address:

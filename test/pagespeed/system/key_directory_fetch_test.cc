@@ -173,6 +173,20 @@ TEST(CheckKeyDirectoryFetchTest, TrustAnchorsMustBeReadable) {
   EXPECT_FALSE(CheckKeyDirectoryFetch("", "", "", missing).ca_store_found);
 }
 
+// Nothing set: the check asks for the file that the fetches use. A directory
+// alone does not make them work.
+TEST(CheckKeyDirectoryFetchTest, NothingSetNeedsASystemCaFile) {
+  NoEnvironmentProxy no_proxy;
+  GoogleString missing = StrCat(GTestTempDir(), "/kdf_no_system_ca.pem");
+  GoogleString ca_file = WriteTempFile("kdf_system_ca.pem", kTestCaCertPem);
+  EXPECT_TRUE(CheckKeyDirectoryFetch("", "", "", "", {missing, ca_file})
+                  .ca_store_found);
+  KeyDirectoryFetchCheck check =
+      CheckKeyDirectoryFetch("", "", "", "", {missing, GTestTempDir()});
+  EXPECT_FALSE(check.ca_store_found);
+  EXPECT_EQ(1u, check.StartupLines().size());
+}
+
 // A configured proxy and a missing CA store each give exactly one line, in
 // that order; a refused setting gives only its own line.
 TEST(CheckKeyDirectoryFetchTest, OneLinePerFinding) {

@@ -48,6 +48,7 @@
 #include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/kernel/http/response_headers.h"
 #include "pagespeed/system/https_fetch_options.h"
+#include "pagespeed/system/system_ca_file.h"
 
 namespace net_instaweb {
 
@@ -146,6 +147,7 @@ CurlUrlAsyncFetcher::CurlUrlAsyncFetcher(const char* proxy,
       statistics_(statistics),
       timer_(timer),
       fetch_timeout_(timeout_ms),
+      system_ca_files_(SystemCaFiles()),
       https_options_(0),
       request_count_(nullptr),
       byte_count_stat_(nullptr),
@@ -539,6 +541,15 @@ void CurlUrlAsyncFetcher::SetSslCertificatesDir(StringPiece dir) {
 
 void CurlUrlAsyncFetcher::SetSslCertificatesFile(StringPiece file) {
   file.CopyToString(&ssl_certificates_file_);
+}
+
+void CurlUrlAsyncFetcher::ReportNoCaFile(MessageHandler* handler) {
+  if (!no_ca_file_reported_.exchange(true)) {
+    handler->Message(kError,
+                     "No CA certificate file was found in the usual system "
+                     "places, so HTTPS resources cannot be fetched. Install "
+                     "the system's CA certificates or set SslCertFile.");
+  }
 }
 
 bool CurlUrlAsyncFetcher::ParseHttpsOptions(StringPiece directive,

@@ -3,10 +3,8 @@
 
 #include "pagespeed/system/key_directory_fetch.h"
 
-#include <curl/curl.h>
 #include <sys/stat.h>
 
-#include <cstdio>
 #include <cstdlib>
 
 #include "pagespeed/kernel/base/statistics.h"
@@ -17,27 +15,10 @@ namespace net_instaweb {
 
 namespace {
 
-bool IsReadableFile(const char* path) {
-  if (path == nullptr || *path == '\0') return false;
-  FILE* f = fopen(path, "r");
-  if (f == nullptr) return false;
-  fclose(f);
-  return true;
-}
-
 bool IsDirectory(const char* path) {
   if (path == nullptr || *path == '\0') return false;
   struct stat st;
   return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
-}
-
-// libcurl's built-in store. A TLS backend that uses the system's own store
-// reports neither a file nor a directory.
-bool DefaultCaStoreFound() {
-  const curl_version_info_data* info = curl_version_info(CURLVERSION_NOW);
-  if (info == nullptr || info->age < CURLVERSION_SEVENTH) return true;
-  if (info->cainfo == nullptr && info->capath == nullptr) return true;
-  return IsReadableFile(info->cainfo) || IsDirectory(info->capath);
 }
 
 bool HasEnvironmentProxy() {
@@ -78,7 +59,7 @@ CurlKeyDirectoryTransport::CurlKeyDirectoryTransport(
           "" /* proxy */, thread_system, nullptr /* statistics */, timer,
           0 /* timeout_ms: set per fetch */, handler)) {
   // The CA store: SslCertFile / SslCertDirectory when set, as for the
-  // server's other fetches, else libcurl's default store. Either way the
+  // server's other fetches, else the system's. Either way the
   // certificate and host name are always verified.
   fetcher_->SetSslCertificatesFile(ssl_cert_file);
   fetcher_->SetSslCertificatesDir(ssl_cert_dir);
@@ -133,20 +114,19 @@ std::vector<GoogleString> KeyDirectoryFetchCheck::StartupLines() const {
   return lines;
 }
 
-KeyDirectoryFetchCheck CheckKeyDirectoryFetch(StringPiece fetch_https,
-                                              StringPiece fetcher_proxy,
-                                              StringPiece ssl_cert_file,
-                                              StringPiece ssl_cert_dir) {
+KeyDirectoryFetchCheck CheckKeyDirectoryFetch(
+    StringPiece fetch_https, StringPiece fetcher_proxy,
+    StringPiece ssl_cert_file, StringPiece ssl_cert_dir,
+    const StringVector& system_ca_files) {
   KeyDirectoryFetchCheck check;
   check.refusing_token = RelaxingFetchHttpsToken(fetch_https);
   check.proxy_set = !fetcher_proxy.empty() || HasEnvironmentProxy();
   GoogleString file(ssl_cert_file.data(), ssl_cert_file.size());
   GoogleString dir(ssl_cert_dir.data(), ssl_cert_dir.size());
   if (!file.empty() || !dir.empty()) {
-    check.ca_store_found =
-        IsReadableFile(file.c_str()) || IsDirectory(dir.c_str());
+    check.ca_store_found = IsReadableFile(file) || IsDirectory(dir.c_str());
   } else {
-    check.ca_store_found = DefaultCaStoreFound();
+    check.ca_store_found = !FirstReadableFile(system_ca_files).empty();
   }
   return check;
 }
