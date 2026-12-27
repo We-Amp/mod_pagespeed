@@ -463,6 +463,12 @@ class IisProvider(conf.Provider):
         if not flush:
             lines.append("pagespeed PurgeMethod PURGE")
         applied.update(k for k in ("mode", "agent_optimize") if k in live)
+        # DaemonHtmlCacheGrace: on IIS it also applies to the Markdown copies
+        # under serve-variants, so a row that wants the answer of a page past
+        # its lifetime says which grace it runs with.
+        if "grace_s" in vhost:
+            lines.append(f"pagespeed DaemonHtmlCacheGrace {int(vhost['grace_s'])}")
+            applied.add("grace_s")
         lines.append(f"pagespeed CacheFlushPollIntervalSec {int(vhost.get('poll_interval_s', 1))}")
         if "poll_interval_s" in vhost:
             applied.add("poll_interval_s")

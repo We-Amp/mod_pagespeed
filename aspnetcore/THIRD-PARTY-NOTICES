@@ -177,11 +177,10 @@ Cyclone Cache (We-Amp B.V.)
   License: Apache-2.0
   Copyright (c) 2024-2026 We-Amp B.V. (We-Amp's own component; see NOTICE).
 
-BoringSSL
-  License: OpenSSL License / SSLeay License / ISC / MIT (per-file)
-  Copyright (c) Google Inc. and contributors; Copyright (c) 1995-1998 Eric Young;
-  Copyright (c) 1998-2011 The OpenSSL Project
-  https://boringssl.googlesource.com/boringssl/+/master/LICENSE
+BoringSSL 0.20260929.0
+  License: Apache-2.0
+  Copyright (c) Google Inc.
+  https://github.com/google/boringssl/blob/0.20260929.0/LICENSE
 
 abseil-cpp
   License: Apache-2.0

@@ -20,40 +20,78 @@ namespace net_instaweb {
 
 namespace {
 
-// Replaces the pending error response with the Markdown answer the main
-// registration kept (iis_daemon_html_serve.h).  Runs at the first send that
-// carries the headers, on the thread that made the answer.
+// An answer that cannot go out as it was made: the client gets a plain
+// error, the request's log record is corrected when it is ready
+// (CorrectIisMarkdownLogRecord), and the site answers later Markdown
+// requests with their HTML.  Never an empty success, and never a Markdown
+// answer with a header set that is not its own.
+void FailIisMarkdownAnswer(IHttpResponse* response,
+                           IisInnerRequestContext* inner, const char* why) {
+  response->Clear();
+  if (FAILED(response->SetStatus(kIisMarkdownFailedStatus,
+                                 "Internal Server Error", 0, S_OK, nullptr,
+                                 TRUE))) {
+    // The cleared response is a success again and must not go out as one:
+    // the status is written straight into the response, and where even
+    // that cannot be done the connection is closed.
+    HTTP_RESPONSE* raw = response->GetRawHttpResponse();
+    if (raw != nullptr) {
+      raw->StatusCode = static_cast<USHORT>(kIisMarkdownFailedStatus);
+    } else {
+      response->ResetConnection();
+    }
+  }
+  DisarmResponseCaches(response);
+  inner->set_markdown_answer_failed();
+  inner->server_context()->NoteDaemonHtmlMarkdownNotFinalized(why);
+}
+
+// Replaces the placeholder with the Markdown answer the main registration
+// kept (iis_daemon_html_serve.h).  Runs at the first send that carries the
+// headers, on the thread that made the answer.
 void FinalizeIisMarkdownAnswer(IHttpContext* http_context,
+                               ISendResponseProvider* provider,
                                IisInnerRequestContext* inner) {
   std::unique_ptr<IisMarkdownAnswer> answer = inner->take_markdown_answer();
   IHttpResponse* response = http_context->GetResponse();
   HTTP_RESPONSE* raw =
       response == nullptr ? nullptr : response->GetRawHttpResponse();
-  if (answer == nullptr || raw == nullptr) return;
+  if (answer == nullptr || response == nullptr) return;
+  if (raw == nullptr) {
+    FailIisMarkdownAnswer(response, inner, "the response could not be read");
+    return;
+  }
   USHORT status = 0;
   USHORT substatus = 0;
   response->GetStatus(&status, &substatus);
-  const IisMarkdownFinalPlan plan =
-      PlanIisMarkdownFinal(status, substatus, raw->EntityChunkCount,
-                           IisResponseHeaderLines(*raw), *answer);
+  const IisMarkdownFinalPlan plan = PlanIisMarkdownFinal(
+      status, raw->EntityChunkCount,
+      (provider->GetFlags() & HTTP_SEND_RESPONSE_FLAG_MORE_DATA) != 0,
+      IisResponseHeaderLines(*raw), *answer);
   IisServerContext* server_context = inner->server_context();
   if (plan.transport_conflict) {
     DaemonHtmlEngine* engine = server_context->daemon_html_engine_if_built();
     if (engine != nullptr) engine->NoteTransportConflict();
   }
-  if (!plan.finalize) {
-    // Another module replaced the response (a custom error page) or encoded
-    // it: it goes out as that stage made it, and the site answers later
-    // Markdown requests with their HTML.
-    server_context->NoteDaemonHtmlMarkdownNotFinalized(
+  if (plan.fail) {
+    // The placeholder's status is still there, but it is not the
+    // placeholder any more.
+    FailIisMarkdownAnswer(
+        response, inner,
         plan.transport_conflict
             ? "a compressor encoded the response the module left for it"
-            : "another module, such as a custom error page, replaced the "
-              "response first");
+            : "another module wrote into the response the module left for it");
     return;
   }
-  // The body first, before the response changes: a failure leaves the
-  // pending error.
+  if (!plan.finalize) {
+    // Another module answered the request with a status of its own (a
+    // redirect, an error page): it goes out as that module made it, and the
+    // site answers later Markdown requests with their HTML.
+    server_context->NoteDaemonHtmlMarkdownNotFinalized(
+        "another module answered the request with a status of its own");
+    return;
+  }
+  // The body first, before the response changes.
   char* body = nullptr;
   HTTP_DATA_CHUNK* chunk = nullptr;
   if (!answer->body.empty()) {
@@ -61,7 +99,11 @@ void FinalizeIisMarkdownAnswer(IHttpContext* http_context,
     body = static_cast<char*>(http_context->AllocateRequestMemory(size));
     chunk = static_cast<HTTP_DATA_CHUNK*>(
         http_context->AllocateRequestMemory(sizeof(HTTP_DATA_CHUNK)));
-    if (body == nullptr || chunk == nullptr) return;
+    if (body == nullptr || chunk == nullptr) {
+      FailIisMarkdownAnswer(response, inner,
+                            "no memory for the answer's body");
+      return;
+    }
     memcpy(body, answer->body.data(), size);
     memset(chunk, 0, sizeof(*chunk));
     chunk->DataChunkType = HttpDataChunkFromMemory;
@@ -84,8 +126,8 @@ void FinalizeIisMarkdownAnswer(IHttpContext* http_context,
   if (!ok) {
     // A header that could not be removed or set: never a Markdown answer
     // with the wrong header set.
-    response->Clear();
-    response->SetStatus(500, "Internal Server Error", 0, S_OK, nullptr, TRUE);
+    FailIisMarkdownAnswer(response, inner,
+                          "a header of the answer could not be set");
     return;
   }
   if (chunk != nullptr) {
@@ -93,6 +135,27 @@ void FinalizeIisMarkdownAnswer(IHttpContext* http_context,
     raw->EntityChunkCount = 1;
   }
   DisarmResponseCaches(response);
+}
+
+// IIS filled the request's log record with the placeholder's status before
+// this send ran.  For an answer that failed (FailIisMarkdownAnswer) the
+// record is given the status the client got, at the first send that has the
+// record ready; when no such send comes, the record stays as it was filled.
+void CorrectIisMarkdownLogRecord(ISendResponseProvider* provider,
+                                 IisInnerRequestContext* inner) {
+  if (!inner->markdown_answer_failed() || !provider->GetReadyToLogData()) {
+    return;
+  }
+  auto* data = provider->GetLogData();
+  if (data == nullptr) return;
+  HTTP_LOG_FIELDS_DATA* fields =
+      static_cast<HTTP_LOG_FIELDS_DATA*>(static_cast<void*>(data));
+  if (fields->Base.Type != HttpLogDataTypeFields) return;
+  fields->ProtocolStatus = static_cast<USHORT>(kIisMarkdownFailedStatus);
+  fields->SubStatus = 0;
+  if (SUCCEEDED(provider->SetLogData(data))) {
+    inner->set_markdown_answer_failure_logged();
+  }
 }
 
 // The HTML cache latency sample of the request's response
@@ -153,6 +216,25 @@ DaemonHtmlHeaderLines IisResponseHeaderLines(const HTTP_RESPONSE& response) {
   return lines;
 }
 
+REQUEST_NOTIFICATION_STATUS IisFinalViewModule::OnBeginRequest(
+    IN IHttpContext* pHttpContext, IN IHttpEventProvider* pProvider) {
+  UNREFERENCED_PARAMETER(pProvider);
+  // This entry runs for the request, so its send will: the main
+  // registration keeps a Markdown answer for that send only for a request
+  // that carries this mark (iis_daemon_html_serve.h).  The mark is the
+  // request's own number, on the root request, where the main registration
+  // reads it.
+  IHttpContext* root = pHttpContext->GetRootContext();
+  IHttpRequest* request = root == nullptr ? nullptr : root->GetRequest();
+  const HTTP_REQUEST* raw =
+      request == nullptr ? nullptr : request->GetRawHttpRequest();
+  if (raw != nullptr) {
+    root->SetServerVariable(kIisFinalViewMarkVariable,
+                            IisFinalViewMark(raw->RequestId).c_str());
+  }
+  return RQ_NOTIFICATION_CONTINUE;
+}
+
 REQUEST_NOTIFICATION_STATUS IisFinalViewModule::OnSendResponse(
     IN IHttpContext* pHttpContext, IN ISendResponseProvider* pProvider) {
   // Only the main registration's own context says whether this response is
@@ -164,18 +246,18 @@ REQUEST_NOTIFICATION_STATUS IisFinalViewModule::OnSendResponse(
   if (request_context == nullptr) return RQ_NOTIFICATION_CONTINUE;
   IisInnerRequestContext* inner = request_context->GetInnerContext();
   if (inner == nullptr) return RQ_NOTIFICATION_CONTINUE;
-  // This entry runs for the site: it can send a Markdown answer.
-  inner->server_context()->NoteDaemonHtmlFinalViewSeen();
   // Dynamic compression has run by now and may have appended a token the
   // module wrote already (Accept-Encoding): one of each goes out.
   if (pProvider->GetHeadersBeingSent()) {
     DeduplicateVaryHeader(pHttpContext);
   }
-  // A Markdown answer the main registration kept for this send.
-  if (inner->markdown_answer_pending()) {
-    if (pProvider->GetHeadersBeingSent()) {
-      FinalizeIisMarkdownAnswer(pHttpContext, inner);
+  // A Markdown answer the main registration kept for this send, or one
+  // that failed at an earlier send of this response.
+  if (inner->markdown_answer_pending() || inner->markdown_answer_failed()) {
+    if (inner->markdown_answer_pending() && pProvider->GetHeadersBeingSent()) {
+      FinalizeIisMarkdownAnswer(pHttpContext, pProvider, inner);
     }
+    CorrectIisMarkdownLogRecord(pProvider, inner);
     RecordIisDaemonHtmlLatency(pHttpContext, pProvider, inner);
     return RQ_NOTIFICATION_CONTINUE;
   }

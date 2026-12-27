@@ -1347,8 +1347,8 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 	// in the main registration's module context for the final-view
 	// registration, which sends it with exactly its header set after IIS's
 	// own header and compression stages (iis_daemon_html_serve.h).  What
-	// leaves this stage is an empty error response that only that
-	// registration replaces.
+	// leaves this stage is an empty placeholder with the answer's status,
+	// which no cache may store and only that registration replaces.
 	class IisDaemonHtmlServePort : public DaemonHtmlPort {
 	public:
 		IisDaemonHtmlServePort(IHttpContext* http_context, IisInnerRequestContext* inner)
@@ -1371,9 +1371,21 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 			if (response == nullptr) return false;
 			// Nothing of the response has been made yet at this stage, so a
 			// failure here leaves it as it was and the request falls through.
+			// The placeholder has the answer's own status, never an error:
+			// IIS takes the status for its log and its request counters
+			// before the final-view send replaces the placeholder.
+			const int placeholder = IisMarkdownPlaceholderStatus(*answer);
+			if (placeholder == 0) return false;
 			response->Clear();
-			if (FAILED(response->SetStatus(kIisMarkdownPendingStatus, "Internal Server Error",
-				kIisMarkdownPendingSubStatus, S_OK, nullptr, TRUE))) {
+			bool placed = SUCCEEDED(response->SetStatus(static_cast<USHORT>(placeholder),
+				placeholder == 304 ? "Not Modified" : "OK", 0, S_OK, nullptr, TRUE));
+			// Never stored and never taken for the page's HTML, should it
+			// go out as it is.
+			for (const auto& line : IisMarkdownPlaceholderLines()) {
+				placed = placed && SUCCEEDED(response->SetHeader(line.first.c_str(),
+					line.second.c_str(), static_cast<USHORT>(line.second.size()), TRUE));
+			}
+			if (!placed) {
 				response->Clear();
 				return false;
 			}
@@ -1383,7 +1395,7 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 			// send; static compression never sees an answer made here.  Set
 			// last, so no failure above leaves an HTML response uncompressed.
 			// If it cannot be set, a compressed response is never finalised
-			// (PlanIisMarkdownFinal): the client gets the pending error.
+			// (PlanIisMarkdownFinal): the client gets an error.
 			if (no_compress_) {
 				http_context_->SetServerVariable("IIS_EnableDynamicCompression", L"0");
 			}
@@ -1398,6 +1410,23 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 		IisInnerRequestContext* inner_;
 		bool no_compress_ = false;
 	};
+
+	// Whether the final-view registration marked this request when it began
+	// (IisFinalViewModule::OnBeginRequest): that entry runs for the request,
+	// so its send will replace a placeholder left for it.
+	static bool IisFinalViewMarkedRequest(IHttpContext* http_context)
+	{
+		IHttpContext* root = http_context->GetRootContext();
+		IHttpRequest* request = root == nullptr ? nullptr : root->GetRequest();
+		const HTTP_REQUEST* raw = request == nullptr ? nullptr : request->GetRawHttpRequest();
+		if (raw == nullptr) {
+			return false;
+		}
+		PCWSTR mark = nullptr;
+		DWORD mark_length = 0;
+		return SUCCEEDED(root->GetServerVariable(kIisFinalViewMarkVariable, &mark, &mark_length)) &&
+			IisFinalViewMarked(mark, mark_length, raw->RequestId);
+	}
 
 	// DaemonHtmlCache serve-variants: answers the request with the page's
 	// Markdown copy when the engine has one for it.  True when the answer is
@@ -1415,10 +1444,10 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 		if (engine == nullptr) {
 			return false;
 		}
-		// The final-view entry sends the answer: only once its send has been
-		// seen running for this site in this process, and never again after
-		// an answer could not be sent.  Any other request gets its HTML.
-		if (!server_context->daemon_html_final_view_seen() ||
+		// The final-view entry sends the answer: only for a request that
+		// entry marked when it began, and never again on this site after an
+		// answer could not be sent.  Any other request gets its HTML.
+		if (!IisFinalViewMarkedRequest(http_context) ||
 			server_context->daemon_html_final_view_missing()) {
 			return false;
 		}
@@ -1448,7 +1477,7 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 		if (result.kind != DaemonHtmlServeResult::kFinal) {
 			return false;
 		}
-		// Set before the pending response goes out: the main registration's
+		// Set before the placeholder goes out: the main registration's
 		// send runs for it and must leave it alone.
 		inner->set_leave(true);
 		return true;

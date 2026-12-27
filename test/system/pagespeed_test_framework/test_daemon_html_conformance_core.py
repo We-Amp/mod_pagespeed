@@ -548,6 +548,31 @@ class TestTheFile:
         plain.pop("mode_audit")
         assert conf.validate_row(plain, BODIES) == []
 
+    def test_a_port_with_grace_under_serve_variants_runs_stale_parents_at_grace_0(self):
+        # IIS answers a Markdown copy inside the grace window under
+        # serve-variants as well: there the rows that expect HTML from a
+        # page past its lifetime run with DaemonHtmlCacheGrace 0, and no
+        # other row changes. The table itself is untouched.
+        rows = list(ROWS.values())
+        before = json.dumps(rows, sort_keys=True)
+        out = conf.stale_parent_rows_at_grace_0(rows)
+        assert json.dumps(rows, sort_keys=True) == before
+        assert [r["id"] for r in out] == [r["id"] for r in rows]
+        changed = set()
+        for row, new in zip(rows, out):
+            if new == row:
+                continue
+            changed.add(row["id"])
+            want = copy.deepcopy(row)
+            want["live"]["vhost"] = dict(row["live"].get("vhost", {}), grace_s=0)
+            assert new == want, row["id"]
+            assert conf.validate_row(new, BODIES) == [], row["id"]
+        assert changed == set(conf.MODE_AUDIT_STALE_PARENT)
+        # A row's own grace wins.
+        own = copy.deepcopy(ROWS["live-parent-stale"])
+        own["live"]["vhost"] = {"grace_s": 60}
+        assert conf.stale_parent_rows_at_grace_0([own]) == [own]
+
     def test_the_mode_audit_sets_grace_0_on_stale_parent_copies_only(self):
         # The audit claims parity with serve-variants at grace 0 only where
         # the grace window could answer: a Markdown copy of a parent past its

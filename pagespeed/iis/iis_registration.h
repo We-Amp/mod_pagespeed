@@ -9,10 +9,11 @@
 //   * the main one (PageSpeedModule by default, any other name the operator
 //     gave it): every request notification the module handles, and the
 //     process-wide global notification;
-//   * the final-view entry, kIisFinalViewModuleName: one send notification at
+//   * the final-view entry, kIisFinalViewModuleName: a send notification at
 //     PRIORITY_ALIAS_FIRST, which IIS runs after its own header stages
 //     (customHeaders) and dynamic compression, so it sees the response as it
-//     goes out.  It reads that view for the HTML cache and changes nothing.
+//     goes out, and a begin-request notification that only marks the
+//     request (iis_final_view_module.h).
 //
 // What must hold whichever entry IIS registers first: the process-wide setup
 // (the configuration factory, the global notification) runs once, and the

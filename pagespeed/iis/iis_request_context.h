@@ -173,6 +173,12 @@ public:
 	bool markdown_answer_pending() const { return markdown_answer_ != nullptr; }
 	void set_markdown_answer(std::unique_ptr<IisMarkdownAnswer> answer) { markdown_answer_ = std::move(answer); }
 	std::unique_ptr<IisMarkdownAnswer> take_markdown_answer() { return std::move(markdown_answer_); }
+	// That answer could not be sent and the client got an error instead
+	// (iis_final_view_module.cpp): the request's log record is given that
+	// status once, at the first send that has the record ready.
+	bool markdown_answer_failed() const { return markdown_answer_failed_ && !markdown_answer_failure_logged_; }
+	void set_markdown_answer_failed() { markdown_answer_failed_ = true; }
+	void set_markdown_answer_failure_logged() { markdown_answer_failure_logged_ = true; }
 
 	// The capture finished its body, so a commit follows at cleanup
 	// (IisServerContext::NoteDaemonHtmlCommitStarted).
@@ -217,6 +223,8 @@ private:
 	DaemonHtmlAgentClassSlot agent_class_slot_;
 	GoogleString daemon_html_target_;
 	std::unique_ptr<IisMarkdownAnswer> markdown_answer_;
+	bool markdown_answer_failed_ = false;
+	bool markdown_answer_failure_logged_ = false;
 	bool daemon_html_commit_started_ = false;
 	GoogleString daemon_html_trace_url_;
 

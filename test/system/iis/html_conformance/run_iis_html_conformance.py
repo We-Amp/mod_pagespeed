@@ -91,7 +91,12 @@ def main(argv):
     iis_rows = conf.load_cases(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                             "iis_rows.json"))["rows"]
     conf.VHOST_KNOBS = conf.VHOST_KNOBS | iis.IIS_VHOST_KNOBS
-    for row in conf.live_rows(cases, provider.port) + iis_rows:
+    # IIS applies the grace window to Markdown copies under serve-variants
+    # too, so the shared rows that expect HTML from a page past its lifetime
+    # run with grace 0 here; iis_rows.json has the row for the window.
+    shared_rows = conf.stale_parent_rows_at_grace_0(
+        conf.live_rows(cases, provider.port))
+    for row in shared_rows + iis_rows:
         if only and row["id"] not in only:
             continue
         reason = conf.skip_reason(row, provider.port)

@@ -15,19 +15,27 @@
 //     HTML cache engine and changes nothing;
 //   * for a Markdown answer the main registration kept for it
 //     (serve-variants, iis_daemon_html_serve.h), it replaces the empty
-//     error response the main registration left with that answer and its
+//     placeholder the main registration left with that answer and its
 //     exact header set, removing every other line IIS and other modules
-//     added, and only while the response is still that untouched error
-//     response.  Without this registration the client gets the error,
-//     never an unfinished Markdown answer;
+//     added, and only while the response is still that untouched
+//     placeholder.  A placeholder that something else wrote into, or an
+//     answer that cannot be completed, becomes a plain 500, in the server's
+//     log too;
 //   * at the send that ends the main request's response, it takes the HTML
 //     cache latency sample (IisRecordDaemonHtmlLatencyAtSend), the
 //     response being complete there.
 //
-// What it shares with the main registration it reads only through the
+// It also takes the begin-request notification, for one step: it marks the
+// request (kIisFinalViewMarkVariable).  The main registration leaves a
+// placeholder only for a request that carries the mark, so a placeholder is
+// never left where this registration does not run.
+//
+// What it reads of the main registration's state it reads only through the
 // main registration's own module context (IisModuleRequestContext, keyed by
 // the main registration's module id), never through a header or a server
-// variable a client could set.  Its send can run on the thread that resumes
+// variable.  The one thing it tells the main registration, the mark above,
+// is a server variable only this registration sets; no request header maps
+// to its name.  Its send can run on the thread that resumes
 // a request the rewriter held, inside that thread's IndicateCompletion, so it
 // reads nothing a thread set earlier for itself and takes no lock of its own
 // (the latency sample's histogram takes its own mutex, a leaf held only
@@ -59,6 +67,10 @@ DaemonHtmlHeaderLines IisResponseHeaderLines(const HTTP_RESPONSE& response);
 class IisFinalViewModule : public CHttpModule {
  public:
   IisFinalViewModule() = default;
+
+  REQUEST_NOTIFICATION_STATUS OnBeginRequest(
+      IN IHttpContext* pHttpContext,
+      IN IHttpEventProvider* pProvider) override;
 
   REQUEST_NOTIFICATION_STATUS OnSendResponse(
       IN IHttpContext* pHttpContext,

@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "pagespeed-1.1",
-  "documentNamespace": "https://spdx.org/spdxdocs/pagespeed-1.1-2026-12-22T23:56:55Z",
+  "documentNamespace": "https://spdx.org/spdxdocs/pagespeed-1.1-2026-12-27T12:19:42Z",
   "creationInfo": {
-    "created": "2026-12-22T23:56:55Z",
+    "created": "2026-12-27T12:19:42Z",
     "creators": [
       "Tool: generate-sbom.py-1.0",
       "Organization: We-Amp B.V."
@@ -87,8 +87,8 @@
       "supplier": "Organization: Google Inc.",
       "downloadLocation": "https://github.com/google/boringssl",
       "filesAnalyzed": false,
-      "licenseConcluded": "OpenSSL",
-      "licenseDeclared": "OpenSSL",
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
       "copyrightText": "Copyright Google Inc.",
       "externalRefs": [
         {
