@@ -36,6 +36,9 @@
 # the checkout, because a test run fails when new files appear in the checkout.
 set -uo pipefail
 
+# shellcheck source=tools/ci/docker_pull_retry.sh
+source "$(dirname "${BASH_SOURCE[0]}")/docker_pull_retry.sh"
+
 PARTS_MAX=3
 PART_MB=1600
 
@@ -124,6 +127,7 @@ run() {
   # made here, once, after all of them.
   [ "${PARTS}" -gt 1 ] && [ "${SERVER}" = nginx ] && [ "${PAGESPEED_SECONDARY_LANE:-0}" != 0 ] \
     && before="$(checkout_entries; echo .)"
+  docker_pull_retry "${DOCKER_IMAGE}" || return 1
   for k in $(seq 1 "${PARTS}"); do
     if [ -n "${CPUS_1}" ]; then
       caps=(--cpus="${CPUS_REST}" --memory="${PART_MEM_MB}m" --memory-swap="${PART_MEM_MB}m")
@@ -201,6 +205,7 @@ report() {
   [ -n "${WITHOUT}" ] && args+=(--ignore "${WITHOUT}")
   [ -n "${SKIP_COUNTS}" ] && args+=(--skip-counts "${SKIP_COUNTS}")
   docker rm -f "$(container check)" >/dev/null 2>&1
+  docker_pull_retry "${DOCKER_IMAGE}" || return 1
   docker run --rm --init --name "$(container check)" --network none \
     --user "${CI_UID}:${CI_GID}" \
     -v "${RUNNER_TEMP}/ci-passwd:/etc/passwd:ro" \

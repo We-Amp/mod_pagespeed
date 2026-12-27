@@ -16,10 +16,13 @@ check() { # label expected actual
 
 mkdir -p "${WORK}/bin"
 # Logs its arguments on one line; a part prints its number and exits with
-# RC_<k>, the check with RC_check.
+# RC_<k>, the check with RC_check. NO_IMAGE: the image is not on the machine, and
+# pulling it fails when PULL_RC is set.
 cat > "${WORK}/bin/docker" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" | tr '\n' ' ' | sed 's/$/\n/' >> "${DOCKER_LOG}"
+[ "$1 $2" = "image inspect" ] && [ -n "${NO_IMAGE:-}" ] && exit 1
+[ "$1" = pull ] && exit "${PULL_RC:-0}"
 [ "$1" = run ] || exit 0
 name="$(printf '%s\n' "$@" | sed -n '/^--name$/{n;p;}')"
 part="${name##*-}"
@@ -74,6 +77,16 @@ check "report"                    0 "${rc}"
 check "the logs, in order"        "output of p1 output of p2 output of p3 output of check" \
   "$(echo "${out}" | grep '^output' | tr '\n' ' ' | sed 's/ $//')"
 check "the check"                 1 "$(runs 'system_test_parts --server apache --parts 3 --dir /systest-parts --ignore system/x.py automatic/ system/')"
+check "an image that is here"     0 "$(grep -c '^pull ' "${DOCKER_LOG}")"
+ENV=(NO_IMAGE=1); parts run apache
+check "one pull for all parts"    "pull -q image" "$(grep '^pull ' "${DOCKER_LOG}" | sed 's/ *$//')"
+check "before the parts"          3 "$(sed '1,/^pull /d' "${DOCKER_LOG}" | grep -c '^run ')"
+ENV=(NO_IMAGE=1 PULL_RC=1); parts run apache
+check "a failed pull"             1 "${rc}"
+check "starts no part"            0 "$(runs '')"
+parts report apache
+check "its report"                1 "${rc}"
+ENV=(A=); parts run apache
 ENV=(RC_check=1); parts report apache
 check "a failed check"            1 "${rc}"
 
