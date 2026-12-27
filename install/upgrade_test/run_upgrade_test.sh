@@ -732,8 +732,10 @@ expose_version() {
   fi
 }
 
+# systemd refuses a unit's sixth start within ten seconds. The restarts here come
+# on top of the ones under test, so the count starts again before each of them.
 restart_web() {
-  in_ctr "systemctl restart $WEB_UNIT" || return 1
+  in_ctr "systemctl reset-failed $WEB_UNIT; systemctl restart $WEB_UNIT" || return 1
   for _ in $(seq 1 30); do
     if in_ctr "curl -s --max-time 2 -o /dev/null http://localhost/"; then return 0; fi
     sleep 1
