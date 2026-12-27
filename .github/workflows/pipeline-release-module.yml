@@ -3082,6 +3082,18 @@ jobs:
               echo "=== RPM smoke test PASSED ==="
             '
 
+      - name: Fetch over HTTPS with the system's CA certificates
+        run: |
+          docker run --rm --init \
+            -v "${GITHUB_WORKSPACE}:/src:ro" \
+            -v "${RUNNER_TEMP}/packages:/packages:ro" \
+            -v "${RUNNER_TEMP}/optimizer:/optimizer:ro" \
+            "${SMOKE_IMAGE}" bash -c '
+              set -e
+              dnf install -y openssl python3 /optimizer/pagespeed-optimizer-*.x86_64.rpm \
+                /packages/mod-pagespeed-*.x86_64.rpm
+              /src/test/package-test/check-system-ca.sh httpd'
+
       # The package-test harness, as in the Debian smoke: the Dockerfile
       # installs every packages/*.rpm.
       - name: Build the package-test container

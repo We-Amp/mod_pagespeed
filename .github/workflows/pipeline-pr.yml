@@ -4513,7 +4513,7 @@ jobs:
   upgrade-rehearsal:
     permissions:
       contents: read
-    name: Upgrade rehearsal (${{ matrix.distro }})
+    name: Upgrade rehearsal (${{ matrix.distro }}${{ matrix.server && format(', from 1.13, {0}', matrix.server) || '' }})
     needs: upgrade-rehearsal-plan
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ubuntu-24.04
@@ -4522,20 +4522,36 @@ jobs:
       fail-fast: false
       matrix:
         distro: ${{ fromJSON(needs.upgrade-rehearsal-plan.outputs.distros) }}
+        baseline: [previous]
+        # The archived 1.13 release, with the steps and the rollback of the
+        # migration guide. nginx on Ubuntu 22.04: the old module builds for
+        # nginx 1.18. When the archived files cannot be fetched, these legs
+        # say NOT RUN; only a dispatch (the run before a release) and the
+        # nightly (pipeline-nightly.yml) fail on it.
+        include:
+          - { distro: ubuntu2404, baseline: google-1.13, server: apache }
+          - { distro: alma9, baseline: google-1.13, server: apache }
+          - { distro: ubuntu2204, baseline: google-1.13, server: nginx }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: false
 
-      - name: Rehearse the previous release to ${{ needs.upgrade-rehearsal-plan.outputs.rc }} on ${{ matrix.distro }}
+      - name: Rehearse the ${{ matrix.baseline }} release to ${{ needs.upgrade-rehearsal-plan.outputs.rc }} on ${{ matrix.distro }}
         env:
           GH_TOKEN: ${{ github.token }}
           RC: ${{ needs.upgrade-rehearsal-plan.outputs.rc }}
           DISTRO: ${{ matrix.distro }}
+          BASELINE: ${{ matrix.baseline }}
+          SERVER: ${{ matrix.server }}
+          DOWNLOAD_REQUIRED: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
           set -euo pipefail
+          args=()
+          if [ "$BASELINE" != previous ]; then args=(--baseline "$BASELINE" --server "$SERVER"); fi
+          if [ "$BASELINE" != previous ] && [ "$DOWNLOAD_REQUIRED" != true ]; then args+=(--allow-missing-download); fi
           bash install/upgrade_test/run_upgrade_test.sh \
-            --rc "${RC}" --distro "${DISTRO}" \
+            --rc "${RC}" --distro "${DISTRO}" "${args[@]}" \
             --work "${RUNNER_TEMP}/upgrade-rehearsal-${DISTRO}"
 
       # Debugging aid for a failed rehearsal, kept briefly. A refused upload
@@ -4545,7 +4561,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: upgrade-rehearsal-${{ matrix.distro }}-logs
+          name: upgrade-rehearsal-${{ matrix.distro }}-${{ matrix.baseline }}-logs
           path: ${{ runner.temp }}/upgrade-rehearsal-${{ matrix.distro }}/logs
           if-no-files-found: ignore
           retention-days: 3
