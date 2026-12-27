@@ -94,10 +94,14 @@ void IisInnerRequestContext::CleanupStoredContext()
 		}
 	}
 	if (markdown_answer_ != nullptr) {
-		// Kept for the final-view registration, which never took it.
+		// Kept for the final-view registration, which marked the request
+		// when it began and then never took the answer: either no send ran
+		// for the request at all (the client had gone away, and got
+		// nothing), or the placeholder went out as it was, empty.
 		server_context_->NoteDaemonHtmlMarkdownNotFinalized(
-			"the PageSpeedFinalView module entry did not run; add it at the top of "
-			"the site's modules list, as the installer does");
+			"the PageSpeedFinalView module entry did not run at the send, so a "
+			"client that was still connected got an empty answer; keep the entry "
+			"at the top of the site's modules list, as the installer puts it");
 		markdown_answer_.reset();
 	}
 	// IIS is done with the request, but the rewriter may still be producing

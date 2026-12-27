@@ -177,26 +177,16 @@ namespace net_instaweb {
 		// per site.
 		void NoteDaemonHtmlFinalViewMissing();
 
-		// A Markdown answer the main registration kept was never taken: the
-		// final-view module entry did not run for it (it is not in the
-		// site's modules list), so the client got the pending error.  From
-		// then on this site answers Markdown requests with their HTML.
-		// Logged once.
-		// `why` names the cause for the log: the entry did not run, another
-		// module replaced the response, or a compressor encoded it.
+		// A Markdown answer the main registration kept was not sent: the
+		// final-view module entry's send did not run for it although the
+		// entry marked the request (the client got the empty placeholder),
+		// or that send could not complete the answer (the client got an
+		// error, or another module's own answer).  From then on this site
+		// answers Markdown requests with their HTML.  Logged once.
+		// `why` names the cause for the log.
 		void NoteDaemonHtmlMarkdownNotFinalized(const char* why);
 		bool daemon_html_final_view_missing() const {
 			return daemon_html_markdown_not_finalized_.load(std::memory_order_relaxed);
-		}
-		// The final-view entry's send ran for a response of this site in
-		// this process: positive evidence that it can send a Markdown
-		// answer.  Until then this site answers Markdown requests with
-		// their HTML.  Lock-free.
-		void NoteDaemonHtmlFinalViewSeen() {
-			daemon_html_final_view_seen_.store(true, std::memory_order_relaxed);
-		}
-		bool daemon_html_final_view_seen() const {
-			return daemon_html_final_view_seen_.load(std::memory_order_relaxed);
 		}
 
 	private:
@@ -230,7 +220,6 @@ namespace net_instaweb {
 
 		std::atomic<bool> daemon_html_final_view_missing_logged_{false};
 		std::atomic<bool> daemon_html_markdown_not_finalized_{false};
-		std::atomic<bool> daemon_html_final_view_seen_{false};
  		IisServerContext(const IisServerContext&) = delete;
  		IisServerContext& operator=(const IisServerContext&) = delete;
 	};

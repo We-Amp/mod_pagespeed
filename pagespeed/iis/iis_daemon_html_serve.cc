@@ -184,17 +184,48 @@ bool IisRecordDaemonHtmlLatencyAtSend(
   return slot->RecordLatencyOnce(histograms, DaemonHtmlLatencyNowUs());
 }
 
-IisMarkdownFinalPlan PlanIisMarkdownFinal(int status, int substatus,
-                                          size_t entity_chunks,
+std::wstring IisFinalViewMark(unsigned long long request_id) {
+  // Sixteen hexadecimal digits after a fixed lead.
+  std::wstring mark = L"request-";
+  for (int shift = 60; shift >= 0; shift -= 4) {
+    mark.push_back(L"0123456789abcdef"[(request_id >> shift) & 0xf]);
+  }
+  return mark;
+}
+
+bool IisFinalViewMarked(const wchar_t* value, size_t length,
+                        unsigned long long request_id) {
+  if (value == nullptr) return false;
+  return std::wstring(value, length) == IisFinalViewMark(request_id);
+}
+
+int IisMarkdownPlaceholderStatus(const IisMarkdownAnswer& answer) {
+  return answer.status == 200 || answer.status == 304 ? answer.status : 0;
+}
+
+DaemonHtmlHeaderLines IisMarkdownPlaceholderLines() {
+  return {{HttpAttributes::kCacheControl, "no-store"},
+          {HttpAttributes::kVary, HttpAttributes::kAccept}};
+}
+
+IisMarkdownFinalPlan PlanIisMarkdownFinal(int status, size_t entity_chunks,
+                                          bool more_data,
                                           const DaemonHtmlHeaderLines& current,
                                           const IisMarkdownAnswer& answer) {
   IisMarkdownFinalPlan plan;
-  if (answer.status != 200 && answer.status != 304) return plan;
+  const int placeholder = IisMarkdownPlaceholderStatus(answer);
+  if (placeholder == 0) {
+    // Not an answer the main registration leaves a placeholder for.
+    plan.fail = true;
+    return plan;
+  }
+  // Another status: another module answered the request itself.
+  if (status != placeholder) return plan;
   // Still the empty response the main registration left: no other module
-  // gave it a status, a body or a type of its own.
-  if (status != kIisMarkdownPendingStatus ||
-      substatus != kIisMarkdownPendingSubStatus || entity_chunks != 0 ||
+  // gave it a body, now or in a later send, or a type of its own.
+  if (entity_chunks != 0 || more_data ||
       HasLine(current, HttpAttributes::kContentType)) {
+    plan.fail = true;
     return plan;
   }
   for (const auto& line : current) {
@@ -203,6 +234,7 @@ IisMarkdownFinalPlan PlanIisMarkdownFinal(int status, int substatus,
       // The body is written after the stage that set this: it would not
       // describe it.
       plan.transport_conflict = true;
+      plan.fail = true;
       return plan;
     }
   }
