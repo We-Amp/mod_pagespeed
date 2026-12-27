@@ -55,6 +55,7 @@ using net_instaweb::NullMutex;
 using pagespeed::image_compression::AvifConfiguration;
 using pagespeed::image_compression::AvifFrameWriter;
 using pagespeed::image_compression::ComputeImageType;
+using pagespeed::image_compression::CreateImageFrameReader;
 using pagespeed::image_compression::FrameSpec;
 using pagespeed::image_compression::GifTestFrame;
 using pagespeed::image_compression::IMAGE_AVIF;
@@ -270,7 +271,7 @@ bool CountingProgressHook(int percent, void* user_data) {
 // `hook_state` is installed as the progress hook's user data.
 ScanlineStatus WriteFrames(int num_frames, ProgressHookState* hook_state,
                            net_instaweb::MessageHandler* handler,
-                           GoogleString* out) {
+                           GoogleString* out, unsigned int loop_count = 1) {
   const size_t kWidth = 32;
   const size_t kHeight = 32;
 
@@ -291,6 +292,7 @@ ScanlineStatus WriteFrames(int num_frames, ProgressHookState* hook_state,
   image_spec.width = kWidth;
   image_spec.height = kHeight;
   image_spec.num_frames = num_frames;
+  image_spec.loop_count = loop_count;
   status = writer.PrepareImage(&image_spec);
   if (!status.Success()) {
     return status;
@@ -437,6 +439,68 @@ TEST_F(AvifOptimizerTest, AnimationOverFrameLimitIsRefused) {
       << "Status=" << status.ToString();
   EXPECT_EQ(0, hook_state.calls);
   EXPECT_TRUE(out.empty());
+}
+
+// How often an AVIF is played, 0 for ever, as libavif reads it: its count is of
+// the repetitions after the first play.
+int AvifPlays(const GoogleString& avif) {
+  avifDecoder* decoder = avifDecoderCreate();
+  int plays = -1;
+  if (avifDecoderSetIOMemory(decoder,
+                             reinterpret_cast<const uint8_t*>(avif.data()),
+                             avif.size()) == AVIF_RESULT_OK &&
+      avifDecoderParse(decoder) == AVIF_RESULT_OK) {
+    if (decoder->repetitionCount == AVIF_REPETITION_COUNT_INFINITE) {
+      plays = 0;
+    } else if (decoder->repetitionCount >= 0) {
+      plays = decoder->repetitionCount + 1;
+    }
+  }
+  avifDecoderDestroy(decoder);
+  return plays;
+}
+
+// ANIMATION: the file is played as often as the image says, and the reader
+// gives the same number back.
+TEST_F(AvifOptimizerTest, AnimationKeepsLoopCount) {
+  for (const int loop_count : {0, 1, 2, 65535}) {
+    SCOPED_TRACE(loop_count);
+    ProgressHookState hook_state;
+    hook_state.allow_calls = 1000;  // Never refuses.
+    GoogleString out;
+    ScanlineStatus status =
+        WriteFrames(3, &hook_state, &message_handler_, &out, loop_count);
+    ASSERT_TRUE(status.Success()) << "Status=" << status.ToString();
+    EXPECT_EQ(loop_count, AvifPlays(out));
+
+    std::unique_ptr<MultipleFrameReader> reader(CreateImageFrameReader(
+        IMAGE_AVIF, out.data(), out.size(), &message_handler_, &status));
+    ASSERT_TRUE(status.Success()) << "Status=" << status.ToString();
+    ImageSpec image_spec;
+    ASSERT_TRUE(reader->GetImageSpec(&image_spec, &status));
+    EXPECT_EQ(3u, image_spec.num_frames);
+    EXPECT_EQ(static_cast<unsigned int>(loop_count), image_spec.loop_count);
+  }
+}
+
+// ANIMATION: more plays than GIF and WebP have room for are read as for ever.
+TEST_F(AvifOptimizerTest, AnimationWithHighLoopCountIsEndless) {
+  for (const unsigned int loop_count : {65536u, 1u << 30}) {
+    SCOPED_TRACE(loop_count);
+    ProgressHookState hook_state;
+    hook_state.allow_calls = 1000;  // Never refuses.
+    GoogleString out;
+    ScanlineStatus status =
+        WriteFrames(3, &hook_state, &message_handler_, &out, loop_count);
+    ASSERT_TRUE(status.Success()) << "Status=" << status.ToString();
+
+    std::unique_ptr<MultipleFrameReader> reader(CreateImageFrameReader(
+        IMAGE_AVIF, out.data(), out.size(), &message_handler_, &status));
+    ASSERT_TRUE(status.Success()) << "Status=" << status.ToString();
+    ImageSpec image_spec;
+    ASSERT_TRUE(reader->GetImageSpec(&image_spec, &status));
+    EXPECT_EQ(0u, image_spec.loop_count);
+  }
 }
 
 // STILL: the hook must NOT be consulted at all.

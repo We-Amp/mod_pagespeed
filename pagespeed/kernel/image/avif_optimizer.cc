@@ -215,7 +215,6 @@ AvifConfiguration::AvifConfiguration()
       max_threads(1),
       timescale(1000),
       keyframe_interval(0),
-      repetition_count(AVIF_REPETITION_COUNT_INFINITE),
       progress_hook(nullptr),
       user_data(nullptr),
       encode_budget_ms(0),
@@ -240,7 +239,6 @@ void AvifConfiguration::CopyTo(avifEncoder* encoder) const {
   encoder->maxThreads = max_threads < 1 ? 1 : max_threads;
   encoder->timescale = timescale > 0 ? timescale : 1000;
   encoder->keyframeInterval = keyframe_interval;
-  encoder->repetitionCount = repetition_count;
 }
 
 ////////// AvifFrameWriter
@@ -256,7 +254,6 @@ AvifFrameWriter::AvifFrameWriter(MessageHandler* handler)
       max_threads_(1),
       timescale_(1000),
       keyframe_interval_(0),
-      repetition_count_(AVIF_REPETITION_COUNT_INFINITE),
       progress_hook_(nullptr),
       progress_hook_data_(nullptr),
       encode_budget_ms_(0),
@@ -309,7 +306,6 @@ ScanlineStatus AvifFrameWriter::Initialize(const void* config,
   max_threads_ = avif_config->max_threads;
   timescale_ = avif_config->timescale;
   keyframe_interval_ = avif_config->keyframe_interval;
-  repetition_count_ = avif_config->repetition_count;
   progress_hook_ = avif_config->progress_hook;
   progress_hook_data_ = avif_config->user_data;
   encode_budget_ms_ = avif_config->encode_budget_ms;
@@ -451,6 +447,15 @@ ScanlineStatus AvifFrameWriter::PrepareImage(const ImageSpec* image_spec) {
         encoder_->speed = speed_;
       }
     }
+  }
+
+  // The ImageSpec says how often the animation is played, 0 for ever; AVIF says
+  // how often it is repeated after the first play.
+  if (encoder_ != nullptr) {
+    encoder_->repetitionCount =
+        image_spec->loop_count == 0
+            ? AVIF_REPETITION_COUNT_INFINITE
+            : static_cast<int>(image_spec->loop_count - 1);
   }
 
   image_spec_ = image_spec;
@@ -855,12 +860,13 @@ ScanlineStatus AvifFrameReader::Initialize() {
   image_spec_.width = decoder_->image->width;
   image_spec_.height = decoder_->image->height;
   image_spec_.num_frames = decoder_->imageCount > 0 ? decoder_->imageCount : 1;
-  // repetitionCount < 0 means infinite; the ImageSpec loop_count is unsigned, so
-  // map infinite to 0 (WebP's "loop forever" convention).
+  // repetitionCount is how often the animation is repeated after the first play,
+  // and < 0 for ever; loop_count is how often it is played, and 0 for ever. More
+  // plays than the 65535 of GIF and WebP are for ever too.
   image_spec_.loop_count =
-      decoder_->repetitionCount < 0
+      decoder_->repetitionCount < 0 || decoder_->repetitionCount >= 65535
           ? 0
-          : static_cast<unsigned int>(decoder_->repetitionCount);
+          : static_cast<unsigned int>(decoder_->repetitionCount) + 1;
 
   frames_prepared_ = 0;
   row_ = 0;

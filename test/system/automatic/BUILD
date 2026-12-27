@@ -35,6 +35,7 @@ pagespeed_py_test_suite(
     name = "all",
     srcs = [
         "test_add_instrumentation.py",
+        "test_animated_png.py",
         "test_avif.py",
         "test_broken_images.py",
         "test_canonicalize_js_libraries.py",

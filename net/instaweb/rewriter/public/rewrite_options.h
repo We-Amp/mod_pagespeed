@@ -727,7 +727,15 @@ class RewriteOptions {
   // Deliberately: kOptionContextFormatVersion is NOT bumped for it.  The
   // cache behind the option context starts empty in the same release, because
   // its file format changes.
-  static constexpr int kOptionsVersion = 20;
+  //
+  // 21: Not for an option.  Animations changed: an animated PNG is left alone
+  // instead of becoming a still image, and a converted animation plays as often
+  // as the original.  Without a new version the wrong images stored by an
+  // earlier release would be used again.  Deliberately:
+  // kOptionContextFormatVersion is NOT bumped for it.  No default changed, and
+  // it would empty the whole cache behind the option context for a few images;
+  // a purge of their URLs replaces those.
+  static constexpr int kOptionsVersion = 21;
 
   // Number of bytes used for signature hashing.
   static constexpr int kHashBytes = 20;
