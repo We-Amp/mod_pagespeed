@@ -29,9 +29,9 @@ page lists names and meanings only.
 | `CI_WIN_VENDOR_DIR` | Windows | the same, for Windows runners: a directory that may hold the vendor tarball the Linux jobs of the same machine published; the Windows jobs read it and `tools/ci/prune-win-vendor.ps1` never prunes it | no local fast path (a hub fetch goes to a per-profile download directory) |
 | `CI_BAZEL_REPO_CACHE` | Linux, macOS | runner-local directory holding a persistent Bazel repository cache. `tools/vendor-deps.sh` seeds `vendor/repo-cache` from it before the fetch, writes new archives back after it (temp name then rename, safe under concurrent jobs) and prunes it to 30 days / 8G. Must be under the runner user's home. Set it to the empty string to disable | `$HOME/.cache/mps-bazel-repo` |
 | `CI_OPTIMIZER_LANE_DIR` | Linux, Windows | runner-local directory where the Apache, nginx and IIS system tests keep the optimizer worker and client library they build from `test/system/optimizer-test-pin.json`, one directory per pinned commit and build recipe, so a host builds each pin once (`test/system/optimizer_lane.sh`, `tools/ci/Build-OptimizerPin.ps1`; builds unused for 14 days are pruned). On Windows it also holds the build's work tree (`work\`), whose Bazel output base under `CI_WIN_BAZEL_OUTPUT_ROOT` is kept from one pin to the next: one output base per host, about 6 GB, not pruned. Deleting `work\` and that output base is always safe; the next build is then cold (about 2 minutes on a build runner) | Linux `$HOME/.cache/pagespeed-optimizer-lane`; Windows `<system drive>\pagespeed_optimizer_lane` |
-| `BAZEL_CACHE_HOST` | Linux | address of the remote Bazel cache; jobs add a host mapping to their build containers and build with the cache configuration | builds use the plain container configuration with no remote cache |
+| `BAZEL_CACHE_HOST` | Linux | address of the remote Bazel cache; jobs add a host mapping to their build containers and build with the cache configuration. Release packages are built without it | builds use the plain container configuration with no remote cache |
 | `BAZEL_CACHE_AUTH_RC` | Linux | path to a bazelrc fragment with optional cache credentials; jobs that map the cache (`BAZEL_CACHE_HOST`) mount it read-only at `/etc/bazel.bazelrc` in their build containers, where Bazel reads it as the system rc (`tools/ci/remote-cache-docker-args.sh`). Ignored unless it names a readable file | the cache is used without credentials |
-| `BAZEL_REMOTE_CACHE_URL` | Windows, macOS | full remote cache URL, passed as `--remote_cache` | no remote cache |
+| `BAZEL_REMOTE_CACHE_URL` | Windows, macOS | full remote cache URL, passed as `--remote_cache`. Release packages are built without it | no remote cache |
 | `CI_DEV_IMAGE_LOCK_DIR` | Linux | directory for the per-host lock files `tools/ci/ensure-dev-image.sh` takes around image builds (useful when several runner instances share one container daemon) | locks go to the temporary directory |
 | `CI_IMAGE_LOCK_TIMEOUT` | Linux | seconds a job waits for another build of the same image tag on the host before building anyway | 1200 |
 
@@ -45,7 +45,7 @@ optional cache credentials there.
 |---|---|---|
 | `CI_WIN_TOOLS_DIR` | `;`-separated list of directories added to `PATH` ahead of everything else. Together they may provide `bazelisk` (or `bazel`), `bash.exe`, `cmake`, `ninja`, `zstd`, the pinned NASM and, when the runner is not a hosted image, WiX and the .NET SDK. Visual Studio is found with `vswhere` | tools come from `PATH`; bash from MSYS2 or Git for Windows in their usual locations |
 | `BAZEL_SH` | the bash Bazel runs genrules with | MSYS2's bash, else Git for Windows' bash |
-| `CI_WIN_BAZEL_OUTPUT_ROOT` | Bazel `--output_user_root` for every Windows job (a short path on a volume with room) | `C:/b` |
+| `CI_WIN_BAZEL_OUTPUT_ROOT` | Bazel `--output_user_root` for every Windows job; the release lane uses the directory `r` under it (a short path on a volume with room) | `C:/b` |
 | `CI_WIN_CACHE_DIR` | directory for the Bazel disk cache of Windows jobs | the cache lives under the job's temporary directory and is lost with it |
 | `CI_WIN_CACHE_MAX_SIZE` | size cap for that cache (`N[K|M|G|T]`, Bazel's size syntax); a runner that keeps the cache sets this, and each job enforces it at its start (see below) | no cap is applied by the job |
 | `CI_WIN_LLVM_DIR` | install directory of LLVM 19 (`clang-cl` and the AddressSanitizer runtime library directory) | `clang-cl` from `PATH`; sanitizer jobs skip with a notice when the runtime is not found |
@@ -68,7 +68,10 @@ Without the variable nothing is removed. A file that cannot be removed is a
 warning, never a job failure. The nightly ASan and Application Verifier
 builds keep their own caches next to `CI_WIN_CACHE_DIR` (`-asan` and
 `-appverif` suffixes) and prune those the same way. The cap applies to each
-directory separately. `tools/ci/Prune-WinDiskCache_test.ps1` is the script's
+directory separately. The release lane uses neither: its Windows build has an
+output root of its own, the directory `r` under `CI_WIN_BAZEL_OUTPUT_ROOT`,
+with one disk cache per runner in it (`disk-<runner>`, capped at 12G by the
+job). It removes its output base at the end, so only that cache stays. `tools/ci/Prune-WinDiskCache_test.ps1` is the script's
 hermetic self-test; the pull-request Windows jobs run it.
 
 Tool expectations that have no variable: NASM is pinned to 2.16.03 (the

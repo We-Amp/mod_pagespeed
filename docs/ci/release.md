@@ -839,7 +839,9 @@ With `FLEET_ENABLED` true the build jobs run on the runner classes
 (`fleet-heavy`, `fleet-windows`); otherwise the `-hosted` twins run the same
 steps on GitHub-hosted runners, so the kill switch never blocks a release. The
 fleet jobs use the facilities of the runner environment when set and run
-without them otherwise. A hosted twin has no remote cache and a small machine
+without them otherwise. Release packages are built without the shared build
+cache, on every runner and in a rehearsal too; a build runner keeps a disk
+cache for this lane alone. A hosted twin starts empty and is a small machine
 (four cores, 16 GB of memory, limited disk): it is much slower, and the builds
 that are the longest on a build runner (the Apache modules and the distro
 legs, which are cold builds) are not measured there yet. Their timeouts are

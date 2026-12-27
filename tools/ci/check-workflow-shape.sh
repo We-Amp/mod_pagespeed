@@ -139,6 +139,16 @@
 #       `--add-host=bazel-remote-cache` elsewhere fails, except on a line
 #       marked `# predates remote-cache-docker-args.sh` (the fallback for a
 #       release tag cut before the helper existed).
+#   (release-cache) in the files that build release packages
+#       (RELEASE_BUILD_FILES): the shared remote cache is not named (the
+#       runner variables, the alias, the helper, a --remote_cache with a
+#       value), every Bazel flag list with a ci config or the Windows config
+#       turns it off behind that config (`--remote_cache=
+#       --remote_upload_local_results=false`), and the disk cache,
+#       the Windows output root and the output base and repository cache of a
+#       vendor step are release-only directories (tools/vendor-deps.sh runs
+#       with CI_BAZEL_REPO_CACHE empty). Every
+#       listed file must exist;
 #   (container-name) in every workflow: the literal prefix of a container
 #       name (a `NAME=` value or a `--name` value, up to the first `$`, quote
 #       or space) is used by one job only, so no job's `docker rm -f` of its
@@ -2183,6 +2193,134 @@ if [ ${#CA_DIRS[@]} -gt 0 ]; then
 ${ca_hits}"
   fi
 fi
+
+# --- (release-cache) release packages are built without the shared cache ----
+# Comment lines are skipped and backslash continuations are joined, so a flag
+# may sit on a later line of the same command.
+RELEASE_BUILD_FILES=(
+  .github/workflows/pipeline-release-module.yml
+  .github/workflows/nginx-org-rebuild.yml
+  tools/vendor-deps.sh
+  tools/ci/release_nginx.sh
+  tools/ci/release_ea4_build.sh
+  install/nginx/build_module_in_container.sh
+  install/rpm/build_apache_el8_in_container.sh
+  install/rpm/build_apache_el10_in_container.sh
+)
+release_cache_hits() { # file -> line: reason
+  awk '
+    # The value behind a name in l, up to a quote, blank, ")" or ",".
+    function value(l, name,    v) {
+      if (!index(l, name)) return ""
+      v = substr(l, index(l, name) + length(name)); sub(/^["\047]/, "", v)
+      if (match(v, /["\047 ),]/)) v = substr(v, 1, RSTART - 1)
+      return v
+    }
+    # Directories: release-only ones.
+    function own(l, at,    t, v) {
+      t = l
+      gsub(/\$\{HOME\}|\$HOME/, "~", t)
+      while (FILENAME !~ /vendor-deps\.sh$/ && match(t, /~\/\.cache\/[A-Za-z0-9_.-]*/)) {
+        v = substr(t, RSTART + 9, RLENGTH - 9); t = substr(t, RSTART + RLENGTH)
+        if (v !~ /^(mps-release-)/) print at ": a cache directory that is not release-only (~/.cache/" v ")"
+      }
+      t = l
+      while (match(t, /-v +"?[^" ]*"?:\/(cache|tmp\/bazel-out)/)) {
+        v = substr(t, RSTART, RLENGTH); t = substr(t, RSTART + RLENGTH)
+        sub(/^-v +"?/, "", v); sub(/"?:\/(cache|tmp\/bazel-out)$/, "", v)
+        if (v !~ /^(\$\{BAZEL_CACHE_DIR\}|\$\{CACHE_ROOT\}|\$cache_dir|\$PWD\/\.ci-cache\/bazel-out)$/)
+          print at ": mounts a cache directory that is not release-only (" v ")"
+      }
+      if (l ~ /CACHE_ROOT=/ && l !~ /CACHE_ROOT="\$\{HOME\}\/\.cache\/mps-release-/)
+        print at ": CACHE_ROOT is not release-only"
+      if (l ~ /CACHE_DIR=/ && l !~ /CACHE_DIR="?\$\{(CACHE_ROOT\}|RUNNER_TEMP\}\/)/)
+        print at ": CACHE_DIR is not release-only"
+      if (l ~ /--disk_cache=/) {
+        v = value(l, "--disk_cache=")
+        if (v != "/cache" && v != "$diskCache" && v != "${BAZEL_DISK_CACHE}" && v != "C:/bazel-disk")
+          print at ": --disk_cache is not release-only (" v ")"
+      }
+      if (l ~ /--output_user_root=/) {
+        v = value(l, "--output_user_root=")
+        if (v != "/tmp/bazel-out" && v != "$outRoot" && v != "$($env:WIN_BAZEL_OUTPUT_ROOT")
+          print at ": --output_user_root is not release-only (" v ")"
+      }
+      if (l ~ /\$(outRoot|releaseRoot) *= / && l !~ /\+ \047\/r\047[ \t]*$/ && l !~ /= *\$env:WIN_BAZEL_OUTPUT_ROOT[ \t]*$/)
+        print at ": the Windows output root is not release-only"
+      if (l ~ /\$diskCache *= / && l !~ /= *\$env:WIN_CACHE_DIR /)
+        print at ": the Windows disk cache is not release-only"
+      if (l ~ /Set-JobEnv \047WIN_(BAZEL_OUTPUT_ROOT|CACHE_DIR)\047/ && l !~ /DIR\047 \(\$releaseRoot|ROOT\047 \$releaseRoot/)
+        print at ": the Windows output root or disk cache is not under the release root"
+      if (match(l, /(& \$bazel|& \$env:BAZEL_CMD|^[ \t]*bazelisk|\(bazelisk) +[^ ]+/) &&
+          substr(l, RSTART, RLENGTH) !~ / (@startup|"?--output_user_root=.*|--version)$/)
+        print at ": a Windows Bazel command without the release output root"
+      if (l ~ /bazel(isk)?[ \t]([^;|]*[ \t])?(vendor|fetch)([ \t)]|$)/ && l !~ /^[ \t]*echo/ && l !~ /--output_base=/)
+        print at ": bazel vendor or fetch without an output base of its own (--output_base)"
+      if (l ~ /(^|[ \t])(VENDOR_)?OUTPUT_BASE=/ && l !~ /OUTPUT_BASE="\$\(mktemp -d /)
+        print at ": the vendor output base is not a new temporary directory"
+      if (l ~ /--repository_cache=/) {
+        v = value(l, "--repository_cache=")
+        if (v != "${REPO_CACHE}" && v != "$REPO_CACHE" && v != "C:/bazel-repo")
+          print at ": --repository_cache is not release-only (" v ")"
+      }
+      if (l ~ /(^|[ \t])REPO_CACHE=/ && l !~ /REPO_CACHE="(\$\{RUNNER_TEMP\}|\$VENDOR_DIR)\//)
+        print at ": REPO_CACHE is not release-only"
+    }
+    function step_end() {
+      if (vendor_at && !unseeded)
+        print vendor_at ": vendor-deps.sh without CI_BAZEL_REPO_CACHE: \"\" in its step"
+      vendor_at = 0; unseeded = 0
+    }
+    function check(l, at,    t, rest, n, i, cmds) {
+      if (l ~ /BAZEL_CACHE_HOST|BAZEL_CACHE_AUTH_RC|BAZEL_REMOTE_CACHE_URL|bazel-remote-cache|remote[-_]cache[-_]docker[-_]args|--config[= ]["\047]?remote-cache|--remote_executor/)
+        print at ": names the shared cache"
+      t = l
+      gsub(/"--remote_cache="|\047--remote_cache=\047/, "", t)
+      gsub(/--remote_cache=([ )]|$)/, " ", t)
+      if (t ~ /--remote_cache/) print at ": --remote_cache with a value"
+      t = l
+      gsub(/--remote_upload_local_results=false/, "", t)
+      if (t ~ /remote_upload_local_results/) print at ": uploads local results"
+      if (l ~ /CI_WIN_CACHE_DIR/) print at ": uses the shared disk cache (CI_WIN_CACHE_DIR)"
+      if (l ~ /CI_WIN_BAZEL_OUTPUT_ROOT/ && l !~ /\+ \047\/r\047[ \t]*$/)
+        print at ": uses the shared output root (CI_WIN_BAZEL_OUTPUT_ROOT)"
+      own(l, at)
+      # Each command of a line needs the flags itself.
+      n = split(l, cmds, /&&|\|\||;/)
+      for (i = 1; i <= n; i++) {
+        rest = cmds[i]
+        if (rest ~ /^[ \t]*echo /) continue
+        while (match(rest, /--config[= ]["\047]?(\$\{?BAZEL_CI_CONFIG|ci([^A-Za-z0-9_]|$)|windows)/)) {
+          rest = substr(rest, RSTART + RLENGTH)
+          if (rest !~ /--remote_cache=([ )"\047]|$)/ || rest !~ /--remote_upload_local_results=false/)
+            print at ": a ci or Windows config without --remote_cache= --remote_upload_local_results=false behind it"
+        }
+      }
+    }
+    /^[ \t]*#/ { next }
+    /^ *- / { step_end() }
+    /CI_BAZEL_REPO_CACHE: ""[ \t]*$/ { unseeded = 1 }
+    FILENAME ~ /\.yml$/ && /vendor-deps\.sh/ { vendor_at = FNR }
+    {
+      if (buf == "") start = FNR
+      l = $0
+      if (l ~ /\\$/) { sub(/\\$/, " ", l); buf = buf l; next }
+      check(buf l, start); buf = ""
+    }
+    END { if (buf != "") check(buf, start); step_end() }
+  ' "$1"
+}
+for f in "${RELEASE_BUILD_FILES[@]}"; do
+  if [ ! -f "${f}" ]; then
+    # Only a tree with this script must have every file; a fixture has a few.
+    [ ! -f tools/ci/check-workflow-shape.sh ] ||
+      err "${f}: listed in RELEASE_BUILD_FILES but missing; rename it there too (release-cache)"
+    continue
+  fi
+  rc_hits="$(release_cache_hits "${f}")"
+  [ -z "${rc_hits}" ] || err "${f}: a release build must not use the shared build cache (release-cache):
+${rc_hits}"
+done
 
 # --- (container-name) each job names its own containers ---------------------
 # Jobs of one workflow can land on runners that share one Docker daemon, and
