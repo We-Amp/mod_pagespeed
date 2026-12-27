@@ -370,7 +370,8 @@ def test_a_probe_error_after_an_answer_is_the_one_reported(log_path, error_log, 
     assert msg.startswith("the server never answered with the row's configuration "
                           "(generation 7, after ")
     assert "last probe failed: OSError('refused'))" in msg
-    assert "404" not in msg
+    # Not a bare 404: the host load in the message has numbers of its own.
+    assert "last probe status" not in msg
 
 
 def test_an_answer_after_a_probe_error_drops_the_error(log_path, error_log, monkeypatch):

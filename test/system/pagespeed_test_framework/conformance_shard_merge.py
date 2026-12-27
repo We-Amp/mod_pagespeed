@@ -16,7 +16,9 @@ Run from test/system:
     python3 -m pagespeed_test_framework.conformance_shard_merge \\
         --port nginx --shards 3 --dir <dir> [--run-id ID --attempt A] [--lane-off]
 
---run-id and --attempt default to GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT.
+--run-id and --attempt default to GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT. A shard
+may come from an earlier attempt of the run: a rerun of the failed jobs repeats
+only the job whose shards were red.
 --lane-off says the lane did not provide the daemon_html_conformance fixture
 (a hosted runner): then every item must be skipped for exactly that reason;
 without it, that skip fails the merge like any other.
@@ -157,8 +159,11 @@ def merge(port: str, n: int, directory: str, run_id: str, attempt: str,
             problems.append(str(e))
             per_shard.append(f"shard {k}: unreadable JUnit file (rc {rc})")
             continue
-        stamp = {"run_id": run_id, "run_attempt": attempt, "port": port, "shard": str(k),
-                 "shards": str(n)}
+        stamp = {"run_id": run_id, "port": port, "shard": str(k), "shards": str(n)}
+        ran = props.get("run_attempt") or ""
+        if not (re.fullmatch(r"[1-9][0-9]{0,3}", ran) and int(ran) <= int(attempt)):
+            problems.append(f"shard {k}: stamped run_attempt={props.get('run_attempt')!r}, "
+                            f"want 1 to {attempt}")
         for name, value in stamp.items():
             if props.get(name) != value:
                 problems.append(f"shard {k}: stamped {name}={props.get(name)!r}, want {value!r}")
@@ -244,6 +249,8 @@ def main(argv=None) -> int:
         if not args.run_id or not args.attempt:
             raise UsageError("no run id or attempt (--run-id/--attempt, or GITHUB_RUN_ID/"
                              "GITHUB_RUN_ATTEMPT)")
+        if not re.fullmatch(r"[1-9][0-9]*", args.attempt):
+            raise UsageError(f"--attempt {args.attempt!r}: need a number")
         if not os.path.isdir(args.dir):
             raise UsageError(f"--dir {args.dir}: not a directory")
     except UsageError as e:

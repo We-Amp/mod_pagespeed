@@ -61,6 +61,7 @@ LANES = (
 FOLDERS = ("", "automatic/", "iis/", "nginx/", "system/")
 # What decides which tests a lane runs.
 LANE_FILES = ("test/system", "docker", "tools/ci/never_run_tests.py",
+              "tools/ci/systest_parts.sh",
               ".github/workflows/nightly.yml", ".github/workflows/pipeline-nightly.yml",
               ".github/workflows/pipeline-full.yml")
 JOB, STEP = "System tests no lane runs", "The night was judged"

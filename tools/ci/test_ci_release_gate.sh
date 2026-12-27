@@ -44,7 +44,7 @@ tier_jobs() {
 # PR-tier jobs that run on a hosted runner (no fleet- label) but are still
 # required by the release gate. Job ids as in pipeline-pr.yml. Every id here
 # must exist there: the check below fails otherwise, so the list cannot rot.
-HOSTED_REQUIRED_PR_IDS="js-minify-corpus html-parse-corpus console-bundle"
+HOSTED_REQUIRED_PR_IDS="js-minify-corpus html-parse-corpus console-bundle apache-conformance"
 pr_ids="$(tier_jobs "${WF}/pipeline-pr.yml" | cut -d'|' -f1)"
 for hid in ${HOSTED_REQUIRED_PR_IDS}; do
   case "
@@ -62,13 +62,14 @@ done
 
 # The release-relevant jobs of the two tiers, as the gate must require them:
 # every PR-tier job that runs on a fleet- class (plus the hosted ones named in
-# HOSTED_REQUIRED_PR_IDS above) but the IIS retry, every
+# HOSTED_REQUIRED_PR_IDS above) but the IIS retry and the two halves of the
+# Apache conformance table (apache-conformance fails unless both succeed), every
 # full-tier job but the bookkeeping ones.
 {
   tier_jobs "${WF}/pipeline-pr.yml" | while IFS='|' read -r id name ro; do
     # The IIS retry runs only after an infrastructure failure; skipped is
     # its normal conclusion (the gate refuses its failure as any other's).
-    case "$id" in iis-sys-tests-retry) continue ;; esac
+    case "$id" in iis-sys-tests-retry|apache-conformance-halves) continue ;; esac
     case "$ro" in *fleet-*) echo "pr / ${name}" ;; esac
     case " ${HOSTED_REQUIRED_PR_IDS} " in
       *" ${id} "*) case "$ro" in *fleet-*) ;; *) echo "pr / ${name}" ;; esac ;;
