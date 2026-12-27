@@ -1625,9 +1625,8 @@ class CurlUrlAsyncFetcherTestFakeWebServer : public CurlUrlAsyncFetcherTest {
  public:
   class FakeWebServerThread : public PosixTcpServerThread {
    public:
-    FakeWebServerThread(int desired_listen_port, ThreadSystem* thread_system)
-        : PosixTcpServerThread(desired_listen_port, "fake_webserver",
-                               thread_system) {}
+    explicit FakeWebServerThread(ThreadSystem* thread_system)
+        : PosixTcpServerThread(0, "fake_webserver", thread_system) {}
     ~FakeWebServerThread() override { ShutDown(); }
 
     void HandleClientConnection(int client_fd) override {
@@ -1652,13 +1651,8 @@ class CurlUrlAsyncFetcherTestFakeWebServer : public CurlUrlAsyncFetcherTest {
     }
   };
 
-  static void SetUpTestSuite() {
-    PosixTcpServerThread::PickListenPortOnce(&desired_listen_port_);
-  }
-
   void SetUp() override {
-    thread_ = std::make_unique<FakeWebServerThread>(desired_listen_port_,
-                                                    thread_system_.get());
+    thread_ = std::make_unique<FakeWebServerThread>(thread_system_.get());
     ASSERT_TRUE(thread_->Start());
     int port = thread_->GetListeningPort();
     GoogleString proxy_address = StrCat("127.0.0.1:", IntegerToString(port));
@@ -1666,12 +1660,7 @@ class CurlUrlAsyncFetcherTestFakeWebServer : public CurlUrlAsyncFetcherTest {
   }
 
   std::unique_ptr<FakeWebServerThread> thread_;
-
- private:
-  static int desired_listen_port_;
 };
-
-int CurlUrlAsyncFetcherTestFakeWebServer::desired_listen_port_ = 0;
 
 TEST_F(CurlUrlAsyncFetcherTestFakeWebServer, TestHangingGet) {
   Variable* timeouts =
