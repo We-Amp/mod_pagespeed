@@ -107,6 +107,27 @@ TEST_F(BotCheckerTest, DetectsAgentEraFetchers) {
   EXPECT_TRUE(BotChecker::Lookup("Mozilla/5.0 (compatible; GoogleOther)"));
 }
 
+// Google's URL inspection and rich results tests fetch as
+// Google-InspectionTool, in a smartphone and a desktop form. Neither carries
+// bot, crawl or spider, so only the token table can match them. A site owner
+// uses these tools to see what Googlebot sees, so both must be classified the
+// same way as Googlebot.
+TEST_F(BotCheckerTest, DetectsGoogleInspectionTool) {
+  // As published, with the placeholder for the Chrome version.
+  EXPECT_TRUE(BotChecker::Lookup(
+      "Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X Build/MMB29P) "
+      "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/W.X.Y.Z Mobile "
+      "Safari/537.36 (compatible; Google-InspectionTool/1.0)"));
+  EXPECT_TRUE(BotChecker::Lookup(
+      "Mozilla/5.0 (compatible; Google-InspectionTool/1.0)"));
+  // A trailing ';' inside the comment, as some listings print it.
+  EXPECT_TRUE(BotChecker::Lookup(
+      "Mozilla/5.0 (compatible; Google-InspectionTool/1.0;)"));
+  // The table is case-sensitive: only the published casing matches.
+  EXPECT_FALSE(BotChecker::Lookup(
+      "Mozilla/5.0 (compatible; google-inspectiontool/1.0)"));
+}
+
 // The tokenizer must treat parentheses as separators. Practically every
 // browser-shaped user agent carries its identifying token inside a
 // parenthesised comment, so a token that opens or closes one is the common

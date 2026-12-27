@@ -448,6 +448,64 @@
    "reason": "key-not-found"
   },
   {
+   "name": "no-alg",
+   "method": "GET",
+   "authority": "localhost",
+   "authority_source": "host",
+   "wire_path": "/wba-probe",
+   "headers": [
+    [
+     "Host",
+     "localhost"
+    ],
+    [
+     "User-Agent",
+     "TestBot/1.0"
+    ],
+    [
+     "Signature-Input",
+     "sig1=(\"@method\" \"@authority\" \"@path\");created=1765000000;expires=1765000300;keyid=\"test-key-1\";tag=\"web-bot-auth\""
+    ],
+    [
+     "Signature",
+     "sig1=:4YK/0E4ItXAiWimto8KrugdbP2X10nO4xG1ugYcwCFNgPB88cq46Bi/9jcvaJk1Pqume2I843ao/Jj1yY82dBg==:"
+    ]
+   ],
+   "verdict": "verified-bot",
+   "label": "testbot, ed25519-verified",
+   "other_signature": false,
+   "reason": "verified"
+  },
+  {
+   "name": "other-alg",
+   "method": "GET",
+   "authority": "localhost",
+   "authority_source": "host",
+   "wire_path": "/wba-probe",
+   "headers": [
+    [
+     "Host",
+     "localhost"
+    ],
+    [
+     "User-Agent",
+     "TestBot/1.0"
+    ],
+    [
+     "Signature-Input",
+     "sig1=(\"@method\" \"@authority\" \"@path\");created=1765000000;expires=1765000300;keyid=\"test-key-1\";alg=\"rsa-pss-sha512\";tag=\"web-bot-auth\""
+    ],
+    [
+     "Signature",
+     "sig1=:cIxyCf384A+j8FEcowQ2PIzuoRvKpa60Hz/OTewhYZGOxWfGdfr0AZEP37L7nwQkDnpl6QU7XXar18A5J5TMAw==:"
+    ]
+   ],
+   "verdict": "unknown",
+   "label": "unknown",
+   "other_signature": false,
+   "reason": "alg-not-ed25519"
+  },
+  {
    "name": "rfc9421-test-key-tagged",
    "method": "POST",
    "authority": "example.com",

@@ -12,7 +12,13 @@
 // picked up at the first lookup after the interval. The read (bounded by
 // max_file_bytes) happens only on the first use and after a change. A file
 // that cannot be stat'ed or read yields an empty directory (every lookup
-// kNotFound), remembered like any other result for the interval.
+// kNotFound), remembered for the interval and then tried again, whether or
+// not the file changed; a failure to read the file in one and the same state
+// is reported to the message handler once. The size cap is enforced by the
+// read, on the file's length. A file whose read fails while the file system
+// reports a size above the cap is taken as too large: it yields an empty
+// directory and is not opened again until its modification time or size
+// changes.
 //
 // Paths come only from operator configuration, so the number of entries is
 // bounded by the configuration. Safe to call from several threads.
@@ -58,6 +64,10 @@ class FileKeyDirectoryCache {
     int64 size;
     int64 last_check_ms;
     std::shared_ptr<StaticKeyDirectory> directory;
+    // The modification time and size the file had when a read of it failed
+    // and is to be tried again; -1 otherwise.
+    int64 failed_mtime_sec = -1;
+    int64 failed_size = -1;
   };
 
   const int64_t max_file_bytes_;

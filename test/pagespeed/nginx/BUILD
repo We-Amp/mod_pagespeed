@@ -228,6 +228,23 @@ pagespeed_cc_test(
     ],
 )
 
+# Source pin: the Web Bot Auth counter file is mapped through the shared
+# path-aware function, a replaced mapping is left mapped, and the file's
+# owner is set only when it was mapped (the port cannot be linked into a
+# test; see above).
+pagespeed_cc_test(
+    name = "ngx_webbotauth_counter_map_pin_test",
+    srcs = ["ngx_webbotauth_counter_map_pin_test.cc"],
+    data = [
+        "//pagespeed/nginx:ngx_pagespeed_src",
+        "//pagespeed/nginx:ngx_webbotauth_handler_src",
+    ],
+    shard_count = 1,
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+    ],
+)
+
 # The Web Bot Auth conformance vectors through the nginx adapter's header
 # view, on structs laid out like nginx's header list.
 pagespeed_cc_test(

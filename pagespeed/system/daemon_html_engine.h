@@ -1621,6 +1621,9 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   void CountHtmlFallThrough(const GoogleString& reason);
   void Hook(const char* point);
 
+  // The codings the request accepts for the Markdown copy, and so which
+  // coded copies the serve reads.
+  void SelectMarkdownCodings(DaemonHtmlPendingServe::State* s);
   // The serve, past PrepareServe.
   void ReadForServe(DaemonHtmlPendingServe::State* s);
   DaemonHtmlServeResult FinishMarkdownServe(DaemonHtmlPendingServe::State* s);

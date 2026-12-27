@@ -498,6 +498,28 @@ webbotauth::WebBotAuthCounterStats* WebBotAuthService::counter_store() {
   return g_counter_store.load(std::memory_order_acquire);
 }
 
+bool WebBotAuthService::MapCounterFile(const GoogleString& path,
+                                       ReplacedCounterMapping replaced) {
+  // The path the current mapping is of. A configuration pass with the same
+  // path keeps it; one with another path (a reload that changed it) maps
+  // the new file. Processes of the earlier generation keep their own copy
+  // of the old mapping.
+  static GoogleString* const mapped_path = new GoogleString;
+  webbotauth::WebBotAuthCounterStats* old = counter_store();
+  if (path.empty() || (old != nullptr && path == *mapped_path)) {
+    return true;
+  }
+  webbotauth::WebBotAuthCounterStats* store =
+      webbotauth::OpenOrCreateWebBotAuthCounter(
+          std::string(path.data(), path.size()));
+  SetCounterStore(store);
+  *mapped_path = store == nullptr ? GoogleString() : path;
+  if (old != nullptr && replaced == ReplacedCounterMapping::kUnmap) {
+    webbotauth::CloseWebBotAuthCounter(old);
+  }
+  return store != nullptr;
+}
+
 webbotauth::FileKeyDirectoryCache* WebBotAuthService::key_file_cache() {
   static webbotauth::FileKeyDirectoryCache* const cache =
       new webbotauth::FileKeyDirectoryCache(kMaxKeyDirectoryFileBytes);

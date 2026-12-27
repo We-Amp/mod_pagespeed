@@ -182,6 +182,23 @@ class WebBotAuthService {
   static void SetCounterStore(webbotauth::WebBotAuthCounterStats* store);
   static webbotauth::WebBotAuthCounterStats* counter_store();
 
+  // What MapCounterFile() does with the mapping a new one replaces.
+  enum class ReplacedCounterMapping {
+    // Unmapped: for a process that serves no requests itself.
+    kUnmap,
+    // Left mapped: for a process that may be counting a request through it.
+    kLeaveMapped,
+  };
+  // Maps the opt-in counter file at `path` as the counter store of this
+  // process, before workers start. A later configuration pass with the same
+  // path keeps the mapping, with its counts; one with another path maps
+  // that file instead, so the counter follows the configuration. Returns
+  // false when the file cannot be mapped: no store is set then and nothing
+  // is counted. An empty path changes nothing and returns true. Not
+  // thread-safe: call it only while the configuration is being read.
+  static bool MapCounterFile(const GoogleString& path,
+                             ReplacedCounterMapping replaced);
+
   // The cache of operator-local key files every reader in the process
   // shares, so each file is read once per change.
   static webbotauth::FileKeyDirectoryCache* key_file_cache();

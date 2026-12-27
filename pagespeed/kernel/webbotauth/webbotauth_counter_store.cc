@@ -174,9 +174,11 @@ WebBotAuthCounterStats* OpenOrCreateWebBotAuthCounter(const std::string& path) {
 #else
   unlink(path.c_str());
   // Owner-only 0600 (the create mode is authoritative -- no fchmod widening).
-  // mpp is nginx-only: the nginx MASTER creates this file ONCE (ps_init_module,
-  // before fork) and workers inherit the MAP_SHARED mapping in the same,
-  // same-UID process tree -- they never reopen it. 0600 closes a local hole a
+  // The server's parent process creates this file while it reads the
+  // configuration (the nginx master in ps_init_module, the Apache parent),
+  // before the serving processes start; it does so again only for a path
+  // that a reload newly configures. Workers inherit the MAP_SHARED mapping in
+  // the same process tree -- they never reopen it. 0600 closes a local hole a
   // world-readable file would open: any local user could read the token-gated
   // exact counts off disk AND inject fake signer slots that surface on the
   // UNAUTHENTICATED coarse badge (aggregator poisoning). (2.0 uses 0666 only

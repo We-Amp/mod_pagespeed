@@ -55,6 +55,24 @@ class Source : public DaemonHtmlPurgeSource {
   PurgeSet purge_set{1 << 16};
 };
 
+// Keeps the alternate of every volume read, in order.
+class ReadLoggingAbi : public InjectedVerdictDaemonAbi {
+ public:
+  explicit ReadLoggingAbi(const DaemonAbi* inner)
+      : InjectedVerdictDaemonAbi(inner) {}
+  int CacheReadAlternateSite(void* cache, const char* url, const char* host,
+                             const char* scheme, const char* site, uint8_t id,
+                             void** out) const override {
+    read_ids_.push_back(id);
+    return InjectedVerdictDaemonAbi::CacheReadAlternateSite(
+        cache, url, host, scheme, site, id, out);
+  }
+  const std::vector<int>& read_ids() const { return read_ids_; }
+
+ private:
+  mutable std::vector<int> read_ids_;
+};
+
 // Keeps what the engine asked it to emit, and whether the no-compress mark
 // came first.
 class RecordingPort : public DaemonHtmlPort {
@@ -243,7 +261,7 @@ class DaemonHtmlMarkdownCodingTest : public testing::Test {
   DaemonMarkdownCompressDemands demands_;
   Source source_;
   FakeDaemonVolume volume_;
-  InjectedVerdictDaemonAbi abi_;
+  ReadLoggingAbi abi_;
   DaemonHtmlEngine::Config config_;
 };
 
@@ -481,6 +499,124 @@ TEST_F(DaemonHtmlMarkdownCodingTest, SecondCodingRead) {
   // A coded copy went out: nothing is asked for.
   EXPECT_EQ(0, CompressDemands());
   EXPECT_EQ(1, Counter("daemon_markdown_served_gzip"));
+}
+
+// A split serve (a server that must not block its event thread) reads the
+// coded copies with the other volume reads, in Read: both the request prefers
+// to the plain copy, since which one is sent is known only in FinishServe.
+// FinishServe then reads nothing from the volume.  The same case as
+// SecondCodingRead; after Read both coded entries are held by another
+// process, so a read in FinishServe would not find the gzip copy.
+TEST_F(DaemonHtmlMarkdownCodingTest, CodedCopiesAreReadBeforeFinishServe) {
+  Put(kPsSentinelMarkdownGzip, kGzip);
+  abi_.mutable_injection()->coded_bits[kPsMarkdownEncodingGzip] =
+      kPsHtmlFactsGzipCopyBound;
+  Order({kPsMarkdownEncodingBr, kPsMarkdownEncodingGzip,
+         kPsMarkdownEncodingIdentity});
+  Verdicts(
+      {ServeIn(kPsMarkdownEncodingIdentity), ServeIn(kPsMarkdownEncodingGzip)});
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  RecordingPort port;
+  DaemonHtmlEngine::PendingServe pending =
+      engine->PrepareServe(Request({"br, gzip"}), &port);
+  ASSERT_TRUE(pending.needs_read());
+  pending.Read();
+  const std::vector<int> read_in_read = abi_.read_ids();
+  EXPECT_EQ(std::vector<int>({kPsSentinelOriginal, kPsSentinelAgentMarkdown,
+                              kPsSentinelMarkdownWithheld,
+                              kPsSentinelMarkdownBr, kPsSentinelMarkdownGzip}),
+            read_in_read);
+  volume_.held_ids().insert(kPsSentinelMarkdownBr);
+  volume_.held_ids().insert(kPsSentinelMarkdownGzip);
+  const DaemonHtmlServeResult r = engine->FinishServe(std::move(pending));
+  EXPECT_EQ(read_in_read, abi_.read_ids())
+      << "FinishServe read from the volume";
+  ASSERT_EQ(DaemonHtmlServeResult::kFinal, r.kind);
+  EXPECT_EQ(Coded("gzip", sizeof(kGzip) - 1, kGzipTag), r.headers);
+  EXPECT_EQ(kGzip, r.body);
+  EXPECT_EQ(std::vector<GoogleString>({"null/2", "coded/1"}),
+            CodedFactsCalls());
+  EXPECT_EQ(1, Calls("ps_markdown_select_encoding"));
+  EXPECT_EQ(1, Counter("daemon_markdown_encoded_copy_missing"));
+  EXPECT_EQ(1, Counter("daemon_markdown_served_gzip"));
+  EXPECT_EQ(0, Counter("daemon_markdown_fallthrough_busy"));
+}
+
+// A coded copy that was busy when a split serve's Read came to it is still
+// what the fall-through is counted under, though FinishServe runs later, when
+// the entry is free again.
+TEST_F(DaemonHtmlMarkdownCodingTest, ABusyCodedReadInReadCountsInFinishServe) {
+  Put(kPsSentinelMarkdownBr, kBr);
+  Order({kPsMarkdownEncodingBr});
+  Verdicts({FallThrough(kNoAcceptableEncoding)});
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  RecordingPort port;
+  DaemonHtmlEngine::PendingServe pending =
+      engine->PrepareServe(Request({"br, identity;q=0"}), &port);
+  ASSERT_TRUE(pending.needs_read());
+  volume_.held_ids().insert(kPsSentinelMarkdownBr);
+  pending.Read();
+  volume_.held_ids().clear();
+  const DaemonHtmlServeResult r = engine->FinishServe(std::move(pending));
+  EXPECT_EQ(DaemonHtmlServeResult::kFallThrough, r.kind);
+  EXPECT_EQ(std::vector<GoogleString>({"null/2"}), CodedFactsCalls());
+  EXPECT_EQ(1, Counter("daemon_markdown_fallthrough_busy"));
+  EXPECT_EQ(0, Counter("daemon_markdown_fallthrough_no_acceptable_encoding"));
+}
+
+// A split serve reads both coded copies ahead.  Here the br copy is bound and
+// sent, and the gzip copy, never looked at, was held by another process during
+// Read.  This pins that a held second copy does not disturb the serve: the br
+// copy is sent and nothing is counted as missing.  The busy assertion cannot
+// fail under today's rule: a busy coded read is consulted only on a
+// no_acceptable_encoding fall-through, and such an answer always moves on to
+// the next copy first, so it never ends with a copy it did not come to.  That
+// assertion guards a future change to the rule.
+TEST_F(DaemonHtmlMarkdownCodingTest, ABusyCodedReadThatIsNotUsedIsNotCounted) {
+  Put(kPsSentinelMarkdownBr, kBr);
+  Put(kPsSentinelMarkdownGzip, kGzip);
+  abi_.mutable_injection()->coded_bits[kPsMarkdownEncodingBr] =
+      kPsHtmlFactsBrCopyBound;
+  Order({kPsMarkdownEncodingBr, kPsMarkdownEncodingGzip,
+         kPsMarkdownEncodingIdentity});
+  Verdicts({ServeIn(kPsMarkdownEncodingBr)});
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  RecordingPort port;
+  DaemonHtmlEngine::PendingServe pending =
+      engine->PrepareServe(Request({"br, gzip"}), &port);
+  ASSERT_TRUE(pending.needs_read());
+  volume_.held_ids().insert(kPsSentinelMarkdownGzip);
+  pending.Read();
+  volume_.held_ids().clear();
+  const DaemonHtmlServeResult r = engine->FinishServe(std::move(pending));
+  ASSERT_EQ(DaemonHtmlServeResult::kFinal, r.kind);
+  EXPECT_EQ(kBr, r.body);
+  EXPECT_EQ(std::vector<GoogleString>({"coded/2"}), CodedFactsCalls());
+  EXPECT_EQ(0, Counter("daemon_markdown_fallthrough_busy"));
+  EXPECT_EQ(0, Counter("daemon_markdown_encoded_copy_missing"));
+  EXPECT_EQ(1, Counter("daemon_markdown_served_br"));
+}
+
+// Serve, which reads and answers in one call (the servers that may block
+// there), still reads a coded copy only when the classification comes to it:
+// with the br copy sent, the gzip copy is never read.
+TEST_F(DaemonHtmlMarkdownCodingTest, ServeInOneCallReadsNoUnusedCodedCopy) {
+  Put(kPsSentinelMarkdownBr, kBr);
+  Put(kPsSentinelMarkdownGzip, kGzip);
+  abi_.mutable_injection()->coded_bits[kPsMarkdownEncodingBr] =
+      kPsHtmlFactsBrCopyBound;
+  Order({kPsMarkdownEncodingBr, kPsMarkdownEncodingGzip,
+         kPsMarkdownEncodingIdentity});
+  Verdicts({ServeIn(kPsMarkdownEncodingBr)});
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  RecordingPort port;
+  const DaemonHtmlServeResult r = engine->Serve(Request({"br, gzip"}), &port);
+  ASSERT_EQ(DaemonHtmlServeResult::kFinal, r.kind);
+  EXPECT_EQ(kBr, r.body);
+  EXPECT_EQ(std::vector<int>({kPsSentinelOriginal, kPsSentinelAgentMarkdown,
+                              kPsSentinelMarkdownWithheld,
+                              kPsSentinelMarkdownBr}),
+            abi_.read_ids());
 }
 
 // md-enc-second-coding-identity-refused: `br, gzip, identity;q=0`, br

@@ -50,8 +50,9 @@ class CurlKeyDirectoryTransport : public webbotauth::KeyDirectoryTransport {
   ~CurlKeyDirectoryTransport() override;
 
   void FetchPinned(const GoogleString& url, const GoogleString& address,
-                   int64_t timeout_ms, size_t max_response_bytes,
-                   MessageHandler* handler, AsyncFetch* fetch) override;
+                   int64_t connect_timeout_ms, int64_t timeout_ms,
+                   size_t max_response_bytes, MessageHandler* handler,
+                   AsyncFetch* fetch) override;
 
   // Stops the fetcher's thread and completes what is in flight.
   void ShutDown();

@@ -1326,5 +1326,103 @@ TEST_F(WebBotAuthServiceUnknownSignerTest, CounterDocumentIsPerRegistry) {
   }
 }
 
+// A configuration pass with the same counter path keeps the mapping; one
+// with another path maps the new file instead, so the counter follows the
+// configured path.
+TEST(WebBotAuthCounterMappingTest, CounterMappingFollowsThePath) {
+  const auto kUnmap = WebBotAuthService::ReplacedCounterMapping::kUnmap;
+  const GoogleString a = StrCat(GTestTempDir(), "/wba_service_map_a");
+  const GoogleString b = StrCat(GTestTempDir(), "/wba_service_map_b");
+  std::remove(a.c_str());
+  std::remove(b.c_str());
+  ASSERT_EQ(nullptr, WebBotAuthService::counter_store());
+  // No path: nothing to map, and nothing wrong.
+  EXPECT_TRUE(WebBotAuthService::MapCounterFile("", kUnmap));
+  EXPECT_EQ(nullptr, WebBotAuthService::counter_store());
+
+  ASSERT_TRUE(WebBotAuthService::MapCounterFile(a, kUnmap));
+  webbotauth::WebBotAuthCounterStats* first =
+      WebBotAuthService::counter_store();
+  ASSERT_NE(nullptr, first);
+  ASSERT_TRUE(WebBotAuthService::MapCounterFile(a, kUnmap));
+  EXPECT_EQ(first, WebBotAuthService::counter_store());
+  ASSERT_TRUE(WebBotAuthService::MapCounterFile(b, kUnmap));
+  webbotauth::WebBotAuthCounterStats* second =
+      WebBotAuthService::counter_store();
+  ASSERT_NE(nullptr, second);
+  webbotauth::RecordWebBotAuthOtherSignature(second);
+  ASSERT_TRUE(WebBotAuthService::MapCounterFile(a, kUnmap));
+  webbotauth::WebBotAuthCounterStats* third =
+      WebBotAuthService::counter_store();
+  ASSERT_NE(nullptr, third);
+  // The file at `a`, not `b`: its count did not move.
+  EXPECT_EQ(0u, third->other_total);
+  // And the count went to the file at `b`.
+  webbotauth::WebBotAuthCounterStats* b_again =
+      webbotauth::OpenWebBotAuthCounter(b);
+  ASSERT_NE(nullptr, b_again);
+  EXPECT_EQ(1u, b_again->other_total);
+  webbotauth::CloseWebBotAuthCounter(b_again);
+  WebBotAuthService::SetCounterStore(nullptr);
+  webbotauth::CloseWebBotAuthCounter(third);
+}
+
+// A process that may be serving keeps the replaced mapping: a request that
+// is being counted through it still writes to mapped memory, and its count
+// lands in the old file.
+TEST(WebBotAuthCounterMappingTest, ReplacedMappingCanStayMapped) {
+  const auto kLeaveMapped =
+      WebBotAuthService::ReplacedCounterMapping::kLeaveMapped;
+  const GoogleString a = StrCat(GTestTempDir(), "/wba_service_keep_a");
+  const GoogleString b = StrCat(GTestTempDir(), "/wba_service_keep_b");
+  std::remove(a.c_str());
+  std::remove(b.c_str());
+  ASSERT_EQ(nullptr, WebBotAuthService::counter_store());
+  ASSERT_TRUE(WebBotAuthService::MapCounterFile(a, kLeaveMapped));
+  webbotauth::WebBotAuthCounterStats* first =
+      WebBotAuthService::counter_store();
+  ASSERT_NE(nullptr, first);
+  ASSERT_TRUE(WebBotAuthService::MapCounterFile(b, kLeaveMapped));
+  webbotauth::WebBotAuthCounterStats* second =
+      WebBotAuthService::counter_store();
+  ASSERT_NE(nullptr, second);
+  EXPECT_NE(first, second);
+  // New requests count in the new file; one still holding the old store
+  // counts in the old file.
+  webbotauth::RecordWebBotAuthOtherSignature(first);
+  EXPECT_EQ(1u, first->other_total);
+  EXPECT_EQ(0u, second->other_total);
+  webbotauth::WebBotAuthCounterStats* a_again =
+      webbotauth::OpenWebBotAuthCounter(a);
+  ASSERT_NE(nullptr, a_again);
+  EXPECT_EQ(1u, a_again->other_total);
+  webbotauth::CloseWebBotAuthCounter(a_again);
+  WebBotAuthService::SetCounterStore(nullptr);
+  webbotauth::CloseWebBotAuthCounter(first);
+  webbotauth::CloseWebBotAuthCounter(second);
+}
+
+// A file that cannot be mapped leaves no store: nothing is counted, rather
+// than counts going on in the file of the earlier configuration.
+TEST(WebBotAuthCounterMappingTest, UnmappableFileLeavesNoStore) {
+  const auto kUnmap = WebBotAuthService::ReplacedCounterMapping::kUnmap;
+  const GoogleString a = StrCat(GTestTempDir(), "/wba_service_fail_a");
+  std::remove(a.c_str());
+  ASSERT_EQ(nullptr, WebBotAuthService::counter_store());
+  ASSERT_TRUE(WebBotAuthService::MapCounterFile(a, kUnmap));
+  ASSERT_NE(nullptr, WebBotAuthService::counter_store());
+  const GoogleString missing =
+      StrCat(GTestTempDir(), "/wba_service_no_such_dir/counter");
+  EXPECT_FALSE(WebBotAuthService::MapCounterFile(missing, kUnmap));
+  EXPECT_EQ(nullptr, WebBotAuthService::counter_store());
+  // The earlier path maps again afterwards.
+  ASSERT_TRUE(WebBotAuthService::MapCounterFile(a, kUnmap));
+  webbotauth::WebBotAuthCounterStats* store =
+      WebBotAuthService::counter_store();
+  ASSERT_NE(nullptr, store);
+  WebBotAuthService::SetCounterStore(nullptr);
+  webbotauth::CloseWebBotAuthCounter(store);
+}
+
 }  // namespace
 }  // namespace net_instaweb

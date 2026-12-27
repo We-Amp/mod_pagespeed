@@ -112,10 +112,13 @@ void ps_webbotauth_check_key_fetch(const NgxRewriteOptions* options,
 // Opt-in counter (EXPERIMENTAL, default off).
 //
 // Map (or, on first run, create) the shared memory-mapped counter file at
-// `path` ONCE, in the master before workers fork; the MAP_SHARED region is then
-// inherited by every forked worker. Idempotent and a no-op if `path` is empty or
-// the file is already mapped. Called from ps_init_module.
-void ps_webbotauth_counter_map(const GoogleString& path);
+// `path`, in the master before workers fork; the MAP_SHARED region is then
+// inherited by every forked worker. Idempotent while the path stays the same;
+// after a reload that changed the path the file at the new path is mapped
+// instead. Returns whether the file at `path` is mapped now (false for an
+// empty path, and, after a warning, when it could not be mapped). Called from
+// ps_init_module.
+bool ps_webbotauth_counter_map(const GoogleString& path);
 
 // Read the SECRET bearer token gating the exact counter document from the
 // PAGESPEED_WEB_BOT_AUTH_COUNTER_TOKEN environment variable into process memory.

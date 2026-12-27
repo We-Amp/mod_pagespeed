@@ -251,8 +251,8 @@ enum class AttemptResult {
 };
 
 AttemptResult FetchFrom(const GoogleString& ascii_url,
-                        const GoogleString& address, int64_t timeout_ms,
-                        size_t max_response_bytes,
+                        const GoogleString& address, int64_t connect_timeout_ms,
+                        int64_t timeout_ms, size_t max_response_bytes,
                         const KeyDirectoryFetchContext& context,
                         GoogleString* body) {
   HttpOptions http_options;
@@ -267,8 +267,9 @@ AttemptResult FetchFrom(const GoogleString& ascii_url,
   // memory.
   SyncFetcherAdapterCallback* cb = new SyncFetcherAdapterCallback(
       context.thread_system, &writer, request_ctx);
-  context.transport->FetchPinned(ascii_url, address, timeout_ms,
-                                 max_response_bytes, context.handler, cb);
+  context.transport->FetchPinned(ascii_url, address, connect_timeout_ms,
+                                 timeout_ms, max_response_bytes,
+                                 context.handler, cb);
 
   bool done = false;
   int status_code = 0;
@@ -302,6 +303,14 @@ AttemptResult FetchFrom(const GoogleString& ascii_url,
   return result;
 }
 
+// The least time an address gets to establish its connection (TCP and TLS),
+// while that much of the budget is left. Without it a host with many
+// addresses would give each a share too short for any handshake to finish
+// (a 2 second budget over twelve addresses is 166 ms each), and a directory
+// that is reachable would fail at every address. With it fewer addresses may
+// be tried within the budget, each with a workable time to connect.
+const int64_t kMinConnectShareMs = 500;
+
 }  // namespace
 
 bool FetchKeyDirectory(StringPiece url, const std::set<GoogleString>& allowlist,
@@ -320,12 +329,23 @@ bool FetchKeyDirectory(StringPiece url, const std::set<GoogleString>& allowlist,
     return false;
   }
   // Every address passed the address policy; each is tried with the same
-  // checks, within what is left of the time budget.
-  for (const GoogleString& address : addresses) {
+  // checks. An attempt may use all that is left of the time budget, but only
+  // its share of it to establish the connection: what is left, divided by
+  // the addresses still to try, and at least kMinConnectShareMs. An address
+  // that does not answer at all then leaves time for the next, while one
+  // that connects is not cut short for being slow. The share is never more
+  // than what is left, so the total stays within the budget; with many
+  // addresses the first ones can use it up, and the rest are not tried. The
+  // last address may use all that remains to connect, and with a single
+  // address nothing is divided.
+  for (size_t i = 0; i < addresses.size(); ++i) {
     const int64_t left_ms = end_ms - context.timer->NowMonotonicMs();
     if (left_ms <= 0) break;
-    switch (FetchFrom(ascii_url, address, left_ms, max_response_bytes, context,
-                      body)) {
+    const int64_t addresses_left = static_cast<int64_t>(addresses.size() - i);
+    const int64_t connect_ms = std::min(
+        left_ms, std::max(left_ms / addresses_left, kMinConnectShareMs));
+    switch (FetchFrom(ascii_url, addresses[i], connect_ms, left_ms,
+                      max_response_bytes, context, body)) {
       case AttemptResult::kOk:
         return true;
       case AttemptResult::kResponse:

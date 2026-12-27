@@ -110,6 +110,9 @@ Perplexity-User
 anthropic-ai
 cohere-ai
 GoogleOther
+### Google's URL inspection and rich results tests. A site owner uses them to
+### see what Googlebot sees, so they are classified the way Googlebot is.
+Google-InspectionTool
 ### Modern generic HTTP clients: the post-2015 analogues of Apache-HttpClient,
 ### Python-urllib, Ruby and PHP above. None of them render, so none of them
 ### should be trusted to report a critical-image or critical-CSS set.
