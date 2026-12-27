@@ -36,6 +36,8 @@ import zlib
 
 import pytest
 
+from pagespeed_test_framework.ports import reserve_port
+
 pytestmark = [pytest.mark.not_iis, pytest.mark.not_envoy, pytest.mark.requires_module]
 
 BROWSER = {
@@ -113,12 +115,6 @@ def _png() -> bytes:
     header = struct.pack(">IIBBBBB", 100, 100, 8, 2, 0, 0, 0)
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def _nginx(base: pathlib.Path, port: int, memcached_port: int):
@@ -211,7 +207,7 @@ def server(server_config):
         "<html><head><title>t</title></head><body>"
         + "".join(f"<img src={i}.png>" for i in range(8)) + "</body></html>"
     )
-    port = _free_port()
+    port = reserve_port()
     with _Memcached() as memcached:
         threading.Thread(target=memcached.serve_forever, daemon=True).start()
         configure = _nginx if server_config.is_nginx else _apache
