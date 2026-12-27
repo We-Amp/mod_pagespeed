@@ -44,12 +44,12 @@ bisect_vendor_cmd() {
 BISECT_ENV_COMMON="HOME=/workspace USER=dev PATH=/opt/llvm/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 # Variables the jobs set for services the bisect driver does not start (an
-# authenticated Redis and a Redis/memcached reached over a unix socket): the
-# driver starts only the services listed in _SERVICES, so it leaves these
-# unset and the test cases that need them skip rather than run against a
-# server that is not there. tools/ci/test_bisect_job.sh allows exactly these
-# names when it checks this table against pipeline-full.yml.
-BISECT_VARS_FOR_UNSTARTED_SERVICES="REDIS_AUTH_PORT REDIS_AUTH_PASSWORD REDIS_AUTH_USER REDIS_AUTH_USER_PASSWORD REDIS_AUTH_SOCKET MEMCACHED_SOCKET"
+# authenticated Redis, a Redis/memcached reached over a unix socket and a
+# Redis cluster): the driver starts only the services listed in _SERVICES, so
+# it leaves these unset and the test cases that need them skip rather than run
+# against a server that is not there. tools/ci/test_bisect_job.sh allows
+# exactly these names when it checks this table against pipeline-full.yml.
+BISECT_VARS_FOR_UNSTARTED_SERVICES="REDIS_AUTH_PORT REDIS_AUTH_PASSWORD REDIS_AUTH_USER REDIS_AUTH_USER_PASSWORD REDIS_AUTH_SOCKET MEMCACHED_SOCKET REDIS_CLUSTER_PORTS REDIS_CLUSTER_IDS"
 
 BISECT_LINUX_ASAN_NAME="Linux ASan + UBSan"
 BISECT_LINUX_ASAN_KIND="test"

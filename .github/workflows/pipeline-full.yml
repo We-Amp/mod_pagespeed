@@ -663,6 +663,10 @@ jobs:
             memcached -s /sock/memcached.sock -a 0777 || exit 1
           for a in $(seq 1 30); do docker exec "$RA" redis-cli -p 6380 -a "$AUTHPW" --no-auth-warning ping 2>/dev/null | grep -q PONG && break; sleep 1; [ "$a" = 30 ] && { echo "::error::authenticated redis never became ready"; docker logs "$RA" 2>&1 | tail; exit 1; }; done
           for a in $(seq 1 15); do docker exec "$MS" test -S /sock/memcached.sock 2>/dev/null && break; sleep 1; [ "$a" = 15 ] && echo "::warning::memcached socket not seen after 15s (continuing; the socket case will skip or fail visibly)"; done
+          # Six Redis cluster nodes for redis_cache_cluster_test.
+          RC="ci-redis-cluster-${SUF}"
+          echo "CI_REDIS_CLUSTER=${RC}" >> "$GITHUB_ENV"
+          bash "${GITHUB_WORKSPACE}/tools/ci/start-redis-cluster.sh" "$RC" "$NET" >> "$GITHUB_ENV"
           echo "test services started"
 
       - name: Run ASan + UBSan + LeakSan
@@ -679,17 +683,21 @@ jobs:
             BAZEL_CONFIG="--config=ci --remote_cache= --jobs=${SLOT_JOBS}"
             echo "::notice::BAZEL_CACHE_HOST not set: running without the remote cache (docs/ci/runner-environment.md)"
           fi
-          docker run --rm --init "${EXTRA_DOCKER[@]}" \
+          # The cluster tests connect to localhost, so this container shares the
+          # network of the cluster nodes. The host mapping of the build cache
+          # (the first flag) is set there: tools/ci/start-redis-cluster.sh.
+          docker run --rm --init "${EXTRA_DOCKER[@]:1}" \
             ${SLOT_CPUS:+--cpus="${SLOT_CPUS}"} \
             --memory="${SLOT_MEM}" --memory-swap="${SLOT_MEM}" \
             --shm-size=512m \
-            --network="${CI_NET}" \
+            --network="container:${CI_REDIS_CLUSTER}" \
             --user "$(id -u):$(id -g)" \
             -v "${RUNNER_TEMP}/ci-passwd:/etc/passwd:ro" \
             -e HOME=/workspace -e USER=dev \
             -e PATH=/opt/llvm/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             -e BAZEL_CONFIG="${BAZEL_CONFIG}${SLOT_CPUS:+ --jobs=${SLOT_CPUS}}" \
             -e REDIS_HOST="${CI_REDIS}" -e MEMCACHED_HOST="${CI_MEMCACHED}" \
+            -e REDIS_CLUSTER_PORTS="${REDIS_CLUSTER_PORTS}" -e REDIS_CLUSTER_IDS="${REDIS_CLUSTER_IDS}" \
             -v "${GITHUB_WORKSPACE}:/workspace" \
             -v "${TSVC_SOCK}:/sock" \
             -e REDIS_AUTH_PASSWORD="${TSVC_AUTHPW}" -e REDIS_AUTH_USER_PASSWORD="${TSVC_USERPW}" \
@@ -712,6 +720,8 @@ jobs:
                 --test_env=REDIS_AUTH_USER_PASSWORD="${REDIS_AUTH_USER_PASSWORD}" \
                 --test_env=REDIS_AUTH_SOCKET=/sock/redis.sock \
                 --test_env=MEMCACHED_SOCKET=/sock/memcached.sock \
+                --test_env=REDIS_CLUSTER_PORTS="${REDIS_CLUSTER_PORTS}" \
+                --test_env=REDIS_CLUSTER_IDS="${REDIS_CLUSTER_IDS}" \
                 -- //third_party/css_parser:css_parser_test \
                    //test/pagespeed/kernel/... //test/net/... \
                 //test/pagespeed/opt/... //test/pagespeed/system/... \
@@ -723,7 +733,7 @@ jobs:
         if: always()
         run: |
           [ -n "${CI_REDIS:-}" ] && docker rm -f "${CI_REDIS}" "${CI_MEMCACHED}" 2>/dev/null || true
-          docker rm -f "${TSVC_REDIS_AUTH:-none}" "${TSVC_MEMCACHED_SOCK:-none}" 2>/dev/null || true
+          docker rm -f "${TSVC_REDIS_AUTH:-none}" "${TSVC_MEMCACHED_SOCK:-none}" "${CI_REDIS_CLUSTER:-none}" 2>/dev/null || true
           docker volume rm "${TSVC_SOCK:-none}" 2>/dev/null || true
           [ -n "${CI_NET:-}" ] && docker network rm "${CI_NET}" 2>/dev/null || true
 
@@ -833,6 +843,10 @@ jobs:
             memcached -s /sock/memcached.sock -a 0777 || exit 1
           for a in $(seq 1 30); do docker exec "$RA" redis-cli -p 6380 -a "$AUTHPW" --no-auth-warning ping 2>/dev/null | grep -q PONG && break; sleep 1; [ "$a" = 30 ] && { echo "::error::authenticated redis never became ready"; docker logs "$RA" 2>&1 | tail; exit 1; }; done
           for a in $(seq 1 15); do docker exec "$MS" test -S /sock/memcached.sock 2>/dev/null && break; sleep 1; [ "$a" = 15 ] && echo "::warning::memcached socket not seen after 15s (continuing; the socket case will skip or fail visibly)"; done
+          # Six Redis cluster nodes for redis_cache_cluster_test.
+          RC="ci-redis-cluster-${SUF}"
+          echo "CI_REDIS_CLUSTER=${RC}" >> "$GITHUB_ENV"
+          bash "${GITHUB_WORKSPACE}/tools/ci/start-redis-cluster.sh" "$RC" "$NET" >> "$GITHUB_ENV"
           echo "test services started"
 
       - name: Run TSan
@@ -851,11 +865,14 @@ jobs:
           fi
           # seccomp=unconfined is required: TSan uses personality() to disable
           # ASLR for its shadow memory layout. cap-drop=ALL limits the rest.
-          docker run --rm --init "${EXTRA_DOCKER[@]}" \
+          # The cluster tests connect to localhost, so this container shares the
+          # network of the cluster nodes. The host mapping of the build cache
+          # (the first flag) is set there: tools/ci/start-redis-cluster.sh.
+          docker run --rm --init "${EXTRA_DOCKER[@]:1}" \
             ${SLOT_CPUS:+--cpus="${SLOT_CPUS}"} \
             --memory="${SLOT_MEM}" --memory-swap="${SLOT_MEM}" \
             --shm-size=512m \
-            --network="${CI_NET}" \
+            --network="container:${CI_REDIS_CLUSTER}" \
             --security-opt seccomp=unconfined \
             --cap-drop=ALL \
             --user "$(id -u):$(id -g)" \
@@ -865,6 +882,7 @@ jobs:
             -e TSAN_SYMBOLIZER_PATH=/opt/llvm/bin/llvm-symbolizer \
             -e BAZEL_CONFIG="${BAZEL_CONFIG}${SLOT_CPUS:+ --jobs=${SLOT_CPUS}}" \
             -e REDIS_HOST="${CI_REDIS}" -e MEMCACHED_HOST="${CI_MEMCACHED}" \
+            -e REDIS_CLUSTER_PORTS="${REDIS_CLUSTER_PORTS}" -e REDIS_CLUSTER_IDS="${REDIS_CLUSTER_IDS}" \
             -v "${GITHUB_WORKSPACE}:/workspace" \
             -v "${TSVC_SOCK}:/sock" \
             -e REDIS_AUTH_PASSWORD="${TSVC_AUTHPW}" -e REDIS_AUTH_USER_PASSWORD="${TSVC_USERPW}" \
@@ -887,6 +905,8 @@ jobs:
                 --test_env=REDIS_AUTH_USER_PASSWORD="${REDIS_AUTH_USER_PASSWORD}" \
                 --test_env=REDIS_AUTH_SOCKET=/sock/redis.sock \
                 --test_env=MEMCACHED_SOCKET=/sock/memcached.sock \
+                --test_env=REDIS_CLUSTER_PORTS="${REDIS_CLUSTER_PORTS}" \
+                --test_env=REDIS_CLUSTER_IDS="${REDIS_CLUSTER_IDS}" \
                 -- //third_party/css_parser:css_parser_test \
                    //test/pagespeed/kernel/... //test/net/... \
                 //test/pagespeed/opt/... //test/pagespeed/system/... \
@@ -898,7 +918,7 @@ jobs:
         if: always()
         run: |
           [ -n "${CI_REDIS:-}" ] && docker rm -f "${CI_REDIS}" "${CI_MEMCACHED}" 2>/dev/null || true
-          docker rm -f "${TSVC_REDIS_AUTH:-none}" "${TSVC_MEMCACHED_SOCK:-none}" 2>/dev/null || true
+          docker rm -f "${TSVC_REDIS_AUTH:-none}" "${TSVC_MEMCACHED_SOCK:-none}" "${CI_REDIS_CLUSTER:-none}" 2>/dev/null || true
           docker volume rm "${TSVC_SOCK:-none}" 2>/dev/null || true
           [ -n "${CI_NET:-}" ] && docker network rm "${CI_NET}" 2>/dev/null || true
 
