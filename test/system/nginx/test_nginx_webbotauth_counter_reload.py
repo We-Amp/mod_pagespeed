@@ -21,7 +21,6 @@ import pwd
 import re
 import shutil
 import signal
-import socket
 import struct
 import subprocess
 import tempfile
@@ -30,6 +29,7 @@ import time
 import pytest
 
 from nginx.reload import running_workers
+from pagespeed_test_framework.ports import reserve_port
 from system.test_webbotauth import VERIFIED, signed_headers
 
 WORKER = "nobody"
@@ -70,9 +70,7 @@ class Nginx:
         (base / "www" / "page.html").write_text(
             "<html><head><title>w</title></head><body>probe</body></html>\n")
         (base / "keys.json").write_text(KEYS + "\n")
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            self.port = s.getsockname()[1]
+        self.port = reserve_port()
 
     def configure(self, name):
         """Writes the configuration with the cache folder `name`, and returns
