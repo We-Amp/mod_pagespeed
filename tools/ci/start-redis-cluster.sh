@@ -11,7 +11,8 @@
 # The tests connect to localhost, so their container must run with
 # `--network container:NAME`. Docker refuses --add-host on such a container
 # and gives it the hosts file of NAME, so the host mapping of the remote build
-# cache (the first flag of remote_cache_docker_args) is set here instead.
+# cache is set here instead. Of the flags of remote_cache_docker_args only that
+# one: the nodes never get the mount with the cache credentials.
 #
 # The caller removes the container, by name.
 set -euo pipefail
@@ -28,16 +29,21 @@ PORTS="7001 7002 7003 7004 7005 7006"
 
 CACHE_ARGS=()
 remote_cache_docker_args CACHE_ARGS
+HOST_ARGS=()
+for flag in ${CACHE_ARGS[@]+"${CACHE_ARGS[@]}"}; do
+  case "${flag}" in --add-host=*) HOST_ARGS+=("${flag}") ;; esac
+done
 
 docker_pull_retry redis:7-alpine
 docker rm -f "${NAME}" >/dev/null 2>&1 || true
 # shellcheck disable=SC2016,SC2086  # expands in the container; one word per port
-docker run -d --init --name "${NAME}" --network "${NETWORK}" "${CACHE_ARGS[@]:0:1}" \
+docker run -d --init --name "${NAME}" --network "${NETWORK}" ${HOST_ARGS[@]+"${HOST_ARGS[@]}"} \
   --memory 768m --tmpfs /data redis:7-alpine sh -c '
     for port in "$@"; do
       mkdir "/data/${port}"
       redis-server --port "${port}" --dir "/data/${port}" --cluster-enabled yes \
-        --cluster-node-timeout 1000 --save "" --maxmemory 64mb &
+        --cluster-node-timeout 1000 --cluster-replica-no-failover yes \
+        --save "" --maxmemory 64mb &
     done
     wait' sh ${PORTS} >&2
 

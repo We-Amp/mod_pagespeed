@@ -684,9 +684,13 @@ jobs:
             echo "::notice::BAZEL_CACHE_HOST not set: running without the remote cache (docs/ci/runner-environment.md)"
           fi
           # The cluster tests connect to localhost, so this container shares the
-          # network of the cluster nodes. The host mapping of the build cache
-          # (the first flag) is set there: tools/ci/start-redis-cluster.sh.
-          docker run --rm --init "${EXTRA_DOCKER[@]:1}" \
+          # network of the cluster nodes. Docker refuses a host mapping here, so
+          # start-redis-cluster.sh sets it there and it is dropped from the flags.
+          CLUSTER_DOCKER=()
+          for flag in "${EXTRA_DOCKER[@]}"; do
+            case "${flag}" in --add-host=*) ;; *) CLUSTER_DOCKER+=("${flag}") ;; esac
+          done
+          docker run --rm --init "${CLUSTER_DOCKER[@]}" \
             ${SLOT_CPUS:+--cpus="${SLOT_CPUS}"} \
             --memory="${SLOT_MEM}" --memory-swap="${SLOT_MEM}" \
             --shm-size=512m \
@@ -866,9 +870,13 @@ jobs:
           # seccomp=unconfined is required: TSan uses personality() to disable
           # ASLR for its shadow memory layout. cap-drop=ALL limits the rest.
           # The cluster tests connect to localhost, so this container shares the
-          # network of the cluster nodes. The host mapping of the build cache
-          # (the first flag) is set there: tools/ci/start-redis-cluster.sh.
-          docker run --rm --init "${EXTRA_DOCKER[@]:1}" \
+          # network of the cluster nodes. Docker refuses a host mapping here, so
+          # start-redis-cluster.sh sets it there and it is dropped from the flags.
+          CLUSTER_DOCKER=()
+          for flag in "${EXTRA_DOCKER[@]}"; do
+            case "${flag}" in --add-host=*) ;; *) CLUSTER_DOCKER+=("${flag}") ;; esac
+          done
+          docker run --rm --init "${CLUSTER_DOCKER[@]}" \
             ${SLOT_CPUS:+--cpus="${SLOT_CPUS}"} \
             --memory="${SLOT_MEM}" --memory-swap="${SLOT_MEM}" \
             --shm-size=512m \
