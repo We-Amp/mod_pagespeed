@@ -197,6 +197,7 @@ void ResetConfiguration(StringVector* node_ids, std::vector<int>* ports,
       StringVector current_config = GetNodeConfig(conn.get());
       if (current_config.empty() ||
           current_config.size() != connections->size()) {
+        cluster_is_up = false;
         break;
       }
       // Check configs are the same on all nodes.

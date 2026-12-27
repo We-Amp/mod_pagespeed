@@ -791,7 +791,7 @@ a failed or undecided scope job, no usable base or an API failure runs it.
 | `console-bundle` | hosted | none | builds the admin console bundle from source as the `full-console-bundle` artifact for the jobs that embed it (see "Admin console bundle") |
 | `vendor` | `fleet-heavy` | general | vendors the dependency tree; publishes it through the hub when the runner environment provides one, else `actions/cache` |
 | `linux-build` | `fleet-heavy` | general | builds both server modules and the test targets, runs the module symbol checks, uploads the module bundle |
-| `linux-asan` | `fleet-heavy-fast` | general | ASan, UBSan and LeakSan over the unit tests, with redis and memcached on a per-run network |
+| `linux-asan` | `fleet-heavy-fast` | general | ASan, UBSan and LeakSan over the unit tests, with redis, memcached and a six-node Redis cluster (`tools/ci/start-redis-cluster.sh`) on a per-run network. The test container shares the cluster's network namespace, because the cluster tests connect to `localhost` |
 | `linux-tsan` | `fleet-heavy-fast` | general | TSan over the same tests (`seccomp=unconfined` for TSan's address-space layout, all capabilities dropped) |
 | `apache-sys-tests` | `fleet-light-native` | general | runs the built module in the dev image with only the low-port capability, in parts that run side by side (see "System tests in parts"); failure diagnostics are uploaded |
 | `nginx-sys-tests` | `fleet-light` | general | the same for the nginx module |

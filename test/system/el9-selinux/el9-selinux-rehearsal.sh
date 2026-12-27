@@ -507,6 +507,25 @@ fetch_until() {
     sleep 2
   done
 }
+# image_size_cmd URL: the command that prints how many bytes the image at URL is
+# served with. It prints nothing unless the answer is a 200 with an image type
+# and a body that starts as that type does: an error page is smaller than the
+# image too.
+image_size_cmd() {
+  printf 'url=%q\n' "$1"
+  cat <<'EOF'
+f=$(mktemp)
+set -- $(curl -s -o "$f" -w '%{http_code} %{size_download} %{content_type}' "$url")
+start=$(head -c 12 "$f" | od -An -tx1 | tr -d ' \n')
+rm -f "$f"
+case "$1 $3 $start" in
+  '200 image/jpeg ffd8ff'* | '200 image/webp 52494646'????????57454250) echo "$2" ;;
+esac
+EOF
+}
+answer_of() { # answer_of URL: status, type and size, for the messages
+  curl -s -o /dev/null -w 'status %{http_code}, type %{content_type}, %{size_download} bytes' "$1" || true
+}
 header_value() { curl -sI "$1" | tr -d '\r' | grep -i -E "^($2):" | head -1 | cut -d: -f2- | sed 's/^ *//' || true; }
 version_header() { header_value "$1" 'X-Mod-Pagespeed|X-Page-Speed'; }
 configtest() { $WEB_CTL -t 2>&1 | grep -q 'Syntax OK'; }
@@ -746,7 +765,7 @@ esac
 
 step "proving ${BASELINE_LINE} optimizes (enforcing)"
 BASE_URL="http://localhost${FIXTURE_URL_DIR}"
-SIZE_CMD="curl -s -o /dev/null -w %{size_download} '${BASE_URL}/${IMAGE_NAME}'"
+SIZE_CMD="$(image_size_cmd "${BASE_URL}/${IMAGE_NAME}")"
 REWRITE_CMD="curl -s -H 'Cache-Control: no-cache' '${BASE_URL}/index.html' | grep -c 'pagespeed\\.'"
 HDR="$(version_header "$BASE_URL/index.html")"
 case "$HDR" in
@@ -761,7 +780,7 @@ fi
 if size="$(fetch_until "-lt $ORIGIN_IMAGE_BYTES" 120 "$SIZE_CMD")"; then
   pass "baseline in-place optimization: ${IMAGE_NAME} served at ${size} bytes (origin ${ORIGIN_IMAGE_BYTES})"
 else
-  fail "baseline in-place optimization: ${IMAGE_NAME} still ${size:-?} bytes after 120s (origin ${ORIGIN_IMAGE_BYTES})"
+  fail "baseline in-place optimization: no smaller image at ${IMAGE_NAME} after 120s (origin ${ORIGIN_IMAGE_BYTES} bytes; now: $(answer_of "${BASE_URL}/${IMAGE_NAME}"))"
 fi
 BASELINE_AVCS="$(avc_count "$OFF_START" 'httpd_t')"
 if [[ "$BASELINE_AVCS" == 0 ]]; then
@@ -991,6 +1010,15 @@ for _ in $(seq 1 12); do
   sleep 1
 done
 tail -c +$((LOG_OFFSET + 1)) "$ERROR_LOG" > "$ARTIFACTS/error-log-after-upgrade.log" 2>/dev/null || true
+# The scans below find nothing in a missing or empty log either. Apache writes
+# this line at every start, whatever its LogLevel.
+if [[ ! -f "$ERROR_LOG" ]]; then
+  fail "there is no error log at ${ERROR_LOG}: the log checks below say nothing"
+elif grep -q 'resuming normal operations' "$ARTIFACTS/error-log-after-upgrade.log"; then
+  pass "the error log has the web server's start after the upgrade"
+else
+  fail "the error log lacks the web server's start after the upgrade: the log checks below say nothing"
+fi
 SIG_RE='nothing will be recorded for in-place optimization|cannot open the optimizer (daemon|worker).s cache volume|not being in the .pagespeed. group|Giving up: in-place optimization stays off'
 sig_hits="$(grep -c -E "$SIG_RE" "$ARTIFACTS/error-log-after-upgrade.log" || true)"
 check "daemon-startup signature lines in the error log after the upgrade restart" "0" "$sig_hits"
@@ -1016,12 +1044,12 @@ if [[ -n "$api_ok" ]]; then
 else
   fail "notification counter unavailable (no management API socket)"
 fi
-SIZE_AFTER_CMD="curl -s -o /dev/null -w %{size_download} '${BASE_URL}/${IMAGE_AFTER}'"
+SIZE_AFTER_CMD="$(image_size_cmd "${BASE_URL}/${IMAGE_AFTER}")"
 if size="$(fetch_until "-lt $ORIGIN_IMAGE_BYTES" 150 "$SIZE_AFTER_CMD")"; then
   pass "post-upgrade in-place optimization: ${IMAGE_AFTER} (never seen by 1.15) served at ${size} bytes (origin ${ORIGIN_IMAGE_BYTES})"
   ipro_proven=1
 else
-  fail "post-upgrade in-place optimization: ${IMAGE_AFTER} still ${size:-?} bytes after 150s (origin ${ORIGIN_IMAGE_BYTES})"
+  fail "post-upgrade in-place optimization: no smaller image at ${IMAGE_AFTER} after 150s (origin ${ORIGIN_IMAGE_BYTES} bytes; now: $(answer_of "${BASE_URL}/${IMAGE_AFTER}"))"
 fi
 [[ "$ipro_proven" -eq 1 ]] || fail "no proof of in-place optimization after the upgrade (the daemon-startup failure class)"
 

@@ -886,9 +886,8 @@ TEST_F(MemcachedCacheTest, ThreadSafe) {
 // This test is flaky on slow machines. Set $MEMCACHE_TIMEOUT_TEST to run it.
 TEST_F(MemcachedCacheTest, ZeroTimeoutGet) {
   if (getenv("MEMCACHE_TIMEOUT_TEST") == nullptr) {
-    LOG(WARNING) << "Skipping flaky test MemcachedCacheTest.ZeroTimeoutGet, "
-                 << "set $MEMCACHE_TIMEOUT_TEST to run it";
-    return;
+    GTEST_SKIP() << "flaky on slow machines, set $MEMCACHE_TIMEOUT_TEST to run "
+                    "it";
   }
 
   if (!InitMemcachedOrSkip(true)) {
@@ -905,9 +904,8 @@ TEST_F(MemcachedCacheTest, ZeroTimeoutGet) {
 
 TEST_F(MemcachedCacheTest, ZeroTimeoutPut) {
   if (getenv("MEMCACHE_TIMEOUT_TEST") == nullptr) {
-    LOG(WARNING) << "Skipping flaky test MemcachedCacheTest.ZeroTimeoutPut, "
-                 << "set $MEMCACHE_TIMEOUT_TEST to run it";
-    return;
+    GTEST_SKIP() << "flaky on slow machines, set $MEMCACHE_TIMEOUT_TEST to run "
+                    "it";
   }
 
   if (!InitMemcachedOrSkip(true)) {
@@ -924,9 +922,8 @@ TEST_F(MemcachedCacheTest, ZeroTimeoutPut) {
 
 TEST_F(MemcachedCacheTest, ZeroTimeoutDelete) {
   if (getenv("MEMCACHE_TIMEOUT_TEST") == nullptr) {
-    LOG(WARNING) << "Skipping flaky test MemcachedCacheTest.ZeroTimeoutDelete, "
-                 << "set $MEMCACHE_TIMEOUT_TEST to run it";
-    return;
+    GTEST_SKIP() << "flaky on slow machines, set $MEMCACHE_TIMEOUT_TEST to run "
+                    "it";
   }
 
   if (!InitMemcachedOrSkip(true)) {

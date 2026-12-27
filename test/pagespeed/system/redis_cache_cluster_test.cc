@@ -66,6 +66,7 @@ static const char kValue1[] = "Value1";
 static const char kValue2[] = "Value2";
 static const char kValue3[] = "Value3";
 static const char kValue4[] = "Value4";
+static const char kNoCluster[] = "REDIS_CLUSTER_PORTS is not set";
 }  // namespace
 
 using ConnectionList = std::vector<std::unique_ptr<TcpConnectionForTesting>>;
@@ -166,7 +167,7 @@ TEST_F(RedisCacheClusterTest, HashSlot) {
 
 TEST_F(RedisCacheClusterTest, FirstNodePutGetDelete) {
   if (!InitRedisClusterOrSkip()) {
-    return;
+    GTEST_SKIP() << kNoCluster;
   }
 
   CheckPut(kKeyOnNode1, kValue1);
@@ -183,7 +184,7 @@ TEST_F(RedisCacheClusterTest, FirstNodePutGetDelete) {
 
 TEST_F(RedisCacheClusterTest, OtherNodesPutGetDelete) {
   if (!InitRedisClusterOrSkip()) {
-    return;
+    GTEST_SKIP() << kNoCluster;
   }
 
   CheckPut(kKeyOnNode2, kValue1);
@@ -218,7 +219,7 @@ TEST_F(RedisCacheClusterTest, SlotBoundaries) {
   const char kHashesTo16383[] = "C0p";
 
   if (!InitRedisClusterOrSkip()) {
-    return;
+    GTEST_SKIP() << kNoCluster;
   }
 
   ASSERT_EQ(0, RedisCache::HashSlot(kHashesTo0));
@@ -257,7 +258,7 @@ int CountSubstring(const GoogleString& haystack, const GoogleString& needle) {
 
 TEST_F(RedisCacheClusterTest, GetStatus) {
   if (!InitRedisClusterOrSkip()) {
-    return;
+    GTEST_SKIP() << kNoCluster;
   }
 
   // We're only connected to the main node right now.
@@ -307,7 +308,7 @@ class RedisCacheClusterTestWithReconfiguration : public RedisCacheClusterTest {
 
 TEST_F(RedisCacheClusterTestWithReconfiguration, HandlesMigrations) {
   if (!InitRedisClusterOrSkip()) {
-    return;
+    GTEST_SKIP() << kNoCluster;
   }
 
   LOG(INFO) << "Putting value on the first node";

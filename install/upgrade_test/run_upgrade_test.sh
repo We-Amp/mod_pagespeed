@@ -701,7 +701,7 @@ fi
 # ---------------------------------------------------------------------------
 # fetch_until <test> <timeout s> <command run in the container>
 # Re-runs the command until its stdout satisfies `[[ <stdout> <test> ]]`,
-# e.g. fetch_until '-lt 200000' 90 "curl -s -o /dev/null -w %{size_download} URL".
+# e.g. fetch_until '-lt 200000' 90 "$(image_size_cmd URL)".
 # Prints the last value; returns 1 on timeout.
 fetch_until() {
   local test_expr="$1" timeout="$2" cmd="$3" deadline v
@@ -713,6 +713,25 @@ fetch_until() {
     if (( $(date +%s) >= deadline )); then printf '%s' "${v:-}"; return 1; fi
     sleep 2
   done
+}
+# image_size_cmd URL: the command that prints how many bytes the image at URL is
+# served with. It prints nothing unless the answer is a 200 with an image type
+# and a body that starts as that type does: an error page is smaller than the
+# image too.
+image_size_cmd() {
+  printf 'url=%q\n' "$1"
+  cat <<'EOF'
+f=$(mktemp)
+set -- $(curl -s -o "$f" -w '%{http_code} %{size_download} %{content_type}' "$url")
+start=$(head -c 12 "$f" | od -An -tx1 | tr -d ' \n')
+rm -f "$f"
+case "$1 $3 $start" in
+  '200 image/jpeg ffd8ff'* | '200 image/webp 52494646'????????57454250) echo "$2" ;;
+esac
+EOF
+}
+answer_of() { # answer_of URL: status, type and size, for the messages
+  in_ctr "curl -s -o /dev/null -w 'status %{http_code}, type %{content_type}, %{size_download} bytes' '$1'" || true
 }
 header_value() { # header_value <url> <header-name-regex>
   in_ctr "curl -sI '$1' | tr -d '\r' | grep -i -E '^($2):' | head -1 | cut -d: -f2- | sed 's/^ *//'" || true
@@ -883,7 +902,7 @@ restart_web || die "web server did not come up after the baseline install"
 
 step "proving ${BASELINE_LINE} optimizes"
 BASE_URL="http://localhost${FIXTURE_URL_DIR}"
-SIZE_CMD="curl -s -o /dev/null -w %{size_download} '${BASE_URL}/${IMAGE_NAME}'"
+SIZE_CMD="$(image_size_cmd "${BASE_URL}/${IMAGE_NAME}")"
 REWRITE_CMD="curl -s -H 'Cache-Control: no-cache' '${BASE_URL}/index.html' | grep -c 'pagespeed\\.'"
 HDR="$(version_header "$BASE_URL/index.html")"
 case "$HDR" in
@@ -899,7 +918,7 @@ fi
 if size="$(fetch_until "-lt $ORIGIN_IMAGE_BYTES" 120 "$SIZE_CMD")"; then
   pass "baseline in-place optimization: ${IMAGE_NAME} served at ${size} bytes (origin ${ORIGIN_IMAGE_BYTES})"
 else
-  fail "baseline in-place optimization: ${IMAGE_NAME} still ${size:-?} bytes after 120s (origin ${ORIGIN_IMAGE_BYTES})"
+  fail "baseline in-place optimization: no smaller image at ${IMAGE_NAME} after 120s (origin ${ORIGIN_IMAGE_BYTES} bytes; now: $(answer_of "${BASE_URL}/${IMAGE_NAME}"))"
 fi
 # The baseline optimizer's cache volumes (a 1.16 baseline pulls the optimizer
 # in through its Depends; a 1.15 one has none). Whether an upgrade across a
@@ -1243,6 +1262,15 @@ esac
 # logged before the scan.
 in_ctr "for i in \$(seq 1 12); do curl -s -o /dev/null '${BASE_URL}/index.html'; curl -s -o /dev/null '${BASE_URL}/${IMAGE_NAME}'; curl -s -o /dev/null '${BASE_URL}/${IMAGE_AFTER}'; curl -s -o /dev/null '${BASE_URL}/style.css'; sleep 1; done" || true
 in_ctr "tail -c +$((LOG_OFFSET + 1)) ${ERROR_LOG}" > "$WORK/logs/error-log-after-upgrade.log" || true
+# The scans below find nothing in a missing or empty log either. Apache writes
+# this line at every start, whatever its LogLevel.
+if ! in_ctr "test -f ${ERROR_LOG}"; then
+  fail "there is no error log at ${ERROR_LOG}: the log checks below say nothing"
+elif grep -q 'resuming normal operations' "$WORK/logs/error-log-after-upgrade.log"; then
+  pass "the error log has the web server's start after the upgrade"
+else
+  fail "the error log lacks the web server's start after the upgrade: the log checks below say nothing"
+fi
 SIG_RE='nothing will be recorded for in-place optimization|cannot open the optimizer (daemon|worker).s cache volume|not being in the .pagespeed. group|Giving up: in-place optimization stays off'
 sig_hits="$(grep -c -E "$SIG_RE" "$WORK/logs/error-log-after-upgrade.log" || true)"
 check "silent-degrade signature lines in the error log after the upgrade restart" "0" "$sig_hits"
@@ -1269,14 +1297,14 @@ if [[ -n "$api_ok" ]]; then
 else
   fail "notification counter unavailable (no management API socket): the served-asset proof alone is not evidence of daemon IPRO"
 fi
-SIZE_AFTER_CMD="curl -s -o /dev/null -w %{size_download} '${BASE_URL}/${IMAGE_AFTER}'"
+SIZE_AFTER_CMD="$(image_size_cmd "${BASE_URL}/${IMAGE_AFTER}")"
 if size="$(fetch_until "-lt $ORIGIN_IMAGE_BYTES" 150 "$SIZE_AFTER_CMD")"; then
   pass "post-upgrade in-place optimization: ${IMAGE_AFTER} (never seen by 1.15) served at ${size} bytes (origin ${ORIGIN_IMAGE_BYTES})"
   ipro_proven=1
 else
-  fail "post-upgrade in-place optimization: ${IMAGE_AFTER} still ${size:-?} bytes after 150s (origin ${ORIGIN_IMAGE_BYTES})"
+  fail "post-upgrade in-place optimization: no smaller image at ${IMAGE_AFTER} after 150s (origin ${ORIGIN_IMAGE_BYTES} bytes; now: $(answer_of "${BASE_URL}/${IMAGE_AFTER}"))"
 fi
-note "for reference, ${IMAGE_NAME} (already in the 1.15 cache) is served at $(in_ctr "$SIZE_CMD" || echo '?') bytes"
+note "for reference, ${IMAGE_NAME} (already in the 1.15 cache) is answered with: $(answer_of "${BASE_URL}/${IMAGE_NAME}")"
 [[ "$ipro_proven" -eq 1 ]] || fail "no proof of in-place optimization after the upgrade (this is the silent-degrade class)"
 
 # Diagnostics for the record, whatever the outcome.
