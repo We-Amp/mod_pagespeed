@@ -681,7 +681,9 @@ all of them, or when none of them collected it (`tools/ci/never_run_tests.py`;
 its `LANES` name the jobs). It also fails, without a verdict on the tests,
 when what it read from a log differs from pytest's own totals. Known cases are
 in `test/system/never_run.txt` with their reason; an entry that runs again
-fails too.
+fails too. A test that needs something only some runners have gets a reason
+that starts with `some runners:`; it may pass or skip, and fails for any other
+outcome or when no lane collects it.
 
 When one of those jobs was skipped (no runner was available, for example) or
 failed, the night is not judged: the job stays green, with a
