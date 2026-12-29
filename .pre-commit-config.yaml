@@ -3,7 +3,10 @@ repos:
     rev: v5.0.0
     hooks:
       - id: trailing-whitespace
-        exclude: '\.(rgba|gif|png|jpg|jpeg|webp|patch)$'
+        # Trailing blanks on purpose: the console page is generated, a checksum
+        # covers the generated corpus files, and blanks in the corpus input
+        # files are test data.
+        exclude: '\.(rgba|gif|png|jpg|jpeg|webp|patch)$|^pagespeed/system/console/admin_console\.html$|^test/pagespeed/kernel/http/testdata/url-corpus-|^tools/url-corpus/inputs/'
       - id: end-of-file-fixer
         exclude: '\.(rgba|gif|png|jpg|jpeg|webp|patch)$'
       - id: check-yaml
