@@ -1,7 +1,9 @@
 # System tests that no lane of a night runs, each with the reason
 # (tools/ci/never_run_tests.py, which fails for one that is not here).
 # One per line: the test without its parameters, or the file.
-iis/test_iis_inplace_rewrite_recording.py::test_a_file_url_rewrite_chose_for_one_client_is_not_recorded needs the IIS URL Rewrite module, which these runs do not have; run by hand on a server that has it
+# A reason that starts with "some runners:" is for one test that runs on some
+# nights and skips on others: it may pass or skip, nothing else.
+iis/test_iis_inplace_rewrite_recording.py::test_a_file_url_rewrite_chose_for_one_client_is_not_recorded some runners: needs the IIS URL Rewrite module, which not every runner has
 iis/test_iis_zerocopy_gate.py has a nightly step of its own (tools/ci/Invoke-ZeroCopyGate.ps1)
 system/test_csp_nonce.py::TestNonceFromApplicationBehindEnvoy::test_same_page_twice Envoy only; the night does not run the Envoy system tests
 system/test_no_critical_unauthorized.py::TestUnauthorizedStylesheetsWithoutTheScript::test_unauthorized_stylesheets_are_left_alone Envoy only; the night does not run the Envoy system tests

@@ -16,6 +16,11 @@ that skips in every lane and for a test in FOLDERS that no lane collects.
 test/system/never_run.txt lists the known tests, or whole files, each with its
 reason; an entry that does run now fails, so that the list stays true.
 
+A test that needs something only some runners of a lane have runs on one night
+and skips on another. Its reason starts with "some runners:". Such an entry
+names one test; it may pass or skip, and fails for any other outcome, when no
+lane collects the test, and when the test is gone.
+
 The cases read from a log must add up to pytest's own totals. When they do
 not, the check fails because it could not read the log, and says nothing about
 the tests.
@@ -64,6 +69,7 @@ LANE_FILES = ("test/system", "docker", "tools/ci/never_run_tests.py",
               "tools/ci/systest_parts.sh",
               ".github/workflows/nightly.yml", ".github/workflows/pipeline-nightly.yml",
               ".github/workflows/pipeline-full.yml")
+SOME_RUNNERS = "some runners:"
 JOB, STEP = "System tests no lane runs", "The night was judged"
 NIGHTS = 20
 
@@ -167,6 +173,12 @@ def parse_known(text: str) -> Dict[str, str]:
             name, _, reason = line.partition(" ")
             if not reason.strip():
                 raise SystemExit(f"never_run.txt: no reason for {name}")
+            if reason.strip().startswith(SOME_RUNNERS):
+                if "::" not in name:
+                    raise SystemExit(f"never_run.txt: {name}: \"{SOME_RUNNERS}\" is for "
+                                     "one test, not for a file")
+                if not reason.partition(SOME_RUNNERS)[2].strip():
+                    raise SystemExit(f"never_run.txt: no reason for {name}")
             known[name] = reason.strip()
     return known
 
@@ -175,18 +187,30 @@ def check(logs: Dict[str, str], tests: Iterable[str], known: Dict[str, str]) -> 
     unread = []
     ran: Set[str] = set()
     skipped: Set[str] = set()
+    outcomes: Dict[str, Set[str]] = collections.defaultdict(set)
     for lane, log in logs.items():
         cases, why = read_lane(log)
         if why:
             unread.append(f"could not read the log of {lane}: {why}")
         for name, outcome in cases:
             (skipped if outcome == "SKIPPED" else ran).add(name)
+            outcomes[name].add(outcome)
     if unread:
         return unread
     never = {name: "skips in every lane" for name in skipped - ran}
     never.update((name, "no lane collects this test")
                  for name in tests if name not in ran | skipped)
-    errors = [f"{name}: {never[name]}" for name in sorted(never)
+    some = {name for name, reason in known.items() if reason.startswith(SOME_RUNNERS)}
+    known = {name: reason for name, reason in known.items() if name not in some}
+    errors = []
+    for name in sorted(some):
+        if name not in outcomes:
+            errors.append(f"{name}: no lane collects this test, or it is gone")
+        elif outcomes[name] - {"PASSED", "SKIPPED"}:
+            errors.append(f"{name}: may pass or skip, but was "
+                          f"{', '.join(sorted(outcomes[name]))}")
+        never.pop(name, None)
+    errors += [f"{name}: {never[name]}" for name in sorted(never)
               if name not in known and name.split("::")[0] not in known]
     errors += [f"{entry}: runs now, or is gone; remove it from never_run.txt"
                for entry in sorted(known)
@@ -326,6 +350,18 @@ def self_test() -> None:
         f"{four}: no lane collects this test"]
     assert check({"a": a, "b": b}, tests, {two: "why", three: "why"}) == [
         f"{three}: runs now, or is gone; remove it from never_run.txt"]
+    # A test that only some runners can run: ran, skipped, failed, gone.
+    mark = {two: "some runners: needs x"}
+    assert check({"a": a, "b": b, "c": c}, tests, mark) == []
+    assert check({"a": a, "b": b}, tests, mark) == []
+    failed = log(f"{two}[c] FAILED\n", "1 failed")
+    assert check({"a": a, "b": b, "c": failed}, tests, mark) == [
+        f"{two}: may pass or skip, but was FAILED, SKIPPED"]
+    assert check({"a": a, "b": b}, tests, {**mark, four: mark[two]}) == [
+        f"{four}: no lane collects this test, or it is gone"]
+    # Collected by no lane, though its file still has it: said once.
+    assert check({"a": a, "b": b}, tests + [four], {**mark, four: mark[two]}) == [
+        f"{four}: no lane collects this test, or it is gone"]
     cut = a[:a.index("=== 1 passed")]
     for broken, words in (("nothing", "no pytest run"), (cut, "no totals"),
                           (a.replace(f"{two}[c] SKIPPEDn", "x"), "pytest counted")):
@@ -337,6 +373,13 @@ def self_test() -> None:
     assert tests_in("def test_x(): pass\nclass TestY:\n def test_z(self): pass\n"
                     "class _Base:\n def test_no(self): pass\n") == ["test_x", "TestY::test_z"]
     assert parse_known(f"# c\n\n{two} the reason\n") == {two: "the reason"}
+
+    for line in (two, f"{two} some runners:", "system/test_a.py some runners: needs x"):
+        try:
+            parse_known(line)
+        except SystemExit:
+            continue
+        raise AssertionError(line)
 
     # An exception without a reason is none.
     with contextlib.redirect_stdout(io.StringIO()):
