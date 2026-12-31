@@ -44,7 +44,7 @@ export const PRODUCT_DISPLAY_NAME = 'mod_pagespeed';
 // --- Canonical site URLs ----------------------------------------------------
 // Derived from WEBSITE so a domain change flows to every link; the trailing
 // slash is canonical. SUPPORT_URL is the page about help: questions, bugs,
-// security reports and paid support.
+// security reports and how to reach us.
 export const PRIVACY_URL = `${WEBSITE}/privacy/`;
 export const TERMS_URL = `${WEBSITE}/terms/`;
 export const SUPPORT_URL = `${WEBSITE}/support/`;
